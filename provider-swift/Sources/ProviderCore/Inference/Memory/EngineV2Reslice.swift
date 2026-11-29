@@ -205,4 +205,58 @@ extension EngineV2KVSizing {
     private static func serviceabilityFloor(_ modelId: String, minimumGrantBytes: [String: Int]) -> Int {
         max(Int(minimumServiceableGrantBytes), minimumGrantBytes[modelId] ?? 0)
     }
+
+    // MARK: - Regrow (survivors only; LOAD paths keep `resliceGrants`)
+
+    /// Which survivors a contracting regrow may unload, in preference order.
+    enum RegrowVictimTier: Int, Sendable, Comparable {
+        /// No eviction exclusion at all.
+        case idle = 0
+        /// Excluded only by requests in flight or a local request.
+        case inFlightOnly = 1
+        /// Pinned, held, unloading or upgrading: never a victim.
+        case never = 2
+
+        static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
+    }
+
+    /// One surviving slot as the regrow plan sees it.
+    struct RegrowSlot: Sendable, Equatable {
+        let slot: ResliceSlot
+        /// The slot's engine grant before this regrow.
+        let previousGrant: Int
+        /// The slot's serviceability floor; `Int.max` means unknown.
+        let floor: Int
+        /// The load-time eviction's LRU signal: set at load and on every use.
+        let lastUsed: ContinuousClock.Instant
+        /// When the slot was loaded; breaks an exact `lastUsed` tie.
+        let loadedAt: ContinuousClock.Instant
+        let tier: RegrowVictimTier
+    }
+
+    /// The regrow's targets, and the survivors it unloads (in order).
+    struct RegrowPlan: Sendable, Equatable {
+        var targets: [String: Int]
+        var victims: [String]
+        /// How far the kept survivors fall short of what they should keep:
+        /// Σ min(floor, previous grant) minus the budget, or for a lone
+        /// survivor its floor minus the budget. Nil when nothing falls short.
+        var shortfallBytes: Int?
+    }
+
+    /// Plan a regrow of `survivors` against `fleetKVBudgetBytes`.
+    /// `durableFleetKVBudgetBytes` is the same budget without its transient
+    /// reservations (MTP staging, a native MiMo retirement); idle victims are
+    /// chosen against it, and only when `allowIdleVictims` is set.
+    static func regrowPlan(
+        survivors: [RegrowSlot], fleetKVBudgetBytes: UInt64,
+        durableFleetKVBudgetBytes: UInt64, allowIdleVictims: Bool
+    ) -> RegrowPlan {
+        var floors: [String: Int] = [:]
+        for survivor in survivors { floors[survivor.slot.modelId] = survivor.floor }
+        let targets = resliceGrants(
+            existing: survivors.map(\.slot), newcomer: nil,
+            fleetKVBudgetBytes: fleetKVBudgetBytes, minimumGrantBytes: floors)
+        return RegrowPlan(targets: targets, victims: [], shortfallBytes: nil)
+    }
 }

@@ -600,6 +600,11 @@ public actor ProviderLoop {
     internal let localResponseTracker = LocalResponseTracker()
     internal var mtpStagingReservations = MTPStagingReservations()
     internal var mtpAdmissionDrains = MTPAdmissionDrains()
+    /// `[backend] regrow_idle_unload`: whether a regrow may unload an idle
+    /// survivor when the durable budget can't keep every floor. Default off.
+    internal var regrowIdleUnloadEnabled = false
+    /// The last regrow's shortfall (`RegrowPlan.shortfallBytes`), for tests.
+    internal var lastRegrowShortfallBytes: Int?
     internal var mtpUpgradeMonitorTask: Task<Void, Never>?
     internal var modelRevisionMonitorTask: Task<Void, Never>?
     internal var modelRevisionAttempt: (entry: CoordinatorMessage.DesiredModelEntry, task: Task<Void, Never>)?

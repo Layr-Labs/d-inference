@@ -126,6 +126,15 @@ extension EngineV2Bridge {
         guard effectiveServingConcurrency > 0 else { throw EngineV2ProductionError.noKVHeadroom }
     }
 
+    /// The one sub-floor predicate the heartbeat and the service allowance
+    /// share: this EngineV2 slot's last requested grant, before any carve,
+    /// is below `UnifiedMemoryCap.minimumLoadKVBytes`. An unset grant never
+    /// counts.
+    func grantBelowMinimumKV() -> Bool { false }
+
+    /// Refusals the sub-floor predicate made at the service allowance.
+    var subFloorRefusalCountForTesting: Int { 0 }
+
     nonisolated static func minimumNativeGrantBytes(fixedRequestBytes: Int) -> Int {
         guard fixedRequestBytes >= 0 else { return Int.max }
         let denominator = 100 - MiMoV26AdmissionGeometry.admissionWatermarkPercent

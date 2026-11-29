@@ -388,6 +388,42 @@ extension ProviderLoop {
         await resliceGrowSurvivors()
     }
 
+    /// Test seam: set a slot's last use, the load-time eviction's LRU signal.
+    func setLastInferenceAtForTesting(modelId: String, _ instant: ContinuousClock.Instant) {
+        modelSlots[modelId]?.lastInferenceAt = instant
+    }
+
+    /// Test seam: whether a model still has a resident slot.
+    func hasModelSlotForTesting(_ modelId: String) -> Bool {
+        modelSlots[modelId] != nil
+    }
+
+    /// Test seam: wait for the unloads a regrow queued outside the re-slice gate.
+    func awaitRegrowUnloadsForTesting() async {}
+
+    /// Test seam: hold (true) or release (false) the unloads a regrow queues,
+    /// so a test can act on a victim while its unload is pending.
+    func holdRegrowUnloadsForTesting(_ hold: Bool) {}
+
+    /// Test seams: this loop's regrow kill switch (`[backend] regrow_idle_unload`).
+    func setRegrowIdleUnloadForTesting(_ enabled: Bool) { regrowIdleUnloadEnabled = enabled }
+    func regrowIdleUnloadForTesting() -> Bool { regrowIdleUnloadEnabled }
+
+    /// Test seam: the last regrow's shortfall; nil when nothing fell short.
+    func lastRegrowShortfallForTesting() -> Int? { lastRegrowShortfallBytes }
+
+    /// Test seams: count a request in flight on a model, as an accepted
+    /// coordinator request does (`requestToModel`), and clear it.
+    func markInFlightForTesting(modelId: String, requestId: String) { requestToModel[requestId] = modelId }
+    func clearInFlightForTesting(requestId: String) { requestToModel.removeValue(forKey: requestId) }
+
+    /// Test seams: hold `bytes` of transient MTP staging against a target no
+    /// slot owns, and release it.
+    func retainMTPStagingForTesting(bytes: UInt64) -> UUID {
+        mtpStagingReservations.retainPreparingTarget(ObjectIdentifier(regrowStagingTestTarget), bytes: bytes)
+    }
+    func releaseMTPStagingForTesting(_ id: UUID) { mtpStagingReservations.releasePreparingTarget(id) }
+
     /// Test seams: hold/release the re-slice gate directly, simulating an
     /// in-flight load's gated stretch — the race regression test parks a
     /// regrow behind it and asserts nothing mutates until release.
@@ -605,6 +641,11 @@ extension ProviderLoop {
 
     func nemotronSuperRetainedWeightBytesForTesting() -> UInt64 { nemotronSuperRetainedWeightBytes }
 }
+
+/// The MTP staging test seams' target: an identity no slot's container owns,
+/// so its bytes count as staging (`MTPStagingReservations.extraBytes`).
+final class RegrowStagingTestTarget: Sendable {}
+let regrowStagingTestTarget = RegrowStagingTestTarget()
 
 #if DEBUG
 /// Answers in order; the last one repeats (`setNativeOwnersRetiredForTesting`).

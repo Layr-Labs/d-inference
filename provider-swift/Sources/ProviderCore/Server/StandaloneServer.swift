@@ -362,6 +362,11 @@ public actor StandaloneServer {
     var specDecFunnel: SpecDecArtifactFunnel
     var mtpStagingReservations = MTPStagingReservations()
     var mtpAdmissionDrains = MTPAdmissionDrains()
+    /// `[backend] regrow_idle_unload`: whether a regrow may unload an idle
+    /// survivor when the durable budget can't keep every floor. Default off.
+    var regrowIdleUnloadEnabled = false
+    /// The last regrow's shortfall (`RegrowPlan.shortfallBytes`), for tests.
+    var lastRegrowShortfallBytes: Int?
     var mtpUpgradeMonitorTask: Task<Void, Never>?
     var mtpUpgradeTransitions: Set<String> = []
     var mtpUpgradeWaiters: [String: [CheckedContinuation<Void, Never>]] = [:]
@@ -896,6 +901,45 @@ public actor StandaloneServer {
     }
 
     func hasDeferredModelsUpdateForTesting() -> Bool { pendingModelsUpdate != nil }
+
+    /// Test seam: set a slot's last use, the eviction LRU signal.
+    func setLastUsedAtForTesting(modelId: String, _ instant: ContinuousClock.Instant) {
+        slots[modelId]?.lastUsedAt = instant
+    }
+
+    /// Test seam: whether a model still has a resident slot.
+    func hasSlotForTesting(_ modelId: String) -> Bool {
+        slots[modelId] != nil
+    }
+
+    /// Test seam: wait for the evictions a regrow queued outside the load gate.
+    func awaitRegrowUnloadsForTesting() async {}
+
+    /// Test seam: hold (true) or release (false) the evictions a regrow
+    /// queues, so a test can act on a victim while its eviction is pending.
+    func holdRegrowUnloadsForTesting(_ hold: Bool) {}
+
+    /// Test seams: this server's regrow kill switch (`[backend] regrow_idle_unload`).
+    func setRegrowIdleUnloadForTesting(_ enabled: Bool) { regrowIdleUnloadEnabled = enabled }
+    func regrowIdleUnloadForTesting() -> Bool { regrowIdleUnloadEnabled }
+
+    /// Test seam: the last regrow's shortfall; nil when nothing fell short.
+    func lastRegrowShortfallForTesting() -> Int? { lastRegrowShortfallBytes }
+
+    /// Test seams: hold a slot reservation, as an accepted local request does,
+    /// and release it.
+    func reserveSlotForTesting(modelId: String) { slotReservations[modelId, default: 0] += 1 }
+    func releaseSlotReservationForTesting(modelId: String) {
+        let left = (slotReservations[modelId] ?? 0) - 1
+        if left > 0 { slotReservations[modelId] = left } else { slotReservations.removeValue(forKey: modelId) }
+    }
+
+    /// Test seams: hold `bytes` of transient MTP staging against a target no
+    /// slot owns, and release it.
+    func retainMTPStagingForTesting(bytes: UInt64) -> UUID {
+        mtpStagingReservations.retainPreparingTarget(ObjectIdentifier(regrowStagingTestTarget), bytes: bytes)
+    }
+    func releaseMTPStagingForTesting(_ id: UUID) { mtpStagingReservations.releasePreparingTarget(id) }
 
     /// Install a fully-formed slot, bypassing the load path (unit tests).
     func installSlotForTesting(

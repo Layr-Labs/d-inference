@@ -399,11 +399,17 @@ extension ProviderLoop {
     }
 
     /// Test seam: wait for the unloads a regrow queued outside the re-slice gate.
-    func awaitRegrowUnloadsForTesting() async {}
+    func awaitRegrowUnloadsForTesting() async {
+        while !regrowUnloadTasks.isEmpty {
+            let tasks = regrowUnloadTasks
+            regrowUnloadTasks.removeAll()
+            for task in tasks { await task.value }
+        }
+    }
 
     /// Test seam: hold (true) or release (false) the unloads a regrow queues,
     /// so a test can act on a victim while its unload is pending.
-    func holdRegrowUnloadsForTesting(_ hold: Bool) {}
+    func holdRegrowUnloadsForTesting(_ hold: Bool) { regrowUnloadHeld = hold }
 
     /// Test seams: this loop's regrow kill switch (`[backend] regrow_idle_unload`).
     func setRegrowIdleUnloadForTesting(_ enabled: Bool) { regrowIdleUnloadEnabled = enabled }
@@ -417,12 +423,14 @@ extension ProviderLoop {
     func markInFlightForTesting(modelId: String, requestId: String) { requestToModel[requestId] = modelId }
     func clearInFlightForTesting(requestId: String) { requestToModel.removeValue(forKey: requestId) }
 
+    #if DEBUG
     /// Test seams: hold `bytes` of transient MTP staging against a target no
     /// slot owns, and release it.
     func retainMTPStagingForTesting(bytes: UInt64) -> UUID {
         mtpStagingReservations.retainPreparingTarget(ObjectIdentifier(regrowStagingTestTarget), bytes: bytes)
     }
     func releaseMTPStagingForTesting(_ id: UUID) { mtpStagingReservations.releasePreparingTarget(id) }
+    #endif
 
     #if DEBUG
     /// Test seam: a hold the regrow awaits at each `RegrowHoldPoint`; nil
@@ -654,10 +662,12 @@ extension ProviderLoop {
     func nemotronSuperRetainedWeightBytesForTesting() -> UInt64 { nemotronSuperRetainedWeightBytes }
 }
 
+#if DEBUG
 /// The MTP staging test seams' target: an identity no slot's container owns,
 /// so its bytes count as staging (`MTPStagingReservations.extraBytes`).
 final class RegrowStagingTestTarget: Sendable {}
 let regrowStagingTestTarget = RegrowStagingTestTarget()
+#endif
 
 #if DEBUG
 /// Where a regrow awaits its test hold (`setRegrowHoldForTesting`).

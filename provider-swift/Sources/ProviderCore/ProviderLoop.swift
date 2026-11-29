@@ -614,6 +614,10 @@ public actor ProviderLoop {
     /// Test seam: awaited at each `RegrowHoldPoint` (`setRegrowHoldForTesting`).
     internal var regrowHoldForTesting: (@Sendable (RegrowHoldPoint) async -> Void)?
     #endif
+    /// The queued regrow unloads (`awaitRegrowUnloadsForTesting`), and a test
+    /// hold that keeps them pending.
+    internal var regrowUnloadTasks: [Task<Void, Never>] = []
+    internal var regrowUnloadHeld = false
     internal var mtpUpgradeMonitorTask: Task<Void, Never>?
     internal var modelRevisionMonitorTask: Task<Void, Never>?
     internal var modelRevisionAttempt: (entry: CoordinatorMessage.DesiredModelEntry, task: Task<Void, Never>)?
@@ -1086,6 +1090,7 @@ public actor ProviderLoop {
         self.logger = ProviderLogger(subsystem: BuildEnvironment.current.serviceLogSubsystem, category: "loop",
             sink: logSinkForTesting)
         self.loopConfig = config
+        self.regrowIdleUnloadEnabled = config.config.backend.regrowIdleUnload
         self.ordinaryServingModelIDs = Set(config.models.map(\.id))
         let enabledModels = config.config.backend.enabledModels
         self.operatorModelFilter = enabledModels.isEmpty
@@ -1256,6 +1261,12 @@ public actor ProviderLoop {
             engineBundle.hasAssistant ? engineBundle : nil
         }
         var lastInferenceAt: ContinuousClock.Instant
+        /// When this slot's model was loaded. A load also sets
+        /// `lastInferenceAt`, so it defaults to that; a replacement of the
+        /// same load (an MTP upgrade, a wedge rebuild) keeps the original's.
+        /// The regrow's LRU breaks an exact tie by it (the most recently
+        /// loaded goes first).
+        let loadedAt: ContinuousClock.Instant
 
         init(
             engineBundle: ProviderEngineBundle,
@@ -1266,12 +1277,13 @@ public actor ProviderLoop {
             cacheEligibleWeightHash: String? = nil,
             isVLM: Bool,
             modelType: String?,
-            lastInferenceAt: ContinuousClock.Instant
+            lastInferenceAt: ContinuousClock.Instant,
+            loadedAt: ContinuousClock.Instant? = nil
         ) {
             self.init(engineBundle: engineBundle, modelContainer: .autoregressive(container),
                 tokenizer: tokenizer, sizing: sizing, modelArtifactSHA256: modelArtifactSHA256,
                 cacheEligibleWeightHash: cacheEligibleWeightHash,
-                isVLM: isVLM, modelType: modelType, lastInferenceAt: lastInferenceAt)
+                isVLM: isVLM, modelType: modelType, lastInferenceAt: lastInferenceAt, loadedAt: loadedAt)
         }
 
         init(
@@ -1283,7 +1295,8 @@ public actor ProviderLoop {
             cacheEligibleWeightHash: String? = nil,
             isVLM: Bool,
             modelType: String?,
-            lastInferenceAt: ContinuousClock.Instant
+            lastInferenceAt: ContinuousClock.Instant,
+            loadedAt: ContinuousClock.Instant? = nil
         ) {
             self.engineBundle = engineBundle
             self.modelContainer = modelContainer
@@ -1294,6 +1307,7 @@ public actor ProviderLoop {
             self.isVLM = isVLM
             self.modelType = modelType
             self.lastInferenceAt = lastInferenceAt
+            self.loadedAt = loadedAt ?? lastInferenceAt
         }
 
         /// Compatibility initializer for existing target-only test seams.

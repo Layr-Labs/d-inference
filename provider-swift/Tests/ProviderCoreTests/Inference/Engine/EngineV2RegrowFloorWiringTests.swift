@@ -501,13 +501,22 @@ struct EngineV2RegrowFloorWiringTests {
             await host.install("busy-b", busyB, weights: gib, rate: 20_480)
             await host.markBusy("busy-a")
             await host.markBusy("busy-b")
-            // Contract durably to 1.5 GiB: below the two busy minima even after the idle one goes.
+            // What the busy pair holds before the contraction.
+            let uncontracted = await busyA.engineKVBytesCapacity() + busyB.engineKVBytesCapacity()
+            // Contract durably to 1.5 GiB: below the two busy minima (each min(1 GiB floor, share) = 1 GiB)
+            // while the idle one is resident. Its unload frees its 1 GiB of weights, so the budget after it
+            // goes is 2.5 GiB: at or above those minima, and still below the pair's uncontracted total.
             await host.install("busy-b", busyB, weights: gib + budget - (3 << 29), rate: 20_480)
             let contracted = Int(await host.budget())
             try #require(contracted < 2 * gib, "the contracted budget holds fewer than the two busy minima")
+            try #require(contracted + gib < uncontracted,
+                "the budget after the idle one goes still binds the busy pair")
 
             await host.regrow()
             await host.awaitUnloads()
+            // The budget once the unloads are done: an unload's own regrow grows the survivors into the
+            // weights it frees (ProviderLoop+ModelLoading.swift, unloadModel).
+            let after = Int(await host.budget())
 
             let busyAKept = await host.hasSlot("busy-a")
             let busyBKept = await host.hasSlot("busy-b")
@@ -517,7 +526,13 @@ struct EngineV2RegrowFloorWiringTests {
             if enabled {
                 #expect(!idleKept, "T1: switched on, the idle survivor is unloaded")
                 #expect(busyKept, "T1: the busy survivors are kept")
-                #expect(total <= contracted, "T1: the busy survivors fit the budget")
+                #expect(total <= after, "T1: the busy survivors fit the budget left after the unload")
+                #expect(total < uncontracted, "T1: the busy survivors still contract")
+                let minimum = min(gib, share)
+                let busyACapacity = await busyA.engineKVBytesCapacity()
+                let busyBCapacity = await busyB.engineKVBytesCapacity()
+                #expect(busyACapacity >= minimum && busyBCapacity >= minimum,
+                    "T1: each busy survivor keeps min(floor, previous)")
             } else {
                 #expect(idleKept && busyKept, "T1 off: nobody is unloaded")
                 let all = await total + idle.engineKVBytesCapacity()

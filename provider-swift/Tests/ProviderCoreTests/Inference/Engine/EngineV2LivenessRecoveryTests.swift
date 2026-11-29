@@ -724,14 +724,16 @@ private final class RebuildCounter: @unchecked Sendable {
 }
 
 /// A real zero-overhead EngineV2, so the sub-floor predicate applies to the
-/// rebuilt bridge. The load-time engine stays the hanging script.
+/// rebuilt bridge. The load-time engine stays the hanging script. Its loop
+/// polls at the SDK default (0.001 s): a submit doesn't wake an idle CBv2
+/// loop, so an hourly idle recheck would leave a served request waiting.
 private func realRebuildEngine(grant: Int) -> EngineV2 {
     let fixture = DeadlineAdmissionFixtureModel()
     return EngineV2(model: fixture, layerKinds: fixture.kinds,
         backend: CBv2ContiguousKVBackend(config: .init(bytesCapacity: grant)),
         cacheProvider: CBv2LayerCacheBank(layerKinds: fixture.kinds),
         schedulerConfig: .init(maxConcurrentRequests: 4, enablePrefixCache: false),
-        loopConfig: CBv2EngineLoopConfig(idleRecheckInterval: 3_600),
+        loopConfig: CBv2EngineLoopConfig(idleRecheckInterval: 0.001),
         admissionConfig: AdmissionV2.Config(elementBytes: 4, fixedBytesPerRequest: 0))
 }
 

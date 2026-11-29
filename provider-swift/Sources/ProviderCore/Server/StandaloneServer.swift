@@ -367,6 +367,10 @@ public actor StandaloneServer {
     var regrowIdleUnloadEnabled = false
     /// The last regrow's shortfall (`RegrowPlan.shortfallBytes`), for tests.
     var lastRegrowShortfallBytes: Int?
+    #if DEBUG
+    /// Test seam: awaited at each `RegrowHoldPoint` (`setRegrowHoldForTesting`).
+    var regrowHoldForTesting: (@Sendable (RegrowHoldPoint) async -> Void)?
+    #endif
     var mtpUpgradeMonitorTask: Task<Void, Never>?
     var mtpUpgradeTransitions: Set<String> = []
     var mtpUpgradeWaiters: [String: [CheckedContinuation<Void, Never>]] = [:]
@@ -925,6 +929,14 @@ public actor StandaloneServer {
 
     /// Test seam: the last regrow's shortfall; nil when nothing fell short.
     func lastRegrowShortfallForTesting() -> Int? { lastRegrowShortfallBytes }
+
+    #if DEBUG
+    /// Test seam: a hold the regrow awaits at each `RegrowHoldPoint`; nil
+    /// removes it.
+    func setRegrowHoldForTesting(_ hold: (@Sendable (RegrowHoldPoint) async -> Void)?) {
+        regrowHoldForTesting = hold
+    }
+    #endif
 
     /// Test seams: hold a slot reservation, as an accepted local request does,
     /// and release it.

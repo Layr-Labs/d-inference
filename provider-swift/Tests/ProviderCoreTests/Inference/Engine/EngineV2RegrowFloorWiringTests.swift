@@ -560,3 +560,291 @@ struct EngineV2RegrowFloorWiringTests {
         await stale.shutdown(); await fresh.shutdown()
     }
 }
+
+// MARK: - Admission against a pending victim (switch ON)
+//
+// Appended so every line above keeps its number. The regrow's test holds are
+// DEBUG-only.
+
+#if DEBUG
+/// Every point a regrow's test hold fired at, in order.
+private final class RegrowHoldLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var points: [RegrowHoldPoint] = []
+    func record(_ point: RegrowHoldPoint) { lock.withLock { points.append(point) } }
+    var snapshot: [RegrowHoldPoint] { lock.withLock { points } }
+}
+
+/// The messages a coordinator request sent back.
+private final class RegrowMessageRecorder: @unchecked Sendable {
+    private let lock = NSLock()
+    private var messages: [OutboundMessage] = []
+    func record(_ message: OutboundMessage) { lock.withLock { messages.append(message) } }
+    var accepted: Int {
+        lock.withLock { messages.filter { if case .inferenceAccepted = $0 { true } else { false } }.count }
+    }
+    var capacityRefusals: Int {
+        lock.withLock {
+            messages.filter {
+                if case .inferenceError(_, let failure, _) = $0 { failure.code == .capacity && failure.statusCode == 503 }
+                else { false }
+            }.count
+        }
+    }
+}
+
+/// A regrow host whose regrow a test can hold, with its own local admission.
+protocol RegrowHoldHost: RegrowHost, Sendable {
+    func setHold(_ hold: (@Sendable (RegrowHoldPoint) async -> Void)?) async
+    /// The host's own local admission for `id`: nil when it admits (the lease
+    /// is released at once), else what it refused with.
+    func localAdmission(_ id: String) async -> String?
+}
+
+/// What an admission refused with: a rejection's message, else the error.
+private func refusal(_ error: any Error) -> String {
+    if case MultiModelBatchSchedulerEngineError.requestRejected(let message) = error { return message }
+    return String(describing: error)
+}
+
+extension LoopHost: RegrowHoldHost {
+    func setHold(_ hold: (@Sendable (RegrowHoldPoint) async -> Void)?) async {
+        await loop.setRegrowHoldForTesting(hold)
+    }
+    func localAdmission(_ id: String) async -> String? {
+        do {
+            let acquired = try await loop.acquireModelForLocal(id)
+            await acquired.releaseToken.fire()
+            return nil
+        } catch {
+            return refusal(error)
+        }
+    }
+}
+
+extension ServerHost: RegrowHoldHost {
+    func setHold(_ hold: (@Sendable (RegrowHoldPoint) async -> Void)?) async {
+        await server.setRegrowHoldForTesting(hold)
+    }
+    func localAdmission(_ id: String) async -> String? {
+        do {
+            let acquired = try await server.acquireModel(id)
+            await acquired.releaseToken.fire()
+            return nil
+        } catch {
+            return refusal(error)
+        }
+    }
+}
+
+extension HostKind {
+    func makeHoldHost() throws -> any RegrowHoldHost {
+        switch self {
+        case .providerLoop: try LoopHost.make()
+        case .standaloneServer: ServerHost.make()
+        }
+    }
+}
+
+extension EngineV2RegrowFloorWiringTests {
+    @Test("R-ii: switched on, a victim that turns busy before its turn keeps its ceiling; a pending victim refuses new work",
+          arguments: HostKind.allCases)
+    func rIIBusyBeforeItsTurnIsSkipped(kind: HostKind) async throws {
+        let host = try kind.makeHoldHost()
+        await host.setIdleUnload(true)
+        await host.setPhysical(Self.physical)
+        let share = (Int(await host.budget()) - 3 * gib) / 3
+        let old = makeServingBridge(modelId: "old", grant: share)
+        let mid = ResliceFloorScenario.makeBridge(modelId: "mid", fixedRequestBytes: 0, grant: share)
+        let small = ResliceFloorScenario.makeBridge(modelId: "small", fixedRequestBytes: 0, grant: 256 << 20)
+        await host.install("old", old, weights: gib, rate: 20_480)
+        await host.install("mid", mid, weights: gib, rate: 20_480)
+        await host.install("small", small, weights: gib, rate: 20_480)
+        await host.setLastUsed("old", .now.advanced(by: .seconds(-3_600)))
+        await host.setLastUsed("mid", .now.advanced(by: .seconds(-1_800)))
+        await host.markBusy("small")
+        // Contract durably to 1.125 GiB: small's floor fits, but not mid's and
+        // small's minima (1 GiB + 256 MiB), so the plan unloads old, then mid,
+        // and grows small to the whole budget.
+        let installed = Int(await host.budget())
+        await host.install("small", small, weights: gib + installed - (9 << 27), rate: 20_480)
+        let contracted = Int(await host.budget())
+        try #require(contracted >= gib && contracted < gib + (256 << 20),
+            "the contracted budget holds one floor but not mid's and small's minima")
+        let bridges = ["old": old, "mid": mid, "small": small]
+        var before: [String: Int] = [:]
+        for (id, bridge) in bridges { before[id] = await bridge.engineKVBytesCapacity() }
+        let frozen = before
+        let log = RegrowHoldLog()
+        await host.holdUnloads(true)
+        await host.setHold { point in
+            log.record(point)
+            var live: [String: Int] = [:]
+            for (id, bridge) in bridges { live[id] = await bridge.engineKVBytesCapacity() }
+            #expect(live.allSatisfy { $0.value <= frozen[$0.key] ?? 0 },
+                "R-ii: no ceiling is above its pre-regrow value in a hold")
+            switch point {
+            case .victimAtZero("old"):
+                #expect(live["old"] == 0, "R-ii: the first victim is at ceiling 0 in its hold")
+                #expect(live.values.reduce(0, +) <= frozen.values.reduce(0, +) - (frozen["old"] ?? 0),
+                    "R-ii: in the hold the live sum has fallen by the first victim's grant")
+                #expect(await host.localAdmission("old") == EngineV2KVSizing.regrowUnloadingRefusal,
+                    "R-ii: the host's local admission refuses a pending victim")
+                let request = ChatCompletionRequest(model: "old", messages: [], max_tokens: 1)
+                let stream = await old.submitTokenized(promptTokens: [1, 1], request: request,
+                    requestId: "rii-pending", cacheEnabled: false)
+                let events = await drain(stream, within: .seconds(10)) ?? []
+                let errors = events.compactMap { event -> String? in
+                    if case .error(let message) = event { return message } else { return nil }
+                }
+                #expect(!events.contains(where: isToken) && errors.count == 1
+                    && errors[0].hasPrefix("token_budget_exhausted:"),
+                    "R-ii: a submit to the pending victim gets the retryable marker before any token")
+                // mid turns busy before its turn comes.
+                await host.markBusy("mid")
+            case .replan:
+                #expect(live["mid"] == frozen["mid"], "R-ii: the skipped victim kept its ceiling")
+                #expect(live["small"] == frozen["small"], "R-ii: the pass that missed a victim grew nobody")
+            default:
+                break
+            }
+        }
+
+        await host.regrow()
+        await host.setHold(nil)
+
+        #expect(log.snapshot == [.victimAtZero("old"), .replan],
+            "R-ii: the hold fired once for the first victim, then once before the one re-plan")
+        var after = 0
+        for bridge in bridges.values { after += await bridge.engineKVBytesCapacity() }
+        #expect(after <= contracted, "R-ii: after the re-plan the live ceilings fit the budget")
+        #expect(await mid.engineKVBytesCapacity() > 0, "R-ii: the victim that turned busy keeps a ceiling")
+        await host.holdUnloads(false)
+        await host.awaitUnloads()
+        #expect(!(await host.hasSlot("old")), "R-ii: the first victim is unloaded")
+        #expect(await host.hasSlot("mid"), "R-ii: the victim that turned busy keeps its slot")
+        await old.shutdown(); await mid.shutdown(); await small.shutdown()
+    }
+
+    @Test("R-iv: switched on, a victim with work at ceiling 0 gets its exact grant back and stays",
+          arguments: HostKind.allCases)
+    func rIVWorkAtZeroRestoresTheGrant(kind: HostKind) async throws {
+        let host = try kind.makeHoldHost()
+        await host.setIdleUnload(true)
+        await host.setPhysical(Self.physical)
+        let half = (Int(await host.budget()) - 2 * gib) / 2
+        let stale = ResliceFloorScenario.makeBridge(modelId: "stale", fixedRequestBytes: 0, grant: half)
+        let fresh = ResliceFloorScenario.makeBridge(modelId: "fresh", fixedRequestBytes: 0, grant: 256 << 20)
+        await host.install("stale", stale, weights: gib, rate: 20_480)
+        await host.install("fresh", fresh, weights: gib, rate: 20_480)
+        await host.setLastUsed("stale", .now.advanced(by: .seconds(-3_600)))
+        await host.markBusy("fresh")
+        // Contract durably to 1.125 GiB: stale's and fresh's minima (1 GiB +
+        // 256 MiB) don't fit, so the plan unloads stale and grows fresh.
+        let installed = Int(await host.budget())
+        await host.install("fresh", fresh, weights: gib + installed - (9 << 27), rate: 20_480)
+        let contracted = Int(await host.budget())
+        try #require(contracted >= gib && contracted < gib + (256 << 20),
+            "the contracted budget holds one floor but not both minima")
+        let staleBefore = await stale.engineKVBytesCapacity()
+        let freshBefore = await fresh.engineKVBytesCapacity()
+        let log = RegrowHoldLog()
+        await host.holdUnloads(true)
+        await host.setHold { point in
+            log.record(point)
+            switch point {
+            case .victimAtZero("stale"):
+                #expect(await stale.engineKVBytesCapacity() == 0, "R-iv: the victim is at ceiling 0 in its hold")
+                #expect(await fresh.engineKVBytesCapacity() == freshBefore, "R-iv: nobody grew before the hold")
+                // Work no admission path saw lands on the victim at ceiling 0.
+                await host.markBusy("stale")
+            case .replan:
+                #expect(await stale.engineKVBytesCapacity() == staleBefore,
+                    "R-iv: the rolled-back victim has exactly its previous grant")
+                #expect(await fresh.engineKVBytesCapacity() == freshBefore,
+                    "R-iv: the rolled-back pass grew nobody")
+            default:
+                break
+            }
+        }
+
+        await host.regrow()
+        await host.setHold(nil)
+
+        #expect(log.snapshot == [.victimAtZero("stale"), .replan],
+            "R-iv: the hold fired once for the victim, then once before the one re-plan")
+        let after = await stale.engineKVBytesCapacity() + fresh.engineKVBytesCapacity()
+        #expect(after <= contracted, "R-iv: after the re-plan the live ceilings fit the budget")
+        #expect(await stale.engineKVBytesCapacity() > 0, "R-iv: the victim with work is back above ceiling 0")
+        await host.holdUnloads(false)
+        await host.awaitUnloads()
+        #expect(await host.hasSlot("stale"), "R-iv: the victim with work keeps its slot")
+        await stale.shutdown(); await fresh.shutdown()
+    }
+
+    @Test("R-i coordinator: a request for a model a regrow is unloading is refused before acceptance")
+    func rICoordinatorRefusesAPendingModel() async throws {
+        let budget = GlobalKVCacheBudget(capFraction: 0.9, activationReserveBytes: 0) {
+            .init(total: 64 << 30, active: 0, cache: 0, systemAvailable: 64 << 30)
+        }
+        let hardware = HardwareInfo(machineModel: "Mac16,5", chipName: "Apple M4 Max",
+            chipFamily: .m4, chipTier: .max, memoryGb: 64, memoryAvailableGb: 64,
+            cpuCores: .init(total: 16, performance: 12, efficiency: 4),
+            gpuCores: 40, memoryBandwidthGbs: 546)
+        let loop = try ProviderLoop(config: .init(coordinatorURL: "ws://127.0.0.1:0/unused",
+            hardware: hardware, models: [], config: .init(provider: .init(name: "regrow-admission"),
+                backend: .init(), coordinator: .init(heartbeatIntervalSecs: 60))),
+            attestationSigner: nil, kvBudgetForTesting: budget)
+        let engine = PrefillScriptEngine()
+        let tokenizer = CancelledPrefixTokenizer(prompt: [1, 2, 3])
+        let bridge = EngineV2Bridge(engine: engine, modelId: "fixture-model",
+            tokenizer: TokenizerHandle(tokenizer), eosTokenIds: [],
+            kvBytesPerToken: 4_000, kvBudget: budget)
+        let runtime = EngineV2Runtime()
+        await runtime.register(modelId: "fixture-model", bridge: bridge)
+        await loop.setEngineV2RuntimeForTesting(runtime)
+        await loop.installModelSlotForTesting(modelId: "fixture-model",
+            container: cancelledPrefixContainer(tokenizer: tokenizer),
+            tokenizer: TokenizerHandle(tokenizer), engineV2: bridge,
+            sizing: .init(weightsBytes: 0, fp16KVBytesPerToken: 4_000,
+                maxContextLength: 8192, defaultMaxTokens: 4096))
+        let sender = NodeKeyPair.generate()
+        let payload = try JSONSerialization.data(withJSONObject: [
+            "model": "fixture-model", "messages": [["role": "user", "content": "fixture"]],
+            "max_tokens": 1, "stream": true, "reasoning_parser": "none",
+        ])
+        let recipient = await loop.keyPair.publicKeyBytes
+
+        await loop.markRegrowPendingForTesting("fixture-model")
+        let pending = RegrowMessageRecorder()
+        await loop.handleInferenceRequest(requestId: "regrow-pending",
+            ciphertext: try sender.encrypt(recipientPublicKey: recipient, plaintext: payload),
+            senderPublicKey: sender.publicKeyBytes, cacheReceiptNonce: nil,
+            authenticatedCacheScope: "test-tenant", send: SendHandle(pending.record))
+        #expect(pending.accepted == 0, "R-i: a request for a pending victim is never accepted")
+        #expect(pending.capacityRefusals == 1, "R-i: it gets one retryable capacity refusal (503)")
+
+        // Control: the same request once the mark clears is accepted.
+        await loop.clearRegrowPendingForTesting("fixture-model")
+        let control = RegrowMessageRecorder()
+        await loop.handleInferenceRequest(requestId: "regrow-control",
+            ciphertext: try sender.encrypt(recipientPublicKey: recipient, plaintext: payload),
+            senderPublicKey: sender.publicKeyBytes, cacheReceiptNonce: nil,
+            authenticatedCacheScope: "test-tenant", send: SendHandle(control.record))
+        #expect(control.accepted == 1, "R-i control: with no regrow mark the same request is accepted")
+
+        // Finish whatever reached the engine.
+        let admitted = pending.accepted + control.accepted
+        let until = ContinuousClock.now + .seconds(3)
+        while engine.continuations.count < admitted, ContinuousClock.now < until {
+            try await Task.sleep(for: .milliseconds(1))
+        }
+        for continuation in engine.continuations {
+            continuation.yield(.finished(reason: .length, usage: .init(promptTokens: 3, completionTokens: 0)))
+            continuation.finish()
+        }
+        await bridge.shutdown()
+        _ = await runtime.unregister(modelId: "fixture-model")
+    }
+}
+#endif

@@ -424,6 +424,18 @@ extension ProviderLoop {
     }
     func releaseMTPStagingForTesting(_ id: UUID) { mtpStagingReservations.releasePreparingTarget(id) }
 
+    #if DEBUG
+    /// Test seam: a hold the regrow awaits at each `RegrowHoldPoint`; nil
+    /// removes it.
+    func setRegrowHoldForTesting(_ hold: (@Sendable (RegrowHoldPoint) async -> Void)?) {
+        regrowHoldForTesting = hold
+    }
+
+    /// Test seams: mark a model as one a regrow is unloading, and clear it.
+    func markRegrowPendingForTesting(_ modelId: String) { regrowPendingUnload.insert(modelId) }
+    func clearRegrowPendingForTesting(_ modelId: String) { regrowPendingUnload.remove(modelId) }
+    #endif
+
     /// Test seams: hold/release the re-slice gate directly, simulating an
     /// in-flight load's gated stretch — the race regression test parks a
     /// regrow behind it and asserts nothing mutates until release.
@@ -646,6 +658,16 @@ extension ProviderLoop {
 /// so its bytes count as staging (`MTPStagingReservations.extraBytes`).
 final class RegrowStagingTestTarget: Sendable {}
 let regrowStagingTestTarget = RegrowStagingTestTarget()
+
+#if DEBUG
+/// Where a regrow awaits its test hold (`setRegrowHoldForTesting`).
+enum RegrowHoldPoint: Equatable, Sendable {
+    /// After a victim's ceiling 0, before its idle witness.
+    case victimAtZero(String)
+    /// After a pass that missed a victim, before the one re-plan.
+    case replan
+}
+#endif
 
 #if DEBUG
 /// Answers in order; the last one repeats (`setNativeOwnersRetiredForTesting`).

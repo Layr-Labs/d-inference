@@ -244,6 +244,10 @@ extension EngineV2KVSizing {
         var shortfallBytes: Int?
     }
 
+    /// What new work gets, at every admission path, from a model a regrow is
+    /// unloading (retryable: 503).
+    static let regrowUnloadingRefusal = "model unloading to free memory"
+
     /// Plan a regrow of `survivors` against `fleetKVBudgetBytes`.
     /// `durableFleetKVBudgetBytes` is the same budget without its transient
     /// reservations (MTP staging, a native MiMo retirement); idle victims are

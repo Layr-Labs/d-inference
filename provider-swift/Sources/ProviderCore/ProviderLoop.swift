@@ -605,6 +605,15 @@ public actor ProviderLoop {
     internal var regrowIdleUnloadEnabled = false
     /// The last regrow's shortfall (`RegrowPlan.shortfallBytes`), for tests.
     internal var lastRegrowShortfallBytes: Int?
+    /// Idle survivors a regrow chose to unload: ceiling 0, their unload queued
+    /// outside the re-slice gate. Every admission path refuses them. Not
+    /// survivors of any later regrow; their weights still count in the fleet
+    /// budget until they leave `modelSlots`.
+    internal var regrowPendingUnload: Set<String> = []
+    #if DEBUG
+    /// Test seam: awaited at each `RegrowHoldPoint` (`setRegrowHoldForTesting`).
+    internal var regrowHoldForTesting: (@Sendable (RegrowHoldPoint) async -> Void)?
+    #endif
     internal var mtpUpgradeMonitorTask: Task<Void, Never>?
     internal var modelRevisionMonitorTask: Task<Void, Never>?
     internal var modelRevisionAttempt: (entry: CoordinatorMessage.DesiredModelEntry, task: Task<Void, Never>)?

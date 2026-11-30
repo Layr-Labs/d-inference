@@ -55,13 +55,49 @@ enum SSDPrefixCacheFactory {
     /// DELIBERATELY OUTSIDE the retired pre-v0.7.5 `darkbloom/kv` root, so
     /// this tier never shares a directory with that tier's leftovers.
     static let ssdRootDirectoryName = CacheStorage.rootDirectoryName
+    /// Testbed-only ephemeral KEK opt-in.
+    static let allowEphemeralEnvironmentKey = "DARKBLOOM_PREFIX_CACHE_ALLOW_EPHEMERAL"
     /// Testbed-only isolated root. Requires the explicit test opt-in; ordinary
     /// isolated tests use an in-memory KEK, while persistent tests opt in separately.
     static let testRootEnvironmentKey = "DARKBLOOM_PREFIX_CACHE_TEST_ROOT"
+    /// Testbed-only persistent key opt-in inside an accepted isolated root.
+    static let testPersistentKeyEnvironmentKey = "DARKBLOOM_PREFIX_CACHE_TEST_PERSISTENT_KEY"
+
+    static let testOnlyEnvironmentKeys: Set<String> = [
+        allowEphemeralEnvironmentKey,
+        testRootEnvironmentKey,
+        testPersistentKeyEnvironmentKey,
+    ]
+
+    /// Tests stand in for a release build (`false`) or a debug build (`true`).
+    @TaskLocal static var readsProcessTestEnvironmentForTesting: Bool?
+
+    /// Whether the default `ProcessInfo.processInfo.environment` fallback honors
+    /// test-only SSD cache overrides. Release builds strip them from ambient
+    /// process environments on production serving paths unless compiled with
+    /// `-DDARKBLOOM_ALLOW_PREFIX_CACHE_TEST_ENV` (benchmark/qualification
+    /// binaries); explicit in-process `environment:` dictionaries continue
+    /// working unchanged in all builds.
+    static var readsProcessTestEnvironmentInThisBuild: Bool {
+        if let readsProcessTestEnvironmentForTesting { return readsProcessTestEnvironmentForTesting }
+        #if DEBUG || DARKBLOOM_ALLOW_PREFIX_CACHE_TEST_ENV
+        return true
+        #else
+        return false
+        #endif
+    }
+
+    static func sanitizedProcessEnvironment(
+        _ environment: [String: String] = ProcessInfo.processInfo.environment,
+        readsTestEnvironment: Bool = SSDPrefixCacheFactory.readsProcessTestEnvironmentInThisBuild
+    ) -> [String: String] {
+        guard !readsTestEnvironment else { return environment }
+        return environment.filter { !testOnlyEnvironmentKeys.contains($0.key) }
+    }
 
     static func cacheDirectory(
         modelId: String,
-        environment: [String: String] = ProcessInfo.processInfo.environment
+        environment: [String: String] = SSDPrefixCacheFactory.sanitizedProcessEnvironment()
     ) -> URL {
         let modelKey = SHA256.hash(data: Data(modelId.utf8))
             .map { String(format: "%02x", $0) }.joined().prefix(12)
@@ -70,14 +106,14 @@ enum SSDPrefixCacheFactory {
     }
 
     static func cacheRootDirectory(
-        environment: [String: String] = ProcessInfo.processInfo.environment
+        environment: [String: String] = SSDPrefixCacheFactory.sanitizedProcessEnvironment()
     ) -> URL {
         if let root = isolatedTestRoot(environment: environment) { return root }
         return CacheStorage.root(for: CacheStorage.settings)
     }
 
     static func startWholeRootMaintenance(
-        environment: [String: String] = ProcessInfo.processInfo.environment,
+        environment: [String: String] = SSDPrefixCacheFactory.sanitizedProcessEnvironment(),
         intervalSeconds: Int = 60
     ) {
         guard isolatedTestRoot(environment: environment) != nil
@@ -101,7 +137,7 @@ enum SSDPrefixCacheFactory {
     }
 
     static func ephemeralAllowed(environment: [String: String]) -> Bool {
-        let raw = environment["DARKBLOOM_PREFIX_CACHE_ALLOW_EPHEMERAL"]?
+        let raw = environment[allowEphemeralEnvironmentKey]?
             .trimmingCharacters(in: .whitespaces).lowercased() ?? ""
         return raw == "1" || raw == "true" || raw == "yes" || raw == "on"
     }
@@ -132,7 +168,7 @@ enum SSDPrefixCacheFactory {
     /// for Secure Enclave access. This flag is not forwarded to LaunchAgents.
     static func forceEphemeralKey(environment: [String: String]) -> Bool {
         guard isolatedTestRoot(environment: environment) != nil else { return false }
-        return environment["DARKBLOOM_PREFIX_CACHE_TEST_PERSISTENT_KEY"] != "1"
+        return environment[testPersistentKeyEnvironmentKey] != "1"
     }
 
     /// Build the SSD tier for a supported model slot. Reusable ciphertext is
@@ -146,7 +182,7 @@ enum SSDPrefixCacheFactory {
         layerKinds: [CBv2LayerKind],
         prefixReuseCapability: CBv2PrefixReuseCapability,
         kvBudget: GlobalKVCacheBudget?,
-        environment: [String: String] = ProcessInfo.processInfo.environment,
+        environment: [String: String] = SSDPrefixCacheFactory.sanitizedProcessEnvironment(),
         persistentTestNamespace: SSDPersistentTestKeyNamespace? = nil,
         onConstructionFailure:
             (@Sendable (SSDPrefixCacheConstructionFailure) -> Void)? = nil

@@ -1,6 +1,6 @@
 # The local API: an OpenAI-compatible server on your Mac
 
-> Last updated: 2026-11-23
+> Last updated: 2026-11-30
 
 Your Mac's models as an OpenAI-compatible HTTP server for your own tools,
 served two ways: **Both**, the default (`darkbloom start`: beside the Darkbloom
@@ -198,16 +198,28 @@ See [inference and logprob admission](../architecture/inference.md).
 | Key file for tools | A tool that reads the key from a file instead of keeping a copy (OpenCode's `{file:}`, Hermes' `key_cmd`) uses the file holding exactly the key the discovery record names for that port: this Mac's own `local_token`, whatever serves here, a pair's API or its relay included (`cluster_local_token` only for a pair API an older build started). Both files hold only the key and are replaced atomically, never partly written. A start without `--opencode` / `--hermes` says in one line when a tool set up for Darkbloom reads another file than `local_token` (or points at another address), and changes nothing. See the [config writers](../architecture/tool-integrations.md) | `LocalEndpoint.keyFile(forPort:)`, `LocalEndpoint.tokenPath()`, `provider-swift/Sources/ProviderCore/Service/AtomicFile.swift` (`AtomicFile.write`) |
 | A pair's key | `~/.darkbloom/cluster_local_token`, the same on every Mac of a pair (the leading Mac sends it with each start). A pair's API (**Only me**, or **Both, me first**) takes it beside that Mac's own key: every other Mac's relay passes its requests on with it, in place of that Mac's own key | `LocalEndpoint.loadOrCreateClusterToken`, `LocalInferenceHTTPConfig.pairToken`, `ClusterLocalRelay.Keys` |
 | `--bind 0.0.0.0` | Advertised `base_url` uses `127.0.0.1`; other hosts use the machine's address, and `darkbloom local` prints its Bonjour URL on a `network:` line. [`darkbloom cluster local`](./two-mac-cluster.md#serving-locally-only) binds the cluster's API this way by default | `LocalEndpoint.Info.init`, `Local.networkURL` |
-| `--no-auth` | No token check; `api_key` is empty in the discovery record. The [local router](#when-this-mac-cant-take-a-request-the-local-router) then passes nothing on and never uses the account key | `LocalInferenceHTTPConfig.authToken == nil`; `LocalRouterConfig.localKeyRequired` |
+| `--no-auth` | Loopback-only (`127.0.0.1`, `::1`, or `localhost`); non-loopback `--bind` addresses are refused for standalone starts and new service installs (`LocalBindPolicy.validateBind`), while an already-installed `--local-endpoint` service keeps coordinator serving online and refuses only the local HTTP API (`ProviderLoop.startLocalEndpoint`). No token check; `api_key` is empty in the discovery record. Omits wildcard `Access-Control-Allow-Origin: *` and permissive `OPTIONS` CORS preflight headers, and rejects non-loopback `Host` / `:authority` (`invalid_host`), non-loopback `Origin`, and `Sec-Fetch-Site: cross-site` (`cross_origin_forbidden`) requests with `403` to block cross-origin browser abuse and DNS rebinding. The [local router](#when-this-mac-cant-take-a-request-the-local-router) passes nothing on and never uses the account key | `LocalBindPolicy`, `LocalInferenceHTTPConfig.authToken == nil`; `LocalAuthPolicy.noAuthRefusal`; `CORSResponder.allowWildcardCORS`; `LocalRouterConfig.localKeyRequired` |
 
 `LocalAuthResponder` (`provider-swift/Sources/ProviderCore/Server/LocalAuthResponder.swift`)
-is the outermost layer: `OPTIONS` preflights, `GET /health`, `GET /v1/health`
-and `GET /` pass without a token; everything else needs
-`Authorization: Bearer <token>` (on a pair's API, this Mac's own key or the
-pair's), compared in constant time; failures return
-`401` with an OpenAI-style error envelope and `Access-Control-Allow-Origin: *`
-so browser clients can read it. There is no rate limiting and no TLS: keep the
-default loopback bind, or put a reverse proxy in front before exposing it.
+is the outermost auth layer. With an API key configured (the default), `OPTIONS`
+preflights, `GET /health`, `GET /v1/health` and `GET /` pass without a token;
+everything else needs `Authorization: Bearer <token>` (on a pair's API, this
+Mac's own key or the pair's), compared in constant time; failures return `401`
+with an OpenAI-style error envelope and `Access-Control-Allow-Origin: *` so
+browser clients can read it, and LAN/tailnet `--bind` addresses remain
+supported. Under `--no-auth`, standalone starts and new service installs refuse
+non-loopback `--bind` addresses (an already-installed `--local-endpoint`
+service keeps coordinator serving online while `ProviderLoop.startLocalEndpoint`
+refuses only the local HTTP API and records the failure), `LocalAuthResponder`,
+`CORSResponder`, and `LocalDisconnectResponder` reject non-loopback `Host` /
+`:authority` headers, non-loopback `Origin` headers, and `Sec-Fetch-Site:
+cross-site` requests with `403`, and `CORSResponder` (along with local router,
+pair-gate, and drain refusals) omits `Access-Control-Allow-Origin: *` and
+permissive preflight headers. Raw internal error text logging via
+`DARKBLOOM_DEBUG_LOCAL_ERRORS=1` in `CORSResponder` is compiled only in `DEBUG`
+builds and never emitted by release binaries. There is no rate limiting and no
+TLS: keep the default loopback bind, or put a reverse proxy in front before
+exposing it.
 
 ## When this Mac can't take a request: the local router
 

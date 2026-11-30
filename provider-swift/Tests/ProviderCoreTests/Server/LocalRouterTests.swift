@@ -547,24 +547,34 @@ struct LocalRouterTests {
 
     // MARK: - Without a local key
 
-    /// `--no-auth`: anything that reaches the port is a client. With a saved account key, the router still serves this
-    /// Mac only and never dials the coordinator, so no page or process borrows the owner's other Macs or balance.
+    /// `--no-auth`: anything local that reaches the port is a client (cross-origin browser pages are refused with 403).
+    /// With a saved account key, the router still serves this Mac only and never dials the coordinator, so no local
+    /// process borrows the owner's other Macs or balance.
     @Test func withoutALocalKeyNothingIsPassedOnAndTheCoordinatorIsNeverDialled() async throws {
         let fixture = RouterFixture(route: .myMacsFirst, localKey: nil)
         try await fixture.app.test(.router) { client in
+            // A foreign browser Origin is rejected at the auth boundary before reaching the router.
+            try await client.execute(uri: "/v1/chat/completions", method: .post,
+                                     headers: [.contentType: "application/json", .origin: "https://example.invalid"],
+                                     body: ByteBuffer(string: RouterFixture.chat("here"))) { response in
+                #expect(response.status == .forbidden)
+                #expect(response.headers[.accessControlAllowOrigin] == nil)
+            }
             for (model, status) in [("absent", HTTPResponse.Status.notFound), ("busy", .tooManyRequests),
                                     ("draining", .serviceUnavailable), ("here", .ok)] {
-                // No Authorization at all, and a foreign Origin, as a web page sends it.
+                // No Authorization at all, from a local client on loopback.
                 try await client.execute(uri: "/v1/chat/completions", method: .post,
-                                         headers: [.contentType: "application/json", .origin: "https://example.invalid"],
+                                         headers: [.contentType: "application/json", .host: "127.0.0.1:8001"],
                                          body: ByteBuffer(string: RouterFixture.chat(model))) { response in
                     #expect(response.status == status, "\(model)")
                     #expect(response.headers[LocalRouterPolicy.servedByHeader] == "this-mac", "\(model)")
+                    #expect(response.headers[.accessControlAllowOrigin] == nil, "\(model)")
                 }
             }
             try await client.execute(uri: "/v1/models", method: .get) { response in
                 let list = try JSONDecoder().decode(LocalRouterModelList.self, from: Data(buffer: response.body))
                 #expect(list.data.allSatisfy { $0.ownedBy == "this-mac" })
+                #expect(response.headers[.accessControlAllowOrigin] == nil)
             }
         }
         #expect(fixture.factory.count == 0)

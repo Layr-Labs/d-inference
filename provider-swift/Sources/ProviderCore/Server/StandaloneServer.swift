@@ -63,6 +63,8 @@ public struct StandaloneServerConfig: Sendable {
     /// Bearer token required on every inference route (direct/local mode).
     /// nil = no auth (library default / explicit `--no-auth`).
     public let authToken: String?
+    /// True when local API-key authentication is active (false under `--no-auth`).
+    public var requiresAuth: Bool { LocalAuthPolicy.requiresAuth(token: authToken) }
     public let runtimeCapabilities: Set<ProviderRuntimeCapability>
     /// Box-wide concurrent-decode cap per v2 engine
     /// (`[backend] engine_v2_max_concurrent`), bounded by the resolved profile. Defaults to
@@ -566,6 +568,7 @@ public actor StandaloneServer {
     /// Start listening for HTTP connections. The server runs in a child task.
     public func start() throws {
         guard lifecycleState == .stopped else { return }
+        try LocalBindPolicy.validateBind(host: config.host, authRequired: config.requiresAuth)
         try reopenNativeMiMoLifecycleForStart()
 
         responseTracker.setAccepting(true)

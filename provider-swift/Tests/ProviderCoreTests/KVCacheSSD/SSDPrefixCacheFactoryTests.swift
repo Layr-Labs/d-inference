@@ -188,6 +188,56 @@ struct SSDPrefixCacheFactoryPathTests {
         #expect(material.key.bitCount == 256)
         #expect(!FileManager.default.fileExists(atPath: root.path))
     }
+
+    @Test("release builds strip test-only SSD cache keys from ambient ProcessInfo while explicit dictionaries still work")
+    func releaseSanitizesAmbientProcessEnvironmentButKeepsExplicitDictionaries() async throws {
+        let parent = try factoryParent("release-sanitize")
+        defer { try? FileManager.default.removeItem(at: parent) }
+        let root = parent.appendingPathComponent("kv3", isDirectory: true)
+        let ambient: [String: String] = [
+            SSDPrefixCacheFactory.allowEphemeralEnvironmentKey: "1",
+            SSDPrefixCacheFactory.testRootEnvironmentKey: root.path,
+            SSDPrefixCacheFactory.testPersistentKeyEnvironmentKey: "1",
+            SSDPrefixCachePolicy.ttlEnvironmentFlag: "600",
+            "DARKBLOOM_PREFIX_CACHE_DISK_GB": "32",
+        ]
+
+        // Simulated release build: ambient process environment cannot inject test-only keys.
+        let releaseEnv = SSDPrefixCacheFactory.sanitizedProcessEnvironment(
+            ambient, readsTestEnvironment: false)
+        #expect(releaseEnv[SSDPrefixCacheFactory.allowEphemeralEnvironmentKey] == nil)
+        #expect(releaseEnv[SSDPrefixCacheFactory.testRootEnvironmentKey] == nil)
+        #expect(releaseEnv[SSDPrefixCacheFactory.testPersistentKeyEnvironmentKey] == nil)
+        #expect(releaseEnv[SSDPrefixCachePolicy.ttlEnvironmentFlag] == "600")
+        #expect(releaseEnv["DARKBLOOM_PREFIX_CACHE_DISK_GB"] == "32")
+        #expect(!SSDPrefixCacheFactory.ephemeralAllowed(environment: releaseEnv))
+        #expect(SSDPrefixCacheFactory.isolatedTestRoot(environment: releaseEnv) == nil)
+        #expect(!SSDPrefixCacheFactory.forceEphemeralKey(environment: releaseEnv))
+
+        // Simulated debug build: ambient process environment retains test-only keys.
+        let debugEnv = SSDPrefixCacheFactory.sanitizedProcessEnvironment(
+            ambient, readsTestEnvironment: true)
+        #expect(debugEnv == ambient)
+
+        // Even inside a simulated release build, an explicit in-process dictionary
+        // (benchmark / deadline qualification harness) continues to work unchanged.
+        try await SSDPrefixCacheFactory.$readsProcessTestEnvironmentForTesting.withValue(false) {
+            #expect(SSDPrefixCacheFactory.sanitizedProcessEnvironment(ambient) == releaseEnv)
+            #expect(SSDPrefixCacheFactory.ephemeralAllowed(environment: ambient))
+            #expect(SSDPrefixCacheFactory.isolatedTestRoot(environment: ambient)?.path == root.standardizedFileURL.path)
+            #expect(SSDPrefixCacheFactory.cacheRootDirectory(environment: ambient).path == root.standardizedFileURL.path)
+            #expect(!SSDPrefixCacheFactory.forceEphemeralKey(environment: ambient))
+
+            let ephemeralExplicit = [
+                SSDPrefixCacheFactory.allowEphemeralEnvironmentKey: "1",
+                SSDPrefixCacheFactory.testRootEnvironmentKey: root.path,
+            ]
+            #expect(SSDPrefixCacheFactory.forceEphemeralKey(environment: ephemeralExplicit))
+            let material = try await SSDPrefixCacheFactory.loadKeyMaterial(environment: ephemeralExplicit)
+            #expect(material.ephemeral)
+            #expect(material.key.bitCount == 256)
+        }
+    }
 }
 
 @Suite("SSD prefix cache factory: refusals")

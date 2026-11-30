@@ -32,6 +32,14 @@ enum SavedChoiceService {
         // The network job's arguments name no port: the one given for it is never used.
         let port = saved == .network ? job.port ?? LocalAPIPort.firstTried : try thisMacPort(configPath)
         let bind = config?.local?.bind ?? job.bind ?? LocalSettings.defaultBind
+        // Refuse writing a new `--no-auth` non-loopback job (Only me, a mode
+        // switch into Both, or a changed non-loopback bind). An already-installed
+        // Both plist stays restartable across updates so coordinator serving
+        // stays online while `ProviderLoop.startLocalEndpoint` refuses only the
+        // local HTTP API.
+        if saved != .network, job.noAuth, saved == .local || saved != job.mode || bind != job.bind {
+            try LocalBindPolicy.validateBind(host: bind, authRequired: false)
+        }
         let coordinator = config?.coordinator.url ?? BuildEnvironment.current.coordinatorWebSocketURL
         let rewritten = try LaunchAgent.rewriteInstalledJob(serving: saved, port: port, bind: bind,
                                                             coordinatorURL: coordinator, at: plist)

@@ -261,57 +261,97 @@ struct OnlyMeServiceTests {
 
     /// The job `launchOnlyMeService` installs (`installOnlyMeJob`, through `LaunchAgent.installLocalAndStart` into a
     /// temporary home, launchctl answered here): this Mac's one port as the start resolved it, its address, its key
-    /// setting and the models.
+    /// setting and the models. Installing a new Only me job with `--no-auth` on a non-loopback address is refused.
     @Test("Only me's job as installed: a fresh Mac's first port, an updated Mac's 8000, its address, --no-auth, the models")
     func onlyMeJobAsInstalled() throws {
         for (installed, port) in [(UInt16?.none, Self.first), (UInt16?(8000), UInt16(8000))] {
-            let config = try TempConfig(Self.plain)
-            defer { config.remove() }
-            let serving = try ScriptedTerminal().resolve(
-                try config.start(["--local", "--bind", "100.64.0.5", "--no-auth"]),
-                installedPort: installed)
-            let home = FileManager.default.temporaryDirectory.appendingPathComponent("only-me-home-\(UUID().uuidString)")
-            defer { try? FileManager.default.removeItem(at: home) }
-            let job = try LaunchctlControl.$homeDirectoryForTesting.withValue(home) {
-                try LaunchctlControl.$runnerForTesting.withValue({ arguments in
-                    // Not loaded yet; enable, bootstrap and kickstart succeed.
-                    LaunchctlControl.Output(status: arguments.first == "print" ? 1 : 0, stdout: "", stderr: "")
-                }) {
-                    try Start.installOnlyMeJob(models: ["fixture/a", "fixture/b"], configPath: config.path,
-                                               serving: serving)
-                    return LaunchAgent.installedServingJob()
+            for (flags, expectedBind, expectedNoAuth) in [
+                (["--local", "--bind", "127.0.0.2", "--no-auth"], "127.0.0.2", true),
+                (["--local", "--bind", "100.64.0.5"], "100.64.0.5", false),
+            ] {
+                let config = try TempConfig(Self.plain)
+                defer { config.remove() }
+                let serving = try ScriptedTerminal().resolve(try config.start(flags), installedPort: installed)
+                let home = FileManager.default.temporaryDirectory.appendingPathComponent("only-me-home-\(UUID().uuidString)")
+                defer { try? FileManager.default.removeItem(at: home) }
+                let job = try LaunchctlControl.$homeDirectoryForTesting.withValue(home) {
+                    try LaunchctlControl.$runnerForTesting.withValue({ arguments in
+                        // Not loaded yet; enable, bootstrap and kickstart succeed.
+                        LaunchctlControl.Output(status: arguments.first == "print" ? 1 : 0, stdout: "", stderr: "")
+                    }) {
+                        try Start.installOnlyMeJob(models: ["fixture/a", "fixture/b"], configPath: config.path,
+                                                   serving: serving)
+                        return LaunchAgent.installedServingJob()
+                    }
                 }
+                let which = installed == nil ? "a fresh Mac" : "an updated Mac"
+                #expect(job?.mode == .local && job?.port == port, "\(which): \(String(describing: job))")
+                #expect(job?.bind == expectedBind && job?.noAuth == expectedNoAuth, "\(which)")
+                #expect(job?.models == ["fixture/a", "fixture/b"], "\(which)")
+                #expect(job?.configPath == config.path.standardizedFileURL.path, "\(which)")
             }
-            let which = installed == nil ? "a fresh Mac" : "an updated Mac"
-            #expect(job?.mode == .local && job?.port == port, "\(which): \(String(describing: job))")
-            #expect(job?.bind == "100.64.0.5" && job?.noAuth == true, "\(which)")
-            #expect(job?.models == ["fixture/a", "fixture/b"], "\(which)")
-            #expect(job?.configPath == config.path.standardizedFileURL.path, "\(which)")
+        }
+        let config = try TempConfig(Self.plain)
+        defer { config.remove() }
+        let refused = try ScriptedTerminal().resolve(try config.start(["--local", "--bind", "100.64.0.5", "--no-auth"]))
+        #expect(throws: LocalBindPolicy.NoAuthBindRefusal(bind: "100.64.0.5")) {
+            try Start.installOnlyMeJob(models: ["fixture/a"], configPath: config.path, serving: refused)
         }
     }
 
-    /// A rewrite keeps how the job serves its local API: its own address (a tailnet or LAN `--bind`, with none in
-    /// `[local]`) and `--no-auth`, from Only me to Both, me first and back.
+    /// A rewrite keeps how the job serves its local API: its own address (a loopback `--no-auth` bind, or a tailnet or
+    /// LAN authenticated `--bind`, with none in `[local]`) and `--no-auth`, from Only me to Both, me first and back.
+    /// Rewriting into a non-loopback `--no-auth` job is refused, while keeping an already-installed Both plist aligned
+    /// across updates so coordinator serving stays online.
     @Test("restart's rewrite keeps the job's own address and --no-auth, to Both, me first and to Only me")
     func rewriteKeepsAddressAndNoAuth() throws {
         let binary = "/Applications/Darkbloom.app/Contents/MacOS/darkbloom"
-        let onlyMe = [binary, "start", "--foreground", "--local", "--port", "8003", "--bind", "100.64.0.5", "--no-auth",
-                      "--model", "fixture/model"]
-        let both = Self.job(.network) + ["--local-endpoint", "--port", "8003", "--bind", "100.64.0.5", "--no-auth"]
-        for (saved, installed, rewritten) in [(LocalSettings.Mode.both, onlyMe, both), (.local, both, onlyMe)] {
-            // Only me's job names no coordinator: a rewrite to Both, me first takes the config's.
+        for (bind, noAuth) in [("127.0.0.2", true), ("100.64.0.5", false)] {
+            let noAuthFlags = noAuth ? ["--no-auth"] : []
+            let onlyMe = [binary, "start", "--foreground", "--local", "--port", "8003", "--bind", bind]
+                + noAuthFlags + ["--model", "fixture/model"]
+            let both = Self.job(.network) + ["--local-endpoint", "--port", "8003", "--bind", bind] + noAuthFlags
+            for (saved, installed, rewritten) in [(LocalSettings.Mode.both, onlyMe, both), (.local, both, onlyMe)] {
+                // Only me's job names no coordinator: a rewrite to Both, me first takes the config's.
+                let config = try TempConfig(Self.plain + "\n[coordinator]\nurl = \"wss://coordinator.invalid/ws/provider\"\n"
+                    + "\n[local]\nmode = \"\(saved.rawValue)\"\nport = 8003\n")
+                defer { config.remove() }
+                let job = try JobPlist(installed)
+                defer { job.remove() }
+                let aligned = try SavedChoiceService.align(configPath: config.path.path, plist: job.path,
+                                                           thisMacPort: { _ in 8003 })
+                #expect(aligned.mode == saved && aligned.line != nil, "\(saved)")
+                let served = LaunchAgent.installedServingJob(at: job.path)
+                #expect(served?.bind == bind, "\(saved): the job's own address")
+                #expect(served?.noAuth == noAuth, "\(saved): --no-auth")
+                #expect(job.arguments == rewritten, "\(saved)")
+            }
+        }
+        // An existing Both plist with `--no-auth` on a non-loopback address stays restartable (coordinator stays up);
+        // switching it to Only me (or switching Only me to Both) with that address is refused.
+        let legacyBoth = Self.job(.network) + ["--local-endpoint", "--port", "8003", "--bind", "100.64.0.5", "--no-auth"]
+        let legacyOnlyMe = [binary, "start", "--foreground", "--local", "--port", "8003", "--bind", "100.64.0.5",
+                            "--no-auth", "--model", "fixture/model"]
+        do {
+            let config = try TempConfig(Self.plain + "\n[coordinator]\nurl = \"wss://coordinator.invalid/ws/provider\"\n"
+                + "\n[local]\nmode = \"both\"\nport = 8003\n")
+            defer { config.remove() }
+            let job = try JobPlist(legacyBoth)
+            defer { job.remove() }
+            let aligned = try SavedChoiceService.align(configPath: config.path.path, plist: job.path,
+                                                       thisMacPort: { _ in 8003 })
+            #expect(aligned == SavedChoiceService.Alignment(mode: .both, line: nil))
+        }
+        for (saved, installed) in [(LocalSettings.Mode.local, legacyBoth), (.both, legacyOnlyMe)] {
             let config = try TempConfig(Self.plain + "\n[coordinator]\nurl = \"wss://coordinator.invalid/ws/provider\"\n"
                 + "\n[local]\nmode = \"\(saved.rawValue)\"\nport = 8003\n")
             defer { config.remove() }
             let job = try JobPlist(installed)
             defer { job.remove() }
-            let aligned = try SavedChoiceService.align(configPath: config.path.path, plist: job.path,
-                                                       thisMacPort: { _ in 8003 })
-            #expect(aligned.mode == saved && aligned.line != nil, "\(saved)")
-            let served = LaunchAgent.installedServingJob(at: job.path)
-            #expect(served?.bind == "100.64.0.5", "\(saved): the job's own address")
-            #expect(served?.noAuth == true, "\(saved): --no-auth")
-            #expect(job.arguments == rewritten, "\(saved)")
+            #expect(throws: LocalBindPolicy.NoAuthBindRefusal(bind: "100.64.0.5")) {
+                _ = try SavedChoiceService.align(configPath: config.path.path, plist: job.path,
+                                                 thisMacPort: { _ in 8003 })
+            }
         }
     }
 

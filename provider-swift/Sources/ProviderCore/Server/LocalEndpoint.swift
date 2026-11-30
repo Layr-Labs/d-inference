@@ -10,10 +10,11 @@ import Foundation
 /// `DARKBLOOM_LOCAL_DIR` in tests), both written `0600`:
 ///
 ///   * `local_token`  — the bearer token the local server requires. Persisted
-///     so existing clients keep working across restarts. A loopback server
-///     with no auth is reachable by any local process and, because the server
-///     sends `Access-Control-Allow-Origin: *`, by a hostile web page too — so
-///     the token is the security boundary, not the loopback bind.
+///     so existing clients keep working across restarts. Without it (`--no-auth`),
+///     any local process can call the loopback endpoint; the server refuses
+///     non-loopback binds, omits wildcard CORS, and enforces loopback
+///     `Host`/`Origin` and `Sec-Fetch-Site` checks, so the token remains the
+///     primary boundary for multi-process and LAN/tailnet access.
 ///   * `local.json`   — discovery metadata (`base_url` + `api_key`) a client
 ///     reads to find and authenticate to the local server.
 public enum LocalEndpoint {

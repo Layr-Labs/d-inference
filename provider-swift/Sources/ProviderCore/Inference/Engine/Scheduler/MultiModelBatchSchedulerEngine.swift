@@ -518,6 +518,18 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         let visionGate = acquired.visionGate
         let modelId = request.model
         try await checkFirstContentDeadline(releasing: releaseBox)
+        // Inkling 2's engine output cap (`InklingMaxTokensCap`): none unless
+        // this Mac's key sets one (nothing here runs without it). With it, an
+        // Inkling 2 request that is not a pair's asks the engine for at most
+        // C tokens on the text and media paths, so its KV prepay is its prompt
+        // plus C; the profile records that it applied. Nothing above reads
+        // max_tokens (the deadline check reads only the clock).
+        if InklingMaxTokensCap.current != nil,
+           let cap = InklingMaxTokensCap.apply(
+               to: &request, modelType: modelType,
+               servesPair: await engineV2Bridge?.servesDistributedPair != false) {
+            profile?.set(.maxTokensCap, cap)
+        }
 
         let requestCacheScope = diffusionContainer != nil && cacheScope.isEmpty
             ? (nativeLocalCacheScope ?? cacheScope) : cacheScope
@@ -1280,9 +1292,28 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
             modelType: modelType, modelID: request.model, setting: exitThinkingSetting) { exitThinking = nil }
         if exitThinking != nil, await engineV2Bridge?.servesDistributedPair != false { exitThinking = nil }
         if nativeReasoningBudget != nil { exitThinking = nil }
+        // Inkling 2's thought budget (`InklingThoughtBudget`): none unless this
+        // Mac's key sets one. It ends a thought through the same exit, so it
+        // builds that exit when the loop exit's own list leaves it out; a loop
+        // still takes the exit only where that list allows it (`loopExits`).
+        let loopExits = exitThinking != nil
+        var thoughtBudget: Int?
+        // Nothing here runs without the key, so an unset key leaves the request as before.
+        if InklingThoughtBudget.current != nil, nativeReasoningBudget == nil {
+            thoughtBudget = InklingThoughtBudget.resolve(
+                modelType: modelType, requested: templateControls.reasoningBudgetTokens,
+                logprobs: engineV2Logprobs != nil,
+                servesPair: await engineV2Bridge?.servesDistributedPair != false)
+        }
+        if exitThinking == nil, thoughtBudget != nil {
+            exitThinking = GenerationLoopExitThinkingPolicy.resolve(
+                modelType: modelType, tokenizer: tokenizer.inner, promptTokens: promptTokens,
+                logprobs: engineV2Logprobs != nil, declaresTools: prepared.tools?.isEmpty == false,
+                setting: .modelTypes([modelType?.lowercased() ?? ""]), finalExit: gptossFinalExit)
+        }
         let loopGuard = GenerationLoopGuardPolicy.resolve(
             modelType: modelType, request: request, prepared: prepared, tokenConstraint: tokenConstraint,
-            exitThinking: exitThinking)
+            exitThinking: exitThinking, loopExits: loopExits, thoughtBudget: thoughtBudget)
         let stopStringScope = (answerPrefill == nil ? nil : Inkling2AnswerPrefill.stopStringScope)
             ?? Inkling2PromptContract.stopStringScope(modelType: modelType, prepared: prepared)
             ?? ReasoningStopScope.scope(

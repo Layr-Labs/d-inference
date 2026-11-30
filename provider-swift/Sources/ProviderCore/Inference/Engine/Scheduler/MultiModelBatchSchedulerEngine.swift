@@ -518,6 +518,18 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         let visionGate = acquired.visionGate
         let modelId = request.model
         try await checkFirstContentDeadline(releasing: releaseBox)
+        // Inkling 2's engine output cap (`InklingMaxTokensCap`): none unless
+        // this Mac's key sets one (nothing here runs without it). With it, an
+        // Inkling 2 request that is not a pair's asks the engine for at most
+        // C tokens on the text and media paths, so its KV prepay is its prompt
+        // plus C; the profile records that it applied. Nothing above reads
+        // max_tokens (the deadline check reads only the clock).
+        if InklingMaxTokensCap.current != nil,
+           let cap = InklingMaxTokensCap.apply(
+               to: &request, modelType: modelType,
+               servesPair: await engineV2Bridge?.servesDistributedPair != false) {
+            profile?.set(.maxTokensCap, cap)
+        }
 
         let requestCacheScope = diffusionContainer != nil && cacheScope.isEmpty
             ? (nativeLocalCacheScope ?? cacheScope) : cacheScope

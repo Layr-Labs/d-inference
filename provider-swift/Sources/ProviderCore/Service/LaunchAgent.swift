@@ -524,6 +524,9 @@ public enum LaunchAgent: Sendable {
     /// `DARKBLOOM_INKLING_THOUGHT_BUDGET`: off unless set; a positive number of
     /// tokens is the most an Inkling 2 row may think before the provider ends
     /// the thought and the model answers (`InklingThoughtBudget`).
+    /// `DARKBLOOM_INKLING_MAX_TOKENS_CAP`: off unless set; a positive number
+    /// of tokens is the most an Inkling 2 row's engine request asks for, so a
+    /// longer row ends there as `length` (`InklingMaxTokensCap`).
     /// `DARKBLOOM_GPTOSS_FORCED_TOOLS`: GPT-OSS forced tool calls are on by
     /// default; an off word (`off`, `false`, `0`, `none`, `no`, `disabled`)
     /// refuses them and stops advertising them.
@@ -684,6 +687,7 @@ public enum LaunchAgent: Sendable {
         Inkling2OutputChannels.undeclaredCallTextEnvironmentKey,
         Inkling2AnswerPrefill.environmentKey,
         InklingThoughtBudget.environmentKey,
+        InklingMaxTokensCap.environmentKey,
         GrammarOnlyToolParsing.environmentKey,
         GPTOSSForcedToolCalls.environmentKey,
         GPTOSSAutoToolGrammar.environmentKey,

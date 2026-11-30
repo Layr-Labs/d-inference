@@ -55,6 +55,32 @@ struct InklingThoughtBudgetTests {
         #expect(InklingThoughtBudget.macBudget(environment: [key: " 512 "]) == 512)
     }
 
+    /// The startup line: none with the key unset, so a Mac without it logs
+    /// nothing new; the budget when set; 'invalid, ignored' otherwise.
+    @Test func theStartupLineIsOnlyForASetKey() {
+        let key = InklingThoughtBudget.environmentKey
+        #expect(InklingThoughtBudget.startupLine(environment: [:]) == nil)
+        #expect(InklingThoughtBudget.startupLine(environment: ["DARKBLOOM_INKLING_MAX_TOKENS_CAP": "512"]) == nil)
+        #expect(
+            InklingThoughtBudget.startupLine(environment: [key: "16384"]) == "DARKBLOOM_INKLING_THOUGHT_BUDGET=16384")
+        #expect(InklingThoughtBudget.startupLine(environment: [key: " 512 "]) == "DARKBLOOM_INKLING_THOUGHT_BUDGET=512")
+        for raw in ["", "0", "off", "-5", "16k"] {
+            #expect(
+                InklingThoughtBudget.startupLine(environment: [key: raw])
+                    == "DARKBLOOM_INKLING_THOUGHT_BUDGET: invalid, ignored", "\(raw)")
+        }
+        // What `darkbloom start` logs and echoes (`InklingStartupNotices`): info when set, a warning when ignored.
+        let none = InklingStartupNotices.messages(environment: [:])
+        #expect(none.isEmpty)
+        let applied = [InklingStartupNotices.Notice(warning: false, text: "DARKBLOOM_INKLING_THOUGHT_BUDGET=256")]
+        let given = InklingStartupNotices.messages(environment: [key: "256"])
+        #expect(given == applied)
+        let ignored = [InklingStartupNotices.Notice(
+            warning: true, text: "DARKBLOOM_INKLING_THOUGHT_BUDGET: invalid, ignored")]
+        let off = InklingStartupNotices.messages(environment: [key: "off"])
+        #expect(off == ignored)
+    }
+
     @Test func theRequestMayOnlyLowerTheMacBudget() {
         func budget(_ type: String? = "inkling2_loop", requested: Int?, logprobs: Bool = false, pair: Bool = false,
                     mac: Int?) -> Int? {

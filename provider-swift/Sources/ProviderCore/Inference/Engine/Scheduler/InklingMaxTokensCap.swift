@@ -35,6 +35,15 @@ enum InklingMaxTokensCap {
         return value
     }
 
+    /// The line this Mac logs at startup for the key, or nil when the key is
+    /// unset, so a Mac without it logs nothing new: the cap it sets, or that a
+    /// value that is not a positive whole number is ignored.
+    static func startupLine(environment: [String: String]) -> String? {
+        guard environment[environmentKey] != nil else { return nil }
+        guard let value = macCap(environment: environment) else { return "\(environmentKey): invalid, ignored" }
+        return "\(environmentKey)=\(value)"
+    }
+
     /// The engine request's lowered `max_tokens`, or nil to leave it as it
     /// is: not Inkling 2, a pair's request, no cap on this Mac, or a request
     /// that already asks for at most the cap.

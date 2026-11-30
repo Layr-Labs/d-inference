@@ -44,6 +44,34 @@ struct InklingMaxTokensCapTests {
         #expect(InklingMaxTokensCap.macCap(environment: [key: " 16384 "]) == 16_384)
     }
 
+    /// The startup line: none with the key unset, so a Mac without it logs
+    /// nothing new; the cap when set; 'invalid, ignored' otherwise.
+    @Test func theStartupLineIsOnlyForASetKey() {
+        let key = InklingMaxTokensCap.environmentKey
+        #expect(InklingMaxTokensCap.startupLine(environment: [:]) == nil)
+        #expect(InklingMaxTokensCap.startupLine(environment: ["DARKBLOOM_INKLING_THOUGHT_BUDGET": "256"]) == nil)
+        #expect(
+            InklingMaxTokensCap.startupLine(environment: [key: "32768"]) == "DARKBLOOM_INKLING_MAX_TOKENS_CAP=32768")
+        #expect(InklingMaxTokensCap.startupLine(environment: [key: " 512 "]) == "DARKBLOOM_INKLING_MAX_TOKENS_CAP=512")
+        for raw in ["", "0", "off", "-5", "32k"] {
+            #expect(
+                InklingMaxTokensCap.startupLine(environment: [key: raw])
+                    == "DARKBLOOM_INKLING_MAX_TOKENS_CAP: invalid, ignored", "\(raw)")
+        }
+        // What `darkbloom start` logs and echoes (`InklingStartupNotices`): both keys in order, and an ignored
+        // value by the key's name only, never the raw value.
+        let budget = InklingThoughtBudget.environmentKey
+        let both = InklingStartupNotices.messages(environment: [key: "32768", budget: "16384"]).map { $0.text }
+        let order = ["DARKBLOOM_INKLING_THOUGHT_BUDGET=16384", "DARKBLOOM_INKLING_MAX_TOKENS_CAP=32768"]
+        #expect(both == order)
+        let ignored = InklingStartupNotices.messages(environment: [key: "raw-value-9"])
+        let want = [InklingStartupNotices.Notice(
+            warning: true, text: "DARKBLOOM_INKLING_MAX_TOKENS_CAP: invalid, ignored")]
+        #expect(ignored == want)
+        let leaked = ignored.filter { $0.text.contains("raw-value-9") }
+        #expect(leaked.isEmpty)
+    }
+
     @Test func theCapLowersOnlyARequestAboveIt() {
         func clamped(_ requested: Int?) -> Int? {
             InklingMaxTokensCap.clamped(modelType: Self.type, requested: requested, servesPair: false, cap: 16_384)

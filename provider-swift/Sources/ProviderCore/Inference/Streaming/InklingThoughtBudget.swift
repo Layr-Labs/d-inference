@@ -41,6 +41,15 @@ enum InklingThoughtBudget {
         return value
     }
 
+    /// The line this Mac logs at startup for the key, or nil when the key is
+    /// unset, so a Mac without it logs nothing new: the budget it sets, or that
+    /// a value that is not a positive whole number is ignored.
+    static func startupLine(environment: [String: String]) -> String? {
+        guard environment[environmentKey] != nil else { return nil }
+        guard let value = macBudget(environment: environment) else { return "\(environmentKey): invalid, ignored" }
+        return "\(environmentKey)=\(value)"
+    }
+
     /// The budget for one request, or nil when it gets none: not Inkling 2,
     /// no budget on this Mac, a logprobs request, or a pair's request.
     /// `requested` is the request's own `reasoning.max_tokens`

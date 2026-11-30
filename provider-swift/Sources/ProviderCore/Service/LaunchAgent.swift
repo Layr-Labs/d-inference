@@ -521,6 +521,9 @@ public enum LaunchAgent: Sendable {
     /// the coordinator's `answer_prefill` hint for an Inkling 2 request that
     /// turns thinking off with no tools in its prompt (an on word answers at
     /// once, an off word never does; unset follows the hint).
+    /// `DARKBLOOM_INKLING_THOUGHT_BUDGET`: off unless set; a positive number of
+    /// tokens is the most an Inkling 2 row may think before the provider ends
+    /// the thought and the model answers (`InklingThoughtBudget`).
     /// `DARKBLOOM_GPTOSS_FORCED_TOOLS`: GPT-OSS forced tool calls are on by
     /// default; an off word (`off`, `false`, `0`, `none`, `no`, `disabled`)
     /// refuses them and stops advertising them.
@@ -680,6 +683,7 @@ public enum LaunchAgent: Sendable {
         GLM5ToolSuffix.environmentKey,
         Inkling2OutputChannels.undeclaredCallTextEnvironmentKey,
         Inkling2AnswerPrefill.environmentKey,
+        InklingThoughtBudget.environmentKey,
         GrammarOnlyToolParsing.environmentKey,
         GPTOSSForcedToolCalls.environmentKey,
         GPTOSSAutoToolGrammar.environmentKey,

@@ -8,9 +8,80 @@ or console deployment, feature activation, model promotion or hardware
 qualification. Sections marked historical retain the original candidate's
 qualification, opt-in and deployment limits rather than claiming activation.
 
-## v0.10.19 — candidate (unpublished)
+## v0.10.20 — candidate (unpublished)
 
-Prepared on 2026-11-25; tagging and publication are separate steps.
+Prepared on 2026-11-30; tagging and publication are separate steps.
+
+### Upgrade and rollout notes
+
+- A long-running request no longer drops the provider's connection to Darkbloom, and Inkling 2 tool calls that use
+  `arguments` (the OpenAI key) instead of `args` are read as tool calls. Inkling 2 Mini can answer thinking-off requests
+  without tools, images or logprobs at once when the coordinator asks; no coordinator asks yet, so these requests behave as in 0.10.19.
+- Inkling 2 Mini can now draft ahead (speculative decoding) on requests that set `logit_bias`, and a batch of
+  Inkling 2 Mini requests picks its drafting depth from all its rows together, instead of drafting only as deep as
+  its shallowest row.
+- After a model unloads, the models that stay no longer drop below the memory they need to serve a request when the
+  budget allows. A new `[backend] regrow_idle_unload` setting, off by default, lets the provider unload an idle model
+  instead when memory runs short. A model left with too little memory to serve a request now advertises no capacity
+  and turns new requests away with a retryable answer.
+- **Pairs:** both Macs of a pair must run the same version, and a pair on 0.10.19 updates itself. `darkbloom update --rollback` puts back 0.10.19. If you roll one Mac of a pair back to an earlier version and then forward again, `darkbloom cluster` may report that the saved pair approval differs. If it does, approve the pair again.
+- **Turning a change off** (set before `darkbloom start`, then restart): `DARKBLOOM_MTP_LOGIT_BIAS_ROWS=0` (Inkling 2 Mini requests that set `logit_bias` don't draft ahead), `DARKBLOOM_CBV2_MTP_BATCH_DEPTH=0` (a batch drafts only as deep as its shallowest row, as in 0.10.19), `DARKBLOOM_INKLING_THINKING_OFF_ANSWER_PREFILL=0` (Inkling 2 Mini never answers thinking-off requests at once on this Mac, whatever the coordinator asks).
+
+### A long-running request no longer drops the provider's connection to Darkbloom
+
+- While the provider handled one incoming message, it read nothing else from its connection to Darkbloom. When handling
+  took longer than 6 seconds, for example a large image request on a busy Mac, the provider saw no answer to its own
+  keep-alive pings, decided the connection was dead and reconnected, cancelling every request in flight on it.
+- The provider now keeps reading its connection while it handles a message, and waits 20 seconds without any sign of
+  life before it declares the connection dead (6 seconds before). A coordinator node that disappears is still found in
+  about 20 seconds.
+- When the provider does drop a connection it judged dead, it first tells Darkbloom why with a close code (4001; 4002
+  after the Mac slept), so these drops can be told apart from network failures.
+- Because the provider now keeps reading, it also limits what it has read but not yet handled: more than 768 MiB, more
+  than 4,096 messages, or a message waiting more than 20 seconds ends the connection with close code 4003 instead of
+  letting messages pile up behind a stuck task. No message is dropped; Darkbloom settles the requests of that
+  connection.
+
+### Inkling 2 tool calls in the OpenAI shape no longer fail
+
+- An Inkling 2 tool call whose call frame used `arguments`, the OpenAI key, instead of the template's `args` was refused
+  with a server error, so the answer broke off after its reasoning had already streamed. The provider now reads it as
+  the tool call.
+- A call frame that still does not parse is reported as the model's own tool-call error (422, `tool_noncompliance`)
+  rather than a server error, so it no longer counts against the Mac that served it. A log line names which check the
+  frame failed.
+
+### Inkling 2 Mini drafts on more requests and in busy batches
+
+- On Inkling 2 Mini, a request that sent a `logit_bias` never drafted. It decoded at plain-step speed for its
+  whole life. Such a request now drafts like any other. Every token is checked against the model with the request's bias applied, so the
+  output is the same as before. `DARKBLOOM_MTP_LOGIT_BIAS_ROWS=0` turns this off.
+- When several Inkling requests share a Mac, one request with poor draft acceptance no longer stops the others
+  from drafting, and a request that stopped drafting tries again later. Under the default exact MTP
+  acceptance, output is unchanged. Under an operator-set typical acceptance, a different draft depth can
+  change which drafts are kept, within typical acceptance's contract. Other models keep their draft cadence.
+  `DARKBLOOM_CBV2_MTP_BATCH_DEPTH=0` restores the previous behaviour.
+- `darkbloom benchmark --runtime-concurrency` takes `--runtime-temperature`, `--runtime-top-p` and
+  `--runtime-bias-rows`, so a run can measure sampled rows and rows that send a `logit_bias`.
+
+### Inkling 2 Mini thinking off answering at once (coordinator-controlled)
+
+- The coordinator can ask an Inkling 2 Mini request that turns thinking off, with no tools in its prompt (none declared, or `tool_choice` `none`), to answer at once with the new `inference_request` key `answer_prefill`. Its prompt then ends with an open answer message (`<|message_model|><|content_text|>`), so the model writes its answer from the first token and the reply streams as content at once, instead of after a withheld thought. The two tokens are where the next turn renders this reply, so prefix reuse is unchanged. The request's profile reports `answer_prefill_applied`.
+- The provider applies its own eligibility (no images, no `logprobs`), and the new switch `DARKBLOOM_INKLING_THINKING_OFF_ANSWER_PREFILL` overrides the coordinator on this Mac: an on word answers at once for every eligible request, the local API included; an off word never does. Unset, a request without the key (the local API, an older coordinator) is unchanged: thinking off renders effort 0, at which the model may still think, and that thought is withheld.
+
+### Inkling 2 thought budget and max-tokens cap
+
+- Add `DARKBLOOM_INKLING_THOUGHT_BUDGET`, off by default. A positive number of tokens caps how long an Inkling 2 row may think: at the budget the provider ends the thought through the loop guard's existing exit, and the model writes its answer, capped at 8,192 tokens. A request's `reasoning.max_tokens` may only lower the budget. A budget stop is recorded as the `engine_v2_thought_budget` operation.
+- Add `DARKBLOOM_INKLING_MAX_TOKENS_CAP`, off by default. A positive number of tokens, C, lowers an Inkling 2 request's engine `max_tokens` to C when the request asks for more or names none, so a long request reserves less KV and more requests fit beside the rows already running. A reply that would run past C ends there with `finish_reason` `length`; set C to at least the thought budget plus 8,192 and a margin.
+- `darkbloom start` logs one line for each of the two keys that is set: the number, or a warning that the value is ignored. With neither key set, behaviour is unchanged. The LaunchAgent forwards both keys.
+
+### KV regrow no longer shrinks surviving models below min(floor, previous grant) when the budget allows
+
+After a model unloads, the models that stay no longer drop below the KV grant they need to serve a request when one model's floor is unknown or the floors together exceed the budget. The regrow keeps the existing split where it already holds every known floor. Otherwise each model keeps at least the smaller of its floor and its previous grant when those minimums fit the budget; when they don't, the existing split stands and the shortfall is logged. A new `[backend] regrow_idle_unload` key (default `false`) makes a regrow first unload the least recently used idle model while the survivors' minimums exceed the durable budget. An EngineV2 model whose grant falls below the minimum load KV size now advertises no request capacity and refuses new requests with a retryable capacity answer.
+
+## v0.10.19
+
+Published 2026-11-25 ([release](https://github.com/Layr-Labs/d-inference/releases/tag/v0.10.19)).
 
 ### Upgrade and rollout notes
 

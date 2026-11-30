@@ -1,5 +1,0 @@
-### Inkling 2 thought budget and max-tokens cap
-
-- Add `DARKBLOOM_INKLING_THOUGHT_BUDGET`, off by default. A positive number of tokens caps how long an Inkling 2 row may think: at the budget the provider ends the thought through the loop guard's existing exit, and the model writes its answer, capped at 8,192 tokens. A request's `reasoning.max_tokens` may only lower the budget. A budget stop is recorded as the `engine_v2_thought_budget` operation.
-- Add `DARKBLOOM_INKLING_MAX_TOKENS_CAP`, off by default. A positive number of tokens, C, lowers an Inkling 2 request's engine `max_tokens` to C when the request asks for more or names none, so a long request reserves less KV and more requests fit beside the rows already running. A reply that would run past C ends there with `finish_reason` `length`; set C to at least the thought budget plus 8,192 and a margin.
-- `darkbloom start` logs one line for each of the two keys that is set: the number, or a warning that the value is ignored. With neither key set, behaviour is unchanged. The LaunchAgent forwards both keys.

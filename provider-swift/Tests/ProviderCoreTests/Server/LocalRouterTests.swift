@@ -560,11 +560,12 @@ struct LocalRouterTests {
                 #expect(response.status == .forbidden)
                 #expect(response.headers[.accessControlAllowOrigin] == nil)
             }
+            let hostHeader = HTTPField.Name("Host")!
             for (model, status) in [("absent", HTTPResponse.Status.notFound), ("busy", .tooManyRequests),
                                     ("draining", .serviceUnavailable), ("here", .ok)] {
                 // No Authorization at all, from a local client on loopback.
                 try await client.execute(uri: "/v1/chat/completions", method: .post,
-                                         headers: [.contentType: "application/json", .host: "127.0.0.1:8001"],
+                                         headers: [.contentType: "application/json", hostHeader: "127.0.0.1:8001"],
                                          body: ByteBuffer(string: RouterFixture.chat(model))) { response in
                     #expect(response.status == status, "\(model)")
                     #expect(response.headers[LocalRouterPolicy.servedByHeader] == "this-mac", "\(model)")

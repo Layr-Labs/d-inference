@@ -90,7 +90,7 @@ public enum LocalAuthPolicy {
     /// valid port; over a network socket (`hasNetworkPeer == true`) a missing
     /// `Host` / `:authority` is also rejected.
     static func isLoopbackHostAuthorized(request: Request, hasNetworkPeer: Bool) -> Bool {
-        let hostHeaders = request.headers.filter { $0.name == .host }.map(\.value)
+        let hostHeaders = request.headers.filter { $0.name.canonicalName == "host" }.map(\.value)
         return isLoopbackHostAuthorized(
             authority: request.head.authority,
             hostHeaders: hostHeaders,

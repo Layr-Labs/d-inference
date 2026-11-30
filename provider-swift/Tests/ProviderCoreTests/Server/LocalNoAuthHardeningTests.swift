@@ -215,6 +215,7 @@ struct LocalNoAuthHardeningTests {
     @Test("--no-auth omits wildcard CORS headers and rejects non-loopback Host, Origin, and Sec-Fetch-Site: cross-site with 403")
     func noAuthOmitsWildcardCORSAndBlocksCrossOriginAndDNSRebinding() async throws {
         let app = makeTestApp(authToken: nil)
+        let hostHeader = HTTPField.Name("Host")!
         let secFetchSite = HTTPField.Name("Sec-Fetch-Site")!
 
         try await app.test(.router) { client in
@@ -222,7 +223,7 @@ struct LocalNoAuthHardeningTests {
             try await client.execute(
                 uri: "/health",
                 method: .get,
-                headers: [.host: "127.0.0.1:8001", .origin: "http://127.0.0.1:3000", secFetchSite: "same-site"]
+                headers: [hostHeader: "127.0.0.1:8001", .origin: "http://127.0.0.1:3000", secFetchSite: "same-site"]
             ) { response in
                 #expect(response.status == .ok)
                 #expect(response.headers[.accessControlAllowOrigin] == nil)
@@ -231,7 +232,7 @@ struct LocalNoAuthHardeningTests {
             try await client.execute(
                 uri: "/v1/models",
                 method: .get,
-                headers: [.host: "localhost:8001"]
+                headers: [hostHeader: "localhost:8001"]
             ) { response in
                 #expect(response.status == .ok)
                 #expect(response.headers[.accessControlAllowOrigin] == nil)
@@ -241,7 +242,7 @@ struct LocalNoAuthHardeningTests {
             try await client.execute(
                 uri: "/v1/chat/completions",
                 method: .options,
-                headers: [.host: "127.0.0.1:8001", .origin: "http://localhost:3000"]
+                headers: [hostHeader: "127.0.0.1:8001", .origin: "http://localhost:3000"]
             ) { response in
                 #expect(response.status == .noContent)
                 #expect(response.headers[.accessControlAllowOrigin] == nil)
@@ -253,7 +254,7 @@ struct LocalNoAuthHardeningTests {
             try await client.execute(
                 uri: "/v1/chat/completions",
                 method: .post,
-                headers: [.contentType: "application/json", .host: "127.0.0.1:8001"],
+                headers: [.contentType: "application/json", hostHeader: "127.0.0.1:8001"],
                 body: ByteBuffer(string: #"{"model":"missing","messages":[{"role":"user","content":"hi"}]}"#)
             ) { response in
                 #expect(response.status == .notFound)
@@ -265,7 +266,7 @@ struct LocalNoAuthHardeningTests {
                 try await client.execute(
                     uri: "/v1/chat/completions",
                     method: .post,
-                    headers: [.contentType: "text/plain", .host: "127.0.0.1:8001", .origin: badOrigin],
+                    headers: [.contentType: "text/plain", hostHeader: "127.0.0.1:8001", .origin: badOrigin],
                     body: ByteBuffer(string: #"{"model":"fixture-model","messages":[{"role":"user","content":"hi"}]}"#)
                 ) { response in
                     #expect(response.status == .forbidden, "expected 403 for Origin: \(badOrigin)")
@@ -280,7 +281,7 @@ struct LocalNoAuthHardeningTests {
             try await client.execute(
                 uri: "/v1/chat/completions",
                 method: .post,
-                headers: [.contentType: "text/plain", .host: "127.0.0.1:8001", secFetchSite: "cross-site"],
+                headers: [.contentType: "text/plain", hostHeader: "127.0.0.1:8001", secFetchSite: "cross-site"],
                 body: ByteBuffer(string: #"{"model":"fixture-model","messages":[{"role":"user","content":"hi"}]}"#)
             ) { response in
                 #expect(response.status == .forbidden)
@@ -295,7 +296,7 @@ struct LocalNoAuthHardeningTests {
                 try await client.execute(
                     uri: "/v1/models",
                     method: .get,
-                    headers: [.host: badHost]
+                    headers: [hostHeader: badHost]
                 ) { response in
                     #expect(response.status == .forbidden, "expected 403 for Host: \(badHost)")
                     #expect(response.headers[.accessControlAllowOrigin] == nil)
@@ -307,7 +308,7 @@ struct LocalNoAuthHardeningTests {
                 try await client.execute(
                     uri: "/v1/chat/completions",
                     method: .options,
-                    headers: [.host: badHost]
+                    headers: [hostHeader: badHost]
                 ) { response in
                     #expect(response.status == .forbidden, "expected 403 on OPTIONS for Host: \(badHost)")
                     #expect(response.headers[.accessControlAllowOrigin] == nil)
@@ -319,6 +320,7 @@ struct LocalNoAuthHardeningTests {
     @Test("--no-auth over live loopback socket rejects non-loopback Host and cross-site Origin, and omits wildcard CORS")
     func noAuthLiveSocketEnforcesLoopbackHostAndOriginAndOmitsCORS() async throws {
         let app = makeTestApp(authToken: nil)
+        let hostHeader = HTTPField.Name("Host")!
         let secFetchSite = HTTPField.Name("Sec-Fetch-Site")!
 
         try await app.test(.live) { client in
@@ -330,7 +332,7 @@ struct LocalNoAuthHardeningTests {
             try await client.execute(
                 uri: "/v1/models",
                 method: .get,
-                headers: [.host: "evil.example"]
+                headers: [hostHeader: "evil.example"]
             ) { response in
                 #expect(response.status == .forbidden)
                 #expect(response.headers[.accessControlAllowOrigin] == nil)
@@ -353,13 +355,14 @@ struct LocalNoAuthHardeningTests {
         let tracker = LocalResponseTracker()
         tracker.setAccepting(false)
         let app = makeTestApp(authToken: nil, tracker: tracker)
+        let hostHeader = HTTPField.Name("Host")!
         let secFetchSite = HTTPField.Name("Sec-Fetch-Site")!
 
         try await app.test(.router) { client in
             try await client.execute(
                 uri: "/v1/chat/completions",
                 method: .post,
-                headers: [.contentType: "application/json", .host: "127.0.0.1:8001"],
+                headers: [.contentType: "application/json", hostHeader: "127.0.0.1:8001"],
                 body: ByteBuffer(string: "{}")
             ) { response in
                 #expect(response.status == .serviceUnavailable)
@@ -369,7 +372,7 @@ struct LocalNoAuthHardeningTests {
             try await client.execute(
                 uri: "/v1/chat/completions",
                 method: .post,
-                headers: [.contentType: "application/json", .host: "evil.example"],
+                headers: [.contentType: "application/json", hostHeader: "evil.example"],
                 body: ByteBuffer(string: "{}")
             ) { response in
                 #expect(response.status == .forbidden)
@@ -379,7 +382,7 @@ struct LocalNoAuthHardeningTests {
             try await client.execute(
                 uri: "/v1/chat/completions",
                 method: .post,
-                headers: [.contentType: "text/plain", .host: "127.0.0.1:8001", secFetchSite: "cross-site"],
+                headers: [.contentType: "text/plain", hostHeader: "127.0.0.1:8001", secFetchSite: "cross-site"],
                 body: ByteBuffer(string: "{}")
             ) { response in
                 #expect(response.status == .forbidden)
@@ -392,13 +395,14 @@ struct LocalNoAuthHardeningTests {
     func authenticatedModePreservesCORSAndLANHost() async throws {
         let token = "dk-local-auth-hardening-test"
         let app = makeTestApp(authToken: token)
+        let hostHeader = HTTPField.Name("Host")!
         let secFetchSite = HTTPField.Name("Sec-Fetch-Site")!
 
         try await app.test(.router) { client in
             try await client.execute(
                 uri: "/v1/chat/completions",
                 method: .options,
-                headers: [.host: "100.64.0.5:8001", .origin: "https://client.example", secFetchSite: "cross-site"]
+                headers: [hostHeader: "100.64.0.5:8001", .origin: "https://client.example", secFetchSite: "cross-site"]
             ) { response in
                 #expect(response.status == .noContent)
                 #expect(response.headers[.accessControlAllowOrigin] == "*")
@@ -409,7 +413,7 @@ struct LocalNoAuthHardeningTests {
             try await client.execute(
                 uri: "/v1/models",
                 method: .get,
-                headers: [.host: "100.64.0.5:8001", .origin: "https://client.example", secFetchSite: "cross-site"]
+                headers: [hostHeader: "100.64.0.5:8001", .origin: "https://client.example", secFetchSite: "cross-site"]
             ) { response in
                 #expect(response.status == .unauthorized)
                 #expect(response.headers[.accessControlAllowOrigin] == "*")
@@ -419,7 +423,7 @@ struct LocalNoAuthHardeningTests {
                 uri: "/v1/models",
                 method: .get,
                 headers: [
-                    .host: "100.64.0.5:8001",
+                    hostHeader: "100.64.0.5:8001",
                     .origin: "https://client.example",
                     secFetchSite: "cross-site",
                     .authorization: "Bearer \(token)",

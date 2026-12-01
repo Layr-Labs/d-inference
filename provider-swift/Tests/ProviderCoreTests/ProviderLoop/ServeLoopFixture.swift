@@ -38,6 +38,7 @@ struct ServeLoopFixture: Sendable {
     let coordinatorURL: String
 
     var stateFile: URL { directory.appendingPathComponent("state.json") }
+    var usageHistoryFile: URL { directory.appendingPathComponent("usage-history.json") }
 
     static func make(
         heartbeatIntervalSecs: UInt64 = 60,
@@ -77,6 +78,9 @@ struct ServeLoopFixture: Sendable {
         await loop.setServeUsesHostServicesForTesting(false)
         await loop.setDaemonStateFileForTesting(directory.appendingPathComponent("state.json"))
         await loop.setLoadedModelsFileForTesting(directory.appendingPathComponent("loaded-models.json"))
+        #if DEBUG
+        await loop.setUsageHistoryForTesting(directory.appendingPathComponent("usage-history.json"))
+        #endif
 
         let engine = PrefillScriptEngine()
         let tokenizer = CancelledPrefixTokenizer(prompt: [1, 2, 3])

@@ -386,6 +386,7 @@ public struct ModelScanner: Sendable {
     public static func collectWeightFiles(in snapshotDir: URL) -> (sizeBytes: UInt64, paths: [URL]) {
         let fm = FileManager.default
         let modelMetadata = modelSpecificIntegrityFileNames(in: snapshotDir)
+        let rootPath = snapshotDir.standardizedFileURL.path
         guard let enumerator = fm.enumerator(
             at: snapshotDir,
             includingPropertiesForKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey],
@@ -399,8 +400,8 @@ public struct ModelScanner: Sendable {
 
         for case let entry as URL in enumerator {
             let name = entry.lastPathComponent
-            let isRootModelMetadata = entry.deletingLastPathComponent().standardizedFileURL == snapshotDir.standardizedFileURL
-                && modelMetadata.contains(name)
+            let isRootModelMetadata = modelMetadata.contains(name)
+                && entry.deletingLastPathComponent().standardizedFileURL.path == rootPath
             guard isIntegrityFile(name) || isRootModelMetadata else { continue }
 
             let isWeight = isWeightFile(name)

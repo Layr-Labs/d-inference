@@ -4080,6 +4080,26 @@ It also appends App Attest evidence as extra NDJSON lines:
   `AKSError`, `Should fetch CD hash`, `invalidKey` and `unknownSystemFailure`.
   Message text, key identifiers and paths are dropped.
 
+It also appends one residency line from the daemon's state file (`source`
+`darkbloom.residency_state`; `ReportResidencyEvidence` in
+`provider-swift/Sources/darkbloom/Diagnostics/`): the models the daemon
+advertised (`advertised_models`), selected (`selected_models`) and held warm
+(`warm_models`); its latest unloads with their causes (`recent_unloads`, the same
+causes as the [unload lines](#unload-lines)); the model and time of its last
+model-load failure (`last_model_load_failure`, never its message); whether the
+coordinator link was up and when the coordinator last sent work
+(`coordinator_connected`, `coordinator_last_request_at`); and `requests_served`.
+Times are epoch seconds. Only catalog-style model IDs are included (a name, or
+an organization and a name, of ASCII letters, digits, `.`, `_` and `-`, each
+part starting with a letter or digit); any other ID is counted in
+`unshown_models`, never included. The command prints `Residency: one line from
+the provider's state (...)` before it uploads, and the report is sent only when
+the operator runs it. Without a state
+file the line is `{"source":"darkbloom.residency_state","state":"absent"}`. The
+provider's own load, unload and request lines are private info lines that
+unified logging keeps only in memory, so this line is what lets a report tell a
+model that failed to load from requests that failed or from no work being sent.
+
 macOS lets only administrator accounts read the system log. From a standard
 account, macOS answers `Operation not permitted`. The command reports this and
 still uploads the App Attest snapshot. To include the logs, run it from an

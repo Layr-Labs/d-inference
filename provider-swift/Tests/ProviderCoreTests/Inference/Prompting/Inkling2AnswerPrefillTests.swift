@@ -53,13 +53,13 @@ struct Inkling2AnswerPrefillTests {
         #expect(LaunchAgent.passthroughEnvironment(from: [:])[key] == nil)
     }
 
-    /// Unset, or any other value, follows the coordinator's hint; an on word
-    /// or an off word overrides it.
-    @Test func theSwitchFollowsTheHintUnlessSet() {
-        #expect(Inkling2AnswerPrefill.override(environment: [:]) == .followsHint)
+    /// Unset, an on word or any other value answers at once (the default);
+    /// only an off word turns it off. No switch value follows the hint.
+    @Test func theSwitchIsOnUnlessSetOff() {
+        #expect(Inkling2AnswerPrefill.override(environment: [:]) == .on)
         for (raw, expected) in [("1", .on), (" ON ", .on), ("yes", .on), ("true", .on),
                                 ("0", .off), ("off", .off), ("No", .off),
-                                ("2", .followsHint), ("", .followsHint)] as [(String, Inkling2AnswerPrefill.Override)] {
+                                ("2", .on), ("", .on)] as [(String, Inkling2AnswerPrefill.Override)] {
             #expect(Inkling2AnswerPrefill.override(environment: [Inkling2AnswerPrefill.environmentKey: raw])
                     == expected, "\(raw)")
         }

@@ -2606,11 +2606,12 @@ struct PrefillDeadlineProductionConfigTests {
 
 // MARK: - Inkling 2 thinking off: answering at once
 
-/// With the coordinator's hint (or this Mac's override on), a thinking-off
-/// Inkling 2 request with no tools in its prompt submits its prompt with the
-/// open answer message appended and streams the reply as content from its
-/// first byte; without the hint, with the override off, with tools or with
-/// thinking on it submits exactly as before.
+/// By default (this Mac's switch unset or on), or with the coordinator's hint
+/// under `followsHint`, a thinking-off Inkling 2 request with no tools in its
+/// prompt submits its prompt with the open answer message appended and streams
+/// the reply as content from its first byte; with the switch off, with
+/// `followsHint` and no hint, with tools or with thinking on it submits
+/// exactly as before.
 @Suite("EngineV2 production wiring: Inkling 2 answering at once")
 struct EngineV2InklingAnswerPrefillWiringTests {
     static let model = Inkling2ModelIdentity.upstreamModelID
@@ -2684,6 +2685,23 @@ struct EngineV2InklingAnswerPrefillWiringTests {
         let forced = try await Self.run(thinkingOff, hint: false, local: .on, reply: reply)
         #expect(forced.prompt == before.prompt + Self.openAnswer)
         #expect(forced.content == "Paris.")
+    }
+
+    @Test("thinking off, no tools, NO hint, the switch unset: answers at once by default")
+    func thinkingOffWithoutToolsAnswersAtOnceByDefault() async throws {
+        let thinkingOff = try Self.request(#","reasoning":{"enabled":false}"#)
+        let reply = "Paris.<|end_message|><|content_model_end_sampling|>"
+        let asBefore = "<|message_model|><|content_text|>" + reply
+        let before = try await Self.run(thinkingOff, hint: false, local: .off, reply: asBefore)
+        // The switch as an empty environment reads it: the shipped default.
+        let unset = Inkling2AnswerPrefill.override(environment: [:])
+        #expect(unset == .on)
+        // No coordinator hint: the prompt still ends with the open answer
+        // message (the condition that sets the profile's answer_prefill_applied),
+        // and the first decoded token is already answer content.
+        let byDefault = try await Self.run(thinkingOff, hint: false, local: unset, reply: reply)
+        #expect(byDefault.prompt == before.prompt + Self.openAnswer)
+        #expect(byDefault.content == "Paris.")
     }
 
     @Test("tools, or thinking on: the prompt is unchanged")

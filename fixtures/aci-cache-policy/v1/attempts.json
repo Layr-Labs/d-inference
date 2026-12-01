@@ -1,0 +1,42 @@
+[
+  {
+    "name": "standard",
+    "aci": false,
+    "copyIdentity": false,
+    "attempt": 0,
+    "input": "{\"messages\":[],\"model\":\"fixture\"}",
+    "body": "{\"messages\":[],\"model\":\"fixture\"}",
+    "ssd": true,
+    "ramOnlyWithTier": false
+  },
+  {
+    "name": "aci-first",
+    "aci": true,
+    "copyIdentity": false,
+    "attempt": 0,
+    "input": "{\"messages\":[],\"model\":\"fixture\"}",
+    "body": "{\"_darkbloom_cache\":{\"cache_policy\":\"memory_only\"},\"messages\":[],\"model\":\"fixture\"}",
+    "ssd": false,
+    "ramOnlyWithTier": true
+  },
+  {
+    "name": "aci-retry-without-identity",
+    "aci": true,
+    "copyIdentity": true,
+    "attempt": 1,
+    "input": "{\"messages\":[],\"model\":\"fixture\"}",
+    "body": "{\"_darkbloom_cache\":{\"cache_policy\":\"memory_only\"},\"messages\":[],\"model\":\"fixture\"}",
+    "ssd": false,
+    "ramOnlyWithTier": true
+  },
+  {
+    "name": "aci-replaces-existing",
+    "aci": true,
+    "copyIdentity": true,
+    "attempt": 0,
+    "input": "{\"_darkbloom_cache\":{\"cache_policy\":\"default\"},\"messages\":[],\"model\":\"fixture\"}",
+    "body": "{\"_darkbloom_cache\":{\"cache_policy\":\"memory_only\"},\"messages\":[],\"model\":\"fixture\"}",
+    "ssd": false,
+    "ramOnlyWithTier": true
+  }
+]

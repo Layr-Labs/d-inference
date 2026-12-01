@@ -1,7 +1,9 @@
 // Copyright © 2026 Eigen Labs.
 
 import Foundation
+import MLXLMCommon
 import MLXLMServer
+import ProviderCoreFoundation
 
 /// Inkling 2 with thinking off, answering at once.
 ///

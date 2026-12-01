@@ -2711,7 +2711,7 @@ struct EngineV2InklingAnswerPrefillWiringTests {
     func thinkingOnAndToolsSwitchedOffAreUnchanged() async throws {
         let reply = "<|message_model|><|content_text|>Paris.<|end_message|><|content_model_end_sampling|>"
         for (extra, tools) in [(#","reasoning":{"enabled":false},"tools":"# + Self.tools, Inkling2AnswerPrefill.Override.off),
-                               (#","reasoning":{"enabled":true}"#, .on)] {
+                               (#","reasoning":{"enabled":true}"#, .on)] as [(String, Inkling2AnswerPrefill.Override)] {
             let request = try Self.request(extra)
             let off = try await Self.run(request, hint: false, reply: reply)
             let on = try await Self.run(request, hint: true, local: .on, tools: tools, reply: reply)

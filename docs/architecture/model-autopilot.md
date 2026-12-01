@@ -332,6 +332,10 @@ stops the driver at its next candidate, and the current step finishes normally.
 - A restart drops adoptions and holds. Startup preload skips unadvertised
   inventory, so adopted inventory is not reloaded; the operator's ordinary
   selection and idle policy apply.
+- An unload by an Autopilot command or by the retired-build cleanup is recorded
+  with its cause (`autopilot`, `superseded_build`) in the daemon state's
+  `recent_unloads` for `darkbloom status` (`Last unloaded:`), and writes one
+  public notice line that names the cause only (`noteResidencyUnload`).
 - A restart also drops the selected-model recovery queue, which lives in
   memory. Only the startup preload rebuilds it, from the selected models it
   skips or fails to load for memory or a slot: with `startup_preload = false`,

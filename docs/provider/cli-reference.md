@@ -3096,6 +3096,23 @@ Output includes:
   unload or a configuration change` instead of a time. `Not evictable for a load
   now` lists the resident models no load can evict at the snapshot, with the
   same reasons a refusal gives (`provider-swift/Sources/darkbloom/StatusCommand+Residency.swift`).
+- `Last unloaded:` names each advertised model that is not warm now with the
+  cause and age of its latest unload, newest first, from the daemon state's
+  `recent_unloads` (the latest eight unload decisions): `idle timeout
+  (idle_timeout_mins)`, `every model slot in use for another load
+  (max_model_slots)`, `memory needed to load another model`, `made room for a
+  selected model`, `Autopilot command` or `older Autopilot build retired`; for
+  example `Last unloaded: qwen3.6-35b-a3b (memory needed to load another model,
+  12m ago)`. A model warm again is not listed; an older daemon records nothing.
+  `Model slots: N (max_model_slots); M models advertised, so at most N can be
+  warm at once` appears when more models are advertised than the saved
+  `[backend] max_model_slots` (3 by default; the running daemon holds at most the
+  smaller of it and the advertised count): a request for another model then
+  unloads the least recently used idle one. Always Ready (`idle_timeout_mins =
+  0`) turns off only the idle timeout; slot and memory unloads still happen and
+  show here. See [Unload lines](#unload-lines)
+  (`provider-swift/Sources/darkbloom/StatusCommand+Residency.swift`,
+  `Status.unloadLines`, `Status.slotLimitLines`).
 - `Traffic:` whether the coordinator can route work to this connection, judged
   from current evidence only; the provider re-registers on the same verdict.
   `eligible for coordinator work` names the App Attest lease or legacy
@@ -3938,6 +3955,26 @@ cluster service.
 | `Auto-update: download or staging failed; staying on this release` | Staging failed; serving never stopped |
 | `Auto-update: installing the staged release failed; staying on this release` | The install failed after the drain |
 | `Auto-update: restart into the new release failed; serving on this release` | The restart failed |
+
+### Unload lines
+
+Each time the provider decides to unload a resident model it writes one fixed
+public line naming the cause, at the level unified logging keeps on disk
+(notice), so `darkbloom logs --last 24h` and a support report still show it. The
+line never names the model: the model, the cause and the time go to the daemon
+state file's `recent_unloads` (the latest eight), which `darkbloom status` reads
+(`provider-swift/Sources/ProviderCore/ProviderLoop+ResidencyEvidence.swift`,
+`ResidencyUnloadCause`). The private info line beside each one still names the
+model; unified logging keeps it only in memory.
+
+| Line | Cause |
+|---|---|
+| `Model unloaded: idle timeout (idle_timeout_mins). Run darkbloom status.` | No request within `idle_timeout_mins` (never with Always Ready, `0`) |
+| `Model unloaded: every model slot was in use for another load (max_model_slots)` | Another model loaded while every slot was in use |
+| `Model unloaded: its memory was needed to load another model` | Free memory was short for another model's load |
+| `Model unloaded: an idle model made room for a selected model` | A selected model waiting to load needed the room |
+| `Model unloaded: an Autopilot command` | An Autopilot command unloaded it |
+| `Model unloaded: an older Autopilot build was retired` | A release retired an older Autopilot build |
 
 ### Refusal lines
 

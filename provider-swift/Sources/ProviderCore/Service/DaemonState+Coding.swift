@@ -11,7 +11,7 @@ extension DaemonState {
         case schema, pid, processIdentity, version, writtenAt
         case startedAt, attestationPublicKey, trust, coordinatorUrl, currentModel
         case warmModels, advertisedModels, servingSelection, registeredModels
-        case enabledModelsAtStart, enabledModelsAtLastSwitch, evictionExclusions
+        case enabledModelsAtStart, enabledModelsAtLastSwitch, evictionExclusions, recentUnloads
         case startupPreloadPendingModels, selectedModelRecovery, lifecycle, modelSwitch
         case configPath, runtimeCapabilities, inferenceActive, runningRequests, requestWorkPending, loadTransitionActive
         case stats, system, capacity, lastModelLoadError, slots
@@ -41,6 +41,7 @@ extension DaemonState {
         enabledModelsAtStart = try c.decodeIfPresent([String].self, forKey: .enabledModelsAtStart)
         enabledModelsAtLastSwitch = try c.decodeIfPresent([String].self, forKey: .enabledModelsAtLastSwitch)
         evictionExclusions = try c.decodeIfPresent([EvictionExclusion].self, forKey: .evictionExclusions)
+        recentUnloads = try c.decodeIfPresent([UnloadRecord].self, forKey: .recentUnloads)
         startupPreloadPendingModels = try c.decodeIfPresent([String].self, forKey: .startupPreloadPendingModels)
         selectedModelRecovery = try c.decodeIfPresent([SelectedModelRecoveryEntry].self, forKey: .selectedModelRecovery)
         lifecycle = try c.decodeIfPresent(ProviderDrainStatus.self, forKey: .lifecycle)
@@ -88,6 +89,7 @@ extension DaemonState {
         try c.encodeIfPresent(enabledModelsAtStart, forKey: .enabledModelsAtStart)
         try c.encodeIfPresent(enabledModelsAtLastSwitch, forKey: .enabledModelsAtLastSwitch)
         try c.encodeIfPresent(evictionExclusions, forKey: .evictionExclusions)
+        try c.encodeIfPresent(recentUnloads, forKey: .recentUnloads)
         try c.encodeIfPresent(startupPreloadPendingModels, forKey: .startupPreloadPendingModels)
         try c.encodeIfPresent(selectedModelRecovery, forKey: .selectedModelRecovery)
         try c.encodeIfPresent(lifecycle, forKey: .lifecycle)

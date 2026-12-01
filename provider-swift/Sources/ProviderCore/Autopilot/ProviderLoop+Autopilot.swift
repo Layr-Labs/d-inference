@@ -211,6 +211,7 @@ extension ProviderLoop {
                         throw AutopilotFailure("victim_became_busy")
                     }
                     noteSelectedModelUnloaded(victim, by: command)
+                    noteResidencyUnload(victim, cause: .autopilot)
                 }
             }
             // Cancellation is cooperative: an unload or a load past its slot

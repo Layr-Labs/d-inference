@@ -123,6 +123,23 @@ private final class ProviderLogRecorder: @unchecked Sendable {
     }
 }
 
+/// Each reason a resident model leaves memory is its own public notice line (kept on disk, carried by a support
+/// report) that names the cause only: which model it was stays in the daemon's own state file.
+@Test func residencyUnloadCausesArePublicNoticeLinesWithoutTheModel() {
+    let recorder = ProviderLogRecorder()
+    let logger = ProviderLogger(subsystem: "test", category: "loop", sink: { level, visibility, message in
+        recorder.append(level: level, visibility: visibility, message: message)
+    })
+    for cause in ResidencyUnloadCause.allCases { logger.notice(cause.publicNotice) }
+    let entries = recorder.snapshot()
+    #expect(entries.count == ResidencyUnloadCause.allCases.count)
+    #expect(entries.allSatisfy { $0.level == .notice && $0.visibility == .public })
+    #expect(Set(entries.map(\.message)).count == entries.count, "each cause has its own line")
+    #expect(entries.allSatisfy { $0.message.hasPrefix("Model unloaded: ") })
+    #expect(Set(ResidencyUnloadCause.allCases.map(\.statusText)).count == ResidencyUnloadCause.allCases.count)
+    #expect(Set(ResidencyUnloadCause.allCases.map(\.rawValue)).count == ResidencyUnloadCause.allCases.count)
+}
+
 /// A single Mac's update steps are public fixed lines at the level unified logging keeps on disk; the progress lines
 /// beside them are private info lines, which unified logging keeps only in memory.
 @Test func autoUpdateStepsArePublicNoticeLinesOfTheirOwn() {

@@ -222,6 +222,15 @@ enum ProviderOperationalMessage: String, CaseIterable, Sendable {
     case promptCacheSkippedToolUnionType = "Prompt cache skipped: a tool parameter renders a different type; served cold"
     case promptCacheSkippedToolRawSchema = "Prompt cache skipped: a GPT-OSS tool schema renders as written; served cold"
 
+    // Why a resident model left memory (`ResidencyUnloadCause`): the cause only, never the model. Notice level,
+    // so unified logging keeps them on disk and a support report carries them.
+    case modelUnloadIdleTimeout = "Model unloaded: idle timeout (idle_timeout_mins). Run {cli} status."
+    case modelUnloadSlotLimit = "Model unloaded: every model slot was in use for another load (max_model_slots)"
+    case modelUnloadMemory = "Model unloaded: its memory was needed to load another model"
+    case modelUnloadSelectedRecovery = "Model unloaded: an idle model made room for a selected model"
+    case modelUnloadAutopilot = "Model unloaded: an Autopilot command"
+    case modelUnloadSupersededBuild = "Model unloaded: an older Autopilot build was retired"
+
     // Memory accounting.
     case superVideoChargesHeldPastDrainWait =
         "Super video frame read outlasted its drain wait; its memory charge returns when the read ends"

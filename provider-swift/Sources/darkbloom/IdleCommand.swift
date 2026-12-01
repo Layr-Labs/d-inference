@@ -85,7 +85,7 @@ enum IdleUnloadPolicy {
     /// One-line policy summary for `status`, `idle status` and `start`.
     static func describe(minutes: UInt64) -> String {
         if minutes == alwaysReadyMinutes {
-            return "always ready (models stay loaded)"
+            return "always ready (no idle timeout)"
         }
         return "free after \(formatWindow(minutes: minutes)) idle (models reload on demand)"
     }
@@ -105,9 +105,9 @@ enum IdleUnloadPolicy {
 
               When there are no requests, how should Darkbloom use your memory?
 
-                1) Always ready     Models stay loaded. Instant responses, first in
-                                    line for routing, base rewards accrue around
-                                    the clock.\(holds)
+                1) Always ready     No unload just because a model is idle.
+                                    Memory and model-slot limits still apply;
+                                    some models may load on request.\(holds)
                 2) Free when idle   Unload after \(defaultMinutes) min without requests; reloaded
                                     on demand (10–30 s cold start). Your Mac gets
                                     its memory back between bursts. Base rewards
@@ -181,12 +181,12 @@ struct Idle: AsyncParsableCommand {
         With no requests for a while the provider can unload its models and give
         your Mac its memory back; the network reloads them on demand (the first
         request pays a 10–30 s cold start, and base rewards pause while nothing
-        is loaded). Or keep them loaded around the clock for instant responses,
-        first-in-line routing and uninterrupted base rewards.
+        is loaded). Or turn off the idle timeout. A model may still be unloaded
+        to make room for another model; not every selected model fits at once.
 
         Subcommands:
           status                   Show the current policy (default).
-          keep-loaded              Models stay loaded while the provider runs.
+          keep-loaded              Turn off the idle unload timer.
           unload-after <minutes>   Unload after N minutes without requests (shipped default: 60).
 
         The policy is `idle_timeout_mins` under `[backend]` in your provider
@@ -234,7 +234,7 @@ extension Idle {
     struct KeepLoaded: AsyncParsableCommand {
         static let configuration = CommandConfiguration(
             commandName: "keep-loaded",
-            abstract: "Keep models loaded while the provider runs (instant responses; memory stays reserved)."
+            abstract: "Turn off the idle unload timer. Memory and model-slot limits still apply."
         )
 
         @OptionGroup var configOptions: ConfigOptions

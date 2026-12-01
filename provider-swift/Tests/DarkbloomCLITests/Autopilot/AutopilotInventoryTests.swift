@@ -400,16 +400,7 @@ struct AutopilotInventoryTests {
     }
 
     /// Display is an allow pattern: catalog-style IDs only, everything else counted, never echoed.
-    @Test(arguments: [
-        ("gemma-4-26b-qat-4bit", true), ("mlx-community/gemma-4-26B-A4B-it-qat-4bit", true),
-        ("EigenLabs/Qwen3.8-27B-4bit-mtp", true), ("a", true), (String(repeating: "x", count: 64), true),
-        (String(repeating: "x", count: 65), false), ("o/" + String(repeating: "x", count: 128), true),
-        ("o/" + String(repeating: "x", count: 129), false), ("org/team/model", false), ("a/b/c", false),
-        ("/abs/model", false), ("model/", false), ("-model", false), (".hidden", false), ("a/.hidden", false),
-        ("a..b", false), ("a/..", false), ("~/model", false), ("https://example.invalid/m", false),
-        ("has space", false), ("tab\tid", false), ("caf\u{e9}", false), ("", false), ("x:y", false), ("C:x", false),
-        ("a@b", false), ("x?y", false), ("%2F", false), ("a+b", false), ("back\\slash", false),
-    ])
+    @Test(arguments: allowPatternRows)
     func displayIsAnAllowPattern(id: String, shown: Bool) {
         #expect(AutopilotInventoryRefusal.isSafeToShow(id) == shown, "\(id.debugDescription)")
     }
@@ -423,6 +414,27 @@ struct AutopilotInventoryTests {
         #expect(!message.contains("not offered"))
     }
 }
+
+/// The allow-pattern rows (enrolled ID, shown), typed up front: as one untyped tuple literal in the test's
+/// arguments, the compiler could not type-check them in reasonable time.
+private let allowPatternRows: [(String, Bool)] = {
+    let x64: String = String(repeating: "x", count: 64)
+    let x65: String = String(repeating: "x", count: 65)
+    let org128: String = "o/" + String(repeating: "x", count: 128)
+    let org129: String = "o/" + String(repeating: "x", count: 129)
+    let shown: [String] = [
+        "gemma-4-26b-qat-4bit", "mlx-community/gemma-4-26B-A4B-it-qat-4bit", "EigenLabs/Qwen3.8-27B-4bit-mtp", "a",
+        x64, org128,
+    ]
+    let counted: [String] = [
+        x65, org129, "org/team/model", "a/b/c", "/abs/model", "model/", "-model", ".hidden", "a/.hidden", "a..b",
+        "a/..", "~/model", "https://example.invalid/m", "has space", "tab\tid", "caf\u{e9}", "", "x:y", "C:x", "a@b",
+        "x?y", "%2F", "a+b", "back\\slash",
+    ]
+    let shownRows: [(String, Bool)] = shown.map { id in (id, true) }
+    let countedRows: [(String, Bool)] = counted.map { id in (id, false) }
+    return shownRows + countedRows
+}()
 
 private actor InventoryVerificationGate {
     private var continuation: CheckedContinuation<Void, Never>?

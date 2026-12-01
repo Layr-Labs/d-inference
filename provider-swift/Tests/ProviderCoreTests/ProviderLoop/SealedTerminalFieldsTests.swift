@@ -27,6 +27,7 @@ struct SealedTerminalFieldsTests {
           arguments: [nil, [], ["unrelated_feature"], ["terminal_fields_sealed"]] as [[String]?])
     func sealedWhateverTheCoordinatorAdvertises(features: [String]?) async throws {
         let run = try await serve(coordinatorFeatures: features)
+        // Decoded from the frame the mock coordinator received: no clear copy.
         #expect(run.complete.stopSequence == nil)
         #expect(run.complete.responseHash == nil)
         #expect(run.complete.seSignature == nil)
@@ -45,6 +46,28 @@ struct SealedTerminalFieldsTests {
         #expect(usage["completion_tokens"] as? Int == Int(run.complete.usage.completionTokens))
         // The clear profile names the stop string's finish only as `stop`.
         #expect(run.complete.profile?.engine?.finishReason == .stop)
+    }
+
+    @Test("a usage that cannot be sealed fails the request, never sending clear copies")
+    func unsealableUsageFailsTheRequest() async throws {
+        let fixture = try await ServeLoopFixture.make()
+        await fixture.loop.setUsageSealFailsForTesting(true)
+        let task = fixture.start()
+        _ = try await fixture.awaitRegistration()
+        let requestId = "terminal-fields-unsealed-\(UUID().uuidString)"
+        try await fixture.pushChatRequest(requestId: requestId, body: Self.stoppingRequest())
+        try await fixture.awaitSubmissions(1)
+        Self.finishWithStop(fixture.engine.continuations[0])
+        let done = try await fixture.mock.waitForSnapshot(timeout: .seconds(10)) {
+            ServeLoopFixture.terminalCount($0, requestId: requestId) > 0
+        }
+        let snapshot = try #require(done)
+        #expect(ServeLoopFixture.terminalCount(snapshot, requestId: requestId) == 1)
+        #expect(!snapshot.inferenceComplete.contains { $0.requestId == requestId })
+        let error = try #require(snapshot.inferenceErrors.first { $0.requestId == requestId })
+        #expect(error.failureCode == .encryptionFailure)
+        #expect(error.statusCode == 502)
+        #expect(await fixture.stop(task))
     }
 
     struct Run {

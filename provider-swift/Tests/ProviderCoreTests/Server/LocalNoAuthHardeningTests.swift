@@ -356,8 +356,9 @@ struct LocalNoAuthHardeningTests {
         try await app.test(.live) { client in
             let port = UInt16(try #require(client.port))
             // HTTP/1.0 allows a request without Host, so the server parses it and the policy decides
-            // (`LocalAuthPolicy.noAuthRefusal` with `LocalHTTPClient.hasNetworkPeer` true).
-            let refused = try await HTTPRawSocket.open(
+            // (`LocalAuthPolicy.noAuthRefusal` with `LocalHTTPClient.hasNetworkPeer` true). `.live` binds the server to
+            // "localhost" (`::1` first on macOS), not to makeTestApp's 127.0.0.1, so the raw client dials "localhost" too.
+            let refused = try await HTTPRawSocket.openLocalhost(
                 port: port, request: Data("GET /v1/models HTTP/1.0\r\n\r\n".utf8))
             defer { refused.close() }
             let reply = try await refused.read(until: "invalid_host")
@@ -366,7 +367,7 @@ struct LocalNoAuthHardeningTests {
             #expect(!reply.lowercased().contains("access-control-allow-origin"))
 
             // The same request naming a loopback Host is served.
-            let served = try await HTTPRawSocket.open(
+            let served = try await HTTPRawSocket.openLocalhost(
                 port: port, request: Data("GET /v1/models HTTP/1.0\r\nHost: 127.0.0.1:\(port)\r\n\r\n".utf8))
             defer { served.close() }
             let ok = try await served.read(until: "fixture-model")

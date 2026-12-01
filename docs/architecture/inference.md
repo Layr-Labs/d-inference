@@ -10020,11 +10020,15 @@ A folder the person named (`--model-dir`) is never created. A missing one
 fails the listing, as before.
 
 A store under `/Volumes/<name>` is used only while `<name>` is a mounted volume of
-its own (`ClusterSetupModelFolders.requireMountedModelVolume`: `statfs` names a
-file system other than `/Volumes`'s). Otherwise the plan stops with "The model
-drive is not mounted. Reconnect it and run `darkbloom cluster` again." Neither the
-planner nor the clone-in (`ClusterProductModelStore.updateClusterStore`) creates
-anything then, so an unplugged drive's store is never recreated on the boot disk.
+its own (`ClusterModelStore.requireMountedVolume`: `statfs` names a file system
+other than `/Volumes`'s). Otherwise the plan stops with "The model drive is not
+mounted. Reconnect it and run `darkbloom cluster` again." Every writer of the store
+passes that check before it writes: the planner's listing, the clone-in
+(`ClusterProductModelStore.updateClusterStore`), a download's clone
+(`ClusterModelStore.cloneFolder`), and a copy from the other Mac, which this Mac's
+cluster service receives (`ClusterModelReceiver.begin`). The onboarding's receive
+and download steps check it before they start. None of them creates anything
+then, so an unplugged drive's store is never recreated on the boot disk.
 An existing store is listed as it is: its folders, files and mode are not changed.
 
 

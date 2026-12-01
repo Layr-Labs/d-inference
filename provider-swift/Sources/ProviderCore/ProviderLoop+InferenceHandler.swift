@@ -575,6 +575,20 @@ extension ProviderLoop {
             rejectInvalidRequest(refusal) // Never publish raw decrypted validation details.
             return
         }
+        // Refuse blind v1 requests up front before acceptance or cold loading
+        // when the model, slot, or resolved parser can emit reasoning.
+        if let blindFrame {
+            let knownModelType = modelSlots[modelId]?.modelType ?? advertisedModels[modelId]?.modelType
+            let knownSuperOwner = modelSlots[modelId]?.modelContainer.nemotronSuper != nil
+                || (modelSlots[modelId] == nil && knownModelType == NemotronSuperRequestPlan.modelType)
+            if Self.blindReasoningUnsupported(
+                modelID: modelId, modelType: knownModelType, superOwner: knownSuperOwner,
+                reasoningParser: chatRequest.reasoningParser, decryptedBody: decryptedData
+            ) {
+                refuseBlind(blindFrame.refusal(.contentUnsupported))
+                return
+            }
+        }
         if rejectIfDrainingForMTP(modelId: modelId, requestId: requestId, send: send,
             lookupReceiptFinalizer: lookupReceiptFinalizer) { return }
         // Warm/cold classification for the TTFT tracker, captured BEFORE the
@@ -863,6 +877,14 @@ extension ProviderLoop {
         // The managed Super owner renders, parses and validates through its
         // pinned prompt contract and output parsers, never the generic engine.
         let superOwner = slot.modelContainer.nemotronSuper
+        if let blindFrame, Self.blindReasoningUnsupported(
+            modelID: modelId, modelType: modelType, superOwner: superOwner != nil,
+            reasoningParser: chatRequest.reasoningParser, decryptedBody: decryptedData
+        ) {
+            await finishAcceptedRequestWithoutTask(requestId: requestId)
+            refuseBlind(blindFrame.refusal(.contentUnsupported))
+            return
+        }
         // Logprobs relay: a model whose entries also ride the reasoning frames
         // that carry their tokens (GLM5-Next, Nemotron Super) gets a per-request
         // channel the frames loop below splices; the scheduler (or the Super
@@ -1687,17 +1709,19 @@ extension ProviderLoop {
                         send: send)
                     return
                 }
-                if completionTokens == 0 {
-                    log.warning(
-                        "[\(requestId)] usage chunk missing/zero completion tokens (cancelled mid-stream); "
-                        + "billing \(settledUsage.completionTokens) delivered completion tokens as a floor."
-                    )
-                }
-                if promptTokens == 0 && settledUsage.promptTokens > 0 {
-                    log.warning(
-                        "[\(requestId)] usage chunk missing/zero prompt tokens (cancelled mid-stream); "
-                        + "billing \(settledUsage.promptTokens) re-templated prompt tokens as a floor."
-                    )
+                if blindBounds == nil {
+                    if completionTokens == 0 {
+                        log.warning(
+                            "[\(requestId)] usage chunk missing/zero completion tokens (cancelled mid-stream); "
+                            + "billing \(settledUsage.completionTokens) delivered completion tokens as a floor."
+                        )
+                    }
+                    if promptTokens == 0 && settledUsage.promptTokens > 0 {
+                        log.warning(
+                            "[\(requestId)] usage chunk missing/zero prompt tokens (cancelled mid-stream); "
+                            + "billing \(settledUsage.promptTokens) re-templated prompt tokens as a floor."
+                        )
+                    }
                 }
                 promptTokens = Int(clamping: settledUsage.promptTokens)
                 completionTokens = Int(clamping: settledUsage.completionTokens)
@@ -1720,13 +1744,27 @@ extension ProviderLoop {
                 guard blindBounds.canSignUsage(
                     prompt: reportedPromptTokens, completion: reportedCompletionTokens,
                     hasReasoning: hasGeneratedReasoning(), cached: cacheResult?.cachedTokens ?? 0,
-                    engineCached: v2UsageSignal.prefixCacheHitTokens) else {
+                    engineCached: v2UsageSignal.resolvedPrefixCacheHitTokens) else {
                     // The caller may already have content. Finish once, without a billable statement.
                     finalizeProfile(framesEmitted, bytesEmitted, false, nil)
-                    lookupReceiptFinalizer.sendTerminal(
-                        .inferenceError(requestId: requestId,
-                            failure: InferenceFailure(code: .internalFailure, statusCode: 502), profile: nil),
-                        fallbackFailure: .policy, send: send)
+                    if cancelledMidStream {
+                        // Mid-stream client/coordinator cancel without measurable native counts:
+                        // tag health-neutral `.cancelled` so cancellations never strike provider health.
+                        log.info("[\(requestId)] blind request cancelled without measurable native usage; ending nonbillable")
+                        lookupReceiptFinalizer.sendTerminal(
+                            .inferenceError(
+                                requestId: requestId,
+                                failure: InferenceFailure(
+                                    code: .cancelled, statusCode: 499, terminalCause: .cancelled),
+                                profile: nil),
+                            fallbackFailure: .policy, send: send)
+                    } else {
+                        log.error("[\(requestId)] blind request ended without signable native usage; refusing nonbillable")
+                        lookupReceiptFinalizer.sendTerminal(
+                            .inferenceError(requestId: requestId,
+                                failure: InferenceFailure(code: .internalFailure, statusCode: 502), profile: nil),
+                            fallbackFailure: .policy, send: send)
+                    }
                     return
                 }
             }

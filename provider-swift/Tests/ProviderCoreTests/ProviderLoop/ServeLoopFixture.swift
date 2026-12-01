@@ -45,7 +45,8 @@ struct ServeLoopFixture: Sendable {
         coordinatorURL overrideURL: String? = nil,
         memoryGB: UInt64 = 64,
         models: [ModelInfo] = [],
-        backend: BackendSettings = BackendSettings()
+        backend: BackendSettings = BackendSettings(),
+        modelType: String? = nil
     ) async throws -> ServeLoopFixture {
         let mock = MockCoordinator()
         let localURL = try await mock.start().mockProviderWebSocketURL()
@@ -93,7 +94,8 @@ struct ServeLoopFixture: Sendable {
             tokenizer: TokenizerHandle(tokenizer), engineV2: bridge,
             sizing: .init(
                 weightsBytes: 0, fp16KVBytesPerToken: 4_000,
-                maxContextLength: 8192, defaultMaxTokens: 4096))
+                maxContextLength: 8192, defaultMaxTokens: 4096),
+            modelType: modelType)
 
         return ServeLoopFixture(
             mock: mock, loop: loop, engine: engine, bridge: bridge, runtime: runtime,

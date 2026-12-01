@@ -63,6 +63,25 @@ extension ProviderLoop {
         }.mapError(frame.refusal)
     }
 
+    /// Whether a blind v1 request can emit reasoning on this slot or parser
+    /// and must be refused up front (`content_unsupported`) before generation,
+    /// because v1 cannot certify a text-recounted `reasoning_tokens` breakdown.
+    nonisolated static func blindReasoningUnsupported(
+        modelID: String,
+        modelType: String?,
+        superOwner: Bool,
+        reasoningParser: ReasoningParserFormat?,
+        decryptedBody: Data
+    ) -> Bool {
+        if superOwner {
+            return (try? NemotronSuperPromptContract.controls(body: decryptedBody))?.enableThinking != false
+        }
+        if ReasoningEffortPolicy.reasons(modelID: modelID, modelType: modelType) {
+            return true
+        }
+        return (reasoningParser ?? inferReasoningParser(for: modelType)) != .none
+    }
+
     /// A served blind request's usage statement, signed by `signer`: its terms,
     /// the usage, how it finished, and digests of the `chunkCount` frames and
     /// the sealed usage it sent. Throws without a signer or the frames' digest.

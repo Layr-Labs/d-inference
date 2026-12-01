@@ -6,6 +6,10 @@
   usage it sent.
 - A usage that cannot be signed ends the request with `encryption_failure`.
 - Billing requires one native row with measured prompt and completion counts that
-  agree with the stream, and matching cache counts. An unavailable measurement,
-  a continuation, or a reasoning count derived from text ends blind delivery with
-  a nonbillable `inference_error` (502), including after partial output.
+  agree with the stream, and matching cache counts (using resident-anchor-resolved
+  counts on memory-tier hits). Requests targeting a reasoning-capable model, slot,
+  or active reasoning parser are refused up front with signed `content_unsupported`.
+  A mid-stream cancel without measurable native counts ends with health-neutral
+  `cancelled` (499, `terminal_cause: cancelled`), and any non-cancel unmeasurable
+  completion ends with a nonbillable `inference_error` (502), including after
+  partial output.

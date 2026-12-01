@@ -1587,6 +1587,7 @@ The provider checks, in this order, refusing at the first that fails
 | the body's `max_tokens` and `max_completion_tokens` are at most the terms' `max_tokens` | `bound_exceeded` |
 | declared tools need `traits.tools`; any media part needs `traits.vision` | `traits_mismatch` |
 | the tokenized prompt has at most `prompt_token_bound` tokens | `prompt_bound_exceeded` |
+| the target model, slot and resolved reasoning parser cannot emit reasoning (no reasoning-capable model family, no managed Super slot with thinking enabled, and resolved `reasoning_parser` is `none`) | `content_unsupported` |
 | every engine here serves what the body asks for (below) | `content_unsupported` |
 
 The posture is checked before the body is opened, so a Mac that cannot serve
@@ -1640,12 +1641,21 @@ Mac's Secure Enclave key, of the 4-byte big-endian length and bytes of
 (integers in decimal) (`BlindStatement.usage`, `ProviderLoop.signedBlindUsage`).
 A billable v1 completion requires positive native prompt and completion counts
 from one submission that match the delivered stream and fit the signed bounds.
-The engine cache count must agree with the statement. A request that needs a
-count reconstructed from output, a reasoning-text recount, or an aggregate
-across submissions ends with `inference_error`, `failure_code`
-`internal_failure` and `status_code` 502. This terminal omits the profile,
-usage and signature. The caller treats the attempt as nonbillable even if it
-already received encrypted content.
+The engine cache count (after resident anchor resolution on memory-tier hits,
+`EngineV2RequestUsageSignal.resolvedPrefixCacheHitTokens`) must agree with the
+statement. Requests whose target model, slot, or resolved reasoning parser can
+emit reasoning are refused up front with `content_unsupported` before generation;
+the post-stream check also keeps `!hasReasoning` as defense-in-depth. When a
+mid-stream cancel ends before measurable native counts are available, the
+provider finishes with `inference_error`, `failure_code` `cancelled`,
+`status_code` 499 and `terminal_cause` `cancelled` (health-neutral; never
+strikes provider health breakers). Any non-cancel request that needs a count
+reconstructed from output, a reasoning-text recount, or an aggregate across
+submissions ends with `inference_error`, `failure_code` `internal_failure` and
+`status_code` 502 with no `terminal_cause` (counts as a provider fault strike).
+Both nonbillable terminals omit `profile`, `usage`, `encrypted_usage`,
+`blind_usage` and `blind_refusal`, and the caller treats the attempt as
+nonbillable even if it already received encrypted content.
 
 A usage that cannot be signed ends the request with `encryption_failure`, as
 one that cannot be sealed does.

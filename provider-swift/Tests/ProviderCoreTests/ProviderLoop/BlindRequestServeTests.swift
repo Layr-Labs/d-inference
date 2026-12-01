@@ -23,8 +23,11 @@ struct BlindRequestServeTests {
     }
 
     /// A running loop that pins the fixture's signing key, in a posture that holds.
-    static func serving(posture: SecurityPosture = posture()) async throws -> (ServeLoopFixture, Task<Void, Error>) {
-        let fixture = try await ServeLoopFixture.make()
+    static func serving(
+        posture: SecurityPosture = posture(),
+        modelType: String? = nil
+    ) async throws -> (ServeLoopFixture, Task<Void, Error>) {
+        let fixture = try await ServeLoopFixture.make(modelType: modelType)
         await fixture.loop.setBlindRequestPinsForTesting([BlindRequestFixture.pin])
         await fixture.loop.setSecurityPostureForTesting(posture)
         let task = fixture.start()

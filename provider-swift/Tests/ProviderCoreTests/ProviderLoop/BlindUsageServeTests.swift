@@ -176,6 +176,77 @@ struct BlindUsageServeTests {
         }
     }
 
+    @Test("a blind mid-stream cancel without measurable counts ends health-neutral and nonbillable")
+    func midStreamCancelWithoutMeasuredCounts() async throws {
+        let (fixture, task) = try await BlindRequestServeTests.serving()
+        let recipient = await fixture.loop.keyPair.publicKeyBytes
+        let request = BlindRequestFixture()
+        let id = request.requestID
+        try await fixture.mock.pushInferenceRequest(try request.frame(recipient: recipient))
+        try await fixture.awaitSubmissions(1)
+
+        // Deliver one encrypted token on the wire before cancelling.
+        fixture.engine.continuations[0].yield(.delta(text: "a", tokens: [5], logprobs: nil))
+        let streamed = try await fixture.mock.waitForSnapshot(timeout: .seconds(10)) {
+            $0.inferenceChunks.contains { $0.requestId == id }
+        }
+        #expect(streamed != nil)
+
+        try await fixture.mock.pushCancel(requestId: id)
+        try await fixture.awaitEngineCancellations(1)
+        let done = try await fixture.mock.waitForSnapshot(timeout: .seconds(10)) {
+            ServeLoopFixture.terminalCount($0, requestId: id) > 0
+        }
+        let snapshot = try #require(done)
+        #expect(await fixture.stop(task))
+
+        #expect(ServeLoopFixture.terminalCount(snapshot, requestId: id) == 1)
+        #expect(!snapshot.inferenceComplete.contains { $0.requestId == id })
+        let error = try #require(snapshot.inferenceErrors.first { $0.requestId == id })
+        #expect(error.failureCode == .cancelled)
+        #expect(error.statusCode == 499)
+        #expect(error.terminalCause == .cancelled)
+        let errors = try snapshot.inferenceErrorFrames.map(Self.object)
+        let wire = try #require(errors.first { $0["request_id"] as? String == id })
+        #expect(wire["terminal_cause"] as? String == "cancelled")
+        for key in ["blind_usage", "usage", "encrypted_usage", "blind_refusal", "profile"] {
+            #expect(wire[key] == nil)
+        }
+    }
+
+    @Test("a blind request to a reasoning-capable model or active reasoning parser is refused before generation",
+          arguments: [("qwen3_5", [#""reasoning_parser":"none""#]), (nil, [])] as [(String?, [String])])
+    func reasoningModelRefusedUpFront(modelType: String?, defaultMembers: [String]) async throws {
+        let (fixture, task) = try await BlindRequestServeTests.serving(modelType: modelType)
+        let recipient = await fixture.loop.keyPair.publicKeyBytes
+        var request = BlindRequestFixture()
+        request.defaultMembers = defaultMembers
+        let id = request.requestID
+        let frame = try request.frame(recipient: recipient)
+        try await fixture.mock.pushInferenceRequest(frame)
+
+        let done = try await fixture.mock.waitForSnapshot(timeout: .seconds(10)) {
+            ServeLoopFixture.terminalCount($0, requestId: id) > 0
+        }
+        let snapshot = try #require(done)
+        #expect(await fixture.stop(task))
+
+        #expect(fixture.engine.continuations.isEmpty)
+        #expect(snapshot.inferenceChunks.filter { $0.requestId == id }.isEmpty)
+        #expect(!snapshot.inferenceComplete.contains { $0.requestId == id })
+        let error = try #require(snapshot.inferenceErrors.first { $0.requestId == id })
+        #expect(error.failureCode == .blindRefused)
+        #expect(error.statusCode == 400)
+        let refusal = try #require(error.blindRefusal)
+        #expect(refusal.statement["reason"] == .text(BlindRefusalReason.contentUnsupported.rawValue))
+        let jws = try #require(frame.blind?.signedRequest)
+        #expect(refusal.statement["signed_request_sha256"] == .text(BlindRequestFixture.digest(of: jws)))
+        #expect(try BlindRequestFixture.refusalVerifies(refusal, publicKeyBase64: fixture.signer.publicKeyBase64))
+        let errors = try snapshot.inferenceErrorFrames.map(Self.object)
+        let wire = try #require(errors.first { $0["request_id"] as? String == id })
+        #expect(wire["profile"] == nil)
+    }
+
     @Test("an ordinary request's completion carries no blind usage")
     func ordinaryCompletion() async throws {
         let (fixture, task) = try await BlindRequestServeTests.serving()

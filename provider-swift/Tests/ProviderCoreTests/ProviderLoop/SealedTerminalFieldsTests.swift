@@ -70,6 +70,51 @@ struct SealedTerminalFieldsTests {
         #expect(await fixture.stop(task))
     }
 
+    @Test("a stop string longer than 4096 UTF-8 bytes is refused with 400 before acceptance",
+          arguments: [String(repeating: "x", count: 4097), String(repeating: "é", count: 2049)])
+    func overlongStopStringIsRefused(stop: String) async throws {
+        let fixture = try await ServeLoopFixture.make()
+        let task = fixture.start()
+        _ = try await fixture.awaitRegistration()
+        let requestId = "terminal-fields-long-stop-\(UUID().uuidString)"
+        try await fixture.pushChatRequest(requestId: requestId, body: Self.request(stop: ["a", stop]))
+        let refused = try await fixture.mock.waitForSnapshot(timeout: .seconds(10)) {
+            $0.inferenceErrors.contains { $0.requestId == requestId }
+        }
+        let error = refused?.inferenceErrors.first { $0.requestId == requestId }
+        #expect(error?.statusCode == 400)
+        #expect(error?.failureCode == .invalidRequest)
+        #expect(fixture.engine.continuations.isEmpty)
+        // Had it been accepted, end its engine stream so the loop stops cleanly.
+        if !fixture.engine.continuations.isEmpty { fixture.completeSubmission(0) }
+        #expect(await fixture.stop(task))
+    }
+
+    @Test("a stop string of exactly 4096 UTF-8 bytes is accepted and served")
+    func longestStopStringIsAccepted() async throws {
+        let fixture = try await ServeLoopFixture.make()
+        let task = fixture.start()
+        _ = try await fixture.awaitRegistration()
+        let requestId = "terminal-fields-longest-stop-\(UUID().uuidString)"
+        let stop = String(repeating: "x", count: 4096)
+        try await fixture.pushChatRequest(requestId: requestId, body: Self.request(stop: [stop]))
+        try await fixture.awaitSubmissions(1)
+        fixture.completeSubmission(0)
+        let served = try await fixture.mock.waitForSnapshot(timeout: .seconds(10)) {
+            $0.inferenceComplete.contains { $0.requestId == requestId }
+        }
+        #expect(served != nil)
+        #expect(await fixture.stop(task))
+    }
+
+    static func request(stop: [String]) throws -> Data {
+        try JSONSerialization.data(withJSONObject: [
+            "model": ServeLoopFixture.modelId,
+            "messages": [["role": "user", "content": "fixture"]],
+            "max_tokens": 4, "stream": true, "reasoning_parser": "none", "stop": stop,
+        ])
+    }
+
     struct Run {
         var complete: ProviderMessage.InferenceComplete
         var opened: [String: Any]

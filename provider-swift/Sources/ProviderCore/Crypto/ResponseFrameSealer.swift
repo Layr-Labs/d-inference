@@ -116,10 +116,12 @@ struct SealedTerminalFields: Equatable, Sendable {
         case cancelled
     }
 
-    /// The longest matched stop string sealed, in UTF-8 bytes. A longer one
-    /// is left out whole, never cut, and the finish reason still says `stop`,
-    /// so a completion stays far below any frame limit. It bounds this sealed
-    /// copy only: a request may carry longer stop strings.
+    /// The longest stop string sealed, in UTF-8 bytes. The coordinator holds
+    /// the same bound as `responseseq.MaxSealedStopSequenceBytes` (Go); the two
+    /// must stay equal. A request with a longer stop string is refused before
+    /// acceptance (`handleInferenceRequest`, `invalid_request_field`), so every
+    /// stop string that ends a response fits; one that does not is still left
+    /// out whole, never cut.
     static let maxStopSequenceBytes = 4096
 
     let finishReason: FinishReason

@@ -1,5 +1,5 @@
 ### Sealed stop sequence bound
 
-- The sealed usage carries the matched stop sequence only when it is at most
-  4096 UTF-8 bytes; a longer one is left out whole, and the finish reason
-  still says `stop`. Requests may still carry longer stop strings.
+- A request with a stop string longer than 4096 UTF-8 bytes is refused before
+  acceptance with `invalid_request` (400), so the stop sequence that ended a
+  response always fits the sealed usage.

@@ -191,6 +191,127 @@ struct AutopilotInventoryTests {
         await #expect(throws: CancellationError.self) { try await task.value }
         signal.finish()
     }
+
+    // MARK: - Refusal details, portable contract
+    //
+    // These use only `Start.verifiedAutopilotInventory`'s existing signature and the refusal's text, without its
+    // wording, so they also apply to another patch for the same report. They fail on the base, whose refusal names
+    // no model and reads the same for every cause.
+
+    /// The refusal's text when the enrolled set does not verify; nil when it verified.
+    private func refusalText(local: [ModelInfo], catalog: [CatalogModel], approved: Set<String>,
+                             verify: (CatalogModel) async throws -> Void) async -> String? {
+        do {
+            _ = try await Start.verifiedAutopilotInventory(local: local, catalog: catalog, memoryGb: 64,
+                runtimeCapabilities: [], approved: approved, verify: verify)
+            return nil
+        } catch {
+            return "\(error)"
+        }
+    }
+
+    /// A mixed enrolled set: every enrolled model that did not verify is named.
+    @Test func mixedEnrolledSetRefusalNamesEveryModelThatDidNotVerify() async throws {
+        let text = try #require(await refusalText(
+            local: [local("alpha-ok"), local("charlie-retired"), local("delta-inactive"), local("echo-ineligible"),
+                    local("foxtrot-corrupt"), local("golf-timeout")],
+            catalog: [catalog("alpha-ok"), catalog("delta-inactive", active: false),
+                      catalog("echo-ineligible", capabilities: [.mlxNAX]), catalog("foxtrot-corrupt"),
+                      catalog("golf-timeout")],
+            approved: ["alpha-ok", "bravo-missing", "charlie-retired", "delta-inactive", "echo-ineligible",
+                       "foxtrot-corrupt", "golf-timeout"],
+            verify: { entry in
+                if entry.id == "foxtrot-corrupt" { throw CocoaError(.fileReadCorruptFile) }
+                if entry.id == "golf-timeout" { throw URLError(.timedOut) }
+            }))
+        for id in ["bravo-missing", "charlie-retired", "delta-inactive", "echo-ineligible", "foxtrot-corrupt",
+                   "golf-timeout"] {
+            #expect(text.contains(id), "the refusal does not name \(id)")
+        }
+        // The explicit refresh path stays the suggested way out.
+        #expect(text.contains("autopilot models"))
+    }
+
+    /// A withdrawn entry, a transient check failure and a build that failed its check read differently.
+    @Test func withdrawnTransientAndFailedChecksReadDifferently() async throws {
+        func text(_ failure: String) async throws -> String {
+            let entries = failure == "withdrawn" ? [catalog("a")] : [catalog("a"), catalog("b")]
+            return try #require(await refusalText(local: [local("a"), local("b")], catalog: entries,
+                approved: ["a", "b"], verify: { entry in
+                    guard entry.id == "b" else { return }
+                    if failure == "transient" { throw URLError(.timedOut) }
+                    if failure == "failed" { throw CocoaError(.fileReadCorruptFile) }
+                }))
+        }
+        let withdrawn = try await text("withdrawn"), transient = try await text("transient")
+        let failed = try await text("failed")
+        #expect(withdrawn != transient)
+        #expect(withdrawn != failed)
+        #expect(transient != failed)
+    }
+
+    /// The refusal carries no error's own text: no path, file name, URL or server body.
+    @Test func refusalCarriesNoPathURLOrErrorText() async throws {
+        let path = "/Users/someone/.darkbloom/models/b/model-00001.safetensors"
+        let url = "https://manifests.example.invalid/b?signature=abc123"
+        let text = try #require(await refusalText(
+            local: [local("alpha-ok"), local("bravo-unreadable"), local("charlie-timeout"), local("delta-unavailable")],
+            catalog: [catalog("alpha-ok"), catalog("bravo-unreadable"), catalog("charlie-timeout"),
+                      catalog("delta-unavailable")],
+            approved: ["alpha-ok", "bravo-unreadable", "charlie-timeout", "delta-unavailable"],
+            verify: { entry in
+                switch entry.id {
+                case "bravo-unreadable": throw CocoaError(.fileReadCorruptFile, userInfo: [NSFilePathErrorKey: path])
+                case "charlie-timeout": throw URLError(.timedOut, userInfo: [NSURLErrorFailingURLStringErrorKey: url])
+                case "delta-unavailable": throw ModelCatalogError.http(503, "upstream body text")
+                default: return
+                }
+            }))
+        for leak in [path, "model-00001", "/Users/", "example.invalid", "signature", "upstream body text"] {
+            #expect(!text.contains(leak), "the refusal leaks \(leak)")
+        }
+        for id in ["bravo-unreadable", "charlie-timeout", "delta-unavailable"] { #expect(text.contains(id)) }
+    }
+
+    /// Enrolled entries that are not printable model IDs (a path, a URL, control characters) are never echoed.
+    @Test func unexpectedEnrolledEntriesAreNotEchoed() async throws {
+        let unexpected = ["/Users/someone/models/local-build", "~/models/x", "../escape", "has space", "bell\u{7}id",
+                          "https://example.invalid/model", String(repeating: "x", count: 200)]
+        let text = try #require(await refusalText(local: [local("a")], catalog: [catalog("a")],
+            approved: Set(unexpected + ["a", "hotel-gone"]), verify: { _ in }))
+        for id in unexpected { #expect(!text.contains(id), "the refusal echoes \(id.debugDescription)") }
+        #expect(text.contains("hotel-gone"))
+    }
+
+    /// Any refusal, whatever the mix, leaves the recorded inventory and the running daemon alone.
+    @Test func mixedRefusalLeavesTheRecordedInventoryAndDaemonUnchanged() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let path = directory.appendingPathComponent("provider.toml")
+        let recorded = ["a", "gone", "held", "slow", "/Users/someone/models/local-build"]
+        var config = ProviderConfig(provider: ProviderSettings(name: "mixed-inventory"))
+        config.backend.modelAutopilot = .init(enabled: true, consentRecorded: true,
+            paused: true, selectedModels: recorded, revision: "recorded")
+        try ConfigManager.save(config, to: path)
+        let before = try Data(contentsOf: path)
+        let recordedSelection = try ConfigManager.load(from: path).backend.modelAutopilot.selectedModels
+        await #expect(throws: (any Error).self) {
+            let inventory = try await Start.verifiedAutopilotInventory(local: [local("a"), local("held"), local("slow")],
+                catalog: [catalog("a"), catalog("held"), catalog("slow")], memoryGb: 64, runtimeCapabilities: [],
+                approved: Set(recorded), verify: { entry in
+                    if entry.id == "held" {
+                        throw SelectedModelBusy(modelID: "held", underlying: .downloadFailed("held is being downloaded, updated or verified by another process; retry verification after it finishes"))
+                    }
+                    if entry.id == "slow" { throw URLError(.timedOut) }
+                })
+            try await Start.completeDaemonReplacement(autopilot: true, models: inventory, configPath: path.path,
+                stop: { Issue.record("A refused start must not stop the daemon") },
+                install: { Issue.record("A refused start must not install a replacement") })
+        }
+        #expect(try Data(contentsOf: path) == before)
+        #expect(try ConfigManager.load(from: path).backend.modelAutopilot.selectedModels == recordedSelection)
+    }
 }
 
 private actor InventoryVerificationGate {

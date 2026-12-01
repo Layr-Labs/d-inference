@@ -52,15 +52,7 @@ struct ReportResidencyEvidenceTests {
     }
 
     /// Model IDs are shown only by an allow pattern (catalog-style org/name); every other shape is only counted.
-    @Test(arguments: [
-        ("gemma-4-26b-qat-4bit", true), ("mlx-community/gemma-4-26B-A4B-it-qat-4bit", true),
-        ("thinkingmachines/Inkling-2-Mini", true), (String(repeating: "x", count: 64), true),
-        (String(repeating: "x", count: 65), false), ("o/" + String(repeating: "x", count: 128), true),
-        ("o/" + String(repeating: "x", count: 129), false), ("a@b", false), ("C:x", false), ("a/b/c", false),
-        ("x?y", false), ("%2F", false), ("a/..", false), ("a/.hidden", false), ("a+b", false), ("a..b", false),
-        ("/Users/someone/m", false), ("~/m", false), ("https://example.invalid/m", false), ("has space", false),
-        ("", false), ("caf\u{e9}", false),
-    ])
+    @Test(arguments: residencyAllowPatternRows)
     func modelIDsAreShownOnlyByAnAllowPattern(id: String, shown: Bool) throws {
         #expect(ReportResidencyEvidence.isSafeToShow(id) == shown, "\(id.debugDescription)")
         let state = DaemonState(pid: 1, version: "t", writtenAt: 1, startedAt: 1, warmModels: [id])
@@ -69,3 +61,23 @@ struct ReportResidencyEvidenceTests {
         #expect(line["unshown_models"] as? Int == (shown ? 0 : 1))
     }
 }
+
+/// The allow-pattern rows (model ID, shown), typed up front: as one untyped tuple literal in the test's arguments,
+/// the compiler could not type-check them in reasonable time.
+private let residencyAllowPatternRows: [(String, Bool)] = {
+    let x64: String = String(repeating: "x", count: 64)
+    let x65: String = String(repeating: "x", count: 65)
+    let org128: String = "o/" + String(repeating: "x", count: 128)
+    let org129: String = "o/" + String(repeating: "x", count: 129)
+    let shown: [String] = [
+        "gemma-4-26b-qat-4bit", "mlx-community/gemma-4-26B-A4B-it-qat-4bit", "thinkingmachines/Inkling-2-Mini",
+        x64, org128,
+    ]
+    let counted: [String] = [
+        x65, org129, "a@b", "C:x", "a/b/c", "x?y", "%2F", "a/..", "a/.hidden", "a+b", "a..b", "/Users/someone/m", "~/m",
+        "https://example.invalid/m", "has space", "", "caf\u{e9}",
+    ]
+    let shownRows: [(String, Bool)] = shown.map { id in (id, true) }
+    let countedRows: [(String, Bool)] = counted.map { id in (id, false) }
+    return shownRows + countedRows
+}()

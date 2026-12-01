@@ -23,6 +23,7 @@ signer is that test key, whose lists no pinned key verifies, so nothing this
 script signs can be published.
 """
 import argparse
+import http.client
 import json
 import os
 from pathlib import Path
@@ -242,15 +243,19 @@ def check(args, openssl, now):
         annotate('notice', 'No provider-release key is pinned yet, so no list is published; nothing to check')
         write_output('state', 'none')
         return 0
-    data = lists.fetch(args.url)
-    if data is None:
-        state, message = 'escalate', f'No provider build list is published at {args.url}'
+    try:
+        data = lists.fetch(args.url)
+    except (OSError, http.client.HTTPException, ValueError):
+        state, message = 'escalate', 'Could not fetch the published provider build list'
     else:
-        try:
-            document = lists.verify_list(data.decode('ascii'), keys, openssl, now, allow_expired=True)
-            state, message = lists.schedule_state(document, now)
-        except ValueError as error:
-            state, message = 'escalate', f'The published provider build list does not verify: {error}'
+        if data is None:
+            state, message = 'escalate', f'No provider build list is published at {args.url}'
+        else:
+            try:
+                document = lists.verify_list(data.decode('ascii'), keys, openssl, now, allow_expired=True)
+                state, message = lists.schedule_state(document, now)
+            except ValueError as error:
+                state, message = 'escalate', f'The published provider build list does not verify: {error}'
     write_output('state', state)
     annotate({'ok': 'notice', 'due': 'notice', 'escalate': 'error'}[state], message)
     return 1 if state == 'escalate' else 0

@@ -644,6 +644,14 @@ class CommandLine(unittest.TestCase):
         with mock.patch.object(lists, 'published_lists', published), self.assertRaisesRegex(ValueError, 'prepare again'):
             CLI.publish(args, OPENSSL, NOW, run=github)
 
+    def test_read_timeout_sets_the_escalation_output(self):
+        keys = self.root / 'pinned.json'
+        keys.write_text(lists.keys_text([Signer().public_key]))
+        with mock.patch.object(lists, 'fetch', side_effect=TimeoutError):
+            code, _ = self.cli('check', '--url', 'https://github.com/example', '--keys', keys)
+        self.assertEqual(code, 1)
+        self.assertEqual(self.output('state'), 'escalate')
+
     def test_check_states(self):
         signer = Signer()
         keys = self.root / 'pinned.json'

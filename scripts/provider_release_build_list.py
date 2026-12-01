@@ -74,7 +74,8 @@ COMPACT_JWS = re.compile(r'[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+')
 DOCUMENT_NAME = 'provider-builds.json'
 LIST_NAME = 'provider-builds.jws'
 SEQUENCE_NAME = re.compile(r'provider-builds-([1-9][0-9]*)\.jws')
-MAXIMUM_LIST_BYTES = SIGNING_INPUT_LIMIT + 1024
+# The ACI gateway limits its HTTP download to 64 KiB, including the signature.
+MAXIMUM_LIST_BYTES = 64 << 10
 # The hosts a list download may reach: GitHub, and the host its
 # release-asset downloads redirect to.
 FETCH_HOSTS = ('github.com', 'release-assets.githubusercontent.com')
@@ -314,13 +315,20 @@ def signing_input(document, kid):
 
 
 def size_warning(document):
-    """None while the signing input is under half of the signer's limit, else a
-    warning; refuses a list over the limit."""
+    """Warn at half of either limit and refuse an oversized signing input or compact JWS."""
     # Every Ed25519 key ID has the same length, so any key gives the signer's size.
     size = len(signing_input(document, key_id(TEST_PUBLIC_KEY)))
     if size > SIGNING_INPUT_LIMIT:
         raise ValueError(f'The list\'s signing input is {size} bytes, over the signer\'s limit of '
                          f'{SIGNING_INPUT_LIMIT} bytes; raise min_version')
+    # The compact JWS appends a dot and the unpadded base64url Ed25519 signature.
+    wire_bytes = size + 1 + len(b64url(bytes(64)))
+    if wire_bytes > MAXIMUM_LIST_BYTES:
+        raise ValueError(f'The signed list is {wire_bytes} bytes, over the gateway limit of '
+                         f'{MAXIMUM_LIST_BYTES} bytes; raise min_version')
+    if wire_bytes * 2 >= MAXIMUM_LIST_BYTES:
+        return (f'The signed list is {wire_bytes} bytes, at least half of the gateway limit of '
+                f'{MAXIMUM_LIST_BYTES} bytes; plan a min_version raise')
     if size * 2 >= SIGNING_INPUT_LIMIT:
         return (f'The list\'s signing input is {size} bytes, at least half of the signer\'s limit of '
                 f'{SIGNING_INPUT_LIMIT} bytes; plan a min_version raise')

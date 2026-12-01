@@ -224,6 +224,15 @@ class Lists(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'over the signer'):
                 lists.sign_list(self.document, self.signer)
 
+    def test_build_list_fits_the_gateway_download_limit(self):
+        self.assertEqual(lists.MAXIMUM_LIST_BYTES, 64 << 10)
+        wire_bytes = len(self.jws)
+        with mock.patch.object(lists, 'MAXIMUM_LIST_BYTES', wire_bytes):
+            self.assertEqual(lists.sign_list(self.document, self.signer), self.jws)
+        with mock.patch.object(lists, 'MAXIMUM_LIST_BYTES', wire_bytes - 1):
+            with self.assertRaisesRegex(ValueError, 'gateway'):
+                lists.sign_list(self.document, self.signer)
+
 
 class Keys(unittest.TestCase):
     def test_the_pinned_key_file_never_lists_the_test_key(self):

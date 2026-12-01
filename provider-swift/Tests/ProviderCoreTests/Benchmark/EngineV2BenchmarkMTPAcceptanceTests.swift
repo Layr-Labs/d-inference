@@ -70,8 +70,10 @@ struct EngineV2BenchmarkMTPAcceptanceTests {
             kvBytesCapacity: 64 << 20, mtpEnabled: true, assistantDirectory: assistantDirectory,
             kvBackendConfig: "contiguous", environment: environment)
         let defaultAcceptance = defaultSession.rawEngine.mtpMetricsSnapshot()?.acceptance
+        let defaultCoupled = defaultSession.rawEngine.mtpEffectiveConfig?.coupledProposals
         await defaultSession.shutdown()
         #expect(defaultAcceptance == .exact)
+        #expect(defaultCoupled == false)
 
         let typicalSession = try await EngineV2Factory.makeBenchmarkSession(
             modelId: modelID, modelDirectory: targetDirectory, isVLM: false,
@@ -81,5 +83,18 @@ struct EngineV2BenchmarkMTPAcceptanceTests {
         let typicalAcceptance = typicalSession.rawEngine.mtpMetricsSnapshot()?.acceptance
         await typicalSession.shutdown()
         #expect(typicalAcceptance == .typical(delta: CBv2MTPAcceptance.defaultTypicalDelta))
+
+        // DARKBLOOM_GEMMA4_MTP_COUPLED reaches the Gemma 4 engine's MTP config.
+        let coupledSession = try await EngineV2Factory.makeBenchmarkSession(
+            modelId: modelID, modelDirectory: targetDirectory, isVLM: false,
+            container: container, tokenizer: TokenizerHandle(tokenizer), verifiedWeightHash: weightHash,
+            kvBytesCapacity: 64 << 20, mtpEnabled: true, assistantDirectory: assistantDirectory,
+            kvBackendConfig: "contiguous",
+            environment: environment.merging([Gemma4MTPCoupledPolicy.coupledKey: " ON "]) { _, new in new })
+        let coupled = coupledSession.rawEngine.mtpEffectiveConfig?.coupledProposals
+        let coupledAcceptance = coupledSession.rawEngine.mtpMetricsSnapshot()?.acceptance
+        await coupledSession.shutdown()
+        #expect(coupled == true)
+        #expect(coupledAcceptance == .exact)
     }
 }

@@ -3611,6 +3611,10 @@ Inkling 2 Mini replaces the generic depth with its drafter's own profile
 sampled rows under exact acceptance propose their verify draw's keyed race;
 tokens are unchanged); the acceptance setting still applies (`Inkling2MTPProfilePolicy` in
 `provider-swift/Sources/ProviderCore/Inference/MTP/Inkling2MTPProfilePolicy.swift`).
+Gemma 4's step drafter takes the same coupled proposals through the SDK's
+`CBv2MTPCoupledStepDrafter` when `DARKBLOOM_GEMMA4_MTP_COUPLED=1` (off by
+default; `Gemma4MTPCoupledPolicy` in
+`provider-swift/Sources/ProviderCore/Inference/MTP/Gemma4MTPCoupledPolicy.swift`).
 Under typical acceptance a draft is kept when the sampler-filtered target row
 gives it probability above `min(1, 0.2 * exp(-H))`, `H` the row's entropy in
 nats; the first rejected position and the bonus position still commit the keyed

@@ -1820,10 +1820,11 @@ private func keyPaths(_ object: [String: Any], prefix: String = "") -> Set<Strin
     #expect(
         EngineFinishReason.allCases.map(\.rawValue)
             == ["stop", "length", "stop_sequence", "cancelled", "error", "other"])
-    // The clear profile carries only `stop`, `length`, `cancelled` and `error`.
+    // The clear profile names a stop string's finish only as `stop`; every
+    // other reason, `other` included, keeps its own value.
     #expect(
         EngineFinishReason.allCases.map(\.clearWireValue.rawValue)
-            == ["stop", "length", "stop", "cancelled", "error", "stop"])
+            == ["stop", "length", "stop", "cancelled", "error", "other"])
     #expect(
         MemoryPressureLevelWire.allCases.map(\.rawValue)
             == ["normal", "warning", "critical", "other"])

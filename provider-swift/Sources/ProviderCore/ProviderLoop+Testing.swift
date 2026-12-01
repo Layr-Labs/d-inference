@@ -138,6 +138,11 @@ extension ProviderLoop {
         usageSealFailsForTesting = fails
     }
 
+    /// Test seam: the local usage history goes to `url`, not the user's.
+    func setUsageHistoryForTesting(_ url: URL) {
+        usageHistory = ProviderUsageHistory(url: url)
+    }
+
     /// Test seam: startup collects its posture with the real collector, on these
     /// boot-settings command results and kernel SIP value (`applySecurityHardening`).
     func setBootSettingsReadingForTesting(commands: SecurityCommandRunner, kernelSIP: SIPConfiguration?) {

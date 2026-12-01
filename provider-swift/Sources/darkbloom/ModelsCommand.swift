@@ -167,7 +167,9 @@ extension Models {
                 for entry in entries {
                     let mark = downloadedIDs.contains(entry.id) ? "✓" : " "
                     let mem = entry.minRamGb.map { " (≥ \($0) GB RAM)" } ?? ""
-                    print("  \(mark) \(entry.displayName)  [\(entry.id)]  ~\(String(format: "%.1f", entry.sizeGb)) GB\(mem)")
+                    // An inactive entry is listed but gets no work: say so rather than show it like the others.
+                    let inactive = entry.active == false ? "  (inactive: not served now)" : ""
+                    print("  \(mark) \(entry.displayName)  [\(entry.id)]  ~\(String(format: "%.1f", entry.sizeGb)) GB\(mem)\(inactive)")
                     // Same gate `start` applies silently; here it is explained.
                     for line in ModelRequirementLine.lines(
                         modelID: entry.id,
@@ -187,6 +189,13 @@ extension Models {
                 print()
                 for m in localOnly {
                     print("  \(m.id)  \(String(format: "%.1f", m.estimatedMemoryGb)) GB")
+                    // An older or other variant of a public alias: name the build that alias serves now.
+                    if let hint = ModelsLocalOnlyHint.line(
+                        forLocalBuild: m.id, aliases: aliases, catalogIDs: catalogIDs,
+                        cliName: BuildEnvironment.current.cliName)
+                    {
+                        print("      \(hint)")
+                    }
                 }
                 print()
                 print("  These models are no longer served by the network.")

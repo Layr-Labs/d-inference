@@ -56,35 +56,31 @@ enum SSDPrefixCacheFactory {
     /// this tier never shares a directory with that tier's leftovers.
     static let ssdRootDirectoryName = CacheStorage.rootDirectoryName
     /// Testbed-only ephemeral KEK opt-in.
-    static let allowEphemeralEnvironmentKey = "DARKBLOOM_PREFIX_CACHE_ALLOW_EPHEMERAL"
+    static let allowEphemeralEnvironmentKey = PrefixCacheTestEnvironment.allowEphemeralKey
     /// Testbed-only isolated root. Requires the explicit test opt-in; ordinary
     /// isolated tests use an in-memory KEK, while persistent tests opt in separately.
-    static let testRootEnvironmentKey = "DARKBLOOM_PREFIX_CACHE_TEST_ROOT"
+    static let testRootEnvironmentKey = PrefixCacheTestEnvironment.testRootKey
     /// Testbed-only persistent key opt-in inside an accepted isolated root.
-    static let testPersistentKeyEnvironmentKey = "DARKBLOOM_PREFIX_CACHE_TEST_PERSISTENT_KEY"
+    static let testPersistentKeyEnvironmentKey = PrefixCacheTestEnvironment.testPersistentKey
 
-    static let testOnlyEnvironmentKeys: Set<String> = [
-        allowEphemeralEnvironmentKey,
-        testRootEnvironmentKey,
-        testPersistentKeyEnvironmentKey,
-    ]
+    static let testOnlyEnvironmentKeys: Set<String> = PrefixCacheTestEnvironment.keys
 
-    /// Tests stand in for a release build (`false`) or a debug build (`true`).
+    #if DEBUG
+    /// Tests stand in for a release build (`false`) or a debug build (`true`). Debug builds only: a release build
+    /// has no way to honor the test settings from the process environment.
     @TaskLocal static var readsProcessTestEnvironmentForTesting: Bool?
+    #endif
 
     /// Whether the default `ProcessInfo.processInfo.environment` fallback honors
-    /// test-only SSD cache overrides. Release builds strip them from ambient
-    /// process environments on production serving paths unless compiled with
-    /// `-DDARKBLOOM_ALLOW_PREFIX_CACHE_TEST_ENV` (benchmark/qualification
-    /// binaries); explicit in-process `environment:` dictionaries continue
-    /// working unchanged in all builds.
+    /// test-only SSD cache overrides (`PrefixCacheTestEnvironment.honoredInThisBuild`).
+    /// Release builds strip them from ambient process environments on production
+    /// serving paths, and their `darkbloom` refuses to start while any is set;
+    /// explicit in-process `environment:` dictionaries work unchanged in all builds.
     static var readsProcessTestEnvironmentInThisBuild: Bool {
+        #if DEBUG
         if let readsProcessTestEnvironmentForTesting { return readsProcessTestEnvironmentForTesting }
-        #if DEBUG || DARKBLOOM_ALLOW_PREFIX_CACHE_TEST_ENV
-        return true
-        #else
-        return false
         #endif
+        return PrefixCacheTestEnvironment.honoredInThisBuild
     }
 
     static func sanitizedProcessEnvironment(

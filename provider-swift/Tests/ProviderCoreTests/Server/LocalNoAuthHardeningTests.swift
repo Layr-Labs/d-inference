@@ -350,6 +350,30 @@ struct LocalNoAuthHardeningTests {
         }
     }
 
+    @Test("--no-auth over a live socket refuses a request with no Host header with 403 invalid_host")
+    func noAuthLiveSocketRefusesMissingHost() async throws {
+        let app = makeTestApp(authToken: nil)
+        try await app.test(.live) { client in
+            let port = UInt16(try #require(client.port))
+            // HTTP/1.0 allows a request without Host, so the server parses it and the policy decides
+            // (`LocalAuthPolicy.noAuthRefusal` with `LocalHTTPClient.hasNetworkPeer` true).
+            let refused = try await HTTPRawSocket.open(
+                port: port, request: Data("GET /v1/models HTTP/1.0\r\n\r\n".utf8))
+            defer { refused.close() }
+            let reply = try await refused.read(until: "invalid_host")
+            let status = reply.prefix { $0 != "\r" }
+            #expect(status.contains(" 403"), "\(status)")
+            #expect(!reply.lowercased().contains("access-control-allow-origin"))
+
+            // The same request naming a loopback Host is served.
+            let served = try await HTTPRawSocket.open(
+                port: port, request: Data("GET /v1/models HTTP/1.0\r\nHost: 127.0.0.1:\(port)\r\n\r\n".utf8))
+            defer { served.close() }
+            let ok = try await served.read(until: "fixture-model")
+            #expect(ok.prefix { $0 != "\r" }.contains(" 200"))
+        }
+    }
+
     @Test("--no-auth drain refusal omits wildcard CORS and rejects non-loopback Host and cross-site requests")
     func noAuthDrainRefusalOmitsWildcardCORSAndRejectsBadHostOrOrigin() async throws {
         let tracker = LocalResponseTracker()

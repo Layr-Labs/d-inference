@@ -1,6 +1,6 @@
 # The local API: an OpenAI-compatible server on your Mac
 
-> Last updated: 2026-11-30
+> Last updated: 2026-12-01
 
 Your Mac's models as an OpenAI-compatible HTTP server for your own tools,
 served two ways: **Both**, the default (`darkbloom start`: beside the Darkbloom
@@ -210,12 +210,25 @@ browser clients can read it, and LAN/tailnet `--bind` addresses remain
 supported. Under `--no-auth`, standalone starts and new service installs refuse
 non-loopback `--bind` addresses (an already-installed `--local-endpoint`
 service keeps coordinator serving online while `ProviderLoop.startLocalEndpoint`
-refuses only the local HTTP API and records the failure), `LocalAuthResponder`,
-`CORSResponder`, and `LocalDisconnectResponder` reject non-loopback `Host` /
-`:authority` headers, non-loopback `Origin` headers, and `Sec-Fetch-Site:
-cross-site` requests with `403`, and `CORSResponder` (along with local router,
-pair-gate, and drain refusals) omits `Access-Control-Allow-Origin: *` and
-permissive preflight headers. Raw internal error text logging via
+refuses only the local HTTP API and records the failure), `LocalAuthResponder`
+and `CORSResponder` reject non-loopback `Host` / `:authority` headers (and a
+request over a network socket with no `Host` at all), non-loopback `Origin`
+headers, and `Sec-Fetch-Site: cross-site` requests with `403`;
+`LocalDisconnectResponder` applies the same `Host` / `Origin` checks only to its
+drain `503` refusal. `CORSResponder` (along with local router, pair-gate, and
+drain refusals) omits `Access-Control-Allow-Origin: *` and permissive preflight
+headers.
+
+Two kinds of client that worked before are refused under `--no-auth`:
+
+- A container reaching the Mac as `host.docker.internal` (for example Open
+  WebUI in Docker) sends that name as its `Host`, which is not loopback: it gets
+  `403` `invalid_host`. Give the container the local API key and serve without
+  `--no-auth` on an address it can reach.
+- A page served from another local origin, such as `http://localhost:3000`,
+  calling `http://127.0.0.1:8000`: browsers mark that request `Sec-Fetch-Site:
+  cross-site`, so it gets `403` `cross_origin_forbidden`. Call the local API
+  from the page's server, or serve with the local API key. Raw internal error text logging via
 `DARKBLOOM_DEBUG_LOCAL_ERRORS=1` in `CORSResponder` is compiled only in `DEBUG`
 builds and never emitted by release binaries. There is no rate limiting and no
 TLS: keep the default loopback bind, or put a reverse proxy in front before

@@ -221,6 +221,7 @@ struct SSDPrefixCacheFactoryPathTests {
 
         // Even inside a simulated release build, an explicit in-process dictionary
         // (benchmark / deadline qualification harness) continues to work unchanged.
+        #if DEBUG
         try await SSDPrefixCacheFactory.$readsProcessTestEnvironmentForTesting.withValue(false) {
             #expect(SSDPrefixCacheFactory.sanitizedProcessEnvironment(ambient) == releaseEnv)
             #expect(SSDPrefixCacheFactory.ephemeralAllowed(environment: ambient))
@@ -237,6 +238,7 @@ struct SSDPrefixCacheFactoryPathTests {
             #expect(material.ephemeral)
             #expect(material.key.bitCount == 256)
         }
+        #endif
     }
 }
 

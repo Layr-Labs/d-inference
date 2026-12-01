@@ -500,13 +500,7 @@ struct Start: AsyncParsableCommand {
 
         // How this Mac serves: a flag, the saved choice, or the default.
         let serving = try resolveServing(saved: settingsBeforePair)
-        // Standalone `--local` and fresh service installs refuse `--no-auth` on
-        // non-loopback binds up front. An already-installed `--foreground
-        // --local-endpoint` (Both) plist keeps coordinator serving online;
-        // `ProviderLoop.startLocalEndpoint` refuses only its local HTTP API.
-        if serving.hasLocalAPI, serving.noAuth, !(serving.mode == .both && foreground) {
-            try LocalBindPolicy.validateBind(host: serving.bind, authRequired: false)
-        }
+        try Self.refuseNoAuthBind(serving, foreground: foreground)
         let localOnly = serving.mode == .local
         // No start asks without a terminal, the models' picker included.
         try requireModelsNamedWithoutTerminal(mode: serving.mode)
@@ -732,4 +726,15 @@ struct Start: AsyncParsableCommand {
         )
     }
 
+}
+
+extension Start {
+    /// Standalone `--local` and fresh service installs refuse `--no-auth` on non-loopback binds up front
+    /// (`LocalBindPolicy.validateBind`). An already-installed `--foreground --local-endpoint` (Both) plist keeps
+    /// coordinator serving online; `ProviderLoop.startLocalEndpoint` refuses only its local HTTP API.
+    static func refuseNoAuthBind(_ serving: StartServing, foreground: Bool) throws {
+        if serving.hasLocalAPI, serving.noAuth, !(serving.mode == .both && foreground) {
+            try LocalBindPolicy.validateBind(host: serving.bind, authRequired: false)
+        }
+    }
 }

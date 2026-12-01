@@ -567,6 +567,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
             // says whether the client streams (`StrictToolCallPolicy`).
             policy.clientStreams = templateControls.clientStreams ?? (request.stream == true)
             policy.strictCallsAsGenerated = StrictToolCallPolicy.returnsAsGenerated && policy.clientStreams
+            policy.validatesAutoCallsBeforeStart = InklingAutoCallCheck.applies(modelType: modelType)
             prepared = policy
             try checkFirstContentDeadline()
         } catch {
@@ -2020,6 +2021,11 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
     ) throws -> AsyncThrowingStream<MLXServerGenerationEvent, Error> {
         // Read where the stream starts, inside the coordinator path's scope.
         let withheldReasoningHeartbeat = InklingWithheldReasoningHeartbeat.enabled
+        // The serving path holds this request's heartbeat until its first call
+        // or answer byte (`InklingToolHeartbeatHold`), so its event does not
+        // start the response for the call check (`InklingAutoCallCheck`).
+        let heartbeatHeld = withheldReasoningHeartbeat && prepared.validatesAutoCallsBeforeStart
+            && InklingToolHeartbeatHold.enabled
         // One forwarding implementation preserves all parser/event bytes. The
         // native path changes only task ownership and cancellation handoff.
         let forward: @Sendable (AsyncThrowingStream<MLXServerGenerationEvent, Error>.Continuation,
@@ -2084,7 +2090,9 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                     } else {
                         return
                     }
-                    router.responseStarted = true
+                    if !(heartbeatHeld && routed == InklingWithheldReasoningHeartbeat.event) {
+                        router.responseStarted = true
+                    }
                 }
                 func emit(_ event: MLXServerGenerationEvent) {
                     for routed in callRecovery?.route(event) ?? [event] { send(routed) }

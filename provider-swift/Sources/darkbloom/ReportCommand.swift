@@ -36,10 +36,10 @@ struct Report: AsyncParsableCommand {
         command. macOS privacy redactions are preserved. Use --dry-run to review
         the exact report locally before uploading it.
 
-        Also appends a summary of each provider crash report from the last 7
+        Also appends a summary of each darkbloom crash report from the last 7
         days that is not a memory kill: exception type and signal, the provider's
-        own thread label and code frames, and an MLX error tag. Never a message
-        body, path or request data.
+        own thread label and code frames, an MLX error tag, the app version and
+        the report's file name. Never a message body, path or request data.
 
         Also appends App Attest evidence: the provider's last local App Attest
         snapshot, APNs push receipt/reply history, and device-wide devicecheckd /

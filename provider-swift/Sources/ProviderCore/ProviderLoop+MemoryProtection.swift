@@ -47,8 +47,9 @@ extension ProviderLoop {
                 kind: .oom, severity: .error, message: finding.message, fields: fields)
             logger.error("OOM detected on launch: \(finding.message)")
         }
-        // A crash of the previous run that is not a memory kill (a trap such as
-        // an MLX error's fatalError, a bad access): one fixed public line, so
+        // A crash since the last scan of any darkbloom process (the provider or
+        // a CLI command) that is not a memory kill (a trap such as an MLX
+        // error's fatalError, a bad access): one fixed public line, so
         // `darkbloom logs` shows it. The summaries reach the operator only
         // through the user-initiated `darkbloom report` (`ReportCrashSummaries`).
         if !FatalCrashReport.scan(dirs: diagnosticReportsDirs, since: since).isEmpty {

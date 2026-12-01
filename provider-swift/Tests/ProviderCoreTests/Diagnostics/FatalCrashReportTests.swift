@@ -33,12 +33,8 @@ struct FatalCrashReportTests {
             "ErrorHandler.dispatch(_:)", "_mlx_error", "mlx_async_eval",
             "EngineLoopV2.mtpBuildVerifyGraph(_:driver:cacheInnerState:)", "EngineLoopV2.engineStep()",
         ])
-        // Neither the message tail, its path nor its shape survives.
-        let line = summary.logLine
-        #expect(line.hasPrefix("previous provider run crashed: exception=EXC_BREAKPOINT signal=SIGTRAP mlx_error=[Event::Event]"))
-        #expect(!line.contains("/tmp/"))
-        #expect(!line.contains("20548"))
-        #expect(!line.contains("Failed to create"))
+        // The uploaded bytes (`ReportCrashSummaries.lines`) are checked against
+        // hostile reports in DarkbloomCLITests/ReportCrashSummariesTests.
     }
 
     @Test("another app's crash, a memory kill and garbage are not ours")
@@ -60,11 +56,17 @@ struct FatalCrashReportTests {
             processName: "darkbloom"))
         #expect(foreign.thread == nil)
         #expect(foreign.mlxTag == nil)
-        #expect(!foreign.logLine.contains("customer"))
-        #expect(!foreign.logLine.contains("Index out of range"))
         #expect(FatalCrashReport.symbolName("a\"b\\c`d") == "abcd")
+        #expect(FatalCrashReport.symbolName("closure #1 in EngineLoopV2.engineStep()") == "closure #1 in EngineLoopV2.engineStep()")
+        // A path, a home marker or a non-ASCII character drops the whole symbol.
+        #expect(FatalCrashReport.symbolName("/Users/someone/Secret/Thing.swift") == nil)
+        #expect(FatalCrashReport.symbolName("~someone/x") == nil)
+        #expect(FatalCrashReport.symbolName("Caf\u{E9}.run()") == nil)
         #expect(FatalCrashReport.ownQueueLabel("io.darkbloom.provider.worker") == "io.darkbloom.provider.worker")
         #expect(FatalCrashReport.ownQueueLabel("com.eigen.") == nil)
+        // The whole label must match: no trailing newline, no non-ASCII.
+        #expect(FatalCrashReport.ownQueueLabel("com.eigen.cbv2.engine\n") == nil)
+        #expect(FatalCrashReport.ownQueueLabel("com.eigen.cbv2.\u{E9}ngine") == nil)
     }
 
     @Test("a bad access is reported too")
@@ -87,7 +89,14 @@ struct FatalCrashReportTests {
         let dropped = try #require(FatalCrashReport.parse(
             contents: trapReport(), processName: "darkbloom", reportName: "darkbloom crash/../x.ips"))
         #expect(dropped.reportName == nil)
-        #expect(!dropped.logLine.contains("report="))
+        // The older form carries the Mac's name: dropped. A second report in the same second keeps its `-N`.
+        let olderForm = try #require(FatalCrashReport.parse(
+            contents: trapReport(), processName: "darkbloom",
+            reportName: "darkbloom_2026-01-01-000000_Someones-MacBook-Pro.ips"))
+        #expect(olderForm.reportName == nil)
+        let sameSecond = try #require(FatalCrashReport.parse(
+            contents: trapReport(), processName: "darkbloom", reportName: "darkbloom-2026-01-01-000000-1.ips"))
+        #expect(sameSecond.reportName == "darkbloom-2026-01-01-000000-1.ips")
     }
 
     @Test("a signal with an appended reason keeps only the signal")
@@ -98,7 +107,6 @@ struct FatalCrashReportTests {
             processName: "darkbloom"))
         #expect(summary.exceptionType == "EXC_CRASH")
         #expect(summary.signal == "SIGKILL")
-        #expect(!summary.logLine.contains("Code Signature"))
     }
 
     @Test("the scan keeps this install's reports since the watermark, once each")

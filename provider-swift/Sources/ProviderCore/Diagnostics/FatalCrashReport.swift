@@ -1,6 +1,7 @@
 import Foundation
 
-/// The provider's own fatal crashes, surfaced on the next launch.
+/// This install's fatal crashes of a `darkbloom` process (the provider or a CLI
+/// command), surfaced on the next launch.
 ///
 /// A Swift `fatalError` (for example an MLX error with no scoped handler)
 /// ends the process with EXC_BREAKPOINT / SIGTRAP; a bad access ends it with
@@ -18,9 +19,13 @@ import Foundation
 /// of this provider's own (`com.eigen.` / `io.darkbloom.`), up to
 /// `maxFrames` symbol names from this executable's image, the bracketed
 /// MLX error tag (for example `[Event::Event]`) from the crash message, the
-/// app version and the report's file name (each by a closed pattern). It
-/// never keeps the rest of a message (MLX messages can carry shapes and
-/// paths), other threads, registers, paths, or anything request-derived.
+/// app version and the report's file name (each by a closed pattern that must
+/// match the whole value). It never keeps the rest of a message (MLX messages
+/// can carry shapes and paths), other threads, registers, paths, or anything
+/// request-derived: a symbol that holds a `/` or `~`, or any character outside
+/// printable ASCII, is dropped whole, and a report name must be macOS's
+/// `<process>-YYYY-MM-DD-HHMMSS.ips` form, so an older name carrying the Mac's
+/// name is dropped.
 /// Reading: like `OOMDetector`'s scan, it reads each `.ips` in the scanned
 /// directories (any process's) and keeps nothing from a report that is not
 /// this install's own crash; contents stay in memory and are never retained.
@@ -45,18 +50,6 @@ public enum FatalCrashReport {
             self.mlxTag = mlxTag
             self.appVersion = appVersion
             self.reportName = reportName
-        }
-
-        /// The one log line, fixed format.
-        public var logLine: String {
-            var parts = ["previous provider run crashed: exception=\(exceptionType)"]
-            if let signal { parts.append("signal=\(signal)") }
-            if let mlxTag { parts.append("mlx_error=\(mlxTag)") }
-            if let thread { parts.append("thread=\(thread)") }
-            if !frames.isEmpty { parts.append("frames=\(frames.joined(separator: " < "))") }
-            if let appVersion { parts.append("version=\(appVersion)") }
-            if let reportName { parts.append("report=\(reportName)") }
-            return parts.joined(separator: " ")
         }
     }
 
@@ -105,7 +98,15 @@ public enum FatalCrashReport {
             exceptionType: type, signal: signal, thread: thread, frames: frames,
             mlxTag: mlxTag(body: body),
             appVersion: closed(header["app_version"] as? String, pattern: #"^[0-9][0-9A-Za-z.+-]{0,31}$"#),
-            reportName: closed(reportName, pattern: #"^[A-Za-z0-9._-]{1,96}\.ips$"#))
+            reportName: closed(reportName, pattern: reportNamePattern(processName: processName)))
+    }
+
+    /// macOS's crash report name for `processName`: `<process>-YYYY-MM-DD-HHMMSS.ips`,
+    /// with an optional `-N` when two reports share a second. Older names
+    /// (`<process>_<date>_<Device-Name>.ips`) carry the Mac's name and never match.
+    static func reportNamePattern(processName: String) -> String {
+        "^" + NSRegularExpression.escapedPattern(for: processName)
+            + #"-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{6}(-[0-9]{1,4})?\.ips$"#
     }
 
     /// Scan DiagnosticReports dirs for this install's crash reports modified at
@@ -146,8 +147,12 @@ public enum FatalCrashReport {
         return String(value[range])
     }
 
+    /// `value` when `pattern` matches ALL of it, else nil. A whole-value match,
+    /// because a regular expression's `$` also matches before a final newline.
     static func closed(_ value: String?, pattern: String) -> String? {
-        guard let value, value.range(of: pattern, options: .regularExpression) != nil else { return nil }
+        guard let value, let range = value.range(of: pattern, options: .regularExpression),
+              range == value.startIndex..<value.endIndex
+        else { return nil }
         return value
     }
 
@@ -167,12 +172,15 @@ public enum FatalCrashReport {
         return out
     }
 
-    /// A code symbol name: printable ASCII without quotes or backslashes, capped.
+    /// A code symbol name: printable ASCII without quotes, backslashes or
+    /// backticks, capped. A symbol that holds a `/` or `~` (a path, not a code
+    /// name) or any character outside printable ASCII is dropped whole, so no
+    /// path can pass in pieces.
     static func symbolName(_ symbol: String?) -> String? {
-        guard let symbol, !symbol.isEmpty else { return nil }
-        let kept = symbol.unicodeScalars.filter {
-            $0.value >= 0x20 && $0.value < 0x7F && $0 != "\"" && $0 != "\\" && $0 != "`"
-        }
+        guard let symbol, !symbol.isEmpty,
+              !symbol.unicodeScalars.contains(where: { $0 == "/" || $0 == "~" || $0.value < 0x20 || $0.value >= 0x7F })
+        else { return nil }
+        let kept = symbol.unicodeScalars.filter { $0 != "\"" && $0 != "\\" && $0 != "`" }
         var text = ""
         text.unicodeScalars.append(contentsOf: kept)
         guard !text.isEmpty else { return nil }

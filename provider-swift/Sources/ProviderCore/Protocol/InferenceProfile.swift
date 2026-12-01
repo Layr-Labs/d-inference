@@ -93,14 +93,14 @@ public enum EngineFinishReason: String, ProfilerFoldingEnum {
     case error
     case other
 
-    /// The value the clear profile carries: `stop`, `length`, `cancelled` or
-    /// `error`. A stop string, and anything outside that set, reads as `stop`;
-    /// which stop string ended the response travels only in the sealed usage
+    /// The value the clear profile carries: `stop`, `length`, `cancelled`,
+    /// `error` or `other`. A stop string's finish reads as `stop`; which stop
+    /// string ended the response travels only in the sealed usage
     /// (`SealedTerminalFields`).
     public var clearWireValue: EngineFinishReason {
         switch self {
-        case .stopSequence, .other: .stop
-        case .stop, .length, .cancelled, .error: self
+        case .stopSequence: .stop
+        case .stop, .length, .cancelled, .error, .other: self
         }
     }
 }

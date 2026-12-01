@@ -210,7 +210,9 @@ browser clients can read it, and LAN/tailnet `--bind` addresses remain
 supported. Under `--no-auth`, standalone starts and new service installs refuse
 non-loopback `--bind` addresses (an already-installed `--local-endpoint`
 service keeps coordinator serving online while `ProviderLoop.startLocalEndpoint`
-refuses only the local HTTP API and records the failure), `LocalAuthResponder`
+refuses only the local HTTP API and records the failure, and an
+already-installed Only me service serves on `127.0.0.1` instead, with a warning
+in its log: `Start.onlyMeServiceOnLoopback`), `LocalAuthResponder`
 and `CORSResponder` reject non-loopback `Host` / `:authority` headers (and a
 request over a network socket with no `Host` at all), non-loopback `Origin`
 headers, and `Sec-Fetch-Site: cross-site` requests with `403`;

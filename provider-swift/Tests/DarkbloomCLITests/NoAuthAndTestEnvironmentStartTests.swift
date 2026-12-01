@@ -83,13 +83,32 @@ struct NoAuthAndTestEnvironmentStartTests {
         try Start.refuseNoAuthBind(Self.serving(.network, bind: "0.0.0.0", noAuth: true), foreground: false)
     }
 
+    @Test("an installed Only me --no-auth job on a non-loopback address serves on 127.0.0.1; a start by hand is refused")
+    func installedOnlyMeServesOnLoopback() throws {
+        let installed = Self.serving(.local, bind: "0.0.0.0", noAuth: true)
+        let (served, note) = Start.onlyMeServiceOnLoopback(installed, startedByAService: { true })
+        #expect(served.bind == "127.0.0.1" && served.mode == .local && served.noAuth && served.port == 8003)
+        #expect(try #require(note).contains("0.0.0.0"))
+        try Start.refuseNoAuthBind(served, foreground: true)
+        // Not launchd's job: unchanged, so `refuseNoAuthBind` refuses it.
+        let byHand = Start.onlyMeServiceOnLoopback(installed, startedByAService: { false })
+        #expect(byHand.serving == installed && byHand.note == nil)
+        // Both, a loopback bind and a keyed bind are left as they are.
+        for serving in [Self.serving(.both, bind: "0.0.0.0", noAuth: true),
+                        Self.serving(.local, bind: "127.0.0.1", noAuth: true),
+                        Self.serving(.local, bind: "100.64.0.5", noAuth: false)] {
+            let left = Start.onlyMeServiceOnLoopback(serving, startedByAService: { true })
+            #expect(left.serving == serving && left.note == nil, "\(serving.mode) \(serving.bind)")
+        }
+    }
+
     // MARK: - restart and update: refused before the drain
 
-    @Test("restart and update refuse an Only me --no-auth job on a non-loopback address before draining or stopping it")
+    @Test("restart and update refuse a new --no-auth non-loopback bind before draining or stopping the job")
     func restartAndUpdateRefuseBeforeTheDrain() async throws {
-        let onlyMe = [Self.binary, "start", "--foreground", "--local", "--port", "8003", "--bind", "100.64.0.5",
+        let onlyMe = [Self.binary, "start", "--foreground", "--local", "--port", "8003", "--bind", "127.0.0.1",
                       "--no-auth", "--model", "fixture/model"]
-        let config = try TempConfig(Self.plain + "\n[local]\nmode = \"local\"\nport = 8003\n")
+        let config = try TempConfig(Self.plain + "\n[local]\nmode = \"local\"\nport = 8003\nbind = \"100.64.0.5\"\n")
         defer { config.remove() }
         let job = try JobPlist(onlyMe)
         defer { job.remove() }
@@ -107,14 +126,16 @@ struct NoAuthAndTestEnvironmentStartTests {
         }
     }
 
-    @Test("restart and update drain a job they can restart, and an already-installed Both --no-auth job too")
+    @Test("restart and update drain a job they can restart, an installed --no-auth Only me or Both job included")
     func restartAndUpdateDrainWhatTheyCanRestart() async throws {
         let loopbackOnlyMe = [Self.binary, "start", "--foreground", "--local", "--port", "8003", "--bind",
                               "127.0.0.1", "--no-auth", "--model", "fixture/model"]
+        let installedOnlyMe = [Self.binary, "start", "--foreground", "--local", "--port", "8003", "--bind",
+                               "100.64.0.5", "--no-auth", "--model", "fixture/model"]
         let legacyBoth = [Self.binary, "start", "--foreground", "--coordinator-url",
                           "wss://coordinator.invalid/ws/provider", "--model", "fixture/model", "--local-endpoint",
                           "--port", "8003", "--bind", "100.64.0.5", "--no-auth"]
-        for (mode, arguments) in [("local", loopbackOnlyMe), ("both", legacyBoth)] {
+        for (mode, arguments) in [("local", loopbackOnlyMe), ("local", installedOnlyMe), ("both", legacyBoth)] {
             let config = try TempConfig(Self.plain + "\n[coordinator]\nurl = \"wss://coordinator.invalid/ws/provider\"\n"
                 + "\n[local]\nmode = \"\(mode)\"\nport = 8003\n")
             defer { config.remove() }

@@ -7,8 +7,28 @@
 /// `auto_restart = false` opts out. A crashed provider is restarted only after it
 /// stays down `graceSeconds` (default 5 min): long enough to clear the
 /// self-updater's kill+relaunch and to avoid tight crash-loops.
+///
+/// A CONFIRMED unclean exit (`WatchdogDownEvidence.confirmedUncleanExit`: launchd
+/// has no live process and the last serve process never recorded a clean stop)
+/// gets `confirmedExitGraceSeconds` instead, unless the restart would continue a
+/// crash-loop chain, which keeps the full window as its backoff
+/// (`graceSeconds(for:current:effectiveDownSince:)`).
 
 import Foundation
+
+/// What the watchdog can prove about HOW the provider went down.
+public enum WatchdogDownEvidence: Equatable, Sendable {
+    /// No proof of an exit that nothing else will recover: a live but
+    /// unresponsive process (a hang), a process that recorded its own clean
+    /// stop (an update relaunch, `darkbloom stop` / `restart`, a SIGTERM
+    /// shutdown), or no run record at all. The full grace applies.
+    case unconfirmed
+    /// launchd reports no live process for the loaded job, and the last serve
+    /// process's run record (`provider-run.json`) still says `running`: it
+    /// ended without recording a clean stop (a fatal error or trap, a crash
+    /// signal, SIGKILL, jetsam). Nothing brings such a provider back by itself.
+    case confirmedUncleanExit
+}
 
 public enum WatchdogDecision: Equatable, Sendable {
     case disabled                    // auto_restart = false
@@ -23,6 +43,45 @@ public enum WatchdogPolicy {
 
     /// Grace before a crashed provider is restarted: 5 minutes.
     public static let defaultGraceSeconds: Double = 300
+
+    /// Grace after a confirmed unclean exit that starts a new chain. The first
+    /// tick that sees the outage arms it and the next tick (≥ one
+    /// `WatchdogAgent.checkIntervalSeconds` later) restarts, so a second
+    /// observation still confirms the exit and the restart lands within about
+    /// two ticks instead of five minutes.
+    public static let confirmedExitGraceSeconds: Double = 30
+
+    /// The grace for the current outage. Short only for a confirmed unclean exit
+    /// whose restart would START a crash-loop chain (`crashLoopCount` == 1: no
+    /// previous restart, or the provider stayed up at least
+    /// `crashLoopUptimeBoundSeconds` after it). A hang, a clean stop, missing
+    /// evidence, or a crash soon after the last restart keeps the full window,
+    /// which is the crash loop's backoff; the trip threshold is unchanged.
+    public static func graceSeconds(
+        for evidence: WatchdogDownEvidence,
+        current: WatchdogState,
+        effectiveDownSince: Double?,
+        uptimeBoundSeconds: Double = crashLoopUptimeBoundSeconds
+    ) -> Double {
+        guard evidence == .confirmedUncleanExit else { return defaultGraceSeconds }
+        let chain = crashLoopCount(
+            current: current, effectiveDownSince: effectiveDownSince,
+            uptimeBoundSeconds: uptimeBoundSeconds)
+        return chain <= 1 ? confirmedExitGraceSeconds : defaultGraceSeconds
+    }
+
+    /// Classify the outage from what the tick observed. Only a loaded job with
+    /// no live process (launchd's pid and the daemon-state fallback both say
+    /// not running) AND a last run record still marked `running` is a confirmed
+    /// unclean exit; everything else stays `.unconfirmed`.
+    public static func downEvidence(
+        providerLoaded: Bool,
+        processRunning: Bool,
+        lastRunMarkedRunning: Bool
+    ) -> WatchdogDownEvidence {
+        providerLoaded && !processRunning && lastRunMarkedRunning
+            ? .confirmedUncleanExit : .unconfirmed
+    }
 
     /// Crash-loop shape bound: a restart counts as CONSECUTIVE with the
     /// previous one when the provider stayed up less than this in between

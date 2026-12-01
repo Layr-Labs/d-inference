@@ -434,13 +434,13 @@ extension ProviderLoop {
                 )
             }
             if let lru = evictable.min(by: { $0.value.lastInferenceAt < $1.value.lastInferenceAt }) {
-                noteResidencyUnload(lru.key, cause: .slotLimit)
                 guard await unloadModel(lru.key, forEviction: true) else {
                     isLoadingAny = false
                     releaseLoadGateWaiters()
                     throw InferenceError.invalidModelDirectory(
                         "Selected model slot became unavailable for eviction; retry loading '\(modelId)'")
                 }
+                noteResidencyUnload(lru.key, cause: .slotLimit)
             }
         }
 
@@ -1510,8 +1510,9 @@ extension ProviderLoop {
             }
 
             logger.info("Evicting idle model \(modelId) to free memory")
-            noteResidencyUnload(modelId, cause: .memory)
-            await unloadModel(modelId, forEviction: true)
+            if await unloadModel(modelId, forEviction: true) {
+                noteResidencyUnload(modelId, cause: .memory)
+            }
         }
     }
 

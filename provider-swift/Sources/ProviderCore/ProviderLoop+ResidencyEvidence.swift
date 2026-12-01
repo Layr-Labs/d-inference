@@ -46,10 +46,10 @@ extension ProviderLoop {
     /// At most this many unloads are kept for `status`, oldest dropped first.
     static let recentUnloadLimit = 8
 
-    /// Records why `modelId` is about to be unloaded: one public notice naming the cause only, and the model, cause
-    /// and time in the daemon state (`DaemonState.recentUnloads`). Called right before the unload it explains, so a
-    /// record can precede an unload that then does not happen (a request arrived); `status` reads it as the last
-    /// decision, next to the live warm set.
+    /// Records why `modelId` was unloaded: one public notice naming the cause only, and the model, cause and time in
+    /// the daemon state (`DaemonState.recentUnloads`). Called only after `unloadModel` returned true, so a record never
+    /// describes an unload that did not happen (`unloadModel` declines when a request arrived or the model got busy);
+    /// `status` reads it next to the live warm set.
     internal func noteResidencyUnload(_ modelId: String, cause: ResidencyUnloadCause, at now: Date = Date()) {
         logger.notice(cause.publicNotice)
         recentUnloads.append(.init(model: modelId, cause: cause.rawValue, at: now.timeIntervalSince1970))

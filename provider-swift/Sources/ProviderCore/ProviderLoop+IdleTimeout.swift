@@ -104,8 +104,10 @@ extension ProviderLoop {
             ) else { continue }
 
             logger.info("Idle timeout exceeded (\(formatDuration(elapsed)) since last activity); unloading \(modelId)")
-            noteResidencyUnload(modelId, cause: .idleTimeout)
-            await unloadModel(modelId, forEviction: true)
+            // Recorded only once the unload happened: unloadModel declines when a request arrived meanwhile.
+            if await unloadModel(modelId, forEviction: true) {
+                noteResidencyUnload(modelId, cause: .idleTimeout)
+            }
         }
     }
 

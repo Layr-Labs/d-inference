@@ -75,7 +75,7 @@ public struct DaemonState: Codable, Sendable, Equatable {
     /// Resident models no load can evict now, each with every reason
     /// (`ProviderLoop.evictionExclusions`). Nil for older daemons.
     public var evictionExclusions: [EvictionExclusion]?
-    /// The latest unloads this daemon decided, oldest first (at most `ProviderLoop.recentUnloadLimit`), each with its
+    /// The latest unloads this daemon completed, oldest first (at most `ProviderLoop.recentUnloadLimit`), each with its
     /// `ResidencyUnloadCause`, so `status` can say why an advertised model is not warm. Nil before the first unload
     /// and for older daemons.
     public var recentUnloads: [UnloadRecord]?

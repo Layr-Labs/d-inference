@@ -288,12 +288,12 @@ extension ProviderLoop {
                 return
             }
             logger.info("Selected-model recovery: evicting idle \(victim) (outside the selection) to load \(target)")
-            noteResidencyUnload(victim, cause: .selectedRecovery)
             guard await unloadModel(victim, forEviction: true) else {
                 selectedModelRecovery.deferCheck(target, blocker: "\(victim) became busy before it could be evicted",
                     now: .now)
                 return
             }
+            noteResidencyUnload(victim, cause: .selectedRecovery)
         }
         guard !Task.isCancelled, !isShuttingDown else { return }
         // A pause that began while the last victim unloaded, or before this

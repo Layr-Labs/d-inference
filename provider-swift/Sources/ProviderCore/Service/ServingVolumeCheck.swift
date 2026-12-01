@@ -113,12 +113,15 @@ public enum ServingVolumeCheck {
     /// by), else the path dyld loaded it by. Read once.
     public static let mainExecutableAtStart: String? = loadedImages().first.map { mappedFile(at: $0.header)?.path ?? $0.name }
 
+    /// How `redactedRefusal` names a refused image that is not this program: moving Darkbloom does not move it.
+    public static let libraryImage = "a library Darkbloom loaded"
+
     /// What a refusal names, in words that are safe to show and to upload: whether the image off the internal disk
     /// is this program or a library it loaded, and the class of its volume. Never a path or a volume name. Model
     /// files are not loaded images, so they never appear here. Nil for `.serve`.
     public static func redactedRefusal(_ verdict: Verdict, mainExecutable: String? = mainExecutableAtStart) -> String? {
         guard case .refuse(let path, _, let placement) = verdict else { return nil }
-        let image = path == mainExecutable ? "this Darkbloom executable" : "a library Darkbloom loaded"
+        let image = path == mainExecutable ? "this Darkbloom executable" : libraryImage
         return "\(image) runs from \(placement.phrase)"
     }
 

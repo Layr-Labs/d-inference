@@ -58,7 +58,7 @@ public enum ServingReadiness {
         // status line explains the missing work, and authorization does not.
         if state.addonHold?.holds.isEmpty == false { return nil }
         return verdict(connection: connection, trust: state.trust, appAttest: state.appAttest,
-                       now: now, macOSMajorVersion: macOSMajorVersion)
+                       servingVolumeRefusal: state.servingVolumeRefusal, now: now, macOSMajorVersion: macOSMajorVersion)
     }
 
     /// The verdict for a live connection. The provider re-registers a
@@ -70,7 +70,7 @@ public enum ServingReadiness {
     /// refusal or a missing status.
     static func verdict(
         connection: DaemonState.CoordinatorConnection, trust: DaemonState.Trust?,
-        appAttest: AppAttestLocalStatus? = nil, now: Double,
+        appAttest: AppAttestLocalStatus? = nil, servingVolumeRefusal: String? = nil, now: Double,
         macOSMajorVersion: Int = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
     ) -> Verdict? {
         let cli = BuildEnvironment.current.cliName
@@ -123,7 +123,8 @@ public enum ServingReadiness {
             return .unconfirmed("no current coordinator verdict; the last one, \(age(since: trust.receivedAt, now: now)) ago, did not authorize this connection\(reason)")
         }
         return .blocked(blockedCause(
-            reason: authorization.reason, appAttest: appAttest, macOSMajorVersion: macOSMajorVersion))
+            reason: authorization.reason, appAttest: appAttest, macOSMajorVersion: macOSMajorVersion,
+            servingVolumeRefusal: servingVolumeRefusal))
     }
 
     /// When the coordinator last routed this connection a request, if that
@@ -144,10 +145,11 @@ public enum ServingReadiness {
 
     /// The cause of an unauthorized connection. A local App Attest observation
     /// is the most specific evidence, then the coordinator's reason.
+    /// `servingVolumeRefusal` is the serving daemon's own reading from its state
+    /// (`DaemonState.servingVolumeRefusal`), not this process's.
     static func blockedCause(
         reason: String, appAttest: AppAttestLocalStatus?, macOSMajorVersion: Int,
-        servingVolume: @autoclosure () -> ServingVolumeCheck.Verdict = ServingVolumeCheck.liveAtStart,
-        mainExecutable: @autoclosure () -> String? = ServingVolumeCheck.mainExecutableAtStart
+        servingVolumeRefusal: String? = nil
     ) -> DiagnosticAdvice {
         if let local = localCause(appAttest, macOSMajorVersion: macOSMajorVersion) { return local }
         let cli = BuildEnvironment.current.cliName
@@ -156,10 +158,16 @@ public enum ServingReadiness {
         case "serving_volume_off_internal_disk":
             // The coordinator's serving-volume rule (privacy_capabilities.serving_volume). Re-registering does not
             // change where the program runs; moving the installation does. Model files are not part of the rule.
-            let here = ServingVolumeCheck.redactedRefusal(servingVolume(), mainExecutable: mainExecutable()).map { ": \($0)" } ?? ""
+            // The daemon's words (its state); none from an older daemon: the rule alone is said.
+            let here = servingVolumeRefusal.map { ": \($0)" } ?? ""
+            // A library can be inserted at launch (`DYLD_*`) or installed on another disk: moving Darkbloom leaves it.
+            let move = servingVolumeRefusal?.hasPrefix(ServingVolumeCheck.libraryImage) == true
+                ? "remove what makes Darkbloom load a library from that volume (a `DYLD_*` setting in its launch environment, "
+                    + "or a library installed there, such as a Homebrew prefix) or move that library to the internal disk"
+                : "install Darkbloom in /Applications on the internal disk"
             return DiagnosticAdvice(
                 message: "the coordinator is not routing work here: it routes only to a Darkbloom that runs from this Mac's internal disk\(here)",
-                fix: "install Darkbloom in /Applications on the internal disk, then run `\(cli) restart`; model files can stay on an external disk")
+                fix: "\(move), then run `\(cli) restart`; model files can stay on an external disk")
         case "app_attest_keychain_error":
             return DiagnosticAdvice(
                 message: "the coordinator is not routing work here: the login keychain refused this Mac's App Attest key record (it is usually locked)",

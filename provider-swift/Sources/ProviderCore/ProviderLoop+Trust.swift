@@ -119,7 +119,9 @@ extension ProviderLoop {
             addonHold: addonHoldSnapshot,
             meFirst: meFirstSnapshot,
             localAPIFailure: localEndpointFailure,
-            bootSecurityHold: bootSecurityHoldKinds
+            bootSecurityHold: bootSecurityHoldKinds,
+            // This process's own reading: the one the coordinator's serving-volume rule judges.
+            servingVolumeRefusal: ServingVolumeCheck.redactedRefusal(ServingVolumeCheck.liveAtStart)
         )
     }
 

@@ -80,22 +80,29 @@ func validatedAutopilotSelection(_ models: [String]) throws -> [String] {
 extension Start {
     func downloadedAutopilotInventory(snapshot: RuntimeSnapshot, coordinatorURL: String,
                                      runtimeCapabilities: Set<ProviderRuntimeCapability>,
-                                     selectedStartupModels: [String] = []) async throws -> [String] {
+                                     selectedStartupModels: [String] = [],
+                                     fetchCatalog: (() async throws -> CatalogSnapshot)? = nil) async throws -> [String] {
         let client = ModelCatalogClient(coordinatorURL: coordinatorURL)
+        // nil = no recorded inventory to check (a first `--autopilot` start, or no consent yet): enrollment lists
+        // every eligible downloaded model instead.
+        let approved = autopilot == true || !snapshot.config.backend.modelAutopilot.hasConsent
+            ? nil : Set(snapshot.config.backend.modelAutopilot.selectedModels).union(selectedStartupModels)
         let catalog: CatalogSnapshot
         do {
-            catalog = try await client.fetchCatalogSnapshot(typeFilter: "text", includeAliases: true)
+            if let fetchCatalog {
+                catalog = try await fetchCatalog()
+            } else {
+                catalog = try await client.fetchCatalogSnapshot(typeFilter: "text", includeAliases: true)
+            }
         } catch is CancellationError {
             throw CancellationError()
         } catch {
             // The catalog itself could not be read: nothing was checked, so nothing is withdrawn.
             try Task.checkCancellation()
-            throw Self.autopilotCatalogUnavailableRefusal()
+            throw Self.autopilotCatalogUnavailableRefusal(enrolled: approved != nil, error: error)
         }
         let local = snapshot.hardware.map { ModelScanner.scanAllModels(hardwareInfo: $0) } ?? []
         let verifier = ModelDownloader(catalogClient: client,runtimeCapabilities: runtimeCapabilities)
-        let approved = autopilot == true || !snapshot.config.backend.modelAutopilot.hasConsent
-            ? nil : Set(snapshot.config.backend.modelAutopilot.selectedModels).union(selectedStartupModels)
         print("  Checking downloaded network models (no model downloads)...")
         return try await Self.verifiedAutopilotInventory(local: local, catalog: catalog.models,
             memoryGb: Double(snapshot.hardware?.memoryGb ?? 0), runtimeCapabilities: runtimeCapabilities,
@@ -176,12 +183,37 @@ extension Start {
         return try validatedAutopilotSelection(verified)
     }
 
-    /// The catalog could not be read, so no enrolled model was checked: the start refuses as transient, never as
-    /// a withdrawal, and leaves the recorded inventory alone.
-    static func autopilotCatalogUnavailableRefusal() -> ValidationError {
-        ValidationError("Could not check the enrolled Autopilot models: the network catalog could not be read now. "
-            + "The recorded Autopilot inventory is unchanged; retry start, or explicitly refresh it with "
-            + "\(BuildEnvironment.current.cliName) autopilot models.")
+    /// The catalog could not be read, so no model was checked: the start refuses as transient, never as a
+    /// withdrawal, and names the failure's class only (`catalogFailureClass`). With an enrolled inventory
+    /// (`enrolled`), that inventory is left alone; on a first `--autopilot` start, nothing is enrolled.
+    static func autopilotCatalogUnavailableRefusal(enrolled: Bool = true, error: (any Error)? = nil) -> ValidationError {
+        let failure = error.map { " (\(catalogFailureClass($0)))" } ?? ""
+        let cli = BuildEnvironment.current.cliName
+        guard enrolled else {
+            return ValidationError("Could not list the downloaded models for Autopilot: the network catalog could not be "
+                + "read now\(failure). Nothing was enrolled or changed; retry start, or start with --no-autopilot.")
+        }
+        return ValidationError("Could not check the enrolled Autopilot models: the network catalog could not be read "
+            + "now\(failure). The recorded Autopilot inventory is unchanged; retry start, or explicitly refresh it with "
+            + "\(cli) autopilot models.")
+    }
+
+    /// A catalog read failure's class, never its text (a server body, a host or a URL): "HTTP 503", "coordinator
+    /// unreachable", "unreadable catalog response", "network error -1009", or "unexpected error".
+    static func catalogFailureClass(_ error: any Error) -> String {
+        switch error {
+        case let catalog as ModelCatalogError:
+            switch catalog {
+            case .http(let status, _): return "HTTP \(status)"
+            case .unreachable: return "coordinator unreachable"
+            case .decodeFailed: return "unreadable catalog response"
+            case .modelNotInCatalog, .downloadFailed, .ineligible: return "catalog error"
+            }
+        case let network as URLError:
+            return "network error \(network.code.rawValue)"
+        default:
+            return "unexpected error"
+        }
     }
 }
 

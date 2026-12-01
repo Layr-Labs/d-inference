@@ -1,3 +1,4 @@
+import ArgumentParser
 import Foundation
 import ProviderCore
 import Testing
@@ -412,6 +413,47 @@ struct AutopilotInventoryTests {
         #expect(message.contains("The recorded Autopilot inventory is unchanged"))
         #expect(message.contains("autopilot models"))
         #expect(!message.contains("not offered"))
+    }
+
+    /// A catalog read that throws refuses before any model is checked and names the failure's class only: an
+    /// enrolled inventory is left unchanged; a first `--autopilot` start (nothing enrolled yet) enrolls nothing.
+    @Test func catalogFetchFailureRefusesWithItsClassOnly() async throws {
+        let first = try await refusalForFailingCatalog(enrolled: false)
+        #expect(first.contains("Could not list the downloaded models for Autopilot"))
+        #expect(first.contains("could not be read now (HTTP 503)"))
+        #expect(first.contains("Nothing was enrolled or changed"))
+        #expect(!first.contains("recorded Autopilot inventory"))
+        let enrolled = try await refusalForFailingCatalog(enrolled: true)
+        #expect(enrolled.contains("Could not check the enrolled Autopilot models"))
+        #expect(enrolled.contains("could not be read now (HTTP 503)"))
+        #expect(enrolled.contains("The recorded Autopilot inventory is unchanged"))
+        for text in [first, enrolled] {
+            #expect(!text.contains("upstream body text"))
+            #expect(!text.contains("example.invalid"))
+            #expect(!text.contains("not offered"))
+        }
+    }
+
+    /// Drives `downloadedAutopilotInventory` with a catalog fetch that throws; returns the refusal's message.
+    private func refusalForFailingCatalog(enrolled: Bool) async throws -> String {
+        var config = ProviderConfig(provider: ProviderSettings(name: "autopilot-catalog-failure"))
+        if enrolled {
+            config.backend.modelAutopilot = ModelAutopilotSettings(enabled: true, consentRecorded: true,
+                selectedModels: ["acme/enrolled"], revision: "r")
+        }
+        let snapshot = RuntimeSnapshot(
+            configPath: FileManager.default.temporaryDirectory.appendingPathComponent("absent-\(UUID().uuidString).toml"),
+            configFileExists: false, config: config, hardware: nil, hardwareError: nil, models: [])
+        let start = try Start.parse([])
+        do {
+            _ = try await start.downloadedAutopilotInventory(snapshot: snapshot,
+                coordinatorURL: "https://example.invalid", runtimeCapabilities: [],
+                fetchCatalog: { throw ModelCatalogError.http(503, "upstream body text") })
+        } catch {
+            return (error as? ValidationError)?.message ?? String(describing: error)
+        }
+        Issue.record("a failing catalog read must refuse")
+        return ""
     }
 }
 

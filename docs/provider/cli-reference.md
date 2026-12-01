@@ -790,7 +790,10 @@ verification`, `could not be checked now; retry` (network, catalog or manifest
 service), or `being downloaded or updated by another process`. The recorded
 Autopilot inventory is left unchanged and no model is deselected; `darkbloom
 autopilot models` stays the explicit refresh. An unreadable catalog refuses as
-temporary ("could not be read now"). The message never includes an error's own
+temporary ("could not be read now"), naming the failure's class only (for
+example `HTTP 503` or `coordinator unreachable`); on a first `--autopilot`
+start, with no recorded inventory yet, it says nothing was enrolled or changed
+instead. The message never includes an error's own
 text, a path or a URL; an enrolled entry that is not a printable model ID is
 counted, not shown, and at most twelve models are named
 (`AutopilotInventoryRefusal` in

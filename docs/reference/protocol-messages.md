@@ -980,9 +980,10 @@ and Swift's `InferenceComplete` decodes them but never encodes them
 If the usage cannot be sealed, the request ends with `inference_error`
 `encryption_failure` (502), as a frame that cannot be sealed does
 (`provider-swift/Sources/ProviderCore/ProviderLoop+InferenceHandler.swift`,
-`handleInferenceRequest`). Its clear `profile` names a stop string's finish,
-and any engine finish reason outside `stop`, `length`, `cancelled` and `error`,
-as `stop` (`EngineFinishReason.clearWireValue`).
+`handleInferenceRequest`), and it is not counted as served, nor in the
+provider's local usage history. The clear `profile` names a stop string's
+finish as `stop` (`EngineFinishReason.clearWireValue`); every other engine
+finish reason keeps its value.
 
 ### `inference_error`
 

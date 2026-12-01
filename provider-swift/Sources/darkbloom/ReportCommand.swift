@@ -36,6 +36,11 @@ struct Report: AsyncParsableCommand {
         command. macOS privacy redactions are preserved. Use --dry-run to review
         the exact report locally before uploading it.
 
+        Also appends a summary of each provider crash report from the last 7
+        days that is not a memory kill: exception type and signal, the provider's
+        own thread label and code frames, and an MLX error tag. Never a message
+        body, path or request data.
+
         Also appends App Attest evidence: the provider's last local App Attest
         snapshot, APNs push receipt/reply history, and device-wide devicecheckd /
         App Attest log observations from the last 2 hours reduced to a closed
@@ -82,7 +87,8 @@ struct Report: AsyncParsableCommand {
     mutating func run(
         collectLogs: (String) throws -> Data,
         collectEvidence: () -> DeviceCheckEvidence.Outcome,
-        loadPushHistory: () -> APNsPushHistory
+        loadPushHistory: () -> APNsPushHistory,
+        collectCrashes: (URL) -> [FatalCrashReport.Summary] = { ReportCrashSummaries.collect(home: $0) }
     ) async throws {
         let invokingHome = ReportAppAttestEvidence.adoptInvokingUserFiles()
         await runUpdateBannerIfEnabled()
@@ -125,6 +131,10 @@ struct Report: AsyncParsableCommand {
             state: DaemonStateFile.read(), pushHistory: loadPushHistory(), now: Date())
         let evidence = collectEvidence()
         diagnosticData.append(DeviceCheckEvidence.reportLines(evidence))
+        // This install's own crash reports (not memory kills) from the last
+        // week, as closed-field summaries; under sudo, the invoking user's.
+        let crashes = collectCrashes(invokingHome ?? FileManager.default.homeDirectoryForCurrentUser)
+        diagnosticData.append(ReportCrashSummaries.lines(crashes))
         let originalBytes = logData.count
         logData = try ReportPayload.assemble(logs: logData, evidence: diagnosticData)
         if logData.count < originalBytes + diagnosticData.count {
@@ -139,6 +149,7 @@ struct Report: AsyncParsableCommand {
         case .failed(let reason):
             print("  devicecheckd: not included — \(reason).")
         }
+        print("  Provider crash reports (last 7 days): \(min(crashes.count, ReportCrashSummaries.maxReports))")
 
         let sizeMB = Double(logData.count) / 1_048_576.0
         print("  Collected \(logData.count) bytes (\(String(format: "%.1f", sizeMB)) MB)")

@@ -1,6 +1,6 @@
 # Provider inference engine
 
-> Last updated: 2026-11-25
+> Last updated: 2026-12-01
 
 How a chat-completion request is served inside the `darkbloom` provider
 process: one in-process engine (`mlx-swift-lm`
@@ -7557,6 +7557,17 @@ Sources: `provider-swift/Sources/ProviderCore/Inference/Distributed/Diagnostics/
 (`ClusterLinkNetworkFacts.clusterSubnetRouteInterfaces`) and
 `provider-swift/Sources/ProviderCore/Inference/Distributed/Diagnostics/Link/ClusterLinkIsolationInspection.swift`
 (`ClusterLinkIsolationInspection.status`).
+
+### Which port the cable is in
+
+A cable in a USB-C port that is not Thunderbolt brings up no RDMA port, so the
+link reads `noActivePort`, the same as no cable. On a Mac Studio with M4 Max and
+on a Mac mini the front USB-C ports are not Thunderbolt; every Mac Studio and
+Mac mini with Thunderbolt 5 has it on the back. The `noActivePort` guidance
+(`ClusterLinkReadinessState.guidance`), the guided setup's "Next:" line
+(`ClusterLinkSetupFlow`) and the setup wizard's link line therefore name the
+ports on the back for a Mac Studio or Mac mini. Darkbloom does not read which
+physical port a cable is in.
 
 ## GLM tool-stream completion
 

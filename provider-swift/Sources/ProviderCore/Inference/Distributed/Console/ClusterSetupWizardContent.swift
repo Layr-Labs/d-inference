@@ -260,7 +260,7 @@ enum ClusterSetupContent {
             return
         }
         if link.state == ClusterLinkReadinessState.noActivePort.rawValue {
-            b.verdict(g.waiting, "No Thunderbolt RDMA port is active. Connect the two Macs directly with a Thunderbolt 5 cable: no dock, no hub. This screen reads the link again every few seconds.", .warning, from: .wired("link.port"))
+            b.verdict(g.waiting, "No Thunderbolt RDMA port is active. Connect the two Macs directly with a Thunderbolt 5 cable: no dock, no hub, and on a Mac Studio or Mac mini a port on the back. This screen reads the link again every few seconds.", .warning, from: .wired("link.port"))
             return
         }
         if link.clusterConnection?.generation == .thunderbolt4 {

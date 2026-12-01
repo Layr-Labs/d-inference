@@ -23,7 +23,7 @@ struct InklingAutoCallCheckTests {
         return prepared
     }
 
-    static func call(_ name: String, _ arguments: [String: JSONValue]) -> ToolCall {
+    static func call(_ name: String, _ arguments: [String: MLXLMCommon.JSONValue]) -> ToolCall {
         ToolCall(function: .init(name: name, arguments: arguments))
     }
 

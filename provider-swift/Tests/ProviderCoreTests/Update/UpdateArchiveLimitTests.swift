@@ -34,11 +34,26 @@ struct UpdateArchiveLimitTests {
         #expect(UpdateArchiveLimit.maximumBytes >= 4 * 1024 * 1024 * 1024)
     }
 
-    /// A size the system cannot read does not block an update; the hash and
-    /// signature checks still apply.
-    @Test func aMissingFileIsNotRefusedByTheCap() {
+    /// A size the system cannot read is refused: the cap fails closed.
+    @Test func aFileWhoseSizeCannotBeReadIsRefused() {
         let missing = FileManager.default.temporaryDirectory
             .appendingPathComponent("update-archive-limit-missing-\(UUID().uuidString)")
-        #expect(UpdateArchiveLimit.fits(missing, maximumBytes: 0))
+        #expect(!UpdateArchiveLimit.fits(missing))
+        #expect(!UpdateArchiveLimit.fits(missing, maximumBytes: .max))
+    }
+
+    /// A declared length above the cap is refused before the download.
+    @Test func aDeclaredLengthAboveTheCapIsRefused() {
+        #expect(!UpdateArchiveLimit.allows(declaredLength: 101, maximumBytes: 100))
+        #expect(!UpdateArchiveLimit.allows(declaredLength: UpdateArchiveLimit.maximumBytes + 1))
+    }
+
+    /// A declared length at or below the cap is accepted, and an unknown one
+    /// (`-1`) is left to the size check after the download.
+    @Test func aDeclaredLengthAtOrBelowTheCapOrUnknownIsAccepted() {
+        #expect(UpdateArchiveLimit.allows(declaredLength: 100, maximumBytes: 100))
+        #expect(UpdateArchiveLimit.allows(declaredLength: 0, maximumBytes: 100))
+        #expect(UpdateArchiveLimit.allows(declaredLength: -1, maximumBytes: 100))
+        #expect(UpdateArchiveLimit.allows(declaredLength: 450 * 1024 * 1024))
     }
 }

@@ -60,6 +60,9 @@ struct BlindUsageServeTests {
         #expect(statement["max_tokens"] as? Int == request.maxTokens)
         #expect(statement["finish_reason"] as? String == "length")
 
+        // The scripted engine's terminal supplies both billable totals.
+        #expect(statement["prompt_tokens"] as? Int == 3)
+        #expect(statement["completion_tokens"] as? Int == 1)
         // The numbers are the clear usage's.
         let usage = try #require(complete["usage"] as? [String: Any])
         #expect(statement["prompt_tokens"] as? Int == usage["prompt_tokens"] as? Int)
@@ -130,6 +133,47 @@ struct BlindUsageServeTests {
         #expect(error.failureCode == .encryptionFailure)
         #expect(error.statusCode == 502)
         #expect(error.blindRefusal == nil)
+    }
+
+    @Test("missing engine counts after a delivered token", arguments: [true, false])
+    func missingEngineCounts(blind: Bool) async throws {
+        let (fixture, task) = try await BlindRequestServeTests.serving()
+        let request = BlindRequestFixture()
+        let id = request.requestID
+        if blind {
+            let recipient = await fixture.loop.keyPair.publicKeyBytes
+            try await fixture.mock.pushInferenceRequest(try request.frame(recipient: recipient))
+        } else {
+            try await fixture.pushChatRequest(requestId: id)
+        }
+        try await fixture.awaitSubmissions(1)
+        let stream = fixture.engine.continuations[0]
+        stream.yield(.delta(text: "a", tokens: [5], logprobs: nil))
+        stream.yield(.finished(reason: .length, usage: .init(promptTokens: 0, completionTokens: 0)))
+        stream.finish()
+        let done = try await fixture.mock.waitForSnapshot(timeout: .seconds(10)) {
+            ServeLoopFixture.terminalCount($0, requestId: id) > 0
+        }
+        let snapshot = try #require(done)
+        #expect(await fixture.stop(task))
+        #expect(ServeLoopFixture.terminalCount(snapshot, requestId: id) == 1)
+        if blind {
+            let error = try #require(snapshot.inferenceErrors.first { $0.requestId == id })
+            #expect(error.failureCode == .internalFailure)
+            #expect(error.statusCode == 502)
+            let errors = try snapshot.inferenceErrorFrames.map(Self.object)
+            let wire = try #require(errors.first { $0["request_id"] as? String == id })
+            for key in ["blind_usage", "usage", "encrypted_usage", "blind_refusal", "profile"] {
+                #expect(wire[key] == nil)
+            }
+        } else {
+            let complete = try Self.completeFrame(snapshot, id)
+            let usage = try #require(complete["usage"] as? [String: Any])
+            #expect(usage["prompt_tokens"] as? Int == 3)
+            #expect(usage["completion_tokens"] as? Int == 1)
+            #expect(complete["encrypted_usage"] != nil)
+            #expect(complete["blind_usage"] == nil)
+        }
     }
 
     @Test("an ordinary request's completion carries no blind usage")

@@ -1,6 +1,6 @@
 # Provider ↔ coordinator protocol messages
 
-> Last updated: 2026-11-25
+> Last updated: 2026-11-30
 
 Every JSON frame on the provider WebSocket (`GET /ws/provider`), with the Go
 type, the Swift type, and the presence rule for each field. Go is the canon in
@@ -1638,6 +1638,15 @@ integers as JSON numbers. The signature is ECDSA P-256 over SHA-256, by the
 Mac's Secure Enclave key, of the 4-byte big-endian length and bytes of
 `darkbloom-blind-usage-v1` and then of each member's string form in that order
 (integers in decimal) (`BlindStatement.usage`, `ProviderLoop.signedBlindUsage`).
+A billable v1 completion requires positive native prompt and completion counts
+from one submission that match the delivered stream and fit the signed bounds.
+The engine cache count must agree with the statement. A request that needs a
+count reconstructed from output, a reasoning-text recount, or an aggregate
+across submissions ends with `inference_error`, `failure_code`
+`internal_failure` and `status_code` 502. This terminal omits the profile,
+usage and signature. The caller treats the attempt as nonbillable even if it
+already received encrypted content.
+
 A usage that cannot be signed ends the request with `encryption_failure`, as
 one that cannot be sealed does.
 

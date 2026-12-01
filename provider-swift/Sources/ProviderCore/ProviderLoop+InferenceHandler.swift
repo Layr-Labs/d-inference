@@ -1644,6 +1644,9 @@ extension ProviderLoop {
                 endAfterGivingWay(framesEmitted, bytesEmitted)
                 return
             }
+            // Preserve the delivered stream totals before partial settlement can supply floors.
+            let reportedPromptTokens = promptTokens
+            let reportedCompletionTokens = completionTokens
             if cancelledMidStream {
                 if reasoningTokens == 0 && hasGeneratedReasoning() {
                     let completionFloor = completionTokens > 0 ? completionTokens : contentFrameCount
@@ -1708,6 +1711,23 @@ extension ProviderLoop {
                 if superOwner == nil {
                     await slotEngineV2.settleCancelledStream(
                         profile: profile, usageSignal: v2UsageSignal)
+                }
+            }
+
+            var cacheResult: PrefixCacheLookupResult?
+            if let blindBounds {
+                cacheResult = remoteCache.scope == nil ? nil : v2UsageSignal.lookupResult
+                guard blindBounds.canSignUsage(
+                    prompt: reportedPromptTokens, completion: reportedCompletionTokens,
+                    hasReasoning: hasGeneratedReasoning(), cached: cacheResult?.cachedTokens ?? 0,
+                    engineCached: v2UsageSignal.prefixCacheHitTokens) else {
+                    // The caller may already have content. Finish once, without a billable statement.
+                    finalizeProfile(framesEmitted, bytesEmitted, false, nil)
+                    lookupReceiptFinalizer.sendTerminal(
+                        .inferenceError(requestId: requestId,
+                            failure: InferenceFailure(code: .internalFailure, statusCode: 502), profile: nil),
+                        fallbackFailure: .policy, send: send)
+                    return
                 }
             }
 
@@ -1794,7 +1814,9 @@ extension ProviderLoop {
                 response: hashedOutput
             )
             let seSignDuration = SuspendingClock.now - seSignStart
-            let cacheResult = remoteCache.scope == nil ? nil : v2UsageSignal.lookupResult
+            if blindBounds == nil {
+                cacheResult = remoteCache.scope == nil ? nil : v2UsageSignal.lookupResult
+            }
             let usageInfo = UsageInfo(
                 promptTokens: UInt64(max(0, promptTokens)),
                 completionTokens: UInt64(max(0, completionTokens)),

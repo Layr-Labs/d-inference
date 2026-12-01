@@ -1,6 +1,6 @@
 # Provider inference engine
 
-> Last updated: 2026-11-25
+> Last updated: 2026-11-30
 
 How a chat-completion request is served inside the `darkbloom` provider
 process: one in-process engine (`mlx-swift-lm`
@@ -29,6 +29,12 @@ argmax and never draws noise.
 Source: `SamplerV2.exponentialNoise(fromUniform:)`, called by
 `SamplerV2.exponentialNoise(vocab:key:)`, in
 `libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/SamplerV2.swift`.
+
+For a coordinator-blind request, the engine pump records native terminal
+counts before `EngineV2Bridge.recordFinish` reconciles them with progress.
+The provider compares those counts with delivered stream usage before signing
+a [blind billing statement](../reference/protocol-messages.md#blind-requests).
+A partial stream can therefore end with a nonbillable error.
 
 Standalone and cluster chat HTTP use the same scalar-stop normalization,
 request-owned logprob plumbing and reasoning-token usage decoration for JSON

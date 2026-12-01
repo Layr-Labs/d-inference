@@ -1,6 +1,6 @@
 # Provider inference engine
 
-> Last updated: 2026-11-25
+> Last updated: 2026-12-01
 
 How a chat-completion request is served inside the `darkbloom` provider
 process: one in-process engine (`mlx-swift-lm`
@@ -10005,6 +10005,27 @@ A setup report spends at most `ClusterSetupOperations.reportRepairSeconds`
 (10 s) on repairs, so the Mac still answers the other Mac's question within
 `ClusterSetupOperations.peerSeconds` (30 s). Folders left over are repaired on
 the next report or before the next plan.
+
+### The cluster's own model store folder
+
+`darkbloom cluster` keeps its models in the cluster's own store,
+`darkbloom-cluster-models` beside the product's model cache
+(`ClusterModelStoreLocation.defaultDirectory()`). The planner creates that folder
+when it lists the models (`ClusterSetupModelFolders.list(parent:createManagedStore:)`
+in `provider-swift/Sources/ProviderCore/Inference/Distributed/Console/ClusterSetupWizardObservations.swift`),
+only for the onboarding's derived placement and only when the folder it plans
+from is that default store. A new Mac therefore plans with an empty inventory and
+is offered the catalog, also when the default was remembered from an earlier run.
+A folder the person named (`--model-dir`) is never created. A missing one
+fails the listing, as before.
+
+A store under `/Volumes/<name>` is used only while `<name>` is a mounted volume of
+its own (`ClusterSetupModelFolders.requireMountedModelVolume`: `statfs` names a
+file system other than `/Volumes`'s). Otherwise the plan stops with "The model
+drive is not mounted. Reconnect it and run `darkbloom cluster` again." Neither the
+planner nor the clone-in (`ClusterProductModelStore.updateClusterStore`) creates
+anything then, so an unplugged drive's store is never recreated on the boot disk.
+An existing store is listed as it is: its folders, files and mode are not changed.
 
 
 ## GPT-OSS independent-history batch forward

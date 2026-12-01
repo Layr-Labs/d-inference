@@ -24,6 +24,7 @@ A connection fix for long requests, Inkling 2 tool-call fixes and faster Inkling
   tokens. Set `DARKBLOOM_INKLING_MAX_TOKENS_CAP` to a positive number of tokens to lower an Inkling 2 request's
   `max_tokens` to that number when it asks for more or names none, so more long requests fit in memory at once; a reply
   that would run past it ends with `finish_reason` `length`.
+- Security hardening.
 - **Pairs:** both Macs of a pair must run the same version; a pair on 0.10.19 updates itself. `darkbloom update
   --rollback` puts back 0.10.19. If you roll one Mac of a pair back to an earlier version and then forward again,
   `darkbloom cluster` may report that the saved pair approval differs. If it does, approve the pair again.

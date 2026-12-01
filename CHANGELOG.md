@@ -24,6 +24,7 @@ Prepared on 2026-11-30; tagging and publication are separate steps.
   budget allows. A new `[backend] regrow_idle_unload` setting, off by default, lets the provider unload an idle model
   instead when memory runs short. A model left with too little memory to serve a request now advertises no capacity
   and turns new requests away with a retryable answer.
+- Security hardening.
 - **Pairs:** both Macs of a pair must run the same version, and a pair on 0.10.19 updates itself. `darkbloom update --rollback` puts back 0.10.19. If you roll one Mac of a pair back to an earlier version and then forward again, `darkbloom cluster` may report that the saved pair approval differs. If it does, approve the pair again.
 - **Turning a change off** (set before `darkbloom start`, then restart): `DARKBLOOM_MTP_LOGIT_BIAS_ROWS=0` (Inkling 2 Mini requests that set `logit_bias` don't draft ahead), `DARKBLOOM_CBV2_MTP_BATCH_DEPTH=0` (a batch drafts only as deep as its shallowest row, as in 0.10.19), `DARKBLOOM_INKLING_THINKING_OFF_ANSWER_PREFILL=0` (Inkling 2 Mini never answers thinking-off requests at once on this Mac, whatever the coordinator asks).
 

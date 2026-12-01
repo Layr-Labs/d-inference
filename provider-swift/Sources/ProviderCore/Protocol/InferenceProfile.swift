@@ -244,6 +244,10 @@ public struct InferenceProfile: Codable, Sendable, Equatable {
     /// The request answered at once (`Inkling2AnswerPrefill`): its prompt
     /// ended with an open answer message. Absent otherwise.
     public var answerPrefillApplied: Bool?
+    /// The request answered at once with `auto` tools in its prompt
+    /// (`Inkling2AnswerPrefill.Kind.autoTools`); `answerPrefillApplied` is
+    /// then true as well. Absent otherwise.
+    public var answerPrefillToolsApplied: Bool?
     public var tokensAfterCancel: Int64?
     /// Tool calls the response returned, and how many of them break the
     /// request's declaration (an undeclared function or arguments its schema
@@ -317,6 +321,7 @@ public struct InferenceProfile: Codable, Sendable, Equatable {
         case mlxPeakBytes = "mlx_peak_bytes"
         case lowPowerMode = "low_power_mode"
         case answerPrefillApplied = "answer_prefill_applied"
+        case answerPrefillToolsApplied = "answer_prefill_tools_applied"
         case tokensAfterCancel = "tokens_after_cancel"
         case toolCalls = "tool_calls"
         case toolCallsBreakingDeclaration = "tool_calls_breaking_declaration"

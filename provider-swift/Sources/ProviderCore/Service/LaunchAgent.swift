@@ -517,6 +517,16 @@ public enum LaunchAgent: Sendable {
     /// schema; `0`, `off`, `false` or `no` restores their refusals.
     /// `DARKBLOOM_INKLING_FORCED_TOOLS`: Inkling 2 frames forced tool calls in
     /// the sampler by default; an off word restores prompt-forced calls alone.
+    /// `DARKBLOOM_INKLING_THINKING_OFF_ANSWER_PREFILL`: this Mac's override of
+    /// the coordinator's `answer_prefill` hint for an Inkling 2 request that
+    /// turns thinking off with no tools in its prompt (an on word answers at
+    /// once, an off word never does; unset follows the hint).
+    /// `DARKBLOOM_INKLING_THOUGHT_BUDGET`: off unless set; a positive number of
+    /// tokens is the most an Inkling 2 row may think before the provider ends
+    /// the thought and the model answers (`InklingThoughtBudget`).
+    /// `DARKBLOOM_INKLING_MAX_TOKENS_CAP`: off unless set; a positive number
+    /// of tokens is the most an Inkling 2 row's engine request asks for, so a
+    /// longer row ends there as `length` (`InklingMaxTokensCap`).
     /// `DARKBLOOM_GPTOSS_FORCED_TOOLS`: GPT-OSS forced tool calls are on by
     /// default; an off word (`off`, `false`, `0`, `none`, `no`, `disabled`)
     /// refuses them and stops advertising them.
@@ -655,6 +665,13 @@ public enum LaunchAgent: Sendable {
         // that request logprobs speculate on the builds that opt in; `0`, `false`,
         // `no` or `off` keeps them target-only.
         MTPLogprobRows.environmentKey,
+        // SDK-read (`CBv2MTPConfig.envLogitBiasSpeculation`, once per process): rows
+        // with a `logit_bias` speculate on the builds that opt in; `0`, `false`,
+        // `no` or `off` keeps them target-only.
+        MTPLogitBiasRows.environmentKey,
+        // SDK-read (`CBv2MTPConfig.envBatchDepth` in `CBv2MTPRoundDriver`): `0`
+        // restores the minimum of the rows' own MTP depths for a batch.
+        "DARKBLOOM_CBV2_MTP_BATCH_DEPTH",
         // SDK-read (`EngineLoopV2.nativeSegmentReleaseEnvironmentKey`): idle seconds
         // before an issued GLM pool returns its free segments; `0` is the rollback.
         "DARKBLOOM_NATIVE_SEGMENT_RELEASE",
@@ -668,6 +685,9 @@ public enum LaunchAgent: Sendable {
         EngineV2SamplingDefaults.qwen35NineBPenaltyEnvironmentKey,
         GLM5ToolSuffix.environmentKey,
         Inkling2OutputChannels.undeclaredCallTextEnvironmentKey,
+        Inkling2AnswerPrefill.environmentKey,
+        InklingThoughtBudget.environmentKey,
+        InklingMaxTokensCap.environmentKey,
         GrammarOnlyToolParsing.environmentKey,
         GPTOSSForcedToolCalls.environmentKey,
         GPTOSSAutoToolGrammar.environmentKey,

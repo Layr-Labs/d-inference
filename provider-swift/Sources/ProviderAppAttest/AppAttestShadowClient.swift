@@ -162,7 +162,8 @@ public actor AppAttestShadowClient {
         var response = AppAttestShadowPayload(action: ["prepare":"ready", "attest":"attestation", "assert":"assertion"][request.action] ?? "error", session: request.session)
         response.protocolVersion=request.protocolVersion
         response.keyID = request.keyID
-        response.challenge = request.challenge
+        // Only a 32-byte nonce, the one challenge shape the coordinator sends, goes into the reply.
+        response.challenge = request.challenge.flatMap { WorkerRequestValidation.canonical32($0) ? $0 : nil }
         // A connection end may have cancelled the previous exchange while Apple
         // was attesting. Wait for that answer instead of answering busy: this
         // exchange then finds the cached proof, or the key a failure retired.

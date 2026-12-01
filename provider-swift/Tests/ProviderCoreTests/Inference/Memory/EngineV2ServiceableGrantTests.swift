@@ -69,6 +69,20 @@ struct EngineV2ServiceableGrantTests {
         await cached.bridge.shutdown()
     }
 
+    @Test("R2' pin: a carve-bearing bridge resized to exactly 1 GiB is judged by its pre-carve grant")
+    func carveBearingBridgeAtTheFloorIsNotSubFloor() async throws {
+        let cached = try ServiceableGrantFixture(bankBytes: 256 << 20)
+        await cached.bridge.updateKVBytesCapacity(gib)
+        #expect(await cached.bridge.lastRequestedKVBytesCapacity == gib, "R2': the pre-carve grant is exactly 1 GiB")
+        #expect(cached.engine.capacity().kvBytesCapacity < gib, "R2': the ledger sits below 1 GiB by the carve")
+        #expect(await cached.bridge.grantBelowMinimumKV() == false,
+            "R2': the predicate reads the pre-carve grant, not the ledger")
+        _ = await cached.bridge.acquireServiceAllowance(requestID: "r2-carve")
+        await cached.bridge.releaseServiceAllowance(requestID: "r2-carve")
+        #expect(await cached.bridge.subFloorRefusalCountForTesting == 0, "R2': no sub-floor refusal at exactly 1 GiB")
+        await cached.bridge.shutdown()
+    }
+
     @Test("unknown or overflowing floors cannot be satisfied by Int.max")
     func unattainableFloorFailsClosed() {
         #expect(!EngineV2KVSizing.resliceMeetsServiceabilityFloor(

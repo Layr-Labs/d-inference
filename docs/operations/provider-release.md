@@ -1,6 +1,6 @@
 # Release A Provider Version
 
-> Last updated: 2026-11-25
+> Last updated: 2026-11-30
 
 Build, sign, notarize and publish an explicitly authorized provider artifact.
 The pipeline registers its exact official identity through the external platform
@@ -28,39 +28,43 @@ runs the SDK qualification with no secrets first; then the reusable
 staging and publication chain for one environment. To find the newest dev release, read
 `https://api.dev.darkbloom.dev/v1/releases/latest`.
 
-`ProviderCore.version` is prepared as `0.10.19`, a patch release over `v0.10.18`
-with the changes listed in the [`v0.10.19` changelog entry](../../CHANGELOG.md): Inkling 2 Mini fixes and a startup fix.
+`ProviderCore.version` is prepared as `0.10.20`, a patch release over `v0.10.19`
+with the changes listed in the [`v0.10.20` changelog entry](../../CHANGELOG.md): a connection fix for long requests,
+Inkling 2 tool-call, answering and decoding changes, a memory-regrow fix, and stricter release-bundle checks.
 
-Before tagging `v0.10.19`:
+Before tagging `v0.10.20`:
 
 - Full CI green on the release PR's final head (every required job, SDK 27
-  qualification, Release Integrity); no run is waived. The fixes were composed on
-  `v0.10.18`'s tree, so the release PR's head descends from `master`.
+  qualification, Release Integrity); no run is waived. The changes are on the 0.10.20
+  candidate branch, which already holds `v0.10.19`, so the release PR's head descends from `master`.
 - Toolchain unchanged: `mise.toml` `swift = "6.4.2"`, `release-provider.yml`
   sets `DARKBLOOM_PROVIDER_TOOLCHAIN: release` and asserts
   `build_sdk_version == '27.2'`; the release build runs
   `scripts/check-provider-weak-imports.py`.
-- Pins, unchanged from `v0.10.18`: `libs/mlx` `72dffa2dbbdce95601fd84f5e8b6d7b4ec97a11b`, `libs/mlx-swift` `b1c94d29c5ddff16838fdc25b83fbe8fde48b3e8`, `libs/mlx-swift-lm` `10c5a332ee86c6704a4e79502b48be0aaa4750b4`. Compare the packaged Metal library and
+- Pins: `libs/mlx` `72dffa2dbbdce95601fd84f5e8b6d7b4ec97a11b` and `libs/mlx-swift` `b1c94d29c5ddff16838fdc25b83fbe8fde48b3e8`, unchanged from `v0.10.19`; `libs/mlx-swift-lm` moves from `v0.10.19`'s `10c5a332ee86c6704a4e79502b48be0aaa4750b4` to the SDK commit the tagged tree pins (`git rev-parse v0.10.20:libs/mlx-swift-lm`). Compare the packaged Metal library and
   application inventory with the manifests for this exact build.
 - Cluster runtime facts: run the release's facts step read-only on the exact tag
-  tree; compare the model, grant and qualification counts with the verified facts (12 models, 11 grants, 18 qualifications).
-- Catalog room: v0.10.18 holds 24 approvals and v0.10.19 adds two per model;
-  v0.10.17's are left out. Pairs still on 0.10.17 stop serving through Darkbloom
+  tree; compare the model, grant and qualification counts with the verified facts for this tree.
+- Catalog room: v0.10.20 adds two approvals per model, and the oldest version's
+  approvals are left out; pairs still on that version stop serving through Darkbloom
   until they update.
 - The release is signed by a listed certificate (`DarkbloomSigningIdentity.certificateSHA1s`;
   the workflow fails closed otherwise). The listed certificate can't sign after 2027-02-01: a
   release listing its replacement is due by mid-January 2027 ("Signing Certificates" below).
-- The tag's run builds, signs, stages and publishes by itself; the `prod`
-  environment it deploys to restricts which refs may deploy and has no reviewers.
+- The tag's run builds, signs and stages by itself. For this release its publication
+  waits in the `prod` environment for one approval, given after the staged bundle is checked.
 - The tagged commit is on `master` and verified, holds `ProviderCore.version`
-  `0.10.19`, keeps the plain-build default `prod`, holds the GitHub release
-  notes ([`docs/releases/provider-v0.10.19.md`](../releases/provider-v0.10.19.md)),
+  `0.10.20`, keeps the plain-build default `prod`, holds the GitHub release
+  notes ([`docs/releases/provider-v0.10.20.md`](../releases/provider-v0.10.20.md)),
   and its `changelog.d/` holds only `README.md`.
 
 After publish: the coordinator snapshot PR (pin + `LatestProviderVersion`
-0.10.19) rides the next coordinator update. Set the GitHub release body from
+0.10.20) rides the next coordinator update. Set the GitHub release body from
 those notes only if the release run did not.
 
+`v0.10.19` was [published on 2026-11-25](https://github.com/Layr-Labs/d-inference/releases/tag/v0.10.19)
+from `ebda1f79838cd170da45f89ed0caea901124908f` (notes:
+[`docs/releases/provider-v0.10.19.md`](../releases/provider-v0.10.19.md)),
 `v0.10.18` was [published on 2026-11-25](https://github.com/Layr-Labs/d-inference/releases/tag/v0.10.18)
 from `0174ccf83e26fb0d62245ec3bb17afb8b86474f1` (notes:
 [`docs/releases/provider-v0.10.18.md`](../releases/provider-v0.10.18.md)),
@@ -712,7 +716,7 @@ run is a tooling failure, not a model or notarization failure.
 | 1 | Verify source version and selected SDK; download the unsigned artifact by its artifact id and digest and check its inventory/source/version |
 | 2 | Validate the embedded profile, stage the app with its SwiftPM resources and run the runtime smoke on the unsigned app |
 | 3 | Import the Developer ID certificate, sign the canonical app with hardened runtime, then delete the keychain ([signing key lifetime](#signing-key-lifetime)) |
-| 4 | Check the signed entitlements and the evaluator command; `scripts/provider-signing-validation.py bundle-entitlements` refuses an executable anywhere in the app that is not signed by the Developer ID (ad hoc or only linker-signed included), or one with `get-task-allow` (the CLI, the enclave and fan helpers, the cluster worker and plan); copy `darkbloom`, `darkbloom-enclave` and `mlx.metallib` into regular files under `bin/`; these verification copies support current and older updaters, not flat installation |
+| 4 | Check the signed entitlements and the evaluator command; `scripts/provider-signing-validation.py bundle-entitlements` checks every file in the app that could run (any Mach-O file by its header, any file with an execute bit, and every file in `Contents/MacOS` and `Contents/Helpers`; the only exceptions are `mlx.metallib` in both, which must be present and carry the Metal library header, and `Helpers/pagedattention.metal`, which must be UTF-8 text with no NUL byte; none of the three may be executable or carry a Mach-O header). It refuses any symbolic link in `Contents/MacOS` or `Contents/Helpers`, and any elsewhere that resolves outside the app. It refuses one (the CLI, the enclave and fan helpers, the cluster worker and plan, or any other) that is not signed by the Developer ID (ad hoc or only linker-signed included), that is signed without the hardened runtime, that is not a thin arm64 Mach-O file (only thin arm64 executables ship, and a signature check reads one slice of a universal file), or that carries `get-task-allow` or any hardened-runtime exception entitlement (`com.apple.security.cs.*`, such as `allow-jit`, `allow-unsigned-executable-memory`, `allow-dyld-environment-variables` or `disable-library-validation`), whatever its value; copy `darkbloom`, `darkbloom-enclave` and `mlx.metallib` into regular files under `bin/`; these verification copies support current and older updaters, not flat installation |
 | 5 | Notarize; then staple, rebuild/extract the final archive, run packaged smoke and compute final binary/archive/metallib and full CodeDirectory SHA-256 hashes |
 | 6 | Compute the [cluster runtime facts](#cluster-runtime-facts) from the final archive, show them in the job summary and retain them as a run artifact |
 | 7 | Run `scripts/provider-release-publication.py prepare` to retain exact registration payload, original annotated-tag notes without the signature suffix, and source/run provenance |
@@ -1238,7 +1242,8 @@ key, when present, must cover the provider. Conflicting/malformed declarations f
 
 The signer uses the existing Apple secrets, checks the signed CLI's keychain group,
 APNs and disabled debug-task entitlement, checks that every executable in the app
-is signed by the Developer ID with that entitlement off
+is signed by the Developer ID with the hardened runtime, that entitlement off and
+no hardened-runtime exception entitlement
 (`scripts/provider-signing-validation.py bundle-entitlements`, as in the release
 lane), removes its keychain after the last
 signature and before notarization ([signing key lifetime](#signing-key-lifetime)),

@@ -536,6 +536,13 @@ public struct SelfUpdater: Sendable {
                 return .failure(.downloadFailed("HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)"))
             }
 
+            // An archive above the size cap is never hashed or extracted.
+            guard UpdateArchiveLimit.fits(tempFileURL) else {
+                try? FileManager.default.removeItem(at: tempFileURL)
+                return .failure(.downloadFailed(
+                    "the release archive is larger than \(UpdateArchiveLimit.maximumBytes) bytes"))
+            }
+
             // Verify SHA-256
             let computedHash = try UpdateAtomicFilesystem.sha256(file: tempFileURL)
 

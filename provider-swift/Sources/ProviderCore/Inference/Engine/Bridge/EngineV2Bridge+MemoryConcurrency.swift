@@ -54,9 +54,11 @@ extension EngineV2Bridge {
         guard usesMemoryLimitedConcurrency else { return minimumKV }
         guard maxConcurrentRequests > 0, let overhead = maximumRequestOverheadBytes(),
             let engine = ownedEngine as? EngineV2 else { return Int.max }
-        // Both reads occur without suspension under the bridge's resize owner.
-        // Occupied request bytes are not subtracted from the admission ceiling.
+        // The ledger's capacity and admissible ceiling come from ONE ledger
+        // read, so a step-published gauge can't pair a stale capacity with a
+        // live admissible. Occupied request bytes are not subtracted.
         let snapshot = engine.capacity()
+        let ceilings = engine.admissionCeilings
         let engineFloor: Int
         if tracksNativeShutdown {
             // The native execution profile retains its validated 5% policy.
@@ -66,8 +68,8 @@ extension EngineV2Bridge {
             guard let admissionWatermarkFraction else { return Int.max }
             engineFloor = Self.minimumOrdinaryGrantBytes(
                 fixedRequestBytes: overhead,
-                capacityBytes: snapshot.kvBytesCapacity,
-                admissibleCapacityBytes: engine.admissibleKVBytesCapacity,
+                capacityBytes: ceilings.bytesCapacity,
+                admissibleCapacityBytes: ceilings.admissibleBytesCapacity,
                 watermarkFraction: admissionWatermarkFraction)
         }
         guard engineFloor < Int.max else { return Int.max }
@@ -124,6 +126,25 @@ extension EngineV2Bridge {
     func requireServiceableOrdinaryGrant() throws {
         guard usesMemoryLimitedConcurrency, !tracksNativeShutdown else { return }
         guard effectiveServingConcurrency > 0 else { throw EngineV2ProductionError.noKVHeadroom }
+    }
+
+    /// The one sub-floor predicate the heartbeat and the service allowance
+    /// share: this EngineV2 slot's last requested grant, before any carve,
+    /// is below `UnifiedMemoryCap.minimumLoadKVBytes`. An unset grant never
+    /// counts. Every floor is at least the minimum on the grant, so a slot at
+    /// or above its own floor is never below it.
+    func grantBelowMinimumKV() -> Bool {
+        guard ownedEngine is EngineV2, let grant = lastRequestedKVBytesCapacity else { return false }
+        return grant < Int(UnifiedMemoryCap.minimumLoadKVBytes)
+    }
+
+    /// Refusals the sub-floor predicate made at the service allowance.
+    var subFloorRefusalCountForTesting: Int { subFloorRefusals }
+
+    /// A rebuild of a live slot keeps the grant last requested of the bridge
+    /// it replaces, without resizing anything.
+    func carryRequestedKVBytesCapacity(_ bytes: Int) {
+        lastRequestedKVBytesCapacity = bytes
     }
 
     nonisolated static func minimumNativeGrantBytes(fixedRequestBytes: Int) -> Int {

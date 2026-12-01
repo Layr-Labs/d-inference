@@ -1,6 +1,6 @@
 # Provider inference engine
 
-> Last updated: 2026-11-25
+> Last updated: 2026-11-27
 
 How a chat-completion request is served inside the `darkbloom` provider
 process: one in-process engine (`mlx-swift-lm`
@@ -55,7 +55,9 @@ The scheduler limits entries to the requested alternatives and drops those of
 withheld reasoning (`WithheldReasoningLogprobsFilter` for `<think>` spans;
 `InklingWithheldReasoningLogprobsFilter` for Inkling 2, which classifies each
 entry by the message its token lands in, as `Inkling2OutputChannels` reads the
-output, and also drops the frame markers) before either encoder sees them. One exception keeps the vLLM-style contract on the coordinator relay: for
+output, and also drops the frame markers) before either encoder sees them. An Inkling 2 thinking-off request that answers at once
+(`Inkling2AnswerPrefill`, when the coordinator's `answer_prefill` or this Mac's override asks) has no logprobs: the prefill applies only
+without them, so this filter always reads the output from its first frame. One exception keeps the vLLM-style contract on the coordinator relay: for
 GLM5-Next and the Nemotron Super owner (`ProviderLoop.logprobsCoverReasoning`)
 the scheduler or the owner appends entries to an `EngineV2LogprobsChannel` before
 the text they precede, and the frames loop splices them into reasoning and content
@@ -1659,10 +1661,13 @@ Slot construction carries the engine's immutable admission watermark into the
 bridge so future load and reserve-raise checks can preserve a serviceable total
 grant. These [workspace-aware floors](hardware-support.md#kv-slot-grants) do not
 lower the activation reserve or replace actual per-request byte admission. Every
-re-slice, including regrowth, funds those floors first when the proportional
+load-time re-slice funds those floors first when the proportional
 split alone would leave a slot below one, so the re-slice refuses a load only
 when the floors together exceed the fleet KV budget. A newcomer counts only the
-base floor until its engine is assembled.
+base floor until its engine is assembled. Regrowth after an unload runs its own
+plan, which keeps each survivor at or above min(floor, previous grant) whenever
+those minimums fit the budget, and can unload an idle survivor only with
+`[backend] regrow_idle_unload` on ([KV slot grants](hardware-support.md#kv-slot-grants)).
 
 ### GLM5Next implementation boundary
 
@@ -3565,8 +3570,19 @@ them target-only. Rows that request logprobs speculate on the builds in
 which the SDK honours only on a `.rectangularExact` target under exact acceptance: each
 committed token's logprob and top logprobs are gathered from the verify window's raw
 logits, which on that target equal a one-token decode step's, so they are drafter-off's
-bit for bit; `DARKBLOOM_MTP_LOGPROB_ROWS=0` keeps them target-only. Bias, token
-constraints and logprobs on other builds retain their ordinary-decode exclusions.
+bit for bit; `DARKBLOOM_MTP_LOGPROB_ROWS=0` keeps them target-only. Rows with a
+`logit_bias` speculate on the builds in `SDKFeatureDefaults.logitBiasRowBuilds` (Inkling 2
+Mini; `CBv2MTPConfig.logitBiasSpeculation`): every verify position adds the row's bias
+before its other transforms, as ordinary decode's first stage does, and such rows accept
+exactly (`CBv2DefaultSampler.verifyWindow`); `DARKBLOOM_MTP_LOGIT_BIAS_ROWS=0` keeps them
+target-only. Bias on other builds, token constraints and logprobs on other builds retain
+their ordinary-decode exclusions. When several rows draft in one round on a drafter that
+commits each row's own accepted prefix, the round's depth is the one with the most
+committed tokens per round cost over all its rows, not the smallest of the rows' own
+choices, and each target-only step moves a row's acceptance estimate back toward the prior
+(`CBv2MTPMarginalDepthPolicy.selectBatchDepthByCost`, `relaxTowardPrior`). Drafters that
+commit a common width keep their old cadence (`CBv2MTPRoundDriver.batchDepthApplies`).
+`DARKBLOOM_CBV2_MTP_BATCH_DEPTH=0` restores the smallest-of-rows depth.
 Explicit offline serial
 verification remains available as a diagnostic oracle; drafter-required modes
 retain priority (`provider-swift/Sources/ProviderCore/Inference/MTP/EngineV2MTPAssistant.swift`,
@@ -4935,6 +4951,18 @@ complete call encodes exactly as before
 (`provider-swift/Sources/ProviderCore/ProviderLoop+SSEParser.swift`,
 `encodeToolCallsForHash`).
 
+Inkling 2 (`inkling2_loop`) reads a call from its own `invoke_tool_json` frame
+(`Inkling2OutputChannels.parseCall`): `{"name", "args"}`, or
+`{"name", "arguments"}` (the OpenAI shape), and nothing else (both keys,
+neither, another key, or arguments that are not an object are refused). A
+frame that does not parse is refused as the model's native noncompliance
+with any tool choice: 422 `tool_noncompliance`,
+`tool_check` `native_output` (`NativeToolStreamRouter.checkNativeToolFailure`).
+After reasoning has streamed it is an in-band error, never a 500 counted against
+the serving Mac. A public log line names the failed frame check
+(`Inference failure: Inkling tool frame (…)`). Answer text shaped like a call
+stays text.
+
 ### GPT-OSS auto tool-call grammar
 
 GPT-OSS (`gpt_oss`) `auto` requests that declare tools are sampled under
@@ -5365,7 +5393,8 @@ holds `<`, so no control token reaches the answer. Client stop strings apply eve
 request, since the model's usual stop scope covers only `<|content_text|>`.
 Requests that declare tools, and `required`, named or `none` tool choices,
 still validate every frame. `DARKBLOOM_INKLING_UNDECLARED_CALL_TEXT=0`
-restores the refusal (422, or 500 for a frame that does not parse).
+restores the refusal: 422 for a call that parses, and 422
+`tool_noncompliance` / `native_output` for a frame that does not.
 Source: `Inkling2OutputChannels` (`callsAreText`) and
 `Inkling2PromptContract.stopStringScope` in
 `provider-swift/Sources/ProviderCore/Inference/`.

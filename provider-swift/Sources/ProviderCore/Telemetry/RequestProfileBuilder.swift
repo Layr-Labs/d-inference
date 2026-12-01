@@ -91,6 +91,9 @@ public final class RequestProfileBuilder: @unchecked Sendable {
         /// request's declaration (`ToolCallTally`).
         case toolCalls
         case toolCallsBreakingDeclaration
+        /// The Inkling 2 engine output cap this request applied
+        /// (`InklingMaxTokensCap`). Absent when none applied.
+        case maxTokensCap
     }
 
     public enum FlagField: Int, CaseIterable, Sendable {
@@ -99,6 +102,7 @@ public final class RequestProfileBuilder: @unchecked Sendable {
         case loadParked
         case mtpActive
         case lowPowerMode
+        case answerPrefillApplied
     }
 
     /// Mutable view handed to `update` so a multi-field site pays ONE lock.
@@ -458,12 +462,14 @@ public final class RequestProfileBuilder: @unchecked Sendable {
         p.tokensAfterCancel = snapshot.count(.tokensAfterCancel)
         p.toolCalls = snapshot.count(.toolCalls)
         p.toolCallsBreakingDeclaration = snapshot.count(.toolCallsBreakingDeclaration)
+        p.maxTokensCap = snapshot.count(.maxTokensCap)
 
         p.usageRecovered = snapshot.flags[FlagField.usageRecovered.rawValue]
         p.loadCold = snapshot.flags[FlagField.loadCold.rawValue]
         p.loadParked = snapshot.flags[FlagField.loadParked.rawValue]
         p.mtpActive = snapshot.flags[FlagField.mtpActive.rawValue]
         p.lowPowerMode = snapshot.flags[FlagField.lowPowerMode.rawValue]
+        p.answerPrefillApplied = snapshot.flags[FlagField.answerPrefillApplied.rawValue]
 
         p.deadlineMode = snapshot.deadlineMode
         p.thermalState = snapshot.thermalState

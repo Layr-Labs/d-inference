@@ -338,6 +338,13 @@ enum EngineV2SlotFactory {
             mtpConfig = Inkling2MTPProfilePolicy.engineConfig(maxDraft: maxDraft, coupled: coupled)
             mtpConfig.acceptance = mtpAcceptance.acceptance
         }
+        // DARKBLOOM_GEMMA4_MTP_COUPLED sets Gemma 4's coupled drafting (off by default).
+        if Gemma4MTPCoupledPolicy.coupledProposals(
+            drafter: assistantHandle?.drafter, environment: environment)
+        {
+            mtpConfig.coupledProposals = true
+            logInfo("engine_v2: \(modelId) MTP coupled drafting on")
+        }
         // Per-build SDK switches this release turns on where they were measured;
         // the operator's value (read above by the SDK) wins.
         let sdkDefaults = SDKFeatureDefaults.applyMTPDefaults(

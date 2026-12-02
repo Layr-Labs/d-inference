@@ -186,6 +186,26 @@ public enum ClusterModelStore {
         prefix + String(aggregateSHA256.prefix(32))
     }
 
+    /// What a store on a drive that is not mounted says.
+    static let driveNotMounted = "The model drive is not mounted. Reconnect it and run `darkbloom cluster` again."
+
+    /// The one mount check before anything is written into a cluster model store: the planner's listing, the clone of
+    /// a product model (the clone-in and a download's), and a copy from the other Mac (`ClusterModelReceiver.begin`).
+    /// A store under `/Volumes/<name>` is used only while `<name>` is a mounted volume of its own (`statfs` names a
+    /// file system other than `/Volumes`'s): an unplugged drive can leave a plain folder at that path on the boot
+    /// disk, and nothing creates or fills a store there. Any other path passes.
+    static func requireMountedVolume(_ directory: URL) throws {
+        let components = directory.standardizedFileURL.pathComponents
+        guard components.count >= 3, components[1] == "Volumes" else { return }
+        var volume = statfs()
+        var parent = statfs()
+        guard statfs("/Volumes/" + components[2], &volume) == 0,
+              statfs("/Volumes", &parent) == 0,
+              volume.f_fsid.val.0 != parent.f_fsid.val.0 || volume.f_fsid.val.1 != parent.f_fsid.val.1 else {
+            throw ClusterModelProvisioningError(driveNotMounted)
+        }
+    }
+
     /// Whether `name` is a staging folder of the build whose prefix is `prefix`: that prefix and the digest's 32 hex
     /// digits, nothing else. Another build's (`.darkbloom-incoming-dev-…` beside production's) never is.
     static func isStaging(_ name: String, prefix: String) -> Bool {
@@ -548,6 +568,7 @@ public final class ClusterModelReceiver: @unchecked Sendable {
 
     /// Prepares staging and says what is there already. Refuses when the disk lacks room for what is left plus the reserve.
     public func begin() throws -> ClusterModelReceiveState {
+        try ClusterModelStore.requireMountedVolume(store)
         try makeDirectory(store)
         if case .complete(let existing) = ClusterModelStore.holding(store: store, artifact: artifact), existing == folder {
             return .init(complete: true, offsets: artifact.files.map(\.sizeBytes), freeBytes: diskSpace(store)?.freeBytes, refusal: nil)
@@ -911,6 +932,7 @@ extension ClusterModelStore {
     /// and the rename into place is exclusive, so two processes cloning at once (the onboarding and the cluster
     /// service) never delete or mix each other's files: the folder appears whole, once, or not at all.
     public static func cloneFolder(artifact: ClusterCatalogArtifact, from directory: URL, into store: URL) throws -> String? {
+        try requireMountedVolume(store)
         if case .complete = holding(store: store, artifact: artifact) { return nil }
         let folder = artifact.folderName
         let destination = store.appendingPathComponent(folder)

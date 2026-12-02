@@ -1,6 +1,6 @@
 # Provider inference engine
 
-> Last updated: 2026-11-25
+> Last updated: 2026-12-01
 
 How a chat-completion request is served inside the `darkbloom` provider
 process: one in-process engine (`mlx-swift-lm`
@@ -55,7 +55,9 @@ The scheduler limits entries to the requested alternatives and drops those of
 withheld reasoning (`WithheldReasoningLogprobsFilter` for `<think>` spans;
 `InklingWithheldReasoningLogprobsFilter` for Inkling 2, which classifies each
 entry by the message its token lands in, as `Inkling2OutputChannels` reads the
-output, and also drops the frame markers) before either encoder sees them. One exception keeps the vLLM-style contract on the coordinator relay: for
+output, and also drops the frame markers) before either encoder sees them. An Inkling 2 thinking-off request that answers at once
+(`Inkling2AnswerPrefill`, when the coordinator's `answer_prefill` or this Mac's override asks) has no logprobs: the prefill applies only
+without them, so this filter always reads the output from its first frame. One exception keeps the vLLM-style contract on the coordinator relay: for
 GLM5-Next and the Nemotron Super owner (`ProviderLoop.logprobsCoverReasoning`)
 the scheduler or the owner appends entries to an `EngineV2LogprobsChannel` before
 the text they precede, and the frames loop splices them into reasoning and content
@@ -1659,10 +1661,13 @@ Slot construction carries the engine's immutable admission watermark into the
 bridge so future load and reserve-raise checks can preserve a serviceable total
 grant. These [workspace-aware floors](hardware-support.md#kv-slot-grants) do not
 lower the activation reserve or replace actual per-request byte admission. Every
-re-slice, including regrowth, funds those floors first when the proportional
+load-time re-slice funds those floors first when the proportional
 split alone would leave a slot below one, so the re-slice refuses a load only
 when the floors together exceed the fleet KV budget. A newcomer counts only the
-base floor until its engine is assembled.
+base floor until its engine is assembled. Regrowth after an unload runs its own
+plan, which keeps each survivor at or above min(floor, previous grant) whenever
+those minimums fit the budget, and can unload an idle survivor only with
+`[backend] regrow_idle_unload` on ([KV slot grants](hardware-support.md#kv-slot-grants)).
 
 ### GLM5Next implementation boundary
 
@@ -2985,6 +2990,16 @@ three times. The
 record the load, engine and memory evidence; the activation effect is in
 [hardware support](hardware-support.md#serving-width-by-chip).
 
+While other requests decode, each Gemma 4 prompt chunk is followed by two
+decode-only steps (`EngineV2Factory.gemma4DefaultDecodeStepsBetweenChunks`,
+`CBv2SchedulerConfig.decodeStepsBetweenPrefillChunks`), so a decoding row
+advances three steps for each chunk of an arriving prompt instead of one, and
+that prompt's first token comes later by the held steps.
+`DARKBLOOM_GEMMA4_DECODE_STEPS_BETWEEN_CHUNKS` sets 0 to 64; `0`, or any
+other value, restores a chunk in every step. Chunk geometry is unchanged, a
+step without decode rows is never held, and the [deadline projection](#deadlines)
+charges every held step.
+
 Requests with bidirectional media blocks, Gemma 4 images and video frames,
 keep the SDK's 512-token plain chunk (`bidirectionalMediaPrefillChunkCeiling`,
 `CBv2SchedulerConfig.plainPrefillChunkSize`). A paged span-bearing chunk
@@ -3037,8 +3052,8 @@ Under `enforce` the bridge builds `CBv2FirstTokenDeadlineAdmission` when
 `maxConcurrentPartialPrefills == 1`, the request is not multimodal, and a
 prefill estimate is available. The engine's projection replays decode-only
 steps between prompt chunks (`decodeStepsBetweenPrefillChunks`, GLM's
-default) from the scheduler's live owed count and charges each held step as a
-decode step of the rows decoding then
+and Gemma 4's defaults) from the scheduler's live owed count and charges
+each held step as a decode step of the rows decoding then
 (`libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/FirstTokenDeadlineAdmissionV2.swift`,
 `SchedulerV2.firstTokenWorkProjection`). A prompt-row ceiling
 (`maxPrefillRowsPerStep`) is not projected (`unsupported_scheduler`); the
@@ -3565,8 +3580,19 @@ them target-only. Rows that request logprobs speculate on the builds in
 which the SDK honours only on a `.rectangularExact` target under exact acceptance: each
 committed token's logprob and top logprobs are gathered from the verify window's raw
 logits, which on that target equal a one-token decode step's, so they are drafter-off's
-bit for bit; `DARKBLOOM_MTP_LOGPROB_ROWS=0` keeps them target-only. Bias, token
-constraints and logprobs on other builds retain their ordinary-decode exclusions.
+bit for bit; `DARKBLOOM_MTP_LOGPROB_ROWS=0` keeps them target-only. Rows with a
+`logit_bias` speculate on the builds in `SDKFeatureDefaults.logitBiasRowBuilds` (Inkling 2
+Mini; `CBv2MTPConfig.logitBiasSpeculation`): every verify position adds the row's bias
+before its other transforms, as ordinary decode's first stage does, and such rows accept
+exactly (`CBv2DefaultSampler.verifyWindow`); `DARKBLOOM_MTP_LOGIT_BIAS_ROWS=0` keeps them
+target-only. Bias on other builds, token constraints and logprobs on other builds retain
+their ordinary-decode exclusions. When several rows draft in one round on a drafter that
+commits each row's own accepted prefix, the round's depth is the one with the most
+committed tokens per round cost over all its rows, not the smallest of the rows' own
+choices, and each target-only step moves a row's acceptance estimate back toward the prior
+(`CBv2MTPMarginalDepthPolicy.selectBatchDepthByCost`, `relaxTowardPrior`). Drafters that
+commit a common width keep their old cadence (`CBv2MTPRoundDriver.batchDepthApplies`).
+`DARKBLOOM_CBV2_MTP_BATCH_DEPTH=0` restores the smallest-of-rows depth.
 Explicit offline serial
 verification remains available as a diagnostic oracle; drafter-required modes
 retain priority (`provider-swift/Sources/ProviderCore/Inference/MTP/EngineV2MTPAssistant.swift`,
@@ -3595,6 +3621,10 @@ Inkling 2 Mini replaces the generic depth with its drafter's own profile
 sampled rows under exact acceptance propose their verify draw's keyed race;
 tokens are unchanged); the acceptance setting still applies (`Inkling2MTPProfilePolicy` in
 `provider-swift/Sources/ProviderCore/Inference/MTP/Inkling2MTPProfilePolicy.swift`).
+Gemma 4's step drafter takes the same coupled proposals through the SDK's
+`CBv2MTPCoupledStepDrafter` when `DARKBLOOM_GEMMA4_MTP_COUPLED=1` (off by
+default; `Gemma4MTPCoupledPolicy` in
+`provider-swift/Sources/ProviderCore/Inference/MTP/Gemma4MTPCoupledPolicy.swift`).
 Under typical acceptance a draft is kept when the sampler-filtered target row
 gives it probability above `min(1, 0.2 * exp(-H))`, `H` the row's entropy in
 nats; the first rejected position and the bonus position still commit the keyed
@@ -4741,7 +4771,13 @@ Chat streams (`MLXOpenAIService.streamChatCompletionFrames`, which serves the
 coordinator path and local `stream: true` requests) set `streamToolCallDeltas`.
 For `tool_choice` `auto` on the `.gemma`, `.qwen35`, `.harmony` and `.json`
 formats, `ToolStreamPreparation.makeHandler` then gives `ToolCallProcessor`
-streaming options. So does a forced (`required` or named) call when the
+streaming options, except on Gemma 4 while `DARKBLOOM_GEMMA_AUTO_CALL_CHECK`
+is on (the default): its `auto` calls are checked like `strict` ones until
+the response starts (`GemmaAutoCallCheck`, as `InklingAutoCallCheck` does for
+Inkling 2), so they leave whole when generation ends, and one whose arguments
+the declared schema refuses is refused (422 `tool_noncompliance`) while
+nothing has left, for the coordinator to retry on another Mac. A forced
+(`required` or named) call gets streaming options too when the
 client itself streams (`Prepared.clientStreams`: the request's `stream`, on
 the coordinator path the body's own), on three families:
 
@@ -4934,6 +4970,18 @@ The response hash adds one `tool_call` marker per fragment in wire order; a
 complete call encodes exactly as before
 (`provider-swift/Sources/ProviderCore/ProviderLoop+SSEParser.swift`,
 `encodeToolCallsForHash`).
+
+Inkling 2 (`inkling2_loop`) reads a call from its own `invoke_tool_json` frame
+(`Inkling2OutputChannels.parseCall`): `{"name", "args"}`, or
+`{"name", "arguments"}` (the OpenAI shape), and nothing else (both keys,
+neither, another key, or arguments that are not an object are refused). A
+frame that does not parse is refused as the model's native noncompliance
+with any tool choice: 422 `tool_noncompliance`,
+`tool_check` `native_output` (`NativeToolStreamRouter.checkNativeToolFailure`).
+After reasoning has streamed it is an in-band error, never a 500 counted against
+the serving Mac. A public log line names the failed frame check
+(`Inference failure: Inkling tool frame (…)`). Answer text shaped like a call
+stays text.
 
 ### GPT-OSS auto tool-call grammar
 
@@ -5365,7 +5413,8 @@ holds `<`, so no control token reaches the answer. Client stop strings apply eve
 request, since the model's usual stop scope covers only `<|content_text|>`.
 Requests that declare tools, and `required`, named or `none` tool choices,
 still validate every frame. `DARKBLOOM_INKLING_UNDECLARED_CALL_TEXT=0`
-restores the refusal (422, or 500 for a frame that does not parse).
+restores the refusal: 422 for a call that parses, and 422
+`tool_noncompliance` / `native_output` for a frame that does not.
 Source: `Inkling2OutputChannels` (`callsAreText`) and
 `Inkling2PromptContract.stopStringScope` in
 `provider-swift/Sources/ProviderCore/Inference/`.
@@ -7557,6 +7606,17 @@ Sources: `provider-swift/Sources/ProviderCore/Inference/Distributed/Diagnostics/
 (`ClusterLinkNetworkFacts.clusterSubnetRouteInterfaces`) and
 `provider-swift/Sources/ProviderCore/Inference/Distributed/Diagnostics/Link/ClusterLinkIsolationInspection.swift`
 (`ClusterLinkIsolationInspection.status`).
+
+### Which port the cable is in
+
+A cable in a USB-C port that is not Thunderbolt brings up no RDMA port, so the
+link reads `noActivePort`, the same as no cable. On a Mac Studio with M4 Max and
+on a Mac mini the front USB-C ports are not Thunderbolt; every Mac Studio and
+Mac mini with Thunderbolt 5 has it on the back. The `noActivePort` guidance
+(`ClusterLinkReadinessState.guidance`), the guided setup's "Next:" line
+(`ClusterLinkSetupFlow`) and the setup wizard's link line therefore name the
+ports on the back for a Mac Studio or Mac mini. Darkbloom does not read which
+physical port a cable is in.
 
 ## GLM tool-stream completion
 
@@ -10005,6 +10065,31 @@ A setup report spends at most `ClusterSetupOperations.reportRepairSeconds`
 (10 s) on repairs, so the Mac still answers the other Mac's question within
 `ClusterSetupOperations.peerSeconds` (30 s). Folders left over are repaired on
 the next report or before the next plan.
+
+### The cluster's own model store folder
+
+`darkbloom cluster` keeps its models in the cluster's own store,
+`darkbloom-cluster-models` beside the product's model cache
+(`ClusterModelStoreLocation.defaultDirectory()`). The planner creates that folder
+when it lists the models (`ClusterSetupModelFolders.list(parent:createManagedStore:)`
+in `provider-swift/Sources/ProviderCore/Inference/Distributed/Console/ClusterSetupWizardObservations.swift`),
+only for the onboarding's derived placement and only when the folder it plans
+from is that default store. A new Mac therefore plans with an empty inventory and
+is offered the catalog, also when the default was remembered from an earlier run.
+A folder the person named (`--model-dir`) is never created. A missing one
+fails the listing, as before.
+
+A store under `/Volumes/<name>` is used only while `<name>` is a mounted volume of
+its own (`ClusterModelStore.requireMountedVolume`: `statfs` names a file system
+other than `/Volumes`'s). Otherwise the plan stops with "The model drive is not
+mounted. Reconnect it and run `darkbloom cluster` again." Every writer of the store
+passes that check before it writes: the planner's listing, the clone-in
+(`ClusterProductModelStore.updateClusterStore`), a download's clone
+(`ClusterModelStore.cloneFolder`), and a copy from the other Mac, which this Mac's
+cluster service receives (`ClusterModelReceiver.begin`). The onboarding's receive
+and download steps check it before they start. None of them creates anything
+then, so an unplugged drive's store is never recreated on the boot disk.
+An existing store is listed as it is: its folders, files and mode are not changed.
 
 
 ## GPT-OSS independent-history batch forward

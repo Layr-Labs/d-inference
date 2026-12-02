@@ -1298,6 +1298,8 @@ final class OnboardingLive: @unchecked Sendable {
     /// The other Mac sends a model only it has: asked over the link, it copies it into this Mac's store (this Mac's
     /// cluster service verifies every file); this Mac follows the staged bytes for the progress.
     func receiveFromPeer(_ model: ClusterSetupLocalModel, store: URL, progress: @escaping @Sendable (ClusterOnboardingProgress) -> Void) throws -> String {
+        // An unplugged drive's store is not filled on the boot disk (this Mac's service refuses the copy too).
+        try ClusterSetupModelFolders.requireMountedModelVolume(store)
         // The other Mac answers once this Mac's service took (or refused) the copy, so a refusal shows at once.
         _ = try command(.init(op: .sendModel, model: model.folder, text: model.artifactSHA256), seconds: 30)
         let sender = there
@@ -1345,6 +1347,8 @@ final class OnboardingLive: @unchecked Sendable {
     /// Downloads a catalog model exactly as single-Mac Darkbloom does (verified manifest, resumable, into the
     /// product's model store), then clones it into the cluster's store. Returns its folder there.
     func downloadOnThisMac(_ model: CatalogModel, store: URL, progress: @escaping @Sendable (ClusterOnboardingProgress) -> Void) throws -> String {
+        // Checked before the download: its clone into an unplugged drive's store would be refused after it.
+        try ClusterSetupModelFolders.requireMountedModelVolume(store)
         var capabilities = (try? HardwareDetector.detect()).map { ProviderRuntimeCapabilityDetector.detectPrepared(hardware: $0, boundMetallibHash: nil) } ?? []
         // The catalog's runtime requirements are single-Mac serving's (Qwen 3.8 27B needs an M5's neural accelerators
         // when one Mac serves it alone). A model this build's cluster runtime serves (its records pin the digest) is

@@ -145,12 +145,21 @@ public enum ServingReadiness {
     /// The cause of an unauthorized connection. A local App Attest observation
     /// is the most specific evidence, then the coordinator's reason.
     static func blockedCause(
-        reason: String, appAttest: AppAttestLocalStatus?, macOSMajorVersion: Int
+        reason: String, appAttest: AppAttestLocalStatus?, macOSMajorVersion: Int,
+        servingVolume: @autoclosure () -> ServingVolumeCheck.Verdict = ServingVolumeCheck.liveAtStart,
+        mainExecutable: @autoclosure () -> String? = ServingVolumeCheck.mainExecutableAtStart
     ) -> DiagnosticAdvice {
         if let local = localCause(appAttest, macOSMajorVersion: macOSMajorVersion) { return local }
         let cli = BuildEnvironment.current.cliName
         let restart = "if it persists for 30 minutes, run `\(cli) restart`"
         switch reason {
+        case "serving_volume_off_internal_disk":
+            // The coordinator's serving-volume rule (privacy_capabilities.serving_volume). Re-registering does not
+            // change where the program runs; moving the installation does. Model files are not part of the rule.
+            let here = ServingVolumeCheck.redactedRefusal(servingVolume(), mainExecutable: mainExecutable()).map { ": \($0)" } ?? ""
+            return DiagnosticAdvice(
+                message: "the coordinator is not routing work here: it routes only to a Darkbloom that runs from this Mac's internal disk\(here)",
+                fix: "install Darkbloom in /Applications on the internal disk, then run `\(cli) restart`; model files can stay on an external disk")
         case "app_attest_keychain_error":
             return DiagnosticAdvice(
                 message: "the coordinator is not routing work here: the login keychain refused this Mac's App Attest key record (it is usually locked)",

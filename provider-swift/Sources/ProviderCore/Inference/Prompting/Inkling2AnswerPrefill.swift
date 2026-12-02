@@ -34,7 +34,8 @@ import ProviderCoreFoundation
 /// checks run on it as on any call.
 ///
 /// A thinking-off request with a forced call (`required` or a named function)
-/// calls at once, under its own switch (`forcedCallEnvironmentKey`): its
+/// can call at once, under its own switch (`forcedCallEnvironmentKey`, off
+/// unless an on word): its
 /// prompt ends with an empty, closed thought
 /// (`<|message_model|><|content_thinking|><|end_message|>`), so the next
 /// message is the call, which the forced-call sampler frames as before with
@@ -48,7 +49,8 @@ enum Inkling2AnswerPrefill {
     /// off alone. `environmentKey` off turns both off.
     static let toolsEnvironmentKey = "DARKBLOOM_INKLING_THINKING_OFF_TOOLS_ANSWER_PREFILL"
     /// `DARKBLOOM_INKLING_THINKING_OFF_FORCED_CALL_PREFILL`: the empty thought
-    /// for requests with a forced call, so a Mac can turn that case off alone.
+    /// for requests with a forced call. OFF unless an on word
+    /// (`forcedCallOverride`): its call quality is not yet measured.
     /// `environmentKey` off turns it off too.
     static let forcedCallEnvironmentKey = "DARKBLOOM_INKLING_THINKING_OFF_FORCED_CALL_PREFILL"
     /// The open answer message, as the model writes it after its own thought.
@@ -87,13 +89,22 @@ enum Inkling2AnswerPrefill {
     /// The tools switch (`toolsEnvironmentKey`) as this process read it.
     @TaskLocal static var localToolsOverride: Override = override(key: toolsEnvironmentKey)
     /// The forced-call switch (`forcedCallEnvironmentKey`) as this process read it.
-    @TaskLocal static var localForcedCallOverride: Override = override(key: forcedCallEnvironmentKey)
+    @TaskLocal static var localForcedCallOverride: Override = forcedCallOverride()
+
+    /// The forced-call switch: `1`, `true`, `yes` or `on` (trimmed, any letter
+    /// case) turn it on; unset or anything else leaves it off, the default.
+    static func forcedCallOverride(environment: [String: String] = ProcessInfo.processInfo.environment) -> Override {
+        switch environment[forcedCallEnvironmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "1", "true", "yes", "on": .on
+        default: .off
+        }
+    }
 
     /// `0`, `false`, `no` or `off` turn every request off (trimmed, any
     /// letter case); unset, an on word (`1`, `true`, `yes`, `on`) or anything
     /// else leaves every eligible request on, the default. `key` is the
-    /// switch read: `environmentKey`, `toolsEnvironmentKey` or
-    /// `forcedCallEnvironmentKey`.
+    /// switch read: `environmentKey` or `toolsEnvironmentKey`
+    /// (`forcedCallEnvironmentKey` reads the other way, `forcedCallOverride`).
     static func override(environment: [String: String] = ProcessInfo.processInfo.environment,
                          key: String = environmentKey) -> Override {
         switch environment[key]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {

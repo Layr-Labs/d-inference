@@ -527,9 +527,9 @@ public enum LaunchAgent: Sendable {
     /// `DARKBLOOM_INKLING_THINKING_OFF_TOOLS_ANSWER_PREFILL`: the same for a
     /// request with `auto` tools in its prompt, on by default; an off word
     /// turns only that case off.
-    /// `DARKBLOOM_INKLING_THINKING_OFF_FORCED_CALL_PREFILL`: a thinking-off
-    /// Inkling 2 request with a forced call calls at once (its prompt ends with
-    /// an empty thought), on by default; an off word turns only that case off.
+    /// `DARKBLOOM_INKLING_THINKING_OFF_FORCED_CALL_PREFILL`: off unless an on
+    /// word; on, a thinking-off Inkling 2 request with a forced call calls at
+    /// once (its prompt ends with an empty thought).
     /// `DARKBLOOM_INKLING_THOUGHT_BUDGET`: off unless set; a positive number of
     /// tokens is the most an Inkling 2 row may think before the provider ends
     /// the thought and the model answers (`InklingThoughtBudget`).

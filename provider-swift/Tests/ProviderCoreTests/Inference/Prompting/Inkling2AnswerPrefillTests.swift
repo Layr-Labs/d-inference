@@ -93,14 +93,16 @@ struct Inkling2AnswerPrefillTests {
         #expect(LaunchAgent.passthroughEnvironment(from: [:])[key] == nil)
     }
 
-    /// The forced-call switch reads like the main one, on its own key.
-    @Test func theForcedCallSwitchIsOnUnlessSetOff() {
+    /// The forced-call switch is off unless an on word, on its own key: its
+    /// call quality is not yet measured.
+    @Test func theForcedCallSwitchIsOffUnlessSetOn() {
         let key = Inkling2AnswerPrefill.forcedCallEnvironmentKey
-        #expect(Inkling2AnswerPrefill.override(environment: [:], key: key) == .on)
-        #expect(Inkling2AnswerPrefill.override(environment: [Inkling2AnswerPrefill.toolsEnvironmentKey: "0"], key: key) == .on)
-        for (raw, expected) in [("1", .on), ("0", .off), (" Off ", .off), ("no", .off), ("2", .on)]
+        #expect(Inkling2AnswerPrefill.forcedCallOverride(environment: [:]) == .off)
+        #expect(Inkling2AnswerPrefill.forcedCallOverride(environment: [Inkling2AnswerPrefill.environmentKey: "1"]) == .off)
+        for (raw, expected) in [("1", .on), (" ON ", .on), ("yes", .on), ("true", .on),
+                                ("0", .off), ("off", .off), ("2", .off), ("", .off)]
             as [(String, Inkling2AnswerPrefill.Override)] {
-            #expect(Inkling2AnswerPrefill.override(environment: [key: raw], key: key) == expected, "\(raw)")
+            #expect(Inkling2AnswerPrefill.forcedCallOverride(environment: [key: raw]) == expected, "\(raw)")
         }
     }
 

@@ -67,7 +67,7 @@ struct MediaJSONAnswersTests {
             "ProviderCore/Inference/Engine/Scheduler/MultiModelBatchSchedulerEngine.swift"), encoding: .utf8)
             .filter { !$0.isWhitespace }
         #expect(source.contains("MediaJSONAnswers.constraint("))
-        #expect(source.contains("tokenConstraint:mediaAnswerConstraint,loopGuard:loopGuard"))
+        #expect(source.contains("mediaKind:visionPrepared.mediaKind,tokenConstraint:mediaAnswerConstraint,"))
         #expect(source.contains("nativeReasoningPrefix:mediaJSONAnswer?.channelPrefix"))
         #expect(source.contains("answerFormat:mediaJSONAnswer?.format"))
     }

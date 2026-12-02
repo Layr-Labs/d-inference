@@ -365,6 +365,15 @@ sets the existing `startup_preload` key, not a separate scheduling preload key.
 | `[backend] startup_selftest_fail_closed` | `false` | Coordinator-connected self-test failures can retire the model when enabled; there is no synthetic self-test or fail-closed retirement in Only me (`--local`) (`ProviderLoop.runStartupPreloadGate`, `StandaloneServer.preloadSelectedModels`). |
 | `[backend] idle_timeout_mins` | `60` | Controls later idle unloading for coordinator serving and for Only me, not whether models load at startup (`provider-swift/Sources/ProviderCore/ProviderLoop+IdleTimeout.swift`, `StandaloneServer+IdleUnload.swift`, `ProviderLoop.startupPreloadPlan`). |
 
+### Regrow after an unload
+
+When a model unloads, the models that stay regrow into the freed KV budget as
+[KV slot grants](../architecture/hardware-support.md#kv-slot-grants) describes.
+
+| `provider.toml` key | Default | Effect and reader |
+|---|---|---|
+| `[backend] regrow_idle_unload` | `false` (an absent key reads as `false`; written only when `true`) | On: when the re-slice's split would leave a survivor below min(floor, previous grant) and the survivors' minimum grants exceed the durable fleet KV budget (the budget without MTP staging or a native MiMo retirement), a regrow unloads the least recently used idle survivor, never a busy one or the last one. Off: no model is unloaded; the survivors keep at least min(floor, previous grant) where those minimums fit the budget, and otherwise the re-slice's split stands and the shortfall is logged. Coordinator serving and Only me read it at start, and each regrow reads it once (`provider-swift/Sources/ProviderCore/Config/ProviderConfig.swift`, `BackendSettings`; `ProviderLoop.resliceGrowSurvivorsLocked`, `StandaloneServer.resliceGrowSurvivors`). |
+
 ### Provider availability
 
 Weekly availability lives in `provider.toml`; command behavior and presets are

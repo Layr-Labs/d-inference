@@ -140,6 +140,10 @@ extension ProviderLoop {
     /// could keep reservations non-empty and hold `run()` open for the full
     /// shutdown drain timeout, then have its models unloaded mid-stream.
     internal func throwIfRefusingNewLocalWork(modelId: String? = nil) throws {
+        // A model a regrow is unloading takes no new local request.
+        if let modelId, regrowPendingUnload.contains(modelId) {
+            throw MultiModelBatchSchedulerEngineError.requestRejected(EngineV2KVSizing.regrowUnloadingRefusal)
+        }
         if let modelId, !autopilotServesModel(modelId) {
             throw MultiModelBatchSchedulerEngineError.requestRejected("model_not_selected")
         }
@@ -560,6 +564,10 @@ extension ProviderLoop {
         // Authoritative model drain re-check: no suspension before acceptance
         // and requestToModel registration, so the drain sees every old owner.
         if rejectIfDrainingForMTP(modelId: modelId, requestId: requestId, send: send,
+            lookupReceiptFinalizer: lookupReceiptFinalizer) { return }
+        // A model a regrow is unloading takes no new request: still no
+        // suspension before the requestToModel registration below.
+        if rejectIfRegrowUnloading(modelId: modelId, requestId: requestId, send: send,
             lookupReceiptFinalizer: lookupReceiptFinalizer) { return }
 
         // Authoritative autopilot check after all admission suspensions and

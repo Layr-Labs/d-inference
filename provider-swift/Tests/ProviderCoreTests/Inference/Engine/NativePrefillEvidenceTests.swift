@@ -196,16 +196,49 @@ struct NativePrefillEvidenceTests {
         await bridge.shutdown()
     }
 
-    @Test("ordinary engines keep today's estimator")
-    func ordinaryEnginesUnchanged() async throws {
+    @Test("ordinary engines ignore slower sub-calibration cold prompts (<512 tokens) for published prefill while keeping real prompts and the off switch")
+    func ordinaryEnginesFilterShortColdPrefill() async throws {
         let bridge = ordinaryBridge()
         let now = ContinuousClock.now
         await calibrate(bridge, at: now - .seconds(600))
+        // A 13-token prompt at 13 tok/s stays in its <=1,024 bucket without
+        // poisoning the published isolated/observed prefill rates.
         await serve(bridge, 13, prompt: 13, at: now - .seconds(5))
-        // Fresh evidence keeps one eighth of the anchor (`IsolatedPrefillAdmissionRate`).
-        #expect(await bridge._testIsolatedPrefillTps() == 13)
-        #expect(try await prefillRate(bridge, prompt: Self.tau2Prompt) == Self.calibrated / 8)
+        #expect(await bridge._testIsolatedPrefillTps() == Self.calibrated)
+        #expect(try await publishedIsolatedPrefill(bridge) == Self.calibrated)
+        // A slower prompt at or above 512 tokens still lowers the estimate normally.
+        await serve(bridge, 600, prompt: 512, at: now - .seconds(3))
+        #expect(await bridge._testIsolatedPrefillTps() == 600)
         await bridge.shutdown()
+
+        // Disabling DARKBLOOM_TTFT_SHORT_PREFILL_FILTER restores the prior behavior.
+        let legacy = EngineV2Bridge(engine: PrefillScriptEngine(), modelId: "gemma-4-26b-qat-4bit",
+            tokenizer: TokenizerHandle(PrefillStubTokenizer()), eosTokenIds: [],
+            prefillDeadlineMode: .enforce, calibrationPosturePermitsWork: { true },
+            shortColdPrefillFilter: false)
+        await calibrate(legacy, at: now - .seconds(600))
+        await serve(legacy, 13, prompt: 13, at: now - .seconds(5))
+        #expect(await legacy._testIsolatedPrefillTps() == 13)
+        #expect(try await prefillRate(legacy, prompt: Self.tau2Prompt) == Self.calibrated / 8)
+        await legacy.shutdown()
+    }
+
+    @Test("the short cold prefill filter switch is on by default and reaches launchd")
+    func shortColdPrefillFilterSwitchAndPassthrough() {
+        let key = ShortColdPrefillFilter.environmentKey
+        #expect(key == "DARKBLOOM_TTFT_SHORT_PREFILL_FILTER")
+        #expect(ShortColdPrefillFilter.resolve(environment: [:]))
+        for value in ["1", "true", "on", "", "\n"] {
+            #expect(ShortColdPrefillFilter.resolve(environment: [key: value]))
+        }
+        for value in ["0", "false", "OFF", " no ", "0\n"] {
+            #expect(!ShortColdPrefillFilter.resolve(environment: [key: value]))
+        }
+        #expect(ShortColdPrefillFilter.isShortPrompt(511))
+        #expect(!ShortColdPrefillFilter.isShortPrompt(512))
+        #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key))
+        #expect(LaunchAgent.passthroughEnvironment(from: [key: "0"])[key] == "0")
+        #expect(LaunchAgent.passthroughEnvironment(from: [:])[key] == nil)
     }
 
     @Test("a short prompt faster than the estimate raises it; a slower one is ignored")

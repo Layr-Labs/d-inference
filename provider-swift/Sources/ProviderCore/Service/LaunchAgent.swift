@@ -569,6 +569,7 @@ public enum LaunchAgent: Sendable {
         DeadlineAdmissionFixes.environmentKey,
         DeadlineRefusalProbe.environmentKey,
         NativePrefillEvidence.environmentKey,
+        ShortColdPrefillFilter.environmentKey,
         GlobalKVCacheBudget.idleCacheSweepEnvironmentKey,
         EngineV2Factory.segmentRetentionEnvironmentKey,
         EngineV2Factory.segmentHostZerosEnvironmentKey,

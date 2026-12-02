@@ -757,6 +757,12 @@ extension ProviderLoop {
         // caller-controlled prompt_cache_key/user for remote cache partitioning.
         // Without a scope, requests still serve, but with caching disabled.
         let cacheScope = remoteCache.scope ?? ""
+        // `DARKBLOOM_PREFIX_CACHE_FOLLOW_UP_WRITES` (off by default): a
+        // fleet-novel prompt that declares tools or continues a conversation
+        // still writes its complete checkpoints, so its next turn can restore
+        // them (`FollowUpCheckpointAdmission`).
+        let donationDemand = remoteCache.gatedDonationDemand(
+            expectsFollowUp: FollowUpCheckpointAdmission.expectsFollowUp(chatRequest))
         let slotContainer = slot.container
         let slotDiffusionContainer = slot.modelContainer.diffusion
         let slotIsVLM = slot.isVLM
@@ -1009,7 +1015,7 @@ extension ProviderLoop {
                 providerEngine = superOwner.chatEngine(body: decryptedData,
                     hasMedia: MediaIngest.hasMedia(chatRequest), cacheScope: remoteCache.scope,
                     trustsSchemaMetadata: true, logprobs: logprobsChannel, usageSignal: v2UsageSignal,
-                    donationDemand: remoteCache.donationDemand, cachePolicy: cachePolicy,
+                    donationDemand: donationDemand, cachePolicy: cachePolicy,
                     firstContentDeadline: firstContentDeadline, cancelCause: { token.endCause })
             } else {
                 providerEngine = MultiModelBatchSchedulerEngine(
@@ -1027,7 +1033,7 @@ extension ProviderLoop {
                 templateControls: templateControls,
                 cacheScope: cacheScope,
                 cacheEnabled: remoteCache.cacheEnabled,
-                donationDemand: remoteCache.donationDemand,
+                donationDemand: donationDemand,
                 cachePolicy: cachePolicy,
                 engineV2Logprobs: logprobsSpec.map {
                     EngineV2LogprobsPlumbing(topLogprobs: $0.topLogprobs, relay: logprobsChannel)

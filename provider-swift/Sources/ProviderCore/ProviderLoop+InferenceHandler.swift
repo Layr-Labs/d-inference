@@ -1280,23 +1280,49 @@ extension ProviderLoop {
             // renders — is kept and the dropped count is logged (never token text).
             var pendingLogprobs: [SSETokenLogprob] = []
             var pendingLogprobsDropped = 0
+            // An Inkling 2 tool request's heartbeat waits for its first call
+            // or answer byte, so a call refused before then can still go to
+            // another Mac; the hold ends before the first-content deadline
+            // (`InklingToolHeartbeatHold`).
+            let holdsToolHeartbeat = InklingToolHeartbeatHold.applies(
+                to: streamingRequest, modelType: modelType)
+            var heartbeatGate = InklingToolHeartbeatHold.Gate(holds: holdsToolHeartbeat)
+            let streamFrames = holdsToolHeartbeat
+                ? InklingToolHeartbeatHold.addingRelease(
+                    to: frames,
+                    at: InklingToolHeartbeatHold.releaseAt(start: .now, deadline: firstContentDeadline))
+                : frames
             do {
                 var sentWithheldReasoningHeartbeat = false
-                for try await streamed in frames {
+                for try await streamed in streamFrames {
                     // Inkling 2's one empty answer delta while it withholds its
                     // reasoning (`InklingWithheldReasoningHeartbeat`).
                     // It is output the coordinator commits to, so it claims
                     // output first (me first), as a first content frame does.
                     var frame = streamed
-                    if !sentWithheldReasoningHeartbeat,
-                        let heartbeat = InklingWithheldReasoningHeartbeat.frame(rewriting: streamed)
-                    {
+                    if streamed == InklingToolHeartbeatHold.releaseFrame {
+                        // The hold ended: send the held heartbeat unless output
+                        // already went out.
+                        guard let held = heartbeatGate.release(outputSent: contentFrameCount > 0) else {
+                            continue
+                        }
                         guard token.claimOutput() else {
                             endAfterGivingWay(framesEmitted, bytesEmitted)
                             return
                         }
-                        frame = heartbeat
+                        frame = held
+                    } else if !sentWithheldReasoningHeartbeat,
+                        let heartbeat = InklingWithheldReasoningHeartbeat.frame(rewriting: streamed)
+                    {
                         sentWithheldReasoningHeartbeat = true
+                        guard let now = heartbeatGate.heartbeat(heartbeat) else {
+                            continue
+                        }
+                        guard token.claimOutput() else {
+                            endAfterGivingWay(framesEmitted, bytesEmitted)
+                            return
+                        }
+                        frame = now
                     }
                     // The iterator suspension is the final pre-content await.
                     // Role/usage boilerplate is not content, so keep enforcing

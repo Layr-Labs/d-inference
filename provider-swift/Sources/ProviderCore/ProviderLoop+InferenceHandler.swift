@@ -431,6 +431,15 @@ extension ProviderLoop {
             return
         }
 
+        // A stop string longer than the sealed usage carries is refused before
+        // acceptance: one that ended the response could not be named in it.
+        if let stops = chatRequest.stop,
+            stops.contains(where: { $0.utf8.count > SealedTerminalFields.maxStopSequenceBytes })
+        {
+            rejectInvalidRequest(.invalidRequestField)
+            return
+        }
+
         // Reject unknown/non-native audio before acceptance or cold loading.
         // Only provider-owned architecture metadata selects MiMo dispatch;
         // actual loaded slot/profile validation remains mandatory below.

@@ -1,6 +1,6 @@
 # Release A Provider Version
 
-> Last updated: 2026-11-26
+> Last updated: 2026-12-02
 
 Build, sign, notarize and publish an explicitly authorized provider artifact.
 The pipeline registers its exact official identity through the external platform
@@ -28,39 +28,50 @@ runs the SDK qualification with no secrets first; then the reusable
 staging and publication chain for one environment. To find the newest dev release, read
 `https://api.dev.darkbloom.dev/v1/releases/latest`.
 
-`ProviderCore.version` is prepared as `0.10.19`, a patch release over `v0.10.18`
-with the changes listed in the [`v0.10.19` changelog entry](../../CHANGELOG.md): Inkling 2 Mini fixes and a startup fix.
+`ProviderCore.version` is prepared as `0.10.20`, a patch release over `v0.10.19`
+with the changes listed in the [`v0.10.20` changelog entry](../../CHANGELOG.md): a connection fix for long requests,
+Inkling 2 Mini answering, tool-call and drafting changes, Gemma 4 decoding while a long prompt arrives, short prompts
+admitted beside a long prefill, sealed response terminal fields, memory-regrow fixes, clearer status and support
+reports, and update and attestation hardening.
 
-Before tagging `v0.10.19`:
+Before tagging `v0.10.20`:
 
+- Required order: a coordinator that reads sealed terminal fields (darkbloom-platform #2299; on production its hotfix
+  #2361 carries the same behaviour) is live on every coordinator 0.10.20 providers connect to (production, staging,
+  DevNet) before the tag is pushed; the tag run registers 0.10.20 as latest and the fleet updates from it. Never roll a
+  coordinator back below that once 0.10.20 providers connect.
 - Full CI green on the release PR's final head (every required job, SDK 27
-  qualification, Release Integrity); no run is waived. The fixes were composed on
-  `v0.10.18`'s tree, so the release PR's head descends from `master`.
+  qualification, Release Integrity); no run is waived. The release branch is the final `dev`,
+  which already holds `v0.10.19`, plus #2766 (with #2760) and #2770 (with #2764) merged at their green heads, this
+  Prepare and the plain-build `prod` default, so the release PR's head descends from `master`.
 - Toolchain unchanged: `mise.toml` `swift = "6.4.2"`, `release-provider.yml`
   sets `DARKBLOOM_PROVIDER_TOOLCHAIN: release` and asserts
   `build_sdk_version == '27.2'`; the release build runs
   `scripts/check-provider-weak-imports.py`.
-- Pins, unchanged from `v0.10.18`: `libs/mlx` `72dffa2dbbdce95601fd84f5e8b6d7b4ec97a11b`, `libs/mlx-swift` `b1c94d29c5ddff16838fdc25b83fbe8fde48b3e8`, `libs/mlx-swift-lm` `10c5a332ee86c6704a4e79502b48be0aaa4750b4`. Compare the packaged Metal library and
+- Pins: `libs/mlx` `72dffa2dbbdce95601fd84f5e8b6d7b4ec97a11b` and `libs/mlx-swift` `b1c94d29c5ddff16838fdc25b83fbe8fde48b3e8`, unchanged from `v0.10.19`; `libs/mlx-swift-lm` moves from `v0.10.19`'s `10c5a332ee86c6704a4e79502b48be0aaa4750b4` to `e684401f0222c20e579c65004b7e754212abebe3` (mlx-swift-lm `main` with #562 to #567; check `git rev-parse v0.10.20:libs/mlx-swift-lm`). Compare the packaged Metal library and
   application inventory with the manifests for this exact build.
 - Cluster runtime facts: run the release's facts step read-only on the exact tag
-  tree; compare the model, grant and qualification counts with the verified facts (12 models, 11 grants, 18 qualifications).
-- Catalog room: v0.10.18 holds 24 approvals and v0.10.19 adds two per model;
-  v0.10.17's are left out. Pairs still on 0.10.17 stop serving through Darkbloom
+  tree; compare the model, grant and qualification counts with the verified facts for this tree.
+- Catalog room: v0.10.20 adds two approvals per model, and the oldest version's
+  approvals are left out; pairs still on that version stop serving through Darkbloom
   until they update.
 - The release is signed by a listed certificate (`DarkbloomSigningIdentity.certificateSHA1s`;
   the workflow fails closed otherwise). The listed certificate can't sign after 2027-02-01: a
   release listing its replacement is due by mid-January 2027 ("Signing Certificates" below).
-- The tag's run builds, signs, stages and publishes by itself; the `prod`
-  environment it deploys to restricts which refs may deploy and has no reviewers.
+- The tag's run builds, signs and stages by itself. For this release its publication
+  waits in the `prod` environment for one approval, given after the staged bundle is checked.
 - The tagged commit is on `master` and verified, holds `ProviderCore.version`
-  `0.10.19`, keeps the plain-build default `prod`, holds the GitHub release
-  notes ([`docs/releases/provider-v0.10.19.md`](../releases/provider-v0.10.19.md)),
+  `0.10.20`, keeps the plain-build default `prod`, holds the GitHub release
+  notes ([`docs/releases/provider-v0.10.20.md`](../releases/provider-v0.10.20.md)),
   and its `changelog.d/` holds only `README.md`.
 
 After publish: the coordinator snapshot PR (pin + `LatestProviderVersion`
-0.10.19) rides the next coordinator update. Set the GitHub release body from
+0.10.20) rides the next coordinator update. Set the GitHub release body from
 those notes only if the release run did not.
 
+`v0.10.19` was [published on 2026-11-25](https://github.com/Layr-Labs/d-inference/releases/tag/v0.10.19)
+from `ebda1f79838cd170da45f89ed0caea901124908f` (notes:
+[`docs/releases/provider-v0.10.19.md`](../releases/provider-v0.10.19.md)),
 `v0.10.18` was [published on 2026-11-25](https://github.com/Layr-Labs/d-inference/releases/tag/v0.10.18)
 from `0174ccf83e26fb0d62245ec3bb17afb8b86474f1` (notes:
 [`docs/releases/provider-v0.10.18.md`](../releases/provider-v0.10.18.md)),

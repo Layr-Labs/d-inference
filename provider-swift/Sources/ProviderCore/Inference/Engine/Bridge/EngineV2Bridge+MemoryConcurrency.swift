@@ -134,7 +134,31 @@ extension EngineV2Bridge {
     /// counts. Every floor is at least the minimum on the grant, so a slot at
     /// or above its own floor is never below it.
     func grantBelowMinimumKV() -> Bool {
-        guard ownedEngine is EngineV2, let grant = lastRequestedKVBytesCapacity else { return false }
+        Self.isBelowMinimumKV(grant: lastRequestedKVBytesCapacity, isEngineV2: ownedEngine is EngineV2)
+    }
+
+    /// `DARKBLOOM_SUB_FLOOR_REFUSAL`: unset or any other value keeps the
+    /// sub-floor rule (`grantBelowMinimumKV`: an EngineV2 slot whose grant is
+    /// below `UnifiedMemoryCap.minimumLoadKVBytes` advertises width 0 and
+    /// refuses new requests); `0`, `off`, `false` or `no` (trimmed, any
+    /// letter case) turns it off, so such a slot keeps its width and serves,
+    /// as in 0.10.19. Read once per process.
+    static let subFloorRefusalKey = "DARKBLOOM_SUB_FLOOR_REFUSAL"
+    static let subFloorRefusalEnabled = isSubFloorRefusalEnabled(
+        ProcessInfo.processInfo.environment[subFloorRefusalKey])
+
+    nonisolated static func isSubFloorRefusalEnabled(_ value: String?) -> Bool {
+        guard let value else { return true }
+        let word = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return !["0", "off", "false", "no"].contains(word)
+    }
+
+    /// The sub-floor rule: an EngineV2 slot with a requested grant below the
+    /// minimum KV grant, while the rule is on. An unset grant never counts.
+    nonisolated static func isBelowMinimumKV(
+        grant: Int?, isEngineV2: Bool, enabled: Bool = subFloorRefusalEnabled
+    ) -> Bool {
+        guard enabled, isEngineV2, let grant else { return false }
         return grant < Int(UnifiedMemoryCap.minimumLoadKVBytes)
     }
 

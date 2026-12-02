@@ -705,6 +705,8 @@ public enum LaunchAgent: Sendable {
         OwnerMemoryWait.firstTokenWaitEnvironmentName,
         OwnerMemoryWait.sharedGrantWaitEnvironmentName,
         DecodeRateIdleAge.environmentKey,
+        // The sub-floor rule's off switch (`EngineV2Bridge.subFloorRefusalKey`).
+        EngineV2Bridge.subFloorRefusalKey,
     ] + MiMoV26DecodeDefaults.environmentKeys + MiMoV26DecodeDefaults.verifyEnvironmentKeys
 
     static let passthroughEnvKeys = [

@@ -48,8 +48,14 @@ final class NativePairMemberControl: @unchecked Sendable {
     /// published in its readiness.
     var sessionStatus: ClusterSessionStatus? {
         guard let current = lock.withLock({ session }), let plane = current.dataPlaneObservation else { return nil }
-        let value = ClusterSessionStatus(epoch: current.epoch, generation: current.generation,
-            encryptedDataPlane: plane.encrypted, peerVerified: plane.peerVerified)
+        let value = ClusterSessionStatus(
+            epoch: current.epoch,
+            generation: current.generation,
+            encryptedDataPlane: plane.encrypted,
+            peerVerified: plane.peerVerified,
+            dataPlaneTranscriptSHA256: plane.transcriptSHA256,
+            helperCodeDirectorySHA256: plane.helperCodeDirectorySHA256
+        )
         return value.isValid ? value : nil
     }
     /// A new connection. A session away in its disconnect grace (its

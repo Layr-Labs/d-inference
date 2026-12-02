@@ -37,6 +37,7 @@ struct DistributedInstalledCodeDirectory {
     private var buffered = 0
     private var failed = false
     private var found: Set<Data> = []
+    private var foundSHA256: Set<String> = []
 
     init(fileSize: Int) {
         self.fileSize = fileSize
@@ -46,6 +47,12 @@ struct DistributedInstalledCodeDirectory {
     /// The cdhashes of every arm64 slice, or none when any part is missing or invalid.
     func finish() -> Set<Data> {
         failed || !wanted.isEmpty || position != fileSize ? [] : found
+    }
+
+    /// Full 64-hex SHA-256 CodeDirectory digests of every arm64 slice using a
+    /// SHA-256 CodeDirectory (hash type 2), or none when any part is missing or invalid.
+    func finishSHA256() -> Set<String> {
+        failed || !wanted.isEmpty || position != fileSize ? [] : foundSHA256
     }
 
     mutating func update(_ chunk: Data) {
@@ -131,13 +138,16 @@ struct DistributedInstalledCodeDirectory {
                   signature.offset <= size - signature.size else { failed = true; return }
             want(slice + signature.offset, signature.size, .signature)
         case .signature:
-            guard let hash = Self.codeDirectoryHash(bytes) else { failed = true; return }
-            found.insert(hash)
+            guard let parsed = Self.codeDirectoryHash(bytes) else { failed = true; return }
+            found.insert(parsed.cdhash)
+            if let sha256Hex = parsed.sha256Hex {
+                foundSHA256.insert(sha256Hex)
+            }
         }
     }
 
     /// The kernel's choice among the CodeDirectories of one embedded signature, hashed.
-    private static func codeDirectoryHash(_ blob: Data) -> Data? {
+    private static func codeDirectoryHash(_ blob: Data) -> (cdhash: Data, sha256Hex: String?)? {
         guard big(blob, 0) == 0xfade_0cc0 else { return nil }
         let length = Int(big(blob, 4)), count = Int(big(blob, 8))
         guard length <= blob.count, length >= 12, (1...maximumBlobs).contains(count), 12 + count * 8 <= length else { return nil }
@@ -156,12 +166,17 @@ struct DistributedInstalledCodeDirectory {
         }
         guard let best else { return nil }
         let digest: Data
+        var sha256Hex: String?
         switch best.type {
         case 1: digest = Data(Insecure.SHA1.hash(data: best.directory))
         case 4: digest = Data(SHA384.hash(data: best.directory))
-        default: digest = Data(SHA256.hash(data: best.directory))
+        default:
+            digest = Data(SHA256.hash(data: best.directory))
+            if best.type == 2 {
+                sha256Hex = digest.map { String(format: "%02x", $0) }.joined()
+            }
         }
-        return digest.prefix(hashBytes)
+        return (digest.prefix(hashBytes), sha256Hex)
     }
 
     private static let arm64: UInt32 = 0x0100_000c

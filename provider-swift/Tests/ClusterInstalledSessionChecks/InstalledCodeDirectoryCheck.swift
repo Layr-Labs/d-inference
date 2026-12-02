@@ -48,6 +48,13 @@ extension InstalledSessionCheck {
         }
         let installed = try verified("probe", thin)
         try require(installed.codeDirectoryHashes == [expected], "installed verification did not keep the probe's cdhash")
+        let expectedPrefix = expected.map { String(format: "%02x", $0) }.joined()
+        if let fullSHA256 = installed.singleCodeDirectorySHA256 {
+            try require(fullSHA256.count == 64 && fullSHA256.hasPrefix(expectedPrefix),
+                "full SHA-256 CodeDirectory digest does not match 20-byte cdhash prefix")
+        } else {
+            throw CheckFailure(message: "installed thin arm64 probe missing full SHA-256 CodeDirectory digest")
+        }
         _ = try installed.launchVerifier(.worker)
 
         let stripped = directory.appendingPathComponent("stripped")

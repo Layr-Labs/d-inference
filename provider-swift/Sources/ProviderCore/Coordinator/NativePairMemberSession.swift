@@ -54,6 +54,7 @@ final class NativePairMemberSession: @unchecked Sendable {
     private var peerBinding: Data?, peerConfirmation: Data?
     private var nextRound: UInt64 = 0
     private var endpoint: ClusterRemoteWorkerEndpoint?
+    private var workerCodeDirectorySHA256: String?
     private var timer: DispatchSourceTimer?
     private var outcome: String = "preparing"
     /// Why the session ends, as the first `cancel` named it; nil while it runs or when its owner ended cleanly.
@@ -75,19 +76,22 @@ final class NativePairMemberSession: @unchecked Sendable {
     /// is ready, or when its data plane is not keyed).
     /// The first observation of the worker's readiness also closes this
     /// session's timeline and logs it (`logTimeline`); nothing else changes.
-    var dataPlaneObservation: (encrypted: Bool, peerVerified: Bool)? {
-        condition.lock(); let live = launched && !stopped, endpoint = endpoint; condition.unlock()
+    var dataPlaneObservation: (encrypted: Bool, peerVerified: Bool, transcriptSHA256: String?, helperCodeDirectorySHA256: String?)? {
+        condition.lock(); let live = launched && !stopped, endpoint = endpoint, helperCD = workerCodeDirectorySHA256; condition.unlock()
         guard live, let endpoint else { return nil }
         let readiness = endpoint.readiness
         let plane = readiness?.dataPlane
-        let value = (encrypted: plane?.protection == ClusterWorkerDataPlane.encrypted, peerVerified: plane?.encryptedAndVerified == true)
+        let encrypted = plane?.protection == ClusterWorkerDataPlane.encrypted
+        let peerVerified = plane?.encryptedAndVerified == true
+        let transcript = peerVerified ? plane?.transcriptSHA256 : nil
+        let value = (encrypted: encrypted, peerVerified: peerVerified, transcriptSHA256: transcript, helperCodeDirectorySHA256: helperCD)
         if readiness != nil {
             let now = DispatchTime.now().uptimeNanoseconds
             let first = condition.withLock { () -> Bool in
                 guard ownerTimeline.firstReady == nil else { return false }
                 ownerTimeline.firstReady = now; return true
             }
-            if first { logTimeline(dataPlane: value) }
+            if first { logTimeline(dataPlane: (encrypted: encrypted, peerVerified: peerVerified)) }
         }
         return value
     }
@@ -288,9 +292,11 @@ final class NativePairMemberSession: @unchecked Sendable {
             // start this Mac's owner would refuse.
             guard installation.ownerServesCommittedStart else { throw NativePairMemberError.unconfigured }
             let pins = try installation.prepare(start: start, deadline: prepareDeadline)
+            let workerCDHash = pins.count > 1 ? pins[1].singleCodeDirectorySHA256 : nil
             condition.lock()
             do { try requireLive(); guard DispatchTime.now().uptimeNanoseconds < prepareDeadline else { throw NativePairMemberError.deadline } }
             catch { condition.unlock(); throw error }
+            workerCodeDirectorySHA256 = workerCDHash
             outcome = "prepared"; ownerTimeline.prepared = DispatchTime.now().uptimeNanoseconds; condition.unlock()
             try send("native_pair_prepared", start.canonicalBytes)
             condition.lock()

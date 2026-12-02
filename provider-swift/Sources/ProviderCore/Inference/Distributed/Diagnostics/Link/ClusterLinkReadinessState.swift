@@ -35,7 +35,7 @@ public enum ClusterLinkReadinessState: String, Encodable, Sendable, CaseIterable
         case .rdmaUnavailable:
             return "The macOS RDMA tools are missing or list no RDMA device, so this Mac cannot use RDMA over Thunderbolt as it is; use a Mac with Thunderbolt 5 on macOS 26.2 or later, because Darkbloom cannot add RDMA support for you."
         case .noActivePort:
-            return "No Thunderbolt RDMA port is active; connect this Mac directly to the other Mac with a Thunderbolt 5 cable and wait for the port to come up, because Darkbloom cannot do that for you."
+            return "No Thunderbolt RDMA port is active; connect this Mac directly to the other Mac with a Thunderbolt 5 cable (on a Mac Studio or Mac mini, in a port on the back) and wait for the port to come up, because Darkbloom cannot do that for you."
         case .portWithoutIPv4Address:
             return "The active Thunderbolt port is not set up for the cluster yet: run `darkbloom cluster` again; it fixes the port after one macOS approval, with no network setting to type."
         case .portBridgedWithoutAddress:

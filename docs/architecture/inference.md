@@ -11431,7 +11431,10 @@ whose rows each carry at most 8 tokens (the assistant's decode and verification
 rows, or a prompt chunk that short) take the same limits (`speculativeCommandBufferLimits`, as GLM's do, since
 [mlx-swift-lm #444](https://github.com/Layr-Labs/mlx-swift-lm/pull/444);
 `DARKBLOOM_GEMMA4_MTP_COMMAND_BUFFERS=0` restores MLX's defaults for them).
-Longer prefill chunks keep MLX's defaults.
+Longer prefill chunks keep MLX's defaults. `DARKBLOOM_GEMMA4_CB_OPS` sets the
+operations per command buffer for the plain decode steps and those short MTP
+rounds (100 by default; `0` or less keeps MLX's defaults); Inkling 2 Mini, which
+commits every 400, measured that about 10 % faster than 100 on an M5 Max.
 
 ## Qwen 3.5 family decode command buffers
 

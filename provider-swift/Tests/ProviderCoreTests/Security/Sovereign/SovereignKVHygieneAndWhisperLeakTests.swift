@@ -193,8 +193,23 @@ struct SovereignKVHygieneAndWhisperLeakTests {
 
     @Test func sovereignPostureVectorHonestBooleansLengthPrefixedHashAndRegisterAckRoundTrip() async throws {
         let policy = SovereignServingModeTests.makePassingPolicy()
+        let preAckVector = SovereignPostureVector.from(
+            policy: policy,
+            sovereignWireNegotiated: false,
+            whisperLeakNegotiatedActive: false,
+            osBuild: "26A428",
+            capturedAt: Date(timeIntervalSince1970: 1_796_190_000)
+        )
+        #expect(preAckVector.isHostPostureAdmissible)
+        #expect(!preAckVector.isAdmissibleForSovereignTier)
+        #expect(preAckVector.coordinatorJwsRequired == false)
+        #expect(preAckVector.jwsVerifiedBeforeEcdh == false)
+        #expect(preAckVector.sealedCacheMetadataMode == "unnegotiated")
+        #expect(preAckVector.whisperLeakPaddingEnabled == false)
+
         let vector = SovereignPostureVector.from(
             policy: policy,
+            sovereignWireNegotiated: true,
             whisperLeakNegotiatedActive: true,
             osBuild: "26A428",
             capturedAt: Date(timeIntervalSince1970: 1_796_190_000)
@@ -207,7 +222,8 @@ struct SovereignKVHygieneAndWhisperLeakTests {
         #expect(vector.teeAttested == "unknown")
         #expect(vector.gpuAttested == "unknown")
         #expect(vector.memoryOnlyPrefixCache == true)
-        #expect(vector.weightManifestVerified == true)
+        #expect(vector.pleSsdMmapOffloadDisabled == true)
+        #expect(vector.weightManifestVerified == false)
         #expect(vector.nonMmapWeightVault == false)
         #expect(vector.idleKvEncrypted == false)
         #expect(vector.gpuKvZeroOnRelease == false)
@@ -241,6 +257,22 @@ struct SovereignKVHygieneAndWhisperLeakTests {
         manualHasher.update(data: nonceBytes)
         let expectedHash = Data(manualHasher.finalize())
         let expectedHex = expectedHash.map { String(format: "%02x", $0) }.joined()
+
+        // R3-P1-2: Signing via the App-Attest-registered P-256 AttestationSigner
+        // binds the fresh coordinator nonce without touching App Attest's
+        // shadow key counter out of band!
+        let stubSigner = StubP256AttestationSigner()
+        let seEnvelope = try SignedSovereignPostureEnvelope.sign(
+            vector,
+            coordinatorNonce: nonce,
+            using: stubSigner
+        )
+        #expect(seEnvelope.bindingMethod == .secureEnclaveP256)
+        #expect(seEnvelope.coordinatorNonce == nonce)
+        #expect(seEnvelope.clientDataHashHex == expectedHex)
+        #expect(seEnvelope.publicKey == stubSigner.publicKeyBase64)
+        #expect(seEnvelope.decodeVerifiedPosture() == vector)
+        #expect(try stubSigner.verify(signatureB64: seEnvelope.assertionB64, for: expectedHash))
 
         let appAttestEnvelope = try await SignedSovereignPostureEnvelope.bindWithAppAttest(
             vector,
@@ -296,4 +328,22 @@ private final class LockedFrameCollector: @unchecked Sendable {
     private var frames: [Data] = []
     func append(_ frame: Data) { lock.withLock { frames.append(frame) } }
     func snapshot() -> [Data] { lock.withLock { frames } }
+}
+
+private struct StubP256AttestationSigner: AttestationSigner {
+    private let privateKey = P256.Signing.PrivateKey()
+
+    var publicKeyBase64: String {
+        privateKey.publicKey.rawRepresentation.base64EncodedString()
+    }
+
+    func sign(_ data: Data) throws -> Data {
+        try privateKey.signature(for: data).derRepresentation
+    }
+
+    func verify(signatureB64: String, for data: Data) throws -> Bool {
+        guard let der = Data(base64Encoded: signatureB64) else { return false }
+        let sig = try P256.Signing.ECDSASignature(derRepresentation: der)
+        return privateKey.publicKey.isValidSignature(sig, for: data)
+    }
 }

@@ -161,15 +161,19 @@ struct SovereignServingModeTests {
         #expect(result.remediationLines.isEmpty)
         #expect(applyCounter.value == 1)
 
-        // R2-P0-2 Honesty check: wired controls are true, unwired/deferred controls are honestly false!
+        // R2-P0-2 / R3-P1-1 Honesty check: ONLY genuinely live-verified controls are true!
         let p = result.postureVector
-        #expect(p.isAdmissibleForSovereignTier)
+        #expect(p.isHostPostureAdmissible)
+        #expect(!p.isAdmissibleForSovereignTier, "Wire enforcement is not yet negotiated before register_ack")
+        #expect(p.coordinatorJwsRequired == false)
+        #expect(p.jwsVerifiedBeforeEcdh == false)
+        #expect(p.sealedCacheMetadataMode == "unnegotiated")
         #expect(p.memoryOnlyPrefixCache == true)
-        #expect(p.weightManifestVerified == true)
-        #expect(p.fileBackedMmapForbidden == true)
+        #expect(p.pleSsdMmapOffloadDisabled == true)
         #expect(p.localUsageHistorySuppressed == true)
         #expect(p.whisperLeakV1Supported == true)
         #expect(p.whisperLeakPaddingEnabled == false, "Not enabled until coordinator negotiates whisper_leak_v1")
+        #expect(p.weightManifestVerified == false, "Honestly false at startup before any model is locally manifest-verified")
         #expect(p.nonMmapWeightVault == false, "Honestly false while MLX C++ loads safetensors internally")
         #expect(p.idleKvEncrypted == false, "Honestly false until MemoryOnlyCheckpointTier wires SovereignIdleKVParker")
         #expect(p.gpuKvZeroOnRelease == false, "Honestly false until MLX allocator wires SovereignGPUBufferScrubber")
@@ -196,10 +200,13 @@ struct SovereignServingModeTests {
         #expect(!result.active)
         #expect(result.tier == "standard")
         #expect(applyCounter.value == 0)
-        #expect(result.violations.contains(.coordinatorHostNotPinned))
+        #expect(result.violations == [.coordinatorHostNotPinned],
+                "Custom URL must NOT emit a duplicate misleading tlsPinNotFailClosed violation")
+        #expect(result.remediationLines.count == 1)
         #expect(result.remediationLines.contains {
             $0.contains("staging-tunnel.example.com") && $0.contains("api.darkbloom.dev")
         })
+        #expect(!result.remediationLines.contains { $0.contains("local TLS proxy") })
     }
 
     @Test func sovereignActivationDistinguishesSecureBootUnknownFromReducedAndHandlesDebuggerAttached() {
@@ -215,7 +222,10 @@ struct SovereignServingModeTests {
         #expect(!unknownSB.active)
         #expect(unknownSB.violations.contains(.secureBootUnknown))
         #expect(!unknownSB.violations.contains(.secureBootNotFull))
-        #expect(unknownSB.remediationLines.contains { $0.contains("probe timed out") })
+        #expect(unknownSB.remediationLines.contains {
+            $0.contains("probe timed out") && $0.contains("Restart Darkbloom")
+        })
+        #expect(!unknownSB.remediationLines.contains { $0.contains("until a re-read succeeds") })
 
         let reducedSB = SovereignActivation.evaluate(
             probes: Self.makeProbes(
@@ -359,9 +369,9 @@ struct SovereignServingModeTests {
             prefixCacheMode: .memoryOnly,
             idleKVEncryptedActive: false,
             gpuKVZeroOnReleaseActive: false,
-            weightManifestVerified: true,
+            weightManifestVerified: false,
             nonMMapWeightVaultActive: false,
-            fileBackedMMapForbidden: true,
+            pleSSDMMapOffloadDisabled: true,
             whisperLeakConfig: .sovereignDefault,
             cleartextUsageSuppressedActive: false,
             suppressLocalUsageHistory: true,

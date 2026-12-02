@@ -259,11 +259,19 @@ if [[ -n "$DARKBLOOM_BIN" && -x "$DARKBLOOM_BIN" ]]; then
     : > "$WORK_DIR/ips_after.txt"
   fi
   T2_NEW_IPS="$(comm -13 "$WORK_DIR/ips_before.txt" "$WORK_DIR/ips_after.txt" | wc -l | tr -d ' ')"
+  T2_HAS_MARKER=0
+  if grep -q "FATAL sovereign_signal_exit" "$WORK_DIR/t2_err.txt" 2>/dev/null; then
+    T2_HAS_MARKER=1
+  fi
 
-  if [[ "$T2_READY" -eq 1 && "$T2_EXIT" -eq 134 && "$T2_NEW_IPS" -eq 0 ]]; then
-    record_result "T2" "PASS" "Real darkbloom --sovereign-selftest exited 134 (128+SIGABRT) with 0 new .ips files (negative control: $T2_CTRL_NOTE)"
+  if [[ "$T2_READY" -eq 1 && "$T2_EXIT" -eq 134 && "$T2_HAS_MARKER" -eq 1 && "$T2_NEW_IPS" -eq 0 ]]; then
+    if [[ "${CTRL_IPS_COUNT:-0}" -ge 1 ]]; then
+      record_result "T2" "PASS" "Real darkbloom --sovereign-selftest emitted FATAL sovereign_signal_exit, exited 134, and wrote 0 .ips files (negative control proved ReportCrash active: $T2_CTRL_NOTE)"
+    else
+      record_result "T2" "SKIP" "Real darkbloom emitted FATAL sovereign_signal_exit & exited 134 with 0 .ips, but negative control produced 0 .ips (ReportCrash disabled on host: $T2_CTRL_NOTE)"
+    fi
   else
-    record_result "T2" "FAIL" "Real darkbloom SIGABRT check failed (ready=$T2_READY exit=$T2_EXIT new_ips=$T2_NEW_IPS; control: $T2_CTRL_NOTE)"
+    record_result "T2" "FAIL" "Real darkbloom SIGABRT check failed (ready=$T2_READY exit=$T2_EXIT marker=$T2_HAS_MARKER new_ips=$T2_NEW_IPS; control: $T2_CTRL_NOTE)"
   fi
 else
   record_result "T2" "FAIL" "Real darkbloom binary not available"

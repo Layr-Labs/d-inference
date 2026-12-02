@@ -230,12 +230,12 @@ public enum SovereignActivation: Sendable {
                 // Honestly false until wired into live MLX/MemoryOnlyCheckpointTier paths:
                 idleKVEncryptedActive: false,
                 gpuKVZeroOnReleaseActive: false,
-                // Genuinely enforced at runtime: fresh SHA-256 verification on load
-                // (with SovereignWeightManifestCache) + file-backed mmap offload forbidden.
-                weightManifestVerified: true,
-                // Honestly false while MLX C++ loads safetensors internally via mx.load:
+                // Honestly false at startup before any model is locally verified
+                // against a pinned registry manifest (coordinator attests published
+                // weight_hash values today; MLX C++ loads safetensors internally):
+                weightManifestVerified: false,
                 nonMMapWeightVaultActive: false,
-                fileBackedMMapForbidden: !fileBackedMMapRequested,
+                pleSSDMMapOffloadDisabled: !fileBackedMMapRequested,
                 whisperLeakConfig: .sovereignDefault,
                 // Honestly false until coordinator settles exclusively from encrypted_usage:
                 cleartextUsageSuppressedActive: false,
@@ -253,6 +253,7 @@ public enum SovereignActivation: Sendable {
             let policy = buildPolicy(outcome: baseOutcome)
             let posture = SovereignPostureVector.from(
                 policy: policy,
+                sovereignWireNegotiated: false,
                 whisperLeakNegotiatedActive: false,
                 osBuild: probes.localOSBuild(),
                 capturedAt: probes.now()
@@ -287,6 +288,7 @@ public enum SovereignActivation: Sendable {
             let actualPolicy = buildPolicy(outcome: baseOutcome)
             let posture = SovereignPostureVector.from(
                 policy: actualPolicy,
+                sovereignWireNegotiated: false,
                 whisperLeakNegotiatedActive: false,
                 osBuild: probes.localOSBuild(),
                 capturedAt: probes.now()
@@ -309,6 +311,7 @@ public enum SovereignActivation: Sendable {
         if !applyHardeningIfEligible {
             let posture = SovereignPostureVector.from(
                 policy: preflightPolicy,
+                sovereignWireNegotiated: false,
                 whisperLeakNegotiatedActive: false,
                 osBuild: probes.localOSBuild(),
                 capturedAt: probes.now()
@@ -332,6 +335,7 @@ public enum SovereignActivation: Sendable {
         let active = finalViolations.isEmpty
         let posture = SovereignPostureVector.from(
             policy: finalPolicy,
+            sovereignWireNegotiated: false,
             whisperLeakNegotiatedActive: false,
             osBuild: probes.localOSBuild(),
             capturedAt: probes.now()

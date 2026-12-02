@@ -313,6 +313,76 @@ struct SovereignRequestGateTests {
         }
         #expect(yieldedIDs == ["legacy-unsigned", "sovereign-valid"])
     }
+
+    /// R3-P2-7 regression test: `SovereignSessionNegotiation.reset()` on
+    /// disconnect/reconnect clears `sovereignWireAccepted` and
+    /// `whisperLeakV1Accepted`, so a subsequent connection to a legacy
+    /// coordinator never inherits strict wire enforcement.
+    @Test func sovereignSessionNegotiationResetsCleanlyOnReconnect() async throws {
+        let providerKeyPair = NodeKeyPair.generate()
+        let coordinatorKey = Curve25519.Signing.PrivateKey()
+        let legacyVerifier = CoordinatorRequestVerifier(keys: [coordinatorKey.publicKey], requireSignature: false)
+        let strictVerifier = CoordinatorRequestVerifier(keys: [coordinatorKey.publicKey], requireSignature: true)
+        let negotiation = SovereignSessionNegotiation()
+        let hardware = HardwareInfo(
+            machineModel: "Mac17,7", chipName: "Apple M5 Max", chipFamily: .m5, chipTier: .max,
+            memoryGb: 128, memoryAvailableGb: 124,
+            cpuCores: CpuCores(total: 18, performance: 12, efficiency: 6),
+            gpuCores: 40, memoryBandwidthGbs: 614
+        )
+        let config = CoordinatorClientConfig(
+            url: "",
+            hardware: hardware,
+            models: [],
+            backendName: "mlx-swift",
+            publicKey: providerKeyPair.publicKeyBase64,
+            requestVerifier: legacyVerifier,
+            sovereignRequestVerifier: strictVerifier,
+            sovereignMode: true,
+            sovereignNegotiation: negotiation
+        )
+        let client = CoordinatorClient(
+            config: config,
+            stats: AtomicProviderStats(),
+            state: ProviderState(),
+            liveAPNsToken: { nil }
+        )
+        let (stream, continuation) = AsyncStream<CoordinatorEvent>.makeStream()
+        await client.installEventContinuationForTesting(continuation)
+
+        // Session 1: coordinator acknowledges sovereign wire enforcement + Whisper Leak.
+        let ack = CoordinatorMessage.RegisterAck(sovereignAccepted: true, whisperLeakV1: true)
+        await client.handleIncomingFrame(
+            try ProviderProtocolCodec.encodeCoordinatorMessage(.registerAck(ack)),
+            receivedAt: .now
+        )
+        #expect(negotiation.sovereignWireAccepted)
+        #expect(negotiation.whisperLeakV1Accepted)
+
+        // Disconnect / reconnect resets negotiation state back to false.
+        negotiation.reset()
+        #expect(!negotiation.sovereignWireAccepted)
+        #expect(!negotiation.whisperLeakV1Accepted)
+
+        // Session 2 (legacy coordinator with no ack): unsigned frame is accepted cleanly.
+        let body = Data(#"{"messages":[{"role":"user","content":"after-reconnect"}]}"#.utf8)
+        let unsigned = try makeSignedRequest(
+            id: "post-reconnect-legacy", plaintext: body, providerKeyPair: providerKeyPair,
+            coordinatorSigningKey: coordinatorKey, attachSignature: false)
+        await client.handleIncomingFrame(
+            try ProviderProtocolCodec.encodeCoordinatorMessage(.inferenceRequest(unsigned.request)),
+            receivedAt: .now
+        )
+        continuation.finish()
+
+        var yieldedIDs: [String] = []
+        for await event in stream {
+            if case .inferenceRequest(let id, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) = event {
+                yieldedIDs.append(id)
+            }
+        }
+        #expect(yieldedIDs == ["post-reconnect-legacy"])
+    }
 }
 
 private extension CoordinatorClient {

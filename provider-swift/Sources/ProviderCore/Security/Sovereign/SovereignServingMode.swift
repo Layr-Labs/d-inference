@@ -278,7 +278,7 @@ public struct SovereignServingPolicy: Sendable, Equatable {
     public var gpuKVZeroOnReleaseActive: Bool
     public var weightManifestVerified: Bool
     public var nonMMapWeightVaultActive: Bool
-    public var fileBackedMMapForbidden: Bool
+    public var pleSSDMMapOffloadDisabled: Bool
     public var whisperLeakConfig: WhisperLeakConfig
     public var cleartextUsageSuppressedActive: Bool
     public var suppressLocalUsageHistory: Bool
@@ -306,7 +306,7 @@ public struct SovereignServingPolicy: Sendable, Equatable {
         gpuKVZeroOnReleaseActive: Bool,
         weightManifestVerified: Bool,
         nonMMapWeightVaultActive: Bool,
-        fileBackedMMapForbidden: Bool,
+        pleSSDMMapOffloadDisabled: Bool,
         whisperLeakConfig: WhisperLeakConfig,
         cleartextUsageSuppressedActive: Bool,
         suppressLocalUsageHistory: Bool,
@@ -333,7 +333,7 @@ public struct SovereignServingPolicy: Sendable, Equatable {
         self.gpuKVZeroOnReleaseActive = gpuKVZeroOnReleaseActive
         self.weightManifestVerified = weightManifestVerified
         self.nonMMapWeightVaultActive = nonMMapWeightVaultActive
-        self.fileBackedMMapForbidden = fileBackedMMapForbidden
+        self.pleSSDMMapOffloadDisabled = pleSSDMMapOffloadDisabled
         self.whisperLeakConfig = whisperLeakConfig
         self.cleartextUsageSuppressedActive = cleartextUsageSuppressedActive
         self.suppressLocalUsageHistory = suppressLocalUsageHistory
@@ -364,8 +364,7 @@ public enum SovereignPolicyViolation: String, Codable, Sendable, Equatable, Hash
     case ditGuardDisabled = "dit_guard_disabled"
     case sealedCacheMetadataNotOnly = "sealed_cache_metadata_not_only"
     case prefixCacheNotMemoryOnly = "prefix_cache_not_memory_only"
-    case weightManifestNotVerified = "weight_manifest_not_verified"
-    case fileBackedMmapNotForbidden = "file_backed_mmap_not_forbidden"
+    case pleSsdMmapOffloadEnabled = "ple_ssd_mmap_offload_enabled"
     case localUsageHistoryNotSuppressed = "local_usage_history_not_suppressed"
     case sipNotEnabled = "sip_not_enabled"
     case secureBootUnknown = "secure_boot_unknown"
@@ -387,7 +386,7 @@ public enum SovereignRemediation: Sendable {
         case .sipNotEnabled:
             return "SIP is disabled: restart into Recovery → Terminal → `csrutil enable`."
         case .secureBootUnknown:
-            return "Could not read Secure Boot policy (probe timed out); serving standard tier until a re-read succeeds."
+            return "Could not read Secure Boot policy (probe timed out); serving standard tier. Restart Darkbloom after resolving the probe error."
         case .secureBootNotFull:
             return "Secure Boot is not Full Security: restart into Recovery → Startup Security Utility → Full Security."
         case .siliconBelowM3Floor:
@@ -415,8 +414,8 @@ public enum SovereignRemediation: Sendable {
             return "Constant-time DIT guard is disabled; serving the standard tier."
         case .sealedCacheMetadataNotOnly, .prefixCacheNotMemoryOnly:
             return "Memory-only prefix cache hygiene is inactive; serving the standard tier."
-        case .weightManifestNotVerified, .fileBackedMmapNotForbidden:
-            return "Disable file-backed mmap weight offload (`DARKBLOOM_QWEN4_PLE_SSD_OFFLOAD`) to enable Sovereign tier."
+        case .pleSsdMmapOffloadEnabled:
+            return "Disable file-backed PLE SSD mmap offload (`DARKBLOOM_QWEN4_PLE_SSD_OFFLOAD`) to enable Sovereign tier."
         case .localUsageHistoryNotSuppressed:
             return "Local usage-history suppression is inactive; serving the standard tier."
         }
@@ -507,8 +506,9 @@ public enum SovereignServingMode: Sendable {
         }
         if !policy.coordinatorHostPinned {
             violations.append(.coordinatorHostNotPinned)
-        }
-        if policy.tlsServerPinMode != .failClosed {
+        } else if policy.tlsServerPinMode != .failClosed {
+            // Only flag TLS pin mode when the host itself IS pinned; a custom
+            // `--coordinator-url` already explains why TLS pinning is inactive.
             violations.append(.tlsPinNotFailClosed)
         }
         if !policy.requireCoordinatorSignature {
@@ -529,11 +529,8 @@ public enum SovereignServingMode: Sendable {
         if policy.prefixCacheMode != .memoryOnly {
             violations.append(.prefixCacheNotMemoryOnly)
         }
-        if !policy.weightManifestVerified {
-            violations.append(.weightManifestNotVerified)
-        }
-        if !policy.fileBackedMMapForbidden {
-            violations.append(.fileBackedMmapNotForbidden)
+        if !policy.pleSSDMMapOffloadDisabled {
+            violations.append(.pleSsdMmapOffloadEnabled)
         }
         if !policy.suppressLocalUsageHistory {
             violations.append(.localUsageHistoryNotSuppressed)

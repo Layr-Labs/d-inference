@@ -54,7 +54,7 @@ public struct SovereignPostureVector: Codable, Sendable, Equatable {
     // Weight verification & non-mmap vault honesty
     public var weightManifestVerified: Bool
     public var nonMmapWeightVault: Bool
-    public var fileBackedMmapForbidden: Bool
+    public var pleSsdMmapOffloadDisabled: Bool
 
     // Whisper Leak capability & negotiated state + usage suppression
     public var whisperLeakV1Supported: Bool
@@ -100,7 +100,7 @@ public struct SovereignPostureVector: Codable, Sendable, Equatable {
         case gpuKvZeroOnRelease = "gpu_kv_zero_on_release"
         case weightManifestVerified = "weight_manifest_verified"
         case nonMmapWeightVault = "non_mmap_weight_vault"
-        case fileBackedMmapForbidden = "file_backed_mmap_forbidden"
+        case pleSsdMmapOffloadDisabled = "ple_ssd_mmap_offload_disabled"
         case whisperLeakV1Supported = "whisper_leak_v1_supported"
         case whisperLeakPaddingEnabled = "whisper_leak_padding_enabled"
         case whisperLeakPaddingBucketBytes = "whisper_leak_padding_bucket_bytes"
@@ -141,7 +141,7 @@ public struct SovereignPostureVector: Codable, Sendable, Equatable {
         gpuKvZeroOnRelease: Bool,
         weightManifestVerified: Bool,
         nonMmapWeightVault: Bool,
-        fileBackedMmapForbidden: Bool,
+        pleSsdMmapOffloadDisabled: Bool,
         whisperLeakV1Supported: Bool,
         whisperLeakPaddingEnabled: Bool,
         whisperLeakPaddingBucketBytes: Int,
@@ -180,7 +180,7 @@ public struct SovereignPostureVector: Codable, Sendable, Equatable {
         self.gpuKvZeroOnRelease = gpuKvZeroOnRelease
         self.weightManifestVerified = weightManifestVerified
         self.nonMmapWeightVault = nonMmapWeightVault
-        self.fileBackedMmapForbidden = fileBackedMmapForbidden
+        self.pleSsdMmapOffloadDisabled = pleSsdMmapOffloadDisabled
         self.whisperLeakV1Supported = whisperLeakV1Supported
         self.whisperLeakPaddingEnabled = whisperLeakPaddingEnabled
         self.whisperLeakPaddingBucketBytes = whisperLeakPaddingBucketBytes
@@ -202,10 +202,18 @@ public struct SovereignPostureVector: Codable, Sendable, Equatable {
     }
 
     /// Constructs a truthful `SovereignPostureVector` from live runtime state.
+    ///
+    /// Wire-enforcement fields (`coordinator_jws_required`, `jws_verified_before_ecdh`,
+    /// `sealed_cache_metadata_mode`) reflect `sovereignWireNegotiated` (false /
+    /// `"unnegotiated"` before `register_ack.sovereign_accepted == true`, and true /
+    /// `"only"` once negotiated), so the posture never claims wire enforcement is
+    /// live before the coordinator activates it.
+    ///
     /// Locally read `osBuild` (`kern.osversion`) is ALWAYS labeled
     /// `tcbUpToDateSource = .providerAsserted` (or `.unknown` if nil).
     public static func from(
         policy: SovereignServingPolicy,
+        sovereignWireNegotiated: Bool,
         whisperLeakNegotiatedActive: Bool,
         osBuild: String? = AppleSiliconFloorEvaluator.localOSBuild(),
         capturedAt: Date = Date()
@@ -230,8 +238,12 @@ public struct SovereignPostureVector: Codable, Sendable, Equatable {
             deviceClass = policy.metalDevice?.deviceClassName ?? "unavailable"
         }
 
+        let wireEnforced = sovereignWireNegotiated
+            && policy.requireCoordinatorSignature
+            && policy.pinnedSigningKeyCount > 0
+            && policy.jwsVerifiedBeforeECDH
         let wlSupported = policy.whisperLeakConfig.enabled
-        let wlActive = wlSupported && whisperLeakNegotiatedActive
+        let wlActive = wlSupported && sovereignWireNegotiated && whisperLeakNegotiatedActive
         return SovereignPostureVector(
             schemaVersion: currentSchemaVersion,
             tier: sovereignTierName,
@@ -243,16 +255,16 @@ public struct SovereignPostureVector: Codable, Sendable, Equatable {
             rlimitCoreZero: policy.startupHardening.coreDumpsDisabled,
             crashSignalsSuppressed: policy.startupHardening.crashSignalsSuppressed,
             tlsSpkiPinFailClosed: policy.coordinatorHostPinned && policy.tlsServerPinMode == .failClosed,
-            coordinatorJwsRequired: policy.requireCoordinatorSignature && policy.pinnedSigningKeyCount > 0,
-            jwsVerifiedBeforeEcdh: policy.jwsVerifiedBeforeECDH,
+            coordinatorJwsRequired: wireEnforced,
+            jwsVerifiedBeforeEcdh: wireEnforced,
             ditGuardEnabled: policy.ditGuardEnabled,
-            sealedCacheMetadataMode: policy.sealedCacheMetadataMode.rawValue,
+            sealedCacheMetadataMode: wireEnforced ? policy.sealedCacheMetadataMode.rawValue : "unnegotiated",
             memoryOnlyPrefixCache: policy.prefixCacheMode == .memoryOnly,
             idleKvEncrypted: policy.idleKVEncryptedActive,
             gpuKvZeroOnRelease: policy.gpuKVZeroOnReleaseActive,
             weightManifestVerified: policy.weightManifestVerified,
             nonMmapWeightVault: policy.nonMMapWeightVaultActive,
-            fileBackedMmapForbidden: policy.fileBackedMMapForbidden,
+            pleSsdMmapOffloadDisabled: policy.pleSSDMMapOffloadDisabled,
             whisperLeakV1Supported: wlSupported,
             whisperLeakPaddingEnabled: wlActive,
             whisperLeakPaddingBucketBytes: wlActive ? policy.whisperLeakConfig.bucketSizeBytes : 0,
@@ -284,7 +296,11 @@ public struct SovereignPostureVector: Codable, Sendable, Equatable {
 
     /// Non-tautological admission check mirroring coordinator-side ZTEP v0
     /// validation for every genuinely enforced v0 control.
-    public func admissionViolations() -> [SovereignPolicyViolation] {
+    ///
+    /// Pass `requireWireEnforcement: false` when evaluating a pre-`register_ack`
+    /// host posture, or `true` (default) when evaluating a post-`register_ack`
+    /// bound posture for sovereign routing admission.
+    public func admissionViolations(requireWireEnforcement: Bool = true) -> [SovereignPolicyViolation] {
         var violations: [SovereignPolicyViolation] = []
         if schemaVersion != Self.currentSchemaVersion || tier != Self.sovereignTierName {
             violations.append(.invalidSchemaOrTier)
@@ -300,15 +316,16 @@ public struct SovereignPostureVector: Codable, Sendable, Equatable {
         if !siliconTierEligible { violations.append(.siliconBelowM3Floor) }
         if !featDitSupported { violations.append(.featDitUnsupported) }
         if !tlsSpkiPinFailClosed { violations.append(.tlsPinNotFailClosed) }
-        if !coordinatorJwsRequired { violations.append(.coordinatorSignatureNotRequired) }
-        if !jwsVerifiedBeforeEcdh { violations.append(.jwsNotVerifiedBeforeEcdh) }
-        if !ditGuardEnabled { violations.append(.ditGuardDisabled) }
-        if sealedCacheMetadataMode != SealedCacheMetadataMode.only.rawValue {
-            violations.append(.sealedCacheMetadataNotOnly)
+        if requireWireEnforcement {
+            if !coordinatorJwsRequired { violations.append(.coordinatorSignatureNotRequired) }
+            if !jwsVerifiedBeforeEcdh { violations.append(.jwsNotVerifiedBeforeEcdh) }
+            if sealedCacheMetadataMode != SealedCacheMetadataMode.only.rawValue {
+                violations.append(.sealedCacheMetadataNotOnly)
+            }
         }
+        if !ditGuardEnabled { violations.append(.ditGuardDisabled) }
         if !memoryOnlyPrefixCache { violations.append(.prefixCacheNotMemoryOnly) }
-        if !weightManifestVerified { violations.append(.weightManifestNotVerified) }
-        if !fileBackedMmapForbidden { violations.append(.fileBackedMmapNotForbidden) }
+        if !pleSsdMmapOffloadDisabled { violations.append(.pleSsdMmapOffloadEnabled) }
         if !localUsageHistorySuppressed { violations.append(.localUsageHistoryNotSuppressed) }
         if !sipEnabled { violations.append(.sipNotEnabled) }
         if !secureBootFull { violations.append(.secureBootNotFull) }
@@ -316,12 +333,20 @@ public struct SovereignPostureVector: Codable, Sendable, Equatable {
         return violations
     }
 
+    public var isHostPostureAdmissible: Bool {
+        schemaVersion == Self.currentSchemaVersion
+            && tier == Self.sovereignTierName
+            && teeAttested == "unknown"
+            && gpuAttested == "unknown"
+            && admissionViolations(requireWireEnforcement: false).isEmpty
+    }
+
     public var isAdmissibleForSovereignTier: Bool {
         schemaVersion == Self.currentSchemaVersion
             && tier == Self.sovereignTierName
             && teeAttested == "unknown"
             && gpuAttested == "unknown"
-            && admissionViolations().isEmpty
+            && admissionViolations(requireWireEnforcement: true).isEmpty
     }
 }
 

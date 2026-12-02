@@ -563,14 +563,11 @@ extension ProviderLoop {
             // bracketing passes (`verifiedGLM5NextWeightHash`).
             // ZTEP v0 Sovereign Serving Mode:
             // 1. Gate SSD prefix cache OFF (prefix caching stays strictly in RAM).
-            // 2. Forbid file-backed mmap PLE offload (`DARKBLOOM_QWEN4_PLE_SSD_OFFLOAD=1`).
-            // 3. Verify weight manifest integrity (reusing unchanged stat-identity
-            //    snapshots via `captureWeightHash` / `SovereignWeightManifestCache`
-            //    to avoid redundant multi-minute re-reads while forcing a fresh
-            //    SHA-256 read whenever any file identity changes).
-            // Note: standard MLX `safetensors.cpp` allocates anonymous buffers
-            // internally via `ParallelFileReader` pread; `non_mmap_weight_vault`
-            // is therefore reported honestly as `false` in `SovereignPostureVector`.
+            // 2. Forbid file-backed PLE SSD mmap offload (`DARKBLOOM_QWEN4_PLE_SSD_OFFLOAD=1`).
+            // Note: standard MLX `safetensors.cpp` loads weights internally via
+            // its own reader and the coordinator verifies published `weight_hash`
+            // values; `weight_manifest_verified` and `non_mmap_weight_vault` are
+            // therefore reported honestly as `false` in `SovereignPostureVector`.
             let reusableSSDRequested = !sovereignModeActive && PrefixCachePolicy.isEnabled(modelId: modelId)
             if sovereignModeActive {
                 let usesMMapOffload = (ProcessInfo.processInfo.environment["DARKBLOOM_QWEN4_PLE_SSD_OFFLOAD"] ?? "")

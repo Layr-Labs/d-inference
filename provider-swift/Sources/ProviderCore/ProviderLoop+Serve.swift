@@ -11,7 +11,6 @@ import MLXLLM
 import MLXLMCommon
 import MLXLMServer
 import MLXVLM
-import ProviderAppAttest
 #if canImport(os)
 import os
 #endif
@@ -213,30 +212,24 @@ extension ProviderLoop {
             }
             let basePolicy = activation.policy
             let negotiation = sovereignNegotiation
-            let postureScope = loopConfig.coordinatorURL
             let postureSigner = signer
             sovereignPostureBinder = { challengeNonce in
                 let freshPosture = SovereignPostureVector.from(
                     policy: basePolicy,
+                    sovereignWireNegotiated: negotiation.sovereignWireAccepted,
                     whisperLeakNegotiatedActive: negotiation.whisperLeakV1Accepted
                 )
-                // Prefer hardware-anchored Apple App Attest assertion bound to
-                // the coordinator's fresh challenge nonce (CDHash + mac_acl rsec=1).
-                if let record = try? KeychainShadowKeyStorage().load(scope: postureScope),
-                   record.attested, !record.keyID.isEmpty
-                {
-                    let service = AppleAppAttestService()
-                    if let envelope = try? await SignedSovereignPostureEnvelope.bindWithAppAttest(
-                        freshPosture,
-                        coordinatorNonce: challengeNonce,
-                        keyID: record.keyID,
-                        generateAssertion: { keyID, hash in
-                            try await service.generateAssertion(keyID, hash: hash)
-                        }
-                    ) {
-                        return envelope
-                    }
-                }
+                // Sign with the hardware Secure Enclave P-256 AttestationSigner
+                // over the length-prefixed `clientDataHash` bound to the
+                // coordinator's fresh per-connection `sovereign_challenge_nonce`.
+                //
+                // This key's public key (`attestationPublicKey`) is bound into
+                // the session's App Attest shadow assertion (CDHash + mac_acl
+                // rsec=1) by `AppAttestShadowClient`, so signing here keeps
+                // full hardware/CDHash anchorage without calling Apple's
+                // `DCAppAttestService` out of band (zero AppleOperationGate
+                // contention, zero App Attest monotonic `signCount` regression,
+                // and full worker-mode isolation).
                 guard let postureSigner else { return nil }
                 return try? SignedSovereignPostureEnvelope.sign(
                     freshPosture,

@@ -8,9 +8,211 @@ or console deployment, feature activation, model promotion or hardware
 qualification. Sections marked historical retain the original candidate's
 qualification, opt-in and deployment limits rather than claiming activation.
 
-## v0.10.19 — candidate (unpublished)
+## v0.10.20 — candidate (unpublished)
 
-Prepared on 2026-11-25; tagging and publication are separate steps.
+Prepared on 2026-12-02; tagging and publication are separate steps.
+
+### Upgrade and rollout notes
+
+- On by default for Inkling 2 Mini: thinking-off requests answer at once (with and without `auto` tools), tool
+  requests hold their first answer delta until the first call or answer and check `auto` calls before the response
+  starts, requests that set `logit_bias` draft ahead, a batch picks its drafting depth from all its rows, and drafting
+  rounds commit GPU command buffers by operation count. Gemma 4 checks its `auto` tool calls before the response starts
+  (they now arrive whole) and runs two generate-only steps between the chunks of an arriving prompt. Each has an off
+  switch; see the table in `docs/releases/provider-v0.10.20.md`.
+- New and off by default: `DARKBLOOM_INKLING_THOUGHT_BUDGET`, `DARKBLOOM_INKLING_MAX_TOKENS_CAP`,
+  `DARKBLOOM_GEMMA4_MTP_COUPLED` and `[backend] regrow_idle_unload`. `DARKBLOOM_PREFIX_CHECKPOINT_STRIDE` defaults to
+  `all` (unchanged).
+- Known issue: don't enable `[backend] regrow_idle_unload` in 0.10.20 (default off). Survivors can briefly exceed the
+  memory budget while an idle model unloads; fixed next release.
+- `libs/mlx-swift-lm` moves to `f9a3a61f4cd1553d6ab383bd05253b6d18f1e1f0`; `libs/mlx` and `libs/mlx-swift` are
+  unchanged from 0.10.19. 25 changelog fragments are rendered below.
+- Pairs: both Macs of a pair must run the same version; a pair on 0.10.19 updates itself. `darkbloom update
+  --rollback` puts back 0.10.19.
+
+### Always Ready turns off the idle timeout
+
+- `darkbloom idle` and its help, the start menu's memory question, the `status` policy summary, the `--idle-timeout` error and the provider docs no longer say Always Ready keeps every model loaded. It turns off the idle timeout only; memory and model-slot limits still apply, so a model may load on request.
+- Wording only: no idle, slot or memory behavior changes.
+
+### Autopilot start names the models it could not validate
+
+- A start that refuses because an enrolled Autopilot model did not verify now names each such model and why: not downloaded on this Mac, not offered by the network catalog now, not runnable on this Mac, an older build, failed verification, could not be checked now (retry), or held by another download or update.
+- The recorded Autopilot inventory is still left unchanged on any refusal, and `darkbloom autopilot models` stays the explicit refresh.
+- An unreadable catalog refuses as temporary and names the failure's class only (such as HTTP 503); on a first `--autopilot` start it says nothing was enrolled or changed. Error text, file names, paths and URLs are never printed; an enrolled entry that is not a printable model ID is counted, not shown.
+
+### Cluster setup: which port the cable goes in
+
+When no Thunderbolt RDMA port is active, `darkbloom cluster`, `darkbloom cluster link` and the setup wizard now add that on a Mac Studio or Mac mini the cable goes in a port on the back. The front USB-C ports of a Mac Studio with M4 Max and of a Mac mini are not Thunderbolt, so a cable there reads as no cable.
+
+### First-run cluster model storage
+
+Cluster setup initializes its managed model folder before planning, so a fresh Mac can reach the model download list. If the selected external drive is not mounted, setup explains how to retry rather than using the boot disk in its place; a model copied from the other Mac or downloaded is not written there either.
+
+### A long-running request no longer drops the provider's connection to Darkbloom
+
+- While the provider handled one incoming message, it read nothing else from its connection to Darkbloom. When handling
+  took longer than 6 seconds, for example a large image request on a busy Mac, the provider saw no answer to its own
+  keep-alive pings, decided the connection was dead and reconnected, cancelling every request in flight on it.
+- The provider now keeps reading its connection while it handles a message, and waits 20 seconds without any sign of
+  life before it declares the connection dead (6 seconds before). A coordinator node that disappears is still found in
+  about 20 seconds.
+- When the provider does drop a connection it judged dead, it first tells Darkbloom why with a close code (4001; 4002
+  after the Mac slept), so these drops can be told apart from network failures.
+- Because the provider now keeps reading, it also limits what it has read but not yet handled: more than 768 MiB, more
+  than 4,096 messages, or a message waiting more than 20 seconds ends the connection with close code 4003 instead of
+  letting messages pile up behind a stuck task. No message is dropped; Darkbloom settles the requests of that
+  connection.
+
+### Gemma 4 checks its tool calls before answering
+
+- A Gemma 4 tool call (`tool_choice` `auto`) whose arguments break the tool's declared schema (a missing required
+  argument, an undeclared one, or a value of the wrong type) was returned as a call, and OpenRouter counted it as a
+  tool-call error. Such a call is now refused before anything of the response is sent, so Darkbloom retries the
+  request on another Mac. To make that possible, Gemma 4's `auto` calls arrive whole when generation ends instead
+  of streaming while they are written. Once a response has started, calls are returned as before.
+  `DARKBLOOM_GEMMA_AUTO_CALL_CHECK=0` restores the previous behaviour.
+
+### Gemma 4 keeps decoding while a long prompt arrives
+
+- On a Mac serving Gemma 4, a request that is already generating no longer waits a whole 2,048-token prompt
+  chunk for each chunk of a newly arriving prompt. After each such chunk the engine now runs two steps that
+  only generate, so running requests get three generation steps per chunk instead of one. The arriving request's
+  first token comes slightly later. A request served alone is unaffected, and output is the same.
+  `DARKBLOOM_GEMMA4_DECODE_STEPS_BETWEEN_CHUNKS` sets the number of steps (0 to 64);
+  `DARKBLOOM_GEMMA4_DECODE_STEPS_BETWEEN_CHUNKS=0` restores the previous behaviour.
+
+### Gemma 4 coupled MTP drafting (off by default)
+
+- `DARKBLOOM_GEMMA4_MTP_COUPLED=1` turns on coupled drafting for Gemma 4, as `DARKBLOOM_INKLING_MTP_COUPLED`
+  does for Inkling 2 Mini. A request that samples (temperature above 0) proposes its drafts with the same random
+  draw the model's own check uses, so more drafts can be kept. Output is the same with it on or off; only speed can
+  change. Greedy requests, requests under a grammar and typical acceptance are unaffected. It is off unless set.
+
+### Inkling 2 Mini checks automatic tool calls before its response starts
+
+- An Inkling 2 Mini `tool_choice` `auto` call is now checked like a `strict` one until the response starts: a call to a function the request did not declare, or with arguments its declared schema refuses, is refused as model noncompliance (422 `tool_noncompliance`) while nothing has left, so Darkbloom can retry the request on another Mac instead of returning the call. Once the response has started, calls leave as generated, as before. With the withheld-thought delta held until the first call or answer (`DARKBLOOM_INKLING_TOOL_HEARTBEAT_HOLD`, on by default), a thought does not start the response.
+- `DARKBLOOM_INKLING_AUTO_CALL_CHECK=0` (or `false`, `no`, `off`) returns every `auto` call as generated, as in 0.10.19.
+
+### Inkling 2 tool calls in the OpenAI shape no longer fail
+
+- An Inkling 2 tool call whose call frame used `arguments`, the OpenAI key, instead of the template's `args` was refused
+  with a server error, so the answer broke off after its reasoning had already streamed. The provider now reads it as
+  the tool call.
+- A call frame that still does not parse is reported as the model's own tool-call error (422, `tool_noncompliance`)
+  rather than a server error, so it no longer counts against the Mac that served it. A log line names which check the
+  frame failed.
+
+### Inkling 2 Mini drafts on more requests; per-row MTP drafters keep drafting in busy batches
+
+- On Inkling 2 Mini, a request that sent a `logit_bias` never drafted. It decoded at plain-step speed for its
+  whole life. Such a request now drafts like any other. Every token is checked against the model with the request's bias applied, so the
+  output is the same as before. `DARKBLOOM_MTP_LOGIT_BIAS_ROWS=0` turns this off.
+- When several requests share a Mac on a drafter that commits each request's own accepted prefix, one
+  request with poor draft acceptance no longer stops the others from drafting, and a request that stopped
+  drafting tries again later. This applies to Inkling 2 Mini, and to Nemotron Super with rectangular MTP
+  verification (the default) and `DARKBLOOM_NEMOTRON_SUPER_MTP_DEPTH=auto`. Under the default exact MTP
+  acceptance, output is unchanged. Under an operator-set typical acceptance, a different draft depth can
+  change which drafts are kept, within typical acceptance's contract. Fixed draft depths and other models
+  keep their draft cadence. `DARKBLOOM_CBV2_MTP_BATCH_DEPTH=0` restores the previous behaviour.
+- `darkbloom benchmark --runtime-concurrency` takes `--runtime-temperature`, `--runtime-top-p` and
+  `--runtime-bias-rows`, so a run can measure sampled rows and rows that send a `logit_bias`.
+
+### Inkling 2 Mini: faster drafting rounds, and a prefix-checkpoint stride
+
+- Inkling 2 Mini's speculative (MTP) rounds now commit their GPU command buffers by operation count, as its plain decode steps already did, instead of after almost every layer. Tokens are unaffected. `DARKBLOOM_INKLING2_MTP_CB_OPS` sets the operations per buffer (400 by default); `0` restores MLX's defaults, as in 0.10.19.
+- `DARKBLOOM_PREFIX_CHECKPOINT_STRIDE` chooses which prefill chunk boundaries take a prefix checkpoint: `all` (the default, unchanged), `last` (only the deepest one, which a follow-up turn of the same conversation restores) or a whole number n (every n-th boundary as well). Every setting also keeps the boundary at the prefix the coordinator reports other prompts share.
+- Both keys are read by the SDK once per process and forwarded to the launchd job.
+
+### Inkling 2 Mini thinking off answers at once by default
+
+- An Inkling 2 Mini request that turns thinking off, with no tools in its prompt (none declared, or `tool_choice` `none`), no images and no `logprobs`, now answers at once by default: its prompt ends with an open answer message (`<|message_model|><|content_text|>`), so the model writes its answer from the first token and the reply streams as content at once, instead of after a withheld thought. The two tokens are where the next turn renders this reply, so prefix reuse is unchanged. This applies whether or not the coordinator sends the new `inference_request` key `answer_prefill`, the local API included. The request's profile reports `answer_prefill_applied`.
+- A thinking-off request with tools in its prompt and `tool_choice` `auto` also answers at once by default, and its reply can still be a call: a call that opens the answer is read as that call, and the call checks run on it. Forced calls (`required` or a named function), images, `logprobs` and thinking on are unchanged. The profile reports `answer_prefill_tools_applied`. `DARKBLOOM_INKLING_THINKING_OFF_TOOLS_ANSWER_PREFILL=0` (or `false`, `no`, `off`) turns only this case off.
+- `DARKBLOOM_INKLING_THINKING_OFF_ANSWER_PREFILL=0` (or `false`, `no`, `off`) turns it off on this Mac, both with and without tools, whatever the coordinator asks: thinking off then renders effort 0, at which the model may still think, and that thought is withheld, as in 0.10.19. Unset or any other value leaves it on.
+
+### Inkling 2 thought budget and max-tokens cap
+
+- Add `DARKBLOOM_INKLING_THOUGHT_BUDGET`, off by default. A positive number of tokens caps how long an Inkling 2 row may think: at the budget the provider ends the thought through the loop guard's existing exit, and the model writes its answer, capped at 8,192 tokens. A request's `reasoning.max_tokens` may only lower the budget. A budget stop is recorded as the `engine_v2_thought_budget` operation.
+- Add `DARKBLOOM_INKLING_MAX_TOKENS_CAP`, off by default. A positive number of tokens, C, lowers an Inkling 2 request's engine `max_tokens` to C when the request asks for more or names none, so a long request reserves less KV and more requests fit beside the rows already running. A reply that would run past C ends there with `finish_reason` `length`; set C to at least the thought budget plus 8,192 and a margin.
+- `darkbloom start` logs one line for each of the two keys that is set: the number, or a warning that the value is ignored. With neither key set, behaviour is unchanged. The LaunchAgent forwards both keys.
+
+### Inkling 2 Mini tool requests can fail over until their first call
+
+- An Inkling 2 Mini request that declares tools (with `tool_choice` other than `none`) and withholds its reasoning no longer sends its empty first answer delta as soon as the hidden thought starts. It holds it until the first call or answer byte, so a call the provider refuses before then (a call frame that does not parse, a refused streamed call) leaves nothing sent, and Darkbloom can retry the request on another Mac instead of returning a broken response. The delta still goes out 2 seconds before the request's first-content deadline, or 8 seconds after the stream starts when it has none, so a long thought keeps its response alive. Requests without tools and other models are unchanged.
+- `DARKBLOOM_INKLING_TOOL_HEARTBEAT_HOLD=0` (or `false`, `no`, `off`) sends the delta at once, as in 0.10.19.
+
+### Models catalog names the build an alias serves now
+
+- `darkbloom models catalog` adds a line under a downloaded build that is no longer in the catalog when a public model name lists it as its previous or retired build: which name it was a build of, the build that name serves now, and the download command. Such a cached build never receives work for that name.
+- A downloaded catalog entry marked inactive now reads "inactive: not served now" instead of looking like the others.
+
+### Attestation challenges answered only in the coordinator's exact formats
+
+The provider now refuses an attestation challenge (code identity or App Attest assertion) that is not in one of the
+coordinator's exact nonce formats. A code-identity challenge in another format gets no reply. An App Attest assertion
+challenge in another format gets a `decryption_failed` reply, and no assertion is created.
+
+### Provider crashes that are not memory kills leave a redacted summary
+
+- A provider that died on a Swift fatal error (for example an MLX error with no
+  scoped handler, which ends the process with EXC_BREAKPOINT / SIGTRAP) or a bad
+  access left no provider-side record: client telemetry is off and the launch
+  scan looked for memory kills only. On the next start the provider now logs a
+  fixed public line, `A darkbloom process crashed since the provider last
+  started; darkbloom report has its summary.` It covers a crash of any
+  darkbloom process, the provider or a CLI command.
+- `darkbloom report` appends one `darkbloom.crash_summary` line per such crash
+  report from the last 7 days: exception type and signal, the provider's own
+  queue label and code frames, the MLX error tag, the app version and the
+  report's file name. Never the crash message, paths, registers or other
+  threads. Nothing is uploaded unless the operator runs the report; `--dry-run`
+  prints the lines first.
+
+### Update archives over 4 GiB are refused
+
+The provider's updater, used by `darkbloom update` and the automatic update, refuses a release archive larger than
+4 GiB before hashing or extracting it. An archive whose server declares a larger size is not downloaded, a download
+stops and is deleted as soon as it passes 4 GiB, and an archive whose size can't be read is refused too.
+
+### KV regrow no longer shrinks surviving models below min(floor, previous grant) when the budget allows
+
+After a model unloads, the models that stay no longer drop below the KV grant they need to serve a request when one model's floor is unknown or the floors together exceed the budget. The regrow keeps the existing split where it already holds every known floor. Otherwise each model keeps at least the smaller of its floor and its previous grant when those minimums fit the budget; when they don't, the existing split stands and the shortfall is logged. A new `[backend] regrow_idle_unload` key (default `false`) makes a regrow first unload the least recently used idle model while the survivors' minimums exceed the durable budget. An EngineV2 model whose grant falls below the minimum load KV size now advertises no request capacity and refuses new requests with a retryable capacity answer.
+
+### Support reports carry a residency line
+
+- `darkbloom report` appends one line from the provider's state file: the models it advertised, selected and held warm, its latest unloads and their causes, the model and time of its last model-load failure (not the message), whether the coordinator link was up and when the coordinator last sent work, and the requests served.
+- The provider's own load, unload and request log lines are private and kept only in memory by macOS, so a report could not tell a load failure from a request failure or from no work being sent. A model ID is included only when the provider advertised it to the coordinator and it is catalog-style; any other ID, such as a model loaded only on this Mac, is counted, never included. The command names the line as it collects, and reports stay operator-initiated.
+
+### Serving off the internal disk: status says what to move
+
+When the coordinator does not route work to a provider because it runs off the Mac's internal disk, `darkbloom status` and `darkbloom doctor` now say so in words: whether it is the Darkbloom executable or a library it loaded, and on what kind of volume (never a path or a volume name). They also say what fixes it: installing Darkbloom in /Applications on the internal disk, or, for a library, removing what loads it from that disk (a `DYLD_*` setting or a library installed there); model files can stay on an external disk. The words come from the running provider's own reading, not from where the command runs. Before, they showed only the reason code.
+
+### Status shows why an advertised model is not warm
+
+- `darkbloom status` adds "Last unloaded:" with each advertised model that is not warm, why the daemon last unloaded it (idle timeout, every model slot in use for another load, memory needed to load another model, room for a selected model, an Autopilot command, or an older Autopilot build retired) and how long ago.
+- When more models are advertised than `max_model_slots` allows (3 by default), status says that at most that many can be warm at once. Always Ready turns off only the idle timeout.
+- Each unload also writes one public notice line naming the cause only, never the model, so a support report shows it.
+
+### An off switch for the sub-floor refusal
+
+- `DARKBLOOM_SUB_FLOOR_REFUSAL=0` (or `false`, `no`, `off`) turns off the rule that an EngineV2 slot whose KV grant is below the 1 GiB minimum advertises no width and refuses new requests: such a slot then keeps its width and serves, as in 0.10.19. Unset or any other value keeps the rule on. The key is forwarded to the launchd job.
+
+### Watchdog: restart one to two minutes after a confirmed unexpected exit
+
+- A provider that exited without recording a clean stop (a fatal error or
+  trap, a crash signal, SIGKILL, jetsam) while its job stayed loaded waited the
+  full 5-minute grace before the watchdog restarted it. The watchdog now tells
+  that case apart: launchd has no live process and `provider-run.json` still
+  says `running`. The tick that first sees the outage arms a 30 s grace and the
+  next tick restarts it, 60 to 120 s after the exit.
+- A hung provider (still alive), a clean stop that left the job loaded, and an
+  exit within 15 minutes of the last restart (a crash loop) keep the 5-minute
+  window; the crash-loop guard and its threshold are unchanged, and
+  `darkbloom stop` still keeps the provider stopped.
+
+## v0.10.19
+
+Published 2026-11-25 ([release](https://github.com/Layr-Labs/d-inference/releases/tag/v0.10.19)).
 
 ### Upgrade and rollout notes
 

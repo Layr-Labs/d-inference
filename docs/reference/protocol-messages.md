@@ -1385,16 +1385,15 @@ with no `nonce` or `scope` (`SealedPrefixCacheMetadata.BodyProbe`,
 | Value | Request |
 |---|---|
 | absent, or the string `default` | as before |
-| `memory_only` | runs with its prefix cache off: it never reads, writes, stages, donates or restores anything on the SSD tier, keeps nothing in the engine-resident tiers or the prompt-token piece cache, and on a two-Mac pair its ranks get `ClusterWorkerPrefixCache.disabled` |
+| `memory_only` | excludes the SSD tier, engine-resident tiers and prompt-token piece cache. A single-Mac text slot with a RAM-only checkpoint tier may reuse a scoped prefix when caching is enabled. Other slots run with prefix caching off. On a two-Mac pair the ranks get `ClusterWorkerPrefixCache.disabled` |
 | anything else: another string, `null`, a number, an object, or a `_darkbloom_cache` that is not an object | `memory_only` |
 
 The policy does not need the attempt's nonce: a member with another `nonce`
 still narrows the request, while its `scope` stays unused as above. A
 `memory_only` request sends no SSD-tier `prefix_cache_lookup_v2` or
 `prefix_cache_ready_v2`, because each takes a sequence number that the epoch
-record on disk persists; with no memory-tier evidence either, it sends no
-prefix-cache evidence at all (`EngineV2Bridge.prefixCacheEvidenceCallbacks`,
-`durable`). Its usage still reports a cache miss. Requests count by policy on
+record on disk persists. A compatible RAM-only slot can record a memory hit
+(`MemoryOnlyCheckpointTier`). Requests count by policy on
 the local [`/metrics`](../provider/direct-mode.md#cache-policy-of-local-requests)
 (`darkbloom_cache_policy_requests_total`).
 

@@ -186,8 +186,8 @@ encryption no file holds a token ID: a complete checkpoint keeps a keyed digest
 of its prefix under `K_lookup` and an MTP token tensor as zeros, both rebuilt
 from the request's prompt on restore, and a pair's records keep their history
 tokens as zeros ([format](../../reference/ssd-kv-cache.md#no-token-ids-in-complete-checkpoints)).
-A request whose sealed `cache_policy` is `memory_only` writes, reads and touches
-nothing in the cache ([files a request can leave](../../reference/ssd-kv-cache.md#what-one-request-can-leave-on-disk)). TTL checks on reuse, tenant binding and authentication remain in
+A request whose sealed `cache_policy` is `memory_only` excludes the SSD tier.
+An eligible single-Mac text slot may reuse a scoped checkpoint in wired RAM ([files a request can leave](../../reference/ssd-kv-cache.md#what-one-request-can-leave-on-disk)). TTL checks on reuse, tenant binding and authentication remain in
 force. Switching locations leaves earlier ciphertext in its old location; the
 new location's maintenance does not sweep the old one or securely erase a disk.
 TTL limits ordinary cache reuse, not physical retention: detached or inaccessible

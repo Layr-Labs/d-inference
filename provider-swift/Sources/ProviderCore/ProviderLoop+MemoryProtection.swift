@@ -47,6 +47,13 @@ extension ProviderLoop {
                 kind: .oom, severity: .error, message: finding.message, fields: fields)
             logger.error("OOM detected on launch: \(finding.message)")
         }
+        // A crash of the previous run that is not a memory kill (a trap such as
+        // an MLX error's fatalError, a bad access): one fixed public line, so
+        // `darkbloom logs` shows it. The summaries reach the operator only
+        // through the user-initiated `darkbloom report` (`ReportCrashSummaries`).
+        if !FatalCrashReport.scan(dirs: diagnosticReportsDirs, since: since).isEmpty {
+            logger.notice(.previousRunCrashed)
+        }
         // Advance the scan watermark only AFTER findings are handed to telemetry,
         // so a crash before this point re-scans the same reports next launch.
         OOMDetector.saveLastScan(now, at: lastScanURL)

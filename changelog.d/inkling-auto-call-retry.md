@@ -1,0 +1,3 @@
+### Inkling 2 Mini can retry a refused automatic tool call on the same Mac
+
+- With `DARKBLOOM_INKLING_AUTO_CALL_RETRY=1` (off by default), an Inkling 2 Mini `tool_choice` `auto` request whose call is refused before any of its response left (a call frame that does not parse, an undeclared function, or arguments its schema refuses) is served once more on the same Mac, with the same prompt and its call framed while sampling, instead of being sent to another Mac. The response and its usage are the retry's alone; the refused attempt's tokens are not billed. A retry that cannot start leaves the refusal, so Darkbloom still retries the request on another Mac.

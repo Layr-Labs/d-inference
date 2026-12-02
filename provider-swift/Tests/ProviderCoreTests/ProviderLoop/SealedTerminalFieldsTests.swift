@@ -70,6 +70,135 @@ struct SealedTerminalFieldsTests {
         #expect(await fixture.stop(task))
     }
 
+    @Test("a request whose usage cannot be sealed is not counted as served or in the local usage history")
+    func unsealableUsageIsNotCounted() async throws {
+        let fixture = try await ServeLoopFixture.make()
+        await fixture.loop.setUsageSealFailsForTesting(true)
+        let task = fixture.start()
+        _ = try await fixture.awaitRegistration()
+        let failed = "terminal-fields-uncounted-\(UUID().uuidString)"
+        try await fixture.pushChatRequest(requestId: failed, body: Self.stoppingRequest())
+        try await fixture.awaitSubmissions(1)
+        Self.finishWithStop(fixture.engine.continuations[0])
+        let refused = try await fixture.mock.waitForSnapshot(timeout: .seconds(10)) {
+            $0.inferenceErrors.contains { $0.requestId == failed }
+        }
+        #expect(refused != nil)
+        let stats = await fixture.loop.stats
+        #expect(stats.requestsServed == 0)
+        #expect(stats.tokensGenerated == 0)
+        #expect(stats.promptTokensProcessed == 0)
+
+        // The next request seals and is counted. The history journal writes
+        // in order, so once its record is there, a record of the failed
+        // request would be there too.
+        await fixture.loop.setUsageSealFailsForTesting(false)
+        let served = "terminal-fields-counted-\(UUID().uuidString)"
+        try await fixture.pushChatRequest(requestId: served, body: Self.stoppingRequest())
+        try await fixture.awaitSubmissions(2)
+        Self.finishWithStop(fixture.engine.continuations[1])
+        let completed = try await fixture.mock.waitForSnapshot(timeout: .seconds(10)) {
+            $0.inferenceComplete.contains { $0.requestId == served }
+        }
+        #expect(completed != nil)
+        #expect(await fixture.loop.stats.requestsServed == 1)
+        var recorded: [String] = []
+        let deadline = ContinuousClock.now + .seconds(10)
+        while ContinuousClock.now < deadline {
+            recorded = ProviderUsageHistory.read(url: fixture.usageHistoryFile).map(\.id)
+            if recorded.contains(served) { break }
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(recorded == [served])
+        #expect(await fixture.stop(task))
+    }
+
+    @Test("a response the coordinator cancels mid-stream is sealed as cancelled, with no clear copies")
+    func midStreamCancelIsSealedAsCancelled() async throws {
+        let fixture = try await ServeLoopFixture.make()
+        let task = fixture.start()
+        _ = try await fixture.awaitRegistration()
+        let consumer = NodeKeyPair.generate()
+        let requestId = "terminal-fields-cancelled-\(UUID().uuidString)"
+        let body = try JSONSerialization.data(withJSONObject: [
+            "model": ServeLoopFixture.modelId,
+            "messages": [["role": "user", "content": "fixture"]],
+            "max_tokens": 4, "stream": true, "reasoning_parser": "none",
+        ])
+        try await fixture.pushChatRequest(requestId: requestId, consumer: consumer, body: body)
+        try await fixture.awaitSubmissions(1)
+        fixture.engine.continuations[0].yield(.delta(text: "a", tokens: [5], logprobs: nil))
+        // Cancelled only once part of the response has reached the coordinator.
+        let streamed = try await fixture.mock.waitForSnapshot(timeout: .seconds(10)) {
+            $0.inferenceChunks.contains { $0.requestId == requestId }
+        }
+        #expect(streamed != nil)
+        try await fixture.mock.pushCancel(requestId: requestId)
+        try await fixture.awaitEngineCancellations(1)
+
+        let done = try await fixture.mock.waitForSnapshot(timeout: .seconds(15)) {
+            ServeLoopFixture.terminalCount($0, requestId: requestId) > 0
+        }
+        let snapshot = try #require(done)
+        #expect(ServeLoopFixture.terminalCount(snapshot, requestId: requestId) == 1)
+        let complete = try #require(snapshot.inferenceComplete.first { $0.requestId == requestId })
+        #expect(complete.stopSequence == nil)
+        #expect(complete.responseHash == nil)
+        #expect(complete.seSignature == nil)
+        let sealed = try #require(complete.encryptedUsage)
+        let opened = try #require(
+            try JSONSerialization.jsonObject(with: consumer.decryptPayload(sealed)) as? [String: Any])
+        #expect(opened["finish_reason"] as? String == "cancelled")
+        #expect(opened["stop_sequence"] == nil)
+        #expect((opened["response_hash"] as? String)?.count == 64)
+        #expect(await fixture.stop(task))
+    }
+
+    @Test("a stop string longer than 4096 UTF-8 bytes is refused with 400 before acceptance",
+          arguments: [String(repeating: "x", count: 4097), String(repeating: "é", count: 2049)])
+    func overlongStopStringIsRefused(stop: String) async throws {
+        let fixture = try await ServeLoopFixture.make()
+        let task = fixture.start()
+        _ = try await fixture.awaitRegistration()
+        let requestId = "terminal-fields-long-stop-\(UUID().uuidString)"
+        try await fixture.pushChatRequest(requestId: requestId, body: Self.request(stop: ["a", stop]))
+        let refused = try await fixture.mock.waitForSnapshot(timeout: .seconds(10)) {
+            $0.inferenceErrors.contains { $0.requestId == requestId }
+        }
+        let error = refused?.inferenceErrors.first { $0.requestId == requestId }
+        #expect(error?.statusCode == 400)
+        #expect(error?.failureCode == .invalidRequest)
+        #expect(fixture.engine.continuations.isEmpty)
+        // Had it been accepted, end its engine stream so the loop stops cleanly.
+        if !fixture.engine.continuations.isEmpty { fixture.completeSubmission(0) }
+        #expect(await fixture.stop(task))
+    }
+
+    @Test("a stop string of exactly 4096 UTF-8 bytes is accepted and served")
+    func longestStopStringIsAccepted() async throws {
+        let fixture = try await ServeLoopFixture.make()
+        let task = fixture.start()
+        _ = try await fixture.awaitRegistration()
+        let requestId = "terminal-fields-longest-stop-\(UUID().uuidString)"
+        let stop = String(repeating: "x", count: 4096)
+        try await fixture.pushChatRequest(requestId: requestId, body: Self.request(stop: [stop]))
+        try await fixture.awaitSubmissions(1)
+        fixture.completeSubmission(0)
+        let served = try await fixture.mock.waitForSnapshot(timeout: .seconds(10)) {
+            $0.inferenceComplete.contains { $0.requestId == requestId }
+        }
+        #expect(served != nil)
+        #expect(await fixture.stop(task))
+    }
+
+    static func request(stop: [String]) throws -> Data {
+        try JSONSerialization.data(withJSONObject: [
+            "model": ServeLoopFixture.modelId,
+            "messages": [["role": "user", "content": "fixture"]],
+            "max_tokens": 4, "stream": true, "reasoning_parser": "none", "stop": stop,
+        ])
+    }
+
     struct Run {
         var complete: ProviderMessage.InferenceComplete
         var opened: [String: Any]

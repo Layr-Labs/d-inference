@@ -274,6 +274,25 @@ struct EngineV2RegrowPlanTests {
         #expect(plan.victims.isEmpty, "E2: no victim")
     }
 
+    @Test("each victim is judged against the durable budget the ones before it free (switch on)")
+    func eachVictimSeesWhatTheOnesBeforeItFree() {
+        let a = Self.slot("a", previous: 4 * Self.gib, floor: Self.gib, usedSecondsAgo: 300)
+        let b = Self.slot("b", previous: 4 * Self.gib, floor: Self.gib, usedSecondsAgo: 200)
+        let c = Self.slot("c", previous: 4 * Self.gib, floor: Self.gib, usedSecondsAgo: 100)
+        let budget = UInt64(3 * Self.gib / 2)
+        // One durable budget for every victim: a, then b.
+        let fixed = Self.plan([a, b, c], budget: budget, idleUnload: true)
+        #expect(fixed.victims == ["a", "b"], "a fixed durable budget unloads the two least recently used")
+        // Each unload frees 1 GiB of weights: once a goes, b's and c's floors fit.
+        let freeing = EngineV2KVSizing.regrowPlan(
+            survivors: [a, b, c], fleetKVBudgetBytes: budget,
+            durableFleetKVBudgetBytesExcluding: { budget + UInt64($0.count) * UInt64(Self.gib) },
+            allowIdleVictims: true)
+        #expect(freeing.victims == ["a"], "once a's weights are freed, b and c keep their slots")
+        #expect(freeing.targets["a"] == 0, "the victim's target is ceiling 0")
+        #expect(Self.sum(freeing) <= budget, "the targets fit the live budget")
+    }
+
     @Test("pin r8: an unknown-only set takes the base split with no victim, even switched on")
     func unknownOnlyTakesTheBase() {
         let first = Self.slot("unknown-old", previous: 5 * Self.gib, floor: .max, usedSecondsAgo: 600)

@@ -1,0 +1,4 @@
+### Inkling 2 Mini can hold automatic tool calls to their declarations while sampling
+
+- With `DARKBLOOM_INKLING_AUTO_TOOL_GRAMMAR=1` (off by default), an Inkling 2 Mini `tool_choice` `auto` request with declared tools samples every call message under a grammar: only a declared function's name, and one JSON body of that function's schema, so a call can no longer name an undeclared function, fail to parse or break its schema. Thoughts and answers stay free, and the model still chooses whether to call. A request the grammar does not cover (media, `logprobs`, a JSON `response_format`, a schema outside the compiled subset) is served as before.
+- While it is on, the request's thoughts and answers keep drafting with MTP (constraint spans for the served Inkling 2 Mini identities); `DARKBLOOM_CONSTRAINT_SPANS=0` turns that off.

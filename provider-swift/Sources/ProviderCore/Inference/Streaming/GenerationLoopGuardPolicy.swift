@@ -88,11 +88,12 @@ enum GenerationLoopGuardPolicy {
         }
         let budget = exitThinking == nil ? nil : thoughtBudget
         guard detectsLoops || budget != nil else { return nil }
-        // The strict-tool and GPT-OSS `auto` grammars leave reasoning and text
-        // free: a loop there is still stopped, and one inside a call ends it
-        // as at `max_tokens`.
+        // The strict-tool, GPT-OSS `auto` and Inkling 2 `auto` grammars leave
+        // reasoning and text free: a loop there is still stopped, and one
+        // inside a call ends it as at `max_tokens`.
         guard tokenConstraint == nil || tokenConstraint is QwenStrictToolConstraint
-                || tokenConstraint is GPTOSSAutoToolConstraint, !prepared.requiresToolCall,
+                || tokenConstraint is GPTOSSAutoToolConstraint || tokenConstraint is InklingAutoToolConstraint,
+              !prepared.requiresToolCall,
               prepared.responseFormat == nil, prepared.glmResponseFormat == nil,
               request.responseFormat?.requiresJSONOutput != true else { return nil }
         var markers = genericToolCallMarkers
@@ -110,11 +111,11 @@ enum GenerationLoopGuardPolicy {
             guard !parser.supportsBareJSON, !parser.supportsMarkerlessNamedJSON else { return nil }
             markers += [parser.startTag].compactMap { $0 } + parser.alternateStartTags
         }
-        // A row the strict-tool grammar constrains keeps its guard but not the
-        // exit: the continuation is submitted without the grammar, so its call
-        // could miss the schema the request asked for. The GPT-OSS `auto`
-        // grammar keeps both: its continuation is submitted under the same
-        // grammar (`GPTOSSAutoToolConstraint.withMaxTokens`).
+        // A row the strict-tool or Inkling 2 `auto` grammar constrains keeps
+        // its guard but not the exit: the continuation is submitted without
+        // the grammar, so its call could miss the schema the request asked
+        // for. The GPT-OSS `auto` grammar keeps both: its continuation is
+        // submitted under the same grammar (`GPTOSSAutoToolConstraint.withMaxTokens`).
         let exit = tokenConstraint == nil || tokenConstraint is GPTOSSAutoToolConstraint ? exitThinking : nil
         // A budget-only guard whose exit the strict-tool grammar took away
         // has nothing left to do.

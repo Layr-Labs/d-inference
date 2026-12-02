@@ -145,11 +145,27 @@ struct SealedTerminalFields: Equatable, Sendable {
         case cancelled
     }
 
-    var finishReason: FinishReason
-    /// The caller's stop string that ended the response, if one did.
-    var stopSequence: String?
-    var responseHash: String
-    var seSignature: String?
+    /// The longest stop string sealed, in UTF-8 bytes. The coordinator holds
+    /// the same bound as `responseseq.MaxSealedStopSequenceBytes` (Go); the two
+    /// must stay equal. A request with a longer stop string is refused before
+    /// acceptance (`handleInferenceRequest`, `invalid_request_field`), so every
+    /// stop string that ends a response fits; one that does not is still left
+    /// out whole, never cut.
+    static let maxStopSequenceBytes = 4096
+
+    let finishReason: FinishReason
+    /// The caller's stop string that ended the response, if one did and it
+    /// fits `maxStopSequenceBytes`.
+    let stopSequence: String?
+    let responseHash: String
+    let seSignature: String?
+
+    init(finishReason: FinishReason, stopSequence: String?, responseHash: String, seSignature: String?) {
+        self.finishReason = finishReason
+        self.stopSequence = stopSequence.flatMap { $0.utf8.count <= Self.maxStopSequenceBytes ? $0 : nil }
+        self.responseHash = responseHash
+        self.seSignature = seSignature
+    }
 
     /// The finish reason of a response whose last streamed frame named
     /// `streamed`: a stream the coordinator cancelled is `cancelled`, a

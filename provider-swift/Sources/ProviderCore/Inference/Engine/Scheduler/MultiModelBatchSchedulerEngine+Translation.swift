@@ -36,6 +36,10 @@ public struct ChatTemplateControls: Sendable, Equatable {
     var rawMiMoTools = MiMoV26ToolEvidence()
     var rawGLM5Controls = GLM5NextPromptPolicy.RawControls()
     var rawFlintControls = FlintRequestPolicy.RawControls()
+    /// The body declined the reasoning it may still ask for:
+    /// `reasoning.exclude` true or `include_reasoning` false
+    /// (`Inkling2PromptContract.declinesReasoning`).
+    var declinesReasoning = false
     /// Whether the body asked for Transformers' tool JSON, and its tool
     /// declarations in their own order (`TemplateJSONOrder`).
     var templateJSON = TemplateJSONOrder.Evidence()

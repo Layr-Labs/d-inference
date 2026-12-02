@@ -200,6 +200,16 @@ extension ProviderLoop {
         // defaults, minus any model the startup self-test retired when the
         // operator opted into startup_selftest_fail_closed.
         let registrationModels = loopConfig.models.filter { advertisedModels[$0.id] != nil }
+        let signedSovereignPosture: SignedSovereignPostureEnvelope?
+        if sovereignModeActive, let activation = loopConfig.sovereignActivation, let signer {
+            signedSovereignPosture = try? SignedSovereignPostureEnvelope.sign(
+                activation.postureVector,
+                coordinatorNonce: nil,
+                using: signer
+            )
+        } else {
+            signedSovereignPosture = nil
+        }
         let coordinatorConfig = CoordinatorClientConfig(
             url: loopConfig.coordinatorURL,
             hardware: loopConfig.hardware,
@@ -224,7 +234,10 @@ extension ProviderLoop {
             // the claim is derived from that control's own policy bytes.
             clusterMembership: try nativePairMemberControl?.installation.membership,
             pairServingGrantedModelIDs: loopConfig.pairServingGrantedModelIDs,
-            memberNegotiationWindow: clusterMemberNegotiationWindow
+            memberNegotiationWindow: clusterMemberNegotiationWindow,
+            requestVerifier: sovereignModeActive ? .sovereignPinned() : nil,
+            sovereignMode: sovereignModeActive,
+            sovereignPosture: signedSovereignPosture
         )
 
         // A termination received during the APNs/startup awaits can already

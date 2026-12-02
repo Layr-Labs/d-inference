@@ -4,10 +4,11 @@ import Darwin
 import Glibc
 #endif
 import Foundation
-import XCTest
+import Testing
 @testable import ProviderCore
 
-final class SovereignWeightVaultTests: XCTestCase {
+@Suite("ZTEP v0 Sovereign Weight Vault")
+struct SovereignWeightVaultTests {
     private func makeTempWeightFile(bytes: Data) throws -> (dir: URL, file: URL) {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("sovereign-weight-vault-\(UUID().uuidString)", isDirectory: true)
@@ -17,8 +18,7 @@ final class SovereignWeightVaultTests: XCTestCase {
         return (dir, file)
     }
 
-    func testSinglePassParallelLoadVerifiesSHA256AndMerkleRootAndResistsPostLoadDiskPoisoning() throws {
-        // 300 KiB synthetic safetensors payload split into 64 KiB parallel chunks (5 chunks).
+    @Test func singlePassParallelLoadVerifiesSHA256AndMerkleRootAndResistsPostLoadDiskPoisoning() throws {
         let payloadSize = 300 * 1024
         let chunkSize = 64 * 1024
         var original = Data(capacity: payloadSize)
@@ -41,15 +41,14 @@ final class SovereignWeightVaultTests: XCTestCase {
         )
         defer { vault.release() }
 
-        XCTAssertEqual(vault.verification.byteCount, payloadSize)
-        XCTAssertEqual(vault.verification.chunkCount, 5)
-        XCTAssertEqual(vault.verification.sha256Hex, expected.sha256Hex)
-        XCTAssertEqual(vault.verification.merkleRootHex, expected.merkleRootHex)
-        XCTAssertTrue(vault.verification.memoryLocked)
-        XCTAssertTrue(vault.verification.readOnlyProtected)
+        #expect(vault.verification.byteCount == payloadSize)
+        #expect(vault.verification.chunkCount == 5)
+        #expect(vault.verification.sha256Hex == expected.sha256Hex)
+        #expect(vault.verification.merkleRootHex == expected.merkleRootHex)
+        #expect(vault.verification.memoryLocked)
+        #expect(vault.verification.readOnlyProtected)
 
-        // Attack simulation (T3b): overwrite the backing file on disk in-place with 0xAA.
-        // Unlike file-backed MAP_PRIVATE, anonymous private RAM MUST remain 100% immune.
+        // Attack simulation (T3b): overwrite backing file on disk in-place with 0xAA.
         let handle = try FileHandle(forUpdating: file)
         try handle.seek(toOffset: 0)
         try handle.write(contentsOf: Data(repeating: 0xAA, count: payloadSize))
@@ -57,97 +56,104 @@ final class SovereignWeightVaultTests: XCTestCase {
         try handle.close()
 
         let residentBytes = try vault.readBytes(at: 0, count: payloadSize)
-        XCTAssertEqual(residentBytes, original, "In-place disk overwrite must NOT affect anonymous weight vault")
+        #expect(residentBytes == original, "In-place disk overwrite must NOT affect anonymous weight vault")
 
-        // Release is idempotent and prevents any subsequent reads.
         vault.release()
-        XCTAssertTrue(vault.isReleased)
-        XCTAssertThrowsError(try vault.readBytes(at: 0, count: 16)) { error in
-            XCTAssertEqual(error as? SovereignWeightVaultError, .vaultReleased)
+        #expect(vault.isReleased)
+        #expect(throws: SovereignWeightVaultError.vaultReleased) {
+            try vault.readBytes(at: 0, count: 16)
         }
     }
 
-    func testWeightVaultRejectsTamperedFileAndMidLoadTOCTOUMutation() throws {
+    /// CVE-2012-2459 regression test (P2-3): `[a, b, c]` and `[a, b, c, c]` MUST
+    /// produce strictly different Merkle roots (no odd-node duplication).
+    @Test func merkleRootPreventsOddNodeSecondPreimageCollision() throws {
+        let chunkSize = 1024
+        let a = Data(repeating: 0x11, count: chunkSize)
+        let b = Data(repeating: 0x22, count: chunkSize)
+        let c = Data(repeating: 0x33, count: chunkSize)
+
+        let threeChunks = a + b + c
+        let fourChunksDuplicatedTail = a + b + c + c
+
+        let root3 = try SovereignWeightVault.referenceDigests(for: threeChunks, chunkSizeBytes: chunkSize).merkleRootHex
+        let root4 = try SovereignWeightVault.referenceDigests(for: fourChunksDuplicatedTail, chunkSizeBytes: chunkSize).merkleRootHex
+        #expect(root3 != root4)
+    }
+
+    @Test func weightVaultRejectsTamperedFileAndMidLoadTOCTOUMutation() throws {
         let chunkSize = 32 * 1024
         let original = Data((0..<(96 * 1024)).map { UInt8($0 & 0xFF) })
         let expected = try SovereignWeightVault.referenceDigests(for: original, chunkSizeBytes: chunkSize)
 
-        // Mutate a single byte in the middle chunk on disk before load.
         var tampered = original
         tampered[40_000] ^= 0x01
         let (dir, file) = try makeTempWeightFile(bytes: tampered)
         defer { try? FileManager.default.removeItem(at: dir) }
 
-        XCTAssertThrowsError(try SovereignWeightVault.loadVerified(
-            from: file,
-            expectedPin: .sha256(expected.sha256Hex),
-            requireMemoryLock: false
-        )) { error in
-            guard case .digestMismatch(let kind, _, _) = error as? SovereignWeightVaultError else {
-                XCTFail("Expected sha256 digestMismatch, got \(error)")
+        do {
+            _ = try SovereignWeightVault.loadVerified(
+                from: file,
+                expectedPin: .sha256(expected.sha256Hex),
+                requireMemoryLock: false
+            )
+            Issue.record("Expected sha256 digestMismatch")
+        } catch let error as SovereignWeightVaultError {
+            guard case .digestMismatch(let kind, _, _) = error else {
+                Issue.record("Unexpected error: \(error)")
                 return
             }
-            XCTAssertEqual(kind, "sha256")
+            #expect(kind == "sha256")
         }
 
-        XCTAssertThrowsError(try SovereignWeightVault.loadVerified(
-            from: file,
-            expectedPin: .merkleRoot(expected.merkleRootHex, chunkSizeBytes: chunkSize),
-            requireMemoryLock: false
-        )) { error in
-            guard case .digestMismatch(let kind, _, _) = error as? SovereignWeightVaultError else {
-                XCTFail("Expected merkle_root digestMismatch, got \(error)")
+        do {
+            _ = try SovereignWeightVault.loadVerified(
+                from: file,
+                expectedPin: .merkleRoot(expected.merkleRootHex, chunkSizeBytes: chunkSize),
+                requireMemoryLock: false
+            )
+            Issue.record("Expected merkle_root digestMismatch")
+        } catch let error as SovereignWeightVaultError {
+            guard case .digestMismatch(let kind, _, _) = error else {
+                Issue.record("Unexpected error: \(error)")
                 return
             }
-            XCTAssertEqual(kind, "merkle_root")
+            #expect(kind == "merkle_root")
         }
     }
 
-    func testWeightLoadingPolicyForbidsFileBackedMMapAndLazyPreadInSovereignMode() {
-        XCTAssertNoThrow(try SovereignWeightVault.validateLoadingPolicy(
-            usesFileBackedMMap: false,
-            usesLazyPread: false,
-            sovereignMode: true
-        ))
-        XCTAssertThrowsError(try SovereignWeightVault.validateLoadingPolicy(
-            usesFileBackedMMap: true,
-            usesLazyPread: false,
-            sovereignMode: true
-        )) { error in
-            XCTAssertEqual(error as? SovereignWeightVaultError, .fileBackedMMapForbidden)
+    @Test func weightLoadingPolicyForbidsFileBackedMMapAndLazyPreadInSovereignMode() throws {
+        try SovereignWeightVault.validateLoadingPolicy(
+            usesFileBackedMMap: false, usesLazyPread: false, sovereignMode: true)
+        #expect(throws: SovereignWeightVaultError.fileBackedMMapForbidden) {
+            try SovereignWeightVault.validateLoadingPolicy(
+                usesFileBackedMMap: true, usesLazyPread: false, sovereignMode: true)
         }
-        XCTAssertThrowsError(try SovereignWeightVault.validateLoadingPolicy(
-            usesFileBackedMMap: false,
-            usesLazyPread: true,
-            sovereignMode: true
-        )) { error in
-            XCTAssertEqual(error as? SovereignWeightVaultError, .lazyPreadForbidden)
+        #expect(throws: SovereignWeightVaultError.lazyPreadForbidden) {
+            try SovereignWeightVault.validateLoadingPolicy(
+                usesFileBackedMMap: false, usesLazyPread: true, sovereignMode: true)
         }
-
         // Non-sovereign mode stays backward-compatible.
-        XCTAssertNoThrow(try SovereignWeightVault.validateLoadingPolicy(
-            usesFileBackedMMap: true,
-            usesLazyPread: true,
-            sovereignMode: false
-        ))
+        try SovereignWeightVault.validateLoadingPolicy(
+            usesFileBackedMMap: true, usesLazyPread: true, sovereignMode: false)
     }
 
-    func testMemoryLockFailureFailsClosedWhenRequired() throws {
+    @Test func memoryLockFailureFailsClosedWhenRequired() throws {
         let data = Data(repeating: 0x42, count: 16_384)
         let (dir, file) = try makeTempWeightFile(bytes: data)
         defer { try? FileManager.default.removeItem(at: dir) }
 
         let expected = try SovereignWeightVault.referenceDigests(for: data)
-        XCTAssertThrowsError(try SovereignWeightVault.loadVerified(
-            from: file,
-            expectedPin: .sha256(expected.sha256Hex),
-            requireMemoryLock: true,
-            memoryLock: { _, _ in
-                errno = ENOMEM
-                return -1
-            }
-        )) { error in
-            XCTAssertEqual(error as? SovereignWeightVaultError, .memoryLockFailed(errno: ENOMEM))
+        #expect(throws: SovereignWeightVaultError.memoryLockFailed(errno: ENOMEM)) {
+            try SovereignWeightVault.loadVerified(
+                from: file,
+                expectedPin: .sha256(expected.sha256Hex),
+                requireMemoryLock: true,
+                memoryLock: { _, _ in
+                    errno = ENOMEM
+                    return -1
+                }
+            )
         }
     }
 }

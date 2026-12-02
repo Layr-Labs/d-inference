@@ -238,6 +238,7 @@ public enum ProviderProtocolCodec {
             try fields.append(("busy_since_ms", encodeValue(busy.sinceMs)))
             try appendIfPresent(busy.addon, key: "busy_addon", to: &fields)
         }
+        try appendIfPresent(register.sovereignPosture, key: "sovereign_posture", to: &fields)
 
         return makeObject(fields)
     }

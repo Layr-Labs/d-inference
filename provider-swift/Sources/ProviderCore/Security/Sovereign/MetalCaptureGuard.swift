@@ -61,6 +61,15 @@ public enum MetalCaptureGuard: Sendable {
         "validation",
     ]
 
+    /// Pure class-name check verifying authentic unwrapped Apple Silicon `AGX*`
+    /// hardware driver class (no capture/debug/tools/wrapper subclasses).
+    public static func isAuthenticNativeAGXClassName(_ deviceClassName: String) -> Bool {
+        let trimmed = deviceClassName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lowered = trimmed.lowercased()
+        guard trimmed.hasPrefix("AGX") else { return false }
+        return !forbiddenClassSubstrings.contains(where: { lowered.contains($0) })
+    }
+
     /// Pure fail-closed evaluator for unit testing and live verification.
     public static func evaluate(
         deviceName: String,

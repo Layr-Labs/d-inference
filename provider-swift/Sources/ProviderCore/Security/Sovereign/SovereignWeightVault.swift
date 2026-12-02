@@ -165,41 +165,63 @@ public final class SovereignWeightVault: @unchecked Sendable {
     }
 
     /// Computes the deterministic domain-separated binary SHA-256 Merkle root
-    /// over ordered raw 32-byte chunk SHA-256 digests.
+    /// over ordered raw 32-byte chunk SHA-256 digests, binding both leaf count
+    /// and total byte count to prevent CVE-2012-2459 odd-node second-preimage
+    /// collisions (never duplicating trailing odd nodes).
     ///
-    /// Leaf nodes:     `SHA256(0x00 || chunkDigest)`
-    /// Internal nodes: `SHA256(0x01 || left || right)` (odd trailing node duplicated)
-    public static func merkleRoot(fromChunkDigests chunkDigests: [Data]) -> Data {
-        guard !chunkDigests.isEmpty else {
-            return Data(SHA256.hash(data: Data()))
-        }
-        var level: [Data] = chunkDigests.map { digest in
-            var hasher = SHA256()
-            hasher.update(data: Data([0x00]))
-            hasher.update(data: digest)
-            return Data(hasher.finalize())
-        }
-        while level.count > 1 {
-            var nextLevel: [Data] = []
-            nextLevel.reserveCapacity((level.count + 1) / 2)
-            var idx = 0
-            while idx < level.count {
-                let left = level[idx]
-                let right = (idx + 1 < level.count) ? level[idx + 1] : left
+    /// - Leaf nodes:     `SHA256(0x00 || chunkDigest)`
+    /// - Internal nodes: `SHA256(0x01 || left || right)`; an unpaired trailing
+    ///   odd node is promoted directly to the next level without duplication.
+    /// - Final root:     `SHA256(0x02 || be64(leafCount) || be64(totalByteCount) || treeRoot)`
+    public static func merkleRoot(
+        fromChunkDigests chunkDigests: [Data],
+        totalByteCount: UInt64
+    ) -> Data {
+        let treeRoot: Data
+        if chunkDigests.isEmpty {
+            treeRoot = Data(SHA256.hash(data: Data()))
+        } else {
+            var level: [Data] = chunkDigests.map { digest in
                 var hasher = SHA256()
-                hasher.update(data: Data([0x01]))
-                hasher.update(data: left)
-                hasher.update(data: right)
-                nextLevel.append(Data(hasher.finalize()))
-                idx += 2
+                hasher.update(data: Data([0x00]))
+                hasher.update(data: digest)
+                return Data(hasher.finalize())
             }
-            level = nextLevel
+            while level.count > 1 {
+                var nextLevel: [Data] = []
+                nextLevel.reserveCapacity((level.count + 1) / 2)
+                var idx = 0
+                while idx < level.count {
+                    if idx + 1 < level.count {
+                        var hasher = SHA256()
+                        hasher.update(data: Data([0x01]))
+                        hasher.update(data: level[idx])
+                        hasher.update(data: level[idx + 1])
+                        nextLevel.append(Data(hasher.finalize()))
+                    } else {
+                        // Promote odd trailing node unpaired (eliminates CVE-2012-2459).
+                        nextLevel.append(level[idx])
+                    }
+                    idx += 2
+                }
+                level = nextLevel
+            }
+            treeRoot = level[0]
         }
-        return level[0]
+
+        var finalHasher = SHA256()
+        finalHasher.update(data: Data([0x02]))
+        var leafCountBE = UInt64(chunkDigests.count).bigEndian
+        var byteCountBE = totalByteCount.bigEndian
+        withUnsafeBytes(of: &leafCountBE) { finalHasher.update(bufferPointer: $0) }
+        withUnsafeBytes(of: &byteCountBE) { finalHasher.update(bufferPointer: $0) }
+        finalHasher.update(data: treeRoot)
+        return Data(finalHasher.finalize())
     }
 
-    /// Pure reference helper computing both whole-file SHA-256 and chunked Merkle
-    /// root hex digests for `data` (used by manifest tools and unit tests).
+    /// Pure reference helper computing both whole-file SHA-256 and leaf-count-
+    /// bound chunked Merkle root hex digests for `data` (used by manifest tools
+    /// and unit tests).
     public static func referenceDigests(
         for data: Data,
         chunkSizeBytes: Int = defaultChunkSizeBytes
@@ -212,11 +234,14 @@ public final class SovereignWeightVault: @unchecked Sendable {
         var offset = 0
         while offset < data.count {
             let end = min(offset + chunkSizeBytes, data.count)
-            let slice = data[offset..<end]
-            chunkDigests.append(Data(SHA256.hash(data: slice)))
+            let startIdx = data.index(data.startIndex, offsetBy: offset)
+            let endIdx = data.index(data.startIndex, offsetBy: end)
+            chunkDigests.append(Data(SHA256.hash(data: data[startIdx..<endIdx])))
             offset = end
         }
-        let merkleHex = Self.hexString(merkleRoot(fromChunkDigests: chunkDigests))
+        let merkleHex = Self.hexString(
+            merkleRoot(fromChunkDigests: chunkDigests, totalByteCount: UInt64(data.count))
+        )
         return (wholeHex, merkleHex)
     }
 
@@ -354,7 +379,9 @@ public final class SovereignWeightVault: @unchecked Sendable {
             wholeHasher.update(bufferPointer: slice)
         }
         let wholeHex = Self.hexString(Data(wholeHasher.finalize()))
-        let merkleHex = Self.hexString(merkleRoot(fromChunkDigests: chunkDigests))
+        let merkleHex = Self.hexString(
+            merkleRoot(fromChunkDigests: chunkDigests, totalByteCount: UInt64(fileSize))
+        )
 
         // Verify against coordinator-pinned digest(s) BEFORE sealing or exposing bytes.
         switch expectedPin {

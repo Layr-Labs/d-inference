@@ -10,7 +10,6 @@ import ProviderCore
 let processStartupHardening = ProcessStartupHardening.applyAtLaunch()
 ProcessStartupHardening.reportIfRequested()
 StartupHardeningGate.enforce(Array(CommandLine.arguments.dropFirst()), outcome: processStartupHardening)
-_ = ProcessStartupHardening.installCrashSignalSuppression()
 // A release build that ignores the SSD prefix-cache test settings refuses a start that sets them
 // (`PrefixCacheTestEnvironmentGate`), rather than serving without them.
 PrefixCacheTestEnvironmentGate.enforce(Array(CommandLine.arguments.dropFirst()))
@@ -44,6 +43,9 @@ if AppAttestQualificationCommand.requestsAppKitHost(rawArgs) {
 }
 if rawArgs.first == AppAttestQualificationCommand.argument {
     await AppAttestQualificationCommand.runIfRequested(rawArgs)
+}
+if rawArgs.first == SovereignSelfTest.argument {
+    SovereignSelfTest.runIfRequested(rawArgs)
 }
 
 // Before parsing (including help/version/errors) and before the AppKit serve

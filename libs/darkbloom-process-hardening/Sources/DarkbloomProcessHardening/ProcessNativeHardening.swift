@@ -1,6 +1,8 @@
 import Darwin
 import Foundation
 
+// `<sys/ptrace.h>` is omitted from the Darwin Swift module umbrella header,
+// matching `AntiDebug.swift`'s raw syscall declaration.
 @_silgen_name("ptrace")
 private func darkbloom_ptrace_raw(
     _ request: CInt,
@@ -10,20 +12,37 @@ private func darkbloom_ptrace_raw(
 ) -> CInt
 
 /// Async-signal-safe crash handler installed for `SIGABRT`, `SIGSEGV`, `SIGBUS`,
-/// `SIGILL`, `SIGTRAP`, and `SIGFPE`. Terminating immediately via `_exit(128 + sig)`
-/// prevents macOS `ReportCrash` from writing `.ips` register crash reports to
-/// `~/Library/Logs/DiagnosticReports/` (empirically verified to suppress `.ips`
-/// register dumps even under forced `kill -ABRT` with `RLIMIT_CORE=0`).
+/// `SIGILL`, `SIGTRAP`, and `SIGFPE` in Sovereign Serving Mode.
 ///
-/// MUST remain 100% async-signal-safe: no Swift allocations, no locks, no ObjC,
-/// no stdio buffering — only the POSIX `_exit(2)` syscall.
+/// Terminating immediately via `_exit(128 + sig)` on a dedicated `sigaltstack`
+/// (`SA_ONSTACK`) prevents macOS `ReportCrash` from writing `.ips` register
+/// crash reports (including on stack-overflow `SIGSEGV`).
+///
+/// Note: kernel Mach exceptions such as `EXC_GUARD` / `EXC_RESOURCE` are
+/// handled at the Mach exception-port layer (`InheritedExceptionPorts`), not
+/// via POSIX signals.
+///
+/// MUST remain 100% async-signal-safe: only POSIX `_exit(2)`.
 private func sovereignCrashSignalExitHandler(_ signalNumber: Int32) {
     Darwin._exit(128 + signalNumber)
 }
 
-/// Low-level Darwin process hardening shared by every shipped executable
-/// (`darkbloom`, `darkbloom-cluster-worker`, `darkbloom-enclave`, etc.).
+/// Low-level Darwin process hardening applied ONLY when Sovereign Serving Mode
+/// activates (keeping non-sovereign crash diagnostics, `FatalCrashReport`,
+/// `darkbloom report`, lldb/Instruments, and cluster supervisor `.uncaughtSignal`
+/// semantics 100% intact).
 public enum ProcessNativeHardening {
+    /// Result of calling `ptrace(PT_DENY_ATTACH, 0, nil, 0)`.
+    public struct DenyAttachResult: Equatable, Sendable {
+        public let succeeded: Bool
+        public let errnoValue: Int32
+
+        public init(succeeded: Bool, errnoValue: Int32) {
+            self.succeeded = succeeded
+            self.errnoValue = errnoValue
+        }
+    }
+
     /// Signals whose default macOS disposition triggers `ReportCrash` `.ips`
     /// register dumps.
     public static let suppressedCrashSignals: [Int32] = [
@@ -35,17 +54,21 @@ public enum ProcessNativeHardening {
         SIGFPE,
     ]
 
-    /// Applies `ptrace(PT_DENY_ATTACH, 0, nil, 0)`.
-    /// Returns `true` when the kernel accepted `PT_DENY_ATTACH`, or when it
-    /// returned `EPERM` because `PT_DENY_ATTACH` was already applied and no
-    /// debugger is currently attached (`P_TRACED == 0`).
+    private static let altStackLock = NSLock()
+    /// Process-lifetime alternate signal stack for `SA_ONSTACK` handlers.
+    nonisolated(unsafe) private static var altStackMemory: UnsafeMutableRawPointer?
+
+    /// Applies `ptrace(PT_DENY_ATTACH, 0, nil, 0)` and reports the real syscall
+    /// outcome and `errno` (never masking failures as success).
     @discardableResult
-    public static func applyDenyDebuggerAttachment() -> Bool {
+    public static func applyDenyDebuggerAttachment() -> DenyAttachResult {
         let ptDenyAttach: CInt = 31
-        if darkbloom_ptrace_raw(ptDenyAttach, 0, nil, 0) == 0 {
-            return true
+        errno = 0
+        let rc = darkbloom_ptrace_raw(ptDenyAttach, 0, nil, 0)
+        if rc == 0 {
+            return DenyAttachResult(succeeded: true, errnoValue: 0)
         }
-        return !isDebuggerAttached()
+        return DenyAttachResult(succeeded: false, errnoValue: errno)
     }
 
     /// Queries the kernel for `P_TRACED` on this process via `sysctl`.
@@ -66,23 +89,46 @@ public enum ProcessNativeHardening {
         return setrlimit(RLIMIT_CORE, &zero) == 0
     }
 
-    /// Installs async-signal-safe `sigaction` handlers calling `_exit(128 + sig)`
-    /// for every signal in `suppressedCrashSignals` (`SIGABRT`, `SIGSEGV`,
-    /// `SIGBUS`, `SIGILL`, `SIGTRAP`, `SIGFPE`).
-    ///
-    /// Returns `true` iff every `sigaction` registration succeeded.
+    /// Installs a dedicated `sigaltstack` (`max(SIGSTKSZ, 65536)` bytes) on the
+    /// calling thread so `SA_ONSTACK` crash handlers can execute even after a
+    /// stack-overflow `SIGSEGV`. Idempotent.
     @discardableResult
-    public static func installCrashSignalSuppression() -> Bool {
+    public static func installAlternateSignalStack() -> Bool {
+        altStackLock.lock()
+        defer { altStackLock.unlock() }
+        let stackSize = max(Int(SIGSTKSZ), 65_536)
+        let buffer: UnsafeMutableRawPointer
+        if let existing = altStackMemory {
+            buffer = existing
+        } else {
+            buffer = UnsafeMutableRawPointer.allocate(byteCount: stackSize, alignment: 16)
+            altStackMemory = buffer
+        }
+        var stack = stack_t()
+        stack.ss_sp = buffer
+        stack.ss_size = stackSize
+        stack.ss_flags = 0
+        return sigaltstack(&stack, nil) == 0
+    }
+
+    /// Installs `SA_ONSTACK` async-signal-safe `sigaction` handlers calling
+    /// `_exit(128 + sig)` for every signal in `suppressedCrashSignals`
+    /// (`SIGABRT`, `SIGSEGV`, `SIGBUS`, `SIGILL`, `SIGTRAP`, `SIGFPE`).
+    ///
+    /// Returns `(allSignalsInstalled, altStackInstalled)`.
+    @discardableResult
+    public static func installCrashSignalSuppression() -> (signalsInstalled: Bool, altStackInstalled: Bool) {
+        let altStackOK = installAlternateSignalStack()
         var allInstalled = true
         for sig in suppressedCrashSignals {
             var action = sigaction()
             action.__sigaction_u.__sa_handler = sovereignCrashSignalExitHandler
             sigfillset(&action.sa_mask)
-            action.sa_flags = 0
+            action.sa_flags = altStackOK ? SA_ONSTACK : 0
             if sigaction(sig, &action, nil) != 0 {
                 allInstalled = false
             }
         }
-        return allInstalled
+        return (allInstalled, altStackOK)
     }
 }

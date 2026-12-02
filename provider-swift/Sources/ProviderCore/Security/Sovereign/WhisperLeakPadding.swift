@@ -1,14 +1,23 @@
 import Dispatch
 import Foundation
 
-/// Configuration for Whisper Leak traffic-analysis mitigation (fixed-bucket
-/// ciphertext padding + default 25 ms tick coalescing).
+/// Wire framing mode for Whisper Leak traffic-analysis mitigation.
 ///
-/// Fixed-bucket padding (256 B) alone does not stop Whisper Leak, which infers
-/// topic from both per-chunk size AND inter-token timing. In Sovereign Serving
-/// Mode, 25 ms tick coalescing is enabled by default alongside 256 B padding
-/// (zero throughput loss, <= 25 ms TTFT/token jitter). Non-sovereign serving
-/// uses `.disabled` and leaves SSE framing 100% untouched.
+/// - `sseTransparent`: **Default for OpenRouter & all unupgraded SSE/OpenAI clients.**
+///   Pads every SSE event (`data: {...}\n\n`) to a multiple of `bucketSizeBytes`
+///   (256 B) using standard WHATWG Server-Sent Events comment lines (`: ...\n`)
+///   and emits 256 B `: ...\n\n` cover-traffic heartbeats on empty 25 ms ticks.
+///   Every spec-compliant OpenRouter/OpenAI/EventSource parser ignores `:` comment
+///   lines automatically, keeping JSON chunks 100% valid with zero client changes.
+/// - `binaryEnvelopeV1`: Compact binary `WL\x01` envelope framing, used ONLY
+///   when the consumer explicitly negotiates capability `whisper_leak_v1`.
+public enum WhisperLeakFramingMode: String, Codable, Sendable, Equatable {
+    case sseTransparent = "sse_transparent"
+    case binaryEnvelopeV1 = "whisper_leak_v1"
+}
+
+/// Configuration for Whisper Leak traffic-analysis mitigation (fixed-bucket
+/// ciphertext padding + default 25 ms tick coalescing + cover-traffic heartbeats).
 public struct WhisperLeakConfig: Codable, Sendable, Equatable {
     public static let defaultBucketSizeBytes = 256
     public static let defaultTickIntervalMilliseconds = 25
@@ -19,26 +28,44 @@ public struct WhisperLeakConfig: Codable, Sendable, Equatable {
     public let bucketSizeBytes: Int
     public let tickCoalescingEnabled: Bool
     public let tickIntervalMilliseconds: Int
+    public let coverTrafficEnabled: Bool
+    public let framingMode: WhisperLeakFramingMode
 
     public init(
         enabled: Bool,
         bucketSizeBytes: Int = defaultBucketSizeBytes,
         tickCoalescingEnabled: Bool = true,
-        tickIntervalMilliseconds: Int = defaultTickIntervalMilliseconds
+        tickIntervalMilliseconds: Int = defaultTickIntervalMilliseconds,
+        coverTrafficEnabled: Bool = true,
+        framingMode: WhisperLeakFramingMode = .sseTransparent
     ) {
         self.enabled = enabled
         self.bucketSizeBytes = bucketSizeBytes
         self.tickCoalescingEnabled = tickCoalescingEnabled
         self.tickIntervalMilliseconds = tickIntervalMilliseconds
+        self.coverTrafficEnabled = coverTrafficEnabled
+        self.framingMode = framingMode
     }
 
-    /// Default Sovereign Serving Mode profile: 256 B fixed-bucket padding +
-    /// 25 ms tick coalescing enabled by default.
+    /// Default Sovereign Serving Mode profile: OpenRouter-safe SSE-transparent
+    /// 256 B fixed-bucket padding + 25 ms tick coalescing + cover-traffic heartbeats.
     public static let sovereignDefault = WhisperLeakConfig(
         enabled: true,
         bucketSizeBytes: defaultBucketSizeBytes,
         tickCoalescingEnabled: true,
-        tickIntervalMilliseconds: defaultTickIntervalMilliseconds
+        tickIntervalMilliseconds: defaultTickIntervalMilliseconds,
+        coverTrafficEnabled: true,
+        framingMode: .sseTransparent
+    )
+
+    /// Negotiated binary `whisper_leak_v1` profile (only when client advertises capability).
+    public static let binaryNegotiatedV1 = WhisperLeakConfig(
+        enabled: true,
+        bucketSizeBytes: defaultBucketSizeBytes,
+        tickCoalescingEnabled: true,
+        tickIntervalMilliseconds: defaultTickIntervalMilliseconds,
+        coverTrafficEnabled: true,
+        framingMode: .binaryEnvelopeV1
     )
 
     /// Disabled profile for non-sovereign serving (0 B overhead, 0 ms delay).
@@ -46,7 +73,9 @@ public struct WhisperLeakConfig: Codable, Sendable, Equatable {
         enabled: false,
         bucketSizeBytes: defaultBucketSizeBytes,
         tickCoalescingEnabled: false,
-        tickIntervalMilliseconds: 0
+        tickIntervalMilliseconds: 0,
+        coverTrafficEnabled: false,
+        framingMode: .sseTransparent
     )
 
     enum CodingKeys: String, CodingKey {
@@ -54,6 +83,8 @@ public struct WhisperLeakConfig: Codable, Sendable, Equatable {
         case bucketSizeBytes = "bucket_size_bytes"
         case tickCoalescingEnabled = "tick_coalescing_enabled"
         case tickIntervalMilliseconds = "tick_interval_ms"
+        case coverTrafficEnabled = "cover_traffic_enabled"
+        case framingMode = "framing_mode"
     }
 }
 
@@ -97,21 +128,12 @@ public enum WhisperLeakPaddingError: Error, Equatable, Sendable, LocalizedError,
     public var errorDescription: String? { description }
 }
 
-/// Lossless fixed-bucket envelope padder for blind-stream SSE frames.
-///
-/// Wire layout inside the encrypted plaintext:
-///   [0..1]  Magic: "WL" (0x57, 0x4C)
-///   [2]     Version: 0x01
-///   [3]     Flags: 0x00 (single frame) | 0x01 (coalesced batch)
-///   [4..7]  Payload byte length (big-endian UInt32)
-///   [8..8+N-1] Payload bytes
-///   [8+N..aligned-1] Zero padding to next multiple of `bucketSizeBytes`
-///
-/// For coalesced batches (`flags == 0x01`), the payload is:
-///   [0..3]  Frame count (big-endian UInt32)
-///   Repeated `frameCount` times:
-///     [0..3] Frame length (big-endian UInt32)
-///     [4..]  Exact raw SSE frame bytes
+/// Lossless fixed-bucket padder supporting BOTH:
+/// 1. **SSE-transparent padding** (`padSSETransparent` / `sseCoverTrafficHeartbeat`) —
+///    uses WHATWG SSE comment lines (`: <spaces>\n\n`) so unupgraded OpenRouter /
+///    OpenAI / EventSource clients parse every `data: {...}` frame losslessly!
+/// 2. **Binary `WL\x01` envelope padding** (`pad` / `unpad` / `padBatch` / `unpadBatch`) —
+///    for negotiated `whisper_leak_v1` blind streams.
 public enum WhisperLeakPadder: Sendable {
     public static let headerSize = 8
     private static let magic0: UInt8 = 0x57 // 'W'
@@ -119,6 +141,7 @@ public enum WhisperLeakPadder: Sendable {
     private static let version1: UInt8 = 0x01
     private static let flagSingleFrame: UInt8 = 0x00
     private static let flagCoalescedBatch: UInt8 = 0x01
+    private static let flagCoverHeartbeat: UInt8 = 0x02
 
     /// Validates that `bucketSizeBytes` is within bounds and a power of two.
     public static func validateBucketSize(_ bucketSizeBytes: Int) throws {
@@ -130,6 +153,84 @@ public enum WhisperLeakPadder: Sendable {
         }
     }
 
+    // MARK: - OpenRouter-Safe SSE-Transparent Padding
+
+    /// Pads one or more concatenated SSE frames (each ending in `\n\n`, e.g.
+    /// `data: {...}\n\n`) to an exact positive multiple of `bucketSizeBytes`
+    /// by appending a standard WHATWG SSE comment event (`:<spaces>\n\n`).
+    ///
+    /// Any standard SSE parser ignores lines starting with `:` and recovers the
+    /// exact original `data:` events bit-for-bit without needing any custom unpadder.
+    public static func padSSETransparent(
+        _ frames: [Data],
+        bucketSizeBytes: Int = WhisperLeakConfig.defaultBucketSizeBytes
+    ) throws -> Data {
+        try validateBucketSize(bucketSizeBytes)
+        let rawCount = frames.reduce(0) { $0 + $1.count }
+        var combined = Data(capacity: rawCount + bucketSizeBytes)
+        for frame in frames {
+            combined.append(frame)
+        }
+        // If empty, emit a pure SSE comment heartbeat of exactly `bucketSizeBytes`.
+        if combined.isEmpty {
+            return try sseCoverTrafficHeartbeat(bucketSizeBytes: bucketSizeBytes)
+        }
+        // If already an exact multiple of bucketSizeBytes, return untouched.
+        let remainder = combined.count % bucketSizeBytes
+        if remainder == 0 {
+            return combined
+        }
+        // Append a valid SSE comment event `:<spaces>\n\n` (minimum 3 bytes: `:`, `\n`, `\n`).
+        var padNeeded = bucketSizeBytes - remainder
+        if padNeeded < 3 {
+            padNeeded += bucketSizeBytes
+        }
+        combined.append(UInt8(ascii: ":"))
+        let spaceCount = padNeeded - 3
+        if spaceCount > 0 {
+            combined.append(contentsOf: repeatElement(UInt8(ascii: " "), count: spaceCount))
+        }
+        combined.append(UInt8(ascii: "\n"))
+        combined.append(UInt8(ascii: "\n"))
+        return combined
+    }
+
+    /// Emits a fixed-size (`bucketSizeBytes`) WHATWG SSE comment heartbeat
+    /// (`:<spaces>\n\n`) for constant-cadence cover traffic while a stream is open.
+    public static func sseCoverTrafficHeartbeat(
+        bucketSizeBytes: Int = WhisperLeakConfig.defaultBucketSizeBytes
+    ) throws -> Data {
+        try validateBucketSize(bucketSizeBytes)
+        var out = Data(capacity: bucketSizeBytes)
+        out.append(UInt8(ascii: ":"))
+        let spaces = bucketSizeBytes - 3
+        if spaces > 0 {
+            out.append(contentsOf: repeatElement(UInt8(ascii: " "), count: spaces))
+        }
+        out.append(UInt8(ascii: "\n"))
+        out.append(UInt8(ascii: "\n"))
+        return out
+    }
+
+    /// Extracts all non-comment SSE `data:` payload lines from an SSE byte stream
+    /// (standard WHATWG SSE event-stream parsing, ignoring `:` comment lines).
+    public static func extractSSEDataLines(from stream: Data) -> [String] {
+        let text = String(decoding: stream, as: UTF8.self)
+        var results: [String] = []
+        for rawLine in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = rawLine.hasSuffix("\r") ? String(rawLine.dropLast()) : String(rawLine)
+            if line.isEmpty || line.hasPrefix(":") { continue }
+            if line.hasPrefix("data: ") {
+                results.append(String(line.dropFirst(6)))
+            } else if line.hasPrefix("data:") {
+                results.append(String(line.dropFirst(5)))
+            }
+        }
+        return results
+    }
+
+    // MARK: - Negotiated Binary `whisper_leak_v1` Envelope Padding
+
     /// Computes the aligned padded byte count for a given payload length.
     public static func alignedSize(forPayloadLength payloadLength: Int, bucketSizeBytes: Int) throws -> Int {
         try validateBucketSize(bucketSizeBytes)
@@ -138,8 +239,7 @@ public enum WhisperLeakPadder: Sendable {
         return remainder == 0 ? unaligned : unaligned + (bucketSizeBytes - remainder)
     }
 
-    /// Pads a single raw frame (e.g. an OpenRouter SSE `data: {...}\n\n` chunk)
-    /// into a fixed-bucket-aligned envelope.
+    /// Pads a single raw frame into a binary `WL\x01` fixed-bucket envelope.
     public static func pad(
         _ frame: Data,
         bucketSizeBytes: Int = WhisperLeakConfig.defaultBucketSizeBytes
@@ -147,7 +247,7 @@ public enum WhisperLeakPadder: Sendable {
         try encodeEnvelope(payload: frame, flags: flagSingleFrame, bucketSizeBytes: bucketSizeBytes)
     }
 
-    /// Unpads a single-frame padded envelope back to the exact original bytes.
+    /// Unpads a single-frame binary `WL\x01` envelope back to the exact original bytes.
     public static func unpad(
         _ padded: Data,
         bucketSizeBytes: Int = WhisperLeakConfig.defaultBucketSizeBytes
@@ -159,8 +259,7 @@ public enum WhisperLeakPadder: Sendable {
         return payload
     }
 
-    /// Pads a coalesced batch of one or more SSE frames into a single
-    /// fixed-bucket-aligned envelope.
+    /// Pads a coalesced batch of frames into a single binary `WL\x01` envelope.
     public static func padBatch(
         _ frames: [Data],
         bucketSizeBytes: Int = WhisperLeakConfig.defaultBucketSizeBytes
@@ -181,8 +280,14 @@ public enum WhisperLeakPadder: Sendable {
         return try encodeEnvelope(payload: body, flags: flagCoalescedBatch, bucketSizeBytes: bucketSizeBytes)
     }
 
-    /// Unpads a coalesced batch envelope into the exact ordered sequence of
-    /// original SSE frames.
+    /// Emits a binary `WL\x01` fixed-size cover-traffic heartbeat (0 frames).
+    public static func binaryCoverTrafficHeartbeat(
+        bucketSizeBytes: Int = WhisperLeakConfig.defaultBucketSizeBytes
+    ) throws -> Data {
+        try encodeEnvelope(payload: Data(), flags: flagCoverHeartbeat, bucketSizeBytes: bucketSizeBytes)
+    }
+
+    /// Unpads a coalesced batch binary `WL\x01` envelope.
     public static func unpadBatch(
         _ padded: Data,
         bucketSizeBytes: Int = WhisperLeakConfig.defaultBucketSizeBytes
@@ -194,8 +299,8 @@ public enum WhisperLeakPadder: Sendable {
         return try decodeBatchPayload(payload)
     }
 
-    /// Unpads either a single-frame envelope or a coalesced batch envelope into
-    /// the ordered list of original raw SSE frames.
+    /// Unpads a single-frame, coalesced batch, or cover-traffic heartbeat binary
+    /// `WL\x01` envelope into its ordered list of raw frames (empty for heartbeat).
     public static func unpadFrames(
         _ padded: Data,
         bucketSizeBytes: Int = WhisperLeakConfig.defaultBucketSizeBytes
@@ -206,6 +311,9 @@ public enum WhisperLeakPadder: Sendable {
             return [payload]
         case flagCoalescedBatch:
             return try decodeBatchPayload(payload)
+        case flagCoverHeartbeat:
+            guard payload.isEmpty else { throw WhisperLeakPaddingError.malformedBatchPayload }
+            return []
         default:
             throw WhisperLeakPaddingError.invalidFlags(flags)
         }
@@ -258,7 +366,7 @@ public enum WhisperLeakPadder: Sendable {
             throw WhisperLeakPaddingError.unsupportedVersion(bytes[2])
         }
         let flags = bytes[3]
-        guard flags == flagSingleFrame || flags == flagCoalescedBatch else {
+        guard flags == flagSingleFrame || flags == flagCoalescedBatch || flags == flagCoverHeartbeat else {
             throw WhisperLeakPaddingError.invalidFlags(flags)
         }
         let payloadLength = Int(readBigEndianUInt32(bytes, offset: 4))
@@ -319,29 +427,26 @@ public enum WhisperLeakPadder: Sendable {
     }
 }
 
-/// 25 ms tick-coalescing + fixed-bucket framing helper for sovereign blind streams.
+/// Race-free 25 ms tick-coalescing + fixed-bucket framing scheduler for
+/// sovereign blind streams.
 ///
-/// Frames enqueued within one tick interval are coalesced into a single
-/// 256 B-aligned padded batch envelope and delivered to `onEmit` at the tick
-/// boundary (or synchronously on `flush()` before `inference_complete`).
-/// When `config.enabled == false`, frames are passed straight through unpadded
-/// and immediately (100% backward-compatible with non-sovereign serving).
+/// Concurrency invariant: ALL mutable state (`pending`, `timer`, `stopped`) AND
+/// every `onEmit` invocation execute strictly serialized on `queue`. Therefore
+/// a periodic 25 ms timer `tick()` can NEVER race or reorder chunks against a
+/// caller's `flush()` barrier before `inference_complete`.
+///
+/// When `config.coverTrafficEnabled == true`, empty ticks emit fixed-size
+/// (256 B) padded cover-traffic heartbeats while the stream is open so emission
+/// cadence reveals zero inter-token timing.
 public final class WhisperLeakTickCoalescer: @unchecked Sendable {
     public let config: WhisperLeakConfig
-    private let lock = NSLock()
     private let queue: DispatchQueue
     private let onEmit: @Sendable (Data) -> Void
+    // Accessed ONLY on `queue`.
     private var pending: [Data] = []
     private var timer: DispatchSourceTimer?
     private var stopped = false
 
-    /// - Parameters:
-    ///   - config: Whisper Leak framing configuration (defaults to `.sovereignDefault`).
-    ///   - autoScheduleTimer: When `true`, starts a periodic `DispatchSourceTimer`
-    ///     at `config.tickIntervalMilliseconds` when coalescing is enabled. Set
-    ///     `false` in deterministic unit tests that drive `tick()` explicitly.
-    ///   - onEmit: Sink receiving each wire-ready frame (padded when enabled,
-    ///     raw original frame when disabled).
     public init(
         config: WhisperLeakConfig = .sovereignDefault,
         autoScheduleTimer: Bool = true,
@@ -361,7 +466,8 @@ public final class WhisperLeakTickCoalescer: @unchecked Sendable {
                 leeway: .milliseconds(1)
             )
             source.setEventHandler { [weak self] in
-                _ = try? self?.tick()
+                guard let self else { return }
+                _ = try? self.drainAndEmitOnQueue(emitCoverTrafficIfEmpty: self.config.coverTrafficEnabled)
             }
             self.timer = source
             source.resume()
@@ -369,66 +475,104 @@ public final class WhisperLeakTickCoalescer: @unchecked Sendable {
     }
 
     deinit {
-        stop()
+        // Cancel timer without deadlocking if deallocated on `queue`.
+        timer?.cancel()
+        timer = nil
     }
 
     /// Number of raw frames currently buffered awaiting the next tick or flush.
     public var pendingFrameCount: Int {
-        lock.withLock { pending.count }
+        queue.sync { pending.count }
     }
 
     /// Enqueues a single raw SSE frame.
-    /// - When `config.enabled == false`: emits `frame` immediately, unmodified.
-    /// - When `config.tickCoalescingEnabled == false`: pads and emits immediately.
-    /// - When `config.tickCoalescingEnabled == true`: buffers until next tick or `flush()`.
+    /// - When `config.enabled == false`: emits `frame` immediately on `queue` unmodified.
+    /// - When `config.tickCoalescingEnabled == false`: pads and emits on `queue`.
+    /// - When `config.tickCoalescingEnabled == true`: buffers on `queue` until next tick or `flush()`.
     public func enqueue(_ frame: Data) throws {
         if !config.enabled {
-            onEmit(frame)
+            queue.sync {
+                guard !stopped else { return }
+                onEmit(frame)
+            }
             return
         }
         if !config.tickCoalescingEnabled || config.tickIntervalMilliseconds <= 0 {
-            let padded = try WhisperLeakPadder.pad(frame, bucketSizeBytes: config.bucketSizeBytes)
-            onEmit(padded)
+            let encoded = try encodeBatch([frame])
+            queue.sync {
+                guard !stopped else { return }
+                onEmit(encoded)
+            }
             return
         }
-        lock.withLock {
-            guard !stopped else { return }
-            pending.append(frame)
+        queue.async { [self] in
+            guard !self.stopped else { return }
+            self.pending.append(frame)
         }
     }
 
-    /// Drains all buffered frames from the current tick window into one
-    /// fixed-bucket padded batch envelope and delivers it to `onEmit`.
-    /// Returns `true` if a padded envelope was emitted, `false` if empty.
+    /// Drains all buffered frames on `queue` into one fixed-bucket padded frame
+    /// and delivers it to `onEmit` strictly inside `queue`. When `pending` is
+    /// empty and `config.coverTrafficEnabled == true`, emits a 256 B padded
+    /// cover-traffic heartbeat while the stream is open.
     @discardableResult
     public func tick() throws -> Bool {
-        let batch: [Data] = lock.withLock {
-            guard !pending.isEmpty else { return [] }
-            let drained = pending
-            pending.removeAll(keepingCapacity: true)
-            return drained
+        try queue.sync {
+            try drainAndEmitOnQueue(emitCoverTrafficIfEmpty: config.coverTrafficEnabled)
         }
-        guard !batch.isEmpty else { return false }
-        let envelope = try WhisperLeakPadder.padBatch(batch, bucketSizeBytes: config.bucketSizeBytes)
-        onEmit(envelope)
+    }
+
+    /// Synchronous FIFO barrier draining every frame enqueued prior to this call
+    /// inside `queue` (never emits an extra empty cover heartbeat at stream end).
+    /// Call before emitting `inference_complete` so terminal frames never overtake chunks.
+    @discardableResult
+    public func flush() throws -> Bool {
+        try queue.sync {
+            try drainAndEmitOnQueue(emitCoverTrafficIfEmpty: false)
+        }
+    }
+
+    /// Stops the periodic timer and drops all buffered unsent state atomically on `queue`.
+    public func stop() {
+        queue.sync {
+            stopped = true
+            pending.removeAll(keepingCapacity: false)
+            timer?.cancel()
+            timer = nil
+        }
+    }
+
+    // MUST run on `queue`.
+    private func drainAndEmitOnQueue(emitCoverTrafficIfEmpty: Bool) throws -> Bool {
+        guard !stopped else { return false }
+        if pending.isEmpty {
+            guard emitCoverTrafficIfEmpty, config.enabled else { return false }
+            let heartbeat = try encodeCoverHeartbeat()
+            onEmit(heartbeat)
+            return true
+        }
+        let batch = pending
+        pending.removeAll(keepingCapacity: true)
+        let encoded = try encodeBatch(batch)
+        onEmit(encoded)
         return true
     }
 
-    /// Synchronously flushes any buffered frames (call as a barrier before
-    /// emitting `inference_complete` so no terminal frame overtakes a chunk).
-    @discardableResult
-    public func flush() throws -> Bool {
-        try tick()
+    private func encodeBatch(_ frames: [Data]) throws -> Data {
+        switch config.framingMode {
+        case .sseTransparent:
+            return try WhisperLeakPadder.padSSETransparent(frames, bucketSizeBytes: config.bucketSizeBytes)
+        case .binaryEnvelopeV1:
+            return try WhisperLeakPadder.padBatch(frames, bucketSizeBytes: config.bucketSizeBytes)
+        }
     }
 
-    /// Stops the periodic timer and drops any unsent state.
-    public func stop() {
-        let activeTimer: DispatchSourceTimer? = lock.withLock {
-            stopped = true
-            let current = timer
-            timer = nil
-            return current
+    private func encodeCoverHeartbeat() throws -> Data {
+        switch config.framingMode {
+        case .sseTransparent:
+            return try WhisperLeakPadder.sseCoverTrafficHeartbeat(bucketSizeBytes: config.bucketSizeBytes)
+        case .binaryEnvelopeV1:
+            return try WhisperLeakPadder.binaryCoverTrafficHeartbeat(bucketSizeBytes: config.bucketSizeBytes)
         }
-        activeTimer?.cancel()
     }
 }

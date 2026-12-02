@@ -100,10 +100,11 @@ public enum SovereignGPUBufferScrubber: Sendable {
 
 /// A parked (encrypted-at-rest-in-RAM) idle KV cache block.
 ///
-/// The encryption key is NEVER stored inside `ParkedKVBlock`: it is held by the
-/// TDX coordinator (or an ephemeral per-session lease) and supplied only on
-/// authenticated follow-up resume. Dropping the key in TDX cryptographically
-/// erases the parked KV block immediately.
+/// Key custody: the encryption key is NEVER stored inside `ParkedKVBlock`.
+/// In zero-setup consumer `darkbloom-mac-sovereign`, it is an ephemeral
+/// per-session 256-bit key held in the provider process's active session table
+/// (or supplied by the coordinator on follow-up when configured), providing
+/// temporal containment and instant crypto-erasure on eviction or session end.
 public struct ParkedKVBlock: Sendable, Equatable {
     public let slotID: String
     public let sessionID: String
@@ -247,7 +248,9 @@ public enum SovereignIdleKVParker: Sendable {
             DispatchQueue.concurrentPerform(iterations: chunkCount) { chunkIndex in
                 let start = chunkIndex * chunkSizeBytes
                 let end = min(start + chunkSizeBytes, totalLength)
-                let slice = snapshot[start..<end]
+                let sliceStart = snapshot.index(snapshot.startIndex, offsetBy: start)
+                let sliceEnd = snapshot.index(snapshot.startIndex, offsetBy: end)
+                let slice = snapshot[sliceStart..<sliceEnd]
                 do {
                     let nonce = try deriveChunkNonce(baseNonce: baseNonce, chunkIndex: chunkIndex)
                     let aad = chunkAAD(
@@ -366,7 +369,12 @@ public enum SovereignIdleKVParker: Sendable {
             }
         }
 
-        let decryptedChunks = try store.finish()
+        var decryptedChunks = try store.finish()
+        defer {
+            for idx in decryptedChunks.indices {
+                wipeData(&decryptedChunks[idx])
+            }
+        }
         var assembled = Data(capacity: parked.plaintextByteCount)
         for chunk in decryptedChunks {
             assembled.append(chunk)

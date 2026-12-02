@@ -389,6 +389,24 @@ func buildDoctorChecks(
     ))
     checks.append(StartupHardeningGate.doctorCheck(startupHardening))
 
+    let sovereignPreflight = SovereignActivation.evaluatePreflight(
+        probes: .live(bootSecurity: bootSecurity)
+    )
+    if sovereignPreflight.active {
+        checks.append(.init(
+            name: "sovereign serving",
+            status: .pass,
+            detail: "\(sovereignPreflight.tier) ready (\(sovereignPreflight.postureVector.siliconGeneration), \(sovereignPreflight.postureVector.metalDeviceClass))"
+        ))
+    } else {
+        let guidance = sovereignPreflight.remediationLines.joined(separator: " ")
+        checks.append(.init(
+            name: "sovereign serving",
+            status: .info,
+            detail: "standard tier — \(guidance)"
+        ))
+    }
+
     if let binaryHash = selfBinaryHash() {
         checks.append(.init(
             name: "binary hash",

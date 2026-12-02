@@ -190,6 +190,58 @@ enum CoordinatorServerPin {
         }
     }
 
+    /// Synchronous pure trust verification helper used inside the TLS handshake
+    /// and unit tests: returns `(accepted: true, differences: [])` iff BOTH the
+    /// host AND an issuing CA SPKI in the system-evaluated chain match `pin`.
+    static func verifyTrustSync(
+        url: URL,
+        presented: [Data],
+        pin: Pin,
+        at date: Date? = nil
+    ) -> (accepted: Bool, differences: [Difference]) {
+        let found = differences(url: url, presented: presented, pin: pin, at: date)
+        return (found.isEmpty, found)
+    }
+
+    /// Synchronous handshake-level TLS options for Sovereign Serving Mode.
+    ///
+    /// Pins BOTH the coordinator host AND the issuing CA SPKI inside
+    /// `sec_protocol_options_set_verify_block` BEFORE the TLS handshake finishes
+    /// (`.ready`). On ANY mismatch — including a local Root CA added to the
+    /// System Keychain — the handshake fails closed and ZERO application bytes
+    /// (`register`, identity, attestation, public keys) ever leave the Mac.
+    static func sovereignTLSOptions(
+        for url: URL,
+        environment: BuildEnvironment = .current,
+        onPinMismatch: (@Sendable ([Difference]) -> Void)? = nil
+    ) -> NWProtocolTLS.Options {
+        let expected = pin(for: environment)
+        let host = normalizedHost(url)
+        let options = NWProtocolTLS.Options()
+        sec_protocol_options_set_verify_block(options.securityProtocolOptions, { _, secTrust, complete in
+            let trust = sec_trust_copy_ref(secTrust).takeRetainedValue()
+            var found: [Difference] = host == expected.host ? [] : [.host]
+            var systemAccepted = false
+            var chainDER: [Data] = []
+            if SecTrustEvaluateWithError(trust, nil),
+               let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate]
+            {
+                systemAccepted = true
+                chainDER = chain.map { SecCertificateCopyData($0) as Data }
+            }
+            if !systemAccepted || !carriesPinnedKey(chainDER, pin: expected) {
+                found.append(.certificateKey)
+            }
+            if found.isEmpty {
+                complete(true)
+            } else {
+                onPinMismatch?(found)
+                complete(false)
+            }
+        }, queue)
+        return options
+    }
+
     /// Compares a ready `wss://` or `https://` coordinator connection with the
     /// build's pin off the connection's path, and logs what differs. When
     /// `failClosed` is true (Sovereign Serving Mode), any pin mismatch invokes

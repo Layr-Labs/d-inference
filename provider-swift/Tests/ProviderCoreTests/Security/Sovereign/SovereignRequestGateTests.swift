@@ -4,10 +4,11 @@ import CryptoKit
 import Crypto
 #endif
 import Foundation
-import XCTest
+import Testing
 @testable import ProviderCore
 
-final class SovereignRequestGateTests: XCTestCase {
+@Suite("ZTEP v0 Sovereign Request Gate & Live Inbound Wiring")
+struct SovereignRequestGateTests {
     private func makeSignedRequest(
         id: String,
         plaintext: Data,
@@ -61,32 +62,30 @@ final class SovereignRequestGateTests: XCTestCase {
         return (request, sender.publicKeyBytes, ciphertext)
     }
 
-    func testGateInitializationFailsClosedWithoutRequiredSignatureOrSealedCacheOnly() {
+    @Test func gateInitializationFailsClosedWithoutRequiredSignatureOrSealedCacheOnly() {
         let key = Curve25519.Signing.PrivateKey()
 
-        XCTAssertThrowsError(try SovereignRequestGate(
-            verifier: CoordinatorRequestVerifier(keys: [key.publicKey], requireSignature: false),
-            sealedCacheMetadataMode: .only
-        )) { error in
-            XCTAssertEqual(error as? SovereignRequestGateError, .signatureEnforcementDisabled)
+        #expect(throws: SovereignRequestGateError.signatureEnforcementDisabled) {
+            try SovereignRequestGate(
+                verifier: CoordinatorRequestVerifier(keys: [key.publicKey], requireSignature: false),
+                sealedCacheMetadataMode: .only
+            )
         }
-
-        XCTAssertThrowsError(try SovereignRequestGate(
-            verifier: CoordinatorRequestVerifier(keys: [], requireSignature: true),
-            sealedCacheMetadataMode: .only
-        )) { error in
-            XCTAssertEqual(error as? SovereignRequestGateError, .signatureEnforcementDisabled)
+        #expect(throws: SovereignRequestGateError.signatureEnforcementDisabled) {
+            try SovereignRequestGate(
+                verifier: CoordinatorRequestVerifier(keys: [], requireSignature: true),
+                sealedCacheMetadataMode: .only
+            )
         }
-
-        XCTAssertThrowsError(try SovereignRequestGate(
-            verifier: CoordinatorRequestVerifier(keys: [key.publicKey], requireSignature: true),
-            sealedCacheMetadataMode: .off
-        )) { error in
-            XCTAssertEqual(error as? SovereignRequestGateError, .sealedCacheMetadataNotOnly(.off))
+        #expect(throws: SovereignRequestGateError.sealedCacheMetadataNotOnly(.off)) {
+            try SovereignRequestGate(
+                verifier: CoordinatorRequestVerifier(keys: [key.publicKey], requireSignature: true),
+                sealedCacheMetadataMode: .off
+            )
         }
     }
 
-    func testValidSignedRequestVerifiesJWSStrictlyBeforeX25519ECDH() throws {
+    @Test func validSignedRequestVerifiesJWSStrictlyBeforeX25519ECDHAndBlocksReplay() throws {
         let providerKeyPair = NodeKeyPair.generate()
         let coordinatorKey = Curve25519.Signing.PrivateKey()
         let verifier = CoordinatorRequestVerifier(keys: [coordinatorKey.publicKey], requireSignature: true)
@@ -124,9 +123,9 @@ final class SovereignRequestGateTests: XCTestCase {
             }
         )
 
-        XCTAssertEqual(decrypted, expectedPlaintext)
-        XCTAssertEqual(ecdhCalls, 1)
-        XCTAssertEqual(phases, [
+        #expect(decrypted == expectedPlaintext)
+        #expect(ecdhCalls == 1)
+        #expect(phases == [
             .policyCheckStarted,
             .jwsVerifyStarted,
             .jwsVerifySucceeded,
@@ -134,29 +133,29 @@ final class SovereignRequestGateTests: XCTestCase {
             .ecdhDecryptSucceeded,
         ])
 
-        // Replaying the exact same signed request MUST fail BEFORE touching ECDH again.
+        // Replaying the same signed request MUST fail BEFORE touching ECDH again.
         var replayPhases: [SovereignRequestGatePhase] = []
-        XCTAssertThrowsError(try gate.verifyAndDecrypt(
-            request,
-            senderPublicKey: senderPubKey,
-            ciphertext: ciphertext,
-            using: providerKeyPair,
-            now: now,
-            served: &served,
-            onPhase: { replayPhases.append($0) },
-            ecdhDecrypt: { _, _ in
-                ecdhCalls += 1
-                XCTFail("ECDH must NEVER run on a replayed request")
-                return Data()
-            }
-        )) { error in
-            XCTAssertEqual(error as? SovereignRequestGateError, .signatureRefused(.alreadyServed))
+        #expect(throws: SovereignRequestGateError.signatureRefused(.alreadyServed)) {
+            try gate.verifyAndDecrypt(
+                request,
+                senderPublicKey: senderPubKey,
+                ciphertext: ciphertext,
+                using: providerKeyPair,
+                now: now,
+                served: &served,
+                onPhase: { replayPhases.append($0) },
+                ecdhDecrypt: { _, _ in
+                    ecdhCalls += 1
+                    Issue.record("ECDH must NEVER run on a replayed request")
+                    return Data()
+                }
+            )
         }
-        XCTAssertEqual(ecdhCalls, 1)
-        XCTAssertFalse(replayPhases.contains(.ecdhDecryptStarted))
+        #expect(ecdhCalls == 1)
+        #expect(!replayPhases.contains(.ecdhDecryptStarted))
     }
 
-    func testUnsignedForgedStaleAndCleartextScopeRequestsNeverTouchECDH() throws {
+    @Test func unsignedForgedStaleAndCleartextScopeRequestsNeverTouchECDH() throws {
         let providerKeyPair = NodeKeyPair.generate()
         let coordinatorKey = Curve25519.Signing.PrivateKey()
         let attackerKey = Curve25519.Signing.PrivateKey()
@@ -169,113 +168,126 @@ final class SovereignRequestGateTests: XCTestCase {
         var ecdhCalls = 0
         let forbiddenECDH: (SovereignVerifiedRequest, NodeKeyPair) throws -> Data = { _, _ in
             ecdhCalls += 1
-            XCTFail("X25519 ECDH must NEVER execute on rejected frames")
+            Issue.record("X25519 ECDH must NEVER execute on rejected frames")
             return Data()
         }
 
-        // 1. Unsigned request (chosen-input GoFetch / prefix-cache oracle)
+        // 1. Unsigned request
         let unsigned = try makeSignedRequest(
-            id: "req-unsigned",
-            plaintext: body,
-            providerKeyPair: providerKeyPair,
-            coordinatorSigningKey: coordinatorKey,
-            attachSignature: false
-        )
-        XCTAssertThrowsError(try gate.verifyAndDecrypt(
-            unsigned.request,
-            senderPublicKey: unsigned.senderPubKey,
-            ciphertext: unsigned.ciphertext,
-            using: providerKeyPair,
-            now: now,
-            served: &served,
-            ecdhDecrypt: forbiddenECDH
-        )) { error in
-            XCTAssertEqual(error as? SovereignRequestGateError, .signatureRefused(.unsigned))
+            id: "req-unsigned", plaintext: body, providerKeyPair: providerKeyPair,
+            coordinatorSigningKey: coordinatorKey, attachSignature: false)
+        #expect(throws: SovereignRequestGateError.signatureRefused(.unsigned)) {
+            try gate.verifyAndDecrypt(
+                unsigned.request, senderPublicKey: unsigned.senderPubKey, ciphertext: unsigned.ciphertext,
+                using: providerKeyPair, now: now, served: &served, ecdhDecrypt: forbiddenECDH)
         }
 
         // 2. Wrong signing key
         let wrongKey = try makeSignedRequest(
-            id: "req-wrong-key",
-            plaintext: body,
-            providerKeyPair: providerKeyPair,
-            coordinatorSigningKey: attackerKey,
-            issuedAt: now
-        )
-        XCTAssertThrowsError(try gate.verifyAndDecrypt(
-            wrongKey.request,
-            senderPublicKey: wrongKey.senderPubKey,
-            ciphertext: wrongKey.ciphertext,
-            using: providerKeyPair,
-            now: now,
-            served: &served,
-            ecdhDecrypt: forbiddenECDH
-        )) { error in
-            XCTAssertEqual(error as? SovereignRequestGateError, .signatureRefused(.unknownKey))
+            id: "req-wrong-key", plaintext: body, providerKeyPair: providerKeyPair,
+            coordinatorSigningKey: attackerKey, issuedAt: now)
+        #expect(throws: SovereignRequestGateError.signatureRefused(.unknownKey)) {
+            try gate.verifyAndDecrypt(
+                wrongKey.request, senderPublicKey: wrongKey.senderPubKey, ciphertext: wrongKey.ciphertext,
+                using: providerKeyPair, now: now, served: &served, ecdhDecrypt: forbiddenECDH)
         }
 
-        // 3. Stale timestamp (> 300s old)
+        // 3. Stale timestamp
         let stale = try makeSignedRequest(
-            id: "req-stale",
-            plaintext: body,
-            providerKeyPair: providerKeyPair,
-            coordinatorSigningKey: coordinatorKey,
-            issuedAt: now.addingTimeInterval(-600)
-        )
-        XCTAssertThrowsError(try gate.verifyAndDecrypt(
-            stale.request,
-            senderPublicKey: stale.senderPubKey,
-            ciphertext: stale.ciphertext,
-            using: providerKeyPair,
-            now: now,
-            served: &served,
-            ecdhDecrypt: forbiddenECDH
-        )) { error in
-            XCTAssertEqual(error as? SovereignRequestGateError, .signatureRefused(.stale))
+            id: "req-stale", plaintext: body, providerKeyPair: providerKeyPair,
+            coordinatorSigningKey: coordinatorKey, issuedAt: now.addingTimeInterval(-600))
+        #expect(throws: SovereignRequestGateError.signatureRefused(.stale)) {
+            try gate.verifyAndDecrypt(
+                stale.request, senderPublicKey: stale.senderPubKey, ciphertext: stale.ciphertext,
+                using: providerKeyPair, now: now, served: &served, ecdhDecrypt: forbiddenECDH)
         }
 
-        // 4. Outer-frame cleartext cache_scope (violates SealedCacheMetadata = "only")
+        // 4. Outer-frame cleartext cache_scope
         let leakyScope = try makeSignedRequest(
-            id: "req-cleartext-scope",
-            plaintext: body,
-            providerKeyPair: providerKeyPair,
-            coordinatorSigningKey: coordinatorKey,
-            cacheScope: "victim-tenant-scope",
-            issuedAt: now
-        )
-        XCTAssertThrowsError(try gate.verifyAndDecrypt(
-            leakyScope.request,
-            senderPublicKey: leakyScope.senderPubKey,
-            ciphertext: leakyScope.ciphertext,
-            using: providerKeyPair,
-            now: now,
-            served: &served,
-            ecdhDecrypt: forbiddenECDH
-        )) { error in
-            XCTAssertEqual(error as? SovereignRequestGateError, .cleartextCacheScopeForbidden)
+            id: "req-cleartext-scope", plaintext: body, providerKeyPair: providerKeyPair,
+            coordinatorSigningKey: coordinatorKey, cacheScope: "victim-tenant-scope", issuedAt: now)
+        #expect(throws: SovereignRequestGateError.cleartextCacheScopeForbidden) {
+            try gate.verifyAndDecrypt(
+                leakyScope.request, senderPublicKey: leakyScope.senderPubKey, ciphertext: leakyScope.ciphertext,
+                using: providerKeyPair, now: now, served: &served, ecdhDecrypt: forbiddenECDH)
         }
 
-        // 5. Tampered ciphertext (chosen-ciphertext oracle against X25519)
+        // 5. Tampered ciphertext
         let valid = try makeSignedRequest(
-            id: "req-tampered",
-            plaintext: body,
-            providerKeyPair: providerKeyPair,
-            coordinatorSigningKey: coordinatorKey,
-            issuedAt: now
-        )
+            id: "req-tampered", plaintext: body, providerKeyPair: providerKeyPair,
+            coordinatorSigningKey: coordinatorKey, issuedAt: now)
         var mutatedCiphertext = valid.ciphertext
         mutatedCiphertext[mutatedCiphertext.count - 1] ^= 0xFF
-        XCTAssertThrowsError(try gate.verifyAndDecrypt(
-            valid.request,
-            senderPublicKey: valid.senderPubKey,
-            ciphertext: mutatedCiphertext,
-            using: providerKeyPair,
-            now: now,
-            served: &served,
-            ecdhDecrypt: forbiddenECDH
-        )) { error in
-            XCTAssertEqual(error as? SovereignRequestGateError, .signatureRefused(.badSignature))
+        #expect(throws: SovereignRequestGateError.signatureRefused(.badSignature)) {
+            try gate.verifyAndDecrypt(
+                valid.request, senderPublicKey: valid.senderPubKey, ciphertext: mutatedCiphertext,
+                using: providerKeyPair, now: now, served: &served, ecdhDecrypt: forbiddenECDH)
         }
 
-        XCTAssertEqual(ecdhCalls, 0, "Zero X25519 private-key operations may run on any invalid request")
+        #expect(ecdhCalls == 0)
+    }
+
+    /// Live `CoordinatorClient.handleIncomingFrame` regression test (P0-2):
+    /// In sovereign mode, unsigned frames AND signed frames carrying cleartext
+    /// `cache_scope` are rejected on the receive path and NEVER yield an
+    /// `.inferenceRequest` event to `ProviderLoop` (0 ECDH calls).
+    @Test func coordinatorClientInboundRejectsUnsignedAndCleartextScopeFramesInSovereignMode() async throws {
+        let providerKeyPair = NodeKeyPair.generate()
+        let coordinatorKey = Curve25519.Signing.PrivateKey()
+        let verifier = CoordinatorRequestVerifier(keys: [coordinatorKey.publicKey], requireSignature: true)
+        let hardware = HardwareInfo(
+            machineModel: "Mac17,7", chipName: "Apple M5 Max", chipFamily: .m5, chipTier: .max,
+            memoryGb: 128, memoryAvailableGb: 124,
+            cpuCores: CpuCores(total: 18, performance: 12, efficiency: 6),
+            gpuCores: 40, memoryBandwidthGbs: 614
+        )
+        let config = CoordinatorClientConfig(
+            url: "",
+            hardware: hardware,
+            models: [],
+            backendName: "mlx-swift",
+            publicKey: providerKeyPair.publicKeyBase64,
+            requestVerifier: verifier,
+            sovereignMode: true
+        )
+        let client = CoordinatorClient(
+            config: config,
+            stats: AtomicProviderStats(),
+            state: ProviderState(),
+            liveAPNsToken: { nil }
+        )
+        let (stream, continuation) = AsyncStream<CoordinatorEvent>.makeStream()
+        await client.installEventContinuationForTesting(continuation)
+
+        let body = Data(#"{"messages":[{"role":"user","content":"hello"}]}"#.utf8)
+        let unsigned = try makeSignedRequest(
+            id: "live-unsigned", plaintext: body, providerKeyPair: providerKeyPair,
+            coordinatorSigningKey: coordinatorKey, attachSignature: false)
+        let cleartextScope = try makeSignedRequest(
+            id: "live-cleartext-scope", plaintext: body, providerKeyPair: providerKeyPair,
+            coordinatorSigningKey: coordinatorKey, cacheScope: "leaked-scope")
+        let valid = try makeSignedRequest(
+            id: "live-valid", plaintext: body, providerKeyPair: providerKeyPair,
+            coordinatorSigningKey: coordinatorKey, cacheScope: nil)
+
+        for req in [unsigned.request, cleartextScope.request, valid.request] {
+            let wire = try ProviderProtocolCodec.encodeCoordinatorMessage(.inferenceRequest(req))
+            await client.handleIncomingFrame(wire, receivedAt: .now)
+        }
+        continuation.finish()
+
+        var yieldedIDs: [String] = []
+        for await event in stream {
+            if case .inferenceRequest(let id, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) = event {
+                yieldedIDs.append(id)
+            }
+        }
+        #expect(yieldedIDs == ["live-valid"])
+    }
+}
+
+private extension CoordinatorClient {
+    func installEventContinuationForTesting(_ continuation: AsyncStream<CoordinatorEvent>.Continuation) {
+        self.eventContinuation = continuation
     }
 }

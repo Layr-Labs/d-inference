@@ -9,7 +9,7 @@ import Foundation
 // MARK: - Apple Silicon Generation Floor (M3+ + FEAT_DIT)
 
 /// Apple Silicon generation classification used for ZTEP v0 Sovereign Serving
-/// Mode admission.
+/// Mode (`darkbloom-mac-sovereign`) admission.
 ///
 /// M1 and M2 are strictly excluded from Sovereign Serving Mode due to:
 /// - **LeftoverLocals (CVE-2023-4969):** unpatched GPU threadgroup memory leak
@@ -57,6 +57,24 @@ public struct SiliconGenerationAssessment: Sendable, Equatable {
     public let mieHardwareSupported: Bool
     public let isSovereignEligible: Bool
     public let refusalReason: String?
+
+    public init(
+        hardwareModel: String,
+        cpuBrandString: String,
+        generation: AppleSiliconGeneration,
+        featDITSupported: Bool,
+        mieHardwareSupported: Bool,
+        isSovereignEligible: Bool,
+        refusalReason: String?
+    ) {
+        self.hardwareModel = hardwareModel
+        self.cpuBrandString = cpuBrandString
+        self.generation = generation
+        self.featDITSupported = featDITSupported
+        self.mieHardwareSupported = mieHardwareSupported
+        self.isSovereignEligible = isSovereignEligible
+        self.refusalReason = refusalReason
+    }
 }
 
 /// Evaluates the Apple Silicon generation floor (`M3+` AND `hw.optional.arm.FEAT_DIT == 1`)
@@ -108,8 +126,8 @@ public enum AppleSiliconFloorEvaluator: Sendable {
     /// `hw.optional.arm.FEAT_DIT`, and `hw.optional.arm.FEAT_MTE4`.
     ///
     /// When both `brandString` and `hardwareModel` resolve to known generations,
-    /// takes the conservative minimum so a spoofed or mismatched identifier can
-    /// never elevate an M1/M2 machine above the M3+ floor.
+    /// takes the conservative minimum so a mismatched identifier can never
+    /// elevate an M1/M2 machine above the M3+ floor.
     public static func evaluate(
         hardwareModel: String,
         cpuBrandString: String,
@@ -136,7 +154,7 @@ public enum AppleSiliconFloorEvaluator: Sendable {
                 featDITSupported: featDITSupported,
                 mieHardwareSupported: mieHardwareSupported,
                 isSovereignEligible: false,
-                refusalReason: "unrecognized Apple Silicon generation (hw.model='\(hardwareModel)', brand='\(cpuBrandString)'); fail-closed for sovereign tier"
+                refusalReason: "This Mac serves the standard tier. Sovereign needs Apple M3 or newer (unrecognized chip)."
             )
         }
 
@@ -148,7 +166,7 @@ public enum AppleSiliconFloorEvaluator: Sendable {
                 featDITSupported: featDITSupported,
                 mieHardwareSupported: mieHardwareSupported,
                 isSovereignEligible: false,
-                refusalReason: "\(resolved.wireName) is below the M3+ sovereign silicon floor (LeftoverLocals CVE-2023-4969 + GoFetch DMP)"
+                refusalReason: "This Mac serves the standard tier. Sovereign needs Apple M3 or newer (GPU LeftoverLocals and GoFetch fixes)."
             )
         }
 
@@ -160,7 +178,7 @@ public enum AppleSiliconFloorEvaluator: Sendable {
                 featDITSupported: false,
                 mieHardwareSupported: mieHardwareSupported,
                 isSovereignEligible: false,
-                refusalReason: "hw.optional.arm.FEAT_DIT is absent; GoFetch DMP mitigation unavailable"
+                refusalReason: "This Mac serves the standard tier. Sovereign requires ARM FEAT_DIT support for constant-time crypto."
             )
         }
 
@@ -199,9 +217,8 @@ public enum AppleSiliconFloorEvaluator: Sendable {
     }
 
     #if canImport(Darwin)
-    /// Reads `kern.osversion` locally (e.g. `"26A428"`). Note: on consumer Macs
-    /// this is explicitly classified as `tcbUpToDateSource = .providerAsserted`,
-    /// never hardware-attested by App Attest.
+    /// Reads `kern.osversion` locally (e.g. `"26A428"`). On consumer Macs this
+    /// is ALWAYS labeled `tcb_up_to_date_source = "provider_asserted"`.
     public static func localOSBuild() -> String? {
         readSysctlString("kern.osversion")
     }
@@ -209,9 +226,10 @@ public enum AppleSiliconFloorEvaluator: Sendable {
     private static func readSysctlString(_ key: String) -> String? {
         var size = 0
         guard sysctlbyname(key, nil, &size, nil, 0) == 0, size > 0 else { return nil }
-        var buf = [CChar](repeating: 0, count: size)
+        var buf = [UInt8](repeating: 0, count: size)
         guard sysctlbyname(key, &buf, &size, nil, 0) == 0 else { return nil }
-        return String(cString: buf)
+        let nulIndex = buf.firstIndex(of: 0) ?? buf.endIndex
+        return String(decoding: buf[..<nulIndex], as: UTF8.self)
     }
 
     private static func readSysctlInt32(_ key: String) -> Int32? {
@@ -249,7 +267,11 @@ public enum SovereignWeightLoadingMode: String, Codable, Sendable, Equatable {
 }
 
 /// Complete fail-closed policy snapshot evaluated before a provider may register
-/// or serve in ZTEP v0 Sovereign Serving Mode (`tier: sovereign`).
+/// or serve in ZTEP v0 Sovereign Serving Mode (`tier: darkbloom-mac-sovereign`).
+///
+/// **Zero fail-open defaults:** every field MUST be explicitly supplied by a
+/// live collector or explicit test fixture so an omitted field can never
+/// silently pass sovereign admission.
 public struct SovereignServingPolicy: Sendable, Equatable {
     public var startupHardening: ProcessStartupHardening.Outcome
     public var metalDevice: MetalCaptureGuard.VerifiedDevice?
@@ -276,23 +298,23 @@ public struct SovereignServingPolicy: Sendable, Equatable {
         startupHardening: ProcessStartupHardening.Outcome,
         metalDevice: MetalCaptureGuard.VerifiedDevice?,
         siliconAssessment: SiliconGenerationAssessment,
-        tlsServerPinMode: TLSServerPinMode = .failClosed,
-        requireCoordinatorSignature: Bool = true,
-        pinnedSigningKeyCount: Int = 1,
-        jwsVerifiedBeforeECDH: Bool = true,
-        ditGuardEnabled: Bool = true,
-        sealedCacheMetadataMode: SealedCacheMetadataMode = .only,
-        prefixCacheMode: SovereignPrefixCacheMode = .memoryOnly,
-        idleKVEncryptionEnabled: Bool = true,
-        gpuKVZeroOnRelease: Bool = true,
-        weightLoadingMode: SovereignWeightLoadingMode = .authenticatedAnonymousMemory,
-        fileBackedMMapForbidden: Bool = true,
-        whisperLeakConfig: WhisperLeakConfig = .sovereignDefault,
-        suppressCleartextUsage: Bool = true,
-        suppressLocalUsageHistory: Bool = true,
-        sipEnabled: Bool = true,
-        secureBootFull: Bool = true,
-        hardenedRuntimeEnabled: Bool = true
+        tlsServerPinMode: TLSServerPinMode,
+        requireCoordinatorSignature: Bool,
+        pinnedSigningKeyCount: Int,
+        jwsVerifiedBeforeECDH: Bool,
+        ditGuardEnabled: Bool,
+        sealedCacheMetadataMode: SealedCacheMetadataMode,
+        prefixCacheMode: SovereignPrefixCacheMode,
+        idleKVEncryptionEnabled: Bool,
+        gpuKVZeroOnRelease: Bool,
+        weightLoadingMode: SovereignWeightLoadingMode,
+        fileBackedMMapForbidden: Bool,
+        whisperLeakConfig: WhisperLeakConfig,
+        suppressCleartextUsage: Bool,
+        suppressLocalUsageHistory: Bool,
+        sipEnabled: Bool,
+        secureBootFull: Bool,
+        hardenedRuntimeEnabled: Bool
     ) {
         self.startupHardening = startupHardening
         self.metalDevice = metalDevice
@@ -346,6 +368,57 @@ public enum SovereignPolicyViolation: String, Codable, Sendable, Equatable, Hash
     case hardenedRuntimeNotEnabled = "hardened_runtime_not_enabled"
 }
 
+/// Maps `SovereignPolicyViolation` codes to concise, actionable operator
+/// remediation instructions (one line per check category, deduplicated).
+public enum SovereignRemediation: Sendable {
+    public static func line(for violation: SovereignPolicyViolation) -> String {
+        switch violation {
+        case .sipNotEnabled:
+            return "SIP is disabled: restart into Recovery → Terminal → `csrutil enable`."
+        case .secureBootNotFull:
+            return "Secure Boot is not Full Security: restart into Recovery → Startup Security Utility → Full Security."
+        case .siliconBelowM3Floor:
+            return "This Mac serves the standard tier. Sovereign needs Apple M3 or newer (GPU LeftoverLocals and GoFetch fixes)."
+        case .featDitUnsupported:
+            return "This Mac serves the standard tier. Sovereign requires ARM FEAT_DIT constant-time hardware support."
+        case .metalDeviceUnverifiedOrWrapped:
+            return "Metal capture or debug wrapper active: unset `METAL_CAPTURE_ENABLED`/`MTL_*`, quit Xcode GPU capture, then restart Darkbloom."
+        case .hardenedRuntimeNotEnabled:
+            return "Hardened Runtime or official signature missing: reinstall with the official Darkbloom installer."
+        case .tlsPinNotFailClosed:
+            return "A local TLS proxy or root CA is intercepting the coordinator connection. Remove it to enable Sovereign tier."
+        case .coordinatorSigningKeysEmpty, .coordinatorSignatureNotRequired, .jwsNotVerifiedBeforeEcdh:
+            return "Coordinator request signing is not configured for this environment; serving the standard tier."
+        case .inheritedExceptionPortsNotCleared, .environmentNotScrubbedPreMetal,
+             .ptDenyAttachNotActive, .rlimitCoreNotZero, .crashSignalsNotSuppressed:
+            return "Process startup hardening did not complete cleanly; restart Darkbloom or run `\(BuildEnvironment.current.cliName) doctor`."
+        case .ditGuardDisabled:
+            return "Constant-time DIT guard is disabled; serving the standard tier."
+        case .sealedCacheMetadataNotOnly, .prefixCacheNotMemoryOnly,
+             .idleKvEncryptionDisabled, .gpuKvZeroOnReleaseDisabled:
+            return "Memory-only sealed cache hygiene is inactive; serving the standard tier."
+        case .weightVaultNotAuthenticatedAnonymous, .fileBackedMmapNotForbidden:
+            return "Disable file-backed mmap weight offload (`DARKBLOOM_QWEN4_PLE_SSD_OFFLOAD`) to enable Sovereign tier."
+        case .whisperLeakPaddingDisabled, .whisperLeakTickCoalescingDisabled:
+            return "Whisper Leak traffic padding and 25 ms tick coalescing are inactive; serving the standard tier."
+        case .cleartextUsageNotSuppressed, .localUsageHistoryNotSuppressed:
+            return "Local/cleartext usage suppression is inactive; serving the standard tier."
+        }
+    }
+
+    public static func lines(for violations: [SovereignPolicyViolation]) -> [String] {
+        var seen = Set<String>()
+        var result: [String] = []
+        for violation in violations {
+            let text = line(for: violation)
+            if seen.insert(text).inserted {
+                result.append(text)
+            }
+        }
+        return result
+    }
+}
+
 public enum SovereignServingError: Error, Equatable, Sendable, LocalizedError, CustomStringConvertible {
     case policyViolations([SovereignPolicyViolation])
 
@@ -360,29 +433,31 @@ public enum SovereignServingError: Error, Equatable, Sendable, LocalizedError, C
     public var errorDescription: String? { description }
 }
 
-/// Central ZTEP v0 Sovereign Serving Mode runtime switch and fail-closed gate.
+/// Central ZTEP v0 Sovereign Serving Mode policy evaluator and dev-only escape hatch.
 ///
-/// Non-sovereign serving remains 100% backward-compatible when disabled.
-/// Sovereign Serving Mode is opted into via `DARKBLOOM_SOVEREIGN_SERVING_MODE=1`
-/// or explicit coordinator/runtime configuration.
+/// Zero-setup consumer model: Sovereign Serving Mode auto-activates on every
+/// compliant Apple M3+ Mac via `SovereignActivation.activateForServing()` with
+/// no environment variable or upfront setup required. Set
+/// `DARKBLOOM_DISABLE_SOVEREIGN=1` only as a local developer debugging escape hatch.
 public enum SovereignServingMode: Sendable {
-    public static let environmentKey = "DARKBLOOM_SOVEREIGN_SERVING_MODE"
+    public static let tierName = "darkbloom-mac-sovereign"
+    public static let standardTierName = "standard"
+    public static let disableEnvironmentKey = "DARKBLOOM_DISABLE_SOVEREIGN"
 
-    /// True when Sovereign Serving Mode is explicitly enabled in the process
-    /// environment (`DARKBLOOM_SOVEREIGN_SERVING_MODE=1` or `true`).
-    public static var isEnabled: Bool {
-        isEnabled(in: ProcessInfo.processInfo.environment)
-    }
-
-    public static func isEnabled(in environment: [String: String]) -> Bool {
-        guard let raw = environment[environmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else {
-            return false
-        }
+    /// True iff an operator/developer explicitly disabled Sovereign Serving Mode
+    /// via `DARKBLOOM_DISABLE_SOVEREIGN=1` (dev debugging escape hatch only).
+    public static func isDisabledByOperator(
+        in environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        guard let raw = environment[disableEnvironmentKey]?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        else { return false }
         return raw == "1" || raw == "true" || raw == "yes" || raw == "on"
     }
 
     /// Evaluates every ZTEP v0 predicate fail-closed and returns all violations
-    /// (empty array iff the provider is admissible for `tier: sovereign`).
+    /// (empty array iff the provider is admissible for `darkbloom-mac-sovereign`).
     public static func evaluateViolations(_ policy: SovereignServingPolicy) -> [SovereignPolicyViolation] {
         var violations: [SovereignPolicyViolation] = []
 
@@ -486,14 +561,19 @@ public enum SovereignServingMode: Sendable {
 // MARK: - Sovereign Cleartext Usage Suppression
 
 /// Sanitizes top-level cleartext `UsageInfo` on `inference_complete` when
-/// serving the sovereign tier (coordinators settle from `encrypted_usage`).
-/// Non-sovereign serving passes `usage` through untouched.
+/// serving the sovereign tier AND the coordinator settles from `encrypted_usage`.
+/// Non-sovereign serving (and coordinators not yet settling from `encrypted_usage`)
+/// always receive untouched billing usage.
 public enum SovereignUsageSanitizer: Sendable {
     public static func wireCleartextUsage(
         _ usage: UsageInfo,
-        sovereignTier: Bool
+        sovereignTier: Bool,
+        encryptedUsagePresent: Bool = true,
+        coordinatorSettlesFromEncryptedUsage: Bool = true
     ) -> UsageInfo {
-        guard sovereignTier else { return usage }
+        guard sovereignTier, encryptedUsagePresent, coordinatorSettlesFromEncryptedUsage else {
+            return usage
+        }
         return UsageInfo(
             promptTokens: 0,
             completionTokens: 0,

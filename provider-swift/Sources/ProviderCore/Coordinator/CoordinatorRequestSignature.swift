@@ -161,7 +161,7 @@ public struct CoordinatorRequestVerifier: Sendable {
             recipientPublicKey: recipientPublicKey,
             sealedBodyDigest: CoordinatorRequestSignature.sealedBodyDigest(
                 senderPublicKey: senderPublicKey, ciphertext: ciphertext))
-        guard withDataIndependentTiming({ key.isValidSignature(signature, for: statement) }) else { return .badSignature }
+        guard key.isValidSignature(signature, for: statement) else { return .badSignature }
         let issuedAt = Date(timeIntervalSince1970: TimeInterval(signed.issuedAtMs) / 1000)
         guard abs(issuedAt.timeIntervalSince(now)) <= freshness else { return .stale }
         guard served.admit(Data(SHA256.hash(data: statement)), until: issuedAt.addingTimeInterval(freshness), now: now)

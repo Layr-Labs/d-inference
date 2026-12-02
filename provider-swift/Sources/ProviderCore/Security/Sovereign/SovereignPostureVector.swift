@@ -5,25 +5,24 @@ import Crypto
 #endif
 import Foundation
 
-/// Provenance source of the reported OS build (`os_build` / `TCBUpToDate`).
+/// Provenance source of the locally reported OS build (`os_build` / `TCBUpToDate`)
+/// on consumer Apple Silicon Macs (`darkbloom-mac-sovereign`).
 ///
 /// **Honesty invariant:** Apple App Attest on macOS 27 hardware-attests SIP +
 /// Full Security (`mac_acl` `rsec=1`) and `Darkbloom.app` CDHash, **NOT** the
-/// macOS build number. On consumer Macs, reading `kern.osversion` locally MUST
-/// ALWAYS be labeled `"provider_asserted"`. Only Apple Managed Device
-/// Attestation (MDA, OID `.8.10.1`/`.8.10.2`/`.8.10.3`) attests OS, sepOS, and
-/// LLB versions from outside XNU (`"mda_attested"`).
+/// macOS build number. Locally reading `kern.osversion` on a consumer Mac MUST
+/// ALWAYS be labeled `"provider_asserted"` (or `"unknown"` if unread).
 public enum TCBUpToDateSource: String, Codable, Sendable, Equatable {
     case providerAsserted = "provider_asserted"
-    case mdaAttested = "mda_attested"
     case unknown
 }
 
 /// Wire-serializable ZTEP v0 Sovereign Serving Mode posture vector reported at
-/// registration and reflected in `darkbloom-platform`'s `aci/1` coordinator
-/// admission schema.
+/// registration and reflected in `darkbloom-platform`'s coordinator admission
+/// schema (`tier = "darkbloom-mac-sovereign"`).
 public struct SovereignPostureVector: Codable, Sendable, Equatable {
     public static let currentSchemaVersion = 1
+    public static let sovereignTierName = "darkbloom-mac-sovereign"
 
     public var schemaVersion: Int
     public var tier: String
@@ -47,14 +46,15 @@ public struct SovereignPostureVector: Codable, Sendable, Equatable {
     public var idleKvEncryptionEnabled: Bool
     public var gpuKvZeroOnRelease: Bool
 
-    // Authenticated non-mmap weight vault
+    // Authenticated weight policy
     public var weightVaultVerifiedAnonymous: Bool
     public var fileBackedMmapForbidden: Bool
     public var modelWeightsProvenance: String
 
     // Whisper Leak framing & usage suppression
+    public var whisperLeakPaddingEnabled: Bool
     public var whisperLeakPaddingBucketBytes: Int
-    public var whisperLeakTickCoalescingMs: Int
+    public var whisperLeakTickMs: Int
     public var cleartextUsageSuppressed: Bool
     public var localUsageHistorySuppressed: Bool
 
@@ -95,8 +95,9 @@ public struct SovereignPostureVector: Codable, Sendable, Equatable {
         case weightVaultVerifiedAnonymous = "weight_vault_verified_anonymous"
         case fileBackedMmapForbidden = "file_backed_mmap_forbidden"
         case modelWeightsProvenance = "model_weights_provenance"
+        case whisperLeakPaddingEnabled = "whisper_leak_padding_enabled"
         case whisperLeakPaddingBucketBytes = "whisper_leak_padding_bucket_bytes"
-        case whisperLeakTickCoalescingMs = "whisper_leak_tick_coalescing_ms"
+        case whisperLeakTickMs = "whisper_leak_tick_ms"
         case cleartextUsageSuppressed = "cleartext_usage_suppressed"
         case localUsageHistorySuppressed = "local_usage_history_suppressed"
         case siliconGeneration = "silicon_generation"
@@ -115,7 +116,7 @@ public struct SovereignPostureVector: Codable, Sendable, Equatable {
 
     public init(
         schemaVersion: Int = currentSchemaVersion,
-        tier: String = "sovereign",
+        tier: String = sovereignTierName,
         environmentScrubbedPreMetal: Bool,
         metalDeviceClass: String,
         metalCaptureBlocked: Bool,
@@ -134,8 +135,9 @@ public struct SovereignPostureVector: Codable, Sendable, Equatable {
         weightVaultVerifiedAnonymous: Bool,
         fileBackedMmapForbidden: Bool,
         modelWeightsProvenance: String,
+        whisperLeakPaddingEnabled: Bool,
         whisperLeakPaddingBucketBytes: Int,
-        whisperLeakTickCoalescingMs: Int,
+        whisperLeakTickMs: Int,
         cleartextUsageSuppressed: Bool,
         localUsageHistorySuppressed: Bool,
         siliconGeneration: String,
@@ -171,8 +173,9 @@ public struct SovereignPostureVector: Codable, Sendable, Equatable {
         self.weightVaultVerifiedAnonymous = weightVaultVerifiedAnonymous
         self.fileBackedMmapForbidden = fileBackedMmapForbidden
         self.modelWeightsProvenance = modelWeightsProvenance
+        self.whisperLeakPaddingEnabled = whisperLeakPaddingEnabled
         self.whisperLeakPaddingBucketBytes = whisperLeakPaddingBucketBytes
-        self.whisperLeakTickCoalescingMs = whisperLeakTickCoalescingMs
+        self.whisperLeakTickMs = whisperLeakTickMs
         self.cleartextUsageSuppressed = cleartextUsageSuppressed
         self.localUsageHistorySuppressed = localUsageHistorySuppressed
         self.siliconGeneration = siliconGeneration
@@ -189,27 +192,18 @@ public struct SovereignPostureVector: Codable, Sendable, Equatable {
         self.capturedAtUnixMs = capturedAtUnixMs
     }
 
-    /// Constructs a wire-serializable `SovereignPostureVector` from a verified
-    /// `SovereignServingPolicy`. On consumer Macs (where `isMDAAttested == false`),
-    /// any locally read `osBuild` (`kern.osversion`) is ALWAYS labeled
-    /// `tcbUpToDateSource = .providerAsserted` (or `.unknown` if nil).
+    /// Constructs a wire-serializable `SovereignPostureVector` from a live
+    /// `SovereignServingPolicy`. Locally read `osBuild` (`kern.osversion`) is
+    /// ALWAYS labeled `tcbUpToDateSource = .providerAsserted` (or `.unknown` if nil).
     public static func from(
         policy: SovereignServingPolicy,
         weightsVerified: Bool,
         osBuild: String? = AppleSiliconFloorEvaluator.localOSBuild(),
-        isMDAAttested: Bool = false,
         capturedAt: Date = Date()
     ) -> SovereignPostureVector {
-        let tcbSource: TCBUpToDateSource
-        if osBuild == nil || osBuild?.isEmpty == true {
-            tcbSource = .unknown
-        } else if isMDAAttested {
-            tcbSource = .mdaAttested
-        } else {
-            // Consumer Mac: local `kern.osversion` read is NEVER hardware-attested
-            // by App Attest; label honestly as `provider_asserted`.
-            tcbSource = .providerAsserted
-        }
+        let normalizedBuild = osBuild?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasOSBuild = (normalizedBuild?.isEmpty == false)
+        let tcbSource: TCBUpToDateSource = hasOSBuild ? .providerAsserted : .unknown
 
         let metalVerified: Bool
         let deviceClass: String
@@ -227,9 +221,10 @@ public struct SovereignPostureVector: Codable, Sendable, Equatable {
             deviceClass = policy.metalDevice?.deviceClassName ?? "unavailable"
         }
 
+        let paddingEnabled = policy.whisperLeakConfig.enabled
         return SovereignPostureVector(
             schemaVersion: currentSchemaVersion,
-            tier: "sovereign",
+            tier: sovereignTierName,
             environmentScrubbedPreMetal: policy.startupHardening.environmentScrubbed,
             metalDeviceClass: deviceClass,
             metalCaptureBlocked: metalVerified,
@@ -249,9 +244,9 @@ public struct SovereignPostureVector: Codable, Sendable, Equatable {
             fileBackedMmapForbidden: policy.fileBackedMMapForbidden,
             modelWeightsProvenance: (policy.weightLoadingMode == .authenticatedAnonymousMemory && weightsVerified)
                 ? "verified" : "unknown",
-            whisperLeakPaddingBucketBytes: policy.whisperLeakConfig.enabled
-                ? policy.whisperLeakConfig.bucketSizeBytes : 0,
-            whisperLeakTickCoalescingMs: (policy.whisperLeakConfig.enabled && policy.whisperLeakConfig.tickCoalescingEnabled)
+            whisperLeakPaddingEnabled: paddingEnabled,
+            whisperLeakPaddingBucketBytes: paddingEnabled ? policy.whisperLeakConfig.bucketSizeBytes : 0,
+            whisperLeakTickMs: (paddingEnabled && policy.whisperLeakConfig.tickCoalescingEnabled)
                 ? policy.whisperLeakConfig.tickIntervalMilliseconds : 0,
             cleartextUsageSuppressed: policy.suppressCleartextUsage,
             localUsageHistorySuppressed: policy.suppressLocalUsageHistory,
@@ -262,7 +257,7 @@ public struct SovereignPostureVector: Codable, Sendable, Equatable {
             sipEnabled: policy.sipEnabled,
             secureBootFull: policy.secureBootFull,
             hardenedRuntimeEnabled: policy.hardenedRuntimeEnabled,
-            osBuild: osBuild,
+            osBuild: hasOSBuild ? normalizedBuild : nil,
             tcbUpToDateSource: tcbSource,
             teeAttested: "unknown",
             gpuAttested: "unknown",
@@ -270,29 +265,27 @@ public struct SovereignPostureVector: Codable, Sendable, Equatable {
         )
     }
 
-    /// Deterministic sorted-keys UTF-8 JSON bytes covered by the posture signature.
+    /// Deterministic sorted-keys UTF-8 JSON bytes shipped verbatim as `posture_b64`.
     public func canonicalJSON() throws -> Data {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         return try encoder.encode(self)
     }
 
-    /// Coordinator-side mirror admission check: returns every unsatisfied ZTEP v0
-    /// predicate on this wire vector (empty iff admissible for `tier: sovereign`).
+    /// Non-tautological admission check mirroring coordinator-side ZTEP v0
+    /// validation, including `schema_version`, `tier`, authentic `AGX*` device
+    /// class, and honest `tee_attested`/`gpu_attested` invariants.
     public func admissionViolations() -> [SovereignPolicyViolation] {
         var violations: [SovereignPolicyViolation] = []
+        if schemaVersion != Self.currentSchemaVersion || tier != Self.sovereignTierName {
+            violations.append(.hardenedRuntimeNotEnabled)
+        }
         if !inheritedExceptionPortsCleared { violations.append(.inheritedExceptionPortsNotCleared) }
         if !environmentScrubbedPreMetal { violations.append(.environmentNotScrubbedPreMetal) }
         if !ptDenyAttachEnabled { violations.append(.ptDenyAttachNotActive) }
         if !rlimitCoreZero { violations.append(.rlimitCoreNotZero) }
         if !crashSignalsSuppressed { violations.append(.crashSignalsNotSuppressed) }
-        if !metalCaptureBlocked
-            || (try? MetalCaptureGuard.evaluate(
-                deviceName: "",
-                deviceClassName: metalDeviceClass,
-                supportsGPUTraceDocument: !metalCaptureBlocked
-            )) == nil
-        {
+        if !metalCaptureBlocked || !MetalCaptureGuard.isAuthenticNativeAGXClassName(metalDeviceClass) {
             violations.append(.metalDeviceUnverifiedOrWrapped)
         }
         if !siliconTierEligible { violations.append(.siliconBelowM3Floor) }
@@ -313,12 +306,13 @@ public struct SovereignPostureVector: Codable, Sendable, Equatable {
             violations.append(.weightVaultNotAuthenticatedAnonymous)
         }
         if !fileBackedMmapForbidden { violations.append(.fileBackedMmapNotForbidden) }
-        if whisperLeakPaddingBucketBytes <= 0
+        if !whisperLeakPaddingEnabled
+            || whisperLeakPaddingBucketBytes <= 0
             || (try? WhisperLeakPadder.validateBucketSize(whisperLeakPaddingBucketBytes)) == nil
         {
             violations.append(.whisperLeakPaddingDisabled)
         }
-        if whisperLeakTickCoalescingMs <= 0 {
+        if whisperLeakTickMs <= 0 {
             violations.append(.whisperLeakTickCoalescingDisabled)
         }
         if !cleartextUsageSuppressed { violations.append(.cleartextUsageNotSuppressed) }
@@ -330,94 +324,173 @@ public struct SovereignPostureVector: Codable, Sendable, Equatable {
     }
 
     public var isAdmissibleForSovereignTier: Bool {
-        admissionViolations().isEmpty
+        schemaVersion == Self.currentSchemaVersion
+            && tier == Self.sovereignTierName
+            && teeAttested == "unknown"
+            && gpuAttested == "unknown"
+            && admissionViolations().isEmpty
     }
 }
 
-/// Domain-separated signed envelope carrying a `SovereignPostureVector`.
-public struct SignedSovereignPostureVector: Codable, Sendable, Equatable {
-    public static let signatureDomain = "darkbloom-sovereign-posture-v1:"
+/// Cross-repo canonical wire envelope binding exact `posture_b64` bytes and an
+/// optional `coordinator_nonce` via:
+///
+/// ```
+/// clientDataHash = SHA256("darkbloom.sovereign.posture.v1\0" || posture_bytes || coordinator_nonce)
+/// ```
+///
+/// Shipping the exact signed `posture_b64` bytes lets Go (`darkbloom-platform`)
+/// hash and verify the exact byte slice without having to reproduce Swift
+/// `JSONEncoder` formatting, and binds directly into Apple App Attest
+/// `generateAssertion(keyID, hash: clientDataHash)` (hardware-anchored to CDHash).
+public struct SignedSovereignPostureEnvelope: Codable, Sendable, Equatable {
+    public static let clientDataDomain = Data("darkbloom.sovereign.posture.v1\0".utf8)
 
-    public let posture: SovereignPostureVector
-    /// Lowercase hex SHA-256 of `posture.canonicalJSON()`.
-    public let payloadSHA256: String
-    /// `"ecdsa-p256-se"` (Secure Enclave) or `"ed25519"`.
-    public let signatureAlgorithm: String
-    /// Base64 public key corresponding to `signatureAlgorithm`.
-    public let publicKey: String
-    /// Base64 signature over `signatureDomain || canonicalJSON()`.
-    public let signature: String
+    public enum BindingMethod: String, Codable, Sendable, Equatable {
+        case appAttestAssertion = "app_attest_assertion"
+        case secureEnclaveP256 = "ecdsa-p256-se"
+        case ed25519 = "ed25519"
+    }
+
+    /// Exact UTF-8 JSON bytes of `SovereignPostureVector` (base64-encoded).
+    public let postureB64: String
+    /// Coordinator challenge/resume nonce bound into `clientDataHash` (empty string if omitted).
+    public let coordinatorNonce: String?
+    /// Lowercase hex of `SHA256("darkbloom.sovereign.posture.v1\0" || posture_bytes || coordinator_nonce)`.
+    public let clientDataHashHex: String
+    /// Hardware/cryptographic binding method (`app_attest_assertion`, `ecdsa-p256-se`, or `ed25519`).
+    public let bindingMethod: BindingMethod
+    /// App Attest key ID (when `bindingMethod == .appAttestAssertion`).
+    public let appAttestKeyID: String?
+    /// Base64 public key (when `bindingMethod == .secureEnclaveP256` or `.ed25519`).
+    public let publicKey: String?
+    /// Base64 App Attest CBOR assertion or ECDSA/Ed25519 signature over `clientDataHash`.
+    public let assertionB64: String
 
     enum CodingKeys: String, CodingKey {
-        case posture
-        case payloadSHA256 = "payload_sha256"
-        case signatureAlgorithm = "signature_algorithm"
+        case postureB64 = "posture_b64"
+        case coordinatorNonce = "coordinator_nonce"
+        case clientDataHashHex = "client_data_hash_hex"
+        case bindingMethod = "binding_method"
+        case appAttestKeyID = "app_attest_key_id"
         case publicKey = "public_key"
-        case signature
+        case assertionB64 = "assertion_b64"
     }
 
     public init(
-        posture: SovereignPostureVector,
-        payloadSHA256: String,
-        signatureAlgorithm: String,
-        publicKey: String,
-        signature: String
+        postureB64: String,
+        coordinatorNonce: String?,
+        clientDataHashHex: String,
+        bindingMethod: BindingMethod,
+        appAttestKeyID: String? = nil,
+        publicKey: String? = nil,
+        assertionB64: String
     ) {
-        self.posture = posture
-        self.payloadSHA256 = payloadSHA256
-        self.signatureAlgorithm = signatureAlgorithm
+        self.postureB64 = postureB64
+        self.coordinatorNonce = coordinatorNonce
+        self.clientDataHashHex = clientDataHashHex
+        self.bindingMethod = bindingMethod
+        self.appAttestKeyID = appAttestKeyID
         self.publicKey = publicKey
-        self.signature = signature
+        self.assertionB64 = assertionB64
     }
 
-    /// Signs `posture` with a hardware Secure Enclave `AttestationSigner`.
+    /// Exact cross-repo digest:
+    /// `SHA256("darkbloom.sovereign.posture.v1\0" || posture_bytes || coordinator_nonce)`
+    public static func clientDataHash(postureBytes: Data, coordinatorNonce: String?) -> Data {
+        var hasher = SHA256()
+        hasher.update(data: clientDataDomain)
+        hasher.update(data: postureBytes)
+        if let coordinatorNonce, !coordinatorNonce.isEmpty {
+            hasher.update(data: Data(coordinatorNonce.utf8))
+        }
+        return Data(hasher.finalize())
+    }
+
+    /// Hardware-anchored Apple App Attest binding: generates an App Attest
+    /// assertion over `clientDataHash = SHA256("darkbloom.sovereign.posture.v1\0" || posture_bytes || coordinator_nonce)`.
+    public static func bindWithAppAttest(
+        _ posture: SovereignPostureVector,
+        coordinatorNonce: String?,
+        keyID: String,
+        generateAssertion: (String, Data) async throws -> Data
+    ) async throws -> SignedSovereignPostureEnvelope {
+        let postureBytes = try posture.canonicalJSON()
+        let hash = clientDataHash(postureBytes: postureBytes, coordinatorNonce: coordinatorNonce)
+        let assertion = try await generateAssertion(keyID, hash)
+        return SignedSovereignPostureEnvelope(
+            postureB64: postureBytes.base64EncodedString(),
+            coordinatorNonce: coordinatorNonce,
+            clientDataHashHex: hash.map { String(format: "%02x", $0) }.joined(),
+            bindingMethod: .appAttestAssertion,
+            appAttestKeyID: keyID,
+            publicKey: nil,
+            assertionB64: assertion.base64EncodedString()
+        )
+    }
+
+    /// Signs `clientDataHash` with a hardware Secure Enclave `AttestationSigner`.
+    /// Note: signing runs inside the Secure Enclave coprocessor (not host CPU).
     public static func sign(
         _ posture: SovereignPostureVector,
+        coordinatorNonce: String? = nil,
         using signer: any AttestationSigner
-    ) throws -> SignedSovereignPostureVector {
-        let canonical = try posture.canonicalJSON()
-        let digest = Data(SHA256.hash(data: canonical)).map { String(format: "%02x", $0) }.joined()
-        let message = Data(signatureDomain.utf8) + canonical
-        let sigBytes = try withDataIndependentTiming {
-            try signer.sign(message)
-        }
-        return SignedSovereignPostureVector(
-            posture: posture,
-            payloadSHA256: digest,
-            signatureAlgorithm: "ecdsa-p256-se",
+    ) throws -> SignedSovereignPostureEnvelope {
+        let postureBytes = try posture.canonicalJSON()
+        let hash = clientDataHash(postureBytes: postureBytes, coordinatorNonce: coordinatorNonce)
+        let sigBytes = try signer.sign(hash)
+        return SignedSovereignPostureEnvelope(
+            postureB64: postureBytes.base64EncodedString(),
+            coordinatorNonce: coordinatorNonce,
+            clientDataHashHex: hash.map { String(format: "%02x", $0) }.joined(),
+            bindingMethod: .secureEnclaveP256,
+            appAttestKeyID: nil,
             publicKey: signer.publicKeyBase64,
-            signature: sigBytes.base64EncodedString()
+            assertionB64: sigBytes.base64EncodedString()
         )
     }
 
-    /// Signs `posture` with an Ed25519 signing key (used for cross-platform
-    /// verification and tests without Secure Enclave hardware).
+    /// Signs `clientDataHash` with an Ed25519 private key inside `withDataIndependentTiming`
+    /// (used for cross-platform verification and unit tests without SEP hardware).
     public static func sign(
         _ posture: SovereignPostureVector,
+        coordinatorNonce: String? = nil,
         using key: Curve25519.Signing.PrivateKey
-    ) throws -> SignedSovereignPostureVector {
-        let canonical = try posture.canonicalJSON()
-        let digest = Data(SHA256.hash(data: canonical)).map { String(format: "%02x", $0) }.joined()
-        let message = Data(signatureDomain.utf8) + canonical
+    ) throws -> SignedSovereignPostureEnvelope {
+        let postureBytes = try posture.canonicalJSON()
+        let hash = clientDataHash(postureBytes: postureBytes, coordinatorNonce: coordinatorNonce)
         let sigBytes = try withDataIndependentTiming {
-            try key.signature(for: message)
+            try key.signature(for: hash)
         }
-        return SignedSovereignPostureVector(
-            posture: posture,
-            payloadSHA256: digest,
-            signatureAlgorithm: "ed25519",
+        return SignedSovereignPostureEnvelope(
+            postureB64: postureBytes.base64EncodedString(),
+            coordinatorNonce: coordinatorNonce,
+            clientDataHashHex: hash.map { String(format: "%02x", $0) }.joined(),
+            bindingMethod: .ed25519,
+            appAttestKeyID: nil,
             publicKey: key.publicKey.rawRepresentation.base64EncodedString(),
-            signature: sigBytes.base64EncodedString()
+            assertionB64: sigBytes.base64EncodedString()
         )
     }
 
-    /// Verifies both the canonical payload SHA-256 digest and the Ed25519
-    /// signature against the embedded (or expected) Ed25519 public key.
+    /// Decodes the raw `posture_b64` bytes into a `SovereignPostureVector`
+    /// after confirming `clientDataHashHex` matches the raw bytes + nonce.
+    public func decodeVerifiedPosture() -> SovereignPostureVector? {
+        guard let rawBytes = Data(base64Encoded: postureB64) else { return nil }
+        let expectedHash = Self.clientDataHash(postureBytes: rawBytes, coordinatorNonce: coordinatorNonce)
+        let expectedHex = expectedHash.map { String(format: "%02x", $0) }.joined()
+        guard expectedHex == clientDataHashHex else { return nil }
+        return try? JSONDecoder().decode(SovereignPostureVector.self, from: rawBytes)
+    }
+
+    /// Verifies `clientDataHashHex` over the exact `posture_b64` bytes +
+    /// `coordinator_nonce` AND verifies the Ed25519 signature over `clientDataHash`.
     public func verifyEd25519(expectedPublicKey: Curve25519.Signing.PublicKey? = nil) -> Bool {
-        guard signatureAlgorithm == "ed25519",
-              let canonical = try? posture.canonicalJSON(),
-              let sigData = Data(base64Encoded: signature),
-              let pubData = Data(base64Encoded: publicKey),
+        guard bindingMethod == .ed25519,
+              let rawBytes = Data(base64Encoded: postureB64),
+              let sigData = Data(base64Encoded: assertionB64),
+              let pubString = publicKey,
+              let pubData = Data(base64Encoded: pubString),
               let embeddedKey = try? Curve25519.Signing.PublicKey(rawRepresentation: pubData)
         else { return false }
 
@@ -425,12 +498,10 @@ public struct SignedSovereignPostureVector: Codable, Sendable, Equatable {
             return false
         }
 
-        let computedDigest = Data(SHA256.hash(data: canonical)).map { String(format: "%02x", $0) }.joined()
-        guard computedDigest == payloadSHA256 else { return false }
+        let hash = Self.clientDataHash(postureBytes: rawBytes, coordinatorNonce: coordinatorNonce)
+        let computedHex = hash.map { String(format: "%02x", $0) }.joined()
+        guard computedHex == clientDataHashHex else { return false }
 
-        let message = Data(Self.signatureDomain.utf8) + canonical
-        return withDataIndependentTiming {
-            embeddedKey.isValidSignature(sigData, for: message)
-        }
+        return embeddedKey.isValidSignature(sigData, for: hash)
     }
 }

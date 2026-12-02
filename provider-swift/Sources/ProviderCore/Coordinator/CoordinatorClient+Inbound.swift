@@ -186,7 +186,44 @@ extension CoordinatorClient {
                     serviceReservationID: request.serviceReservationID)
                 return
             }
-            if config.requestVerifier.checksRequests, let refusal = config.requestVerifier.check(
+            if config.sovereignMode {
+                // ZTEP v0 fail-closed inbound gate: require coordinator Ed25519
+                // JWS signature AND SealedCacheMetadata="only" (no outer-frame
+                // cleartext cache_scope) strictly BEFORE yielding to ProviderLoop
+                // / NodeKeyPair X25519 ECDH decryption.
+                do {
+                    guard let recipientKey = config.publicKey.flatMap({ Data(base64Encoded: $0) }) else {
+                        throw SovereignRequestGateError.missingRecipientPublicKey
+                    }
+                    let gate = try SovereignRequestGate(
+                        verifier: config.requestVerifier,
+                        sealedCacheMetadataMode: .only
+                    )
+                    _ = try gate.verifyBeforeECDH(
+                        request,
+                        senderPublicKey: senderKeyBytes,
+                        ciphertext: cipherBytes,
+                        recipientPublicKey: recipientKey,
+                        now: Date(),
+                        served: &servedSignedRequests
+                    )
+                } catch let gateError as SovereignRequestGateError {
+                    logger.error("Rejecting sovereign inference request \(requestId): \(gateError.description)")
+                    if case .signatureRefused(.alreadyServed) = gateError {
+                        return
+                    }
+                    refuseInferenceBeforeDispatch(requestId: requestId,
+                        failure: InferenceFailure(code: .encryptionFailure, statusCode: 502),
+                        profile: profile.wireObject(), serviceReservationID: request.serviceReservationID)
+                    return
+                } catch {
+                    logger.error("Rejecting sovereign inference request \(requestId): gate failure")
+                    refuseInferenceBeforeDispatch(requestId: requestId,
+                        failure: InferenceFailure(code: .encryptionFailure, statusCode: 502),
+                        profile: profile.wireObject(), serviceReservationID: request.serviceReservationID)
+                    return
+                }
+            } else if config.requestVerifier.checksRequests, let refusal = config.requestVerifier.check(
                 request, senderPublicKey: senderKeyBytes, ciphertext: cipherBytes,
                 recipientPublicKey: config.publicKey.flatMap { Data(base64Encoded: $0) },
                 now: Date(), served: &servedSignedRequests) {

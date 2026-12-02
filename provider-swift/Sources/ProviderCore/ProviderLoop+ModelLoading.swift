@@ -562,7 +562,23 @@ extension ProviderLoop {
             // itself before serving; its verified digest replaces both
             // bracketing passes (`verifiedGLM5NextWeightHash`).
             let reusableSSDRequested = PrefixCachePolicy.isEnabled(modelId: modelId)
-            let artifactIdentityRequired = glmPlan != nil || reusableSSDRequested
+            // ZTEP v0 Sovereign Serving Mode: forbid file-backed mmap PLE offload
+            // (`DARKBLOOM_QWEN4_PLE_SSD_OFFLOAD=1`) and always force fresh
+            // cryptographic weight verification around container load.
+            // Note: standard MLX `safetensors.cpp` allocates anonymous buffers
+            // internally via `ParallelFileReader` pread; full zero-copy
+            // replacement requires an upstream mlx-swift loader hook so we do
+            // not duplicate multi-GB model weights in RAM.
+            if sovereignModeActive {
+                let usesMMapOffload = (ProcessInfo.processInfo.environment["DARKBLOOM_QWEN4_PLE_SSD_OFFLOAD"] ?? "")
+                    .trimmingCharacters(in: .whitespacesAndNewlines) == "1"
+                try SovereignWeightVault.validateLoadingPolicy(
+                    usesFileBackedMMap: usesMMapOffload,
+                    usesLazyPread: false,
+                    sovereignMode: true
+                )
+            }
+            let artifactIdentityRequired = sovereignModeActive || glmPlan != nil || reusableSSDRequested
                 || ServingPerformanceProfiles.requiresArtifactHash(modelID: modelId)
                 || DeadlinePerformanceProfiles.requiresArtifactHash(modelID: modelId)
             var preLoadHash: WeightHashSnapshot?

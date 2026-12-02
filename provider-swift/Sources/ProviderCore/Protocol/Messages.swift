@@ -264,6 +264,10 @@ public enum ProviderMessage: Sendable, Equatable {
         /// is excluded from routing before its first heartbeat. Omitted
         /// otherwise; older coordinators ignore it.
         public var busy: ProviderBusy?
+        /// ZTEP v0 Sovereign Serving Mode signed posture envelope (`posture_b64`
+        /// + `client_data_hash_hex` + hardware assertion/signature). Omitted for
+        /// standard-tier providers; older coordinators ignore it.
+        public var sovereignPosture: SignedSovereignPostureEnvelope?
 
         public init(
             hardware: HardwareInfo,
@@ -299,7 +303,8 @@ public enum ProviderMessage: Sendable, Equatable {
             clusterModels: [ModelInfo]? = nil,
             clusterMembership: ClusterMembership? = nil,
             busy: ProviderBusy? = nil,
-            gemmaPromptContract: Int? = nil
+            gemmaPromptContract: Int? = nil,
+            sovereignPosture: SignedSovereignPostureEnvelope? = nil
         ) {
             self.gemmaPromptContract = gemmaPromptContract
             self.executionRole = executionRole
@@ -309,6 +314,7 @@ public enum ProviderMessage: Sendable, Equatable {
             self.modelAutopilot = modelAutopilot
             self.autopilotInventory = autopilotInventory
             self.busy = busy
+            self.sovereignPosture = sovereignPosture
             self.hardware = hardware
             self.models = models
             self.backend = backend
@@ -1003,6 +1009,7 @@ extension ProviderMessage: Codable {
         case gemmaPromptContract = "gemma_prompt_contract"
         case modelAutopilot = "model_autopilot"
         case autopilotInventory = "autopilot_inventory"
+        case sovereignPosture = "sovereign_posture"
         // Heartbeat
         case status
         case activeModel = "active_model"
@@ -1149,6 +1156,7 @@ extension ProviderMessage: Codable {
                 try container.encode(version, forKey: .gemmaPromptContract)
             }
             try Self.encodeBusy(r.busy, into: &container)
+            try container.encodeIfPresent(r.sovereignPosture, forKey: .sovereignPosture)
 
         case .heartbeat(let h):
             try container.encode(TypeValue.heartbeat, forKey: .type)
@@ -1435,7 +1443,9 @@ extension ProviderMessage: Codable {
                 clusterModels: try container.decodeIfPresent([ModelInfo].self, forKey: .clusterModels),
                 clusterMembership: try container.decodeIfPresent(ClusterMembership.self, forKey: .clusterMembership),
                 busy: try Self.decodeBusy(from: container),
-                gemmaPromptContract: try container.decodeIfPresent(Int.self, forKey: .gemmaPromptContract)
+                gemmaPromptContract: try container.decodeIfPresent(Int.self, forKey: .gemmaPromptContract),
+                sovereignPosture: try container.decodeIfPresent(
+                    SignedSovereignPostureEnvelope.self, forKey: .sovereignPosture)
             ))
 
         case .heartbeat:

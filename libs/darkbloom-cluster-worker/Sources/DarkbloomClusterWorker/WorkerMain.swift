@@ -14,7 +14,6 @@ import Foundation
         ProcessStartupHardening.applyAtLaunch()
         ProcessStartupHardening.reportIfRequested()
         ProcessStartupHardening.exitUnlessClean(as: "darkbloom-cluster-worker")
-        _ = ProcessStartupHardening.installCrashSignalSuppression()
         // The start-up record's clock (`WorkerOwnerPhases`): from the end of the
         // hardening (which stays the first statement) to the published readiness.
         let phases = WorkerOwnerPhases()

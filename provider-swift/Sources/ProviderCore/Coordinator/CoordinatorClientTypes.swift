@@ -204,6 +204,12 @@ public struct CoordinatorClientConfig: Sendable {
     /// Which coordinator request signatures this provider requires
     /// (`CoordinatorRequestVerifier.pinned()` unless set).
     public let requestVerifier: CoordinatorRequestVerifier
+    /// True iff ZTEP v0 Sovereign Serving Mode (`darkbloom-mac-sovereign`)
+    /// passed preflight and armed process hardening for this session.
+    public let sovereignMode: Bool
+    /// Signed canonical sovereign posture envelope advertised in `register`
+    /// when `sovereignMode == true`; nil for standard-tier providers.
+    public let sovereignPosture: SignedSovereignPostureEnvelope?
 
     public init(
         url: String,
@@ -229,7 +235,9 @@ public struct CoordinatorClientConfig: Sendable {
         pairServingGrantedModelIDs: Set<String> = [],
         handshakeTimeout: TimeInterval? = nil,
         memberNegotiationWindow: Duration? = nil,
-        requestVerifier: CoordinatorRequestVerifier? = nil
+        requestVerifier: CoordinatorRequestVerifier? = nil,
+        sovereignMode: Bool = false,
+        sovereignPosture: SignedSovereignPostureEnvelope? = nil
     ) {
         self.url = url
         self.hardware = hardware
@@ -254,7 +262,9 @@ public struct CoordinatorClientConfig: Sendable {
         self.pairServingGrantedModelIDs = pairServingGrantedModelIDs
         self.handshakeTimeout = handshakeTimeout ?? CoordinatorConnectionHandshake.defaultTimeout
         self.memberNegotiationWindow = memberNegotiationWindow ?? ClusterMemberNegotiation.window
-        self.requestVerifier = requestVerifier ?? .pinned()
+        self.sovereignMode = sovereignMode
+        self.sovereignPosture = sovereignPosture
+        self.requestVerifier = requestVerifier ?? (sovereignMode ? .sovereignPinned() : .pinned())
     }
 }
 

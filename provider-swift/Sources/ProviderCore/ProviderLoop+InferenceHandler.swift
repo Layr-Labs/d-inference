@@ -943,15 +943,13 @@ extension ProviderLoop {
             }
             if rejectExpiredDeadline() { return }
             let responseSealer = ResponseFrameSealer(keyPair: kp, sharedKey: sharedKey)
+            let sovereignStreamActive = me.sovereignModeActive
 
-            /// Encrypts and emits an SSE frame string. Returns `false` if
-            /// encryption failed — callers must abort the inference task
-            /// immediately.  Uses the precomputed DH shared key so each
-            /// call is ~1-2 us (symmetric-only), not ~150 us.
-            let emitSSE: @Sendable (String) -> Bool = { sseData in
+            /// Encrypts and dispatches one wire-ready frame over the chunk fast path.
+            let sealAndSendFrame: @Sendable (Data) -> Bool = { frameBytes in
                 let encryptedPayload: EncryptedPayload
                 do {
-                    encryptedPayload = try responseSealer.sealFrame(sseData.utf8)
+                    encryptedPayload = try responseSealer.sealFrame(frameBytes)
                 } catch {
                     log.error("[\(requestId)] response-chunk encryption failed")
                     providerStats.incrementChunkEncryptionErrors()
@@ -980,6 +978,34 @@ extension ProviderLoop {
                     encryptedData: encryptedPayload
                 ))
                 return true
+            }
+
+            // In Sovereign Serving Mode, route outbound SSE chunks through the
+            // OpenRouter-safe `.sseTransparent` Whisper Leak coalescer (256 B
+            // SSE-comment padding + 25 ms tick coalescing + cover-traffic
+            // heartbeats). Non-sovereign serving bypasses it completely.
+            let whisperLeakCoalescer: WhisperLeakTickCoalescer? = sovereignStreamActive
+                ? WhisperLeakTickCoalescer(config: .sovereignDefault) { frame in
+                    _ = sealAndSendFrame(frame)
+                }
+                : nil
+            defer { whisperLeakCoalescer?.stop() }
+
+            /// Encrypts and emits an SSE frame string. Returns `false` if
+            /// encryption failed — callers must abort the inference task
+            /// immediately.  Uses the precomputed DH shared key so each
+            /// call is ~1-2 us (symmetric-only), not ~150 us.
+            let emitSSE: @Sendable (String) -> Bool = { sseData in
+                let raw = Data(sseData.utf8)
+                if let whisperLeakCoalescer {
+                    do {
+                        try whisperLeakCoalescer.enqueue(raw)
+                        return true
+                    } catch {
+                        return false
+                    }
+                }
+                return sealAndSendFrame(raw)
             }
 
             // Per-request v2 usage-detail signal (matched + saved prefix tokens):
@@ -1735,6 +1761,11 @@ extension ProviderLoop {
                     f.set(.toolCallsBreakingDeclaration, Int64(toolCalls.breakingDeclaration))
                 }
             }
+            // Drain and stop the sovereign Whisper Leak coalescer strictly BEFORE
+            // sealing usage and emitting `inference_complete` so no terminal
+            // frame can overtake a coalesced SSE chunk or misalign frame_count.
+            _ = try? whisperLeakCoalescer?.flush()
+            whisperLeakCoalescer?.stop()
             let encryptedUsage: EncryptedPayload?
             do {
                 encryptedUsage = try responseSealer.sealUsage(usageInfo)
@@ -1743,11 +1774,20 @@ extension ProviderLoop {
                 providerStats.incrementChunkEncryptionErrors()
                 encryptedUsage = nil
             }
+            // Cleartext usage stripping is gated on coordinator encrypted_usage
+            // settlement (darkbloom-platform#2299 / d-inference#2770) so billing
+            // is never broken on coordinators that still settle from `usage`.
+            let wireUsage = SovereignUsageSanitizer.wireCleartextUsage(
+                usageInfo,
+                sovereignTier: sovereignStreamActive,
+                encryptedUsagePresent: encryptedUsage != nil,
+                coordinatorSettlesFromEncryptedUsage: false
+            )
             finalizeProfile(framesEmitted, bytesEmitted, usageRecovered, seSignDuration)
             lookupReceiptFinalizer.sendTerminal(
                 .inferenceComplete(
                     requestId: requestId,
-                    usage: usageInfo,
+                    usage: wireUsage,
                     stopSequence: v2UsageSignal.matchedStopSequence,
                     seSignature: attestation.signature,
                     responseHash: attestation.hash,

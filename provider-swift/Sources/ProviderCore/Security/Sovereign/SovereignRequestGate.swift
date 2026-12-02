@@ -120,16 +120,16 @@ public struct SovereignRequestGate: Sendable {
         }
 
         onPhase?(.jwsVerifyStarted)
-        let refusal = withDataIndependentTiming {
-            verifier.check(
-                request,
-                senderPublicKey: senderPublicKey,
-                ciphertext: ciphertext,
-                recipientPublicKey: recipientPublicKey,
-                now: now,
-                served: &served
-            )
-        }
+        // Ed25519 signature verification uses only public data; PSTATE.DIT is
+        // reserved for secret-key operations (X25519 ECDH / AES-GCM / secretbox).
+        let refusal = verifier.check(
+            request,
+            senderPublicKey: senderPublicKey,
+            ciphertext: ciphertext,
+            recipientPublicKey: recipientPublicKey,
+            now: now,
+            served: &served
+        )
         if let refusal {
             onPhase?(.jwsVerifyRejected)
             throw SovereignRequestGateError.signatureRefused(refusal)

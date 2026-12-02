@@ -1,0 +1,3 @@
+### KV regrow has one owner and no longer grows survivors while an idle unload is pending
+
+With `[backend] regrow_idle_unload` on (default `false`), a regrow that unloads an idle model now shrinks the models that stay before that model's KV ceiling drops, and grows none of them until its weights are gone. Until the unload runs, every ceiling fits the budget that still counts those weights; the unload's own regrow then grows the survivors into what it frees. Each further idle model a regrow picks is judged against the budget the ones before it free, so a regrow no longer unloads more models than it needs. The provider loop and the standalone server now share one regrow and one floor rule, and their queued unloads no longer accumulate after they finish.

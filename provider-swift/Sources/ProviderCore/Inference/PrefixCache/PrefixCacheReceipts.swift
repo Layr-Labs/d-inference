@@ -185,8 +185,17 @@ struct RemotePrefixCacheContext: Sendable, Equatable {
     /// a standalone/local request yields nil and the store keeps writing every
     /// captured checkpoint (`SSDCheckpointDemand.admitsWrite`).
     var donationDemand: SSDCheckpointDonationDemand? {
+        gatedDonationDemand(expectsFollowUp: false)
+    }
+
+    /// `donationDemand` for a request whose next turn will very likely extend
+    /// its prompt (`FollowUpCheckpointAdmission.expectsFollowUp`): its
+    /// fleet-novel checkpoints still pass the gate. Nil exactly when
+    /// `donationDemand` is.
+    func gatedDonationDemand(expectsFollowUp: Bool) -> SSDCheckpointDonationDemand? {
         guard cacheEnabled, let repeatedPrefixTokens else { return nil }
-        return SSDCheckpointDonationDemand(repeatedPrefixTokens: repeatedPrefixTokens)
+        return SSDCheckpointDonationDemand(
+            repeatedPrefixTokens: repeatedPrefixTokens, expectsFollowUp: expectsFollowUp)
     }
 
     private static func nonEmpty(_ value: String?) -> String? {

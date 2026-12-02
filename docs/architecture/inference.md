@@ -3022,6 +3022,25 @@ other value, restores a chunk in every step. Chunk geometry is unchanged, a
 step without decode rows is never held, and the [deadline projection](#deadlines)
 charges every held step.
 
+`DARKBLOOM_CBV2_FINISHING_PROMPT_LANE` (on by default since 0.10.20: the
+provider sets it, `SDKFeatureDefaults`; `0` turns it off;
+`CBv2SchedulerConfig.finishingPromptsPassPartialCap`) admits a waiting text
+prompt whose whole remainder fits this step's chunk beside the prompt that
+holds the partial-prefill slot, instead of after all of that prompt's chunks
+(`SchedulerV2.plan`). A waiter that would stay mid-prompt still waits, so no
+more prompts are mid-prefill than `maxConcurrentPartialPrefills`. A short
+request that arrives during a long prompt's prefill then gets its first token
+in the next step; the long prompt's own first token comes later by the short
+prompts' share of each step. Media requests and engines on a fixed prefill
+chunk grid keep serialized admission, and the [deadline projection](#deadlines)
+follows the same rule (`FirstTokenDeadlineAdmissionV2.swift`). On Gemma 4 (M5
+Ultra) a ~1.6K-token prompt sent 2 s into a ~35K-token prefill got its first
+token at 0.80 s instead of 4.26 s; the long prompt's came 1.6 % later. A prompt
+that shares a step with another prefills in one forward with it, so its greedy
+output can differ at near-ties from a run where it prefilled alone (2 of 17 in
+that bench), as arrival timing already varies it. A separate forward per
+prompt row would make it bit-identical; that is a later change.
+
 Requests with bidirectional media blocks, Gemma 4 images and video frames,
 keep the SDK's 512-token plain chunk (`bidirectionalMediaPrefillChunkCeiling`,
 `CBv2SchedulerConfig.plainPrefillChunkSize`). A paged span-bearing chunk
@@ -3647,6 +3666,11 @@ Gemma 4's step drafter takes the same coupled proposals through the SDK's
 `CBv2MTPCoupledStepDrafter` when `DARKBLOOM_GEMMA4_MTP_COUPLED=1` (off by
 default; `Gemma4MTPCoupledPolicy` in
 `provider-swift/Sources/ProviderCore/Inference/MTP/Gemma4MTPCoupledPolicy.swift`).
+`DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS=1` (off by default until measured) runs
+each row's draft block over its own context in a DSpark round of several rows,
+instead of padding every row's context to the longest
+(`Inkling2DSparkDrafter.rowBlocksEnabled`); drafts can differ across bf16
+near-ties, and under exact acceptance tokens cannot.
 Under typical acceptance a draft is kept when the sampler-filtered target row
 gives it probability above `min(1, 0.2 * exp(-H))`, `H` the row's entropy in
 nats; the first rejected position and the bonus position still commit the keyed
@@ -3785,6 +3809,18 @@ production assembly and encrypted store.
 | `min_p` | `minP`, forwarded by `EngineV2Bridge.submitTokenized` after translation | `0` |
 | `priority` | **Ignored**: always `0` | — |
 | `n`, `best_of` | **Not represented**: one alternative | — |
+
+The engine applies `top_k`, `top_p` and `min_p` in one stage of
+`LogitsPipelineV2` (`applyTopKTopPMinP` in
+`libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/LogitsPipelineV2.swift`),
+by default over a descending sort of the whole vocabulary at every sampled
+position, in plain decode and at each MTP verify position. With
+`DARKBLOOM_CBV2_TOPK_FIRST=1` (off by default until measured) a sampled row
+whose `top_k` is at most 1,024 sorts only its `top_k` largest logits
+(`applyTopKFirst`) and reads `top_p` and `min_p` against the whole row's mass,
+so it keeps the full sort's tokens except where a token sits exactly on the
+`top_p` or `min_p` edge or ties the k-th logit. Greedy rows and other sampled
+rows keep their own filter.
 
 "Artifact default" means the value declared in the checkpoint's
 `generation_config.json`, resolved once at slot construction by
@@ -11424,7 +11460,10 @@ whose rows each carry at most 8 tokens (the assistant's decode and verification
 rows, or a prompt chunk that short) take the same limits (`speculativeCommandBufferLimits`, as GLM's do, since
 [mlx-swift-lm #444](https://github.com/Layr-Labs/mlx-swift-lm/pull/444);
 `DARKBLOOM_GEMMA4_MTP_COMMAND_BUFFERS=0` restores MLX's defaults for them).
-Longer prefill chunks keep MLX's defaults.
+Longer prefill chunks keep MLX's defaults. `DARKBLOOM_GEMMA4_CB_OPS` sets the
+operations per command buffer for the plain decode steps and those short MTP
+rounds (100 by default; `0` or less keeps MLX's defaults); Inkling 2 Mini, which
+commits every 400, measured that about 10 % faster than 100 on an M5 Max.
 
 ## Qwen 3.5 family decode command buffers
 

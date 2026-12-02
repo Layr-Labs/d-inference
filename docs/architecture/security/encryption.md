@@ -82,8 +82,12 @@ only it, and every chunk is still an ordinary NaCl box
 
 The sealed usage also carries the response's terminal fields: the finish
 reason, the caller's stop string that ended it, the response hash and its
-Secure Enclave signature. `inference_complete` never carries their clear
-copies, on any connection, so on the wire only the holder of the attempt's
+Secure Enclave signature. A request with a stop string longer than 4096 UTF-8
+bytes is refused before acceptance (`invalid_request`, 400), so the stop string
+that ended a response always fits the sealed usage
+(`SealedTerminalFields.maxStopSequenceBytes` in Swift, the coordinator's
+`responseseq.MaxSealedStopSequenceBytes` in Go). `inference_complete` never
+carries their clear copies, on any connection, so on the wire only the holder of the attempt's
 session key reads them; a usage that cannot be sealed ends the request with
 `encryption_failure`. The clear usage counts and the profile's counts, timings
 and closed-set categories stay readable for routing and billing

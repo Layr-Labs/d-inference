@@ -30,8 +30,10 @@ import Foundation
 enum InklingThoughtBudget {
     static let environmentKey = "DARKBLOOM_INKLING_THOUGHT_BUDGET"
 
-    /// This Mac's budget, read once per process.
-    static let current = macBudget(environment: ProcessInfo.processInfo.environment)
+    /// This Mac's budget, read once per process. A test binds its own for the
+    /// requests its task serves (`$current.withValue`); nothing else does, so
+    /// every request reads the process's value.
+    @TaskLocal static var current: Int? = macBudget(environment: ProcessInfo.processInfo.environment)
 
     /// The Mac's budget in tokens, or nil for no budget: unset, empty, `0`,
     /// an off word, or anything that is not a positive whole number.

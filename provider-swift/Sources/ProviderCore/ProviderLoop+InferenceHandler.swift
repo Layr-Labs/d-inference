@@ -519,6 +519,15 @@ extension ProviderLoop {
             return
         }
 
+        // A stop string longer than the sealed usage carries is refused before
+        // acceptance: one that ended the response could not be named in it.
+        if let stops = chatRequest.stop,
+            stops.contains(where: { $0.utf8.count > SealedTerminalFields.maxStopSequenceBytes })
+        {
+            rejectInvalidRequest(.invalidRequestField)
+            return
+        }
+
         // Reject unknown/non-native audio before acceptance or cold loading.
         // Only provider-owned architecture metadata selects MiMo dispatch;
         // actual loaded slot/profile validation remains mandatory below.
@@ -845,6 +854,12 @@ extension ProviderLoop {
         // caller-controlled prompt_cache_key/user for remote cache partitioning.
         // Without a scope, requests still serve, but with caching disabled.
         let cacheScope = remoteCache.scope ?? ""
+        // `DARKBLOOM_PREFIX_CACHE_FOLLOW_UP_WRITES` (off by default): a
+        // fleet-novel prompt that declares tools or continues a conversation
+        // still writes its complete checkpoints, so its next turn can restore
+        // them (`FollowUpCheckpointAdmission`).
+        let donationDemand = remoteCache.gatedDonationDemand(
+            expectsFollowUp: FollowUpCheckpointAdmission.expectsFollowUp(chatRequest))
         let slotContainer = slot.container
         let slotDiffusionContainer = slot.modelContainer.diffusion
         let slotIsVLM = slot.isVLM
@@ -1103,7 +1118,7 @@ extension ProviderLoop {
                 providerEngine = superOwner.chatEngine(body: decryptedData,
                     hasMedia: MediaIngest.hasMedia(chatRequest), cacheScope: remoteCache.scope,
                     trustsSchemaMetadata: true, logprobs: logprobsChannel, usageSignal: v2UsageSignal,
-                    donationDemand: remoteCache.donationDemand, cachePolicy: cachePolicy,
+                    donationDemand: donationDemand, cachePolicy: cachePolicy,
                     firstContentDeadline: firstContentDeadline, cancelCause: { token.endCause })
             } else {
                 providerEngine = MultiModelBatchSchedulerEngine(
@@ -1121,7 +1136,7 @@ extension ProviderLoop {
                 templateControls: templateControls,
                 cacheScope: cacheScope,
                 cacheEnabled: remoteCache.cacheEnabled,
-                donationDemand: remoteCache.donationDemand,
+                donationDemand: donationDemand,
                 cachePolicy: cachePolicy,
                 engineV2Logprobs: logprobsSpec.map {
                     EngineV2LogprobsPlumbing(topLogprobs: $0.topLogprobs, relay: logprobsChannel)
@@ -1800,11 +1815,6 @@ extension ProviderLoop {
                 providerStats.recordEndedEarly(endCause)
             }
 
-            // Update stats
-            providerStats.incrementRequestsServed()
-            providerStats.addTokensGenerated(UInt64(max(completionTokens, 0)))
-            providerStats.addPromptTokensProcessed(UInt64(max(promptTokens, 0)))
-
             // Commit the TTFT sample (routing v2): completed real requests
             // only — a cancelled stream's first-token timing is still real,
             // but the plan calibrates quotes on clean completions so partial
@@ -1841,14 +1851,6 @@ extension ProviderLoop {
                 prefillTokensSaved: cacheResult.map { UInt64(max(0, $0.prefillTokensSaved)) },
                 cacheStageMs: cacheResult?.stageMs
             )
-            let localCachedTokens = min(usageInfo.promptTokens, usageInfo.cachedTokens ?? UInt64(max(0, v2UsageSignal.prefixCacheHitTokens ?? 0)))
-            providerStats.addCachedInputTokens(localCachedTokens)
-            providerStats.addReasoningTokens(min(usageInfo.reasoningTokens, usageInfo.completionTokens))
-            await me.recordLocalUsage(ProviderUsageRecord(
-                id: requestId, sessionStartedAt: me.startedAtEpoch, model: modelId,
-                inputTokens: usageInfo.promptTokens, outputTokens: usageInfo.completionTokens,
-                cachedInputTokens: localCachedTokens, reasoningTokens: usageInfo.reasoningTokens,
-                exact: !usageRecovered))
             if let toolCalls = v2UsageSignal.toolCalls {
                 profile.update { f, _ in
                     f.set(.toolCalls, Int64(toolCalls.returned))
@@ -1882,6 +1884,19 @@ extension ProviderLoop {
                     send: send)
                 return
             }
+            // Counted only once the usage is sealed: a request that fails the
+            // seal above ends as an error and is never counted as served.
+            providerStats.incrementRequestsServed()
+            providerStats.addTokensGenerated(UInt64(max(completionTokens, 0)))
+            providerStats.addPromptTokensProcessed(UInt64(max(promptTokens, 0)))
+            let localCachedTokens = min(usageInfo.promptTokens, usageInfo.cachedTokens ?? UInt64(max(0, v2UsageSignal.prefixCacheHitTokens ?? 0)))
+            providerStats.addCachedInputTokens(localCachedTokens)
+            providerStats.addReasoningTokens(min(usageInfo.reasoningTokens, usageInfo.completionTokens))
+            await me.recordLocalUsage(ProviderUsageRecord(
+                id: requestId, sessionStartedAt: me.startedAtEpoch, model: modelId,
+                inputTokens: usageInfo.promptTokens, outputTokens: usageInfo.completionTokens,
+                cachedInputTokens: localCachedTokens, reasoningTokens: usageInfo.reasoningTokens,
+                exact: !usageRecovered))
             finalizeProfile(framesEmitted, bytesEmitted, usageRecovered, seSignDuration)
             lookupReceiptFinalizer.sendTerminal(
                 .inferenceComplete(

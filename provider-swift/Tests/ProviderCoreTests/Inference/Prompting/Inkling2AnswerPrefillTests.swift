@@ -37,20 +37,27 @@ struct Inkling2AnswerPrefillTests {
     static func applies(_ json: String, content: String = #""hi""#, modelType: String? = type,
                         logprobs: Bool = false, hint: Bool = true,
                         local: Inkling2AnswerPrefill.Override = .followsHint,
-                        toolsLocal: Inkling2AnswerPrefill.Override = .followsHint) throws -> Bool {
+                        toolsLocal: Inkling2AnswerPrefill.Override = .followsHint,
+                        forcedLocal: Inkling2AnswerPrefill.Override = .followsHint) throws -> Bool {
         try kind(json, content: content, modelType: modelType, logprobs: logprobs, hint: hint, local: local,
-                 toolsLocal: toolsLocal) != nil
+                 toolsLocal: toolsLocal, forcedLocal: forcedLocal) != nil
     }
 
-    /// Which kind of request answers at once, under both switches.
+    /// Which kind of request answers at once, under the three switches and
+    /// the declined-reasoning switch (`declined`, off by default).
     static func kind(_ json: String, content: String = #""hi""#, modelType: String? = type,
                      logprobs: Bool = false, hint: Bool = true,
                      local: Inkling2AnswerPrefill.Override = .followsHint,
-                     toolsLocal: Inkling2AnswerPrefill.Override = .followsHint) throws -> Inkling2AnswerPrefill.Kind? {
+                     toolsLocal: Inkling2AnswerPrefill.Override = .followsHint,
+                     forcedLocal: Inkling2AnswerPrefill.Override = .followsHint,
+                     declined: Bool = false) throws -> Inkling2AnswerPrefill.Kind? {
         let (decoded, controls, prepared) = try request(json, content: content)
-        return Inkling2AnswerPrefill.kind(decoded, controls: controls.askingAnswerPrefill(hint),
-                                          modelType: modelType, prepared: prepared, logprobs: logprobs,
-                                          localOverride: local, localToolsOverride: toolsLocal)
+        return Inkling2AnswerPrefill.$localDeclinedReasoning.withValue(declined) {
+            Inkling2AnswerPrefill.kind(decoded, controls: controls.askingAnswerPrefill(hint),
+                                       modelType: modelType, prepared: prepared, logprobs: logprobs,
+                                       localOverride: local, localToolsOverride: toolsLocal,
+                                       localForcedCallOverride: forcedLocal)
+        }
     }
 
     // MARK: - The switch
@@ -79,6 +86,27 @@ struct Inkling2AnswerPrefillTests {
         for (raw, expected) in [("1", .on), ("0", .off), (" Off ", .off), ("no", .off), ("2", .on)]
             as [(String, Inkling2AnswerPrefill.Override)] {
             #expect(Inkling2AnswerPrefill.override(environment: [key: raw], key: key) == expected, "\(raw)")
+        }
+    }
+
+    @Test func theForcedCallSwitchReachesTheLaunchAgent() {
+        let key = Inkling2AnswerPrefill.forcedCallEnvironmentKey
+        #expect(key == "DARKBLOOM_INKLING_THINKING_OFF_FORCED_CALL_PREFILL")
+        #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key))
+        #expect(LaunchAgent.passthroughEnvironment(from: [key: "0"])[key] == "0")
+        #expect(LaunchAgent.passthroughEnvironment(from: [:])[key] == nil)
+    }
+
+    /// The forced-call switch is off unless an on word, on its own key: its
+    /// call quality is not yet measured.
+    @Test func theForcedCallSwitchIsOffUnlessSetOn() {
+        let key = Inkling2AnswerPrefill.forcedCallEnvironmentKey
+        #expect(Inkling2AnswerPrefill.forcedCallOverride(environment: [:]) == .off)
+        #expect(Inkling2AnswerPrefill.forcedCallOverride(environment: [Inkling2AnswerPrefill.environmentKey: "1"]) == .off)
+        for (raw, expected) in [("1", .on), (" ON ", .on), ("yes", .on), ("true", .on),
+                                ("0", .off), ("off", .off), ("2", .off), ("", .off)]
+            as [(String, Inkling2AnswerPrefill.Override)] {
+            #expect(Inkling2AnswerPrefill.forcedCallOverride(environment: [key: raw]) == expected, "\(raw)")
         }
     }
 
@@ -166,17 +194,18 @@ struct Inkling2AnswerPrefillTests {
         }
     }
 
-    /// A forced call, media and logprobs keep the prompt as before: the forced
-    /// call keeps its own framing, and the media and logprob paths read the
-    /// output from its first frame. `auto` tools answer at once
-    /// (`autoToolsAnswerAtOnceUnderTheirOwnSwitch`).
-    @Test func forcedCallsMediaAndLogprobsAreUnchanged() throws {
+    /// Media and logprobs keep the prompt as before: those paths read the
+    /// output from its first frame. A forced call keeps it only with its own
+    /// switch off (`forcedCallsCallAtOnceUnderTheirOwnSwitch`); `auto` tools
+    /// answer at once (`autoToolsAnswerAtOnceUnderTheirOwnSwitch`).
+    @Test func mediaAndLogprobsAreUnchanged() throws {
         let off = #","reasoning":{"enabled":false}"#
         #expect(try Self.applies(off))
         #expect(try Self.applies(off + #","tools":"# + Self.weather))
-        #expect(try !Self.applies(off + #","tools":"# + Self.weather + #","tool_choice":"required""#))
+        #expect(try !Self.applies(off + #","tools":"# + Self.weather + #","tool_choice":"required""#,
+                                  forcedLocal: .off))
         #expect(try !Self.applies(off + #","tools":"# + Self.weather
-            + #","tool_choice":{"type":"function","function":{"name":"get_weather"}}"#))
+            + #","tool_choice":{"type":"function","function":{"name":"get_weather"}}"#, forcedLocal: .off))
         #expect(try !Self.applies(off, logprobs: true))
         let image = #"[{"type":"text","text":"what is this"},"#
             + #"{"type":"image_url","image_url":{"url":"data:image/png;base64,iVBORw0KGgo="}}]"#
@@ -201,10 +230,96 @@ struct Inkling2AnswerPrefillTests {
         #expect(try Self.kind(off + tools, local: .off, toolsLocal: .on) == nil)
         #expect(try Self.kind(off + tools, hint: false) == nil)
         #expect(try Self.kind(off + tools + #","tool_choice":"none""#) == .noTools)
-        #expect(try Self.kind(off + tools + #","tool_choice":"required""#) == nil)
+        #expect(try Self.kind(off + tools + #","tool_choice":"required""#, forcedLocal: .off) == nil)
         #expect(try Self.kind(#","reasoning":{"enabled":true}"# + tools) == nil)
         #expect(try Self.kind(off + tools, logprobs: true) == nil)
         #expect(try Self.kind(off + tools, modelType: "gemma4") == nil)
+    }
+
+    /// Thinking off with a forced call (`required` or a named function) calls
+    /// at once under the forced-call switch as well as the main one: its
+    /// prompt ends with the empty thought, and the reply does not start in
+    /// the answer. The main switch off turns it off; the forced-call switch
+    /// off only this case.
+    @Test func forcedCallsCallAtOnceUnderTheirOwnSwitch() throws {
+        let off = #","reasoning":{"enabled":false}"#
+        let tools = #","tools":"# + Self.weather
+        let required = #","tool_choice":"required""#
+        let named = #","tool_choice":{"type":"function","function":{"name":"get_weather"}}"#
+        #expect(try Self.kind(off + tools + required) == .forcedCall)
+        #expect(try Self.kind(off + tools + named) == .forcedCall)
+        #expect(try Self.kind(off + tools + required, hint: false, local: .on, forcedLocal: .on) == .forcedCall)
+        #expect(try Self.kind(off + tools + required, toolsLocal: .off) == .forcedCall)
+        #expect(try Self.kind(off + tools + required, forcedLocal: .off) == nil)
+        #expect(try Self.kind(off + tools, forcedLocal: .off) == .autoTools)
+        #expect(try Self.kind(off + tools + required, local: .off, forcedLocal: .on) == nil)
+        #expect(try Self.kind(off + tools + required, hint: false) == nil)
+        #expect(try Self.kind(#","reasoning":{"enabled":true}"# + tools + required) == nil)
+        #expect(try Self.kind(off + tools + required, logprobs: true) == nil)
+        #expect(try Self.kind(off + tools + required, modelType: "gemma4") == nil)
+        #expect(!Inkling2AnswerPrefill.Kind.forcedCall.startsInAnswer)
+        #expect(Inkling2AnswerPrefill.Kind.noTools.startsInAnswer && Inkling2AnswerPrefill.Kind.autoTools.startsInAnswer)
+    }
+
+    // MARK: - Declined reasoning
+
+    @Test func theDeclinedReasoningSwitchIsOffUnlessSetOn() {
+        let key = Inkling2AnswerPrefill.declinedReasoningEnvironmentKey
+        #expect(key == "DARKBLOOM_INKLING_DECLINED_REASONING_ANSWER_PREFILL")
+        #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key))
+        #expect(LaunchAgent.passthroughEnvironment(from: [key: "1"])[key] == "1")
+        #expect(!Inkling2AnswerPrefill.declinedReasoningIsOn(environment: [:]))
+        for (raw, expected) in [("1", true), (" ON ", true), ("yes", true), ("true", true),
+                                ("0", false), ("off", false), ("2", false), ("", false)] {
+            #expect(Inkling2AnswerPrefill.declinedReasoningIsOn(environment: [key: raw]) == expected, "\(raw)")
+        }
+    }
+
+    /// `reasoning.exclude` true or `include_reasoning` false declines the
+    /// reasoning; anything else does not.
+    @Test func aBodyDeclinesReasoningOnlyByExcludeOrIncludeReasoningFalse() throws {
+        for (json, declines) in [
+            (#","reasoning":{"effort":"high","exclude":true}"#, true),
+            (#","include_reasoning":false"#, true),
+            (#","reasoning":{"enabled":true,"exclude":false}"#, false),
+            (#","include_reasoning":true"#, false),
+            (#","reasoning":{"effort":"high"}"#, false),
+        ] {
+            let (_, controls, _) = try Self.request(json)
+            #expect(controls.declinesReasoning == declines, "\(json)")
+            #expect(Inkling2PromptContract.declinesReasoning(controls: controls, modelType: Self.type) == declines,
+                    "\(json)")
+            #expect(!Inkling2PromptContract.declinesReasoning(controls: controls, modelType: "gemma4"), "\(json)")
+        }
+    }
+
+    /// With the switch on, a thinking-on request that declined its reasoning
+    /// is served as thinking off and answers at once, with or without tools;
+    /// off (the default), it is unchanged.
+    @Test func declinedReasoningAnswersAtOnceOnlyWithItsSwitch() throws {
+        let declinedOn = #","reasoning":{"enabled":true,"effort":"high","exclude":true}"#
+        let tools = #","tools":"# + Self.weather
+        #expect(try Self.kind(declinedOn) == nil)
+        #expect(try Self.kind(declinedOn, declined: true) == .noTools)
+        #expect(try Self.kind(#","include_reasoning":false"#, declined: true) == .noTools)
+        #expect(try Self.kind(declinedOn + tools, declined: true) == .autoTools)
+        #expect(try Self.kind(declinedOn + tools + #","tool_choice":"required""#, declined: true) == .forcedCall)
+        #expect(try Self.kind(declinedOn, local: .off, declined: true) == nil)
+        #expect(try Self.kind(declinedOn, logprobs: true, declined: true) == nil)
+        #expect(try Self.kind(declinedOn, modelType: "gemma4", declined: true) == nil)
+        #expect(try Self.kind(#","reasoning":{"enabled":true,"effort":"high"}"#, declined: true) == nil)
+    }
+
+    /// A forced call appends the empty, closed thought: three ids in the
+    /// slot's vocabulary, or nothing changes. The other kinds append the open
+    /// answer message.
+    @Test func theEmptyThoughtIsThreeVocabularyIds() {
+        let ids = Self.ids.merging(["<|content_thinking|>": 200_008, "<|end_message|>": 200_010]) { first, _ in first }
+        #expect(Inkling2AnswerPrefill.tokens(for: .forcedCall, tokenToId: { ids[$0] }) == [200_001, 200_008, 200_010])
+        #expect(Inkling2AnswerPrefill.tokens(for: .noTools, tokenToId: { ids[$0] }) == [200_001, 200_004])
+        #expect(Inkling2AnswerPrefill.tokens(for: .autoTools, tokenToId: { ids[$0] }) == [200_001, 200_004])
+        #expect(Inkling2AnswerPrefill.tokens(for: .forcedCall, tokenToId: { Self.ids[$0] }) == nil)
+        #expect(Inkling2AnswerPrefill.emptyThoughtMarkers.joined() == InklingForcedToolConstraint.emptyThoughtSuffix)
     }
 
     /// From inside the answer, with tools declared, a call that opens the

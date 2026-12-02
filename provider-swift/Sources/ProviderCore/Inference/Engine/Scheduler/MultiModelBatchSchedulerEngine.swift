@@ -331,14 +331,54 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
     public func streamChatCompletion(
         request: OpenAIChatCompletionRequest
     ) async throws -> AsyncThrowingStream<MLXServerGenerationEvent, Error> {
+        // A local HTTP engine may be shared by concurrent Chat/Responses calls.
+        // The fallback usage channel belongs to this request, never to the engine.
+        let requestUsage = engineV2Usage ?? EngineV2RequestUsageSignal()
+        guard InklingAutoCallRetry.enabled else {
+            return try await streamChatCompletionAttempt(request: request, requestUsage: requestUsage)
+        }
+        // An Inkling 2 `auto` request whose call is refused before anything
+        // leaves may be served once more on this Mac, its call framed
+        // (`InklingAutoCallRetry`); the preparation records the row it submits.
+        let row = InklingAutoCallRetry.Row()
+        let first = try await InklingAutoCallRetry.$current.withValue(.first(row)) {
+            try await streamChatCompletionAttempt(request: request, requestUsage: requestUsage)
+        }
+        guard let submitted = row.admitted else { return first }
+        let sharedUsage = engineV2Usage
+        return InklingAutoCallRetry.splice(first: first, retryable: InklingAutoCallRetry.isRetryable) {
+            // The failed row leaves the engine first: the retry never shares
+            // the Mac's width with it, and nothing it records lands after.
+            guard await submitted.bridge.waitForRowRelease(
+                requestId: submitted.requestId, within: InklingAutoCallRetry.rowReleaseBound)
+            else { throw InklingAutoCallRetry.NotRetried() }
+            // The response's usage is the retry's alone.
+            let usage: EngineV2RequestUsageSignal
+            if let sharedUsage {
+                await sharedUsage.awaitEarlierAttempt()
+                sharedUsage.discardFailedAttemptOutput()
+                usage = sharedUsage
+            } else {
+                usage = EngineV2RequestUsageSignal()
+            }
+            // As a loop exit's continuation: the request's prompt progress has ended.
+            return try await InklingAutoCallRetry.$current.withValue(.retry) {
+                try await LocalPrefillProgress.$current.withValue(nil) {
+                    try await streamChatCompletionAttempt(request: request, requestUsage: usage)
+                }
+            }
+        }
+    }
+
+    /// One serving attempt of `streamChatCompletion`: the request with its usage signal.
+    private func streamChatCompletionAttempt(
+        request: OpenAIChatCompletionRequest, requestUsage: EngineV2RequestUsageSignal
+    ) async throws -> AsyncThrowingStream<MLXServerGenerationEvent, Error> {
         // Capture before acquisition and tokenization consume the budget.
         // Preparation can run on another task, so the value is passed
         // explicitly instead of being read from the task-local again.
         let distributedRequestOrigin = DistributedRequestOrigin.current
         let templateControls = self.templateControls.resolvingPromptDate()
-        // A local HTTP engine may be shared by concurrent Chat/Responses calls.
-        // The fallback usage channel belongs to this request, never to the engine.
-        let requestUsage = engineV2Usage ?? EngineV2RequestUsageSignal()
         try checkFirstContentDeadline()
         if MediaIngest.hasAudio(request) {
             let knownType: String?
@@ -569,6 +609,14 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
             policy.strictCallsAsGenerated = StrictToolCallPolicy.returnsAsGenerated && policy.clientStreams
             policy.validatesAutoCallsBeforeStart = InklingAutoCallCheck.applies(modelType: modelType)
                 || GemmaAutoCallCheck.applies(modelType: modelType)
+            // The one retry on this Mac of an Inkling 2 `auto` request whose
+            // call was refused before anything left (`InklingAutoCallRetry`):
+            // the same prompt, its call framed as `required` over the declared tools.
+            if case .retry? = InklingAutoCallRetry.current {
+                guard InklingForcedToolCalls.applies(modelType: modelType),
+                      let forced = InklingAutoCallRetry.forced(policy) else { throw InklingAutoCallRetry.NotRetried() }
+                policy = forced
+            }
             prepared = policy
             try checkFirstContentDeadline()
         } catch {
@@ -578,6 +626,9 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         emitToolConstraintTelemetry(
             operation: "tool_constraint_mode",
             reason: prepared.mode.telemetryValue)
+        if case .retry? = InklingAutoCallRetry.current {
+            emitToolConstraintTelemetry(operation: "tool_constraint_retry", reason: prepared.mode.telemetryValue)
+        }
 
         let qwenOutputContext = ChatTemplateFixContext(modelId: modelId, modelType: modelType)
         let toolHandler: BatchedToolStreamHandler?
@@ -1108,11 +1159,15 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         // Inkling 2 with thinking off, with no tools or with `auto` tools, may
         // answer at once: its prompt then ends with an open answer message
         // (`Inkling2AnswerPrefill`), where a call can still open the answer.
+        // With a forced call it ends with an empty thought instead, and the
+        // call follows at once.
         let answerPrefillKind = Inkling2AnswerPrefill.kind(
             request, controls: templateControls, modelType: modelType, prepared: prepared,
             logprobs: engineV2Logprobs != nil)
-        let answerPrefill = answerPrefillKind == nil
-            ? nil : Inkling2AnswerPrefill.tokens(tokenToId: { tokenizer.inner.convertTokenToId($0) })
+        let answerPrefill = answerPrefillKind.flatMap {
+            Inkling2AnswerPrefill.tokens(for: $0, tokenToId: { tokenizer.inner.convertTokenToId($0) })
+        }
+        let startsInAnswer = answerPrefill != nil && answerPrefillKind?.startsInAnswer == true
         let promptTokens: [Int]
         let prepTiming: ProviderPromptContractPipeline.PrepTiming
         do {
@@ -1144,13 +1199,18 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         var prepLine = Self.promptPrepMetadata(promptTokens: promptTokens.count, timing: prepTiming)
         if let profile {
             let promptTokenCount = Int64(promptTokens.count)
-            let answeredAtOnce = answerPrefill != nil
+            let answeredAtOnce = startsInAnswer
             let answeredAtOnceWithTools = answeredAtOnce && answerPrefillKind == .autoTools
+            let calledAtOnce = answerPrefill != nil && answerPrefillKind == .forcedCall
+            let reasoningDeclined = Inkling2PromptContract.declinesReasoning(
+                controls: templateControls, modelType: modelType)
             profile.update { f, now in
                 f.mark(.promptPrepEnd, offsetUs: now)
                 f.set(.promptTokens, promptTokenCount)
                 if answeredAtOnce { f.set(.answerPrefillApplied, true) }
                 if answeredAtOnceWithTools { f.set(.answerPrefillToolsApplied, true) }
+                if calledAtOnce { f.set(.answerPrefillForcedCallApplied, true) }
+                if reasoningDeclined { f.set(.reasoningDeclined, true) }
                 prepLine.merge(Self.promptPrepStamps(f)) { first, _ in first }
             }
         }
@@ -1282,6 +1342,22 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                 promptTokens: promptTokens, runsTokenConstraints: !pair && !native)
             profile?.markDuration(.toolConstraint, start: start)
         }
+        // Inkling 2 `auto` calls, where this Mac's switch is on: a call holds a
+        // declared name and that function's schema; thoughts and answers stay
+        // free (`InklingAutoToolGrammar`). A request the grammar declines is
+        // served as before.
+        if tokenConstraint == nil, let bridge = engineV2Bridge,
+           InklingAutoToolGrammar.isCandidate(prepared: prepared, modelType: modelType) {
+            let start = SuspendingClock.now
+            let pair = await bridge.servesDistributedPair
+            let native = await bridge.tracksNativeShutdown
+            tokenConstraint = InklingAutoToolGrammar.constraint(
+                prepared: prepared, request: request, tokenizer: tokenizer,
+                maxTokens: request.maxTokens ?? bridge.defaultMaxTokens, stopTokenIDs: bridge.stopTokenIds,
+                promptTokens: promptTokens, logprobs: engineV2Logprobs != nil,
+                runsTokenConstraints: !pair && !native)
+            profile?.markDuration(.toolConstraint, start: start)
+        }
         let answerStopFilter = (tokenConstraint as? FlintAnswerStopConstraint)?.makeStreamFilter()
         // A constrained JSON answer is validated when generation ends, so its
         // reasoning must already be a separate channel: validation sees only
@@ -1320,7 +1396,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         let loopGuard = GenerationLoopGuardPolicy.resolve(
             modelType: modelType, request: request, prepared: prepared, tokenConstraint: tokenConstraint,
             exitThinking: exitThinking, loopExits: loopExits, thoughtBudget: thoughtBudget)
-        let stopStringScope = (answerPrefill == nil ? nil
+        let stopStringScope = (!startsInAnswer ? nil
             : answerPrefillKind == .autoTools ? Inkling2AnswerPrefill.toolsStopStringScope
             : Inkling2AnswerPrefill.stopStringScope)
             ?? Inkling2PromptContract.stopStringScope(modelType: modelType, prepared: prepared)
@@ -1490,6 +1566,16 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
             events = spliced.events
             cancelEvents = spliced.cancel
         }
+        // A first attempt that may be served once more on this Mac should its
+        // `auto` call be refused before anything leaves (`InklingAutoCallRetry`):
+        // the row it submitted, which the retry waits out.
+        if case .first(let retry)? = InklingAutoCallRetry.current, let bridge = engineV2Bridge,
+           releaseBox.nativeConsumerLease == nil, exitThinking == nil || loopGuard == nil,
+           InklingAutoCallRetry.admits(prepared: prepared, request: request, modelType: modelType,
+               logprobs: engineV2Logprobs != nil),
+           await bridge.servesDistributedPair == false, await bridge.tracksNativeShutdown == false {
+            retry.admit(requestId: requestId, bridge: bridge)
+        }
         let modelContext = ChatTemplateFixContext(modelId: modelId, modelType: modelType)
         // GLM calls stream to a client that streams; the frames are read from
         // the answer channel, after its reasoning is split off.
@@ -1554,7 +1640,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
             nativeInklingChannels: Inkling2PromptContract.applies(modelType: modelType),
             inklingStreamsCalls: Inkling2PromptContract.applies(modelType: modelType)
                 && ToolStreamPreparation.streamsInklingCalls(request: request, prepared: prepared),
-            inklingStartsInAnswer: answerPrefill != nil,
+            inklingStartsInAnswer: startsInAnswer,
             harmonyCallRecovery: GPTOSSToolCallRecovery.make(modelType: modelType, format: toolHandler?.format,
                 prepared: prepared, loopExit: loopGuard == nil ? nil : exitThinking?.record,
                 enabled: GPTOSSToolCallRecovery.enabled)

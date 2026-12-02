@@ -35,9 +35,8 @@ means and work rates.
 
 The `profile` on `inference_complete` and `inference_error` is clear text, so
 it carries only counts, timings and closed-set categories. Its engine
-`finish_reason` is `stop`, `length`, `cancelled` or `error`: a stop string's
-finish, and any other engine reason, reads as `stop`, applied where the profile
-is encoded (`EngineFinishReason.clearWireValue`, `EngineProfile.saturatedToWireRanges`,
+`finish_reason` is `stop`, `length`, `cancelled`, `error` or `other`: a stop
+string's finish reads as `stop`, applied where the profile is encoded (`EngineFinishReason.clearWireValue`, `EngineProfile.saturatedToWireRanges`,
 `provider-swift/Sources/ProviderCore/Protocol/InferenceProfile.swift`). Which
 stop string ended a response travels only in the sealed usage
 ([`inference_complete`](../reference/protocol-messages.md#inference_complete)).

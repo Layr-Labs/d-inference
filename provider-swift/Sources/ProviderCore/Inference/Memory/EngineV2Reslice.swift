@@ -200,10 +200,17 @@ extension EngineV2KVSizing {
         }
     }
 
-    /// One slot's floor: its total from `minimumGrantBytes`, never below
-    /// the base `minimumServiceableGrantBytes`.
+    /// One slot's floor from the `minimumGrantBytes` map (`serviceabilityFloor(declared:)`).
     private static func serviceabilityFloor(_ modelId: String, minimumGrantBytes: [String: Int]) -> Int {
-        max(Int(minimumServiceableGrantBytes), minimumGrantBytes[modelId] ?? 0)
+        serviceabilityFloor(declared: minimumGrantBytes[modelId] ?? 0)
+    }
+
+    /// THE floor of one slot, for every load re-slice and every regrow: its
+    /// declared total floor (fixed request workspace, admission watermark,
+    /// minimum KV, private cache carve), never below the base
+    /// `minimumServiceableGrantBytes`. An unknown floor (`Int.max`) stays unknown.
+    static func serviceabilityFloor(declared: Int) -> Int {
+        max(Int(clamping: minimumServiceableGrantBytes), declared)
     }
 
     // MARK: - Regrow (survivors only; LOAD paths keep `resliceGrants`)
@@ -248,10 +255,25 @@ extension EngineV2KVSizing {
     /// unloading (retryable: 503).
     static let regrowUnloadingRefusal = "model unloading to free memory"
 
+    /// Plan a regrow of `survivors` against `fleetKVBudgetBytes`, with one
+    /// durable budget for every victim (see the overload below).
+    static func regrowPlan(
+        survivors: [RegrowSlot], fleetKVBudgetBytes: UInt64,
+        durableFleetKVBudgetBytes: UInt64, allowIdleVictims: Bool
+    ) -> RegrowPlan {
+        regrowPlan(
+            survivors: survivors, fleetKVBudgetBytes: fleetKVBudgetBytes,
+            durableFleetKVBudgetBytesExcluding: { _ in durableFleetKVBudgetBytes },
+            allowIdleVictims: allowIdleVictims)
+    }
+
     /// Plan a regrow of `survivors` against `fleetKVBudgetBytes`.
-    /// `durableFleetKVBudgetBytes` is the same budget without its transient
-    /// reservations (MTP staging, a native MiMo retirement); idle victims are
-    /// chosen against it, and only when `allowIdleVictims` is set.
+    /// `durableFleetKVBudgetBytesExcluding(victims)` is the same budget without
+    /// its transient reservations (MTP staging, a native MiMo retirement) and
+    /// without the weights of `victims`, the ones already chosen; idle victims
+    /// are chosen against it, and only when `allowIdleVictims` is set. Each
+    /// further victim is judged against the budget the ones before it leave,
+    /// so a plan never unloads more than the durable budget needs.
     ///
     /// The re-slice's own split is kept wherever it leaves every survivor
     /// with a known floor at or above min(floor, previous grant). Only where
@@ -267,10 +289,10 @@ extension EngineV2KVSizing {
     ///     how much they fall short.
     static func regrowPlan(
         survivors: [RegrowSlot], fleetKVBudgetBytes: UInt64,
-        durableFleetKVBudgetBytes: UInt64, allowIdleVictims: Bool
+        durableFleetKVBudgetBytesExcluding durableBudget: (Set<String>) -> UInt64,
+        allowIdleVictims: Bool
     ) -> RegrowPlan {
         let budget = min(fleetKVBudgetBytes, UInt64(Int.max))
-        let durable = min(durableFleetKVBudgetBytes, UInt64(Int.max))
         let base = regrowBaseSplit(survivors, budget: budget)
         if survivors.allSatisfy({ $0.floor == Int.max || (base[$0.slot.modelId] ?? 0) >= regrowMinimum($0) }) {
             return RegrowPlan(targets: base, victims: [], shortfallBytes: nil)
@@ -278,8 +300,11 @@ extension EngineV2KVSizing {
         var kept = survivors
         var victims: [String] = []
         if allowIdleVictims {
-            while kept.count > 1, regrowMinimums(kept, budget: durable).total > durable,
-                let victim = kept.filter({ $0.tier == .idle }).min(by: regrowUnloadsBefore) {
+            while kept.count > 1 {
+                let durable = min(durableBudget(Set(victims)), UInt64(Int.max))
+                guard regrowMinimums(kept, budget: durable).total > durable,
+                    let victim = kept.filter({ $0.tier == .idle }).min(by: regrowUnloadsBefore)
+                else { break }
                 victims.append(victim.slot.modelId)
                 kept.removeAll { $0.slot.modelId == victim.slot.modelId }
             }
@@ -325,9 +350,9 @@ extension EngineV2KVSizing {
             : min(regrowFloor(survivor), max(0, survivor.previousGrant))
     }
 
-    /// A known floor, never below the base serviceable grant.
+    /// A known floor, by the one floor rule (`serviceabilityFloor(declared:)`).
     private static func regrowFloor(_ survivor: RegrowSlot) -> Int {
-        max(Int(clamping: minimumServiceableGrantBytes), survivor.floor)
+        serviceabilityFloor(declared: survivor.floor)
     }
 
     /// Each survivor's base before the remainder: unknown floors hold their

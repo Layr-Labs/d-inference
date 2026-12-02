@@ -103,7 +103,7 @@ struct Start: AsyncParsableCommand {
     @Option(name: .customLong("bind"), help: ArgumentHelp("Bind address for the local API (default [local] bind, else 127.0.0.1; a tailnet IP exposes it to same-account devices, still API-key gated).", valueName: "bind"))
     var bindOption: String?
 
-    @Flag(help: "Disable local API-key auth for --local / --local-endpoint (NOT recommended; trusted/airgapped use only).")
+    @Flag(help: "Disable local API-key auth for --local / --local-endpoint on loopback only (NOT recommended; trusted/airgapped use only).")
     var noAuth = false
 
     /// `--port`, else the build's default: for callers that resolved nothing (`servingFromFlags`). A start resolves
@@ -499,7 +499,10 @@ struct Start: AsyncParsableCommand {
         }
 
         // How this Mac serves: a flag, the saved choice, or the default.
-        let serving = try resolveServing(saved: settingsBeforePair)
+        let (serving, loopbackNote) = try Self.onlyMeServiceOnLoopback(resolveServing(saved: settingsBeforePair),
+                                                                       startedByAService: Self.startedByAService)
+        if let loopbackNote { printError("warning: \(loopbackNote)") }
+        try Self.refuseNoAuthBind(serving, foreground: foreground)
         let localOnly = serving.mode == .local
         // No start asks without a terminal, the models' picker included.
         try requireModelsNamedWithoutTerminal(mode: serving.mode)
@@ -732,4 +735,32 @@ struct Start: AsyncParsableCommand {
         )
     }
 
+}
+
+extension Start {
+    /// Standalone `--local` and fresh service installs refuse `--no-auth` on non-loopback binds up front
+    /// (`LocalBindPolicy.validateBind`). An already-installed `--foreground --local-endpoint` (Both) plist keeps
+    /// coordinator serving online; `ProviderLoop.startLocalEndpoint` refuses only its local HTTP API.
+    static func refuseNoAuthBind(_ serving: StartServing, foreground: Bool) throws {
+        if serving.hasLocalAPI, serving.noAuth, !(serving.mode == .both && foreground) {
+            try LocalBindPolicy.validateBind(host: serving.bind, authRequired: false)
+        }
+    }
+
+    /// Every relaunch of an installed job comes through here (an update, an auto-update, a restart, a reboot), so
+    /// this is where an installed Only me job keeps serving. Run by launchd (or the cluster service's solo part)
+    /// with `--no-auth` on a non-loopback address, which this release no longer serves, it serves on 127.0.0.1
+    /// instead of not at all, and says so. Under `--no-auth` only requests naming a loopback host are answered
+    /// (`LocalAuthPolicy.noAuthRefusal`), so 127.0.0.1 keeps every request the job still served. A start by hand and
+    /// a new install are refused as before (`refuseNoAuthBind`); Both keeps its own handling.
+    static func onlyMeServiceOnLoopback(_ serving: StartServing, startedByAService: () -> Bool)
+        -> (serving: StartServing, note: String?) {
+        guard serving.mode == .local, serving.noAuth, !LocalBindPolicy.isLoopbackAddress(serving.bind),
+              startedByAService() else { return (serving, nil) }
+        var onLoopback = serving
+        onLoopback.bind = "127.0.0.1"
+        return (onLoopback, "this Only me service was set up with --no-auth on \(serving.bind), which this release "
+            + "doesn't serve without a key: it serves on 127.0.0.1 only. To serve other machines, set it up again "
+            + "with a key: `\(BuildEnvironment.current.cliName) start --local --bind \(serving.bind)`.")
+    }
 }

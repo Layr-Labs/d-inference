@@ -75,6 +75,9 @@ extension Start {
     /// Installs Only me's job and starts it, on `serving`'s port (this Mac's one port as the start resolved it, so a local
     /// API already on 8000 stays on 8000), address and key setting.
     static func installOnlyMeJob(models: [String], configPath: URL?, serving: StartServing) throws {
+        if serving.noAuth {
+            try LocalBindPolicy.validateBind(host: serving.bind, authRequired: false)
+        }
         try LaunchAgent.installLocalAndStart(models: models, configPath: configPath, port: serving.port,
                                              bind: serving.bind, noAuth: serving.noAuth)
     }

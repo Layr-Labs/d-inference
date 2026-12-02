@@ -1,7 +1,8 @@
 import Darwin
 import Foundation
 
-/// Bounded real TCP fixture; only 127.0.0.1 and a test-created listener port.
+/// Bounded real TCP fixture; only loopback (127.0.0.1, or `localhost`'s loopback addresses) and a test-created listener
+/// port.
 /// Read/write operations have kernel timeouts and run off the Swift executor.
 final class HTTPRawSocket: @unchecked Sendable {
     enum Failure: Error { case socket, connect, write, read, limit }
@@ -59,6 +60,74 @@ final class HTTPRawSocket: @unchecked Sendable {
                     continuation.resume(returning: socket)
                 } catch { continuation.resume(throwing: error) }
             }
+        }
+    }
+
+    /// Dials "localhost" the way a "localhost" listener is bound: NIO binds `getaddrinfo`'s FIRST address, and
+    /// Hummingbird's `.live` test server binds `.hostname("localhost", port: 0)`, which on macOS is `::1` before
+    /// 127.0.0.1, out of `open(port:)`'s reach. Tries each address in `getaddrinfo` order until one connects, and
+    /// refuses the lot if any of them isn't loopback. `open(port:request:)` stays IPv4.
+    static func openLocalhost(port: UInt16, request: Data) async throws -> HTTPRawSocket {
+        try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global().async {
+                do {
+                    var hints = addrinfo()
+                    hints.ai_family = AF_UNSPEC; hints.ai_socktype = SOCK_STREAM; hints.ai_protocol = IPPROTO_TCP
+                    hints.ai_flags = AI_NUMERICSERV
+                    var list: UnsafeMutablePointer<addrinfo>?
+                    guard getaddrinfo("localhost", String(port), &hints, &list) == 0, let first = list else {
+                        throw Failure.socket
+                    }
+                    defer { freeaddrinfo(first) }
+                    var entries: [addrinfo] = []
+                    var next: UnsafeMutablePointer<addrinfo>? = first
+                    while let entry = next {
+                        guard let address = entry.pointee.ai_addr, isLoopback(address, family: entry.pointee.ai_family) else {
+                            throw Failure.socket
+                        }
+                        entries.append(entry.pointee)
+                        next = entry.pointee.ai_next
+                    }
+                    for entry in entries {
+                        let fd = Darwin.socket(entry.ai_family, SOCK_STREAM, 0)
+                        guard fd >= 0 else { throw Failure.socket }
+                        let socket = HTTPRawSocket(fd)
+                        var timeout = timeval(tv_sec: 2, tv_usec: 0), one: Int32 = 1
+                        guard setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0,
+                              setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size)) == 0,
+                              setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size)) == 0 else {
+                            throw Failure.socket
+                        }
+                        guard Darwin.connect(fd, entry.ai_addr, entry.ai_addrlen) == 0 else { continue }
+                        try request.withUnsafeBytes { raw in
+                            var offset = 0
+                            while offset < raw.count {
+                                let wrote = Darwin.send(fd, raw.baseAddress!.advanced(by: offset), raw.count - offset, 0)
+                                guard wrote > 0 else { throw Failure.write }; offset += wrote
+                            }
+                        }
+                        continuation.resume(returning: socket)
+                        return
+                    }
+                    throw Failure.connect
+                } catch { continuation.resume(throwing: error) }
+            }
+        }
+    }
+
+    /// 127.0.0.0/8 or ::1.
+    private static func isLoopback(_ address: UnsafeMutablePointer<sockaddr>, family: Int32) -> Bool {
+        switch family {
+        case AF_INET:
+            return address.withMemoryRebound(to: sockaddr_in.self, capacity: 1) {
+                UInt32(bigEndian: $0.pointee.sin_addr.s_addr) >> 24 == 127
+            }
+        case AF_INET6:
+            return address.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) {
+                withUnsafeBytes(of: $0.pointee.sin6_addr) { Array($0) } == [UInt8](repeating: 0, count: 15) + [1]
+            }
+        default:
+            return false
         }
     }
 

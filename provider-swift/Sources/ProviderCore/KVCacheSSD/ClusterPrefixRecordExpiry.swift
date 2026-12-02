@@ -17,7 +17,7 @@ final class ClusterPrefixRecordExpiry: @unchecked Sendable {
     private let lock = NSLock()
     private var task: Task<Void, Never>?
 
-    static func start(environment: [String: String] = ProcessInfo.processInfo.environment, intervalSeconds: Int = 60) {
+    static func start(environment: [String: String] = SSDPrefixCacheFactory.sanitizedProcessEnvironment(), intervalSeconds: Int = 60) {
         guard SSDPrefixCacheFactory.isolatedTestRoot(environment: environment) == nil else { return }
         shared.start(intervalSeconds: intervalSeconds) { target(environment: environment) }
     }

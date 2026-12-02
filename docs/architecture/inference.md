@@ -58,10 +58,12 @@ on overflow. This does not classify parser source spans: reasoning/tool entries
 still attach to the next visible content, and trailing entries without visible
 content are discarded on stream termination. No token metadata enters telemetry.
 The scheduler limits entries to the requested alternatives and drops those of
-withheld reasoning (`WithheldReasoningLogprobsFilter` for `<think>` spans;
-`InklingWithheldReasoningLogprobsFilter` for Inkling 2, which classifies each
-entry by the message its token lands in, as `Inkling2OutputChannels` reads the
-output, and also drops the frame markers) before either encoder sees them. An Inkling 2 thinking-off request that answers at once
+withheld reasoning (`WithheldReasoningLogprobsFilter` for `<think>` spans)
+before either encoder sees them. Inkling 2 keeps only its answer's and calls'
+entries on every request with logprobs, whether its reasoning is returned or
+withheld (`InklingWithheldReasoningLogprobsFilter`, which classifies each entry
+by the message its token lands in, as `Inkling2OutputChannels` reads the
+output, and drops the frame markers), so its entries join to `content`. An Inkling 2 thinking-off request that answers at once
 (`Inkling2AnswerPrefill`, when the coordinator's `answer_prefill` or this Mac's override asks) has no logprobs: the prefill applies only
 without them, so this filter always reads the output from its first frame. Since 0.10.20 two more cases answer at once by default:
 a thinking-off request with a forced call, whose prompt ends with an empty closed thought

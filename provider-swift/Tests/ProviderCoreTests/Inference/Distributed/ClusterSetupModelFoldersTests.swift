@@ -28,6 +28,28 @@ import Testing
         #expect(!FileManager.default.fileExists(atPath: mount.path))
     }
 
+    @Test func aCopyOrADownloadIntoAnUnmountedStoreCreatesNothing() throws {
+        let mount = URL(fileURLWithPath: "/Volumes", isDirectory: true)
+            .appendingPathComponent("darkbloom-test-\(UUID().uuidString)", isDirectory: true)
+        let store = mount.appendingPathComponent("darkbloom-cluster-models", isDirectory: true)
+        let digest = String(repeating: "a", count: 64)
+        let artifact = ClusterCatalogArtifact(modelID: "fixture/model", version: "1", aggregateSHA256: digest, totalBytes: 4,
+                                              files: [.init(path: "model.safetensors", sizeBytes: 4, sha256: digest)],
+                                              manifest: Data("{}".utf8), r2Prefix: nil)
+        let source = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: source, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: source) }
+        try Data(repeating: 7, count: 4).write(to: source.appendingPathComponent("model.safetensors"))
+        let notMounted = ClusterModelProvisioningError(ClusterModelStore.driveNotMounted)
+
+        // A copy from the other Mac: this Mac's cluster service receives it.
+        let receiver = try ClusterModelReceiver(artifact: artifact, store: store, folder: artifact.folderName, expectedAggregate: nil)
+        #expect(throws: notMounted) { _ = try receiver.begin() }
+        // A download (or the clone-in): the product model is cloned into the cluster's store.
+        #expect(throws: notMounted) { _ = try ClusterModelStore.cloneFolder(artifact: artifact, from: source, into: store) }
+        #expect(!FileManager.default.fileExists(atPath: mount.path))
+    }
+
     @Test func aFileInPlaceOfTheManagedStoreIsNotReplaced() throws {
         let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let marker = Data("keep me".utf8)

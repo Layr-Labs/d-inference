@@ -176,15 +176,10 @@ enum ClusterSetupModelFolders {
 
     /// An unplugged drive may still have a plain directory under /Volumes. Do not
     /// create or provision a model store there on the Mac's boot disk instead.
+    /// The check is the store's own (`ClusterModelStore.requireMountedVolume`), as a setup failure.
     static func requireMountedModelVolume(_ directory: URL) throws {
-        let components = directory.standardizedFileURL.pathComponents
-        guard components.count >= 3, components[1] == "Volumes" else { return }
-        var volume = statfs()
-        var parent = statfs()
-        guard statfs("/Volumes/" + components[2], &volume) == 0,
-              statfs("/Volumes", &parent) == 0,
-              volume.f_fsid.val.0 != parent.f_fsid.val.0 || volume.f_fsid.val.1 != parent.f_fsid.val.1 else {
-            throw ClusterSetupFailure("The model drive is not mounted. Reconnect it and run `darkbloom cluster` again.")
+        do { try ClusterModelStore.requireMountedVolume(directory) } catch let refused as ClusterModelProvisioningError {
+            throw ClusterSetupFailure(refused.description)
         }
     }
 

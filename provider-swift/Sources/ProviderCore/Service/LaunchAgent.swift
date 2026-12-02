@@ -542,6 +542,9 @@ public enum LaunchAgent: Sendable {
     /// `DARKBLOOM_INKLING_AUTO_CALL_CHECK`: an Inkling 2 `auto` call is checked
     /// against the request's declaration until the response starts by default
     /// (`InklingAutoCallCheck`); an off word returns it as generated.
+    /// `DARKBLOOM_INKLING_AUTO_CALL_RETRY`: off by default; an on word serves an
+    /// Inkling 2 `auto` request whose call was refused before anything left once
+    /// more on the same Mac, its call framed (`InklingAutoCallRetry`).
     /// `DARKBLOOM_GEMMA_AUTO_CALL_CHECK`: a Gemma 4 `auto` call is checked the
     /// same way, and leaves whole, by default (`GemmaAutoCallCheck`); an off
     /// word streams it and returns it as generated.
@@ -720,6 +723,7 @@ public enum LaunchAgent: Sendable {
         InklingMaxTokensCap.environmentKey,
         InklingToolHeartbeatHold.environmentKey,
         InklingAutoCallCheck.environmentKey,
+        InklingAutoCallRetry.environmentKey,
         GemmaAutoCallCheck.environmentKey,
         GrammarOnlyToolParsing.environmentKey,
         GPTOSSForcedToolCalls.environmentKey,

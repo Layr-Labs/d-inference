@@ -568,6 +568,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
             policy.clientStreams = templateControls.clientStreams ?? (request.stream == true)
             policy.strictCallsAsGenerated = StrictToolCallPolicy.returnsAsGenerated && policy.clientStreams
             policy.validatesAutoCallsBeforeStart = InklingAutoCallCheck.applies(modelType: modelType)
+                || GemmaAutoCallCheck.applies(modelType: modelType)
             prepared = policy
             try checkFirstContentDeadline()
         } catch {

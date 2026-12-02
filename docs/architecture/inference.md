@@ -4771,7 +4771,13 @@ Chat streams (`MLXOpenAIService.streamChatCompletionFrames`, which serves the
 coordinator path and local `stream: true` requests) set `streamToolCallDeltas`.
 For `tool_choice` `auto` on the `.gemma`, `.qwen35`, `.harmony` and `.json`
 formats, `ToolStreamPreparation.makeHandler` then gives `ToolCallProcessor`
-streaming options. So does a forced (`required` or named) call when the
+streaming options, except on Gemma 4 while `DARKBLOOM_GEMMA_AUTO_CALL_CHECK`
+is on (the default): its `auto` calls are checked like `strict` ones until
+the response starts (`GemmaAutoCallCheck`, as `InklingAutoCallCheck` does for
+Inkling 2), so they leave whole when generation ends, and one whose arguments
+the declared schema refuses is refused (422 `tool_noncompliance`) while
+nothing has left, for the coordinator to retry on another Mac. A forced
+(`required` or named) call gets streaming options too when the
 client itself streams (`Prepared.clientStreams`: the request's `stream`, on
 the coordinator path the body's own), on three families:
 

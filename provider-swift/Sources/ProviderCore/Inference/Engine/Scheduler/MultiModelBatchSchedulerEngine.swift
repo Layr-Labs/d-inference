@@ -2119,6 +2119,13 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         // start the response for the call check (`InklingAutoCallCheck`).
         let heartbeatHeld = withheldReasoningHeartbeat && prepared.validatesAutoCallsBeforeStart
             && InklingToolHeartbeatHold.enabled
+        // An Inkling 2 `auto` tool request's visible thought waits for its
+        // first call or answer byte the same way (`InklingToolReasoningHold`).
+        let holdsReasoning = InklingToolReasoningHold.applies(
+            prepared: prepared, nativeInklingChannels: nativeInklingChannels,
+            servesCoordinator: withheldReasoningHeartbeat, withholdsReasoning: withholdReasoning,
+            logprobs: engineV2Logprobs != nil)
+        let reasoningHoldDeadline = firstContentDeadline
         // One forwarding implementation preserves all parser/event bytes. The
         // native path changes only task ownership and cancellation handoff.
         let forward: @Sendable (AsyncThrowingStream<MLXServerGenerationEvent, Error>.Continuation,
@@ -2173,9 +2180,13 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                 var glmAnswer = prepared.glmResponseFormat.map(GLM5NextResponseFormatOutput.init)
                 // GPT-OSS calls its Harmony parser does not see (`GPTOSSToolCallRecovery`).
                 var callRecovery = harmonyCallRecovery
+                // Held visible thought (`InklingToolReasoningHold`): it is not
+                // sent, so it does not start the response for the call check.
+                var reasoningHold = InklingToolReasoningHold.Gate(releaseAt: holdsReasoning
+                    ? InklingToolReasoningHold.releaseAt(start: .now, deadline: reasoningHoldDeadline) : nil)
                 /// A GLM JSON answer leaves only after it validates; its
                 /// reasoning and every other event stream unchanged.
-                func send(_ routed: MLXServerGenerationEvent) {
+                func deliver(_ routed: MLXServerGenerationEvent) {
                     formatOutput?.observe(routed)
                     if glmAnswer == nil {
                         continuation.yield(routed)
@@ -2187,6 +2198,20 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                     if !(heartbeatHeld && routed == InklingWithheldReasoningHeartbeat.event) {
                         router.responseStarted = true
                     }
+                }
+                func releaseHeldReasoning() {
+                    for held in reasoningHold.release() { deliver(held) }
+                }
+                /// The held thought leaves first, in one piece, with the first
+                /// event that is not reasoning; held, it is generated output not
+                /// framed yet, as a withheld thought is.
+                func send(_ routed: MLXServerGenerationEvent) {
+                    if reasoningHold.holds(routed) {
+                        usageSignal.recordWithheldOutput()
+                        return
+                    }
+                    releaseHeldReasoning()
+                    deliver(routed)
                 }
                 func emit(_ event: MLXServerGenerationEvent) {
                     for routed in callRecovery?.route(event) ?? [event] { send(routed) }
@@ -2247,6 +2272,9 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                             return
                         }
                     }
+                    // The hold's time ran out: the held thought leaves now and
+                    // the response streams on as before.
+                    for held in reasoningHold.expire() { deliver(held) }
                     switch event {
                     case .logprobs(let entries):
                         guard let engineV2Logprobs else { continue }
@@ -2494,6 +2522,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                     }
                     emitLeniencyTelemetry(hasToolCalls: !router.completedToolCalls.isEmpty, droppedCalls: 0,
                         strictAsGenerated: false)
+                    releaseHeldReasoning()
                     Self.yieldTerminalInfo(continuation, promptTokenCount: promptTokenCount,
                         completionTokens: completionTokens, startedAt: startedAt,
                         firstTokenAt: firstTokenAt, lastTokenAt: lastTokenAt,
@@ -2563,6 +2592,8 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                 }
                 emitLeniencyTelemetry(hasToolCalls: !toolCalls.isEmpty, droppedCalls: droppedCalls,
                     strictAsGenerated: strictAsGenerated)
+                // Checked calls (or a thought-only answer) leave after the thought.
+                releaseHeldReasoning()
                 for toolCall in toolCalls {
                     continuation.yield(.toolCall(toolCall))
                 }

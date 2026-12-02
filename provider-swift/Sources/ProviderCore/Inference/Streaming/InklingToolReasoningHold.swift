@@ -1,0 +1,102 @@
+// Copyright © 2026 Eigen Labs.
+
+import Foundation
+import MLXLMServer
+
+/// Holds the visible thought of an Inkling 2 `tool_choice` `auto` request that
+/// declares tools until its first call or answer byte, as
+/// `InklingToolHeartbeatHold` holds the heartbeat of a withheld one.
+///
+/// `InklingAutoCallCheck` refuses a call that breaks the request's declaration
+/// only while nothing of the response has left. With reasoning on, the thought
+/// streams first, so the response has started before any call exists and every
+/// such call leaves as generated, where OpenRouter counts it (UnknownName,
+/// SchemaMismatch). Held, the thought leaves just before the call or answer
+/// that follows it, so a call that fails its check is refused with nothing
+/// sent, and Darkbloom can retry the request on another Mac.
+///
+/// The hold ends `deadlineMargin` before the request's first-content deadline,
+/// or `fallbackHold` after the stream starts, whichever is sooner
+/// (`releaseAt`): then the held thought leaves in one piece and streams on as
+/// before, and a later call leaves as generated. The engine checks the time
+/// at each event it reads, so the margin is wider than the heartbeat's.
+/// Only the coordinator serving path holds (a local request has no other Mac
+/// to go to). Requests without tools, with `tool_choice` `none`, `required` or
+/// a named function, with logprobs, with reasoning withheld, and every other
+/// model are unchanged.
+///
+/// `DARKBLOOM_INKLING_TOOL_REASONING_HOLD`: unset or any other value holds;
+/// `0`, `off`, `false` or `no` (trimmed, any letter case) streams the thought
+/// at once, as in 0.10.20. Read once per process.
+enum InklingToolReasoningHold {
+    static let environmentKey = "DARKBLOOM_INKLING_TOOL_REASONING_HOLD"
+    static let enabled = InklingToolHeartbeatHold.isEnabled(ProcessInfo.processInfo.environment[environmentKey])
+
+    /// The held thought leaves this long before the first-content deadline.
+    static let deadlineMargin: Duration = .seconds(4)
+    /// The hold when the request carries no first-content deadline, or a later one.
+    static let fallbackHold: Duration = InklingToolHeartbeatHold.fallbackHold
+
+    /// Whether this request's visible thought is held: an Inkling 2 stream on
+    /// the coordinator path whose `auto` calls are checked before the response
+    /// starts, with some tool declared, reasoning shown, and no logprobs.
+    static func applies(
+        prepared: ToolChoicePromptPolicy.Prepared, nativeInklingChannels: Bool, servesCoordinator: Bool,
+        withholdsReasoning: Bool, logprobs: Bool, enabled: Bool = enabled
+    ) -> Bool {
+        enabled && nativeInklingChannels && servesCoordinator && prepared.validatesAutoCallsBeforeStart
+            && prepared.mode == .auto && prepared.tools?.isEmpty == false && !withholdsReasoning && !logprobs
+    }
+
+    /// When the hold ends: `deadlineMargin` before the first-content
+    /// deadline, or `fallbackHold` after `start`, whichever is sooner.
+    static func releaseAt(start: ContinuousClock.Instant, deadline: FirstContentDeadline?)
+        -> ContinuousClock.Instant
+    {
+        let fallback = start + fallbackHold
+        guard let deadline else { return fallback }
+        return min(fallback, deadline.instant - deadlineMargin)
+    }
+
+    /// One request's held thought, in stream order.
+    struct Gate: Equatable {
+        /// When the hold ends by time; nil for a request that holds nothing.
+        let releaseAt: ContinuousClock.Instant?
+        private(set) var held = ""
+        private(set) var released: Bool
+
+        init(releaseAt: ContinuousClock.Instant?) {
+            self.releaseAt = releaseAt
+            released = releaseAt == nil
+        }
+
+        /// Whether the hold is still on.
+        var holding: Bool { !released }
+
+        /// Holds `event` while the hold is on and the event is reasoning
+        /// alone (the router's reasoning delta); false: send it, after the
+        /// held thought (`release()`).
+        mutating func holds(_ event: MLXServerGenerationEvent) -> Bool {
+            guard !released, case .parsed(let piece) = event, piece.content.isEmpty,
+                let reasoning = piece.reasoningContent, !reasoning.isEmpty
+            else { return false }
+            held += reasoning
+            return true
+        }
+
+        /// Ends the hold: the held thought as one reasoning event, or none.
+        mutating func release() -> [MLXServerGenerationEvent] {
+            released = true
+            guard !held.isEmpty else { return [] }
+            defer { held = "" }
+            return [.parsed(.init(content: "", reasoningContent: held))]
+        }
+
+        /// The held thought once `now` reaches `releaseAt`, which ends the
+        /// hold; none before.
+        mutating func expire(now: ContinuousClock.Instant = .now) -> [MLXServerGenerationEvent] {
+            guard !released, let releaseAt, now >= releaseAt else { return [] }
+            return release()
+        }
+    }
+}

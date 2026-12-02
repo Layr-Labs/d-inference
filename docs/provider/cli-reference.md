@@ -4110,20 +4110,23 @@ It also appends App Attest evidence as extra NDJSON lines:
   `AKSError`, `Should fetch CD hash`, `invalidKey` and `unknownSystemFailure`.
   Message text, key identifiers and paths are dropped.
 
-It also appends one line per provider crash report from the last 7 days that is
-not a memory kill (`source` `darkbloom.crash_summary`, at most 10), read from
+It also appends one line per darkbloom crash report (the provider or a CLI
+command) from the last 7 days that is not a memory kill (`source`
+`darkbloom.crash_summary`, at most 10), read from
 `~/Library/Logs/DiagnosticReports`, `/Library/Logs/DiagnosticReports` and their
 `Retired` folders (under `sudo`, the invoking user's). Only closed fields remain:
 `exception_type` (such as `EXC_BREAKPOINT`), `signal` (such as `SIGTRAP`), the
 faulting thread's queue label when it is the provider's own (`com.eigen.*` or
 `io.darkbloom.*`), up to 8 symbol names from the provider executable's own frames,
 the bracketed MLX error tag of a Swift fatal error (such as `[Event::Event]`),
-`app_version` and the report's file name. The crash message itself, other
-threads, registers and paths are dropped (`FatalCrashReport` in
+`app_version` and the report's file name (only macOS's
+`darkbloom-YYYY-MM-DD-HHMMSS.ips` form; an older name carrying the Mac's name is
+dropped). The crash message itself, other threads, registers and paths are
+dropped, and so is any symbol that holds a `/` or `~` (`FatalCrashReport` in
 `provider-swift/Sources/ProviderCore/Diagnostics/`). The command prints how many
 it found. On the next start after such a crash the provider logs the public line
-`The previous provider run crashed; darkbloom report includes its crash summary.`
-(memory kills keep their own OOM line).
+`A darkbloom process crashed since the provider last started; darkbloom report
+has its summary.` (memory kills keep their own OOM line).
 
 macOS lets only administrator accounts read the system log. From a standard
 account, macOS answers `Operation not permitted`. The command reports this and

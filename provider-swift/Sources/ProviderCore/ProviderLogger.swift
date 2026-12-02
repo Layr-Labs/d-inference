@@ -250,7 +250,8 @@ enum ProviderOperationalMessage: String, CaseIterable, Sendable {
     // Operator guidance.
     case glmWiredLimitNotice = "GLM-5.3-Flash hit the macOS GPU wired-memory limit. Run {cli} doctor for the fix."
     case prefixCacheUnavailable = "SSD prefix cache did not start for a loaded model; it serves uncached. Run {cli} status."
-    /// The launch scan found a crash report of this provider's previous run
-    /// that is not a memory kill (`FatalCrashReport`).
-    case previousRunCrashed = "The previous provider run crashed; {cli} report includes its crash summary."
+    /// The launch scan found a crash report, not a memory kill, of any `darkbloom`
+    /// process since the last scan: the provider or a CLI command
+    /// (`FatalCrashReport`).
+    case previousRunCrashed = "A {cli} process crashed since the provider last started; {cli} report has its summary."
 }

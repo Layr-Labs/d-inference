@@ -1,7 +1,9 @@
 // Copyright © 2026 Eigen Labs.
 
 import Foundation
+import MLXLMCommon
 import MLXLMServer
+import ProviderCoreFoundation
 
 /// Inkling 2 with thinking off, answering at once.
 ///
@@ -15,44 +17,68 @@ import MLXLMServer
 /// writes its answer from the first token, and the output lexer starts inside
 /// that message (`Inkling2OutputChannels`, `startsInAnswer`).
 ///
-/// Whether it does: the coordinator asks per request (the `answer_prefill`
-/// frame hint, `ChatTemplateControls.answerPrefillHint`), and this Mac's
-/// switch can override it either way. Unset, the hint decides, so a request
-/// without one (the local API, an older coordinator) is unchanged.
+/// Whether it does: on by default, for every eligible request (the local API
+/// and requests from a coordinator that never sends the hint included). This
+/// Mac's switch turns it off with an off word. The coordinator's per-request
+/// `answer_prefill` frame hint (`ChatTemplateControls.answerPrefillHint`)
+/// decides only under `followsHint`, which no switch word selects.
 ///
 /// The two tokens are where the next turn's history renders this reply
 /// (`<|message_model|><|content_text|>ANSWER<|end_message|>…`), so the prompt
-/// stays a prefix of the next turn's and prefix reuse is unchanged. Requests
-/// with thinking on, with tools in the prompt (`auto` or forced), with media
-/// or with logprobs, and other models are unchanged.
+/// stays a prefix of the next turn's and prefix reuse is unchanged.
+///
+/// A thinking-off request with tools in its prompt and `tool_choice` `auto`
+/// answers at once too, under its own switch (`toolsEnvironmentKey`): its
+/// reply can still be a call, which the lexer reads where a call opens the
+/// answer (`Inkling2OutputChannels`, `readsCallOpeningAnswer`), and the call
+/// checks run on it as on any call. Requests with thinking on, with a forced
+/// call (`required` or a named function), with media or with logprobs, and
+/// other models are unchanged.
 enum Inkling2AnswerPrefill {
     /// `DARKBLOOM_INKLING_THINKING_OFF_ANSWER_PREFILL`.
     static let environmentKey = "DARKBLOOM_INKLING_THINKING_OFF_ANSWER_PREFILL"
+    /// `DARKBLOOM_INKLING_THINKING_OFF_TOOLS_ANSWER_PREFILL`: the same for
+    /// requests with `auto` tools in the prompt, so a Mac can turn that case
+    /// off alone. `environmentKey` off turns both off.
+    static let toolsEnvironmentKey = "DARKBLOOM_INKLING_THINKING_OFF_TOOLS_ANSWER_PREFILL"
     /// The open answer message, as the model writes it after its own thought.
     static let markers = ["<|message_model|>", "<|content_text|>"]
 
+    /// Which eligible request answers at once.
+    enum Kind: Sendable, Equatable {
+        /// No tools in the prompt (none declared, or `tool_choice` `none`).
+        case noTools
+        /// Tools in the prompt, `tool_choice` `auto`: the reply may be a call.
+        case autoTools
+    }
+
     /// This Mac's override of the coordinator's hint.
     enum Override: Sendable, Equatable {
-        /// Every eligible request answers at once, the local API included.
+        /// Every eligible request answers at once, the local API included
+        /// (the default).
         case on
         /// No request does, whatever the hint.
         case off
-        /// The hint decides (the default).
+        /// The hint decides (set only as a task-local override, e.g. in a test).
         case followsHint
     }
 
     /// The override as this process read it, once, at first use. Task-local
     /// so a test can set it around one request.
     @TaskLocal static var localOverride: Override = override()
+    /// The tools switch (`toolsEnvironmentKey`) as this process read it.
+    @TaskLocal static var localToolsOverride: Override = override(key: toolsEnvironmentKey)
 
-    /// `1`, `true`, `yes` or `on` turn every eligible request on; `0`,
-    /// `false`, `no` or `off` turn them all off (trimmed, any letter case);
-    /// unset or anything else follows the coordinator's hint.
-    static func override(environment: [String: String] = ProcessInfo.processInfo.environment) -> Override {
-        switch environment[environmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+    /// `0`, `false`, `no` or `off` turn every request off (trimmed, any
+    /// letter case); unset, an on word (`1`, `true`, `yes`, `on`) or anything
+    /// else leaves every eligible request on, the default. `key` is the
+    /// switch read: `environmentKey` or `toolsEnvironmentKey`.
+    static func override(environment: [String: String] = ProcessInfo.processInfo.environment,
+                         key: String = environmentKey) -> Override {
+        switch environment[key]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "1", "true", "yes", "on": .on
         case "0", "false", "no", "off": .off
-        default: .followsHint
+        default: .on
         }
     }
 
@@ -65,16 +91,34 @@ enum Inkling2AnswerPrefill {
     static func applies(
         _ request: OpenAIChatCompletionRequest, controls: ChatTemplateControls, modelType: String?,
         prepared: ToolChoicePromptPolicy.Prepared, logprobs: Bool,
-        localOverride: Override = Inkling2AnswerPrefill.localOverride
+        localOverride: Override = Inkling2AnswerPrefill.localOverride,
+        localToolsOverride: Override = Inkling2AnswerPrefill.localToolsOverride
     ) -> Bool {
-        let asked = switch localOverride {
-        case .on: true
-        case .off: false
-        case .followsHint: controls.answerPrefillHint
+        kind(request, controls: controls, modelType: modelType, prepared: prepared, logprobs: logprobs,
+             localOverride: localOverride, localToolsOverride: localToolsOverride) != nil
+    }
+
+    /// Which kind of request answers at once, or nil. Tools in the prompt
+    /// with `tool_choice` `auto` also need the tools switch; a forced call
+    /// never answers at once.
+    static func kind(
+        _ request: OpenAIChatCompletionRequest, controls: ChatTemplateControls, modelType: String?,
+        prepared: ToolChoicePromptPolicy.Prepared, logprobs: Bool,
+        localOverride: Override = Inkling2AnswerPrefill.localOverride,
+        localToolsOverride: Override = Inkling2AnswerPrefill.localToolsOverride
+    ) -> Kind? {
+        func asks(_ override: Override) -> Bool {
+            switch override {
+            case .on: true
+            case .off: false
+            case .followsHint: controls.answerPrefillHint
+            }
         }
-        return asked && !logprobs && prepared.tools?.isEmpty != false && !prepared.requiresToolCall
-            && !MediaIngest.hasMedia(request)
-            && Inkling2PromptContract.withholdsReasoning(request, controls: controls, modelType: modelType)
+        guard asks(localOverride), !logprobs, !prepared.requiresToolCall, !MediaIngest.hasMedia(request),
+              Inkling2PromptContract.withholdsReasoning(request, controls: controls, modelType: modelType)
+        else { return nil }
+        if prepared.tools?.isEmpty != false { return .noTools }
+        return prepared.mode == .auto && asks(localToolsOverride) ? .autoTools : nil
     }
 
     /// The open answer message's token ids in the slot's vocabulary, or nil
@@ -89,4 +133,16 @@ enum Inkling2AnswerPrefill {
     /// The model's default scope opens at `<|content_text|>`, which this reply
     /// never writes.
     static let stopStringScope = Inkling2PromptContract.undeclaredCallTextStopScope
+
+    /// A call's arguments, where client stop strings never apply.
+    static let callBodySpan = CBv2StopStringScope.Span(
+        opener: "<|content_invoke_tool_json|>", closers: ["<|end_message|>", "<|content_model_end_sampling|>"])
+
+    /// Where client stop strings apply in a reply with `auto` tools that
+    /// starts inside the answer: as `stopStringScope`, and never inside a
+    /// call's arguments. The call opener's control-token span is replaced by
+    /// the call body's, so no opener is a prefix of another.
+    static let toolsStopStringScope = CBv2StopStringScope(
+        excluding: [Inkling2PromptContract.thoughtSpan, callBodySpan]
+            + Inkling2PromptContract.controlTokenSpans.filter { $0.opener != "<|content_invoke_tool_json" })
 }

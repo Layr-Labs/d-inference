@@ -2606,11 +2606,12 @@ struct PrefillDeadlineProductionConfigTests {
 
 // MARK: - Inkling 2 thinking off: answering at once
 
-/// With the coordinator's hint (or this Mac's override on), a thinking-off
-/// Inkling 2 request with no tools in its prompt submits its prompt with the
-/// open answer message appended and streams the reply as content from its
-/// first byte; without the hint, with the override off, with tools or with
-/// thinking on it submits exactly as before.
+/// By default (this Mac's switches unset or on), or with the coordinator's
+/// hint under `followsHint`, a thinking-off Inkling 2 request with no tools,
+/// or with `auto` tools, in its prompt submits its prompt with the open answer
+/// message appended and streams the reply as content from its first byte;
+/// with the switch off (or, for `auto` tools, the tools switch off), with
+/// `followsHint` and no hint, or with thinking on it submits exactly as before.
 @Suite("EngineV2 production wiring: Inkling 2 answering at once")
 struct EngineV2InklingAnswerPrefillWiringTests {
     static let model = Inkling2ModelIdentity.upstreamModelID
@@ -2634,7 +2635,8 @@ struct EngineV2InklingAnswerPrefillWiringTests {
     /// Mac's override (`local`), and returns the submitted prompt and the
     /// content the client received.
     private static func run(_ request: OpenAIChatCompletionRequest, hint: Bool,
-                            local: Inkling2AnswerPrefill.Override = .followsHint, reply: String)
+                            local: Inkling2AnswerPrefill.Override = .followsHint,
+                            tools: Inkling2AnswerPrefill.Override = .followsHint, reply: String)
         async throws -> (prompt: [Int], content: String)
     {
         let engine = WiringScriptedEngine(script: .stream([
@@ -2650,7 +2652,9 @@ struct EngineV2InklingAnswerPrefillWiringTests {
             templateControls: ChatTemplateControls().servingCoordinatorRequest(
                 planned: false, gemmaPromptContract: nil, answerPrefill: hint))
         let events = try await Inkling2AnswerPrefill.$localOverride.withValue(local) {
-            try await recordServerStream(try await providerEngine.streamChatCompletion(request: request))
+            try await Inkling2AnswerPrefill.$localToolsOverride.withValue(tools) {
+                try await recordServerStream(try await providerEngine.streamChatCompletion(request: request))
+            }
         }
         var content = ""
         for event in events {
@@ -2686,16 +2690,53 @@ struct EngineV2InklingAnswerPrefillWiringTests {
         #expect(forced.content == "Paris.")
     }
 
-    @Test("tools, or thinking on: the prompt is unchanged")
-    func toolsAndThinkingOnAreUnchanged() async throws {
+    @Test("thinking off, no tools, NO hint, the switch unset: answers at once by default")
+    func thinkingOffWithoutToolsAnswersAtOnceByDefault() async throws {
+        let thinkingOff = try Self.request(#","reasoning":{"enabled":false}"#)
+        let reply = "Paris.<|end_message|><|content_model_end_sampling|>"
+        let asBefore = "<|message_model|><|content_text|>" + reply
+        let before = try await Self.run(thinkingOff, hint: false, local: .off, reply: asBefore)
+        // The switch as an empty environment reads it: the shipped default.
+        let unset = Inkling2AnswerPrefill.override(environment: [:])
+        #expect(unset == .on)
+        // No coordinator hint: the prompt still ends with the open answer
+        // message (the condition that sets the profile's answer_prefill_applied),
+        // and the first decoded token is already answer content.
+        let byDefault = try await Self.run(thinkingOff, hint: false, local: unset, reply: reply)
+        #expect(byDefault.prompt == before.prompt + Self.openAnswer)
+        #expect(byDefault.content == "Paris.")
+    }
+
+    @Test("thinking on, or tools with the tools switch off: the prompt is unchanged")
+    func thinkingOnAndToolsSwitchedOffAreUnchanged() async throws {
         let reply = "<|message_model|><|content_text|>Paris.<|end_message|><|content_model_end_sampling|>"
-        for extra in [#","reasoning":{"enabled":false},"tools":"# + Self.tools, #","reasoning":{"enabled":true}"#] {
+        for (extra, tools) in [(#","reasoning":{"enabled":false},"tools":"# + Self.tools, Inkling2AnswerPrefill.Override.off),
+                               (#","reasoning":{"enabled":true}"#, .on)] as [(String, Inkling2AnswerPrefill.Override)] {
             let request = try Self.request(extra)
             let off = try await Self.run(request, hint: false, reply: reply)
-            let on = try await Self.run(request, hint: true, local: .on, reply: reply)
+            let on = try await Self.run(request, hint: true, local: .on, tools: tools, reply: reply)
             #expect(on.prompt == off.prompt, "\(extra)")
             #expect(Array(on.prompt.suffix(2)) != Self.openAnswer, "\(extra)")
             #expect(on.content == "Paris.", "\(extra)")
         }
+    }
+
+    @Test("thinking off, auto tools, NO hint, both switches unset: answers at once by default")
+    func thinkingOffWithAutoToolsAnswersAtOnceByDefault() async throws {
+        let request = try Self.request(#","reasoning":{"enabled":false},"tools":"# + Self.tools)
+        let reply = "Paris.<|end_message|><|content_model_end_sampling|>"
+        let asBefore = "<|message_model|><|content_text|>" + reply
+        let before = try await Self.run(request, hint: false, local: .off, reply: asBefore)
+        // Both switches as an empty environment reads them: the shipped defaults.
+        let unset = Inkling2AnswerPrefill.override(environment: [:])
+        let toolsUnset = Inkling2AnswerPrefill.override(environment: [:], key: Inkling2AnswerPrefill.toolsEnvironmentKey)
+        #expect(unset == .on && toolsUnset == .on)
+        let byDefault = try await Self.run(request, hint: false, local: unset, tools: toolsUnset, reply: reply)
+        #expect(byDefault.prompt == before.prompt + Self.openAnswer)
+        #expect(byDefault.content == "Paris.")
+        // The tools switch off alone restores the prompt as before.
+        let toolsOff = try await Self.run(request, hint: false, local: unset, tools: .off, reply: asBefore)
+        #expect(toolsOff.prompt == before.prompt)
+        #expect(toolsOff.content == "Paris.")
     }
 }

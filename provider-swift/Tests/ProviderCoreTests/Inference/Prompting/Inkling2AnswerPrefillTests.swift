@@ -36,11 +36,21 @@ struct Inkling2AnswerPrefillTests {
     /// (`hint`) under this Mac's override (`local`).
     static func applies(_ json: String, content: String = #""hi""#, modelType: String? = type,
                         logprobs: Bool = false, hint: Bool = true,
-                        local: Inkling2AnswerPrefill.Override = .followsHint) throws -> Bool {
+                        local: Inkling2AnswerPrefill.Override = .followsHint,
+                        toolsLocal: Inkling2AnswerPrefill.Override = .followsHint) throws -> Bool {
+        try kind(json, content: content, modelType: modelType, logprobs: logprobs, hint: hint, local: local,
+                 toolsLocal: toolsLocal) != nil
+    }
+
+    /// Which kind of request answers at once, under both switches.
+    static func kind(_ json: String, content: String = #""hi""#, modelType: String? = type,
+                     logprobs: Bool = false, hint: Bool = true,
+                     local: Inkling2AnswerPrefill.Override = .followsHint,
+                     toolsLocal: Inkling2AnswerPrefill.Override = .followsHint) throws -> Inkling2AnswerPrefill.Kind? {
         let (decoded, controls, prepared) = try request(json, content: content)
-        return Inkling2AnswerPrefill.applies(decoded, controls: controls.askingAnswerPrefill(hint),
-                                             modelType: modelType, prepared: prepared, logprobs: logprobs,
-                                             localOverride: local)
+        return Inkling2AnswerPrefill.kind(decoded, controls: controls.askingAnswerPrefill(hint),
+                                          modelType: modelType, prepared: prepared, logprobs: logprobs,
+                                          localOverride: local, localToolsOverride: toolsLocal)
     }
 
     // MARK: - The switch
@@ -53,13 +63,32 @@ struct Inkling2AnswerPrefillTests {
         #expect(LaunchAgent.passthroughEnvironment(from: [:])[key] == nil)
     }
 
-    /// Unset, or any other value, follows the coordinator's hint; an on word
-    /// or an off word overrides it.
-    @Test func theSwitchFollowsTheHintUnlessSet() {
-        #expect(Inkling2AnswerPrefill.override(environment: [:]) == .followsHint)
+    @Test func theToolsSwitchReachesTheLaunchAgent() {
+        let key = Inkling2AnswerPrefill.toolsEnvironmentKey
+        #expect(key == "DARKBLOOM_INKLING_THINKING_OFF_TOOLS_ANSWER_PREFILL")
+        #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key))
+        #expect(LaunchAgent.passthroughEnvironment(from: [key: "0"])[key] == "0")
+        #expect(LaunchAgent.passthroughEnvironment(from: [:])[key] == nil)
+    }
+
+    /// The tools switch reads like the main one, on its own key.
+    @Test func theToolsSwitchIsOnUnlessSetOff() {
+        let key = Inkling2AnswerPrefill.toolsEnvironmentKey
+        #expect(Inkling2AnswerPrefill.override(environment: [:], key: key) == .on)
+        #expect(Inkling2AnswerPrefill.override(environment: [Inkling2AnswerPrefill.environmentKey: "0"], key: key) == .on)
+        for (raw, expected) in [("1", .on), ("0", .off), (" Off ", .off), ("no", .off), ("2", .on)]
+            as [(String, Inkling2AnswerPrefill.Override)] {
+            #expect(Inkling2AnswerPrefill.override(environment: [key: raw], key: key) == expected, "\(raw)")
+        }
+    }
+
+    /// Unset, an on word or any other value answers at once (the default);
+    /// only an off word turns it off. No switch value follows the hint.
+    @Test func theSwitchIsOnUnlessSetOff() {
+        #expect(Inkling2AnswerPrefill.override(environment: [:]) == .on)
         for (raw, expected) in [("1", .on), (" ON ", .on), ("yes", .on), ("true", .on),
                                 ("0", .off), ("off", .off), ("No", .off),
-                                ("2", .followsHint), ("", .followsHint)] as [(String, Inkling2AnswerPrefill.Override)] {
+                                ("2", .on), ("", .on)] as [(String, Inkling2AnswerPrefill.Override)] {
             #expect(Inkling2AnswerPrefill.override(environment: [Inkling2AnswerPrefill.environmentKey: raw])
                     == expected, "\(raw)")
         }
@@ -137,14 +166,17 @@ struct Inkling2AnswerPrefillTests {
         }
     }
 
-    /// Declared tools (auto or forced), media and logprobs keep the prompt as before:
-    /// the open answer message would leave no place for a call, and the media
-    /// and logprob paths read the output from its first frame.
-    @Test func toolsMediaAndLogprobsAreUnchanged() throws {
+    /// A forced call, media and logprobs keep the prompt as before: the forced
+    /// call keeps its own framing, and the media and logprob paths read the
+    /// output from its first frame. `auto` tools answer at once
+    /// (`autoToolsAnswerAtOnceUnderTheirOwnSwitch`).
+    @Test func forcedCallsMediaAndLogprobsAreUnchanged() throws {
         let off = #","reasoning":{"enabled":false}"#
         #expect(try Self.applies(off))
-        #expect(try !Self.applies(off + #","tools":"# + Self.weather))
+        #expect(try Self.applies(off + #","tools":"# + Self.weather))
         #expect(try !Self.applies(off + #","tools":"# + Self.weather + #","tool_choice":"required""#))
+        #expect(try !Self.applies(off + #","tools":"# + Self.weather
+            + #","tool_choice":{"type":"function","function":{"name":"get_weather"}}"#))
         #expect(try !Self.applies(off, logprobs: true))
         let image = #"[{"type":"text","text":"what is this"},"#
             + #"{"type":"image_url","image_url":{"url":"data:image/png;base64,iVBORw0KGgo="}}]"#
@@ -152,6 +184,55 @@ struct Inkling2AnswerPrefillTests {
         // `tool_choice: none` removes the tools from the prompt, so nothing
         // can be called: the request answers at once.
         #expect(try Self.applies(off + #","tools":"# + Self.weather + #","tool_choice":"none""#))
+    }
+
+    /// Thinking off with `auto` tools answers at once under the tools switch
+    /// as well as the main one; the main switch off turns both off, the tools
+    /// switch off only this case.
+    @Test func autoToolsAnswerAtOnceUnderTheirOwnSwitch() throws {
+        let off = #","reasoning":{"enabled":false}"#
+        let tools = #","tools":"# + Self.weather
+        #expect(try Self.kind(off) == .noTools)
+        #expect(try Self.kind(off + tools) == .autoTools)
+        #expect(try Self.kind(off + tools + #","tool_choice":"auto""#) == .autoTools)
+        #expect(try Self.kind(off + tools, hint: false, local: .on, toolsLocal: .on) == .autoTools)
+        #expect(try Self.kind(off + tools, toolsLocal: .off) == nil)
+        #expect(try Self.kind(off, toolsLocal: .off) == .noTools)
+        #expect(try Self.kind(off + tools, local: .off, toolsLocal: .on) == nil)
+        #expect(try Self.kind(off + tools, hint: false) == nil)
+        #expect(try Self.kind(off + tools + #","tool_choice":"none""#) == .noTools)
+        #expect(try Self.kind(off + tools + #","tool_choice":"required""#) == nil)
+        #expect(try Self.kind(#","reasoning":{"enabled":true}"# + tools) == nil)
+        #expect(try Self.kind(off + tools, logprobs: true) == nil)
+        #expect(try Self.kind(off + tools, modelType: "gemma4") == nil)
+    }
+
+    /// From inside the answer, with tools declared, a call that opens the
+    /// answer is that call, as after `<|content_text|>`.
+    @Test func aCallCanOpenThePrefilledAnswer() {
+        let call = #"get_weather<|content_invoke_tool_json|>{"name":"get_weather","args":{"city":"Paris"}}"#
+            + "<|end_message|><|content_model_end_sampling|>"
+        var lexer = Inkling2OutputChannels(readsCallOpeningAnswer: true, startsInAnswer: true)
+        let pieces = lexer.parse(call) + lexer.finish()
+        #expect(pieces.contains { if case .toolCall = $0 { true } else { false } })
+        #expect(!pieces.contains { if case .content(let text) = $0 { !text.isEmpty } else { false } })
+    }
+
+    /// Client stops never apply inside a call's arguments when `auto` tools
+    /// answer at once; they still skip thoughts and control tokens.
+    @Test func toolsStopStringsSkipCallArguments() {
+        guard case .outside(let spans, startsInside: let startsInside)
+            = Inkling2AnswerPrefill.toolsStopStringScope.matching
+        else {
+            Issue.record("expected an excluding scope")
+            return
+        }
+        #expect(!startsInside)
+        #expect(spans.contains { $0.opener == "<|content_thinking|>" })
+        #expect(spans.contains { $0.opener == "<|content_invoke_tool_json|>" })
+        #expect(!spans.contains { $0.opener == "<|content_invoke_tool_json" })
+        #expect(spans.contains { $0.opener == "<|end_message" })
+        #expect(!spans.contains { $0.opener == "<|content_text|>" })
     }
 
     /// The two markers are ids in the slot's vocabulary, or nothing changes.

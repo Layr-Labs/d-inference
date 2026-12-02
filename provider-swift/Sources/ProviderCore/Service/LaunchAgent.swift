@@ -522,6 +522,9 @@ public enum LaunchAgent: Sendable {
     /// that turns thinking off with no tools in its prompt answers at once by
     /// default; an off word turns that off on this Mac, whatever the
     /// coordinator's `answer_prefill` hint says.
+    /// `DARKBLOOM_INKLING_THINKING_OFF_TOOLS_ANSWER_PREFILL`: the same for a
+    /// request with `auto` tools in its prompt, on by default; an off word
+    /// turns only that case off.
     /// `DARKBLOOM_INKLING_THOUGHT_BUDGET`: off unless set; a positive number of
     /// tokens is the most an Inkling 2 row may think before the provider ends
     /// the thought and the model answers (`InklingThoughtBudget`).
@@ -694,6 +697,7 @@ public enum LaunchAgent: Sendable {
         GLM5ToolSuffix.environmentKey,
         Inkling2OutputChannels.undeclaredCallTextEnvironmentKey,
         Inkling2AnswerPrefill.environmentKey,
+        Inkling2AnswerPrefill.toolsEnvironmentKey,
         InklingThoughtBudget.environmentKey,
         InklingMaxTokensCap.environmentKey,
         InklingToolHeartbeatHold.environmentKey,

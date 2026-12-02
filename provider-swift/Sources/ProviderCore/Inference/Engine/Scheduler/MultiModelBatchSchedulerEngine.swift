@@ -1104,12 +1104,14 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         }
         defer { preparation?.end() }
 
-        // Inkling 2 with thinking off and no tools may answer at once: its
-        // prompt then ends with an open answer message (`Inkling2AnswerPrefill`).
-        let answerPrefill = Inkling2AnswerPrefill.applies(
+        // Inkling 2 with thinking off, with no tools or with `auto` tools, may
+        // answer at once: its prompt then ends with an open answer message
+        // (`Inkling2AnswerPrefill`), where a call can still open the answer.
+        let answerPrefillKind = Inkling2AnswerPrefill.kind(
             request, controls: templateControls, modelType: modelType, prepared: prepared,
             logprobs: engineV2Logprobs != nil)
-            ? Inkling2AnswerPrefill.tokens(tokenToId: { tokenizer.inner.convertTokenToId($0) }) : nil
+        let answerPrefill = answerPrefillKind == nil
+            ? nil : Inkling2AnswerPrefill.tokens(tokenToId: { tokenizer.inner.convertTokenToId($0) })
         let promptTokens: [Int]
         let prepTiming: ProviderPromptContractPipeline.PrepTiming
         do {
@@ -1142,10 +1144,12 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         if let profile {
             let promptTokenCount = Int64(promptTokens.count)
             let answeredAtOnce = answerPrefill != nil
+            let answeredAtOnceWithTools = answeredAtOnce && answerPrefillKind == .autoTools
             profile.update { f, now in
                 f.mark(.promptPrepEnd, offsetUs: now)
                 f.set(.promptTokens, promptTokenCount)
                 if answeredAtOnce { f.set(.answerPrefillApplied, true) }
+                if answeredAtOnceWithTools { f.set(.answerPrefillToolsApplied, true) }
                 prepLine.merge(Self.promptPrepStamps(f)) { first, _ in first }
             }
         }
@@ -1315,7 +1319,9 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         let loopGuard = GenerationLoopGuardPolicy.resolve(
             modelType: modelType, request: request, prepared: prepared, tokenConstraint: tokenConstraint,
             exitThinking: exitThinking, loopExits: loopExits, thoughtBudget: thoughtBudget)
-        let stopStringScope = (answerPrefill == nil ? nil : Inkling2AnswerPrefill.stopStringScope)
+        let stopStringScope = (answerPrefill == nil ? nil
+            : answerPrefillKind == .autoTools ? Inkling2AnswerPrefill.toolsStopStringScope
+            : Inkling2AnswerPrefill.stopStringScope)
             ?? Inkling2PromptContract.stopStringScope(modelType: modelType, prepared: prepared)
             ?? ReasoningStopScope.scope(
             reasoningParser: request.reasoningParser, reasoningPrefix: reasoningPrefix,

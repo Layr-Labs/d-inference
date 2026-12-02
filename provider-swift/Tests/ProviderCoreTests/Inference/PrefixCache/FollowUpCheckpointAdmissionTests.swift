@@ -2,7 +2,7 @@ import MLXLMServer
 import Testing
 @testable import ProviderCore
 
-/// `DARKBLOOM_PREFIX_CACHE_FOLLOW_UP_WRITES` (off by default): a fleet-novel
+/// `DARKBLOOM_PREFIX_CACHE_FOLLOW_UP_WRITES` (on by default since 0.10.20): a fleet-novel
 /// prompt whose next turn will very likely extend it (tools declared, or an
 /// earlier assistant / tool turn) still writes its complete checkpoints.
 @Suite("Follow-up checkpoint admission switch")
@@ -17,22 +17,24 @@ struct FollowUpCheckpointAdmissionTests {
             tools: tools)
     }
 
-    @Test("only an on word turns it on")
+    @Test("only an off word turns it off; the key reaches an installed service")
     func switchWords() {
         #expect(key == "DARKBLOOM_PREFIX_CACHE_FOLLOW_UP_WRITES")
-        #expect(!FollowUpCheckpointAdmission.isOn(environment: [:]))
-        for value in ["1", "true", "yes", "on", " ON ", "True"] {
-            #expect(FollowUpCheckpointAdmission.isOn(environment: [key: value]))
+        #expect(FollowUpCheckpointAdmission.isOn(environment: [:]))
+        for value in ["", "1", "true", "yes", "on", " ON ", "True", "2", "enabled"] {
+            #expect(FollowUpCheckpointAdmission.isOn(environment: [key: value]), "\(value)")
         }
-        for value in ["", "0", "false", "no", "off", "2", "enabled"] {
-            #expect(!FollowUpCheckpointAdmission.isOn(environment: [key: value]))
+        for value in ["0", "false", "no", "off", " OFF "] {
+            #expect(!FollowUpCheckpointAdmission.isOn(environment: [key: value]), "\(value)")
         }
+        #expect(LaunchAgent.passthroughEnvKeys.contains(key))
+        #expect(LaunchAgent.passthroughEnvironment(from: [key: "0"], injected: [])[key] == "0")
     }
 
-    @Test("off by default: no request expects a follow-up")
-    func offByDefault() {
+    @Test("on by default: a conversation expects a follow-up unless the switch is off")
+    func onByDefault() {
         let agentic = request([.system, .user, .assistant, .tool], tools: [tool])
-        #expect(!FollowUpCheckpointAdmission.expectsFollowUp(agentic, environment: [:]))
+        #expect(FollowUpCheckpointAdmission.expectsFollowUp(agentic, environment: [:]))
         #expect(!FollowUpCheckpointAdmission.expectsFollowUp(agentic, environment: [key: "0"]))
     }
 

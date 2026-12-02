@@ -47,7 +47,7 @@ public struct SSDCheckpointDonationDemand: Sendable, Equatable {
     /// coordinator observes; 0 when none did.
     public let repeatedPrefixTokens: Int
     /// The request's next turn will very likely extend this prompt
-    /// (`FollowUpCheckpointAdmission`, off by default), so its fleet-novel
+    /// (`FollowUpCheckpointAdmission`, on by default), so its fleet-novel
     /// checkpoints still pass the gate, on the novel write share.
     public let expectsFollowUp: Bool
 

@@ -57,7 +57,11 @@ withheld reasoning (`WithheldReasoningLogprobsFilter` for `<think>` spans;
 entry by the message its token lands in, as `Inkling2OutputChannels` reads the
 output, and also drops the frame markers) before either encoder sees them. An Inkling 2 thinking-off request that answers at once
 (`Inkling2AnswerPrefill`, when the coordinator's `answer_prefill` or this Mac's override asks) has no logprobs: the prefill applies only
-without them, so this filter always reads the output from its first frame. One exception keeps the vLLM-style contract on the coordinator relay: for
+without them, so this filter always reads the output from its first frame. Since 0.10.20 two more cases answer at once by default:
+a thinking-off request with a forced call, whose prompt ends with an empty closed thought
+(`DARKBLOOM_INKLING_THINKING_OFF_FORCED_CALL_PREFILL`; first token −45 % on an M5 Ultra, calls as valid and correct), and a
+request that declined its reasoning, served as thinking off (`DARKBLOOM_INKLING_DECLINED_REASONING_ANSWER_PREFILL`; first
+content −77 %, no loss of validity or correctness); `0` turns each off. One exception keeps the vLLM-style contract on the coordinator relay: for
 GLM5-Next and the Nemotron Super owner (`ProviderLoop.logprobsCoverReasoning`)
 the scheduler or the owner appends entries to an `EngineV2LogprobsChannel` before
 the text they precede, and the frames loop splices them into reasoning and content

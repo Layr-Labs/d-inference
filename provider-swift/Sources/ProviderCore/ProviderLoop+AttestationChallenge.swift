@@ -89,12 +89,19 @@ extension ProviderLoop {
     /// and testable. K (NodeKeyPair, X25519) is decrypt-only — the signature is
     /// the separate Secure-Enclave P-256 key. The coordinator verifies both
     /// (nonce equality + the SE signature against the registration-bound SE key).
+    /// Only the nonce shapes the coordinator generates are answered
+    /// (`SealedChallengeShape.isCodeIdentityNonce`); anything else throws, and
+    /// the handler then sends nothing.
     static func answerCodeChallenge(
         challenge: EncryptedPayload,
         keyPair: NodeKeyPair,
         signer: any AttestationSigner
     ) throws -> (nonce: String, signature: String) {
         let nonceData = try keyPair.decryptPayload(challenge)
+        guard SealedChallengeShape.isCodeIdentityNonce(nonceData) else {
+            throw NSError(domain: "ProviderCore.codeAttest", code: 2,
+                          userInfo: [NSLocalizedDescriptionKey: "code-identity challenge is not a coordinator nonce"])
+        }
         guard let nonceB64 = String(data: nonceData, encoding: .utf8) else {
             throw NSError(domain: "ProviderCore.codeAttest", code: 1,
                           userInfo: [NSLocalizedDescriptionKey: "decrypted code-challenge nonce is not UTF-8"])

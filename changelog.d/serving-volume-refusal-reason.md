@@ -1,3 +1,0 @@
-### Serving off the internal disk: status says what to move
-
-When the coordinator does not route work to a provider because it runs off the Mac's internal disk, `darkbloom status` and `darkbloom doctor` now say so in words: whether it is the Darkbloom executable or a library it loaded, and on what kind of volume (never a path or a volume name). They also say what fixes it: installing Darkbloom in /Applications on the internal disk, or, for a library, removing what loads it from that disk (a `DYLD_*` setting or a library installed there); model files can stay on an external disk. The words come from the running provider's own reading, not from where the command runs. Before, they showed only the reason code.

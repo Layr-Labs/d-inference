@@ -4362,7 +4362,10 @@ vocabulary, its thought framing, and best-effort semantics.
 on `gemma4` or `gemma4_text` with a JSON `response_format`, no `tools`, no
 `tool_choice` (or a tool-free `auto`), no client `stop`, the `gemma4` reasoning
 parser and the pinned chat template (`TokenizerHandle.toolConstraintContractVerified`)
-gets a `GemmaJSONAnswerConstraint`. The prompt is unchanged.
+gets a `GemmaJSONAnswerConstraint`. The prompt is unchanged. Since 0.10.21
+a request with images or video gets the same constraint on the media path
+(`MediaJSONAnswers`, over its rendered media prompt; `DARKBLOOM_JSON_ANSWERS_MEDIA=0`
+keeps such answers prompt-only, as before).
 
 **Vocabulary.** Gemma's tokenizer is SentencePiece BPE with byte fallback, not
 byte-level BPE. `GemmaAnswerPieces` gives every id the bytes its decoder writes:
@@ -4472,7 +4475,10 @@ sampled under a grammar, as on [exact Flint](#native-flint).
 `ToolConstraintFactory.make` asks `JSONAnswerPolicy` before any tool-choice
 constraint: a text request with a JSON `response_format`, no `tools`, no
 `tool_choice` and the `qwen3` reasoning parser gets a `JSONAnswerConstraint`
-when its model is admitted (`JSONAnswerPolicy.profile`):
+when its model is admitted (`JSONAnswerPolicy.profile`). Since 0.10.21 a request
+with images or video gets the same constraint on the media path
+(`MediaJSONAnswers`), with the answer's own channel and end checks as on the
+text path; GLM-5.3-Flash's media path keeps its own withheld, checked answers:
 
 | Family | Admission | Contract (`JSONAnswerProfile`) |
 |---|---|---|

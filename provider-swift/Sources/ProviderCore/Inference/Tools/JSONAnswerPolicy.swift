@@ -75,8 +75,9 @@ enum JSONAnswerPolicy {
         }
     }
 
-    /// The constraint for an eligible request, or nil. Requests with media,
-    /// tools or a `tool_choice` are out of scope, and so is a prompt that
+    /// The constraint for an eligible request, or nil. Requests with tools or a
+    /// `tool_choice` are out of scope, and so are requests with media unless
+    /// `allowsMedia` (the media path, `MediaJSONAnswers`), and a prompt that
     /// opens a thought on a family admitted for its answers alone (Lightning's
     /// default). On Qwen a schema outside the subset is widened first
     /// (`QwenJSONSchemaRewrite`). An unsupported schema, an unrecognized prompt
@@ -94,14 +95,15 @@ enum JSONAnswerPolicy {
         acceptsTokenConstraints: Bool = false,
         families: Families = .current,
         glm: Bool = glmEnabled,
-        widensSchemas: Bool = QwenJSONSchemaRewrite.enabled
+        widensSchemas: Bool = QwenJSONSchemaRewrite.enabled,
+        allowsMedia: Bool = false
     ) -> JSONAnswerConstraint? {
         guard let profile = profile(modelID: modelID, modelType: modelType, families: families,
                                     servesDistributedPair: servesDistributedPair,
                                     acceptsTokenConstraints: acceptsTokenConstraints, glm: glm),
               let format = request.responseFormat, format.requiresJSONOutput,
               request.tools?.isEmpty ?? true, request.toolChoice == nil,
-              request.reasoningParser == .qwen3, !MediaIngest.hasMedia(request) else { return nil }
+              request.reasoningParser == .qwen3, allowsMedia || !MediaIngest.hasMedia(request) else { return nil }
         let phase = promptTokens.flatMap { tokens in
             tokens.isEmpty ? nil : profile.initialPhase(promptTail: tokenizer.inner.decode(
                 tokenIds: Array(tokens.suffix(ReasoningPromptProbe.tailTokenCount)), skipSpecialTokens: false))

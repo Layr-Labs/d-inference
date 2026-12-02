@@ -154,6 +154,14 @@ public struct DaemonState: Codable, Sendable, Equatable {
     /// refusals it holds for (`BootSecurityIssue.Kind` raw values, from its
     /// own checks). Nil otherwise, and for older daemons.
     public var bootSecurityHold: [String]?
+    /// This daemon's own serving-volume reading in words safe to show and upload
+    /// (`ServingVolumeCheck.redactedRefusal` of its own loaded images): whether its
+    /// executable or a library it loaded runs off the internal disk, and the class of
+    /// that volume, never a path or a volume name. `status` and `doctor` run in their
+    /// own process, maybe from another copy, so they explain the coordinator's
+    /// `serving_volume_off_internal_disk` with this. Nil when every image is on the
+    /// internal disk, and for older daemons.
+    public var servingVolumeRefusal: String?
 
     public struct LocalAPIFailure: Codable, Sendable, Equatable {
         public var host: String
@@ -477,8 +485,10 @@ public struct DaemonState: Codable, Sendable, Equatable {
         addonHold: AddonHoldSnapshot? = nil,
         meFirst: MeFirstSnapshot? = nil,
         localAPIFailure: LocalAPIFailure? = nil,
-        bootSecurityHold: [String]? = nil
+        bootSecurityHold: [String]? = nil,
+        servingVolumeRefusal: String? = nil
     ) {
+        self.servingVolumeRefusal = servingVolumeRefusal
         self.addonHold = addonHold
         self.meFirst = meFirst
         self.localAPIFailure = localAPIFailure

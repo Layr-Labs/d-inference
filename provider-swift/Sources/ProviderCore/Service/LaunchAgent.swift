@@ -711,6 +711,18 @@ public enum LaunchAgent: Sendable {
         // prefill chunk boundaries take a prefix checkpoint: `all` (the default),
         // `last` or a whole number n.
         "DARKBLOOM_PREFIX_CHECKPOINT_STRIDE",
+        // SDK-read (`LogitsPipelineV2.topKFirstEnabled`, once per process): `1`
+        // lets a sampled row whose top-k is at most 1,024 sort only its top-k
+        // candidates; off unless set.
+        "DARKBLOOM_CBV2_TOPK_FIRST",
+        // SDK-read (`CBv2SchedulerConfig.envFinishingPromptsPassPartialCap`, once
+        // per process): `1` admits a waiting text prompt that finishes in one step
+        // beside a partial prefill; off unless set.
+        "DARKBLOOM_CBV2_FINISHING_PROMPT_LANE",
+        // SDK-read (`Inkling2DSparkDrafter.rowBlocksFromEnvironment`, once per
+        // process): `1` runs each row's DSpark block over its own context in a
+        // multi-row round; off unless set.
+        "DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS",
         // SDK-read (`EngineLoopV2.nativeSegmentReleaseEnvironmentKey`): idle seconds
         // before an issued GLM pool returns its free segments; `0` is the rollback.
         "DARKBLOOM_NATIVE_SEGMENT_RELEASE",

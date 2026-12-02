@@ -129,7 +129,7 @@ extension ClusterLinkCheck {
 
         let unplugged = run(mayPrompt: false, [down])
         expectEqual(unplugged.lines, [rdma, "No Thunderbolt 5 connection to another Mac is active.",
-            "Next: connect the two Macs with a Thunderbolt 5 cable, then run `darkbloom cluster` again."], "no cable, unattended")
+            "Next: connect the two Macs with a Thunderbolt 5 cable (on a Mac Studio or Mac mini, in a port on the back), then run `darkbloom cluster` again."], "no cable, unattended")
         expectEqual(unplugged.actions, [.inspect, .finish(exitCode: 1)], "an unattended run does not wait")
 
         // The wait hands a reading back only when something changed, and no
@@ -402,7 +402,7 @@ extension ClusterLinkCheck {
             let unplugged = run(mayPrompt: mayPrompt, [down], dryRun: true)
             expectEqual(unplugged.actions, [.inspect, .finish(exitCode: 1)], "a dry run does not wait for a cable")
             expectEqual(unplugged.lines, [rdma, "No Thunderbolt 5 connection to another Mac is active.",
-                "Next: connect the two Macs with a Thunderbolt 5 cable, then run `darkbloom cluster` again."], "dry run without a cable")
+                "Next: connect the two Macs with a Thunderbolt 5 cable (on a Mac Studio or Mac mini, in a port on the back), then run `darkbloom cluster` again."], "dry run without a cable")
             expectEqual(run(mayPrompt: mayPrompt, [.macA], dryRun: true).actions, [.inspect, .finish(exitCode: 0)], "dry run on a ready Mac")
         }
         let lostPlan = run(mayPrompt: false, [.macB], dryRun: true, recorded: record)

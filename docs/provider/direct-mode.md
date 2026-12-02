@@ -95,7 +95,11 @@ See [inference and logprob admission](../architecture/inference.md).
    slot (`StandaloneServer.ensureMemoryHeadroomForLoad`). Resident models share
    the KV budget as [KV slot grants](../architecture/hardware-support.md#kv-slot-grants)
    describes; a load that would leave any model below its minimum grant fails
-   with HTTP 503 (`StandaloneServer.resliceKeepsSlotsServiceable`). The explicit
+   with HTTP 503 (`StandaloneServer.resliceKeepsSlotsServiceable`). After an
+   unload the models that stay regrow as that section describes; with
+   `[backend] regrow_idle_unload` on, a regrow can unload an idle model, which
+   refuses new requests until it is gone (`StandaloneServer.resliceGrowSurvivors`,
+   `StandaloneServer.throwIfRegrowUnloading`). The explicit
    `preload_models` list takes precedence; slot and memory limits can skip a
    model, which still loads on request. A local GLM qualification load reads its
    weights for its own per-file SHA-256 verification and the tensor reads only;

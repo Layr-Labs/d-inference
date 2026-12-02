@@ -238,7 +238,7 @@ extension ProviderLoop {
             modelArtifactSHA256: original.modelArtifactSHA256,
             cacheEligibleWeightHash: original.cacheEligibleWeightHash,
             isVLM: original.isVLM, modelType: original.modelType,
-            lastInferenceAt: original.lastInferenceAt)
+            lastInferenceAt: original.lastInferenceAt, loadedAt: original.loadedAt)
         // Publication is committed. Shutdown of the old idle engine releases
         // its pool before the minimal replacement grant is grown.
         do { try await GLM5NextRetirement.beforeRelease(original.engineV2) }

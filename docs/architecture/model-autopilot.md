@@ -332,6 +332,10 @@ stops the driver at its next candidate, and the current step finishes normally.
 - A restart drops adoptions and holds. Startup preload skips unadvertised
   inventory, so adopted inventory is not reloaded; the operator's ordinary
   selection and idle policy apply.
+- An unload by an Autopilot command or by the retired-build cleanup is recorded
+  with its cause (`autopilot`, `superseded_build`) in the daemon state's
+  `recent_unloads` for `darkbloom status` (`Last unloaded:`), and writes one
+  public notice line that names the cause only (`noteResidencyUnload`).
 - A restart also drops the selected-model recovery queue, which lives in
   memory. Only the startup preload rebuilds it, from the selected models it
   skips or fails to load for memory or a slot: with `startup_preload = false`,
@@ -347,6 +351,14 @@ stops the driver at its next candidate, and the current step finishes normally.
   appears in heartbeats; the startup preload skips its remaining models.
 - An unreachable catalog at start leaves only the persisted selection and the
   recorded downloads in the set until the next start.
+- A start with saved consent that cannot validate every enrolled model refuses
+  and names each such model with one reason: not downloaded on this Mac, not
+  offered by the network catalog now (absent, inactive, or a 404 / 410 manifest),
+  not runnable on this Mac, an older build, failed verification, could not be
+  checked now (retry), or held by another download or update. The persisted
+  selection is unchanged and nothing is deselected; `darkbloom autopilot models`
+  is the explicit refresh. An unreadable catalog refuses as temporary. No error
+  text, path or URL is printed (`AutopilotInventoryRefusal`).
 - Until the provider re-registers, a coordinator sees a newly downloaded build
   only as an ID in `selected_models`; operations on it are refused as not
   cached. A provider that is never idle at a capacity tick waits at most

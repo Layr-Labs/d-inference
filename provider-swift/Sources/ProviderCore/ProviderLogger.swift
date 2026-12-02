@@ -189,6 +189,15 @@ enum ProviderOperationalMessage: String, CaseIterable, Sendable {
     case inferenceFailureInternal = "Inference failure: internal"
     case inferenceFailureBlindRefused = "Inference failure: blind request refused"
 
+    // Which check an Inkling 2 call frame failed (`Inkling2ToolFrameFailure`):
+    // the check's name only, never the frame.
+    case inklingToolFrameInvalidJSON = "Inference failure: Inkling tool frame (invalid JSON)"
+    case inklingToolFrameWrongShape = "Inference failure: Inkling tool frame (wrong shape)"
+    case inklingToolFrameNameMismatch = "Inference failure: Inkling tool frame (name mismatch)"
+    case inklingToolFrameNestingTooDeep = "Inference failure: Inkling tool frame (nesting too deep)"
+    case inklingToolFrameBodyTooLarge = "Inference failure: Inkling tool frame (body too large)"
+    case inklingToolFrameUnterminated = "Inference failure: Inkling tool frame (unterminated)"
+
     // Closed reasons for client refusals before the inference task or while
     // the prompt is prepared (`InferenceRefusalReason`).
     case refusalMissingSenderKey = "Inference failure: invalid request (missing sender key)"
@@ -224,6 +233,15 @@ enum ProviderOperationalMessage: String, CaseIterable, Sendable {
     case promptCacheSkippedToolUnionType = "Prompt cache skipped: a tool parameter renders a different type; served cold"
     case promptCacheSkippedToolRawSchema = "Prompt cache skipped: a GPT-OSS tool schema renders as written; served cold"
 
+    // Why a resident model left memory (`ResidencyUnloadCause`): the cause only, never the model. Notice level,
+    // so unified logging keeps them on disk and a support report carries them.
+    case modelUnloadIdleTimeout = "Model unloaded: idle timeout (idle_timeout_mins). Run {cli} status."
+    case modelUnloadSlotLimit = "Model unloaded: every model slot was in use for another load (max_model_slots)"
+    case modelUnloadMemory = "Model unloaded: its memory was needed to load another model"
+    case modelUnloadSelectedRecovery = "Model unloaded: an idle model made room for a selected model"
+    case modelUnloadAutopilot = "Model unloaded: an Autopilot command"
+    case modelUnloadSupersededBuild = "Model unloaded: an older Autopilot build was retired"
+
     // Memory accounting.
     case superVideoChargesHeldPastDrainWait =
         "Super video frame read outlasted its drain wait; its memory charge returns when the read ends"
@@ -243,4 +261,8 @@ enum ProviderOperationalMessage: String, CaseIterable, Sendable {
     // Operator guidance.
     case glmWiredLimitNotice = "GLM-5.3-Flash hit the macOS GPU wired-memory limit. Run {cli} doctor for the fix."
     case prefixCacheUnavailable = "SSD prefix cache did not start for a loaded model; it serves uncached. Run {cli} status."
+    /// The launch scan found a crash report, not a memory kill, of any `darkbloom`
+    /// process since the last scan: the provider or a CLI command
+    /// (`FatalCrashReport`).
+    case previousRunCrashed = "A {cli} process crashed since the provider last started; {cli} report has its summary."
 }

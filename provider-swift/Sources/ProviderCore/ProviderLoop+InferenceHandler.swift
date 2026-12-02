@@ -140,6 +140,10 @@ extension ProviderLoop {
     /// could keep reservations non-empty and hold `run()` open for the full
     /// shutdown drain timeout, then have its models unloaded mid-stream.
     internal func throwIfRefusingNewLocalWork(modelId: String? = nil) throws {
+        // A model a regrow is unloading takes no new local request.
+        if let modelId, regrowPendingUnload.contains(modelId) {
+            throw MultiModelBatchSchedulerEngineError.requestRejected(EngineV2KVSizing.regrowUnloadingRefusal)
+        }
         if let modelId, !autopilotServesModel(modelId) {
             throw MultiModelBatchSchedulerEngineError.requestRejected("model_not_selected")
         }
@@ -201,6 +205,7 @@ extension ProviderLoop {
         promptWork: PromptWork? = nil,
         gemmaPromptContract: Int? = nil,
         frameCachePolicy: RequestCachePolicy = .default,
+        answerPrefill: Bool = false,
         blind: BlindFrame? = nil,
         send coordinatorSend: SendHandle,
         workFIFOGate: WorkFIFOGate? = nil
@@ -380,6 +385,8 @@ extension ProviderLoop {
         let servedGemmaPromptContract: Int? = blindFrame.map { $0.signature.payload.gemmaPromptContract }
             ?? gemmaPromptContract
         let servedPromptWork: PromptWork? = blindFrame.map { $0.signature.payload.promptWork } ?? promptWork
+        // The coordinator signs no answer_prefill: a blind request's is absent, so it never asks.
+        let servedAnswerPrefill = blindFrame == nil && answerPrefill
         // Refuses the body; a blind request's refusal names `blindReason`
         // instead, signed.
         func rejectInvalidBody(_ refusal: InferenceRefusalReason, blind blindReason: BlindRefusalReason) {
@@ -538,9 +545,10 @@ extension ProviderLoop {
         // vision, and both prompt-token recount paths. A request planned for
         // the coordinator's prompt cache renders the prompt of its plan, in
         // the Gemma 4 prompt contract the coordinator planned and counted it with.
+        // The frame's answer-at-once hint reaches the controls only here.
         let templateControls = inbound.extensions.templateControls.servingCoordinatorRequest(
             planned: plannedCache.scope != nil || plannedCache.receiptNonce != nil,
-            gemmaPromptContract: servedGemmaPromptContract)
+            gemmaPromptContract: servedGemmaPromptContract, answerPrefill: servedAnswerPrefill)
         // OpenAI `logprobs` / `top_logprobs` (also absent from the upstream
         // request shape). Non-nil only when the request asked for logprobs;
         // honored by the EngineV2 path (see EngineV2Logprobs.swift).
@@ -644,6 +652,10 @@ extension ProviderLoop {
         // Authoritative model drain re-check: no suspension before acceptance
         // and requestToModel registration, so the drain sees every old owner.
         if rejectIfDrainingForMTP(modelId: modelId, requestId: requestId, send: send,
+            lookupReceiptFinalizer: lookupReceiptFinalizer) { return }
+        // A model a regrow is unloading takes no new request: still no
+        // suspension before the requestToModel registration below.
+        if rejectIfRegrowUnloading(modelId: modelId, requestId: requestId, send: send,
             lookupReceiptFinalizer: lookupReceiptFinalizer) { return }
 
         // Authoritative autopilot check after all admission suspensions and
@@ -1381,23 +1393,49 @@ extension ProviderLoop {
             // renders — is kept and the dropped count is logged (never token text).
             var pendingLogprobs: [SSETokenLogprob] = []
             var pendingLogprobsDropped = 0
+            // An Inkling 2 tool request's heartbeat waits for its first call
+            // or answer byte, so a call refused before then can still go to
+            // another Mac; the hold ends before the first-content deadline
+            // (`InklingToolHeartbeatHold`).
+            let holdsToolHeartbeat = InklingToolHeartbeatHold.applies(
+                to: streamingRequest, modelType: modelType)
+            var heartbeatGate = InklingToolHeartbeatHold.Gate(holds: holdsToolHeartbeat)
+            let streamFrames = holdsToolHeartbeat
+                ? InklingToolHeartbeatHold.addingRelease(
+                    to: frames,
+                    at: InklingToolHeartbeatHold.releaseAt(start: .now, deadline: firstContentDeadline))
+                : frames
             do {
                 var sentWithheldReasoningHeartbeat = false
-                for try await streamed in frames {
+                for try await streamed in streamFrames {
                     // Inkling 2's one empty answer delta while it withholds its
                     // reasoning (`InklingWithheldReasoningHeartbeat`).
                     // It is output the coordinator commits to, so it claims
                     // output first (me first), as a first content frame does.
                     var frame = streamed
-                    if !sentWithheldReasoningHeartbeat,
-                        let heartbeat = InklingWithheldReasoningHeartbeat.frame(rewriting: streamed)
-                    {
+                    if streamed == InklingToolHeartbeatHold.releaseFrame {
+                        // The hold ended: send the held heartbeat unless output
+                        // already went out.
+                        guard let held = heartbeatGate.release(outputSent: contentFrameCount > 0) else {
+                            continue
+                        }
                         guard token.claimOutput() else {
                             endAfterGivingWay(framesEmitted, bytesEmitted)
                             return
                         }
-                        frame = heartbeat
+                        frame = held
+                    } else if !sentWithheldReasoningHeartbeat,
+                        let heartbeat = InklingWithheldReasoningHeartbeat.frame(rewriting: streamed)
+                    {
                         sentWithheldReasoningHeartbeat = true
+                        guard let now = heartbeatGate.heartbeat(heartbeat) else {
+                            continue
+                        }
+                        guard token.claimOutput() else {
+                            endAfterGivingWay(framesEmitted, bytesEmitted)
+                            return
+                        }
+                        frame = now
                     }
                     // The iterator suspension is the final pre-content await.
                     // Role/usage boilerplate is not content, so keep enforcing

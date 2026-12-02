@@ -2,14 +2,15 @@
 // Production prompt geometry: Gemma 4 takes the wide plain chunk, its
 // bidirectional media keeps the SDK chunk, every other family keeps the SDK
 // geometry, and explicit overrides roll back or opt in without changing what
-// the paged pool is sized from.
+// the paged pool is sized from. Gemma 4 also holds decode-only steps after
+// each chunk while other requests decode.
 
 import Foundation
 import MLX
 import MLXLLM
-import MLXLMCommon
 import Testing
 
+@testable import MLXLMCommon
 @testable import ProviderCore
 
 private func decodeGeometryConfig<T: Decodable>(_ json: [String: Any]) throws -> T {
@@ -247,6 +248,34 @@ struct EngineV2PrefillGeometryTests {
         ]
         #expect(geometry(nil, wideChunk).maxBatchedTokensPerStep == 4096)
     }
+
+    @Test("Gemma 4 holds two decode-only steps after a chunk; 0 or any bad value rolls back")
+    func gemmaDecodeStepsBetweenChunks() throws {
+        let key = EngineV2Factory.gemma4DecodeStepsKey
+        #expect(key == "DARKBLOOM_GEMMA4_DECODE_STEPS_BETWEEN_CHUNKS")
+        #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key))
+        func steps(_ model: any LanguageModel, _ environment: [String: String] = [:]) -> Int {
+            EngineV2Factory.productionSchedulerConfig(
+                maxConcurrentRequests: 8, model: model, environment: environment
+            ).decodeStepsBetweenPrefillChunks
+        }
+        let gemma = try geometryGemma4Text()
+        #expect(steps(gemma) == 2)
+        let cases = [
+            ("0", 0), ("4", 4), (" 64 ", 64), ("", 2), (" ", 2), ("65", 0), ("-1", 0), ("off", 0), ("two", 0),
+        ]
+        for (raw, expected) in cases {
+            #expect(steps(gemma, [key: raw]) == expected, "\(raw)")
+        }
+        // Chunk geometry is unchanged.
+        #expect(geometry(gemma, [key: "4"]) == geometry(gemma))
+        // Other families keep a chunk in every step, whatever the key says.
+        let others: [any LanguageModel] = [try geometryGPTOSS(), try geometryDenseQwen(), try geometryMoEQwen()]
+        for model in others {
+            #expect(steps(model) == 0)
+            #expect(steps(model, [key: "4"]) == 0)
+        }
+    }
 }
 
 /// Drives production paged assemblies of tiny real models through the real
@@ -330,6 +359,24 @@ struct EngineV2PrefillGeometryEngineTests {
         #expect(narrowed.prefillGeometry == Geometry(
             prefillChunkTokens: 256, maxBatchedTokensPerStep: 1_024, soloPrefillStripeTokens: nil,
             bidirectionalMediaPrefillChunkCeiling: nil))
+    }
+
+    @Test("a Gemma 4 production engine is handed its decode-only steps between chunks")
+    func gemmaEngineReceivesDecodeSteps() async throws {
+        _ = LiveInferenceFixtures.ensureMetallibColocated()
+        func handed(_ overrides: [String: String]) async throws -> Int {
+            let build = try EngineV2Factory.makeProductionBuild(
+                model: try geometryGemma4Text(), tokenizer: StubBridgeTokenizer(),
+                kvBytesCapacity: 64 << 20, maxConcurrentRequests: 2, kvBackend: .paged,
+                maxContextLength: 2_048,
+                environment: Self.environment.merging(overrides) { _, explicit in explicit })
+            let steps = (build.engine as? EngineV2)?.schedulerConfig.decodeStepsBetweenPrefillChunks
+            await build.engine.shutdown()
+            return try #require(steps)
+        }
+        #expect(try await handed([:]) == EngineV2Factory.gemma4DefaultDecodeStepsBetweenChunks)
+        #expect(try await handed([EngineV2Factory.gemma4DecodeStepsKey: "0"]) == 0)
+        #expect(try await handed([EngineV2Factory.gemma4DecodeStepsKey: "4"]) == 4)
     }
 
     private static func textRequest(_ id: CBv2RequestID, tokens: Int) -> CBv2Request {

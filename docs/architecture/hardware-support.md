@@ -778,7 +778,9 @@ For ordinary fixed-workspace engines this includes one request's fixed and
 auxiliary allocation overhead, minimum KV, the actual watermark and live fixed
 external reserve. `EngineV2Factory.ProductionBuild.admissionWatermarkFraction`
 comes from the same immutable `AdmissionV2.Config` passed to the engine, not a
-guessed ratio between current raw and admissible capacity. The native MiMo floor
+guessed ratio between current raw and admissible capacity. The capacity and the
+admissible ceiling come from one ledger read (`EngineV2.admissionCeilings`), so a
+step-published gauge can't pair a stale capacity with a live ceiling. The native MiMo floor
 retains its validated admission policy; stateless engines keep the base floor.
 Unknown or saturated policy evidence and a fixed pool that cannot meet the floor
 fail closed. `resliceMeetsServiceabilityFloor` rejects the unattainable `Int.max`
@@ -790,15 +792,46 @@ proportional split already gives each slot at least its floor, that split is the
 result. Otherwise, if the floors sum to no more than the budget, each slot
 receives its floor plus its weighted share of the rest; if they do not, the
 proportional split stands and `resliceMeetsServiceabilityFloor` refuses the load
-or reserve raise. Regrowth after an unload or rollback uses the same floors, so
-it never shrinks a slot below its floor. Without this, a slot with a small KV
+or reserve raise. Without this, a slot with a small KV
 rate and a fixed per-request workspace, such as `nvidia-nemotron-3.5-lightning`
 with its embedded assistant, falls below its floor beside high-rate models even
 when every floor fits (`EngineV2KVSizing.resliceGrants`,
-`ProviderLoop.resliceAndBuildEngineV2Bundle`, `ProviderLoop.resliceGrowSurvivorsLocked`).
+`ProviderLoop.resliceAndBuildEngineV2Bundle`).
 A newcomer's own floor is checked only when its engine is assembled, so such a
 model loaded last can still receive less than its floor and fail with
 `no_kv_headroom` (`EngineV2Bridge.requireServiceableOrdinaryGrant`).
+
+Regrowth after an unload or rollback runs its own plan over the survivors,
+`EngineV2KVSizing.regrowPlan` (`ProviderLoop.resliceGrowSurvivorsLocked`,
+`StandaloneServer.resliceGrowSurvivors`). Where the re-slice's split already
+leaves every survivor with a known floor at or above min(floor, previous grant),
+that split stands. Otherwise, in this order:
+
+1. With `[backend] regrow_idle_unload` on
+   ([configuration](../reference/configuration.md#regrow-after-an-unload)), while
+   the survivors' minimums exceed the durable budget (the fleet KV budget without
+   MTP staging or a native MiMo retirement), the least recently used idle
+   survivor is unloaded (an exact tie: the most recently loaded), never a busy
+   one or the last one.
+2. A survivor whose floor is unknown keeps its previous grant, and each survivor
+   with a known floor gets its floor if the floors fit, else min(floor, previous
+   grant), plus its weighted share of the rest.
+3. If even those minimums exceed the budget, the re-slice's split of the
+   survivors that remain stands, and the regrow logs the shortfall in one line.
+
+A victim's ceiling drops to 0 at once, and every admission path refuses it (a
+retryable 503) until its unload, which runs outside the re-slice gate, completes.
+A victim that turned busy gets its grant back, and the regrow plans once more.
+
+An EngineV2 slot whose last requested grant is below
+`UnifiedMemoryCap.minimumLoadKVBytes` advertises a width and token budget of 0,
+and its service allowance refuses new work with the capacity marker; a
+continuation of a served request keeps its place. A slot never resized is never
+refused (`EngineV2Bridge.grantBelowMinimumKV`,
+`provider-swift/Sources/ProviderCore/Inference/Engine/Bridge/EngineV2Bridge+ServiceAllowance.swift`).
+A wedge rebuild carries the wedged bridge's last requested grant into the new
+bridge, so the rebuilt slot is judged by the same grant
+(`provider-swift/Sources/ProviderCore/ProviderLoop+EngineV2Liveness.swift`).
 
 A private hybrid-cache carve is added once to the engine floor. The bridge
 retains the total requested grant for exact rollback instead of feeding an

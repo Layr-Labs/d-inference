@@ -3993,10 +3993,11 @@ cluster service.
 
 ### Unload lines
 
-Each time the provider decides to unload a resident model it writes one fixed
-public line naming the cause, at the level unified logging keeps on disk
-(notice), so `darkbloom logs --last 24h` and a support report still show it. The
-line never names the model: the model, the cause and the time go to the daemon
+Each time the provider unloads a resident model it writes, once the unload has
+happened, one fixed public line naming the cause, at the level unified logging
+keeps on disk (notice), so `darkbloom logs --last 24h` and a support report still
+show it. The line never names the model: the model, the cause and the time go
+to the daemon
 state file's `recent_unloads` (the latest eight), which `darkbloom status` reads
 (`provider-swift/Sources/ProviderCore/ProviderLoop+ResidencyEvidence.swift`,
 `ResidencyUnloadCause`). The private info line beside each one still names the
@@ -4142,11 +4143,13 @@ causes as the [unload lines](#unload-lines)); the model and time of its last
 model-load failure (`last_model_load_failure`, never its message); whether the
 coordinator link was up and when the coordinator last sent work
 (`coordinator_connected`, `coordinator_last_request_at`); and `requests_served`.
-Times are epoch seconds. Only catalog-style model IDs are included (a name, or
-an organization and a name, of ASCII letters, digits, `.`, `_` and `-`, each
-part starting with a letter or digit); any other ID is counted in
-`unshown_models`, never included. The command prints `Residency: one line from
-the provider's state (...)` before it uploads, and the report is sent only when
+Times are epoch seconds. A model ID is included only when the daemon advertised
+it to the coordinator and it is catalog-style (a name, or an organization and a
+name, of ASCII letters, digits, `.`, `_` and `-`, each part starting with a
+letter or digit); any other ID, such as a model loaded only on this Mac, is
+counted in `unshown_models`, never included. The command prints `Residency: one
+line from the provider's state (...)` before it uploads, and the report is sent
+only when
 the operator runs it. Without a state
 file the line is `{"source":"darkbloom.residency_state","state":"absent"}`. The
 provider's own load, unload and request lines are private info lines that

@@ -31,7 +31,7 @@ struct ReportResidencyEvidenceTests {
             coordinatorConnection: .init(connected: true, since: 1_100, connections: 1, lastRequestAt: 3_000))
         state.recentUnloads = [
             .init(model: "acme/cold", cause: ResidencyUnloadCause.memory.rawValue, at: 3_500),
-            .init(model: "acme/old", cause: "something_new", at: 3_600),
+            .init(model: "acme/warm", cause: "something_new", at: 3_600),
             .init(model: "https://example.invalid/model", cause: "slot_limit", at: 3_700),
         ]
         let data = ReportResidencyEvidence.line(state: state)
@@ -55,10 +55,32 @@ struct ReportResidencyEvidenceTests {
     @Test(arguments: residencyAllowPatternRows)
     func modelIDsAreShownOnlyByAnAllowPattern(id: String, shown: Bool) throws {
         #expect(ReportResidencyEvidence.isSafeToShow(id) == shown, "\(id.debugDescription)")
-        let state = DaemonState(pid: 1, version: "t", writtenAt: 1, startedAt: 1, warmModels: [id])
+        let state = DaemonState(pid: 1, version: "t", writtenAt: 1, startedAt: 1, warmModels: [id],
+                                advertisedModels: [id])
         let line = try object(ReportResidencyEvidence.line(state: state))
         #expect((line["warm_models"] as? [String] ?? []).contains(id) == shown)
-        #expect(line["unshown_models"] as? Int == (shown ? 0 : 1))
+        #expect((line["advertised_models"] as? [String] ?? []).contains(id) == shown)
+        #expect(line["unshown_models"] as? Int == (shown ? 0 : 2))
+    }
+
+    /// A model the provider never advertised (loaded only on this Mac, say through the local API) is only counted,
+    /// even with a catalog-style ID: as warm, selected, unloaded and as the last model-load failure.
+    @Test func aModelThatWasNeverAdvertisedIsOnlyCounted() throws {
+        var state = DaemonState(
+            pid: 7, version: "t", writtenAt: 5_000, startedAt: 1_000,
+            warmModels: ["acme/served", "acme-internal-legal-v2"], advertisedModels: ["acme/served"],
+            servingSelection: ["acme/served", "acme-internal-legal-v2"],
+            lastModelLoadError: .init(model: "acme-internal-legal-v2", message: "load failed", at: 4_000))
+        state.recentUnloads = [.init(model: "acme-internal-legal-v2", cause: "memory", at: 3_500)]
+        let data = ReportResidencyEvidence.line(state: state)
+        #expect(!String(decoding: data, as: UTF8.self).contains("acme-internal-legal-v2"))
+        let line = try object(data)
+        #expect(line["advertised_models"] as? [String] == ["acme/served"])
+        #expect(line["warm_models"] as? [String] == ["acme/served"])
+        #expect(line["selected_models"] as? [String] == ["acme/served"])
+        #expect((line["recent_unloads"] as? [Any])?.isEmpty == true)
+        #expect(line["last_model_load_failure"] == nil)
+        #expect(line["unshown_models"] as? Int == 4)
     }
 }
 

@@ -7,7 +7,9 @@ import ProviderCore
 /// coordinator last sent work, and the requests served. The provider's own log lines about loads, unloads and
 /// requests are private info lines that unified logging keeps only in memory, so without this line a report cannot
 /// tell a load failure from a request failure from no dispatch. All times are absolute epoch seconds. A model ID is
-/// included only when it is a printable catalog-style ID (no path, no URL); others are counted.
+/// included only when this provider advertised it to the coordinator, which already knows those IDs, and it is a
+/// printable catalog-style ID (no path, no URL). Others are counted: a model loaded only on this Mac never leaves it
+/// by name.
 enum ReportResidencyEvidence {
     struct Snapshot: Encodable {
         let source = "darkbloom.residency_state"
@@ -37,9 +39,11 @@ enum ReportResidencyEvidence {
         let snapshot: Snapshot
         if let state {
             var hidden = 0
+            let advertisedSet = Set(state.advertisedModels ?? [])
+            func mayName(_ id: String) -> Bool { advertisedSet.contains(id) && isSafeToShow(id) }
             func ids(_ list: [String]?) -> [String]? {
                 guard let list else { return nil }
-                let shown = list.filter(isSafeToShow)
+                let shown = list.filter(mayName)
                 hidden += list.count - shown.count
                 return shown.sorted()
             }
@@ -48,13 +52,13 @@ enum ReportResidencyEvidence {
             let warm = ids(state.warmModels)
             let unloads = state.recentUnloads.map { records in
                 records.compactMap { record -> Snapshot.Unload? in
-                    guard isSafeToShow(record.model) else { hidden += 1; return nil }
+                    guard mayName(record.model) else { hidden += 1; return nil }
                     return .init(model: record.model, cause: ResidencyUnloadCause(rawValue: record.cause)?.rawValue
                         ?? "other", at: record.at)
                 }
             }
             let failure = state.lastModelLoadError.flatMap { error -> Snapshot.LoadFailure? in
-                guard isSafeToShow(error.model) else { hidden += 1; return nil }
+                guard mayName(error.model) else { hidden += 1; return nil }
                 return .init(model: error.model, at: error.at)
             }
             snapshot = Snapshot(

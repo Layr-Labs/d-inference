@@ -57,6 +57,31 @@ struct Watchdog: AsyncParsableCommand {
         !jobIsClusterMember && !pairServes
     }
 
+    /// This tick's outage evidence and grace. A loaded job with no live process
+    /// (`liveness.running`: launchd, plus the fresh daemon-state fallback) whose
+    /// last serve run never recorded a clean stop (`provider-run.json` still says
+    /// `running`) exited unexpectedly; a hang (live process) or a recorded stop
+    /// keeps the full window (`WatchdogPolicy.graceSeconds`). A first down tick
+    /// arms `downSince = now`, so the window is sized from that same instant and
+    /// the logged grace matches the one later ticks apply.
+    static func outageGrace(
+        liveness: WatchdogProbe.ProviderLiveness,
+        providerLoaded: Bool,
+        runMarker: ProviderRunMarker,
+        state: WatchdogState,
+        downSince: Double?,
+        now: Double
+    ) -> (evidence: WatchdogDownEvidence, graceSeconds: Double) {
+        let evidence = WatchdogPolicy.downEvidence(
+            providerLoaded: providerLoaded,
+            processRunning: liveness.running,
+            lastRunMarkedRunning: runMarker.read()?.state == .running
+        )
+        let graceSeconds = WatchdogPolicy.graceSeconds(
+            for: evidence, current: state, effectiveDownSince: downSince ?? now)
+        return (evidence, graceSeconds)
+    }
+
     static func runTick(configPath: String?) async {
         let now = Date().timeIntervalSince1970
         let tickDeadline = ContinuousClock.now
@@ -112,19 +137,10 @@ struct Watchdog: AsyncParsableCommand {
         let pairOwnsServing = Self.pairOwnsServing(providerActive: providerActive, jobIsClusterMember: jobIsClusterMember,
                                                    pairServes: pairServes)
         let providerLoaded = liveness.loaded && !pairOwnsServing
-        // A loaded job with no live process whose last serve run never recorded
-        // a clean stop exited unexpectedly; a hang (live process) or a recorded
-        // stop keeps the full window (`WatchdogPolicy.graceSeconds`).
-        let runMarker = ProviderRunMarker(directory: DaemonStateFile.path().deletingLastPathComponent())
-        let evidence = WatchdogPolicy.downEvidence(
-            providerLoaded: providerLoaded,
-            processRunning: liveness.running,
-            lastRunMarkedRunning: runMarker.read()?.state == .running
-        )
-        // A first down tick arms `downSince = now`; size the window from that
-        // same instant so the logged grace matches the one later ticks apply.
-        let graceSeconds = WatchdogPolicy.graceSeconds(
-            for: evidence, current: state, effectiveDownSince: downSince ?? now)
+        let (evidence, graceSeconds) = Self.outageGrace(
+            liveness: liveness, providerLoaded: providerLoaded,
+            runMarker: ProviderRunMarker(directory: DaemonStateFile.path().deletingLastPathComponent()),
+            state: state, downSince: downSince, now: now)
         let decision = WatchdogPolicy.decide(
             autoRestartEnabled: settings.autoRestart,
             providerLoaded: providerLoaded,

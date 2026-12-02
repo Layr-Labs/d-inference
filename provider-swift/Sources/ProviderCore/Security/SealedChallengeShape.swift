@@ -1,4 +1,5 @@
 import Foundation
+import ProviderAppAttest
 
 /// The exact challenge texts the coordinator sends this provider.
 ///
@@ -13,31 +14,26 @@ import Foundation
 /// - App Attest assertion (``isBase64Of32(_:)``): standard base64 of 32 random
 ///   bytes (44 characters).
 ///
-/// Only the canonical encoding is accepted, which is what the coordinator writes.
+/// Only the canonical encoding is accepted, which is what the coordinator writes. The standard base64 of 32 bytes is
+/// `WorkerRequestValidation.canonical32`, the one rule for it, which the App Attest worker checks too.
 enum SealedChallengeShape {
     static func isCodeIdentityNonce(_ text: Data) -> Bool {
-        text.withUnsafeBytes { bytes in
-            switch bytes.count {
-            case 44:
-                return isStandardBase64Of32(bytes[0..<44])
-            case 88:
-                return bytes[44] == UInt8(ascii: ".")
-                    && isStandardBase64Of32(bytes[0..<44])
-                    && isURLSafeBase64Of32(bytes[45..<88])
-            default:
-                return false
-            }
+        let bytes = [UInt8](text)
+        switch bytes.count {
+        case 44:
+            return isBase64Of32(text)
+        case 88:
+            return bytes[44] == UInt8(ascii: ".")
+                && isBase64Of32(Data(bytes[0..<44]))
+                && isURLSafeBase64Of32(bytes[45..<88])
+        default:
+            return false
         }
     }
 
+    /// 44 characters: the canonical standard base64 of 32 bytes (`WorkerRequestValidation.canonical32`).
     static func isBase64Of32(_ text: Data) -> Bool {
-        text.withUnsafeBytes { isStandardBase64Of32($0[...]) }
-    }
-
-    /// 44 characters: 43 digits of the standard alphabet, then one "=".
-    static func isStandardBase64Of32<Text: BidirectionalCollection>(_ text: Text) -> Bool where Text.Element == UInt8 {
-        guard text.count == 44, text.last == UInt8(ascii: "=") else { return false }
-        return digitsCarry32Bytes(text.dropLast(), value: standardDigit)
+        String(data: text, encoding: .utf8).map(WorkerRequestValidation.canonical32) ?? false
     }
 
     /// 43 characters of the URL-safe alphabet, no padding.

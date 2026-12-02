@@ -22,9 +22,11 @@ struct DoctorChecksTests {
         contention: LocalContentionSnapshot = .empty,
         startupHardening: ProcessStartupHardening.Outcome? = StartupHardeningGateTests.clean,
         fanHelperVersion: String? = nil,
-        servesDarkbloom: Bool = true
+        servesDarkbloom: Bool = true,
+        sovereignPreflight: SovereignActivationResult? = nil
     ) -> [DoctorCheck] {
-        buildDoctorChecks(
+        let resolvedPreflight = sovereignPreflight ?? Self.mockSovereignPreflight(eligible: true)
+        return buildDoctorChecks(
             snapshot: RuntimeSnapshot(
                 configPath: URL(fileURLWithPath: "/tmp/darkbloom-doctor-test.json"),
                 configFileExists: configFileExists,
@@ -41,8 +43,45 @@ struct DoctorChecksTests {
             contention: contention,
             startupHardening: startupHardening,
             fanHelperVersion: { fanHelperVersion },
-            servesDarkbloom: servesDarkbloom
+            servesDarkbloom: servesDarkbloom,
+            sovereignPreflight: { resolvedPreflight }
         )
+    }
+
+    private static func mockSovereignPreflight(eligible: Bool) -> SovereignActivationResult {
+        let probes = SovereignActivation.Probes(
+            environment: { [:] },
+            startupOutcome: {
+                ProcessStartupHardening.Outcome(
+                    inherited: .init(task: 0, thread: 0),
+                    remaining: .init(task: 0, thread: 0),
+                    removalAccepted: true,
+                    environmentScrubbed: true
+                )
+            },
+            applySovereignHardening: { StartupHardeningGateTests.clean },
+            isDebuggerAttached: { false },
+            probeMetalDevice: {
+                MetalCaptureGuard.VerifiedDevice(
+                    deviceName: "Apple M4 Max", deviceClassName: "AGXG16SDevice", supportsGPUTraceDocument: false)
+            },
+            detectSilicon: {
+                AppleSiliconFloorEvaluator.evaluate(
+                    hardwareModel: eligible ? "Mac16,5" : "Mac14,14",
+                    cpuBrandString: eligible ? "Apple M4 Max" : "Apple M2 Ultra",
+                    featDITSupported: true
+                )
+            },
+            coordinatorURL: { "wss://api.darkbloom.dev/ws/provider" },
+            expectedCoordinatorHost: { "api.darkbloom.dev" },
+            sipEnabled: { true },
+            secureBootPolicy: { .full },
+            hardenedRuntimeEnabled: { true },
+            requestVerifier: { CoordinatorRequestVerifier.sovereignPinned(for: .prod) },
+            localOSBuild: { "26A428" },
+            now: { Date(timeIntervalSince1970: 1_796_190_000) }
+        )
+        return SovereignActivation.evaluatePreflight(probes: probes)
     }
 
     @Test("doctor warns about an installed fan helper older than this build")
@@ -74,8 +113,19 @@ struct DoctorChecksTests {
             "hardware", "metal gpu", "config", "huggingface cache", "local mlx models",
             "macos", "sip", "secure boot", "process sandbox", "rdma", "authenticated root", "hardened runtime",
             "debugger",
-            "startup hardening", "binary hash", "competing inference",
+            "startup hardening", "sovereign serving", "binary hash", "competing inference",
         ])
+    }
+
+    @Test("sovereign serving doctor row reports ready on M4+ and actionable info on M2")
+    func sovereignServingRow() {
+        let ready = check(checks(sovereignPreflight: Self.mockSovereignPreflight(eligible: true)), "sovereign serving")
+        #expect(ready?.status == .pass)
+        #expect(ready?.detail.contains("darkbloom-mac-sovereign ready") == true)
+
+        let fallback = check(checks(sovereignPreflight: Self.mockSovereignPreflight(eligible: false)), "sovereign serving")
+        #expect(fallback?.status == .info)
+        #expect(fallback?.detail.contains("Apple M3 or newer") == true)
     }
 
     @Test("snapshot checks retain their existing status mapping")

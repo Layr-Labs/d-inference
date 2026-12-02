@@ -195,6 +195,7 @@ public enum ProviderMessage: Sendable, Equatable {
     case codeAttestationResponse(CodeAttestationResponse)
     case appAttestShadow(AppAttestShadowPayload)
     case appAttestResume(AppAttestResumeResponse)
+    case sovereignPostureAttestation(SignedSovereignPostureEnvelope)
     case loadModelStatus(LoadModelStatus)
     case modelAutopilotStatus(ModelAutopilotStatus)
     case prefetchModelStatus(PrefetchModelStatus)
@@ -961,6 +962,7 @@ extension ProviderMessage: Codable {
         case codeAttestationResponse = "code_attestation_response"
         case appAttestShadow = "app_attest_shadow"
         case appAttestResume = "app_attest_resume"
+        case sovereignPostureAttestation = "sovereign_posture_attestation"
         case loadModelStatus = "load_model_status"
         case modelAutopilotStatus = "model_autopilot_status"
         case prefetchModelStatus = "prefetch_model_status"
@@ -1275,6 +1277,10 @@ extension ProviderMessage: Codable {
             try container.encode(TypeValue.appAttestResume, forKey: .type)
             try container.encode(p, forKey: .payload)
 
+        case .sovereignPostureAttestation(let envelope):
+            try container.encode(TypeValue.sovereignPostureAttestation, forKey: .type)
+            try container.encode(envelope, forKey: .payload)
+
         case .codeAttestationResponse(let c):
             try container.encode(TypeValue.codeAttestationResponse, forKey: .type)
             try container.encode(c.nonce, forKey: .nonce)
@@ -1564,6 +1570,11 @@ extension ProviderMessage: Codable {
         case .appAttestResume:
             self = .appAttestResume(try container.decode(AppAttestResumeResponse.self, forKey: .payload))
 
+        case .sovereignPostureAttestation:
+            self = .sovereignPostureAttestation(
+                try container.decode(SignedSovereignPostureEnvelope.self, forKey: .payload)
+            )
+
         case .codeAttestationResponse:
             self = .codeAttestationResponse(CodeAttestationResponse(
                 nonce: try container.decode(String.self, forKey: .nonce),
@@ -1719,6 +1730,7 @@ public enum CoordinatorMessage: Sendable, Equatable {
     case prefetchModel(PrefetchModel)
     case desiredModels(DesiredModels)
     case trustStatus(TrustStatus)
+    case registerAck(RegisterAck)
     case capacityProbe(CapacityProbe)
     /// Coordinator acknowledgment of a control-only member registration;
     /// proves protocol support and connection binding only, never attestation,
@@ -1958,6 +1970,29 @@ public enum CoordinatorMessage: Sendable, Equatable {
             self.coordinatorFeatures = coordinatorFeatures
         }
     }
+
+    /// Coordinator registration acknowledgement negotiating optional ZTEP v0
+    /// sovereign wire enforcement (`sovereign_accepted`), Whisper Leak streaming
+    /// (`whisper_leak_v1`), and a fresh nonce (`sovereign_challenge_nonce`) for
+    /// App-Attest-bound follow-up posture attestation.
+    public struct RegisterAck: Sendable, Equatable {
+        public var sovereignAccepted: Bool
+        public var whisperLeakV1: Bool
+        public var sovereignChallengeNonce: String?
+        public var coordinatorFeatures: [String]?
+
+        public init(
+            sovereignAccepted: Bool = false,
+            whisperLeakV1: Bool = false,
+            sovereignChallengeNonce: String? = nil,
+            coordinatorFeatures: [String]? = nil
+        ) {
+            self.sovereignAccepted = sovereignAccepted
+            self.whisperLeakV1 = whisperLeakV1
+            self.sovereignChallengeNonce = sovereignChallengeNonce
+            self.coordinatorFeatures = coordinatorFeatures
+        }
+    }
 }
 
 // MARK: - CoordinatorMessage Codable
@@ -1980,6 +2015,7 @@ extension CoordinatorMessage: Codable {
         case prefetchModel = "prefetch_model"
         case desiredModels = "desired_models"
         case trustStatus = "trust_status"
+        case registerAck = "register_ack"
         case capacityProbe = "capacity_probe"
         case clusterMemberAccepted = "cluster_member_accepted"
     }
@@ -2024,6 +2060,10 @@ extension CoordinatorMessage: Codable {
         case executionRole = "execution_role"
         case memberRegistrationNonce = "member_registration_nonce"
         case providerID = "provider_id"
+        // RegisterAck (ZTEP v0 Sovereign wire negotiation)
+        case sovereignAccepted = "sovereign_accepted"
+        case whisperLeakV1 = "whisper_leak_v1"
+        case sovereignChallengeNonce = "sovereign_challenge_nonce"
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -2130,6 +2170,17 @@ extension CoordinatorMessage: Codable {
             if !t.reason.isEmpty {
                 try container.encode(t.reason, forKey: .reason)
             }
+
+        case .registerAck(let ack):
+            try container.encode(TypeValue.registerAck, forKey: .type)
+            if ack.sovereignAccepted {
+                try container.encode(true, forKey: .sovereignAccepted)
+            }
+            if ack.whisperLeakV1 {
+                try container.encode(true, forKey: .whisperLeakV1)
+            }
+            try container.encodeIfPresent(ack.sovereignChallengeNonce, forKey: .sovereignChallengeNonce)
+            try container.encodeIfPresent(ack.coordinatorFeatures, forKey: .coordinatorFeatures)
 
         case .capacityProbe(let p):
             try container.encode(TypeValue.capacityProbe, forKey: .type)
@@ -2280,6 +2331,14 @@ extension CoordinatorMessage: Codable {
                 status: try container.decode(String.self, forKey: .status),
                 reason: try container.decodeIfPresent(String.self, forKey: .reason) ?? "",
                 authorization: try container.decodeIfPresent(ProviderAuthorizationStatus.self, forKey: .authorization),
+                coordinatorFeatures: try? container.decodeIfPresent([String].self, forKey: .coordinatorFeatures)
+            ))
+
+        case .registerAck:
+            self = .registerAck(RegisterAck(
+                sovereignAccepted: (try? container.decodeIfPresent(Bool.self, forKey: .sovereignAccepted)) ?? false,
+                whisperLeakV1: (try? container.decodeIfPresent(Bool.self, forKey: .whisperLeakV1)) ?? false,
+                sovereignChallengeNonce: try? container.decodeIfPresent(String.self, forKey: .sovereignChallengeNonce),
                 coordinatorFeatures: try? container.decodeIfPresent([String].self, forKey: .coordinatorFeatures)
             ))
 

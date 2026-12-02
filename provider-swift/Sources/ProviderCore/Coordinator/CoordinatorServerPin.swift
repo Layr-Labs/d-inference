@@ -221,9 +221,13 @@ enum CoordinatorServerPin {
         sec_protocol_options_set_verify_block(options.securityProtocolOptions, { _, secTrust, complete in
             let trust = sec_trust_copy_ref(secTrust).takeRetainedValue()
             var found: [Difference] = host == expected.host ? [] : [.host]
+            // Explicitly bind the SSL trust policy to `host` so CA-level pins
+            // (ISRG/Sectigo) strictly validate the expected coordinator hostname.
+            let policyStatus = SecTrustSetPolicies(trust, SecPolicyCreateSSL(true, host as CFString))
             var systemAccepted = false
             var chainDER: [Data] = []
-            if SecTrustEvaluateWithError(trust, nil),
+            if policyStatus == errSecSuccess,
+               SecTrustEvaluateWithError(trust, nil),
                let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate]
             {
                 systemAccepted = true

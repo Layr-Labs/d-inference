@@ -42,8 +42,6 @@ public enum AppleSiliconGeneration: Int, Codable, Sendable, Equatable, Comparabl
         }
     }
 
-    /// True iff this generation meets the ZTEP v0 Sovereign Serving Mode silicon
-    /// floor (`>= M3`).
     public var meetsSovereignFloor: Bool {
         self >= .m3
     }
@@ -80,7 +78,6 @@ public struct SiliconGenerationAssessment: Sendable, Equatable {
 /// Evaluates the Apple Silicon generation floor (`M3+` AND `hw.optional.arm.FEAT_DIT == 1`)
 /// from `hw.model`, `machdep.cpu.brand_string`, and ARM feature sysctls.
 public enum AppleSiliconFloorEvaluator: Sendable {
-    /// Parses generation from `machdep.cpu.brand_string` (e.g. `"Apple M5 Max"`).
     public static func generationFromBrandString(_ brandString: String) -> AppleSiliconGeneration {
         let lower = brandString.lowercased()
         guard lower.contains("apple") else { return .unknown }
@@ -93,8 +90,6 @@ public enum AppleSiliconFloorEvaluator: Sendable {
         return .unknown
     }
 
-    /// Parses generation from Apple `hw.model` identifiers (e.g. `Mac17,7` -> M5,
-    /// `Mac16,*` -> M4, `Mac15,*` -> M3, `Mac14,*` -> M2, `Mac13,*` / legacy M1 -> M1).
     public static func generationFromHardwareModel(_ hwModel: String) -> AppleSiliconGeneration {
         let trimmed = hwModel.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.hasPrefix("MacBookAir10,")
@@ -122,12 +117,6 @@ public enum AppleSiliconFloorEvaluator: Sendable {
         }
     }
 
-    /// Pure fail-closed evaluator combining `hw.model`, `machdep.cpu.brand_string`,
-    /// `hw.optional.arm.FEAT_DIT`, and `hw.optional.arm.FEAT_MTE4`.
-    ///
-    /// When both `brandString` and `hardwareModel` resolve to known generations,
-    /// takes the conservative minimum so a mismatched identifier can never
-    /// elevate an M1/M2 machine above the M3+ floor.
     public static func evaluate(
         hardwareModel: String,
         cpuBrandString: String,
@@ -193,7 +182,6 @@ public enum AppleSiliconFloorEvaluator: Sendable {
         )
     }
 
-    /// Probes the local Mac via Darwin `sysctlbyname`.
     public static func detectLive() -> SiliconGenerationAssessment {
         #if canImport(Darwin)
         let hwModel = readSysctlString("hw.model") ?? ""
@@ -217,8 +205,8 @@ public enum AppleSiliconFloorEvaluator: Sendable {
     }
 
     #if canImport(Darwin)
-    /// Reads `kern.osversion` locally (e.g. `"26A428"`). On consumer Macs this
-    /// is ALWAYS labeled `tcb_up_to_date_source = "provider_asserted"`.
+    /// Reads `kern.osversion` locally (e.g. `"26A428"`). Always labeled
+    /// `tcb_up_to_date_source = "provider_asserted"`.
     public static func localOSBuild() -> String? {
         readSysctlString("kern.osversion")
     }
@@ -266,16 +254,19 @@ public enum SovereignWeightLoadingMode: String, Codable, Sendable, Equatable {
     case legacyFileBacked = "legacy_file_backed"
 }
 
-/// Complete fail-closed policy snapshot evaluated before a provider may register
-/// or serve in ZTEP v0 Sovereign Serving Mode (`tier: darkbloom-mac-sovereign`).
+/// Complete fail-closed policy snapshot evaluated before a provider arms local
+/// ZTEP v0 host hardening and advertises `darkbloom-mac-sovereign`.
 ///
 /// **Zero fail-open defaults:** every field MUST be explicitly supplied by a
-/// live collector or explicit test fixture so an omitted field can never
-/// silently pass sovereign admission.
+/// live collector or explicit test fixture. Every capability boolean reflects
+/// the real live mechanism (never asserting `true` for unwired controls).
 public struct SovereignServingPolicy: Sendable, Equatable {
     public var startupHardening: ProcessStartupHardening.Outcome
     public var metalDevice: MetalCaptureGuard.VerifiedDevice?
     public var siliconAssessment: SiliconGenerationAssessment
+    public var coordinatorHostPinned: Bool
+    public var expectedCoordinatorHost: String
+    public var actualCoordinatorHost: String
     public var tlsServerPinMode: TLSServerPinMode
     public var requireCoordinatorSignature: Bool
     public var pinnedSigningKeyCount: Int
@@ -283,21 +274,27 @@ public struct SovereignServingPolicy: Sendable, Equatable {
     public var ditGuardEnabled: Bool
     public var sealedCacheMetadataMode: SealedCacheMetadataMode
     public var prefixCacheMode: SovereignPrefixCacheMode
-    public var idleKVEncryptionEnabled: Bool
-    public var gpuKVZeroOnRelease: Bool
-    public var weightLoadingMode: SovereignWeightLoadingMode
+    public var idleKVEncryptedActive: Bool
+    public var gpuKVZeroOnReleaseActive: Bool
+    public var weightManifestVerified: Bool
+    public var nonMMapWeightVaultActive: Bool
     public var fileBackedMMapForbidden: Bool
     public var whisperLeakConfig: WhisperLeakConfig
-    public var suppressCleartextUsage: Bool
+    public var cleartextUsageSuppressedActive: Bool
     public var suppressLocalUsageHistory: Bool
     public var sipEnabled: Bool
     public var secureBootFull: Bool
+    public var secureBootUnknown: Bool
     public var hardenedRuntimeEnabled: Bool
+    public var debuggerAttached: Bool
 
     public init(
         startupHardening: ProcessStartupHardening.Outcome,
         metalDevice: MetalCaptureGuard.VerifiedDevice?,
         siliconAssessment: SiliconGenerationAssessment,
+        coordinatorHostPinned: Bool,
+        expectedCoordinatorHost: String,
+        actualCoordinatorHost: String,
         tlsServerPinMode: TLSServerPinMode,
         requireCoordinatorSignature: Bool,
         pinnedSigningKeyCount: Int,
@@ -305,20 +302,26 @@ public struct SovereignServingPolicy: Sendable, Equatable {
         ditGuardEnabled: Bool,
         sealedCacheMetadataMode: SealedCacheMetadataMode,
         prefixCacheMode: SovereignPrefixCacheMode,
-        idleKVEncryptionEnabled: Bool,
-        gpuKVZeroOnRelease: Bool,
-        weightLoadingMode: SovereignWeightLoadingMode,
+        idleKVEncryptedActive: Bool,
+        gpuKVZeroOnReleaseActive: Bool,
+        weightManifestVerified: Bool,
+        nonMMapWeightVaultActive: Bool,
         fileBackedMMapForbidden: Bool,
         whisperLeakConfig: WhisperLeakConfig,
-        suppressCleartextUsage: Bool,
+        cleartextUsageSuppressedActive: Bool,
         suppressLocalUsageHistory: Bool,
         sipEnabled: Bool,
         secureBootFull: Bool,
-        hardenedRuntimeEnabled: Bool
+        secureBootUnknown: Bool,
+        hardenedRuntimeEnabled: Bool,
+        debuggerAttached: Bool
     ) {
         self.startupHardening = startupHardening
         self.metalDevice = metalDevice
         self.siliconAssessment = siliconAssessment
+        self.coordinatorHostPinned = coordinatorHostPinned
+        self.expectedCoordinatorHost = expectedCoordinatorHost
+        self.actualCoordinatorHost = actualCoordinatorHost
         self.tlsServerPinMode = tlsServerPinMode
         self.requireCoordinatorSignature = requireCoordinatorSignature
         self.pinnedSigningKeyCount = pinnedSigningKeyCount
@@ -326,28 +329,34 @@ public struct SovereignServingPolicy: Sendable, Equatable {
         self.ditGuardEnabled = ditGuardEnabled
         self.sealedCacheMetadataMode = sealedCacheMetadataMode
         self.prefixCacheMode = prefixCacheMode
-        self.idleKVEncryptionEnabled = idleKVEncryptionEnabled
-        self.gpuKVZeroOnRelease = gpuKVZeroOnRelease
-        self.weightLoadingMode = weightLoadingMode
+        self.idleKVEncryptedActive = idleKVEncryptedActive
+        self.gpuKVZeroOnReleaseActive = gpuKVZeroOnReleaseActive
+        self.weightManifestVerified = weightManifestVerified
+        self.nonMMapWeightVaultActive = nonMMapWeightVaultActive
         self.fileBackedMMapForbidden = fileBackedMMapForbidden
         self.whisperLeakConfig = whisperLeakConfig
-        self.suppressCleartextUsage = suppressCleartextUsage
+        self.cleartextUsageSuppressedActive = cleartextUsageSuppressedActive
         self.suppressLocalUsageHistory = suppressLocalUsageHistory
         self.sipEnabled = sipEnabled
         self.secureBootFull = secureBootFull
+        self.secureBootUnknown = secureBootUnknown
         self.hardenedRuntimeEnabled = hardenedRuntimeEnabled
+        self.debuggerAttached = debuggerAttached
     }
 }
 
 public enum SovereignPolicyViolation: String, Codable, Sendable, Equatable, Hashable {
+    case invalidSchemaOrTier = "invalid_schema_or_tier"
     case inheritedExceptionPortsNotCleared = "inherited_exception_ports_not_cleared"
     case environmentNotScrubbedPreMetal = "environment_not_scrubbed_pre_metal"
     case ptDenyAttachNotActive = "pt_deny_attach_not_active"
     case rlimitCoreNotZero = "rlimit_core_not_zero"
     case crashSignalsNotSuppressed = "crash_signals_not_suppressed"
+    case debuggerAttached = "debugger_attached"
     case metalDeviceUnverifiedOrWrapped = "metal_device_unverified_or_wrapped"
     case siliconBelowM3Floor = "silicon_below_m3_floor"
     case featDitUnsupported = "feat_dit_unsupported"
+    case coordinatorHostNotPinned = "coordinator_host_not_pinned"
     case tlsPinNotFailClosed = "tls_pin_not_fail_closed"
     case coordinatorSignatureNotRequired = "coordinator_signature_not_required"
     case coordinatorSigningKeysEmpty = "coordinator_signing_keys_empty"
@@ -355,15 +364,11 @@ public enum SovereignPolicyViolation: String, Codable, Sendable, Equatable, Hash
     case ditGuardDisabled = "dit_guard_disabled"
     case sealedCacheMetadataNotOnly = "sealed_cache_metadata_not_only"
     case prefixCacheNotMemoryOnly = "prefix_cache_not_memory_only"
-    case idleKvEncryptionDisabled = "idle_kv_encryption_disabled"
-    case gpuKvZeroOnReleaseDisabled = "gpu_kv_zero_on_release_disabled"
-    case weightVaultNotAuthenticatedAnonymous = "weight_vault_not_authenticated_anonymous"
+    case weightManifestNotVerified = "weight_manifest_not_verified"
     case fileBackedMmapNotForbidden = "file_backed_mmap_not_forbidden"
-    case whisperLeakPaddingDisabled = "whisper_leak_padding_disabled"
-    case whisperLeakTickCoalescingDisabled = "whisper_leak_tick_coalescing_disabled"
-    case cleartextUsageNotSuppressed = "cleartext_usage_not_suppressed"
     case localUsageHistoryNotSuppressed = "local_usage_history_not_suppressed"
     case sipNotEnabled = "sip_not_enabled"
+    case secureBootUnknown = "secure_boot_unknown"
     case secureBootNotFull = "secure_boot_not_full"
     case hardenedRuntimeNotEnabled = "hardened_runtime_not_enabled"
 }
@@ -371,10 +376,18 @@ public enum SovereignPolicyViolation: String, Codable, Sendable, Equatable, Hash
 /// Maps `SovereignPolicyViolation` codes to concise, actionable operator
 /// remediation instructions (one line per check category, deduplicated).
 public enum SovereignRemediation: Sendable {
-    public static func line(for violation: SovereignPolicyViolation) -> String {
+    public static func line(
+        for violation: SovereignPolicyViolation,
+        expectedCoordinatorHost: String = "",
+        actualCoordinatorHost: String = ""
+    ) -> String {
         switch violation {
+        case .invalidSchemaOrTier:
+            return "Invalid sovereign posture schema or tier; serving standard tier."
         case .sipNotEnabled:
             return "SIP is disabled: restart into Recovery → Terminal → `csrutil enable`."
+        case .secureBootUnknown:
+            return "Could not read Secure Boot policy (probe timed out); serving standard tier until a re-read succeeds."
         case .secureBootNotFull:
             return "Secure Boot is not Full Security: restart into Recovery → Startup Security Utility → Full Security."
         case .siliconBelowM3Floor:
@@ -385,6 +398,12 @@ public enum SovereignRemediation: Sendable {
             return "Metal capture or debug wrapper active: unset `METAL_CAPTURE_ENABLED`/`MTL_*`, quit Xcode GPU capture, then restart Darkbloom."
         case .hardenedRuntimeNotEnabled:
             return "Hardened Runtime or official signature missing: reinstall with the official Darkbloom installer."
+        case .debuggerAttached:
+            return "Debugger attached (P_TRACED): detach the debugger and restart Darkbloom to enable Sovereign tier."
+        case .coordinatorHostNotPinned:
+            let shown = actualCoordinatorHost.isEmpty ? "custom host" : actualCoordinatorHost
+            let expected = expectedCoordinatorHost.isEmpty ? "the official Darkbloom coordinator" : expectedCoordinatorHost
+            return "Custom coordinator URL (\(shown)); sovereign TLS pinning requires \(expected). Serving standard tier."
         case .tlsPinNotFailClosed:
             return "A local TLS proxy or root CA is intercepting the coordinator connection. Remove it to enable Sovereign tier."
         case .coordinatorSigningKeysEmpty, .coordinatorSignatureNotRequired, .jwsNotVerifiedBeforeEcdh:
@@ -394,23 +413,28 @@ public enum SovereignRemediation: Sendable {
             return "Process startup hardening did not complete cleanly; restart Darkbloom or run `\(BuildEnvironment.current.cliName) doctor`."
         case .ditGuardDisabled:
             return "Constant-time DIT guard is disabled; serving the standard tier."
-        case .sealedCacheMetadataNotOnly, .prefixCacheNotMemoryOnly,
-             .idleKvEncryptionDisabled, .gpuKvZeroOnReleaseDisabled:
-            return "Memory-only sealed cache hygiene is inactive; serving the standard tier."
-        case .weightVaultNotAuthenticatedAnonymous, .fileBackedMmapNotForbidden:
+        case .sealedCacheMetadataNotOnly, .prefixCacheNotMemoryOnly:
+            return "Memory-only prefix cache hygiene is inactive; serving the standard tier."
+        case .weightManifestNotVerified, .fileBackedMmapNotForbidden:
             return "Disable file-backed mmap weight offload (`DARKBLOOM_QWEN4_PLE_SSD_OFFLOAD`) to enable Sovereign tier."
-        case .whisperLeakPaddingDisabled, .whisperLeakTickCoalescingDisabled:
-            return "Whisper Leak traffic padding and 25 ms tick coalescing are inactive; serving the standard tier."
-        case .cleartextUsageNotSuppressed, .localUsageHistoryNotSuppressed:
-            return "Local/cleartext usage suppression is inactive; serving the standard tier."
+        case .localUsageHistoryNotSuppressed:
+            return "Local usage-history suppression is inactive; serving the standard tier."
         }
     }
 
-    public static func lines(for violations: [SovereignPolicyViolation]) -> [String] {
+    public static func lines(
+        for violations: [SovereignPolicyViolation],
+        expectedCoordinatorHost: String = "",
+        actualCoordinatorHost: String = ""
+    ) -> [String] {
         var seen = Set<String>()
         var result: [String] = []
         for violation in violations {
-            let text = line(for: violation)
+            let text = line(
+                for: violation,
+                expectedCoordinatorHost: expectedCoordinatorHost,
+                actualCoordinatorHost: actualCoordinatorHost
+            )
             if seen.insert(text).inserted {
                 result.append(text)
             }
@@ -434,18 +458,11 @@ public enum SovereignServingError: Error, Equatable, Sendable, LocalizedError, C
 }
 
 /// Central ZTEP v0 Sovereign Serving Mode policy evaluator and dev-only escape hatch.
-///
-/// Zero-setup consumer model: Sovereign Serving Mode auto-activates on every
-/// compliant Apple M3+ Mac via `SovereignActivation.activateForServing()` with
-/// no environment variable or upfront setup required. Set
-/// `DARKBLOOM_DISABLE_SOVEREIGN=1` only as a local developer debugging escape hatch.
 public enum SovereignServingMode: Sendable {
     public static let tierName = "darkbloom-mac-sovereign"
     public static let standardTierName = "standard"
     public static let disableEnvironmentKey = "DARKBLOOM_DISABLE_SOVEREIGN"
 
-    /// True iff an operator/developer explicitly disabled Sovereign Serving Mode
-    /// via `DARKBLOOM_DISABLE_SOVEREIGN=1` (dev debugging escape hatch only).
     public static func isDisabledByOperator(
         in environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Bool {
@@ -456,11 +473,14 @@ public enum SovereignServingMode: Sendable {
         return raw == "1" || raw == "true" || raw == "yes" || raw == "on"
     }
 
-    /// Evaluates every ZTEP v0 predicate fail-closed and returns all violations
-    /// (empty array iff the provider is admissible for `darkbloom-mac-sovereign`).
+    /// Evaluates every genuinely enforced ZTEP v0 host predicate fail-closed.
+    /// Deferred controls (`nonMMapWeightVaultActive`, `idleKVEncryptedActive`,
+    /// `gpuKVZeroOnReleaseActive`, `cleartextUsageSuppressedActive`) are reported
+    /// honestly as `false` in `SovereignPostureVector` and are NOT required here.
     public static func evaluateViolations(_ policy: SovereignServingPolicy) -> [SovereignPolicyViolation] {
         var violations: [SovereignPolicyViolation] = []
 
+        if policy.debuggerAttached { violations.append(.debuggerAttached) }
         if !policy.startupHardening.isClean { violations.append(.inheritedExceptionPortsNotCleared) }
         if !policy.startupHardening.environmentScrubbed { violations.append(.environmentNotScrubbedPreMetal) }
         if !policy.startupHardening.antiDebugEnabled { violations.append(.ptDenyAttachNotActive) }
@@ -485,7 +505,9 @@ public enum SovereignServingMode: Sendable {
         if !policy.siliconAssessment.featDITSupported {
             violations.append(.featDitUnsupported)
         }
-
+        if !policy.coordinatorHostPinned {
+            violations.append(.coordinatorHostNotPinned)
+        }
         if policy.tlsServerPinMode != .failClosed {
             violations.append(.tlsPinNotFailClosed)
         }
@@ -507,30 +529,11 @@ public enum SovereignServingMode: Sendable {
         if policy.prefixCacheMode != .memoryOnly {
             violations.append(.prefixCacheNotMemoryOnly)
         }
-        if !policy.idleKVEncryptionEnabled {
-            violations.append(.idleKvEncryptionDisabled)
-        }
-        if !policy.gpuKVZeroOnRelease {
-            violations.append(.gpuKvZeroOnReleaseDisabled)
-        }
-        if policy.weightLoadingMode != .authenticatedAnonymousMemory {
-            violations.append(.weightVaultNotAuthenticatedAnonymous)
+        if !policy.weightManifestVerified {
+            violations.append(.weightManifestNotVerified)
         }
         if !policy.fileBackedMMapForbidden {
             violations.append(.fileBackedMmapNotForbidden)
-        }
-        if !policy.whisperLeakConfig.enabled
-            || (try? WhisperLeakPadder.validateBucketSize(policy.whisperLeakConfig.bucketSizeBytes)) == nil
-        {
-            violations.append(.whisperLeakPaddingDisabled)
-        }
-        if !policy.whisperLeakConfig.tickCoalescingEnabled
-            || policy.whisperLeakConfig.tickIntervalMilliseconds <= 0
-        {
-            violations.append(.whisperLeakTickCoalescingDisabled)
-        }
-        if !policy.suppressCleartextUsage {
-            violations.append(.cleartextUsageNotSuppressed)
         }
         if !policy.suppressLocalUsageHistory {
             violations.append(.localUsageHistoryNotSuppressed)
@@ -538,7 +541,9 @@ public enum SovereignServingMode: Sendable {
         if !policy.sipEnabled {
             violations.append(.sipNotEnabled)
         }
-        if !policy.secureBootFull {
+        if policy.secureBootUnknown {
+            violations.append(.secureBootUnknown)
+        } else if !policy.secureBootFull {
             violations.append(.secureBootNotFull)
         }
         if !policy.hardenedRuntimeEnabled {
@@ -548,8 +553,6 @@ public enum SovereignServingMode: Sendable {
         return violations
     }
 
-    /// Throws `SovereignServingError.policyViolations` unless every ZTEP v0
-    /// predicate passes.
     public static func enforce(_ policy: SovereignServingPolicy) throws {
         let violations = evaluateViolations(policy)
         if !violations.isEmpty {
@@ -560,10 +563,6 @@ public enum SovereignServingMode: Sendable {
 
 // MARK: - Sovereign Cleartext Usage Suppression
 
-/// Sanitizes top-level cleartext `UsageInfo` on `inference_complete` when
-/// serving the sovereign tier AND the coordinator settles from `encrypted_usage`.
-/// Non-sovereign serving (and coordinators not yet settling from `encrypted_usage`)
-/// always receive untouched billing usage.
 public enum SovereignUsageSanitizer: Sendable {
     public static func wireCleartextUsage(
         _ usage: UsageInfo,

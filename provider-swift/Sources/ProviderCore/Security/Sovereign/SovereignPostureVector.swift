@@ -20,6 +20,11 @@ public enum TCBUpToDateSource: String, Codable, Sendable, Equatable {
 /// Wire-serializable ZTEP v0 Sovereign Serving Mode posture vector reported at
 /// registration and reflected in `darkbloom-platform`'s coordinator admission
 /// schema (`tier = "darkbloom-mac-sovereign"`).
+///
+/// **100% Honesty Invariant (R2-P0-2):** Every boolean MUST reflect the real
+/// live runtime state. Unwired/deferred controls (`non_mmap_weight_vault`,
+/// `idle_kv_encrypted`, `gpu_kv_zero_on_release`, `cleartext_usage_suppressed`)
+/// report `false` honestly until their live execution paths are wired.
 public struct SovereignPostureVector: Codable, Sendable, Equatable {
     public static let currentSchemaVersion = 1
     public static let sovereignTierName = "darkbloom-mac-sovereign"
@@ -27,7 +32,7 @@ public struct SovereignPostureVector: Codable, Sendable, Equatable {
     public var schemaVersion: Int
     public var tier: String
 
-    // Process & Metal capture hardening
+    // Process & Metal capture hardening (live-enforced)
     public var environmentScrubbedPreMetal: Bool
     public var metalDeviceClass: String
     public var metalCaptureBlocked: Bool
@@ -36,22 +41,23 @@ public struct SovereignPostureVector: Codable, Sendable, Equatable {
     public var rlimitCoreZero: Bool
     public var crashSignalsSuppressed: Bool
 
-    // Network, JWS-before-ECDH, GoFetch DIT, and cache metadata sealing
+    // Network, JWS-before-ECDH, GoFetch DIT, and cache hygiene
     public var tlsSpkiPinFailClosed: Bool
     public var coordinatorJwsRequired: Bool
     public var jwsVerifiedBeforeEcdh: Bool
     public var ditGuardEnabled: Bool
     public var sealedCacheMetadataMode: String
-    public var prefixCacheMode: String
-    public var idleKvEncryptionEnabled: Bool
+    public var memoryOnlyPrefixCache: Bool
+    public var idleKvEncrypted: Bool
     public var gpuKvZeroOnRelease: Bool
 
-    // Authenticated weight policy
-    public var weightVaultVerifiedAnonymous: Bool
+    // Weight verification & non-mmap vault honesty
+    public var weightManifestVerified: Bool
+    public var nonMmapWeightVault: Bool
     public var fileBackedMmapForbidden: Bool
-    public var modelWeightsProvenance: String
 
-    // Whisper Leak framing & usage suppression
+    // Whisper Leak capability & negotiated state + usage suppression
+    public var whisperLeakV1Supported: Bool
     public var whisperLeakPaddingEnabled: Bool
     public var whisperLeakPaddingBucketBytes: Int
     public var whisperLeakTickMs: Int
@@ -89,12 +95,13 @@ public struct SovereignPostureVector: Codable, Sendable, Equatable {
         case jwsVerifiedBeforeEcdh = "jws_verified_before_ecdh"
         case ditGuardEnabled = "dit_guard_enabled"
         case sealedCacheMetadataMode = "sealed_cache_metadata_mode"
-        case prefixCacheMode = "prefix_cache_mode"
-        case idleKvEncryptionEnabled = "idle_kv_encryption_enabled"
+        case memoryOnlyPrefixCache = "memory_only_prefix_cache"
+        case idleKvEncrypted = "idle_kv_encrypted"
         case gpuKvZeroOnRelease = "gpu_kv_zero_on_release"
-        case weightVaultVerifiedAnonymous = "weight_vault_verified_anonymous"
+        case weightManifestVerified = "weight_manifest_verified"
+        case nonMmapWeightVault = "non_mmap_weight_vault"
         case fileBackedMmapForbidden = "file_backed_mmap_forbidden"
-        case modelWeightsProvenance = "model_weights_provenance"
+        case whisperLeakV1Supported = "whisper_leak_v1_supported"
         case whisperLeakPaddingEnabled = "whisper_leak_padding_enabled"
         case whisperLeakPaddingBucketBytes = "whisper_leak_padding_bucket_bytes"
         case whisperLeakTickMs = "whisper_leak_tick_ms"
@@ -129,12 +136,13 @@ public struct SovereignPostureVector: Codable, Sendable, Equatable {
         jwsVerifiedBeforeEcdh: Bool,
         ditGuardEnabled: Bool,
         sealedCacheMetadataMode: String,
-        prefixCacheMode: String,
-        idleKvEncryptionEnabled: Bool,
+        memoryOnlyPrefixCache: Bool,
+        idleKvEncrypted: Bool,
         gpuKvZeroOnRelease: Bool,
-        weightVaultVerifiedAnonymous: Bool,
+        weightManifestVerified: Bool,
+        nonMmapWeightVault: Bool,
         fileBackedMmapForbidden: Bool,
-        modelWeightsProvenance: String,
+        whisperLeakV1Supported: Bool,
         whisperLeakPaddingEnabled: Bool,
         whisperLeakPaddingBucketBytes: Int,
         whisperLeakTickMs: Int,
@@ -167,12 +175,13 @@ public struct SovereignPostureVector: Codable, Sendable, Equatable {
         self.jwsVerifiedBeforeEcdh = jwsVerifiedBeforeEcdh
         self.ditGuardEnabled = ditGuardEnabled
         self.sealedCacheMetadataMode = sealedCacheMetadataMode
-        self.prefixCacheMode = prefixCacheMode
-        self.idleKvEncryptionEnabled = idleKvEncryptionEnabled
+        self.memoryOnlyPrefixCache = memoryOnlyPrefixCache
+        self.idleKvEncrypted = idleKvEncrypted
         self.gpuKvZeroOnRelease = gpuKvZeroOnRelease
-        self.weightVaultVerifiedAnonymous = weightVaultVerifiedAnonymous
+        self.weightManifestVerified = weightManifestVerified
+        self.nonMmapWeightVault = nonMmapWeightVault
         self.fileBackedMmapForbidden = fileBackedMmapForbidden
-        self.modelWeightsProvenance = modelWeightsProvenance
+        self.whisperLeakV1Supported = whisperLeakV1Supported
         self.whisperLeakPaddingEnabled = whisperLeakPaddingEnabled
         self.whisperLeakPaddingBucketBytes = whisperLeakPaddingBucketBytes
         self.whisperLeakTickMs = whisperLeakTickMs
@@ -192,12 +201,12 @@ public struct SovereignPostureVector: Codable, Sendable, Equatable {
         self.capturedAtUnixMs = capturedAtUnixMs
     }
 
-    /// Constructs a wire-serializable `SovereignPostureVector` from a live
-    /// `SovereignServingPolicy`. Locally read `osBuild` (`kern.osversion`) is
-    /// ALWAYS labeled `tcbUpToDateSource = .providerAsserted` (or `.unknown` if nil).
+    /// Constructs a truthful `SovereignPostureVector` from live runtime state.
+    /// Locally read `osBuild` (`kern.osversion`) is ALWAYS labeled
+    /// `tcbUpToDateSource = .providerAsserted` (or `.unknown` if nil).
     public static func from(
         policy: SovereignServingPolicy,
-        weightsVerified: Bool,
+        whisperLeakNegotiatedActive: Bool,
         osBuild: String? = AppleSiliconFloorEvaluator.localOSBuild(),
         capturedAt: Date = Date()
     ) -> SovereignPostureVector {
@@ -221,7 +230,8 @@ public struct SovereignPostureVector: Codable, Sendable, Equatable {
             deviceClass = policy.metalDevice?.deviceClassName ?? "unavailable"
         }
 
-        let paddingEnabled = policy.whisperLeakConfig.enabled
+        let wlSupported = policy.whisperLeakConfig.enabled
+        let wlActive = wlSupported && whisperLeakNegotiatedActive
         return SovereignPostureVector(
             schemaVersion: currentSchemaVersion,
             tier: sovereignTierName,
@@ -232,23 +242,23 @@ public struct SovereignPostureVector: Codable, Sendable, Equatable {
             ptDenyAttachEnabled: policy.startupHardening.antiDebugEnabled,
             rlimitCoreZero: policy.startupHardening.coreDumpsDisabled,
             crashSignalsSuppressed: policy.startupHardening.crashSignalsSuppressed,
-            tlsSpkiPinFailClosed: policy.tlsServerPinMode == .failClosed,
+            tlsSpkiPinFailClosed: policy.coordinatorHostPinned && policy.tlsServerPinMode == .failClosed,
             coordinatorJwsRequired: policy.requireCoordinatorSignature && policy.pinnedSigningKeyCount > 0,
             jwsVerifiedBeforeEcdh: policy.jwsVerifiedBeforeECDH,
             ditGuardEnabled: policy.ditGuardEnabled,
             sealedCacheMetadataMode: policy.sealedCacheMetadataMode.rawValue,
-            prefixCacheMode: policy.prefixCacheMode.rawValue,
-            idleKvEncryptionEnabled: policy.idleKVEncryptionEnabled,
-            gpuKvZeroOnRelease: policy.gpuKVZeroOnRelease,
-            weightVaultVerifiedAnonymous: policy.weightLoadingMode == .authenticatedAnonymousMemory && weightsVerified,
+            memoryOnlyPrefixCache: policy.prefixCacheMode == .memoryOnly,
+            idleKvEncrypted: policy.idleKVEncryptedActive,
+            gpuKvZeroOnRelease: policy.gpuKVZeroOnReleaseActive,
+            weightManifestVerified: policy.weightManifestVerified,
+            nonMmapWeightVault: policy.nonMMapWeightVaultActive,
             fileBackedMmapForbidden: policy.fileBackedMMapForbidden,
-            modelWeightsProvenance: (policy.weightLoadingMode == .authenticatedAnonymousMemory && weightsVerified)
-                ? "verified" : "unknown",
-            whisperLeakPaddingEnabled: paddingEnabled,
-            whisperLeakPaddingBucketBytes: paddingEnabled ? policy.whisperLeakConfig.bucketSizeBytes : 0,
-            whisperLeakTickMs: (paddingEnabled && policy.whisperLeakConfig.tickCoalescingEnabled)
+            whisperLeakV1Supported: wlSupported,
+            whisperLeakPaddingEnabled: wlActive,
+            whisperLeakPaddingBucketBytes: wlActive ? policy.whisperLeakConfig.bucketSizeBytes : 0,
+            whisperLeakTickMs: (wlActive && policy.whisperLeakConfig.tickCoalescingEnabled)
                 ? policy.whisperLeakConfig.tickIntervalMilliseconds : 0,
-            cleartextUsageSuppressed: policy.suppressCleartextUsage,
+            cleartextUsageSuppressed: policy.cleartextUsageSuppressedActive,
             localUsageHistorySuppressed: policy.suppressLocalUsageHistory,
             siliconGeneration: policy.siliconAssessment.generation.wireName,
             siliconTierEligible: policy.siliconAssessment.isSovereignEligible,
@@ -273,12 +283,11 @@ public struct SovereignPostureVector: Codable, Sendable, Equatable {
     }
 
     /// Non-tautological admission check mirroring coordinator-side ZTEP v0
-    /// validation, including `schema_version`, `tier`, authentic `AGX*` device
-    /// class, and honest `tee_attested`/`gpu_attested` invariants.
+    /// validation for every genuinely enforced v0 control.
     public func admissionViolations() -> [SovereignPolicyViolation] {
         var violations: [SovereignPolicyViolation] = []
         if schemaVersion != Self.currentSchemaVersion || tier != Self.sovereignTierName {
-            violations.append(.hardenedRuntimeNotEnabled)
+            violations.append(.invalidSchemaOrTier)
         }
         if !inheritedExceptionPortsCleared { violations.append(.inheritedExceptionPortsNotCleared) }
         if !environmentScrubbedPreMetal { violations.append(.environmentNotScrubbedPreMetal) }
@@ -297,25 +306,9 @@ public struct SovereignPostureVector: Codable, Sendable, Equatable {
         if sealedCacheMetadataMode != SealedCacheMetadataMode.only.rawValue {
             violations.append(.sealedCacheMetadataNotOnly)
         }
-        if prefixCacheMode != SovereignPrefixCacheMode.memoryOnly.rawValue {
-            violations.append(.prefixCacheNotMemoryOnly)
-        }
-        if !idleKvEncryptionEnabled { violations.append(.idleKvEncryptionDisabled) }
-        if !gpuKvZeroOnRelease { violations.append(.gpuKvZeroOnReleaseDisabled) }
-        if !weightVaultVerifiedAnonymous || modelWeightsProvenance != "verified" {
-            violations.append(.weightVaultNotAuthenticatedAnonymous)
-        }
+        if !memoryOnlyPrefixCache { violations.append(.prefixCacheNotMemoryOnly) }
+        if !weightManifestVerified { violations.append(.weightManifestNotVerified) }
         if !fileBackedMmapForbidden { violations.append(.fileBackedMmapNotForbidden) }
-        if !whisperLeakPaddingEnabled
-            || whisperLeakPaddingBucketBytes <= 0
-            || (try? WhisperLeakPadder.validateBucketSize(whisperLeakPaddingBucketBytes)) == nil
-        {
-            violations.append(.whisperLeakPaddingDisabled)
-        }
-        if whisperLeakTickMs <= 0 {
-            violations.append(.whisperLeakTickCoalescingDisabled)
-        }
-        if !cleartextUsageSuppressed { violations.append(.cleartextUsageNotSuppressed) }
         if !localUsageHistorySuppressed { violations.append(.localUsageHistoryNotSuppressed) }
         if !sipEnabled { violations.append(.sipNotEnabled) }
         if !secureBootFull { violations.append(.secureBootNotFull) }
@@ -332,17 +325,20 @@ public struct SovereignPostureVector: Codable, Sendable, Equatable {
     }
 }
 
-/// Cross-repo canonical wire envelope binding exact `posture_b64` bytes and an
-/// optional `coordinator_nonce` via:
+/// Cross-repo canonical wire envelope binding exact `posture_b64` bytes and a
+/// fresh `coordinator_nonce` via length-prefixed SHA-256:
 ///
 /// ```
-/// clientDataHash = SHA256("darkbloom.sovereign.posture.v1\0" || posture_bytes || coordinator_nonce)
+/// clientDataHash = SHA256(
+///     "darkbloom.sovereign.posture.v1\0"
+///     || be32(len(posture_bytes)) || posture_bytes
+///     || be32(len(nonce_bytes))   || nonce_bytes
+/// )
 /// ```
 ///
 /// Shipping the exact signed `posture_b64` bytes lets Go (`darkbloom-platform`)
-/// hash and verify the exact byte slice without having to reproduce Swift
-/// `JSONEncoder` formatting, and binds directly into Apple App Attest
-/// `generateAssertion(keyID, hash: clientDataHash)` (hardware-anchored to CDHash).
+/// hash and verify the exact byte slice without reproducing Swift JSON formatting,
+/// and binds directly into Apple App Attest `generateAssertion(keyID, hash: clientDataHash)`.
 public struct SignedSovereignPostureEnvelope: Codable, Sendable, Equatable {
     public static let clientDataDomain = Data("darkbloom.sovereign.posture.v1\0".utf8)
 
@@ -354,9 +350,9 @@ public struct SignedSovereignPostureEnvelope: Codable, Sendable, Equatable {
 
     /// Exact UTF-8 JSON bytes of `SovereignPostureVector` (base64-encoded).
     public let postureB64: String
-    /// Coordinator challenge/resume nonce bound into `clientDataHash` (empty string if omitted).
+    /// Per-connection/challenge nonce bound into `clientDataHash`.
     public let coordinatorNonce: String?
-    /// Lowercase hex of `SHA256("darkbloom.sovereign.posture.v1\0" || posture_bytes || coordinator_nonce)`.
+    /// Lowercase hex of length-prefixed `clientDataHash`.
     public let clientDataHashHex: String
     /// Hardware/cryptographic binding method (`app_attest_assertion`, `ecdsa-p256-se`, or `ed25519`).
     public let bindingMethod: BindingMethod
@@ -395,23 +391,26 @@ public struct SignedSovereignPostureEnvelope: Codable, Sendable, Equatable {
         self.assertionB64 = assertionB64
     }
 
-    /// Exact cross-repo digest:
-    /// `SHA256("darkbloom.sovereign.posture.v1\0" || posture_bytes || coordinator_nonce)`
+    /// Exact cross-repo length-prefixed digest:
+    /// `SHA256("darkbloom.sovereign.posture.v1\0" || be32(len(posture_bytes)) || posture_bytes || be32(len(nonce)) || nonce)`
     public static func clientDataHash(postureBytes: Data, coordinatorNonce: String?) -> Data {
+        let nonceBytes = Data((coordinatorNonce ?? "").utf8)
         var hasher = SHA256()
         hasher.update(data: clientDataDomain)
+        var postureLenBE = UInt32(postureBytes.count).bigEndian
+        withUnsafeBytes(of: &postureLenBE) { hasher.update(bufferPointer: $0) }
         hasher.update(data: postureBytes)
-        if let coordinatorNonce, !coordinatorNonce.isEmpty {
-            hasher.update(data: Data(coordinatorNonce.utf8))
-        }
+        var nonceLenBE = UInt32(nonceBytes.count).bigEndian
+        withUnsafeBytes(of: &nonceLenBE) { hasher.update(bufferPointer: $0) }
+        hasher.update(data: nonceBytes)
         return Data(hasher.finalize())
     }
 
     /// Hardware-anchored Apple App Attest binding: generates an App Attest
-    /// assertion over `clientDataHash = SHA256("darkbloom.sovereign.posture.v1\0" || posture_bytes || coordinator_nonce)`.
+    /// assertion over `clientDataHash` bound to a fresh coordinator nonce.
     public static func bindWithAppAttest(
         _ posture: SovereignPostureVector,
-        coordinatorNonce: String?,
+        coordinatorNonce: String,
         keyID: String,
         generateAssertion: (String, Data) async throws -> Data
     ) async throws -> SignedSovereignPostureEnvelope {
@@ -430,7 +429,6 @@ public struct SignedSovereignPostureEnvelope: Codable, Sendable, Equatable {
     }
 
     /// Signs `clientDataHash` with a hardware Secure Enclave `AttestationSigner`.
-    /// Note: signing runs inside the Secure Enclave coprocessor (not host CPU).
     public static func sign(
         _ posture: SovereignPostureVector,
         coordinatorNonce: String? = nil,
@@ -483,7 +481,7 @@ public struct SignedSovereignPostureEnvelope: Codable, Sendable, Equatable {
         return try? JSONDecoder().decode(SovereignPostureVector.self, from: rawBytes)
     }
 
-    /// Verifies `clientDataHashHex` over the exact `posture_b64` bytes +
+    /// Verifies `clientDataHashHex` over exact `posture_b64` bytes +
     /// `coordinator_nonce` AND verifies the Ed25519 signature over `clientDataHash`.
     public func verifyEd25519(expectedPublicKey: Curve25519.Signing.PublicKey? = nil) -> Bool {
         guard bindingMethod == .ed25519,

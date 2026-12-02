@@ -202,14 +202,25 @@ public struct CoordinatorClientConfig: Sendable {
     /// registration (`ClusterMemberNegotiation.window` unless set).
     public let memberNegotiationWindow: Duration
     /// Which coordinator request signatures this provider requires
-    /// (`CoordinatorRequestVerifier.pinned()` unless set).
+    /// (`CoordinatorRequestVerifier.pinned()` unless set). Used for legacy /
+    /// standard sessions so unupgraded coordinators never fail.
     public let requestVerifier: CoordinatorRequestVerifier
-    /// True iff ZTEP v0 Sovereign Serving Mode (`darkbloom-mac-sovereign`)
-    /// passed preflight and armed process hardening for this session.
+    /// Strict Ed25519 request verifier (`requireSignature: true`) enforced ONLY
+    /// once the coordinator acknowledges `register_ack.sovereign_accepted == true`.
+    public let sovereignRequestVerifier: CoordinatorRequestVerifier
+    /// True iff ZTEP v0 Sovereign Serving Mode local host hardening passed
+    /// preflight and armed for this run.
     public let sovereignMode: Bool
+    /// Per-connection wire negotiation state shared with `ProviderLoop`
+    /// (`sovereignWireAccepted`, `whisperLeakV1Accepted`). Reset on reconnect.
+    public let sovereignNegotiation: SovereignSessionNegotiation
     /// Signed canonical sovereign posture envelope advertised in `register`
     /// when `sovereignMode == true`; nil for standard-tier providers.
     public let sovereignPosture: SignedSovereignPostureEnvelope?
+    /// Binds a fresh `SovereignPostureVector` to the coordinator's per-session
+    /// challenge nonce (`register_ack.sovereign_challenge_nonce`), preferring
+    /// Apple App Attest `generateAssertion` over `clientDataHash`.
+    public let sovereignPostureBinder: (@Sendable (String) async -> SignedSovereignPostureEnvelope?)?
 
     public init(
         url: String,
@@ -236,8 +247,11 @@ public struct CoordinatorClientConfig: Sendable {
         handshakeTimeout: TimeInterval? = nil,
         memberNegotiationWindow: Duration? = nil,
         requestVerifier: CoordinatorRequestVerifier? = nil,
+        sovereignRequestVerifier: CoordinatorRequestVerifier? = nil,
         sovereignMode: Bool = false,
-        sovereignPosture: SignedSovereignPostureEnvelope? = nil
+        sovereignNegotiation: SovereignSessionNegotiation = SovereignSessionNegotiation(),
+        sovereignPosture: SignedSovereignPostureEnvelope? = nil,
+        sovereignPostureBinder: (@Sendable (String) async -> SignedSovereignPostureEnvelope?)? = nil
     ) {
         self.url = url
         self.hardware = hardware
@@ -263,8 +277,11 @@ public struct CoordinatorClientConfig: Sendable {
         self.handshakeTimeout = handshakeTimeout ?? CoordinatorConnectionHandshake.defaultTimeout
         self.memberNegotiationWindow = memberNegotiationWindow ?? ClusterMemberNegotiation.window
         self.sovereignMode = sovereignMode
+        self.sovereignNegotiation = sovereignNegotiation
         self.sovereignPosture = sovereignPosture
-        self.requestVerifier = requestVerifier ?? (sovereignMode ? .sovereignPinned() : .pinned())
+        self.sovereignPostureBinder = sovereignPostureBinder
+        self.requestVerifier = requestVerifier ?? .pinned()
+        self.sovereignRequestVerifier = sovereignRequestVerifier ?? .sovereignPinned()
     }
 }
 

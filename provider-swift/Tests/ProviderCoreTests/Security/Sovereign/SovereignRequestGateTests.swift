@@ -7,7 +7,7 @@ import Foundation
 import Testing
 @testable import ProviderCore
 
-@Suite("ZTEP v0 Sovereign Request Gate & Live Inbound Wiring")
+@Suite("ZTEP v0 Sovereign Request Gate & Negotiated Wire Interop")
 struct SovereignRequestGateTests {
     private func makeSignedRequest(
         id: String,
@@ -133,7 +133,6 @@ struct SovereignRequestGateTests {
             .ecdhDecryptSucceeded,
         ])
 
-        // Replaying the same signed request MUST fail BEFORE touching ECDH again.
         var replayPhases: [SovereignRequestGatePhase] = []
         #expect(throws: SovereignRequestGateError.signatureRefused(.alreadyServed)) {
             try gate.verifyAndDecrypt(
@@ -172,7 +171,6 @@ struct SovereignRequestGateTests {
             return Data()
         }
 
-        // 1. Unsigned request
         let unsigned = try makeSignedRequest(
             id: "req-unsigned", plaintext: body, providerKeyPair: providerKeyPair,
             coordinatorSigningKey: coordinatorKey, attachSignature: false)
@@ -182,7 +180,6 @@ struct SovereignRequestGateTests {
                 using: providerKeyPair, now: now, served: &served, ecdhDecrypt: forbiddenECDH)
         }
 
-        // 2. Wrong signing key
         let wrongKey = try makeSignedRequest(
             id: "req-wrong-key", plaintext: body, providerKeyPair: providerKeyPair,
             coordinatorSigningKey: attackerKey, issuedAt: now)
@@ -192,7 +189,6 @@ struct SovereignRequestGateTests {
                 using: providerKeyPair, now: now, served: &served, ecdhDecrypt: forbiddenECDH)
         }
 
-        // 3. Stale timestamp
         let stale = try makeSignedRequest(
             id: "req-stale", plaintext: body, providerKeyPair: providerKeyPair,
             coordinatorSigningKey: coordinatorKey, issuedAt: now.addingTimeInterval(-600))
@@ -202,7 +198,6 @@ struct SovereignRequestGateTests {
                 using: providerKeyPair, now: now, served: &served, ecdhDecrypt: forbiddenECDH)
         }
 
-        // 4. Outer-frame cleartext cache_scope
         let leakyScope = try makeSignedRequest(
             id: "req-cleartext-scope", plaintext: body, providerKeyPair: providerKeyPair,
             coordinatorSigningKey: coordinatorKey, cacheScope: "victim-tenant-scope", issuedAt: now)
@@ -212,7 +207,6 @@ struct SovereignRequestGateTests {
                 using: providerKeyPair, now: now, served: &served, ecdhDecrypt: forbiddenECDH)
         }
 
-        // 5. Tampered ciphertext
         let valid = try makeSignedRequest(
             id: "req-tampered", plaintext: body, providerKeyPair: providerKeyPair,
             coordinatorSigningKey: coordinatorKey, issuedAt: now)
@@ -227,14 +221,19 @@ struct SovereignRequestGateTests {
         #expect(ecdhCalls == 0)
     }
 
-    /// Live `CoordinatorClient.handleIncomingFrame` regression test (P0-2):
-    /// In sovereign mode, unsigned frames AND signed frames carrying cleartext
-    /// `cache_scope` are rejected on the receive path and NEVER yield an
-    /// `.inferenceRequest` event to `ProviderLoop` (0 ECDH calls).
-    @Test func coordinatorClientInboundRejectsUnsignedAndCleartextScopeFramesInSovereignMode() async throws {
+    /// Zero-regression rollout safety regression test (R2-P0-1):
+    /// 1. Before `register_ack.sovereign_accepted == true` (legacy coordinator),
+    ///    a sovereign-hardened M3+ Mac accepts unsigned frames and outer `cache_scope`
+    ///    with ZERO regressions and keeps `whisperLeakV1Accepted == false`.
+    /// 2. The instant `register_ack(sovereignAccepted: true, whisperLeakV1: true)`
+    ///    arrives, the SAME client flips immediately to fail-closed JWS + sealed-only
+    ///    `cache_scope` enforcement and enables `whisperLeakV1Accepted`.
+    @Test func coordinatorClientInteroperatesWithLegacyCoordinatorsThenEnforcesStrictWireOnRegisterAck() async throws {
         let providerKeyPair = NodeKeyPair.generate()
         let coordinatorKey = Curve25519.Signing.PrivateKey()
-        let verifier = CoordinatorRequestVerifier(keys: [coordinatorKey.publicKey], requireSignature: true)
+        let legacyVerifier = CoordinatorRequestVerifier(keys: [coordinatorKey.publicKey], requireSignature: false)
+        let strictVerifier = CoordinatorRequestVerifier(keys: [coordinatorKey.publicKey], requireSignature: true)
+        let negotiation = SovereignSessionNegotiation()
         let hardware = HardwareInfo(
             machineModel: "Mac17,7", chipName: "Apple M5 Max", chipFamily: .m5, chipTier: .max,
             memoryGb: 128, memoryAvailableGb: 124,
@@ -247,8 +246,10 @@ struct SovereignRequestGateTests {
             models: [],
             backendName: "mlx-swift",
             publicKey: providerKeyPair.publicKeyBase64,
-            requestVerifier: verifier,
-            sovereignMode: true
+            requestVerifier: legacyVerifier,
+            sovereignRequestVerifier: strictVerifier,
+            sovereignMode: true,
+            sovereignNegotiation: negotiation
         )
         let client = CoordinatorClient(
             config: config,
@@ -260,19 +261,47 @@ struct SovereignRequestGateTests {
         await client.installEventContinuationForTesting(continuation)
 
         let body = Data(#"{"messages":[{"role":"user","content":"hello"}]}"#.utf8)
-        let unsigned = try makeSignedRequest(
-            id: "live-unsigned", plaintext: body, providerKeyPair: providerKeyPair,
+
+        // Phase 1: Legacy coordinator (no register_ack received yet) -> unsigned & outer cache_scope pass cleanly!
+        #expect(!negotiation.sovereignWireAccepted)
+        #expect(!negotiation.whisperLeakV1Accepted)
+        let legacyUnsigned = try makeSignedRequest(
+            id: "legacy-unsigned", plaintext: body, providerKeyPair: providerKeyPair,
+            coordinatorSigningKey: coordinatorKey, cacheScope: "legacy-outer-scope", attachSignature: false)
+        await client.handleIncomingFrame(
+            try ProviderProtocolCodec.encodeCoordinatorMessage(.inferenceRequest(legacyUnsigned.request)),
+            receivedAt: .now
+        )
+
+        // Phase 2: Coordinator sends `register_ack(sovereign_accepted: true, whisper_leak_v1: true)`!
+        let ack = CoordinatorMessage.RegisterAck(
+            sovereignAccepted: true,
+            whisperLeakV1: true,
+            sovereignChallengeNonce: "fresh-nonce-123"
+        )
+        await client.handleIncomingFrame(
+            try ProviderProtocolCodec.encodeCoordinatorMessage(.registerAck(ack)),
+            receivedAt: .now
+        )
+        #expect(negotiation.sovereignWireAccepted)
+        #expect(negotiation.whisperLeakV1Accepted)
+
+        // Phase 3: Now unsigned & outer-cleartext cache_scope frames are REFUSED before ECDH!
+        let postAckUnsigned = try makeSignedRequest(
+            id: "sovereign-unsigned", plaintext: body, providerKeyPair: providerKeyPair,
             coordinatorSigningKey: coordinatorKey, attachSignature: false)
-        let cleartextScope = try makeSignedRequest(
-            id: "live-cleartext-scope", plaintext: body, providerKeyPair: providerKeyPair,
+        let postAckLeakyScope = try makeSignedRequest(
+            id: "sovereign-cleartext-scope", plaintext: body, providerKeyPair: providerKeyPair,
             coordinatorSigningKey: coordinatorKey, cacheScope: "leaked-scope")
-        let valid = try makeSignedRequest(
-            id: "live-valid", plaintext: body, providerKeyPair: providerKeyPair,
+        let postAckValid = try makeSignedRequest(
+            id: "sovereign-valid", plaintext: body, providerKeyPair: providerKeyPair,
             coordinatorSigningKey: coordinatorKey, cacheScope: nil)
 
-        for req in [unsigned.request, cleartextScope.request, valid.request] {
-            let wire = try ProviderProtocolCodec.encodeCoordinatorMessage(.inferenceRequest(req))
-            await client.handleIncomingFrame(wire, receivedAt: .now)
+        for req in [postAckUnsigned.request, postAckLeakyScope.request, postAckValid.request] {
+            await client.handleIncomingFrame(
+                try ProviderProtocolCodec.encodeCoordinatorMessage(.inferenceRequest(req)),
+                receivedAt: .now
+            )
         }
         continuation.finish()
 
@@ -282,7 +311,7 @@ struct SovereignRequestGateTests {
                 yieldedIDs.append(id)
             }
         }
-        #expect(yieldedIDs == ["live-valid"])
+        #expect(yieldedIDs == ["legacy-unsigned", "sovereign-valid"])
     }
 }
 

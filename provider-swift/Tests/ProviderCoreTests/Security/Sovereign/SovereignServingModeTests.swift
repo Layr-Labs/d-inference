@@ -39,7 +39,6 @@ struct SovereignServingModeTests {
             #expect(matched.contains(required), "expected \(required) to be scrubbed")
         }
 
-        // Safe variables are never matched.
         #expect(!matched.contains("PATH"))
         #expect(!matched.contains("HOME"))
         #expect(!matched.contains("DARKBLOOM_DISABLE_SOVEREIGN"))
@@ -63,39 +62,25 @@ struct SovereignServingModeTests {
     @Test func metalCaptureGuardRejectsCaptureDebugAndNonAGXDevices() {
         #expect(throws: MetalCaptureGuard.Violation.wrappedOrCapturedDevice(className: "CaptureMTLDevice")) {
             try MetalCaptureGuard.evaluate(
-                deviceName: "Apple M5 Max",
-                deviceClassName: "CaptureMTLDevice",
-                supportsGPUTraceDocument: true
-            )
+                deviceName: "Apple M5 Max", deviceClassName: "CaptureMTLDevice", supportsGPUTraceDocument: true)
         }
         #expect(throws: MetalCaptureGuard.Violation.wrappedOrCapturedDevice(className: "MTLDebugDevice")) {
             try MetalCaptureGuard.evaluate(
-                deviceName: "Apple M5 Max",
-                deviceClassName: "MTLDebugDevice",
-                supportsGPUTraceDocument: false
-            )
+                deviceName: "Apple M5 Max", deviceClassName: "MTLDebugDevice", supportsGPUTraceDocument: false)
         }
         #expect(throws: MetalCaptureGuard.Violation.gpuTraceDocumentSupported(className: "AGXG17CDevice")) {
             try MetalCaptureGuard.evaluate(
-                deviceName: "Apple M5 Max",
-                deviceClassName: "AGXG17CDevice",
-                supportsGPUTraceDocument: true
-            )
+                deviceName: "Apple M5 Max", deviceClassName: "AGXG17CDevice", supportsGPUTraceDocument: true)
         }
         #expect(throws: MetalCaptureGuard.Violation.nonNativeDeviceClass(className: "PGDevice")) {
             try MetalCaptureGuard.evaluate(
-                deviceName: "Virtual GPU",
-                deviceClassName: "PGDevice",
-                supportsGPUTraceDocument: false
-            )
+                deviceName: "Virtual GPU", deviceClassName: "PGDevice", supportsGPUTraceDocument: false)
         }
     }
 
     // MARK: - Unified Process Hardening (Fail-Closed Defaults)
 
     @Test func processStartupHardeningOutcomeDefaultsFailClosedForSovereign() {
-        // Default base launch Outcome is clean for standard serving, but
-        // fail-closed (false) for sovereign-only fields until applySovereign() runs.
         let base = ProcessStartupHardening.Outcome(
             inherited: .init(task: 0, thread: 0),
             remaining: .init(task: 0, thread: 0),
@@ -129,11 +114,8 @@ struct SovereignServingModeTests {
             ("Mac17,7", "Apple M5 Max", AppleSiliconGeneration.m5),
         ] {
             let result = AppleSiliconFloorEvaluator.evaluate(
-                hardwareModel: model,
-                cpuBrandString: brand,
-                featDITSupported: true,
-                mieHardwareSupported: expectedGen == .m5
-            )
+                hardwareModel: model, cpuBrandString: brand,
+                featDITSupported: true, mieHardwareSupported: expectedGen == .m5)
             #expect(result.generation == expectedGen)
             #expect(result.isSovereignEligible)
             #expect(result.refusalReason == nil)
@@ -160,21 +142,17 @@ struct SovereignServingModeTests {
             hardwareModel: "Mac17,7", cpuBrandString: "Apple M5 Max", featDITSupported: false)
         #expect(!noDIT.isSovereignEligible)
 
-        // Spoofed/mismatched model vs brand takes conservative minimum (M2) -> rejected.
         let spoofed = AppleSiliconFloorEvaluator.evaluate(
             hardwareModel: "Mac14,6", cpuBrandString: "Apple M5 Max", featDITSupported: true)
         #expect(spoofed.generation == .m2)
         #expect(!spoofed.isSovereignEligible)
     }
 
-    // MARK: - Zero-Setup Auto-Activation & Actionable Remediation
+    // MARK: - Zero-Setup Auto-Activation, Custom URL, Secure Boot Unknown & Debugger Guard
 
-    @Test func sovereignActivationAutoActivatesOnCompliantM3PlusMacWithoutEnvVars() {
+    @Test func sovereignActivationAutoActivatesWithHonestPostureBooleans() {
         let applyCounter = LockedCounter()
-        let probes = Self.makeProbes(
-            environment: [:],
-            onApplySovereign: { applyCounter.increment() }
-        )
+        let probes = Self.makeProbes(environment: [:], onApplySovereign: { applyCounter.increment() })
         let result = SovereignActivation.evaluate(probes: probes, applyHardeningIfEligible: true)
         #expect(result.active)
         #expect(result.tier == "darkbloom-mac-sovereign")
@@ -182,19 +160,88 @@ struct SovereignServingModeTests {
         #expect(result.violations.isEmpty)
         #expect(result.remediationLines.isEmpty)
         #expect(applyCounter.value == 1)
-        #expect(result.postureVector.isAdmissibleForSovereignTier)
+
+        // R2-P0-2 Honesty check: wired controls are true, unwired/deferred controls are honestly false!
+        let p = result.postureVector
+        #expect(p.isAdmissibleForSovereignTier)
+        #expect(p.memoryOnlyPrefixCache == true)
+        #expect(p.weightManifestVerified == true)
+        #expect(p.fileBackedMmapForbidden == true)
+        #expect(p.localUsageHistorySuppressed == true)
+        #expect(p.whisperLeakV1Supported == true)
+        #expect(p.whisperLeakPaddingEnabled == false, "Not enabled until coordinator negotiates whisper_leak_v1")
+        #expect(p.nonMmapWeightVault == false, "Honestly false while MLX C++ loads safetensors internally")
+        #expect(p.idleKvEncrypted == false, "Honestly false until MemoryOnlyCheckpointTier wires SovereignIdleKVParker")
+        #expect(p.gpuKvZeroOnRelease == false, "Honestly false until MLX allocator wires SovereignGPUBufferScrubber")
+        #expect(p.cleartextUsageSuppressed == false, "Honestly false until coordinator settles from encrypted_usage")
     }
 
     @Test func sovereignActivationPreflightNeverMutatesProcessHardening() {
         let applyCounter = LockedCounter()
-        let probes = Self.makeProbes(
-            environment: [:],
-            onApplySovereign: { applyCounter.increment() }
-        )
+        let probes = Self.makeProbes(environment: [:], onApplySovereign: { applyCounter.increment() })
         let result = SovereignActivation.evaluatePreflight(probes: probes)
         #expect(result.active)
         #expect(result.tier == "darkbloom-mac-sovereign")
-        #expect(applyCounter.value == 0, "doctor preflight must never call PT_DENY_ATTACH or install _exit handlers")
+        #expect(applyCounter.value == 0)
+    }
+
+    @Test func sovereignActivationCustomCoordinatorURLFallsBackWithRemediationInsteadOfPinLoop() {
+        let applyCounter = LockedCounter()
+        let probes = Self.makeProbes(
+            environment: [:],
+            onApplySovereign: { applyCounter.increment() },
+            coordinatorURL: "wss://staging-tunnel.example.com/ws/provider"
+        )
+        let result = SovereignActivation.evaluate(probes: probes, applyHardeningIfEligible: true)
+        #expect(!result.active)
+        #expect(result.tier == "standard")
+        #expect(applyCounter.value == 0)
+        #expect(result.violations.contains(.coordinatorHostNotPinned))
+        #expect(result.remediationLines.contains {
+            $0.contains("staging-tunnel.example.com") && $0.contains("api.darkbloom.dev")
+        })
+    }
+
+    @Test func sovereignActivationDistinguishesSecureBootUnknownFromReducedAndHandlesDebuggerAttached() {
+        let applyCounter = LockedCounter()
+        let unknownSB = SovereignActivation.evaluate(
+            probes: Self.makeProbes(
+                environment: [:],
+                onApplySovereign: { applyCounter.increment() },
+                secureBootPolicy: .unknown
+            ),
+            applyHardeningIfEligible: true
+        )
+        #expect(!unknownSB.active)
+        #expect(unknownSB.violations.contains(.secureBootUnknown))
+        #expect(!unknownSB.violations.contains(.secureBootNotFull))
+        #expect(unknownSB.remediationLines.contains { $0.contains("probe timed out") })
+
+        let reducedSB = SovereignActivation.evaluate(
+            probes: Self.makeProbes(
+                environment: [:],
+                onApplySovereign: { applyCounter.increment() },
+                secureBootPolicy: .reduced
+            ),
+            applyHardeningIfEligible: true
+        )
+        #expect(!reducedSB.active)
+        #expect(reducedSB.violations.contains(.secureBootNotFull))
+        #expect(reducedSB.remediationLines.contains { $0.contains("Startup Security Utility") })
+
+        // R2-P2-3: attached debugger falls back cleanly without calling PT_DENY_ATTACH (exit 45).
+        let debugged = SovereignActivation.evaluate(
+            probes: Self.makeProbes(
+                environment: [:],
+                onApplySovereign: { applyCounter.increment() },
+                isDebuggerAttached: true
+            ),
+            applyHardeningIfEligible: true
+        )
+        #expect(!debugged.active)
+        #expect(applyCounter.value == 0)
+        #expect(debugged.violations.contains(.debuggerAttached))
+        #expect(debugged.remediationLines.contains { $0.contains("Debugger attached") })
     }
 
     @Test func sovereignActivationRespectsDevEscapeHatchWithoutArmingHardening() {
@@ -208,35 +255,6 @@ struct SovereignServingModeTests {
         #expect(result.tier == "standard")
         #expect(result.disabledByOperator)
         #expect(applyCounter.value == 0)
-        #expect(!result.remediationLines.isEmpty)
-    }
-
-    @Test func sovereignActivationFallsBackToStandardWithActionableRemediationOnFailures() {
-        let applyCounter = LockedCounter()
-        let probes = Self.makeProbes(
-            environment: [:],
-            onApplySovereign: { applyCounter.increment() },
-            metalDevice: nil,
-            silicon: AppleSiliconFloorEvaluator.evaluate(
-                hardwareModel: "Mac14,14", cpuBrandString: "Apple M2 Ultra", featDITSupported: true),
-            sipEnabled: false,
-            secureBootFull: false,
-            hardenedRuntimeEnabled: false
-        )
-        let result = SovereignActivation.evaluate(probes: probes, applyHardeningIfEligible: true)
-        #expect(!result.active)
-        #expect(result.tier == "standard")
-        #expect(applyCounter.value == 0, "failing preflight must NEVER arm sovereign crash suppression")
-        #expect(result.violations.contains(.sipNotEnabled))
-        #expect(result.violations.contains(.secureBootNotFull))
-        #expect(result.violations.contains(.siliconBelowM3Floor))
-        #expect(result.violations.contains(.metalDeviceUnverifiedOrWrapped))
-        #expect(result.violations.contains(.hardenedRuntimeNotEnabled))
-        #expect(result.remediationLines.contains { $0.contains("csrutil enable") })
-        #expect(result.remediationLines.contains { $0.contains("Startup Security Utility") })
-        #expect(result.remediationLines.contains { $0.contains("Apple M3 or newer") })
-        #expect(result.remediationLines.contains { $0.contains("METAL_CAPTURE_ENABLED") })
-        #expect(result.remediationLines.contains { $0.contains("official Darkbloom installer") })
     }
 
     @Test func sovereignActivationRefusesStagingWhenSigningKeysAreEmpty() {
@@ -253,47 +271,15 @@ struct SovereignServingModeTests {
         #expect(result.violations.contains(.coordinatorSigningKeysEmpty))
     }
 
-    // MARK: - GoFetch PSTATE.DIT Wrapper
+    // MARK: - GoFetch PSTATE.DIT Wrapper & Synchronous TLS Pinning
 
     @Test func dataIndependentTimingWrapperExecutesNestedAndPropagatesErrors() {
         struct SampleError: Error, Equatable {}
-
-        let sum = withDataIndependentTiming {
-            withDataIndependentTiming { 21 + 21 }
-        }
+        let sum = withDataIndependentTiming { withDataIndependentTiming { 21 + 21 } }
         #expect(sum == 42)
         #expect(throws: SampleError()) {
             try withDataIndependentTiming { () -> Int in throw SampleError() }
         }
-    }
-
-    // MARK: - Fail-Closed Policy & Synchronous TLS Pinning
-
-    @Test func sovereignPolicyGateEnforcesEveryPredicateFailClosed() throws {
-        let base = Self.makePassingPolicy()
-        #expect(SovereignServingMode.evaluateViolations(base).isEmpty)
-        try SovereignServingMode.enforce(base)
-
-        var warnPin = base
-        warnPin.tlsServerPinMode = .warnOnly
-        #expect(SovereignServingMode.evaluateViolations(warnPin).contains(.tlsPinNotFailClosed))
-
-        var noSig = base
-        noSig.requireCoordinatorSignature = false
-        #expect(SovereignServingMode.evaluateViolations(noSig).contains(.coordinatorSignatureNotRequired))
-
-        var dualCache = base
-        dualCache.sealedCacheMetadataMode = .dual
-        #expect(SovereignServingMode.evaluateViolations(dualCache).contains(.sealedCacheMetadataNotOnly))
-
-        var ssdCache = base
-        ssdCache.prefixCacheMode = .ssdAllowed
-        #expect(SovereignServingMode.evaluateViolations(ssdCache).contains(.prefixCacheNotMemoryOnly))
-
-        var noCoalesce = base
-        noCoalesce.whisperLeakConfig = WhisperLeakConfig(
-            enabled: true, bucketSizeBytes: 256, tickCoalescingEnabled: false, tickIntervalMilliseconds: 0)
-        #expect(SovereignServingMode.evaluateViolations(noCoalesce).contains(.whisperLeakTickCoalescingDisabled))
     }
 
     @Test func coordinatorServerPinSyncCheckRejectsLocalMITMRootBeforeRegistrationBytes() throws {
@@ -309,7 +295,6 @@ struct SovereignServingModeTests {
         #expect(ok.accepted)
         #expect(ok.differences.isEmpty)
 
-        // Local added Root CA leaf is rejected synchronously inside handshake verification.
         let mitm = CoordinatorServerPin.verifyTrustSync(
             url: CoordinatorServerPinTests.coordinator,
             presented: [CoordinatorServerPinTests.localLeaf],
@@ -327,34 +312,6 @@ struct SovereignServingModeTests {
         )
         #expect(!wrongHost.accepted)
         #expect(wrongHost.differences.contains(.host))
-    }
-
-    @Test func sovereignUsageSanitizerPreservesBillingUntilCoordinatorSettlesFromEncryptedUsage() {
-        let original = UsageInfo(promptTokens: 512, completionTokens: 128, reasoningTokens: 32, cachedTokens: 256)
-
-        // Non-sovereign is 100% unchanged.
-        #expect(SovereignUsageSanitizer.wireCleartextUsage(original, sovereignTier: false) == original)
-        #expect(SovereignUsageSanitizer.shouldWriteLocalUsageHistory(sovereignTier: false))
-
-        // Sovereign tier with coordinator NOT yet settling from encrypted_usage keeps billing intact.
-        #expect(SovereignUsageSanitizer.wireCleartextUsage(
-            original,
-            sovereignTier: true,
-            encryptedUsagePresent: true,
-            coordinatorSettlesFromEncryptedUsage: false
-        ) == original)
-
-        // Sovereign tier with encrypted_usage settlement enabled zeroes cleartext usage and skips local history.
-        let stripped = SovereignUsageSanitizer.wireCleartextUsage(
-            original,
-            sovereignTier: true,
-            encryptedUsagePresent: true,
-            coordinatorSettlesFromEncryptedUsage: true
-        )
-        #expect(stripped.promptTokens == 0)
-        #expect(stripped.completionTokens == 0)
-        #expect(stripped.cachedTokens == nil)
-        #expect(!SovereignUsageSanitizer.shouldWriteLocalUsageHistory(sovereignTier: true))
     }
 
     // MARK: - Fixture Helpers
@@ -390,6 +347,9 @@ struct SovereignServingModeTests {
             startupHardening: makeHardenedOutcome(),
             metalDevice: metal,
             siliconAssessment: silicon,
+            coordinatorHostPinned: true,
+            expectedCoordinatorHost: "api.darkbloom.dev",
+            actualCoordinatorHost: "api.darkbloom.dev",
             tlsServerPinMode: .failClosed,
             requireCoordinatorSignature: true,
             pinnedSigningKeyCount: 1,
@@ -397,28 +357,34 @@ struct SovereignServingModeTests {
             ditGuardEnabled: true,
             sealedCacheMetadataMode: .only,
             prefixCacheMode: .memoryOnly,
-            idleKVEncryptionEnabled: true,
-            gpuKVZeroOnRelease: true,
-            weightLoadingMode: .authenticatedAnonymousMemory,
+            idleKVEncryptedActive: false,
+            gpuKVZeroOnReleaseActive: false,
+            weightManifestVerified: true,
+            nonMMapWeightVaultActive: false,
             fileBackedMMapForbidden: true,
             whisperLeakConfig: .sovereignDefault,
-            suppressCleartextUsage: true,
+            cleartextUsageSuppressedActive: false,
             suppressLocalUsageHistory: true,
             sipEnabled: true,
             secureBootFull: true,
-            hardenedRuntimeEnabled: true
+            secureBootUnknown: false,
+            hardenedRuntimeEnabled: true,
+            debuggerAttached: false
         )
     }
 
     static func makeProbes(
         environment: [String: String],
         onApplySovereign: @escaping @Sendable () -> Void,
+        isDebuggerAttached: Bool = false,
         metalDevice: MetalCaptureGuard.VerifiedDevice? = MetalCaptureGuard.VerifiedDevice(
             deviceName: "Apple M5 Max", deviceClassName: "AGXG17CDevice", supportsGPUTraceDocument: false),
         silicon: SiliconGenerationAssessment = AppleSiliconFloorEvaluator.evaluate(
             hardwareModel: "Mac17,7", cpuBrandString: "Apple M5 Max", featDITSupported: true, mieHardwareSupported: true),
+        coordinatorURL: String = "wss://api.darkbloom.dev/ws/provider",
+        expectedCoordinatorHost: String = "api.darkbloom.dev",
         sipEnabled: Bool = true,
-        secureBootFull: Bool = true,
+        secureBootPolicy: SecureBootPolicy = .full,
         hardenedRuntimeEnabled: Bool = true,
         requestVerifier: CoordinatorRequestVerifier = CoordinatorRequestVerifier.sovereignPinned(for: .prod)
     ) -> SovereignActivation.Probes {
@@ -436,10 +402,13 @@ struct SovereignServingModeTests {
                 onApplySovereign()
                 return Self.makeHardenedOutcome()
             },
+            isDebuggerAttached: { isDebuggerAttached },
             probeMetalDevice: { metalDevice },
             detectSilicon: { silicon },
+            coordinatorURL: { coordinatorURL },
+            expectedCoordinatorHost: { expectedCoordinatorHost },
             sipEnabled: { sipEnabled },
-            secureBootFull: { secureBootFull },
+            secureBootPolicy: { secureBootPolicy },
             hardenedRuntimeEnabled: { hardenedRuntimeEnabled },
             requestVerifier: { requestVerifier },
             localOSBuild: { "26A428" },

@@ -251,6 +251,9 @@ public actor ProviderLoop {
     internal let stats: AtomicProviderStats
     internal let usageHistory = ProviderUsageHistory()
     internal let sovereignModeActive: Bool
+    /// Per-connection wire negotiation state (`sovereign_accepted`, `whisper_leak_v1`).
+    /// Shared with `CoordinatorClient` and reset on every reconnect.
+    internal let sovereignNegotiation = SovereignSessionNegotiation()
     internal let state: ProviderState
     internal let cancellationRegistry: InferenceCancellationRegistry
     internal let kvBudget: GlobalKVCacheBudget

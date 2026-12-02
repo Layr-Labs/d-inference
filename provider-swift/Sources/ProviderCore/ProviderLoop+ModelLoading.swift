@@ -561,14 +561,17 @@ extension ProviderLoop {
             // managed GLM load instead SHA-256-verifies every manifest file
             // itself before serving; its verified digest replaces both
             // bracketing passes (`verifiedGLM5NextWeightHash`).
-            let reusableSSDRequested = PrefixCachePolicy.isEnabled(modelId: modelId)
-            // ZTEP v0 Sovereign Serving Mode: forbid file-backed mmap PLE offload
-            // (`DARKBLOOM_QWEN4_PLE_SSD_OFFLOAD=1`) and always force fresh
-            // cryptographic weight verification around container load.
+            // ZTEP v0 Sovereign Serving Mode:
+            // 1. Gate SSD prefix cache OFF (prefix caching stays strictly in RAM).
+            // 2. Forbid file-backed mmap PLE offload (`DARKBLOOM_QWEN4_PLE_SSD_OFFLOAD=1`).
+            // 3. Verify weight manifest integrity (reusing unchanged stat-identity
+            //    snapshots via `captureWeightHash` / `SovereignWeightManifestCache`
+            //    to avoid redundant multi-minute re-reads while forcing a fresh
+            //    SHA-256 read whenever any file identity changes).
             // Note: standard MLX `safetensors.cpp` allocates anonymous buffers
-            // internally via `ParallelFileReader` pread; full zero-copy
-            // replacement requires an upstream mlx-swift loader hook so we do
-            // not duplicate multi-GB model weights in RAM.
+            // internally via `ParallelFileReader` pread; `non_mmap_weight_vault`
+            // is therefore reported honestly as `false` in `SovereignPostureVector`.
+            let reusableSSDRequested = !sovereignModeActive && PrefixCachePolicy.isEnabled(modelId: modelId)
             if sovereignModeActive {
                 let usesMMapOffload = (ProcessInfo.processInfo.environment["DARKBLOOM_QWEN4_PLE_SSD_OFFLOAD"] ?? "")
                     .trimmingCharacters(in: .whitespacesAndNewlines) == "1"
@@ -578,7 +581,7 @@ extension ProviderLoop {
                     sovereignMode: true
                 )
             }
-            let artifactIdentityRequired = sovereignModeActive || glmPlan != nil || reusableSSDRequested
+            let artifactIdentityRequired = glmPlan != nil || reusableSSDRequested
                 || ServingPerformanceProfiles.requiresArtifactHash(modelID: modelId)
                 || DeadlinePerformanceProfiles.requiresArtifactHash(modelID: modelId)
             var preLoadHash: WeightHashSnapshot?

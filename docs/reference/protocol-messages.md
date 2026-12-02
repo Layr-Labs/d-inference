@@ -357,6 +357,7 @@ connection, first.
 | `cluster_models` | `[]ModelInfo` | `[ModelInfo]?` | opt | separate cluster inventory for the member role; invalid on a solo registration; old coordinators ignore it and see no routable model |
 | `cluster_membership` | `*ClusterMembership` | `ClusterMembership?` | opt | member role only (a solo registration carrying it is refused, and the provider never encodes it for one). `cluster_id`: the saved cluster label, 1–128 of `A–Z a–z 0–9 - . _`, not starting with `-`; `rank`: `0` leader or `1` follower; `policy_sha256`: 64 lowercase hex, SHA-256 of the canonical coordinator runtime policy the member installed. A claim the pair selector matches against a second member of the same account and the operator's approval catalog; it grants nothing. A member that omits it is acknowledged and never paired (`darkbloom-platform:coordinator/protocol/execution_role.go`, `ClusterMembership.Validate`; [pair formation](cluster-control-protocol.md#pair-formation)). The provider sends it only when its saved setup carries a pair approval, and derives it from the installed member control, so `policy_sha256` is the digest of exactly the policy bytes that control requires in a prepare frame (`provider-swift/Sources/ProviderCore/Protocol/ClusterMembership.swift`, `ClusterMembership`; `provider-swift/Sources/ProviderCore/Coordinator/NativePairMemberInstallation.swift`, `membership`). Each plan of a roster registration's `plans[]` names its generation `mode` (omitted is `pipeline_v1`) and that mode's `cuts`: none for `tensor_parallel_v1`, one fewer than `members` for every other mode (`provider-swift/Sources/ProviderCore/Protocol/ClusterRosterRegistration.swift`, `ClusterPlan.cutCount`; `darkbloom-platform:coordinator/protocol/cluster_generation_mode.go`, `ClusterPlanModeCutCount`). The provider does not encode `tensor_parallel_shares` yet, so a setup with unequal tensor-parallel shares is refused at registration (`provider-swift/Sources/ProviderCore/Coordinator/NativePairMemberRoster.swift`, `NativePairMemberRoster`). A plan for a model approval also carries `runtime`, exactly `native_runtime_sha256`, `capability_sha256`, `resource_policy_sha256` and `profile_sha256` (64 lowercase hex, nonzero), from the member's own saved setup; it is left out of a plan for a build-pinned approval and is part of the plan both members must register byte for byte (`ClusterPlan.runtime`, `samePlacement`; [model approvals](configuration.md#model-approvals)) |
 | `busy_reason`, `busy_since_ms`, `busy_addon` | — | `ProviderBusy?` | opt | Present only while an add-on holds the provider or the owner pause is on; [add-on hold busy fields](#add-on-hold-busy-fields) |
+| `sovereign_posture` | — | `SignedSovereignPostureEnvelope?` | opt | ZTEP v0 Sovereign Serving Mode posture envelope (`posture_b64`, `coordinator_nonce`, `client_data_hash_hex`, `binding_method`, `app_attest_key_id`, `public_key`, `assertion_b64`) advertised by compliant Apple M3+ Macs (`provider-swift/Sources/ProviderCore/Security/Sovereign/SovereignPostureVector.swift`). Omitted on standard-tier providers; older coordinators ignore it |
 
 An attested registration is encoded by the raw-attestation encoder, not the
 Codable one (`provider-swift/Sources/ProviderCore/Protocol/ProtocolCodec.swift`,
@@ -1338,6 +1339,21 @@ nonce).
 | `execution_role` | string | `ProviderExecutionRole` | req | exactly `cluster_member` |
 | `member_registration_nonce` | string | String | req | exact nonce from this connection's registration |
 | `provider_id` | string | String | req | nonempty, at most 128 UTF-8 bytes |
+
+### `register_ack` (ZTEP v0 Sovereign wire negotiation)
+
+Swift `CoordinatorMessage.RegisterAck` (`provider-swift/Sources/ProviderCore/Protocol/Messages.swift`). Optional coordinator acknowledgement sent after `register` to negotiate Sovereign Serving Mode wire enforcement without breaking legacy coordinators.
+
+| JSON key | Swift | Presence | Notes |
+|---|---|---|---|
+| `sovereign_accepted` | `Bool` | opt | When `true`, enables fail-closed inbound `SovereignRequestGate` (requiring Ed25519 `coordinator_signature` and forbidding outer cleartext `cache_scope` before X25519 ECDH). Default `false` preserves legacy coordinator interop |
+| `whisper_leak_v1` | `Bool` | opt | When `true` (or `"whisper_leak_v1"` in `coordinator_features`), enables 25 ms multi-event SSE-transparent coalescing + 256 B comment padding + cover heartbeats (`WhisperLeakTickCoalescer`). Default `false` keeps single-event SSE chunks |
+| `sovereign_challenge_nonce` | `String?` | opt | Fresh per-connection coordinator nonce; when present, the provider replies with `sovereign_posture_attestation` carrying `SignedSovereignPostureEnvelope` bound via length-prefixed `SHA256("darkbloom.sovereign.posture.v1\0" \|\| be32(len(posture_bytes)) \|\| posture_bytes \|\| be32(len(nonce)) \|\| nonce)` using Apple App Attest `generateAssertion` (or SE P-256 fallback) |
+| `coordinator_features` | `[String]?` | opt | Optional feature list (e.g. `["whisper_leak_v1"]`); unknown entries ignored |
+
+### `sovereign_posture_attestation` (provider → coordinator)
+
+Swift `ProviderMessage.sovereignPostureAttestation(SignedSovereignPostureEnvelope)`. Sent in response to `register_ack.sovereign_challenge_nonce` carrying `payload` (`posture_b64`, `coordinator_nonce`, `client_data_hash_hex`, `binding_method`, `app_attest_key_id`, `public_key`, `assertion_b64`).
 
 ### `inference_request`
 

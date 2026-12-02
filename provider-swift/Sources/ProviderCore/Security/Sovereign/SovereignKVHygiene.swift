@@ -196,6 +196,24 @@ private final class ParallelCryptoChunkStore: @unchecked Sendable {
             return chunks.compactMap { $0 }
         }
     }
+
+    /// Moves chunks out of `self` (dropping internal references so each `Data`
+    /// has unique ownership `refcount == 1` for in-place `memset_s` wiping
+    /// without triggering Copy-on-Write).
+    func takeAndDrain() throws -> [Data] {
+        try lock.withLock {
+            if let error = firstError { throw error }
+            var out: [Data] = []
+            out.reserveCapacity(chunks.count)
+            for idx in chunks.indices {
+                if let chunk = chunks[idx] {
+                    out.append(chunk)
+                    chunks[idx] = nil
+                }
+            }
+            return out
+        }
+    }
 }
 
 /// Parallel `CryptoKit` AES-256-GCM idle-KV cache parker/resumer (ZTEP v0).
@@ -369,7 +387,7 @@ public enum SovereignIdleKVParker: Sendable {
             }
         }
 
-        var decryptedChunks = try store.finish()
+        var decryptedChunks = try store.takeAndDrain()
         defer {
             for idx in decryptedChunks.indices {
                 wipeData(&decryptedChunks[idx])

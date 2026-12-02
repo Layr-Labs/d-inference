@@ -165,6 +165,7 @@ extension CoordinatorClient {
             self.nwConnection = nil
             self.appAttestResumeNonce = nil
             self.appAttestResumeAnswered = false
+            self.config.sovereignNegotiation.reset()
             // Routing v2: this connection's capacity-seq session is over. A
             // reconnect re-registers and restarts seq at 1; the published
             // quote snapshot is dropped with it so quotes never answer from a

@@ -11,6 +11,7 @@ import MLXLLM
 import MLXLMCommon
 import MLXLMServer
 import MLXVLM
+import ProviderAppAttest
 #if canImport(os)
 import os
 #endif
@@ -201,14 +202,51 @@ extension ProviderLoop {
         // operator opted into startup_selftest_fail_closed.
         let registrationModels = loopConfig.models.filter { advertisedModels[$0.id] != nil }
         let signedSovereignPosture: SignedSovereignPostureEnvelope?
-        if sovereignModeActive, let activation = loopConfig.sovereignActivation, let signer {
-            signedSovereignPosture = try? SignedSovereignPostureEnvelope.sign(
-                activation.postureVector,
-                coordinatorNonce: nil,
-                using: signer
-            )
+        let sovereignPostureBinder: (@Sendable (String) async -> SignedSovereignPostureEnvelope?)?
+        if sovereignModeActive, let activation = loopConfig.sovereignActivation {
+            signedSovereignPosture = signer.flatMap {
+                try? SignedSovereignPostureEnvelope.sign(
+                    activation.postureVector,
+                    coordinatorNonce: nil,
+                    using: $0
+                )
+            }
+            let basePolicy = activation.policy
+            let negotiation = sovereignNegotiation
+            let postureScope = loopConfig.coordinatorURL
+            let postureSigner = signer
+            sovereignPostureBinder = { challengeNonce in
+                let freshPosture = SovereignPostureVector.from(
+                    policy: basePolicy,
+                    whisperLeakNegotiatedActive: negotiation.whisperLeakV1Accepted
+                )
+                // Prefer hardware-anchored Apple App Attest assertion bound to
+                // the coordinator's fresh challenge nonce (CDHash + mac_acl rsec=1).
+                if let record = try? KeychainShadowKeyStorage().load(scope: postureScope),
+                   record.attested, !record.keyID.isEmpty
+                {
+                    let service = AppleAppAttestService()
+                    if let envelope = try? await SignedSovereignPostureEnvelope.bindWithAppAttest(
+                        freshPosture,
+                        coordinatorNonce: challengeNonce,
+                        keyID: record.keyID,
+                        generateAssertion: { keyID, hash in
+                            try await service.generateAssertion(keyID, hash: hash)
+                        }
+                    ) {
+                        return envelope
+                    }
+                }
+                guard let postureSigner else { return nil }
+                return try? SignedSovereignPostureEnvelope.sign(
+                    freshPosture,
+                    coordinatorNonce: challengeNonce,
+                    using: postureSigner
+                )
+            }
         } else {
             signedSovereignPosture = nil
+            sovereignPostureBinder = nil
         }
         let coordinatorConfig = CoordinatorClientConfig(
             url: loopConfig.coordinatorURL,
@@ -235,9 +273,11 @@ extension ProviderLoop {
             clusterMembership: try nativePairMemberControl?.installation.membership,
             pairServingGrantedModelIDs: loopConfig.pairServingGrantedModelIDs,
             memberNegotiationWindow: clusterMemberNegotiationWindow,
-            requestVerifier: sovereignModeActive ? .sovereignPinned() : nil,
+            sovereignRequestVerifier: sovereignModeActive ? .sovereignPinned() : nil,
             sovereignMode: sovereignModeActive,
-            sovereignPosture: signedSovereignPosture
+            sovereignNegotiation: sovereignNegotiation,
+            sovereignPosture: signedSovereignPosture,
+            sovereignPostureBinder: sovereignPostureBinder
         )
 
         // A termination received during the APNs/startup awaits can already

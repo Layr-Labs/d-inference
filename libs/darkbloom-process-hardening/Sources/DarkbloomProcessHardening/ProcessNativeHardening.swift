@@ -14,16 +14,21 @@ private func darkbloom_ptrace_raw(
 /// Async-signal-safe crash handler installed for `SIGABRT`, `SIGSEGV`, `SIGBUS`,
 /// `SIGILL`, `SIGTRAP`, and `SIGFPE` in Sovereign Serving Mode.
 ///
-/// Terminating immediately via `_exit(128 + sig)` on a dedicated `sigaltstack`
-/// (`SA_ONSTACK`) prevents macOS `ReportCrash` from writing `.ips` register
-/// crash reports (including on stack-overflow `SIGSEGV`).
+/// Terminating immediately via `_exit(128 + sig)` prevents macOS `ReportCrash`
+/// from writing `.ips` register crash reports. Before `_exit`, writes a fixed
+/// static ASCII marker to `STDERR_FILENO` via raw `write(2)` so launchd logs
+/// still record that a sovereign crash occurred without leaking registers or
+/// heap state.
 ///
-/// Note: kernel Mach exceptions such as `EXC_GUARD` / `EXC_RESOURCE` are
-/// handled at the Mach exception-port layer (`InheritedExceptionPorts`), not
-/// via POSIX signals.
+/// Note: `sigaltstack` is per-thread on POSIX/Darwin, so `SA_ONSTACK` covers
+/// stack-overflow `SIGSEGV` on threads that installed an alternate stack.
+/// Kernel Mach exceptions (`EXC_GUARD` / `EXC_RESOURCE`) are handled at the
+/// Mach exception-port layer (`InheritedExceptionPorts`), not POSIX signals.
 ///
-/// MUST remain 100% async-signal-safe: only POSIX `_exit(2)`.
+/// MUST remain 100% async-signal-safe: only raw `write(2)` + `_exit(2)`.
 private func sovereignCrashSignalExitHandler(_ signalNumber: Int32) {
+    let msg: StaticString = "FATAL sovereign_signal_exit\n"
+    _ = Darwin.write(STDERR_FILENO, msg.utf8Start, msg.utf8CodeUnitCount)
     Darwin._exit(128 + signalNumber)
 }
 

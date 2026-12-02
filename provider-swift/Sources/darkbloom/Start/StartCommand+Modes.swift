@@ -218,12 +218,14 @@ extension Start {
         let serving = resolved ?? servingFromFlags
         warnBootSecurity(snapshot: bootSecuritySnapshot, coordinatorEnforced: true)
 
-        // Zero-setup ZTEP v0 Sovereign Serving Mode activation (runs BEFORE any
-        // Metal/MLX model load or PanicHook install). Auto-activates on every
-        // compliant M3+ Mac; falls back cleanly to standard tier with actionable
-        // remediation lines on any unmet prerequisite.
+        // Zero-setup ZTEP v0 Sovereign Serving Mode activation.
+        // Pre-Metal POSIX env scrub already ran in `main.swift` (`applyAtLaunch`)
+        // before `prepareServeRuntime`; activation here verifies the live Metal
+        // device, M3+ floor, boot security, and pinned coordinator host before
+        // any model load or `PanicHook.install()`.
         let sovereignActivation = SovereignActivation.activateForServing(
-            bootSecurity: bootSecuritySnapshot
+            bootSecurity: bootSecuritySnapshot,
+            coordinatorURL: coordinatorURL
         )
 
         let launchManaged = LaunchAgent.isCurrentProcessJob()

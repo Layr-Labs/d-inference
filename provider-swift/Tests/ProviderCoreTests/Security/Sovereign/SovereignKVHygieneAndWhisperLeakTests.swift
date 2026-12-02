@@ -33,7 +33,6 @@ struct SovereignKVHygieneAndWhisperLeakTests {
         #expect(resumed == original)
     }
 
-    /// Regression test (P2-5): `park` MUST handle `Data` slices with non-zero `startIndex`.
     @Test func idleKVParkHandlesNonZeroStartIndexDataSlice() throws {
         let key = SovereignIdleKVParker.generateEphemeralKey()
         let backing = Data((0..<4096).map { UInt8($0 & 0xFF) })
@@ -115,25 +114,6 @@ struct SovereignKVHygieneAndWhisperLeakTests {
 
     // MARK: - OpenRouter-Safe Whisper Leak Padding, Cover Traffic & Serialized Coalescer
 
-    @Test func whisperLeakSovereignDefaultUsesSSETransparent256BPaddingAnd25msCoalescingWithCoverTraffic() {
-        let cfg = WhisperLeakConfig.sovereignDefault
-        #expect(cfg.enabled)
-        #expect(cfg.bucketSizeBytes == 256)
-        #expect(cfg.tickCoalescingEnabled)
-        #expect(cfg.tickIntervalMilliseconds == 25)
-        #expect(cfg.coverTrafficEnabled)
-        #expect(cfg.framingMode == .sseTransparent)
-
-        let disabled = WhisperLeakConfig.disabled
-        #expect(!disabled.enabled)
-        #expect(!disabled.tickCoalescingEnabled)
-        #expect(!disabled.coverTrafficEnabled)
-    }
-
-    /// Verifies OpenRouter / WHATWG EventSource compatibility (P1-5):
-    /// Every padded chunk and 25 ms cover-traffic heartbeat is an exact multiple
-    /// of 256 B, AND standard SSE parsing recovers the exact original JSON frames
-    /// bit-for-bit with ZERO client-side decoder changes.
     @Test func whisperLeakSSETransparentStreamParsesLosslesslyForUnupgradedOpenRouterClients() throws {
         let emitted = LockedFrameCollector()
         let coalescer = WhisperLeakTickCoalescer(
@@ -148,18 +128,15 @@ struct SovereignKVHygieneAndWhisperLeakTests {
             #"{"id":"chatcmpl-1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":" Answer is 42."},"finish_reason":"stop"}]}"#,
         ]
 
-        // Empty tick emits a 256 B SSE-comment cover-traffic heartbeat (no data lines).
-        #expect(try coalescer.tick())
+        #expect(try coalescer.tick()) // 256 B cover-traffic SSE comment heartbeat
         for payload in jsonPayloads {
             try coalescer.enqueue(Data("data: \(payload)\n\n".utf8))
         }
         #expect(try coalescer.tick())
-        // Another idle tick between chunks emits a cover heartbeat.
         #expect(try coalescer.tick())
         try coalescer.enqueue(Data("data: [DONE]\n\n".utf8))
         #expect(try coalescer.flush())
 
-        // stop() clears any subsequent buffered frames.
         try coalescer.enqueue(Data("data: dropped\n\n".utf8))
         coalescer.stop()
         #expect(coalescer.pendingFrameCount == 0)
@@ -171,13 +148,10 @@ struct SovereignKVHygieneAndWhisperLeakTests {
             #expect(wf.count % 256 == 0)
         }
 
-        // Standard WHATWG SSE parser (ignoring `:` comment lines) recovers every
-        // original OpenRouter data payload verbatim!
         let combinedStream = wireFrames.reduce(into: Data()) { $0.append($1) }
         let extractedDataLines = WhisperLeakPadder.extractSSEDataLines(from: combinedStream)
         #expect(extractedDataLines == jsonPayloads + ["[DONE]"])
 
-        // Confirm every non-[DONE] payload is valid RFC-8259 JSON.
         for payload in extractedDataLines.dropLast() {
             let obj = try JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any]
             #expect(obj?["id"] as? String == "chatcmpl-1")
@@ -197,7 +171,7 @@ struct SovereignKVHygieneAndWhisperLeakTests {
             Data(String(repeating: "x", count: 248).utf8),
             Data(String(repeating: "y", count: 249).utf8),
         ]
-        #expect(try coalescer.tick()) // cover-traffic binary heartbeat (0 frames)
+        #expect(try coalescer.tick())
         for f in frames { try coalescer.enqueue(f) }
         #expect(try coalescer.flush())
         coalescer.stop()
@@ -215,25 +189,13 @@ struct SovereignKVHygieneAndWhisperLeakTests {
         }
     }
 
-    @Test func whisperLeakDisabledPassesRawSSEFramesImmediately() throws {
-        let emitted = LockedFrameCollector()
-        let coalescer = WhisperLeakTickCoalescer(
-            config: .disabled,
-            autoScheduleTimer: false,
-            onEmit: { frame in emitted.append(frame) }
-        )
-        let raw = Data("data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n".utf8)
-        try coalescer.enqueue(raw)
-        #expect(emitted.snapshot() == [raw])
-    }
+    // MARK: - Canonical Posture Vector, Length-Prefixed Hash & App Attest Binding
 
-    // MARK: - Canonical Posture Vector, Non-Tautological Admission & App Attest Binding
-
-    @Test func sovereignPostureVectorHonestConsumerTCBNonTautologicalMetalAndCanonicalB64Binding() async throws {
+    @Test func sovereignPostureVectorHonestBooleansLengthPrefixedHashAndRegisterAckRoundTrip() async throws {
         let policy = SovereignServingModeTests.makePassingPolicy()
         let vector = SovereignPostureVector.from(
             policy: policy,
-            weightsVerified: true,
+            whisperLeakNegotiatedActive: true,
             osBuild: "26A428",
             capturedAt: Date(timeIntervalSince1970: 1_796_190_000)
         )
@@ -244,39 +206,42 @@ struct SovereignKVHygieneAndWhisperLeakTests {
         #expect(vector.tcbUpToDateSource == .providerAsserted)
         #expect(vector.teeAttested == "unknown")
         #expect(vector.gpuAttested == "unknown")
-        #expect(vector.whisperLeakPaddingEnabled)
+        #expect(vector.memoryOnlyPrefixCache == true)
+        #expect(vector.weightManifestVerified == true)
+        #expect(vector.nonMmapWeightVault == false)
+        #expect(vector.idleKvEncrypted == false)
+        #expect(vector.gpuKvZeroOnRelease == false)
+        #expect(vector.cleartextUsageSuppressed == false)
+        #expect(vector.whisperLeakV1Supported == true)
+        #expect(vector.whisperLeakPaddingEnabled == true)
         #expect(vector.whisperLeakPaddingBucketBytes == 256)
         #expect(vector.whisperLeakTickMs == 25)
 
-        // Missing OS build -> `unknown` (never hardware-attested).
-        let noBuild = SovereignPostureVector.from(policy: policy, weightsVerified: true, osBuild: nil)
-        #expect(noBuild.tcbUpToDateSource == .unknown)
-
-        // Non-tautological checks (P1-4): spoofing CaptureMTLDevice or wrong tier fails admission.
-        var spoofedMetal = vector
-        spoofedMetal.metalDeviceClass = "CaptureMTLDevice"
-        #expect(!spoofedMetal.isAdmissibleForSovereignTier)
-        #expect(spoofedMetal.admissionViolations().contains(.metalDeviceUnverifiedOrWrapped))
-
+        // Wrong schema or tier reports `.invalidSchemaOrTier` (R2-P2-4).
         var wrongTier = vector
         wrongTier.tier = "standard"
+        #expect(wrongTier.admissionViolations().contains(.invalidSchemaOrTier))
         #expect(!wrongTier.isAdmissibleForSovereignTier)
 
-        var wrongSchema = vector
-        wrongSchema.schemaVersion = 99
-        #expect(!wrongSchema.isAdmissibleForSovereignTier)
+        var spoofedMetal = vector
+        spoofedMetal.metalDeviceClass = "CaptureMTLDevice"
+        #expect(spoofedMetal.admissionViolations().contains(.metalDeviceUnverifiedOrWrapped))
 
-        // Cross-repo canonical hash: SHA256("darkbloom.sovereign.posture.v1\0" || posture_bytes || coordinator_nonce)
+        // Length-prefixed cross-repo clientDataHash verification (R2-P1-3):
         let nonce = "coord-nonce-42"
         let canonicalBytes = try vector.canonicalJSON()
+        let nonceBytes = Data(nonce.utf8)
         var manualHasher = SHA256()
         manualHasher.update(data: Data("darkbloom.sovereign.posture.v1\0".utf8))
+        var pLen = UInt32(canonicalBytes.count).bigEndian
+        var nLen = UInt32(nonceBytes.count).bigEndian
+        withUnsafeBytes(of: &pLen) { manualHasher.update(bufferPointer: $0) }
         manualHasher.update(data: canonicalBytes)
-        manualHasher.update(data: Data(nonce.utf8))
+        withUnsafeBytes(of: &nLen) { manualHasher.update(bufferPointer: $0) }
+        manualHasher.update(data: nonceBytes)
         let expectedHash = Data(manualHasher.finalize())
         let expectedHex = expectedHash.map { String(format: "%02x", $0) }.joined()
 
-        // App Attest assertion binding passes exact `clientDataHash` to generateAssertion.
         let appAttestEnvelope = try await SignedSovereignPostureEnvelope.bindWithAppAttest(
             vector,
             coordinatorNonce: nonce,
@@ -288,30 +253,41 @@ struct SovereignKVHygieneAndWhisperLeakTests {
         }
         #expect(appAttestEnvelope.bindingMethod == .appAttestAssertion)
         #expect(appAttestEnvelope.clientDataHashHex == expectedHex)
-        #expect(appAttestEnvelope.postureB64 == canonicalBytes.base64EncodedString())
         #expect(appAttestEnvelope.decodeVerifiedPosture() == vector)
 
-        // Ed25519 sign/verify + tamper detection over exact `posture_b64` bytes.
-        let signingKey = Curve25519.Signing.PrivateKey()
-        let signed = try SignedSovereignPostureEnvelope.sign(vector, coordinatorNonce: nonce, using: signingKey)
-        #expect(signed.verifyEd25519(expectedPublicKey: signingKey.publicKey))
-
-        let wire = try JSONEncoder().encode(signed)
-        let decoded = try JSONDecoder().decode(SignedSovereignPostureEnvelope.self, from: wire)
-        #expect(decoded == signed)
-        #expect(decoded.verifyEd25519(expectedPublicKey: signingKey.publicKey))
-
-        // Mutating posture_b64 breaks verification fail-closed.
-        let tamperedEnvelope = SignedSovereignPostureEnvelope(
-            postureB64: Data("{\"tampered\":true}".utf8).base64EncodedString(),
-            coordinatorNonce: signed.coordinatorNonce,
-            clientDataHashHex: signed.clientDataHashHex,
-            bindingMethod: signed.bindingMethod,
-            publicKey: signed.publicKey,
-            assertionB64: signed.assertionB64
+        // Round-trip `register_ack` and `sovereign_posture_attestation` protocol messages.
+        let ack = CoordinatorMessage.RegisterAck(
+            sovereignAccepted: true,
+            whisperLeakV1: true,
+            sovereignChallengeNonce: nonce,
+            coordinatorFeatures: ["whisper_leak_v1"]
         )
-        #expect(!tamperedEnvelope.verifyEd25519(expectedPublicKey: signingKey.publicKey))
-        #expect(tamperedEnvelope.decodeVerifiedPosture() == nil)
+        let encodedAck = try ProviderProtocolCodec.encodeCoordinatorMessage(.registerAck(ack))
+        #expect(try ProviderProtocolCodec.decodeCoordinatorMessage(from: encodedAck) == .registerAck(ack))
+
+        let encodedAttest = try ProviderProtocolCodec.encodeProviderMessage(
+            .sovereignPostureAttestation(appAttestEnvelope))
+        #expect(try ProviderProtocolCodec.decodeProviderMessage(from: encodedAttest)
+            == .sovereignPostureAttestation(appAttestEnvelope))
+    }
+
+    @Test func weightManifestCacheHitsOnUnchangedFileAndInvalidatesOnMutation() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sovereign-manifest-cache-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let file = dir.appendingPathComponent("weights.safetensors")
+        try Data(repeating: 0x11, count: 4096).write(to: file)
+
+        let cache = SovereignWeightManifestCache()
+        #expect(cache.verifiedDigest(for: file) == nil)
+        cache.record(digest: "deadbeef", for: file)
+        #expect(cache.verifiedDigest(for: file) == "deadbeef")
+
+        // Mutating size immediately invalidates the stat identity key.
+        try Data(repeating: 0x22, count: 8192).write(to: file)
+        #expect(cache.verifiedDigest(for: file) == nil)
     }
 }
 

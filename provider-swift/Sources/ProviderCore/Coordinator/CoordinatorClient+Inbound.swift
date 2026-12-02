@@ -186,17 +186,18 @@ extension CoordinatorClient {
                     serviceReservationID: request.serviceReservationID)
                 return
             }
-            if config.sovereignMode {
-                // ZTEP v0 fail-closed inbound gate: require coordinator Ed25519
-                // JWS signature AND SealedCacheMetadata="only" (no outer-frame
-                // cleartext cache_scope) strictly BEFORE yielding to ProviderLoop
-                // / NodeKeyPair X25519 ECDH decryption.
+            if config.sovereignMode && config.sovereignNegotiation.sovereignWireAccepted {
+                // ZTEP v0 fail-closed inbound gate (activated ONLY after the
+                // coordinator acknowledges `register_ack.sovereign_accepted=true`
+                // so legacy coordinators suffer zero regressions): require
+                // coordinator Ed25519 JWS signature AND SealedCacheMetadata="only"
+                // strictly BEFORE yielding to ProviderLoop / NodeKeyPair X25519 ECDH.
                 do {
                     guard let recipientKey = config.publicKey.flatMap({ Data(base64Encoded: $0) }) else {
                         throw SovereignRequestGateError.missingRecipientPublicKey
                     }
                     let gate = try SovereignRequestGate(
-                        verifier: config.requestVerifier,
+                        verifier: config.sovereignRequestVerifier,
                         sealedCacheMetadataMode: .only
                     )
                     _ = try gate.verifyBeforeECDH(
@@ -358,7 +359,38 @@ extension CoordinatorClient {
                 reason: ts.reason,
                 authorization: ts.authorization
             ))
+
+        case .registerAck(let ack):
+            guard config.sovereignMode else { return }
+            let whisperLeakAgreed = ack.whisperLeakV1
+                || (ack.coordinatorFeatures?.contains("whisper_leak_v1") == true)
+            config.sovereignNegotiation.apply(
+                sovereignAccepted: ack.sovereignAccepted,
+                whisperLeakV1: whisperLeakAgreed
+            )
+            // Fresh coordinator challenge nonce: bind posture with App Attest
+            // assertion (or SE fallback) over length-prefixed clientDataHash
+            // and reply on this exact connection so the posture is non-replayable.
+            if let challengeNonce = ack.sovereignChallengeNonce,
+               !challengeNonce.isEmpty,
+               let binder = config.sovereignPostureBinder,
+               let liveConn = connection ?? nwConnection
+            {
+                Task { [weak self] in
+                    guard let envelope = await binder(challengeNonce),
+                          let data = try? ProviderProtocolCodec.encodeProviderMessage(
+                              .sovereignPostureAttestation(envelope)),
+                          let json = String(data: data, encoding: .utf8)
+                    else { return }
+                    await self?.sendSovereignPostureAttestation(json, on: liveConn)
+                }
+            }
         }
+    }
+
+    internal func sendSovereignPostureAttestation(_ json: String, on connection: NWConnection) {
+        guard !shutdownRequested, nwConnection === connection else { return }
+        sendTextFrame(json, on: connection, identifier: "sovereign_posture_attestation")
     }
 
 }

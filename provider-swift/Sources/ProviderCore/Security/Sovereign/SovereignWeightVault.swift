@@ -538,3 +538,67 @@ public final class SovereignWeightVault: @unchecked Sendable {
         data.map { String(format: "%02x", $0) }.joined()
     }
 }
+
+// MARK: - Cached Weight Manifest File Identity (path, inode, mtime, size)
+
+/// Process-lifetime cache of verified weight-file SHA-256 digests keyed by
+/// `(path, inode, mtimeSec, mtimeNsec, size)` so Sovereign Serving Mode does not
+/// repeat multi-minute full SHA-256 reads on unchanged multi-GB weights while
+/// immediately re-verifying whenever any stat identity field changes.
+public final class SovereignWeightManifestCache: @unchecked Sendable {
+    public struct FileIdentity: Hashable, Sendable {
+        public let path: String
+        public let inode: UInt64
+        public let mtimeSec: Int64
+        public let mtimeNsec: Int64
+        public let size: Int64
+
+        public init(path: String, inode: UInt64, mtimeSec: Int64, mtimeNsec: Int64, size: Int64) {
+            self.path = path
+            self.inode = inode
+            self.mtimeSec = mtimeSec
+            self.mtimeNsec = mtimeNsec
+            self.size = size
+        }
+
+        public static func read(at url: URL) -> FileIdentity? {
+            var st = stat()
+            guard lstat(url.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { return nil }
+            #if canImport(Darwin)
+            let mSec = Int64(st.st_mtimespec.tv_sec)
+            let mNsec = Int64(st.st_mtimespec.tv_nsec)
+            #else
+            let mSec = Int64(st.st_mtim.tv_sec)
+            let mNsec = Int64(st.st_mtim.tv_nsec)
+            #endif
+            return FileIdentity(
+                path: url.path,
+                inode: UInt64(st.st_ino),
+                mtimeSec: mSec,
+                mtimeNsec: mNsec,
+                size: Int64(st.st_size)
+            )
+        }
+    }
+
+    public static let shared = SovereignWeightManifestCache()
+
+    private let lock = NSLock()
+    private var entries: [FileIdentity: String] = [:]
+
+    public init() {}
+
+    public func verifiedDigest(for url: URL) -> String? {
+        guard let identity = FileIdentity.read(at: url) else { return nil }
+        return lock.withLock { entries[identity] }
+    }
+
+    public func record(digest: String, for url: URL) {
+        guard let identity = FileIdentity.read(at: url) else { return }
+        lock.withLock { entries[identity] = digest }
+    }
+
+    public func clear() {
+        lock.withLock { entries.removeAll() }
+    }
+}

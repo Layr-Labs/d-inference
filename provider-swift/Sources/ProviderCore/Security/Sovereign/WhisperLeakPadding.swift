@@ -576,3 +576,25 @@ public final class WhisperLeakTickCoalescer: @unchecked Sendable {
         }
     }
 }
+
+/// Thread-safe one-shot latch recording whether an asynchronous Whisper Leak
+/// coalescer tick failed sealing so `emitSSE` immediately aborts generation
+/// and suppresses any trailing `inference_complete`.
+final class SovereignSealFailureLatch: @unchecked Sendable {
+    private let lock = NSLock()
+    private var failed = false
+
+    var hasFailed: Bool {
+        lock.withLock { failed }
+    }
+
+    /// Returns `true` on the first transition to failed (so `inference_error`
+    /// is emitted at most once), `false` on subsequent calls.
+    func markFailed() -> Bool {
+        lock.withLock {
+            guard !failed else { return false }
+            failed = true
+            return true
+        }
+    }
+}

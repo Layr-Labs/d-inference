@@ -408,7 +408,10 @@ extension ProviderLoop {
         let plannedCache = frameCache.applying(sealed: inbound.extensions.sealedPrefixCache)
         // Unlike the scope, the policy needs no matching nonce (it can only
         // narrow), and a plaintext frame hint narrows it further.
-        let cachePolicy = inbound.extensions.cachePolicy.narrowed(by: frameCachePolicy)
+        // In Sovereign Serving Mode, force `.memoryOnly` so SSD prefix cache is
+        // never read or written (`memory_only_prefix_cache: true`).
+        let baseCachePolicy = inbound.extensions.cachePolicy.narrowed(by: frameCachePolicy)
+        let cachePolicy: RequestCachePolicy = sovereignModeActive ? .memoryOnly : baseCachePolicy
         RequestCachePolicyCounters.shared.recordRequest(cachePolicy)
         profile.mark(.parsed)
 
@@ -944,13 +947,21 @@ extension ProviderLoop {
             if rejectExpiredDeadline() { return }
             let responseSealer = ResponseFrameSealer(keyPair: kp, sharedKey: sharedKey)
             let sovereignStreamActive = me.sovereignModeActive
+            // Multi-event Whisper Leak coalescing + 25 ms SSE comment heartbeats
+            // activate ONLY once the coordinator explicitly negotiates
+            // `whisper_leak_v1` in `register_ack`, preserving 100% single-event
+            // SSE compatibility with legacy coordinators and OpenRouter.
+            let whisperLeakActive = sovereignStreamActive && me.sovereignNegotiation.whisperLeakV1Accepted
+            let sealFailureLatch = SovereignSealFailureLatch()
 
             /// Encrypts and dispatches one wire-ready frame over the chunk fast path.
             let sealAndSendFrame: @Sendable (Data) -> Bool = { frameBytes in
+                guard !sealFailureLatch.hasFailed else { return false }
                 let encryptedPayload: EncryptedPayload
                 do {
                     encryptedPayload = try responseSealer.sealFrame(frameBytes)
                 } catch {
+                    guard sealFailureLatch.markFailed() else { return false }
                     log.error("[\(requestId)] response-chunk encryption failed")
                     providerStats.incrementChunkEncryptionErrors()
                     finalizeProfile(0, 0, false, nil)
@@ -980,11 +991,7 @@ extension ProviderLoop {
                 return true
             }
 
-            // In Sovereign Serving Mode, route outbound SSE chunks through the
-            // OpenRouter-safe `.sseTransparent` Whisper Leak coalescer (256 B
-            // SSE-comment padding + 25 ms tick coalescing + cover-traffic
-            // heartbeats). Non-sovereign serving bypasses it completely.
-            let whisperLeakCoalescer: WhisperLeakTickCoalescer? = sovereignStreamActive
+            let whisperLeakCoalescer: WhisperLeakTickCoalescer? = whisperLeakActive
                 ? WhisperLeakTickCoalescer(config: .sovereignDefault) { frame in
                     _ = sealAndSendFrame(frame)
                 }
@@ -996,11 +1003,12 @@ extension ProviderLoop {
             /// immediately.  Uses the precomputed DH shared key so each
             /// call is ~1-2 us (symmetric-only), not ~150 us.
             let emitSSE: @Sendable (String) -> Bool = { sseData in
+                if sealFailureLatch.hasFailed { return false }
                 let raw = Data(sseData.utf8)
                 if let whisperLeakCoalescer {
                     do {
                         try whisperLeakCoalescer.enqueue(raw)
-                        return true
+                        return !sealFailureLatch.hasFailed
                     } catch {
                         return false
                     }
@@ -1766,6 +1774,9 @@ extension ProviderLoop {
             // frame can overtake a coalesced SSE chunk or misalign frame_count.
             _ = try? whisperLeakCoalescer?.flush()
             whisperLeakCoalescer?.stop()
+            // If an asynchronous coalescer tick failed sealing and already sent
+            // `inference_error`, abort without emitting a trailing `inference_complete`.
+            if sealFailureLatch.hasFailed { return }
             let encryptedUsage: EncryptedPayload?
             do {
                 encryptedUsage = try responseSealer.sealUsage(usageInfo)

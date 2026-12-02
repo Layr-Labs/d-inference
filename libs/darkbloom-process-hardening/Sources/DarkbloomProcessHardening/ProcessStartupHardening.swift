@@ -104,12 +104,19 @@ public enum ProcessStartupHardening {
         let accepted = InheritedExceptionPorts.removeAll()
         let remaining = InheritedExceptionPorts.current()
         // 2. Pure-POSIX `environ` + `unsetenv` scrub (no ProcessInfo allocation).
-        let scrubbedKeys = StartupEnvironmentScrubber.scrubAllPOSIX()
+        // When a developer explicitly sets `DARKBLOOM_DISABLE_SOVEREIGN=1`,
+        // skip unsetting so non-sovereign Metal/Malloc debugging stays intact.
+        let sovereignDisabled: Bool = {
+            guard let raw = getenv("DARKBLOOM_DISABLE_SOVEREIGN") else { return false }
+            let value = String(cString: raw)
+            return value == "1" || value == "true" || value == "yes" || value == "on"
+        }()
+        let scrubbedKeys = sovereignDisabled ? [] : StartupEnvironmentScrubber.scrubAllPOSIX()
         let outcome = Outcome(
             inherited: inherited,
             remaining: remaining,
             removalAccepted: accepted,
-            environmentScrubbed: true,
+            environmentScrubbed: !sovereignDisabled,
             scrubbedEnvironmentKeys: scrubbedKeys,
             antiDebugEnabled: false,
             antiDebugErrno: 0,

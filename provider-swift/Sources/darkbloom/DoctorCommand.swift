@@ -282,7 +282,8 @@ func buildDoctorChecks(
     contention: LocalContentionSnapshot = .live(),
     startupHardening: ProcessStartupHardening.Outcome? = ProcessStartupHardening.outcome,
     fanHelperVersion: () -> String? = Fan.runningHelperVersion,
-    servesDarkbloom: Bool = true
+    servesDarkbloom: Bool = true,
+    sovereignPreflight: (() -> SovereignActivationResult)? = nil
 ) -> [DoctorCheck] {
     var checks: [DoctorCheck] = []
     func servingStatus(_ verdict: BootSecurityVerdict) -> CheckStatus {
@@ -389,17 +390,22 @@ func buildDoctorChecks(
     ))
     checks.append(StartupHardeningGate.doctorCheck(startupHardening))
 
-    let sovereignPreflight = SovereignActivation.evaluatePreflight(
-        probes: .live(bootSecurity: bootSecurity)
-    )
-    if sovereignPreflight.active {
+    let resolvedSovereignPreflight = (sovereignPreflight ?? {
+        SovereignActivation.evaluatePreflight(
+            probes: .live(
+                bootSecurity: bootSecurity,
+                coordinatorURL: snapshot.config.coordinator.url
+            )
+        )
+    })()
+    if resolvedSovereignPreflight.active {
         checks.append(.init(
             name: "sovereign serving",
             status: .pass,
-            detail: "\(sovereignPreflight.tier) ready (\(sovereignPreflight.postureVector.siliconGeneration), \(sovereignPreflight.postureVector.metalDeviceClass))"
+            detail: "\(resolvedSovereignPreflight.tier) ready (\(resolvedSovereignPreflight.postureVector.siliconGeneration), \(resolvedSovereignPreflight.postureVector.metalDeviceClass))"
         ))
     } else {
-        let guidance = sovereignPreflight.remediationLines.joined(separator: " ")
+        let guidance = resolvedSovereignPreflight.remediationLines.joined(separator: " ")
         checks.append(.init(
             name: "sovereign serving",
             status: .info,

@@ -188,8 +188,49 @@ fi
 # T2: Real `darkbloom --sovereign-selftest --hold-for-abort` .ips Suppression
 # ==============================================================================
 echo ""
-echo "--- T2: Forced SIGABRT .ips Crash Report Suppression (Real darkbloom) ---"
+echo "--- T2: Forced SIGABRT .ips Crash Report Suppression (Real darkbloom + Negative Control) ---"
 DIAG_DIR="$HOME/Library/Logs/DiagnosticReports"
+
+# Negative control: verify unsuppressed SIGABRT ends by signal (not exit 134)
+# and clean up any control .ips report it generates.
+cat > "$WORK_DIR/t2_neg_control.c" <<'CCODE'
+#include <stdio.h>
+#include <unistd.h>
+int main(void) {
+    printf("READY %d\n", getpid());
+    fflush(stdout);
+    while (1) { pause(); }
+    return 0;
+}
+CCODE
+T2_CTRL_NOTE="skipped"
+if clang -O2 "$WORK_DIR/t2_neg_control.c" -o "$WORK_DIR/t2_neg_control" 2>"$WORK_DIR/t2_ctrl_build.log"; then
+  if [[ -d "$DIAG_DIR" ]]; then
+    find "$DIAG_DIR" -maxdepth 1 -name '*t2_neg_control*' 2>/dev/null | sort > "$WORK_DIR/ctrl_ips_before.txt"
+  else
+    : > "$WORK_DIR/ctrl_ips_before.txt"
+  fi
+  "$WORK_DIR/t2_neg_control" > "$WORK_DIR/t2_ctrl_out.txt" &
+  CTRL_PID=$!
+  for _ in $(seq 1 50); do
+    if grep -q "^READY " "$WORK_DIR/t2_ctrl_out.txt" 2>/dev/null; then break; fi
+    sleep 0.05
+  done
+  kill -ABRT "$CTRL_PID" 2>/dev/null || true
+  wait "$CTRL_PID"
+  CTRL_EXIT=$?
+  sleep 1.5
+  if [[ -d "$DIAG_DIR" ]]; then
+    find "$DIAG_DIR" -maxdepth 1 -name '*t2_neg_control*' 2>/dev/null | sort > "$WORK_DIR/ctrl_ips_after.txt"
+    CTRL_NEW_FILES="$(comm -13 "$WORK_DIR/ctrl_ips_before.txt" "$WORK_DIR/ctrl_ips_after.txt" || true)"
+    CTRL_IPS_COUNT="$(printf '%s\n' "$CTRL_NEW_FILES" | sed '/^$/d' | wc -l | tr -d ' ')"
+    while IFS= read -r f; do [[ -n "$f" ]] && rm -f "$f"; done <<< "$CTRL_NEW_FILES"
+  else
+    CTRL_IPS_COUNT=0
+  fi
+  T2_CTRL_NOTE="ctrl_exit=$CTRL_EXIT ctrl_ips=$CTRL_IPS_COUNT"
+fi
+
 if [[ -n "$DARKBLOOM_BIN" && -x "$DARKBLOOM_BIN" ]]; then
   if [[ -d "$DIAG_DIR" ]]; then
     find "$DIAG_DIR" -maxdepth 1 -name '*darkbloom*' 2>/dev/null | sort > "$WORK_DIR/ips_before.txt"
@@ -220,9 +261,9 @@ if [[ -n "$DARKBLOOM_BIN" && -x "$DARKBLOOM_BIN" ]]; then
   T2_NEW_IPS="$(comm -13 "$WORK_DIR/ips_before.txt" "$WORK_DIR/ips_after.txt" | wc -l | tr -d ' ')"
 
   if [[ "$T2_READY" -eq 1 && "$T2_EXIT" -eq 134 && "$T2_NEW_IPS" -eq 0 ]]; then
-    record_result "T2" "PASS" "Real darkbloom --sovereign-selftest exited 134 (128+SIGABRT) with 0 new .ips files"
+    record_result "T2" "PASS" "Real darkbloom --sovereign-selftest exited 134 (128+SIGABRT) with 0 new .ips files (negative control: $T2_CTRL_NOTE)"
   else
-    record_result "T2" "FAIL" "Real darkbloom SIGABRT check failed (ready=$T2_READY exit=$T2_EXIT new_ips=$T2_NEW_IPS)"
+    record_result "T2" "FAIL" "Real darkbloom SIGABRT check failed (ready=$T2_READY exit=$T2_EXIT new_ips=$T2_NEW_IPS; control: $T2_CTRL_NOTE)"
   fi
 else
   record_result "T2" "FAIL" "Real darkbloom binary not available"

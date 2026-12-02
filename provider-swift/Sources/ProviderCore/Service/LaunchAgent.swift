@@ -513,6 +513,8 @@ public enum LaunchAgent: Sendable {
     /// (1 to 7, default 7); tokens are unaffected.
     /// `DARKBLOOM_INKLING_MTP_COUPLED`: Inkling 2's coupled drafting (off by
     /// default; `1` turns it on, `0` off); tokens are unaffected.
+    /// `DARKBLOOM_GEMMA4_MTP_COUPLED`: Gemma 4's coupled drafting (off by
+    /// default; `1` turns it on, `0` off); tokens are unaffected.
     /// `DARKBLOOM_GRAMMAR_ONLY_TOOL_PARSING` (SDK-read, `GrammarOnlyToolParsing`):
     /// the GLM, Gemma and MiMo parsers return calls that break only their
     /// schema; `0`, `off`, `false` or `no` restores their refusals.
@@ -672,6 +674,7 @@ public enum LaunchAgent: Sendable {
         MTPStopStringRows.environmentKey,
         Inkling2MTPProfilePolicy.maxDraftKey,
         Inkling2MTPProfilePolicy.coupledKey,
+        Gemma4MTPCoupledPolicy.coupledKey,
         // SDK-read (`CBv2MTPConfig.envLogprobSpeculation`, once per process): rows
         // that request logprobs speculate on the builds that opt in; `0`, `false`,
         // `no` or `off` keeps them target-only.
@@ -683,6 +686,14 @@ public enum LaunchAgent: Sendable {
         // SDK-read (`CBv2MTPConfig.envBatchDepth` in `CBv2MTPRoundDriver`): `0`
         // restores the minimum of the rows' own MTP depths for a batch.
         "DARKBLOOM_CBV2_MTP_BATCH_DEPTH",
+        // SDK-read (`Inkling2Model.mtpCommandBufferOperations`, once per process):
+        // operations per Inkling 2 MTP-round command buffer (400); `0` keeps MLX's
+        // defaults, as 0.10.19 did.
+        "DARKBLOOM_INKLING2_MTP_CB_OPS",
+        // SDK-read (`CBv2PrefixCheckpointStride.current`, once per process): which
+        // prefill chunk boundaries take a prefix checkpoint: `all` (the default),
+        // `last` or a whole number n.
+        "DARKBLOOM_PREFIX_CHECKPOINT_STRIDE",
         // SDK-read (`EngineLoopV2.nativeSegmentReleaseEnvironmentKey`): idle seconds
         // before an issued GLM pool returns its free segments; `0` is the rollback.
         "DARKBLOOM_NATIVE_SEGMENT_RELEASE",

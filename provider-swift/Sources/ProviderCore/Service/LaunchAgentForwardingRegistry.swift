@@ -594,6 +594,9 @@ public enum LaunchAgentForwardingRegistry {
         // unfloored contended rate and reads or writes no file (`DeadlineRateFloor`).
         DeadlineRateFloor.environmentKey,
         NativePrefillEvidence.environmentKey,
+        // Ordinary engines' sub-calibration (`< 512` token) prefill filter is
+        // on by default; its `0` rollback must reach the job too.
+        ShortColdPrefillFilter.environmentKey,
         GlobalKVCacheBudget.idleCacheSweepEnvironmentKey,
         EngineV2Factory.segmentRetentionEnvironmentKey,
         EngineV2Factory.segmentHostZerosEnvironmentKey,

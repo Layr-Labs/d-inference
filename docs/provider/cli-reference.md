@@ -4043,6 +4043,21 @@ It also appends App Attest evidence as extra NDJSON lines:
   `AKSError`, `Should fetch CD hash`, `invalidKey` and `unknownSystemFailure`.
   Message text, key identifiers and paths are dropped.
 
+It also appends one line per provider crash report from the last 7 days that is
+not a memory kill (`source` `darkbloom.crash_summary`, at most 10), read from
+`~/Library/Logs/DiagnosticReports`, `/Library/Logs/DiagnosticReports` and their
+`Retired` folders (under `sudo`, the invoking user's). Only closed fields remain:
+`exception_type` (such as `EXC_BREAKPOINT`), `signal` (such as `SIGTRAP`), the
+faulting thread's queue label when it is the provider's own (`com.eigen.*` or
+`io.darkbloom.*`), up to 8 symbol names from the provider executable's own frames,
+the bracketed MLX error tag of a Swift fatal error (such as `[Event::Event]`),
+`app_version` and the report's file name. The crash message itself, other
+threads, registers and paths are dropped (`FatalCrashReport` in
+`provider-swift/Sources/ProviderCore/Diagnostics/`). The command prints how many
+it found. On the next start after such a crash the provider logs the public line
+`The previous provider run crashed; darkbloom report includes its crash summary.`
+(memory kills keep their own OOM line).
+
 macOS lets only administrator accounts read the system log. From a standard
 account, macOS answers `Operation not permitted`. The command reports this and
 still uploads the App Attest snapshot. To include the logs, run it from an

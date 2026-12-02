@@ -239,6 +239,7 @@ public enum ProviderProtocolCodec {
             try appendIfPresent(busy.addon, key: "busy_addon", to: &fields)
         }
         try appendIfPresent(register.sovereignPosture, key: "sovereign_posture", to: &fields)
+        try appendIfPresent(register.requestSigning, key: "request_signing", to: &fields)
 
         return makeObject(fields)
     }

@@ -122,17 +122,46 @@ public struct SovereignRequestGate: Sendable {
         onPhase?(.jwsVerifyStarted)
         // Ed25519 signature verification uses only public data; PSTATE.DIT is
         // reserved for secret-key operations (X25519 ECDH / AES-GCM / secretbox).
-        let refusal = verifier.check(
-            request,
-            senderPublicKey: senderPublicKey,
-            ciphertext: ciphertext,
-            recipientPublicKey: recipientPublicKey,
-            now: now,
-            served: &served
-        )
-        if let refusal {
-            onPhase?(.jwsVerifyRejected)
-            throw SovereignRequestGateError.signatureRefused(refusal)
+        //
+        // Supports canonical `darkbloom-platform` `signed_request` compact Ed25519
+        // JWS (`darkbloom-inference-request+jws`) first (failing closed on any
+        // error), falling back to legacy `coordinator_signature` only when
+        // `signed_request` is absent. In sovereign strict mode, also verifies that
+        // `SignedInferenceRequest.cache_scope` is absent/empty!
+        if let signedJWS = request.signedRequest, !signedJWS.isEmpty {
+            switch SovereignRequestJWS.verify(
+                signedJWS,
+                request: request,
+                pinnedKeys: Array(verifier.keys.values),
+                senderPublicKey: senderPublicKey,
+                ciphertext: ciphertext,
+                recipientPublicKey: recipientPublicKey,
+                freshness: verifier.freshness,
+                now: now,
+                served: &served
+            ) {
+            case .success(let payload):
+                if let signedScope = payload.cacheScope, !signedScope.isEmpty {
+                    onPhase?(.jwsVerifyRejected)
+                    throw SovereignRequestGateError.cleartextCacheScopeForbidden
+                }
+            case .failure(let refusal):
+                onPhase?(.jwsVerifyRejected)
+                throw SovereignRequestGateError.signatureRefused(refusal)
+            }
+        } else {
+            let refusal = verifier.check(
+                request,
+                senderPublicKey: senderPublicKey,
+                ciphertext: ciphertext,
+                recipientPublicKey: recipientPublicKey,
+                now: now,
+                served: &served
+            )
+            if let refusal {
+                onPhase?(.jwsVerifyRejected)
+                throw SovereignRequestGateError.signatureRefused(refusal)
+            }
         }
         onPhase?(.jwsVerifySucceeded)
 

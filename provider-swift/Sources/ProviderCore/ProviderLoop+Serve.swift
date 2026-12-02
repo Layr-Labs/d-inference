@@ -200,24 +200,35 @@ extension ProviderLoop {
         // defaults, minus any model the startup self-test retired when the
         // operator opted into startup_selftest_fail_closed.
         let registrationModels = loopConfig.models.filter { advertisedModels[$0.id] != nil }
-        let signedSovereignPosture: SignedSovereignPostureEnvelope?
+        let sovereignPostureProvider: (@Sendable () -> SignedSovereignPostureEnvelope?)?
         let sovereignPostureBinder: (@Sendable (String) async -> SignedSovereignPostureEnvelope?)?
         if sovereignModeActive, let activation = loopConfig.sovereignActivation {
-            signedSovereignPosture = signer.flatMap {
-                try? SignedSovereignPostureEnvelope.sign(
-                    activation.postureVector,
-                    coordinatorNonce: nil,
-                    using: $0
-                )
-            }
             let basePolicy = activation.policy
             let negotiation = sovereignNegotiation
             let postureSigner = signer
+            // Re-capture and re-sign Stage 1 `register.sovereign_posture` on
+            // EVERY connection/reconnect so `captured_at_unix_ms` is always
+            // fresh (never failing Stage 1 freshness after long uptimes).
+            sovereignPostureProvider = {
+                guard let postureSigner else { return nil }
+                let freshHostPosture = SovereignPostureVector.from(
+                    policy: basePolicy,
+                    sovereignWireNegotiated: false,
+                    whisperLeakNegotiatedActive: false,
+                    capturedAt: Date()
+                )
+                return try? SignedSovereignPostureEnvelope.sign(
+                    freshHostPosture,
+                    coordinatorNonce: nil,
+                    using: postureSigner
+                )
+            }
             sovereignPostureBinder = { challengeNonce in
                 let freshPosture = SovereignPostureVector.from(
                     policy: basePolicy,
                     sovereignWireNegotiated: negotiation.sovereignWireAccepted,
-                    whisperLeakNegotiatedActive: negotiation.whisperLeakV1Accepted
+                    whisperLeakNegotiatedActive: negotiation.whisperLeakV1Accepted,
+                    capturedAt: Date()
                 )
                 // Sign with the hardware Secure Enclave P-256 AttestationSigner
                 // over the length-prefixed `clientDataHash` bound to the
@@ -238,7 +249,7 @@ extension ProviderLoop {
                 )
             }
         } else {
-            signedSovereignPosture = nil
+            sovereignPostureProvider = nil
             sovereignPostureBinder = nil
         }
         let coordinatorConfig = CoordinatorClientConfig(
@@ -269,7 +280,7 @@ extension ProviderLoop {
             sovereignRequestVerifier: sovereignModeActive ? .sovereignPinned() : nil,
             sovereignMode: sovereignModeActive,
             sovereignNegotiation: sovereignNegotiation,
-            sovereignPosture: signedSovereignPosture,
+            sovereignPostureProvider: sovereignPostureProvider,
             sovereignPostureBinder: sovereignPostureBinder
         )
 

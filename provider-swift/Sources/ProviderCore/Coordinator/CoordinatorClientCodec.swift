@@ -100,7 +100,11 @@ public enum CoordinatorClientCodec {
             clusterMembership: memberMode ? config.clusterMembership?.resuming(clusterResume) : nil,
             busy: busy,
             gemmaPromptContract: GemmaPromptContract.advertisedVersion,
-            sovereignPosture: config.sovereignMode ? config.sovereignPosture : nil
+            sovereignPosture: config.sovereignMode ? (config.sovereignPostureProvider?() ?? config.sovereignPosture) : nil,
+            requestSigning: ProviderRequestSigning.from(
+                verifier: config.sovereignMode ? config.sovereignRequestVerifier : config.requestVerifier,
+                requireSignature: false
+            )
         ))
     }
 

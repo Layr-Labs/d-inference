@@ -217,6 +217,10 @@ public struct CoordinatorClientConfig: Sendable {
     /// Signed canonical sovereign posture envelope advertised in `register`
     /// when `sovereignMode == true`; nil for standard-tier providers.
     public let sovereignPosture: SignedSovereignPostureEnvelope?
+    /// Called on every WebSocket registration (initial connect AND reconnects)
+    /// to capture and re-sign a fresh Stage 1 `sovereign_posture` envelope so
+    /// `captured_at_unix_ms` never goes stale across long-lived reconnects.
+    public let sovereignPostureProvider: (@Sendable () -> SignedSovereignPostureEnvelope?)?
     /// Binds a fresh `SovereignPostureVector` to the coordinator's per-session
     /// challenge nonce (`register_ack.sovereign_challenge_nonce`), preferring
     /// Apple App Attest `generateAssertion` over `clientDataHash`.
@@ -251,6 +255,7 @@ public struct CoordinatorClientConfig: Sendable {
         sovereignMode: Bool = false,
         sovereignNegotiation: SovereignSessionNegotiation = SovereignSessionNegotiation(),
         sovereignPosture: SignedSovereignPostureEnvelope? = nil,
+        sovereignPostureProvider: (@Sendable () -> SignedSovereignPostureEnvelope?)? = nil,
         sovereignPostureBinder: (@Sendable (String) async -> SignedSovereignPostureEnvelope?)? = nil
     ) {
         self.url = url
@@ -279,6 +284,7 @@ public struct CoordinatorClientConfig: Sendable {
         self.sovereignMode = sovereignMode
         self.sovereignNegotiation = sovereignNegotiation
         self.sovereignPosture = sovereignPosture
+        self.sovereignPostureProvider = sovereignPostureProvider ?? { sovereignPosture }
         self.sovereignPostureBinder = sovereignPostureBinder
         self.requestVerifier = requestVerifier ?? .pinned()
         self.sovereignRequestVerifier = sovereignRequestVerifier ?? .sovereignPinned()

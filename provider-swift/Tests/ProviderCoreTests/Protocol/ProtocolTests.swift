@@ -474,6 +474,11 @@ private func fullyPopulatedRegister(attestation: RawJSON) throws -> ProviderMess
             appAttestKeyID: "app-attest-key-1",
             publicKey: nil,
             assertionB64: Data("assertion".utf8).base64EncodedString()
+        ),
+        requestSigning: ProviderRequestSigning(
+            keys: [ProviderRequestSigning.Pin(keyID: String(repeating: "A", count: 43), expiresAtMs: 1_900_000_000_000)],
+            requireSignature: true,
+            clockSkewMs: 15
         ))
 }
 

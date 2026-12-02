@@ -145,12 +145,36 @@ public struct CoordinatorRequestVerifier: Sendable {
     /// Checks `request`, already decoded to its raw sender key and ciphertext,
     /// for a provider whose sealing public key is `recipientPublicKey`. A
     /// verified request is recorded in `served` so it is served once.
+    ///
+    /// Supports BOTH canonical `darkbloom-platform` `signed_request` compact
+    /// Ed25519 JWS (`darkbloom-inference-request+jws`, RFC 7515 / RFC 9864) AND
+    /// legacy `coordinator_signature` v1 envelopes. When `signed_request` is
+    /// present it is verified fail-closed via `SovereignRequestJWS.verify(...)`
+    /// without falling back to `coordinator_signature`.
     public func check(
         _ request: CoordinatorMessage.InferenceRequest,
         senderPublicKey: Data, ciphertext: Data, recipientPublicKey: Data?,
         now: Date, served: inout CoordinatorServedRequests
     ) -> Refusal? {
         guard !keys.isEmpty else { return nil }
+        if let signedRequest = request.signedRequest, !signedRequest.isEmpty {
+            switch SovereignRequestJWS.verify(
+                signedRequest,
+                request: request,
+                pinnedKeys: Array(keys.values),
+                senderPublicKey: senderPublicKey,
+                ciphertext: ciphertext,
+                recipientPublicKey: recipientPublicKey,
+                freshness: freshness,
+                now: now,
+                served: &served
+            ) {
+            case .success:
+                return nil
+            case .failure(let refusal):
+                return refusal
+            }
+        }
         guard let signed = request.coordinatorSignature else { return requireSignature ? .unsigned : nil }
         guard signed.version == CoordinatorRequestSignature.currentVersion else { return .unsupportedVersion }
         guard let key = keys[signed.keyID] else { return .unknownKey }

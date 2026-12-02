@@ -269,6 +269,11 @@ public enum ProviderMessage: Sendable, Equatable {
         /// + `client_data_hash_hex` + hardware assertion/signature). Omitted for
         /// standard-tier providers; older coordinators ignore it.
         public var sovereignPosture: SignedSovereignPostureEnvelope?
+        /// Pinned coordinator request-signing Ed25519 key IDs (RFC 7638 JWK
+        /// thumbprints) so `darkbloom-platform` signs `inference_request` frames
+        /// with a `signed_request` JWS this build accepts. Omitted when no keys
+        /// are pinned.
+        public var requestSigning: ProviderRequestSigning?
 
         public init(
             hardware: HardwareInfo,
@@ -305,7 +310,8 @@ public enum ProviderMessage: Sendable, Equatable {
             clusterMembership: ClusterMembership? = nil,
             busy: ProviderBusy? = nil,
             gemmaPromptContract: Int? = nil,
-            sovereignPosture: SignedSovereignPostureEnvelope? = nil
+            sovereignPosture: SignedSovereignPostureEnvelope? = nil,
+            requestSigning: ProviderRequestSigning? = nil
         ) {
             self.gemmaPromptContract = gemmaPromptContract
             self.executionRole = executionRole
@@ -316,6 +322,7 @@ public enum ProviderMessage: Sendable, Equatable {
             self.autopilotInventory = autopilotInventory
             self.busy = busy
             self.sovereignPosture = sovereignPosture
+            self.requestSigning = requestSigning
             self.hardware = hardware
             self.models = models
             self.backend = backend
@@ -1012,6 +1019,7 @@ extension ProviderMessage: Codable {
         case modelAutopilot = "model_autopilot"
         case autopilotInventory = "autopilot_inventory"
         case sovereignPosture = "sovereign_posture"
+        case requestSigning = "request_signing"
         // Heartbeat
         case status
         case activeModel = "active_model"
@@ -1159,6 +1167,7 @@ extension ProviderMessage: Codable {
             }
             try Self.encodeBusy(r.busy, into: &container)
             try container.encodeIfPresent(r.sovereignPosture, forKey: .sovereignPosture)
+            try container.encodeIfPresent(r.requestSigning, forKey: .requestSigning)
 
         case .heartbeat(let h):
             try container.encode(TypeValue.heartbeat, forKey: .type)
@@ -1451,7 +1460,9 @@ extension ProviderMessage: Codable {
                 busy: try Self.decodeBusy(from: container),
                 gemmaPromptContract: try container.decodeIfPresent(Int.self, forKey: .gemmaPromptContract),
                 sovereignPosture: try container.decodeIfPresent(
-                    SignedSovereignPostureEnvelope.self, forKey: .sovereignPosture)
+                    SignedSovereignPostureEnvelope.self, forKey: .sovereignPosture),
+                requestSigning: try container.decodeIfPresent(
+                    ProviderRequestSigning.self, forKey: .requestSigning)
             ))
 
         case .heartbeat:
@@ -1764,9 +1775,13 @@ public enum CoordinatorMessage: Sendable, Equatable {
         /// template's text-parts render; nil (an older coordinator, or a
         /// coordinator that has not switched the model on) keeps version 1.
         public var gemmaPromptContract: Int?
-        /// The coordinator's signature over this request; nil from a
-        /// coordinator that does not sign (`CoordinatorRequestVerifier`).
+        /// The coordinator's legacy signature over this request; nil from a
+        /// coordinator that signs `signed_request` or does not sign.
         public var coordinatorSignature: CoordinatorRequestSignature?
+        /// Canonical `darkbloom-platform` compact Ed25519 JWS
+        /// (`darkbloom-inference-request+jws`, RFC 7515 / RFC 9864) covering
+        /// `SignedInferenceRequest`; nil from coordinators that do not sign.
+        public var signedRequest: String?
         /// A `cache_policy` on the plaintext frame. Coordinators never send
         /// one (the policy is sealed in `_darkbloom_cache`); when present it
         /// can only narrow the sealed policy (`RequestCachePolicy.narrowed`).
@@ -1791,12 +1806,14 @@ public enum CoordinatorMessage: Sendable, Equatable {
             promptWork: PromptWork? = nil,
             gemmaPromptContract: Int? = nil,
             coordinatorSignature: CoordinatorRequestSignature? = nil,
+            signedRequest: String? = nil,
             frameCachePolicy: RequestCachePolicy = .default,
             answerPrefill: Bool = false
         ) {
             self.answerPrefill = answerPrefill
             self.gemmaPromptContract = gemmaPromptContract
             self.coordinatorSignature = coordinatorSignature
+            self.signedRequest = signedRequest
             self.frameCachePolicy = frameCachePolicy
             self.requestId = requestId
             self.encryptedBody = encryptedBody
@@ -2035,6 +2052,7 @@ extension CoordinatorMessage: Codable {
         case toolSchemaMetadataProtocol = "tool_schema_metadata_protocol"
         case gemmaPromptContract = "gemma_prompt_contract"
         case coordinatorSignature = "coordinator_signature"
+        case signedRequest = "signed_request"
         case cachePolicy = "cache_policy"
         case answerPrefill = "answer_prefill"
         case nonce, timestamp
@@ -2098,6 +2116,7 @@ extension CoordinatorMessage: Codable {
             try container.encodeIfPresent(r.promptWork, forKey: .promptWork)
             try container.encodeIfPresent(r.gemmaPromptContract, forKey: .gemmaPromptContract)
             try container.encodeIfPresent(r.coordinatorSignature, forKey: .coordinatorSignature)
+            try container.encodeIfPresent(r.signedRequest, forKey: .signedRequest)
             if r.frameCachePolicy != .default {
                 try container.encode(r.frameCachePolicy.rawValue, forKey: .cachePolicy)
             }
@@ -2244,6 +2263,7 @@ extension CoordinatorMessage: Codable {
                 // served or refused like an unsigned one, never dropped unanswered.
                 coordinatorSignature: try? container.decodeIfPresent(
                     CoordinatorRequestSignature.self, forKey: .coordinatorSignature),
+                signedRequest: try? container.decodeIfPresent(String.self, forKey: .signedRequest),
                 // The policy belongs in the sealed body only. A plaintext key,
                 // which no signature covers, may only narrow the request: any
                 // value but "default", a malformed one included, is memory_only.

@@ -781,6 +781,24 @@ from status. `autopilot status` prints `Adopted (serving outside the selection)`
 models an operation adopted and `Held: <model> until <UTC> (<time> left)` for each
 placement hold (`provider-swift/Sources/darkbloom/Autopilot/AutopilotStatusCommand.swift`).
 
+When a start with saved Autopilot consent cannot validate every enrolled model,
+it refuses and names each enrolled model that did not verify with one reason:
+`not downloaded on this Mac`, `not offered by the network catalog now` (absent,
+inactive, or its build manifest answers 404 / 410), `not runnable on this Mac`,
+`an older build; download the current one`, `the downloaded build failed
+verification`, `could not be checked now; retry` (network, catalog or manifest
+service), or `being downloaded or updated by another process`. The recorded
+Autopilot inventory is left unchanged and no model is deselected; `darkbloom
+autopilot models` stays the explicit refresh. An unreadable catalog refuses as
+temporary ("could not be read now"), naming the failure's class only (for
+example `HTTP 503` or `coordinator unreachable`); on a first `--autopilot`
+start, with no recorded inventory yet, it says nothing was enrolled or changed
+instead. The message never includes an error's own
+text, a path or a URL; an enrolled entry that is not a printable model ID is
+counted, not shown, and at most twelve models are named
+(`AutopilotInventoryRefusal` in
+`provider-swift/Sources/darkbloom/Start/StartCommand+Autopilot.swift`).
+
 A replacement start, with or without Autopilot, completes the picker/preflight and saves the selected IDs
 under `backend.enabled_models` while holding the lifecycle lease, before it
 disables recovery or drains/stops the current provider. Failure of this initial

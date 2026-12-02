@@ -27,36 +27,30 @@ struct SovereignRequestGateTests {
             ephemeralPublicKey: sender.publicKeyBase64,
             ciphertext: ciphertext.base64EncodedString()
         )
+        let reservation = UUID().uuidString
         var request = CoordinatorMessage.InferenceRequest(
             requestId: id,
             encryptedBody: payload,
             cacheScope: cacheScope,
-            serviceReservationID: UUID().uuidString
+            serviceReservationID: reservation
         )
 
         if attachSignature {
-            let keyID = CoordinatorRequestSignature.keyID(of: coordinatorSigningKey.publicKey)
             let issuedAtMs = Int64(issuedAt.timeIntervalSince1970 * 1000)
-            let model = "qwen3.5-9b"
             let digest = CoordinatorRequestSignature.sealedBodyDigest(
                 senderPublicKey: sender.publicKeyBytes,
                 ciphertext: ciphertext
-            )
-            let statement = CoordinatorRequestSignature.statement(
-                keyID: keyID,
+            ).base64EncodedString()
+            let signedPayload = SignedInferenceRequest(
                 issuedAtMs: issuedAtMs,
-                model: model,
-                request: request,
-                recipientPublicKey: providerKeyPair.publicKeyBytes,
-                sealedBodyDigest: digest
+                requestId: id,
+                serviceReservationID: reservation,
+                model: "qwen3.5-9b",
+                recipientPublicKey: providerKeyPair.publicKeyBase64,
+                sealedBodySha256: digest,
+                cacheScope: cacheScope
             )
-            let sig = try coordinatorSigningKey.signature(for: statement)
-            request.coordinatorSignature = CoordinatorRequestSignature(
-                keyID: keyID,
-                issuedAtMs: issuedAtMs,
-                model: model,
-                signature: sig.base64EncodedString()
-            )
+            request.signedRequest = try SovereignRequestJWS.sign(signedPayload, using: coordinatorSigningKey)
         }
 
         return (request, sender.publicKeyBytes, ciphertext)

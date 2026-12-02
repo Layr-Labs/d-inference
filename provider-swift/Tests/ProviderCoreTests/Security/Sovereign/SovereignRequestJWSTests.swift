@@ -7,15 +7,18 @@ import Foundation
 import Testing
 @testable import ProviderCore
 
-@Suite("ZTEP v0 Canonical RFC 7515/9864 signed_request JWS & Reconnect Posture Refresh")
+@Suite("ZTEP v0 Canonical RFC 7515/9864 signed_request JWS, 38 Shared Vectors & Outer-Field Smuggling")
 struct SovereignRequestJWSTests {
     private func makeJWSRequest(
         id: String,
         plaintext: Data,
         providerKeyPair: NodeKeyPair,
         coordinatorSigningKey: Curve25519.Signing.PrivateKey,
+        firstContentBudgetMs: Int64? = nil,
+        promptWork: PromptWork? = nil,
         outerCacheScope: String? = nil,
         signedCacheScope: String? = nil,
+        outerAnswerPrefill: Bool = false,
         issuedAt: Date = Date(),
         mutatePayload: ((inout SignedInferenceRequest) -> Void)? = nil
     ) throws -> (request: CoordinatorMessage.InferenceRequest, senderPubKey: Data, ciphertext: Data, jws: String) {
@@ -41,6 +44,8 @@ struct SovereignRequestJWSTests {
             model: "qwen3.5-9b",
             recipientPublicKey: providerKeyPair.publicKeyBase64,
             sealedBodySha256: digest,
+            firstContentBudgetMs: firstContentBudgetMs,
+            promptWork: promptWork,
             cacheScope: signedCacheScope
         )
         mutatePayload?(&signedPayload)
@@ -49,204 +54,219 @@ struct SovereignRequestJWSTests {
         let request = CoordinatorMessage.InferenceRequest(
             requestId: id,
             encryptedBody: payloadBody,
+            firstContentBudgetMs: firstContentBudgetMs,
             cacheScope: outerCacheScope,
             serviceReservationID: reservation,
-            signedRequest: jws
+            promptWork: promptWork,
+            signedRequest: jws,
+            answerPrefill: outerAnswerPrefill
         )
         return (request, sender.publicKeyBytes, ciphertext, jws)
     }
 
-    @Test func rfc7638JWKThumbprintMatchesExact43CharBase64URLSpec() {
-        let rawKey = Data((0..<32).map { UInt8($0) })
-        let pub = try! Curve25519.Signing.PublicKey(rawRepresentation: rawKey)
+    // MARK: - RFC 8037 A.3 Golden Thumbprint (Non-Tautological)
+
+    @Test func rfc8037A3GoldenThumbprintMatchesRFC8032Test1Key() throws {
+        // RFC 8032 §7.1 TEST 1 public key -> RFC 8037 Appendix A.3 JWK thumbprint.
+        let rfc8032Pub = try #require(Data(base64Encoded: "11qYAYKxCrfVS/7TyWQHOg7hcvPapiMlrwIaaPcHURo="))
+        let pub = try Curve25519.Signing.PublicKey(rawRepresentation: rfc8032Pub)
         let kid = SovereignRequestJWS.keyID(of: pub)
         #expect(kid.count == 43)
-
-        // Independent recomputation per RFC 7638.
-        let x = rawKey.base64EncodedString()
-            .replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: "")
-        let canonicalJWK = #"{"crv":"Ed25519","kty":"OKP","x":"\#(x)"}"#
-        let expected = Data(SHA256.hash(data: Data(canonicalJWK.utf8)))
-            .base64EncodedString()
-            .replacingOccurrences(of: "+", with: "-")
-            .replacingOccurrences(of: "/", with: "_")
-            .replacingOccurrences(of: "=", with: "")
-        #expect(kid == expected)
+        #expect(kid == "kPrK_qmxVWaYVA9wwBF6Iuo3vVzz7TxHCTwXBygrS4k")
     }
 
-    @Test func validSignedRequestJWSVerifiesBeforeECDHAndBlocksReplay() throws {
-        let providerKeyPair = NodeKeyPair.generate()
-        let coordinatorKey = Curve25519.Signing.PrivateKey()
-        let verifier = CoordinatorRequestVerifier(keys: [coordinatorKey.publicKey], requireSignature: true)
-        let gate = try SovereignRequestGate(verifier: verifier, sealedCacheMetadataMode: .only)
+    // MARK: - All 38 Shared Cross-Repo Vectors (`Fixtures/request-signing-vectors.json`)
 
-        let expectedPlaintext = Data(#"{"model":"qwen3.5-9b","messages":[{"role":"user","content":"jws-secret"}]}"#.utf8)
-        let now = Date()
-        let built = try makeJWSRequest(
-            id: "jws-valid-01",
-            plaintext: expectedPlaintext,
-            providerKeyPair: providerKeyPair,
-            coordinatorSigningKey: coordinatorKey,
-            outerCacheScope: nil,
-            signedCacheScope: nil,
-            issuedAt: now
+    @Test func all38SharedRequestSigningVectorsMatchPlatformContract() throws {
+        let fixtureURL = try #require(
+            Bundle.module.url(forResource: "request-signing-vectors", withExtension: "json", subdirectory: "Fixtures"),
+            "missing Fixtures/request-signing-vectors.json"
         )
+        let raw = try Data(contentsOf: fixtureURL)
+        let doc = try #require(try JSONSerialization.jsonObject(with: raw) as? [String: Any])
+        let freshnessMs = try #require(doc["freshness_ms"] as? Int)
+        let keysMap = try #require(doc["keys"] as? [String: [String: Any]])
+        let verifierObj = try #require(doc["verifier"] as? [String: Any])
+        let verifyAtMs = try #require(verifierObj["verify_at_ms"] as? Int64 ?? (verifierObj["verify_at_ms"] as? Int).map(Int64.init))
+        let recipientB64 = try #require(verifierObj["recipient_public_key"] as? String)
+        let recipientPub = try #require(Data(base64Encoded: recipientB64))
+        let pinSpecs = try #require(verifierObj["pins"] as? [[String: Any]])
+        let frames = try #require(doc["frames"] as? [[String: Any]])
+        #expect(frames.count == 38)
 
-        var phases: [SovereignRequestGatePhase] = []
-        var ecdhCalls = 0
-        var served = CoordinatorServedRequests()
-
-        let decrypted = try gate.verifyAndDecrypt(
-            built.request,
-            senderPublicKey: built.senderPubKey,
-            ciphertext: built.ciphertext,
-            using: providerKeyPair,
-            now: now,
-            served: &served,
-            onPhase: { phases.append($0) },
-            ecdhDecrypt: { verified, kp in
-                ecdhCalls += 1
-                return try kp.decrypt(senderPublicKey: verified.senderPublicKey, ciphertext: verified.ciphertext)
-            }
-        )
-        #expect(decrypted == expectedPlaintext)
-        #expect(ecdhCalls == 1)
-        #expect(phases == [
-            .policyCheckStarted,
-            .jwsVerifyStarted,
-            .jwsVerifySucceeded,
-            .ecdhDecryptStarted,
-            .ecdhDecryptSucceeded,
-        ])
-
-        // Replaying the exact same JWS fails closed BEFORE touching ECDH.
-        #expect(throws: SovereignRequestGateError.signatureRefused(.alreadyServed)) {
-            try gate.verifyAndDecrypt(
-                built.request,
-                senderPublicKey: built.senderPubKey,
-                ciphertext: built.ciphertext,
-                using: providerKeyPair,
-                now: now,
-                served: &served,
-                ecdhDecrypt: { _, _ in
-                    ecdhCalls += 1
-                    Issue.record("ECDH must NEVER run on a replayed JWS")
-                    return Data()
-                }
-            )
+        // Check every named key's RFC 7638 thumbprint matches the shared fixture.
+        var namedKeys: [String: Curve25519.Signing.PublicKey] = [:]
+        for (name, spec) in keysMap {
+            let pubB64 = try #require(spec["public_key"] as? String)
+            let expectedKid = try #require(spec["kid"] as? String)
+            let pub = try Curve25519.Signing.PublicKey(rawRepresentation: try #require(Data(base64Encoded: pubB64)))
+            #expect(SovereignRequestJWS.keyID(of: pub) == expectedKid, "kid mismatch for \(name)")
+            namedKeys[name] = pub
         }
-        #expect(ecdhCalls == 1)
+
+        let pins: [(publicKey: Curve25519.Signing.PublicKey, expiresAtMs: Int64?)] = try pinSpecs.map { pin in
+            let keyName = try #require(pin["key"] as? String)
+            let exp = (pin["expires_at_ms"] as? Int64) ?? (pin["expires_at_ms"] as? Int).map(Int64.init)
+            return (try #require(namedKeys[keyName]), exp)
+        }
+        let verifier = CoordinatorRequestVerifier(
+            pins: pins,
+            requireSignature: true,
+            freshness: TimeInterval(freshnessMs) / 1000.0
+        )
+        let now = Date(timeIntervalSince1970: TimeInterval(verifyAtMs) / 1000.0)
+
+        for frameEntry in frames {
+            let name = try #require(frameEntry["name"] as? String)
+            let expectObj = try #require(frameEntry["expect"] as? [String: Any])
+            let expectedResult = try #require(expectObj["result"] as? String)
+            let frameObj = try #require(frameEntry["frame"])
+            let frameBytes = try JSONSerialization.data(withJSONObject: frameObj)
+            guard case .inferenceRequest(let request) = try ProviderProtocolCodec.decodeCoordinatorMessage(from: frameBytes),
+                  let enc = request.encryptedBody,
+                  let senderPub = Data(base64Encoded: enc.ephemeralPublicKey),
+                  let ciphertext = Data(base64Encoded: enc.ciphertext)
+            else {
+                Issue.record("Vector \(name): failed to decode CoordinatorMessage.inferenceRequest")
+                continue
+            }
+
+            var served = CoordinatorServedRequests()
+            // Run against SovereignRequestJWS (strict JWS verifier — matches require_signature=true & no v1 fallback).
+            let outcome: Result<SignedInferenceRequest, CoordinatorRequestVerifier.Refusal>
+            if let jws = request.signedRequest, !jws.isEmpty {
+                outcome = SovereignRequestJWS.verify(
+                    jws,
+                    request: request,
+                    pinnedKeys: Array(verifier.keys.values),
+                    keyExpiries: verifier.keyExpiries,
+                    senderPublicKey: senderPub,
+                    ciphertext: ciphertext,
+                    recipientPublicKey: recipientPub,
+                    freshness: verifier.freshness,
+                    now: now,
+                    served: &served
+                )
+            } else {
+                outcome = .failure(.unsigned)
+            }
+
+            if expectedResult == "serve" {
+                switch outcome {
+                case .success(let payload):
+                    let absent = (expectObj["absent"] as? [String]) ?? []
+                    if absent.contains("prompt_work") {
+                        #expect(payload.promptWork == nil, "Vector \(name): expected prompt_work absent")
+                    }
+                    if absent.contains("gemma_prompt_contract") {
+                        #expect(payload.gemmaPromptContract == nil, "Vector \(name): expected gemma_prompt_contract absent")
+                    }
+                    if absent.contains("cache_scope") {
+                        #expect(payload.cacheScope == nil, "Vector \(name): expected cache_scope absent")
+                    }
+                case .failure(let refusal):
+                    Issue.record("Vector \(name): expected serve, got refusal \(refusal.rawValue)")
+                }
+            } else {
+                switch outcome {
+                case .success:
+                    Issue.record("Vector \(name): expected refuse (\(expectObj["reason"] ?? "")), got serve")
+                case .failure(let refusal):
+                    if name == "expired_key" {
+                        #expect(refusal == .expiredKey)
+                    } else if name == "v1_signature_only" {
+                        #expect(refusal == .unsigned)
+                    } else if name == "stale_at_bound" || name == "future_at_bound" {
+                        #expect(refusal == .stale)
+                    }
+                }
+            }
+        }
     }
 
-    @Test func tamperedHeaderWrongAlgTypUnknownKidTamperedBodyStaleAndMismatchedScopeAllFailBeforeECDH() throws {
+    // MARK: - Strict JWS-Before-ECDH, v1 Refusal, Outer-Field Smuggling & Strict Base64URL
+
+    @Test func sovereignStrictModeRefusesV1SignatureOnlyAndBlocksOuterFieldSmuggling() throws {
         let providerKeyPair = NodeKeyPair.generate()
         let coordinatorKey = Curve25519.Signing.PrivateKey()
-        let rogueKey = Curve25519.Signing.PrivateKey()
         let verifier = CoordinatorRequestVerifier(keys: [coordinatorKey.publicKey], requireSignature: true)
         let gate = try SovereignRequestGate(verifier: verifier, sealedCacheMetadataMode: .only)
         let now = Date()
-        let body = Data(#"{"messages":[{"role":"user","content":"probe"}]}"#.utf8)
+        let body = Data(#"{"messages":[{"role":"user","content":"smuggle-test"}]}"#.utf8)
 
         var served = CoordinatorServedRequests()
         var ecdhCalls = 0
         let forbiddenECDH: (SovereignVerifiedRequest, NodeKeyPair) throws -> Data = { _, _ in
             ecdhCalls += 1
-            Issue.record("ECDH must NEVER run on invalid signed_request JWS")
+            Issue.record("ECDH must NEVER execute on refused frames")
             return Data()
         }
 
-        // 1. Unknown kid (signed with rogue key)
-        let unknownKid = try makeJWSRequest(
-            id: "jws-unknown-kid", plaintext: body, providerKeyPair: providerKeyPair,
-            coordinatorSigningKey: rogueKey, issuedAt: now)
-        #expect(throws: SovereignRequestGateError.signatureRefused(.unknownKey)) {
+        // 1. v1 `coordinator_signature` ONLY (no `signed_request`) MUST be refused in sovereign strict mode!
+        let sender = NodeKeyPair.generate()
+        let cipher = try sender.encrypt(recipientPublicKey: providerKeyPair.publicKeyBytes, plaintext: body)
+        var v1Only = CoordinatorMessage.InferenceRequest(
+            requestId: "v1-only-req",
+            encryptedBody: EncryptedPayload(ephemeralPublicKey: sender.publicKeyBase64, ciphertext: cipher.base64EncodedString()),
+            serviceReservationID: UUID().uuidString
+        )
+        let v1KeyID = CoordinatorRequestSignature.keyID(of: coordinatorKey.publicKey)
+        let v1Issued = Int64(now.timeIntervalSince1970 * 1000)
+        let v1Stmt = CoordinatorRequestSignature.statement(
+            keyID: v1KeyID, issuedAtMs: v1Issued, model: "qwen3.5-9b", request: v1Only,
+            recipientPublicKey: providerKeyPair.publicKeyBytes,
+            sealedBodyDigest: CoordinatorRequestSignature.sealedBodyDigest(senderPublicKey: sender.publicKeyBytes, ciphertext: cipher))
+        v1Only.coordinatorSignature = CoordinatorRequestSignature(
+            keyID: v1KeyID, issuedAtMs: v1Issued, model: "qwen3.5-9b",
+            signature: try coordinatorKey.signature(for: v1Stmt).base64EncodedString())
+        #expect(throws: SovereignRequestGateError.signatureRefused(.unsigned)) {
             try gate.verifyAndDecrypt(
-                unknownKid.request, senderPublicKey: unknownKid.senderPubKey, ciphertext: unknownKid.ciphertext,
+                v1Only, senderPublicKey: sender.publicKeyBytes, ciphertext: cipher,
                 using: providerKeyPair, now: now, served: &served, ecdhDecrypt: forbiddenECDH)
         }
 
-        // 2. Wrong alg ("EdDSA" instead of RFC 9864 "Ed25519") even when signed by the real key!
-        let base = try makeJWSRequest(
-            id: "jws-wrong-alg", plaintext: body, providerKeyPair: providerKeyPair,
-            coordinatorSigningKey: coordinatorKey, issuedAt: now)
-        let parts = base.jws.split(separator: ".")
-        let badAlgHeader = SovereignRequestJWS.base64URLNoPad(
-            Data(#"{"alg":"EdDSA","kid":"\#(SovereignRequestJWS.keyID(of: coordinatorKey.publicKey))","typ":"darkbloom-inference-request+jws"}"#.utf8))
-        let badAlgSigningInput = "\(badAlgHeader).\(parts[1])"
-        let badAlgSig = SovereignRequestJWS.base64URLNoPad(try coordinatorKey.signature(for: Data(badAlgSigningInput.utf8)))
-        var badAlgReq = base.request
-        badAlgReq.signedRequest = "\(badAlgSigningInput).\(badAlgSig)"
-        #expect(throws: SovereignRequestGateError.signatureRefused(.unknownKey)) {
-            try gate.verifyAndDecrypt(
-                badAlgReq, senderPublicKey: base.senderPubKey, ciphertext: base.ciphertext,
-                using: providerKeyPair, now: now, served: &served, ecdhDecrypt: forbiddenECDH)
-        }
-
-        // 3. Wrong typ
-        let badTypHeader = SovereignRequestJWS.base64URLNoPad(
-            Data(#"{"alg":"Ed25519","kid":"\#(SovereignRequestJWS.keyID(of: coordinatorKey.publicKey))","typ":"JWT"}"#.utf8))
-        let badTypInput = "\(badTypHeader).\(parts[1])"
-        let badTypSig = SovereignRequestJWS.base64URLNoPad(try coordinatorKey.signature(for: Data(badTypInput.utf8)))
-        var badTypReq = base.request
-        badTypReq.signedRequest = "\(badTypInput).\(badTypSig)"
-        #expect(throws: SovereignRequestGateError.signatureRefused(.unknownKey)) {
-            try gate.verifyAndDecrypt(
-                badTypReq, senderPublicKey: base.senderPubKey, ciphertext: base.ciphertext,
-                using: providerKeyPair, now: now, served: &served, ecdhDecrypt: forbiddenECDH)
-        }
-
-        // 4. Tampered sealed_body_sha256 (mutated ciphertext after signing)
-        let tamperedBody = try makeJWSRequest(
-            id: "jws-tampered-body", plaintext: body, providerKeyPair: providerKeyPair,
-            coordinatorSigningKey: coordinatorKey, issuedAt: now)
-        var mutatedCipher = tamperedBody.ciphertext
-        mutatedCipher[mutatedCipher.count - 1] ^= 0xFF
+        // 2. Outer `first_content_budget_ms` smuggled/mutated after signing MUST fail!
+        let budgetSigned = try makeJWSRequest(
+            id: "smuggle-budget", plaintext: body, providerKeyPair: providerKeyPair,
+            coordinatorSigningKey: coordinatorKey, firstContentBudgetMs: 1500, issuedAt: now)
+        var mutatedBudget = budgetSigned.request
+        mutatedBudget.firstContentBudgetMs = 999_999
         #expect(throws: SovereignRequestGateError.signatureRefused(.badSignature)) {
             try gate.verifyAndDecrypt(
-                tamperedBody.request, senderPublicKey: tamperedBody.senderPubKey, ciphertext: mutatedCipher,
+                mutatedBudget, senderPublicKey: budgetSigned.senderPubKey, ciphertext: budgetSigned.ciphertext,
                 using: providerKeyPair, now: now, served: &served, ecdhDecrypt: forbiddenECDH)
         }
 
-        // 5. Stale issued_at_ms (> 300s old)
-        let stale = try makeJWSRequest(
-            id: "jws-stale", plaintext: body, providerKeyPair: providerKeyPair,
-            coordinatorSigningKey: coordinatorKey, issuedAt: now.addingTimeInterval(-360))
-        #expect(throws: SovereignRequestGateError.signatureRefused(.stale)) {
-            try gate.verifyAndDecrypt(
-                stale.request, senderPublicKey: stale.senderPubKey, ciphertext: stale.ciphertext,
-                using: providerKeyPair, now: now, served: &served, ecdhDecrypt: forbiddenECDH)
-        }
-
-        // 6. Mismatched outer vs signed cache_scope (outer nil, signed non-empty)
-        let signedScopeMismatch = try makeJWSRequest(
-            id: "jws-signed-scope", plaintext: body, providerKeyPair: providerKeyPair,
-            coordinatorSigningKey: coordinatorKey, outerCacheScope: nil, signedCacheScope: "tenant-scope", issuedAt: now)
+        // 3. Outer `prompt_work` smuggled/mutated after signing MUST fail!
+        let pwA = PromptWork(
+            version: 1, source: "tokenizer", promptTokens: 100, upperBoundTokens: 120,
+            promptContractID: "c1", modelArtifactHash: "h1", calibrationID: "cal1")
+        let pwB = PromptWork(
+            version: 1, source: "tokenizer", promptTokens: 9999, upperBoundTokens: 10000,
+            promptContractID: "c1", modelArtifactHash: "h1", calibrationID: "cal1")
+        let pwSigned = try makeJWSRequest(
+            id: "smuggle-pw", plaintext: body, providerKeyPair: providerKeyPair,
+            coordinatorSigningKey: coordinatorKey, promptWork: pwA, issuedAt: now)
+        var mutatedPW = pwSigned.request
+        mutatedPW.promptWork = pwB
         #expect(throws: SovereignRequestGateError.signatureRefused(.badSignature)) {
             try gate.verifyAndDecrypt(
-                signedScopeMismatch.request, senderPublicKey: signedScopeMismatch.senderPubKey,
-                ciphertext: signedScopeMismatch.ciphertext, using: providerKeyPair, now: now,
-                served: &served, ecdhDecrypt: forbiddenECDH)
+                mutatedPW, senderPublicKey: pwSigned.senderPubKey, ciphertext: pwSigned.ciphertext,
+                using: providerKeyPair, now: now, served: &served, ecdhDecrypt: forbiddenECDH)
         }
 
-        // 7. Sovereign strict mode rejects non-empty cache_scope even when BOTH outer and signed match!
-        let nonEmptyScope = try makeJWSRequest(
-            id: "jws-both-scope", plaintext: body, providerKeyPair: providerKeyPair,
-            coordinatorSigningKey: coordinatorKey, outerCacheScope: "tenant-scope", signedCacheScope: "tenant-scope", issuedAt: now)
-        #expect(throws: SovereignRequestGateError.cleartextCacheScopeForbidden) {
-            try gate.verifyAndDecrypt(
-                nonEmptyScope.request, senderPublicKey: nonEmptyScope.senderPubKey,
-                ciphertext: nonEmptyScope.ciphertext, using: providerKeyPair, now: now,
-                served: &served, ecdhDecrypt: forbiddenECDH)
-        }
+        // 4. Strict canonical base64url rejects non-zero trailing bits (`AB` vs `AA` for 1 zero byte).
+        #expect(SovereignRequestJWS.decodeBase64URLNoPadStrict("AA") == Data([0x00]))
+        #expect(SovereignRequestJWS.decodeBase64URLNoPadStrict("AB") == nil)
 
         #expect(ecdhCalls == 0)
     }
 
-    /// Live `CoordinatorClient` strict-mode test verifying `darkbloom-platform`
-    /// `signed_request` JWS frames pass after `register_ack.sovereign_accepted=true`!
-    @Test func coordinatorClientAcceptsSignedRequestJWSInStrictSovereignMode() async throws {
+    /// Live `CoordinatorClient` test verifying:
+    /// 1. Valid `signed_request` JWS passes strict sovereign mode and yields
+    ///    verified JWS payload fields (with unbound outer `answer_prefill: true` cleared to `false`!).
+    /// 2. Clock skew is measured on `CoordinatorClient.lastVerifiedClockSkewMs`.
+    @Test func coordinatorClientDispatchesVerifiedJWSPayloadClearsUnboundAnswerPrefillAndTracksClockSkew() async throws {
         let providerKeyPair = NodeKeyPair.generate()
         let coordinatorKey = Curve25519.Signing.PrivateKey()
         let strictVerifier = CoordinatorRequestVerifier(keys: [coordinatorKey.publicKey], requireSignature: true)
@@ -274,49 +294,58 @@ struct SovereignRequestJWSTests {
         let (stream, continuation) = AsyncStream<CoordinatorEvent>.makeStream()
         await client.installEventContinuationForJWSTesting(continuation)
 
-        // Acknowledge sovereign strict wire mode.
         await client.handleIncomingFrame(
             try ProviderProtocolCodec.encodeCoordinatorMessage(
                 .registerAck(.init(sovereignAccepted: true, whisperLeakV1: false))),
             receivedAt: .now
         )
-        #expect(negotiation.sovereignWireAccepted)
 
-        // Valid `signed_request` JWS (no legacy `coordinator_signature`, empty `cache_scope`) passes!
+        let pw = PromptWork(
+            version: 1, source: "tokenizer", promptTokens: 512, upperBoundTokens: 520,
+            promptContractID: "c1", modelArtifactHash: "h1", calibrationID: "cal1")
         let validJWS = try makeJWSRequest(
-            id: "platform-jws-ok",
+            id: "platform-jws-verified-payload",
             plaintext: Data(#"{"messages":[{"role":"user","content":"hi"}]}"#.utf8),
             providerKeyPair: providerKeyPair,
             coordinatorSigningKey: coordinatorKey,
+            firstContentBudgetMs: 2500,
+            promptWork: pw,
             outerCacheScope: nil,
-            signedCacheScope: nil
+            signedCacheScope: nil,
+            outerAnswerPrefill: true // unbound outer flag MUST be cleared when JWS is verified!
         )
         await client.handleIncomingFrame(
             try ProviderProtocolCodec.encodeCoordinatorMessage(.inferenceRequest(validJWS.request)),
             receivedAt: .now
         )
+        let skew = await client.lastVerifiedClockSkewMs
+        #expect(skew != nil)
         continuation.finish()
 
-        var yielded: [String] = []
+        var observed: [(id: String, promptWork: PromptWork?, answerPrefill: Bool)] = []
         for await event in stream {
-            if case .inferenceRequest(let id, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _, _) = event {
-                yielded.append(id)
+            if case .inferenceRequest(let id, _, _, _, _, _, _, _, _, _, _, _, _, let eventPW, _, _, let answerPrefill) = event {
+                observed.append((id, eventPW, answerPrefill))
             }
         }
-        #expect(yielded == ["platform-jws-ok"])
+        #expect(observed.count == 1)
+        #expect(observed[0].id == "platform-jws-verified-payload")
+        #expect(observed[0].promptWork == pw)
+        #expect(observed[0].answerPrefill == false, "Unbound outer answer_prefill MUST be cleared on signed_request JWS")
     }
 
     /// P1-C hardening test: Stage 1 `register.sovereign_posture` is freshly
     /// re-captured & re-signed on each registration/reconnect, AND
-    /// `register.request_signing` advertises the pinned 43-char RFC 7638 `kid`.
-    @Test func stage1RegistrationRefreshesPostureTimestampOnReconnectAndAdvertisesRequestSigningKID() throws {
+    /// `register.request_signing` advertises the pinned 43-char RFC 7638 `kid`
+    /// + `require_signature: true` + `clock_skew_ms`.
+    @Test func stage1RegistrationRefreshesPostureTimestampOnReconnectAndAdvertisesRequestSigningWithSkew() throws {
         let coordinatorKey = Curve25519.Signing.PrivateKey()
         let verifier = CoordinatorRequestVerifier(keys: [coordinatorKey.publicKey], requireSignature: true)
         let signingKey = Curve25519.Signing.PrivateKey()
         let policy = SovereignServingModeTests.makePassingPolicy()
         let clock = SteppingClock(timestamps: [
             Date(timeIntervalSince1970: 1_800_000_000),
-            Date(timeIntervalSince1970: 1_800_001_200), // +20 min on reconnect
+            Date(timeIntervalSince1970: 1_800_001_200),
         ])
 
         let hardware = HardwareInfo(
@@ -344,18 +373,19 @@ struct SovereignRequestJWSTests {
             }
         )
 
-        guard case .register(let reg1) = CoordinatorClientCodec.registrationMessage(from: config),
-              case .register(let reg2) = CoordinatorClientCodec.registrationMessage(from: config)
+        guard case .register(let reg1) = CoordinatorClientCodec.registrationMessage(from: config, requestSigningClockSkewMs: 42),
+              case .register(let reg2) = CoordinatorClientCodec.registrationMessage(from: config, requestSigningClockSkewMs: -17)
         else {
             Issue.record("Expected register messages")
             return
         }
 
-        // Verify `register.request_signing` carries the exact 43-char RFC 7638 kid.
         let expectedKid = SovereignRequestJWS.keyID(of: coordinatorKey.publicKey)
         #expect(reg1.requestSigning?.keys.map(\.keyID) == [expectedKid])
+        #expect(reg1.requestSigning?.requireSignature == true)
+        #expect(reg1.requestSigning?.clockSkewMs == 42)
+        #expect(reg2.requestSigning?.clockSkewMs == -17)
 
-        // Verify Stage 1 posture timestamp advances on reconnect and both verify cleanly.
         let env1 = try #require(reg1.sovereignPosture)
         let env2 = try #require(reg2.sovereignPosture)
         #expect(env1.verifyEd25519(expectedPublicKey: signingKey.publicKey))

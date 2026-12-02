@@ -8,8 +8,10 @@ import Foundation
 // MARK: - register.request_signing
 
 /// `register.request_signing`: advertises this build's pinned coordinator
-/// request-signing Ed25519 keys (RFC 7638 JWK thumbprints) so `darkbloom-platform`
-/// signs `inference_request` frames with a `signed_request` JWS the provider accepts.
+/// request-signing Ed25519 keys (RFC 7638 JWK thumbprints), optional
+/// `require_signature`, and measured `clock_skew_ms` so `darkbloom-platform`
+/// signs `inference_request` frames with a `signed_request` JWS this build
+/// accepts and enforces `RequestSigningSkewStop`.
 /// Mirrors `ProviderRequestSigning` in `darkbloom-platform/coordinator/protocol/request_signing.go`.
 public struct ProviderRequestSigning: Codable, Sendable, Equatable {
     public struct Pin: Codable, Sendable, Equatable {
@@ -46,20 +48,28 @@ public struct ProviderRequestSigning: Codable, Sendable, Equatable {
     }
 
     /// Builds `register.request_signing` from a `CoordinatorRequestVerifier`'s
-    /// pinned Ed25519 keys, or returns `nil` when no keys are pinned so builds
-    /// without pins keep their registration frame unchanged.
+    /// non-expired pinned Ed25519 keys, or returns `nil` when none remain.
     public static func from(
         verifier: CoordinatorRequestVerifier,
-        requireSignature: Bool = false
+        requireSignature: Bool = false,
+        clockSkewMs: Int64? = nil,
+        now: Date = Date()
     ) -> ProviderRequestSigning? {
         guard !verifier.keys.isEmpty else { return nil }
+        let nowMs = Int64((now.timeIntervalSince1970 * 1000).rounded(.down))
         let pins = verifier.keys.values
-            .map { Pin(keyID: SovereignRequestJWS.keyID(of: $0)) }
+            .compactMap { key -> Pin? in
+                let kid = SovereignRequestJWS.keyID(of: key)
+                let expiry = verifier.keyExpiries[kid]
+                if let expiry, expiry <= nowMs { return nil }
+                return Pin(keyID: kid, expiresAtMs: expiry)
+            }
             .sorted { $0.keyID < $1.keyID }
+        guard !pins.isEmpty else { return nil }
         return ProviderRequestSigning(
             keys: Array(pins.prefix(8)),
             requireSignature: requireSignature ? true : nil,
-            clockSkewMs: nil
+            clockSkewMs: clockSkewMs
         )
     }
 }
@@ -68,7 +78,12 @@ public struct ProviderRequestSigning: Codable, Sendable, Equatable {
 
 /// Payload of `inference_request.signed_request` compact Ed25519 JWS.
 /// Matches `SignedInferenceRequest` in `darkbloom-platform/coordinator/protocol/request_signing.go`
-/// field for field.
+/// and all 38 shared `request-signing-vectors.json` vectors.
+///
+/// Lenient decoding for optional auxiliary fields (`prompt_work`, `cache_scope`,
+/// `gemma_prompt_contract`): empty `{}` / malformed `"x"` `prompt_work`, empty
+/// `""` `cache_scope`, and `0` / malformed `"two"` `gemma_prompt_contract` decode
+/// as `nil` (absent) rather than rejecting the whole payload.
 public struct SignedInferenceRequest: Codable, Sendable, Equatable {
     public var issuedAtMs: Int64
     public var requestId: String
@@ -111,15 +126,15 @@ public struct SignedInferenceRequest: Codable, Sendable, Equatable {
         self.model = model
         self.recipientPublicKey = recipientPublicKey
         self.sealedBodySha256 = sealedBodySha256
-        self.firstContentBudgetMs = firstContentBudgetMs
+        self.firstContentBudgetMs = firstContentBudgetMs.flatMap { $0 > 0 ? $0 : nil }
         self.promptWork = promptWork
         self.cacheReceiptNonce = cacheReceiptNonce
-        self.cacheScope = cacheScope
+        self.cacheScope = cacheScope.flatMap { $0.isEmpty ? nil : $0 }
         self.prefixCacheProtocol = prefixCacheProtocol
         self.cacheReceiptBoundaryMode = cacheReceiptBoundaryMode
         self.cacheRepeatedPrefixTokens = cacheRepeatedPrefixTokens
         self.toolSchemaMetadataProtocol = toolSchemaMetadataProtocol
-        self.gemmaPromptContract = gemmaPromptContract
+        self.gemmaPromptContract = gemmaPromptContract.flatMap { $0 == 0 ? nil : $0 }
     }
 
     enum CodingKeys: String, CodingKey {
@@ -139,6 +154,31 @@ public struct SignedInferenceRequest: Codable, Sendable, Equatable {
         case toolSchemaMetadataProtocol = "tool_schema_metadata_protocol"
         case gemmaPromptContract = "gemma_prompt_contract"
     }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        issuedAtMs = try c.decode(Int64.self, forKey: .issuedAtMs)
+        requestId = try c.decode(String.self, forKey: .requestId)
+        serviceReservationID = try c.decodeIfPresent(String.self, forKey: .serviceReservationID)
+        model = try c.decode(String.self, forKey: .model)
+        recipientPublicKey = try c.decode(String.self, forKey: .recipientPublicKey)
+        sealedBodySha256 = try c.decode(String.self, forKey: .sealedBodySha256)
+        firstContentBudgetMs = (try c.decodeIfPresent(Int64.self, forKey: .firstContentBudgetMs))
+            .flatMap { $0 > 0 ? $0 : nil }
+        // Lenient auxiliary decoding matching shared request-signing-vectors.json:
+        // empty/malformed prompt_work (`{}`/`"x"`), empty cache_scope (`""`), and
+        // zero/malformed gemma_prompt_contract (`0`/`"two"`) decode as absent (`nil`).
+        promptWork = (try? c.decodeIfPresent(PromptWork.self, forKey: .promptWork)).flatMap { $0 }
+        cacheReceiptNonce = try c.decodeIfPresent(String.self, forKey: .cacheReceiptNonce)
+        cacheScope = (try? c.decodeIfPresent(String.self, forKey: .cacheScope))?
+            .flatMap { $0.isEmpty ? nil : $0 }
+        prefixCacheProtocol = try c.decodeIfPresent(Int.self, forKey: .prefixCacheProtocol)
+        cacheReceiptBoundaryMode = try c.decodeIfPresent(String.self, forKey: .cacheReceiptBoundaryMode)
+        cacheRepeatedPrefixTokens = try c.decodeIfPresent(Int.self, forKey: .cacheRepeatedPrefixTokens)
+        toolSchemaMetadataProtocol = try c.decodeIfPresent(Int.self, forKey: .toolSchemaMetadataProtocol)
+        gemmaPromptContract = (try? c.decodeIfPresent(Int.self, forKey: .gemmaPromptContract))?
+            .flatMap { $0 == 0 ? nil : $0 }
+    }
 }
 
 // MARK: - RFC 7515 / RFC 9864 Ed25519 Compact JWS Verifier
@@ -146,22 +186,23 @@ public struct SignedInferenceRequest: Codable, Sendable, Equatable {
 /// Canonical `darkbloom-platform` request-signature JWS verifier
 /// (`typ: "darkbloom-inference-request+jws"`, `alg: "Ed25519"`, RFC 7638 `kid`).
 ///
-/// Verification runs STRICTLY BEFORE payload decoding and BEFORE any X25519
-/// private-key ECDH operation:
-/// 1. Split into 3 non-empty unpadded base64url segments (`header.payload.sig`).
-/// 2. Match `header` byte-for-byte against `base64url({"alg":"Ed25519","kid":"<kid>","typ":"darkbloom-inference-request+jws"})`
-///    for a pinned key `kid` (rejects polymorphic `EdDSA` and unknown/extra header keys).
-/// 3. Verify 64-byte Ed25519 signature (including RFC 8032 §5.1.7 canonical scalar `S < L`)
-///    over ASCII `"<header>.<payload>"`.
-/// 4. Decode `SignedInferenceRequest` JSON payload and verify freshness,
-///    `request_id`, `recipient_public_key`, `sealed_body_sha256`, outer-field
-///    consistency, and replay protection (`CoordinatorServedRequests`).
+/// Matches all 38 shared `request-signing-vectors.json` vectors byte for byte:
+/// 1. Strict 3-segment unpadded base64url compact JWS (`header.payload.sig`).
+/// 2. Byte-for-byte protected header match for a pinned RFC 7638 `kid`
+///    (rejects polymorphic `EdDSA`, `crit`, `jwk`, wrong `typ`, member reorder).
+/// 3. Key expiry check (`nowMs < expiresAtMs` when expiry is set).
+/// 4. Strict canonical base64url decoding (rejects non-zero trailing bits) +
+///    64-byte Ed25519 signature verification (canonical scalar `S < L`) over
+///    ASCII `"<header>.<payload>"` BEFORE decoding payload or running ECDH.
+/// 5. Decode `SignedInferenceRequest`, enforce strict freshness
+///    (`abs(nowMs - issuedAtMs) < freshnessMs`), verify bindings & outer-field
+///    consistency (`first_content_budget_ms`, `prompt_work`, `service_reservation_id`,
+///    cache fields, etc.), and enforce replay protection on `SHA256(header.payload)`.
 public enum SovereignRequestJWS: Sendable {
     public static let jwsType = "darkbloom-inference-request+jws"
     public static let algorithm = "Ed25519"
     public static let keyIDLength = 43
 
-    /// Protected header string byte-for-byte identical to Go `RequestSigningHeader(kid)`.
     public static func protectedHeader(kid: String) -> String {
         #"{"alg":"\#(algorithm)","kid":"\#(kid)","typ":"\#(jwsType)"}"#
     }
@@ -173,8 +214,6 @@ public enum SovereignRequestJWS: Sendable {
         return base64URLNoPad(Data(SHA256.hash(data: Data(jwk.utf8))))
     }
 
-    /// Signs a `SignedInferenceRequest` into a compact RFC 7515 / RFC 9864 JWS
-    /// string (used by tests and golden vector verification).
     public static func sign(
         _ payload: SignedInferenceRequest,
         using privateKey: Curve25519.Signing.PrivateKey
@@ -191,15 +230,11 @@ public enum SovereignRequestJWS: Sendable {
         return "\(signingInput).\(base64URLNoPad(signature))"
     }
 
-    /// Verifies `jws` against `pinnedKeys` and `request` outer fields, recording
-    /// `SHA256("<headerB64>.<payloadB64>")` in `served` for replay protection.
-    ///
-    /// Returns `nil` + decoded `SignedInferenceRequest` on success, or a
-    /// `CoordinatorRequestVerifier.Refusal` on any verification failure.
     public static func verify(
         _ jws: String,
         request: CoordinatorMessage.InferenceRequest,
         pinnedKeys: [Curve25519.Signing.PublicKey],
+        keyExpiries: [String: Int64] = [:],
         senderPublicKey: Data,
         ciphertext: Data,
         recipientPublicKey: Data?,
@@ -224,16 +259,24 @@ public enum SovereignRequestJWS: Sendable {
         let signatureSegment = segments[2]
 
         // 2. Byte-for-byte protected header match for a pinned RFC 7638 `kid`.
-        guard let matchedKey = pinnedKeys.first(where: { key in
-            let expectedHeader = base64URLNoPad(Data(protectedHeader(kid: keyID(of: key)).utf8))
-            return expectedHeader == headerSegment
-        }) else {
+        guard let matched = pinnedKeys.compactMap({ key -> (Curve25519.Signing.PublicKey, String)? in
+            let kid = keyID(of: key)
+            let expectedHeader = base64URLNoPad(Data(protectedHeader(kid: kid).utf8))
+            return expectedHeader == headerSegment ? (key, kid) : nil
+        }).first else {
             return .failure(.unknownKey)
         }
+        let (matchedKey, matchedKid) = matched
 
-        // 3. Verify 64-byte Ed25519 signature (canonical S < L) BEFORE decoding payload or ECDH.
+        // 3. Pin expiry check (`nowMs < expiresAtMs`).
+        let nowMs = Int64((now.timeIntervalSince1970 * 1000).rounded(.down))
+        if let expiryMs = keyExpiries[matchedKid], nowMs >= expiryMs {
+            return .failure(.expiredKey)
+        }
+
+        // 4. Verify 64-byte Ed25519 signature (strict canonical base64url + S < L) BEFORE decoding payload or ECDH.
         let signingInput = Data(jws.utf8.prefix(headerSegment.utf8.count + 1 + payloadSegment.utf8.count))
-        guard let signature = decodeBase64URLNoPad(signatureSegment),
+        guard let signature = decodeBase64URLNoPadStrict(signatureSegment),
               signature.count == 64,
               isCanonicalEd25519Scalar(signature.suffix(32)),
               matchedKey.isValidSignature(signature, for: signingInput)
@@ -241,34 +284,45 @@ public enum SovereignRequestJWS: Sendable {
             return .failure(.badSignature)
         }
 
-        // 4. Decode payload JSON and validate bindings + freshness + outer-field parity.
-        guard let payloadData = decodeBase64URLNoPad(payloadSegment),
+        // 5. Decode payload JSON (strict base64url + lenient auxiliary fields).
+        guard let payloadData = decodeBase64URLNoPadStrict(payloadSegment),
               let payload = try? JSONDecoder().decode(SignedInferenceRequest.self, from: payloadData)
         else {
             return .failure(.badSignature)
         }
 
-        let issuedAt = Date(timeIntervalSince1970: TimeInterval(payload.issuedAtMs) / 1000)
-        guard abs(issuedAt.timeIntervalSince(now)) <= freshness else {
+        // 6. Strict freshness inequality: strictly inside `freshnessMs` either way (`<`, not `<=`).
+        let freshnessMs = Int64((freshness * 1000).rounded())
+        guard nowMs - payload.issuedAtMs < freshnessMs,
+              payload.issuedAtMs - nowMs < freshnessMs
+        else {
             return .failure(.stale)
         }
 
-        guard payload.requestId == request.requestId else {
-            return .failure(.badSignature)
-        }
-        guard payload.recipientPublicKey == recipientPublicKey.base64EncodedString() else {
+        // 7. Required bindings: request_id, model, 32-byte recipient_public_key, 32-byte sealed_body_sha256.
+        guard !payload.requestId.isEmpty,
+              payload.requestId == request.requestId,
+              !payload.model.isEmpty,
+              let decodedRecipient = Data(base64Encoded: payload.recipientPublicKey),
+              decodedRecipient.count == 32,
+              decodedRecipient == recipientPublicKey,
+              let decodedBodyDigest = Data(base64Encoded: payload.sealedBodySha256),
+              decodedBodyDigest.count == 32
+        else {
             return .failure(.badSignature)
         }
         let expectedSealedDigest = CoordinatorRequestSignature.sealedBodyDigest(
             senderPublicKey: senderPublicKey,
             ciphertext: ciphertext
-        ).base64EncodedString()
-        guard payload.sealedBodySha256 == expectedSealedDigest else {
+        )
+        guard decodedBodyDigest == expectedSealedDigest else {
             return .failure(.badSignature)
         }
 
-        // Verify every outer field matches the signed payload (respecting Go omitempty).
+        // 8. Verify ALL acted-on outer fields match the verified payload (blocking outer-field smuggling).
         guard optionalStringMatches(payload.serviceReservationID, request.serviceReservationID),
+              optionalPositiveInt64Matches(payload.firstContentBudgetMs, request.firstContentBudgetMs),
+              payload.promptWork == request.promptWork,
               optionalStringMatches(payload.cacheScope, request.cacheScope),
               optionalStringMatches(payload.cacheReceiptNonce, request.cacheReceiptNonce),
               optionalStringMatches(payload.cacheReceiptBoundaryMode, request.cacheReceiptBoundaryMode),
@@ -280,7 +334,8 @@ public enum SovereignRequestJWS: Sendable {
             return .failure(.badSignature)
         }
 
-        // 5. Replay protection keyed by SHA256("<headerB64>.<payloadB64>").
+        // 9. Replay protection keyed by SHA256("<headerB64>.<payloadB64>").
+        let issuedAt = Date(timeIntervalSince1970: TimeInterval(payload.issuedAtMs) / 1000)
         let signingInputDigest = Data(SHA256.hash(data: signingInput))
         guard served.admit(signingInputDigest, until: issuedAt.addingTimeInterval(freshness), now: now) else {
             return .failure(.alreadyServed)
@@ -298,6 +353,12 @@ public enum SovereignRequestJWS: Sendable {
     private static func optionalZeroIntMatches(_ lhs: Int?, _ rhs: Int?) -> Bool {
         let a = (lhs ?? 0) == 0 ? 0 : (lhs ?? 0)
         let b = (rhs ?? 0) == 0 ? 0 : (rhs ?? 0)
+        return a == b
+    }
+
+    private static func optionalPositiveInt64Matches(_ lhs: Int64?, _ rhs: Int64?) -> Bool {
+        let a = (lhs ?? 0) > 0 ? lhs : nil
+        let b = (rhs ?? 0) > 0 ? rhs : nil
         return a == b
     }
 
@@ -339,7 +400,9 @@ public enum SovereignRequestJWS: Sendable {
         }
     }
 
-    private static func decodeBase64URLNoPad(_ segment: Substring) -> Data? {
+    /// Strict canonical unpadded base64url decoder: rejects non-zero trailing
+    /// padding bits (matching Go `base64.RawURLEncoding.Strict()`).
+    static func decodeBase64URLNoPadStrict(_ segment: Substring) -> Data? {
         var text = segment
             .replacingOccurrences(of: "-", with: "+")
             .replacingOccurrences(of: "_", with: "/")
@@ -349,6 +412,9 @@ public enum SovereignRequestJWS: Sendable {
         case 3: text += "="
         default: return nil
         }
-        return Data(base64Encoded: text)
+        guard let decoded = Data(base64Encoded: text) else { return nil }
+        // Re-encode check rejects any non-canonical non-zero trailing bits.
+        guard base64URLNoPad(decoded) == segment else { return nil }
+        return decoded
     }
 }

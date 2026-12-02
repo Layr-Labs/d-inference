@@ -22,7 +22,8 @@ public enum CoordinatorClientCodec {
         memberRegistrationNonce: String? = nil,
         clusterResume: ClusterMembership.Resume? = nil,
         appAttestResumeNonce: String? = nil,
-        busy: ProviderBusy? = nil
+        busy: ProviderBusy? = nil,
+        requestSigningClockSkewMs: Int64? = nil
     ) -> ProviderMessage {
         // A token that arrived after the config was built (APNs slow at startup)
         // overrides the config value so a reconnect re-registers WITH it.
@@ -103,7 +104,8 @@ public enum CoordinatorClientCodec {
             sovereignPosture: config.sovereignMode ? (config.sovereignPostureProvider?() ?? config.sovereignPosture) : nil,
             requestSigning: ProviderRequestSigning.from(
                 verifier: config.sovereignMode ? config.sovereignRequestVerifier : config.requestVerifier,
-                requireSignature: false
+                requireSignature: config.sovereignMode,
+                clockSkewMs: requestSigningClockSkewMs
             )
         ))
     }

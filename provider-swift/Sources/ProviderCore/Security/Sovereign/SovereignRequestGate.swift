@@ -49,18 +49,29 @@ public enum SovereignRequestGateError: Error, Equatable, Sendable, LocalizedErro
     public var errorDescription: String? { description }
 }
 
-/// Witness token proving a coordinator `InferenceRequest` passed Ed25519 JWS
-/// verification, freshness, replay protection, and `SealedCacheMetadata = "only"`
-/// enforcement BEFORE any `NodeKeyPair` X25519 private-key ECDH operation.
+/// Witness token proving a coordinator `InferenceRequest` passed canonical
+/// RFC 7515 / RFC 9864 Ed25519 `signed_request` JWS verification, freshness,
+/// replay protection, and `SealedCacheMetadata = "only"` enforcement BEFORE
+/// any `NodeKeyPair` X25519 private-key ECDH operation.
+///
+/// Carries the verified `SignedInferenceRequest` payload so downstream dispatch
+/// acts exclusively on verified payload fields rather than untrusted outer fields.
 public struct SovereignVerifiedRequest: Sendable {
     public let requestId: String
     public let senderPublicKey: Data
     public let ciphertext: Data
+    public let verifiedPayload: SignedInferenceRequest
 
-    fileprivate init(requestId: String, senderPublicKey: Data, ciphertext: Data) {
+    fileprivate init(
+        requestId: String,
+        senderPublicKey: Data,
+        ciphertext: Data,
+        verifiedPayload: SignedInferenceRequest
+    ) {
         self.requestId = requestId
         self.senderPublicKey = senderPublicKey
         self.ciphertext = ciphertext
+        self.verifiedPayload = verifiedPayload
     }
 }
 
@@ -120,55 +131,44 @@ public struct SovereignRequestGate: Sendable {
         }
 
         onPhase?(.jwsVerifyStarted)
-        // Ed25519 signature verification uses only public data; PSTATE.DIT is
-        // reserved for secret-key operations (X25519 ECDH / AES-GCM / secretbox).
-        //
-        // Supports canonical `darkbloom-platform` `signed_request` compact Ed25519
-        // JWS (`darkbloom-inference-request+jws`) first (failing closed on any
-        // error), falling back to legacy `coordinator_signature` only when
-        // `signed_request` is absent. In sovereign strict mode, also verifies that
-        // `SignedInferenceRequest.cache_scope` is absent/empty!
-        if let signedJWS = request.signedRequest, !signedJWS.isEmpty {
-            switch SovereignRequestJWS.verify(
-                signedJWS,
-                request: request,
-                pinnedKeys: Array(verifier.keys.values),
-                senderPublicKey: senderPublicKey,
-                ciphertext: ciphertext,
-                recipientPublicKey: recipientPublicKey,
-                freshness: verifier.freshness,
-                now: now,
-                served: &served
-            ) {
-            case .success(let payload):
-                if let signedScope = payload.cacheScope, !signedScope.isEmpty {
-                    onPhase?(.jwsVerifyRejected)
-                    throw SovereignRequestGateError.cleartextCacheScopeForbidden
-                }
-            case .failure(let refusal):
+        // Sovereign strict mode REQUIRES canonical RFC 7515 / RFC 9864 Ed25519
+        // `signed_request` JWS — NO fallback to legacy v1 `coordinator_signature`
+        // (matching `v1_signature_only` refusal in request-signing-vectors.json
+        // and ensuring `first_content_budget_ms` & `prompt_work` are signed).
+        guard let signedJWS = request.signedRequest, !signedJWS.isEmpty else {
+            onPhase?(.jwsVerifyRejected)
+            throw SovereignRequestGateError.signatureRefused(.unsigned)
+        }
+        let verifiedPayload: SignedInferenceRequest
+        switch SovereignRequestJWS.verify(
+            signedJWS,
+            request: request,
+            pinnedKeys: Array(verifier.keys.values),
+            keyExpiries: verifier.keyExpiries,
+            senderPublicKey: senderPublicKey,
+            ciphertext: ciphertext,
+            recipientPublicKey: recipientPublicKey,
+            freshness: verifier.freshness,
+            now: now,
+            served: &served
+        ) {
+        case .success(let payload):
+            if let signedScope = payload.cacheScope, !signedScope.isEmpty {
                 onPhase?(.jwsVerifyRejected)
-                throw SovereignRequestGateError.signatureRefused(refusal)
+                throw SovereignRequestGateError.cleartextCacheScopeForbidden
             }
-        } else {
-            let refusal = verifier.check(
-                request,
-                senderPublicKey: senderPublicKey,
-                ciphertext: ciphertext,
-                recipientPublicKey: recipientPublicKey,
-                now: now,
-                served: &served
-            )
-            if let refusal {
-                onPhase?(.jwsVerifyRejected)
-                throw SovereignRequestGateError.signatureRefused(refusal)
-            }
+            verifiedPayload = payload
+        case .failure(let refusal):
+            onPhase?(.jwsVerifyRejected)
+            throw SovereignRequestGateError.signatureRefused(refusal)
         }
         onPhase?(.jwsVerifySucceeded)
 
         return SovereignVerifiedRequest(
-            requestId: request.requestId,
+            requestId: verifiedPayload.requestId,
             senderPublicKey: senderPublicKey,
-            ciphertext: ciphertext
+            ciphertext: ciphertext,
+            verifiedPayload: verifiedPayload
         )
     }
 

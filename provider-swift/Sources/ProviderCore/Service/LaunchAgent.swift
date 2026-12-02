@@ -518,10 +518,10 @@ public enum LaunchAgent: Sendable {
     /// schema; `0`, `off`, `false` or `no` restores their refusals.
     /// `DARKBLOOM_INKLING_FORCED_TOOLS`: Inkling 2 frames forced tool calls in
     /// the sampler by default; an off word restores prompt-forced calls alone.
-    /// `DARKBLOOM_INKLING_THINKING_OFF_ANSWER_PREFILL`: this Mac's override of
-    /// the coordinator's `answer_prefill` hint for an Inkling 2 request that
-    /// turns thinking off with no tools in its prompt (an on word answers at
-    /// once, an off word never does; unset follows the hint).
+    /// `DARKBLOOM_INKLING_THINKING_OFF_ANSWER_PREFILL`: an Inkling 2 request
+    /// that turns thinking off with no tools in its prompt answers at once by
+    /// default; an off word turns that off on this Mac, whatever the
+    /// coordinator's `answer_prefill` hint says.
     /// `DARKBLOOM_INKLING_THOUGHT_BUDGET`: off unless set; a positive number of
     /// tokens is the most an Inkling 2 row may think before the provider ends
     /// the thought and the model answers (`InklingThoughtBudget`).

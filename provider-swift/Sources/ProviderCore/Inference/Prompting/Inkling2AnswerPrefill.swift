@@ -15,10 +15,11 @@ import MLXLMServer
 /// writes its answer from the first token, and the output lexer starts inside
 /// that message (`Inkling2OutputChannels`, `startsInAnswer`).
 ///
-/// Whether it does: the coordinator asks per request (the `answer_prefill`
-/// frame hint, `ChatTemplateControls.answerPrefillHint`), and this Mac's
-/// switch can override it either way. Unset, the hint decides, so a request
-/// without one (the local API, an older coordinator) is unchanged.
+/// Whether it does: on by default, for every eligible request (the local API
+/// and requests from a coordinator that never sends the hint included). This
+/// Mac's switch turns it off with an off word. The coordinator's per-request
+/// `answer_prefill` frame hint (`ChatTemplateControls.answerPrefillHint`)
+/// decides only under `followsHint`, which no switch word selects.
 ///
 /// The two tokens are where the next turn's history renders this reply
 /// (`<|message_model|><|content_text|>ANSWER<|end_message|>…`), so the prompt
@@ -33,11 +34,12 @@ enum Inkling2AnswerPrefill {
 
     /// This Mac's override of the coordinator's hint.
     enum Override: Sendable, Equatable {
-        /// Every eligible request answers at once, the local API included.
+        /// Every eligible request answers at once, the local API included
+        /// (the default).
         case on
         /// No request does, whatever the hint.
         case off
-        /// The hint decides (the default).
+        /// The hint decides (set only as a task-local override, e.g. in a test).
         case followsHint
     }
 
@@ -45,14 +47,14 @@ enum Inkling2AnswerPrefill {
     /// so a test can set it around one request.
     @TaskLocal static var localOverride: Override = override()
 
-    /// `1`, `true`, `yes` or `on` turn every eligible request on; `0`,
-    /// `false`, `no` or `off` turn them all off (trimmed, any letter case);
-    /// unset or anything else follows the coordinator's hint.
+    /// `0`, `false`, `no` or `off` turn every request off (trimmed, any
+    /// letter case); unset, an on word (`1`, `true`, `yes`, `on`) or anything
+    /// else leaves every eligible request on, the default.
     static func override(environment: [String: String] = ProcessInfo.processInfo.environment) -> Override {
         switch environment[environmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "1", "true", "yes", "on": .on
         case "0", "false", "no", "off": .off
-        default: .followsHint
+        default: .on
         }
     }
 

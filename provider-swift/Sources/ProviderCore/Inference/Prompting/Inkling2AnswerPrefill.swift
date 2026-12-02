@@ -53,6 +53,13 @@ enum Inkling2AnswerPrefill {
     /// (`forcedCallOverride`): its call quality is not yet measured.
     /// `environmentKey` off turns it off too.
     static let forcedCallEnvironmentKey = "DARKBLOOM_INKLING_THINKING_OFF_FORCED_CALL_PREFILL"
+    /// `DARKBLOOM_INKLING_DECLINED_REASONING_ANSWER_PREFILL`: OFF unless an on
+    /// word. On, a request that declined its reasoning (`reasoning.exclude`
+    /// true or `include_reasoning` false) is served as thinking off, so it
+    /// answers at once like one (`Inkling2PromptContract.withholdsReasoning`).
+    /// Off by default because the caller may have asked for the thought it
+    /// declined to see, and skipping it can change the answer.
+    static let declinedReasoningEnvironmentKey = "DARKBLOOM_INKLING_DECLINED_REASONING_ANSWER_PREFILL"
     /// The open answer message, as the model writes it after its own thought.
     static let markers = ["<|message_model|>", "<|content_text|>"]
     /// An empty thought message, closed: the model's next message is the call.
@@ -90,6 +97,21 @@ enum Inkling2AnswerPrefill {
     @TaskLocal static var localToolsOverride: Override = override(key: toolsEnvironmentKey)
     /// The forced-call switch (`forcedCallEnvironmentKey`) as this process read it.
     @TaskLocal static var localForcedCallOverride: Override = forcedCallOverride()
+    /// The declined-reasoning switch (`declinedReasoningEnvironmentKey`) as
+    /// this process read it.
+    @TaskLocal static var localDeclinedReasoning: Bool = declinedReasoningIsOn()
+
+    /// `1`, `true`, `yes` or `on` (trimmed, any letter case) turn the
+    /// declined-reasoning case on; unset or anything else leaves it off.
+    static func declinedReasoningIsOn(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        switch environment[declinedReasoningEnvironmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased() {
+        case "1", "true", "yes", "on": true
+        default: false
+        }
+    }
 
     /// The forced-call switch: `1`, `true`, `yes` or `on` (trimmed, any letter
     /// case) turn it on; unset or anything else leaves it off, the default.

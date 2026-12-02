@@ -43,17 +43,21 @@ struct Inkling2AnswerPrefillTests {
                  toolsLocal: toolsLocal, forcedLocal: forcedLocal) != nil
     }
 
-    /// Which kind of request answers at once, under the three switches.
+    /// Which kind of request answers at once, under the three switches and
+    /// the declined-reasoning switch (`declined`, off by default).
     static func kind(_ json: String, content: String = #""hi""#, modelType: String? = type,
                      logprobs: Bool = false, hint: Bool = true,
                      local: Inkling2AnswerPrefill.Override = .followsHint,
                      toolsLocal: Inkling2AnswerPrefill.Override = .followsHint,
-                     forcedLocal: Inkling2AnswerPrefill.Override = .followsHint) throws -> Inkling2AnswerPrefill.Kind? {
+                     forcedLocal: Inkling2AnswerPrefill.Override = .followsHint,
+                     declined: Bool = false) throws -> Inkling2AnswerPrefill.Kind? {
         let (decoded, controls, prepared) = try request(json, content: content)
-        return Inkling2AnswerPrefill.kind(decoded, controls: controls.askingAnswerPrefill(hint),
-                                          modelType: modelType, prepared: prepared, logprobs: logprobs,
-                                          localOverride: local, localToolsOverride: toolsLocal,
-                                          localForcedCallOverride: forcedLocal)
+        return Inkling2AnswerPrefill.$localDeclinedReasoning.withValue(declined) {
+            Inkling2AnswerPrefill.kind(decoded, controls: controls.askingAnswerPrefill(hint),
+                                       modelType: modelType, prepared: prepared, logprobs: logprobs,
+                                       localOverride: local, localToolsOverride: toolsLocal,
+                                       localForcedCallOverride: forcedLocal)
+        }
     }
 
     // MARK: - The switch
@@ -255,6 +259,55 @@ struct Inkling2AnswerPrefillTests {
         #expect(try Self.kind(off + tools + required, modelType: "gemma4") == nil)
         #expect(!Inkling2AnswerPrefill.Kind.forcedCall.startsInAnswer)
         #expect(Inkling2AnswerPrefill.Kind.noTools.startsInAnswer && Inkling2AnswerPrefill.Kind.autoTools.startsInAnswer)
+    }
+
+    // MARK: - Declined reasoning
+
+    @Test func theDeclinedReasoningSwitchIsOffUnlessSetOn() {
+        let key = Inkling2AnswerPrefill.declinedReasoningEnvironmentKey
+        #expect(key == "DARKBLOOM_INKLING_DECLINED_REASONING_ANSWER_PREFILL")
+        #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key))
+        #expect(LaunchAgent.passthroughEnvironment(from: [key: "1"])[key] == "1")
+        #expect(!Inkling2AnswerPrefill.declinedReasoningIsOn(environment: [:]))
+        for (raw, expected) in [("1", true), (" ON ", true), ("yes", true), ("true", true),
+                                ("0", false), ("off", false), ("2", false), ("", false)] {
+            #expect(Inkling2AnswerPrefill.declinedReasoningIsOn(environment: [key: raw]) == expected, "\(raw)")
+        }
+    }
+
+    /// `reasoning.exclude` true or `include_reasoning` false declines the
+    /// reasoning; anything else does not.
+    @Test func aBodyDeclinesReasoningOnlyByExcludeOrIncludeReasoningFalse() throws {
+        for (json, declines) in [
+            (#","reasoning":{"effort":"high","exclude":true}"#, true),
+            (#","include_reasoning":false"#, true),
+            (#","reasoning":{"enabled":true,"exclude":false}"#, false),
+            (#","include_reasoning":true"#, false),
+            (#","reasoning":{"effort":"high"}"#, false),
+        ] {
+            let (_, controls, _) = try Self.request(json)
+            #expect(controls.declinesReasoning == declines, "\(json)")
+            #expect(Inkling2PromptContract.declinesReasoning(controls: controls, modelType: Self.type) == declines,
+                    "\(json)")
+            #expect(!Inkling2PromptContract.declinesReasoning(controls: controls, modelType: "gemma4"), "\(json)")
+        }
+    }
+
+    /// With the switch on, a thinking-on request that declined its reasoning
+    /// is served as thinking off and answers at once, with or without tools;
+    /// off (the default), it is unchanged.
+    @Test func declinedReasoningAnswersAtOnceOnlyWithItsSwitch() throws {
+        let declinedOn = #","reasoning":{"enabled":true,"effort":"high","exclude":true}"#
+        let tools = #","tools":"# + Self.weather
+        #expect(try Self.kind(declinedOn) == nil)
+        #expect(try Self.kind(declinedOn, declined: true) == .noTools)
+        #expect(try Self.kind(#","include_reasoning":false"#, declined: true) == .noTools)
+        #expect(try Self.kind(declinedOn + tools, declined: true) == .autoTools)
+        #expect(try Self.kind(declinedOn + tools + #","tool_choice":"required""#, declined: true) == .forcedCall)
+        #expect(try Self.kind(declinedOn, local: .off, declined: true) == nil)
+        #expect(try Self.kind(declinedOn, logprobs: true, declined: true) == nil)
+        #expect(try Self.kind(declinedOn, modelType: "gemma4", declined: true) == nil)
+        #expect(try Self.kind(#","reasoning":{"enabled":true,"effort":"high"}"#, declined: true) == nil)
     }
 
     /// A forced call appends the empty, closed thought: three ids in the

@@ -1151,12 +1151,15 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
             let answeredAtOnce = startsInAnswer
             let answeredAtOnceWithTools = answeredAtOnce && answerPrefillKind == .autoTools
             let calledAtOnce = answerPrefill != nil && answerPrefillKind == .forcedCall
+            let reasoningDeclined = Inkling2PromptContract.declinesReasoning(
+                controls: templateControls, modelType: modelType)
             profile.update { f, now in
                 f.mark(.promptPrepEnd, offsetUs: now)
                 f.set(.promptTokens, promptTokenCount)
                 if answeredAtOnce { f.set(.answerPrefillApplied, true) }
                 if answeredAtOnceWithTools { f.set(.answerPrefillToolsApplied, true) }
                 if calledAtOnce { f.set(.answerPrefillForcedCallApplied, true) }
+                if reasoningDeclined { f.set(.reasoningDeclined, true) }
                 prepLine.merge(Self.promptPrepStamps(f)) { first, _ in first }
             }
         }

@@ -253,6 +253,11 @@ public struct InferenceProfile: Codable, Sendable, Equatable {
     /// empty, closed thought. `answerPrefillApplied` stays absent. Absent
     /// otherwise.
     public var answerPrefillForcedCallApplied: Bool?
+    /// The Inkling 2 request declined its reasoning (`reasoning.exclude` true
+    /// or `include_reasoning` false), whether or not it was then served as
+    /// thinking off (`Inkling2PromptContract.declinesReasoning`). Absent
+    /// otherwise.
+    public var reasoningDeclined: Bool?
     public var tokensAfterCancel: Int64?
     /// Tool calls the response returned, and how many of them break the
     /// request's declaration (an undeclared function or arguments its schema
@@ -328,6 +333,7 @@ public struct InferenceProfile: Codable, Sendable, Equatable {
         case answerPrefillApplied = "answer_prefill_applied"
         case answerPrefillToolsApplied = "answer_prefill_tools_applied"
         case answerPrefillForcedCallApplied = "answer_prefill_forced_call_applied"
+        case reasoningDeclined = "reasoning_declined"
         case tokensAfterCancel = "tokens_after_cancel"
         case toolCalls = "tool_calls"
         case toolCallsBreakingDeclaration = "tool_calls_breaking_declaration"

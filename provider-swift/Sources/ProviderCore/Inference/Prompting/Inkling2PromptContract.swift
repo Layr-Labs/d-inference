@@ -60,13 +60,28 @@ enum Inkling2PromptContract {
     /// `enable_thinking`, then an effort of `none`, `off` or `0`. The prompt
     /// then asks for effort 0, and whatever the model still thinks is counted
     /// as reasoning but never returned (`NativeToolStreamRouter`).
+    ///
+    /// With `Inkling2AnswerPrefill.declinedReasoningEnvironmentKey` on (off by
+    /// default), a caller that declined the reasoning (`declinesReasoning`) is
+    /// served the same way, whatever it asked for thinking: the thought it
+    /// would never see is withheld, and the request may answer at once.
     static func withholdsReasoning(
-        _ request: OpenAIChatCompletionRequest, controls: ChatTemplateControls, modelType: String?
+        _ request: OpenAIChatCompletionRequest, controls: ChatTemplateControls, modelType: String?,
+        declinedReasoning: Bool = Inkling2AnswerPrefill.localDeclinedReasoning
     ) -> Bool {
         guard applies(modelType: modelType) else { return false }
+        if declinedReasoning && controls.declinesReasoning { return true }
         if let enabled = request.reasoning?.enabled { return !enabled }
         if let enabled = controls.enableThinking { return !enabled }
         return (request.reasoning?.effort ?? controls.reasoningEffort).map(ReasoningEffort.switchesThinkingOff) ?? false
+    }
+
+    /// An Inkling 2 request whose caller declined the reasoning:
+    /// `reasoning.exclude` true or `include_reasoning` false
+    /// (`ChatTemplateControls.declinesReasoning`), whatever it asked for
+    /// thinking. The profile reports it (`reasoning_declined`).
+    static func declinesReasoning(controls: ChatTemplateControls, modelType: String?) -> Bool {
+        applies(modelType: modelType) && controls.declinesReasoning
     }
 
     /// Another role's turn is never the model's to write: generation stops

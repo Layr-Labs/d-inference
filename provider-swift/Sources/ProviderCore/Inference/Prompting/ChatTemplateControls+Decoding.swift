@@ -12,10 +12,12 @@ extension ChatTemplateControls: Decodable {
         case templateJSON = "_darkbloom_template_json"
         case reasoning
         case stream
+        case includeReasoning = "include_reasoning"
     }
 
     private enum ReasoningKeys: String, CodingKey {
         case maxTokens = "max_tokens"
+        case exclude
     }
 
     /// Decode each optional extension independently: malformed values are
@@ -46,6 +48,10 @@ extension ChatTemplateControls: Decodable {
         rawMiMoTools = MiMoV26ToolEvidence(from: decoder)
         rawGLM5Controls = GLM5NextPromptPolicy.RawControls.capture(from: decoder)
         rawFlintControls = FlintRequestPolicy.RawControls.capture(from: decoder)
+        // Only a JSON boolean declines: `reasoning.exclude: true` or
+        // `include_reasoning: false`.
+        declinesReasoning = (try? reasoning?.decode(Bool.self, forKey: .exclude)) == true
+            || (try? values.decode(Bool.self, forKey: .includeReasoning)) == false
         templateJSON.requested =
             (try? values.decode(String.self, forKey: .templateJSON)) == TemplateJSONOrder.transformers
         clientStreams = (try? values.decode(Bool.self, forKey: .stream)) == true

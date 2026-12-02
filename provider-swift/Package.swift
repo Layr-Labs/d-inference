@@ -191,6 +191,14 @@ let package = Package(
             publicHeadersPath: "include"
         ),
 
+        // ARM64 `PSTATE.DIT` (Data Independent Timing) shim for GoFetch DMP
+        // mitigation around sensitive cryptographic private-key operations.
+        .target(
+            name: "CSovereignHardware",
+            path: "Sources/CSovereignHardware",
+            publicHeadersPath: "include"
+        ),
+
         // ----------------------------------------------------------------
         // ProviderCore: shared library that holds protocol, hardware,
         // crypto, models, security, telemetry, coordinator client,
@@ -201,12 +209,14 @@ let package = Package(
         .target(
             name: "ProviderCore",
             dependencies: [
+                "CSovereignHardware",
                 "DarkbloomSigningIdentity",
                 "ProviderAppAttest",
                 "ProviderBuildEnvironment",
                 "ProviderCoreFoundation",
                 "ProviderMetallibControl",
                 "ProviderSandboxCheck",
+                .product(name: "DarkbloomProcessHardening", package: "darkbloom-process-hardening"),
                 .product(name: "DarkbloomClusterProtocol", package: "darkbloom-cluster"),
                 .product(name: "DarkbloomClusterProcess", package: "darkbloom-cluster"),
                 .product(name: "DarkbloomClusterSecurity", package: "darkbloom-cluster"),
@@ -374,6 +384,7 @@ let package = Package(
                 "boot-settings-collector-fixture",
                 "cluster-member-fixture-child",
                 "process-sandbox-check-fixture",
+                .product(name: "DarkbloomProcessHardening", package: "darkbloom-process-hardening"),
                 // Exercise the actual pure capability producer in image-policy tests.
                 // The normal provider target continues to exclude this runtime.
                 .product(name: "DarkbloomClusterRuntime", package: "darkbloom-cluster"),

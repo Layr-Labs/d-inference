@@ -408,7 +408,10 @@ extension ProviderLoop {
         let plannedCache = frameCache.applying(sealed: inbound.extensions.sealedPrefixCache)
         // Unlike the scope, the policy needs no matching nonce (it can only
         // narrow), and a plaintext frame hint narrows it further.
-        let cachePolicy = inbound.extensions.cachePolicy.narrowed(by: frameCachePolicy)
+        // In Sovereign Serving Mode, force `.memoryOnly` so SSD prefix cache is
+        // never read or written (`memory_only_prefix_cache: true`).
+        let baseCachePolicy = inbound.extensions.cachePolicy.narrowed(by: frameCachePolicy)
+        let cachePolicy: RequestCachePolicy = sovereignModeActive ? .memoryOnly : baseCachePolicy
         RequestCachePolicyCounters.shared.recordRequest(cachePolicy)
         profile.mark(.parsed)
 
@@ -949,16 +952,22 @@ extension ProviderLoop {
             }
             if rejectExpiredDeadline() { return }
             let responseSealer = ResponseFrameSealer(keyPair: kp, sharedKey: sharedKey)
+            let sovereignStreamActive = me.sovereignModeActive
+            // Multi-event Whisper Leak coalescing + 25 ms SSE comment heartbeats
+            // activate ONLY once the coordinator explicitly negotiates
+            // `whisper_leak_v1` in `register_ack`, preserving 100% single-event
+            // SSE compatibility with legacy coordinators and OpenRouter.
+            let whisperLeakActive = sovereignStreamActive && me.sovereignNegotiation.whisperLeakV1Accepted
+            let sealFailureLatch = SovereignSealFailureLatch()
 
-            /// Encrypts and emits an SSE frame string. Returns `false` if
-            /// encryption failed — callers must abort the inference task
-            /// immediately.  Uses the precomputed DH shared key so each
-            /// call is ~1-2 us (symmetric-only), not ~150 us.
-            let emitSSE: @Sendable (String) -> Bool = { sseData in
+            /// Encrypts and dispatches one wire-ready frame over the chunk fast path.
+            let sealAndSendFrame: @Sendable (Data) -> Bool = { frameBytes in
+                guard !sealFailureLatch.hasFailed else { return false }
                 let encryptedPayload: EncryptedPayload
                 do {
-                    encryptedPayload = try responseSealer.sealFrame(sseData.utf8)
+                    encryptedPayload = try responseSealer.sealFrame(frameBytes)
                 } catch {
+                    guard sealFailureLatch.markFailed() else { return false }
                     log.error("[\(requestId)] response-chunk encryption failed")
                     providerStats.incrementChunkEncryptionErrors()
                     finalizeProfile(0, 0, false, nil)
@@ -986,6 +995,31 @@ extension ProviderLoop {
                     encryptedData: encryptedPayload
                 ))
                 return true
+            }
+
+            let whisperLeakCoalescer: WhisperLeakTickCoalescer? = whisperLeakActive
+                ? WhisperLeakTickCoalescer(config: .sovereignDefault) { frame in
+                    _ = sealAndSendFrame(frame)
+                }
+                : nil
+            defer { whisperLeakCoalescer?.stop() }
+
+            /// Encrypts and emits an SSE frame string. Returns `false` if
+            /// encryption failed — callers must abort the inference task
+            /// immediately.  Uses the precomputed DH shared key so each
+            /// call is ~1-2 us (symmetric-only), not ~150 us.
+            let emitSSE: @Sendable (String) -> Bool = { sseData in
+                if sealFailureLatch.hasFailed { return false }
+                let raw = Data(sseData.utf8)
+                if let whisperLeakCoalescer {
+                    do {
+                        try whisperLeakCoalescer.enqueue(raw)
+                        return !sealFailureLatch.hasFailed
+                    } catch {
+                        return false
+                    }
+                }
+                return sealAndSendFrame(raw)
             }
 
             // Per-request v2 usage-detail signal (matched + saved prefix tokens):
@@ -1741,6 +1775,14 @@ extension ProviderLoop {
                     f.set(.toolCallsBreakingDeclaration, Int64(toolCalls.breakingDeclaration))
                 }
             }
+            // Drain and stop the sovereign Whisper Leak coalescer strictly BEFORE
+            // sealing usage and emitting `inference_complete` so no terminal
+            // frame can overtake a coalesced SSE chunk or misalign frame_count.
+            _ = try? whisperLeakCoalescer?.flush()
+            whisperLeakCoalescer?.stop()
+            // If an asynchronous coalescer tick failed sealing and already sent
+            // `inference_error`, abort without emitting a trailing `inference_complete`.
+            if sealFailureLatch.hasFailed { return }
             let encryptedUsage: EncryptedPayload?
             do {
                 encryptedUsage = try responseSealer.sealUsage(usageInfo)
@@ -1749,11 +1791,20 @@ extension ProviderLoop {
                 providerStats.incrementChunkEncryptionErrors()
                 encryptedUsage = nil
             }
+            // Cleartext usage stripping is gated on coordinator encrypted_usage
+            // settlement (darkbloom-platform#2299 / d-inference#2770) so billing
+            // is never broken on coordinators that still settle from `usage`.
+            let wireUsage = SovereignUsageSanitizer.wireCleartextUsage(
+                usageInfo,
+                sovereignTier: sovereignStreamActive,
+                encryptedUsagePresent: encryptedUsage != nil,
+                coordinatorSettlesFromEncryptedUsage: false
+            )
             finalizeProfile(framesEmitted, bytesEmitted, usageRecovered, seSignDuration)
             lookupReceiptFinalizer.sendTerminal(
                 .inferenceComplete(
                     requestId: requestId,
-                    usage: usageInfo,
+                    usage: wireUsage,
                     stopSequence: v2UsageSignal.matchedStopSequence,
                     seSignature: attestation.signature,
                     responseHash: attestation.hash,

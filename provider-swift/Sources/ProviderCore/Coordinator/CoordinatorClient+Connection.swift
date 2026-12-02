@@ -70,18 +70,28 @@ extension CoordinatorClient {
 
     /// Transport stack for one coordinator connection: TCP, TLS for a
     /// `wss`/`https` URL, and the WebSocket protocol on top.
-    static func connectionParameters(for url: URL) -> NWParameters {
+    static func connectionParameters(for url: URL, sovereignMode: Bool = false) -> NWParameters {
         // ws:// (integration tests) vs wss:// (production). The transport security
         // MUST match the URL scheme: pairing `.tcp` params with a wss URL makes the
         // WebSocket server-response validation fail.
         let scheme = url.scheme?.lowercased()
         let useTLS = (scheme == "wss" || scheme == "https")
-        // A debug build may pin a local test coordinator's certificate
-        // (`CoordinatorDebugCertificatePin`); release builds always use the
-        // system's trust evaluation.
-        let params = useTLS
-            ? (CoordinatorDebugCertificatePin.tlsOptions().map { NWParameters(tls: $0) } ?? NWParameters.tls)
-            : NWParameters.tcp
+        let params: NWParameters
+        if useTLS {
+            if sovereignMode {
+                // Synchronous handshake-level host + CA SPKI pinning (ZTEP v0):
+                // rejects local Root CA MITM before `.ready` and before any
+                // registration byte can be sent.
+                params = NWParameters(tls: CoordinatorServerPin.sovereignTLSOptions(for: url))
+            } else {
+                // A debug build may pin a local test coordinator's certificate
+                // (`CoordinatorDebugCertificatePin`); release builds always use the
+                // system's trust evaluation.
+                params = CoordinatorDebugCertificatePin.tlsOptions().map { NWParameters(tls: $0) } ?? NWParameters.tls
+            }
+        } else {
+            params = NWParameters.tcp
+        }
 
         // Disable Nagle's algorithm (TCP_NODELAY). Without this, the kernel
         // batches small WebSocket frames (~200 bytes each) and delays sending
@@ -129,7 +139,10 @@ extension CoordinatorClient {
         // AND the request path (e.g. /v1/providers/ws) from it. A `.hostPort`
         // endpoint drops the path, so the handshake would issue `GET / HTTP/1.1`
         // and the coordinator's WS route would reject it.
-        let connection = NWConnection(to: .url(url), using: Self.connectionParameters(for: url))
+        let connection = NWConnection(
+            to: .url(url),
+            using: Self.connectionParameters(for: url, sovereignMode: config.sovereignMode)
+        )
         self.nwConnection = connection
         self.appAttestResumeNonce = appAttestResumeResponder == nil ? nil
             : Data(Sodium().randomBytes.buf(length: 32)!).base64EncodedString()
@@ -152,6 +165,7 @@ extension CoordinatorClient {
             self.nwConnection = nil
             self.appAttestResumeNonce = nil
             self.appAttestResumeAnswered = false
+            self.config.sovereignNegotiation.reset()
             // Routing v2: this connection's capacity-seq session is over. A
             // reconnect re-registers and restarts seq at 1; the published
             // quote snapshot is dropped with it so quotes never answer from a
@@ -201,7 +215,14 @@ extension CoordinatorClient {
         }
 
         logger.info(.coordinatorTransportReady)
-        coordinatorConnectionReport = CoordinatorServerPin.observe(connection, url: url, logger: logger)
+        let sovereignFailClosedPin = config.sovereignMode
+        coordinatorConnectionReport = CoordinatorServerPin.observe(
+            connection,
+            url: url,
+            logger: logger,
+            failClosed: sovereignFailClosedPin,
+            onPinMismatch: sovereignFailClosedPin ? { _ in connection.cancel() } : nil
+        )
 
         // A member registration carries this connection's fresh negotiation
         // nonce; the coordinator's acceptance must echo it within the

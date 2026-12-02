@@ -66,6 +66,7 @@ struct Darkbloom: AsyncParsableCommand {
             Cluster.self,
             Waitlist.self,
             Desktop.self,
+            SovereignSelfTest.self,
         ]
     )
 

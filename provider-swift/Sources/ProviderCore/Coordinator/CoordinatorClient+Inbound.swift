@@ -186,39 +186,135 @@ extension CoordinatorClient {
                     serviceReservationID: request.serviceReservationID)
                 return
             }
-            if config.requestVerifier.checksRequests, let refusal = config.requestVerifier.check(
-                request, senderPublicKey: senderKeyBytes, ciphertext: cipherBytes,
-                recipientPublicKey: config.publicKey.flatMap { Data(base64Encoded: $0) },
-                now: Date(), served: &servedSignedRequests) {
-                logger.error("Rejecting inference request \(requestId): coordinator signature \(refusal.rawValue)")
-                // A second copy of a request already served gets no answer:
-                // an error or a release would end the copy being served.
-                if refusal != .alreadyServed {
+            let now = Date()
+            var verifiedJWSPayload: SignedInferenceRequest?
+            if config.sovereignMode && config.sovereignNegotiation.sovereignWireAccepted {
+                // ZTEP v0 fail-closed inbound gate (activated ONLY after the
+                // coordinator acknowledges `register_ack.sovereign_accepted=true`
+                // so legacy coordinators suffer zero regressions): require
+                // canonical Ed25519 `signed_request` JWS AND SealedCacheMetadata="only"
+                // strictly BEFORE yielding to ProviderLoop / NodeKeyPair X25519 ECDH.
+                do {
+                    guard let recipientKey = config.publicKey.flatMap({ Data(base64Encoded: $0) }) else {
+                        throw SovereignRequestGateError.missingRecipientPublicKey
+                    }
+                    let gate = try SovereignRequestGate(
+                        verifier: config.sovereignRequestVerifier,
+                        sealedCacheMetadataMode: .only
+                    )
+                    let verified = try gate.verifyBeforeECDH(
+                        request,
+                        senderPublicKey: senderKeyBytes,
+                        ciphertext: cipherBytes,
+                        recipientPublicKey: recipientKey,
+                        now: now,
+                        served: &servedSignedRequests
+                    )
+                    verifiedJWSPayload = verified.verifiedPayload
+                } catch let gateError as SovereignRequestGateError {
+                    logger.error("Rejecting sovereign inference request \(requestId): \(gateError.description)")
+                    if case .signatureRefused(.alreadyServed) = gateError {
+                        return
+                    }
                     refuseInferenceBeforeDispatch(requestId: requestId,
                         failure: InferenceFailure(code: .encryptionFailure, statusCode: 502),
                         profile: profile.wireObject(), serviceReservationID: request.serviceReservationID)
+                    return
+                } catch {
+                    logger.error("Rejecting sovereign inference request \(requestId): gate failure")
+                    refuseInferenceBeforeDispatch(requestId: requestId,
+                        failure: InferenceFailure(code: .encryptionFailure, statusCode: 502),
+                        profile: profile.wireObject(), serviceReservationID: request.serviceReservationID)
+                    return
                 }
-                return
+            } else if config.requestVerifier.checksRequests {
+                switch config.requestVerifier.checkReturningPayload(
+                    request, senderPublicKey: senderKeyBytes, ciphertext: cipherBytes,
+                    recipientPublicKey: config.publicKey.flatMap { Data(base64Encoded: $0) },
+                    now: now, served: &servedSignedRequests
+                ) {
+                case .success(let payload):
+                    verifiedJWSPayload = payload
+                case .failure(let refusal):
+                    logger.error("Rejecting inference request \(requestId): coordinator signature \(refusal.rawValue)")
+                    // A second copy of a request already served gets no answer:
+                    // an error or a release would end the copy being served.
+                    if refusal != .alreadyServed {
+                        refuseInferenceBeforeDispatch(requestId: requestId,
+                            failure: InferenceFailure(code: .encryptionFailure, statusCode: 502),
+                            profile: profile.wireObject(), serviceReservationID: request.serviceReservationID)
+                    }
+                    return
+                }
+            }
+
+            // Record measured clock skew (provider minus coordinator issued_at_ms)
+            // for `register.request_signing.clock_skew_ms` on next registration.
+            if let verifiedJWSPayload {
+                let nowMs = Int64((now.timeIntervalSince1970 * 1000).rounded(.down))
+                lastVerifiedClockSkewMs = nowMs - verifiedJWSPayload.issuedAtMs
+            }
+
+            // When a `signed_request` JWS was verified, act EXCLUSIVELY on the
+            // verified JWS payload fields (never untrusted outer fields) and
+            // clear unsigned outer `answer_prefill` to eliminate outer-field smuggling.
+            let effectiveFirstContentDeadline: FirstContentDeadline?
+            let effectiveCacheReceiptNonce: String?
+            let effectiveCacheScope: String?
+            let effectivePrefixCacheProtocol: Int?
+            let effectiveCacheReceiptBoundaryMode: String?
+            let effectiveCacheRepeatedPrefixTokens: Int?
+            let effectiveToolSchemaMetadataProtocol: Int?
+            let effectiveServiceReservationID: String?
+            let effectivePromptWork: PromptWork?
+            let effectiveGemmaPromptContract: Int?
+            let effectiveAnswerPrefill: Bool
+            if let verifiedJWSPayload {
+                effectiveFirstContentDeadline = verifiedJWSPayload.firstContentBudgetMs.map {
+                    FirstContentDeadline(relativeBudgetMilliseconds: $0, receivedAt: receivedAt)
+                }
+                effectiveCacheReceiptNonce = verifiedJWSPayload.cacheReceiptNonce
+                effectiveCacheScope = verifiedJWSPayload.cacheScope
+                effectivePrefixCacheProtocol = verifiedJWSPayload.prefixCacheProtocol
+                effectiveCacheReceiptBoundaryMode = verifiedJWSPayload.cacheReceiptBoundaryMode
+                effectiveCacheRepeatedPrefixTokens = verifiedJWSPayload.cacheRepeatedPrefixTokens
+                effectiveToolSchemaMetadataProtocol = verifiedJWSPayload.toolSchemaMetadataProtocol
+                effectiveServiceReservationID = verifiedJWSPayload.serviceReservationID
+                effectivePromptWork = verifiedJWSPayload.promptWork
+                effectiveGemmaPromptContract = verifiedJWSPayload.gemmaPromptContract
+                effectiveAnswerPrefill = false
+            } else {
+                effectiveFirstContentDeadline = firstContentDeadline
+                effectiveCacheReceiptNonce = request.cacheReceiptNonce
+                effectiveCacheScope = request.cacheScope
+                effectivePrefixCacheProtocol = request.prefixCacheProtocol
+                effectiveCacheReceiptBoundaryMode = request.cacheReceiptBoundaryMode
+                effectiveCacheRepeatedPrefixTokens = request.cacheRepeatedPrefixTokens
+                effectiveToolSchemaMetadataProtocol = request.toolSchemaMetadataProtocol
+                effectiveServiceReservationID = request.serviceReservationID
+                effectivePromptWork = request.promptWork
+                effectiveGemmaPromptContract = request.gemmaPromptContract
+                effectiveAnswerPrefill = request.answerPrefill
             }
 
             eventContinuation?.yield(.inferenceRequest(
-                requestId: requestId,
+                requestId: verifiedJWSPayload?.requestId ?? requestId,
                 ciphertext: cipherBytes,
                 senderPublicKey: senderKeyBytes,
-                cacheReceiptNonce: request.cacheReceiptNonce,
-                cacheScope: request.cacheScope,
-                prefixCacheProtocol: request.prefixCacheProtocol,
-                cacheReceiptBoundaryMode: request.cacheReceiptBoundaryMode,
-                cacheRepeatedPrefixTokens: request.cacheRepeatedPrefixTokens,
-                toolSchemaMetadataProtocol: request.toolSchemaMetadataProtocol,
-                firstContentDeadline: firstContentDeadline,
+                cacheReceiptNonce: effectiveCacheReceiptNonce,
+                cacheScope: effectiveCacheScope,
+                prefixCacheProtocol: effectivePrefixCacheProtocol,
+                cacheReceiptBoundaryMode: effectiveCacheReceiptBoundaryMode,
+                cacheRepeatedPrefixTokens: effectiveCacheRepeatedPrefixTokens,
+                toolSchemaMetadataProtocol: effectiveToolSchemaMetadataProtocol,
+                firstContentDeadline: effectiveFirstContentDeadline,
                 receivedAt: receivedAt,
                 profile: profile,
-                serviceReservationID: request.serviceReservationID,
-                promptWork: request.promptWork,
-                gemmaPromptContract: request.gemmaPromptContract,
+                serviceReservationID: effectiveServiceReservationID,
+                promptWork: effectivePromptWork,
+                gemmaPromptContract: effectiveGemmaPromptContract,
                 frameCachePolicy: request.frameCachePolicy,
-                answerPrefill: request.answerPrefill
+                answerPrefill: effectiveAnswerPrefill
             ))
 
         case .cancel(let cancel):
@@ -321,7 +417,38 @@ extension CoordinatorClient {
                 reason: ts.reason,
                 authorization: ts.authorization
             ))
+
+        case .registerAck(let ack):
+            guard config.sovereignMode else { return }
+            let whisperLeakAgreed = ack.whisperLeakV1
+                || (ack.coordinatorFeatures?.contains("whisper_leak_v1") == true)
+            config.sovereignNegotiation.apply(
+                sovereignAccepted: ack.sovereignAccepted,
+                whisperLeakV1: whisperLeakAgreed
+            )
+            // Fresh coordinator challenge nonce: bind posture with App Attest
+            // assertion (or SE fallback) over length-prefixed clientDataHash
+            // and reply on this exact connection so the posture is non-replayable.
+            if let challengeNonce = ack.sovereignChallengeNonce,
+               !challengeNonce.isEmpty,
+               let binder = config.sovereignPostureBinder,
+               let liveConn = connection ?? nwConnection
+            {
+                Task { [weak self] in
+                    guard let envelope = await binder(challengeNonce),
+                          let data = try? ProviderProtocolCodec.encodeProviderMessage(
+                              .sovereignPostureAttestation(envelope)),
+                          let json = String(data: data, encoding: .utf8)
+                    else { return }
+                    await self?.sendSovereignPostureAttestation(json, on: liveConn)
+                }
+            }
         }
+    }
+
+    internal func sendSovereignPostureAttestation(_ json: String, on connection: NWConnection) {
+        guard !shutdownRequested, nwConnection === connection else { return }
+        sendTextFrame(json, on: connection, identifier: "sovereign_posture_attestation")
     }
 
 }

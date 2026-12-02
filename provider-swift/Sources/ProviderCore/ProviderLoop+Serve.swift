@@ -200,6 +200,58 @@ extension ProviderLoop {
         // defaults, minus any model the startup self-test retired when the
         // operator opted into startup_selftest_fail_closed.
         let registrationModels = loopConfig.models.filter { advertisedModels[$0.id] != nil }
+        let sovereignPostureProvider: (@Sendable () -> SignedSovereignPostureEnvelope?)?
+        let sovereignPostureBinder: (@Sendable (String) async -> SignedSovereignPostureEnvelope?)?
+        if sovereignModeActive, let activation = loopConfig.sovereignActivation {
+            let basePolicy = activation.policy
+            let negotiation = sovereignNegotiation
+            let postureSigner = signer
+            // Re-capture and re-sign Stage 1 `register.sovereign_posture` on
+            // EVERY connection/reconnect so `captured_at_unix_ms` is always
+            // fresh (never failing Stage 1 freshness after long uptimes).
+            sovereignPostureProvider = {
+                guard let postureSigner else { return nil }
+                let freshHostPosture = SovereignPostureVector.from(
+                    policy: basePolicy,
+                    sovereignWireNegotiated: false,
+                    whisperLeakNegotiatedActive: false,
+                    capturedAt: Date()
+                )
+                return try? SignedSovereignPostureEnvelope.sign(
+                    freshHostPosture,
+                    coordinatorNonce: nil,
+                    using: postureSigner
+                )
+            }
+            sovereignPostureBinder = { challengeNonce in
+                let freshPosture = SovereignPostureVector.from(
+                    policy: basePolicy,
+                    sovereignWireNegotiated: negotiation.sovereignWireAccepted,
+                    whisperLeakNegotiatedActive: negotiation.whisperLeakV1Accepted,
+                    capturedAt: Date()
+                )
+                // Sign with the hardware Secure Enclave P-256 AttestationSigner
+                // over the length-prefixed `clientDataHash` bound to the
+                // coordinator's fresh per-connection `sovereign_challenge_nonce`.
+                //
+                // This key's public key (`attestationPublicKey`) is bound into
+                // the session's App Attest shadow assertion (CDHash + mac_acl
+                // rsec=1) by `AppAttestShadowClient`, so signing here keeps
+                // full hardware/CDHash anchorage without calling Apple's
+                // `DCAppAttestService` out of band (zero AppleOperationGate
+                // contention, zero App Attest monotonic `signCount` regression,
+                // and full worker-mode isolation).
+                guard let postureSigner else { return nil }
+                return try? SignedSovereignPostureEnvelope.sign(
+                    freshPosture,
+                    coordinatorNonce: challengeNonce,
+                    using: postureSigner
+                )
+            }
+        } else {
+            sovereignPostureProvider = nil
+            sovereignPostureBinder = nil
+        }
         let coordinatorConfig = CoordinatorClientConfig(
             url: loopConfig.coordinatorURL,
             hardware: loopConfig.hardware,
@@ -224,7 +276,12 @@ extension ProviderLoop {
             // the claim is derived from that control's own policy bytes.
             clusterMembership: try nativePairMemberControl?.installation.membership,
             pairServingGrantedModelIDs: loopConfig.pairServingGrantedModelIDs,
-            memberNegotiationWindow: clusterMemberNegotiationWindow
+            memberNegotiationWindow: clusterMemberNegotiationWindow,
+            sovereignRequestVerifier: sovereignModeActive ? .sovereignPinned() : nil,
+            sovereignMode: sovereignModeActive,
+            sovereignNegotiation: sovereignNegotiation,
+            sovereignPostureProvider: sovereignPostureProvider,
+            sovereignPostureBinder: sovereignPostureBinder
         )
 
         // A termination received during the APNs/startup awaits can already

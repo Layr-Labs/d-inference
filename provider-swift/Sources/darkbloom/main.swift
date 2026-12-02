@@ -44,6 +44,9 @@ if AppAttestQualificationCommand.requestsAppKitHost(rawArgs) {
 if rawArgs.first == AppAttestQualificationCommand.argument {
     await AppAttestQualificationCommand.runIfRequested(rawArgs)
 }
+if rawArgs.first == SovereignSelfTest.argument {
+    SovereignSelfTest.runIfRequested(rawArgs)
+}
 
 // Before parsing (including help/version/errors) and before the AppKit serve
 // branch, so no subcommand has to remember to print this notice. Keep stdout

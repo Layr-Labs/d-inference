@@ -22,7 +22,8 @@ public enum CoordinatorClientCodec {
         memberRegistrationNonce: String? = nil,
         clusterResume: ClusterMembership.Resume? = nil,
         appAttestResumeNonce: String? = nil,
-        busy: ProviderBusy? = nil
+        busy: ProviderBusy? = nil,
+        requestSigningClockSkewMs: Int64? = nil
     ) -> ProviderMessage {
         // A token that arrived after the config was built (APNs slow at startup)
         // overrides the config value so a reconnect re-registers WITH it.
@@ -99,7 +100,18 @@ public enum CoordinatorClientCodec {
             // A member away in its session's disconnect grace claims it here.
             clusterMembership: memberMode ? config.clusterMembership?.resuming(clusterResume) : nil,
             busy: busy,
-            gemmaPromptContract: GemmaPromptContract.advertisedVersion
+            gemmaPromptContract: GemmaPromptContract.advertisedVersion,
+            sovereignPosture: config.sovereignMode ? (config.sovereignPostureProvider?() ?? config.sovereignPosture) : nil,
+            // Advertise the build's pinned RFC 7638 `kid`s (so a sovereign-capable
+            // signing coordinator can confirm key overlap and send
+            // `register_ack{sovereign_accepted: true}`), but reflect ONLY the
+            // unconditional build pin's `requireSignature` (`false` prior to
+            // `register_ack`) so non-signing coordinators continue routing normally.
+            requestSigning: ProviderRequestSigning.from(
+                verifier: config.sovereignMode ? config.sovereignRequestVerifier : config.requestVerifier,
+                requireSignature: config.requestVerifier.requireSignature,
+                clockSkewMs: requestSigningClockSkewMs
+            )
         ))
     }
 

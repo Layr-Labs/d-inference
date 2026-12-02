@@ -29,6 +29,19 @@ enum CoordinatorServerPin {
         case certificateKey
     }
 
+    /// Thrown by `verifyFailClosed` in Sovereign Serving Mode whenever the
+    /// coordinator host or issuing CA SPKI pin does not match the build's pin.
+    struct PinMismatchError: Error, Sendable, Equatable, LocalizedError, CustomStringConvertible {
+        let host: String
+        let differences: [Difference]
+
+        var description: String {
+            "coordinator server pin mismatch for '\(host)': \(differences)"
+        }
+
+        var errorDescription: String? { description }
+    }
+
     /// What a connection's comparison found, as heartbeats report it
     /// (`coordinator_connection_check`).
     enum Report: String, Sendable, Equatable {
@@ -167,22 +180,96 @@ enum CoordinatorServerPin {
     /// One evaluation at a time, off the connection's path.
     private static let queue = DispatchQueue(label: "darkbloom.coordinator.server-pin", qos: .utility)
 
+    /// Fail-closed pin verification for ZTEP v0 Sovereign Serving Mode.
+    /// Throws `PinMismatchError` if either the host or issuing CA SPKI digest
+    /// differs from `pin` (blocking local Root CA MITM proxies).
+    static func verifyFailClosed(url: URL, presented: [Data], pin: Pin, at date: Date? = nil) throws {
+        let found = differences(url: url, presented: presented, pin: pin, at: date)
+        if !found.isEmpty {
+            throw PinMismatchError(host: normalizedHost(url), differences: found)
+        }
+    }
+
+    /// Synchronous pure trust verification helper used inside the TLS handshake
+    /// and unit tests: returns `(accepted: true, differences: [])` iff BOTH the
+    /// host AND an issuing CA SPKI in the system-evaluated chain match `pin`.
+    static func verifyTrustSync(
+        url: URL,
+        presented: [Data],
+        pin: Pin,
+        at date: Date? = nil
+    ) -> (accepted: Bool, differences: [Difference]) {
+        let found = differences(url: url, presented: presented, pin: pin, at: date)
+        return (found.isEmpty, found)
+    }
+
+    /// Synchronous handshake-level TLS options for Sovereign Serving Mode.
+    ///
+    /// Pins BOTH the coordinator host AND the issuing CA SPKI inside
+    /// `sec_protocol_options_set_verify_block` BEFORE the TLS handshake finishes
+    /// (`.ready`). On ANY mismatch — including a local Root CA added to the
+    /// System Keychain — the handshake fails closed and ZERO application bytes
+    /// (`register`, identity, attestation, public keys) ever leave the Mac.
+    static func sovereignTLSOptions(
+        for url: URL,
+        environment: BuildEnvironment = .current,
+        onPinMismatch: (@Sendable ([Difference]) -> Void)? = nil
+    ) -> NWProtocolTLS.Options {
+        let expected = pin(for: environment)
+        let host = normalizedHost(url)
+        let options = NWProtocolTLS.Options()
+        sec_protocol_options_set_verify_block(options.securityProtocolOptions, { _, secTrust, complete in
+            let trust = sec_trust_copy_ref(secTrust).takeRetainedValue()
+            var found: [Difference] = host == expected.host ? [] : [.host]
+            // Explicitly bind the SSL trust policy to `host` so CA-level pins
+            // (ISRG/Sectigo) strictly validate the expected coordinator hostname.
+            let policyStatus = SecTrustSetPolicies(trust, SecPolicyCreateSSL(true, host as CFString))
+            var systemAccepted = false
+            var chainDER: [Data] = []
+            if policyStatus == errSecSuccess,
+               SecTrustEvaluateWithError(trust, nil),
+               let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate]
+            {
+                systemAccepted = true
+                chainDER = chain.map { SecCertificateCopyData($0) as Data }
+            }
+            if !systemAccepted || !carriesPinnedKey(chainDER, pin: expected) {
+                found.append(.certificateKey)
+            }
+            if found.isEmpty {
+                complete(true)
+            } else {
+                onPinMismatch?(found)
+                complete(false)
+            }
+        }, queue)
+        return options
+    }
+
     /// Compares a ready `wss://` or `https://` coordinator connection with the
-    /// build's pin off the connection's path, and logs what differs. Returns
-    /// the connection's report, which records the result once the comparison
-    /// ends and stays empty for a connection without TLS (or when a debug
-    /// build skips the comparison).
+    /// build's pin off the connection's path, and logs what differs. When
+    /// `failClosed` is true (Sovereign Serving Mode), any pin mismatch invokes
+    /// `onPinMismatch` so the caller refuses/cancels the connection instead of
+    /// warn-only continuation. Non-sovereign connections keep `failClosed: false`.
     static func observe(_ connection: NWConnection, url: URL, logger: ProviderLogger,
-                        environment: BuildEnvironment = .current) -> ConnectionReport {
+                        environment: BuildEnvironment = .current,
+                        failClosed: Bool = false,
+                        onPinMismatch: (@Sendable ([Difference]) -> Void)? = nil) -> ConnectionReport {
         let report = ConnectionReport()
         #if DEBUG
         // A debug build pinned to a local test coordinator's own certificate.
-        if CoordinatorDebugCertificatePin.pinnedDigest(
+        if !failClosed, CoordinatorDebugCertificatePin.pinnedDigest(
             ProcessInfo.processInfo.environment[CoordinatorDebugCertificatePin.environmentKey]) != nil { return report }
         #endif
         // Only a `wss://` or `https://` connection runs TLS (`connectionParameters(for:)`).
         guard let metadata = connection.metadata(definition: NWProtocolTLS.definition) as? NWProtocolTLS.Metadata
-        else { return report }
+        else {
+            if failClosed {
+                report.record(.certificateDiffers)
+                onPinMismatch?([.certificateKey])
+            }
+            return report
+        }
         var presented: [Data] = []
         _ = sec_protocol_metadata_access_peer_certificate_chain(metadata.securityProtocolMetadata) { certificate in
             presented.append(SecCertificateCopyData(sec_certificate_copy_ref(certificate).takeRetainedValue()) as Data)
@@ -192,6 +279,9 @@ enum CoordinatorServerPin {
             let found = differences(url: url, presented: presented, pin: expected)
             report.record(Report(found))
             log(found, host: normalizedHost(url), logger: logger)
+            if failClosed && !found.isEmpty {
+                onPinMismatch?(found)
+            }
         }
         return report
     }

@@ -3,6 +3,7 @@
 // endpoint), startup auto-update, and scheduled windows.
 import Foundation
 import ArgumentParser
+import DarkbloomProcessHardening
 import ProviderAppAttest
 import ProviderCore
 #if canImport(Darwin)
@@ -217,6 +218,16 @@ extension Start {
         let serving = resolved ?? servingFromFlags
         warnBootSecurity(snapshot: bootSecuritySnapshot, coordinatorEnforced: true)
 
+        // Zero-setup ZTEP v0 Sovereign Serving Mode activation.
+        // Pre-Metal POSIX env scrub already ran in `main.swift` (`applyAtLaunch`)
+        // before `prepareServeRuntime`; activation here verifies the live Metal
+        // device, M3+ floor, boot security, and pinned coordinator host before
+        // any model load or `PanicHook.install()`.
+        let sovereignActivation = SovereignActivation.activateForServing(
+            bootSecurity: bootSecuritySnapshot,
+            coordinatorURL: coordinatorURL
+        )
+
         let launchManaged = LaunchAgent.isCurrentProcessJob()
         let usePinnedSelection = Self.usesPinnedModelSelection(configPath: snapshot.configPath, launchManaged: launchManaged)
         let selectedModels = advertisedModels(
@@ -283,10 +294,18 @@ extension Start {
             try await runStartupAutoUpdate(coordinatorURL: coordinatorURL)
         }
 
-        // Housekeeping has removed the legacy telemetry queue. Install the
-        // panic hook now; its only provider-owned output is a bounded local
-        // stderr marker.
-        PanicHook.install()
+        // In Sovereign Serving Mode, skip PanicHook.install() (which re-raises
+        // signals so Apple's CrashReporter writes .ips register dumps) and
+        // re-assert async-signal-safe SA_ONSTACK _exit(128 + sig) suppression.
+        // Non-sovereign serving keeps PanicHook.install() 100% unchanged.
+        if sovereignActivation.active {
+            _ = ProcessStartupHardening.reassertCrashSignalSuppression()
+        } else {
+            // Housekeeping has removed the legacy telemetry queue. Install the
+            // panic hook now; its only provider-owned output is a bounded local
+            // stderr marker.
+            PanicHook.install()
+        }
 
         // Arm crash recovery for the running daemon however it was launched
         // (manual start, login, or auto-update relaunch). Idempotent (skip when
@@ -336,6 +355,14 @@ extension Start {
 
         print("\(BuildEnvironment.current.cliName) \(ProviderCore.version)")
         print("Backend: mlx-swift")
+        if sovereignActivation.active {
+            print("Tier: \(sovereignActivation.tier) (ZTEP v0 active)")
+        } else {
+            print("Tier: \(sovereignActivation.tier) (sovereign tier inactive)")
+            for line in sovereignActivation.remediationLines {
+                print("  Sovereign: \(line)")
+            }
+        }
         print("Config: \(describeConfigPath(snapshot))")
         print("Coordinator: \(coordinatorURL)")
         if let schedule {
@@ -367,7 +394,8 @@ extension Start {
             localEndpoint: localEndpointConfig,
             configPath: snapshot.configPath,
             autopilotInventory: autopilotInventory,
-            autopilotPendingCandidates: autopilotPending
+            autopilotPendingCandidates: autopilotPending,
+            sovereignActivation: sovereignActivation
         )
 
         do {

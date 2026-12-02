@@ -47,6 +47,15 @@ public struct ProviderLoopConfig: Sendable {
     /// requirements, which a pair is not judged by, do not keep them out of
     /// the member's registration and pair approval. Ignored in every other role.
     public let pairServingGrantedModelIDs: Set<String>
+    /// ZTEP v0 Sovereign Serving Mode activation result evaluated at startup
+    /// (`SovereignActivation.activateForServing`); nil in legacy/test configs.
+    public let sovereignActivation: SovereignActivationResult?
+
+    /// True iff ZTEP v0 Sovereign Serving Mode passed all preflight + startup
+    /// hardening predicates and armed for this run.
+    public var sovereignModeActive: Bool {
+        sovereignActivation?.active == true
+    }
 
     public init(
         coordinatorURL: String,
@@ -65,7 +74,8 @@ public struct ProviderLoopConfig: Sendable {
         executionRole: ProviderExecutionRole = .solo,
         clusterMemberStopsOnDisconnect: Bool = true,
         clusterMemberAnswersUpdateDrain: Bool = false,
-        pairServingGrantedModelIDs: Set<String> = []
+        pairServingGrantedModelIDs: Set<String> = [],
+        sovereignActivation: SovereignActivationResult? = nil
     ) {
         self.coordinatorURL = coordinatorURL
         self.hardware = hardware
@@ -84,6 +94,7 @@ public struct ProviderLoopConfig: Sendable {
         self.clusterMemberStopsOnDisconnect = clusterMemberStopsOnDisconnect
         self.clusterMemberAnswersUpdateDrain = clusterMemberAnswersUpdateDrain
         self.pairServingGrantedModelIDs = pairServingGrantedModelIDs
+        self.sovereignActivation = sovereignActivation
     }
 
     /// The owner's idle time where me first applies to this provider (`LocalSettings.meFirstIdle`), else nil. A

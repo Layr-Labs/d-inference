@@ -93,10 +93,11 @@ public struct CoordinatorRequestSignature: Codable, Sendable, Equatable {
 /// also refuses a request that carries none. Keys and the requirement come
 /// from the build (`pinned(for:)`), never from the connection.
 public struct CoordinatorRequestVerifier: Sendable {
-    public enum Refusal: String, Sendable, Equatable {
+    public enum Refusal: String, Error, Sendable, Equatable {
         case unsigned
         case unsupportedVersion = "unsupported_version"
         case unknownKey = "unknown_key"
+        case expiredKey = "expired_key"
         case badSignature = "bad_signature"
         case stale
         /// The same signed request again: the first copy is the one served.
@@ -104,6 +105,8 @@ public struct CoordinatorRequestVerifier: Sendable {
     }
 
     public let keys: [String: Curve25519.Signing.PublicKey]
+    /// Optional per-key expiry (Unix ms) keyed by 43-char RFC 7638 JWK thumbprint `kid`.
+    public let keyExpiries: [String: Int64]
     public let requireSignature: Bool
     /// How far `issued_at_ms` may be from this Mac's clock, either way.
     public let freshness: TimeInterval
@@ -114,7 +117,26 @@ public struct CoordinatorRequestVerifier: Sendable {
                 freshness: TimeInterval = defaultFreshness) {
         self.keys = Dictionary(keys.map { (CoordinatorRequestSignature.keyID(of: $0), $0) },
                                uniquingKeysWith: { first, _ in first })
+        self.keyExpiries = [:]
         self.requireSignature = requireSignature && !keys.isEmpty
+        self.freshness = freshness
+    }
+
+    public init(
+        pins: [(publicKey: Curve25519.Signing.PublicKey, expiresAtMs: Int64?)],
+        requireSignature: Bool,
+        freshness: TimeInterval = defaultFreshness
+    ) {
+        self.keys = Dictionary(pins.map { (CoordinatorRequestSignature.keyID(of: $0.publicKey), $0.publicKey) },
+                               uniquingKeysWith: { first, _ in first })
+        var expiries: [String: Int64] = [:]
+        for pin in pins {
+            if let exp = pin.expiresAtMs, exp > 0 {
+                expiries[SovereignRequestJWS.keyID(of: pin.publicKey)] = exp
+            }
+        }
+        self.keyExpiries = expiries
+        self.requireSignature = requireSignature && !pins.isEmpty
         self.freshness = freshness
     }
 
@@ -132,31 +154,84 @@ public struct CoordinatorRequestVerifier: Sendable {
             requireSignature: pin.requireSignature)
     }
 
-    /// Checks `request`, already decoded to its raw sender key and ciphertext,
-    /// for a provider whose sealing public key is `recipientPublicKey`. A
-    /// verified request is recorded in `served` so it is served once.
-    public func check(
+    /// Sovereign Serving Mode (ZTEP v0) verifier: enforces `requireSignature = true`.
+    /// Note: if an environment has no pinned public keys (e.g. `.staging`),
+    /// `requireSignature` resolves to `false` and `SovereignRequestGate` fails closed.
+    public static func sovereignPinned(for environment: BuildEnvironment = .current) -> CoordinatorRequestVerifier {
+        let pin = CoordinatorRequestSigningKeys.sovereignPin(for: environment)
+        return CoordinatorRequestVerifier(
+            keys: pin.publicKeys.compactMap { Data(base64Encoded: $0).flatMap { try? Curve25519.Signing.PublicKey(rawRepresentation: $0) } },
+            requireSignature: pin.requireSignature)
+    }
+
+    /// Verifies `request` and returns `.success(signedPayload)` when verified
+    /// via canonical `signed_request` JWS (so callers act exclusively on the
+    /// verified JWS payload, never untrusted outer fields), `.success(nil)` for
+    /// legacy `coordinator_signature` or unrequired unsigned requests, or
+    /// `.failure(refusal)`.
+    public func checkReturningPayload(
         _ request: CoordinatorMessage.InferenceRequest,
         senderPublicKey: Data, ciphertext: Data, recipientPublicKey: Data?,
         now: Date, served: inout CoordinatorServedRequests
-    ) -> Refusal? {
-        guard !keys.isEmpty else { return nil }
-        guard let signed = request.coordinatorSignature else { return requireSignature ? .unsigned : nil }
-        guard signed.version == CoordinatorRequestSignature.currentVersion else { return .unsupportedVersion }
-        guard let key = keys[signed.keyID] else { return .unknownKey }
+    ) -> Result<SignedInferenceRequest?, Refusal> {
+        guard !keys.isEmpty else { return .success(nil) }
+        if let signedRequest = request.signedRequest, !signedRequest.isEmpty {
+            switch SovereignRequestJWS.verify(
+                signedRequest,
+                request: request,
+                pinnedKeys: Array(keys.values),
+                keyExpiries: keyExpiries,
+                senderPublicKey: senderPublicKey,
+                ciphertext: ciphertext,
+                recipientPublicKey: recipientPublicKey,
+                freshness: freshness,
+                now: now,
+                served: &served
+            ) {
+            case .success(let payload):
+                return .success(payload)
+            case .failure(let refusal):
+                return .failure(refusal)
+            }
+        }
+        guard let signed = request.coordinatorSignature else {
+            return requireSignature ? .failure(.unsigned) : .success(nil)
+        }
+        guard signed.version == CoordinatorRequestSignature.currentVersion else { return .failure(.unsupportedVersion) }
+        guard let key = keys[signed.keyID] else { return .failure(.unknownKey) }
         guard let signature = Data(base64Encoded: signed.signature), signature.count == 64,
-              let recipientPublicKey, recipientPublicKey.count == 32 else { return .badSignature }
+              let recipientPublicKey, recipientPublicKey.count == 32 else { return .failure(.badSignature) }
         let statement = CoordinatorRequestSignature.statement(
             keyID: signed.keyID, issuedAtMs: signed.issuedAtMs, model: signed.model, request: request,
             recipientPublicKey: recipientPublicKey,
             sealedBodyDigest: CoordinatorRequestSignature.sealedBodyDigest(
                 senderPublicKey: senderPublicKey, ciphertext: ciphertext))
-        guard key.isValidSignature(signature, for: statement) else { return .badSignature }
+        guard key.isValidSignature(signature, for: statement) else { return .failure(.badSignature) }
         let issuedAt = Date(timeIntervalSince1970: TimeInterval(signed.issuedAtMs) / 1000)
-        guard abs(issuedAt.timeIntervalSince(now)) <= freshness else { return .stale }
+        guard abs(issuedAt.timeIntervalSince(now)) <= freshness else { return .failure(.stale) }
         guard served.admit(Data(SHA256.hash(data: statement)), until: issuedAt.addingTimeInterval(freshness), now: now)
-        else { return .alreadyServed }
-        return nil
+        else { return .failure(.alreadyServed) }
+        return .success(nil)
+    }
+
+    public func check(
+        _ request: CoordinatorMessage.InferenceRequest,
+        senderPublicKey: Data, ciphertext: Data, recipientPublicKey: Data?,
+        now: Date, served: inout CoordinatorServedRequests
+    ) -> Refusal? {
+        switch checkReturningPayload(
+            request,
+            senderPublicKey: senderPublicKey,
+            ciphertext: ciphertext,
+            recipientPublicKey: recipientPublicKey,
+            now: now,
+            served: &served
+        ) {
+        case .success:
+            return nil
+        case .failure(let refusal):
+            return refusal
+        }
     }
 }
 

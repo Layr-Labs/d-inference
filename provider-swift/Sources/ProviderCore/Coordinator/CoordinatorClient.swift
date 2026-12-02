@@ -39,6 +39,10 @@ public actor CoordinatorClient {
     internal var drainAcknowledgements: [String: AsyncStream<Bool>.Continuation] = [:]
     /// Signed coordinator requests already served, across connections.
     internal var servedSignedRequests = CoordinatorServedRequests()
+    /// Measured wall-clock skew (provider minus coordinator `issued_at_ms`)
+    /// from the most recently verified `signed_request` JWS, reported on the
+    /// next registration (`register.request_signing.clock_skew_ms`).
+    internal var lastVerifiedClockSkewMs: Int64?
     /// The current connection's comparison with the build's coordinator pin,
     /// which heartbeats report (`CoordinatorServerPin.observe`).
     internal var coordinatorConnectionReport = CoordinatorServerPin.ConnectionReport()

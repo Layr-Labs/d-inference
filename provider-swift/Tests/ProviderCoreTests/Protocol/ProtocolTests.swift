@@ -465,7 +465,21 @@ private func fullyPopulatedRegister(attestation: RawJSON) throws -> ProviderMess
         clusterModels: [sampleModel()],
         clusterMembership: membership,
         busy: ProviderBusy(reason: .addon, sinceMs: 1_700_000_000_000, addon: "io.darkbloom.sandbox"),
-        gemmaPromptContract: 2)
+        gemmaPromptContract: 2,
+        sovereignPosture: SignedSovereignPostureEnvelope(
+            postureB64: Data("{\"schema_version\":1}".utf8).base64EncodedString(),
+            coordinatorNonce: "bm9uY2U=",
+            clientDataHashHex: String(repeating: "d", count: 64),
+            bindingMethod: .appAttestAssertion,
+            appAttestKeyID: "app-attest-key-1",
+            publicKey: nil,
+            assertionB64: Data("assertion".utf8).base64EncodedString()
+        ),
+        requestSigning: ProviderRequestSigning(
+            keys: [ProviderRequestSigning.Pin(keyID: String(repeating: "A", count: 43), expiresAtMs: 1_900_000_000_000)],
+            requireSignature: true,
+            clockSkewMs: 15
+        ))
 }
 
 /// The fields of `register` left empty (nil, empty, `false`, zero or the solo

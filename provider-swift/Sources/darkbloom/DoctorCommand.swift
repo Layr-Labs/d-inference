@@ -282,7 +282,8 @@ func buildDoctorChecks(
     contention: LocalContentionSnapshot = .live(),
     startupHardening: ProcessStartupHardening.Outcome? = ProcessStartupHardening.outcome,
     fanHelperVersion: () -> String? = Fan.runningHelperVersion,
-    servesDarkbloom: Bool = true
+    servesDarkbloom: Bool = true,
+    sovereignPreflight: (() -> SovereignActivationResult)? = nil
 ) -> [DoctorCheck] {
     var checks: [DoctorCheck] = []
     func servingStatus(_ verdict: BootSecurityVerdict) -> CheckStatus {
@@ -388,6 +389,29 @@ func buildDoctorChecks(
         detail: debuggerAttached ? "attached" : "not attached"
     ))
     checks.append(StartupHardeningGate.doctorCheck(startupHardening))
+
+    let resolvedSovereignPreflight = (sovereignPreflight ?? {
+        SovereignActivation.evaluatePreflight(
+            probes: .live(
+                bootSecurity: bootSecurity,
+                coordinatorURL: snapshot.config.coordinator.url
+            )
+        )
+    })()
+    if resolvedSovereignPreflight.active {
+        checks.append(.init(
+            name: "sovereign serving",
+            status: .pass,
+            detail: "\(resolvedSovereignPreflight.tier) ready (\(resolvedSovereignPreflight.postureVector.siliconGeneration), \(resolvedSovereignPreflight.postureVector.metalDeviceClass))"
+        ))
+    } else {
+        let guidance = resolvedSovereignPreflight.remediationLines.joined(separator: " ")
+        checks.append(.init(
+            name: "sovereign serving",
+            status: .info,
+            detail: "standard tier — \(guidance)"
+        ))
+    }
 
     if let binaryHash = selfBinaryHash() {
         checks.append(.init(

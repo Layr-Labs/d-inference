@@ -250,6 +250,10 @@ public actor ProviderLoop {
     internal let attestationBuilder: AttestationBuilder?
     internal let stats: AtomicProviderStats
     internal let usageHistory = ProviderUsageHistory()
+    internal let sovereignModeActive: Bool
+    /// Per-connection wire negotiation state (`sovereign_accepted`, `whisper_leak_v1`).
+    /// Shared with `CoordinatorClient` and reset on every reconnect.
+    internal let sovereignNegotiation = SovereignSessionNegotiation()
     internal let state: ProviderState
     internal let cancellationRegistry: InferenceCancellationRegistry
     internal let kvBudget: GlobalKVCacheBudget
@@ -1096,6 +1100,7 @@ public actor ProviderLoop {
         self.logger = ProviderLogger(subsystem: BuildEnvironment.current.serviceLogSubsystem, category: "loop",
             sink: logSinkForTesting)
         self.loopConfig = config
+        self.sovereignModeActive = config.sovereignModeActive
         self.regrowIdleUnloadEnabled = config.config.backend.regrowIdleUnload
         self.ordinaryServingModelIDs = Set(config.models.map(\.id))
         let enabledModels = config.config.backend.enabledModels

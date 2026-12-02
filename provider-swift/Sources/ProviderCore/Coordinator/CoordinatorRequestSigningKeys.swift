@@ -20,4 +20,11 @@ enum CoordinatorRequestSigningKeys {
         case .staging: Pin(publicKeys: [], requireSignature: false)
         }
     }
+
+    /// Sovereign Serving Mode (ZTEP v0) pin: always enforces `requireSignature = true`.
+    static func sovereignPin(for environment: BuildEnvironment) -> Pin {
+        var base = pin(for: environment)
+        base.requireSignature = true
+        return base
+    }
 }

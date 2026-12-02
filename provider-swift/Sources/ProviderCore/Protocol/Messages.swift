@@ -195,6 +195,7 @@ public enum ProviderMessage: Sendable, Equatable {
     case codeAttestationResponse(CodeAttestationResponse)
     case appAttestShadow(AppAttestShadowPayload)
     case appAttestResume(AppAttestResumeResponse)
+    case sovereignPostureAttestation(SignedSovereignPostureEnvelope)
     case loadModelStatus(LoadModelStatus)
     case modelAutopilotStatus(ModelAutopilotStatus)
     case prefetchModelStatus(PrefetchModelStatus)
@@ -264,6 +265,15 @@ public enum ProviderMessage: Sendable, Equatable {
         /// is excluded from routing before its first heartbeat. Omitted
         /// otherwise; older coordinators ignore it.
         public var busy: ProviderBusy?
+        /// ZTEP v0 Sovereign Serving Mode signed posture envelope (`posture_b64`
+        /// + `client_data_hash_hex` + hardware assertion/signature). Omitted for
+        /// standard-tier providers; older coordinators ignore it.
+        public var sovereignPosture: SignedSovereignPostureEnvelope?
+        /// Pinned coordinator request-signing Ed25519 key IDs (RFC 7638 JWK
+        /// thumbprints) so `darkbloom-platform` signs `inference_request` frames
+        /// with a `signed_request` JWS this build accepts. Omitted when no keys
+        /// are pinned.
+        public var requestSigning: ProviderRequestSigning?
 
         public init(
             hardware: HardwareInfo,
@@ -299,7 +309,9 @@ public enum ProviderMessage: Sendable, Equatable {
             clusterModels: [ModelInfo]? = nil,
             clusterMembership: ClusterMembership? = nil,
             busy: ProviderBusy? = nil,
-            gemmaPromptContract: Int? = nil
+            gemmaPromptContract: Int? = nil,
+            sovereignPosture: SignedSovereignPostureEnvelope? = nil,
+            requestSigning: ProviderRequestSigning? = nil
         ) {
             self.gemmaPromptContract = gemmaPromptContract
             self.executionRole = executionRole
@@ -309,6 +321,8 @@ public enum ProviderMessage: Sendable, Equatable {
             self.modelAutopilot = modelAutopilot
             self.autopilotInventory = autopilotInventory
             self.busy = busy
+            self.sovereignPosture = sovereignPosture
+            self.requestSigning = requestSigning
             self.hardware = hardware
             self.models = models
             self.backend = backend
@@ -955,6 +969,7 @@ extension ProviderMessage: Codable {
         case codeAttestationResponse = "code_attestation_response"
         case appAttestShadow = "app_attest_shadow"
         case appAttestResume = "app_attest_resume"
+        case sovereignPostureAttestation = "sovereign_posture_attestation"
         case loadModelStatus = "load_model_status"
         case modelAutopilotStatus = "model_autopilot_status"
         case prefetchModelStatus = "prefetch_model_status"
@@ -1003,6 +1018,8 @@ extension ProviderMessage: Codable {
         case gemmaPromptContract = "gemma_prompt_contract"
         case modelAutopilot = "model_autopilot"
         case autopilotInventory = "autopilot_inventory"
+        case sovereignPosture = "sovereign_posture"
+        case requestSigning = "request_signing"
         // Heartbeat
         case status
         case activeModel = "active_model"
@@ -1149,6 +1166,8 @@ extension ProviderMessage: Codable {
                 try container.encode(version, forKey: .gemmaPromptContract)
             }
             try Self.encodeBusy(r.busy, into: &container)
+            try container.encodeIfPresent(r.sovereignPosture, forKey: .sovereignPosture)
+            try container.encodeIfPresent(r.requestSigning, forKey: .requestSigning)
 
         case .heartbeat(let h):
             try container.encode(TypeValue.heartbeat, forKey: .type)
@@ -1266,6 +1285,10 @@ extension ProviderMessage: Codable {
         case .appAttestResume(let p):
             try container.encode(TypeValue.appAttestResume, forKey: .type)
             try container.encode(p, forKey: .payload)
+
+        case .sovereignPostureAttestation(let envelope):
+            try container.encode(TypeValue.sovereignPostureAttestation, forKey: .type)
+            try container.encode(envelope, forKey: .payload)
 
         case .codeAttestationResponse(let c):
             try container.encode(TypeValue.codeAttestationResponse, forKey: .type)
@@ -1435,7 +1458,11 @@ extension ProviderMessage: Codable {
                 clusterModels: try container.decodeIfPresent([ModelInfo].self, forKey: .clusterModels),
                 clusterMembership: try container.decodeIfPresent(ClusterMembership.self, forKey: .clusterMembership),
                 busy: try Self.decodeBusy(from: container),
-                gemmaPromptContract: try container.decodeIfPresent(Int.self, forKey: .gemmaPromptContract)
+                gemmaPromptContract: try container.decodeIfPresent(Int.self, forKey: .gemmaPromptContract),
+                sovereignPosture: try container.decodeIfPresent(
+                    SignedSovereignPostureEnvelope.self, forKey: .sovereignPosture),
+                requestSigning: try container.decodeIfPresent(
+                    ProviderRequestSigning.self, forKey: .requestSigning)
             ))
 
         case .heartbeat:
@@ -1553,6 +1580,11 @@ extension ProviderMessage: Codable {
 
         case .appAttestResume:
             self = .appAttestResume(try container.decode(AppAttestResumeResponse.self, forKey: .payload))
+
+        case .sovereignPostureAttestation:
+            self = .sovereignPostureAttestation(
+                try container.decode(SignedSovereignPostureEnvelope.self, forKey: .payload)
+            )
 
         case .codeAttestationResponse:
             self = .codeAttestationResponse(CodeAttestationResponse(
@@ -1709,6 +1741,7 @@ public enum CoordinatorMessage: Sendable, Equatable {
     case prefetchModel(PrefetchModel)
     case desiredModels(DesiredModels)
     case trustStatus(TrustStatus)
+    case registerAck(RegisterAck)
     case capacityProbe(CapacityProbe)
     /// Coordinator acknowledgment of a control-only member registration;
     /// proves protocol support and connection binding only, never attestation,
@@ -1742,9 +1775,13 @@ public enum CoordinatorMessage: Sendable, Equatable {
         /// template's text-parts render; nil (an older coordinator, or a
         /// coordinator that has not switched the model on) keeps version 1.
         public var gemmaPromptContract: Int?
-        /// The coordinator's signature over this request; nil from a
-        /// coordinator that does not sign (`CoordinatorRequestVerifier`).
+        /// The coordinator's legacy signature over this request; nil from a
+        /// coordinator that signs `signed_request` or does not sign.
         public var coordinatorSignature: CoordinatorRequestSignature?
+        /// Canonical `darkbloom-platform` compact Ed25519 JWS
+        /// (`darkbloom-inference-request+jws`, RFC 7515 / RFC 9864) covering
+        /// `SignedInferenceRequest`; nil from coordinators that do not sign.
+        public var signedRequest: String?
         /// A `cache_policy` on the plaintext frame. Coordinators never send
         /// one (the policy is sealed in `_darkbloom_cache`); when present it
         /// can only narrow the sealed policy (`RequestCachePolicy.narrowed`).
@@ -1769,12 +1806,14 @@ public enum CoordinatorMessage: Sendable, Equatable {
             promptWork: PromptWork? = nil,
             gemmaPromptContract: Int? = nil,
             coordinatorSignature: CoordinatorRequestSignature? = nil,
+            signedRequest: String? = nil,
             frameCachePolicy: RequestCachePolicy = .default,
             answerPrefill: Bool = false
         ) {
             self.answerPrefill = answerPrefill
             self.gemmaPromptContract = gemmaPromptContract
             self.coordinatorSignature = coordinatorSignature
+            self.signedRequest = signedRequest
             self.frameCachePolicy = frameCachePolicy
             self.requestId = requestId
             self.encryptedBody = encryptedBody
@@ -1948,6 +1987,29 @@ public enum CoordinatorMessage: Sendable, Equatable {
             self.coordinatorFeatures = coordinatorFeatures
         }
     }
+
+    /// Coordinator registration acknowledgement negotiating optional ZTEP v0
+    /// sovereign wire enforcement (`sovereign_accepted`), Whisper Leak streaming
+    /// (`whisper_leak_v1`), and a fresh nonce (`sovereign_challenge_nonce`) for
+    /// App-Attest-bound follow-up posture attestation.
+    public struct RegisterAck: Sendable, Equatable {
+        public var sovereignAccepted: Bool
+        public var whisperLeakV1: Bool
+        public var sovereignChallengeNonce: String?
+        public var coordinatorFeatures: [String]?
+
+        public init(
+            sovereignAccepted: Bool = false,
+            whisperLeakV1: Bool = false,
+            sovereignChallengeNonce: String? = nil,
+            coordinatorFeatures: [String]? = nil
+        ) {
+            self.sovereignAccepted = sovereignAccepted
+            self.whisperLeakV1 = whisperLeakV1
+            self.sovereignChallengeNonce = sovereignChallengeNonce
+            self.coordinatorFeatures = coordinatorFeatures
+        }
+    }
 }
 
 // MARK: - CoordinatorMessage Codable
@@ -1970,6 +2032,7 @@ extension CoordinatorMessage: Codable {
         case prefetchModel = "prefetch_model"
         case desiredModels = "desired_models"
         case trustStatus = "trust_status"
+        case registerAck = "register_ack"
         case capacityProbe = "capacity_probe"
         case clusterMemberAccepted = "cluster_member_accepted"
     }
@@ -1989,6 +2052,7 @@ extension CoordinatorMessage: Codable {
         case toolSchemaMetadataProtocol = "tool_schema_metadata_protocol"
         case gemmaPromptContract = "gemma_prompt_contract"
         case coordinatorSignature = "coordinator_signature"
+        case signedRequest = "signed_request"
         case cachePolicy = "cache_policy"
         case answerPrefill = "answer_prefill"
         case nonce, timestamp
@@ -2014,6 +2078,10 @@ extension CoordinatorMessage: Codable {
         case executionRole = "execution_role"
         case memberRegistrationNonce = "member_registration_nonce"
         case providerID = "provider_id"
+        // RegisterAck (ZTEP v0 Sovereign wire negotiation)
+        case sovereignAccepted = "sovereign_accepted"
+        case whisperLeakV1 = "whisper_leak_v1"
+        case sovereignChallengeNonce = "sovereign_challenge_nonce"
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -2048,6 +2116,7 @@ extension CoordinatorMessage: Codable {
             try container.encodeIfPresent(r.promptWork, forKey: .promptWork)
             try container.encodeIfPresent(r.gemmaPromptContract, forKey: .gemmaPromptContract)
             try container.encodeIfPresent(r.coordinatorSignature, forKey: .coordinatorSignature)
+            try container.encodeIfPresent(r.signedRequest, forKey: .signedRequest)
             if r.frameCachePolicy != .default {
                 try container.encode(r.frameCachePolicy.rawValue, forKey: .cachePolicy)
             }
@@ -2121,6 +2190,17 @@ extension CoordinatorMessage: Codable {
                 try container.encode(t.reason, forKey: .reason)
             }
 
+        case .registerAck(let ack):
+            try container.encode(TypeValue.registerAck, forKey: .type)
+            if ack.sovereignAccepted {
+                try container.encode(true, forKey: .sovereignAccepted)
+            }
+            if ack.whisperLeakV1 {
+                try container.encode(true, forKey: .whisperLeakV1)
+            }
+            try container.encodeIfPresent(ack.sovereignChallengeNonce, forKey: .sovereignChallengeNonce)
+            try container.encodeIfPresent(ack.coordinatorFeatures, forKey: .coordinatorFeatures)
+
         case .capacityProbe(let p):
             try container.encode(TypeValue.capacityProbe, forKey: .type)
             try container.encode(p.quoteId, forKey: .quoteId)
@@ -2183,6 +2263,7 @@ extension CoordinatorMessage: Codable {
                 // served or refused like an unsigned one, never dropped unanswered.
                 coordinatorSignature: try? container.decodeIfPresent(
                     CoordinatorRequestSignature.self, forKey: .coordinatorSignature),
+                signedRequest: try? container.decodeIfPresent(String.self, forKey: .signedRequest),
                 // The policy belongs in the sealed body only. A plaintext key,
                 // which no signature covers, may only narrow the request: any
                 // value but "default", a malformed one included, is memory_only.
@@ -2270,6 +2351,14 @@ extension CoordinatorMessage: Codable {
                 status: try container.decode(String.self, forKey: .status),
                 reason: try container.decodeIfPresent(String.self, forKey: .reason) ?? "",
                 authorization: try container.decodeIfPresent(ProviderAuthorizationStatus.self, forKey: .authorization),
+                coordinatorFeatures: try? container.decodeIfPresent([String].self, forKey: .coordinatorFeatures)
+            ))
+
+        case .registerAck:
+            self = .registerAck(RegisterAck(
+                sovereignAccepted: (try? container.decodeIfPresent(Bool.self, forKey: .sovereignAccepted)) ?? false,
+                whisperLeakV1: (try? container.decodeIfPresent(Bool.self, forKey: .whisperLeakV1)) ?? false,
+                sovereignChallengeNonce: try? container.decodeIfPresent(String.self, forKey: .sovereignChallengeNonce),
                 coordinatorFeatures: try? container.decodeIfPresent([String].self, forKey: .coordinatorFeatures)
             ))
 

@@ -705,6 +705,7 @@ public final class MockCoordinator: @unchecked Sendable {
             case .drainBarrier(let id): captured.drainBarriers.append(id)
             case .appAttestShadow(let p): captured.appAttestShadow.append(p)
             case .appAttestResume(let p): captured.appAttestResume.append(p)
+            case .sovereignPostureAttestation: break
             case .register(let r):
                 captured.registers.append(r)
                 captured.registerFrames.append(data)

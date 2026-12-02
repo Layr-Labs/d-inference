@@ -77,7 +77,9 @@ public struct NodeKeyPair: Sendable {
         guard rawSecret.count == 32 else {
             throw CryptoError.keyFileCorrupted(path: "<raw>", got: rawSecret.count)
         }
-        let privKey = try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: rawSecret)
+        let privKey = try withDataIndependentTiming {
+            try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: rawSecret)
+        }
         self.secretKeyBytes = rawSecret
         self.publicKeyData = Data(privKey.publicKey.rawRepresentation)
     }
@@ -120,11 +122,13 @@ public struct NodeKeyPair: Sendable {
         // swift-sodium's open(nonceAndAuthenticatedCipherText:...) expects
         // the combined format: nonce (24) || tag (16) || encrypted_data,
         // which is exactly the wire format we receive.
-        guard let plaintext = withZeroedCopy(of: secretKeyBytes, { secretKey in
-            sodium.box.open(
-                nonceAndAuthenticatedCipherText: Bytes(ciphertext),
-                senderPublicKey: Bytes(senderPublicKey),
-                recipientSecretKey: secretKey)
+        guard let plaintext = withDataIndependentTiming({
+            withZeroedCopy(of: secretKeyBytes, { secretKey in
+                sodium.box.open(
+                    nonceAndAuthenticatedCipherText: Bytes(ciphertext),
+                    senderPublicKey: Bytes(senderPublicKey),
+                    recipientSecretKey: secretKey)
+            })
         }) else {
             throw CryptoError.decryptionFailed
         }
@@ -149,12 +153,14 @@ public struct NodeKeyPair: Sendable {
         // to the authenticated ciphertext, producing the combined format:
         // nonce (24) || tag (16) || encrypted_data.
         // Use the Bytes? overload (combined format), not the tuple overload.
-        let sealed = withZeroedCopy(of: plaintext) { message in
-            withZeroedCopy(of: secretKeyBytes) { secretKey -> Bytes? in
-                sodium.box.seal(
-                    message: message,
-                    recipientPublicKey: Bytes(recipientPublicKey),
-                    senderSecretKey: secretKey)
+        let sealed = withDataIndependentTiming {
+            withZeroedCopy(of: plaintext) { message in
+                withZeroedCopy(of: secretKeyBytes) { secretKey -> Bytes? in
+                    sodium.box.seal(
+                        message: message,
+                        recipientPublicKey: Bytes(recipientPublicKey),
+                        senderSecretKey: secretKey)
+                }
             }
         }
         guard let sealed else { throw CryptoError.encryptionFailed }
@@ -173,8 +179,10 @@ public struct NodeKeyPair: Sendable {
         guard recipientPublicKey.count == 32 else {
             throw CryptoError.invalidPublicKeyLength(got: recipientPublicKey.count)
         }
-        guard let key = withZeroedCopy(of: secretKeyBytes, { secretKey in
-            sodium.box.beforenm(recipientPublicKey: Bytes(recipientPublicKey), senderSecretKey: secretKey)
+        guard let key = withDataIndependentTiming({
+            withZeroedCopy(of: secretKeyBytes, { secretKey in
+                sodium.box.beforenm(recipientPublicKey: Bytes(recipientPublicKey), senderSecretKey: secretKey)
+            })
         }) else {
             throw CryptoError.encryptionFailed
         }
@@ -187,9 +195,11 @@ public struct NodeKeyPair: Sendable {
     /// `nonce (24 bytes) || authenticated_ciphertext`. The one copy of
     /// `plaintext` this makes is zeroed before it is freed.
     public func encryptWithSharedKey(_ sharedKey: Data, plaintext: some Collection<UInt8>) throws -> Data {
-        let sealed = withZeroedCopy(of: plaintext) { message in
-            withZeroedCopy(of: sharedKey) { key -> Bytes? in
-                sodium.box.seal(message: message, beforenm: key)
+        let sealed = withDataIndependentTiming {
+            withZeroedCopy(of: plaintext) { message in
+                withZeroedCopy(of: sharedKey) { key -> Bytes? in
+                    sodium.box.seal(message: message, beforenm: key)
+                }
             }
         }
         guard let sealed else { throw CryptoError.encryptionFailed }
@@ -221,9 +231,11 @@ public struct NodeKeyPair: Sendable {
         sharedKey: Data, plaintext: some Collection<UInt8>, nonce: [UInt8]
     ) throws -> EncryptedPayload {
         guard nonce.count == naclNonceSize else { throw CryptoError.encryptionFailed }
-        let sealed = withZeroedCopy(of: plaintext) { message in
-            withZeroedCopy(of: sharedKey) { key -> Bytes? in
-                sodium.secretBox.seal(message: message, secretKey: key, nonce: nonce)
+        let sealed = withDataIndependentTiming {
+            withZeroedCopy(of: plaintext) { message in
+                withZeroedCopy(of: sharedKey) { key -> Bytes? in
+                    sodium.secretBox.seal(message: message, secretKey: key, nonce: nonce)
+                }
             }
         }
         guard let sealed else { throw CryptoError.encryptionFailed }

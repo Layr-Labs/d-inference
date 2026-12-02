@@ -1,0 +1,4 @@
+### Inkling 2 Mini thinking-off forced calls come at once by default
+
+- An Inkling 2 Mini request that turns thinking off and forces a call (`tool_choice` `required` or a named function), with no images and no `logprobs`, now has its prompt end with an empty, closed thought (`<|message_model|><|content_thinking|><|end_message|>`). The forced-call sampler starts with the thought over, so the model writes the call from its first message instead of after a withheld thought. The call is framed and checked as before. The request's profile reports `answer_prefill_forced_call_applied`.
+- `DARKBLOOM_INKLING_THINKING_OFF_FORCED_CALL_PREFILL=0` (or `false`, `no`, `off`) turns only this case off on a Mac; `DARKBLOOM_INKLING_THINKING_OFF_ANSWER_PREFILL` off turns it off too. Unset or any other value leaves it on.

@@ -2012,8 +2012,8 @@ private func keyPaths(_ object: [String: Any], prefix: String = "") -> Set<Strin
     assertNoStrings(try #require(profile.deadlineDecision), label: "DeadlineDecisionProfile")
     assertNoStrings(fullSlotTelemetry(), label: "SlotTelemetry")
     assertNoStrings(fullCapacityTelemetry(), label: "CapacityTelemetry")
-    // 2 anchors + 20 offsets + 7 durations + 28 counts/flags + 3 enums + engine + deadline decision.
-    #expect(Mirror(reflecting: profile).children.count == 62)
+    // 2 anchors + 20 offsets + 7 durations + 29 counts/flags + 3 enums + engine + deadline decision.
+    #expect(Mirror(reflecting: profile).children.count == 63)
     #expect(Mirror(reflecting: try #require(profile.engine)).children.count == 30)
 }
 

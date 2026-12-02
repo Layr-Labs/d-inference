@@ -201,7 +201,14 @@ extension CoordinatorClient {
         }
 
         logger.info(.coordinatorTransportReady)
-        coordinatorConnectionReport = CoordinatorServerPin.observe(connection, url: url, logger: logger)
+        let sovereignFailClosedPin = SovereignServingMode.isEnabled
+        coordinatorConnectionReport = CoordinatorServerPin.observe(
+            connection,
+            url: url,
+            logger: logger,
+            failClosed: sovereignFailClosedPin,
+            onPinMismatch: sovereignFailClosedPin ? { _ in connection.cancel() } : nil
+        )
 
         // A member registration carries this connection's fresh negotiation
         // nonce; the coordinator's acceptance must echo it within the

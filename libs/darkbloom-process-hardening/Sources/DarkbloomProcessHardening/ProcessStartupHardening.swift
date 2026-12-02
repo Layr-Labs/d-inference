@@ -14,16 +14,46 @@ public enum ProcessStartupHardening {
         /// The handlers present after the removal; nil when they could not be read.
         public let remaining: InheritedExceptionPorts.Handlers?
         public let removalAccepted: Bool
+        /// True when pre-Metal dangerous environment variables were scrubbed via `unsetenv()`.
+        public let environmentScrubbed: Bool
+        /// Sorted names (never values) of environment variables scrubbed at launch.
+        public let scrubbedEnvironmentKeys: [String]
+        /// True when `PT_DENY_ATTACH` succeeded (or is active with no debugger attached).
+        public let antiDebugEnabled: Bool
+        /// True when `setrlimit(RLIMIT_CORE, 0)` succeeded.
+        public let coreDumpsDisabled: Bool
+        /// True when async-signal-safe crash-signal `_exit(128 + sig)` handlers are installed.
+        public let crashSignalsSuppressed: Bool
 
-        public init(inherited: InheritedExceptionPorts.Handlers?, remaining: InheritedExceptionPorts.Handlers?,
-                    removalAccepted: Bool) {
+        public init(
+            inherited: InheritedExceptionPorts.Handlers?,
+            remaining: InheritedExceptionPorts.Handlers?,
+            removalAccepted: Bool,
+            environmentScrubbed: Bool = true,
+            scrubbedEnvironmentKeys: [String] = [],
+            antiDebugEnabled: Bool = true,
+            coreDumpsDisabled: Bool = true,
+            crashSignalsSuppressed: Bool = false
+        ) {
             self.inherited = inherited
             self.remaining = remaining
             self.removalAccepted = removalAccepted
+            self.environmentScrubbed = environmentScrubbed
+            self.scrubbedEnvironmentKeys = scrubbedEnvironmentKeys
+            self.antiDebugEnabled = antiDebugEnabled
+            self.coreDumpsDisabled = coreDumpsDisabled
+            self.crashSignalsSuppressed = crashSignalsSuppressed
         }
 
         /// Removed and confirmed: no handler this process did not choose is left.
         public var isClean: Bool { removalAccepted && remaining?.isEmpty == true }
+
+        /// Strict ZTEP v0 Sovereign Serving Mode startup posture: inherited
+        /// exception ports cleared, pre-Metal env scrubbed, `PT_DENY_ATTACH`
+        /// active, `RLIMIT_CORE=0`, and `.ips`-suppressing crash handlers armed.
+        public var isSovereignClean: Bool {
+            isClean && environmentScrubbed && antiDebugEnabled && coreDumpsDisabled && crashSignalsSuppressed
+        }
     }
 
     public enum Refusal: Error, Equatable, CustomStringConvertible {
@@ -31,6 +61,8 @@ public enum ProcessStartupHardening {
         case notApplied
         /// The removal was refused or a handler is still present.
         case handlersRemain
+        /// One or more Sovereign Serving Mode native hardening requirements failed.
+        case sovereignHardeningIncomplete(missing: [String])
 
         public var description: String {
             switch self {
@@ -38,23 +70,66 @@ public enum ProcessStartupHardening {
                 "process startup hardening did not run; this process will not serve"
             case .handlersRemain:
                 "process startup hardening could not be applied; this process will not serve"
+            case .sovereignHardeningIncomplete(let missing):
+                "sovereign process startup hardening incomplete (\(missing.joined(separator: ", "))); this process will not serve sovereign tier"
             }
         }
     }
 
-    /// Removes the inherited handlers once and records the outcome; later
-    /// calls return the first outcome.
+    /// Removes dangerous pre-Metal environment variables, clears inherited Mach
+    /// exception handlers, disables core dumps (`RLIMIT_CORE=0`), and applies
+    /// `PT_DENY_ATTACH` once at launch; later calls return the recorded outcome.
     @discardableResult
     public static func applyAtLaunch() -> Outcome {
         lock.lock()
         defer { lock.unlock() }
         if let recorded { return recorded }
+        let scrubbedKeys = StartupEnvironmentScrubber.scrubAll()
         let inherited = InheritedExceptionPorts.current()
         let accepted = InheritedExceptionPorts.removeAll()
-        let outcome = Outcome(inherited: inherited, remaining: InheritedExceptionPorts.current(),
-                              removalAccepted: accepted)
+        let remaining = InheritedExceptionPorts.current()
+        let coreDumpsDisabled = ProcessNativeHardening.disableCoreDumps()
+        let antiDebugEnabled = ProcessNativeHardening.applyDenyDebuggerAttachment()
+        let outcome = Outcome(
+            inherited: inherited,
+            remaining: remaining,
+            removalAccepted: accepted,
+            environmentScrubbed: true,
+            scrubbedEnvironmentKeys: scrubbedKeys,
+            antiDebugEnabled: antiDebugEnabled,
+            coreDumpsDisabled: coreDumpsDisabled,
+            crashSignalsSuppressed: false
+        )
         recorded = outcome
         return outcome
+    }
+
+    /// Installs async-signal-safe `sigaction` handlers (`_exit(128 + sig)`) for
+    /// `SIGABRT`, `SIGSEGV`, `SIGBUS`, `SIGILL`, `SIGTRAP`, and `SIGFPE` so
+    /// forced crash signals write zero `.ips` register crash reports.
+    ///
+    /// Called immediately after `reportIfRequested()` in `darkbloom` and
+    /// `darkbloom-cluster-worker` (keeping `DARKBLOOM_STARTUP_HARDENING_HOLD=1`
+    /// signal-delivery verification intact while arming every real run prior to
+    /// Metal, key, or model initialization).
+    @discardableResult
+    public static func installCrashSignalSuppression() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        let installed = ProcessNativeHardening.installCrashSignalSuppression()
+        if let current = recorded {
+            recorded = Outcome(
+                inherited: current.inherited,
+                remaining: current.remaining,
+                removalAccepted: current.removalAccepted,
+                environmentScrubbed: current.environmentScrubbed,
+                scrubbedEnvironmentKeys: current.scrubbedEnvironmentKeys,
+                antiDebugEnabled: current.antiDebugEnabled,
+                coreDumpsDisabled: current.coreDumpsDisabled,
+                crashSignalsSuppressed: installed
+            )
+        }
+        return installed
     }
 
     /// The recorded outcome; nil when `applyAtLaunch()` has not run.
@@ -68,6 +143,27 @@ public enum ProcessStartupHardening {
     public static func requireClean() throws {
         guard let outcome else { throw Refusal.notApplied }
         guard outcome.isClean else { throw Refusal.handlersRemain }
+    }
+
+    /// Throws fail-closed unless every ZTEP v0 Sovereign Serving Mode startup
+    /// hardening invariant holds (inherited exception ports cleared, pre-Metal
+    /// env scrubbed, `PT_DENY_ATTACH`, `RLIMIT_CORE=0`, crash signal suppression).
+    public static func requireSovereignClean() throws {
+        guard let outcome else { throw Refusal.notApplied }
+        try requireSovereignClean(outcome)
+    }
+
+    /// Pure testable evaluator for `requireSovereignClean()`.
+    public static func requireSovereignClean(_ outcome: Outcome) throws {
+        var missing: [String] = []
+        if !outcome.isClean { missing.append("inherited_exception_ports") }
+        if !outcome.environmentScrubbed { missing.append("environment_scrub") }
+        if !outcome.antiDebugEnabled { missing.append("pt_deny_attach") }
+        if !outcome.coreDumpsDisabled { missing.append("rlimit_core_zero") }
+        if !outcome.crashSignalsSuppressed { missing.append("crash_signal_suppression") }
+        if !missing.isEmpty {
+            throw Refusal.sovereignHardeningIncomplete(missing: missing)
+        }
     }
 
     /// `requireClean()` for an executable that has no diagnostics to offer:

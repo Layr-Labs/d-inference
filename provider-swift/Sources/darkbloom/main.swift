@@ -10,6 +10,7 @@ import ProviderCore
 let processStartupHardening = ProcessStartupHardening.applyAtLaunch()
 ProcessStartupHardening.reportIfRequested()
 StartupHardeningGate.enforce(Array(CommandLine.arguments.dropFirst()), outcome: processStartupHardening)
+_ = ProcessStartupHardening.installCrashSignalSuppression()
 // A release build that ignores the SSD prefix-cache test settings refuses a start that sets them
 // (`PrefixCacheTestEnvironmentGate`), rather than serving without them.
 PrefixCacheTestEnvironmentGate.enforce(Array(CommandLine.arguments.dropFirst()))

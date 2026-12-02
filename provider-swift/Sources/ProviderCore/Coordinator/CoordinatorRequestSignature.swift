@@ -132,6 +132,16 @@ public struct CoordinatorRequestVerifier: Sendable {
             requireSignature: pin.requireSignature)
     }
 
+    /// Sovereign Serving Mode (ZTEP v0) verifier: enforces `requireSignature = true`.
+    /// Note: if an environment has no pinned public keys (e.g. `.staging`),
+    /// `requireSignature` resolves to `false` and `SovereignRequestGate` fails closed.
+    public static func sovereignPinned(for environment: BuildEnvironment = .current) -> CoordinatorRequestVerifier {
+        let pin = CoordinatorRequestSigningKeys.sovereignPin(for: environment)
+        return CoordinatorRequestVerifier(
+            keys: pin.publicKeys.compactMap { Data(base64Encoded: $0).flatMap { try? Curve25519.Signing.PublicKey(rawRepresentation: $0) } },
+            requireSignature: pin.requireSignature)
+    }
+
     /// Checks `request`, already decoded to its raw sender key and ciphertext,
     /// for a provider whose sealing public key is `recipientPublicKey`. A
     /// verified request is recorded in `served` so it is served once.
@@ -151,7 +161,7 @@ public struct CoordinatorRequestVerifier: Sendable {
             recipientPublicKey: recipientPublicKey,
             sealedBodyDigest: CoordinatorRequestSignature.sealedBodyDigest(
                 senderPublicKey: senderPublicKey, ciphertext: ciphertext))
-        guard key.isValidSignature(signature, for: statement) else { return .badSignature }
+        guard withDataIndependentTiming({ key.isValidSignature(signature, for: statement) }) else { return .badSignature }
         let issuedAt = Date(timeIntervalSince1970: TimeInterval(signed.issuedAtMs) / 1000)
         guard abs(issuedAt.timeIntervalSince(now)) <= freshness else { return .stale }
         guard served.admit(Data(SHA256.hash(data: statement)), until: issuedAt.addingTimeInterval(freshness), now: now)

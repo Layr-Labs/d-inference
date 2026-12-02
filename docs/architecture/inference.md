@@ -3028,7 +3028,8 @@ other value, restores a chunk in every step. Chunk geometry is unchanged, a
 step without decode rows is never held, and the [deadline projection](#deadlines)
 charges every held step.
 
-`DARKBLOOM_CBV2_FINISHING_PROMPT_LANE=1` (off by default until measured;
+`DARKBLOOM_CBV2_FINISHING_PROMPT_LANE` (on by default since 0.10.20: the
+provider sets it, `SDKFeatureDefaults`; `0` turns it off;
 `CBv2SchedulerConfig.finishingPromptsPassPartialCap`) admits a waiting text
 prompt whose whole remainder fits this step's chunk beside the prompt that
 holds the partial-prefill slot, instead of after all of that prompt's chunks
@@ -3038,7 +3039,13 @@ request that arrives during a long prompt's prefill then gets its first token
 in the next step; the long prompt's own first token comes later by the short
 prompts' share of each step. Media requests and engines on a fixed prefill
 chunk grid keep serialized admission, and the [deadline projection](#deadlines)
-follows the same rule (`FirstTokenDeadlineAdmissionV2.swift`).
+follows the same rule (`FirstTokenDeadlineAdmissionV2.swift`). On Gemma 4 (M5
+Ultra) a ~1.6K-token prompt sent 2 s into a ~35K-token prefill got its first
+token at 0.80 s instead of 4.26 s; the long prompt's came 1.6 % later. A prompt
+that shares a step with another prefills in one forward with it, so its greedy
+output can differ at near-ties from a run where it prefilled alone (2 of 17 in
+that bench), as arrival timing already varies it. A separate forward per
+prompt row would make it bit-identical; that is a later change.
 
 Requests with bidirectional media blocks, Gemma 4 images and video frames,
 keep the SDK's 512-token plain chunk (`bidirectionalMediaPrefillChunkCeiling`,
@@ -11459,7 +11466,10 @@ whose rows each carry at most 8 tokens (the assistant's decode and verification
 rows, or a prompt chunk that short) take the same limits (`speculativeCommandBufferLimits`, as GLM's do, since
 [mlx-swift-lm #444](https://github.com/Layr-Labs/mlx-swift-lm/pull/444);
 `DARKBLOOM_GEMMA4_MTP_COMMAND_BUFFERS=0` restores MLX's defaults for them).
-Longer prefill chunks keep MLX's defaults.
+Longer prefill chunks keep MLX's defaults. `DARKBLOOM_GEMMA4_CB_OPS` sets the
+operations per command buffer for the plain decode steps and those short MTP
+rounds (100 by default; `0` or less keeps MLX's defaults); Inkling 2 Mini, which
+commits every 400, measured that about 10 % faster than 100 on an M5 Max.
 
 ## Qwen 3.5 family decode command buffers
 

@@ -107,12 +107,22 @@ public enum SDKFeatureDefaults {
     /// `NativeReasoningBudget.isEnabled(for:)` admits a request's budget.
     public static let onByDefault: [String] =
         gemmaQuotedNumbers + (reasoningBudgetFamilies.isEmpty ? [] : [NativeReasoningBudget.environmentKey])
-        + gemmaReopenedThoughts
+        + gemmaReopenedThoughts + finishingPromptLane
 
     /// #2089 / SDK #407: reopened Gemma 4 thoughts go to reasoning and stray
     /// closes are absorbed. One process-wide parser switch
     /// (`StreamingGemma4ReasoningParser`), with no per-model hook.
     static let gemmaReopenedThoughts: [String] = ["DARKBLOOM_GEMMA_REOPENED_THOUGHTS"]
+
+    /// SDK #565: a waiting text prompt whose remainder fits the step's chunk is
+    /// admitted beside a prompt that is mid-prefill
+    /// (`CBv2SchedulerConfig.finishingPromptsPassPartialCap`), on every engine
+    /// without a fixed prefill chunk grid; the SDK reads it once per process.
+    /// Measured on Gemma 4 (M5 Ultra): a short prompt's first token behind a
+    /// long prefill 4.26 -> 0.80 s, the long prompt's +1.6 %. Greedy output can
+    /// differ at near-ties when prompts share a step (2 of 17 there), the same
+    /// class as arrival-timing variation.
+    static let finishingPromptLane: [String] = ["DARKBLOOM_CBV2_FINISHING_PROMPT_LANE"]
 
     static let constraintSpansKey = "DARKBLOOM_CONSTRAINT_SPANS"
     static let grammarMTPKey = "DARKBLOOM_CBV2_MTP_GRAMMAR"
@@ -126,6 +136,7 @@ public enum SDKFeatureDefaults {
     /// lists; a marker naming any other key is not trusted.
     static let injectableKeys: Set<String> = [
         "DARKBLOOM_GEMMA_SCHEMA_COERCION", NativeReasoningBudget.environmentKey, "DARKBLOOM_GEMMA_REOPENED_THOUGHTS",
+        "DARKBLOOM_CBV2_FINISHING_PROMPT_LANE",
     ]
 
     /// The keys a parent `darkbloom` injected: named in `environment`'s marker,

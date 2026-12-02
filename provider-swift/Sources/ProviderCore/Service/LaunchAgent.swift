@@ -669,6 +669,14 @@ public enum LaunchAgent: Sendable {
         // SDK-read (`CBv2MTPConfig.envBatchDepth` in `CBv2MTPRoundDriver`): `0`
         // restores the minimum of the rows' own MTP depths for a batch.
         "DARKBLOOM_CBV2_MTP_BATCH_DEPTH",
+        // SDK-read (`Inkling2Model.mtpCommandBufferOperations`, once per process):
+        // operations per Inkling 2 MTP-round command buffer (400); `0` keeps MLX's
+        // defaults, as 0.10.19 did.
+        "DARKBLOOM_INKLING2_MTP_CB_OPS",
+        // SDK-read (`CBv2PrefixCheckpointStride.current`, once per process): which
+        // prefill chunk boundaries take a prefix checkpoint: `all` (the default),
+        // `last` or a whole number n.
+        "DARKBLOOM_PREFIX_CHECKPOINT_STRIDE",
         // SDK-read (`EngineLoopV2.nativeSegmentReleaseEnvironmentKey`): idle seconds
         // before an issued GLM pool returns its free segments; `0` is the rollback.
         "DARKBLOOM_NATIVE_SEGMENT_RELEASE",

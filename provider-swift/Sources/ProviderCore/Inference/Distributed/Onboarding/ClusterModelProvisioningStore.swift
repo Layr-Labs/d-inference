@@ -208,6 +208,8 @@ enum ClusterProductModelStore {
     /// repaired on the next pass.
     static func updateClusterStore(_ store: URL, providerConfiguration: URL, repairDeadline: Date? = nil,
                                    accepts: @escaping (_ manifest: Data, _ folder: URL) -> Bool) {
+        do { try ClusterSetupModelFolders.requireMountedModelVolume(store) }
+        catch { return } // The planner reports the unavailable volume; do not clone onto the boot disk.
         let servable = ClusterModelCopyTrust.servableArtifacts
         for model in installed() where servable.contains(model.artifact.aggregateSHA256) {
             _ = try? cloneIntoClusterStore(model, store: store, providerConfiguration: providerConfiguration,

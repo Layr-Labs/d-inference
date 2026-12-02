@@ -10,7 +10,10 @@ Remote Login, no IP address and no network setting is typed anywhere.
 ## What you need
 
 - Two Macs with Thunderbolt 5 and macOS 26.2 or later, each with Darkbloom
-  installed (the same version), and one Thunderbolt 5 cable between them.
+  installed (the same version), and one Thunderbolt 5 cable between them. On a
+  Mac Studio or Mac mini, plug it into a port on the back: the front USB-C ports
+  of a Mac Studio with M4 Max and of a Mac mini are not Thunderbolt, so a cable
+  there reads as no cable.
 - RDMA over Thunderbolt enabled on each Mac. This is Apple's own switch and only
   an administrator can turn it on, once. On macOS 27 or later it is in System
   Settings, Privacy & Security: turn on RDMA over Thunderbolt, then restart when

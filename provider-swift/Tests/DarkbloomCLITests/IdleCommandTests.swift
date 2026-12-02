@@ -62,7 +62,7 @@ struct IdleCommandTests {
         #expect(IdleUnloadPolicy.formatWindow(minutes: 60) == "1 h")
         #expect(IdleUnloadPolicy.formatWindow(minutes: 90) == "1 h 30 min")
         #expect(IdleUnloadPolicy.formatWindow(minutes: 120) == "2 h")
-        #expect(IdleUnloadPolicy.describe(minutes: 0) == "always ready (models stay loaded)")
+        #expect(IdleUnloadPolicy.describe(minutes: 0) == "always ready (no idle timeout)")
         #expect(IdleUnloadPolicy.describe(minutes: 60)
             == "free after 1 h idle (models reload on demand)")
     }
@@ -71,6 +71,10 @@ struct IdleCommandTests {
     func menuText() {
         let menu = IdleUnloadPolicy.menu(holdsGb: 18.2, currentMinutes: 60)
         #expect(menu.contains("1) Always ready"))
+        #expect(menu.contains("No unload just because a model is idle."))
+        #expect(menu.contains("Memory and model-slot limits still apply"))
+        #expect(menu.contains("some models may load on request."))
+        #expect(!menu.contains("Models stay loaded."))
         #expect(menu.contains("2) Free when idle"))
         #expect(menu.contains("3) Custom"))
         #expect(menu.contains("Unload after 60 min"))

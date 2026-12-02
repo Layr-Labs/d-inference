@@ -57,6 +57,31 @@ struct Watchdog: AsyncParsableCommand {
         !jobIsClusterMember && !pairServes
     }
 
+    /// This tick's outage evidence and grace. A loaded job with no live process
+    /// (`liveness.running`: launchd, plus the fresh daemon-state fallback) whose
+    /// last serve run never recorded a clean stop (`provider-run.json` still says
+    /// `running`) exited unexpectedly; a hang (live process) or a recorded stop
+    /// keeps the full window (`WatchdogPolicy.graceSeconds`). A first down tick
+    /// arms `downSince = now`, so the window is sized from that same instant and
+    /// the logged grace matches the one later ticks apply.
+    static func outageGrace(
+        liveness: WatchdogProbe.ProviderLiveness,
+        providerLoaded: Bool,
+        runMarker: ProviderRunMarker,
+        state: WatchdogState,
+        downSince: Double?,
+        now: Double
+    ) -> (evidence: WatchdogDownEvidence, graceSeconds: Double) {
+        let evidence = WatchdogPolicy.downEvidence(
+            providerLoaded: providerLoaded,
+            processRunning: liveness.running,
+            lastRunMarkedRunning: runMarker.read()?.state == .running
+        )
+        let graceSeconds = WatchdogPolicy.graceSeconds(
+            for: evidence, current: state, effectiveDownSince: downSince ?? now)
+        return (evidence, graceSeconds)
+    }
+
     static func runTick(configPath: String?) async {
         let now = Date().timeIntervalSince1970
         let tickDeadline = ContinuousClock.now
@@ -111,12 +136,18 @@ struct Watchdog: AsyncParsableCommand {
         // lock the pair's part needs the moment that part lets it go (`ClusterService.pairServesHere`).
         let pairOwnsServing = Self.pairOwnsServing(providerActive: providerActive, jobIsClusterMember: jobIsClusterMember,
                                                    pairServes: pairServes)
+        let providerLoaded = liveness.loaded && !pairOwnsServing
+        let (evidence, graceSeconds) = Self.outageGrace(
+            liveness: liveness, providerLoaded: providerLoaded,
+            runMarker: ProviderRunMarker(directory: DaemonStateFile.path().deletingLastPathComponent()),
+            state: state, downSince: downSince, now: now)
         let decision = WatchdogPolicy.decide(
             autoRestartEnabled: settings.autoRestart,
-            providerLoaded: liveness.loaded && !pairOwnsServing,
+            providerLoaded: providerLoaded,
             providerRunning: providerActive,
             downSince: downSince,
-            now: now
+            now: now,
+            graceSeconds: graceSeconds
         )
         let updater = SelfUpdater(
             coordinatorBaseURL: settings.coordinatorURL,
@@ -165,7 +196,7 @@ struct Watchdog: AsyncParsableCommand {
             candidateStartupTimeoutSeconds: settings.candidateStartupTimeoutSeconds
         )
 
-        let grace = Int(WatchdogPolicy.defaultGraceSeconds)
+        let grace = Int(graceSeconds)
         var persistenceDecision = decision
         // Counter value the final state write persists for `.restart`; nil
         // keeps the current one. Only an ISSUED restart advances the chain —
@@ -219,7 +250,10 @@ struct Watchdog: AsyncParsableCommand {
                 now: now
             )
         case .startGrace:
-            Self.log("provider appears down — will restart in \(grace)s if it stays down")
+            Self.log(
+                evidence == .confirmedUncleanExit
+                    ? "provider exited without a clean stop — will restart in \(grace)s if it stays down"
+                    : "provider appears down — will restart in \(grace)s if it stays down")
         case .waiting(let remaining):
             Self.log("provider still down — restart in ~\(Int(remaining))s")
         case .healthy:

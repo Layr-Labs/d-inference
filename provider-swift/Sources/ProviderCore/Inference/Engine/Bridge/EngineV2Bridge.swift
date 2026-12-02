@@ -464,6 +464,9 @@ public actor EngineV2Bridge {
     /// retain the total for exact rollback. Fixed-reference paged pools also
     /// use it to report resize shortfall. nil before the first re-slice.
     var lastRequestedKVBytesCapacity: Int?
+    /// Service-allowance refusals made because the requested grant is below
+    /// `UnifiedMemoryCap.minimumLoadKVBytes` (`grantBelowMinimumKV`).
+    var subFloorRefusals = 0
     /// Last shortfall shape published to telemetry, so the clamp signal is
     /// emitted on CHANGE only — the re-slicer fires on every load and unload
     /// of every co-resident model, and an unchanged residue is not news.

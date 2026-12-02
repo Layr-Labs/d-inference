@@ -92,6 +92,30 @@ import Testing
         #expect(older.servingVolume == nil)
     }
 
+    /// What `status` may show and a report may carry: which image and what kind of volume, never where.
+    @Test func aRefusalIsNamedWithoutAPathOrAVolumeName() {
+        let executable = "/Volumes/Studio Drive/Applications/Darkbloom.app/Contents/MacOS/darkbloom"
+        let onExecutable = ServingVolumeCheck.Verdict.refuse(path: executable, mountPoint: "/Volumes/Studio Drive", .externalDisk)
+        #expect(ServingVolumeCheck.redactedRefusal(onExecutable, mainExecutable: executable)
+            == "this Darkbloom executable runs from an external disk")
+        let library = ServingVolumeCheck.Verdict.refuse(path: "/Volumes/Studio Drive/lib/libextra.dylib",
+                                                        mountPoint: "/Volumes/Studio Drive", .diskImage)
+        #expect(ServingVolumeCheck.redactedRefusal(library, mainExecutable: executable)
+            == "a library Darkbloom loaded runs from a disk image")
+        #expect(ServingVolumeCheck.redactedRefusal(.refuse(path: executable, mountPoint: nil, .unknown), mainExecutable: executable)
+            == "this Darkbloom executable runs from a volume Darkbloom can't identify")
+        #expect(ServingVolumeCheck.redactedRefusal(.serve, mainExecutable: executable) == nil)
+        for placement in [ServingVolumeCheck.Placement.networkVolume, .diskImage, .removableMedia, .externalDisk, .unknown] {
+            let text = ServingVolumeCheck.redactedRefusal(.refuse(path: executable, mountPoint: "/Volumes/Studio Drive", placement),
+                                                          mainExecutable: executable) ?? ""
+            #expect(!text.contains("/") && !text.contains("Studio"), "\(text)")
+        }
+        // The main executable is named as `live()` names it.
+        #expect(ServingVolumeCheck.mainExecutableAtStart == ServingVolumeCheck.loadedImages().first.map {
+            ServingVolumeCheck.mappedFile(at: $0.header)?.path ?? $0.name
+        })
+    }
+
     @Test func refusingIsOptIn() {
         #expect(!ServingVolumeCheck.refuses(environment: [:]))
         for on in ["refuse", "1", "on", "true", "REFUSE"] {

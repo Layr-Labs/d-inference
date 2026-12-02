@@ -36,11 +36,20 @@ struct Report: AsyncParsableCommand {
         command. macOS privacy redactions are preserved. Use --dry-run to review
         the exact report locally before uploading it.
 
+        Also appends a summary of each darkbloom crash report from the last 7
+        days that is not a memory kill: exception type and signal, the provider's
+        own thread label and code frames, an MLX error tag, the app version and
+        the report's file name. Never a message body, path or request data.
+
         Also appends App Attest evidence: the provider's last local App Attest
         snapshot, APNs push receipt/reply history, and device-wide devicecheckd /
         App Attest log observations from the last 2 hours reduced to a closed
         set of failure patterns and numeric codes. These observations may come
-        from other apps and are not attributable to Darkbloom. macOS lets only
+        from other apps and are not attributable to Darkbloom. One residency
+        line comes from the provider's own state file: the models it advertised,
+        selected and held warm, its latest unloads and their causes, the model
+        and time of its last model-load failure (not the message), and when the
+        coordinator last sent work. macOS lets only
         administrator accounts read the system log: run this from an
         administrator account, or `sudo \(BuildEnvironment.current.cliName) report` if this account is
         allowed to use sudo.
@@ -82,7 +91,8 @@ struct Report: AsyncParsableCommand {
     mutating func run(
         collectLogs: (String) throws -> Data,
         collectEvidence: () -> DeviceCheckEvidence.Outcome,
-        loadPushHistory: () -> APNsPushHistory
+        loadPushHistory: () -> APNsPushHistory,
+        collectCrashes: (URL) -> [FatalCrashReport.Summary] = { ReportCrashSummaries.collect(home: $0) }
     ) async throws {
         let invokingHome = ReportAppAttestEvidence.adoptInvokingUserFiles()
         await runUpdateBannerIfEnabled()
@@ -121,10 +131,17 @@ struct Report: AsyncParsableCommand {
         }
 
         print("Collecting App Attest evidence...")
+        let daemonState = DaemonStateFile.read()
         var diagnosticData = ReportAppAttestEvidence.snapshotLine(
-            state: DaemonStateFile.read(), pushHistory: loadPushHistory(), now: Date())
+            state: daemonState, pushHistory: loadPushHistory(), now: Date())
+        diagnosticData.append(ReportResidencyEvidence.line(state: daemonState))
+        print("  \(ReportResidencyEvidence.summary)")
         let evidence = collectEvidence()
         diagnosticData.append(DeviceCheckEvidence.reportLines(evidence))
+        // This install's own crash reports (not memory kills) from the last
+        // week, as closed-field summaries; under sudo, the invoking user's.
+        let crashes = collectCrashes(invokingHome ?? FileManager.default.homeDirectoryForCurrentUser)
+        diagnosticData.append(ReportCrashSummaries.lines(crashes))
         let originalBytes = logData.count
         logData = try ReportPayload.assemble(logs: logData, evidence: diagnosticData)
         if logData.count < originalBytes + diagnosticData.count {
@@ -139,6 +156,7 @@ struct Report: AsyncParsableCommand {
         case .failed(let reason):
             print("  devicecheckd: not included — \(reason).")
         }
+        print("  Provider crash reports (last 7 days): \(min(crashes.count, ReportCrashSummaries.maxReports))")
 
         let sizeMB = Double(logData.count) / 1_048_576.0
         print("  Collected \(logData.count) bytes (\(String(format: "%.1f", sizeMB)) MB)")

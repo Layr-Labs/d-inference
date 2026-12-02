@@ -222,6 +222,11 @@ extension ProviderLoop {
         // the rebuilt slot reproduces grant + carve; the cache itself
         // restarts empty (its KV died with the wedged engine).
         let grant = await bridge.slotKVBytesClaim()
+        // The slot grant last requested of the wedged bridge (before any
+        // carve), carried into the rebuilt one before it is published: the
+        // sub-floor predicate reads it, and a fresh bridge has none until
+        // its first resize.
+        let requestedGrant = await bridge.lastRequestedKVBytesCapacity
 
         // Move, never duplicate, the slot-owned assistant. A target-only slot
         // yields nil and cannot discover or activate an artifact during recovery.
@@ -271,7 +276,8 @@ extension ProviderLoop {
                 specDecPreparation: rebuildPreparation,
                 preparedModel: prepared,
                 modelArtifactSHA256: slot.modelArtifactSHA256,
-                cacheEligibleWeightHash: slot.cacheEligibleWeightHash)
+                cacheEligibleWeightHash: slot.cacheEligibleWeightHash,
+                requestedKVBytesCapacity: requestedGrant)
             // The replacement bundle now owns the moved handle.
             recoveryAssistant = nil
             var newBridge = newBundle.bridge
@@ -319,7 +325,8 @@ extension ProviderLoop {
                     specDecPreparation: rebuildPreparation,
                     preparedModel: prepared,
                     modelArtifactSHA256: slot.modelArtifactSHA256,
-                    cacheEligibleWeightHash: slot.cacheEligibleWeightHash)
+                    cacheEligibleWeightHash: slot.cacheEligibleWeightHash,
+                    requestedKVBytesCapacity: requestedGrant)
                 newBridge = newBundle.bridge
                 clearCacheAfterConfirmedNativeOwnership()
                 postBuildServeable = KVHeadroomProbe.postBuildServeable(
@@ -370,7 +377,8 @@ extension ProviderLoop {
                 cacheEligibleWeightHash: slot.cacheEligibleWeightHash,
                 isVLM: slot.isVLM,
                 modelType: slot.modelType,
-                lastInferenceAt: .now
+                lastInferenceAt: .now,
+                loadedAt: slot.loadedAt
             )
             if rebuiltSizing.auxiliaryWeightBytes != slot.sizing.auxiliaryWeightBytes {
                 // The assistant bytes just left residency. Publish the new

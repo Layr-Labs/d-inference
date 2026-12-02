@@ -603,6 +603,13 @@ struct Start: AsyncParsableCommand {
         for message in RetiredKnobWarnings.emit(config: effectiveConfig) {
             printError("warning: \(message)")
         }
+        // The Inkling 2 keys this Mac sets, one line each, at the same point and for the same reason, on the same
+        // unbuffered stderr as the warnings above, so a log file sees each line at once: a set key as info, an
+        // ignored value as a warning, like a retired knob. Unset: none.
+        for notice in InklingStartupNotices.emit() {
+            let level = notice.warning ? "warning" : "info"
+            printError("\(level): \(notice.text)")
+        }
         let servedModels = advertisedModels(
             from: snapshot.models, config: effectiveConfig, modelOverrides: model, includeDisabled: all,
             runtimeCapabilities: runtimeCapabilities)

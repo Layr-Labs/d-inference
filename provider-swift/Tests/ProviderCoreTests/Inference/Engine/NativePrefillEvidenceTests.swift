@@ -196,20 +196,37 @@ struct NativePrefillEvidenceTests {
         await bridge.shutdown()
     }
 
-    @Test("ordinary engines ignore slower sub-calibration cold prompts (<512 tokens) for published prefill while keeping real prompts and the off switch")
+    @Test("ordinary engines ignore slower sub-calibration cold prompts (<512 tokens) for published prefill and <=1024 bucket admission while keeping real prompts and the off switch")
     func ordinaryEnginesFilterShortColdPrefill() async throws {
         let bridge = ordinaryBridge()
         let now = ContinuousClock.now
         await calibrate(bridge, at: now - .seconds(600))
         // A 13-token prompt at 13 tok/s stays in its <=1,024 bucket without
-        // poisoning the published isolated/observed prefill rates.
+        // poisoning published isolated/observed prefill rates, refreshing the
+        // expired 120 s aggregate window, or tightening a 1,000-token prompt.
         await serve(bridge, 13, prompt: 13, at: now - .seconds(5))
         #expect(await bridge._testIsolatedPrefillTps() == Self.calibrated)
         #expect(try await publishedIsolatedPrefill(bridge) == Self.calibrated)
-        // A slower prompt at or above 512 tokens still lowers the estimate normally.
+        #expect(await bridge.isolatedPrefillEvidenceExpired(at: now))
+        #expect(try await prefillRate(bridge, prompt: 1_000) == Self.calibrated)
+        // A slower contended sub-calibration cold prompt also does not drag
+        // observedPrefillTpsEwma down.
+        let contendedShort = EngineRateObservation(phase: "contended_prefill", tps: 20, prompt: 120,
+            context: 120, cache: "cold", overlap: .init(contended: true, peakRequests: 2),
+            at: now - .seconds(4), postureEpoch: nil, aggregate: true)
+        await bridge.applyRateObservation(contendedShort, requestID: "contended-short", calibration: false)
+        #expect(await bridge.backendSlotCapacity().observedPrefillTps == Self.calibrated)
+        // A slower prompt at or above 512 tokens after expiry restarts the estimate.
         await serve(bridge, 600, prompt: 512, at: now - .seconds(3))
         #expect(await bridge._testIsolatedPrefillTps() == 600)
         await bridge.shutdown()
+
+        // On fresh evidence (< 120 s), a >= 512-token prompt blends normally.
+        let freshBridge = ordinaryBridge()
+        await calibrate(freshBridge, at: now - .seconds(30))
+        await serve(freshBridge, 600, prompt: 512, at: now - .seconds(5))
+        #expect(await freshBridge._testIsolatedPrefillTps() == 0.3 * 600 + 0.7 * Self.calibrated)
+        await freshBridge.shutdown()
 
         // Disabling DARKBLOOM_TTFT_SHORT_PREFILL_FILTER restores the prior behavior.
         let legacy = EngineV2Bridge(engine: PrefillScriptEngine(), modelId: "gemma-4-26b-qat-4bit",

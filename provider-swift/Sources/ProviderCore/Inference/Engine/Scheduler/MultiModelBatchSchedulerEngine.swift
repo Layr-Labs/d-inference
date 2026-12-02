@@ -1001,6 +1001,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                         multimodal: visionPrepared.multimodalInput(),
                         hybridPrefixIdentity: mediaPrefixIdentity,
                         mediaKind: visionPrepared.mediaKind,
+                        tokenConstraint: mediaAnswerConstraint,
                         stopStringScope: stopStringScope,
                         donationDemand: donationDemand,
                         firstContentDeadline: firstContentDeadline,
@@ -1010,7 +1011,6 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                         promptWork: promptWork,
                         distributedRequestOrigin: distributedRequestOrigin,
                         measurementPurpose: measurementPurpose,
-                        tokenConstraint: mediaAnswerConstraint,
                         loopGuard: loopGuard
                     )
                     do {

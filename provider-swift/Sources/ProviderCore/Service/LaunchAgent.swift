@@ -520,6 +520,9 @@ public enum LaunchAgent: Sendable {
     /// schema; `0`, `off`, `false` or `no` restores their refusals.
     /// `DARKBLOOM_INKLING_FORCED_TOOLS`: Inkling 2 frames forced tool calls in
     /// the sampler by default; an off word restores prompt-forced calls alone.
+    /// `DARKBLOOM_INKLING_AUTO_TOOL_GRAMMAR`: off by default; an on word holds
+    /// Inkling 2 `auto` calls to a declared name and its schema in the sampler
+    /// (`InklingAutoToolGrammar`).
     /// `DARKBLOOM_INKLING_THINKING_OFF_ANSWER_PREFILL`: an Inkling 2 request
     /// that turns thinking off with no tools in its prompt answers at once by
     /// default; an off word turns that off on this Mac, whatever the
@@ -647,6 +650,7 @@ public enum LaunchAgent: Sendable {
         ToolStreamPreparation.streamForcedQwenToolCallsEnvironmentKey,
         ToolStreamPreparation.streamForcedGPTOSSToolCallsEnvironmentKey,
         InklingForcedToolCalls.environmentKey,
+        InklingAutoToolGrammar.environmentKey,
         GPTOSSToolCallRecovery.environmentKey,
         ToolStreamPreparation.streamNativeToolCallsEnvironmentKey,
         ToolStreamPreparation.streamGLMToolCallsEnvironmentKey,

@@ -1282,6 +1282,22 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                 promptTokens: promptTokens, runsTokenConstraints: !pair && !native)
             profile?.markDuration(.toolConstraint, start: start)
         }
+        // Inkling 2 `auto` calls, where this Mac's switch is on: a call holds a
+        // declared name and that function's schema; thoughts and answers stay
+        // free (`InklingAutoToolGrammar`). A request the grammar declines is
+        // served as before.
+        if tokenConstraint == nil, let bridge = engineV2Bridge,
+           InklingAutoToolGrammar.isCandidate(prepared: prepared, modelType: modelType) {
+            let start = SuspendingClock.now
+            let pair = await bridge.servesDistributedPair
+            let native = await bridge.tracksNativeShutdown
+            tokenConstraint = InklingAutoToolGrammar.constraint(
+                prepared: prepared, request: request, tokenizer: tokenizer,
+                maxTokens: request.maxTokens ?? bridge.defaultMaxTokens, stopTokenIDs: bridge.stopTokenIds,
+                promptTokens: promptTokens, logprobs: engineV2Logprobs != nil,
+                runsTokenConstraints: !pair && !native)
+            profile?.markDuration(.toolConstraint, start: start)
+        }
         let answerStopFilter = (tokenConstraint as? FlintAnswerStopConstraint)?.makeStreamFilter()
         // A constrained JSON answer is validated when generation ends, so its
         // reasoning must already be a separate channel: validation sees only

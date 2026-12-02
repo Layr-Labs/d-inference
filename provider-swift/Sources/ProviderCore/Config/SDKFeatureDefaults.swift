@@ -35,6 +35,13 @@ public enum SDKFeatureDefaults {
     /// spans. A build is an exact model id, lowercased (`matches`).
     static let constraintSpansBuilds: Set<String> = ["eigenlabs/qwen3.8-27b-4bit-mtp"]
 
+    /// Constraint spans on the served Inkling 2 Mini identities while its
+    /// `auto` tool grammar is on (`InklingAutoToolGrammar`): a tool request's
+    /// thoughts and answers draft, its calls do not. That grammar is Inkling
+    /// 2's only free-span constraint, so with it off this turns on nothing.
+    /// Exact served ids, as `penaltyRowBuilds`.
+    static let inklingGrammarSpansBuilds: Set<String> = Inkling2ModelIdentity.servedModelIDs
+
     /// SDK #409: grammar-aware MTP verification of constrained rows, on a
     /// listed build only where constraint spans are on (measured together).
     static let grammarMTPBuilds: Set<String> = ["eigenlabs/qwen3.8-27b-4bit-mtp"]
@@ -154,7 +161,9 @@ public enum SDKFeatureDefaults {
     /// switch left unset, in the slot's environment and in the process's (what
     /// the SDK read), is turned on for the listed builds only, grammar MTP only
     /// where constraint spans are on (measured together) except on the native
-    /// builds, which have none. Returns the switches it turned on, for the load log.
+    /// builds, which have none. Constraint spans also turn on for the served
+    /// Inkling 2 builds while `inklingGrammarSpans` (its `auto` tool grammar's
+    /// switch). Returns the switches it turned on, for the load log.
     @discardableResult
     static func applyMTPDefaults(
         to config: inout CBv2MTPConfig, modelId: String, environment: [String: String],
@@ -165,14 +174,17 @@ public enum SDKFeatureDefaults {
         repetitionPenaltyBuilds: Set<String> = repetitionPenaltyRowBuilds,
         stopStringBuilds: Set<String> = stopStringRowBuilds,
         logprobBuilds: Set<String> = logprobRowBuilds,
-        logitBiasBuilds: Set<String> = logitBiasRowBuilds
+        logitBiasBuilds: Set<String> = logitBiasRowBuilds,
+        inklingGrammarSpans: Bool = InklingAutoToolGrammar.enabled
     ) -> [String] {
         func unset(_ key: String) -> Bool {
             followsDefault(key, in: environment, injected: [])
                 && followsDefault(key, in: processEnvironment, injected: [])
         }
         var on: [String] = []
-        if unset(constraintSpansKey), matches(spansBuilds, modelId: modelId) {
+        if unset(constraintSpansKey),
+           matches(spansBuilds, modelId: modelId)
+               || (inklingGrammarSpans && inklingGrammarSpansBuilds.contains(modelId)) {
             config.freeSpanSpeculation = true
             on.append(constraintSpansKey)
         }

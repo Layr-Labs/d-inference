@@ -569,12 +569,10 @@ func vlmMediaUnsupportedByModelMapsTo400() {
 
 @Test("MediaError surfaces a useful localizedDescription (LocalizedError)")
 func vlmMediaErrorLocalizedDescription() {
-    // FIX B: conforming to LocalizedError means the human-readable message
-    // (not the generic Cocoa "operation couldn't be completed") reaches the
-    // client via error.localizedDescription.
-    let err = MediaIngest.MediaError.invalidURL("file:///etc/passwd")
-    #expect(err.localizedDescription == "media must be sent as an inline base64 data: URI (e.g. \"data:image/jpeg;base64,…\") on this end-to-end-encrypted endpoint; remote http(s):// and file:// URLs are rejected. Got: file:///etc/passwd")
-    #expect(!err.localizedDescription.contains("couldn’t be completed"))
+    let first = MediaIngest.MediaError.invalidURL("example-a")
+    let second = MediaIngest.MediaError.invalidURL("example-b")
+    #expect(first.localizedDescription == second.localizedDescription)
+    #expect(first.localizedDescription.contains("inline base64 data: URI"))
 }
 
 // MARK: - Decompression-bomb / media-size caps

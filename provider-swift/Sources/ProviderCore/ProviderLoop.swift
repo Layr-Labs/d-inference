@@ -349,6 +349,9 @@ public actor ProviderLoop {
     /// monitor knows which model has in-flight work.
     internal var requestToModel: [String: String] = [:]
 
+    /// The latest unload decisions and their causes (`noteResidencyUnload`), oldest first, for the daemon state.
+    internal var recentUnloads: [DaemonState.UnloadRecord] = []
+
     /// Per-model count of in-flight requests from the LOCAL HTTP endpoint
     /// (unified mode), used to keep eviction and the idle monitor from pulling a
     /// model out from under a local stream. See `LocalReservationCounter`.

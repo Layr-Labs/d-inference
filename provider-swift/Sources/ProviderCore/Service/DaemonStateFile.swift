@@ -75,6 +75,10 @@ public struct DaemonState: Codable, Sendable, Equatable {
     /// Resident models no load can evict now, each with every reason
     /// (`ProviderLoop.evictionExclusions`). Nil for older daemons.
     public var evictionExclusions: [EvictionExclusion]?
+    /// The latest unloads this daemon decided, oldest first (at most `ProviderLoop.recentUnloadLimit`), each with its
+    /// `ResidencyUnloadCause`, so `status` can say why an advertised model is not warm. Nil before the first unload
+    /// and for older daemons.
+    public var recentUnloads: [UnloadRecord]?
     /// Remaining startup preload plan, including the candidate currently
     /// loading. nil means an older daemon did not report this field.
     public var startupPreloadPendingModels: [String]?
@@ -277,6 +281,18 @@ public struct DaemonState: Codable, Sendable, Equatable {
         public init(model: String, message: String, at: Double) {
             self.model = model
             self.message = message
+            self.at = at
+        }
+    }
+
+    /// One unload decision: the model, its `ResidencyUnloadCause` raw value, and when (epoch seconds).
+    public struct UnloadRecord: Codable, Sendable, Equatable {
+        public var model: String
+        public var cause: String
+        public var at: Double
+        public init(model: String, cause: String, at: Double) {
+            self.model = model
+            self.cause = cause
             self.at = at
         }
     }

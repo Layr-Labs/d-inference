@@ -34,7 +34,7 @@ extension ProviderLoop {
     /// racing every other suite.
     internal func currentDaemonState() -> DaemonState {
         let cap = state.backendCapacity
-        return DaemonState(
+        var snapshot = DaemonState(
             pid: getpid(),
             processIdentity: ProcessIdentity.current(),
             version: ProviderCore.version,
@@ -121,6 +121,8 @@ extension ProviderLoop {
             localAPIFailure: localEndpointFailure,
             bootSecurityHold: bootSecurityHoldKinds
         )
+        snapshot.recentUnloads = recentUnloads.isEmpty ? nil : recentUnloads
+        return snapshot
     }
 
     /// The set of models this daemon still wants to serve, for the

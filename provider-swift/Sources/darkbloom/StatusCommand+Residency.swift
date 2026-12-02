@@ -77,6 +77,33 @@ extension Status {
         }
     }
 
+    /// Why each advertised model that is not warm now last left memory, newest first, from the daemon's own record
+    /// (`DaemonState.recentUnloads`). A model warm again is not listed. Older daemons record nothing.
+    static func unloadLines(state: DaemonState, now: Double) -> [String] {
+        guard let unloads = state.recentUnloads, !unloads.isEmpty else { return [] }
+        var resident = Set(state.warmModels)
+        if let current = state.currentModel, !current.isEmpty { resident.insert(current) }
+        var seen = Set<String>()
+        let entries = unloads.reversed().filter { !resident.contains($0.model) && seen.insert($0.model).inserted }
+        guard !entries.isEmpty else { return [] }
+        return ["Last unloaded: " + entries.map { record in
+            let cause = ResidencyUnloadCause(rawValue: record.cause)?.statusText ?? "other"
+            return "\(record.model) (\(cause), \(compactDuration(max(0, now - record.at))) ago)"
+        }.joined(separator: "; ")]
+    }
+
+    /// The model-slot limit next to the advertised set: the daemon holds at most min(`max_model_slots`, the
+    /// advertised count) models at once (`ProviderLoop.maxModelSlots`), so an advertised set larger than
+    /// `max_model_slots` cannot all be warm together, whatever the idle policy. Nothing when it fits.
+    static func slotLimitLines(advertised: [String]?, configuredMaxModelSlots: UInt64) -> [String] {
+        guard let advertised, configuredMaxModelSlots > 0 else { return [] }
+        let count = Set(advertised).count
+        guard UInt64(count) > configuredMaxModelSlots else { return [] }
+        return ["Model slots: \(configuredMaxModelSlots) (max_model_slots); \(count) models advertised, so at most "
+            + "\(configuredMaxModelSlots) can be warm at once. A request for another one unloads the least "
+            + "recently used idle model."]
+    }
+
     /// Resident models no load can evict now, from the daemon's own gate.
     static func evictionExclusionLines(state: DaemonState) -> [String] {
         guard let exclusions = state.evictionExclusions, !exclusions.isEmpty else { return [] }

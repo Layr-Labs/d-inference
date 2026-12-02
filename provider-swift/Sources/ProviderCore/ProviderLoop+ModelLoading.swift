@@ -434,6 +434,7 @@ extension ProviderLoop {
                 )
             }
             if let lru = evictable.min(by: { $0.value.lastInferenceAt < $1.value.lastInferenceAt }) {
+                noteResidencyUnload(lru.key, cause: .slotLimit)
                 guard await unloadModel(lru.key, forEviction: true) else {
                     isLoadingAny = false
                     releaseLoadGateWaiters()
@@ -1509,6 +1510,7 @@ extension ProviderLoop {
             }
 
             logger.info("Evicting idle model \(modelId) to free memory")
+            noteResidencyUnload(modelId, cause: .memory)
             await unloadModel(modelId, forEviction: true)
         }
     }

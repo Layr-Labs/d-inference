@@ -68,37 +68,52 @@ struct InklingToolReasoningHoldTests {
     @Test func aGateThatHoldsNothingPassesEverything() {
         var gate = InklingToolReasoningHold.Gate(releaseAt: nil)
         #expect(!gate.holding)
-        #expect(!gate.holds(Self.thought("a")))
-        #expect(gate.release().isEmpty)
-        #expect(gate.expire(now: .now + .seconds(60)).isEmpty)
+        let held = gate.holds(Self.thought("a"))
+        let released = gate.release()
+        let expired = gate.expire(now: .now + .seconds(60))
+        #expect(!held)
+        #expect(released.isEmpty)
+        #expect(expired.isEmpty)
     }
 
     @Test func theThoughtLeavesInOrderWithTheFirstOtherEvent() {
         let start = ContinuousClock.now
         var gate = InklingToolReasoningHold.Gate(releaseAt: start + .seconds(8))
-        #expect(gate.holds(Self.thought("Let me ")))
-        #expect(gate.holds(Self.thought("check.")))
+        let first = gate.holds(Self.thought("Let me "))
+        let second = gate.holds(Self.thought("check."))
+        #expect(first)
+        #expect(second)
         // Only reasoning alone is held: the heartbeat's empty thought, answer
         // text and calls are not.
-        #expect(!gate.holds(InklingWithheldReasoningHeartbeat.event))
-        #expect(!gate.holds(.content("Sunny.")))
+        let heartbeat = gate.holds(InklingWithheldReasoningHeartbeat.event)
+        let answer = gate.holds(.content("Sunny."))
+        #expect(!heartbeat)
+        #expect(!answer)
         #expect(gate.holding)
-        #expect(gate.expire(now: start + .seconds(7)).isEmpty, "before its time")
-        #expect(gate.release() == [Self.thought("Let me check.")])
+        let early = gate.expire(now: start + .seconds(7))
+        #expect(early.isEmpty, "before its time")
+        let released = gate.release()
+        #expect(released == [Self.thought("Let me check.")])
         #expect(!gate.holding)
         // After the hold, a thought streams as before.
-        #expect(!gate.holds(Self.thought("More.")))
-        #expect(gate.release().isEmpty)
+        let later = gate.holds(Self.thought("More."))
+        let none = gate.release()
+        #expect(!later)
+        #expect(none.isEmpty)
     }
 
     @Test func theHoldsTimeEndsIt() {
         let start = ContinuousClock.now
         var gate = InklingToolReasoningHold.Gate(releaseAt: start + .seconds(8))
-        #expect(gate.holds(Self.thought("Thinking")))
-        #expect(gate.expire(now: start + .seconds(8)) == [Self.thought("Thinking")])
+        let held = gate.holds(Self.thought("Thinking"))
+        let expired = gate.expire(now: start + .seconds(8))
+        #expect(held)
+        #expect(expired == [Self.thought("Thinking")])
         #expect(!gate.holding)
-        #expect(!gate.holds(Self.thought(" on")))
-        #expect(gate.expire(now: start + .seconds(9)).isEmpty)
+        let after = gate.holds(Self.thought(" on"))
+        let again = gate.expire(now: start + .seconds(9))
+        #expect(!after)
+        #expect(again.isEmpty)
     }
 
     /// The engine's send, in miniature: a held thought does not start the
@@ -131,7 +146,8 @@ struct InklingToolReasoningHoldTests {
         // Unheld (the switch off, or the hold's time ran out): the thought
         // started the response, and the call leaves as generated, as in 0.10.20.
         var unheld = InklingToolReasoningHold.Gate(releaseAt: nil)
-        #expect(!unheld.holds(Self.thought("The user wants the weather.")))
+        let unheldHolds = unheld.holds(Self.thought("The user wants the weather."))
+        #expect(!unheldHolds)
         try ToolConstraintValidation.validate([offSchema], prepared: prepared, responseStarted: true)
     }
 }

@@ -3468,6 +3468,18 @@ status are not checked. `darkbloom models download` does not edit
 `backend.enabled_models`; with an empty `enabled_models` the provider serves
 every local model it can run.
 
+Under "Local only (not in current catalog)", a downloaded build that the
+catalog's alias table lists as a public model's previous or retired build gets
+one more line: which public model it was a build of, the build that model serves
+now, and the download command when that build is in the catalog view
+(`ModelsLocalOnlyHint`), for example
+`a retired build of Gemma 4 26B [gemma-4-26b]; the network serves gemma-4-26b-qat-4bit for it now; download it: darkbloom models download gemma-4-26b-qat-4bit`.
+Such a cached build gets no work for that public model: the coordinator resolves
+a public model to its desired build (its previous build only while no provider
+can serve the desired one) and routes only catalog builds. A build no alias
+lists gets no extra line; nothing is inferred from build names. A catalog entry
+marked inactive reads `(inactive: not served now)` in the table.
+
 ### `darkbloom models list`
 
 List local models.

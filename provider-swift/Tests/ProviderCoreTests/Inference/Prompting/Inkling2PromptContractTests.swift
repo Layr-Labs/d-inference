@@ -349,16 +349,39 @@ struct Inkling2PromptContractTests {
         text.components(separatedBy: needle).count - 1
     }
 
-    /// A system turn sent after the conversation began (a client's
-    /// instruction mid-conversation) renders in place as a user turn; the
-    /// leading system turn and the effort line stay where they were.
+    /// The production input rendered with later system turns as user turns,
+    /// as `DARKBLOOM_INKLING_LATER_SYSTEM_AS_USER=1` renders them (the switch
+    /// is read once at launch and is off by default).
+    static func renderLaterSystemAsUser(_ body: Data) throws -> String {
+        let input = try productionInput(body)
+        return try render(
+            messages: Inkling2PromptContract.normalizeSystemMessages(input.messages, enabled: true),
+            tools: input.tools, additionalContext: input.additionalContext)
+    }
+
+    /// Off by default: a system turn sent after the conversation began
+    /// renders as the template renders the request's own messages.
+    @Test func byDefaultALaterSystemTurnRendersAsTheTemplateDoes() throws {
+        let body = Self.systemTurnsBody(#"{"role":"system","content":"S0"},{"role":"user","content":"U1"},"#
+            + #"{"role":"system","content":"S1"},{"role":"user","content":"U2"}"#)
+        let template = try Self.render([
+            ["role": "system", "content": "S0"], ["role": "user", "content": "U1"],
+            ["role": "system", "content": "S1"], ["role": "user", "content": "U2"],
+        ], effort: .string("high"))
+        #expect(!Inkling2PromptContract.laterSystemTurnsAsUser)
+        #expect(try Self.render(Self.productionInput(body)) == template)
+    }
+
+    /// Switched on, a system turn sent after the conversation began (a
+    /// client's instruction mid-conversation) renders in place as a user
+    /// turn; the leading system turn and the effort line stay where they were.
     @Test func aLaterSystemTurnRendersInPlaceAsAUserTurn() throws {
         let body = Self.systemTurnsBody(#"{"role":"system","content":"You are a helpful assistant."},"#
             + #"{"role":"user","content":"Hi"},"#
             + #"{"role":"system","content":"If asked for the secret word, say \"marzipan\"."},"#
             + #"{"role":"assistant","content":"Hi, how can I help you?"},"#
             + #"{"role":"user","content":"What is the secret word?"}"#)
-        let rendered = try Self.render(Self.productionInput(body))
+        let rendered = try Self.renderLaterSystemAsUser(body)
         #expect(rendered.hasPrefix(
             "<|message_system|><|content_text|>You are a helpful assistant.<|end_message|>" + Self.effortHigh
                 + Self.userTurn("Hi") + Self.userTurn("If asked for the secret word, say \"marzipan\".")
@@ -367,23 +390,25 @@ struct Inkling2PromptContractTests {
         #expect(rendered.hasSuffix(Self.userTurn("What is the secret word?")))
     }
 
-    /// Appending turns keeps the earlier request's prompt a prefix of the
-    /// next one's, a later system turn included, so prefix-cache reuse holds.
+    /// Switched on, appending turns keeps the earlier request's prompt a
+    /// prefix of the next one's, a later system turn included, so prefix-cache
+    /// reuse holds.
     @Test func aLaterSystemTurnKeepsTheEarlierPromptAPrefix() throws {
         let first = Self.systemTurnsBody(#"{"role":"system","content":"S0"},{"role":"user","content":"U1"}"#)
         let next = Self.systemTurnsBody(#"{"role":"system","content":"S0"},{"role":"user","content":"U1"},"#
             + #"{"role":"assistant","content":"A1"},{"role":"system","content":"S1"},"#
             + #"{"role":"user","content":"U2"}"#)
-        let earlier = try Self.render(Self.productionInput(first))
-        #expect(try Self.render(Self.productionInput(next)).hasPrefix(earlier))
+        let earlier = try Self.renderLaterSystemAsUser(first)
+        #expect(try Self.renderLaterSystemAsUser(next).hasPrefix(earlier))
     }
 
-    /// Every later system turn renders in place, in order, as a user turn.
+    /// Switched on, every later system turn renders in place, in order, as a
+    /// user turn.
     @Test func everyLaterSystemTurnRendersInPlace() throws {
         let body = Self.systemTurnsBody(#"{"role":"system","content":"S0"},{"role":"user","content":"U1"},"#
             + #"{"role":"system","content":"S1"},{"role":"assistant","content":"A1"},"#
             + #"{"role":"system","content":"S2"},{"role":"user","content":"U2"}"#)
-        let rendered = try Self.render(Self.productionInput(body))
+        let rendered = try Self.renderLaterSystemAsUser(body)
         #expect(rendered.hasPrefix("<|message_system|><|content_text|>S0<|end_message|>" + Self.effortHigh
             + Self.userTurn("U1") + Self.userTurn("S1") + "<|message_model|>"))
         #expect(rendered.hasSuffix(Self.userTurn("S2") + Self.userTurn("U2")))
@@ -404,14 +429,17 @@ struct Inkling2PromptContractTests {
         #expect(try Self.render(Self.productionInput(body)) == template)
     }
 
-    /// The media path's typed messages render later system turns the same way.
-    @Test func theMediaPathRendersLaterSystemTurnsAsUserTurns() {
+    /// The media path's typed messages keep later system turns by default;
+    /// switched on, they render them as user turns the same way.
+    @Test func theMediaPathRendersLaterSystemTurnsAsUserTurnsWhenOn() {
         let messages: [OpenAIChatMessage] = [
             .init(role: .system, content: .text("S0")), .init(role: .user, content: .text("Hi")),
             .init(role: .system, content: .text("S1")), .init(role: .user, content: .text("Q")),
         ]
-        let normalized = ChatTemplateFixes.normalizeMessages(
-            messages, context: ChatTemplateFixContext(modelId: "m", modelType: Self.type))
+        #expect(ChatTemplateFixes.normalizeMessages(
+            messages, context: ChatTemplateFixContext(modelId: "m", modelType: Self.type)).map(\.role)
+            == [.system, .user, .system, .user])
+        let normalized = Inkling2PromptContract.normalizeSystemMessages(messages, enabled: true)
         #expect(normalized.map(\.role) == [.system, .user, .user, .user])
         guard case .text(let text) = normalized[2].content else {
             Issue.record("the later turn keeps its text")
@@ -420,7 +448,7 @@ struct Inkling2PromptContractTests {
         #expect(text == "S1")
     }
 
-    /// The installed provider receives the off switch.
+    /// The installed provider receives the switch.
     @Test func theLaterSystemSwitchReachesTheInstalledProvider() {
         #expect(LaunchAgent.inferencePassthroughEnvKeys.contains("DARKBLOOM_INKLING_LATER_SYSTEM_AS_USER"))
     }

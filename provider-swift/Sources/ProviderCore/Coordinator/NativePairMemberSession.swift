@@ -84,7 +84,7 @@ final class NativePairMemberSession: @unchecked Sendable {
     /// the worker is ready with an encrypted, peer-verified data plane.
     static func observeDataPlane(
         live: Bool,
-        readiness: ClusterWorkerReadiness?,
+        readiness: ClusterWorkerReady?,
         workerCodeDirectorySHA256: String?
     ) -> DataPlaneObservation? {
         guard live else { return nil }

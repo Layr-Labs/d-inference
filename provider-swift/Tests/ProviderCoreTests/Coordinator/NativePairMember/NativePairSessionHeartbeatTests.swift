@@ -98,8 +98,8 @@ struct NativePairSessionHeartbeatTests {
             id: "fixture-profile", vocabularySize: 256,
             maximumPromptTokens: 8, maximumOutputTokens: 2, maximumChunkTokens: 4, maximumContextTokens: 16
         )
-        func readiness(dataPlane: ClusterWorkerDataPlane?) -> ClusterWorkerReadiness {
-            ClusterWorkerReadiness(
+        func readiness(dataPlane: ClusterWorkerDataPlane?) -> ClusterWorkerReady {
+            ClusterWorkerReady(
                 identity: identity, rank: 0, profile: profile,
                 executionPlanSHA256: String(repeating: "44", count: 32),
                 requestCapacityBytes: 4096, dataPlane: dataPlane
@@ -167,9 +167,12 @@ struct NativePairSessionHeartbeatTests {
 
         // 6. Named worker pin is distinct from owner pin in VerifiedFiles (P2-3).
         let fixture = try NativePairMemberFixture()
+        let installation = fixture.installations[0]
         let deadline = DispatchTime.now().uptimeNanoseconds + 10_000_000_000
-        let prepared = try fixture.installations[0].prepare(start: fixture.starts[0], deadline: deadline)
+        let prepared = try installation.prepare(start: fixture.starts[0], deadline: deadline)
         #expect(prepared.count == 4)
+        #expect(prepared.worker.url == installation.artifacts[0])
+        #expect(prepared.owner.url == installation.localOwner.installedDarkbloom)
         #expect(prepared.worker.url.lastPathComponent == "native-fixture")
         #expect(prepared.owner.url.lastPathComponent == "owner-fixture")
         #expect(prepared.worker.url != prepared.owner.url)

@@ -139,6 +139,9 @@ final class NativePairMemberFixture: @unchecked Sendable {
             let owner = directory.appendingPathComponent("owner-fixture")
             try helperBytes.write(to: owner, options: .withoutOverwriting)
             try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: owner.path)
+            let worker = directory.appendingPathComponent("native-fixture")
+            try helperBytes.write(to: worker, options: .withoutOverwriting)
+            try FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: worker.path)
             let metallib = directory.appendingPathComponent("fixture.metallib"), resource = directory.appendingPathComponent("fixture.resource")
             try Data("cpu-metallib-placeholder".utf8).write(to: metallib, options: .withoutOverwriting)
             try Data("cpu-resource-placeholder".utf8).write(to: resource, options: .withoutOverwriting)
@@ -151,7 +154,7 @@ final class NativePairMemberFixture: @unchecked Sendable {
                 .write(to: directory.appendingPathComponent("fixture.json"), options: .withoutOverwriting)
             installed.append(try NativePairMemberInstallation(expectedCoordinatorPolicy: p, rank: rank,
                 clusterID: "native-member-cpu-fixture", identity: identity, profile: profile,
-                installedOwner: owner, ownerSHA256: memberHex(native), nativeExecutable: owner, metallib: metallib,
+                installedOwner: owner, ownerSHA256: memberHex(native), nativeExecutable: worker, metallib: metallib,
                 resourceLibrary: resource, chip: "Apple M4", leaseDirectory: gate,
                 ownerServesCommittedStart: ownerServesCommittedStart))
         }

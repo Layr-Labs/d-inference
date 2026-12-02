@@ -22,7 +22,7 @@ public final class EngineV2RequestUsageSignal: @unchecked Sendable {
     /// staging. If the page claim later races with allocator reuse, classify
     /// the cold fallback as memory rather than inventing an SSD miss.
     private var _residentCandidateSeen = false
-    private let _withheldReasoning = ResponseTextBuffer()
+    private var _withheldReasoning = ResponseTextBuffer()
     private var _toolCalls: ToolCallTally?
     private var _firstWithheldOutputAt: ContinuousClock.Instant?
     private var didEmitLookup = false
@@ -69,6 +69,22 @@ public final class EngineV2RequestUsageSignal: @unchecked Sendable {
             _prefixCacheHitTokens = nil
             _prefixCachePrefillTokensSaved = nil
             _toolCalls = nil
+        }
+    }
+
+    /// The request served once more on this Mac after its attempt was refused
+    /// before any of its output left (`InklingAutoCallRetry`): that attempt's
+    /// output is not the response's, so its withheld reasoning, calls, matched
+    /// stop and finish are dropped and only the retry's are recorded. Call
+    /// after `awaitEarlierAttempt()`, before the retry is submitted. When the
+    /// first withheld output was generated stays: the request's pre-content
+    /// interval did end there.
+    func discardFailedAttemptOutput() {
+        lock.withLock {
+            _withheldReasoning = ResponseTextBuffer()
+            _toolCalls = nil
+            _matchedStopSequence = nil
+            _answerFinished = false
         }
     }
 

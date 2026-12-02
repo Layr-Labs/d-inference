@@ -39,11 +39,11 @@ enum SavedChoiceService {
         try refuseNoAuthBind(saved: saved, job: job, bind: config?.local?.bind ?? job.bind ?? LocalSettings.defaultBind)
     }
 
-    /// Refuses writing a new `--no-auth` non-loopback job (Only me, a mode switch into Both, or a changed non-loopback
-    /// bind). An already-installed Both plist stays restartable across updates so coordinator serving stays online
-    /// while `ProviderLoop.startLocalEndpoint` refuses only the local HTTP API.
+    /// Refuses writing a new `--no-auth` non-loopback job: a mode switch into Only me or Both, or a changed bind. The
+    /// job as installed restarts unchanged: an Only me one serves on 127.0.0.1 (`Start.onlyMeServiceOnLoopback`), and
+    /// a Both one keeps coordinator serving while `ProviderLoop.startLocalEndpoint` refuses only its local HTTP API.
     static func refuseNoAuthBind(saved: LocalSettings.Mode, job: LaunchAgent.ServingJob, bind: String) throws {
-        if saved != .network, job.noAuth, saved == .local || saved != job.mode || bind != job.bind {
+        if saved != .network, job.noAuth, saved != job.mode || bind != job.bind {
             try LocalBindPolicy.validateBind(host: bind, authRequired: false)
         }
     }

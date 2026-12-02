@@ -1,9 +1,18 @@
 import Foundation
+#if canImport(os)
+import os
+#endif
 
 extension EngineV2Bridge {
     /// Capacity refusal of a Mac whose serving concurrency is full; thrown
     /// before any stream exists (503 locally, retriable capacity upstream).
     static let serviceAllowanceExhausted = "token_budget_exhausted: whole-Mac service allowance exhausted"
+    #if canImport(os)
+    /// The provider-side reason for a sub-floor refusal; the wire marker
+    /// stays `serviceAllowanceExhausted`.
+    static let subFloorLogger = Logger(
+        subsystem: BuildEnvironment.current.logSubsystem, category: "engine_v2")
+    #endif
     /// Capacity refusal of a request whose wait for the idle calibration
     /// probe's retirement reached its bound (`IdleCalibrationCoordinator`).
     static let idleCalibrationRetirementOverdue =
@@ -95,6 +104,20 @@ extension EngineV2Bridge {
         // A suspended submission already owns its allowance. Count its ID once
         // even while terminal handling also retains it in the active map.
         let pendingOnlyCount = pendingSubmissionIDs.count(where: { active[$0] == nil })
+        // A slot below the minimum KV grant refuses new work, whatever its
+        // overhead: its advertised width is 0 and a request routed before
+        // that heartbeat must not start. A continuation of a served request
+        // keeps its place (refusing it would end a reply after its tokens).
+        if !takesStoppedRowPlace, grantBelowMinimumKV() {
+            subFloorRefusals += 1
+            #if canImport(os)
+            let model = modelId, grant = lastRequestedKVBytesCapacity ?? 0
+            let floor = UnifiedMemoryCap.minimumLoadKVBytes
+            Self.subFloorLogger.notice(
+                "sub-floor grant refusal: model=\(model, privacy: .public) grant=\(grant) floor=\(floor)")
+            #endif
+            return false
+        }
         if usesMemoryLimitedConcurrency, !takesStoppedRowPlace {
             let occupiedConcurrency = max(activeRequestCount(), active.count + pendingOnlyCount)
             if occupiedConcurrency >= effectiveServingConcurrency(allowExpansion: widthExpansionAllowed) {

@@ -713,3 +713,129 @@ struct EngineV2LivenessRecoveryTests {
         #expect(await loop.slotBridgeForTesting(modelId: Self.modelA) === bridge)
     }
 }
+
+// MARK: - The rebuild carries the slot grant
+
+/// Counts the engines the hooks built: the first is the load-time engine.
+private final class RebuildCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var built = 0
+    func next() -> Int { lock.withLock { defer { built += 1 }; return built } }
+}
+
+/// A real zero-overhead EngineV2, so the sub-floor predicate applies to the
+/// rebuilt bridge. The load-time engine stays the hanging script. Its loop
+/// polls at the SDK default (0.001 s): a submit doesn't wake an idle CBv2
+/// loop, so an hourly idle recheck would leave a served request waiting.
+private func realRebuildEngine(grant: Int) -> EngineV2 {
+    let fixture = DeadlineAdmissionFixtureModel()
+    return EngineV2(model: fixture, layerKinds: fixture.kinds,
+        backend: CBv2ContiguousKVBackend(config: .init(bytesCapacity: grant)),
+        cacheProvider: CBv2LayerCacheBank(layerKinds: fixture.kinds),
+        schedulerConfig: .init(maxConcurrentRequests: 4, enablePrefixCache: false),
+        loopConfig: CBv2EngineLoopConfig(idleRecheckInterval: 0.001),
+        admissionConfig: AdmissionV2.Config(elementBytes: 4, fixedBytesPerRequest: 0))
+}
+
+/// Every event of `stream`, or nil if it hasn't finished within `limit`.
+private func drainLiveness(_ stream: AsyncStream<GenerationEvent>, within limit: Duration) async -> [GenerationEvent]? {
+    await withTaskGroup(of: [GenerationEvent]?.self) { group in
+        group.addTask {
+            var events: [GenerationEvent] = []
+            for await event in stream { events.append(event) }
+            return events
+        }
+        group.addTask {
+            try? await Task.sleep(for: limit)
+            return nil
+        }
+        let first = await group.next() ?? nil
+        group.cancelAll()
+        return first
+    }
+}
+
+/// A token reached the client: a text chunk, or completion tokens in the final usage.
+private func livenessIsToken(_ event: GenerationEvent) -> Bool {
+    switch event {
+    case .chunk: return true
+    case .info(_, let completionTokens, _, _): return completionTokens > 0
+    default: return false
+    }
+}
+
+@Suite("EngineV2 liveness: the rebuild carries the slot grant", .serialized)
+struct EngineV2LivenessRebuildGrantTests {
+    init() { _ = LiveInferenceFixtures.ensureMetallibColocated() }
+
+    private static let model = "gemma-4-26b-qat-4bit"
+
+    /// A loop whose load-time engine hangs (so it wedges) and whose rebuild is
+    /// a real EngineV2 at the rebuild's grant.
+    private func loadWedgeableSlot(resizedTo grant: Int) async throws
+        -> (loop: ProviderLoop, wedged: EngineV2Bridge) {
+        let loop = try makeLivenessLoop()
+        let runtime = EngineV2Runtime()
+        let builds = RebuildCounter()
+        let telemetry = LivenessTelemetrySink()
+        await loop.setEngineV2RuntimeForTesting(runtime)
+        await loop.setEngineV2SlotHooksForTesting(
+            ProviderLoop.EngineV2SlotHooks(
+                eosTokenIds: [2],
+                emitTelemetry: telemetry.callback(),
+                physicalMemoryBytes: livenessPhysicalBytes,
+                measuredKVHeadroomBytes: UnifiedMemoryCap.liveKVHeadroomBytes(
+                    physicalBytes: livenessPhysicalBytes, mlxUsedBytes: 0,
+                    systemAvailableBytes: livenessPhysicalBytes),
+                makeEngine: { _, grant -> any CBv2Engine in
+                    if builds.next() == 0 { return LivenessScriptedEngine(script: .hang, kvBytesCapacity: grant) }
+                    return realRebuildEngine(grant: grant)
+                }))
+        let wedged = try await loadSlot(loop, modelId: Self.model, modelType: "gemma4",
+            sizing: makeSizing(weightsGiB: 15))
+        await wedged.updateKVBytesCapacity(grant)
+        let t0 = ContinuousClock.Instant.now
+        await injectWedge(bridge: wedged, modelId: Self.model, at: t0)
+        await loop.recoverWedgedEngineV2SlotsForTesting(now: t0.advanced(by: .seconds(130)))
+        return (loop, wedged)
+    }
+
+    @Test("a sub-floor slot rebuilt after a wedge still advertises width 0, refuses, and counts the refusal")
+    func rebuiltSubFloorSlotStillRefuses() async throws {
+        let subFloor = 512 << 20
+        let (loop, wedged) = try await loadWedgeableSlot(resizedTo: subFloor)
+        #expect(await wedged.lastRequestedKVBytesCapacity == subFloor, "the wedged bridge's grant is set by a real resize")
+        let rebuilt = try #require(await loop.slotBridgeForTesting(modelId: Self.model))
+        try #require(rebuilt !== wedged, "the slot was rebuilt")
+        let carried = await rebuilt.lastRequestedKVBytesCapacity == subFloor
+        let width = await rebuilt.backendSlotCapacity().maxConcurrency
+        #expect(carried && width == 0, "rebuild: the rebuilt bridge carries the sub-floor grant and advertises width 0")
+        let stream = await rebuilt.submitTokenized(promptTokens: [1, 2, 3],
+            request: makeChatRequest(model: Self.model, maxTokens: 1), requestId: "rebuilt-sub-floor")
+        let events = try #require(await drainLiveness(stream, within: .seconds(10)), "the request ends within 10 s")
+        let errors = events.compactMap { event -> String? in
+            if case .error(let message) = event { return message } else { return nil }
+        }
+        #expect(!events.contains(where: livenessIsToken) && errors == [EngineV2Bridge.serviceAllowanceExhausted],
+            "rebuild: a submit to the rebuilt sub-floor slot is refused before any token")
+        #expect(await rebuilt.subFloorRefusalCountForTesting == 1, "rebuild: the sub-floor refusal counter ticks")
+        await rebuilt.shutdown()
+    }
+
+    @Test("pin: a slot at or above the floor rebuilt after a wedge advertises its width and serves")
+    func rebuiltSlotAboveTheFloorServes() async throws {
+        let grant = 2 << 30
+        let (loop, wedged) = try await loadWedgeableSlot(resizedTo: grant)
+        #expect(await wedged.lastRequestedKVBytesCapacity == grant, "the wedged bridge's grant is set by a real resize")
+        let rebuilt = try #require(await loop.slotBridgeForTesting(modelId: Self.model))
+        try #require(rebuilt !== wedged, "the slot was rebuilt")
+        let advertised = await rebuilt.backendSlotCapacity().maxConcurrency
+        let width = await rebuilt.effectiveServingConcurrency(allowExpansion: true)
+        #expect(advertised > 0 && Int(advertised) == width, "pin: the rebuilt slot at or above 1 GiB advertises its width")
+        let stream = await rebuilt.submitTokenized(promptTokens: [1, 2, 3],
+            request: makeChatRequest(model: Self.model, maxTokens: 1), requestId: "rebuilt-above-floor")
+        let events = try #require(await drainLiveness(stream, within: .seconds(10)), "the request ends within 10 s")
+        #expect(events.contains(where: livenessIsToken), "pin: the rebuilt slot at or above 1 GiB serves")
+        await rebuilt.shutdown()
+    }
+}

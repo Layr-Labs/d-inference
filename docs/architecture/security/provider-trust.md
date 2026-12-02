@@ -119,6 +119,21 @@ Debug builds never refuse. The coordinator decides what the reported class means
 for routing: `internal` grants nothing, and another class can only narrow where the
 provider is eligible.
 
+When the coordinator refuses a connection on that class
+(`serving_volume_off_internal_disk`), `darkbloom status` and `doctor` say which
+image runs off the internal disk, the provider's executable or a library it loaded,
+and the class of its volume, never a path or a volume name
+(`ServingVolumeCheck.redactedRefusal`). The words are the serving provider's own:
+it records its reading in its state file (`DaemonState.servingVolumeRefusal`),
+because the command may run from another copy. The advice for the executable is to
+install Darkbloom in `/Applications` on the internal disk and restart. For a
+library, moving Darkbloom may not help: the advice is to remove what loads it from
+that volume (a `DYLD_*` setting in the launch environment, or a library installed
+there, such as a Homebrew prefix) or to move it to the internal disk. Model files
+are not loaded images, so they can stay on an external disk
+(`provider-swift/Sources/ProviderCore/Diagnostics/ServingReadiness.swift`). An older
+provider records no reading, and the advice names the rule alone.
+
 ## Failure modes and limits
 
 | Failure or adversarial action | Consequence / residual risk | Threat-model entries |

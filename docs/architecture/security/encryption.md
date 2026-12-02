@@ -1,6 +1,6 @@
 # Provider Encryption And Privacy
 
-> Last updated: 2026-11-25
+> Last updated: 2026-11-30
 
 This page describes the provider's plaintext boundary, encrypted network traffic
 and local cache storage. Backend cryptographic implementation and consumer
@@ -177,7 +177,15 @@ does not copy keys there. A dev build has its own installation KEK and Secure
 Enclave key (keychain prefix `io.darkbloom.dev`), so it cannot read a production
 provider's cache, and the reverse. An ad hoc signed build has no keychain access
 group, so it gets no persistent cache key: its SSD stores are refused with
-`key_unavailable` unless an ephemeral key is explicitly allowed. For
+`key_unavailable` unless an ephemeral key is explicitly allowed. In shipped release
+builds, ambient process environment overrides
+(`DARKBLOOM_PREFIX_CACHE_ALLOW_EPHEMERAL`, `DARKBLOOM_PREFIX_CACHE_TEST_ROOT`,
+and `DARKBLOOM_PREFIX_CACHE_TEST_PERSISTENT_KEY`) are stripped from the default
+`ProcessInfo.processInfo.environment` fallback on production serving paths
+(`SSDPrefixCacheFactory.sanitizedProcessEnvironment`), preventing ambient
+downgrade to an in-memory KEK or redirected root while keeping explicit
+in-process `environment:` dictionaries and compile-time
+`-DDARKBLOOM_ALLOW_PREFIX_CACHE_TEST_ENV` benchmark builds working. For
 qualification only, a DEBUG build can instead derive the KEK from an
 operator-created private file (`DARKBLOOM_DEBUG_CACHE_KEY_FILE`,
 `provider-swift/Sources/ProviderCore/KVCacheSSD/SSDDebugCacheKeyFile.swift`).
@@ -199,8 +207,8 @@ encryption no file holds a token ID: a complete checkpoint keeps a keyed digest
 of its prefix under `K_lookup` and an MTP token tensor as zeros, both rebuilt
 from the request's prompt on restore, and a pair's records keep their history
 tokens as zeros ([format](../../reference/ssd-kv-cache.md#no-token-ids-in-complete-checkpoints)).
-A request whose sealed `cache_policy` is `memory_only` writes, reads and touches
-nothing in the cache ([files a request can leave](../../reference/ssd-kv-cache.md#what-one-request-can-leave-on-disk)). TTL checks on reuse, tenant binding and authentication remain in
+A request whose sealed `cache_policy` is `memory_only` excludes the SSD tier.
+An eligible single-Mac text slot may reuse a scoped checkpoint in wired RAM ([files a request can leave](../../reference/ssd-kv-cache.md#what-one-request-can-leave-on-disk)). TTL checks on reuse, tenant binding and authentication remain in
 force. Switching locations leaves earlier ciphertext in its old location; the
 new location's maintenance does not sweep the old one or securely erase a disk.
 TTL limits ordinary cache reuse, not physical retention: detached or inaccessible

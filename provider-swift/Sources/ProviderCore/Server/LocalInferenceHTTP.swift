@@ -13,12 +13,130 @@
 // engine-error → OpenAI-envelope mapping; the caller supplies how to acquire a
 // model, resolve a tokenizer, and list the advertised catalog.
 
-import HTTPTypes
-import NIOCore
+import Darwin
 import Foundation
+import HTTPTypes
 import Hummingbird
 import MLXLMServer
 import NIOCore
+
+/// Loopback bind and `Host`-header policy for unauthenticated (`--no-auth`)
+/// local inference servers.
+public enum LocalBindPolicy {
+    public struct NoAuthBindRefusal: Error, CustomStringConvertible, LocalizedError, Equatable, Sendable {
+        public let bind: String
+        public let description: String
+
+        public init(bind: String) {
+            self.bind = bind
+            self.description =
+                "`--no-auth` requires a loopback `--bind` address (`127.0.0.1`, `::1`, or `localhost`), "
+                + "not \"\(bind)\". Remove `--no-auth` to serve on LAN or tailnet with a local API key."
+        }
+
+        public var errorDescription: String? { description }
+    }
+
+    private static func isLoopbackIPv4(_ text: String) -> Bool {
+        var address = in_addr()
+        guard inet_pton(AF_INET, text, &address) == 1 else { return false }
+        return (UInt32(bigEndian: address.s_addr) >> 24) == 127
+    }
+
+    private static func isLoopbackIPv6(_ text: String) -> Bool {
+        var address = in6_addr()
+        guard inet_pton(AF_INET6, text, &address) == 1 else { return false }
+        return withUnsafeBytes(of: address) { bytes in
+            bytes.count == 16 && bytes[0..<15].allSatisfy { $0 == 0 } && bytes[15] == 1
+        }
+    }
+
+    private static func isValidPort(_ text: Substring) -> Bool {
+        guard !text.isEmpty, !text.hasPrefix("0"),
+              text.allSatisfy({ $0.isASCII && $0.isNumber }),
+              let port = Int(text)
+        else { return false }
+        return (1...65535).contains(port)
+    }
+
+    /// True when `raw` is a loopback bind address: `localhost`, IPv4
+    /// `127.0.0.0/8` (such as `127.0.0.1`), or IPv6 `::1` (optionally bracketed
+    /// as `[::1]`).
+    public static func isLoopbackAddress(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        if trimmed.hasPrefix("["), trimmed.hasSuffix("]"), trimmed.count > 2 {
+            return isLoopbackIPv6(String(trimmed.dropFirst().dropLast()))
+        }
+        if trimmed.lowercased() == "localhost" { return true }
+        return isLoopbackIPv4(trimmed) || isLoopbackIPv6(trimmed)
+    }
+
+    /// True when an HTTP `Host` header or `:authority` names a loopback host
+    /// with an optional valid decimal port (`1...65535`). Rejects userinfo,
+    /// paths, whitespace, non-loopback domains, and DNS-rebinding hostnames
+    /// such as `evil.example` or `127.0.0.1.evil.example`.
+    public static func isLoopbackHostHeader(_ raw: String) -> Bool {
+        let value = raw.trimmingCharacters(in: .whitespaces)
+        guard !value.isEmpty,
+              !value.contains(where: { $0.isWhitespace || $0 == "@" || $0 == "/" || $0 == "\\" })
+        else { return false }
+        if value.hasPrefix("[") {
+            guard let close = value.firstIndex(of: "]") else { return false }
+            let literal = String(value[value.index(after: value.startIndex)..<close])
+            let remainder = value[value.index(after: close)...]
+            if !remainder.isEmpty {
+                guard remainder.hasPrefix(":"), isValidPort(remainder.dropFirst()) else { return false }
+            }
+            return isLoopbackIPv6(literal)
+        }
+        let colons = value.indices.filter { value[$0] == ":" }
+        if colons.count == 1, let colon = colons.first {
+            guard isValidPort(value[value.index(after: colon)...]) else { return false }
+            let host = String(value[..<colon])
+            return host.lowercased() == "localhost" || isLoopbackIPv4(host)
+        }
+        if colons.isEmpty {
+            return value.lowercased() == "localhost" || isLoopbackIPv4(value)
+        }
+        return isLoopbackIPv6(value)
+    }
+
+    /// True when an HTTP `Origin` header names an `http` or `https` loopback
+    /// origin (`127.0.0.0/8`, `[::1]`, or `localhost` with an optional valid
+    /// port) with no userinfo, path, query, or fragment. Rejects `"null"`,
+    /// non-HTTP(S) schemes, and all non-loopback origins.
+    public static func isLoopbackOrigin(_ raw: String) -> Bool {
+        let value = raw.trimmingCharacters(in: .whitespaces)
+        let lower = value.lowercased()
+        let authority: Substring
+        if lower.hasPrefix("http://") {
+            authority = value.dropFirst("http://".count)
+        } else if lower.hasPrefix("https://") {
+            authority = value.dropFirst("https://".count)
+        } else {
+            return false
+        }
+        guard !authority.isEmpty,
+              !authority.contains(where: { $0.isWhitespace || $0 == "?" || $0 == "#" })
+        else { return false }
+        // In a serialized URL origin, IPv6 literals must be bracketed (`[::1]`).
+        if !authority.hasPrefix("["), authority.filter({ $0 == ":" }).count > 1 {
+            return false
+        }
+        return isLoopbackHostHeader(String(authority))
+    }
+
+    /// Refuses starting an unauthenticated (`--no-auth`) local inference server
+    /// on a non-loopback bind address. Authenticated LAN/tailnet binds remain
+    /// allowed.
+    public static func validateBind(host: String, authRequired: Bool) throws {
+        guard !authRequired else { return }
+        guard isLoopbackAddress(host) else {
+            throw NoAuthBindRefusal(bind: host)
+        }
+    }
+}
 
 /// Network + auth configuration for the local inference HTTP endpoint.
 public struct LocalInferenceHTTPConfig: Sendable {
@@ -26,6 +144,8 @@ public struct LocalInferenceHTTPConfig: Sendable {
     public let port: UInt16
     /// Bearer token required on every inference route (nil = open / `--no-auth`).
     public let authToken: String?
+    /// True when local API-key authentication is active (false under `--no-auth`).
+    public var requiresAuth: Bool { LocalAuthPolicy.requiresAuth(token: authToken) }
     /// A pair's API only: the pair's key (`LocalEndpoint.loadOrCreateClusterToken`), taken beside `authToken`, which is
     /// this Mac's own. Every other Mac of the pair passes its requests on with it (`ClusterLocalRelay`), and tools set
     /// up with it before keep working. Nil everywhere else.
@@ -253,13 +373,16 @@ func makeLocalInferenceApplication(
     // GET /metrics is served by the metrics responder: the upstream
     // ServerMetrics body plus the provider-owned MTP posture lines (see
     // LocalMetricsResponder for why the upstream route cannot be extended).
+    let authRequired = config.requiresAuth
     let metricsResponder = LocalMetricsResponder(
         inner: uploadResponder, service: service, mtpSlots: mtpSlots)
-    let corsResponder = CORSResponder(inner: metricsResponder)
+    let corsResponder = CORSResponder(inner: metricsResponder, allowWildcardCORS: authRequired)
     // A pair's API refuses at once while its pair takes no requests: behind the key check, and inside the router, which
     // passes the 503 on as any other of this Mac's.
-    let routedResponder = LocalRouterResponder(inner: LocalPairGateResponder(inner: corsResponder, tracker: responseTracker),
-                                               router: localRouter)
+    let routedResponder = LocalRouterResponder(
+        inner: LocalPairGateResponder(
+            inner: corsResponder, tracker: responseTracker, allowWildcardCORS: authRequired),
+        router: localRouter)
     // Auth rejects unauthenticated requests before body/model handling. The
     // outer disconnect layer only binds lifetime; it does not inspect content.
     let authedResponder = LocalAuthResponder(inner: routedResponder, token: config.authToken, pairToken: config.pairToken)
@@ -269,7 +392,8 @@ func makeLocalInferenceApplication(
             inner: LocalRequestOriginResponder(inner: authedResponder),
             responseTracker: responseTracker,
             observeConnection: distributedResponses != nil,
-            refusal: config.pairToken.map { ClusterPairAPIRefusal.admissionRefusal(token: config.authToken, pairToken: $0) }),
+            refusal: config.pairToken.map { ClusterPairAPIRefusal.admissionRefusal(token: config.authToken, pairToken: $0) },
+            allowWildcardCORS: authRequired),
         configuration: .init(
             address: .hostname(config.host, port: Int(config.port)),
             serverName: "darkbloom-provider"

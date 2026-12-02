@@ -28,6 +28,7 @@ extension ProviderLoop {
             // unloadModel repeats request/local/MTP/command-owner checks after
             // its own suspension and publishes actual final capacity.
             if await unloadModel(model, forEviction: true) {
+                noteResidencyUnload(model, cause: .supersededBuild)
                 autopilotSupersededModels.remove(model)
             }
         }

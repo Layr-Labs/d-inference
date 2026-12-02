@@ -252,12 +252,23 @@ public struct InferenceProfile: Codable, Sendable, Equatable {
     public var mlxActiveBytesAtFinish: Int64?
     public var mlxPeakBytes: Int64?
     public var lowPowerMode: Bool?
+    /// The request answered at once (`Inkling2AnswerPrefill`): its prompt
+    /// ended with an open answer message. Absent otherwise.
+    public var answerPrefillApplied: Bool?
+    /// The request answered at once with `auto` tools in its prompt
+    /// (`Inkling2AnswerPrefill.Kind.autoTools`); `answerPrefillApplied` is
+    /// then true as well. Absent otherwise.
+    public var answerPrefillToolsApplied: Bool?
     public var tokensAfterCancel: Int64?
     /// Tool calls the response returned, and how many of them break the
     /// request's declaration (an undeclared function or arguments its schema
     /// refuses; returned as generated). Absent when it returned none.
     public var toolCalls: Int64?
     public var toolCallsBreakingDeclaration: Int64?
+    /// The Inkling 2 engine output cap the request applied
+    /// (`InklingMaxTokensCap`): its engine request asked for at most this many
+    /// tokens, fewer than the client's `max_tokens`. Absent otherwise.
+    public var maxTokensCap: Int64?
 
     // Closed enums
     public var deadlineMode: DeadlineMode?
@@ -320,9 +331,12 @@ public struct InferenceProfile: Codable, Sendable, Equatable {
         case mlxActiveBytesAtFinish = "mlx_active_bytes_at_finish"
         case mlxPeakBytes = "mlx_peak_bytes"
         case lowPowerMode = "low_power_mode"
+        case answerPrefillApplied = "answer_prefill_applied"
+        case answerPrefillToolsApplied = "answer_prefill_tools_applied"
         case tokensAfterCancel = "tokens_after_cancel"
         case toolCalls = "tool_calls"
         case toolCallsBreakingDeclaration = "tool_calls_breaking_declaration"
+        case maxTokensCap = "max_tokens_cap"
         case deadlineMode = "deadline_mode"
         case thermalState = "thermal_state"
         case cancelStage = "cancel_stage"
@@ -399,6 +413,7 @@ public struct InferenceProfile: Codable, Sendable, Equatable {
         p.tokensAfterCancel = n(p.tokensAfterCancel)
         p.toolCalls = n(p.toolCalls)
         p.toolCallsBreakingDeclaration = n(p.toolCallsBreakingDeclaration)
+        p.maxTokensCap = n(p.maxTokensCap)
         p.bytesEmitted = b(p.bytesEmitted)
         p.kvBytesInUseAtAdmit = b(p.kvBytesInUseAtAdmit)
         p.kvBytesCapacity = b(p.kvBytesCapacity)

@@ -319,7 +319,16 @@ struct Update: AsyncParsableCommand {
 
     private func restartInstalledProvider(_ updater: SelfUpdater, operation: String, look: DarkbloomCommandLook) async throws {
         let previous = LaunchAgent.launchSnapshot()?.process
-        let session = try await look.working("Draining accepted requests") { try await ServiceDrain.prepare(options: drain) }
+        let session: SelfUpdater.UpdateSession
+        do {
+            // A job the restart would refuse is refused here, before the drain, so the provider keeps serving.
+            session = try await SavedChoiceService.checkedBeforeDrain(configPath: configOptions.config) {
+                try await look.working("Draining accepted requests") { try await ServiceDrain.prepare(options: drain) }
+            }
+        } catch let refusal as LocalBindPolicy.NoAuthBindRefusal {
+            try? updater.cancelPendingCandidateAttempt(operation: operation + "-failure")
+            throw refusal
+        }
         defer { session.release() }
         // A stop that won the update lease while download/install completed
         // must not be resurrected by a late updater restart.

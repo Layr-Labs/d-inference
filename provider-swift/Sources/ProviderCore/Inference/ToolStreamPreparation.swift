@@ -192,8 +192,10 @@ enum ToolStreamPreparation {
                 ? streamingOptions(prepared) : nil)
     }
 
-    /// `auto` calls are exposed before they close, and so are forced
-    /// (`required`/named) calls when the client itself streams, on Gemma 4
+    /// `auto` calls are exposed before they close, unless the request checks
+    /// them before the response starts (`GemmaAutoCallCheck`): those leave
+    /// whole, checked. Forced (`required`/named) calls are exposed before they
+    /// close too when the client itself streams, on Gemma 4
     /// (`.gemmaGrammar`), Qwen 3.5–3.8 (`.structuredPostValidation`, the
     /// `qwen3_5` and `qwen3_5_moe` types) and GPT-OSS (`.harmonyFraming`).
     /// Each forced call is still checked in full when its frame closes, and
@@ -235,7 +237,7 @@ enum ToolStreamPreparation {
             }
         }
         switch prepared.mode {
-        case .auto: return true
+        case .auto: return !prepared.validatesAutoCallsBeforeStart
         case .required, .named:
             guard prepared.clientStreams else { return false }
             switch strategy {

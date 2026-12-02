@@ -256,7 +256,8 @@ extension StandaloneServer {
             isVLM: original.isVLM, sizing: staged.sizing,
             lastUsedAt: original.lastUsedAt,
             modelArtifactSHA256: original.modelArtifactSHA256,
-            cacheEligibleWeightHash: original.cacheEligibleWeightHash)
+            cacheEligibleWeightHash: original.cacheEligibleWeightHash,
+            loadedAt: original.loadedAt)
         // Publication is committed. Shutdown of the old idle engine releases
         // its pool before the minimal replacement grant is grown.
         do { try await GLM5NextRetirement.beforeRelease(original.bridge) }

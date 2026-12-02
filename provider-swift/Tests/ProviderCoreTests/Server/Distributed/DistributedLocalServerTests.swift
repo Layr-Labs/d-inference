@@ -176,3 +176,19 @@ import Testing
     let done = await serving.waitUntilStopped()
     #expect(done.cleanupComplete && done.failed)
 }
+
+@Test func distributedLocalServerRefusesNoAuthOnNonLoopbackBind() async throws {
+    let session = LocalHostTestSession()
+    let discovery = LocalHostDiscovery()
+    let host = DistributedLocalServer(
+        session: session,
+        config: .init(host: "0.0.0.0", port: 0, authToken: nil),
+        tokenizerLoader: { _ in TokenizerHandle(DistributedTestTokenizer()) },
+        discovery: discovery.client
+    )
+    await #expect(throws: LocalBindPolicy.NoAuthBindRefusal(bind: "0.0.0.0")) {
+        try await host.start()
+    }
+    let done = await host.waitUntilStopped()
+    #expect(session.startCount == 0 && discovery.writeCount == 0 && done.cleanupComplete && done.failed)
+}

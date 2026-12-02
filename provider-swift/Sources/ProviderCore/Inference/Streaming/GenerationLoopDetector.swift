@@ -33,6 +33,9 @@ struct GenerationLoopDetector: Sendable {
         let span: Int
         /// Tokens generated when it fired.
         let generatedTokens: Int
+        /// Set when an Inkling 2 thought budget (`InklingThoughtBudget`), not a
+        /// loop, ended the thought: the budget in tokens. Period and span are 0.
+        var thoughtBudget: Int? = nil
     }
 
     let thresholds: Thresholds

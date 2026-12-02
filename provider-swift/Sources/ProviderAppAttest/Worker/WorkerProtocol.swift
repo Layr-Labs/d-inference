@@ -109,7 +109,7 @@ struct WorkerExchangeOrder: Sendable {
     }
 }
 
-enum WorkerRequestValidation {
+public enum WorkerRequestValidation {
     static func validate(_ request: AppAttestShadowPayload, status: AppAttestStatus) throws {
         guard ["prepare", "attest", "assert"].contains(request.action),
               request.protocolVersion == 3,
@@ -136,7 +136,9 @@ enum WorkerRequestValidation {
         }
     }
 
-    static func canonical32(_ string: String) -> Bool {
+    /// The one rule for a 32-byte nonce's text: canonical standard base64 (44 characters). The App Attest worker and
+    /// shadow client check challenges with it, and so does `SealedChallengeShape` in ProviderCore.
+    public static func canonical32(_ string: String) -> Bool {
         guard let bytes = Data(base64Encoded: string), bytes.count == 32 else { return false }
         return bytes.base64EncodedString() == string
     }

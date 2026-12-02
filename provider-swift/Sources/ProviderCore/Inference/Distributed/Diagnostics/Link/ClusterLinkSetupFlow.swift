@@ -97,7 +97,7 @@ public struct ClusterLinkSetupFlow: Sendable, Equatable {
             // A dry run reports what it finds; it does not sit and wait.
             guard mayPrompt, !dryRun else {
                 return stopped(lines + ["No Thunderbolt 5 connection to another Mac is active.",
-                    "Next: connect the two Macs with a Thunderbolt 5 cable, then run `darkbloom cluster` again."])
+                    "Next: connect the two Macs with a Thunderbolt 5 cable (on a Mac Studio or Mac mini, in a port on the back), then run `darkbloom cluster` again."])
             }
             if !waitReported {
                 waitReported = true

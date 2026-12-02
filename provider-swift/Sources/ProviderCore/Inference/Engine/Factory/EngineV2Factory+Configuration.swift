@@ -173,6 +173,31 @@ extension EngineV2Factory {
         model is Gemma4Model || model is Gemma4TextModel || model is MLXVLM.Gemma4
     }
 
+    /// Decode-only steps after each Gemma 4 prompt chunk while other requests
+    /// decode (`CBv2SchedulerConfig.decodeStepsBetweenPrefillChunks`). A step
+    /// that carries a 2,048-token chunk (`widePrefillChunkTokens`) is far longer
+    /// than a decode step, so without them every decoding row waits a whole
+    /// chunk per prompt chunk. Chunk geometry is unchanged, and a step without
+    /// decode rows is never held, so a request served alone prefills as before.
+    public static let gemma4DecodeStepsKey = "DARKBLOOM_GEMMA4_DECODE_STEPS_BETWEEN_CHUNKS"
+    static let gemma4DefaultDecodeStepsBetweenChunks = 2
+    static let gemma4MaximumDecodeStepsBetweenChunks = 64
+
+    /// `gemma4DecodeStepsKey`, `0`…`gemma4MaximumDecodeStepsBetweenChunks`
+    /// (surrounding spaces ignored); unset or blank selects the default. `0`
+    /// is the rollback to a chunk in every step; any other value, an off word
+    /// included, also rolls back.
+    static func gemma4DecodeStepsBetweenChunks(environment: [String: String]) -> Int {
+        guard let raw = environment[gemma4DecodeStepsKey]?.trimmingCharacters(in: .whitespaces),
+            !raw.isEmpty
+        else {
+            return gemma4DefaultDecodeStepsBetweenChunks
+        }
+        guard let steps = Int(raw), (0 ... gemma4MaximumDecodeStepsBetweenChunks).contains(steps)
+        else { return 0 }
+        return steps
+    }
+
     /// Inkling 2's plain chunk, and so its prefill grid. With MLX's own prefill
     /// products (the SDK default) its prefill bits depend on the chunk
     /// partition, so the engine keeps a fixed chunk grid of the scheduler's
@@ -256,6 +281,9 @@ extension EngineV2Factory {
             requiresNarrowingFloor: isGemma4(model))
         config.maxConcurrentPartialPrefills =
             Self.maxConcurrentPartialPrefills(environment: environment)
+        if isGemma4(model) {
+            config.decodeStepsBetweenPrefillChunks = gemma4DecodeStepsBetweenChunks(environment: environment)
+        }
         if let limit = calibratedPrefillTokenLimit(model: model) {
             // Calibrated W4A4/FP8 workspace is a hard execution bound, not a
             // throughput preference. Environment/profile overrides cannot widen it.

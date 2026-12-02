@@ -20,6 +20,8 @@ extension ProviderLoop {
                   encrypted.ciphertext.utf8.count <= 256,
                   let clear = try? keyPair.decryptPayload(EncryptedPayload(
                     ephemeralPublicKey: encrypted.ephemeralPublicKey, ciphertext: encrypted.ciphertext)),
+                  // Only the coordinator's 32-byte nonce goes on into a reply.
+                  SealedChallengeShape.isBase64Of32(clear),
                   let challenge = String(data: clear, encoding: .utf8) else {
                 var response = AppAttestShadowPayload(action: "assertion", session: request.session)
                 response.protocolVersion = request.protocolVersion

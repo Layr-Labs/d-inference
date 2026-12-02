@@ -401,6 +401,9 @@ public enum LaunchAgent: Sendable {
     /// `DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION`: a donor's
     /// terminal follows its complete-checkpoint write by default; the opt-in
     /// to answer first must reach the job to apply to an installed provider.
+    /// `DARKBLOOM_PREFIX_CACHE_FOLLOW_UP_WRITES`: off unless an on word; on, a
+    /// fleet-novel prompt that declares tools or continues a conversation
+    /// still writes its complete checkpoints (`FollowUpCheckpointAdmission`).
     /// `DARKBLOOM_TTFT_GDN_BLOCKED`: the SDK keeps a four-row Qwen GDN prompt
     /// kernel wherever its parity probe finds it bit-exact, which says nothing
     /// about speed; the stock-kernel rollback must reach the job. Spelled out
@@ -618,6 +621,7 @@ public enum LaunchAgent: Sendable {
         SSDPrefixCachePolicy.incrementalCheckpointsFlag,
         SSDPrefixCachePolicy.parallelStageFlag,
         SSDPrefixCachePolicy.terminalBeforePublicationFlag,
+        FollowUpCheckpointAdmission.environmentKey,
         SSDPrefixCachePolicy.ttlModeEnvironmentFlag,
         RequestCachePolicy.localServingEnvironmentKey,
         "DARKBLOOM_TTFT_GDN_BLOCKED",

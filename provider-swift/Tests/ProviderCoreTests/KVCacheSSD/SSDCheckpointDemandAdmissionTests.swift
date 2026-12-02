@@ -24,6 +24,38 @@ struct SSDCheckpointDemandAdmissionTests {
         // A zero floor still requires a positive repeat: 0 means "no repeat".
         #expect(!SSDCheckpointDemand.admitsWrite(demand: D(repeatedPrefixTokens: 0), localRepeat: false, minEffectiveTokens: 0))
         #expect(SSDCheckpointDemand.admitsWrite(demand: D(repeatedPrefixTokens: 1), localRepeat: false, minEffectiveTokens: 0))
+        // A likely follow-up (`FollowUpCheckpointAdmission`) admits a novel
+        // or below-floor hint; by default a demand expects none.
+        #expect(!D(repeatedPrefixTokens: 0).expectsFollowUp)
+        #expect(SSDCheckpointDemand.admitsWrite(
+            demand: D(repeatedPrefixTokens: 0, expectsFollowUp: true), localRepeat: false, minEffectiveTokens: 256))
+        #expect(SSDCheckpointDemand.admitsWrite(
+            demand: D(repeatedPrefixTokens: 255, expectsFollowUp: true), localRepeat: false, minEffectiveTokens: 256))
+    }
+
+    @Test("a fleet-novel checkpoint of a request expecting a follow-up is written on the novel share")
+    func followUpWritesNovelCheckpoint() async throws {
+        let fixture = try SSDHybridCheckpointTestFixture()
+        defer { fixture.remove() }
+        let cap = 1 << 30
+        let outcomes = PrefixCacheDonationTelemetry()
+        let store = try fixture.makeStore(maxWriteBytesPerDay: cap, donationRecorder: outcomes, writeNowSeconds: { 0 })
+        defer { store.close() }
+        let novelBudget = Int(Double(cap) * 0.9)
+
+        store.registerDonationDemand(.init(repeatedPrefixTokens: 0, expectsFollowUp: true), requestID: .init(30))
+        let policy = store.donationWritePolicy(requestID: .init(30), localRepeat: false, checkpointPosition: 256)
+        #expect(policy.refusal == nil)
+        #expect(!policy.repeated)
+        #expect(try await fixture.donate(store, receipt: 30) == [256])
+        #expect(outcome(outcomes, .donated) == 1)
+        #expect(outcome(outcomes, .skippedNovel) == 0)
+        #expect(store.stats().filesWritten == 1)
+        // It is still novel: the write came out of the novel share, so the
+        // whole novel share no longer fits while the repeat reserve remains.
+        #expect(!store.rateLimiter.mightAccept(bytes: novelBudget, repeated: false))
+        #expect(store.rateLimiter.mightAccept(bytes: cap - novelBudget, repeated: true))
+        await store.closeAndWait()
     }
 
     @Test("a fleet-novel checkpoint is skipped without writing bytes or charging write budget")

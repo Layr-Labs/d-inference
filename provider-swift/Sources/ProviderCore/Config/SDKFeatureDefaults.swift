@@ -35,6 +35,13 @@ public enum SDKFeatureDefaults {
     /// spans. A build is an exact model id, lowercased (`matches`).
     static let constraintSpansBuilds: Set<String> = ["eigenlabs/qwen3.8-27b-4bit-mtp"]
 
+    /// Constraint spans on the served Inkling 2 Mini identities while its
+    /// `auto` tool grammar is on (`InklingAutoToolGrammar`): a tool request's
+    /// thoughts and answers draft, its calls do not. That grammar is Inkling
+    /// 2's only free-span constraint, so with it off this turns on nothing.
+    /// Exact served ids, as `penaltyRowBuilds`.
+    static let inklingGrammarSpansBuilds: Set<String> = Inkling2ModelIdentity.servedModelIDs
+
     /// SDK #409: grammar-aware MTP verification of constrained rows, on a
     /// listed build only where constraint spans are on (measured together).
     static let grammarMTPBuilds: Set<String> = ["eigenlabs/qwen3.8-27b-4bit-mtp"]
@@ -85,6 +92,13 @@ public enum SDKFeatureDefaults {
     /// `DARKBLOOM_MTP_LOGPROB_ROWS=0` still wins. Exact served ids.
     static let logprobRowBuilds: Set<String> = Inkling2ModelIdentity.servedModelIDs
 
+    /// SDK logit-bias MTP rows: rows with a `logit_bias` speculate on Inkling 2
+    /// Mini. Every verify position adds the row's bias before its other
+    /// transforms, as ordinary decode does, so committed tokens equal
+    /// drafter-off's; such rows accept exactly. The SDK's process kill switch
+    /// `DARKBLOOM_MTP_LOGIT_BIAS_ROWS=0` still wins. Exact served ids.
+    static let logitBiasRowBuilds: Set<String> = Inkling2ModelIdentity.servedModelIDs
+
     /// #2099 / SDK #411: `reasoning.max_tokens` budgets, per family.
     static let reasoningBudgetFamilies: Set<NativeReasoningBudget.Family> = [.nemotronSuper, .mimoV26]
 
@@ -93,12 +107,28 @@ public enum SDKFeatureDefaults {
     /// `NativeReasoningBudget.isEnabled(for:)` admits a request's budget.
     public static let onByDefault: [String] =
         gemmaQuotedNumbers + (reasoningBudgetFamilies.isEmpty ? [] : [NativeReasoningBudget.environmentKey])
-        + gemmaReopenedThoughts
+        + gemmaReopenedThoughts + finishingPromptLane + topKFirst
 
     /// #2089 / SDK #407: reopened Gemma 4 thoughts go to reasoning and stray
     /// closes are absorbed. One process-wide parser switch
     /// (`StreamingGemma4ReasoningParser`), with no per-model hook.
     static let gemmaReopenedThoughts: [String] = ["DARKBLOOM_GEMMA_REOPENED_THOUGHTS"]
+
+    /// SDK #565: a waiting text prompt whose remainder fits the step's chunk is
+    /// admitted beside a prompt that is mid-prefill
+    /// (`CBv2SchedulerConfig.finishingPromptsPassPartialCap`), on every engine
+    /// without a fixed prefill chunk grid; the SDK reads it once per process.
+    /// Measured on Gemma 4 (M5 Ultra): a short prompt's first token behind a
+    /// long prefill 4.26 -> 0.80 s, the long prompt's +1.6 %. Greedy output can
+    /// differ at near-ties when prompts share a step (2 of 17 there), the same
+    /// class as arrival-timing variation.
+    static let finishingPromptLane: [String] = ["DARKBLOOM_CBV2_FINISHING_PROMPT_LANE"]
+
+    /// SDK #564: a sampled row whose top-k is at most 1,024 sorts only its
+    /// candidates (`LogitsPipelineV2.topKFirstEnabled`); the SDK reads it once
+    /// per process. Measured on M5 Ultra: Gemma 4 sampled decode +1.7 % with
+    /// identical greedy and seeded output, Inkling 2 Mini +1-2 %.
+    static let topKFirst: [String] = ["DARKBLOOM_CBV2_TOPK_FIRST"]
 
     static let constraintSpansKey = "DARKBLOOM_CONSTRAINT_SPANS"
     static let grammarMTPKey = "DARKBLOOM_CBV2_MTP_GRAMMAR"
@@ -112,6 +142,7 @@ public enum SDKFeatureDefaults {
     /// lists; a marker naming any other key is not trusted.
     static let injectableKeys: Set<String> = [
         "DARKBLOOM_GEMMA_SCHEMA_COERCION", NativeReasoningBudget.environmentKey, "DARKBLOOM_GEMMA_REOPENED_THOUGHTS",
+        "DARKBLOOM_CBV2_FINISHING_PROMPT_LANE", "DARKBLOOM_CBV2_TOPK_FIRST",
     ]
 
     /// The keys a parent `darkbloom` injected: named in `environment`'s marker,
@@ -147,7 +178,9 @@ public enum SDKFeatureDefaults {
     /// switch left unset, in the slot's environment and in the process's (what
     /// the SDK read), is turned on for the listed builds only, grammar MTP only
     /// where constraint spans are on (measured together) except on the native
-    /// builds, which have none. Returns the switches it turned on, for the load log.
+    /// builds, which have none. Constraint spans also turn on for the served
+    /// Inkling 2 builds while `inklingGrammarSpans` (its `auto` tool grammar's
+    /// switch). Returns the switches it turned on, for the load log.
     @discardableResult
     static func applyMTPDefaults(
         to config: inout CBv2MTPConfig, modelId: String, environment: [String: String],
@@ -157,14 +190,18 @@ public enum SDKFeatureDefaults {
         penaltyBuilds: Set<String> = penaltyRowBuilds,
         repetitionPenaltyBuilds: Set<String> = repetitionPenaltyRowBuilds,
         stopStringBuilds: Set<String> = stopStringRowBuilds,
-        logprobBuilds: Set<String> = logprobRowBuilds
+        logprobBuilds: Set<String> = logprobRowBuilds,
+        logitBiasBuilds: Set<String> = logitBiasRowBuilds,
+        inklingGrammarSpans: Bool = InklingAutoToolGrammar.enabled
     ) -> [String] {
         func unset(_ key: String) -> Bool {
             followsDefault(key, in: environment, injected: [])
                 && followsDefault(key, in: processEnvironment, injected: [])
         }
         var on: [String] = []
-        if unset(constraintSpansKey), matches(spansBuilds, modelId: modelId) {
+        if unset(constraintSpansKey),
+           matches(spansBuilds, modelId: modelId)
+               || (inklingGrammarSpans && inklingGrammarSpansBuilds.contains(modelId)) {
             config.freeSpanSpeculation = true
             on.append(constraintSpansKey)
         }
@@ -199,6 +236,11 @@ public enum SDKFeatureDefaults {
         if logprobBuilds.contains(modelId) {
             config.logprobSpeculation = true
             if CBv2MTPConfig.envLogprobSpeculation { on.append(MTPLogprobRows.environmentKey) }
+        }
+        // Same kill-switch-only shape (`CBv2MTPConfig.effectiveLogitBiasSpeculation`).
+        if logitBiasBuilds.contains(modelId) {
+            config.logitBiasSpeculation = true
+            if CBv2MTPConfig.envLogitBiasSpeculation { on.append(MTPLogitBiasRows.environmentKey) }
         }
         return on
     }
@@ -279,7 +321,8 @@ public enum SDKFeatureDefaults {
                 repetitionPenaltyBuilds: CBv2MTPConfig.envRepetitionPenaltySpeculation
                     ? repetitionPenaltyRowBuilds : [],
                 stopStringBuilds: CBv2MTPConfig.envStopStringSpeculation ? stopStringRowBuilds : [],
-                logprobBuilds: CBv2MTPConfig.envLogprobSpeculation ? logprobRowBuilds : [])
+                logprobBuilds: CBv2MTPConfig.envLogprobSpeculation ? logprobRowBuilds : [],
+                logitBiasBuilds: CBv2MTPConfig.envLogitBiasSpeculation ? logitBiasRowBuilds : [])
     }
 
     static func summary(environment: [String: String], injected: Set<String>,
@@ -288,7 +331,8 @@ public enum SDKFeatureDefaults {
                         penaltyBuilds: Set<String> = [],
                         repetitionPenaltyBuilds: Set<String> = [],
                         stopStringBuilds: Set<String> = [],
-                        logprobBuilds: Set<String> = []) -> String? {
+                        logprobBuilds: Set<String> = [],
+                        logitBiasBuilds: Set<String> = []) -> String? {
         var on = injected.sorted().map { key in
             key == NativeReasoningBudget.environmentKey
                 ? "\(key) (\(reasoningBudgetFamilies.map { "\($0)" }.sorted().joined(separator: ", ")))" : key
@@ -312,6 +356,9 @@ public enum SDKFeatureDefaults {
         }
         if !logprobBuilds.isEmpty {
             on.append("\(MTPLogprobRows.environmentKey) (\(logprobBuilds.sorted().joined(separator: ", ")))")
+        }
+        if !logitBiasBuilds.isEmpty {
+            on.append("\(MTPLogitBiasRows.environmentKey) (\(logitBiasBuilds.sorted().joined(separator: ", ")))")
         }
         return on.isEmpty ? nil : "SDK feature defaults on: \(on.joined(separator: "; "))"
     }

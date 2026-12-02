@@ -108,8 +108,11 @@ struct Restart: AsyncParsableCommand {
             throw ExitCode.failure
         }
         let previous = soloState?.processIdentity ?? LaunchAgent.launchSnapshot()?.process
-        let session = try await look.working("Draining accepted requests") {
-            try await ServiceDrain.prepare(options: drain, state: soloState)
+        // A job the restart would refuse is refused here, before the drain, so the provider keeps serving.
+        let session = try await SavedChoiceService.checkedBeforeDrain(configPath: configOptions.config) {
+            try await look.working("Draining accepted requests") {
+                try await ServiceDrain.prepare(options: drain, state: soloState)
+            }
         }
         defer { session.release() }
         let restarted: SavedChoiceService.Alignment

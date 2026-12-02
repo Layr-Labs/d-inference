@@ -212,7 +212,9 @@ public actor AppAttestShadowClient {
             } else {
                 guard session == request.session, preparedEnvironment == environment, preparedAccountScope == request.accountScope,
                       var key = record, key.keyID == request.keyID,
-                      let challenge = request.challenge, Data(base64Encoded: challenge)?.count == 32
+                      // Only the canonical text of a 32-byte nonce, the one challenge shape the coordinator sends,
+                      // reaches Apple: any other text is refused before it can use up the key.
+                      let challenge = request.challenge, WorkerRequestValidation.canonical32(challenge)
                 else { throw ShadowFailure.invalidRequest }
                 guard let keyScope=preparedScope else { throw ShadowFailure.invalidRequest }
                 var signedRequest=request

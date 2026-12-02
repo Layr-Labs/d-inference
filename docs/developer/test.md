@@ -1,6 +1,6 @@
 # Test Provider And Native Contracts
 
-> Last updated: 2026-11-22
+> Last updated: 2026-12-01
 
 Run isolated Swift, native-resource, public-fixture and landing tests here.
 Backend integration and cross-implementation qualification are platform-owned.
@@ -1175,6 +1175,25 @@ swift test --skip-build --no-parallel --filter 'AppAttestResume|ProviderLogout|L
 Keep state paths isolated as in `scripts/run-provider-tests.sh`; these tests
 must never stop an operator process. They do not establish physical Apple
 qualification or end-to-end platform authorization.
+
+## Blind Requests
+
+These synthetic tests use the published RFC 8032 test keys, never a pinned
+coordinator key:
+
+| Coverage | Suites / sources |
+|---|---|
+| The shared request-signing vectors (every frame served or refused for its stated reason, every changed payload byte, the key id and header, scalar canonicality) | `provider-swift/Tests/ProviderCoreTests/Coordinator/RequestSigning/CoordinatorRequestJWSVectorTests.swift`; `provider-swift/Tests/ProviderCoreTests/Fixtures/request-signing-vectors.json`, a copy of the platform's [request-signing vectors](https://github.com/Layr-Labs/darkbloom-platform/blob/12b0489562e5dd1d784e95bbcaf42ea4e4520aa4/coordinator/tests/protocol/testdata/request-signing-vectors.json) |
+| Statement bytes against the shared statement vectors, the JSON form and signed refusals | `provider-swift/Tests/ProviderCoreTests/Blind/BlindStatementTests.swift` |
+| Which failures follow from the opened body, and their single signed reason | `provider-swift/Tests/ProviderCoreTests/Blind/BlindContentRefusalTests.swift` |
+| Prompt and output bounds, every output budget the bridge sizes under them, and the salted cache scope | `provider-swift/Tests/ProviderCoreTests/Blind/BlindRequestBoundsTests.swift` |
+| The serve loop against the mock coordinator: registration, serving within the terms, every refusal signed with its reason (small-order client keys included), content refusals naming only `content_unsupported` in the clear frame, the signed salted scope reaching the engine, a replayed nonce, a repeated frame and posture | `provider-swift/Tests/ProviderCoreTests/ProviderLoop/BlindRequestServeTests.swift`; `provider-swift/Tests/ProviderCoreTests/Helpers/BlindRequestFixture.swift` |
+| A blind frame the provider cannot verify, and a blind body on an ordinary frame: refused, never served | `provider-swift/Tests/ProviderCoreTests/ProviderLoop/BlindFrameWireTests.swift` |
+| A served blind request's signed usage (its terms, the clear usage, the frames' and sealed usage's digests, the signature), a usage that cannot be sealed ending the request with `encryption_failure`, and none on an ordinary completion | `provider-swift/Tests/ProviderCoreTests/ProviderLoop/BlindUsageServeTests.swift` |
+| The response sealer's digest of its frames, kept only when asked (a blind request), and the shared vector's sealed bytes with or without it | `provider-swift/Tests/ProviderCoreTests/Crypto/ResponseFrameSealerTests.swift` |
+| A blind request whose usage cannot be signed ends with `encryption_failure`, sending no unsigned usage or clear terminal field | `provider-swift/Tests/ProviderCoreTests/ProviderLoop/BlindUsageSigningFailureTests.swift` |
+| A cluster member refuses a blind request with `posture` | `provider-swift/Tests/ProviderCoreTests/ProviderLoop/ClusterMemberLoopTests.swift` |
+| The managed Nemotron Super owner, serving the raw body, generates at most the signed output bound | `provider-swift/Tests/ProviderCoreTests/ProviderLoop/NemotronSuperManagedSlotTests+Blind.swift` |
 
 ## Add-On Hold
 
@@ -2512,6 +2531,7 @@ make changelog-check
 python3 scripts/test-provider-release-resolution.py
 python3 scripts/test-provider-release-resume.py
 python3 scripts/test-provider-release-publication.py
+python3 scripts/test-provider-release-build-list.py
 python3 scripts/test-provider-release-notes.py
 python3 scripts/test-provider-cluster-runtime-models.py
 python3 scripts/test-release-dev-branch.py
@@ -2591,6 +2611,21 @@ and uses no network. `scripts/provider-cluster-runtime-facts.sh` has no
 fake-driven test; the release lane runs it on every final signed app and shows
 its result in the job summary.
 
+`scripts/test-provider-release-build-list.py` checks the
+[signed provider build list](../operations/provider-release.md#signed-provider-build-list)
+without credentials, network or uploads. It needs the OpenSSL 3 command line
+(`OPENSSL`, else `openssl` on PATH; macOS's `/usr/bin/openssl` is LibreSSL and
+is refused). Its fixed vectors are RFC 8037 appendix A.3 and A.4, the
+thumbprint and an EdDSA signature of the RFC 8032 TEST 1 key, and the exact
+document, header and dry-run list bytes. It refuses every other encoding,
+header, key and signature. It applies each change rule (release, republish,
+revoke, floor) and refuses every other successor. It runs the commands end to
+end with `gh` faked, including the publication order (the numbered list first,
+without replacing an asset) and the refusal of a list no pinned key verifies.
+It also pins the workflow: no secret, no write permission to the repository,
+only the test signer, dry-run sign and publish, and a schedule gated on its
+variable.
+
 `scripts/test-provider-release-pipeline.py` and
 `scripts/test-provider-release-resolution.py` pin the routing of
 `.github/workflows/release-swift.yml`. A master push publishes staging only, and
@@ -2639,7 +2674,10 @@ keychain password that never reaches the output, the `-x` import for
 fails while the keychain file or the identity is still there. It needs Bash,
 `base64` and `openssl`, and touches no keychain.
 `scripts/test-provider-signing-validation.py` pins the same order in
-`.github/workflows/provider-signing-validation.yml`, and
+`.github/workflows/provider-signing-validation.yml`. Its bundle rows refuse each
+executable signed without the hardened runtime and each one that carries a
+hardened-runtime exception entitlement (`com.apple.security.cs.*`, whatever its
+value), and on macOS they read both from real ad-hoc signatures; and
 `scripts/test-provider-release-resume.py` its source gate: a dispatch on
 `master` and a verified commit on `master`'s ancestry.
 A pull request into `dev` runs these five release-lane tests, and the two
@@ -2865,6 +2903,17 @@ do not load model weights or establish full-model answer quality.
 Set `DARKBLOOM_FLINT_BACKEND=paged` for the paged HTTP qualification pass and
 select `--kv-backend paged` in the matching performance runs. Retain the resolved
 backend; contiguous reference results do not qualify paged serving.
+
+The harnesses that set the SSD prefix-cache test settings for a `darkbloom`
+binary (`scripts/benchmarks/run_radix_http.py`,
+`scripts/benchmarks/cluster/serve_bench.py`,
+`handoff/gemma4-tools/product_tokens.py` and the lifecycle steps in
+`scripts/qwen38_validation/README.md`) need a debug build or one built with
+`-Xswiftc -DDARKBLOOM_ALLOW_PREFIX_CACHE_TEST_ENV`. A release or app-bundle
+binary refuses to start while any of `DARKBLOOM_PREFIX_CACHE_ALLOW_EPHEMERAL`,
+`DARKBLOOM_PREFIX_CACHE_TEST_ROOT` or `DARKBLOOM_PREFIX_CACHE_TEST_PERSISTENT_KEY`
+is set (`PrefixCacheTestEnvironmentGate`), rather than measuring without the SSD
+cache.
 
 `FlintHTTPBenchmarkTests` is the opt-in authenticated HTTP baseline. It lives in
 `ServingQualificationTests`, which builds in release; `ProviderCoreTests` uses

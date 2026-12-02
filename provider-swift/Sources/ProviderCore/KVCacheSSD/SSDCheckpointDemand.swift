@@ -46,9 +46,14 @@ public struct SSDCheckpointDonationDemand: Sendable, Equatable {
     /// TTL, among the multiples of 1,024 tokens and final boundaries the
     /// coordinator observes; 0 when none did.
     public let repeatedPrefixTokens: Int
+    /// The request's next turn will very likely extend this prompt
+    /// (`FollowUpCheckpointAdmission`, on by default), so its fleet-novel
+    /// checkpoints still pass the gate, on the novel write share.
+    public let expectsFollowUp: Bool
 
-    public init(repeatedPrefixTokens: Int) {
+    public init(repeatedPrefixTokens: Int, expectsFollowUp: Bool = false) {
         self.repeatedPrefixTokens = max(0, repeatedPrefixTokens)
+        self.expectsFollowUp = expectsFollowUp
     }
 }
 
@@ -61,14 +66,17 @@ extension SSDCheckpointDemand {
     /// Rule: with a coordinator demand hint, write only when the observed
     /// repeated prefix reaches the store's effective-token floor OR this
     /// provider's own tag history has seen the tag before (within the cache
-    /// TTL). Without a hint (older coordinator, standalone/local serving) the
-    /// legacy behaviour is kept: write. Durable duplicates never reach this
-    /// gate; they revalidate and settle `already_durable` as before.
+    /// TTL) OR the request expects a follow-up turn (`expectsFollowUp`, set
+    /// only under `FollowUpCheckpointAdmission`). Without a hint (older
+    /// coordinator, standalone/local serving) the legacy behaviour is kept:
+    /// write. Durable duplicates never reach this gate; they revalidate and
+    /// settle `already_durable` as before.
     static func admitsWrite(
         demand: SSDCheckpointDonationDemand?, localRepeat: Bool, minEffectiveTokens: Int
     ) -> Bool {
         guard let demand else { return true }
         return localRepeat || demand.repeatedPrefixTokens >= max(1, minEffectiveTokens)
+            || demand.expectsFollowUp
     }
 }
 

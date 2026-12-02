@@ -401,6 +401,10 @@ public enum LaunchAgent: Sendable {
     /// `DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION`: a donor's
     /// terminal follows its complete-checkpoint write by default; the opt-in
     /// to answer first must reach the job to apply to an installed provider.
+    /// `DARKBLOOM_PREFIX_CACHE_FOLLOW_UP_WRITES`: on by default since 0.10.20
+    /// (`0`, `false`, `no` or `off` turns it off); on, a fleet-novel prompt that
+    /// declares tools or continues a conversation still writes its complete
+    /// checkpoints (`FollowUpCheckpointAdmission`).
     /// `DARKBLOOM_TTFT_GDN_BLOCKED`: the SDK keeps a four-row Qwen GDN prompt
     /// kernel wherever its parity probe finds it bit-exact, which says nothing
     /// about speed; the stock-kernel rollback must reach the job. Spelled out
@@ -455,10 +459,11 @@ public enum LaunchAgent: Sendable {
     /// tool-call arguments and tool schemas in shapes vLLM and the OpenAI API
     /// accept, by default; an off word restores refusing inexact numbers,
     /// repeated keys and tool-call markers in arguments.
-    /// `DARKBLOOM_GLM_DECODE_STEPS_BETWEEN_CHUNKS` and
-    /// `DARKBLOOM_NEMOTRON_SUPER_DECODE_STEPS_BETWEEN_CHUNKS`: GLM and the
-    /// Super owner run decode-only steps between prompt chunks by default; `0`
-    /// is each rollback.
+    /// `DARKBLOOM_GLM_DECODE_STEPS_BETWEEN_CHUNKS`,
+    /// `DARKBLOOM_NEMOTRON_SUPER_DECODE_STEPS_BETWEEN_CHUNKS` and
+    /// `DARKBLOOM_GEMMA4_DECODE_STEPS_BETWEEN_CHUNKS`: GLM, the Super owner and
+    /// Gemma 4 run decode-only steps between prompt chunks by default; `0` is
+    /// each rollback.
     /// `DARKBLOOM_NEMOTRON_SUPER_FIRST_CONTENT_REFUSAL`: Super refuses at once a
     /// coordinator request its measured pace cannot answer before the forwarded
     /// first-content deadline, by default; an off word starts every request.
@@ -488,6 +493,9 @@ public enum LaunchAgent: Sendable {
     /// (SDK-read, once per process): Gemma 4's MTP rounds commit by operation
     /// count and its feed-forward (QAT-lattice experts included) runs as a
     /// compiled trace, by default; `0` restores each one's previous path.
+    /// `DARKBLOOM_GEMMA4_CB_OPS` (SDK-read, once per process): operations per
+    /// command buffer for Gemma 4's decode steps and short MTP rounds (100 by
+    /// default; `0` keeps MLX's defaults).
     /// `DARKBLOOM_GEMMA4_COMPILED_FEEDFORWARD_SORTED` (SDK-read, once per
     /// process): that trace also covers decode and verification steps of 8 to
     /// 16 rows; `0` keeps those rows eager. Outputs are the same.
@@ -512,11 +520,48 @@ public enum LaunchAgent: Sendable {
     /// (1 to 7, default 7); tokens are unaffected.
     /// `DARKBLOOM_INKLING_MTP_COUPLED`: Inkling 2's coupled drafting (off by
     /// default; `1` turns it on, `0` off); tokens are unaffected.
+    /// `DARKBLOOM_GEMMA4_MTP_COUPLED`: Gemma 4's coupled drafting (off by
+    /// default; `1` turns it on, `0` off); tokens are unaffected.
     /// `DARKBLOOM_GRAMMAR_ONLY_TOOL_PARSING` (SDK-read, `GrammarOnlyToolParsing`):
     /// the GLM, Gemma and MiMo parsers return calls that break only their
     /// schema; `0`, `off`, `false` or `no` restores their refusals.
     /// `DARKBLOOM_INKLING_FORCED_TOOLS`: Inkling 2 frames forced tool calls in
     /// the sampler by default; an off word restores prompt-forced calls alone.
+    /// `DARKBLOOM_INKLING_AUTO_TOOL_GRAMMAR`: off by default; an on word holds
+    /// Inkling 2 `auto` calls to a declared name and its schema in the sampler
+    /// (`InklingAutoToolGrammar`).
+    /// `DARKBLOOM_INKLING_THINKING_OFF_ANSWER_PREFILL`: an Inkling 2 request
+    /// that turns thinking off with no tools in its prompt answers at once by
+    /// default; an off word turns that off on this Mac, whatever the
+    /// coordinator's `answer_prefill` hint says.
+    /// `DARKBLOOM_INKLING_THINKING_OFF_TOOLS_ANSWER_PREFILL`: the same for a
+    /// request with `auto` tools in its prompt, on by default; an off word
+    /// turns only that case off.
+    /// `DARKBLOOM_INKLING_THINKING_OFF_FORCED_CALL_PREFILL`: on by default since
+    /// 0.10.20 (an off word turns it off); on, a thinking-off Inkling 2 request
+    /// with a forced call calls at once (its prompt ends with an empty thought).
+    /// `DARKBLOOM_INKLING_DECLINED_REASONING_ANSWER_PREFILL`: on by default since
+    /// 0.10.20 (an off word turns it off); on, an Inkling 2 request that declined its reasoning
+    /// (`reasoning.exclude` true or `include_reasoning` false) is served as
+    /// thinking off, so it answers at once.
+    /// `DARKBLOOM_INKLING_THOUGHT_BUDGET`: off unless set; a positive number of
+    /// tokens is the most an Inkling 2 row may think before the provider ends
+    /// the thought and the model answers (`InklingThoughtBudget`).
+    /// `DARKBLOOM_INKLING_MAX_TOKENS_CAP`: off unless set; a positive number
+    /// of tokens is the most an Inkling 2 row's engine request asks for, so a
+    /// longer row ends there as `length` (`InklingMaxTokensCap`).
+    /// `DARKBLOOM_INKLING_TOOL_HEARTBEAT_HOLD`: an Inkling 2 request with tools
+    /// holds its withheld-reasoning heartbeat until its first call or answer
+    /// byte by default (`InklingToolHeartbeatHold`); an off word sends it at once.
+    /// `DARKBLOOM_INKLING_AUTO_CALL_CHECK`: an Inkling 2 `auto` call is checked
+    /// against the request's declaration until the response starts by default
+    /// (`InklingAutoCallCheck`); an off word returns it as generated.
+    /// `DARKBLOOM_INKLING_AUTO_CALL_RETRY`: off by default; an on word serves an
+    /// Inkling 2 `auto` request whose call was refused before anything left once
+    /// more on the same Mac, its call framed (`InklingAutoCallRetry`).
+    /// `DARKBLOOM_GEMMA_AUTO_CALL_CHECK`: a Gemma 4 `auto` call is checked the
+    /// same way, and leaves whole, by default (`GemmaAutoCallCheck`); an off
+    /// word streams it and returns it as generated.
     /// `DARKBLOOM_GPTOSS_FORCED_TOOLS`: GPT-OSS forced tool calls are on by
     /// default; an off word (`off`, `false`, `0`, `none`, `no`, `disabled`)
     /// refuses them and stops advertising them.
@@ -580,6 +625,7 @@ public enum LaunchAgent: Sendable {
         SSDPrefixCachePolicy.incrementalCheckpointsFlag,
         SSDPrefixCachePolicy.parallelStageFlag,
         SSDPrefixCachePolicy.terminalBeforePublicationFlag,
+        FollowUpCheckpointAdmission.environmentKey,
         SSDPrefixCachePolicy.ttlModeEnvironmentFlag,
         RequestCachePolicy.localServingEnvironmentKey,
         "DARKBLOOM_TTFT_GDN_BLOCKED",
@@ -610,6 +656,7 @@ public enum LaunchAgent: Sendable {
         GLM5NextSchemaMiss.environmentKey,
         EngineV2Factory.glm5NextDecodeStepsKey,
         NemotronSuperLocalPrefill.decodeStepsKey,
+        EngineV2Factory.gemma4DecodeStepsKey,
         NemotronSuperLocalBridgeBuilder.concurrentImagesKey,
         NemotronSuperLocalBridgeBuilder.concurrentVideoKey,
         NemotronSuperLocalBridgeBuilder.firstContentRefusalKey,
@@ -621,6 +668,7 @@ public enum LaunchAgent: Sendable {
         ToolStreamPreparation.streamForcedQwenToolCallsEnvironmentKey,
         ToolStreamPreparation.streamForcedGPTOSSToolCallsEnvironmentKey,
         InklingForcedToolCalls.environmentKey,
+        InklingAutoToolGrammar.environmentKey,
         GPTOSSToolCallRecovery.environmentKey,
         ToolStreamPreparation.streamNativeToolCallsEnvironmentKey,
         ToolStreamPreparation.streamGLMToolCallsEnvironmentKey,
@@ -629,6 +677,7 @@ public enum LaunchAgent: Sendable {
         ReasoningPromptProbe.plainTailContentSeedEnvironmentKey,
         "DARKBLOOM_GEMMA4_NAX_ROW_MAP",
         "DARKBLOOM_GEMMA4_MTP_COMMAND_BUFFERS",
+        "DARKBLOOM_GEMMA4_CB_OPS",
         "DARKBLOOM_GEMMA4_COMPILED_FEEDFORWARD",
         "DARKBLOOM_GEMMA4_COMPILED_FEEDFORWARD_SORTED",
         MTPAutomaticVerificationPolicy.gemmaLoneRowEnvironmentKey,
@@ -651,10 +700,38 @@ public enum LaunchAgent: Sendable {
         MTPStopStringRows.environmentKey,
         Inkling2MTPProfilePolicy.maxDraftKey,
         Inkling2MTPProfilePolicy.coupledKey,
+        Gemma4MTPCoupledPolicy.coupledKey,
         // SDK-read (`CBv2MTPConfig.envLogprobSpeculation`, once per process): rows
         // that request logprobs speculate on the builds that opt in; `0`, `false`,
         // `no` or `off` keeps them target-only.
         MTPLogprobRows.environmentKey,
+        // SDK-read (`CBv2MTPConfig.envLogitBiasSpeculation`, once per process): rows
+        // with a `logit_bias` speculate on the builds that opt in; `0`, `false`,
+        // `no` or `off` keeps them target-only.
+        MTPLogitBiasRows.environmentKey,
+        // SDK-read (`CBv2MTPConfig.envBatchDepth` in `CBv2MTPRoundDriver`): `0`
+        // restores the minimum of the rows' own MTP depths for a batch.
+        "DARKBLOOM_CBV2_MTP_BATCH_DEPTH",
+        // SDK-read (`Inkling2Model.mtpCommandBufferOperations`, once per process):
+        // operations per Inkling 2 MTP-round command buffer (400); `0` keeps MLX's
+        // defaults, as 0.10.19 did.
+        "DARKBLOOM_INKLING2_MTP_CB_OPS",
+        // SDK-read (`CBv2PrefixCheckpointStride.current`, once per process): which
+        // prefill chunk boundaries take a prefix checkpoint: `all` (the default),
+        // `last` or a whole number n.
+        "DARKBLOOM_PREFIX_CHECKPOINT_STRIDE",
+        // SDK-read (`LogitsPipelineV2.topKFirstEnabled`, once per process): a
+        // sampled row whose top-k is at most 1,024 sorts only its top-k
+        // candidates; on by default (`SDKFeatureDefaults`), `0` turns it off.
+        "DARKBLOOM_CBV2_TOPK_FIRST",
+        // SDK-read (`CBv2SchedulerConfig.envFinishingPromptsPassPartialCap`, once
+        // per process): a waiting text prompt that finishes in one step is
+        // admitted beside a partial prefill; on by default, `0` turns it off.
+        "DARKBLOOM_CBV2_FINISHING_PROMPT_LANE",
+        // SDK-read (`Inkling2DSparkDrafter.rowBlocksFromEnvironment`, once per
+        // process): `1` runs each row's DSpark block over its own context in a
+        // multi-row round; off unless set.
+        "DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS",
         // SDK-read (`EngineLoopV2.nativeSegmentReleaseEnvironmentKey`): idle seconds
         // before an issued GLM pool returns its free segments; `0` is the rollback.
         "DARKBLOOM_NATIVE_SEGMENT_RELEASE",
@@ -668,6 +745,16 @@ public enum LaunchAgent: Sendable {
         EngineV2SamplingDefaults.qwen35NineBPenaltyEnvironmentKey,
         GLM5ToolSuffix.environmentKey,
         Inkling2OutputChannels.undeclaredCallTextEnvironmentKey,
+        Inkling2AnswerPrefill.environmentKey,
+        Inkling2AnswerPrefill.toolsEnvironmentKey,
+        Inkling2AnswerPrefill.forcedCallEnvironmentKey,
+        Inkling2AnswerPrefill.declinedReasoningEnvironmentKey,
+        InklingThoughtBudget.environmentKey,
+        InklingMaxTokensCap.environmentKey,
+        InklingToolHeartbeatHold.environmentKey,
+        InklingAutoCallCheck.environmentKey,
+        InklingAutoCallRetry.environmentKey,
+        GemmaAutoCallCheck.environmentKey,
         GrammarOnlyToolParsing.environmentKey,
         GPTOSSForcedToolCalls.environmentKey,
         GPTOSSAutoToolGrammar.environmentKey,
@@ -682,6 +769,8 @@ public enum LaunchAgent: Sendable {
         OwnerMemoryWait.firstTokenWaitEnvironmentName,
         OwnerMemoryWait.sharedGrantWaitEnvironmentName,
         DecodeRateIdleAge.environmentKey,
+        // The sub-floor rule's off switch (`EngineV2Bridge.subFloorRefusalKey`).
+        EngineV2Bridge.subFloorRefusalKey,
     ] + MiMoV26DecodeDefaults.environmentKeys + MiMoV26DecodeDefaults.verifyEnvironmentKeys
 
     static let passthroughEnvKeys = [

@@ -147,7 +147,9 @@ extension EngineV2Bridge {
         if usesMemoryLimitedConcurrency {
             reportedKVBytesCapacity = min(reportedKVBytesCapacity, admissionCapacityBytes())
         }
-        let servingConcurrency = memoryLimitedConcurrency(
+        // Below the minimum KV grant an EngineV2 slot advertises no width,
+        // so the heartbeat's width and token budget (below) are both 0.
+        let servingConcurrency = grantBelowMinimumKV() ? 0 : memoryLimitedConcurrency(
             configured: effectiveServingConcurrency, capacityBytes: reportedKVBytesCapacity)
         let prospectiveRequests = max(0, servingConcurrency - active.count)
         let prospectiveOverheadBytes: Int?

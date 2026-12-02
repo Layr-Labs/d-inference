@@ -293,6 +293,7 @@ extension ProviderLoop {
                     now: .now)
                 return
             }
+            noteResidencyUnload(victim, cause: .selectedRecovery)
         }
         guard !Task.isCancelled, !isShuttingDown else { return }
         // A pause that began while the last victim unloaded, or before this

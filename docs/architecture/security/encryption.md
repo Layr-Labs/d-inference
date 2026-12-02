@@ -1,6 +1,6 @@
 # Provider Encryption And Privacy
 
-> Last updated: 2026-11-23
+> Last updated: 2026-11-30
 
 This page describes the provider's plaintext boundary, encrypted network traffic
 and local cache storage. Backend cryptographic implementation and consumer
@@ -79,6 +79,26 @@ the numbers whether it received every chunk once and in order, and settle
 from the sealed usage. The plaintext `usage` stays for coordinators that read
 only it, and every chunk is still an ordinary NaCl box
 (`provider-swift/Sources/ProviderCore/Crypto/ResponseFrameSealer.swift`).
+
+The sealed usage also carries the response's terminal fields: the finish
+reason, the caller's stop string that ended it, the response hash and its
+Secure Enclave signature. A request with a stop string longer than 4096 UTF-8
+bytes is refused before acceptance (`invalid_request`, 400), so the stop string
+that ended a response always fits the sealed usage
+(`SealedTerminalFields.maxStopSequenceBytes` in Swift, the coordinator's
+`responseseq.MaxSealedStopSequenceBytes` in Go). `inference_complete` never
+carries their clear copies, on any connection, so on the wire only the holder of the attempt's
+session key reads them; a usage that cannot be sealed ends the request with
+`encryption_failure`. The clear usage counts and the profile's counts, timings
+and closed-set categories stay readable for routing and billing
+(`SealedTerminalFields`; [protocol messages](../../reference/protocol-messages.md#inference_complete)).
+
+For a [blind request](../../reference/protocol-messages.md#blind-requests)
+the sealer also keeps SHA-256 over the raw `nonce ‖ box` of each frame it
+seals, in order (`ResponseFrameSealer.framesSHA256`). The Mac signs that
+digest, the sealed usage's digest and the usage in the request's
+`blind_usage`, so a client can check that the frames it received are the ones
+the Mac sent.
 
 Provider cryptography is implemented by
 `provider-swift/Sources/ProviderCore/Crypto/NodeKeyPair.swift` and the provider loop.
@@ -164,7 +184,15 @@ does not copy keys there. A dev build has its own installation KEK and Secure
 Enclave key (keychain prefix `io.darkbloom.dev`), so it cannot read a production
 provider's cache, and the reverse. An ad hoc signed build has no keychain access
 group, so it gets no persistent cache key: its SSD stores are refused with
-`key_unavailable` unless an ephemeral key is explicitly allowed. For
+`key_unavailable` unless an ephemeral key is explicitly allowed. In shipped release
+builds, ambient process environment overrides
+(`DARKBLOOM_PREFIX_CACHE_ALLOW_EPHEMERAL`, `DARKBLOOM_PREFIX_CACHE_TEST_ROOT`,
+and `DARKBLOOM_PREFIX_CACHE_TEST_PERSISTENT_KEY`) are stripped from the default
+`ProcessInfo.processInfo.environment` fallback on production serving paths
+(`SSDPrefixCacheFactory.sanitizedProcessEnvironment`), preventing ambient
+downgrade to an in-memory KEK or redirected root while keeping explicit
+in-process `environment:` dictionaries and compile-time
+`-DDARKBLOOM_ALLOW_PREFIX_CACHE_TEST_ENV` benchmark builds working. For
 qualification only, a DEBUG build can instead derive the KEK from an
 operator-created private file (`DARKBLOOM_DEBUG_CACHE_KEY_FILE`,
 `provider-swift/Sources/ProviderCore/KVCacheSSD/SSDDebugCacheKeyFile.swift`).
@@ -186,8 +214,8 @@ encryption no file holds a token ID: a complete checkpoint keeps a keyed digest
 of its prefix under `K_lookup` and an MTP token tensor as zeros, both rebuilt
 from the request's prompt on restore, and a pair's records keep their history
 tokens as zeros ([format](../../reference/ssd-kv-cache.md#no-token-ids-in-complete-checkpoints)).
-A request whose sealed `cache_policy` is `memory_only` writes, reads and touches
-nothing in the cache ([files a request can leave](../../reference/ssd-kv-cache.md#what-one-request-can-leave-on-disk)). TTL checks on reuse, tenant binding and authentication remain in
+A request whose sealed `cache_policy` is `memory_only` excludes the SSD tier.
+An eligible single-Mac text slot may reuse a scoped checkpoint in wired RAM ([files a request can leave](../../reference/ssd-kv-cache.md#what-one-request-can-leave-on-disk)). TTL checks on reuse, tenant binding and authentication remain in
 force. Switching locations leaves earlier ciphertext in its old location; the
 new location's maintenance does not sweep the old one or securely erase a disk.
 TTL limits ordinary cache reuse, not physical retention: detached or inaccessible

@@ -31,6 +31,22 @@ final class MiMoArtifactManifestTests: XCTestCase {
         }
     }
 
+    func testRootReceiptsAreIndependentOfTheDirectoryURLHint() throws {
+        let root = try fixture(modelType: "mimo_v2")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let name = "artifact-provenance.json"
+        try Data([1]).write(to: root.appendingPathComponent(name))
+        let nested = root.appendingPathComponent("nested", isDirectory: true)
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: false)
+        try Data([2]).write(to: nested.appendingPathComponent(name))
+
+        for isDirectory in [false, true] {
+            let directory = URL(fileURLWithPath: root.path, isDirectory: isDirectory)
+            let receipts = ModelScanner.collectWeightFiles(in: directory).paths.filter { $0.lastPathComponent == name }
+            XCTAssertEqual(receipts.map(\.path), [root.appendingPathComponent(name).path])
+        }
+    }
+
     func testMiMoReceiptMutationChangesItsNativeAggregate() async throws {
         let root = try fixture(modelType: "mimo_v2")
         defer { try? FileManager.default.removeItem(at: root) }

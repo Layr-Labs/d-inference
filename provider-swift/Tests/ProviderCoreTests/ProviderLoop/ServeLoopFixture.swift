@@ -38,6 +38,7 @@ struct ServeLoopFixture: Sendable {
     let coordinatorURL: String
 
     var stateFile: URL { directory.appendingPathComponent("state.json") }
+    var usageHistoryFile: URL { directory.appendingPathComponent("usage-history.json") }
 
     static func make(
         heartbeatIntervalSecs: UInt64 = 60,
@@ -45,7 +46,8 @@ struct ServeLoopFixture: Sendable {
         coordinatorURL overrideURL: String? = nil,
         memoryGB: UInt64 = 64,
         models: [ModelInfo] = [],
-        backend: BackendSettings = BackendSettings()
+        backend: BackendSettings = BackendSettings(),
+        modelType: String? = nil
     ) async throws -> ServeLoopFixture {
         let mock = MockCoordinator()
         let localURL = try await mock.start().mockProviderWebSocketURL()
@@ -77,6 +79,9 @@ struct ServeLoopFixture: Sendable {
         await loop.setServeUsesHostServicesForTesting(false)
         await loop.setDaemonStateFileForTesting(directory.appendingPathComponent("state.json"))
         await loop.setLoadedModelsFileForTesting(directory.appendingPathComponent("loaded-models.json"))
+        #if DEBUG
+        await loop.setUsageHistoryForTesting(directory.appendingPathComponent("usage-history.json"))
+        #endif
 
         let engine = PrefillScriptEngine()
         let tokenizer = CancelledPrefixTokenizer(prompt: [1, 2, 3])
@@ -93,7 +98,8 @@ struct ServeLoopFixture: Sendable {
             tokenizer: TokenizerHandle(tokenizer), engineV2: bridge,
             sizing: .init(
                 weightsBytes: 0, fp16KVBytesPerToken: 4_000,
-                maxContextLength: 8192, defaultMaxTokens: 4096))
+                maxContextLength: 8192, defaultMaxTokens: 4096),
+            modelType: modelType)
 
         return ServeLoopFixture(
             mock: mock, loop: loop, engine: engine, bridge: bridge, runtime: runtime,

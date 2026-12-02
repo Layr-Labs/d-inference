@@ -62,6 +62,12 @@ enum GenerationLoopGuardPolicy {
     }
 
     /// The guard for one text, image or video request, or nil when it must not have one.
+    ///
+    /// `thoughtBudget` (Inkling 2's `InklingThoughtBudget`, with `exitThinking`)
+    /// asks for a guard even where the loop guard is off for the family, then
+    /// one that counts the thought but detects no loops. `loopExits` is whether
+    /// a loop may take `exitThinking` (false when only the budget built it).
+    /// The constrained, forced and JSON outputs below never get either.
     static func resolve(
         modelType: String?,
         request: OpenAIChatCompletionRequest,
@@ -69,15 +75,25 @@ enum GenerationLoopGuardPolicy {
         tokenConstraint: (any CBv2TokenConstraint)?,
         setting: Setting = current,
         thresholds: GenerationLoopDetector.Thresholds = .init(),
-        exitThinking: GenerationLoopExitThinking? = nil
+        exitThinking: GenerationLoopExitThinking? = nil,
+        loopExits: Bool = true,
+        thoughtBudget: Int? = nil
     ) -> GenerationLoopGuard? {
-        guard case .modelTypes(let enabled) = setting,
-              let modelType = modelType?.lowercased(), enabled.contains(modelType) else { return nil }
-        // The strict-tool and GPT-OSS `auto` grammars leave reasoning and text
-        // free: a loop there is still stopped, and one inside a call ends it
-        // as at `max_tokens`.
+        guard let modelType = modelType?.lowercased() else { return nil }
+        let detectsLoops: Bool
+        if case .modelTypes(let enabled) = setting, enabled.contains(modelType) {
+            detectsLoops = true
+        } else {
+            detectsLoops = false
+        }
+        let budget = exitThinking == nil ? nil : thoughtBudget
+        guard detectsLoops || budget != nil else { return nil }
+        // The strict-tool, GPT-OSS `auto` and Inkling 2 `auto` grammars leave
+        // reasoning and text free: a loop there is still stopped, and one
+        // inside a call ends it as at `max_tokens`.
         guard tokenConstraint == nil || tokenConstraint is QwenStrictToolConstraint
-                || tokenConstraint is GPTOSSAutoToolConstraint, !prepared.requiresToolCall,
+                || tokenConstraint is GPTOSSAutoToolConstraint || tokenConstraint is InklingAutoToolConstraint,
+              !prepared.requiresToolCall,
               prepared.responseFormat == nil, prepared.glmResponseFormat == nil,
               request.responseFormat?.requiresJSONOutput != true else { return nil }
         var markers = genericToolCallMarkers
@@ -95,13 +111,17 @@ enum GenerationLoopGuardPolicy {
             guard !parser.supportsBareJSON, !parser.supportsMarkerlessNamedJSON else { return nil }
             markers += [parser.startTag].compactMap { $0 } + parser.alternateStartTags
         }
-        // A row the strict-tool grammar constrains keeps its guard but not the
-        // exit: the continuation is submitted without the grammar, so its call
-        // could miss the schema the request asked for. The GPT-OSS `auto`
-        // grammar keeps both: its continuation is submitted under the same
-        // grammar (`GPTOSSAutoToolConstraint.withMaxTokens`).
+        // A row the strict-tool or Inkling 2 `auto` grammar constrains keeps
+        // its guard but not the exit: the continuation is submitted without
+        // the grammar, so its call could miss the schema the request asked
+        // for. The GPT-OSS `auto` grammar keeps both: its continuation is
+        // submitted under the same grammar (`GPTOSSAutoToolConstraint.withMaxTokens`).
+        let exit = tokenConstraint == nil || tokenConstraint is GPTOSSAutoToolConstraint ? exitThinking : nil
+        // A budget-only guard whose exit the strict-tool grammar took away
+        // has nothing left to do.
+        guard detectsLoops || exit != nil else { return nil }
         return GenerationLoopGuard(
             modelType: modelType, toolCallMarkers: markers, thresholds: thresholds,
-            exitThinking: tokenConstraint == nil || tokenConstraint is GPTOSSAutoToolConstraint ? exitThinking : nil)
+            exitThinking: exit, detectsLoops: detectsLoops, loopExits: loopExits, thoughtBudget: budget)
     }
 }

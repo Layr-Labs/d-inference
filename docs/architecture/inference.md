@@ -1,6 +1,6 @@
 # Provider inference engine
 
-> Last updated: 2026-11-25
+> Last updated: 2026-12-01
 
 How a chat-completion request is served inside the `darkbloom` provider
 process: one in-process engine (`mlx-swift-lm`
@@ -30,6 +30,12 @@ Source: `SamplerV2.exponentialNoise(fromUniform:)`, called by
 `SamplerV2.exponentialNoise(vocab:key:)`, in
 `libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/SamplerV2.swift`.
 
+For a coordinator-blind request, the engine pump records native terminal
+counts before `EngineV2Bridge.recordFinish` reconciles them with progress.
+The provider compares those counts with delivered stream usage before signing
+a [blind billing statement](../reference/protocol-messages.md#blind-requests).
+A partial stream can therefore end with a nonbillable error.
+
 Standalone and cluster chat HTTP use the same scalar-stop normalization,
 request-owned logprob plumbing and reasoning-token usage decoration for JSON
 and SSE responses. `EngineV2Bridge.submitTokenized` forwards an explicit
@@ -52,10 +58,18 @@ on overflow. This does not classify parser source spans: reasoning/tool entries
 still attach to the next visible content, and trailing entries without visible
 content are discarded on stream termination. No token metadata enters telemetry.
 The scheduler limits entries to the requested alternatives and drops those of
-withheld reasoning (`WithheldReasoningLogprobsFilter` for `<think>` spans;
-`InklingWithheldReasoningLogprobsFilter` for Inkling 2, which classifies each
-entry by the message its token lands in, as `Inkling2OutputChannels` reads the
-output, and also drops the frame markers) before either encoder sees them. One exception keeps the vLLM-style contract on the coordinator relay: for
+withheld reasoning (`WithheldReasoningLogprobsFilter` for `<think>` spans)
+before either encoder sees them. Inkling 2 keeps only its answer's and calls'
+entries on every request with logprobs, whether its reasoning is returned or
+withheld (`InklingWithheldReasoningLogprobsFilter`, which classifies each entry
+by the message its token lands in, as `Inkling2OutputChannels` reads the
+output, and drops the frame markers), so its entries join to `content`. An Inkling 2 thinking-off request that answers at once
+(`Inkling2AnswerPrefill`, when the coordinator's `answer_prefill` or this Mac's override asks) has no logprobs: the prefill applies only
+without them, so this filter always reads the output from its first frame. Since 0.10.20 two more cases answer at once by default:
+a thinking-off request with a forced call, whose prompt ends with an empty closed thought
+(`DARKBLOOM_INKLING_THINKING_OFF_FORCED_CALL_PREFILL`; first token −45 % on an M5 Ultra, calls as valid and correct), and a
+request that declined its reasoning, served as thinking off (`DARKBLOOM_INKLING_DECLINED_REASONING_ANSWER_PREFILL`; first
+content −77 %, no loss of validity or correctness); `0` turns each off. One exception keeps the vLLM-style contract on the coordinator relay: for
 GLM5-Next and the Nemotron Super owner (`ProviderLoop.logprobsCoverReasoning`)
 the scheduler or the owner appends entries to an `EngineV2LogprobsChannel` before
 the text they precede, and the frames loop splices them into reasoning and content
@@ -1649,7 +1663,7 @@ adapter is dropped from the advertised set at scan time and never loads
 | `ProviderLoop` / `StandaloneServer` | Coordinator WebSocket and local HTTP ingress; model load/unload; heartbeat | `provider-swift/Sources/ProviderCore/ProviderLoop.swift`, `provider-swift/Sources/ProviderCore/Server/StandaloneServer.swift` |
 | `MultiModelBatchSchedulerEngine` | Implements the upstream `MLXServerEngine` contract: OpenAI translation, chat-template render, tool-parser and tool-choice resolution, model acquire, dispatch by `request.model` | `provider-swift/Sources/ProviderCore/Inference/Engine/Scheduler/MultiModelBatchSchedulerEngine.swift` |
 | `EngineV2Bridge` (one per model) | Provider↔CBv2 boundary: request-id normalisation, `CBv2Request` translation, resident/SSD selection, cache evidence, shared-KV reservation, deadline projection, `engine.submit`, event pump, telemetry | `provider-swift/Sources/ProviderCore/Inference/Engine/Bridge/EngineV2Bridge.swift` with `+Submission`, `+Admission`, `+Lifecycle`, `+Resizing`, `+Identity`, `+Events`, `+Accounting`, `+Translation`, `+Profile`, `+Liveness`, `+MTP`, `+PrefixCache`, and `+PrefixCacheTelemetry`; `EngineV2RequestUsageSignal` owns per-request terminal and cache outcome reconciliation |
-| `EngineV2SlotFactory` | Builds one slot: model prep, MTP assistant, KV-backend selection and vetoes, paged preflight, resident and SSD prefix-cache construction gates (resident tiers only for engines that host them, so GLM keeps its SSD store under the memory opt-in; a refused SSD store's typed reason rides on the heartbeat status as `detail`); refuses an ordinary fixed-workspace bridge with zero serving width before publication | `provider-swift/Sources/ProviderCore/Inference/Engine/Factory/EngineV2SlotFactory.swift` and `EngineV2SlotFactory+AttentionPrefixCache.swift` |
+| `EngineV2SlotFactory` | Builds one slot: model prep, MTP assistant, KV-backend selection and vetoes, paged preflight, resident and SSD prefix-cache construction gates (resident tiers only for engines that host them, so GLM keeps its SSD store under the memory opt-in; a refused SSD store's typed reason rides on the heartbeat status as `detail`; production defaults use `SSDPrefixCacheFactory.sanitizedProcessEnvironment()` so release builds strip ambient test-only SSD cache variables while explicit benchmark/qualification dictionaries remain supported); refuses an ordinary fixed-workspace bridge with zero serving width before publication | `provider-swift/Sources/ProviderCore/Inference/Engine/Factory/EngineV2SlotFactory.swift` and `EngineV2SlotFactory+AttentionPrefixCache.swift` |
 | `EngineV2Factory` (production) | `prepareProductionBackend`, `productionSchedulerConfig`, engine assembly | `provider-swift/Sources/ProviderCore/Inference/Engine/Factory/EngineV2Factory+Production.swift` with `+Configuration`, `+BackendPreparation`, and `+ModelAdapter` |
 | `EngineV2Runtime` | Process-wide registry of bridges; capacity summary for heartbeats; cancellation fan-out | `provider-swift/Sources/ProviderCore/Inference/Engine/EngineV2Runtime.swift` |
 | CBv2 engine loop | Admission, KV allocation, chunked prefill, batched decode, detokenisation, leases | `libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/EngineLoopV2.swift`, `SchedulerV2.swift` |
@@ -1659,10 +1673,13 @@ Slot construction carries the engine's immutable admission watermark into the
 bridge so future load and reserve-raise checks can preserve a serviceable total
 grant. These [workspace-aware floors](hardware-support.md#kv-slot-grants) do not
 lower the activation reserve or replace actual per-request byte admission. Every
-re-slice, including regrowth, funds those floors first when the proportional
+load-time re-slice funds those floors first when the proportional
 split alone would leave a slot below one, so the re-slice refuses a load only
 when the floors together exceed the fleet KV budget. A newcomer counts only the
-base floor until its engine is assembled.
+base floor until its engine is assembled. Regrowth after an unload runs its own
+plan, which keeps each survivor at or above min(floor, previous grant) whenever
+those minimums fit the budget, and can unload an idle survivor only with
+`[backend] regrow_idle_unload` on ([KV slot grants](hardware-support.md#kv-slot-grants)).
 
 ### GLM5Next implementation boundary
 
@@ -2760,6 +2777,28 @@ are otherwise those of an uncached request, or of a cache hit with tier
 `DARKBLOOM_LOCAL_CACHE_POLICY` instead ([local
 API](../provider/direct-mode.md#cache-policy-of-local-requests)).
 
+### Blind request bounds
+
+A [blind request](../reference/protocol-messages.md#blind-requests) is held
+to the bounds the coordinator signed on every engine path it can take. The
+handler sets the task-local `BlindRequestBounds.current` around the stream's
+start, and the bridge checks it in every submission
+(`EngineV2Bridge.submitTokenized`,
+`provider-swift/Sources/ProviderCore/Inference/Engine/Bridge/EngineV2Bridge+Submission.swift`),
+which the scheduler engine, the loop-exit continuation and the managed
+Nemotron Super owner all submit through, and in every output budget it sizes
+(`EngineV2Bridge.outputTokens`), which bounds a submission's limit, the
+budget a loop exit's continuation is cut from and the managed Super owner's
+limit for a raw body that names none. The first submission's tokenized
+prompt must fit `prompt_token_bound`: a longer one is refused before
+admission (`prompt_bound_exceeded`), and its lookup settles as a policy
+refusal. A later submission (a loop exit's continuation) carries the
+request's own output and is not compared. No budget exceeds the signed
+`max_tokens`, so neither does the request's whole output. A blind request whose stream reaches its first
+content without a submission having applied the bounds ends there, refused
+with `posture` (`ProviderLoop.handleInferenceRequest`,
+`provider-swift/Sources/ProviderCore/Blind/BlindRequestBounds.swift`).
+
 ### `CBv2RequestTiming`
 
 Stamped by the engine thread only; instants are nanoseconds from the enqueue
@@ -2985,6 +3024,35 @@ three times. The
 record the load, engine and memory evidence; the activation effect is in
 [hardware support](hardware-support.md#serving-width-by-chip).
 
+While other requests decode, each Gemma 4 prompt chunk is followed by two
+decode-only steps (`EngineV2Factory.gemma4DefaultDecodeStepsBetweenChunks`,
+`CBv2SchedulerConfig.decodeStepsBetweenPrefillChunks`), so a decoding row
+advances three steps for each chunk of an arriving prompt instead of one, and
+that prompt's first token comes later by the held steps.
+`DARKBLOOM_GEMMA4_DECODE_STEPS_BETWEEN_CHUNKS` sets 0 to 64; `0`, or any
+other value, restores a chunk in every step. Chunk geometry is unchanged, a
+step without decode rows is never held, and the [deadline projection](#deadlines)
+charges every held step.
+
+`DARKBLOOM_CBV2_FINISHING_PROMPT_LANE` (on by default since 0.10.20: the
+provider sets it, `SDKFeatureDefaults`; `0` turns it off;
+`CBv2SchedulerConfig.finishingPromptsPassPartialCap`) admits a waiting text
+prompt whose whole remainder fits this step's chunk beside the prompt that
+holds the partial-prefill slot, instead of after all of that prompt's chunks
+(`SchedulerV2.plan`). A waiter that would stay mid-prompt still waits, so no
+more prompts are mid-prefill than `maxConcurrentPartialPrefills`. A short
+request that arrives during a long prompt's prefill then gets its first token
+in the next step; the long prompt's own first token comes later by the short
+prompts' share of each step. Media requests and engines on a fixed prefill
+chunk grid keep serialized admission, and the [deadline projection](#deadlines)
+follows the same rule (`FirstTokenDeadlineAdmissionV2.swift`). On Gemma 4 (M5
+Ultra) a ~1.6K-token prompt sent 2 s into a ~35K-token prefill got its first
+token at 0.80 s instead of 4.26 s; the long prompt's came 1.6 % later. A prompt
+that shares a step with another prefills in one forward with it, so its greedy
+output can differ at near-ties from a run where it prefilled alone (2 of 17 in
+that bench), as arrival timing already varies it. A separate forward per
+prompt row would make it bit-identical; that is a later change.
+
 Requests with bidirectional media blocks, Gemma 4 images and video frames,
 keep the SDK's 512-token plain chunk (`bidirectionalMediaPrefillChunkCeiling`,
 `CBv2SchedulerConfig.plainPrefillChunkSize`). A paged span-bearing chunk
@@ -3037,8 +3105,8 @@ Under `enforce` the bridge builds `CBv2FirstTokenDeadlineAdmission` when
 `maxConcurrentPartialPrefills == 1`, the request is not multimodal, and a
 prefill estimate is available. The engine's projection replays decode-only
 steps between prompt chunks (`decodeStepsBetweenPrefillChunks`, GLM's
-default) from the scheduler's live owed count and charges each held step as a
-decode step of the rows decoding then
+and Gemma 4's defaults) from the scheduler's live owed count and charges
+each held step as a decode step of the rows decoding then
 (`libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/FirstTokenDeadlineAdmissionV2.swift`,
 `SchedulerV2.firstTokenWorkProjection`). A prompt-row ceiling
 (`maxPrefillRowsPerStep`) is not projected (`unsupported_scheduler`); the
@@ -3565,8 +3633,19 @@ them target-only. Rows that request logprobs speculate on the builds in
 which the SDK honours only on a `.rectangularExact` target under exact acceptance: each
 committed token's logprob and top logprobs are gathered from the verify window's raw
 logits, which on that target equal a one-token decode step's, so they are drafter-off's
-bit for bit; `DARKBLOOM_MTP_LOGPROB_ROWS=0` keeps them target-only. Bias, token
-constraints and logprobs on other builds retain their ordinary-decode exclusions.
+bit for bit; `DARKBLOOM_MTP_LOGPROB_ROWS=0` keeps them target-only. Rows with a
+`logit_bias` speculate on the builds in `SDKFeatureDefaults.logitBiasRowBuilds` (Inkling 2
+Mini; `CBv2MTPConfig.logitBiasSpeculation`): every verify position adds the row's bias
+before its other transforms, as ordinary decode's first stage does, and such rows accept
+exactly (`CBv2DefaultSampler.verifyWindow`); `DARKBLOOM_MTP_LOGIT_BIAS_ROWS=0` keeps them
+target-only. Bias on other builds, token constraints and logprobs on other builds retain
+their ordinary-decode exclusions. When several rows draft in one round on a drafter that
+commits each row's own accepted prefix, the round's depth is the one with the most
+committed tokens per round cost over all its rows, not the smallest of the rows' own
+choices, and each target-only step moves a row's acceptance estimate back toward the prior
+(`CBv2MTPMarginalDepthPolicy.selectBatchDepthByCost`, `relaxTowardPrior`). Drafters that
+commit a common width keep their old cadence (`CBv2MTPRoundDriver.batchDepthApplies`).
+`DARKBLOOM_CBV2_MTP_BATCH_DEPTH=0` restores the smallest-of-rows depth.
 Explicit offline serial
 verification remains available as a diagnostic oracle; drafter-required modes
 retain priority (`provider-swift/Sources/ProviderCore/Inference/MTP/EngineV2MTPAssistant.swift`,
@@ -3595,6 +3674,15 @@ Inkling 2 Mini replaces the generic depth with its drafter's own profile
 sampled rows under exact acceptance propose their verify draw's keyed race;
 tokens are unchanged); the acceptance setting still applies (`Inkling2MTPProfilePolicy` in
 `provider-swift/Sources/ProviderCore/Inference/MTP/Inkling2MTPProfilePolicy.swift`).
+Gemma 4's step drafter takes the same coupled proposals through the SDK's
+`CBv2MTPCoupledStepDrafter` when `DARKBLOOM_GEMMA4_MTP_COUPLED=1` (off by
+default; `Gemma4MTPCoupledPolicy` in
+`provider-swift/Sources/ProviderCore/Inference/MTP/Gemma4MTPCoupledPolicy.swift`).
+`DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS=1` (off by default until measured) runs
+each row's draft block over its own context in a DSpark round of several rows,
+instead of padding every row's context to the longest
+(`Inkling2DSparkDrafter.rowBlocksEnabled`); drafts can differ across bf16
+near-ties, and under exact acceptance tokens cannot.
 Under typical acceptance a draft is kept when the sampler-filtered target row
 gives it probability above `min(1, 0.2 * exp(-H))`, `H` the row's entropy in
 nats; the first rejected position and the bonus position still commit the keyed
@@ -3733,6 +3821,19 @@ production assembly and encrypted store.
 | `min_p` | `minP`, forwarded by `EngineV2Bridge.submitTokenized` after translation | `0` |
 | `priority` | **Ignored**: always `0` | — |
 | `n`, `best_of` | **Not represented**: one alternative | — |
+
+The engine applies `top_k`, `top_p` and `min_p` in one stage of
+`LogitsPipelineV2` (`applyTopKTopPMinP` in
+`libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/LogitsPipelineV2.swift`),
+by default over a descending sort of the whole vocabulary at every sampled
+position, in plain decode and at each MTP verify position. With
+`DARKBLOOM_CBV2_TOPK_FIRST` (on by default since 0.10.20; `0` restores the full
+sort for every row) a sampled row
+whose `top_k` is at most 1,024 sorts only its `top_k` largest logits
+(`applyTopKFirst`) and reads `top_p` and `min_p` against the whole row's mass,
+so it keeps the full sort's tokens except where a token sits exactly on the
+`top_p` or `min_p` edge or ties the k-th logit. Greedy rows and other sampled
+rows keep their own filter.
 
 "Artifact default" means the value declared in the checkpoint's
 `generation_config.json`, resolved once at slot construction by
@@ -4741,7 +4842,13 @@ Chat streams (`MLXOpenAIService.streamChatCompletionFrames`, which serves the
 coordinator path and local `stream: true` requests) set `streamToolCallDeltas`.
 For `tool_choice` `auto` on the `.gemma`, `.qwen35`, `.harmony` and `.json`
 formats, `ToolStreamPreparation.makeHandler` then gives `ToolCallProcessor`
-streaming options. So does a forced (`required` or named) call when the
+streaming options, except on Gemma 4 while `DARKBLOOM_GEMMA_AUTO_CALL_CHECK`
+is on (the default): its `auto` calls are checked like `strict` ones until
+the response starts (`GemmaAutoCallCheck`, as `InklingAutoCallCheck` does for
+Inkling 2), so they leave whole when generation ends, and one whose arguments
+the declared schema refuses is refused (422 `tool_noncompliance`) while
+nothing has left, for the coordinator to retry on another Mac. A forced
+(`required` or named) call gets streaming options too when the
 client itself streams (`Prepared.clientStreams`: the request's `stream`, on
 the coordinator path the body's own), on three families:
 
@@ -4934,6 +5041,18 @@ The response hash adds one `tool_call` marker per fragment in wire order; a
 complete call encodes exactly as before
 (`provider-swift/Sources/ProviderCore/ProviderLoop+SSEParser.swift`,
 `encodeToolCallsForHash`).
+
+Inkling 2 (`inkling2_loop`) reads a call from its own `invoke_tool_json` frame
+(`Inkling2OutputChannels.parseCall`): `{"name", "args"}`, or
+`{"name", "arguments"}` (the OpenAI shape), and nothing else (both keys,
+neither, another key, or arguments that are not an object are refused). A
+frame that does not parse is refused as the model's native noncompliance
+with any tool choice: 422 `tool_noncompliance`,
+`tool_check` `native_output` (`NativeToolStreamRouter.checkNativeToolFailure`).
+After reasoning has streamed it is an in-band error, never a 500 counted against
+the serving Mac. A public log line names the failed frame check
+(`Inference failure: Inkling tool frame (…)`). Answer text shaped like a call
+stays text.
 
 ### GPT-OSS auto tool-call grammar
 
@@ -5365,7 +5484,8 @@ holds `<`, so no control token reaches the answer. Client stop strings apply eve
 request, since the model's usual stop scope covers only `<|content_text|>`.
 Requests that declare tools, and `required`, named or `none` tool choices,
 still validate every frame. `DARKBLOOM_INKLING_UNDECLARED_CALL_TEXT=0`
-restores the refusal (422, or 500 for a frame that does not parse).
+restores the refusal: 422 for a call that parses, and 422
+`tool_noncompliance` / `native_output` for a frame that does not.
 Source: `Inkling2OutputChannels` (`callsAreText`) and
 `Inkling2PromptContract.stopStringScope` in
 `provider-swift/Sources/ProviderCore/Inference/`.
@@ -7557,6 +7677,17 @@ Sources: `provider-swift/Sources/ProviderCore/Inference/Distributed/Diagnostics/
 (`ClusterLinkNetworkFacts.clusterSubnetRouteInterfaces`) and
 `provider-swift/Sources/ProviderCore/Inference/Distributed/Diagnostics/Link/ClusterLinkIsolationInspection.swift`
 (`ClusterLinkIsolationInspection.status`).
+
+### Which port the cable is in
+
+A cable in a USB-C port that is not Thunderbolt brings up no RDMA port, so the
+link reads `noActivePort`, the same as no cable. On a Mac Studio with M4 Max and
+on a Mac mini the front USB-C ports are not Thunderbolt; every Mac Studio and
+Mac mini with Thunderbolt 5 has it on the back. The `noActivePort` guidance
+(`ClusterLinkReadinessState.guidance`), the guided setup's "Next:" line
+(`ClusterLinkSetupFlow`) and the setup wizard's link line therefore name the
+ports on the back for a Mac Studio or Mac mini. Darkbloom does not read which
+physical port a cable is in.
 
 ## GLM tool-stream completion
 
@@ -10006,6 +10137,31 @@ A setup report spends at most `ClusterSetupOperations.reportRepairSeconds`
 `ClusterSetupOperations.peerSeconds` (30 s). Folders left over are repaired on
 the next report or before the next plan.
 
+### The cluster's own model store folder
+
+`darkbloom cluster` keeps its models in the cluster's own store,
+`darkbloom-cluster-models` beside the product's model cache
+(`ClusterModelStoreLocation.defaultDirectory()`). The planner creates that folder
+when it lists the models (`ClusterSetupModelFolders.list(parent:createManagedStore:)`
+in `provider-swift/Sources/ProviderCore/Inference/Distributed/Console/ClusterSetupWizardObservations.swift`),
+only for the onboarding's derived placement and only when the folder it plans
+from is that default store. A new Mac therefore plans with an empty inventory and
+is offered the catalog, also when the default was remembered from an earlier run.
+A folder the person named (`--model-dir`) is never created. A missing one
+fails the listing, as before.
+
+A store under `/Volumes/<name>` is used only while `<name>` is a mounted volume of
+its own (`ClusterModelStore.requireMountedVolume`: `statfs` names a file system
+other than `/Volumes`'s). Otherwise the plan stops with "The model drive is not
+mounted. Reconnect it and run `darkbloom cluster` again." Every writer of the store
+passes that check before it writes: the planner's listing, the clone-in
+(`ClusterProductModelStore.updateClusterStore`), a download's clone
+(`ClusterModelStore.cloneFolder`), and a copy from the other Mac, which this Mac's
+cluster service receives (`ClusterModelReceiver.begin`). The onboarding's receive
+and download steps check it before they start. None of them creates anything
+then, so an unplugged drive's store is never recreated on the boot disk.
+An existing store is listed as it is: its folders, files and mode are not changed.
+
 
 ## GPT-OSS independent-history batch forward
 
@@ -11317,7 +11473,10 @@ whose rows each carry at most 8 tokens (the assistant's decode and verification
 rows, or a prompt chunk that short) take the same limits (`speculativeCommandBufferLimits`, as GLM's do, since
 [mlx-swift-lm #444](https://github.com/Layr-Labs/mlx-swift-lm/pull/444);
 `DARKBLOOM_GEMMA4_MTP_COMMAND_BUFFERS=0` restores MLX's defaults for them).
-Longer prefill chunks keep MLX's defaults.
+Longer prefill chunks keep MLX's defaults. `DARKBLOOM_GEMMA4_CB_OPS` sets the
+operations per command buffer for the plain decode steps and those short MTP
+rounds (100 by default; `0` or less keeps MLX's defaults); Inkling 2 Mini, which
+commits every 400, measured that about 10 % faster than 100 on an M5 Max.
 
 ## Qwen 3.5 family decode command buffers
 
@@ -11616,7 +11775,9 @@ flowchart LR
    the pair's, as the local API checks them (`ClusterLocalRelay.Caller`): another
    key in the local key format (`LocalEndpoint.isToken`, such as rank 0's own)
    gets the same words without the name, any other the API's own 401, and a
-   CORS preflight or a liveness check the 503 without names or commands;
+   CORS preflight or a liveness check the 503 without names or commands
+   (keyed relays keep `Access-Control-Allow-Origin: *` on 503 refusals, while
+   keyless relays omit wildcard CORS, `ClusterLocalRelay.refusal`);
    otherwise it waits at most 3 s for rank 0 to take a connection
    (`ClusterLocalRelay.connect(_:within:)`) and answers a failed one the same
    way, `pair_api_unavailable` when rank 0's Mac refuses the port. While rank

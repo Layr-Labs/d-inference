@@ -440,6 +440,7 @@ extension ProviderLoop {
                     throw InferenceError.invalidModelDirectory(
                         "Selected model slot became unavailable for eviction; retry loading '\(modelId)'")
                 }
+                noteResidencyUnload(lru.key, cause: .slotLimit)
             }
         }
 
@@ -1509,7 +1510,9 @@ extension ProviderLoop {
             }
 
             logger.info("Evicting idle model \(modelId) to free memory")
-            await unloadModel(modelId, forEviction: true)
+            if await unloadModel(modelId, forEviction: true) {
+                noteResidencyUnload(modelId, cause: .memory)
+            }
         }
     }
 

@@ -299,6 +299,11 @@ public struct BackendSettings: Sendable, Equatable, Codable {
     /// `[backend]`, TOML table of model id → "exact" | "typical"). Missing
     /// ids use `mtpAcceptance`.
     public var mtpAcceptanceByModel: [String: String]
+    /// `regrow_idle_unload` under `[backend]`: whether a regrow whose DURABLE
+    /// budget can't keep every survivor's floor may unload an IDLE survivor
+    /// (least recently used first). Default false: the regrow keeps every
+    /// model and splits the budget as the re-slice does. Encoded only when set.
+    public var regrowIdleUnload: Bool
     /// RETIRED `[backend]` keys found in the decoded provider.toml
     /// (`engine_v2`, `continuous_batching`, `adaptive_prefill`,
     /// `legacy_compiled_decode`, `kv_quant`, `mtp`). The keys parse cleanly — an
@@ -347,7 +352,8 @@ public struct BackendSettings: Sendable, Equatable, Codable {
         mtpAcceptance: String? = nil,
         mtpAcceptanceByModel: [String: String] = [:],
         modelAutopilot: ModelAutopilotSettings = .init(),
-        autopilotDownloads: AutopilotDownloadSettings? = nil
+        autopilotDownloads: AutopilotDownloadSettings? = nil,
+        regrowIdleUnload: Bool = false
     ) {
         self.port = port
         self.model = model
@@ -376,6 +382,7 @@ public struct BackendSettings: Sendable, Equatable, Codable {
         self.mtpAcceptanceByModel = mtpAcceptanceByModel
         self.modelAutopilot = modelAutopilot
         self.autopilotDownloads = autopilotDownloads
+        self.regrowIdleUnload = regrowIdleUnload
     }
 
     enum CodingKeys: String, CodingKey {
@@ -405,6 +412,7 @@ public struct BackendSettings: Sendable, Equatable, Codable {
         case mtpDrafterPath = "mtp_drafter_path"
         case mtpAcceptance = "mtp_acceptance"
         case mtpAcceptanceByModel = "mtp_acceptance_by_model"
+        case regrowIdleUnload = "regrow_idle_unload"
     }
 
     /// RETIRED `[backend]` keys: parsed for presence only, values ignored.
@@ -468,6 +476,7 @@ public struct BackendSettings: Sendable, Equatable, Codable {
         self.mtpAcceptanceByModel =
             try container.decodeIfPresent(
                 [String: String].self, forKey: .mtpAcceptanceByModel) ?? [:]
+        self.regrowIdleUnload = try container.decodeIfPresent(Bool.self, forKey: .regrowIdleUnload) ?? false
         // Retired keys: presence-only scan so startup can WARN (values are
         // ignored; an old provider.toml must keep loading cleanly).
         let retired = try decoder.container(keyedBy: RetiredCodingKeys.self)
@@ -506,6 +515,7 @@ public struct BackendSettings: Sendable, Equatable, Codable {
         try container.encodeIfPresent(mtpDrafterPath, forKey: .mtpDrafterPath)
         try container.encodeIfPresent(mtpAcceptance, forKey: .mtpAcceptance)
         try container.encode(mtpAcceptanceByModel, forKey: .mtpAcceptanceByModel)
+        if regrowIdleUnload { try container.encode(true, forKey: .regrowIdleUnload) }
     }
 }
 

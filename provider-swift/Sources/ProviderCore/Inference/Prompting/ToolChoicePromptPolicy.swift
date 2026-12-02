@@ -45,6 +45,11 @@ enum ToolChoicePromptPolicy {
         /// only to such a client (`ToolStreamPreparation`); one that does not
         /// keeps the complete-call output.
         var clientStreams = false
+        /// Inkling 2 `auto` calls are checked like `strict` ones until the
+        /// response starts, so one that breaks the declaration is refused while
+        /// the request can still go to another Mac (`InklingAutoCallCheck`).
+        /// Set by the serving path.
+        var validatesAutoCallsBeforeStart = false
 
         /// The engine cut the answer at the token limit (`finishReason`
         /// `length`) and it ends as a normal `length` finish.
@@ -64,12 +69,18 @@ enum ToolChoicePromptPolicy {
         /// A function declared `strict: true` keeps every call of the request
         /// validated, and a request that declares no tools never receives a
         /// call. `parallel_tool_calls: false` holds either way.
-        var returnsAutoCallsAsGenerated: Bool { returnsAutoCallsAsGenerated(afterResponseStarted: false) }
+        var returnsAutoCallsAsGenerated: Bool {
+            guard mode == .auto, let tools, !tools.isEmpty else { return false }
+            return !tools.contains { $0.function.strict == true }
+        }
 
         /// Once a streamed response has started, `strict` calls leave as
         /// generated too when `strictCallsAsGenerated` (`StrictToolCallPolicy`).
+        /// Before it starts, `validatesAutoCallsBeforeStart` keeps every call
+        /// of the request validated.
         func returnsAutoCallsAsGenerated(afterResponseStarted started: Bool) -> Bool {
             guard mode == .auto, let tools, !tools.isEmpty else { return false }
+            if validatesAutoCallsBeforeStart, !started { return false }
             return !tools.contains { $0.function.strict == true } || (started && strictCallsAsGenerated)
         }
     }

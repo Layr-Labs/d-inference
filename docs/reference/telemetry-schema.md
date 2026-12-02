@@ -1,6 +1,6 @@
 # Telemetry event schema
 
-> Last updated: 2026-11-25
+> Last updated: 2026-12-01
 
 The shape of a telemetry *event* as it exists in three mirrors (Go, Swift,
 TypeScript), the closed enums it carries, and the tests that keep the mirrors
@@ -28,6 +28,8 @@ coordinator that does not read them.
 So does the profile's optional `answer_prefill_applied`: `true` when the
 request answered at once (its prompt ended with an open answer message,
 [`answer_prefill`](protocol-messages.md#inference_request)), absent otherwise.
+Its optional `answer_prefill_tools_applied` is `true` when such a request also
+had tools in its prompt with `tool_choice` `auto`, absent otherwise.
 
 Durable cache statistics use optional typed heartbeat objects, not event
 `fields`: [`slots[].prefix_cache`](protocol-messages.md#slotsprefix_cache) and

@@ -2026,8 +2026,9 @@ should treat its memory when nobody is sending requests:
 
 ```
 Memory when idle
-  1) Always ready    Keep models loaded (~18 GB while idle). Instant responses,
-                     full base rewards.
+  1) Always ready    No unload just because a model is idle.
+                     Memory and model-slot limits still apply;
+                     some models may load on request.
   2) Free when idle  Unload after 60 min without requests; reload on demand
                      (~10-30 s cold start). Your Mac gets its memory back.
   3) Custom          Choose the number of idle minutes.
@@ -2191,13 +2192,13 @@ demand. The single source of truth is `[backend] idle_timeout_mins` in
 
 ```bash
 darkbloom idle status                 # current policy and where it is set (default)
-darkbloom idle keep-loaded            # always ready: models stay loaded
+darkbloom idle keep-loaded            # always ready: no idle timeout
 darkbloom idle unload-after <minutes> # free when idle: unload after N idle minutes (1..10080)
 ```
 
 | Policy | `idle_timeout_mins` | Effect |
 |--------|---------------------|--------|
-| Always ready | `0` | Models stay resident; instant responses; the machine stays eligible for base rewards the whole time |
+| Always ready | `0` | Turns off the idle timeout. Memory and model-slot limits still apply. |
 | Free when idle (default) | `60` | A model with no requests for 60 min is unloaded; the next request reloads it (~10-30 s cold start) |
 | Custom | `N` | Same as above with an `N`-minute window |
 
@@ -3177,8 +3178,9 @@ Output includes:
   snapshots taken during active or queued requests, a model load or a reload withhold a
   definitive verdict. The daemon writes the load transition during startup
   preload even before its first backend-capacity snapshot.
-  `always ready`
-  retains loaded models but does not override the memory load gate.
+  `always ready` turns off only the idle timeout. It does not make all
+  advertised models resident: the provider can still evict an idle model
+  to make room within its memory or model-slot limit.
   An eviction-aware allowance distinguishes a preload that preserves resident
   models from a cold request that can evict idle slots; only the latter earns
   the `Cold load blocked` label when it still cannot fit.

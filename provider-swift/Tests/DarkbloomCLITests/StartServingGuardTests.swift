@@ -96,7 +96,7 @@ struct StartServingGuardTests {
         #expect(!stdout.contains("Terms of Service"))
         #expect(stderr.contains(
             "--idle-timeout: idle window must be between 1 and 10080 minutes (7 days), "
-                + "or 0 to keep models loaded."))
+                + "or 0 to turn off the idle timeout."))
     }
 
     @Test("--local names each model without an engine-v2 adapter and refuses an empty catalog")

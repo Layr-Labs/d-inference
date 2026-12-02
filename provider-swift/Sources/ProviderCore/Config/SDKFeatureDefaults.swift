@@ -107,7 +107,7 @@ public enum SDKFeatureDefaults {
     /// `NativeReasoningBudget.isEnabled(for:)` admits a request's budget.
     public static let onByDefault: [String] =
         gemmaQuotedNumbers + (reasoningBudgetFamilies.isEmpty ? [] : [NativeReasoningBudget.environmentKey])
-        + gemmaReopenedThoughts + finishingPromptLane
+        + gemmaReopenedThoughts + finishingPromptLane + topKFirst
 
     /// #2089 / SDK #407: reopened Gemma 4 thoughts go to reasoning and stray
     /// closes are absorbed. One process-wide parser switch
@@ -124,6 +124,12 @@ public enum SDKFeatureDefaults {
     /// class as arrival-timing variation.
     static let finishingPromptLane: [String] = ["DARKBLOOM_CBV2_FINISHING_PROMPT_LANE"]
 
+    /// SDK #564: a sampled row whose top-k is at most 1,024 sorts only its
+    /// candidates (`LogitsPipelineV2.topKFirstEnabled`); the SDK reads it once
+    /// per process. Measured on M5 Ultra: Gemma 4 sampled decode +1.7 % with
+    /// identical greedy and seeded output, Inkling 2 Mini +1-2 %.
+    static let topKFirst: [String] = ["DARKBLOOM_CBV2_TOPK_FIRST"]
+
     static let constraintSpansKey = "DARKBLOOM_CONSTRAINT_SPANS"
     static let grammarMTPKey = "DARKBLOOM_CBV2_MTP_GRAMMAR"
 
@@ -136,7 +142,7 @@ public enum SDKFeatureDefaults {
     /// lists; a marker naming any other key is not trusted.
     static let injectableKeys: Set<String> = [
         "DARKBLOOM_GEMMA_SCHEMA_COERCION", NativeReasoningBudget.environmentKey, "DARKBLOOM_GEMMA_REOPENED_THOUGHTS",
-        "DARKBLOOM_CBV2_FINISHING_PROMPT_LANE",
+        "DARKBLOOM_CBV2_FINISHING_PROMPT_LANE", "DARKBLOOM_CBV2_TOPK_FIRST",
     ]
 
     /// The keys a parent `darkbloom` injected: named in `environment`'s marker,

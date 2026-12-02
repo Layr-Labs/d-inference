@@ -3793,7 +3793,8 @@ The engine applies `top_k`, `top_p` and `min_p` in one stage of
 `libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/LogitsPipelineV2.swift`),
 by default over a descending sort of the whole vocabulary at every sampled
 position, in plain decode and at each MTP verify position. With
-`DARKBLOOM_CBV2_TOPK_FIRST=1` (off by default until measured) a sampled row
+`DARKBLOOM_CBV2_TOPK_FIRST` (on by default since 0.10.20; `0` restores the full
+sort for every row) a sampled row
 whose `top_k` is at most 1,024 sorts only its `top_k` largest logits
 (`applyTopKFirst`) and reads `top_p` and `min_p` against the whole row's mass,
 so it keeps the full sort's tokens except where a token sits exactly on the

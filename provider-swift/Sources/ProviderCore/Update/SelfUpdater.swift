@@ -528,12 +528,39 @@ public struct SelfUpdater: Sendable {
         }
 
         do {
+            // An archive whose server declares a length above the size cap is
+            // refused before the download. A HEAD request that fails, times out,
+            // or declares no length, is not a refusal: the downloaded file is
+            // measured below. Its short timeout keeps a server that holds the
+            // HEAD open from delaying the update by the session's default.
+            var headRequest = URLRequest(url: downloadURL)
+            headRequest.httpMethod = "HEAD"
+            headRequest.timeoutInterval = 10
+            if let head = try? await urlSession.data(for: headRequest),
+               let headResponse = head.1 as? HTTPURLResponse,
+               headResponse.statusCode == 200,
+               !UpdateArchiveLimit.allows(declaredLength: headResponse.expectedContentLength) {
+                return .failure(.downloadFailed(
+                    "the release archive is larger than \(UpdateArchiveLimit.maximumBytes) bytes"
+                        + " (its server declares \(headResponse.expectedContentLength))"))
+            }
+
             let (tempFileURL, response) = try await urlSession.download(from: downloadURL)
 
             guard let httpResponse = response as? HTTPURLResponse,
                   httpResponse.statusCode == 200
             else {
                 return .failure(.downloadFailed("HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)"))
+            }
+
+            // An archive above the size cap, or one whose size can't be read,
+            // is never hashed or extracted.
+            guard UpdateArchiveLimit.allows(declaredLength: httpResponse.expectedContentLength),
+                  UpdateArchiveLimit.fits(tempFileURL)
+            else {
+                try? FileManager.default.removeItem(at: tempFileURL)
+                return .failure(.downloadFailed(
+                    "the release archive is larger than \(UpdateArchiveLimit.maximumBytes) bytes, or its size can't be read"))
             }
 
             // Verify SHA-256

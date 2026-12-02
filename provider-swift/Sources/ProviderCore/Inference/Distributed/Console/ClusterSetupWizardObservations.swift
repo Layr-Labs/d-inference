@@ -157,7 +157,12 @@ enum ClusterSetupModelFolders {
     /// Lists the folders of `parent` that hold a readable `manifest.json` with
     /// a model ID, a version and an aggregate digest. A folder whose manifest
     /// cannot be read is left out; nothing else in a folder is opened.
-    static func list(parent: URL) throws -> [ClusterSetupLocalModel] {
+    static func list(parent: URL, createManagedStore: Bool = false) throws -> [ClusterSetupLocalModel] {
+        try requireMountedModelVolume(parent)
+        if createManagedStore {
+            try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o755])
+        }
         let names = try FileManager.default.contentsOfDirectory(atPath: parent.path).sorted()
         var models = [ClusterSetupLocalModel]()
         for name in names.prefix(maximumFolders * 4) where !name.hasPrefix(".") {
@@ -167,6 +172,20 @@ enum ClusterSetupModelFolders {
             if models.count == maximumFolders { break }
         }
         return models
+    }
+
+    /// An unplugged drive may still have a plain directory under /Volumes. Do not
+    /// create or provision a model store there on the Mac's boot disk instead.
+    static func requireMountedModelVolume(_ directory: URL) throws {
+        let components = directory.standardizedFileURL.pathComponents
+        guard components.count >= 3, components[1] == "Volumes" else { return }
+        var volume = statfs()
+        var parent = statfs()
+        guard statfs("/Volumes/" + components[2], &volume) == 0,
+              statfs("/Volumes", &parent) == 0,
+              volume.f_fsid.val.0 != parent.f_fsid.val.0 || volume.f_fsid.val.1 != parent.f_fsid.val.1 else {
+            throw ClusterSetupFailure("The model drive is not mounted. Reconnect it and run `darkbloom cluster` again.")
+        }
     }
 
     /// A model folder's manifest: a regular file (no symbolic link) of at most 1 MiB. Unlike setup and trust

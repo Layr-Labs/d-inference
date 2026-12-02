@@ -781,6 +781,24 @@ from status. `autopilot status` prints `Adopted (serving outside the selection)`
 models an operation adopted and `Held: <model> until <UTC> (<time> left)` for each
 placement hold (`provider-swift/Sources/darkbloom/Autopilot/AutopilotStatusCommand.swift`).
 
+When a start with saved Autopilot consent cannot validate every enrolled model,
+it refuses and names each enrolled model that did not verify with one reason:
+`not downloaded on this Mac`, `not offered by the network catalog now` (absent,
+inactive, or its build manifest answers 404 / 410), `not runnable on this Mac`,
+`an older build; download the current one`, `the downloaded build failed
+verification`, `could not be checked now; retry` (network, catalog or manifest
+service), or `being downloaded or updated by another process`. The recorded
+Autopilot inventory is left unchanged and no model is deselected; `darkbloom
+autopilot models` stays the explicit refresh. An unreadable catalog refuses as
+temporary ("could not be read now"), naming the failure's class only (for
+example `HTTP 503` or `coordinator unreachable`); on a first `--autopilot`
+start, with no recorded inventory yet, it says nothing was enrolled or changed
+instead. The message never includes an error's own
+text, a path or a URL; an enrolled entry that is not a printable model ID is
+counted, not shown, and at most twelve models are named
+(`AutopilotInventoryRefusal` in
+`provider-swift/Sources/darkbloom/Start/StartCommand+Autopilot.swift`).
+
 A replacement start, with or without Autopilot, completes the picker/preflight and saves the selected IDs
 under `backend.enabled_models` while holding the lifecycle lease, before it
 disables recovery or drains/stops the current provider. Failure of this initial
@@ -3468,6 +3486,18 @@ status are not checked. `darkbloom models download` does not edit
 `backend.enabled_models`; with an empty `enabled_models` the provider serves
 every local model it can run.
 
+Under "Local only (not in current catalog)", a downloaded build that the
+catalog's alias table lists as a public model's previous or retired build gets
+one more line: which public model it was a build of, the build that model serves
+now, and the download command when that build is in the catalog view
+(`ModelsLocalOnlyHint`), for example
+`a retired build of Gemma 4 26B [gemma-4-26b]; the network serves gemma-4-26b-qat-4bit for it now; download it: darkbloom models download gemma-4-26b-qat-4bit`.
+Such a cached build gets no work for that public model: the coordinator resolves
+a public model to its desired build (its previous build only while no provider
+can serve the desired one) and routes only catalog builds. A build no alias
+lists gets no extra line; nothing is inferred from build names. A catalog entry
+marked inactive reads `(inactive: not served now)` in the table.
+
 ### `darkbloom models list`
 
 List local models.
@@ -4081,6 +4111,21 @@ It also appends App Attest evidence as extra NDJSON lines:
   `AKSError`, `Should fetch CD hash`, `invalidKey` and `unknownSystemFailure`.
   Message text, key identifiers and paths are dropped.
 
+It also appends one line per provider crash report from the last 7 days that is
+not a memory kill (`source` `darkbloom.crash_summary`, at most 10), read from
+`~/Library/Logs/DiagnosticReports`, `/Library/Logs/DiagnosticReports` and their
+`Retired` folders (under `sudo`, the invoking user's). Only closed fields remain:
+`exception_type` (such as `EXC_BREAKPOINT`), `signal` (such as `SIGTRAP`), the
+faulting thread's queue label when it is the provider's own (`com.eigen.*` or
+`io.darkbloom.*`), up to 8 symbol names from the provider executable's own frames,
+the bracketed MLX error tag of a Swift fatal error (such as `[Event::Event]`),
+`app_version` and the report's file name. The crash message itself, other
+threads, registers and paths are dropped (`FatalCrashReport` in
+`provider-swift/Sources/ProviderCore/Diagnostics/`). The command prints how many
+it found. On the next start after such a crash the provider logs the public line
+`The previous provider run crashed; darkbloom report includes its crash summary.`
+(memory kills keep their own OOM line).
+
 It also appends one residency line from the daemon's state file (`source`
 `darkbloom.residency_state`; `ReportResidencyEvidence` in
 `provider-swift/Sources/darkbloom/Diagnostics/`): the models the daemon
@@ -4119,6 +4164,23 @@ line before anything is uploaded.
 
 Internal command used by the launchd crash-recovery watchdog. Not intended for
 manual use.
+
+The watchdog checks every 60 s (`WatchdogAgent.checkIntervalSeconds`). A loaded
+provider job that is down is restarted after a grace window, timed from the first
+tick that saw it down (`WatchdogPolicy.graceSeconds`):
+
+| How it went down | Evidence | Grace |
+|------------------|----------|-------|
+| Unexpected exit (a fatal error or trap, a crash signal, SIGKILL, jetsam) | launchd has no live process and `provider-run.json` still says `running`: the process never recorded a clean stop | 30 s (`confirmedExitGraceSeconds`): the next tick restarts it |
+| Unexpected exit soon after the last restart (a crash loop) | as above, and the provider stayed up less than 15 min since the last restart | 5 min (`defaultGraceSeconds`), as before; the crash-loop guard is unchanged |
+| Hung (alive, no fresh heartbeat) | launchd still has a live process | 5 min |
+| Stopped cleanly but still loaded (an update relaunch, a SIGTERM shutdown) | `provider-run.json` says `clean` | 5 min |
+| Stopped with `darkbloom stop` | the job is unloaded / disabled | never restarted |
+
+The first log line names the case: `provider exited without a clean stop — will
+restart in 30s if it stays down`, or `provider appears down — will restart in
+300s if it stays down`. The restart itself takes the same recovery path, lifecycle
+lease and update/rollback rules either way.
 
 If the provider job is absent (launchd booted it out; `darkbloom stop` disables
 it instead), recovery requires `provider.auto_restart`, an installed matching
@@ -4239,7 +4301,7 @@ development); a release build keeps every file in its install directory
 | KV-backend crash-loop guard | `~/.darkbloom/kv-backend-guard.json` (`DARKBLOOM_KV_BACKEND_GUARD`) | `provider-swift/Sources/ProviderCore/Service/KVBackendGuard.swift` |
 | App Attest stall restart marker | `app-attest-stall-restart.json` beside the daemon state file, `0600`; time of the last automatic App Attest restart, for a stalled DeviceCheck call or for `is_supported_false` ([limits](../reference/app-attest-shadow.md#bounds-and-credential-lifecycle)) | `provider-swift/Sources/ProviderAppAttest/AppAttestStallRestart.swift` (`AppAttestStallRestartMarker`) |
 | App Attest verified marker | `app-attest-verified.json` beside the daemon state file, `0600`; time of the last coordinator App Attest authorization, rewritten at most once per hour. When it is missing at serve start, it is seeded once from the previous daemon state (the last Apple success of an attested key, or an App Attest grant left by an unclean exit), with evidence from the last 7 days. It only allows the `is_supported_false` restart; it never authorizes serving | `provider-swift/Sources/ProviderAppAttest/AppAttestStallRestart.swift` (`AppAttestVerifiedMarker`) |
-| Provider run marker | `provider-run.json` beside the daemon state file, `0600`. Set to `running` when a serve process starts and to `clean` (with cause) after its drain or before an update/stall relaunch. Explicit update/stall relaunch causes survive later generic termination callbacks; a failed hand-off restores running state and clears the cause. The next process derives `previous_exit` and `start_reason` from it, and keeps the previous process's clean-stop cause in its own record (`previous_exit_cause`). The watchdog reads it to time a pending release's startup window ([`darkbloom update`](#darkbloom-update)) | `provider-swift/Sources/ProviderCore/Service/ProviderRunMarker.swift`, `ProviderProcessRun.swift` |
+| Provider run marker | `provider-run.json` beside the daemon state file, `0600`. Set to `running` when a serve process starts and to `clean` (with cause) after its drain or before an update/stall relaunch. Explicit update/stall relaunch causes survive later generic termination callbacks; a failed hand-off restores running state and clears the cause. The next process derives `previous_exit` and `start_reason` from it, and keeps the previous process's clean-stop cause in its own record (`previous_exit_cause`). The watchdog reads it to time a pending release's startup window ([`darkbloom update`](#darkbloom-update)), and to tell a confirmed unexpected exit (still `running` with no live process) from a clean stop when it sizes the restart grace ([`darkbloom watchdog`](#darkbloom-watchdog)) | `provider-swift/Sources/ProviderCore/Service/ProviderRunMarker.swift`, `ProviderProcessRun.swift` |
 | APNs push history | `apns-push-history.json` beside the daemon state file, `0600`. The last 50 code-identity push receipt times and reply times, plus whether a device token was present. No token, nonce or payload | `provider-swift/Sources/ProviderCore/Apns/APNsPushHistory.swift` |
 | Provider LaunchAgent | label `io.darkbloom.provider`; `~/Library/LaunchAgents/io.darkbloom.provider.plist`; `RunAtLoad = true`, `KeepAlive = false`; stdout/stderr → `~/.darkbloom/provider.log` | `provider-swift/Sources/ProviderCore/Service/LaunchAgent.swift` (`label`, `plistPath`, `logPath`) |
 | Watchdog LaunchAgent | label `io.darkbloom.watchdog`; `~/Library/LaunchAgents/io.darkbloom.watchdog.plist`; log `~/.darkbloom/watchdog.log` | `provider-swift/Sources/ProviderCore/Service/WatchdogAgent.swift` |

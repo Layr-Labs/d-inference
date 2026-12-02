@@ -99,7 +99,8 @@ extension Start {
                 mtpAcceptance: config.backend.mtpAcceptance,
                 mtpAcceptanceByModel: config.backend.mtpAcceptanceByModel,
                 coordinatorURL: config.coordinator.url,
-                router: Self.onlyMeRouter(config: config, configFile: snapshot.configPath, coordinatorURL: coordinatorURL)
+                router: Self.onlyMeRouter(config: config, configFile: snapshot.configPath, coordinatorURL: coordinatorURL),
+                regrowIdleUnload: config.backend.regrowIdleUnload
             ),
             models: advertised
         )

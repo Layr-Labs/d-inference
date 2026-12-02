@@ -75,6 +75,10 @@ public struct DaemonState: Codable, Sendable, Equatable {
     /// Resident models no load can evict now, each with every reason
     /// (`ProviderLoop.evictionExclusions`). Nil for older daemons.
     public var evictionExclusions: [EvictionExclusion]?
+    /// The latest unloads this daemon completed, oldest first (at most `ProviderLoop.recentUnloadLimit`), each with its
+    /// `ResidencyUnloadCause`, so `status` can say why an advertised model is not warm. Nil before the first unload
+    /// and for older daemons.
+    public var recentUnloads: [UnloadRecord]?
     /// Remaining startup preload plan, including the candidate currently
     /// loading. nil means an older daemon did not report this field.
     public var startupPreloadPendingModels: [String]?
@@ -150,6 +154,14 @@ public struct DaemonState: Codable, Sendable, Equatable {
     /// refusals it holds for (`BootSecurityIssue.Kind` raw values, from its
     /// own checks). Nil otherwise, and for older daemons.
     public var bootSecurityHold: [String]?
+    /// This daemon's own serving-volume reading in words safe to show and upload
+    /// (`ServingVolumeCheck.redactedRefusal` of its own loaded images): whether its
+    /// executable or a library it loaded runs off the internal disk, and the class of
+    /// that volume, never a path or a volume name. `status` and `doctor` run in their
+    /// own process, maybe from another copy, so they explain the coordinator's
+    /// `serving_volume_off_internal_disk` with this. Nil when every image is on the
+    /// internal disk, and for older daemons.
+    public var servingVolumeRefusal: String?
 
     public struct LocalAPIFailure: Codable, Sendable, Equatable {
         public var host: String
@@ -277,6 +289,18 @@ public struct DaemonState: Codable, Sendable, Equatable {
         public init(model: String, message: String, at: Double) {
             self.model = model
             self.message = message
+            self.at = at
+        }
+    }
+
+    /// One unload decision: the model, its `ResidencyUnloadCause` raw value, and when (epoch seconds).
+    public struct UnloadRecord: Codable, Sendable, Equatable {
+        public var model: String
+        public var cause: String
+        public var at: Double
+        public init(model: String, cause: String, at: Double) {
+            self.model = model
+            self.cause = cause
             self.at = at
         }
     }
@@ -461,8 +485,10 @@ public struct DaemonState: Codable, Sendable, Equatable {
         addonHold: AddonHoldSnapshot? = nil,
         meFirst: MeFirstSnapshot? = nil,
         localAPIFailure: LocalAPIFailure? = nil,
-        bootSecurityHold: [String]? = nil
+        bootSecurityHold: [String]? = nil,
+        servingVolumeRefusal: String? = nil
     ) {
+        self.servingVolumeRefusal = servingVolumeRefusal
         self.addonHold = addonHold
         self.meFirst = meFirst
         self.localAPIFailure = localAPIFailure

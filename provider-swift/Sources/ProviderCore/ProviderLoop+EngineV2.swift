@@ -190,20 +190,26 @@ extension ProviderLoop {
     /// activation reserve, honoring the operator `memory_reserve_gb`.
     /// `activationReserveBytes` overrides the live serving-set reserve for a
     /// PROSPECTIVE set (an advertise-only raise preflight); nil reads live.
+    /// `excludingTransientReservations` drops the charges that end on their
+    /// own (MTP staging, a native MiMo retirement): the DURABLE budget a
+    /// regrow judges an idle unload against.
     func fleetKVBudgetBytes(
         extraWeightBytes: Int,
         activationReserveBytes: UInt64? = nil,
         excludingModelIDs: Set<String> = [],
-        quotingAfterRetirementOf: Set<String> = []
+        quotingAfterRetirementOf: Set<String> = [],
+        excludingTransientReservations: Bool = false
     ) -> UInt64 {
-        var totalWeights = MTPStagingReservations.adding(UInt64(max(0, extraWeightBytes)), mtpStagingBytes)
+        var totalWeights = MTPStagingReservations.adding(
+            UInt64(max(0, extraWeightBytes)), excludingTransientReservations ? 0 : mtpStagingBytes)
         for (id, slot) in modelSlots where !excludingModelIDs.contains(id) {
             let (sum, overflow) = totalWeights
                 .addingReportingOverflow(UInt64(max(0, slot.sizing.weightsBytes)))
             totalWeights = overflow ? .max : sum
         }
         for (modelID, sizing) in nativeMiMoRetiringSizing
-        where modelSlots[modelID] == nil && !quotingAfterRetirementOf.contains(modelID) {
+        where !excludingTransientReservations
+            && modelSlots[modelID] == nil && !quotingAfterRetirementOf.contains(modelID) {
             let (sum, overflow) = totalWeights.addingReportingOverflow(UInt64(max(0, sizing.weightsBytes)))
             totalWeights = overflow ? .max : sum
         }
@@ -677,35 +683,184 @@ extension ProviderLoop {
         await resliceGrowSurvivorsLocked()
     }
 
-    /// Regrow body — caller holds the re-slice gate. Shrink targets, if
-    /// the budget somehow contracted, are applied first so the Σ ≤ budget
-    /// invariant holds throughout. Used directly by `ensureModelLoaded`'s
-    /// post-bridge-guard failure path, which already holds the gate. The
-    /// floors keep a slot a load funded to its floor from being shrunk
-    /// back below it.
+    /// Regrow body — caller holds the re-slice gate. Victims go to ceiling 0
+    /// first, then every shrink, then the grows: before the grows Σ never
+    /// rises above its start (a restored victim gets back exactly its
+    /// previous grant), and a completed plan ends within the budget. A victim that
+    /// turned busy (skipped before its ceiling 0, or restored after it) means
+    /// the pass applies no grow, since its targets assumed that victim's
+    /// bytes freed; one re-plan follows. Used directly by
+    /// `ensureModelLoaded`'s post-bridge-guard failure path, which already
+    /// holds the gate. The floors keep a slot a load funded to its floor from
+    /// being shrunk back below it.
     internal func resliceGrowSurvivorsLocked() async {
         // Host memory: the RAM-only tier follows the serving set whatever native MiMo owns.
         kvBudget.memoryOnlyPool.updateBudget(fleetKVHeadroomBytes: fleetKVBudgetBytes(extraWeightBytes: 0))
         guard nativeMiMoAllowsReclamation() else { return }
-        let survivors = await existingSlotGrants(excludingModelId: "")
-        guard nativeMiMoAllowsReclamation() else { return }
-        guard !survivors.isEmpty else { return }
-        let fleetBudget = fleetKVBudgetBytes(extraWeightBytes: 0)
-        let targets = EngineV2KVSizing.resliceGrants(
-            existing: survivors.map(\.slot),
-            newcomer: nil,
-            fleetKVBudgetBytes: fleetBudget,
-            minimumGrantBytes: Self.minimumGrantBytes(survivors))
-        for entry in survivors {
-            if let target = targets[entry.slot.modelId], target < entry.previousGrant {
+        // One read of the idle-unload switch for the whole regrow.
+        let allowIdleVictims = regrowIdleUnloadEnabled
+        // Victims that turned busy: never chosen again in this regrow.
+        var kept: Set<String> = []
+        // The plan, then at most ONE re-plan, and only if a victim turned busy.
+        for pass in 0..<2 {
+            let survivors = await existingSlotGrants(excludingModelId: "", excludingModelIDs: regrowPendingUnload)
+            guard nativeMiMoAllowsReclamation() else { return }
+            guard !survivors.isEmpty else { return }
+            let fleetBudget = fleetKVBudgetBytes(extraWeightBytes: 0)
+            let durableBudget = fleetKVBudgetBytes(extraWeightBytes: 0, excludingTransientReservations: true)
+            let exclusions = evictionExclusions()
+            let slots = survivors.map {
+                regrowSlot($0, exclusions: exclusions[$0.slot.modelId] ?? [], kept: kept.contains($0.slot.modelId))
+            }
+            let plan = EngineV2KVSizing.regrowPlan(
+                survivors: slots, fleetKVBudgetBytes: fleetBudget, durableFleetKVBudgetBytes: durableBudget,
+                allowIdleVictims: allowIdleVictims)
+            var queued: Set<String> = []
+            var missed: Set<String> = []
+            for victim in plan.victims {
+                guard let entry = survivors.first(where: { $0.slot.modelId == victim }) else { continue }
+                // Still idle by this loop's own state, read with no await
+                // before the insert (admission refuses it from the insert on).
+                guard regrowVictimIsIdle(victim) else {
+                    missed.insert(victim)
+                    continue
+                }
+                regrowPendingUnload.insert(victim)
+                await entry.bridge.updateKVBytesCapacity(0)
+                #if DEBUG
+                if let hold = regrowHoldForTesting { await hold(.victimAtZero(victim)) }
+                #endif
+                // The witness at ceiling 0: no work on the bridge, its own
+                // internal work included, and none by this loop's state.
+                guard await entry.bridge.activeRequestCount() == 0, regrowVictimIsIdle(victim) else {
+                    await entry.bridge.updateKVBytesCapacity(entry.previousGrant)
+                    regrowPendingUnload.remove(victim)
+                    missed.insert(victim)
+                    logger.warning("regrow: \(victim) had work at ceiling 0; its grant is restored")
+                    continue
+                }
+                logger.info("regrow: unloading idle \(victim): the survivors' floors exceed the durable fleet KV budget")
+                queueRegrowUnload(victim)
+                queued.insert(victim)
+            }
+            let staying = survivors.filter { !queued.contains($0.slot.modelId) }
+            if missed.isEmpty {
+                recordRegrowShortfall(plan, fleetBudget: fleetBudget)
+                await applyRegrowTargets(plan, to: staying, grows: true)
+                return
+            }
+            // The targets assumed the missed victims' bytes were freed:
+            // shrinks only, then the one re-plan.
+            await applyRegrowTargets(plan, to: staying.filter { !missed.contains($0.slot.modelId) },
+                grows: false)
+            kept.formUnion(missed)
+            if pass == 0 {
+                logger.info("regrow: \(missed.sorted().joined(separator: ", ")) turned busy; re-planning without them as victims")
+                #if DEBUG
+                if let hold = regrowHoldForTesting { await hold(.replan) }
+                #endif
+                continue
+            }
+            // The re-plan missed too: the switch-off split of the rest, which
+            // assumes nothing is freed, over their LIVE grants, re-read after
+            // the shrinks, so every comparison is against the grant in force.
+            let live = await existingSlotGrants(excludingModelId: "", excludingModelIDs: regrowPendingUnload)
+            guard nativeMiMoAllowsReclamation(), !live.isEmpty else { return }
+            let liveBudget = fleetKVBudgetBytes(extraWeightBytes: 0)
+            // No victims in this split, so every tier is `.never` (`kept`).
+            let off = EngineV2KVSizing.regrowPlan(
+                survivors: live.map { regrowSlot($0, exclusions: [], kept: true) },
+                fleetKVBudgetBytes: liveBudget,
+                durableFleetKVBudgetBytes: fleetKVBudgetBytes(extraWeightBytes: 0, excludingTransientReservations: true),
+                allowIdleVictims: false)
+            recordRegrowShortfall(off, fleetBudget: liveBudget)
+            await applyRegrowTargets(off, to: live, grows: true)
+            return
+        }
+    }
+
+    /// A completed plan's shortfall, kept for tests and named in one log line.
+    private func recordRegrowShortfall(_ plan: EngineV2KVSizing.RegrowPlan, fleetBudget: UInt64) {
+        lastRegrowShortfallBytes = plan.shortfallBytes
+        if let shortfall = plan.shortfallBytes {
+            logger.warning("regrow: survivors fall \(shortfall) bytes short of their floors within the "
+                + "\(fleetBudget)-byte fleet KV budget; kept at the re-slice split")
+        }
+    }
+
+    /// A plan's targets for `entries`: every shrink first, so Σ only falls
+    /// until they're all in; then, with `grows`, the grows.
+    private func applyRegrowTargets(
+        _ plan: EngineV2KVSizing.RegrowPlan, to entries: [ExistingSlotGrant], grows: Bool
+    ) async {
+        for entry in entries {
+            if let target = plan.targets[entry.slot.modelId], target < entry.previousGrant {
                 await entry.bridge.updateKVBytesCapacity(target)
             }
         }
-        for entry in survivors {
-            if let target = targets[entry.slot.modelId], target > entry.previousGrant {
+        guard grows else { return }
+        for entry in entries {
+            if let target = plan.targets[entry.slot.modelId], target > entry.previousGrant {
                 guard nativeMiMoAllowsReclamation() else { break }
                 await entry.bridge.updateKVBytesCapacity(target)
             }
+        }
+    }
+
+    /// A regrow victim is still idle by this loop's own state: resident, with
+    /// no eviction exclusion (no request, local request, pin, hold, unload or
+    /// assistant upgrade).
+    private func regrowVictimIsIdle(_ modelId: String) -> Bool {
+        modelSlots[modelId] != nil && evictionExclusions()[modelId] == nil
+    }
+
+    /// One survivor as the regrow plan sees it: its load-time LRU signal and
+    /// which victim tier its eviction exclusions put it in (`kept`: a victim
+    /// that turned busy earlier in this regrow, never chosen again).
+    private func regrowSlot(
+        _ entry: ExistingSlotGrant, exclusions: [EvictionExclusionReason], kept: Bool
+    ) -> EngineV2KVSizing.RegrowSlot {
+        let slot = modelSlots[entry.slot.modelId]
+        let lastUsed = slot?.lastInferenceAt ?? .now
+        let tier: EngineV2KVSizing.RegrowVictimTier = kept || !exclusions.allSatisfy(\.isServing)
+            ? .never : exclusions.isEmpty ? .idle : .inFlightOnly
+        return .init(slot: entry.slot, previousGrant: entry.previousGrant, floor: entry.minimumGrantBytes,
+            lastUsed: lastUsed, loadedAt: slot?.loadedAt ?? lastUsed, tier: tier)
+    }
+
+    /// The coordinator admission's refusal of a model a regrow is unloading:
+    /// synchronous, before the request is registered, in the MTP drain's
+    /// model-scoped form (capacity / 503 / slot_state).
+    internal func rejectIfRegrowUnloading(
+        modelId: String, requestId: String, send: SendHandle,
+        lookupReceiptFinalizer: PrefixCacheLookupReceiptFinalizer
+    ) -> Bool {
+        guard regrowPendingUnload.contains(modelId) else { return false }
+        lookupReceiptFinalizer.sendTerminal(
+            .inferenceError(requestId: requestId,
+                failure: CapacityRejectionEnrichment.enrich(
+                    InferenceFailure(code: .capacity, statusCode: 503),
+                    modelId: modelId, published: state.publishedCapacity,
+                    fallbackReason: .slotState),
+                profile: inflightProfiles[requestId]),
+            fallbackFailure: .capacity, send: send)
+        return true
+    }
+
+    /// A regrow victim's unload runs outside the re-slice gate (its own
+    /// closing regrow takes the gate). If it doesn't unload (a pin or a
+    /// command raced in), the mark clears and one regrow re-plans.
+    private func queueRegrowUnload(_ modelId: String) {
+        regrowUnloadTasks.append(Task { [weak self] in await self?.runRegrowUnload(modelId) })
+    }
+
+    private func runRegrowUnload(_ modelId: String) async {
+        while regrowUnloadHeld { try? await Task.sleep(for: .milliseconds(5)) }
+        let unloaded = await unloadModel(modelId, forEviction: true)
+        regrowPendingUnload.remove(modelId)
+        if !unloaded {
+            logger.warning("regrow: \(modelId) was not unloaded; re-planning the regrow")
+            await resliceGrowSurvivors()
         }
     }
 
@@ -737,7 +892,8 @@ extension ProviderLoop {
         preparedModel: EngineV2PreparedModel?,
         modelArtifactSHA256: String? = nil,
         cacheEligibleWeightHash: String? = nil,
-        registerInRuntime: Bool = true
+        registerInRuntime: Bool = true,
+        requestedKVBytesCapacity: Int? = nil
     ) async throws -> ProviderEngineBundle {
         try await makeEngineV2BundleForSlot(
             modelId: modelId, modelType: modelType, isVLM: isVLM, modelDirectory: modelDirectory,
@@ -745,7 +901,8 @@ extension ProviderLoop {
             kvBytesCapacity: kvBytesCapacity, specDecPreparation: specDecPreparation,
             preparedModel: preparedModel.map(EngineV2ServingPreparation.autoregressive),
             modelArtifactSHA256: modelArtifactSHA256,
-            cacheEligibleWeightHash: cacheEligibleWeightHash, registerInRuntime: registerInRuntime)
+            cacheEligibleWeightHash: cacheEligibleWeightHash, registerInRuntime: registerInRuntime,
+            requestedKVBytesCapacity: requestedKVBytesCapacity)
     }
 
     internal func makeEngineV2BundleForSlot(
@@ -761,7 +918,8 @@ extension ProviderLoop {
         preparedModel: EngineV2ServingPreparation?,
         modelArtifactSHA256: String? = nil,
         cacheEligibleWeightHash: String? = nil,
-        registerInRuntime: Bool = true
+        registerInRuntime: Bool = true,
+        requestedKVBytesCapacity: Int? = nil
     ) async throws -> ProviderEngineBundle {
         let maxConcurrent = engineV2MaxConcurrent(forModel: modelId)
         try requireNativeMiMoProcessWorkAllowed()
@@ -853,6 +1011,12 @@ extension ProviderLoop {
         }
         let bridge = bundle.bridge
 
+        // A rebuild of a live slot carries that slot's requested grant, so
+        // the sub-floor predicate judges the same grant from the first
+        // heartbeat and request.
+        if let requestedKVBytesCapacity {
+            await bridge.carryRequestedKVBytesCapacity(requestedKVBytesCapacity)
+        }
         // Register before the slot goes live so capacity heartbeats and
         // cancellation fan-out see the bridge from the first request.
         // (Prefix-cache construction — RAM carve AND the SSD offload tier —

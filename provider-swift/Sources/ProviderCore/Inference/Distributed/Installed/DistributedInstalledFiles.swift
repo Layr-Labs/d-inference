@@ -18,10 +18,11 @@ enum DistributedInstalledFiles {
         /// embedded signature uses SHA-256 (hash type 2).
         let codeDirectorySHA256s: Set<String>
 
-        /// Unambiguous 64-hex SHA-256 CodeDirectory digest when exactly one
-        /// SHA-256 arm64 CodeDirectory is present; nil otherwise (fail closed).
+        /// Unambiguous 64-hex SHA-256 CodeDirectory digest when every arm64
+        /// slice uses a SHA-256 CodeDirectory (hash type 2) and there is a
+        /// single arm64 image identity; nil otherwise (fail closed).
         var singleCodeDirectorySHA256: String? {
-            codeDirectorySHA256s.count == 1 ? codeDirectorySHA256s.first : nil
+            codeDirectoryHashes.count == 1 && codeDirectorySHA256s.count == 1 ? codeDirectorySHA256s.first : nil
         }
 
         /// The check a launcher runs on the `helper` it spawned from this

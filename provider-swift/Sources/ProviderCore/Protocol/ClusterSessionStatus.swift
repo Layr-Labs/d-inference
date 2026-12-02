@@ -26,8 +26,8 @@ public struct ClusterSessionStatus: Codable, Sendable, Equatable {
     /// while `encryptedDataPlane && peerVerified`; omitted otherwise.
     public let dataPlaneTranscriptSHA256: String?
     /// Lowercase 64-hex SHA-256 CodeDirectory digest of this rank's verified
-    /// `darkbloom-cluster-worker` helper executable. Omitted when unsigned or
-    /// unverified.
+    /// `darkbloom-cluster-worker` helper executable. Only set once the worker
+    /// is ready with an encrypted, peer-verified data plane; omitted otherwise.
     public let helperCodeDirectorySHA256: String?
 
     public init(
@@ -41,11 +41,11 @@ public struct ClusterSessionStatus: Codable, Sendable, Equatable {
         self.epoch = epoch
         self.generation = generation
         self.encryptedDataPlane = encryptedDataPlane
-        // A verified peer is only meaningful on an encrypted data plane.
+        // A verified peer and its ACI commitments are only meaningful on an encrypted data plane.
         let verified = encryptedDataPlane && peerVerified
         self.peerVerified = verified
         self.dataPlaneTranscriptSHA256 = verified ? dataPlaneTranscriptSHA256 : nil
-        self.helperCodeDirectorySHA256 = helperCodeDirectorySHA256
+        self.helperCodeDirectorySHA256 = verified ? helperCodeDirectorySHA256 : nil
     }
 
     enum CodingKeys: String, CodingKey {
@@ -54,6 +54,14 @@ public struct ClusterSessionStatus: Codable, Sendable, Equatable {
         case peerVerified = "peer_verified"
         case dataPlaneTranscriptSHA256 = "data_plane_transcript_sha256"
         case helperCodeDirectorySHA256 = "helper_code_directory_sha256"
+    }
+
+    /// Returns `value` when it is a nonzero 32-byte lowercase hex SHA-256 digest,
+    /// or `nil` otherwise so an invalid optional ACI commitment never drops the
+    /// base `cluster_session` payload (ACI still fails closed when omitted).
+    public static func validDigestOrNil(_ value: String?) -> String? {
+        guard let value, isNonZeroLowerHex(value, bytes: 32) else { return nil }
+        return value
     }
 
     /// Whether this names a session the way its frames do: a nonzero 16-byte

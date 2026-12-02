@@ -43,20 +43,36 @@ final class NativePairMemberControl: @unchecked Sendable {
     var sessionTimeline: NativePairOwnerTimeline? { lock.withLock { session }?.timeline }
     /// What the next session's timeline will start from (tests).
     var previousSessionMarks: (cancelled: UInt64?, finished: UInt64?) { lock.withLock { (cancelled: lastCancelledAt, finished: lastFinishedAt) } }
+    /// Builds the wire `ClusterSessionStatus` from a session's identity and
+    /// live observation, omitting any invalid optional ACI commitment rather
+    /// than dropping the base `{epoch, generation, encrypted_data_plane, peer_verified}` report.
+    static func makeSessionStatus(
+        epoch: String,
+        generation: UInt64,
+        observation: NativePairMemberSession.DataPlaneObservation?
+    ) -> ClusterSessionStatus? {
+        guard let plane = observation else { return nil }
+        let value = ClusterSessionStatus(
+            epoch: epoch,
+            generation: generation,
+            encryptedDataPlane: plane.encrypted,
+            peerVerified: plane.peerVerified,
+            dataPlaneTranscriptSHA256: ClusterSessionStatus.validDigestOrNil(plane.transcriptSHA256),
+            helperCodeDirectorySHA256: ClusterSessionStatus.validDigestOrNil(plane.helperCodeDirectorySHA256)
+        )
+        return value.isValid ? value : nil
+    }
+
     /// The heartbeat's `cluster_session` (S16): present only while an owner
     /// runs for a session; the data-plane properties are what its worker
     /// published in its readiness.
     var sessionStatus: ClusterSessionStatus? {
-        guard let current = lock.withLock({ session }), let plane = current.dataPlaneObservation else { return nil }
-        let value = ClusterSessionStatus(
+        guard let current = lock.withLock({ session }) else { return nil }
+        return Self.makeSessionStatus(
             epoch: current.epoch,
             generation: current.generation,
-            encryptedDataPlane: plane.encrypted,
-            peerVerified: plane.peerVerified,
-            dataPlaneTranscriptSHA256: plane.transcriptSHA256,
-            helperCodeDirectorySHA256: plane.helperCodeDirectorySHA256
+            observation: current.dataPlaneObservation
         )
-        return value.isValid ? value : nil
     }
     /// A new connection. A session away in its disconnect grace (its
     /// registration on this connection claimed it with `resume`) moves to it;

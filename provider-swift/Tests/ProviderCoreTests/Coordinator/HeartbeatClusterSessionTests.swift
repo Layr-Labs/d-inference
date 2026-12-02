@@ -99,14 +99,38 @@ struct HeartbeatClusterSessionTests {
         guard case .heartbeat(let heartbeat) = decoded else { Issue.record("expected a heartbeat"); return }
         #expect(heartbeat.clusterSession == full)
 
-        // Unverified or unencrypted data plane clears data_plane_transcript_sha256.
+        // Unverified or unencrypted data plane clears BOTH transcript and helper CodeDirectory (P2-2).
         let unverified = ClusterSessionStatus(
             epoch: Self.epoch, generation: 4, encryptedDataPlane: true, peerVerified: false,
             dataPlaneTranscriptSHA256: transcript, helperCodeDirectorySHA256: helperCD)
+        #expect(unverified.peerVerified == false)
         #expect(unverified.dataPlaneTranscriptSHA256 == nil)
-        #expect(unverified.helperCodeDirectorySHA256 == helperCD)
+        #expect(unverified.helperCodeDirectorySHA256 == nil)
 
-        // Malformed or all-zero digests fail isValid.
+        let unencrypted = ClusterSessionStatus(
+            epoch: Self.epoch, generation: 4, encryptedDataPlane: false, peerVerified: true,
+            dataPlaneTranscriptSHA256: transcript, helperCodeDirectorySHA256: helperCD)
+        #expect(unencrypted.encryptedDataPlane == false)
+        #expect(unencrypted.peerVerified == false)
+        #expect(unencrypted.dataPlaneTranscriptSHA256 == nil)
+        #expect(unencrypted.helperCodeDirectorySHA256 == nil)
+
+        // Malformed optional digests degrade gracefully via validDigestOrNil without dropping the base report (P2-4).
+        #expect(ClusterSessionStatus.validDigestOrNil(transcript) == transcript)
+        #expect(ClusterSessionStatus.validDigestOrNil("not-hex") == nil)
+        #expect(ClusterSessionStatus.validDigestOrNil(String(repeating: "00", count: 32)) == nil)
+        #expect(ClusterSessionStatus.validDigestOrNil(transcript.uppercased()) == nil)
+        let degraded = ClusterSessionStatus(
+            epoch: Self.epoch, generation: 4, encryptedDataPlane: true, peerVerified: true,
+            dataPlaneTranscriptSHA256: ClusterSessionStatus.validDigestOrNil(transcript),
+            helperCodeDirectorySHA256: ClusterSessionStatus.validDigestOrNil("not-hex")
+        )
+        #expect(degraded.isValid)
+        #expect(degraded.encryptedDataPlane == true && degraded.peerVerified == true)
+        #expect(degraded.dataPlaneTranscriptSHA256 == transcript)
+        #expect(degraded.helperCodeDirectorySHA256 == nil)
+
+        // Direct construction with malformed or all-zero digests still fails isValid.
         #expect(!ClusterSessionStatus(epoch: Self.epoch, generation: 4, encryptedDataPlane: true, peerVerified: true,
             dataPlaneTranscriptSHA256: String(repeating: "00", count: 32)).isValid)
         #expect(!ClusterSessionStatus(epoch: Self.epoch, generation: 4, encryptedDataPlane: true, peerVerified: true,
@@ -117,5 +141,7 @@ struct HeartbeatClusterSessionTests {
             helperCodeDirectorySHA256: String(repeating: "00", count: 32)).isValid)
         #expect(!ClusterSessionStatus(epoch: Self.epoch, generation: 4, encryptedDataPlane: true, peerVerified: true,
             helperCodeDirectorySHA256: helperCD.uppercased()).isValid)
+        #expect(!ClusterSessionStatus(epoch: Self.epoch, generation: 4, encryptedDataPlane: true, peerVerified: true,
+            helperCodeDirectorySHA256: "not-hex").isValid)
     }
 }

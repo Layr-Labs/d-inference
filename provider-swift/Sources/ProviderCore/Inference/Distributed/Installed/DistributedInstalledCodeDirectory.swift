@@ -38,6 +38,7 @@ struct DistributedInstalledCodeDirectory {
     private var failed = false
     private var found: Set<Data> = []
     private var foundSHA256: Set<String> = []
+    private var allSlicesSHA256 = true
 
     init(fileSize: Int) {
         self.fileSize = fileSize
@@ -49,10 +50,11 @@ struct DistributedInstalledCodeDirectory {
         failed || !wanted.isEmpty || position != fileSize ? [] : found
     }
 
-    /// Full 64-hex SHA-256 CodeDirectory digests of every arm64 slice using a
-    /// SHA-256 CodeDirectory (hash type 2), or none when any part is missing or invalid.
+    /// Full 64-hex SHA-256 CodeDirectory digests of arm64 slices only when every
+    /// arm64 slice uses a SHA-256 CodeDirectory (hash type 2) as its highest-ranked
+    /// signature; empty when any slice uses another hash type or any part is invalid.
     func finishSHA256() -> Set<String> {
-        failed || !wanted.isEmpty || position != fileSize ? [] : foundSHA256
+        failed || !wanted.isEmpty || position != fileSize || !allSlicesSHA256 ? [] : foundSHA256
     }
 
     mutating func update(_ chunk: Data) {
@@ -142,6 +144,8 @@ struct DistributedInstalledCodeDirectory {
             found.insert(parsed.cdhash)
             if let sha256Hex = parsed.sha256Hex {
                 foundSHA256.insert(sha256Hex)
+            } else {
+                allSlicesSHA256 = false
             }
         }
     }

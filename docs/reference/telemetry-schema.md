@@ -30,6 +30,9 @@ request answered at once (its prompt ended with an open answer message,
 [`answer_prefill`](protocol-messages.md#inference_request)), absent otherwise.
 Its optional `answer_prefill_tools_applied` is `true` when such a request also
 had tools in its prompt with `tool_choice` `auto`, absent otherwise.
+Its optional `answer_prefill_forced_call_applied` is `true` when a thinking-off
+request with a forced call had its prompt end with an empty, closed thought,
+absent otherwise.
 
 Durable cache statistics use optional typed heartbeat objects, not event
 `fields`: [`slots[].prefix_cache`](protocol-messages.md#slotsprefix_cache) and

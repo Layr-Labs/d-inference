@@ -104,6 +104,7 @@ public final class RequestProfileBuilder: @unchecked Sendable {
         case lowPowerMode
         case answerPrefillApplied
         case answerPrefillToolsApplied
+        case answerPrefillForcedCallApplied
     }
 
     /// Mutable view handed to `update` so a multi-field site pays ONE lock.
@@ -472,6 +473,7 @@ public final class RequestProfileBuilder: @unchecked Sendable {
         p.lowPowerMode = snapshot.flags[FlagField.lowPowerMode.rawValue]
         p.answerPrefillApplied = snapshot.flags[FlagField.answerPrefillApplied.rawValue]
         p.answerPrefillToolsApplied = snapshot.flags[FlagField.answerPrefillToolsApplied.rawValue]
+        p.answerPrefillForcedCallApplied = snapshot.flags[FlagField.answerPrefillForcedCallApplied.rawValue]
 
         p.deadlineMode = snapshot.deadlineMode
         p.thermalState = snapshot.thermalState

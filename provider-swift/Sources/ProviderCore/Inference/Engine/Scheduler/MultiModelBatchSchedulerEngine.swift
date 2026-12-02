@@ -1159,11 +1159,15 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         // Inkling 2 with thinking off, with no tools or with `auto` tools, may
         // answer at once: its prompt then ends with an open answer message
         // (`Inkling2AnswerPrefill`), where a call can still open the answer.
+        // With a forced call it ends with an empty thought instead, and the
+        // call follows at once.
         let answerPrefillKind = Inkling2AnswerPrefill.kind(
             request, controls: templateControls, modelType: modelType, prepared: prepared,
             logprobs: engineV2Logprobs != nil)
-        let answerPrefill = answerPrefillKind == nil
-            ? nil : Inkling2AnswerPrefill.tokens(tokenToId: { tokenizer.inner.convertTokenToId($0) })
+        let answerPrefill = answerPrefillKind.flatMap {
+            Inkling2AnswerPrefill.tokens(for: $0, tokenToId: { tokenizer.inner.convertTokenToId($0) })
+        }
+        let startsInAnswer = answerPrefill != nil && answerPrefillKind?.startsInAnswer == true
         let promptTokens: [Int]
         let prepTiming: ProviderPromptContractPipeline.PrepTiming
         do {
@@ -1195,13 +1199,15 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         var prepLine = Self.promptPrepMetadata(promptTokens: promptTokens.count, timing: prepTiming)
         if let profile {
             let promptTokenCount = Int64(promptTokens.count)
-            let answeredAtOnce = answerPrefill != nil
+            let answeredAtOnce = startsInAnswer
             let answeredAtOnceWithTools = answeredAtOnce && answerPrefillKind == .autoTools
+            let calledAtOnce = answerPrefill != nil && answerPrefillKind == .forcedCall
             profile.update { f, now in
                 f.mark(.promptPrepEnd, offsetUs: now)
                 f.set(.promptTokens, promptTokenCount)
                 if answeredAtOnce { f.set(.answerPrefillApplied, true) }
                 if answeredAtOnceWithTools { f.set(.answerPrefillToolsApplied, true) }
+                if calledAtOnce { f.set(.answerPrefillForcedCallApplied, true) }
                 prepLine.merge(Self.promptPrepStamps(f)) { first, _ in first }
             }
         }
@@ -1387,7 +1393,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         let loopGuard = GenerationLoopGuardPolicy.resolve(
             modelType: modelType, request: request, prepared: prepared, tokenConstraint: tokenConstraint,
             exitThinking: exitThinking, loopExits: loopExits, thoughtBudget: thoughtBudget)
-        let stopStringScope = (answerPrefill == nil ? nil
+        let stopStringScope = (!startsInAnswer ? nil
             : answerPrefillKind == .autoTools ? Inkling2AnswerPrefill.toolsStopStringScope
             : Inkling2AnswerPrefill.stopStringScope)
             ?? Inkling2PromptContract.stopStringScope(modelType: modelType, prepared: prepared)
@@ -1631,7 +1637,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
             nativeInklingChannels: Inkling2PromptContract.applies(modelType: modelType),
             inklingStreamsCalls: Inkling2PromptContract.applies(modelType: modelType)
                 && ToolStreamPreparation.streamsInklingCalls(request: request, prepared: prepared),
-            inklingStartsInAnswer: answerPrefill != nil,
+            inklingStartsInAnswer: startsInAnswer,
             harmonyCallRecovery: GPTOSSToolCallRecovery.make(modelType: modelType, format: toolHandler?.format,
                 prepared: prepared, loopExit: loopGuard == nil ? nil : exitThinking?.record,
                 enabled: GPTOSSToolCallRecovery.enabled)

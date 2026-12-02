@@ -31,9 +31,16 @@ import ProviderCoreFoundation
 /// answers at once too, under its own switch (`toolsEnvironmentKey`): its
 /// reply can still be a call, which the lexer reads where a call opens the
 /// answer (`Inkling2OutputChannels`, `readsCallOpeningAnswer`), and the call
-/// checks run on it as on any call. Requests with thinking on, with a forced
-/// call (`required` or a named function), with media or with logprobs, and
-/// other models are unchanged.
+/// checks run on it as on any call.
+///
+/// A thinking-off request with a forced call (`required` or a named function)
+/// can call at once, under its own switch (`forcedCallEnvironmentKey`, off
+/// unless an on word): its
+/// prompt ends with an empty, closed thought
+/// (`<|message_model|><|content_thinking|><|end_message|>`), so the next
+/// message is the call, which the forced-call sampler frames as before with
+/// the thought already over (`InklingForcedToolConstraint`). Requests with
+/// thinking on, with media or with logprobs, and other models are unchanged.
 enum Inkling2AnswerPrefill {
     /// `DARKBLOOM_INKLING_THINKING_OFF_ANSWER_PREFILL`.
     static let environmentKey = "DARKBLOOM_INKLING_THINKING_OFF_ANSWER_PREFILL"
@@ -41,8 +48,15 @@ enum Inkling2AnswerPrefill {
     /// requests with `auto` tools in the prompt, so a Mac can turn that case
     /// off alone. `environmentKey` off turns both off.
     static let toolsEnvironmentKey = "DARKBLOOM_INKLING_THINKING_OFF_TOOLS_ANSWER_PREFILL"
+    /// `DARKBLOOM_INKLING_THINKING_OFF_FORCED_CALL_PREFILL`: the empty thought
+    /// for requests with a forced call. OFF unless an on word
+    /// (`forcedCallOverride`): its call quality is not yet measured.
+    /// `environmentKey` off turns it off too.
+    static let forcedCallEnvironmentKey = "DARKBLOOM_INKLING_THINKING_OFF_FORCED_CALL_PREFILL"
     /// The open answer message, as the model writes it after its own thought.
     static let markers = ["<|message_model|>", "<|content_text|>"]
+    /// An empty thought message, closed: the model's next message is the call.
+    static let emptyThoughtMarkers = ["<|message_model|>", "<|content_thinking|>", "<|end_message|>"]
 
     /// Which eligible request answers at once.
     enum Kind: Sendable, Equatable {
@@ -50,6 +64,12 @@ enum Inkling2AnswerPrefill {
         case noTools
         /// Tools in the prompt, `tool_choice` `auto`: the reply may be a call.
         case autoTools
+        /// A forced call (`required` or a named function): the prompt ends
+        /// with an empty thought, not inside the answer.
+        case forcedCall
+
+        /// The reply starts inside the open answer message.
+        var startsInAnswer: Bool { self != .forcedCall }
     }
 
     /// This Mac's override of the coordinator's hint.
@@ -68,11 +88,23 @@ enum Inkling2AnswerPrefill {
     @TaskLocal static var localOverride: Override = override()
     /// The tools switch (`toolsEnvironmentKey`) as this process read it.
     @TaskLocal static var localToolsOverride: Override = override(key: toolsEnvironmentKey)
+    /// The forced-call switch (`forcedCallEnvironmentKey`) as this process read it.
+    @TaskLocal static var localForcedCallOverride: Override = forcedCallOverride()
+
+    /// The forced-call switch: `1`, `true`, `yes` or `on` (trimmed, any letter
+    /// case) turn it on; unset or anything else leaves it off, the default.
+    static func forcedCallOverride(environment: [String: String] = ProcessInfo.processInfo.environment) -> Override {
+        switch environment[forcedCallEnvironmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "1", "true", "yes", "on": .on
+        default: .off
+        }
+    }
 
     /// `0`, `false`, `no` or `off` turn every request off (trimmed, any
     /// letter case); unset, an on word (`1`, `true`, `yes`, `on`) or anything
     /// else leaves every eligible request on, the default. `key` is the
-    /// switch read: `environmentKey` or `toolsEnvironmentKey`.
+    /// switch read: `environmentKey` or `toolsEnvironmentKey`
+    /// (`forcedCallEnvironmentKey` reads the other way, `forcedCallOverride`).
     static func override(environment: [String: String] = ProcessInfo.processInfo.environment,
                          key: String = environmentKey) -> Override {
         switch environment[key]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
@@ -82,30 +114,32 @@ enum Inkling2AnswerPrefill {
         }
     }
 
-    /// Whether a request's prompt ends with the open answer message: asked for
-    /// (the hint, or this Mac's override), and eligible: Inkling 2, thinking
-    /// off by the template context's precedence
-    /// (`Inkling2PromptContract.withholdsReasoning`), no tools in the prompt
-    /// and no forced call, no media and no logprobs. The hint is
-    /// `controls.answerPrefillHint`.
+    /// Whether a request's prompt ends with the open answer message, or for a
+    /// forced call the empty thought (`kind`): asked for (the hint, or this
+    /// Mac's override), and eligible: Inkling 2, thinking off by the template
+    /// context's precedence (`Inkling2PromptContract.withholdsReasoning`), no
+    /// media and no logprobs. The hint is `controls.answerPrefillHint`.
     static func applies(
         _ request: OpenAIChatCompletionRequest, controls: ChatTemplateControls, modelType: String?,
         prepared: ToolChoicePromptPolicy.Prepared, logprobs: Bool,
         localOverride: Override = Inkling2AnswerPrefill.localOverride,
-        localToolsOverride: Override = Inkling2AnswerPrefill.localToolsOverride
+        localToolsOverride: Override = Inkling2AnswerPrefill.localToolsOverride,
+        localForcedCallOverride: Override = Inkling2AnswerPrefill.localForcedCallOverride
     ) -> Bool {
         kind(request, controls: controls, modelType: modelType, prepared: prepared, logprobs: logprobs,
-             localOverride: localOverride, localToolsOverride: localToolsOverride) != nil
+             localOverride: localOverride, localToolsOverride: localToolsOverride,
+             localForcedCallOverride: localForcedCallOverride) != nil
     }
 
     /// Which kind of request answers at once, or nil. Tools in the prompt
     /// with `tool_choice` `auto` also need the tools switch; a forced call
-    /// never answers at once.
+    /// needs the forced-call switch and gets the empty thought.
     static func kind(
         _ request: OpenAIChatCompletionRequest, controls: ChatTemplateControls, modelType: String?,
         prepared: ToolChoicePromptPolicy.Prepared, logprobs: Bool,
         localOverride: Override = Inkling2AnswerPrefill.localOverride,
-        localToolsOverride: Override = Inkling2AnswerPrefill.localToolsOverride
+        localToolsOverride: Override = Inkling2AnswerPrefill.localToolsOverride,
+        localForcedCallOverride: Override = Inkling2AnswerPrefill.localForcedCallOverride
     ) -> Kind? {
         func asks(_ override: Override) -> Bool {
             switch override {
@@ -114,9 +148,10 @@ enum Inkling2AnswerPrefill {
             case .followsHint: controls.answerPrefillHint
             }
         }
-        guard asks(localOverride), !logprobs, !prepared.requiresToolCall, !MediaIngest.hasMedia(request),
+        guard asks(localOverride), !logprobs, !MediaIngest.hasMedia(request),
               Inkling2PromptContract.withholdsReasoning(request, controls: controls, modelType: modelType)
         else { return nil }
+        if prepared.requiresToolCall { return asks(localForcedCallOverride) ? .forcedCall : nil }
         if prepared.tools?.isEmpty != false { return .noTools }
         return prepared.mode == .auto && asks(localToolsOverride) ? .autoTools : nil
     }
@@ -124,8 +159,19 @@ enum Inkling2AnswerPrefill {
     /// The open answer message's token ids in the slot's vocabulary, or nil
     /// when either marker is not one token there.
     static func tokens(tokenToId: (String) -> Int?) -> [Int]? {
-        let ids = markers.compactMap(tokenToId)
-        return ids.count == markers.count && ids.allSatisfy({ $0 >= 0 }) ? ids : nil
+        ids(markers, tokenToId: tokenToId)
+    }
+
+    /// The token ids a request of `kind` appends to its prompt: the open
+    /// answer message, or for a forced call the empty thought; nil when a
+    /// marker is not one token in the slot's vocabulary.
+    static func tokens(for kind: Kind, tokenToId: (String) -> Int?) -> [Int]? {
+        ids(kind == .forcedCall ? emptyThoughtMarkers : markers, tokenToId: tokenToId)
+    }
+
+    private static func ids(_ spellings: [String], tokenToId: (String) -> Int?) -> [Int]? {
+        let ids = spellings.compactMap(tokenToId)
+        return ids.count == spellings.count && ids.allSatisfy({ $0 >= 0 }) ? ids : nil
     }
 
     /// Where client stop strings apply in a reply that starts inside the

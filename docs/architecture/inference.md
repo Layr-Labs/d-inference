@@ -1,6 +1,6 @@
 # Provider inference engine
 
-> Last updated: 2026-11-27
+> Last updated: 2026-12-01
 
 How a chat-completion request is served inside the `darkbloom` provider
 process: one in-process engine (`mlx-swift-lm`
@@ -2990,6 +2990,16 @@ three times. The
 record the load, engine and memory evidence; the activation effect is in
 [hardware support](hardware-support.md#serving-width-by-chip).
 
+While other requests decode, each Gemma 4 prompt chunk is followed by two
+decode-only steps (`EngineV2Factory.gemma4DefaultDecodeStepsBetweenChunks`,
+`CBv2SchedulerConfig.decodeStepsBetweenPrefillChunks`), so a decoding row
+advances three steps for each chunk of an arriving prompt instead of one, and
+that prompt's first token comes later by the held steps.
+`DARKBLOOM_GEMMA4_DECODE_STEPS_BETWEEN_CHUNKS` sets 0 to 64; `0`, or any
+other value, restores a chunk in every step. Chunk geometry is unchanged, a
+step without decode rows is never held, and the [deadline projection](#deadlines)
+charges every held step.
+
 Requests with bidirectional media blocks, Gemma 4 images and video frames,
 keep the SDK's 512-token plain chunk (`bidirectionalMediaPrefillChunkCeiling`,
 `CBv2SchedulerConfig.plainPrefillChunkSize`). A paged span-bearing chunk
@@ -3042,8 +3052,8 @@ Under `enforce` the bridge builds `CBv2FirstTokenDeadlineAdmission` when
 `maxConcurrentPartialPrefills == 1`, the request is not multimodal, and a
 prefill estimate is available. The engine's projection replays decode-only
 steps between prompt chunks (`decodeStepsBetweenPrefillChunks`, GLM's
-default) from the scheduler's live owed count and charges each held step as a
-decode step of the rows decoding then
+and Gemma 4's defaults) from the scheduler's live owed count and charges
+each held step as a decode step of the rows decoding then
 (`libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/FirstTokenDeadlineAdmissionV2.swift`,
 `SchedulerV2.firstTokenWorkProjection`). A prompt-row ceiling
 (`maxPrefillRowsPerStep`) is not projected (`unsupported_scheduler`); the

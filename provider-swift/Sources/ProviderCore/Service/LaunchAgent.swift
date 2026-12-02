@@ -455,10 +455,11 @@ public enum LaunchAgent: Sendable {
     /// tool-call arguments and tool schemas in shapes vLLM and the OpenAI API
     /// accept, by default; an off word restores refusing inexact numbers,
     /// repeated keys and tool-call markers in arguments.
-    /// `DARKBLOOM_GLM_DECODE_STEPS_BETWEEN_CHUNKS` and
-    /// `DARKBLOOM_NEMOTRON_SUPER_DECODE_STEPS_BETWEEN_CHUNKS`: GLM and the
-    /// Super owner run decode-only steps between prompt chunks by default; `0`
-    /// is each rollback.
+    /// `DARKBLOOM_GLM_DECODE_STEPS_BETWEEN_CHUNKS`,
+    /// `DARKBLOOM_NEMOTRON_SUPER_DECODE_STEPS_BETWEEN_CHUNKS` and
+    /// `DARKBLOOM_GEMMA4_DECODE_STEPS_BETWEEN_CHUNKS`: GLM, the Super owner and
+    /// Gemma 4 run decode-only steps between prompt chunks by default; `0` is
+    /// each rollback.
     /// `DARKBLOOM_NEMOTRON_SUPER_FIRST_CONTENT_REFUSAL`: Super refuses at once a
     /// coordinator request its measured pace cannot answer before the forwarded
     /// first-content deadline, by default; an off word starts every request.
@@ -626,6 +627,7 @@ public enum LaunchAgent: Sendable {
         GLM5NextSchemaMiss.environmentKey,
         EngineV2Factory.glm5NextDecodeStepsKey,
         NemotronSuperLocalPrefill.decodeStepsKey,
+        EngineV2Factory.gemma4DecodeStepsKey,
         NemotronSuperLocalBridgeBuilder.concurrentImagesKey,
         NemotronSuperLocalBridgeBuilder.concurrentVideoKey,
         NemotronSuperLocalBridgeBuilder.firstContentRefusalKey,

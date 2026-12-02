@@ -1,7 +1,8 @@
 import Foundation
 import MLXLMServer
 
-/// `DARKBLOOM_PREFIX_CACHE_FOLLOW_UP_WRITES` (off by default): a remote
+/// `DARKBLOOM_PREFIX_CACHE_FOLLOW_UP_WRITES` (on by default since 0.10.20; `0`
+/// turns it off): a remote
 /// request whose next turn will very likely extend its prompt still writes its
 /// fleet-novel complete checkpoints.
 ///
@@ -23,12 +24,12 @@ import MLXLMServer
 enum FollowUpCheckpointAdmission {
     static let environmentKey = "DARKBLOOM_PREFIX_CACHE_FOLLOW_UP_WRITES"
 
-    /// `1`, `true`, `yes` or `on` (any case, surrounding space ignored); off
-    /// for anything else, unset included.
+    /// `0`, `false`, `no` or `off` (any case, surrounding space ignored) turn
+    /// it off; on for anything else, unset included.
     static func isOn(environment: [String: String] = ProcessInfo.processInfo.environment) -> Bool {
         switch environment[environmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "1", "true", "yes", "on": true
-        default: false
+        case "0", "false", "no", "off": false
+        default: true
         }
     }
 

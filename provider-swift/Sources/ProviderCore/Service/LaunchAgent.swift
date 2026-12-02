@@ -401,9 +401,10 @@ public enum LaunchAgent: Sendable {
     /// `DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION`: a donor's
     /// terminal follows its complete-checkpoint write by default; the opt-in
     /// to answer first must reach the job to apply to an installed provider.
-    /// `DARKBLOOM_PREFIX_CACHE_FOLLOW_UP_WRITES`: off unless an on word; on, a
-    /// fleet-novel prompt that declares tools or continues a conversation
-    /// still writes its complete checkpoints (`FollowUpCheckpointAdmission`).
+    /// `DARKBLOOM_PREFIX_CACHE_FOLLOW_UP_WRITES`: on by default since 0.10.20
+    /// (`0`, `false`, `no` or `off` turns it off); on, a fleet-novel prompt that
+    /// declares tools or continues a conversation still writes its complete
+    /// checkpoints (`FollowUpCheckpointAdmission`).
     /// `DARKBLOOM_TTFT_GDN_BLOCKED`: the SDK keeps a four-row Qwen GDN prompt
     /// kernel wherever its parity probe finds it bit-exact, which says nothing
     /// about speed; the stock-kernel rollback must reach the job. Spelled out
@@ -719,13 +720,13 @@ public enum LaunchAgent: Sendable {
         // prefill chunk boundaries take a prefix checkpoint: `all` (the default),
         // `last` or a whole number n.
         "DARKBLOOM_PREFIX_CHECKPOINT_STRIDE",
-        // SDK-read (`LogitsPipelineV2.topKFirstEnabled`, once per process): `1`
-        // lets a sampled row whose top-k is at most 1,024 sort only its top-k
-        // candidates; off unless set.
+        // SDK-read (`LogitsPipelineV2.topKFirstEnabled`, once per process): a
+        // sampled row whose top-k is at most 1,024 sorts only its top-k
+        // candidates; on by default (`SDKFeatureDefaults`), `0` turns it off.
         "DARKBLOOM_CBV2_TOPK_FIRST",
         // SDK-read (`CBv2SchedulerConfig.envFinishingPromptsPassPartialCap`, once
-        // per process): `1` admits a waiting text prompt that finishes in one step
-        // beside a partial prefill; off unless set.
+        // per process): a waiting text prompt that finishes in one step is
+        // admitted beside a partial prefill; on by default, `0` turns it off.
         "DARKBLOOM_CBV2_FINISHING_PROMPT_LANE",
         // SDK-read (`Inkling2DSparkDrafter.rowBlocksFromEnvironment`, once per
         // process): `1` runs each row's DSpark block over its own context in a

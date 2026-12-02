@@ -27,25 +27,26 @@ import ProviderCoreFoundation
 ///   parts reach the template as parts, in order (`textParts(of:)`).
 /// - System turns: with thinking on, a system message rendered after the
 ///   conversation began kept the model searching its thought for where that
-///   instruction sat until the loop guard ended the row with no answer. Such a
-///   turn renders in place as a user turn with the same content; the system
-///   messages before the first other turn stay system
-///   (`laterSystemTurnsAsUser`). In place, an earlier turn's prompt stays a
-///   prefix of the next one's, so prefix-cache reuse holds.
+///   instruction sat until the loop guard ended the row with no answer. With
+///   `laterSystemTurnsAsUser` on, such a turn renders in place as a user turn
+///   with the same content; the system messages before the first other turn
+///   stay system. In place, an earlier turn's prompt stays a prefix of the
+///   next one's, so prefix-cache reuse holds. Off by default: it is measured
+///   on that one failing case only.
 /// - Output: `Inkling2OutputChannels`. The template has no tool-choice control,
 ///   so required/named calls are prompt-forced and validated per frame.
 enum Inkling2PromptContract {
-    /// An off word (`0`, `false`, `off` or `no`, in any case, surrounding
-    /// space ignored) renders later system turns as system again, as the
+    /// Off unless an on word (`1`, `true`, `on` or `yes`, in any case,
+    /// surrounding space ignored): on, later system turns render in place as
+    /// user turns; unset or anything else renders them as system, as the
     /// template does. Read once at launch.
     static let laterSystemEnvironmentKey = "DARKBLOOM_INKLING_LATER_SYSTEM_AS_USER"
     static let laterSystemTurnsAsUser = isLaterSystemAsUserEnabled(
         ProcessInfo.processInfo.environment[laterSystemEnvironmentKey])
 
     static func isLaterSystemAsUserEnabled(_ value: String?) -> Bool {
-        guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-              !value.isEmpty else { return true }
-        return !["0", "false", "off", "no"].contains(value)
+        guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else { return false }
+        return ["1", "true", "on", "yes"].contains(value)
     }
 
     /// Every system message after the first other turn becomes a user turn

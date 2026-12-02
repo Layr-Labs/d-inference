@@ -6,17 +6,18 @@ import Testing
 
 @testable import ProviderCore
 
-/// `DARKBLOOM_INKLING_LATER_SYSTEM_AS_USER`: an off word renders Inkling 2's
-/// later system turns as system again, as its template does.
+/// `DARKBLOOM_INKLING_LATER_SYSTEM_AS_USER`: off by default, so Inkling 2's
+/// later system turns render as system, as its template does; an on word
+/// renders them in place as user turns.
 @Suite("Inkling 2 later system turn switch")
 struct Inkling2LaterSystemSwitchTests {
-    @Test func offWordsTurnItOff() {
+    @Test func onlyOnWordsTurnItOn() {
         #expect(Inkling2PromptContract.laterSystemEnvironmentKey == "DARKBLOOM_INKLING_LATER_SYSTEM_AS_USER")
-        for value in [nil, "", "1", "on", "true", " yes "] as [String?] {
-            #expect(Inkling2PromptContract.isLaterSystemAsUserEnabled(value), "\(String(describing: value))")
+        for value in [nil, "", "0", "false", "OFF", " no ", "maybe"] as [String?] {
+            #expect(!Inkling2PromptContract.isLaterSystemAsUserEnabled(value), "\(String(describing: value))")
         }
-        for value in ["0", "false", "OFF", " no "] {
-            #expect(!Inkling2PromptContract.isLaterSystemAsUserEnabled(value), "\(value)")
+        for value in ["1", "on", "TRUE", " yes "] {
+            #expect(Inkling2PromptContract.isLaterSystemAsUserEnabled(value), "\(value)")
         }
     }
 

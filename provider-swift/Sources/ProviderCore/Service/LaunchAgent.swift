@@ -455,10 +455,11 @@ public enum LaunchAgent: Sendable {
     /// tool-call arguments and tool schemas in shapes vLLM and the OpenAI API
     /// accept, by default; an off word restores refusing inexact numbers,
     /// repeated keys and tool-call markers in arguments.
-    /// `DARKBLOOM_GLM_DECODE_STEPS_BETWEEN_CHUNKS` and
-    /// `DARKBLOOM_NEMOTRON_SUPER_DECODE_STEPS_BETWEEN_CHUNKS`: GLM and the
-    /// Super owner run decode-only steps between prompt chunks by default; `0`
-    /// is each rollback.
+    /// `DARKBLOOM_GLM_DECODE_STEPS_BETWEEN_CHUNKS`,
+    /// `DARKBLOOM_NEMOTRON_SUPER_DECODE_STEPS_BETWEEN_CHUNKS` and
+    /// `DARKBLOOM_GEMMA4_DECODE_STEPS_BETWEEN_CHUNKS`: GLM, the Super owner and
+    /// Gemma 4 run decode-only steps between prompt chunks by default; `0` is
+    /// each rollback.
     /// `DARKBLOOM_NEMOTRON_SUPER_FIRST_CONTENT_REFUSAL`: Super refuses at once a
     /// coordinator request its measured pace cannot answer before the forwarded
     /// first-content deadline, by default; an off word starts every request.
@@ -517,6 +518,25 @@ public enum LaunchAgent: Sendable {
     /// schema; `0`, `off`, `false` or `no` restores their refusals.
     /// `DARKBLOOM_INKLING_FORCED_TOOLS`: Inkling 2 frames forced tool calls in
     /// the sampler by default; an off word restores prompt-forced calls alone.
+    /// `DARKBLOOM_INKLING_THINKING_OFF_ANSWER_PREFILL`: an Inkling 2 request
+    /// that turns thinking off with no tools in its prompt answers at once by
+    /// default; an off word turns that off on this Mac, whatever the
+    /// coordinator's `answer_prefill` hint says.
+    /// `DARKBLOOM_INKLING_THINKING_OFF_TOOLS_ANSWER_PREFILL`: the same for a
+    /// request with `auto` tools in its prompt, on by default; an off word
+    /// turns only that case off.
+    /// `DARKBLOOM_INKLING_THOUGHT_BUDGET`: off unless set; a positive number of
+    /// tokens is the most an Inkling 2 row may think before the provider ends
+    /// the thought and the model answers (`InklingThoughtBudget`).
+    /// `DARKBLOOM_INKLING_MAX_TOKENS_CAP`: off unless set; a positive number
+    /// of tokens is the most an Inkling 2 row's engine request asks for, so a
+    /// longer row ends there as `length` (`InklingMaxTokensCap`).
+    /// `DARKBLOOM_INKLING_TOOL_HEARTBEAT_HOLD`: an Inkling 2 request with tools
+    /// holds its withheld-reasoning heartbeat until its first call or answer
+    /// byte by default (`InklingToolHeartbeatHold`); an off word sends it at once.
+    /// `DARKBLOOM_INKLING_AUTO_CALL_CHECK`: an Inkling 2 `auto` call is checked
+    /// against the request's declaration until the response starts by default
+    /// (`InklingAutoCallCheck`); an off word returns it as generated.
     /// `DARKBLOOM_GPTOSS_FORCED_TOOLS`: GPT-OSS forced tool calls are on by
     /// default; an off word (`off`, `false`, `0`, `none`, `no`, `disabled`)
     /// refuses them and stops advertising them.
@@ -610,6 +630,7 @@ public enum LaunchAgent: Sendable {
         GLM5NextSchemaMiss.environmentKey,
         EngineV2Factory.glm5NextDecodeStepsKey,
         NemotronSuperLocalPrefill.decodeStepsKey,
+        EngineV2Factory.gemma4DecodeStepsKey,
         NemotronSuperLocalBridgeBuilder.concurrentImagesKey,
         NemotronSuperLocalBridgeBuilder.concurrentVideoKey,
         NemotronSuperLocalBridgeBuilder.firstContentRefusalKey,
@@ -655,6 +676,13 @@ public enum LaunchAgent: Sendable {
         // that request logprobs speculate on the builds that opt in; `0`, `false`,
         // `no` or `off` keeps them target-only.
         MTPLogprobRows.environmentKey,
+        // SDK-read (`CBv2MTPConfig.envLogitBiasSpeculation`, once per process): rows
+        // with a `logit_bias` speculate on the builds that opt in; `0`, `false`,
+        // `no` or `off` keeps them target-only.
+        MTPLogitBiasRows.environmentKey,
+        // SDK-read (`CBv2MTPConfig.envBatchDepth` in `CBv2MTPRoundDriver`): `0`
+        // restores the minimum of the rows' own MTP depths for a batch.
+        "DARKBLOOM_CBV2_MTP_BATCH_DEPTH",
         // SDK-read (`EngineLoopV2.nativeSegmentReleaseEnvironmentKey`): idle seconds
         // before an issued GLM pool returns its free segments; `0` is the rollback.
         "DARKBLOOM_NATIVE_SEGMENT_RELEASE",
@@ -668,6 +696,12 @@ public enum LaunchAgent: Sendable {
         EngineV2SamplingDefaults.qwen35NineBPenaltyEnvironmentKey,
         GLM5ToolSuffix.environmentKey,
         Inkling2OutputChannels.undeclaredCallTextEnvironmentKey,
+        Inkling2AnswerPrefill.environmentKey,
+        Inkling2AnswerPrefill.toolsEnvironmentKey,
+        InklingThoughtBudget.environmentKey,
+        InklingMaxTokensCap.environmentKey,
+        InklingToolHeartbeatHold.environmentKey,
+        InklingAutoCallCheck.environmentKey,
         GrammarOnlyToolParsing.environmentKey,
         GPTOSSForcedToolCalls.environmentKey,
         GPTOSSAutoToolGrammar.environmentKey,
@@ -682,6 +716,8 @@ public enum LaunchAgent: Sendable {
         OwnerMemoryWait.firstTokenWaitEnvironmentName,
         OwnerMemoryWait.sharedGrantWaitEnvironmentName,
         DecodeRateIdleAge.environmentKey,
+        // The sub-floor rule's off switch (`EngineV2Bridge.subFloorRefusalKey`).
+        EngineV2Bridge.subFloorRefusalKey,
     ] + MiMoV26DecodeDefaults.environmentKeys + MiMoV26DecodeDefaults.verifyEnvironmentKeys
 
     static let passthroughEnvKeys = [

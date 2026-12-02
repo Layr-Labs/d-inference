@@ -1,0 +1,4 @@
+### Inkling 2 Mini tool requests can fail over until their first call
+
+- An Inkling 2 Mini request that declares tools (with `tool_choice` other than `none`) and withholds its reasoning no longer sends its empty first answer delta as soon as the hidden thought starts. It holds it until the first call or answer byte, so a call the provider refuses before then (a call frame that does not parse, a refused streamed call) leaves nothing sent, and Darkbloom can retry the request on another Mac instead of returning a broken response. The delta still goes out 2 seconds before the request's first-content deadline, or 8 seconds after the stream starts when it has none, so a long thought keeps its response alive. Requests without tools and other models are unchanged.
+- `DARKBLOOM_INKLING_TOOL_HEARTBEAT_HOLD=0` (or `false`, `no`, `off`) sends the delta at once, as in 0.10.19.

@@ -1,6 +1,6 @@
 # Test Provider And Native Contracts
 
-> Last updated: 2026-11-26
+> Last updated: 2026-12-01
 
 Run isolated Swift, native-resource, public-fixture and landing tests here.
 Backend integration and cross-implementation qualification are platform-owned.
@@ -2868,6 +2868,17 @@ do not load model weights or establish full-model answer quality.
 Set `DARKBLOOM_FLINT_BACKEND=paged` for the paged HTTP qualification pass and
 select `--kv-backend paged` in the matching performance runs. Retain the resolved
 backend; contiguous reference results do not qualify paged serving.
+
+The harnesses that set the SSD prefix-cache test settings for a `darkbloom`
+binary (`scripts/benchmarks/run_radix_http.py`,
+`scripts/benchmarks/cluster/serve_bench.py`,
+`handoff/gemma4-tools/product_tokens.py` and the lifecycle steps in
+`scripts/qwen38_validation/README.md`) need a debug build or one built with
+`-Xswiftc -DDARKBLOOM_ALLOW_PREFIX_CACHE_TEST_ENV`. A release or app-bundle
+binary refuses to start while any of `DARKBLOOM_PREFIX_CACHE_ALLOW_EPHEMERAL`,
+`DARKBLOOM_PREFIX_CACHE_TEST_ROOT` or `DARKBLOOM_PREFIX_CACHE_TEST_PERSISTENT_KEY`
+is set (`PrefixCacheTestEnvironmentGate`), rather than measuring without the SSD
+cache.
 
 `FlintHTTPBenchmarkTests` is the opt-in authenticated HTTP baseline. It lives in
 `ServingQualificationTests`, which builds in release; `ProviderCoreTests` uses

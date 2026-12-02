@@ -216,9 +216,12 @@ struct StandaloneServerModelAdmissionTests {
         let absent = absentModelID()
         try #require(ModelScanner.resolveLocalPath(modelID: absent) == nil)
         let ineligible = ModelRuntimeRequirements.qwen38ConcreteModelID
-        let server = StandaloneServer(models: [ModelInfo(
-            id: absent, modelType: "gemma4", quantization: "4bit",
-            sizeBytes: 1, estimatedMemoryGb: 1)])
+        let token = "dk-local-admission-test"
+        let server = StandaloneServer(
+            config: StandaloneServerConfig(authToken: token),
+            models: [ModelInfo(
+                id: absent, modelType: "gemma4", quantization: "4bit",
+                sizeBytes: 1, estimatedMemoryGb: 1)])
         let app = server.makeApplication()
 
         try await app.test(.router) { client in
@@ -226,7 +229,7 @@ struct StandaloneServerModelAdmissionTests {
                 try await client.execute(
                     uri: "/v1/chat/completions",
                     method: .post,
-                    headers: [.contentType: "application/json"],
+                    headers: [.contentType: "application/json", .authorization: "Bearer \(token)"],
                     body: chatBody(model: model)
                 ) { response in
                     #expect(response.status == .notFound)

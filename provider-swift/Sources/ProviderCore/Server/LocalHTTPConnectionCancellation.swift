@@ -42,6 +42,8 @@ final class LocalHTTPConnectionCancellation: @unchecked Sendable {
     private let channel: any Channel
     /// The connection's TCP peer is another machine (`LocalHTTPClient`), read once.
     let fromAnotherMachine: Bool
+    /// True when the connection has a real socket peer (`channel.remoteAddress != nil`).
+    let hasNetworkPeer: Bool
     private let lock = NSLock()
     private var closed = false
     private var requests: [UUID: WeakScope] = [:]
@@ -55,6 +57,7 @@ final class LocalHTTPConnectionCancellation: @unchecked Sendable {
     init(channel: any Channel) {
         self.channel = channel
         fromAnotherMachine = LocalHTTPClient.isAnotherMachine(peer: channel.remoteAddress)
+        hasNetworkPeer = channel.remoteAddress != nil
     }
 
     func makeScope() -> LocalRequestCancellationScope {

@@ -22,6 +22,9 @@ extension Start {
         let serving = resolved ?? servingFromFlags
         // The resolved address, which `[local]` may set, shadows `Start.port` and `Start.bind` (the flags alone).
         let (port, bind) = (serving.port, serving.bind)
+        if serving.noAuth {
+            try LocalBindPolicy.validateBind(host: bind, authRequired: false)
+        }
         warnBootSecurity(snapshot: bootSecuritySnapshot, coordinatorEnforced: false)
 
         let selected = advertisedModels(
@@ -43,9 +46,9 @@ extension Start {
 
         // Direct/local mode: mint (or reuse) a bearer token so the loopback
         // server isn't open to every local process / hostile webpage. --no-auth
-        // opts out for trusted/airgapped use.
+        // opts out for trusted/airgapped loopback-only use.
         let token: String?
-        if noAuth {
+        if serving.noAuth {
             token = nil
         } else {
             token = try LocalEndpoint.loadOrCreateToken()
@@ -411,6 +414,9 @@ extension Start {
         // would expose it (especially under --bind 0.0.0.0). Mirrors --local.
         let token: String?
         if serving.noAuth {
+            // Non-loopback `--no-auth` binds on an already-installed Both plist
+            // are refused in `ProviderLoop.startLocalEndpoint`, keeping
+            // coordinator serving online while recording the local API failure.
             token = nil
         } else {
             do {

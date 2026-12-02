@@ -104,12 +104,14 @@ extension ClusterLocalRelay {
     }
 
     /// A 503 as the local API words its own (`{"error":{…}}`, `type` `server_error`), with `code` and `message`, to be
-    /// tried again in 10 s, and the connection's last.
-    static func refusal(code: String, message: String) -> [UInt8] {
+    /// tried again in 10 s, and the connection's last. Omits `Access-Control-Allow-Origin: *` when `allowWildcardCORS`
+    /// is false (a keyless relay).
+    static func refusal(code: String, message: String, allowWildcardCORS: Bool = true) -> [UInt8] {
         let error = ["code": code, "message": message, "type": "server_error"]
         let body = (try? JSONSerialization.data(withJSONObject: ["error": error], options: [.sortedKeys]))
             ?? Data(#"{"error":{"message":"the pair's API can't be reached","type":"server_error"}}"#.utf8)
-        let head = "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\n"
+        let cors = allowWildcardCORS ? "Access-Control-Allow-Origin: *\r\n" : ""
+        let head = "HTTP/1.1 503 Service Unavailable\r\nContent-Type: application/json\r\n\(cors)"
             + "Retry-After: 10\r\nConnection: close\r\nContent-Length: \(body.count)\r\n\r\n"
         return Array(head.utf8) + Array(body)
     }
@@ -126,7 +128,8 @@ extension ClusterLocalRelay {
 
     /// What the relay answers a request it can't pass on for `reason`, from `caller`: the 503 in `refusals`' words, the
     /// same without the other Mac's name, in words with no names or commands, or the local API's 401.
-    static func answer(_ reason: Reason, to caller: Caller, refusals: Refusals) -> [UInt8] {
+    static func answer(_ reason: Reason, to caller: Caller, refusals: Refusals,
+                       allowWildcardCORS: Bool = true) -> [UInt8] {
         let words: (unreachable: String, notAnswering: String)
         switch caller {
         case .keyed: words = (refusals.unreachable, refusals.notAnswering)
@@ -134,7 +137,8 @@ extension ClusterLocalRelay {
         case .open: words = (unnamedUnreachable, unnamedNotAnswering)
         case .unknown: return unauthorized(message: refusals.unauthorized)
         }
-        return refusal(code: reason.code, message: reason == .unreachable ? words.unreachable : words.notAnswering)
+        return refusal(code: reason.code, message: reason == .unreachable ? words.unreachable : words.notAnswering,
+                       allowWildcardCORS: allowWildcardCORS)
     }
 
     /// Answers `client` instead of closing its connection, as the local API would answer it (`answer`, with `keys` to
@@ -144,7 +148,7 @@ extension ClusterLocalRelay {
         var wait = timeval(tv_sec: 2, tv_usec: 0)
         _ = setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &wait, socklen_t(MemoryLayout<timeval>.size))
         let caller = readRequest(client, keys: keys)
-        guard writeAll(client, answer(reason, to: caller, refusals: refusals)[...]) else { return }
+        guard writeAll(client, answer(reason, to: caller, refusals: refusals, allowWildcardCORS: keys != nil)[...]) else { return }
         shutdown(client, SHUT_WR)
         wait = timeval(tv_sec: 1, tv_usec: 0)
         _ = setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &wait, socklen_t(MemoryLayout<timeval>.size))

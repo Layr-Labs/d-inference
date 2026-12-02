@@ -103,7 +103,7 @@ struct Start: AsyncParsableCommand {
     @Option(name: .customLong("bind"), help: ArgumentHelp("Bind address for the local API (default [local] bind, else 127.0.0.1; a tailnet IP exposes it to same-account devices, still API-key gated).", valueName: "bind"))
     var bindOption: String?
 
-    @Flag(help: "Disable local API-key auth for --local / --local-endpoint (NOT recommended; trusted/airgapped use only).")
+    @Flag(help: "Disable local API-key auth for --local / --local-endpoint on loopback only (NOT recommended; trusted/airgapped use only).")
     var noAuth = false
 
     /// `--port`, else the build's default: for callers that resolved nothing (`servingFromFlags`). A start resolves
@@ -500,6 +500,7 @@ struct Start: AsyncParsableCommand {
 
         // How this Mac serves: a flag, the saved choice, or the default.
         let serving = try resolveServing(saved: settingsBeforePair)
+        try Self.refuseNoAuthBind(serving, foreground: foreground)
         let localOnly = serving.mode == .local
         // No start asks without a terminal, the models' picker included.
         try requireModelsNamedWithoutTerminal(mode: serving.mode)
@@ -732,4 +733,15 @@ struct Start: AsyncParsableCommand {
         )
     }
 
+}
+
+extension Start {
+    /// Standalone `--local` and fresh service installs refuse `--no-auth` on non-loopback binds up front
+    /// (`LocalBindPolicy.validateBind`). An already-installed `--foreground --local-endpoint` (Both) plist keeps
+    /// coordinator serving online; `ProviderLoop.startLocalEndpoint` refuses only its local HTTP API.
+    static func refuseNoAuthBind(_ serving: StartServing, foreground: Bool) throws {
+        if serving.hasLocalAPI, serving.noAuth, !(serving.mode == .both && foreground) {
+            try LocalBindPolicy.validateBind(host: serving.bind, authRequired: false)
+        }
+    }
 }

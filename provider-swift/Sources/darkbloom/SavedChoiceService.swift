@@ -21,6 +21,33 @@ enum SavedChoiceService {
         return alignment
     }
 
+    /// Runs `drain` only once the job can restart as saved (`preflight`). `restart` and `update` drain and stop the
+    /// provider through here, so a job that `align` would refuse is refused while the provider still serves, never
+    /// after it has been stopped.
+    static func checkedBeforeDrain<T>(configPath: String?, plist: URL = LaunchAgent.plistPath(),
+                                      _ drain: () async throws -> T) async throws -> T {
+        try preflight(configPath: configPath, plist: plist)
+        return try await drain()
+    }
+
+    /// Throws the `--no-auth` bind refusal (and config-read errors) for the job installed at `plist` before the
+    /// drain, writing nothing.
+    static func preflight(configPath: String?, plist: URL = LaunchAgent.plistPath()) throws {
+        guard let job = LaunchAgent.installedServingJob(at: plist) else { return }
+        let config = try savedConfig(configPath: configPath)
+        guard let saved = config?.local?.mode else { return }
+        try refuseNoAuthBind(saved: saved, job: job, bind: config?.local?.bind ?? job.bind ?? LocalSettings.defaultBind)
+    }
+
+    /// Refuses writing a new `--no-auth` non-loopback job (Only me, a mode switch into Both, or a changed non-loopback
+    /// bind). An already-installed Both plist stays restartable across updates so coordinator serving stays online
+    /// while `ProviderLoop.startLocalEndpoint` refuses only the local HTTP API.
+    static func refuseNoAuthBind(saved: LocalSettings.Mode, job: LaunchAgent.ServingJob, bind: String) throws {
+        if saved != .network, job.noAuth, saved == .local || saved != job.mode || bind != job.bind {
+            try LocalBindPolicy.validateBind(host: bind, authRequired: false)
+        }
+    }
+
     /// Rewrites the job installed at `plist` to the saved choice (`LaunchAgent.rewriteInstalledJob`) and says how it
     /// serves. Darkbloom network serves no local API, so no port is chosen, probed or saved for it.
     static func align(configPath: String?, plist: URL = LaunchAgent.plistPath(),
@@ -32,6 +59,7 @@ enum SavedChoiceService {
         // The network job's arguments name no port: the one given for it is never used.
         let port = saved == .network ? job.port ?? LocalAPIPort.firstTried : try thisMacPort(configPath)
         let bind = config?.local?.bind ?? job.bind ?? LocalSettings.defaultBind
+        try refuseNoAuthBind(saved: saved, job: job, bind: bind)
         let coordinator = config?.coordinator.url ?? BuildEnvironment.current.coordinatorWebSocketURL
         let rewritten = try LaunchAgent.rewriteInstalledJob(serving: saved, port: port, bind: bind,
                                                             coordinatorURL: coordinator, at: plist)

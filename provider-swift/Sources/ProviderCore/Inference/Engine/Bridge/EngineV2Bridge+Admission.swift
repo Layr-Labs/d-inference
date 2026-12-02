@@ -109,7 +109,7 @@ extension EngineV2Bridge {
                 macIdle: macIdle(except: requestID),
                 nominalPosture: calibrationPosturePermitsWork())
         }
-        if promptTokens > 0, !native || NativePrefillEvidence.bucketTightens(promptTokens: promptTokens),
+        if promptTokens > 0, !(native || shortColdPrefillFilterApplies) || NativePrefillEvidence.bucketTightens(promptTokens: promptTokens),
             let shapeRate = performanceMeasurements.freshIsolatedPrefillRate(promptTokens: promptTokens) {
             prefillRate = prefillRate.map { min($0, shapeRate) } ?? shapeRate
         }

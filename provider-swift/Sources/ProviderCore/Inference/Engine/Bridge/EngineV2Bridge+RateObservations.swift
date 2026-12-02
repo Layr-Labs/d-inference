@@ -40,10 +40,15 @@ extension EngineV2Bridge {
         let shortNativeSample = native && !calibration && value.phase == "isolated_prefill"
             && !NativePrefillEvidence.countsAsRateSample(promptTokens: value.prompt)
             && isolatedPrefillEwmaInitialized && value.tps <= isolatedPrefillTpsEwma
-        let shortOrdinarySample = shortColdPrefillFilterApplies && !calibration && value.phase == "isolated_prefill"
+        let shortOrdinaryIsolatedSample = shortColdPrefillFilterApplies && !calibration
+            && value.phase == "isolated_prefill"
             && ShortColdPrefillFilter.isShortPrompt(value.prompt)
             && isolatedPrefillEwmaInitialized && value.tps <= isolatedPrefillTpsEwma
-        let skipLowerShortSample = shortNativeSample || shortOrdinarySample
+        let shortOrdinaryContendedSample = shortColdPrefillFilterApplies && !calibration
+            && value.phase == "contended_prefill" && value.cache == "cold"
+            && ShortColdPrefillFilter.isShortPrompt(value.prompt)
+            && prefillEwmaInitialized && value.tps <= observedPrefillTpsEwma
+        let skipLowerShortSample = shortNativeSample || shortOrdinaryIsolatedSample || shortOrdinaryContendedSample
         // Only a calibration cell or a long prompt dates a native estimate and,
         // once the Mac has a calibration cell, restarts it after a gap; a faster
         // short sample blends in, so it can only raise the estimate. Before the

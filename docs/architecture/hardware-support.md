@@ -1053,6 +1053,16 @@ serving Mac, so the same request can project differently on other hardware:
   `isolated_prefill_tps`, and the smallest bucket no longer tightens their
   prompts. Off nominal posture a short sample still cannot lower the estimate,
   so it keeps its nominal value until a longer prompt measures the new posture.
+- Ordinary (non-native-block) CBv2 engines without a reviewed deadline profile
+  apply `ShortColdPrefillFilter`
+  (`provider-swift/Sources/ProviderCore/Inference/Performance/Deadline/AdmissionRateEstimators.swift`;
+  `DARKBLOOM_TTFT_SHORT_PREFILL_FILTER=0` turns it off): a slower cold prefill
+  sample shorter than the 512-token calibration cell (`< 512` tokens, isolated
+  or contended) stays in its prompt-size bucket only, never lowers an
+  initialized published `isolated_prefill` / `observed_prefill_tps` rate or
+  refreshes its 120-second freshness window, and the smallest (`<= 1,024`-token)
+  bucket no longer tightens admission. Prompts of 512 tokens or more update the
+  estimate either way.
 - Three consecutive refusals that isolated prefill evidence older than 120
   seconds explains on an idle Mac re-run the idle calibration probe once
   (`provider-swift/Sources/ProviderCore/Inference/Performance/Deadline/AdmissionRateEstimators.swift`,

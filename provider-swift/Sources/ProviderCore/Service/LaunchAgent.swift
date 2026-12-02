@@ -694,6 +694,8 @@ public enum LaunchAgent: Sendable {
         OwnerMemoryWait.firstTokenWaitEnvironmentName,
         OwnerMemoryWait.sharedGrantWaitEnvironmentName,
         DecodeRateIdleAge.environmentKey,
+        // The sub-floor rule's off switch (`EngineV2Bridge.subFloorRefusalKey`).
+        EngineV2Bridge.subFloorRefusalKey,
     ] + MiMoV26DecodeDefaults.environmentKeys + MiMoV26DecodeDefaults.verifyEnvironmentKeys
 
     static let passthroughEnvKeys = [
@@ -710,8 +712,6 @@ public enum LaunchAgent: Sendable {
         "DARKBLOOM_CBV2_MTP", "DARKBLOOM_MTP_MAX_RECTANGULAR_TOKENS",
         "DARKBLOOM_CONSTRAINT_SPANS", "DARKBLOOM_CBV2_MTP_GRAMMAR",
         "DARKBLOOM_KV_BACKEND_GUARD",
-        // The sub-floor rule's off switch (`EngineV2Bridge.subFloorRefusalKey`).
-        EngineV2Bridge.subFloorRefusalKey,
         "DARKBLOOM_MLX_CACHE_LIMIT_GB", "DARKBLOOM_MLX_MEMORY_RESERVE_GB",
         "DARKBLOOM_R2_CDN_URL",
         ClusterLocalPairUpdate.environmentKey,

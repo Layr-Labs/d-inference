@@ -7,6 +7,9 @@ enum LocalHTTPClient {
     /// True while the request came from another machine. `LocalDisconnectResponder` binds it for such a connection's
     /// requests only, so a request from this Mac binds nothing.
     @TaskLocal static var fromAnotherMachine = false
+    /// True while the request arrived over a real socket peer (`channel.remoteAddress != nil`);
+    /// false for in-process test channels (`EmbeddedChannel` / `.router`).
+    @TaskLocal static var hasNetworkPeer = false
 
     /// Whether a connection whose TCP peer is `peer` comes from another machine: any address but loopback, counting an
     /// IPv4 loopback peer that a dual-stack listener sees as `::ffff:127.x.y.z`. A channel without a peer (in process)

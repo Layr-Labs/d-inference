@@ -27,7 +27,7 @@ enum SSDHybridCheckpointStoreFactory {
         backendLayout: String = CBv2CompleteCheckpointManifest.layout,
         nativePrefillChunkSize: Int? = nil,
         kvBudget: GlobalKVCacheBudget?,
-        environment: [String: String] = ProcessInfo.processInfo.environment,
+        environment: [String: String] = SSDPrefixCacheFactory.sanitizedProcessEnvironment(),
         persistentTestNamespace: SSDPersistentTestKeyNamespace? = nil,
         persistentKeyLoader: SSDCacheKeyMaterial.PersistentLoader? = nil,
         attachesMemoryOnlyTier: Bool = false

@@ -188,7 +188,7 @@ extension EngineV2SlotFactory {
         weightHash: String? = nil, specDecPreparation: SpecDecPreparation,
         preparedModel: EngineV2ServingPreparation? = nil,
         assemblyOverrides: AssemblyOverrides = AssemblyOverrides(),
-        environment: [String: String] = ProcessInfo.processInfo.environment,
+        environment: [String: String] = SSDPrefixCacheFactory.sanitizedProcessEnvironment(),
         persistentTestNamespace: SSDPersistentTestKeyNamespace? = nil, startServingTelemetry: Bool = true,
         emitTelemetry: (@Sendable (TelemetryEvent) -> Void)? = nil,
         makeEngineOverride: (@Sendable (String, Int) throws -> any CBv2Engine)? = nil,

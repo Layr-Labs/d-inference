@@ -39,8 +39,12 @@ struct Desktop: AsyncParsableCommand {
       let instance = UUID().uuidString
       // Local review builds attach to an existing installation; serving operations
       // must keep using its verified CLI rather than installing this ad-hoc build.
+      #if DEBUG
       let worker = ProcessInfo.processInfo.environment["DARKBLOOM_DESKTOP_ATTACH_ONLY"] == "1"
         ? try DesktopFanRuntime.resolve() : nil
+      #else
+      let worker: URL? = nil
+      #endif
       let backend = DesktopBackend(configPath: configOptions.config, executable: worker)
       let app = Application(
         responder: DesktopHTTP(backend: backend, token: token),

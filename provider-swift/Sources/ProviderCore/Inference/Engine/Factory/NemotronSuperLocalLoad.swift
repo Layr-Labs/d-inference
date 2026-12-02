@@ -110,7 +110,7 @@ actor NemotronSuperLocalLoad {
         tokenizer: TokenizerHandle, eosTokenIDs: Set<Int>, sizing: SlotSizingSnapshot,
         kvBytesCapacity: Int, admissionKVBytes: Int? = nil, backendAllowanceBytes: Int,
         modelID: String = NemotronSuperLocalBinding.modelID,
-        environment: [String: String] = ProcessInfo.processInfo.environment,
+        environment: [String: String] = SSDPrefixCacheFactory.sanitizedProcessEnvironment(),
         physicalBytes: UInt64 = ProcessInfo.processInfo.physicalMemory,
         routingIdentity: NemotronSuperLocalPrefixCache.RoutingIdentity? = nil,
         checkpointQuantizationConfig: String = "balanced",

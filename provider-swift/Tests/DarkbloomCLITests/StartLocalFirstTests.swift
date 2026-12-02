@@ -429,6 +429,29 @@ struct StartLocalFirstTests {
             == ["  serving:  Both, me first — Darkbloom pauses while you use this Mac, back after 2 idle minutes"])
     }
 
+    @Test("unifiedLocalEndpoint passes an existing Both --no-auth config to ProviderLoop without aborting coordinator startup")
+    func unifiedLocalEndpointDefersNoAuthNonLoopbackRefusalToProviderLoop() throws {
+        let config = ProviderConfig(provider: ProviderSettings(name: "bind-check"))
+        let file = URL(fileURLWithPath: "/tmp/start-local-first/provider.toml")
+        let coord = "wss://coordinator.invalid/ws/provider"
+        for bind in ["0.0.0.0", "127.0.0.1", "::1", "localhost"] {
+            let serving = StartServing(mode: .both, source: .flag(.localEndpoint), meFirst: true,
+                                       meFirstIdleMinutes: 2, route: nil, accountKeySaved: nil,
+                                       port: 8001, bind: bind, noAuth: true)
+            let endpoint = try #require(try Start.unifiedLocalEndpoint(
+                serving: serving, config: config, settingsFile: file, coordinatorURL: coord,
+                loadToken: { Issue.record("--no-auth reads no token"); return "dk-local-fixture" }))
+            #expect(endpoint.host == bind && endpoint.authToken == nil)
+        }
+        let lanAuthed = StartServing(mode: .both, source: .flag(.localEndpoint), meFirst: true,
+                                     meFirstIdleMinutes: 2, route: nil, accountKeySaved: nil,
+                                     port: 8001, bind: "0.0.0.0", noAuth: false)
+        let endpoint = try #require(try Start.unifiedLocalEndpoint(
+            serving: lanAuthed, config: config, settingsFile: file, coordinatorURL: coord,
+            loadToken: { "dk-local-fixture" }))
+        #expect(endpoint.host == "0.0.0.0" && endpoint.authToken == "dk-local-fixture")
+    }
+
     @Test("the settings flags are saved as --idle-timeout is, and so is a flag's mode")
     func settingsFlagsAreSaved() throws {
         let config = try TempConfig(plainConfig)

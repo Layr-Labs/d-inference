@@ -91,6 +91,9 @@ public final class RequestProfileBuilder: @unchecked Sendable {
         /// request's declaration (`ToolCallTally`).
         case toolCalls
         case toolCallsBreakingDeclaration
+        /// The Inkling 2 engine output cap this request applied
+        /// (`InklingMaxTokensCap`). Absent when none applied.
+        case maxTokensCap
     }
 
     public enum FlagField: Int, CaseIterable, Sendable {
@@ -459,6 +462,7 @@ public final class RequestProfileBuilder: @unchecked Sendable {
         p.tokensAfterCancel = snapshot.count(.tokensAfterCancel)
         p.toolCalls = snapshot.count(.toolCalls)
         p.toolCallsBreakingDeclaration = snapshot.count(.toolCallsBreakingDeclaration)
+        p.maxTokensCap = snapshot.count(.maxTokensCap)
 
         p.usageRecovered = snapshot.flags[FlagField.usageRecovered.rawValue]
         p.loadCold = snapshot.flags[FlagField.loadCold.rawValue]

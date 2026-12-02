@@ -428,6 +428,10 @@ public enum LaunchAgent: Sendable {
     /// fully serial FIFO.
     /// `DARKBLOOM_GEMMA_JSON_ANSWERS`: Gemma 4 JSON `response_format` answers
     /// are grammar-constrained by default; `off` restores prompt-only answers.
+    /// `DARKBLOOM_JSON_ANSWERS_MEDIA`: JSON `response_format` answers to requests
+    /// with images or video take the same grammar on the media path (Gemma 4
+    /// and the Qwen-family JSON-answer models), by default; `0` keeps them
+    /// prompt-only.
     /// `DARKBLOOM_GEMMA_PROMPT_CONTRACT_V2`: the provider advertises Gemma 4
     /// prompt contract 2 and renders it when a coordinator request asks, by
     /// default; `off` stops advertising it and renders version 1 everywhere.
@@ -631,6 +635,7 @@ public enum LaunchAgent: Sendable {
         "DARKBLOOM_TTFT_GDN_BLOCKED",
         EngineV2SlotFactory.mimoRectangularVerifyEnvironmentKey,
         GemmaJSONAnswerPolicy.environmentKey,
+        MediaJSONAnswers.environmentKey,
         GemmaPromptContract.environmentKey,
         PromptTokenCachePolicy.environmentKey,
         PromptTokenCachePolicy.capacityEnvironmentKey,

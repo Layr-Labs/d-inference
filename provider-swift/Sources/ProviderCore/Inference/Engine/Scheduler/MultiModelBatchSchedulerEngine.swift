@@ -944,9 +944,36 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                         exitThinking = nil
                     }
                     if exitThinking != nil, await bridge.servesDistributedPair { exitThinking = nil }
+                    // A JSON answer over images or video takes the text path's
+                    // grammar (`MediaJSONAnswers`), over the rendered media
+                    // prompt and sized, as there, for the output the bridge
+                    // resolves for this prompt (the engine refuses a constraint
+                    // whose budget differs). GLM's media path withholds and
+                    // checks its own JSON answers.
+                    var mediaAnswerConstraint: (any CBv2TokenConstraint)?
+                    if MediaJSONAnswers.enabled, !glmMedia, visionRequest.responseFormat?.requiresJSONOutput == true {
+                        var sized = visionRequest
+                        sized.maxTokens = bridge.outputTokens(
+                            requested: visionRequest.maxTokens, promptTokens: visionPrepared.promptTokens.count,
+                            ownerRequest: OwnerMemoryWait.servesOwnerRequest(firstContentDeadline: firstContentDeadline))
+                        let servesPair = await bridge.servesDistributedPair
+                        let acceptsConstraints = await bridge.acceptsTokenConstraints
+                        if let answer = MediaJSONAnswers.constraint(
+                            request: sized, tokenizer: tokenizer, modelID: request.model, modelType: modelType,
+                            defaultMaxTokens: bridge.defaultMaxTokens, stopTokenIDs: bridge.stopTokenIds,
+                            promptTokens: visionPrepared.promptTokens, servesDistributedPair: servesPair,
+                            acceptsTokenConstraints: acceptsConstraints) {
+                            visionRequest.maxTokens = sized.maxTokens
+                            mediaAnswerConstraint = answer
+                        }
+                    }
+                    // A constrained Qwen-family answer is validated when it
+                    // ends, so its reasoning is a separate channel, as on the
+                    // text path.
+                    let mediaJSONAnswer = mediaAnswerConstraint as? JSONAnswerConstraint
                     let loopGuard = GenerationLoopGuardPolicy.resolve(
-                        modelType: modelType, request: visionRequest, prepared: prepared, tokenConstraint: nil,
-                        exitThinking: exitThinking)
+                        modelType: modelType, request: visionRequest, prepared: prepared,
+                        tokenConstraint: mediaAnswerConstraint, exitThinking: exitThinking)
                     let stopStringScope = Inkling2PromptContract.stopStringScope(
                         modelType: modelType, prepared: prepared) ?? ReasoningStopScope.scope(
                         reasoningParser: visionRequest.reasoningParser,
@@ -983,6 +1010,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                         promptWork: promptWork,
                         distributedRequestOrigin: distributedRequestOrigin,
                         measurementPurpose: measurementPurpose,
+                        tokenConstraint: mediaAnswerConstraint,
                         loopGuard: loopGuard
                     )
                     do {
@@ -1077,12 +1105,13 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                         releaseBox: releaseBox,
                         usageSignal: requestUsage,
                         reasoningPrefix: reasoningPrefix,
-                        nativeReasoningPrefix: nativeMediaTools || glmWithholdsReasoning || withholdsGLMOutput
+                        nativeReasoningPrefix: mediaJSONAnswer?.channelPrefix
+                            ?? (nativeMediaTools || glmWithholdsReasoning || withholdsGLMOutput
                             ? (ReasoningPromptProbe.streamingPrefix(forPromptTail:
                                 tokenizer.inner.decode(tokenIds: Array(visionPrepared.promptTokens.suffix(ReasoningPromptProbe.tailTokenCount)),
                                                        skipSpecialTokens: false)) ?? "<think></think>")
                             : QwenStrayThinkClose.nativePrefix(promptReasoningPrefix,
-                                context: qwenOutputContext),
+                                context: qwenOutputContext)),
                         recordsWithheldOutput: withholdsGLMOutput,
                         preserveInnerReasoningSpans: ToolChoiceEnforcementPolicy.preservesInnerReasoningSpans(
                             .init(modelId: modelId, modelType: modelType)),
@@ -1090,6 +1119,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                         nativeGemmaReasoningEnabled: modelType != "diffusion_gemma"
                             || DiffusionGemmaReasoningControl.enabled(for: visionRequest, controls: templateControls),
                         absorbStrayThinkClose: QwenStrayThinkClose.applies(qwenOutputContext),
+                        answerFormat: mediaJSONAnswer?.format,
                         withholdReasoning: withholdsReasoning,
                         nativeInklingChannels: Inkling2PromptContract.applies(modelType: modelType),
                         inklingStreamsCalls: Inkling2PromptContract.applies(modelType: modelType)

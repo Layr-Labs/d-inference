@@ -398,18 +398,8 @@ extension ProviderLoop {
         modelSlots[modelId] != nil
     }
 
-    /// Test seam: wait for the unloads a regrow queued outside the re-slice gate.
-    func awaitRegrowUnloadsForTesting() async {
-        while !regrowUnloadTasks.isEmpty {
-            let tasks = regrowUnloadTasks
-            regrowUnloadTasks.removeAll()
-            for task in tasks { await task.value }
-        }
-    }
-
-    /// Test seam: hold (true) or release (false) the unloads a regrow queues,
-    /// so a test can act on a victim while its unload is pending.
-    func holdRegrowUnloadsForTesting(_ hold: Bool) { regrowUnloadHeld = hold }
+    // `awaitRegrowUnloadsForTesting` and `holdRegrowUnloadsForTesting` are the
+    // shared regrow's (`EngineV2RegrowHost`).
 
     /// Test seams: this loop's regrow kill switch (`[backend] regrow_idle_unload`).
     func setRegrowIdleUnloadForTesting(_ enabled: Bool) { regrowIdleUnloadEnabled = enabled }

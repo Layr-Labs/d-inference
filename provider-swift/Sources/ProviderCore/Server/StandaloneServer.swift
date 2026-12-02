@@ -387,10 +387,13 @@ public actor StandaloneServer {
     /// behind the load gate. `acquireModel` refuses them. Not survivors of any
     /// later regrow.
     var regrowPendingUnload: Set<String> = []
-    /// The queued regrow evictions (`awaitRegrowUnloadsForTesting`), and a
-    /// test hold that keeps them pending.
-    var regrowUnloadTasks: [Task<Void, Never>] = []
+    /// The queued regrow evictions; each one removes itself when it ends
+    /// (`awaitRegrowUnloadsForTesting` waits for them).
+    var regrowUnloadTasks: [UUID: Task<Void, Never>] = [:]
+    #if DEBUG
+    /// Test seam: while set, queued regrow evictions wait (`holdRegrowUnloadsForTesting`).
     var regrowUnloadHeld = false
+    #endif
     var mtpUpgradeMonitorTask: Task<Void, Never>?
     var mtpUpgradeTransitions: Set<String> = []
     var mtpUpgradeWaiters: [String: [CheckedContinuation<Void, Never>]] = [:]
@@ -937,18 +940,8 @@ public actor StandaloneServer {
         slots[modelId] != nil
     }
 
-    /// Test seam: wait for the evictions a regrow queued outside the load gate.
-    func awaitRegrowUnloadsForTesting() async {
-        while !regrowUnloadTasks.isEmpty {
-            let tasks = regrowUnloadTasks
-            regrowUnloadTasks.removeAll()
-            for task in tasks { await task.value }
-        }
-    }
-
-    /// Test seam: hold (true) or release (false) the evictions a regrow
-    /// queues, so a test can act on a victim while its eviction is pending.
-    func holdRegrowUnloadsForTesting(_ hold: Bool) { regrowUnloadHeld = hold }
+    // `awaitRegrowUnloadsForTesting` and `holdRegrowUnloadsForTesting` are the
+    // shared regrow's (`EngineV2RegrowHost`).
 
     /// Test seams: this server's regrow kill switch (`[backend] regrow_idle_unload`).
     func setRegrowIdleUnloadForTesting(_ enabled: Bool) { regrowIdleUnloadEnabled = enabled }
@@ -1520,138 +1513,13 @@ public actor StandaloneServer {
 
     /// Grow the surviving slots back to their re-sliced shares after an
     /// eviction (a lone survivor gets the FULL fleet budget back). Called
-    /// from the eviction path, i.e. inside `isLoadingAny`. The floors keep
-    /// a slot a load funded to its floor from being shrunk back below it.
-    /// Victims go to ceiling 0 first, then every shrink, then the grows; a
-    /// victim that turned busy means no grow in that pass and one re-plan
-    /// (as `ProviderLoop.resliceGrowSurvivorsLocked`).
+    /// from the eviction path, i.e. inside `isLoadingAny`. The decision is
+    /// the shared regrow's (`EngineV2RegrowHost.runEngineV2Regrow`, one owner
+    /// for this server and `ProviderLoop`); this server supplies its reads
+    /// and its eviction (the conformance below). The floors keep a slot a
+    /// load funded to its floor from being shrunk back below it.
     func resliceGrowSurvivors() async {
-        // Host memory: the RAM-only tier follows the serving set whatever native MiMo owns.
-        kvBudget.memoryOnlyPool.updateBudget(fleetKVHeadroomBytes: fleetKVBudgetBytes(extraWeightBytes: 0))
-        guard nativeMiMoReclaimAllowed else { return }
-        // One read of the idle-unload switch for the whole regrow.
-        let allowIdleVictims = regrowIdleUnloadEnabled
-        // Victims that turned busy: never chosen again in this regrow.
-        var kept: Set<String> = []
-        // The plan, then at most ONE re-plan, and only if a victim turned busy.
-        for pass in 0..<2 {
-            let survivors = await existingSlotGrants(excludingModelId: "")
-                .filter { !regrowPendingUnload.contains($0.slot.modelId) }
-            guard !survivors.isEmpty else { return }
-            guard nativeMiMoReclaimAllowed else { return }
-            let fleetBudget = fleetKVBudgetBytes(extraWeightBytes: 0)
-            let durableBudget = fleetKVBudgetBytes(extraWeightBytes: 0, excludingTransientReservations: true)
-            var regrowSlots: [EngineV2KVSizing.RegrowSlot] = []
-            for entry in survivors {
-                regrowSlots.append(await regrowSlot(entry, kept: kept.contains(entry.slot.modelId)))
-            }
-            let plan = EngineV2KVSizing.regrowPlan(
-                survivors: regrowSlots, fleetKVBudgetBytes: fleetBudget,
-                durableFleetKVBudgetBytes: durableBudget, allowIdleVictims: allowIdleVictims)
-            var queued: Set<String> = []
-            var missed: Set<String> = []
-            for victim in plan.victims {
-                guard let entry = survivors.first(where: { $0.slot.modelId == victim }) else { continue }
-                // Still idle by this server's own state, read with no await
-                // before the insert (`acquireModel` refuses it from the insert
-                // on): the per-survivor reads above can each suspend.
-                guard regrowVictimIsIdle(victim, bridge: entry.bridge) else {
-                    missed.insert(victim)
-                    continue
-                }
-                regrowPendingUnload.insert(victim)
-                await entry.bridge.updateKVBytesCapacity(0)
-                #if DEBUG
-                if let hold = regrowHoldForTesting { await hold(.victimAtZero(victim)) }
-                #endif
-                // The witness at ceiling 0: no work on the bridge, its own
-                // internal work included, and none by this server's state.
-                guard await entry.bridge.activeRequestCount() == 0,
-                    regrowVictimIsIdle(victim, bridge: entry.bridge) else {
-                    await entry.bridge.updateKVBytesCapacity(entry.previousGrant)
-                    regrowPendingUnload.remove(victim)
-                    missed.insert(victim)
-                    standaloneLogger.warning("regrow: \(victim) had work at ceiling 0; its grant is restored")
-                    continue
-                }
-                standaloneLogger.info("regrow: unloading idle \(victim): the survivors' floors exceed the durable fleet KV budget")
-                regrowUnloadTasks.append(Task { [weak self] in await self?.runRegrowEviction(victim) })
-                queued.insert(victim)
-            }
-            let staying = survivors.filter { !queued.contains($0.slot.modelId) }
-            if missed.isEmpty {
-                recordRegrowShortfall(plan, fleetBudget: fleetBudget)
-                _ = await applyRegrowTargets(plan, to: staying, grows: true)
-                return
-            }
-            // The targets assumed the missed victims' bytes were freed:
-            // shrinks only, then the one re-plan.
-            guard await applyRegrowTargets(plan, to: staying.filter { !missed.contains($0.slot.modelId) },
-                grows: false) else { return }
-            kept.formUnion(missed)
-            if pass == 0 {
-                standaloneLogger.info("regrow: \(missed.sorted().joined(separator: ", ")) turned busy; re-planning without them as victims")
-                #if DEBUG
-                if let hold = regrowHoldForTesting { await hold(.replan) }
-                #endif
-                continue
-            }
-            // The re-plan missed too: the switch-off split of the rest, which
-            // assumes nothing is freed, over their LIVE grants, re-read after
-            // the shrinks, so every comparison is against the grant in force.
-            let live = await existingSlotGrants(excludingModelId: "")
-                .filter { !regrowPendingUnload.contains($0.slot.modelId) }
-            guard nativeMiMoReclaimAllowed, !live.isEmpty else { return }
-            let liveBudget = fleetKVBudgetBytes(extraWeightBytes: 0)
-            // No victims in this split, so every tier is `.never` (`kept`),
-            // and building the slots doesn't suspend.
-            var liveSlots: [EngineV2KVSizing.RegrowSlot] = []
-            for entry in live { liveSlots.append(await regrowSlot(entry, kept: true)) }
-            let off = EngineV2KVSizing.regrowPlan(
-                survivors: liveSlots, fleetKVBudgetBytes: liveBudget,
-                durableFleetKVBudgetBytes: fleetKVBudgetBytes(extraWeightBytes: 0, excludingTransientReservations: true),
-                allowIdleVictims: false)
-            recordRegrowShortfall(off, fleetBudget: liveBudget)
-            _ = await applyRegrowTargets(off, to: live, grows: true)
-            return
-        }
-    }
-
-    /// A completed plan's shortfall, kept for tests and named in one log line.
-    private func recordRegrowShortfall(_ plan: EngineV2KVSizing.RegrowPlan, fleetBudget: UInt64) {
-        lastRegrowShortfallBytes = plan.shortfallBytes
-        if let shortfall = plan.shortfallBytes {
-            standaloneLogger.warning("regrow: survivors fall \(shortfall) bytes short of their floors within the \(fleetBudget)-byte fleet KV budget; kept at the re-slice split")
-        }
-    }
-
-    /// A plan's targets for `entries`: every shrink first, so Σ only falls
-    /// until they're all in; then, with `grows`, the grows. False when native
-    /// MiMo stopped reclamation part way.
-    private func applyRegrowTargets(
-        _ plan: EngineV2KVSizing.RegrowPlan, to entries: [ExistingSlotGrant], grows: Bool
-    ) async -> Bool {
-        for entry in entries {
-            guard nativeMiMoReclaimAllowed else { return false }
-            if let target = plan.targets[entry.slot.modelId], target < entry.previousGrant {
-                await entry.bridge.updateKVBytesCapacity(target)
-            }
-        }
-        guard grows else { return true }
-        for entry in entries {
-            guard nativeMiMoReclaimAllowed else { return false }
-            if let target = plan.targets[entry.slot.modelId], target > entry.previousGrant {
-                await entry.bridge.updateKVBytesCapacity(target)
-            }
-        }
-        return true
-    }
-
-    /// A regrow victim is still idle by this server's own state: resident,
-    /// with no reservation, eviction, MTP upgrade or retained GLM owner on it.
-    private func regrowVictimIsIdle(_ modelId: String, bridge: EngineV2Bridge) -> Bool {
-        slots[modelId] != nil && (slotReservations[modelId] ?? 0) == 0 && !evictingModels.contains(modelId)
-            && !isMTPUpgradeTargetRetained(modelId) && !Self.isRetainedGLM5Next(bridge)
+        await runEngineV2Regrow()
     }
 
     /// A model a regrow is unloading takes no new request: `acquireModel`
@@ -1659,51 +1527,6 @@ public actor StandaloneServer {
     func throwIfRegrowUnloading(_ modelId: String) throws {
         guard regrowPendingUnload.contains(modelId) else { return }
         throw MultiModelBatchSchedulerEngineError.requestRejected(EngineV2KVSizing.regrowUnloadingRefusal)
-    }
-
-    /// One survivor as the regrow plan sees it. Idle = no request,
-    /// reservation or load on it, as the LRU eviction requires; requests or
-    /// reservations only = in flight; an eviction, an MTP upgrade target or a
-    /// retained GLM owner = never a victim, nor (`kept`) a victim that turned
-    /// busy earlier in this regrow.
-    private func regrowSlot(_ entry: ExistingSlotGrant, kept: Bool) async -> EngineV2KVSizing.RegrowSlot {
-        let id = entry.slot.modelId
-        let lastUsed = slots[id]?.lastUsedAt ?? .now
-        let tier: EngineV2KVSizing.RegrowVictimTier
-        if kept || Self.isRetainedGLM5Next(entry.bridge) || evictingModels.contains(id)
-            || isMTPUpgradeTargetRetained(id) {
-            tier = .never
-        } else if (slotReservations[id] ?? 0) > 0 {
-            tier = .inFlightOnly
-        } else {
-            tier = await entry.bridge.activeRequestCount() > 0 ? .inFlightOnly : .idle
-        }
-        return .init(slot: entry.slot, previousGrant: entry.previousGrant, floor: entry.minimumGrantBytes,
-            lastUsed: lastUsed, loadedAt: slots[id]?.loadedAt ?? lastUsed, tier: tier)
-    }
-
-    /// A regrow victim's eviction, behind the load gate like every eviction.
-    /// If it doesn't evict (a request or reservation raced in), the mark
-    /// clears and one regrow re-plans.
-    private func runRegrowEviction(_ modelId: String) async {
-        while regrowUnloadHeld { try? await Task.sleep(for: .milliseconds(5)) }
-        while isLoadingAny {
-            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
-                loadGateWaiters.append(cont)
-            }
-        }
-        isLoadingAny = true
-        var evicted = false
-        if let bridge = slots[modelId]?.bridge {
-            evicted = await evictSlot(modelId, bridge: bridge, usedBefore: nil)
-        }
-        isLoadingAny = false
-        releaseLoadGateWaiters()
-        regrowPendingUnload.remove(modelId)
-        if !evicted {
-            standaloneLogger.warning("regrow: \(modelId) was not unloaded; re-planning the regrow")
-            await resliceGrowSurvivors()
-        }
     }
 
     private static func isRetainedGLM5Next(_ bridge: EngineV2Bridge) -> Bool {
@@ -2628,6 +2451,91 @@ public actor StandaloneServer {
         loadGateWaiters.removeAll()
         for waiter in waiters {
             waiter.resume()
+        }
+    }
+}
+
+// MARK: - The regrow's reads (`EngineV2RegrowHost`)
+
+extension StandaloneServer: EngineV2RegrowHost {
+    func regrowReclamationAllowed() -> Bool { nativeMiMoReclaimAllowed }
+
+    func regrowRefreshHostMemoryBudget() {
+        kvBudget.memoryOnlyPool.updateBudget(fleetKVHeadroomBytes: fleetKVBudgetBytes(extraWeightBytes: 0))
+    }
+
+    func regrowFleetBudget(durable: Bool, excluding modelIDs: Set<String>) -> UInt64 {
+        fleetKVBudgetBytes(extraWeightBytes: 0, excludingModelIDs: modelIDs, excludingTransientReservations: durable)
+    }
+
+    func regrowSurvivors() async -> [EngineV2RegrowSurvivor] {
+        await existingSlotGrants(excludingModelId: "")
+            .filter { !regrowPendingUnload.contains($0.slot.modelId) }
+            .map {
+                EngineV2RegrowSurvivor(slot: $0.slot, previousGrant: $0.previousGrant,
+                    minimumGrantBytes: $0.minimumGrantBytes, bridge: $0.bridge)
+            }
+    }
+
+    /// Idle = no request, reservation or load on it, as the LRU eviction
+    /// requires; requests or reservations only = in flight; an eviction, an
+    /// MTP upgrade target or a retained GLM owner = never a victim, nor
+    /// (`kept`) a victim that turned busy earlier in this regrow.
+    func regrowPlanSlot(_ survivor: EngineV2RegrowSurvivor, kept: Bool) async -> EngineV2KVSizing.RegrowSlot {
+        let id = survivor.slot.modelId
+        let lastUsed = slots[id]?.lastUsedAt ?? .now
+        let tier: EngineV2KVSizing.RegrowVictimTier
+        if kept || Self.isRetainedGLM5Next(survivor.bridge) || evictingModels.contains(id)
+            || isMTPUpgradeTargetRetained(id) {
+            tier = .never
+        } else if (slotReservations[id] ?? 0) > 0 {
+            tier = .inFlightOnly
+        } else {
+            tier = await survivor.bridge.activeRequestCount() > 0 ? .inFlightOnly : .idle
+        }
+        return .init(slot: survivor.slot, previousGrant: survivor.previousGrant, floor: survivor.minimumGrantBytes,
+            lastUsed: lastUsed, loadedAt: slots[id]?.loadedAt ?? lastUsed, tier: tier)
+    }
+
+    /// Resident, with no reservation, eviction, MTP upgrade or retained GLM
+    /// owner on it.
+    func regrowVictimIsIdle(_ survivor: EngineV2RegrowSurvivor) -> Bool {
+        let id = survivor.slot.modelId
+        return slots[id] != nil && (slotReservations[id] ?? 0) == 0 && !evictingModels.contains(id)
+            && !isMTPUpgradeTargetRetained(id) && !Self.isRetainedGLM5Next(survivor.bridge)
+    }
+
+    func regrowIsResident(_ modelId: String) -> Bool { slots[modelId] != nil }
+
+    /// The victim's eviction, behind the load gate like every eviction.
+    func performRegrowUnload(_ modelId: String) async -> Bool {
+        while isLoadingAny {
+            await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+                loadGateWaiters.append(cont)
+            }
+        }
+        isLoadingAny = true
+        var evicted = false
+        if let bridge = slots[modelId]?.bridge {
+            evicted = await evictSlot(modelId, bridge: bridge, usedBefore: nil)
+        }
+        isLoadingAny = false
+        releaseLoadGateWaiters()
+        return evicted
+    }
+
+    func regrowLog(_ event: EngineV2RegrowEvent) {
+        switch event {
+        case .unloadingIdle(let id):
+            standaloneLogger.info("regrow: unloading idle \(id): the survivors' floors exceed the durable fleet KV budget")
+        case .workAtZero(let id):
+            standaloneLogger.warning("regrow: \(id) had work at ceiling 0; its grant is restored")
+        case .replanning(let missed):
+            standaloneLogger.info("regrow: \(missed.joined(separator: ", ")) turned busy; re-planning without them as victims")
+        case .shortfall(let bytes, let fleetBudget):
+            standaloneLogger.warning("regrow: survivors fall \(bytes) bytes short of their floors within the \(fleetBudget)-byte fleet KV budget; kept at the re-slice split")
+        case .notUnloaded(let id):
+            standaloneLogger.warning("regrow: \(id) was not unloaded; re-planning the regrow")
         }
     }
 }

@@ -672,15 +672,18 @@ extension EngineV2RegrowFloorWiringTests {
         let old = makeServingBridge(modelId: "old", grant: share)
         let mid = ResliceFloorScenario.makeBridge(modelId: "mid", fixedRequestBytes: 0, grant: share)
         let small = ResliceFloorScenario.makeBridge(modelId: "small", fixedRequestBytes: 0, grant: 256 << 20)
-        await host.install("old", old, weights: gib, rate: 20_480)
+        // old holds only 64 MiB of weights: each victim is judged against the
+        // durable budget the ones before it free, and old's unload alone frees
+        // too little for mid's and small's minima.
+        await host.install("old", old, weights: 64 << 20, rate: 20_480)
         await host.install("mid", mid, weights: gib, rate: 20_480)
         await host.install("small", small, weights: gib, rate: 20_480)
         await host.setLastUsed("old", .now.advanced(by: .seconds(-3_600)))
         await host.setLastUsed("mid", .now.advanced(by: .seconds(-1_800)))
         await host.markBusy("small")
         // Contract durably to 1.125 GiB: small's floor fits, but not mid's and
-        // small's minima (1 GiB + 256 MiB), so the plan unloads old, then mid,
-        // and grows small to the whole budget.
+        // small's minima (1 GiB + 256 MiB), even with old's 64 MiB freed, so
+        // the plan unloads old, then mid, and grows small to the whole budget.
         let installed = Int(await host.budget())
         await host.install("small", small, weights: gib + installed - (9 << 27), rate: 20_480)
         let contracted = Int(await host.budget())
@@ -795,6 +798,61 @@ extension EngineV2RegrowFloorWiringTests {
         await host.awaitUnloads()
         #expect(await host.hasSlot("stale"), "R-iv: the victim with work keeps its slot")
         await stale.shutdown(); await fresh.shutdown()
+    }
+
+    @Test("T1 strict: switched on, every ceiling fits the contracted budget at the victim's ceiling 0 and right after the regrow, while its weights are resident",
+          arguments: HostKind.allCases)
+    func t1StrictWhileTheVictimIsResident(kind: HostKind) async throws {
+        let host = try kind.makeHoldHost()
+        await host.setIdleUnload(true)
+        await host.setPhysical(Self.physical)
+        let budget = Int(await host.budget()) - 3 * gib
+        let share = budget / 3
+        let idle = ResliceFloorScenario.makeBridge(modelId: "idle", fixedRequestBytes: 0, grant: share)
+        let busyA = ResliceFloorScenario.makeBridge(modelId: "busy-a", fixedRequestBytes: 0, grant: share)
+        let busyB = ResliceFloorScenario.makeBridge(modelId: "busy-b", fixedRequestBytes: 0, grant: share)
+        await host.install("idle", idle, weights: gib, rate: 20_480)
+        await host.install("busy-a", busyA, weights: gib, rate: 20_480)
+        await host.install("busy-b", busyB, weights: gib, rate: 20_480)
+        await host.markBusy("busy-a")
+        await host.markBusy("busy-b")
+        // T1's contraction: 1.5 GiB, below the two busy minima while the idle one is resident.
+        await host.install("busy-b", busyB, weights: gib + budget - (3 << 29), rate: 20_480)
+        let contracted = Int(await host.budget())
+        try #require(contracted < 2 * gib, "the contracted budget holds fewer than the two busy minima")
+        let bridges = [idle, busyA, busyB]
+        let log = RegrowHoldLog()
+        await host.holdUnloads(true)
+        await host.setHold { point in
+            log.record(point)
+            guard case .victimAtZero = point else { return }
+            var total = 0
+            for bridge in bridges { total += await bridge.engineKVBytesCapacity() }
+            #expect(total <= contracted,
+                "T1 strict: at the victim's ceiling 0, the ceilings fit the budget that still counts its weights")
+        }
+
+        await host.regrow()
+        await host.setHold(nil)
+
+        #expect(log.snapshot == [.victimAtZero("idle")], "T1 strict: the hold fired once, for the idle survivor")
+        var total = 0
+        for bridge in bridges { total += await bridge.engineKVBytesCapacity() }
+        #expect(await host.hasSlot("idle"), "T1 strict: the victim is still resident while its unload is held")
+        #expect(total <= contracted,
+            "T1 strict: right after the regrow, the ceilings fit the budget that still counts the victim's weights")
+
+        await host.holdUnloads(false)
+        await host.awaitUnloads()
+        #expect(!(await host.hasSlot("idle")), "T1 strict: then the idle survivor is unloaded")
+        let after = Int(await host.budget())
+        let busyACapacity = await busyA.engineKVBytesCapacity()
+        let busyBCapacity = await busyB.engineKVBytesCapacity()
+        #expect(busyACapacity + busyBCapacity <= after, "T1 strict: the unload's regrow grows them within what it frees")
+        let minimum = min(gib, share)
+        #expect(busyACapacity >= minimum && busyBCapacity >= minimum,
+            "T1 strict: each busy survivor then keeps min(floor, previous)")
+        await idle.shutdown(); await busyA.shutdown(); await busyB.shutdown()
     }
 
     @Test("R-i coordinator: a request for a model a regrow is unloading is refused before acceptance")

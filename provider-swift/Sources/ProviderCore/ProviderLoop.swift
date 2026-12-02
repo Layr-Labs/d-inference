@@ -617,10 +617,13 @@ public actor ProviderLoop {
     /// Test seam: awaited at each `RegrowHoldPoint` (`setRegrowHoldForTesting`).
     internal var regrowHoldForTesting: (@Sendable (RegrowHoldPoint) async -> Void)?
     #endif
-    /// The queued regrow unloads (`awaitRegrowUnloadsForTesting`), and a test
-    /// hold that keeps them pending.
-    internal var regrowUnloadTasks: [Task<Void, Never>] = []
+    /// The queued regrow unloads; each one removes itself when it ends
+    /// (`awaitRegrowUnloadsForTesting` waits for them).
+    internal var regrowUnloadTasks: [UUID: Task<Void, Never>] = [:]
+    #if DEBUG
+    /// Test seam: while set, queued regrow unloads wait (`holdRegrowUnloadsForTesting`).
     internal var regrowUnloadHeld = false
+    #endif
     internal var mtpUpgradeMonitorTask: Task<Void, Never>?
     internal var modelRevisionMonitorTask: Task<Void, Never>?
     internal var modelRevisionAttempt: (entry: CoordinatorMessage.DesiredModelEntry, task: Task<Void, Never>)?

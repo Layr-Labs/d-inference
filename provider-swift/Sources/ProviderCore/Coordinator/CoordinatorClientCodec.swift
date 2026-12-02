@@ -102,9 +102,14 @@ public enum CoordinatorClientCodec {
             busy: busy,
             gemmaPromptContract: GemmaPromptContract.advertisedVersion,
             sovereignPosture: config.sovereignMode ? (config.sovereignPostureProvider?() ?? config.sovereignPosture) : nil,
+            // Advertise the build's pinned RFC 7638 `kid`s (so a sovereign-capable
+            // signing coordinator can confirm key overlap and send
+            // `register_ack{sovereign_accepted: true}`), but reflect ONLY the
+            // unconditional build pin's `requireSignature` (`false` prior to
+            // `register_ack`) so non-signing coordinators continue routing normally.
             requestSigning: ProviderRequestSigning.from(
                 verifier: config.sovereignMode ? config.sovereignRequestVerifier : config.requestVerifier,
-                requireSignature: config.sovereignMode,
+                requireSignature: config.requestVerifier.requireSignature,
                 clockSkewMs: requestSigningClockSkewMs
             )
         ))

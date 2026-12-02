@@ -116,6 +116,8 @@ struct SovereignRequestJWSTests {
         )
         let now = Date(timeIntervalSince1970: TimeInterval(verifyAtMs) / 1000.0)
 
+        let strictGate = try SovereignRequestGate(verifier: verifier, sealedCacheMetadataMode: .only)
+
         for frameEntry in frames {
             let name = try #require(frameEntry["name"] as? String)
             let expectObj = try #require(frameEntry["expect"] as? [String: Any])
@@ -131,53 +133,87 @@ struct SovereignRequestJWSTests {
                 continue
             }
 
-            var served = CoordinatorServedRequests()
-            // Run against SovereignRequestJWS (strict JWS verifier — matches require_signature=true & no v1 fallback).
-            let outcome: Result<SignedInferenceRequest, CoordinatorRequestVerifier.Refusal>
-            if let jws = request.signedRequest, !jws.isEmpty {
-                outcome = SovereignRequestJWS.verify(
-                    jws,
-                    request: request,
-                    pinnedKeys: Array(verifier.keys.values),
-                    keyExpiries: verifier.keyExpiries,
+            // Exercise the real live entry points:
+            // - `CoordinatorRequestVerifier.checkReturningPayload` for every vector except
+            //   `v1_signature_only` (where legacy mode intentionally keeps v1 compatibility),
+            // - `SovereignRequestGate.verifyBeforeECDH` for every vector without an outer
+            //   `cache_scope` (37/38 frames, including `v1_signature_only`!).
+            let hasOuterScope = (request.cacheScope?.isEmpty == false)
+            if name != "v1_signature_only" {
+                var servedVerifier = CoordinatorServedRequests()
+                let verifierOutcome = verifier.checkReturningPayload(
+                    request,
                     senderPublicKey: senderPub,
                     ciphertext: ciphertext,
                     recipientPublicKey: recipientPub,
-                    freshness: verifier.freshness,
                     now: now,
-                    served: &served
+                    served: &servedVerifier
                 )
-            } else {
-                outcome = .failure(.unsigned)
+                if expectedResult == "serve" {
+                    switch verifierOutcome {
+                    case .success(let payload):
+                        let verified = try #require(payload, "Vector \(name): expected decoded JWS payload")
+                        let absent = (expectObj["absent"] as? [String]) ?? []
+                        if absent.contains("prompt_work") {
+                            #expect(verified.promptWork == nil, "Vector \(name): expected prompt_work absent")
+                        }
+                        if absent.contains("gemma_prompt_contract") {
+                            #expect(verified.gemmaPromptContract == nil, "Vector \(name): expected gemma_prompt_contract absent")
+                        }
+                        if absent.contains("cache_scope") {
+                            #expect(verified.cacheScope == nil, "Vector \(name): expected cache_scope absent")
+                        }
+                    case .failure(let refusal):
+                        Issue.record("Vector \(name): verifier expected serve, got refusal \(refusal.rawValue)")
+                    }
+                } else {
+                    switch verifierOutcome {
+                    case .success:
+                        Issue.record("Vector \(name): verifier expected refuse (\(expectObj["reason"] ?? "")), got serve")
+                    case .failure(let refusal):
+                        if name == "expired_key" {
+                            #expect(refusal == .expiredKey)
+                        } else if name == "stale_at_bound" || name == "future_at_bound" {
+                            #expect(refusal == .stale)
+                        }
+                    }
+                }
             }
 
-            if expectedResult == "serve" {
-                switch outcome {
-                case .success(let payload):
+            if !hasOuterScope {
+                var servedGate = CoordinatorServedRequests()
+                if expectedResult == "serve" {
+                    let verified = try strictGate.verifyBeforeECDH(
+                        request,
+                        senderPublicKey: senderPub,
+                        ciphertext: ciphertext,
+                        recipientPublicKey: recipientPub,
+                        now: now,
+                        served: &servedGate
+                    )
                     let absent = (expectObj["absent"] as? [String]) ?? []
-                    if absent.contains("prompt_work") {
-                        #expect(payload.promptWork == nil, "Vector \(name): expected prompt_work absent")
-                    }
-                    if absent.contains("gemma_prompt_contract") {
-                        #expect(payload.gemmaPromptContract == nil, "Vector \(name): expected gemma_prompt_contract absent")
-                    }
-                    if absent.contains("cache_scope") {
-                        #expect(payload.cacheScope == nil, "Vector \(name): expected cache_scope absent")
-                    }
-                case .failure(let refusal):
-                    Issue.record("Vector \(name): expected serve, got refusal \(refusal.rawValue)")
-                }
-            } else {
-                switch outcome {
-                case .success:
-                    Issue.record("Vector \(name): expected refuse (\(expectObj["reason"] ?? "")), got serve")
-                case .failure(let refusal):
-                    if name == "expired_key" {
-                        #expect(refusal == .expiredKey)
-                    } else if name == "v1_signature_only" {
-                        #expect(refusal == .unsigned)
-                    } else if name == "stale_at_bound" || name == "future_at_bound" {
-                        #expect(refusal == .stale)
+                    if absent.contains("prompt_work") { #expect(verified.verifiedPayload.promptWork == nil) }
+                    if absent.contains("gemma_prompt_contract") { #expect(verified.verifiedPayload.gemmaPromptContract == nil) }
+                    if absent.contains("cache_scope") { #expect(verified.verifiedPayload.cacheScope == nil) }
+                } else {
+                    do {
+                        _ = try strictGate.verifyBeforeECDH(
+                            request,
+                            senderPublicKey: senderPub,
+                            ciphertext: ciphertext,
+                            recipientPublicKey: recipientPub,
+                            now: now,
+                            served: &servedGate
+                        )
+                        Issue.record("Vector \(name): SovereignRequestGate expected refuse, got serve")
+                    } catch let gateError as SovereignRequestGateError {
+                        if name == "expired_key" {
+                            #expect(gateError == .signatureRefused(.expiredKey))
+                        } else if name == "v1_signature_only" {
+                            #expect(gateError == .signatureRefused(.unsigned))
+                        } else if name == "stale_at_bound" || name == "future_at_bound" {
+                            #expect(gateError == .signatureRefused(.stale))
+                        }
                     }
                 }
             }
@@ -334,13 +370,17 @@ struct SovereignRequestJWSTests {
         #expect(observed[0].answerPrefill == false, "Unbound outer answer_prefill MUST be cleared on signed_request JWS")
     }
 
-    /// P1-C hardening test: Stage 1 `register.sovereign_posture` is freshly
-    /// re-captured & re-signed on each registration/reconnect, AND
-    /// `register.request_signing` advertises the pinned 43-char RFC 7638 `kid`
-    /// + `require_signature: true` + `clock_skew_ms`.
-    @Test func stage1RegistrationRefreshesPostureTimestampOnReconnectAndAdvertisesRequestSigningWithSkew() throws {
+    /// P1-C & R6-P1-1 regression test:
+    /// 1. Stage 1 `register.sovereign_posture` is freshly re-captured & re-signed
+    ///    on each registration/reconnect.
+    /// 2. `register.request_signing` advertises the pinned 43-char RFC 7638 `kid`
+    ///    and measured `clock_skew_ms`, while keeping `require_signature` omitted
+    ///    (`nil` / `false`) prior to `register_ack{sovereign_accepted: true}` so
+    ///    non-signing coordinators continue routing compliant M3+ Macs normally.
+    @Test func stage1RegistrationRefreshesPostureTimestampOnReconnectAndOmitsRequireSignatureBeforeAck() throws {
         let coordinatorKey = Curve25519.Signing.PrivateKey()
-        let verifier = CoordinatorRequestVerifier(keys: [coordinatorKey.publicKey], requireSignature: true)
+        let legacyVerifier = CoordinatorRequestVerifier(keys: [coordinatorKey.publicKey], requireSignature: false)
+        let strictVerifier = CoordinatorRequestVerifier(keys: [coordinatorKey.publicKey], requireSignature: true)
         let signingKey = Curve25519.Signing.PrivateKey()
         let policy = SovereignServingModeTests.makePassingPolicy()
         let clock = SteppingClock(timestamps: [
@@ -359,7 +399,8 @@ struct SovereignRequestJWSTests {
             hardware: hardware,
             models: [],
             backendName: "mlx-swift",
-            sovereignRequestVerifier: verifier,
+            requestVerifier: legacyVerifier,
+            sovereignRequestVerifier: strictVerifier,
             sovereignMode: true,
             sovereignPostureProvider: {
                 let posture = SovereignPostureVector.from(
@@ -382,7 +423,8 @@ struct SovereignRequestJWSTests {
 
         let expectedKid = SovereignRequestJWS.keyID(of: coordinatorKey.publicKey)
         #expect(reg1.requestSigning?.keys.map(\.keyID) == [expectedKid])
-        #expect(reg1.requestSigning?.requireSignature == true)
+        #expect(reg1.requestSigning?.requireSignature == nil,
+                "R6-P1-1: auto-activated sovereign Macs MUST NOT advertise require_signature: true before register_ack")
         #expect(reg1.requestSigning?.clockSkewMs == 42)
         #expect(reg2.requestSigning?.clockSkewMs == -17)
 

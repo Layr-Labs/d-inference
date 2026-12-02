@@ -2153,7 +2153,8 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         // first call or answer byte the same way (`InklingToolReasoningHold`).
         let holdsReasoning = InklingToolReasoningHold.applies(
             prepared: prepared, nativeInklingChannels: nativeInklingChannels,
-            servesCoordinator: withheldReasoningHeartbeat, withholdsReasoning: withholdReasoning,
+            servesCoordinator: withheldReasoningHeartbeat || InklingToolReasoningHold.labLocal,
+            withholdsReasoning: withholdReasoning,
             logprobs: engineV2Logprobs != nil)
         let reasoningHoldDeadline = firstContentDeadline
         // One forwarding implementation preserves all parser/event bytes. The

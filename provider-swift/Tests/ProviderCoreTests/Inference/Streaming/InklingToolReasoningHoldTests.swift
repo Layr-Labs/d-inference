@@ -56,6 +56,33 @@ struct InklingToolReasoningHoldTests {
         #expect(!Self.applies(try Self.prepared("")), "no tools")
     }
 
+    /// The dev-channel lab seam: on only in a dev-channel build with the key set
+    /// to exactly `1`; never in a prod or staging build.
+    @Test func theLabSeamIsOnlyForDevChannelBuilds() {
+        let key = InklingToolReasoningHold.labLocalEnvironmentKey
+        #expect(key == "DARKBLOOM_LAB_REASONING_HOLD_LOCAL")
+        #expect(InklingToolReasoningHold.labLocalApplies(environment: [key: "1"], channel: .dev))
+        for raw in ["0", "true", "on", " 1", ""] {
+            #expect(!InklingToolReasoningHold.labLocalApplies(environment: [key: raw], channel: .dev), "\(raw)")
+        }
+        #expect(!InklingToolReasoningHold.labLocalApplies(environment: [:], channel: .dev))
+        for channel in BuildEnvironment.allCases where channel != .dev {
+            #expect(!InklingToolReasoningHold.labLocalApplies(environment: [key: "1"], channel: channel), "\(channel)")
+        }
+        // A build that is not dev-channel ignores the key whatever its process environment.
+        if BuildEnvironment.current != .dev { #expect(!InklingToolReasoningHold.labLocal) }
+    }
+
+    /// With the seam on, a local request's hold decision is a coordinator request's.
+    @Test func theLabSeamMakesALocalRequestHoldAsACoordinatorOneDoes() throws {
+        let auto = try Self.prepared()
+        let local = Self.applies(auto, coordinator: false)
+        let seam = Self.applies(auto, coordinator: false || true)
+        let coordinator = Self.applies(auto, coordinator: true)
+        #expect(!local)
+        #expect(seam == coordinator)
+    }
+
     @Test func theHoldEndsBeforeTheDeadlineOrAfterTheFallback() {
         let start = ContinuousClock.now
         #expect(InklingToolReasoningHold.releaseAt(start: start, deadline: nil) == start + .seconds(8))

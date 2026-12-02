@@ -32,6 +32,20 @@ enum InklingToolReasoningHold {
     static let environmentKey = "DARKBLOOM_INKLING_TOOL_REASONING_HOLD"
     static let enabled = InklingToolHeartbeatHold.isEnabled(ProcessInfo.processInfo.environment[environmentKey])
 
+    /// DEV-CHANNEL LAB SEAM, for measurement only. In a dev-channel build
+    /// (`BuildEnvironment.current == .dev`, fixed when the binary is built),
+    /// `DARKBLOOM_LAB_REASONING_HOLD_LOCAL=1` (exactly) lets a local, loopback
+    /// request hold as a coordinator request does, so the hold can be measured
+    /// on a local server. It only widens `applies`'s coordinator condition;
+    /// prod and staging builds never honour the key.
+    static let labLocalEnvironmentKey = "DARKBLOOM_LAB_REASONING_HOLD_LOCAL"
+    static let labLocal = labLocalApplies(environment: ProcessInfo.processInfo.environment, channel: BuildEnvironment.current)
+
+    /// Whether the lab seam is on: a dev-channel build and the key set to exactly `1`.
+    static func labLocalApplies(environment: [String: String], channel: BuildEnvironment) -> Bool {
+        channel == .dev && environment[labLocalEnvironmentKey] == "1"
+    }
+
     /// The held thought leaves this long before the first-content deadline.
     static let deadlineMargin: Duration = .seconds(4)
     /// The hold when the request carries no first-content deadline, or a later one.

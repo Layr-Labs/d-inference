@@ -31,6 +31,13 @@ extension ProviderLoop {
     /// is on before the endpoint can take a request.
     func startLocalEndpoint(_ cfg: LocalInferenceHTTPConfig) {
         guard localServerTask == nil else { return }
+        do {
+            try LocalBindPolicy.validateBind(host: cfg.host, authRequired: cfg.requiresAuth)
+        } catch {
+            logger.error("Local OpenAI endpoint refused to start on \(cfg.host):\(cfg.port): \(error)")
+            noteLocalEndpointFailure(Self.localAPIFailure(cfg, error: error))
+            return
+        }
         enableMeFirstIfConfigured()
         // A pair's API takes requests only while its pair does: none before its slot's admission opens.
         syncClusterPairGate()

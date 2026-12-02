@@ -151,6 +151,47 @@ struct WatchdogCommandTests {
 /// `.noLongerLoaded` that mapped to `.restart` would stamp a restart that
 /// never happened, and a later unrelated crash would read as continuing an
 /// old chain.
+@Suite("Watchdog tick outage evidence")
+struct WatchdogTickOutageTests {
+
+    @Test("a tick reads provider-run.json and liveness: only a dead loaded job whose run is still marked running gets the short grace")
+    func tickReadsRunMarkerAndLiveness() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("watchdog-run-marker-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let marker = ProviderRunMarker(directory: dir)
+        let now: Double = 1_000_000
+        let downSince = now - Double(WatchdogAgent.checkIntervalSeconds)
+        let state = WatchdogState(downSince: downSince)
+        let exited = WatchdogProbe.ProviderLiveness(loaded: true, running: false)
+        func tick(_ liveness: WatchdogProbe.ProviderLiveness) -> (evidence: WatchdogDownEvidence, graceSeconds: Double) {
+            Watchdog.outageGrace(
+                liveness: liveness, providerLoaded: liveness.loaded, runMarker: marker,
+                state: state, downSince: downSince, now: now)
+        }
+
+        // No marker file: no proof of an unclean exit.
+        #expect(tick(exited).evidence == .unconfirmed)
+        #expect(tick(exited).graceSeconds == WatchdogPolicy.defaultGraceSeconds)
+
+        // The serve run marked itself running and the process is gone: confirmed, short grace.
+        try marker.markRunning(processStartMicros: 42, version: "0.0.0-test", previousExit: nil)
+        #expect(tick(exited).evidence == .confirmedUncleanExit)
+        #expect(tick(exited).graceSeconds == WatchdogPolicy.confirmedExitGraceSeconds)
+
+        // The same marker with a live process (a hang): the full window.
+        let hung = tick(WatchdogProbe.ProviderLiveness(loaded: true, running: true))
+        #expect(hung.evidence == .unconfirmed)
+        #expect(hung.graceSeconds == WatchdogPolicy.defaultGraceSeconds)
+
+        // The run recorded a clean stop: the full window.
+        try marker.markClean(processStartMicros: 42, cause: .update)
+        #expect(tick(exited).evidence == .unconfirmed)
+        #expect(tick(exited).graceSeconds == WatchdogPolicy.defaultGraceSeconds)
+    }
+}
+
 @Suite("Watchdog recovery-outcome persistence mapping")
 struct WatchdogRecordRecoveryOutcomeTests {
 

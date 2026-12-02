@@ -132,16 +132,29 @@ public struct CORSResponder<Inner: HTTPResponder>: HTTPResponder {
     public typealias Context = Inner.Context
 
     public let inner: Inner
+    /// When `false` (`--no-auth`), wildcard `Access-Control-Allow-Origin: *`
+    /// and permissive preflight CORS headers are omitted and non-loopback
+    /// `Host` headers are rejected with `403` to block cross-origin browser
+    /// abuse and DNS rebinding against localhost.
+    public let allowWildcardCORS: Bool
 
-    public init(inner: Inner) {
+    public init(inner: Inner, allowWildcardCORS: Bool = true) {
         self.inner = inner
+        self.allowWildcardCORS = allowWildcardCORS
     }
 
     public func respond(to request: Request, context: Context) async throws -> Response {
+        if !allowWildcardCORS,
+           let refusal = LocalAuthPolicy.noAuthRefusal(
+               request: request,
+               hasNetworkPeer: LocalHTTPClient.hasNetworkPeer
+           ) {
+            return LocalAuthPolicy.noAuthRefusalResponse(refusal)
+        }
         if request.method == .options {
             return Response(
                 status: .noContent,
-                headers: Self.preflightHeaders()
+                headers: Self.preflightHeaders(allowWildcardCORS: allowWildcardCORS)
             )
         }
         // Each request's own record of reaching its overall deadline, which the engine marks
@@ -157,7 +170,11 @@ public struct CORSResponder<Inner: HTTPResponder>: HTTPResponder {
                                   deadline: LocalDeadlineOutcome) async throws -> Response {
         do {
             var response = try await inner.respond(to: request, context: context)
-            response.headers[.accessControlAllowOrigin] = "*"
+            if allowWildcardCORS {
+                response.headers[.accessControlAllowOrigin] = "*"
+            } else {
+                response.headers[.accessControlAllowOrigin] = nil
+            }
             if response.headers[.contentType]?.hasPrefix("text/event-stream") == true {
                 response.body = LocalDeadlineOutcome.answeringBusy(response.body, outcome: deadline)
             }
@@ -165,13 +182,14 @@ public struct CORSResponder<Inner: HTTPResponder>: HTTPResponder {
         } catch where deadline.reached {
             // The request reached its overall deadline, whatever ended it: busy, as a request the memory couldn't
             // take now.
-            return Self.deadlineResponse()
+            return Self.deadlineResponse(allowWildcardCORS: allowWildcardCORS)
         } catch let error as OpenAIRequestValidationError {
             // Chat upload interception lives outside the upstream router's
             // HTTPResponseError mapping. Preserve this fixed, content-free
             // validation error without exposing arbitrary upstream messages.
             return Self.openAIErrorResponse(
-                status: error.status, message: error.localizedDescription)
+                status: error.status, message: error.localizedDescription,
+                allowWildcardCORS: allowWildcardCORS)
         } catch let error as MLXOpenAIServiceError {
             // Keep the upstream service's generic message policy distinct from
             // provider engine/media failures, which have bounded public codes.
@@ -181,7 +199,8 @@ public struct CORSResponder<Inner: HTTPResponder>: HTTPResponder {
                 status: HTTPResponse.Status(
                     code: Int(ProviderLoop.mapInferenceErrorToStatus(error))),
                 message: error == .responseFormatCutOffByMaxTokens
-                    ? error.localizedDescription : InferenceFailureCode.internalFailure.message)
+                    ? error.localizedDescription : InferenceFailureCode.internalFailure.message,
+                allowWildcardCORS: allowWildcardCORS)
         } catch let error as PreContentDeadlineFailure {
             // A distributed first-token budget that is already spent refuses
             // before any SSE header or content, with the existing mapping.
@@ -189,28 +208,33 @@ public struct CORSResponder<Inner: HTTPResponder>: HTTPResponder {
                 from: error, phase: .generation)
             return Self.openAIErrorResponse(
                 status: HTTPResponse.Status(code: Int(failure.statusCode)),
-                message: failure.message)
+                message: failure.message,
+                allowWildcardCORS: allowWildcardCORS)
         } catch MultiModelBatchSchedulerEngineError.promptExceedsContext(let message) {
             // The model window this Mac holds requests to, in plain words.
-            return Self.openAIErrorResponse(status: .badRequest, message: message, code: "context_length_exceeded")
+            return Self.openAIErrorResponse(status: .badRequest, message: message, code: "context_length_exceeded",
+                allowWildcardCORS: allowWildcardCORS)
         } catch MultiModelBatchSchedulerEngineError.unsupportedReasoningEffort(let field) {
             // The field and the names a model that reasons takes (fixed text, never the value sent).
             return Self.openAIErrorResponse(status: .badRequest, message: field.refusalMessage,
-                code: "invalid_reasoning_effort", param: field.rawValue)
+                code: "invalid_reasoning_effort", param: field.rawValue,
+                allowWildcardCORS: allowWildcardCORS)
         } catch MultiModelBatchSchedulerEngineError.conflictingReasoningEfforts {
             // Both fields and the names, as for an unknown name (fixed text, never the values sent).
             return Self.openAIErrorResponse(status: .badRequest, message: ReasoningEffortField.conflictMessage,
-                code: "invalid_reasoning_effort", param: ReasoningEffortField.conflictParam)
+                code: "invalid_reasoning_effort", param: ReasoningEffortField.conflictParam,
+                allowWildcardCORS: allowWildcardCORS)
         } catch MultiModelBatchSchedulerEngineError.distributedRequestRefused(let refusal, let message) {
             // A cluster pair's refusal names its rule and the model's limits
             // (a closed template, never request content): the client sees why.
-            return Self.openAIErrorResponse(status: .badRequest, message: message, code: refusal.rawValue)
+            return Self.openAIErrorResponse(status: .badRequest, message: message, code: refusal.rawValue,
+                allowWildcardCORS: allowWildcardCORS)
         } catch MultiModelBatchSchedulerEngineError.requestRejected(DistributedRequestQueue.unavailableMessage) {
             // A pair's API whose pair stopped serving once the request was in
             // (queued for a lane when a rank is lost or a stop begins, or
             // `cluster local`'s session starting or stopping): its typed 503,
             // as at its gate.
-            return ClusterPairAPIRefusal.response()
+            return ClusterPairAPIRefusal.response(allowWildcardCORS: allowWildcardCORS)
         } catch let error where error is MultiModelBatchSchedulerEngineError
             || error is MediaIngest.MediaError
         {
@@ -223,9 +247,11 @@ public struct CORSResponder<Inner: HTTPResponder>: HTTPResponder {
                 ? String(String(describing: error).prefix { $0 != "(" }.prefix(64)) : String(describing: type(of: error))
             FileHandle.standardError.write(Data(("local API: request failed: \(failure.code.rawValue) (\(kind)"
                 + (failure.errorReason.map { ", \($0.rawValue)" } ?? "") + ")\n").utf8))
+            #if DEBUG
             if ProcessInfo.processInfo.environment["DARKBLOOM_DEBUG_LOCAL_ERRORS"] == "1" {
                 FileHandle.standardError.write(Data("local API: error text (debug): \(String(describing: error).prefix(400))\n".utf8))
             }
+            #endif
             let status = HTTPResponse.Status(code: Int(failure.statusCode))
             // A request beyond what this Mac's memory holds now, or one an
             // advertised context's own guard refuses (with the output cut to
@@ -235,11 +261,12 @@ public struct CORSResponder<Inner: HTTPResponder>: HTTPResponder {
             switch error as? MultiModelBatchSchedulerEngineError {
             case .advertisedContextExceeded?:
                 return Self.openAIErrorResponse(status: status, message: Self.advertisedContextExceededMessage,
-                    code: "context_length_exceeded")
+                    code: "context_length_exceeded", allowWildcardCORS: allowWildcardCORS)
             case .tokenBudgetExhausted(let refusal)? where OwnerMemoryRefusal(refusal: refusal) == .exceedsIdle:
                 // Larger than this Mac's memory holds with nothing else
                 // running: the only memory refusal that names what to change.
-                return Self.openAIErrorResponse(status: status, message: LocalMemoryRefusal.exceedsIdle)
+                return Self.openAIErrorResponse(status: status, message: LocalMemoryRefusal.exceedsIdle,
+                    allowWildcardCORS: allowWildcardCORS)
             case .tokenBudgetExhausted?, .platformTerminal(cause: .admissionTimeout, _, _)?:
                 // Requests already running hold this Mac's memory: a refusal
                 // after the owner's memory wait (or with it off), or a request
@@ -248,7 +275,8 @@ public struct CORSResponder<Inner: HTTPResponder>: HTTPResponder {
                 // refused at its head, `EngineV2Bridge.holdHeadUntilAdmitted`,
                 // and the owner's first waits again). Busy, with nothing
                 // about the request to change.
-                var response = Self.openAIErrorResponse(status: status, message: LocalMemoryRefusal.busy)
+                var response = Self.openAIErrorResponse(status: status, message: LocalMemoryRefusal.busy,
+                    allowWildcardCORS: allowWildcardCORS)
                 response.headers[.retryAfter] = String(LocalMemoryRefusal.retryAfterSeconds)
                 return response
             case .mediaUnsupportedByModel?:
@@ -256,9 +284,11 @@ public struct CORSResponder<Inner: HTTPResponder>: HTTPResponder {
                 // model, or a pair that serves a model text only): the typed
                 // code this Mac gives the coordinator for it, on one Mac and
                 // on a pair alike.
-                return Self.openAIErrorResponse(status: status, message: failure.message, code: failure.code.rawValue)
+                return Self.openAIErrorResponse(status: status, message: failure.message, code: failure.code.rawValue,
+                    allowWildcardCORS: allowWildcardCORS)
             default:
-                return Self.openAIErrorResponse(status: status, message: failure.message)
+                return Self.openAIErrorResponse(status: status, message: failure.message,
+                    allowWildcardCORS: allowWildcardCORS)
             }
         }
     }
@@ -272,10 +302,12 @@ public struct CORSResponder<Inner: HTTPResponder>: HTTPResponder {
 
     /// Headers returned on a `OPTIONS` preflight. Matches the
     /// `defaultHeaders()` helper from the deleted
-    /// `ServerRoutes.swift::defaultHeaders` so the wire-level
-    /// contract is unchanged.
-    static func preflightHeaders() -> HTTPFields {
+    /// `ServerRoutes.swift::defaultHeaders` when wildcard CORS is enabled
+    /// (authenticated mode); omits all permissive `Access-Control-Allow-*`
+    /// headers when disabled (`--no-auth`).
+    static func preflightHeaders(allowWildcardCORS: Bool = true) -> HTTPFields {
         var headers = HTTPFields()
+        guard allowWildcardCORS else { return headers }
         headers[.accessControlAllowOrigin] = "*"
         headers[.accessControlAllowHeaders] = "accept, authorization, content-type, origin"
         headers[.accessControlAllowMethods] = "GET, POST, HEAD, OPTIONS"
@@ -284,14 +316,14 @@ public struct CORSResponder<Inner: HTTPResponder>: HTTPResponder {
 
     /// OpenAI-shaped error envelope (matches the body the upstream
     /// `/v1/embeddings` route emits when the engine is missing). Sets
-    /// the CORS allow-origin header so browser clients can read the
-    /// body even on a cross-origin request. `code` is the optional OpenAI
-    /// error code and `param` the request field it names; each is omitted
-    /// from the body when nil.
+    /// the CORS allow-origin header when wildcard CORS is enabled so browser
+    /// clients can read the body on a cross-origin request. `code` is the
+    /// optional OpenAI error code and `param` the request field it names; each
+    /// is omitted from the body when nil.
     /// A request at its overall deadline (`LocalDeadlineOutcome`): busy, with `Retry-After`, before any SSE header.
-    static func deadlineResponse() -> Response {
+    static func deadlineResponse(allowWildcardCORS: Bool = true) -> Response {
         var response = openAIErrorResponse(status: .serviceUnavailable, message: LocalMemoryRefusal.deadline,
-            code: InferenceErrorReason.capacityBusy.rawValue)
+            code: InferenceErrorReason.capacityBusy.rawValue, allowWildcardCORS: allowWildcardCORS)
         response.headers[.retryAfter] = String(LocalMemoryRefusal.retryAfterSeconds)
         return response
     }
@@ -300,7 +332,8 @@ public struct CORSResponder<Inner: HTTPResponder>: HTTPResponder {
         status: HTTPResponse.Status,
         message: String,
         code: String? = nil,
-        param: String? = nil
+        param: String? = nil,
+        allowWildcardCORS: Bool = true
     ) -> Response {
         let body = OpenAIErrorEnvelope(
             error: .init(message: message, type: "invalid_request_error", param: param, code: code)
@@ -313,7 +346,9 @@ public struct CORSResponder<Inner: HTTPResponder>: HTTPResponder {
         }
         var headers = HTTPFields()
         headers[.contentType] = "application/json"
-        headers[.accessControlAllowOrigin] = "*"
+        if allowWildcardCORS {
+            headers[.accessControlAllowOrigin] = "*"
+        }
         return Response(
             status: status,
             headers: headers,

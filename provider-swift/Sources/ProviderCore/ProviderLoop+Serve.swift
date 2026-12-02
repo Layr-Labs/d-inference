@@ -384,7 +384,7 @@ extension ProviderLoop {
                     let toolSchemaMetadataProtocol, let firstContentDeadline,
                     let receivedAt,
                     let profile, let serviceReservationID, let promptWork,
-                    let gemmaPromptContract, let frameCachePolicy, let blind
+                    let gemmaPromptContract, let frameCachePolicy, let answerPrefill, let blind
                 ):
                     await admitInWorkFIFO(requestId: requestId, queuedBytes: ciphertext.count) { gate in
                         await self.handleInferenceRequest(
@@ -404,6 +404,7 @@ extension ProviderLoop {
                             promptWork: promptWork,
                             gemmaPromptContract: gemmaPromptContract,
                             frameCachePolicy: frameCachePolicy,
+                            answerPrefill: answerPrefill,
                             blind: blind,
                             send: send,
                             workFIFOGate: gate
@@ -481,7 +482,7 @@ extension ProviderLoop {
                     clearConnectionAuthorization()
                     cancelAppAttestShadow()
                 case .inferenceRequest(
-                    let requestId, let ciphertext, _, _, _, _, _, _, _, _, _, let profile, let serviceReservationID, _, _, _, _
+                    let requestId, let ciphertext, _, _, _, _, _, _, _, _, _, let profile, let serviceReservationID, _, _, _, _, _
                 ):
                     // Here, not in the work reader: on arrival, in order with
                     // the trust statuses `ServingReadiness` compares it to.

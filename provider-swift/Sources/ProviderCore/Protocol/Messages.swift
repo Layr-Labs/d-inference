@@ -1791,6 +1791,11 @@ public enum CoordinatorMessage: Sendable, Equatable {
         /// one (the policy is sealed in `_darkbloom_cache`); when present it
         /// can only narrow the sealed policy (`RequestCachePolicy.narrowed`).
         public var frameCachePolicy: RequestCachePolicy
+        /// `answer_prefill`: the coordinator asks this request to answer at
+        /// once (`Inkling2AnswerPrefill`); absent or false asks nothing. The
+        /// provider's own eligibility and this Mac's override still apply. It
+        /// changes only how an eligible reply's answer opens.
+        public var answerPrefill: Bool
         /// The `blind` member and the coordinator's `signed_request` of a blind
         /// request: a body the client sealed to this Mac, which the coordinator
         /// relays unopened. Nil for every other request, whose `signed_request`
@@ -1812,8 +1817,10 @@ public enum CoordinatorMessage: Sendable, Equatable {
             gemmaPromptContract: Int? = nil,
             coordinatorSignature: CoordinatorRequestSignature? = nil,
             frameCachePolicy: RequestCachePolicy = .default,
+            answerPrefill: Bool = false,
             blind: BlindFrame? = nil
         ) {
+            self.answerPrefill = answerPrefill
             self.blind = blind
             self.gemmaPromptContract = gemmaPromptContract
             self.coordinatorSignature = coordinatorSignature
@@ -2032,6 +2039,7 @@ extension CoordinatorMessage: Codable {
         case gemmaPromptContract = "gemma_prompt_contract"
         case coordinatorSignature = "coordinator_signature"
         case cachePolicy = "cache_policy"
+        case answerPrefill = "answer_prefill"
         case blind
         case signedRequest = "signed_request"
         case nonce, timestamp
@@ -2093,6 +2101,9 @@ extension CoordinatorMessage: Codable {
             try container.encodeIfPresent(r.coordinatorSignature, forKey: .coordinatorSignature)
             if r.frameCachePolicy != .default {
                 try container.encode(r.frameCachePolicy.rawValue, forKey: .cachePolicy)
+            }
+            if r.answerPrefill {
+                try container.encode(true, forKey: .answerPrefill)
             }
             try container.encodeIfPresent(r.blind?.member, forKey: .blind)
             try container.encodeIfPresent(r.blind?.signedRequest, forKey: .signedRequest)
@@ -2229,6 +2240,8 @@ extension CoordinatorMessage: Codable {
                 // which no signature covers, may only narrow the request: any
                 // value but "default", a malformed one included, is memory_only.
                 frameCachePolicy: RequestCachePolicy(decoding: container, forKey: .cachePolicy),
+                // Only a boolean true asks; anything else, malformed included, asks nothing.
+                answerPrefill: (try? container.decodeIfPresent(Bool.self, forKey: .answerPrefill)) == true,
                 // A `blind` member makes the frame a blind request whatever it
                 // holds: a malformed one is refused, never served as an
                 // ordinary request.

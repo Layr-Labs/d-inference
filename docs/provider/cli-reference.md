@@ -1,6 +1,6 @@
 # Provider CLI reference
 
-> Last updated: 2026-11-25
+> Last updated: 2026-11-27
 
 Reference for the `darkbloom` command-line tool: every subcommand and flag, the
 files and identifiers it creates, the `provider.toml` keys it reads with their
@@ -780,6 +780,24 @@ Autopilot residents and load history. Enrollment does not make a live daemon dis
 from status. `autopilot status` prints `Adopted (serving outside the selection)` for
 models an operation adopted and `Held: <model> until <UTC> (<time> left)` for each
 placement hold (`provider-swift/Sources/darkbloom/Autopilot/AutopilotStatusCommand.swift`).
+
+When a start with saved Autopilot consent cannot validate every enrolled model,
+it refuses and names each enrolled model that did not verify with one reason:
+`not downloaded on this Mac`, `not offered by the network catalog now` (absent,
+inactive, or its build manifest answers 404 / 410), `not runnable on this Mac`,
+`an older build; download the current one`, `the downloaded build failed
+verification`, `could not be checked now; retry` (network, catalog or manifest
+service), or `being downloaded or updated by another process`. The recorded
+Autopilot inventory is left unchanged and no model is deselected; `darkbloom
+autopilot models` stays the explicit refresh. An unreadable catalog refuses as
+temporary ("could not be read now"), naming the failure's class only (for
+example `HTTP 503` or `coordinator unreachable`); on a first `--autopilot`
+start, with no recorded inventory yet, it says nothing was enrolled or changed
+instead. The message never includes an error's own
+text, a path or a URL; an enrolled entry that is not a printable model ID is
+counted, not shown, and at most twelve models are named
+(`AutopilotInventoryRefusal` in
+`provider-swift/Sources/darkbloom/Start/StartCommand+Autopilot.swift`).
 
 A replacement start, with or without Autopilot, completes the picker/preflight and saves the selected IDs
 under `backend.enabled_models` while holding the lifecycle lease, before it
@@ -2008,8 +2026,9 @@ should treat its memory when nobody is sending requests:
 
 ```
 Memory when idle
-  1) Always ready    Keep models loaded (~18 GB while idle). Instant responses,
-                     full base rewards.
+  1) Always ready    No unload just because a model is idle.
+                     Memory and model-slot limits still apply;
+                     some models may load on request.
   2) Free when idle  Unload after 60 min without requests; reload on demand
                      (~10-30 s cold start). Your Mac gets its memory back.
   3) Custom          Choose the number of idle minutes.
@@ -2173,13 +2192,13 @@ demand. The single source of truth is `[backend] idle_timeout_mins` in
 
 ```bash
 darkbloom idle status                 # current policy and where it is set (default)
-darkbloom idle keep-loaded            # always ready: models stay loaded
+darkbloom idle keep-loaded            # always ready: no idle timeout
 darkbloom idle unload-after <minutes> # free when idle: unload after N idle minutes (1..10080)
 ```
 
 | Policy | `idle_timeout_mins` | Effect |
 |--------|---------------------|--------|
-| Always ready | `0` | Models stay resident; instant responses; the machine stays eligible for base rewards the whole time |
+| Always ready | `0` | Turns off the idle timeout. Memory and model-slot limits still apply. |
 | Free when idle (default) | `60` | A model with no requests for 60 min is unloaded; the next request reloads it (~10-30 s cold start) |
 | Custom | `N` | Same as above with an `N`-minute window |
 
@@ -3096,6 +3115,23 @@ Output includes:
   unload or a configuration change` instead of a time. `Not evictable for a load
   now` lists the resident models no load can evict at the snapshot, with the
   same reasons a refusal gives (`provider-swift/Sources/darkbloom/StatusCommand+Residency.swift`).
+- `Last unloaded:` names each advertised model that is not warm now with the
+  cause and age of its latest unload, newest first, from the daemon state's
+  `recent_unloads` (the latest eight unload decisions): `idle timeout
+  (idle_timeout_mins)`, `every model slot in use for another load
+  (max_model_slots)`, `memory needed to load another model`, `made room for a
+  selected model`, `Autopilot command` or `older Autopilot build retired`; for
+  example `Last unloaded: qwen3.6-35b-a3b (memory needed to load another model,
+  12m ago)`. A model warm again is not listed; an older daemon records nothing.
+  `Model slots: N (max_model_slots); M models advertised, so at most N can be
+  warm at once` appears when more models are advertised than the saved
+  `[backend] max_model_slots` (3 by default; the running daemon holds at most the
+  smaller of it and the advertised count): a request for another model then
+  unloads the least recently used idle one. Always Ready (`idle_timeout_mins =
+  0`) turns off only the idle timeout; slot and memory unloads still happen and
+  show here. See [Unload lines](#unload-lines)
+  (`provider-swift/Sources/darkbloom/StatusCommand+Residency.swift`,
+  `Status.unloadLines`, `Status.slotLimitLines`).
 - `Traffic:` whether the coordinator can route work to this connection, judged
   from current evidence only; the provider re-registers on the same verdict.
   `eligible for coordinator work` names the App Attest lease or legacy
@@ -3142,8 +3178,9 @@ Output includes:
   snapshots taken during active or queued requests, a model load or a reload withhold a
   definitive verdict. The daemon writes the load transition during startup
   preload even before its first backend-capacity snapshot.
-  `always ready`
-  retains loaded models but does not override the memory load gate.
+  `always ready` turns off only the idle timeout. It does not make all
+  advertised models resident: the provider can still evict an idle model
+  to make room within its memory or model-slot limit.
   An eviction-aware allowance distinguishes a preload that preserves resident
   models from a cold request that can evict idle slots; only the latter earns
   the `Cold load blocked` label when it still cannot fit.
@@ -3451,6 +3488,18 @@ status are not checked. `darkbloom models download` does not edit
 `backend.enabled_models`; with an empty `enabled_models` the provider serves
 every local model it can run.
 
+Under "Local only (not in current catalog)", a downloaded build that the
+catalog's alias table lists as a public model's previous or retired build gets
+one more line: which public model it was a build of, the build that model serves
+now, and the download command when that build is in the catalog view
+(`ModelsLocalOnlyHint`), for example
+`a retired build of Gemma 4 26B [gemma-4-26b]; the network serves gemma-4-26b-qat-4bit for it now; download it: darkbloom models download gemma-4-26b-qat-4bit`.
+Such a cached build gets no work for that public model: the coordinator resolves
+a public model to its desired build (its previous build only while no provider
+can serve the desired one) and routes only catalog builds. A build no alias
+lists gets no extra line; nothing is inferred from build names. A catalog entry
+marked inactive reads `(inactive: not served now)` in the table.
+
 ### `darkbloom models list`
 
 List local models.
@@ -3591,6 +3640,9 @@ darkbloom benchmark [--model <id>] [--prompt <text>] [--iterations <n>] [--max-t
 | `--runtime-assistant-directory <path>` | Offline local Gemma assistant for `--runtime-generation --runtime-mtp`; normal artifact and target checks apply, with assistant hashes in the report |
 | `--runtime-concurrency <sizes>` | Comma-separated batch sizes from 1 to 64 (for example `1,2,4,8`) for `--runtime-generation`; an empty, non-numeric or out-of-range entry refuses the whole list (`RuntimeConcurrencyBenchmark.batchSizes`). One production slot per size, warmed by one identical batch, then distinct greedy rows; a slot whose model policy lowers its width below the size is listed in `refusedCells` instead of measured. JSON carries the verified model hash, prompt hash, render date and per-row prompt-token hashes; per cell, the resolved backend, KV precisions, MTP state and assistant identity; per-row tokens, arrival times of the first, third and first eight tokens, decode rates, chained steps (measured batch) and MTP metrics (warmup included). Exit status 2 when a cell is refused or a row does not end with `length` at its quota or a configured stop token within it (`provider-swift/Sources/ProviderBenchmark/RuntimeConcurrencyBenchmarkReport.swift`, `RuntimeConcurrencyBenchmark.rowFailure`) |
 | `--runtime-stagger` | With `--runtime-concurrency`: row i of a B-row batch stops after `max-tokens*(B-i)/B` tokens, so the decode cohort shrinks to one row (speculation resuming as concurrency drops). `--max-tokens` must be at least 3×B for every size, keeping the quotas distinct and at least 3 (`RuntimeConcurrencyBenchmark.rowMaxTokens`); a row that stops before its quota fails the cell |
+| `--runtime-temperature <t>` | With `--runtime-concurrency`: the sampling temperature of every row, from 0 to 2 (default 0, greedy). Rows above 0 are seeded per row, so paired runs draw the same tokens |
+| `--runtime-top-p <p>` | With `--runtime-concurrency`: `top_p` for every row, above 0 and at most 1 (default 1, off) |
+| `--runtime-bias-rows <n>` | With `--runtime-concurrency`: the first `n` rows of each batch carry a zero `logit_bias` on token 0, which changes no token. Without the logit-bias row opt-in (`DARKBLOOM_MTP_LOGIT_BIAS_ROWS`) such a row stays target-only. From 0 to 64 (default 0) |
 | `--kv-quantization <precision>` | Live `balanced`, `k8v4`, `k8v8` or `native`; overrides config/environment, otherwise the provider default is native |
 | `--kv-checkpoint-quantization <precision>` | Independent complete-checkpoint request with the same values; overrides config/environment, otherwise defaults to balanced (native for Nemotron 3.5 Lightning); does not enable a cache or change the live backend |
 
@@ -3939,6 +3991,27 @@ cluster service.
 | `Auto-update: installing the staged release failed; staying on this release` | The install failed after the drain |
 | `Auto-update: restart into the new release failed; serving on this release` | The restart failed |
 
+### Unload lines
+
+Each time the provider unloads a resident model it writes, once the unload has
+happened, one fixed public line naming the cause, at the level unified logging
+keeps on disk (notice), so `darkbloom logs --last 24h` and a support report still
+show it. The line never names the model: the model, the cause and the time go
+to the daemon
+state file's `recent_unloads` (the latest eight), which `darkbloom status` reads
+(`provider-swift/Sources/ProviderCore/ProviderLoop+ResidencyEvidence.swift`,
+`ResidencyUnloadCause`). The private info line beside each one still names the
+model; unified logging keeps it only in memory.
+
+| Line | Cause |
+|---|---|
+| `Model unloaded: idle timeout (idle_timeout_mins). Run darkbloom status.` | No request within `idle_timeout_mins` (never with Always Ready, `0`) |
+| `Model unloaded: every model slot was in use for another load (max_model_slots)` | Another model loaded while every slot was in use |
+| `Model unloaded: its memory was needed to load another model` | Free memory was short for another model's load |
+| `Model unloaded: an idle model made room for a selected model` | A selected model waiting to load needed the room |
+| `Model unloaded: an Autopilot command` | An Autopilot command unloaded it |
+| `Model unloaded: an older Autopilot build was retired` | A release retired an older Autopilot build |
+
 ### Refusal lines
 
 A request refused as a client error, before its inference task or while its
@@ -4044,6 +4117,46 @@ It also appends App Attest evidence as extra NDJSON lines:
   `AKSError`, `Should fetch CD hash`, `invalidKey` and `unknownSystemFailure`.
   Message text, key identifiers and paths are dropped.
 
+It also appends one line per darkbloom crash report (the provider or a CLI
+command) from the last 7 days that is not a memory kill (`source`
+`darkbloom.crash_summary`, at most 10), read from
+`~/Library/Logs/DiagnosticReports`, `/Library/Logs/DiagnosticReports` and their
+`Retired` folders (under `sudo`, the invoking user's). Only closed fields remain:
+`exception_type` (such as `EXC_BREAKPOINT`), `signal` (such as `SIGTRAP`), the
+faulting thread's queue label when it is the provider's own (`com.eigen.*` or
+`io.darkbloom.*`), up to 8 symbol names from the provider executable's own frames,
+the bracketed MLX error tag of a Swift fatal error (such as `[Event::Event]`),
+`app_version` and the report's file name (only macOS's
+`darkbloom-YYYY-MM-DD-HHMMSS.ips` form; an older name carrying the Mac's name is
+dropped). The crash message itself, other threads, registers and paths are
+dropped, and so is any symbol that holds a `/` or `~` (`FatalCrashReport` in
+`provider-swift/Sources/ProviderCore/Diagnostics/`). The command prints how many
+it found. On the next start after such a crash the provider logs the public line
+`A darkbloom process crashed since the provider last started; darkbloom report
+has its summary.` (memory kills keep their own OOM line).
+
+It also appends one residency line from the daemon's state file (`source`
+`darkbloom.residency_state`; `ReportResidencyEvidence` in
+`provider-swift/Sources/darkbloom/Diagnostics/`): the models the daemon
+advertised (`advertised_models`), selected (`selected_models`) and held warm
+(`warm_models`); its latest unloads with their causes (`recent_unloads`, the same
+causes as the [unload lines](#unload-lines)); the model and time of its last
+model-load failure (`last_model_load_failure`, never its message); whether the
+coordinator link was up and when the coordinator last sent work
+(`coordinator_connected`, `coordinator_last_request_at`); and `requests_served`.
+Times are epoch seconds. A model ID is included only when the daemon advertised
+it to the coordinator and it is catalog-style (a name, or an organization and a
+name, of ASCII letters, digits, `.`, `_` and `-`, each part starting with a
+letter or digit); any other ID, such as a model loaded only on this Mac, is
+counted in `unshown_models`, never included. The command prints `Residency: one
+line from the provider's state (...)` before it uploads, and the report is sent
+only when
+the operator runs it. Without a state
+file the line is `{"source":"darkbloom.residency_state","state":"absent"}`. The
+provider's own load, unload and request lines are private info lines that
+unified logging keeps only in memory, so this line is what lets a report tell a
+model that failed to load from requests that failed or from no work being sent.
+
 macOS lets only administrator accounts read the system log. From a standard
 account, macOS answers `Operation not permitted`. The command reports this and
 still uploads the App Attest snapshot. To include the logs, run it from an
@@ -4060,6 +4173,23 @@ line before anything is uploaded.
 
 Internal command used by the launchd crash-recovery watchdog. Not intended for
 manual use.
+
+The watchdog checks every 60 s (`WatchdogAgent.checkIntervalSeconds`). A loaded
+provider job that is down is restarted after a grace window, timed from the first
+tick that saw it down (`WatchdogPolicy.graceSeconds`):
+
+| How it went down | Evidence | Grace |
+|------------------|----------|-------|
+| Unexpected exit (a fatal error or trap, a crash signal, SIGKILL, jetsam) | launchd has no live process and `provider-run.json` still says `running`: the process never recorded a clean stop | 30 s (`confirmedExitGraceSeconds`): the next tick restarts it |
+| Unexpected exit soon after the last restart (a crash loop) | as above, and the provider stayed up less than 15 min since the last restart | 5 min (`defaultGraceSeconds`), as before; the crash-loop guard is unchanged |
+| Hung (alive, no fresh heartbeat) | launchd still has a live process | 5 min |
+| Stopped cleanly but still loaded (an update relaunch, a SIGTERM shutdown) | `provider-run.json` says `clean` | 5 min |
+| Stopped with `darkbloom stop` | the job is unloaded / disabled | never restarted |
+
+The first log line names the case: `provider exited without a clean stop — will
+restart in 30s if it stays down`, or `provider appears down — will restart in
+300s if it stays down`. The restart itself takes the same recovery path, lifecycle
+lease and update/rollback rules either way.
 
 If the provider job is absent (launchd booted it out; `darkbloom stop` disables
 it instead), recovery requires `provider.auto_restart`, an installed matching
@@ -4180,7 +4310,7 @@ development); a release build keeps every file in its install directory
 | KV-backend crash-loop guard | `~/.darkbloom/kv-backend-guard.json` (`DARKBLOOM_KV_BACKEND_GUARD`) | `provider-swift/Sources/ProviderCore/Service/KVBackendGuard.swift` |
 | App Attest stall restart marker | `app-attest-stall-restart.json` beside the daemon state file, `0600`; time of the last automatic App Attest restart, for a stalled DeviceCheck call or for `is_supported_false` ([limits](../reference/app-attest-shadow.md#bounds-and-credential-lifecycle)) | `provider-swift/Sources/ProviderAppAttest/AppAttestStallRestart.swift` (`AppAttestStallRestartMarker`) |
 | App Attest verified marker | `app-attest-verified.json` beside the daemon state file, `0600`; time of the last coordinator App Attest authorization, rewritten at most once per hour. When it is missing at serve start, it is seeded once from the previous daemon state (the last Apple success of an attested key, or an App Attest grant left by an unclean exit), with evidence from the last 7 days. It only allows the `is_supported_false` restart; it never authorizes serving | `provider-swift/Sources/ProviderAppAttest/AppAttestStallRestart.swift` (`AppAttestVerifiedMarker`) |
-| Provider run marker | `provider-run.json` beside the daemon state file, `0600`. Set to `running` when a serve process starts and to `clean` (with cause) after its drain or before an update/stall relaunch. Explicit update/stall relaunch causes survive later generic termination callbacks; a failed hand-off restores running state and clears the cause. The next process derives `previous_exit` and `start_reason` from it, and keeps the previous process's clean-stop cause in its own record (`previous_exit_cause`). The watchdog reads it to time a pending release's startup window ([`darkbloom update`](#darkbloom-update)) | `provider-swift/Sources/ProviderCore/Service/ProviderRunMarker.swift`, `ProviderProcessRun.swift` |
+| Provider run marker | `provider-run.json` beside the daemon state file, `0600`. Set to `running` when a serve process starts and to `clean` (with cause) after its drain or before an update/stall relaunch. Explicit update/stall relaunch causes survive later generic termination callbacks; a failed hand-off restores running state and clears the cause. The next process derives `previous_exit` and `start_reason` from it, and keeps the previous process's clean-stop cause in its own record (`previous_exit_cause`). The watchdog reads it to time a pending release's startup window ([`darkbloom update`](#darkbloom-update)), and to tell a confirmed unexpected exit (still `running` with no live process) from a clean stop when it sizes the restart grace ([`darkbloom watchdog`](#darkbloom-watchdog)) | `provider-swift/Sources/ProviderCore/Service/ProviderRunMarker.swift`, `ProviderProcessRun.swift` |
 | APNs push history | `apns-push-history.json` beside the daemon state file, `0600`. The last 50 code-identity push receipt times and reply times, plus whether a device token was present. No token, nonce or payload | `provider-swift/Sources/ProviderCore/Apns/APNsPushHistory.swift` |
 | Provider LaunchAgent | label `io.darkbloom.provider`; `~/Library/LaunchAgents/io.darkbloom.provider.plist`; `RunAtLoad = true`, `KeepAlive = false`; stdout/stderr → `~/.darkbloom/provider.log` | `provider-swift/Sources/ProviderCore/Service/LaunchAgent.swift` (`label`, `plistPath`, `logPath`) |
 | Watchdog LaunchAgent | label `io.darkbloom.watchdog`; `~/Library/LaunchAgents/io.darkbloom.watchdog.plist`; log `~/.darkbloom/watchdog.log` | `provider-swift/Sources/ProviderCore/Service/WatchdogAgent.swift` |
@@ -4453,9 +4583,11 @@ Set `DARKBLOOM_GEMMA_REOPENED_THOUGHTS` before `darkbloom start`, or before inst
 | Backoff reset after a stable session | `stableSessionDuration = .seconds(60)`, counted from the `register` frame | same |
 | Reconnect wait after close code `1001` (going away) or `1012` (service restart) | `fleetCloseDelayRange = 0...15` s, drawn at random; the backoff does not grow. The server side sends these codes to every provider at once, so the wait spreads the fleet's reconnects | same |
 | First reconnect wait after a stable session (any other end) | `stableSessionRetryRange = 0...0.25` s, drawn at random; the backoff does not grow | same |
-| WebSocket ping interval / dead-link bound | `pingInterval = .seconds(2)` / `deadAfter = .seconds(6)`: no inbound frame (pong, ping or message) for more than 6 s declares the link dead, checked at each ping | `provider-swift/Sources/ProviderCore/Coordinator/CoordinatorLinkLiveness.swift` (`CoordinatorLinkLiveness`) |
+| WebSocket ping interval / dead-link bound | `pingInterval = .seconds(2)` / `deadAfter = .seconds(20)` (6 s in 0.10.13 to 0.10.19): no inbound frame (pong, ping or message) for more than 20 s declares the link dead, checked at each ping; the connection is read while a message is being handled (`CoordinatorFrameReader`) | `provider-swift/Sources/ProviderCore/Coordinator/CoordinatorLinkLiveness.swift` (`CoordinatorLinkLiveness`) |
+| Close code before dropping a link the provider judged dead | `CoordinatorLinkCloseCode`: 4001 after the dead-link bound, 4002 after a suspension, 4003 past the inbound backlog limits; sent with at most 0.5 s wait before the socket is closed | same |
+| Inbound backlog limits (frames read and not yet handled, the one being handled included) | `CoordinatorInboundBacklog`: `maxBytes` 768 MiB, `maxFrames` 4,096, `maxAge` 20 s for the oldest; past any of them the reader stops reading and the link is closed with 4003, no frame dropped | `provider-swift/Sources/ProviderCore/Coordinator/CoordinatorFrameBacklog.swift` |
 | Suspension gap | `suspensionGap = .seconds(30)`: a ping tick this late (sleep) reconnects once; a shorter late tick restarts the silence window | same |
-| Silence allowed before the coordinator's first frame | `firstFrameGrace = .seconds(30)`: a new connection is declared dead only after 30 s without any inbound frame; after the first frame the 6 s bound applies | same |
+| Silence allowed before the coordinator's first frame | `firstFrameGrace = .seconds(30)`: a new connection is declared dead only after 30 s without any inbound frame; after the first frame the 20 s bound applies | same |
 | Coordinator handshake deadline (TCP, TLS and WebSocket upgrade to `.ready`) | `defaultTimeout = 30` s; a stalled handshake is cancelled and retried with the reconnect backoff | `provider-swift/Sources/ProviderCore/Coordinator/CoordinatorConnectionHandshake.swift` (`CoordinatorConnectionHandshake`) |
 | State-file and capacity refresh | every `max(1, heartbeat_interval_secs / 2)` s; the heartbeat default is in the [`provider.toml` table](#providertoml-keys-read-by-the-cli) | `provider-swift/Sources/ProviderCore/ProviderLoop+Capacity.swift` |
 | State-file stale threshold | `isStale(maxAge: 90)` s; `doctor` calls the daemon wedged after `max(8 × refresh period, 90)` s | `provider-swift/Sources/ProviderCore/Service/DaemonStateFile.swift`; `provider-swift/Sources/darkbloom/Diagnostics/KVBackendPosture.swift` (`wedgedAfterSeconds`) |

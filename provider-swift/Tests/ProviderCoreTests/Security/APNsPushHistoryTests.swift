@@ -33,8 +33,15 @@ struct APNsPushHistoryTests {
             attestationSigner: signer)
         await loop.setDaemonStateFileForTesting(dir.appendingPathComponent("state.json"))
         let recipient = try #require(Data(base64Encoded: await loop.keyPair.publicKeyBase64))
-        let challenge = try NodeKeyPair.generate().encryptPayload(recipientPublicKey: recipient, plaintext: Data("nonce".utf8))
+        // A resume nonce as the coordinator writes it: base64(32 bytes) "." base64url(32-byte digest).
+        let nonce = Data(repeating: 9, count: 32).base64EncodedString() + "."
+            + String(Data(repeating: 7, count: 32).base64EncodedString().dropLast())
+        let challenge = try NodeKeyPair.generate().encryptPayload(recipientPublicKey: recipient, plaintext: Data(nonce.utf8))
         let sent = SentMessages()
+        // Any other challenge text gets no reply.
+        let other = try NodeKeyPair.generate().encryptPayload(recipientPublicKey: recipient, plaintext: Data("nonce".utf8))
+        #expect(!(await loop.handleCodeChallenge(other, send: SendHandle { sent.append($0) })))
+        #expect(sent.count == 0)
         #expect(await loop.handleCodeChallenge(challenge, send: SendHandle { sent.append($0) }))
         #expect(sent.count == 1)
         let history = APNsPushHistoryStore(directory: dir)

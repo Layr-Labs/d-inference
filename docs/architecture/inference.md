@@ -1,6 +1,6 @@
 # Provider inference engine
 
-> Last updated: 2026-12-01
+> Last updated: 2026-12-03
 
 How a chat-completion request is served inside the `darkbloom` provider
 process: one in-process engine (`mlx-swift-lm`
@@ -5866,6 +5866,21 @@ requests 1 %), so `auto` requests, which return calls as generated, are left as 
   Qwen 3.8 tensor-parallel owner already prepares its patches on a CPU stream
   of its own (`QwenTensorParallelMedia`). `DARKBLOOM_TTFT_MEDIA_PREP_STREAM=0`
   (or `false`, `no`, `off`) restores the shared stream.
+- **Own GPU stream (Gemma 4, opt-in).** With
+  `DARKBLOOM_GEMMA_MEDIA_PREP_STREAM=1` (or `on`, `true`, `yes`), a `Gemma4`
+  wrapper prepares media in the same scope
+  (`EngineV2VisionPrefill.preparesOnOwnStream`). Its processor resizes in Core
+  Image. Its SigLIP tower and projector use stock MLX operations and one
+  shapeless compiled GELU (`safeGeluApproximate`), whose trace mlx-swift keys
+  by the task's stream, so the pooled stream traces its own copy; none of the
+  SDK's default-stream-only fused kernels runs there. The embeddings are
+  therefore expected to be identical (`GemmaMediaPrepStreamTests`; the
+  weight-gated `GemmaMediaPrepStreamLiveTests` compares a production
+  checkpoint's bytes). The switch changes no numerics and sits outside the
+  `DARKBLOOM_GEMMA4_` prefix that complete-checkpoint identities fold in, so
+  setting it moves no model's checkpoint namespace. It stays off until that
+  identity and its first-token effect are measured on M5 hardware, and the
+  shared switch's off values turn it off too.
 - **N² budget.** `N_max = floor(sqrt(maxBufferLength / (headFactor ×
   attentionElementBytes)))` with `attentionElementBytes = 2`,
   `fusedAttentionHeadDims = {64, 80, 128}` (`headFactor = 1` when fused-eligible,

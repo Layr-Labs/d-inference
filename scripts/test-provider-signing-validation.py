@@ -29,6 +29,9 @@ PROD_NAMES, DEV_NAMES, STAGING_NAMES = (release_identity.identity(v) for v in (P
 
 
 MACHO_ARM64 = bytes.fromhex("cffaedfe0c000001") + b"\0" * 24
+# Apple's platform restrictions, which every shipped executable must carry.
+PLATFORM_RESTRICTIONS = {"com.apple.security.hardened-process": True,
+                         "com.apple.security.hardened-process.platform-restrictions": 2}
 RUNTIME_EXCEPTIONS = tuple("com.apple.security.cs." + name for name in (
     "allow-dyld-environment-variables", "disable-library-validation", "allow-unsigned-executable-memory",
     "allow-jit", "disable-executable-page-protection", "debugger", "some-later-exception"))
@@ -609,11 +612,21 @@ class SigningValidationTests(unittest.TestCase):
                         source_sha="unused", version="unused"))
 
     def test_signed_cli_entitlements_require_group_push_and_no_debug_task(self):
+        restrictions = ["no-hardened-process", "hardened-process-string", "no-platform-restrictions",
+                        "platform-restrictions-1", "platform-restrictions-bool", "platform-restrictions-string"]
         for scenario in ["valid", "missing-group", "wrong-aps", "debug", "legacy-debug", "malformed-debug",
-                         *RUNTIME_EXCEPTIONS]:
+                         *RUNTIME_EXCEPTIONS, *restrictions]:
             with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as temporary:
                 value = {"keychain-access-groups": [VALIDATION.TEAM + "." + VALIDATION.APP_ID],
-                         "com.apple.developer.aps-environment": "production"}
+                         "com.apple.developer.aps-environment": "production", **PLATFORM_RESTRICTIONS}
+                level = "com.apple.security.hardened-process.platform-restrictions"
+                if scenario == "no-hardened-process": value.pop("com.apple.security.hardened-process")
+                if scenario == "hardened-process-string": value["com.apple.security.hardened-process"] = "true"
+                if scenario == "no-platform-restrictions": value.pop(level)
+                if scenario == "platform-restrictions-1": value[level] = 1
+                # A plist bool is not a level, though Python counts True as 1.
+                if scenario == "platform-restrictions-bool": value[level] = True
+                if scenario == "platform-restrictions-string": value[level] = "2"
                 if scenario == "missing-group": value.pop("keychain-access-groups")
                 if scenario == "wrong-aps": value["com.apple.developer.aps-environment"] = "development"
                 if scenario == "debug": value["com.apple.security.get-task-allow"] = True
@@ -628,6 +641,9 @@ class SigningValidationTests(unittest.TestCase):
                     VALIDATION.cli_entitlements(argparse.Namespace(plist=path))
                 elif scenario in RUNTIME_EXCEPTIONS:
                     with self.assertRaisesRegex(ValueError, "hardened-runtime exception: " + re.escape(scenario)):
+                        VALIDATION.cli_entitlements(argparse.Namespace(plist=path))
+                elif scenario in restrictions:
+                    with self.assertRaisesRegex(ValueError, "does not opt in to platform restrictions"):
                         VALIDATION.cli_entitlements(argparse.Namespace(plist=path))
                 else:
                     with self.assertRaises(ValueError):
@@ -734,20 +750,23 @@ sys.stdout.write(signed[path])
             VALIDATION.bundle_entitlements(argparse.Namespace(app=app))
 
     def test_bundle_entitlements_cover_every_executable_in_the_app(self):
-        network = plistlib.dumps({"com.apple.security.network.client": True}).decode()
+        network = plistlib.dumps({"com.apple.security.network.client": True, **PLATFORM_RESTRICTIONS}).decode()
         executables = ["MacOS/darkbloom", "MacOS/darkbloom-enclave", "Helpers/darkbloom-fan-helper",
                        "Helpers/darkbloom-cluster-worker", "Helpers/darkbloom-cluster-plan"]
         refused = [("debug", plistlib.dumps({"com.apple.security.get-task-allow": True}).decode()),
                    ("legacy-debug", plistlib.dumps({"get-task-allow": True}).decode()),
                    ("malformed-debug", plistlib.dumps({"get-task-allow": "false"}).decode()),
                    ("unsigned", None),
+                   ("unrestricted", plistlib.dumps({"com.apple.security.network.client": True}).decode()),
+                   ("no-entitlements", ""),
                    # Each hardened-runtime exception, beside an ordinary entitlement, whatever its value.
                    *((key, plistlib.dumps({"com.apple.security.network.client": True, key: value}).decode())
                      for key in RUNTIME_EXCEPTIONS for value in (True, False))]
         with tempfile.TemporaryDirectory() as temporary:
             app = self.write_signed_app(Path(temporary))
-            # The fan helper is signed with no entitlements at all.
-            clean = {name: network for name in executables} | {"Helpers/darkbloom-fan-helper": ""}
+            # The fan helper's only entitlements are the platform restrictions.
+            clean = {name: network for name in executables} | {
+                "Helpers/darkbloom-fan-helper": plistlib.dumps(PLATFORM_RESTRICTIONS).decode()}
             self.check_bundle_with_stub(app, clean)
             for name in executables:
                 for scenario, value in refused:
@@ -759,6 +778,9 @@ sys.stdout.write(signed[path])
                         elif scenario in RUNTIME_EXCEPTIONS:
                             entitlements[name] = value
                             expected = "carries a hardened-runtime exception: " + re.escape(scenario)
+                        elif scenario in ("unrestricted", "no-entitlements"):
+                            entitlements[name] = value
+                            expected = "does not opt in to platform restrictions"
                         else:
                             entitlements[name] = value
                             expected = "enables or malforms get-task-allow"
@@ -776,12 +798,12 @@ sys.stdout.write(signed[path])
                             self.check_bundle_with_stub(app, clean, {name: kind})
 
     def test_bundle_entitlements_refuse_anything_but_thin_arm64(self):
-        network = plistlib.dumps({"com.apple.security.network.client": True}).decode()
+        network = plistlib.dumps({"com.apple.security.network.client": True, **PLATFORM_RESTRICTIONS}).decode()
         executables = ["MacOS/darkbloom", "MacOS/darkbloom-enclave", "Helpers/darkbloom-fan-helper",
                        "Helpers/darkbloom-cluster-worker", "Helpers/darkbloom-cluster-plan"]
         with tempfile.TemporaryDirectory() as temporary:
             app = self.write_signed_app(Path(temporary))
-            clean = {name: network for name in executables} | {"Helpers/darkbloom-fan-helper": ""}
+            clean = {name: network for name in executables}
             for name in executables:
                 # Universal (32- and 64-bit, either byte order) and a thin x86_64 file.
                 for header in ("cafebabe", "bebafeca", "cafebabf", "bfbafeca", "cffaedfe07000001"):
@@ -799,10 +821,10 @@ sys.stdout.write(signed[path])
     def test_bundle_entitlements_account_for_every_file_that_could_run(self):
         # Discovery rests on the header, the execute bit and the location: a file
         # cannot leave the check by its header alone.
-        network = plistlib.dumps({"com.apple.security.network.client": True}).decode()
+        network = plistlib.dumps({"com.apple.security.network.client": True, **PLATFORM_RESTRICTIONS}).decode()
         executables = ["MacOS/darkbloom", "MacOS/darkbloom-enclave", "Helpers/darkbloom-fan-helper",
                        "Helpers/darkbloom-cluster-worker", "Helpers/darkbloom-cluster-plan"]
-        clean = {name: network for name in executables} | {"Helpers/darkbloom-fan-helper": ""}
+        clean = {name: network for name in executables}
         cases = {
             "an executable shell script in Helpers": ("Helpers/darkbloom-tool", b"#!/bin/sh\nexit 0\n", 0o755,
                                                       "is not a thin arm64 Mach-O file"),
@@ -906,6 +928,10 @@ sys.stdout.write(signed[path])
             subprocess.run(["codesign", "--force", "--options", "runtime", "--sign", "-", str(worker)],
                            check=True, capture_output=True)
             self.assertEqual(VALIDATION.developer_id_problem(worker), "is not signed by the Developer ID")
+            self.assertEqual(VALIDATION.entitlement_problem(worker), "does not opt in to platform restrictions")
+            shipped = ROOT / "provider-swift/entitlements-cluster-worker.plist"
+            subprocess.run(["codesign", "--force", "--options", "runtime", "--entitlements", str(shipped),
+                            "--sign", "-", str(worker)], check=True, capture_output=True)
             self.assertIsNone(VALIDATION.entitlement_problem(worker))
             def flags(path):
                 shown = subprocess.run(["codesign", "-dv", "--verbose=2", str(path)], capture_output=True, text=True)
@@ -942,6 +968,73 @@ sys.stdout.write(signed[path])
         notarize = validation.index("xcrun notarytool submit")
         self.assertLess(signed, check)
         self.assertLess(check, notarize)
+
+    def test_every_signing_entitlements_file_opts_in_to_platform_restrictions(self):
+        for name in VALIDATION.SIGNING_ENTITLEMENTS:
+            with self.subTest(file=name), (ROOT / "provider-swift" / name).open("rb") as source:
+                self.assertTrue(VALIDATION.platform_restricted(plistlib.load(source)), name)
+
+    def test_every_signing_step_gives_the_fan_helper_its_entitlements(self):
+        for path, expected in [
+                (".github/workflows/release-provider.yml", "--entitlements provider-swift/entitlements-fan-helper.plist"),
+                (".github/workflows/provider-signing-validation.yml",
+                 "--entitlements tooling/provider-swift/entitlements-fan-helper.plist"),
+                ("scripts/nativequalification/stage-signed-app.sh",
+                 '--entitlements "$source_directory/provider-swift/entitlements-fan-helper.plist"')]:
+            with self.subTest(file=path):
+                self.assertIn(expected, (ROOT / path).read_text())
+
+    def test_release_and_validation_check_the_running_restrictions_after_signing(self):
+        release = (ROOT / ".github/workflows/release-provider.yml").read_text()
+        self.assertLess(release.index("xcrun notarytool submit"),
+                        release.index('./scripts/check-platform-restrictions.sh "$SMOKE_ROOT/$APP_NAME"'))
+        validation = (ROOT / ".github/workflows/provider-signing-validation.yml").read_text()
+        self.assertLess(validation.index("xcrun stapler staple"),
+                        validation.index('tooling/scripts/check-platform-restrictions.sh "$app"'))
+
+    @unittest.skipUnless(sys.platform == "darwin" and shutil.which("codesign") and shutil.which("clang"),
+                         "needs macOS codesign and clang")
+    def test_kernel_applies_platform_restrictions_from_the_shipped_entitlements(self):
+        # The kernel's own record (TASK_IPC_SPACE_POLICY_INFO, as MachIPCPolicy
+        # reads it): the enhanced policy (0x2) at version 2 (0x400) with the
+        # shipped entitlements, and not without them.
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            (root / "policy.c").write_text(
+                "#include <mach/mach.h>\n#include <stdio.h>\n"
+                "int main(void) { uint32_t policy = 0; mach_msg_type_number_t count = 1;\n"
+                "  kern_return_t result = task_info(mach_task_self(), 33, (task_info_t)&policy, &count);\n"
+                "  printf(\"%d %u\\n\", result, policy); return 0; }\n")
+            program = root / "policy"
+            subprocess.run(["clang", "-o", str(program), str(root / "policy.c")], check=True)
+
+            def policy(entitlements):
+                arguments = ["codesign", "--force", "--options", "runtime", "--sign", "-"]
+                if entitlements is not None:
+                    arguments[2:2] = ["--entitlements", str(entitlements)]
+                subprocess.run(arguments + [str(program)], check=True, capture_output=True)
+                result, value = subprocess.run([str(program)], check=True, capture_output=True,
+                                               text=True).stdout.split()
+                return int(result), int(value)
+
+            result, unrestricted = policy(None)
+            if result != 0 or unrestricted == 0:
+                self.skipTest("this kernel does not report the IPC policy (before macOS 26)")
+            self.assertNotEqual(unrestricted & 0x402, 0x402)
+            for name in VALIDATION.SIGNING_ENTITLEMENTS:
+                with self.subTest(file=name):
+                    # An ad-hoc signature may carry only the keys that need no
+                    # provisioning profile (the CLI's keychain group, identifier
+                    # and APNs keys need one): the com.apple.security ones.
+                    with (ROOT / "provider-swift" / name).open("rb") as source:
+                        shipped = plistlib.load(source)
+                    unprofiled = root / ("unprofiled-" + name)
+                    unprofiled.write_bytes(plistlib.dumps(
+                        {key: value for key, value in shipped.items() if key.startswith("com.apple.security.")}))
+                    result, restricted = policy(unprofiled)
+                    self.assertEqual(result, 0)
+                    self.assertEqual(restricted & 0x402, 0x402, hex(restricted))
+                    self.assertEqual(restricted & 0xE0, 0, hex(restricted))
 
 
 if __name__ == "__main__":

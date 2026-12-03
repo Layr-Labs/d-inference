@@ -14,16 +14,24 @@ public enum ProcessStartupHardening {
         /// The handlers present after the removal; nil when they could not be read.
         public let remaining: InheritedExceptionPorts.Handlers?
         public let removalAccepted: Bool
+        /// The Mach IPC policy the kernel started this process under
+        /// (`MachIPCPolicy`); nil when the kernel does not report it.
+        public let ipcPolicy: UInt32?
 
         public init(inherited: InheritedExceptionPorts.Handlers?, remaining: InheritedExceptionPorts.Handlers?,
-                    removalAccepted: Bool) {
+                    removalAccepted: Bool, ipcPolicy: UInt32? = nil) {
             self.inherited = inherited
             self.remaining = remaining
             self.removalAccepted = removalAccepted
+            self.ipcPolicy = ipcPolicy
         }
 
         /// Removed and confirmed: no handler this process did not choose is left.
         public var isClean: Bool { removalAccepted && remaining?.isEmpty == true }
+
+        /// The kernel runs this process under Apple's platform restrictions
+        /// (`com.apple.security.hardened-process.platform-restrictions` at 2).
+        public var isPlatformRestricted: Bool { MachIPCPolicy.isPlatformRestricted(ipcPolicy) }
     }
 
     public enum Refusal: Error, Equatable, CustomStringConvertible {
@@ -52,7 +60,7 @@ public enum ProcessStartupHardening {
         let inherited = InheritedExceptionPorts.current()
         let accepted = InheritedExceptionPorts.removeAll()
         let outcome = Outcome(inherited: inherited, remaining: InheritedExceptionPorts.current(),
-                              removalAccepted: accepted)
+                              removalAccepted: accepted, ipcPolicy: MachIPCPolicy.current())
         recorded = outcome
         return outcome
     }
@@ -108,15 +116,23 @@ public enum ProcessStartupHardening {
     }
 
     /// One JSON line: whether the removal ran, whether it left the process
-    /// clean, and the masks found at launch and now. Keys are sorted;
-    /// `abort-after-startup.c` and the worker's `run.sh` match on that order.
+    /// clean, the masks found at launch and now, and the kernel's Mach IPC
+    /// policy (`ipc_policy`, and `platform_restrictions` when it is Apple's
+    /// platform restrictions). Keys are sorted; `abort-after-startup.c`, the
+    /// worker's `run.sh` and `scripts/check-platform-restrictions.sh` match on
+    /// that order.
     public static func report() -> String {
         let recorded = outcome
         let now = recorded?.remaining ?? InheritedExceptionPorts.current()
+        let policy = recorded?.ipcPolicy ?? MachIPCPolicy.current()
         var fields: [String: Any] = [
             "applied": recorded != nil,
             "clean": recorded?.isClean ?? false,
+            "platform_restrictions": MachIPCPolicy.isPlatformRestricted(policy),
         ]
+        if let policy {
+            fields["ipc_policy"] = Int(policy)
+        }
         if let inherited = recorded?.inherited {
             fields["inherited_task"] = Int(inherited.task)
             fields["inherited_thread"] = Int(inherited.thread)

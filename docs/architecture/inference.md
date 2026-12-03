@@ -1,6 +1,6 @@
 # Provider inference engine
 
-> Last updated: 2026-12-01
+> Last updated: 2026-12-02
 
 How a chat-completion request is served inside the `darkbloom` provider
 process: one in-process engine (`mlx-swift-lm`
@@ -4482,6 +4482,7 @@ when its model is admitted (`JSONAnswerPolicy.profile`):
 |---|---|---|
 | Qwen 3.5, 3.6, 3.8 | `model_type` `qwen3_5` or `qwen3_5_moe` | `qwen35` |
 | PrismML Bonsai 2 27B | `prism_hadamard_qwen35` and a 27B listing id (`EngineV2SupportedModels.isBonsai2ListingModelID`; the 9B shares the type) | `bonsai2`: Qwen 3.5's tokenizer and ids, its own name in messages, `<|im_end|>` its one terminator |
+| PrismML Bonsai 2 9B | `prism_hadamard_qwen35` and either listing in `Bonsai9BModelPolicy`, with `DARKBLOOM_JSON_ANSWER_GRAMMAR=bonsai9b` on a single Mac whose engine accepts token constraints | `bonsai2` |
 | Nemotron 3.5 Lightning | `nemotron_h` and a Lightning listing id (`EngineV2SupportedModels.isNemotron35ListingModelID`; Nano shares the type) | `nemotron35` |
 | GLM-5.3-Flash | `glm5_next`, `DARKBLOOM_GLM_JSON_ANSWERS` not off, and an engine that runs token constraints (`EngineV2Bridge.acceptsTokenConstraints`) | `glm5Next` |
 
@@ -4493,9 +4494,10 @@ no row in its decode step does (below); Lightning's reasoning runs long, and
 both families' thinking answers met the schema in the checks that motivated
 them. Neither is constrained on a cluster pair, which refuses any token
 constraint before reserving (`constrainedDecodingUnsupported`); their pairs
-keep prompt-only service. Qwen keeps both, as before. The Bonsai 2 9B is not
-admitted: it drafts, and its JSON prompts render thinking off by default, so
-each of its JSON rows would stop its whole decode cohort from speculating.
+keep prompt-only service. Qwen keeps both, as before. Bonsai 2 9B uses prompt steering by default. On a single Mac,
+`DARKBLOOM_JSON_ANSWER_GRAMMAR=bonsai9b` additionally admits its listed builds
+when the engine supports constraints. Its answer-first JSON rows can suspend
+drafting for the other rows in the same decode step.
 
 GLM-5.3-Flash is admitted unless `DARKBLOOM_GLM_JSON_ANSWERS` is `0`, `off`,
 `false` or `no` (read once per process; forwarded to the LaunchAgent), and only

@@ -35,11 +35,15 @@ struct InklingToolReasoningHoldTests {
             withholdsReasoning: withholds, logprobs: logprobs, enabled: enabled)
     }
 
-    @Test func theSwitchIsOnUnlessSetOff() {
+    @Test func theSwitchIsOffUnlessSetOn() {
         #expect(InklingToolReasoningHold.environmentKey == "DARKBLOOM_INKLING_TOOL_REASONING_HOLD")
         #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(InklingToolReasoningHold.environmentKey))
-        #expect(InklingToolHeartbeatHold.isEnabled(nil))
-        for raw in ["0", " OFF ", "false", "No"] { #expect(!InklingToolHeartbeatHold.isEnabled(raw), "\(raw)") }
+        // The switch reads InklingAutoCallRetry's on-words parse: off unless an on word.
+        #expect(InklingToolReasoningHold.enabled
+            == InklingAutoCallRetry.isEnabled(ProcessInfo.processInfo.environment[InklingToolReasoningHold.environmentKey]))
+        #expect(!InklingAutoCallRetry.isEnabled(nil))
+        for raw in ["1", " ON ", "true", "Yes"] { #expect(InklingAutoCallRetry.isEnabled(raw), "\(raw)") }
+        for raw in ["0", "off", "false", "no", "2", ""] { #expect(!InklingAutoCallRetry.isEnabled(raw), "\(raw)") }
     }
 
     @Test func onlyACheckedAutoRequestShowingItsThoughtHolds() throws {

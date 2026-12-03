@@ -103,6 +103,21 @@ enum JSONAnswerPolicy {
     private static let logger = ProviderLogger(
         subsystem: BuildEnvironment.current.serviceLogSubsystem, category: "json-answer")
 
+    /// `DARKBLOOM_BONSAI9B_JSON_ANSWERS`: the Bonsai 2 9B's JSON answers are
+    /// grammar-constrained under Bonsai's contract (`bonsai2`, Qwen 3.5's
+    /// tokenizer and ids). Its JSON rows then decode without drafting, and a
+    /// decode step that holds one does not speculate. On by default; `0`,
+    /// `off`, `false` or `no` keeps them prompt-only, as before. Read once
+    /// per process.
+    static let bonsai9BEnvironmentKey = "DARKBLOOM_BONSAI9B_JSON_ANSWERS"
+    static let bonsai9BEnabled = bonsai9BEnabled(
+        environmentValue: ProcessInfo.processInfo.environment[bonsai9BEnvironmentKey])
+
+    /// The same off words as `qwenWhitespaceCap(environmentValue:)`.
+    static func bonsai9BEnabled(environmentValue: String?) -> Bool {
+        qwenWhitespaceCap(environmentValue: environmentValue)
+    }
+
     /// The answer contract of an admitted model, or nil. The Qwen types are
     /// admitted by `model_type` alone; `prism_hadamard_qwen35` and
     /// `nemotron_h`, which Lightning shares with Nano, only for a listed
@@ -110,20 +125,23 @@ enum JSONAnswerPolicy {
     /// constraint before reserving (`constrainedDecodingUnsupported`), so their
     /// pairs keep today's prompt-only service instead of gaining that refusal.
     /// A Qwen pair's refusal predates them and is failed over upstream. The
-    /// Bonsai 2 9B is not admitted: it drafts, and its JSON rows (thinking off
-    /// by default) would stop its whole decode cohort from speculating.
+    /// Bonsai 2 9B is admitted with `bonsai9B` (`DARKBLOOM_BONSAI9B_JSON_ANSWERS`):
+    /// it drafts, so a decode step holding one of its JSON rows (thinking off by
+    /// default) does not speculate; prompt-only answers missed their format
+    /// far more often than that costs.
     /// GLM-5.3-Flash is admitted only where its engine accepts token
     /// constraints (`EngineV2.acceptsTokenConstraints`: the native page-bank
     /// profiles, never a cluster pair), with `glm` on.
     static func profile(modelID: String?, modelType: String?, families: Families = .current,
                         servesDistributedPair: Bool = false, acceptsTokenConstraints: Bool = false,
-                        glm: Bool = glmEnabled) -> JSONAnswerProfile?
+                        glm: Bool = glmEnabled, bonsai9B: Bool = bonsai9BEnabled) -> JSONAnswerProfile?
     {
         switch modelType {
         case "qwen3_5", "qwen3_5_moe":
             return .qwen35
         case "prism_hadamard_qwen35" where families == .all && !servesDistributedPair:
-            return EngineV2SupportedModels.isBonsai2ListingModelID(modelID) ? .bonsai2 : nil
+            if EngineV2SupportedModels.isBonsai2ListingModelID(modelID) { return .bonsai2 }
+            return bonsai9B && Bonsai9BModelPolicy.matchesModelID(modelID) ? .bonsai2 : nil
         case "nemotron_h" where families == .all && !servesDistributedPair:
             return EngineV2SupportedModels.isNemotron35ListingModelID(modelID) ? .nemotron35 : nil
         case "glm5_next" where glm && acceptsTokenConstraints:
@@ -158,11 +176,13 @@ enum JSONAnswerPolicy {
         allowsMedia: Bool = false,
         capsQwenWhitespace: Bool = qwenWhitespaceCap,
         admitsQwenToolFreeChoices: Bool = qwenToolFreeChoices,
-        reservesQwenAnswer: Bool = qwenAnswerReserve
+        reservesQwenAnswer: Bool = qwenAnswerReserve,
+        bonsai9B: Bool = bonsai9BEnabled
     ) -> JSONAnswerConstraint? {
         guard let profile = profile(modelID: modelID, modelType: modelType, families: families,
                                     servesDistributedPair: servesDistributedPair,
-                                    acceptsTokenConstraints: acceptsTokenConstraints, glm: glm),
+                                    acceptsTokenConstraints: acceptsTokenConstraints, glm: glm,
+                                    bonsai9B: bonsai9B),
               let format = request.responseFormat, format.requiresJSONOutput,
               rendersNoTools(request, toolFreeChoices: admitsQwenToolFreeChoices && profile.family == "Qwen"),
               request.reasoningParser == .qwen3, allowsMedia || !MediaIngest.hasMedia(request) else { return nil }

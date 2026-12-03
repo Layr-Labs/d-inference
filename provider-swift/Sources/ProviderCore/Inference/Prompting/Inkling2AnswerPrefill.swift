@@ -34,8 +34,8 @@ import ProviderCoreFoundation
 /// checks run on it as on any call.
 ///
 /// A thinking-off request with a forced call (`required` or a named function)
-/// can call at once, under its own switch (`forcedCallEnvironmentKey`, off
-/// unless an on word): its
+/// can call at once, under its own switch (`forcedCallEnvironmentKey`, on
+/// unless an off word): its
 /// prompt ends with an empty, closed thought
 /// (`<|message_model|><|content_thinking|><|end_message|>`), so the next
 /// message is the call, which the forced-call sampler frames as before with
@@ -49,16 +49,19 @@ enum Inkling2AnswerPrefill {
     /// off alone. `environmentKey` off turns both off.
     static let toolsEnvironmentKey = "DARKBLOOM_INKLING_THINKING_OFF_TOOLS_ANSWER_PREFILL"
     /// `DARKBLOOM_INKLING_THINKING_OFF_FORCED_CALL_PREFILL`: the empty thought
-    /// for requests with a forced call. OFF unless an on word
-    /// (`forcedCallOverride`): its call quality is not yet measured.
+    /// for requests with a forced call. On unless an off word
+    /// (`forcedCallOverride`; on by default since 0.10.20: on an M5 Ultra its
+    /// first token came 45 % sooner, with every call valid and as correct).
     /// `environmentKey` off turns it off too.
     static let forcedCallEnvironmentKey = "DARKBLOOM_INKLING_THINKING_OFF_FORCED_CALL_PREFILL"
-    /// `DARKBLOOM_INKLING_DECLINED_REASONING_ANSWER_PREFILL`: OFF unless an on
-    /// word. On, a request that declined its reasoning (`reasoning.exclude`
-    /// true or `include_reasoning` false) is served as thinking off, so it
-    /// answers at once like one (`Inkling2PromptContract.withholdsReasoning`).
-    /// Off by default because the caller may have asked for the thought it
-    /// declined to see, and skipping it can change the answer.
+    /// `DARKBLOOM_INKLING_DECLINED_REASONING_ANSWER_PREFILL`: on unless an off
+    /// word (on by default since 0.10.20: on an M5 Ultra its first content came
+    /// 77 % sooner, with no loss of validity or correctness). On, a request that declined its
+    /// reasoning (`reasoning.exclude` true or `include_reasoning` false) is
+    /// served as thinking off, so it answers at once like one
+    /// (`Inkling2PromptContract.withholdsReasoning`). The caller may have asked
+    /// for the thought it declined to see, and skipping it can change the
+    /// answer; `0` keeps the thought.
     static let declinedReasoningEnvironmentKey = "DARKBLOOM_INKLING_DECLINED_REASONING_ANSWER_PREFILL"
     /// The open answer message, as the model writes it after its own thought.
     static let markers = ["<|message_model|>", "<|content_text|>"]
@@ -101,24 +104,25 @@ enum Inkling2AnswerPrefill {
     /// this process read it.
     @TaskLocal static var localDeclinedReasoning: Bool = declinedReasoningIsOn()
 
-    /// `1`, `true`, `yes` or `on` (trimmed, any letter case) turn the
-    /// declined-reasoning case on; unset or anything else leaves it off.
+    /// `0`, `false`, `no` or `off` (trimmed, any letter case) turn the
+    /// declined-reasoning case off; unset or anything else leaves it on, the
+    /// default.
     static func declinedReasoningIsOn(
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Bool {
         switch environment[declinedReasoningEnvironmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased() {
-        case "1", "true", "yes", "on": true
-        default: false
+        case "0", "false", "no", "off": false
+        default: true
         }
     }
 
-    /// The forced-call switch: `1`, `true`, `yes` or `on` (trimmed, any letter
-    /// case) turn it on; unset or anything else leaves it off, the default.
+    /// The forced-call switch: `0`, `false`, `no` or `off` (trimmed, any letter
+    /// case) turn it off; unset or anything else leaves it on, the default.
     static func forcedCallOverride(environment: [String: String] = ProcessInfo.processInfo.environment) -> Override {
         switch environment[forcedCallEnvironmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "1", "true", "yes", "on": .on
-        default: .off
+        case "0", "false", "no", "off": .off
+        default: .on
         }
     }
 
@@ -126,7 +130,7 @@ enum Inkling2AnswerPrefill {
     /// letter case); unset, an on word (`1`, `true`, `yes`, `on`) or anything
     /// else leaves every eligible request on, the default. `key` is the
     /// switch read: `environmentKey` or `toolsEnvironmentKey`
-    /// (`forcedCallEnvironmentKey` reads the other way, `forcedCallOverride`).
+    /// (`forcedCallEnvironmentKey` has its own reader, `forcedCallOverride`).
     static func override(environment: [String: String] = ProcessInfo.processInfo.environment,
                          key: String = environmentKey) -> Override {
         switch environment[key]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {

@@ -605,8 +605,8 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
             policy = policy.withDeclaredTools(templateControls.declaredTools, modelType: modelType)
             // The coordinator path serves every request as a stream; the body
             // says whether the client streams (`StrictToolCallPolicy`).
-            policy.clientStreams = templateControls.clientStreams ?? (request.stream == true)
-            policy.strictCallsAsGenerated = StrictToolCallPolicy.returnsAsGenerated && policy.clientStreams
+            policy.configureClientStream(templateControls.clientStreams ?? (request.stream == true),
+                request: request, modelType: modelType)
             if InklingAutoCallCheck.applies(modelType: modelType) {
                 policy.autoCallCheck = policy.mode == .auto ? .everyCall : .beforeStart
             } else if GemmaAutoCallCheck.applies(modelType: modelType) {
@@ -2500,7 +2500,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                         let outcomes = [
                             ("open_call", router.callsLeftOpenAtCut > 0),
                             ("dropped_calls", droppedCalls + router.callsDroppedAtCut > 0),
-                            ("dropped_frame", router.hasNativeToolFailure || router.glmFramesDroppedAtCut || router.truncatedGemmaCall),
+                            ("dropped_frame", router.hasNativeToolFailure || router.glmFramesDroppedAtCut || router.truncatedToolCall),
                             ("forced_no_call", prepared.requiresToolCall && !hasToolCalls),
                             ("unchecked_answer", answerLeftUnchecked),
                         ]
@@ -2582,7 +2582,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                         completionTokens: completionTokens, startedAt: startedAt,
                         firstTokenAt: firstTokenAt, lastTokenAt: lastTokenAt,
                         stopReason: stopReason, matchedAnswerStop: answerStops?.matchedSequence,
-                        truncatedToolCall: router.truncatedGemmaCall,
+                        truncatedToolCall: router.truncatedToolCall,
                         usageSignal: usageSignal)
                     await releaseBox.fire()
                     continuation.finish()
@@ -2658,7 +2658,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                     completionTokens: completionTokens, startedAt: startedAt,
                     firstTokenAt: firstTokenAt, lastTokenAt: lastTokenAt,
                     stopReason: stopReason, matchedAnswerStop: answerStops?.matchedSequence,
-                    truncatedToolCall: router.truncatedGemmaCall, usageSignal: usageSignal)
+                    truncatedToolCall: router.truncatedToolCall, usageSignal: usageSignal)
                 await releaseBox.fire()
                 continuation.finish()
         }

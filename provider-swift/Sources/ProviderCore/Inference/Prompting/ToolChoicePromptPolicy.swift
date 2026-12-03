@@ -45,6 +45,20 @@ enum ToolChoicePromptPolicy {
         /// only to such a client (`ToolStreamPreparation`); one that does not
         /// keeps the complete-call output.
         var clientStreams = false
+        /// Keep the incremental parser's consistency checks, but publish each call
+        /// whole when the caller requested strict validation and started-call leniency is off.
+        private(set) var buffersStrictQwen36Calls = false
+
+        mutating func configureClientStream(_ streams: Bool, request: OpenAIChatCompletionRequest, modelType: String?,
+                                           returnsStrictAsGenerated: Bool = StrictToolCallPolicy.returnsAsGenerated) {
+            clientStreams = streams
+            strictCallsAsGenerated = streams && returnsStrictAsGenerated
+            buffersStrictQwen36Calls = streams && !returnsStrictAsGenerated && mode == .auto
+                && request.model == "qwen3.6-35b-a3b-vl-mtp-mxfp8" && modelType == "qwen3_5_moe"
+                && !MediaIngest.hasMedia(request)
+                && (declaredTools ?? tools)?.contains { $0.function.strict == true } == true
+        }
+
         enum AutoCallCheck {
             case standard, beforeStart, everyCall
         }

@@ -4897,8 +4897,7 @@ For `tool_choice` `auto` on the `.gemma`, `.qwen35`, `.harmony` and `.json`
 formats, `ToolStreamPreparation.makeHandler` then gives `ToolCallProcessor`
 streaming options, except on Gemma 4 while `DARKBLOOM_GEMMA_AUTO_CALL_CHECK`
 is on (the default): its `auto` calls are checked like `strict` ones until
-the response starts (`GemmaAutoCallCheck`, as `InklingAutoCallCheck` does for
-Inkling 2), so they leave whole when generation ends, and one whose arguments
+the response starts (`GemmaAutoCallCheck`), so they leave whole when generation ends, and one whose arguments
 the declared schema refuses is refused (422 `tool_noncompliance`) while
 nothing has left, for the coordinator to retry on another Mac. Gemma 4's
 thought reaches the engine's stream as answer text (the SDK's `gemma4`

@@ -22,6 +22,16 @@ private indirect enum JSONSchemaValueIdentity: Hashable {
 }
 
 enum ToolConstraintValidation {
+    /// `DARKBLOOM_TOOL_ARGUMENT_FORMATS`: off unless `1`, `on`, `true` or `yes`
+    /// (trimmed, any letter case). On, a string's `format` is asserted as
+    /// OpenRouter's tool-call validator asserts it (Draft-7,
+    /// the cfworker JSON Schema validator), for the formats in `formatAssertionSatisfied`;
+    /// any other format stays unasserted, as before. Off, `format` is never
+    /// asserted. Read once per process; tests set `checksFormats`.
+    static let formatsEnvironmentKey = "DARKBLOOM_TOOL_ARGUMENT_FORMATS"
+    @TaskLocal static var checksFormats = InklingAutoCallRetry.isEnabled(
+        ProcessInfo.processInfo.environment[formatsEnvironmentKey])
+    private static let maxFormatInputBytes = 4 * 1024
     private static let maxSafePatternBytes = 128
     private static let maxSafePatternCount = 32
     private static let maxSafePatternInputBytes = 16 * 1024
@@ -692,6 +702,11 @@ enum ToolConstraintValidation {
             {
                 return false
             }
+            if checksFormats, case .string(let format)? = object["format"],
+                formatAssertionSatisfied(string, format: format) == false
+            {
+                return false
+            }
             return true
 
         case .int:
@@ -701,6 +716,31 @@ enum ToolConstraintValidation {
         case .null, .bool:
             return true
         }
+    }
+
+    /// Fixed, linear-time expressions for the string formats OpenRouter's
+    /// validator checks most often, each no stricter than its "fast" form
+    /// (ASCII digits, as JavaScript's `\d`). A format outside this table, or
+    /// an input over `maxFormatInputBytes`, is not asserted.
+    private static let formatExpressions: [String: NSRegularExpression] = {
+        let sources: [String: String] = [
+            "date-time": #"^[0-9]{4}-[01][0-9]-[0-3][0-9][Tt\s](?:[0-2][0-9]:[0-5][0-9]:[0-5][0-9]|23:59:60)(?:\.[0-9]+)?(?:[Zz]|[+-][0-9]{2}(?::?[0-9]{2})?)$"#,
+            "date": #"^[0-9]{4}-[01][0-9]-[0-3][0-9]$"#,
+            "time": #"^(?:[0-2][0-9]:[0-5][0-9]:[0-5][0-9]|23:59:60)(?:\.[0-9]+)?(?:[Zz]|[+-][0-9]{2}(?::?[0-9]{2})?)?$"#,
+            "email": #"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$"#,
+            "uuid": #"^(?:urn:uuid:)?[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}$"#,
+            "ipv4": #"^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])$"#,
+            "uri": #"^[A-Za-z][A-Za-z0-9+.-]*:[^\s]*$"#,
+        ]
+        return sources.compactMapValues { try? NSRegularExpression(pattern: $0) }
+    }()
+
+    /// Tri-state format assertion, as `patternAssertionSatisfied`: `nil` (an
+    /// unknown format, an oversized value) is not asserted.
+    static func formatAssertionSatisfied(_ value: String, format: String) -> Bool? {
+        guard value.utf8.count <= maxFormatInputBytes, let expression = formatExpressions[format] else { return nil }
+        let range = NSRange(value.startIndex..<value.endIndex, in: value)
+        return expression.firstMatch(in: value, options: [], range: range) != nil
     }
 
     /// Tri-state pattern assertion: `true` = the value matches, `false` = the

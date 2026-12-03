@@ -594,6 +594,9 @@ public enum LaunchAgent: Sendable {
     /// word streams it and returns it as generated.
     /// `DARKBLOOM_TOOL_ARGUMENT_NULLS`: off by default; an on word makes the call
     /// parser read a schema's JSON `null` as null (`ToolArgumentNulls`).
+    /// `DARKBLOOM_TOOL_ARGUMENT_FORMATS`: off by default; an on word makes the
+    /// tool-call check assert a string argument's `format` (date-time, date,
+    /// time, email, uuid, ipv4, uri) as OpenRouter's validator does.
     /// `DARKBLOOM_GEMMA_TOOL_REASONING_HOLD`: off by default; an on word makes a
     /// Gemma 4 `auto` request with tools hold its thought until the first byte
     /// past it (`InklingToolReasoningHold.Mode.gemmaThoughtText`).
@@ -806,6 +809,7 @@ public enum LaunchAgent: Sendable {
         GemmaAutoCallRetry.environmentKey,
         GemmaAutoCallCheck.environmentKey,
         ToolArgumentNulls.environmentKey,
+        ToolConstraintValidation.formatsEnvironmentKey,
         GrammarOnlyToolParsing.environmentKey,
         GPTOSSForcedToolCalls.environmentKey,
         GPTOSSAutoToolGrammar.environmentKey,

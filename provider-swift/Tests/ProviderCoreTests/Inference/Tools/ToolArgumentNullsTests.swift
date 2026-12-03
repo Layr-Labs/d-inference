@@ -67,11 +67,39 @@ struct ToolArgumentNullsTests {
         return (arguments, valid)
     }
 
-    @Test func theSwitchIsOffUnlessSetOnAndForwarded() {
+    @Test func theSwitchIsOnForQwen36UnlessSetAndIsForwarded() {
         #expect(ToolArgumentNulls.environmentKey == "DARKBLOOM_TOOL_ARGUMENT_NULLS")
         #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(ToolArgumentNulls.environmentKey))
-        #expect(ToolArgumentNulls.enabled
-            == InklingAutoCallRetry.isEnabled(ProcessInfo.processInfo.environment[ToolArgumentNulls.environmentKey]))
+        #expect(ToolArgumentNulls.configured
+            == ToolArgumentNulls.setting(ProcessInfo.processInfo.environment[ToolArgumentNulls.environmentKey]))
+        #expect(ToolArgumentNulls.enabled == (ToolArgumentNulls.configured ?? false))
+        let qwen36: [String?] = [Self.modelID, "qwen3.6-35b-a3b-vl-mtp-mxfp8", "Qwen3.6-35B-A3B"]
+        let others: [String?] = ["qwen3.5-35b-a3b", "Qwen3.5-9B", "glm-5", "gpt-oss-120b", "gemma-4-26b-qat-4bit", nil]
+        for model in qwen36 { #expect(ToolArgumentNulls.isOn(forModel: model, configured: nil)) }
+        for model in others { #expect(!ToolArgumentNulls.isOn(forModel: model, configured: nil)) }
+        for model in qwen36 + others {
+            #expect(ToolArgumentNulls.isOn(forModel: model, configured: true))
+            #expect(!ToolArgumentNulls.isOn(forModel: model, configured: false))
+        }
+        #expect(ToolArgumentNulls.setting(nil) == nil)
+        #expect(ToolArgumentNulls.setting(" ") == nil)
+        for raw in ["1", " ON ", "true", "Yes"] { #expect(ToolArgumentNulls.setting(raw) == true) }
+        for raw in ["0", "off", "false", "no", "maybe"] { #expect(ToolArgumentNulls.setting(raw) == false) }
+    }
+
+    /// The serving path's handler (`ToolStreamPreparation.makeHandler`) with
+    /// the switch unset: a Qwen 3.6 call reads the null as null.
+    @Test func unsetTheServingHandlerReadsNullOnQwen36() throws {
+        guard ToolArgumentNulls.configured == nil else { return }
+        let data = try Self.body(Self.shapes[0].parameters, strict: false)
+        let request = try ProviderLoop.decodeOpenAIRequest(data, modelType: Self.modelType)
+        let declared = try JSONDecoder().decode(OpenAIChatCompletionRequest.self, from: data).tools
+        let prepared = try ToolChoicePromptPolicy.prepare(request, modelType: Self.modelType)
+            .withDeclaredTools(declared, modelType: Self.modelType)
+        let handler = try #require(try ToolStreamPreparation.makeHandler(
+            request: request, prepared: prepared, modelType: Self.modelType, streamToolCalls: false))
+        _ = handler.processChunk("<tool_call>\n<function=clear>\n<parameter=p>\nnull\n</parameter>\n</function>\n</tool_call>")
+        #expect(handler.finish().first?.function.arguments["p"] == .null)
     }
 
     @Test(arguments: shapes.map(\.label))

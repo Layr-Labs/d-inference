@@ -184,7 +184,8 @@ enum ToolStreamPreparation {
             format, strategy: strategy, modelContext: context)
         return BatchedToolStreamHandler(format: format,
             tools: ToolArgumentSchemas.parserSpecs(
-                isMiMo && prepared.mode == .none ? request.tools : prepared.argumentTools ?? prepared.tools),
+                isMiMo && prepared.mode == .none ? request.tools : prepared.argumentTools ?? prepared.tools,
+                nulls: ToolArgumentNulls.isOn(forModel: request.model)),
             strictGemma: modelType == "diffusion_gemma",
             streaming: streamToolCalls && exposesCallsWhileGenerated(request: request, prepared: prepared,
                 context: context, strategy: strategy, format: format, forced: streamForcedToolCalls,

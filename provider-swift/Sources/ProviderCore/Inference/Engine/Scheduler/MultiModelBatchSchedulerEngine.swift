@@ -1679,7 +1679,8 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
             gemmaThoughtText: InklingToolReasoningHold.writesGemmaThoughtText(modelType: modelType),
             harmonyCallRecovery: GPTOSSToolCallRecovery.make(modelType: modelType, format: toolHandler?.format,
                 prepared: prepared, loopExit: loopGuard == nil ? nil : exitThinking?.record,
-                enabled: GPTOSSToolCallRecovery.enabled)
+                enabled: GPTOSSToolCallRecovery.enabled),
+            nativeGlimmerChannels: MuseGlimmerModelPolicy.isModelType(modelType)
         )
     }
 
@@ -2068,7 +2069,8 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         inklingStreamsCalls: Bool = false,
         inklingStartsInAnswer: Bool = false,
         gemmaThoughtText: Bool = false,
-        harmonyCallRecovery: GPTOSSToolCallRecovery? = nil
+        harmonyCallRecovery: GPTOSSToolCallRecovery? = nil,
+        nativeGlimmerChannels: Bool = false
     ) async throws -> AsyncThrowingStream<MLXServerGenerationEvent, Error> {
         do {
             try checkFirstContentDeadline()
@@ -2104,7 +2106,8 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                 inklingStreamsCalls: inklingStreamsCalls,
                 inklingStartsInAnswer: inklingStartsInAnswer,
                 gemmaThoughtText: gemmaThoughtText,
-                harmonyCallRecovery: harmonyCallRecovery)
+                harmonyCallRecovery: harmonyCallRecovery,
+                nativeGlimmerChannels: nativeGlimmerChannels)
             try checkFirstContentDeadline()
             return stream
         } catch {
@@ -2150,7 +2153,8 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         inklingStartsInAnswer: Bool = false,
         gemmaThoughtText: Bool = false,
         gemmaHoldEnabled: Bool = InklingToolReasoningHold.gemmaEnabled,
-        harmonyCallRecovery: GPTOSSToolCallRecovery? = nil
+        harmonyCallRecovery: GPTOSSToolCallRecovery? = nil,
+        nativeGlimmerChannels: Bool = false
     ) throws -> AsyncThrowingStream<MLXServerGenerationEvent, Error> {
         // Read where the stream starts, inside the coordinator path's scope.
         let withheldReasoningHeartbeat = InklingWithheldReasoningHeartbeat.enabled
@@ -2207,7 +2211,8 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                     streamsGLMCalls: streamsGLMCalls,
                     nativeInklingChannels: nativeInklingChannels, inklingStreamsCalls: inklingStreamsCalls,
                     inklingStartsInAnswer: inklingStartsInAnswer,
-                    withheldReasoningHeartbeat: withheldReasoningHeartbeat)
+                    withheldReasoningHeartbeat: withheldReasoningHeartbeat,
+                    nativeGlimmerChannels: nativeGlimmerChannels)
                 // Withheld reasoning must not return as logprob entry tokens. A
                 // prompt that opens the thought (GLM with thinking on, which
                 // seeds the native channel with an open block) starts inside it.
@@ -2217,6 +2222,11 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                     withholdsReasoning: withholdReasoning, logprobs: engineV2Logprobs != nil,
                     inklingChannels: nativeInklingChannels,
                     startsInThought: nativeReasoningPrefix == ReasoningPromptProbe.thinkOpen)
+                // That filter reads think tags. Muse Glimmer's reasoning is a
+                // framed message it cannot tell from the answer, so a request
+                // that declines reasoning gets no logprob entries at all,
+                // never its withheld reasoning's.
+                let withholdsEveryLogprob = nativeGlimmerChannels && withholdReasoning
                 // Raw output passes this holdback before channel/tool parsing,
                 // so a matched answer stop and its tail are never parsed.
                 var answerStops = answerStopFilter
@@ -2334,7 +2344,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                     for held in reasoningHold.expire() { deliver(held) }
                     switch event {
                     case .logprobs(let entries):
-                        guard let engineV2Logprobs else { continue }
+                        guard let engineV2Logprobs, !withholdsEveryLogprob else { continue }
                         let requested = engineV2Logprobs.requested(entries)
                         let visible = reasoningLogprobs?.visible(requested) ?? requested
                         // Before the chunk these entries precede, as the frames
@@ -2751,7 +2761,8 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         withholdReasoning: Bool = false,
         gemmaThoughtText: Bool = false,
         gemmaHoldEnabled: Bool = InklingToolReasoningHold.gemmaEnabled,
-        harmonyCallRecovery: GPTOSSToolCallRecovery? = nil
+        harmonyCallRecovery: GPTOSSToolCallRecovery? = nil,
+        nativeGlimmerChannels: Bool = false
     ) throws -> AsyncThrowingStream<MLXServerGenerationEvent, Error> {
         try makeEventStream(upstream: upstream, cancelUpstream: cancelUpstream,
             toolHandler: toolHandler, prepared: prepared, releaseBox: releaseBox,
@@ -2763,7 +2774,8 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
             absorbStrayThinkClose: absorbStrayThinkClose,
             answerStopFilter: answerStopFilter, answerFormat: answerFormat, withholdReasoning: withholdReasoning,
             rewriteHarmonyFinalHeaders: rewriteHarmonyFinalHeaders, gemmaThoughtText: gemmaThoughtText,
-            gemmaHoldEnabled: gemmaHoldEnabled, harmonyCallRecovery: harmonyCallRecovery)
+            gemmaHoldEnabled: gemmaHoldEnabled, harmonyCallRecovery: harmonyCallRecovery,
+            nativeGlimmerChannels: nativeGlimmerChannels)
     }
     #endif
 

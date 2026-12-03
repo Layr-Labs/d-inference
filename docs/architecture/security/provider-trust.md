@@ -94,13 +94,14 @@ A release build serves the network only from Darkbloom's background service:
 the provider's launchd job, or a part that the service runs (the always-on
 member under its supervisor, a pair's member under the cluster service). The
 check reads facts from macOS, not from any service the starting program could
-answer. Any other start says so, asks launchd to start the service and exits
+answer, except the job's label, which is the `XPC_SERVICE_NAME` environment
+variable the launcher sets. Any other start says so, asks launchd to start the service and exits
 (`provider-swift/Sources/ProviderCore/Service/ServiceLaunchCheck.swift`,
-`Start.requireServiceLaunch`). The check is stronger on macOS 15.4 and later, where
+`Start.requireServiceLaunch`). The check relies on macOS 15.4 and later, where
 macOS reports each process's original parent. A build switch
-(`ServiceLaunchCheck.requiresOriginalParentInThisBuild`, off in current builds)
+(`ServiceLaunchCheck.requiresOriginalParentInThisBuild`, on in current builds)
 makes the check require that fact: before macOS 15.4, a network-serving start is
-then refused and says to update macOS. Debug builds do not enforce it.
+refused and says to update macOS. Debug builds do not enforce it.
 
 ### Where serving processes run from
 

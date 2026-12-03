@@ -97,14 +97,14 @@ struct Inkling2AnswerPrefillTests {
         #expect(LaunchAgent.passthroughEnvironment(from: [:])[key] == nil)
     }
 
-    /// The forced-call switch is off unless an on word, on its own key: its
-    /// call quality is not yet measured.
-    @Test func theForcedCallSwitchIsOffUnlessSetOn() {
+    /// The forced-call switch is on unless an off word, on its own key (on by
+    /// default since 0.10.20).
+    @Test func theForcedCallSwitchIsOnUnlessSetOff() {
         let key = Inkling2AnswerPrefill.forcedCallEnvironmentKey
-        #expect(Inkling2AnswerPrefill.forcedCallOverride(environment: [:]) == .off)
-        #expect(Inkling2AnswerPrefill.forcedCallOverride(environment: [Inkling2AnswerPrefill.environmentKey: "1"]) == .off)
-        for (raw, expected) in [("1", .on), (" ON ", .on), ("yes", .on), ("true", .on),
-                                ("0", .off), ("off", .off), ("2", .off), ("", .off)]
+        #expect(Inkling2AnswerPrefill.forcedCallOverride(environment: [:]) == .on)
+        #expect(Inkling2AnswerPrefill.forcedCallOverride(environment: [Inkling2AnswerPrefill.environmentKey: "1"]) == .on)
+        for (raw, expected) in [("1", .on), (" ON ", .on), ("yes", .on), ("true", .on), ("2", .on), ("", .on),
+                                ("0", .off), ("off", .off), (" No ", .off), ("false", .off)]
             as [(String, Inkling2AnswerPrefill.Override)] {
             #expect(Inkling2AnswerPrefill.forcedCallOverride(environment: [key: raw]) == expected, "\(raw)")
         }
@@ -263,14 +263,14 @@ struct Inkling2AnswerPrefillTests {
 
     // MARK: - Declined reasoning
 
-    @Test func theDeclinedReasoningSwitchIsOffUnlessSetOn() {
+    @Test func theDeclinedReasoningSwitchIsOnUnlessSetOff() {
         let key = Inkling2AnswerPrefill.declinedReasoningEnvironmentKey
         #expect(key == "DARKBLOOM_INKLING_DECLINED_REASONING_ANSWER_PREFILL")
         #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key))
         #expect(LaunchAgent.passthroughEnvironment(from: [key: "1"])[key] == "1")
-        #expect(!Inkling2AnswerPrefill.declinedReasoningIsOn(environment: [:]))
-        for (raw, expected) in [("1", true), (" ON ", true), ("yes", true), ("true", true),
-                                ("0", false), ("off", false), ("2", false), ("", false)] {
+        #expect(Inkling2AnswerPrefill.declinedReasoningIsOn(environment: [:]))
+        for (raw, expected) in [("1", true), (" ON ", true), ("yes", true), ("true", true), ("2", true), ("", true),
+                                ("0", false), ("off", false), (" No ", false), ("false", false)] {
             #expect(Inkling2AnswerPrefill.declinedReasoningIsOn(environment: [key: raw]) == expected, "\(raw)")
         }
     }

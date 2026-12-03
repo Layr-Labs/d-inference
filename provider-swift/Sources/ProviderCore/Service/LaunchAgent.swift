@@ -541,11 +541,11 @@ public enum LaunchAgent: Sendable {
     /// `DARKBLOOM_INKLING_THINKING_OFF_TOOLS_ANSWER_PREFILL`: the same for a
     /// request with `auto` tools in its prompt, on by default; an off word
     /// turns only that case off.
-    /// `DARKBLOOM_INKLING_THINKING_OFF_FORCED_CALL_PREFILL`: off unless an on
-    /// word; on, a thinking-off Inkling 2 request with a forced call calls at
-    /// once (its prompt ends with an empty thought).
-    /// `DARKBLOOM_INKLING_DECLINED_REASONING_ANSWER_PREFILL`: off unless an on
-    /// word; on, an Inkling 2 request that declined its reasoning
+    /// `DARKBLOOM_INKLING_THINKING_OFF_FORCED_CALL_PREFILL`: on by default since
+    /// 0.10.20 (an off word turns it off); on, a thinking-off Inkling 2 request
+    /// with a forced call calls at once (its prompt ends with an empty thought).
+    /// `DARKBLOOM_INKLING_DECLINED_REASONING_ANSWER_PREFILL`: on by default since
+    /// 0.10.20 (an off word turns it off); on, an Inkling 2 request that declined its reasoning
     /// (`reasoning.exclude` true or `include_reasoning` false) is served as
     /// thinking off, so it answers at once.
     /// `DARKBLOOM_INKLING_THOUGHT_BUDGET`: off unless set; a positive number of

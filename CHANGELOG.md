@@ -8,9 +8,92 @@ or console deployment, feature activation, model promotion or hardware
 qualification. Sections marked historical retain the original candidate's
 qualification, opt-in and deployment limits rather than claiming activation.
 
-## v0.10.20 — candidate (unpublished)
+## v0.10.21 — candidate (unpublished)
 
-Prepared on 2026-12-02; tagging and publication are separate steps.
+Prepared on 2026-12-03; tagging and publication are separate steps.
+
+### Upgrade and rollout notes
+
+- On by default: a JSON `response_format` request that carries images or video takes the JSON grammar on Gemma 4 and
+  the Qwen-family JSON-answer models, as a text request does. Smoke-tested on Gemma 4 26B and Qwen 3.5 9B (valid JSON only;
+  not the MoE Qwens); such a request does not draft ahead. `DARKBLOOM_JSON_ANSWERS_MEDIA=0` serves it as in 0.10.20.
+- On by default for Qwen JSON answers: a thought with thinking on leaves room for the answer, and with `max_tokens`
+  65 or less ends at its first token (`DARKBLOOM_QWEN_JSON_ANSWER_RESERVE=0` restores 0.10.20), and a request that names a tool choice but no tools
+  follows the grammar (`DARKBLOOM_QWEN_JSON_TOOL_FREE_CHOICES=0`), and whitespace outside strings runs at most 64 bytes
+  (`DARKBLOOM_QWEN_JSON_WHITESPACE_CAP=0`). Smoke-tested on Qwen 3.6 35B and Qwen 3.8 27B (valid JSON, and decode
+  speed for the cap; not answer quality; not Qwen 3.5 35B or Qwen 3.5 9B); the cap's smoke did not show it stopping a
+  runaway answer. Qwen JSON answers on images use the same defaults (cap and reserve on); the image row passed.
+- On by default: Bonsai 2 9B JSON answers take the JSON grammar on a single Mac with thinking off; requests sharing
+  such an answer's decode step don't draft ahead (`DARKBLOOM_BONSAI9B_JSON_ANSWERS=0` restores 0.10.20). Smoke-tested
+  on the 9B as served on a third pre-stated run, with drafting inactive by configuration (valid JSON and decode speed; not answer quality).
+- New and off by default: `DARKBLOOM_INKLING_TOOL_REASONING_HOLD` (Inkling 2 Mini) and
+  `DARKBLOOM_GEMMA_TOOL_REASONING_HOLD` (Gemma 4) hold a coordinator tool request's thought until its first call or
+  answer.
+- Required order unchanged from 0.10.20: the coordinator 0.10.21 providers connect to reads sealed terminal fields;
+  never roll a coordinator back below that.
+- `libs/mlx`, `libs/mlx-swift` and `libs/mlx-swift-lm` are unchanged from 0.10.20. 6 changelog fragments are
+  rendered below.
+- Pairs: both Macs of a pair must run the same version; a pair on 0.10.20 updates itself. `darkbloom update
+  --rollback` puts back 0.10.20.
+
+### Bonsai 2 9B JSON answers follow the requested format
+
+- A Bonsai 2 9B request with a JSON `response_format` was guided by the prompt
+  only, and on OpenRouter about one answer in ten missed its format on
+  2026-12-02. These answers are now held to the JSON grammar, as the Bonsai 2
+  27B's already are, on a single Mac and when thinking is off (the default).
+  While such an answer is decoding, the requests that share its decode step do
+  not use speculative decoding.
+  `DARKBLOOM_BONSAI9B_JSON_ANSWERS=0` restores prompt-only answers.
+
+### Gemma 4 tool requests that think can hold their thought until their first call (opt-in)
+
+- With `DARKBLOOM_GEMMA_TOOL_REASONING_HOLD=1` (or `on`, `true`, `yes`), a Gemma 4 `tool_choice` `auto` request that declares tools holds its thought until the first byte past it, then sends the thought in one piece, just before the call or answer. Without it, the thought starts the response, so a call after it that breaks the tool's declared schema is returned as generated. Held, such a call is refused with nothing sent, and Darkbloom retries the request on another Mac. The thought still goes out 4 seconds before the request's first-content deadline, or 8 seconds after the stream starts, whichever is sooner, and streams on as before. A response that opens no thought is not held. Only requests from the coordinator hold; requests with logprobs or with a forced or no tool choice are unchanged.
+- Off by default: a held thought delays the response's first byte until the thought ends.
+
+### Inkling 2 Mini tool requests can hold a shown thought until their first call (opt-in)
+
+- New, off by default: with `DARKBLOOM_INKLING_TOOL_REASONING_HOLD=1` (or `true`, `yes`, `on`), an Inkling 2 Mini `tool_choice` `auto` request that declares tools and shows its reasoning holds its thought until its first call or answer byte, as a withheld thought's empty delta is held. The thought then leaves in one piece, just before the call or answer. So a call that breaks the request's declaration (a function it did not declare, or arguments its schema refuses) is refused with nothing sent, and Darkbloom can retry the request on another Mac. The thought still goes out 4 seconds before the request's first-content deadline, or 8 seconds after the stream starts, whichever is sooner. Only requests from the coordinator hold; requests with logprobs, with reasoning withheld, with a forced or no tool choice, and other models are unchanged.
+- It is off by default because, measured on a bench Mac, it delayed the first visible chunk of those requests by about 3 seconds at the median and 8 seconds at the 95th percentile and found no breaking call to refuse. Unset, the thought streams at once, as in 0.10.20.
+
+### JSON answers to requests with images or video follow the requested format
+
+- A request with a JSON `response_format` (`json_object` or `json_schema`) that also carries images or video was
+  served without the JSON grammar on every model, so its answer could be prose, a fenced block or JSON that breaks
+  its schema. It now takes the same grammar as a text request: on Gemma 4 and on the Qwen 3.5 / 3.6 / 3.8 models
+  (and the other Qwen-family JSON-answer models), the answer is one JSON value of the requested format, with the
+  same end checks. GLM-5.3-Flash keeps its own media handling.
+- `DARKBLOOM_JSON_ANSWERS_MEDIA=0` (or `off`, `false`, `no`) serves such answers as before. The launchd job forwards it.
+
+### Qwen JSON answers keep room for the answer after thinking
+
+- A Qwen 3.5, 3.6 or 3.8 request with a JSON `response_format` and thinking on
+  could spend all of `max_tokens` thinking and end as `length` with no JSON at
+  all. Such a thought now ends once only half the output, 64 to 256 tokens, is
+  left, and the model writes its JSON answer in that room, as GPT-OSS already
+  does. Requests with thinking off are unchanged.
+  `DARKBLOOM_QWEN_JSON_ANSWER_RESERVE=0` lets the thought use the whole budget
+  again.
+
+### Qwen JSON answers no longer fill their budget with blank lines
+
+- A Qwen 3.5, 3.6 or 3.8 answer to a JSON `response_format` request could keep
+  writing newlines or spaces when the model reached for something the JSON
+  grammar refuses, such as a code fence before or after the value, until it hit
+  `max_tokens`. The answer then ended as `length` with no value, or with a value
+  cut short, and OpenRouter counted it as a structured-output error. Whitespace
+  outside strings now runs at most 64 bytes, as on Gemma 4, and a finished
+  object, array or string is followed by the end of the answer only.
+  `DARKBLOOM_QWEN_JSON_WHITESPACE_CAP=0` restores unbounded whitespace.
+- A Qwen JSON request that declares no tools but names `tool_choice` `auto` or
+  `none`, or names `tool_choice` `none` (whose tools are dropped from the
+  prompt), is now held to the JSON grammar like a request without a
+  `tool_choice`. Before, it was guided by the prompt only.
+  `DARKBLOOM_QWEN_JSON_TOOL_FREE_CHOICES=0` keeps such requests prompt-only.
+
+## v0.10.20
+
+Published 2026-12-03 ([release](https://github.com/Layr-Labs/d-inference/releases/tag/v0.10.20)).
 
 ### Upgrade and rollout notes
 

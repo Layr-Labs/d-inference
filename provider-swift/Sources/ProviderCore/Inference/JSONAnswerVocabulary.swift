@@ -24,6 +24,9 @@ final class JSONAnswerVocabulary: ByteOrderedPieceVocabulary, Sendable {
     /// or complete a content marker.
     let stringSensitive: [Int]
     let byteOrderedTokenIDs: [Int32]
+    /// The distinct lengths of the JSON whitespace runs usable pieces start
+    /// with, ascending, 0 included (`JSONAnswerBoundary.maskEquivalent`).
+    let leadingWhitespaceRuns: [Int]
 
     private struct Key: Hashable {
         let family: String
@@ -95,5 +98,7 @@ final class JSONAnswerVocabulary: ByteOrderedPieceVocabulary, Sendable {
             pieces[id].contains { $0 < 0x20 || $0 == 34 || $0 == 92 || contentFinals.contains($0) }
         }
         byteOrderedTokenIDs = usable.sorted { pieces[$0].lexicographicallyPrecedes(pieces[$1]) }.map { Int32($0) }
+        leadingWhitespaceRuns = Set([0] + usable.map { pieces[$0].prefix(while: FlintJSONState.whitespace).count })
+            .sorted()
     }
 }

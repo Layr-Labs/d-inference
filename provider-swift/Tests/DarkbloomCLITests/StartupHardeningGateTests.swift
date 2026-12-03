@@ -76,7 +76,7 @@ import Testing
         }
         let on = StartupHardeningGate.doctorCheck(outcome(0x0303))
         #expect(on.status == .pass)
-        #expect(on.detail.contains("platform restrictions on (kernel level V2)"))
+        #expect(on.detail.contains("platform restrictions on (kernel level V2,"))
         #expect(on.detail.contains("SIP"))
         let off = StartupHardeningGate.doctorCheck(outcome(0x0103))
         #expect(off.status == .pass)

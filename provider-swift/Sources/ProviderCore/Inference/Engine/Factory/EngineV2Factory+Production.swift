@@ -259,7 +259,8 @@ extension EngineV2Factory {
         kvBudget: GlobalKVCacheBudget? = nil,
         constructionPurpose: ConstructionPurpose = .serving,
         checkpointPartition: EngineV2BenchmarkCheckpointPartition = .production,
-        engineShutdownTimeout: TimeInterval? = nil
+        engineShutdownTimeout: TimeInterval? = nil,
+        layerSubmissionStride: Int? = nil
     ) throws -> ProductionBuild {
         if glm5NextTarget(model: model) != nil {
             guard let kvBudget,
@@ -368,6 +369,7 @@ extension EngineV2Factory {
         }
         var loopConfig = CBv2EngineLoopConfig(useLegacyRequestTimeout: Self.legacyRequestTimeoutEnabled())
         if let engineShutdownTimeout { loopConfig.shutdownTimeout = engineShutdownTimeout }
+        GemmaLayerSubmission.apply(layerSubmissionStride, to: &loopConfig)
         let engine = EngineV2(
             model: steppable,
             layerKinds: preparedBackend.layerKinds,

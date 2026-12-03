@@ -164,7 +164,10 @@ extension ToolArgumentSchemas {
     }
 
     /// `value` as the SDK's argument reader takes a schema value, with `null`
-    /// as `NSNull`; every other value as `toolSpec()` writes it.
+    /// as `NSNull`; every other value as `toolSpec()` writes it. This is the
+    /// SDK's own conversion (`JSONValue.sendableValue`, internal to
+    /// MLXLMCommon); `toolSpec()`'s private copy differs only at `null`.
+    /// Remove it, and the switch, once the SDK's `toolSpec()` writes `NSNull`.
     static func readerValue(_ value: MLXLMCommon.JSONValue) -> any Sendable {
         switch value {
         case .null: NSNull()

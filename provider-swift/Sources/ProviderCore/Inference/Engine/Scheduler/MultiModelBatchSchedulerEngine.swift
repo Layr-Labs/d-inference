@@ -2189,7 +2189,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                 var failedTerminal: MultiModelBatchSchedulerEngineError?
                 var router = NativeToolStreamRouter(handler: toolHandler,
                     requiresToolCall: prepared.requiresToolCall, nativePrefix: nativeReasoningPrefix,
-                    tools: prepared.tools?.map { $0.toolSpec() },
+                    tools: ToolArgumentSchemas.parserSpecs(prepared.tools),
                     preserveInnerReasoningSpans: preserveInnerReasoningSpans,
                     promotesTrailingReasoningCalls: promotesTrailingReasoningCalls,
                     nativeGemmaChannels: nativeGemmaChannels,

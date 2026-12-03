@@ -1,3 +1,5 @@
+// Copyright © 2026 Eigen Labs.
+
 import Foundation
 import MLXLMCommon
 import MLXLMServer
@@ -92,6 +94,20 @@ struct ToolArgumentNullsTests {
         #expect(served.arguments["p"] == .string("null"), "\(label)")
     }
 
+    /// An OpenAI `strict` nullable enum (`type: [string, null]` with `null` among
+    /// its values): null reads as null with the switch, and stays the text
+    /// "null" without it.
+    @Test func aNullableEnumReadsNullWithTheSwitch() throws {
+        let parameters: [String: Any] = ["type": "object", "required": ["p"],
+            "properties": ["p": ["type": ["string", "null"], "enum": ["a", "b", NSNull()]]]]
+        for strict in [false, true] {
+            let on = try Self.serve(parameters, strict: strict, nulls: true)
+            #expect(on.arguments["p"] == .null, "strict \(strict)")
+            #expect(on.valid, "strict \(strict)")
+        }
+        #expect(try Self.serve(parameters, strict: false, nulls: false).arguments["p"] == .string("null"))
+    }
+
     /// Every other value is written as `toolSpec()` writes it.
     @Test func onlyNullChangesInTheParserDeclarations() throws {
         let tool = try JSONDecoder().decode(OpenAITool.self, from: Data(#"""
@@ -100,6 +116,8 @@ struct ToolArgumentNullsTests {
             "c":{"type":"boolean"}},"required":["a"]}}}
             """#.utf8))
         let off = try #require(ToolArgumentSchemas.parserSpecs([tool], nulls: false)?.first)
+        // Off is exactly today's declaration.
+        #expect(MLXLMCommon.JSONValue.from(off) == MLXLMCommon.JSONValue.from(tool.toolSpec()))
         let on = try #require(ToolArgumentSchemas.parserSpecs([tool], nulls: true)?.first)
         let function = try #require(on["function"] as? [String: any Sendable])
         let parameters = try #require(function["parameters"] as? [String: any Sendable])

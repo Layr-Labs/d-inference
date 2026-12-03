@@ -50,13 +50,16 @@ DEBUG_TASK_ENTITLEMENTS = ("get-task-allow", "com.apple.security.get-task-allow"
 # disable-library-validation, disable-executable-page-protection, debugger and
 # any later one) all share this prefix. No shipped executable may carry one.
 RUNTIME_EXCEPTION_PREFIX = "com.apple.security.cs."
-# Apple's platform restrictions (Enhanced Security). With both keys, the kernel
-# runs the executable under its enhanced Mach IPC policy, version 2: while SIP
-# is on, no one may give it an exception handler that is sent its task port.
-# Every shipped executable must carry them (scripts/check-platform-restrictions.sh
-# checks the running result).
+# Apple's platform restrictions (Enhanced Security), in the form Xcode writes
+# for macOS 26.4 and later: with these keys the kernel runs the executable under
+# its enhanced Mach IPC policy, version 2. While SIP is on, no one may give it an
+# exception handler that is sent its task port. (The older integer
+# `platform-restrictions` key alone gets version 1 on macOS 27.) Every shipped
+# executable must carry them (scripts/check-platform-restrictions.sh checks the
+# running result).
 HARDENED_PROCESS_ENTITLEMENT = "com.apple.security.hardened-process"
-PLATFORM_RESTRICTIONS_ENTITLEMENT = "com.apple.security.hardened-process.platform-restrictions"
+ENHANCED_SECURITY_VERSION_ENTITLEMENT = "com.apple.security.hardened-process.enhanced-security-version-string"
+PLATFORM_RESTRICTIONS_ENTITLEMENT = "com.apple.security.hardened-process.platform-restrictions-string"
 PLATFORM_RESTRICTIONS_VERSION = 2
 # The hardened runtime's CodeDirectory flag (CS_RUNTIME).
 HARDENED_RUNTIME_FLAG = 0x10000
@@ -322,11 +325,13 @@ def debug_task_allowed(entitlements):
 
 def platform_restricted(entitlements):
     """True when the entitlements opt in to Apple's platform restrictions at
-    version 2 or later: the hardened-process key true, and the level an integer
-    (a plist bool is not one)."""
+    version 2 or later: the hardened-process key true, an Enhanced Security
+    version string, and the restrictions level a string of a whole number."""
+    version = entitlements.get(ENHANCED_SECURITY_VERSION_ENTITLEMENT)
     level = entitlements.get(PLATFORM_RESTRICTIONS_ENTITLEMENT)
     return (entitlements.get(HARDENED_PROCESS_ENTITLEMENT) is True
-            and type(level) is int and level >= PLATFORM_RESTRICTIONS_VERSION)
+            and isinstance(version, str) and version != ""
+            and isinstance(level, str) and level.isdigit() and int(level) >= PLATFORM_RESTRICTIONS_VERSION)
 
 
 def runtime_exceptions(entitlements):

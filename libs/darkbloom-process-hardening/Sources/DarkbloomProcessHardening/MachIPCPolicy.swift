@@ -2,9 +2,12 @@ import Darwin
 
 /// The Mach IPC policy the kernel gave this task when it started
 /// (`TASK_IPC_SPACE_POLICY_INFO`). A signature that carries
-/// `com.apple.security.hardened-process` and
-/// `com.apple.security.hardened-process.platform-restrictions` at 2 puts the
-/// task under the enhanced policy, version 2 (Apple's platform restrictions).
+/// `com.apple.security.hardened-process`,
+/// `com.apple.security.hardened-process.enhanced-security-version-string` and
+/// `com.apple.security.hardened-process.platform-restrictions-string` "2" puts
+/// the task under the enhanced policy, version 2 (Apple's platform
+/// restrictions). The older integer `platform-restrictions` key alone gets
+/// version 1 on macOS 27.
 /// While SIP is on, that policy refuses any exception handler for the task that
 /// would be sent its task control port, including one a launcher gives it at
 /// spawn, and makes misuse of Mach messages fatal. The policy is fixed when the

@@ -31,7 +31,8 @@ PROD_NAMES, DEV_NAMES, STAGING_NAMES = (release_identity.identity(v) for v in (P
 MACHO_ARM64 = bytes.fromhex("cffaedfe0c000001") + b"\0" * 24
 # Apple's platform restrictions, which every shipped executable must carry.
 PLATFORM_RESTRICTIONS = {"com.apple.security.hardened-process": True,
-                         "com.apple.security.hardened-process.platform-restrictions": 2}
+                         "com.apple.security.hardened-process.enhanced-security-version-string": "2",
+                         "com.apple.security.hardened-process.platform-restrictions-string": "2"}
 RUNTIME_EXCEPTIONS = tuple("com.apple.security.cs." + name for name in (
     "allow-dyld-environment-variables", "disable-library-validation", "allow-unsigned-executable-memory",
     "allow-jit", "disable-executable-page-protection", "debugger", "some-later-exception"))
@@ -613,20 +614,27 @@ class SigningValidationTests(unittest.TestCase):
 
     def test_signed_cli_entitlements_require_group_push_and_no_debug_task(self):
         restrictions = ["no-hardened-process", "hardened-process-string", "no-platform-restrictions",
-                        "platform-restrictions-1", "platform-restrictions-bool", "platform-restrictions-string"]
+                        "platform-restrictions-1", "platform-restrictions-integer", "platform-restrictions-text",
+                        "no-version", "version-integer", "integer-key-only"]
         for scenario in ["valid", "missing-group", "wrong-aps", "debug", "legacy-debug", "malformed-debug",
                          *RUNTIME_EXCEPTIONS, *restrictions]:
             with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as temporary:
                 value = {"keychain-access-groups": [VALIDATION.TEAM + "." + VALIDATION.APP_ID],
                          "com.apple.developer.aps-environment": "production", **PLATFORM_RESTRICTIONS}
-                level = "com.apple.security.hardened-process.platform-restrictions"
+                level = "com.apple.security.hardened-process.platform-restrictions-string"
+                version = "com.apple.security.hardened-process.enhanced-security-version-string"
                 if scenario == "no-hardened-process": value.pop("com.apple.security.hardened-process")
                 if scenario == "hardened-process-string": value["com.apple.security.hardened-process"] = "true"
                 if scenario == "no-platform-restrictions": value.pop(level)
-                if scenario == "platform-restrictions-1": value[level] = 1
-                # A plist bool is not a level, though Python counts True as 1.
-                if scenario == "platform-restrictions-bool": value[level] = True
-                if scenario == "platform-restrictions-string": value[level] = "2"
+                if scenario == "platform-restrictions-1": value[level] = "1"
+                if scenario == "platform-restrictions-integer": value[level] = 2
+                if scenario == "platform-restrictions-text": value[level] = "two"
+                if scenario == "no-version": value.pop(version)
+                if scenario == "version-integer": value[version] = 2
+                # The older integer key alone gets only version 1 of the policy on macOS 27.
+                if scenario == "integer-key-only":
+                    value.pop(level)
+                    value["com.apple.security.hardened-process.platform-restrictions"] = 2
                 if scenario == "missing-group": value.pop("keychain-access-groups")
                 if scenario == "wrong-aps": value["com.apple.developer.aps-environment"] = "development"
                 if scenario == "debug": value["com.apple.security.get-task-allow"] = True

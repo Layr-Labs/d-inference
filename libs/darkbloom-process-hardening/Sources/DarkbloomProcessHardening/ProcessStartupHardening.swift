@@ -30,7 +30,7 @@ public enum ProcessStartupHardening {
         public var isClean: Bool { removalAccepted && remaining?.isEmpty == true }
 
         /// The kernel runs this process under Apple's platform restrictions
-        /// (`com.apple.security.hardened-process.platform-restrictions` at 2).
+        /// (`com.apple.security.hardened-process.platform-restrictions-string` "2").
         public var isPlatformRestricted: Bool { MachIPCPolicy.isPlatformRestricted(ipcPolicy) }
     }
 

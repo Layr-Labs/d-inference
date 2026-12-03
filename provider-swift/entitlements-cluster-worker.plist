@@ -6,16 +6,24 @@
     <true/>
     <key>com.apple.security.network.server</key>
     <true/>
-    <!-- Apple's platform restrictions (Enhanced Security): the kernel runs this
+    <!-- Apple's platform restrictions (Enhanced Security, the form Xcode writes
+         for macOS 26.4 and later): the kernel runs this
          executable under its enhanced Mach IPC policy, version 2. While SIP is
          on, no one may give it an exception handler that is sent its task
          port, at spawn or later, and misuse of Mach messages is fatal.
          scripts/provider-signing-validation.py refuses a shipped executable
-         without both keys; scripts/check-platform-restrictions.sh checks the
+         without them; scripts/check-platform-restrictions.sh checks the
          kernel applied them. -->
     <key>com.apple.security.hardened-process</key>
     <true/>
-    <key>com.apple.security.hardened-process.platform-restrictions</key>
-    <integer>2</integer>
+    <key>com.apple.security.hardened-process.enhanced-security-version-string</key>
+    <string>2</string>
+    <key>com.apple.security.hardened-process.platform-restrictions-string</key>
+    <string>2</string>
+    <!-- Enhanced Security version 2 also turns on guard objects (freed memory
+         replaced by guard regions), which Apple says can cost memory and speed.
+         They are a separate memory-safety measure; off until measured. -->
+    <key>com.apple.security.hardened-process.no-guard-objects</key>
+    <true/>
 </dict>
 </plist>

@@ -1177,7 +1177,8 @@ threats:
         status: implemented
       - description: >
           Every shipped executable opts in to Apple's platform restrictions
-          (com.apple.security.hardened-process, platform-restrictions 2). While
+          (com.apple.security.hardened-process, enhanced-security-version-string
+          and platform-restrictions-string "2"). While
           SIP is enabled, the kernel refuses any exception handler for the
           process that would be sent its task port, including one set at spawn,
           and makes misuse of Mach messages fatal. The release checks that the

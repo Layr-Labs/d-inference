@@ -3678,7 +3678,8 @@ Gemma 4's step drafter takes the same coupled proposals through the SDK's
 `CBv2MTPCoupledStepDrafter` when `DARKBLOOM_GEMMA4_MTP_COUPLED=1` (off by
 default; `Gemma4MTPCoupledPolicy` in
 `provider-swift/Sources/ProviderCore/Inference/MTP/Gemma4MTPCoupledPolicy.swift`).
-`DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS=1` (off by default until measured) runs
+`DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS` (on by default on an M5 Ultra since 0.10.21, off on other chips;
+`0` restores the padded block) runs
 each row's draft block over its own context in a DSpark round of several rows,
 instead of padding every row's context to the longest
 (`Inkling2DSparkDrafter.rowBlocksEnabled`); drafts can differ across bf16

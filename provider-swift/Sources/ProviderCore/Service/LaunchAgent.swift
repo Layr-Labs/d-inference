@@ -780,7 +780,7 @@ public enum LaunchAgent: Sendable {
         "DARKBLOOM_CBV2_FINISHING_PROMPT_LANE",
         // SDK-read (`Inkling2DSparkDrafter.rowBlocksFromEnvironment`, once per
         // process): `1` runs each row's DSpark block over its own context in a
-        // multi-row round; off unless set.
+        // multi-row round; on by default on an M5 Ultra, `0` turns it off.
         "DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS",
         // SDK-read (`EngineLoopV2.nativeSegmentReleaseEnvironmentKey`): idle seconds
         // before an issued GLM pool returns its free segments; `0` is the rollback.

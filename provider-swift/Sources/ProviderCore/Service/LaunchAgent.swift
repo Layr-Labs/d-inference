@@ -569,6 +569,9 @@ public enum LaunchAgent: Sendable {
     /// `DARKBLOOM_GEMMA_AUTO_CALL_CHECK`: a Gemma 4 `auto` call is checked the
     /// same way, and leaves whole, by default (`GemmaAutoCallCheck`); an off
     /// word streams it and returns it as generated.
+    /// `DARKBLOOM_GEMMA_TOOL_REASONING_HOLD`: off by default; an on word makes a
+    /// Gemma 4 `auto` request with tools hold its thought until the first byte
+    /// past it (`InklingToolReasoningHold.Mode.gemmaThoughtText`).
     /// `DARKBLOOM_GPTOSS_FORCED_TOOLS`: GPT-OSS forced tool calls are on by
     /// default; an off word (`off`, `false`, `0`, `none`, `no`, `disabled`)
     /// refuses them and stops advertising them.
@@ -762,6 +765,7 @@ public enum LaunchAgent: Sendable {
         InklingToolHeartbeatHold.environmentKey,
         InklingAutoCallCheck.environmentKey,
         InklingToolReasoningHold.environmentKey,
+        InklingToolReasoningHold.gemmaEnvironmentKey,
         InklingAutoCallRetry.environmentKey,
         GemmaAutoCallCheck.environmentKey,
         GrammarOnlyToolParsing.environmentKey,

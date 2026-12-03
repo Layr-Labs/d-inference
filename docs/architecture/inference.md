@@ -4853,7 +4853,13 @@ is on (the default): its `auto` calls are checked like `strict` ones until
 the response starts (`GemmaAutoCallCheck`, as `InklingAutoCallCheck` does for
 Inkling 2), so they leave whole when generation ends, and one whose arguments
 the declared schema refuses is refused (422 `tool_noncompliance`) while
-nothing has left, for the coordinator to retry on another Mac. A forced
+nothing has left, for the coordinator to retry on another Mac. Gemma 4's
+thought reaches the engine's stream as answer text (the SDK's `gemma4`
+reasoning parser splits it downstream), so on its own it would start the
+response. With `DARKBLOOM_GEMMA_TOOL_REASONING_HOLD=1` (off by default), on
+the coordinator path it is held until the first byte past it
+(`InklingToolReasoningHold`, `Mode.gemmaThoughtText`), bounded as Inkling 2's
+held thought. A forced
 (`required` or named) call gets streaming options too when the
 client itself streams (`Prepared.clientStreams`: the request's `stream`, on
 the coordinator path the body's own), on three families:

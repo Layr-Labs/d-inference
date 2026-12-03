@@ -1671,6 +1671,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
             inklingStreamsCalls: Inkling2PromptContract.applies(modelType: modelType)
                 && ToolStreamPreparation.streamsInklingCalls(request: request, prepared: prepared),
             inklingStartsInAnswer: startsInAnswer,
+            gemmaThoughtText: InklingToolReasoningHold.writesGemmaThoughtText(modelType: modelType),
             harmonyCallRecovery: GPTOSSToolCallRecovery.make(modelType: modelType, format: toolHandler?.format,
                 prepared: prepared, loopExit: loopGuard == nil ? nil : exitThinking?.record,
                 enabled: GPTOSSToolCallRecovery.enabled)
@@ -2061,6 +2062,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         nativeInklingChannels: Bool = false,
         inklingStreamsCalls: Bool = false,
         inklingStartsInAnswer: Bool = false,
+        gemmaThoughtText: Bool = false,
         harmonyCallRecovery: GPTOSSToolCallRecovery? = nil
     ) async throws -> AsyncThrowingStream<MLXServerGenerationEvent, Error> {
         do {
@@ -2096,6 +2098,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                 nativeInklingChannels: nativeInklingChannels,
                 inklingStreamsCalls: inklingStreamsCalls,
                 inklingStartsInAnswer: inklingStartsInAnswer,
+                gemmaThoughtText: gemmaThoughtText,
                 harmonyCallRecovery: harmonyCallRecovery)
             try checkFirstContentDeadline()
             return stream
@@ -2140,6 +2143,8 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         nativeInklingChannels: Bool = false,
         inklingStreamsCalls: Bool = false,
         inklingStartsInAnswer: Bool = false,
+        gemmaThoughtText: Bool = false,
+        gemmaHoldEnabled: Bool = InklingToolReasoningHold.gemmaEnabled,
         harmonyCallRecovery: GPTOSSToolCallRecovery? = nil
     ) throws -> AsyncThrowingStream<MLXServerGenerationEvent, Error> {
         // Read where the stream starts, inside the coordinator path's scope.
@@ -2156,6 +2161,13 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
             servesCoordinator: withheldReasoningHeartbeat || InklingToolReasoningHold.labLocal,
             withholdsReasoning: withholdReasoning,
             logprobs: engineV2Logprobs != nil)
+        // A Gemma 4 `auto` tool request's thought, which reaches this stream
+        // as answer text, waits for the first byte past it the same way
+        // (`InklingToolReasoningHold.Mode.gemmaThoughtText`).
+        let holdsGemmaThought = InklingToolReasoningHold.appliesToGemma(
+            prepared: prepared, gemmaThoughtText: gemmaThoughtText,
+            servesCoordinator: withheldReasoningHeartbeat || InklingToolReasoningHold.labLocal,
+            logprobs: engineV2Logprobs != nil, enabled: gemmaHoldEnabled)
         let reasoningHoldDeadline = firstContentDeadline
         // One forwarding implementation preserves all parser/event bytes. The
         // native path changes only task ownership and cancellation handoff.
@@ -2213,8 +2225,9 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                 var callRecovery = harmonyCallRecovery
                 // Held visible thought (`InklingToolReasoningHold`): it is not
                 // sent, so it does not start the response for the call check.
-                var reasoningHold = InklingToolReasoningHold.Gate(releaseAt: holdsReasoning
-                    ? InklingToolReasoningHold.releaseAt(start: .now, deadline: reasoningHoldDeadline) : nil)
+                var reasoningHold = InklingToolReasoningHold.Gate(releaseAt: holdsReasoning || holdsGemmaThought
+                    ? InklingToolReasoningHold.releaseAt(start: .now, deadline: reasoningHoldDeadline) : nil,
+                    mode: holdsGemmaThought ? .gemmaThoughtText : .inklingReasoning)
                 /// A GLM JSON answer leaves only after it validates; its
                 /// reasoning and every other event stream unchanged.
                 func deliver(_ routed: MLXServerGenerationEvent) {
@@ -2237,6 +2250,14 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                 /// event that is not reasoning; held, it is generated output not
                 /// framed yet, as a withheld thought is.
                 func send(_ routed: MLXServerGenerationEvent) {
+                    // Gemma 4's thought is answer text here: the gate passes
+                    // what is past the thought, after the thought in one piece.
+                    if reasoningHold.takesText, case .content(let text) = routed {
+                        let leaving = reasoningHold.pass(text: text)
+                        if leaving.isEmpty, !text.isEmpty { usageSignal.recordWithheldOutput() }
+                        for event in leaving { deliver(event) }
+                        return
+                    }
                     if reasoningHold.holds(routed) {
                         usageSignal.recordWithheldOutput()
                         return
@@ -2723,6 +2744,8 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         nativeMiMoChannels: Bool = false,
         nativeMiMoThinkingEnabled: Bool = true,
         withholdReasoning: Bool = false,
+        gemmaThoughtText: Bool = false,
+        gemmaHoldEnabled: Bool = InklingToolReasoningHold.gemmaEnabled,
         harmonyCallRecovery: GPTOSSToolCallRecovery? = nil
     ) throws -> AsyncThrowingStream<MLXServerGenerationEvent, Error> {
         try makeEventStream(upstream: upstream, cancelUpstream: cancelUpstream,
@@ -2734,7 +2757,8 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
             nativeMiMoChannels: nativeMiMoChannels, nativeMiMoThinkingEnabled: nativeMiMoThinkingEnabled,
             absorbStrayThinkClose: absorbStrayThinkClose,
             answerStopFilter: answerStopFilter, answerFormat: answerFormat, withholdReasoning: withholdReasoning,
-            rewriteHarmonyFinalHeaders: rewriteHarmonyFinalHeaders, harmonyCallRecovery: harmonyCallRecovery)
+            rewriteHarmonyFinalHeaders: rewriteHarmonyFinalHeaders, gemmaThoughtText: gemmaThoughtText,
+            gemmaHoldEnabled: gemmaHoldEnabled, harmonyCallRecovery: harmonyCallRecovery)
     }
     #endif
 

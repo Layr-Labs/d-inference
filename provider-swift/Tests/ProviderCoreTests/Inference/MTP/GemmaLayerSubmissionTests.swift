@@ -12,7 +12,7 @@ struct GemmaLayerSubmissionTests {
     static let key = GemmaLayerSubmission.environmentKey
     static let sdkKey = GemmaLayerSubmission.sdkEnvironmentKey
 
-    static func stride(_ model: String = gemma, chip: String = ultra, _ environment: [String: String],
+    static func stride(_ environment: [String: String], model: String = gemma, chip: String = ultra,
                        onByDefault: Bool = false) -> Int? {
         GemmaLayerSubmission.decide(modelID: model, chipName: chip, environment: environment,
                                     onByDefault: onByDefault).stride
@@ -45,14 +45,14 @@ struct GemmaLayerSubmissionTests {
 
     @Test func onlyAnM5Ultra() {
         for chip in ["Apple M5 Max", "Apple M5 Pro", "Apple M5", "Apple M3 Ultra", "Apple M4 Max", "Unknown"] {
-            #expect(Self.stride(chip: chip, [Self.key: "1"], onByDefault: true) == nil, "\(chip)")
+            #expect(Self.stride([Self.key: "1"], chip: chip, onByDefault: true) == nil, "\(chip)")
         }
     }
 
     @Test func onlyTheGemmaQATBuild() {
         for model in ["thinkingmachines/Inkling-2-Mini", "qwen3.6-35b-a3b-vl-mtp-mxfp8",
                       "EigenLabs/Qwen3.8-27B-4bit-mtp", "gpt-oss-20b", "gemma-4-26b", "gemma-4-26b-8bit"] {
-            #expect(Self.stride(model, [Self.key: "1"], onByDefault: true) == nil, "\(model)")
+            #expect(Self.stride([Self.key: "1"], model: model, onByDefault: true) == nil, "\(model)")
         }
     }
 
@@ -77,7 +77,7 @@ struct GemmaLayerSubmissionTests {
         #expect(gemma.layerSubmissionIncludesPrefill == nil)
         for other in ["thinkingmachines/Inkling-2-Mini", "qwen3.6-35b-a3b-vl-mtp-mxfp8"] {
             var config = CBv2EngineLoopConfig()
-            GemmaLayerSubmission.apply(Self.stride(other, environment), to: &config)
+            GemmaLayerSubmission.apply(Self.stride(environment, model: other), to: &config)
             #expect(config.layerSubmissionStride == nil, "\(other)")
             #expect(config.layerSubmissionIncludesPrefill == nil, "\(other)")
         }

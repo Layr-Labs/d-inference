@@ -1,6 +1,6 @@
 # Provider inference engine
 
-> Last updated: 2026-12-02
+> Last updated: 2026-12-03
 
 How a chat-completion request is served inside the `darkbloom` provider
 process: one in-process engine (`mlx-swift-lm`
@@ -6349,7 +6349,7 @@ serializes SSE frames; the provider encrypts and sends them back over the
 coordinator connection. This integration does not start a local HTTP endpoint
 or change consumer/OpenRouter routing.
 
-The Inkling 2 auto-call parser delivers each complete native call only after checking its name and arguments against the request’s tool declarations. A failure after visible reasoning or other output terminates the same stream. Ordinary auto-mode text can finish with `stop`. See [configuration](../reference/configuration.md) for the existing auto-call check.
+The Inkling 2 auto-call parser delivers each complete native call only after checking its name and arguments against the request’s tool declarations. A failure after visible reasoning or other output terminates the same stream. For an Inkling auto call with a flat argument object and `unevaluatedProperties: false`, the provider rejects a top-level argument absent from the received `properties`. This check covers an implicit dialect or the standard 2019-09 and 2020-12 dialects when the root contains only `type`, `properties`, `required`, `unevaluatedProperties`, `$schema`, `title` or `description`. The name lookup accepts canonically equivalent Unicode spellings. Composed schemas still use the existing validator. Ordinary auto-mode text can finish with `stop`. See [configuration](../reference/configuration.md) for the existing auto-call check.
 
 ### Cluster member registration
 

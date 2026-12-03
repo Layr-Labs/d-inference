@@ -84,6 +84,11 @@ enum ToolConstraintValidation {
                     throw violation(ToolNoncomplianceCheck.undeclaredNameViolation)
                 }
                 guard let schema = parameters else { continue }
+                if checksOriginalCall, prepared.declaredTools != nil,
+                    hasUnevaluatedArgument(call, in: schema)
+                {
+                    throw violation(ToolNoncomplianceCheck.schemaViolation)
+                }
                 var budget = QwenStrictToolSchema.maximumInlinedNodes
                 let resolved = checksOriginalCall
                     ? (try? QwenStrictToolSchema.inlineReferences(schema, budget: &budget)) ?? schema
@@ -120,6 +125,29 @@ enum ToolConstraintValidation {
                     throw violation(ToolNoncomplianceCheck.schemaViolation)
                 }
             }
+        }
+    }
+
+    // At this root only properties can evaluate a property name. Inspect the
+    // received declaration before inlining, which can remove a reference.
+    private static let flatObjectKeywords: Set<String> = [
+        "type", "properties", "required", "unevaluatedProperties", "$schema", "title", "description",
+    ]
+
+    private static func hasUnevaluatedArgument(_ call: ToolCall, in schema: ToolArgumentJSONValue) -> Bool {
+        guard case .object(let root) = schema,
+            root["unevaluatedProperties"] == .bool(false), root["type"] == .string("object"),
+            case .object(let properties)? = root["properties"],
+            root.keys.allSatisfy(flatObjectKeywords.contains)
+        else { return false }
+        switch root["$schema"] {
+        case nil, .string("https://json-schema.org/draft/2019-09/schema"),
+            .string("https://json-schema.org/draft/2020-12/schema"):
+            // Swift may have collapsed canonically equivalent declared names
+            // during decode. Only refuse names absent even under that lookup.
+            return call.function.arguments.keys.contains { properties[$0] == nil }
+        default:
+            return false
         }
     }
 

@@ -600,8 +600,9 @@ public enum LaunchAgent: Sendable {
     /// `DARKBLOOM_GEMMA_AUTO_CALL_CHECK`: a Gemma 4 `auto` call is checked the
     /// same way, and leaves whole, by default (`GemmaAutoCallCheck`); an off
     /// word streams it and returns it as generated.
-    /// `DARKBLOOM_TOOL_ARGUMENT_NULLS`: off by default; an on word makes the call
-    /// parser read a schema's JSON `null` as null (`ToolArgumentNulls`).
+    /// `DARKBLOOM_TOOL_ARGUMENT_NULLS`: the call parser reads a schema's JSON
+    /// `null` as null (`ToolArgumentNulls`); unset, on for Qwen 3.6 only; a set
+    /// value decides for every model.
     /// `DARKBLOOM_TOOL_ARGUMENT_FORMATS`: off by default; an on word makes the
     /// tool-call check assert a string argument's `format` (date-time, date,
     /// time, email, uuid, ipv4, uri) as OpenRouter's validator does.

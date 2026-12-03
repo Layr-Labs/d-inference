@@ -512,6 +512,14 @@ public enum LaunchAgent: Sendable {
     /// `DARKBLOOM_GEMMA4_COMPILED_FEEDFORWARD_SORTED` (SDK-read, once per
     /// process): that trace also covers decode and verification steps of 8 to
     /// 16 rows; `0` keeps those rows eager. Outputs are the same.
+    /// `DARKBLOOM_GEMMA4_FUSED_NORMS` (SDK-read, once per process): exact `1`
+    /// opts Gemma 4's decode-shaped forwards into the checked M5 kernels (norm
+    /// chains, paged attention prologue, expert routing, GeGLU, expert sum);
+    /// unset or anything else keeps the reference path. Outputs keep their
+    /// bits. `DARKBLOOM_GEMMA4_FUSED_ATTENTION_PROLOGUE`,
+    /// `DARKBLOOM_GEMMA4_FUSED_ROUTING`, `DARKBLOOM_EXACT_GEGLU` and
+    /// `DARKBLOOM_GEMMA4_FUSED_EXPERT_SUM` (SDK-read): exact `0` keeps that one
+    /// component unfused while the opt-in is on.
     /// `DARKBLOOM_QWEN35_DECODE_COMMAND_BUFFERS` (SDK-read, once per process):
     /// the Qwen 3.5 family's plain decode steps commit by operation count by
     /// default; `0`, `off`, `false` or `no` restores MLX's command buffers.
@@ -575,12 +583,18 @@ public enum LaunchAgent: Sendable {
     /// `DARKBLOOM_INKLING_AUTO_CALL_RETRY`: off by default; an on word serves an
     /// Inkling 2 `auto` request whose call was refused before anything left once
     /// more on the same Mac, its call framed (`InklingAutoCallRetry`).
-    /// `DARKBLOOM_TOOL_ARGUMENT_FORMATS`: off by default; an on word makes the
-    /// tool-call check assert a string argument's `format` (date-time, date,
-    /// time, email, uuid, ipv4, uri) as OpenRouter's validator does.
+    /// `DARKBLOOM_GEMMA_AUTO_CALL_RETRY`: off by default; an on word serves a
+    /// Gemma 4 `auto` request whose call was refused before anything left once
+    /// more on the same Mac, its call held to its schema by Gemma's tool
+    /// grammar (`GemmaAutoCallRetry`).
     /// `DARKBLOOM_GEMMA_AUTO_CALL_CHECK`: a Gemma 4 `auto` call is checked the
     /// same way, and leaves whole, by default (`GemmaAutoCallCheck`); an off
     /// word streams it and returns it as generated.
+    /// `DARKBLOOM_TOOL_ARGUMENT_NULLS`: off by default; an on word makes the call
+    /// parser read a schema's JSON `null` as null (`ToolArgumentNulls`).
+    /// `DARKBLOOM_TOOL_ARGUMENT_FORMATS`: off by default; an on word makes the
+    /// tool-call check assert a string argument's `format` (date-time, date,
+    /// time, email, uuid, ipv4, uri) as OpenRouter's validator does.
     /// `DARKBLOOM_GEMMA_TOOL_REASONING_HOLD`: off by default; an on word makes a
     /// Gemma 4 `auto` request with tools hold its thought until the first byte
     /// past it (`InklingToolReasoningHold.Mode.gemmaThoughtText`).
@@ -708,6 +722,11 @@ public enum LaunchAgent: Sendable {
         "DARKBLOOM_GEMMA4_CB_OPS",
         "DARKBLOOM_GEMMA4_COMPILED_FEEDFORWARD",
         "DARKBLOOM_GEMMA4_COMPILED_FEEDFORWARD_SORTED",
+        "DARKBLOOM_GEMMA4_FUSED_NORMS",
+        "DARKBLOOM_GEMMA4_FUSED_ATTENTION_PROLOGUE",
+        "DARKBLOOM_GEMMA4_FUSED_ROUTING",
+        "DARKBLOOM_EXACT_GEGLU",
+        "DARKBLOOM_GEMMA4_FUSED_EXPERT_SUM",
         MTPAutomaticVerificationPolicy.gemmaLoneRowEnvironmentKey,
         MTPAutomaticVerificationPolicy.gemmaTwoDraftsEnvironmentKey,
         MTPAutomaticVerificationPolicy.gemmaM5UltraLoneRowEnvironmentKey,
@@ -784,7 +803,9 @@ public enum LaunchAgent: Sendable {
         InklingToolReasoningHold.environmentKey,
         InklingToolReasoningHold.gemmaEnvironmentKey,
         InklingAutoCallRetry.environmentKey,
+        GemmaAutoCallRetry.environmentKey,
         GemmaAutoCallCheck.environmentKey,
+        ToolArgumentNulls.environmentKey,
         ToolConstraintValidation.formatsEnvironmentKey,
         GrammarOnlyToolParsing.environmentKey,
         GPTOSSForcedToolCalls.environmentKey,

@@ -4482,12 +4482,17 @@ constraint: a text request with a JSON `response_format`, no `tools`, no
 when its model is admitted (`JSONAnswerPolicy.profile`). Since 0.10.21 a request
 with images or video gets the same constraint on the media path
 (`MediaJSONAnswers`), with the answer's own channel and end checks as on the
-text path; GLM-5.3-Flash's media path keeps its own withheld, checked answers:
+text path; GLM-5.3-Flash's media path keeps its own withheld, checked answers.
+On the Qwen profile a request whose prompt renders no tool is admitted
+although it names a choice: `tool_choice` `auto` or `none` with no tools
+declared, or `none`, whose tools are removed before rendering
+(`JSONAnswerPolicy.rendersNoTools`; `DARKBLOOM_QWEN_JSON_TOOL_FREE_CHOICES=0`
+keeps those prompt-only):
 
 | Family | Admission | Contract (`JSONAnswerProfile`) |
 |---|---|---|
 | Qwen 3.5, 3.6, 3.8 | `model_type` `qwen3_5` or `qwen3_5_moe` | `qwen35` |
-| PrismML Bonsai 2 27B | `prism_hadamard_qwen35` and a 27B listing id (`EngineV2SupportedModels.isBonsai2ListingModelID`; the 9B shares the type) | `bonsai2`: Qwen 3.5's tokenizer and ids, its own name in messages, `<|im_end|>` its one terminator |
+| PrismML Bonsai 2 27B, 9B | `prism_hadamard_qwen35` and a 27B listing id (`EngineV2SupportedModels.isBonsai2ListingModelID`), or the 9B's id with `DARKBLOOM_BONSAI9B_JSON_ANSWERS` on | `bonsai2`: Qwen 3.5's tokenizer and ids, its own name in messages, `<|im_end|>` its one terminator |
 | Nemotron 3.5 Lightning | `nemotron_h` and a Lightning listing id (`EngineV2SupportedModels.isNemotron35ListingModelID`; Nano shares the type) | `nemotron35` |
 | GLM-5.3-Flash | `glm5_next`, `DARKBLOOM_GLM_JSON_ANSWERS` not off, and an engine that runs token constraints (`EngineV2Bridge.acceptsTokenConstraints`) | `glm5Next` |
 
@@ -4499,9 +4504,21 @@ no row in its decode step does (below); Lightning's reasoning runs long, and
 both families' thinking answers met the schema in the checks that motivated
 them. Neither is constrained on a cluster pair, which refuses any token
 constraint before reserving (`constrainedDecodingUnsupported`); their pairs
-keep prompt-only service. Qwen keeps both, as before. The Bonsai 2 9B is not
-admitted: it drafts, and its JSON prompts render thinking off by default, so
-each of its JSON rows would stop its whole decode cohort from speculating.
+keep prompt-only service. Qwen keeps both, as before. The Bonsai 2 9B
+(`Bonsai9BModelPolicy.matchesModelID`) is admitted under the same `bonsai2`
+contract while `DARKBLOOM_BONSAI9B_JSON_ANSWERS` is on (the default). It
+drafts when an assistant is available, and its JSON prompts render thinking
+off by default, so each of its JSON rows decodes without drafting and stops
+its decode step from speculating. On the 0.10.21 catalog (read 2026-12-03
+00:29Z) its entry carries no `spec_dec` assistant, so the fleet's 9B is
+target-only and the grammar costs no speculation. Limits: (i) a catalog change
+can flip this with no provider release: registering a 9B sidecar makes each
+live JSON row cost the speculating row's gain, so that sidecar's qualification
+must include this measurement on its own drafter, or set
+DARKBLOOM_BONSAI9B_JSON_ANSWERS=0 first; (ii) a Mac with a local
+mtp_drafter_path (a canary) can still draft today. "This measurement" is the
+Bonsai 9B decode tok/s with and without a live JSON row (the 0.10.21 release
+record). `0` restores its prompt-only answers.
 
 GLM-5.3-Flash is admitted unless `DARKBLOOM_GLM_JSON_ANSWERS` is `0`, `off`,
 `false` or `no` (read once per process; forwarded to the LaunchAgent), and only
@@ -4594,6 +4611,32 @@ answer ran 1,955 tokens repeating its `reply` before closing it), and one asked
 for a `json_object` without a JSON-shaped prompt may put its prose in a key.
 These rows have no loop guard; a long one ends at `max_tokens` as a `length`
 finish with its answer as generated (unchecked).
+
+On the Qwen profile, JSON whitespace outside strings runs at most 64 bytes
+(`JSONAnswerBoundary.maximumWhitespaceRun`, Gemma's cap), and a value that
+delimits itself (an object, array or string, or a number or literal a
+whitespace byte ended) is followed by the terminator only, so a model that
+keeps reaching for a refused spelling (a code fence before or after the value)
+cannot fill its budget with blank lines and end as a cut `length` answer. A
+piece fits after a run iff the whitespace it starts with fits the room left,
+so states that differ only in runs leaving the same longest fitting leading
+run (of the vocabulary's distinct ones; the real Qwen vocabulary's reach 128)
+admit the same pieces and share one mask key
+(`JSONAnswerBoundary.maskEquivalent`); indentation adds states but few mask
+builds. `DARKBLOOM_QWEN_JSON_WHITESPACE_CAP=0` restores unbounded whitespace.
+Bonsai, Lightning and GLM keep it unbounded.
+
+A Qwen prompt that opens a thought keeps part of the output for the answer,
+as [GPT-OSS JSON answers](#gpt-oss-json-answers) do: half of `max_tokens`,
+between 64 and 256 tokens, plus the close marker
+(`JSONAnswerConstraint.answerReserve`). Once only that much is left and the
+thought is still open, `</think>` is the one allowed token, under its own
+mask key, so a long thought can no longer use the whole budget and leave an
+empty `length` answer. A free span drafted by MTP is not budget-aware and can
+run past that point by its draft length; the next sampled position then ends
+the thought, out of the allowance. Answer-first prompts (thinking off) are
+unchanged. `DARKBLOOM_QWEN_JSON_ANSWER_RESERVE=0` lets the thought run to the
+budget again.
 
 **Client schemas outside the subset (Qwen).** On the Qwen profile a
 `json_schema` the subset refuses is widened before it is declined

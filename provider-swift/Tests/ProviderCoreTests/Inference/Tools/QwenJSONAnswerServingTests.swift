@@ -52,10 +52,15 @@ struct QwenJSONAnswerPolicyTests {
         }
     }
 
+    /// Rendered tools and forcing choices keep today's prompt-only path; a
+    /// choice that renders no tool (`auto` or `none` without tools) is
+    /// constrained like no choice (`JSONAnswerPolicy.rendersNoTools`,
+    /// `DARKBLOOM_QWEN_JSON_TOOL_FREE_CHOICES`).
     @Test func toolsOrAToolChoiceKeepTodaysBehavior() throws {
-        let shapes: [(String?, String?)] = [(F.tools, nil), (F.tools, #""auto""#), (F.tools, #""required""#),
-            (F.tools, #"{"type":"function","function":{"name":"weather"}}"#), (nil, #""none""#), (nil, #""auto""#)]
-        for (tools, choice) in shapes {
+        let promptOnly: [(String?, String?)] = [(F.tools, nil), (F.tools, #""auto""#), (F.tools, #""required""#),
+            (F.tools, #"{"type":"function","function":{"name":"weather"}}"#)]
+        let toolFree: [(String?, String?)] = [(nil, #""none""#), (nil, #""auto""#)]
+        for (tools, choice) in promptOnly + toolFree {
             let request = try F.request(format: F.jsonObject, tools: tools, choice: choice)
             let prepared = try ToolChoicePromptPolicy.prepare(request, modelType: "qwen3_5")
             let unformatted = try ToolChoicePromptPolicy.prepare(
@@ -63,7 +68,15 @@ struct QwenJSONAnswerPolicyTests {
             // No Flint-style precedence: the format changes neither tools nor choice.
             #expect(prepared.mode == unformatted.mode && prepared.tools == unformatted.tools)
             #expect(prepared.messages == unformatted.messages && prepared.responseFormat == nil)
+        }
+        for (tools, choice) in promptOnly {
+            let request = try F.request(format: F.jsonObject, tools: tools, choice: choice)
             #expect(try make(request) == nil, "\(tools ?? "no tools") \(choice ?? "no choice")")
+        }
+        for (tools, choice) in toolFree {
+            let request = try F.request(format: F.jsonObject, tools: tools, choice: choice)
+            let constraint = try make(request) as? JSONAnswerConstraint
+            #expect(constraint?.format.family == "Qwen", "\(tools ?? "no tools") \(choice ?? "no choice")")
         }
     }
 
@@ -327,11 +340,27 @@ struct QwenJSONAnswerServingTests {
     }
 
     @Test func requestedThinkingIsSplitBeforeTheAnswerIsValidated() async throws {
+        // A budget the answer reserve leaves room in (reserve 1 + 200 of 400),
+        // so the scripted thought runs free before its own close.
         let engine = QwenScriptedEngine(script: "plan {\"draft\":</think>\n\n{\"tables_used\":[],\"count\":0}")
-        let outcome = try await serve(engine, fields: #""max_tokens":64,"reasoning":{"enabled":true},"# + schemaFormat)
+        let outcome = try await serve(engine, fields: #""max_tokens":400,"reasoning":{"enabled":true},"# + schemaFormat)
         #expect((engine.submitted.first?.tokenConstraint as? JSONAnswerConstraint)?.initialPhase == .reasoning)
         #expect(outcome.error == nil)
         #expect(outcome.reasoning == "plan {\"draft\":")
+        #expect(outcome.content == "\n\n{\"tables_used\":[],\"count\":0}")
+    }
+
+    @Test func aSmallThinkingBudgetClosesTheThoughtAtItsFirstToken() async throws {
+        // max_tokens 64 with thinking: the reserve (1 + 64) covers the whole
+        // budget, so `</think>` is the only first token and the answer is the
+        // constrained JSON (`DARKBLOOM_QWEN_JSON_ANSWER_RESERVE`, D5).
+        let engine = QwenScriptedEngine(script: "</think>\n\n{\"tables_used\":[],\"count\":0}")
+        let outcome = try await serve(engine, fields: #""max_tokens":64,"reasoning":{"enabled":true},"# + schemaFormat)
+        let constraint = try #require(engine.submitted.first?.tokenConstraint as? JSONAnswerConstraint)
+        #expect(constraint.initialPhase == .reasoning && constraint.answerReserve == 65)
+        #expect(constraint.allowedTokenIDs(state: constraint.initialState, remainingTokens: 64) == [248069])
+        #expect(outcome.error == nil)
+        #expect(outcome.reasoning == "")
         #expect(outcome.content == "\n\n{\"tables_used\":[],\"count\":0}")
     }
 

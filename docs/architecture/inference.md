@@ -5801,7 +5801,12 @@ second call opens. A value's grammar follows how `Qwen35ToolCallParser` reads it
 under the rendered schema (`QwenStrictToolSchema.parserConversion`, a mirror of
 the SDK's `ToolArgumentNormalization` that `QwenStrictToolGrammarTests` checks
 against the parser): text the parser keeps as a string is free (or one of an
-enum's values), and a value it converts is one JSON value of the declared
+enum's values). On Qwen 3.6 35B, a strict parameter can emit JSON null when its
+declaration directly pairs finite string choices with a separate `type: null`
+branch in `anyOf` or `oneOf`, has only annotation siblings, and the argument
+parser reads that spelling as typed null. A parameter declared through a
+reference keeps its existing choices.
+A value it converts structurally is one JSON value of the declared
 schema (`FlintJSONGrammar`). The request stays unconstrained where the parser's
 reading and the declared type disagree (a top-level `$ref` the render repair
 typed as a string; the mirror reads no `$ref`, so a parameter declared by a

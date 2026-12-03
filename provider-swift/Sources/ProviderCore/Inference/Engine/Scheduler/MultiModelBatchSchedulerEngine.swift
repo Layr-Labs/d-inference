@@ -607,8 +607,11 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
             // says whether the client streams (`StrictToolCallPolicy`).
             policy.clientStreams = templateControls.clientStreams ?? (request.stream == true)
             policy.strictCallsAsGenerated = StrictToolCallPolicy.returnsAsGenerated && policy.clientStreams
-            policy.validatesAutoCallsBeforeStart = InklingAutoCallCheck.applies(modelType: modelType)
-                || GemmaAutoCallCheck.applies(modelType: modelType)
+            if InklingAutoCallCheck.applies(modelType: modelType) {
+                policy.autoCallCheck = policy.mode == .auto ? .everyCall : .beforeStart
+            } else if GemmaAutoCallCheck.applies(modelType: modelType) {
+                policy.autoCallCheck = .beforeStart
+            }
             // The one retry on this Mac of an Inkling 2 `auto` request whose
             // call was refused before anything left (`InklingAutoCallRetry`):
             // the same prompt, its call framed as `required` over the declared tools.
@@ -2744,6 +2747,8 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         nativeMiMoChannels: Bool = false,
         nativeMiMoThinkingEnabled: Bool = true,
         withholdReasoning: Bool = false,
+        nativeInklingChannels: Bool = false,
+        inklingStreamsCalls: Bool = false,
         gemmaThoughtText: Bool = false,
         gemmaHoldEnabled: Bool = InklingToolReasoningHold.gemmaEnabled,
         harmonyCallRecovery: GPTOSSToolCallRecovery? = nil
@@ -2757,7 +2762,8 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
             nativeMiMoChannels: nativeMiMoChannels, nativeMiMoThinkingEnabled: nativeMiMoThinkingEnabled,
             absorbStrayThinkClose: absorbStrayThinkClose,
             answerStopFilter: answerStopFilter, answerFormat: answerFormat, withholdReasoning: withholdReasoning,
-            rewriteHarmonyFinalHeaders: rewriteHarmonyFinalHeaders, gemmaThoughtText: gemmaThoughtText,
+            rewriteHarmonyFinalHeaders: rewriteHarmonyFinalHeaders, nativeInklingChannels: nativeInklingChannels,
+            inklingStreamsCalls: inklingStreamsCalls, gemmaThoughtText: gemmaThoughtText,
             gemmaHoldEnabled: gemmaHoldEnabled, harmonyCallRecovery: harmonyCallRecovery)
     }
     #endif

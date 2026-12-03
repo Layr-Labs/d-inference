@@ -57,7 +57,7 @@ struct InklingAutoCallRetryTests {
     @Test func aCallRefusedBeforeAnythingLeftIsServedOnceMore() async throws {
         let retries = Retries()
         let call = MLXServerGenerationEvent.content("framed call")
-        let spliced = InklingAutoCallRetry.splice(first: Self.events([Self.heartbeat], failing: Self.refusal),
+        let spliced = InklingAutoCallRetry.splice(first: Self.events([], failing: Self.refusal),
             retryable: InklingAutoCallRetry.isRetryable) {
             retries.record()
             return Self.events([Self.heartbeat, call])
@@ -65,13 +65,13 @@ struct InklingAutoCallRetryTests {
         let (events, error) = await Self.collect(spliced)
         #expect(error == nil)
         #expect(retries.value == 1)
-        // Only the heartbeat, an empty delta, preceded the retry's own events.
-        #expect(events == [Self.heartbeat, Self.heartbeat, call])
+        #expect(events == [Self.heartbeat, call])
     }
 
-    @Test func noRetryOnceAnythingButTheHeartbeatLeft() async throws {
+    @Test(arguments: [false, true])
+    func noRetryOnceAnEventLeft(heartbeat: Bool) async throws {
         let retries = Retries()
-        let reasoning = MLXServerGenerationEvent.parsed(.init(content: "", reasoningContent: "Thinking."))
+        let reasoning = heartbeat ? Self.heartbeat : MLXServerGenerationEvent.parsed(.init(content: "", reasoningContent: "Thinking."))
         let spliced = InklingAutoCallRetry.splice(first: Self.events([reasoning], failing: Self.refusal),
             retryable: InklingAutoCallRetry.isRetryable) {
             retries.record()
@@ -144,7 +144,7 @@ struct InklingAutoCallRetryTests {
     /// framed as `required` over the declared tools.
     @Test func theRetryKeepsThePromptAndFramesTheCall() throws {
         var auto = try F.prepared("auto", parallel: false)
-        auto.validatesAutoCallsBeforeStart = true
+        auto.autoCallCheck = .everyCall
         auto.clientStreams = true
         let forced = try #require(InklingAutoCallRetry.forced(auto))
         #expect(forced.mode == .required && forced.requiresToolCall)

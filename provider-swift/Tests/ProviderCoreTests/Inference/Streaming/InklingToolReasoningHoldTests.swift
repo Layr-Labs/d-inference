@@ -20,7 +20,7 @@ struct InklingToolReasoningHoldTests {
         let json = #"{"model":"m","messages":[{"role":"user","content":"Weather in Paris?"}]"# + extra + "}"
         let request = try JSONDecoder().decode(OpenAIChatCompletionRequest.self, from: Data(json.utf8))
         var prepared = try ToolChoicePromptPolicy.prepare(request, modelType: inkling)
-        prepared.validatesAutoCallsBeforeStart = checked
+        prepared.autoCallCheck = checked ? .everyCall : .standard
         return prepared
     }
 
@@ -149,7 +149,7 @@ struct InklingToolReasoningHoldTests {
 
     /// The engine's send, in miniature: a held thought does not start the
     /// response, so the checked call that breaks the declaration is refused
-    /// with nothing sent; once the thought has left, it leaves as generated.
+    /// with nothing sent. An unheld thought still permits an explicit stream failure.
     @Test func aHeldThoughtKeepsABreakingCallRefusable() throws {
         let prepared = try Self.prepared()
         let offSchema = ToolCall(function: .init(name: "get_weather", arguments: ["location": .int(3)]))
@@ -175,10 +175,12 @@ struct InklingToolReasoningHoldTests {
         }
 
         // Unheld (the switch off, or the hold's time ran out): the thought
-        // started the response, and the call leaves as generated, as in 0.10.20.
+        // started the response, so this failure must end the same stream.
         var unheld = InklingToolReasoningHold.Gate(releaseAt: nil)
         let unheldHolds = unheld.holds(Self.thought("The user wants the weather."))
         #expect(!unheldHolds)
-        try ToolConstraintValidation.validate([offSchema], prepared: prepared, responseStarted: true)
+        #expect(throws: (any Error).self) {
+            try ToolConstraintValidation.validate([offSchema], prepared: prepared, responseStarted: true)
+        }
     }
 }

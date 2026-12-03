@@ -58,7 +58,7 @@ struct GemmaToolReasoningHoldTests {
         let json = #"{"model":"gemma-4-26b-qat-4bit","messages":[{"role":"user","content":"hi"}]}"#
         var toolless = try ToolChoicePromptPolicy.prepare(
             JSONDecoder().decode(OpenAIChatCompletionRequest.self, from: Data(json.utf8)), modelType: "gemma4")
-        toolless.validatesAutoCallsBeforeStart = true
+        toolless.autoCallCheck = .beforeStart
         #expect(!Self.applies(toolless), "no tools")
         // The mode is the request's: an Inkling 2 request never holds text.
         #expect(!Hold.Gate(releaseAt: .now + .seconds(8)).takesText)

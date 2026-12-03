@@ -4897,8 +4897,7 @@ For `tool_choice` `auto` on the `.gemma`, `.qwen35`, `.harmony` and `.json`
 formats, `ToolStreamPreparation.makeHandler` then gives `ToolCallProcessor`
 streaming options, except on Gemma 4 while `DARKBLOOM_GEMMA_AUTO_CALL_CHECK`
 is on (the default): its `auto` calls are checked like `strict` ones until
-the response starts (`GemmaAutoCallCheck`, as `InklingAutoCallCheck` does for
-Inkling 2), so they leave whole when generation ends, and one whose arguments
+the response starts (`GemmaAutoCallCheck`), so they leave whole when generation ends, and one whose arguments
 the declared schema refuses is refused (422 `tool_noncompliance`) while
 nothing has left, for the coordinator to retry on another Mac. Gemma 4's
 thought reaches the engine's stream as answer text (the SDK's `gemma4`
@@ -6349,6 +6348,8 @@ are not reparsed as reasoning markers. `MLXOpenAIService.streamChatCompletionFra
 serializes SSE frames; the provider encrypts and sends them back over the
 coordinator connection. This integration does not start a local HTTP endpoint
 or change consumer/OpenRouter routing.
+
+The Inkling 2 auto-call parser delivers each complete native call only after checking its name and arguments against the request’s tool declarations. A failure after visible reasoning or other output terminates the same stream. Ordinary auto-mode text can finish with `stop`. See [configuration](../reference/configuration.md) for the existing auto-call check.
 
 ### Cluster member registration
 

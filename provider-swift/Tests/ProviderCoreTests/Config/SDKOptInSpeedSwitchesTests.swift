@@ -1,0 +1,48 @@
+import Testing
+@testable import ProviderCore
+
+/// The SDK's speed switches: the provider turns the measured ones on by
+/// default (top-k-first sampling, the finishing-prompt lane) and leaves the
+/// others off (Inkling 2 DSpark row blocks: no gain above noise). Every
+/// default-on key reaches an installed service, so its `0` kill switch does.
+@Suite("SDK speed switches")
+struct SDKOptInSpeedSwitchesTests {
+    static let onKeys = ["DARKBLOOM_CBV2_TOPK_FIRST", "DARKBLOOM_CBV2_FINISHING_PROMPT_LANE"]
+
+    @Test func everySwitchReachesTheInstalledService() {
+        for key in Self.onKeys + ["DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS"] {
+            #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key), "\(key)")
+            #expect(LaunchAgent.passthroughEnvironment(from: [key: "0"], injected: [])[key] == "0", "\(key)")
+        }
+    }
+
+    @Test func theMeasuredSwitchesAreOnByDefault() {
+        for key in Self.onKeys {
+            #expect(SDKFeatureDefaults.onByDefault.contains(key), "\(key)")
+            #expect(SDKFeatureDefaults.injectableKeys.contains(key), "\(key)")
+            // Unset or empty: the release's default, the SDK's on word.
+            #expect(SDKFeatureDefaults.plan(environment: [:]).set[key] == "1", "\(key)")
+            #expect(SDKFeatureDefaults.plan(environment: [key: ""]).set[key] == "1", "\(key)")
+            // The operator's value wins: `0` is the kill switch.
+            #expect(SDKFeatureDefaults.plan(environment: [key: "0"]).set[key] == nil, "\(key)")
+            // The release's value is never written into a service plist.
+            #expect(LaunchAgent.passthroughEnvironment(from: [key: "1"], injected: [key])[key] == nil, "\(key)")
+        }
+    }
+
+    @Test func everyDefaultOnKeyIsForwarded() {
+        for key in SDKFeatureDefaults.onByDefault {
+            #expect(LaunchAgent.passthroughEnvKeys.contains(key), "\(key)")
+        }
+    }
+
+    @Test func theUnmeasuredOrSlowerSwitchesStayOff() {
+        for key in ["DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS", "DARKBLOOM_INKLING2_DSPARK_PIPELINED",
+                    "DARKBLOOM_INKLING2_DSPARK_COMPILED_CHAIN", "DARKBLOOM_INKLING2_DSPARK_CERTIFIED",
+                    "DARKBLOOM_INKLING_MTP_COUPLED", "DARKBLOOM_GEMMA4_MTP_COUPLED", "DARKBLOOM_GEMMA4_CB_OPS",
+                    "DARKBLOOM_INKLING2_MTP_CB_OPS"] {
+            #expect(!SDKFeatureDefaults.onByDefault.contains(key), "\(key)")
+            #expect(SDKFeatureDefaults.plan(environment: [:]).set[key] == nil, "\(key)")
+        }
+    }
+}

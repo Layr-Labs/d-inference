@@ -37,6 +37,9 @@ where Inner.Context == BasicRequestContext {
     /// What a POST refused admission (a drain) gets; nil: the capacity 503. A pair's API answers its typed 503 to a caller
     /// with a key and its 401 to any other (`ClusterPairAPIRefusal.admissionRefusal`).
     var refusal: (@Sendable (Request) -> Response)? = nil
+    /// Whether synthetic drain refusals include `Access-Control-Allow-Origin: *`.
+    /// False under `--no-auth`.
+    var allowWildcardCORS = true
 
     public func respond(to request: Request, context: Context) async throws -> Response {
         let lease: LocalResponseTracker.Lease?
@@ -45,19 +48,34 @@ where Inner.Context == BasicRequestContext {
         } catch let error as HTTPError where error.status == .serviceUnavailable {
             // Admission wraps the router's error mapper, so render this refusal
             // here before creating request or response ownership.
+            if !allowWildcardCORS,
+               let refusal = LocalAuthPolicy.noAuthRefusal(
+                   request: request,
+                   hasNetworkPeer: context.connection.hasNetworkPeer
+               ) {
+                return LocalAuthPolicy.noAuthRefusalResponse(refusal)
+            }
             if let refusal { return refusal(request) }
             return CORSResponder<Inner>.openAIErrorResponse(
                 status: .serviceUnavailable,
-                message: InferenceFailureCode.capacity.message)
+                message: InferenceFailureCode.capacity.message,
+                allowWildcardCORS: allowWildcardCORS)
         }
         let scope = context.connection.makeScope()
         let task = Task<Response, Error> {
             try await LocalRequestCancellation.$current.withValue(scope) {
                 // A client on another machine never gets the router's paid hop (`LocalHTTPClient`).
-                guard context.connection.fromAnotherMachine else { return try await respondInside(request, context) }
-                return try await LocalHTTPClient.$fromAnotherMachine.withValue(true) {
-                    try await respondInside(request, context)
+                if context.connection.hasNetworkPeer {
+                    return try await LocalHTTPClient.$hasNetworkPeer.withValue(true) {
+                        guard context.connection.fromAnotherMachine else {
+                            return try await respondInside(request, context)
+                        }
+                        return try await LocalHTTPClient.$fromAnotherMachine.withValue(true) {
+                            try await respondInside(request, context)
+                        }
+                    }
                 }
+                return try await respondInside(request, context)
             }
         }
         let preparation = scope.register { task.cancel() }

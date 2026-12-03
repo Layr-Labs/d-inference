@@ -136,7 +136,7 @@ enum EngineV2SlotFactory {
         prefillDeadlineMode: PrefillDeadlineMode? = nil,
         modelArtifactSHA256: String? = nil,
         weightHash: String? = nil,
-        environment: [String: String] = ProcessInfo.processInfo.environment,
+        environment: [String: String] = SSDPrefixCacheFactory.sanitizedProcessEnvironment(),
         emitTelemetry: (@Sendable (TelemetryEvent) -> Void)? = nil,
         makeEngineOverride: (@Sendable (String, Int) throws -> any CBv2Engine)? = nil,
         logInfo: @escaping @Sendable (String) -> Void = { _ in },
@@ -205,7 +205,7 @@ enum EngineV2SlotFactory {
         specDecPreparation: SpecDecPreparation,
         preparedModel: EngineV2PreparedModel? = nil,
         assemblyOverrides: AssemblyOverrides = AssemblyOverrides(),
-        environment: [String: String] = ProcessInfo.processInfo.environment,
+        environment: [String: String] = SSDPrefixCacheFactory.sanitizedProcessEnvironment(),
         persistentTestNamespace: SSDPersistentTestKeyNamespace? = nil,
         deadlineQualificationCacheIsolation: DeadlineQualificationCacheIsolation? = nil,
         startServingTelemetry: Bool = true,
@@ -337,6 +337,13 @@ enum EngineV2SlotFactory {
             }
             mtpConfig = Inkling2MTPProfilePolicy.engineConfig(maxDraft: maxDraft, coupled: coupled)
             mtpConfig.acceptance = mtpAcceptance.acceptance
+        }
+        // DARKBLOOM_GEMMA4_MTP_COUPLED sets Gemma 4's coupled drafting (off by default).
+        if Gemma4MTPCoupledPolicy.coupledProposals(
+            drafter: assistantHandle?.drafter, environment: environment)
+        {
+            mtpConfig.coupledProposals = true
+            logInfo("engine_v2: \(modelId) MTP coupled drafting on")
         }
         // Per-build SDK switches this release turns on where they were measured;
         // the operator's value (read above by the SDK) wins.

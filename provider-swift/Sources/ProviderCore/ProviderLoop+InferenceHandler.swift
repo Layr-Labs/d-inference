@@ -140,6 +140,10 @@ extension ProviderLoop {
     /// could keep reservations non-empty and hold `run()` open for the full
     /// shutdown drain timeout, then have its models unloaded mid-stream.
     internal func throwIfRefusingNewLocalWork(modelId: String? = nil) throws {
+        // A model a regrow is unloading takes no new local request.
+        if let modelId, regrowPendingUnload.contains(modelId) {
+            throw MultiModelBatchSchedulerEngineError.requestRejected(EngineV2KVSizing.regrowUnloadingRefusal)
+        }
         if let modelId, !autopilotServesModel(modelId) {
             throw MultiModelBatchSchedulerEngineError.requestRejected("model_not_selected")
         }
@@ -201,9 +205,17 @@ extension ProviderLoop {
         promptWork: PromptWork? = nil,
         gemmaPromptContract: Int? = nil,
         frameCachePolicy: RequestCachePolicy = .default,
-        send: SendHandle,
+        answerPrefill: Bool = false,
+        blind: BlindFrame? = nil,
+        send coordinatorSend: SendHandle,
         workFIFOGate: WorkFIFOGate? = nil
     ) async {
+        // A blind request's refusals that follow from its opened body leave as
+        // one signed closed reason, from every site below (`BlindContentRefusal`).
+        let blindContentRefusal = blind.map { _ in BlindContentRefusal(requestId: requestId, signer: signer) }
+        let send = blindContentRefusal.map { refusal in
+            coordinatorSend.mappingControlMessages { refusal.map($0) }
+        } ?? coordinatorSend
         let serviceReservation = ServiceReservationLifetime(id: serviceReservationID) { id in
             send.send(.serviceReservationReleased(serviceReservationID: id))
         }
@@ -237,7 +249,9 @@ extension ProviderLoop {
             cacheReceiptNonce: cacheReceiptNonce,
             repeatedPrefixTokens: cacheRepeatedPrefixTokens)
         var receiptCallbacks: PrefixCacheReceiptEmitter.Callbacks = (nil, nil)
-        if prefixCacheProtocol != 2 {
+        // A blind request's cache plan is the signed scope alone: no receipt
+        // is bound to a nonce from its clear frame.
+        if prefixCacheProtocol != 2 && blind == nil {
             receiptCallbacks = PrefixCacheReceiptEmitter.callbacks(
                 requestID: requestId,
                 nonce: frameCache.receiptNonce,
@@ -259,6 +273,20 @@ extension ProviderLoop {
         func rejectInvalidRequest(_ refusal: InferenceRefusalReason) {
             reject(InferenceFailure(code: .invalidRequest, statusCode: 400), refusal: refusal)
         }
+        // A blind request's refusals, signed by this Mac (`blindRefusalFailure`),
+        // from here and from its inference task.
+        let blindSigner = signer
+        let blindLog = logger
+        let refuseBlind: @Sendable (BlindRefusal) -> Void = { refusal in
+            let failure = Self.blindRefusalFailure(refusal, requestId: requestId, signer: blindSigner)
+            InferenceFailureLogger(logger: blindLog).record(requestId: requestId, failure: failure)
+            blindLog.info("[\(requestId)] blind request refused: \(refusal.reason.rawValue)")
+            // The reason alone: no profile beside it.
+            lookupReceiptFinalizer.sendTerminal(
+                .inferenceError(requestId: requestId, failure: failure, profile: nil),
+                fallbackFailure: .policy,
+                send: send)
+        }
         // The decrypted body, held until this function's last message (the
         // settling in the `defer` below included) has gone to `send`; the
         // inference task holds its own reference.
@@ -279,6 +307,11 @@ extension ProviderLoop {
         // slot can retire after the dispatcher let this request through, so
         // the refusal runs after the reservation and receipt owners exist:
         // the defer above releases the reservation and settles the receipt.
+        // A cluster member or pair never serves a blind request.
+        if blind != nil && isClusterMember {
+            refuseBlind(BlindRefusal(.posture))
+            return
+        }
         if isClusterMember && clusterPairSlot == nil {
             lookupReceiptFinalizer.sendTerminal(
                 Self.clusterMemberInferenceRefusal(requestId),
@@ -328,6 +361,42 @@ extension ProviderLoop {
             return
         }
 
+        // A blind request: the client sealed the body to this Mac and the
+        // coordinator relayed it unopened under the terms it signed. The
+        // frame and this Mac's posture are checked before the body is opened.
+        let blindFrame: VerifiedBlindFrame?
+        if let blind {
+            switch admitBlindFrame(blind, requestId: requestId, serviceReservationID: serviceReservationID,
+                                   senderPublicKey: senderKey, ciphertext: ciphertext) {
+            case .success(let verified):
+                blindFrame = verified
+                blindContentRefusal?.arm(verified)
+            case .failure(let refusal):
+                refuseBlind(refusal)
+                return
+            }
+        } else {
+            blindFrame = nil
+        }
+        // A blind request is served by the values the coordinator signed, an
+        // absent one included, never by their clear copies in the frame.
+        let servedToolSchemaMetadataProtocol: Int? = blindFrame.map { $0.signature.payload.toolSchemaMetadataProtocol }
+            ?? toolSchemaMetadataProtocol
+        let servedGemmaPromptContract: Int? = blindFrame.map { $0.signature.payload.gemmaPromptContract }
+            ?? gemmaPromptContract
+        let servedPromptWork: PromptWork? = blindFrame.map { $0.signature.payload.promptWork } ?? promptWork
+        // The coordinator signs no answer_prefill: a blind request's is absent, so it never asks.
+        let servedAnswerPrefill = blindFrame == nil && answerPrefill
+        // Refuses the body; a blind request's refusal names `blindReason`
+        // instead, signed.
+        func rejectInvalidBody(_ refusal: InferenceRefusalReason, blind blindReason: BlindRefusalReason) {
+            if let blindFrame {
+                refuseBlind(blindFrame.refusal(blindReason))
+            } else {
+                rejectInvalidRequest(refusal)
+            }
+        }
+
         let decryptedData: Data
         do {
             decryptedData = try keyPair.decrypt(
@@ -335,7 +404,7 @@ extension ProviderLoop {
                 ciphertext: ciphertext
             )
         } catch {
-            rejectInvalidRequest(.undecryptableRequest)
+            rejectInvalidBody(.undecryptableRequest, blind: .sealUnopenable)
             return
         }
         heldBody = decryptedData
@@ -352,14 +421,14 @@ extension ProviderLoop {
 
         // Every parse below recurses per JSON level on this task's stack.
         if JSONNestingLimit.refuses(decryptedData) {
-            rejectInvalidRequest(.malformedBody)
+            rejectInvalidBody(.malformedBody, blind: .bindingMissing)
             return
         }
 
-        if toolSchemaMetadataProtocol != ToolSchemaNormalization.metadataProtocolVersion,
+        if servedToolSchemaMetadataProtocol != ToolSchemaNormalization.metadataProtocolVersion,
             ToolSchemaNormalization.containsReservedMetadata(in: decryptedData)
         {
-            rejectInvalidRequest(.reservedToolSchemaMetadata)
+            rejectInvalidBody(.reservedToolSchemaMetadata, blind: .contentUnsupported)
             return
         }
 
@@ -393,17 +462,41 @@ extension ProviderLoop {
             // the coordinator in plaintext and is logged server-side, so interpolating
             // the raw error could resurface a prompt fragment in coordinator logs
             // (defense-in-depth for the "coordinator never sees plaintext" invariant).
-            rejectInvalidRequest(InferenceRefusalReason(chatDecodeFailure: error))
+            rejectInvalidBody(InferenceRefusalReason(chatDecodeFailure: error), blind: .bindingMissing)
             return
         }
         let chatRequest = inbound.request
+        // A blind body is held to its signed terms; a body sealed as one is
+        // served only as one.
+        let blindTerms: BlindServingTerms?
+        if let blindFrame {
+            switch checkBlindBody(inbound, frame: blindFrame) {
+            case .success(let terms): blindTerms = terms
+            case .failure(let refusal):
+                refuseBlind(refusal)
+                return
+            }
+        } else {
+            guard inbound.extensions.blindBinding == .absent else {
+                rejectInvalidRequest(.sealedForBlindRequest)
+                return
+            }
+            blindTerms = nil
+        }
         // The coordinator's plan. It selects the template controls below; the
         // cache context the request is served with is settled once the slot's
-        // model type is known (`ToolCallHistoryNullCache`).
-        let plannedCache = frameCache.applying(sealed: inbound.extensions.sealedPrefixCache)
+        // model type is known (`ToolCallHistoryNullCache`). A blind request's
+        // scope is the signed account scope, narrowed by the client's salt;
+        // the client's own `_darkbloom_cache` is not read.
+        let plannedCache = blindFrame.map {
+            RemotePrefixCacheContext(
+                cacheScope: BlindBodyCheck.cacheScope(
+                    signed: $0.signature.payload.cacheScope, salt: blindTerms?.cacheSalt),
+                cacheReceiptNonce: nil, repeatedPrefixTokens: nil)
+        } ?? frameCache.applying(sealed: inbound.extensions.sealedPrefixCache)
         // Unlike the scope, the policy needs no matching nonce (it can only
         // narrow), and a plaintext frame hint narrows it further.
-        let cachePolicy = inbound.extensions.cachePolicy.narrowed(by: frameCachePolicy)
+        let cachePolicy = (blindFrame == nil ? inbound.extensions.cachePolicy : .default).narrowed(by: frameCachePolicy)
         RequestCachePolicyCounters.shared.recordRequest(cachePolicy)
         profile.mark(.parsed)
 
@@ -423,6 +516,15 @@ extension ProviderLoop {
         // and on a pair alike: never answered from the text that is left.
         if chatRequest.unsupportedContentPartType != nil {
             rejectInvalidRequest(.invalidMessages)
+            return
+        }
+
+        // A stop string longer than the sealed usage carries is refused before
+        // acceptance: one that ended the response could not be named in it.
+        if let stops = chatRequest.stop,
+            stops.contains(where: { $0.utf8.count > SealedTerminalFields.maxStopSequenceBytes })
+        {
+            rejectInvalidRequest(.invalidRequestField)
             return
         }
 
@@ -452,9 +554,10 @@ extension ProviderLoop {
         // vision, and both prompt-token recount paths. A request planned for
         // the coordinator's prompt cache renders the prompt of its plan, in
         // the Gemma 4 prompt contract the coordinator planned and counted it with.
+        // The frame's answer-at-once hint reaches the controls only here.
         let templateControls = inbound.extensions.templateControls.servingCoordinatorRequest(
             planned: plannedCache.scope != nil || plannedCache.receiptNonce != nil,
-            gemmaPromptContract: gemmaPromptContract)
+            gemmaPromptContract: servedGemmaPromptContract, answerPrefill: servedAnswerPrefill)
         // OpenAI `logprobs` / `top_logprobs` (also absent from the upstream
         // request shape). Non-nil only when the request asked for logprobs;
         // honored by the EngineV2 path (see EngineV2Logprobs.swift).
@@ -488,6 +591,20 @@ extension ProviderLoop {
         {
             rejectInvalidRequest(refusal) // Never publish raw decrypted validation details.
             return
+        }
+        // Refuse blind v1 requests up front before acceptance or cold loading
+        // when the model, slot, or resolved parser can emit reasoning.
+        if let blindFrame {
+            let knownModelType = modelSlots[modelId]?.modelType ?? advertisedModels[modelId]?.modelType
+            let knownSuperOwner = modelSlots[modelId]?.modelContainer.nemotronSuper != nil
+                || (modelSlots[modelId] == nil && knownModelType == NemotronSuperRequestPlan.modelType)
+            if Self.blindReasoningUnsupported(
+                modelID: modelId, modelType: knownModelType, superOwner: knownSuperOwner,
+                reasoningParser: chatRequest.reasoningParser, decryptedBody: decryptedData
+            ) {
+                refuseBlind(blindFrame.refusal(.contentUnsupported))
+                return
+            }
         }
         if rejectIfDrainingForMTP(modelId: modelId, requestId: requestId, send: send,
             lookupReceiptFinalizer: lookupReceiptFinalizer) { return }
@@ -558,6 +675,10 @@ extension ProviderLoop {
         // Authoritative model drain re-check: no suspension before acceptance
         // and requestToModel registration, so the drain sees every old owner.
         if rejectIfDrainingForMTP(modelId: modelId, requestId: requestId, send: send,
+            lookupReceiptFinalizer: lookupReceiptFinalizer) { return }
+        // A model a regrow is unloading takes no new request: still no
+        // suspension before the requestToModel registration below.
+        if rejectIfRegrowUnloading(modelId: modelId, requestId: requestId, send: send,
             lookupReceiptFinalizer: lookupReceiptFinalizer) { return }
 
         // Authoritative autopilot check after all admission suspensions and
@@ -747,6 +868,12 @@ extension ProviderLoop {
         // caller-controlled prompt_cache_key/user for remote cache partitioning.
         // Without a scope, requests still serve, but with caching disabled.
         let cacheScope = remoteCache.scope ?? ""
+        // `DARKBLOOM_PREFIX_CACHE_FOLLOW_UP_WRITES` (off by default): a
+        // fleet-novel prompt that declares tools or continues a conversation
+        // still writes its complete checkpoints, so its next turn can restore
+        // them (`FollowUpCheckpointAdmission`).
+        let donationDemand = remoteCache.gatedDonationDemand(
+            expectsFollowUp: FollowUpCheckpointAdmission.expectsFollowUp(chatRequest))
         let slotContainer = slot.container
         let slotDiffusionContainer = slot.modelContainer.diffusion
         let slotIsVLM = slot.isVLM
@@ -777,6 +904,14 @@ extension ProviderLoop {
         // The managed Super owner renders, parses and validates through its
         // pinned prompt contract and output parsers, never the generic engine.
         let superOwner = slot.modelContainer.nemotronSuper
+        if let blindFrame, Self.blindReasoningUnsupported(
+            modelID: modelId, modelType: modelType, superOwner: superOwner != nil,
+            reasoningParser: chatRequest.reasoningParser, decryptedBody: decryptedData
+        ) {
+            await finishAcceptedRequestWithoutTask(requestId: requestId)
+            refuseBlind(blindFrame.refusal(.contentUnsupported))
+            return
+        }
         // Logprobs relay: a model whose entries also ride the reasoning frames
         // that carry their tokens (GLM5-Next, Nemotron Super) gets a per-request
         // channel the frames loop below splices; the scheduler (or the Super
@@ -821,6 +956,13 @@ extension ProviderLoop {
         // chunk back from its JSON delta.
         let me = self
         let terminalMemory = terminalMemoryForTesting
+        #if DEBUG
+        let usageSealFails = usageSealFailsForTesting
+        let blindUsageSigningFails = blindUsageSigningFailsForTesting
+        #endif
+        // A blind request's signed bounds, which every engine submission of it
+        // is held to (`BlindRequestBounds`).
+        let blindBounds = blindTerms.map(BlindRequestBounds.init)
         receiptTransferredToTask = true
         profile.mark(.taskSpawned)
         let task = Task.detached {
@@ -932,7 +1074,8 @@ extension ProviderLoop {
                 return
             }
             if rejectExpiredDeadline() { return }
-            let responseSealer = ResponseFrameSealer(keyPair: kp, sharedKey: sharedKey)
+            let responseSealer = ResponseFrameSealer(
+                keyPair: kp, sharedKey: sharedKey, digestsFrames: blindFrame != nil)
 
             /// Encrypts and emits an SSE frame string. Returns `false` if
             /// encryption failed — callers must abort the inference task
@@ -999,7 +1142,7 @@ extension ProviderLoop {
                 providerEngine = superOwner.chatEngine(body: decryptedData,
                     hasMedia: MediaIngest.hasMedia(chatRequest), cacheScope: remoteCache.scope,
                     trustsSchemaMetadata: true, logprobs: logprobsChannel, usageSignal: v2UsageSignal,
-                    donationDemand: remoteCache.donationDemand, cachePolicy: cachePolicy,
+                    donationDemand: donationDemand, cachePolicy: cachePolicy,
                     firstContentDeadline: firstContentDeadline, cancelCause: { token.endCause })
             } else {
                 providerEngine = MultiModelBatchSchedulerEngine(
@@ -1017,7 +1160,7 @@ extension ProviderLoop {
                 templateControls: templateControls,
                 cacheScope: cacheScope,
                 cacheEnabled: remoteCache.cacheEnabled,
-                donationDemand: remoteCache.donationDemand,
+                donationDemand: donationDemand,
                 cachePolicy: cachePolicy,
                 engineV2Logprobs: logprobsSpec.map {
                     EngineV2LogprobsPlumbing(topLogprobs: $0.topLogprobs, relay: logprobsChannel)
@@ -1032,7 +1175,7 @@ extension ProviderLoop {
                     guard let me else { throw MultiModelBatchSchedulerEngineError.modelNotLoaded(modelID) }
                     return try await me.nativeMiMoConsumerLease(modelID: modelID, entry: entry)
                 },
-                promptWork: promptWork
+                promptWork: servedPromptWork
             )
             }
 
@@ -1051,6 +1194,7 @@ extension ProviderLoop {
             // $0 for the request. This is the C1 fix.
             var streamingRequest = chatRequest
             streamingRequest.stream = true
+            if let blindTerms { streamingRequest.maxTokens = blindTerms.maxTokens }
             var forcedStreamOptions = streamingRequest.streamOptions
                 ?? OpenAIStreamOptions()
             forcedStreamOptions.includeUsage = true
@@ -1083,11 +1227,19 @@ extension ProviderLoop {
                 // one (`giveWayToOwner`).
                 frames = try await MeFirstDarkbloomRequest.$id.withValue(requestId) {
                     try await InklingWithheldReasoningHeartbeat.$enabled.withValue(true) {
-                        try await service.streamChatCompletionFrames(request: streamingRequest)
+                        try await BlindRequestBounds.$current.withValue(blindBounds) {
+                            try await service.streamChatCompletionFrames(request: streamingRequest)
+                        }
                     }
                 }
                 if rejectExpiredDeadline() { return }
             } catch {
+                // A blind prompt over its signed bound is refused before generation.
+                if let blindFrame, blindBounds?.promptBoundExceeded == true {
+                    finalizeProfile(0, 0, false, nil)
+                    refuseBlind(blindFrame.refusal(.promptBoundExceeded))
+                    return
+                }
                 // A cancel that lands while the stream is STARTING — the
                 // consumer cancelled during prompt templating or the v0.7.5
                 // vision-feature construction (`handleCancellation` cancels
@@ -1263,6 +1415,8 @@ extension ProviderLoop {
             // A cancelled request that already streamed output settles through
             // the completion path below with real usage, not a bare 499 ($0).
             var cancelledMidStream = false
+            // The last finish reason a streamed frame named (`SealedTerminalFields`).
+            var streamedFinishReason: String?
             // Relay entries drained from the channel but not yet attached to
             // a frame. Entries attach to the NEXT content-bearing chunk (role
             // preambles / usage chunks are skipped), or reasoning chunk, the
@@ -1278,23 +1432,49 @@ extension ProviderLoop {
             // renders — is kept and the dropped count is logged (never token text).
             var pendingLogprobs: [SSETokenLogprob] = []
             var pendingLogprobsDropped = 0
+            // An Inkling 2 tool request's heartbeat waits for its first call
+            // or answer byte, so a call refused before then can still go to
+            // another Mac; the hold ends before the first-content deadline
+            // (`InklingToolHeartbeatHold`).
+            let holdsToolHeartbeat = InklingToolHeartbeatHold.applies(
+                to: streamingRequest, modelType: modelType)
+            var heartbeatGate = InklingToolHeartbeatHold.Gate(holds: holdsToolHeartbeat)
+            let streamFrames = holdsToolHeartbeat
+                ? InklingToolHeartbeatHold.addingRelease(
+                    to: frames,
+                    at: InklingToolHeartbeatHold.releaseAt(start: .now, deadline: firstContentDeadline))
+                : frames
             do {
                 var sentWithheldReasoningHeartbeat = false
-                for try await streamed in frames {
+                for try await streamed in streamFrames {
                     // Inkling 2's one empty answer delta while it withholds its
                     // reasoning (`InklingWithheldReasoningHeartbeat`).
                     // It is output the coordinator commits to, so it claims
                     // output first (me first), as a first content frame does.
                     var frame = streamed
-                    if !sentWithheldReasoningHeartbeat,
-                        let heartbeat = InklingWithheldReasoningHeartbeat.frame(rewriting: streamed)
-                    {
+                    if streamed == InklingToolHeartbeatHold.releaseFrame {
+                        // The hold ended: send the held heartbeat unless output
+                        // already went out.
+                        guard let held = heartbeatGate.release(outputSent: contentFrameCount > 0) else {
+                            continue
+                        }
                         guard token.claimOutput() else {
                             endAfterGivingWay(framesEmitted, bytesEmitted)
                             return
                         }
-                        frame = heartbeat
+                        frame = held
+                    } else if !sentWithheldReasoningHeartbeat,
+                        let heartbeat = InklingWithheldReasoningHeartbeat.frame(rewriting: streamed)
+                    {
                         sentWithheldReasoningHeartbeat = true
+                        guard let now = heartbeatGate.heartbeat(heartbeat) else {
+                            continue
+                        }
+                        guard token.claimOutput() else {
+                            endAfterGivingWay(framesEmitted, bytesEmitted)
+                            return
+                        }
+                        frame = now
                     }
                     // The iterator suspension is the final pre-content await.
                     // Role/usage boilerplate is not content, so keep enforcing
@@ -1338,6 +1518,7 @@ extension ProviderLoop {
                     //   framed, so the hash commits to exactly what is emitted.
                     var frameToEmit = frame
                     if let parsed = Self.parseStreamChunk(frame) {
+                        if let reason = parsed.finishReason { streamedFinishReason = reason }
                         var frameHadContent = false
                         if let content = parsed.contentDelta {
                             hashedOutput.append(content)
@@ -1372,6 +1553,15 @@ extension ProviderLoop {
                             // First content frame (both counters flip here,
                             // so one check suffices).
                             if contentFrameCount == 0 {
+                                // A blind request is served only on an engine
+                                // path that held it to its bounds: anything else
+                                // ends before its first output leaves.
+                                if let blindFrame, let blindBounds, !blindBounds.wereApplied {
+                                    log.error("[\(requestId)] blind request reached no bounded engine path")
+                                    finalizeProfile(framesEmitted, bytesEmitted, false, nil)
+                                    refuseBlind(blindFrame.refusal(.posture))
+                                    return
+                                }
                                 // Me first: claimed before the first output
                                 // frame goes out, once per request, so one
                                 // that gave way to the owner sends none and
@@ -1474,6 +1664,11 @@ extension ProviderLoop {
                     log.info("[\(requestId)] Cancelled while waiting on next frame")
                     cancelledMidStream = true
                     profile.mark(.cancelAborted)
+                } else if let blindFrame, blindBounds?.promptBoundExceeded == true {
+                    // An engine path that reports its refusal in the stream.
+                    finalizeProfile(framesEmitted, bytesEmitted, false, nil)
+                    refuseBlind(blindFrame.refusal(.promptBoundExceeded))
+                    return
                 } else {
                     let failure = Self.sanitizedInferenceFailure(
                         from: error,
@@ -1524,6 +1719,9 @@ extension ProviderLoop {
                 endAfterGivingWay(framesEmitted, bytesEmitted)
                 return
             }
+            // Preserve the delivered stream totals before partial settlement can supply floors.
+            let reportedPromptTokens = promptTokens
+            let reportedCompletionTokens = completionTokens
             if cancelledMidStream {
                 if reasoningTokens == 0 && hasGeneratedReasoning() {
                     let completionFloor = completionTokens > 0 ? completionTokens : contentFrameCount
@@ -1564,17 +1762,19 @@ extension ProviderLoop {
                         send: send)
                     return
                 }
-                if completionTokens == 0 {
-                    log.warning(
-                        "[\(requestId)] usage chunk missing/zero completion tokens (cancelled mid-stream); "
-                        + "billing \(settledUsage.completionTokens) delivered completion tokens as a floor."
-                    )
-                }
-                if promptTokens == 0 && settledUsage.promptTokens > 0 {
-                    log.warning(
-                        "[\(requestId)] usage chunk missing/zero prompt tokens (cancelled mid-stream); "
-                        + "billing \(settledUsage.promptTokens) re-templated prompt tokens as a floor."
-                    )
+                if blindBounds == nil {
+                    if completionTokens == 0 {
+                        log.warning(
+                            "[\(requestId)] usage chunk missing/zero completion tokens (cancelled mid-stream); "
+                            + "billing \(settledUsage.completionTokens) delivered completion tokens as a floor."
+                        )
+                    }
+                    if promptTokens == 0 && settledUsage.promptTokens > 0 {
+                        log.warning(
+                            "[\(requestId)] usage chunk missing/zero prompt tokens (cancelled mid-stream); "
+                            + "billing \(settledUsage.promptTokens) re-templated prompt tokens as a floor."
+                        )
+                    }
                 }
                 promptTokens = Int(clamping: settledUsage.promptTokens)
                 completionTokens = Int(clamping: settledUsage.completionTokens)
@@ -1588,6 +1788,37 @@ extension ProviderLoop {
                 if superOwner == nil {
                     await slotEngineV2.settleCancelledStream(
                         profile: profile, usageSignal: v2UsageSignal)
+                }
+            }
+
+            var cacheResult: PrefixCacheLookupResult?
+            if let blindBounds {
+                cacheResult = remoteCache.scope == nil ? nil : v2UsageSignal.lookupResult
+                guard blindBounds.canSignUsage(
+                    prompt: reportedPromptTokens, completion: reportedCompletionTokens,
+                    hasReasoning: hasGeneratedReasoning(), cached: cacheResult?.cachedTokens ?? 0,
+                    engineCached: v2UsageSignal.resolvedPrefixCacheHitTokens) else {
+                    // The caller may already have content. Finish once, without a billable statement.
+                    finalizeProfile(framesEmitted, bytesEmitted, false, nil)
+                    if cancelledMidStream {
+                        // Mid-stream client/coordinator cancel without measurable native counts:
+                        // tag health-neutral `.cancelled` so cancellations never strike provider health.
+                        log.info("[\(requestId)] blind request cancelled without measurable native usage; ending nonbillable")
+                        lookupReceiptFinalizer.sendTerminal(
+                            .inferenceError(
+                                requestId: requestId,
+                                failure: InferenceFailure(
+                                    code: .cancelled, statusCode: 499, terminalCause: .cancelled),
+                                profile: nil),
+                            fallbackFailure: .policy, send: send)
+                    } else {
+                        log.error("[\(requestId)] blind request ended without signable native usage; refusing nonbillable")
+                        lookupReceiptFinalizer.sendTerminal(
+                            .inferenceError(requestId: requestId,
+                                failure: InferenceFailure(code: .internalFailure, statusCode: 502), profile: nil),
+                            fallbackFailure: .policy, send: send)
+                    }
+                    return
                 }
             }
 
@@ -1644,11 +1875,6 @@ extension ProviderLoop {
                 providerStats.recordEndedEarly(endCause)
             }
 
-            // Update stats
-            providerStats.incrementRequestsServed()
-            providerStats.addTokensGenerated(UInt64(max(completionTokens, 0)))
-            providerStats.addPromptTokensProcessed(UInt64(max(promptTokens, 0)))
-
             // Commit the TTFT sample (routing v2): completed real requests
             // only — a cancelled stream's first-token timing is still real,
             // but the plan calibrates quotes on clean completions so partial
@@ -1674,7 +1900,9 @@ extension ProviderLoop {
                 response: hashedOutput
             )
             let seSignDuration = SuspendingClock.now - seSignStart
-            let cacheResult = remoteCache.scope == nil ? nil : v2UsageSignal.lookupResult
+            if blindBounds == nil {
+                cacheResult = remoteCache.scope == nil ? nil : v2UsageSignal.lookupResult
+            }
             let usageInfo = UsageInfo(
                 promptTokens: UInt64(max(0, promptTokens)),
                 completionTokens: UInt64(max(0, completionTokens)),
@@ -1685,6 +1913,58 @@ extension ProviderLoop {
                 prefillTokensSaved: cacheResult.map { UInt64(max(0, $0.prefillTokensSaved)) },
                 cacheStageMs: cacheResult?.stageMs
             )
+            if let toolCalls = v2UsageSignal.toolCalls {
+                profile.update { f, _ in
+                    f.set(.toolCalls, Int64(toolCalls.returned))
+                    f.set(.toolCallsBreakingDeclaration, Int64(toolCalls.breakingDeclaration))
+                }
+            }
+            // The terminal fields leave only inside the sealed usage.
+            let terminalFields = SealedTerminalFields(
+                finishReason: SealedTerminalFields.finishReason(
+                    streamed: streamedFinishReason, cancelled: cancelledMidStream),
+                stopSequence: v2UsageSignal.matchedStopSequence,
+                responseHash: attestation.hash, seSignature: attestation.signature)
+            let encryptedUsage: EncryptedPayload
+            // A blind request's usage, signed by this Mac over the frames and
+            // sealed usage it sent (`BlindStatement.usage`).
+            var blindUsage: SignedBlindStatement?
+            do {
+                #if DEBUG
+                if usageSealFails { throw CryptoError.encryptionFailed }
+                #endif
+                let chunkCount = responseSealer.framesSealed
+                encryptedUsage = try responseSealer.sealUsage(usageInfo, terminal: terminalFields)
+                if let blindFrame {
+                    #if DEBUG
+                    if blindUsageSigningFails { throw CryptoError.encryptionFailed }
+                    #endif
+                    blindUsage = try Self.signedBlindUsage(
+                        blindFrame, requestId: requestId, usage: usageInfo, finishReason: terminalFields.finishReason,
+                        chunkCount: chunkCount, framesSHA256: responseSealer.framesSHA256,
+                        encryptedUsage: encryptedUsage, signer: signingIdentity)
+                }
+            } catch {
+                // No clear copy goes out instead: the request ends as one whose
+                // frame cannot be sealed does. A blind request's usage that
+                // cannot be signed ends it the same way.
+                log.error("[\(requestId)] usage encryption failed")
+                providerStats.incrementChunkEncryptionErrors()
+                finalizeProfile(framesEmitted, bytesEmitted, usageRecovered, seSignDuration)
+                lookupReceiptFinalizer.sendTerminal(
+                    .inferenceError(
+                        requestId: requestId,
+                        failure: InferenceFailure(code: .encryptionFailure, statusCode: 502),
+                        profile: profile),
+                    fallbackFailure: .policy,
+                    send: send)
+                return
+            }
+            // Counted only once the usage is sealed: a request that fails the
+            // seal above ends as an error and is never counted as served.
+            providerStats.incrementRequestsServed()
+            providerStats.addTokensGenerated(UInt64(max(completionTokens, 0)))
+            providerStats.addPromptTokensProcessed(UInt64(max(promptTokens, 0)))
             let localCachedTokens = min(usageInfo.promptTokens, usageInfo.cachedTokens ?? UInt64(max(0, v2UsageSignal.prefixCacheHitTokens ?? 0)))
             providerStats.addCachedInputTokens(localCachedTokens)
             providerStats.addReasoningTokens(min(usageInfo.reasoningTokens, usageInfo.completionTokens))
@@ -1693,32 +1973,16 @@ extension ProviderLoop {
                 inputTokens: usageInfo.promptTokens, outputTokens: usageInfo.completionTokens,
                 cachedInputTokens: localCachedTokens, reasoningTokens: usageInfo.reasoningTokens,
                 exact: !usageRecovered))
-            if let toolCalls = v2UsageSignal.toolCalls {
-                profile.update { f, _ in
-                    f.set(.toolCalls, Int64(toolCalls.returned))
-                    f.set(.toolCallsBreakingDeclaration, Int64(toolCalls.breakingDeclaration))
-                }
-            }
-            let encryptedUsage: EncryptedPayload?
-            do {
-                encryptedUsage = try responseSealer.sealUsage(usageInfo)
-            } catch {
-                log.error("[\(requestId)] usage encryption failed")
-                providerStats.incrementChunkEncryptionErrors()
-                encryptedUsage = nil
-            }
             finalizeProfile(framesEmitted, bytesEmitted, usageRecovered, seSignDuration)
             lookupReceiptFinalizer.sendTerminal(
                 .inferenceComplete(
                     requestId: requestId,
                     usage: usageInfo,
-                    stopSequence: v2UsageSignal.matchedStopSequence,
-                    seSignature: attestation.signature,
-                    responseHash: attestation.hash,
                     // Live builder: SendHandle.send stamps flush/terminal_sent,
                     // the codec materializes the wire object at encode time.
                     profile: profile,
-                    encryptedUsage: encryptedUsage),
+                    encryptedUsage: encryptedUsage,
+                    blindUsage: blindUsage),
                 fallbackFailure: .policy,
                 send: send)
 

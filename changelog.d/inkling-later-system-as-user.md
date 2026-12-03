@@ -1,0 +1,3 @@
+### Inkling 2 Mini can read system messages sent mid-conversation (off by default)
+
+With `DARKBLOOM_INKLING_LATER_SYSTEM_AS_USER=1`, a system message sent after the conversation began renders in place as a user turn with the same content for Inkling 2 Mini; system messages at the start stay system. Rendered as a system turn there, such an instruction could keep the model's reasoning searching for it until the request ended at its token limit with no answer. Rendering it in place keeps an earlier request's prompt a prefix of the next one's, so cached prompts are still reused. It is off by default, so later system messages render as system, until it is measured beyond that one failing case.

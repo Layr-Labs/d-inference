@@ -10,6 +10,12 @@ import Foundation
 /// keeps every token the row produces: a loop it finds inside the thought asks
 /// the scheduler to end the thought and continue the answer
 /// (`LoopExitThinkingContinuation`) instead of ending the row as `length`.
+///
+/// With `thoughtBudget` (Inkling 2's `InklingThoughtBudget`), the guard also
+/// counts the row's tokens inside its thought and, at the budget, ends the
+/// thought the same way. `loopExits` says whether a LOOP may take the exit
+/// (the loop exit's own list); the budget takes it either way. Without a
+/// budget, the guard behaves exactly as before.
 public struct GenerationLoopGuard: Sendable {
     /// The served model's `model_type`, for the log line and the metric.
     let modelType: String
@@ -35,10 +41,27 @@ public struct GenerationLoopGuard: Sendable {
     private(set) var endsThought = false
     /// A tool-call frame turned the guard off: there is no thought to end.
     private var sawToolCall = false
+    /// Whether the detector watches for loops (false when only a thought
+    /// budget asked for this guard).
+    let detectsLoops: Bool
+    /// Whether a loop inside the thought may take `exitThinking` (the loop
+    /// exit's own list); false keeps a loop's stop a `length`.
+    let loopExits: Bool
+    /// The most tokens the row may spend inside its thought (with `exitThinking` only).
+    let thoughtBudget: Int?
+    /// Tokens the row has produced inside its thought so far.
+    private(set) var thoughtTokens = 0
+    /// The thought's close token was seen: its text may still be held back by
+    /// the detokenizer, so the count stops here rather than at the text.
+    private var thoughtClosed = false
 
     init(modelType: String, toolCallMarkers: [String],
          thresholds: GenerationLoopDetector.Thresholds = .init(),
-         exitThinking: GenerationLoopExitThinking? = nil) {
+         exitThinking: GenerationLoopExitThinking? = nil,
+         detectsLoops: Bool = true, loopExits: Bool = true, thoughtBudget: Int? = nil) {
+        self.detectsLoops = detectsLoops
+        self.loopExits = loopExits
+        self.thoughtBudget = exitThinking == nil ? nil : thoughtBudget
         self.modelType = modelType
         self.detector = GenerationLoopDetector(thresholds: thresholds)
         self.toolCallMarkers = toolCallMarkers.filter { !$0.isEmpty }
@@ -51,11 +74,12 @@ public struct GenerationLoopGuard: Sendable {
         self.insideThinking = exitThinking?.startsInside ?? false
     }
 
-    /// A fresh guard for the same request without the exit: the continuation's,
-    /// so a loop in the answer still ends as `length`.
+    /// A fresh guard for the same request without the exit (or a budget): the
+    /// continuation's, so a loop in the answer still ends as `length`. A guard
+    /// that detects no loops (a thought budget's alone) stays one that doesn't.
     func withoutExit() -> GenerationLoopGuard {
         GenerationLoopGuard(modelType: modelType, toolCallMarkers: toolCallMarkers,
-                            thresholds: detector.thresholds)
+                            thresholds: detector.thresholds, detectsLoops: detectsLoops)
     }
 
     /// One delta of the row: its text and the tokens behind it. Returns the
@@ -87,13 +111,38 @@ public struct GenerationLoopGuard: Sendable {
             carry = String(scanned.suffix(carryLength))
         }
         if let exitThinking, !text.isEmpty {
+            let wasInside = insideThinking
             followChannel(text, markers: exitThinking)
+            // The budget covers the row's first thought: once that closes (by
+            // its text here, or by its token below), the count stops.
+            if thoughtBudget != nil, wasInside, !insideThinking { thoughtClosed = true }
         }
-        guard let detection = detector.append(tokens) else { return nil }
+        if let budget = thoughtBudget, let exitThinking, insideThinking, !thoughtClosed {
+            // A close token means the thought has ended (its text may come a
+            // delta later), so there is nothing to cut and the count stops.
+            if tokens.contains(exitThinking.closeToken) {
+                thoughtClosed = true
+            } else {
+                thoughtTokens += tokens.count
+                if thoughtTokens >= budget {
+                    disarmed = true
+                    endsThought = true
+                    let detection = GenerationLoopDetector.Detection(
+                        period: 0, span: 0, generatedTokens: detector.generatedTokens + tokens.count,
+                        thoughtBudget: budget)
+                    exitThinking.record.requestExit(detection)
+                    return detection
+                }
+            }
+        }
+        // The detector always counts (the budget's stop reports the row's
+        // tokens from it); only a guard that detects loops acts on it.
+        let found = detector.append(tokens)
+        guard detectsLoops, let detection = found else { return nil }
         disarmed = true
         // A close token in this delta whose text the detokenizer still holds
         // back: the thought has ended, so the stop stays a `length`.
-        if let exitThinking, insideThinking, !tokens.contains(exitThinking.closeToken) {
+        if loopExits, let exitThinking, insideThinking, !tokens.contains(exitThinking.closeToken) {
             endsThought = true
             exitThinking.record.requestExit(detection)
         }

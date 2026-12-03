@@ -209,6 +209,7 @@ extension EngineV2Bridge {
                 if let gate = _testPersistentBeforeNativeTerminal { await gate(usage) }
                 #endif
                 sawTerminal = true
+                BlindRequestBounds.current?.recordTerminal(prompt: usage.promptTokens, completion: usage.completionTokens)
                 // The distributed engine emits a clean .finished only after
                 // its lease retired, and a failure as soon as it is known; the
                 // retirement wait below keeps ownership either way. An engine

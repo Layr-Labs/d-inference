@@ -197,6 +197,43 @@ import Testing
         #expect(try advice("some_new_reason").message.hasSuffix("some_new_reason"))
     }
 
+    /// The coordinator's serving-volume refusal says what runs where and what to do, never a path or a volume name;
+    /// model files are not part of it.
+    @Test func anOffInternalDiskRefusalSaysWhatToMove() throws {
+        let executable = "/Volumes/Studio Drive/Applications/Darkbloom.app/Contents/MacOS/darkbloom"
+        func advice(_ verdict: ServingVolumeCheck.Verdict) -> DiagnosticAdvice {
+            ServingReadiness.blockedCause(reason: "serving_volume_off_internal_disk", appAttest: nil, macOSMajorVersion: 27,
+                                          servingVolumeRefusal: ServingVolumeCheck.redactedRefusal(verdict, mainExecutable: executable))
+        }
+        let external = advice(.refuse(path: executable, mountPoint: "/Volumes/Studio Drive", .externalDisk))
+        #expect(external.message == "the coordinator is not routing work here: it routes only to a Darkbloom that runs "
+            + "from this Mac's internal disk: this Darkbloom executable runs from an external disk")
+        #expect(external.fix?.contains("install Darkbloom in /Applications on the internal disk") == true)
+        #expect(external.fix?.hasSuffix("model files can stay on an external disk") == true)
+        #expect(!external.message.contains("Studio") && !external.message.contains("/Volumes"))
+        let library = advice(.refuse(path: "/Volumes/Studio Drive/lib/libextra.dylib", mountPoint: "/Volumes/Studio Drive", .diskImage))
+        #expect(library.message.hasSuffix("internal disk: a library Darkbloom loaded runs from a disk image"))
+        // Moving Darkbloom does not move an inserted or separately installed library.
+        #expect(library.fix?.contains("`DYLD_*`") == true && library.fix?.contains("/Applications") == false)
+        // No reading from the daemon (an older one): the rule alone is said.
+        #expect(advice(.serve).message.hasSuffix("runs from this Mac's internal disk"))
+        // Reached through the connection's verdict like every other coordinator reason.
+        let verdict = try #require(blocked(ServingReadiness.verdict(
+            state(trust: trust(path: "none", reason: "serving_volume_off_internal_disk")), now: now)))
+        #expect(verdict.message.hasPrefix("the coordinator is not routing work here: it routes only to a Darkbloom that runs from"))
+    }
+
+    /// `status` and `doctor` say where the serving daemon runs from, as it recorded in its state, not where they run.
+    @Test func anOffInternalDiskRefusalNamesTheDaemonsOwnVolume() throws {
+        var daemon = state(trust: trust(path: "none", reason: "serving_volume_off_internal_disk"))
+        daemon.servingVolumeRefusal = "this Darkbloom executable runs from a disk image"
+        let advice = try #require(blocked(ServingReadiness.verdict(daemon, now: now)))
+        #expect(advice.message.hasSuffix("internal disk: this Darkbloom executable runs from a disk image"))
+        daemon.servingVolumeRefusal = nil
+        let older = try #require(blocked(ServingReadiness.verdict(daemon, now: now)))
+        #expect(older.message.hasSuffix("runs from this Mac's internal disk"))
+    }
+
     /// The local App Attest observation is more specific than a generic
     /// coordinator reason: a stalled Apple call answers busy until restart.
     @Test func localAppAttestStallOverridesGenericReason() throws {

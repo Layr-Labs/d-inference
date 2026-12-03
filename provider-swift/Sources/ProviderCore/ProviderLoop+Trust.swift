@@ -34,7 +34,7 @@ extension ProviderLoop {
     /// racing every other suite.
     internal func currentDaemonState() -> DaemonState {
         let cap = state.backendCapacity
-        return DaemonState(
+        var snapshot = DaemonState(
             pid: getpid(),
             processIdentity: ProcessIdentity.current(),
             version: ProviderCore.version,
@@ -119,8 +119,12 @@ extension ProviderLoop {
             addonHold: addonHoldSnapshot,
             meFirst: meFirstSnapshot,
             localAPIFailure: localEndpointFailure,
-            bootSecurityHold: bootSecurityHoldKinds
+            bootSecurityHold: bootSecurityHoldKinds,
+            // This process's own reading: the one the coordinator's serving-volume rule judges.
+            servingVolumeRefusal: ServingVolumeCheck.redactedRefusal(ServingVolumeCheck.liveAtStart)
         )
+        snapshot.recentUnloads = recentUnloads.isEmpty ? nil : recentUnloads
+        return snapshot
     }
 
     /// The set of models this daemon still wants to serve, for the

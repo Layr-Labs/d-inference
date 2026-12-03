@@ -190,6 +190,25 @@ final class AppAttestShadowTests: XCTestCase {
         let counts = await service.counts(); XCTAssertEqual(counts, [1, 1, 2])
     }
 
+    // A challenge that decodes to 32 bytes but isn't their canonical text (the last digit's two spare bits set) is
+    // refused before Apple attests the key, which would use the key up; the reply carries the challenge as sent.
+    func testNonCanonicalChallengeIsRefusedBeforeAttestation() async throws {
+        let service = FakeService()
+        let client = AppAttestShadowClient(scope: "test", service: service, storage: MemoryKeys())
+        let ready = await client.respond(to: request("prepare"), publicKey: publicKey)
+        XCTAssertEqual(ready.result, "ok")
+        var attest = request("attest", key: ready.keyID)
+        let canonical = try XCTUnwrap(attest.challenge)
+        XCTAssertTrue(canonical.hasSuffix("I="))
+        let nonCanonical = String(canonical.dropLast(2)) + "J="
+        XCTAssertEqual(Data(base64Encoded: nonCanonical), Data(base64Encoded: canonical))
+        attest.challenge = nonCanonical
+        let refused = await client.respond(to: attest, publicKey: publicKey, status: shadowStatus)
+        XCTAssertEqual(refused.result, "invalid_request")
+        XCTAssertEqual(refused.challenge, nonCanonical)
+        let counts = await service.counts(); XCTAssertEqual(counts, [1, 0, 0])
+    }
+
     func testWrongSessionOrKeyCannotSign() async {
         let service = FakeService()
         let client = AppAttestShadowClient(scope: "test", service: service, storage: MemoryKeys())

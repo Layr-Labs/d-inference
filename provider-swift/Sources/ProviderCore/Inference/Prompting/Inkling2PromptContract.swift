@@ -25,9 +25,68 @@ import ProviderCoreFoundation
 ///   `<|message_tool|>NAME<|content_text|>...`.
 /// - Content: a list renders each part as its own block, so a message's text
 ///   parts reach the template as parts, in order (`textParts(of:)`).
+/// - System turns: with thinking on, a system message rendered after the
+///   conversation began kept the model searching its thought for where that
+///   instruction sat until the loop guard ended the row with no answer. With
+///   `laterSystemTurnsAsUser` on, such a turn renders in place as a user turn
+///   with the same content; the system messages before the first other turn
+///   stay system. In place, an earlier turn's prompt stays a prefix of the
+///   next one's, so prefix-cache reuse holds. Off by default: it is measured
+///   on that one failing case only.
 /// - Output: `Inkling2OutputChannels`. The template has no tool-choice control,
 ///   so required/named calls are prompt-forced and validated per frame.
 enum Inkling2PromptContract {
+    /// Off unless an on word (`1`, `true`, `on` or `yes`, in any case,
+    /// surrounding space ignored): on, later system turns render in place as
+    /// user turns; unset or anything else renders them as system, as the
+    /// template does. Read once at launch.
+    static let laterSystemEnvironmentKey = "DARKBLOOM_INKLING_LATER_SYSTEM_AS_USER"
+    static let laterSystemTurnsAsUser = isLaterSystemAsUserEnabled(
+        ProcessInfo.processInfo.environment[laterSystemEnvironmentKey])
+
+    static func isLaterSystemAsUserEnabled(_ value: String?) -> Bool {
+        guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else { return false }
+        return ["1", "true", "on", "yes"].contains(value)
+    }
+
+    /// Every system message after the first other turn becomes a user turn
+    /// in place, content unchanged; the leading system messages, tool turns
+    /// and order are untouched. Nothing changes when `enabled` is false.
+    static func normalizeSystemMessages(
+        _ messages: [[String: any Sendable]], enabled: Bool = laterSystemTurnsAsUser
+    ) -> [[String: any Sendable]] {
+        guard enabled else { return messages }
+        var conversationStarted = false
+        return messages.map { message in
+            guard (message["role"] as? String) == "system" else {
+                conversationStarted = true
+                return message
+            }
+            guard conversationStarted else { return message }
+            var message = message
+            message["role"] = "user"
+            return message
+        }
+    }
+
+    /// The typed messages of the media path, the same way.
+    static func normalizeSystemMessages(
+        _ messages: [OpenAIChatMessage], enabled: Bool = laterSystemTurnsAsUser
+    ) -> [OpenAIChatMessage] {
+        guard enabled else { return messages }
+        var conversationStarted = false
+        return messages.map { message in
+            guard message.role == .system else {
+                conversationStarted = true
+                return message
+            }
+            guard conversationStarted else { return message }
+            var message = message
+            message.role = .user
+            return message
+        }
+    }
+
     /// The served type. The text and vision sub-configs never serve alone.
     static func applies(modelType: String?) -> Bool {
         Inkling2ModelIdentity.isNativeType(modelType)
@@ -60,13 +119,28 @@ enum Inkling2PromptContract {
     /// `enable_thinking`, then an effort of `none`, `off` or `0`. The prompt
     /// then asks for effort 0, and whatever the model still thinks is counted
     /// as reasoning but never returned (`NativeToolStreamRouter`).
+    ///
+    /// With `Inkling2AnswerPrefill.declinedReasoningEnvironmentKey` on (off by
+    /// default), a caller that declined the reasoning (`declinesReasoning`) is
+    /// served the same way, whatever it asked for thinking: the thought it
+    /// would never see is withheld, and the request may answer at once.
     static func withholdsReasoning(
-        _ request: OpenAIChatCompletionRequest, controls: ChatTemplateControls, modelType: String?
+        _ request: OpenAIChatCompletionRequest, controls: ChatTemplateControls, modelType: String?,
+        declinedReasoning: Bool = Inkling2AnswerPrefill.localDeclinedReasoning
     ) -> Bool {
         guard applies(modelType: modelType) else { return false }
+        if declinedReasoning && controls.declinesReasoning { return true }
         if let enabled = request.reasoning?.enabled { return !enabled }
         if let enabled = controls.enableThinking { return !enabled }
         return (request.reasoning?.effort ?? controls.reasoningEffort).map(ReasoningEffort.switchesThinkingOff) ?? false
+    }
+
+    /// An Inkling 2 request whose caller declined the reasoning:
+    /// `reasoning.exclude` true or `include_reasoning` false
+    /// (`ChatTemplateControls.declinesReasoning`), whatever it asked for
+    /// thinking. The profile reports it (`reasoning_declined`).
+    static func declinesReasoning(controls: ChatTemplateControls, modelType: String?) -> Bool {
+        applies(modelType: modelType) && controls.declinesReasoning
     }
 
     /// Another role's turn is never the model's to write: generation stops

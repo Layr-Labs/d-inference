@@ -157,7 +157,12 @@ enum ClusterSetupModelFolders {
     /// Lists the folders of `parent` that hold a readable `manifest.json` with
     /// a model ID, a version and an aggregate digest. A folder whose manifest
     /// cannot be read is left out; nothing else in a folder is opened.
-    static func list(parent: URL) throws -> [ClusterSetupLocalModel] {
+    static func list(parent: URL, createManagedStore: Bool = false) throws -> [ClusterSetupLocalModel] {
+        try requireMountedModelVolume(parent)
+        if createManagedStore {
+            try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: true,
+                                                    attributes: [.posixPermissions: 0o755])
+        }
         let names = try FileManager.default.contentsOfDirectory(atPath: parent.path).sorted()
         var models = [ClusterSetupLocalModel]()
         for name in names.prefix(maximumFolders * 4) where !name.hasPrefix(".") {
@@ -167,6 +172,15 @@ enum ClusterSetupModelFolders {
             if models.count == maximumFolders { break }
         }
         return models
+    }
+
+    /// An unplugged drive may still have a plain directory under /Volumes. Do not
+    /// create or provision a model store there on the Mac's boot disk instead.
+    /// The check is the store's own (`ClusterModelStore.requireMountedVolume`), as a setup failure.
+    static func requireMountedModelVolume(_ directory: URL) throws {
+        do { try ClusterModelStore.requireMountedVolume(directory) } catch let refused as ClusterModelProvisioningError {
+            throw ClusterSetupFailure(refused.description)
+        }
     }
 
     /// A model folder's manifest: a regular file (no symbolic link) of at most 1 MiB. Unlike setup and trust

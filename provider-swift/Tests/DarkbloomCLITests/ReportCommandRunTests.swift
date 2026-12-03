@@ -33,7 +33,13 @@ struct ReportCommandRunTests {
             ])
             var diagnostics = ReportAppAttestEvidence.snapshotLine(
                 state: state, pushHistory: pushHistory, now: Date(timeIntervalSince1970: 200))
+            diagnostics.append(ReportResidencyEvidence.line(state: state))
             diagnostics.append(DeviceCheckEvidence.reportLines(evidence))
+            let crash = FatalCrashReport.Summary(
+                exceptionType: "EXC_BREAKPOINT", signal: "SIGTRAP", thread: "com.eigen.cbv2.engine",
+                frames: ["EngineLoopV2.mtpBuildVerifyGraph(_:driver:cacheInnerState:)"],
+                mlxTag: "[Event::Event]", appVersion: "0.0.0-test", reportName: "darkbloom-2026-01-01-000000.ips")
+            diagnostics.append(ReportCrashSummaries.lines([crash]))
             let expectedPayload = try ReportPayload.assemble(logs: logs, evidence: diagnostics)
 
             func runReport(dryRun: Bool = false) async throws {
@@ -55,7 +61,9 @@ struct ReportCommandRunTests {
                     loadPushHistory: {
                         calls.append("pushHistory")
                         return pushHistory
-                    })
+                    },
+                    // Synthetic: never the host's DiagnosticReports.
+                    collectCrashes: { _ in [crash] })
             }
 
             print("== DRY RUN")
@@ -103,13 +111,16 @@ struct ReportCommandRunTests {
             "Darkbloom Log Report\n  Window:  1m\n  Scope:   dev.darkbloom.provider unified logs\n\n"
                 + "Collecting unified logs...\n"))
         #expect(dryRun.contains("Collecting App Attest evidence...\n"))
+        // The operator sees the residency line named before anything is uploaded.
+        #expect(dryRun.contains("  \(ReportResidencyEvidence.summary)\n"))
         #expect(dryRun.contains("  devicecheckd: "))
         #expect(dryRun.contains("  Collected "))
         // The dry run prints the payload itself, including the closed
         // App Attest snapshot line, and never uploads.
         #expect(dryRun.contains(#""source":"darkbloom.app_attest_state""#))
         let payloadLines = dryRun.split(separator: "\n").filter { $0.hasPrefix("{") }
-        #expect(payloadLines.count == 3)
+        #expect(payloadLines.count == 5)
+        #expect(dryRun.contains("  Provider crash reports (last 7 days): 1\n"))
         let payload = try payloadLines.map {
             try #require(JSONSerialization.jsonObject(with: Data($0.utf8)) as? [String: Any])
         }
@@ -121,6 +132,11 @@ struct ReportCommandRunTests {
         let pushHistory = try #require(snapshot["push_history"] as? [String: Any])
         #expect(pushHistory["device_token_present"] as? Bool == true)
         #expect(pushHistory["pushes_received_last_24h"] as? Int == 0)
+        let residency = try #require(payload.first { $0["source"] as? String == "darkbloom.residency_state" })
+        #expect(residency["state"] as? String == "present")
+        #expect(residency["version"] as? String == "test")
+        #expect(residency["written_at"] as? Int == 150)
+        #expect(residency["requests_served"] as? Int == 0)
         let evidence = try #require(payload.first { $0["source"] as? String == "darkbloom.devicecheck_evidence" })
         #expect(evidence["status"] as? String == "match")
         let event = try #require(evidence["event"] as? [String: Any])
@@ -129,6 +145,16 @@ struct ReportCommandRunTests {
         #expect(matches.count == 1)
         #expect(matches.first?["pattern"] as? String == "CryptoTokenKit Code")
         #expect(matches.first?["code"] as? Int == -3)
+        // The crash summary line carries closed fields only.
+        let crashLine = try #require(payload.first { $0["source"] as? String == "darkbloom.crash_summary" })
+        #expect(crashLine["exception_type"] as? String == "EXC_BREAKPOINT")
+        #expect(crashLine["signal"] as? String == "SIGTRAP")
+        #expect(crashLine["thread"] as? String == "com.eigen.cbv2.engine")
+        #expect(crashLine["mlx_error"] as? String == "[Event::Event]")
+        #expect(crashLine["frames"] as? [String] == ["EngineLoopV2.mtpBuildVerifyGraph(_:driver:cacheInnerState:)"])
+        #expect(crashLine["report"] as? String == "darkbloom-2026-01-01-000000.ips")
+        #expect(Set(crashLine.keys) == ["source", "exception_type", "signal", "thread", "frames", "mlx_error",
+                                         "app_version", "report"])
         #expect(!dryRun.contains("Uploading to coordinator..."))
 
         let upload = try #require(outputSection(output, from: "== UPLOAD", to: "== REJECTED"))

@@ -14,6 +14,7 @@ public final class EngineV2RequestUsageSignal: @unchecked Sendable {
     private var _matchedStopSequence: String?
     private var _answerFinished = false
     private var _prefixCacheHitTokens: Int?
+    private var _resolvedPrefixCacheHitTokens: Int?
     private var _prefixCachePrefillTokensSaved: Int?
     private var _stageResult: SSDPrefixCacheStageResult?
     private var _lookupResult: PrefixCacheLookupResult?
@@ -22,7 +23,7 @@ public final class EngineV2RequestUsageSignal: @unchecked Sendable {
     /// staging. If the page claim later races with allocator reuse, classify
     /// the cold fallback as memory rather than inventing an SSD miss.
     private var _residentCandidateSeen = false
-    private let _withheldReasoning = ResponseTextBuffer()
+    private var _withheldReasoning = ResponseTextBuffer()
     private var _toolCalls: ToolCallTally?
     private var _firstWithheldOutputAt: ContinuousClock.Instant?
     private var didEmitLookup = false
@@ -67,8 +68,25 @@ public final class EngineV2RequestUsageSignal: @unchecked Sendable {
             _residentCandidateSeen = false
             residentProof = nil
             _prefixCacheHitTokens = nil
+            _resolvedPrefixCacheHitTokens = nil
             _prefixCachePrefillTokensSaved = nil
             _toolCalls = nil
+        }
+    }
+
+    /// The request served once more on this Mac after its attempt was refused
+    /// before any of its output left (`InklingAutoCallRetry`): that attempt's
+    /// output is not the response's, so its withheld reasoning, calls, matched
+    /// stop and finish are dropped and only the retry's are recorded. Call
+    /// after `awaitEarlierAttempt()`, before the retry is submitted. When the
+    /// first withheld output was generated stays: the request's pre-content
+    /// interval did end there.
+    func discardFailedAttemptOutput() {
+        lock.withLock {
+            _withheldReasoning = ResponseTextBuffer()
+            _toolCalls = nil
+            _matchedStopSequence = nil
+            _answerFinished = false
         }
     }
 
@@ -127,7 +145,9 @@ public final class EngineV2RequestUsageSignal: @unchecked Sendable {
             // provider SSE splice) means prompt tokens actually reused. A
             // matched checkpoint whose adoption failed or was skipped reused
             // nothing; the resolved lookup below reports it the same way.
-            _prefixCacheHitTokens = engineOutcome == .hit ? matched : 0
+            let measuredHitTokens = engineOutcome == .hit ? matched : 0
+            _prefixCacheHitTokens = measuredHitTokens
+            _resolvedPrefixCacheHitTokens = measuredHitTokens
             _prefixCachePrefillTokensSaved = saved
             if _cacheDisabled { return nil }
             let unresolvedTier: PrefixCacheTier =
@@ -169,7 +189,9 @@ public final class EngineV2RequestUsageSignal: @unchecked Sendable {
                         outcome: .skippedPolicy, tier: unresolvedTier)
             }
             if let result = _lookupResult, result.tier == .memory, let residentProof {
-                _lookupResult = residentProof.resolve(result)
+                let resolved = residentProof.resolve(result)
+                _lookupResult = resolved
+                _resolvedPrefixCacheHitTokens = resolved.cachedTokens
             }
             guard !didEmitLookup, let result = _lookupResult else { return nil }
             didEmitLookup = true
@@ -326,6 +348,13 @@ public final class EngineV2RequestUsageSignal: @unchecked Sendable {
     /// cache (0 on a miss). nil until the request reached its terminal.
     public var prefixCacheHitTokens: Int? {
         lock.withLock { _prefixCacheHitTokens }
+    }
+
+    /// Engine-reported cached prompt tokens after resident anchor resolution
+    /// (nil until the request reached its terminal). Matches `lookupResult?.cachedTokens`
+    /// on resident hits where anchor rounding clamps to a 256-token boundary.
+    public var resolvedPrefixCacheHitTokens: Int? {
+        lock.withLock { _resolvedPrefixCacheHitTokens }
     }
 
     public var prefixCachePrefillTokensSaved: Int? {

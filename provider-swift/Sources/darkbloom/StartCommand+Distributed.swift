@@ -6,6 +6,9 @@ extension Start {
     /// A distributed leader loads only verified tokenizer metadata here. Its
     /// local native owner child acquires the shared device exclusion.
     func runLocalDistributed() async throws {
+        if noAuth {
+            try LocalBindPolicy.validateBind(host: bind, authRequired: false)
+        }
         // Signals first: a stop that arrives while this rank 0 is still starting (its member loop, its preparation, the
         // wait for its follower) is latched and acted on at once instead of being lost before a handler exists.
         let signals = try DistributedStartSignals()

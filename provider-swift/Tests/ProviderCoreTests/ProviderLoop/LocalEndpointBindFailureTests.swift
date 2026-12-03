@@ -67,6 +67,21 @@ struct LocalEndpointBindFailureTests {
         #expect(await loop.currentDaemonState().localAPIFailure == nil, "stopped: nothing to say")
     }
 
+    @Test("a --no-auth non-loopback bind refuses only the local endpoint and leaves coordinator serving untouched")
+    func noAuthNonLoopbackBindRefusesOnlyLocalEndpoint() async throws {
+        let sandbox = try ModelLoadingSandbox()
+        defer { sandbox.remove() }
+        let endpoint = LocalInferenceHTTPConfig(host: "0.0.0.0", port: 8001, authToken: nil)
+        let loop = try await ModelLoadingFixtures.makeLoop(sandbox: sandbox, localEndpoint: endpoint)
+        await loop.startLocalEndpoint(endpoint)
+        let recorded = try #require(await failure(of: loop))
+        #expect(recorded.host == "0.0.0.0" && recorded.port == 8001 && !recorded.portInUse)
+        #expect(recorded.reason?.contains("--no-auth") == true)
+        #expect(await loop.localServerTask == nil, "refused local endpoint never starts a listener")
+        let written = DaemonStateFile.read(from: sandbox.daemonStateFile)
+        #expect(written?.localAPIFailure == recorded)
+    }
+
     /// An error known only by its words, as a layer that wraps the system's error gives it.
     private struct Words: Error, CustomStringConvertible { let description: String }
 

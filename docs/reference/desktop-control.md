@@ -1,6 +1,6 @@
 # Desktop control API
 
-> Last updated: 2026-11-08
+> Last updated: 2026-11-30
 
 The Electron app controls the Swift CLI/backend through its authenticated local
 API. The backend owns provider operations, configuration, model state, credentials,
@@ -221,10 +221,11 @@ or parsing terminal output to determine state. Settings reuse `withMutableConfig
 Process output is bounded diagnostic detail; the native exit status determines
 operation success (`DesktopWorker`, `DesktopBackend.execute`).
 
-Local review builds using `DARKBLOOM_DESKTOP_ATTACH_ONLY=1` run operation children
-through the verified installed Darkbloom CLI, preserving the signed serving
-installation (`Desktop.Serve.run`, `DesktopFanRuntime.resolve`). Normal builds
-invoke their own shared CLI executable.
+Local debug review builds using `DARKBLOOM_DESKTOP_ATTACH_ONLY=1` run operation
+children through the verified installed Darkbloom CLI, preserving the signed
+serving installation (`Desktop.Serve.run`, `DesktopFanRuntime.resolve`). Release
+CLI builds compile this branch out (`#if DEBUG`) and always invoke their own
+shared CLI executable.
 
 Each `Snapshot.models` entry reports `network`: whether the catalog lists it.
 The list is the catalog plus every model found on disk, so a model outside the

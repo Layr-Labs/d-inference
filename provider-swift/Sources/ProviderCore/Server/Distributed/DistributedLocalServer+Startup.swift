@@ -59,6 +59,7 @@ extension DistributedLocalServer {
     }
 
     func prepareAndBind(_ target: DistributedLocalServerGeneration, timeout: Duration) async throws {
+        try LocalBindPolicy.validateBind(host: config.host, authRequired: config.requiresAuth)
         try await prepareGeneration(target, phase: .starting)
         try requirePreparing(target, phase: .starting)
         try responseRouter.publish(target.responses)

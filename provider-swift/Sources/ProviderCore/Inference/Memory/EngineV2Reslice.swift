@@ -200,9 +200,194 @@ extension EngineV2KVSizing {
         }
     }
 
-    /// One slot's floor: its total from `minimumGrantBytes`, never below
-    /// the base `minimumServiceableGrantBytes`.
+    /// One slot's floor from the `minimumGrantBytes` map (`serviceabilityFloor(declared:)`).
     private static func serviceabilityFloor(_ modelId: String, minimumGrantBytes: [String: Int]) -> Int {
-        max(Int(minimumServiceableGrantBytes), minimumGrantBytes[modelId] ?? 0)
+        serviceabilityFloor(declared: minimumGrantBytes[modelId] ?? 0)
+    }
+
+    /// THE floor of one slot, for every load re-slice and every regrow: its
+    /// declared total floor (fixed request workspace, admission watermark,
+    /// minimum KV, private cache carve), never below the base
+    /// `minimumServiceableGrantBytes`. An unknown floor (`Int.max`) stays unknown.
+    static func serviceabilityFloor(declared: Int) -> Int {
+        max(Int(clamping: minimumServiceableGrantBytes), declared)
+    }
+
+    // MARK: - Regrow (survivors only; LOAD paths keep `resliceGrants`)
+
+    /// Which survivors a contracting regrow may unload, in preference order.
+    enum RegrowVictimTier: Int, Sendable, Comparable {
+        /// No eviction exclusion at all.
+        case idle = 0
+        /// Excluded only by requests in flight or a local request.
+        case inFlightOnly = 1
+        /// Pinned, held, unloading or upgrading: never a victim.
+        case never = 2
+
+        static func < (lhs: Self, rhs: Self) -> Bool { lhs.rawValue < rhs.rawValue }
+    }
+
+    /// One surviving slot as the regrow plan sees it.
+    struct RegrowSlot: Sendable, Equatable {
+        let slot: ResliceSlot
+        /// The slot's engine grant before this regrow.
+        let previousGrant: Int
+        /// The slot's serviceability floor; `Int.max` means unknown.
+        let floor: Int
+        /// The load-time eviction's LRU signal: set at load and on every use.
+        let lastUsed: ContinuousClock.Instant
+        /// When the slot was loaded; breaks an exact `lastUsed` tie.
+        let loadedAt: ContinuousClock.Instant
+        let tier: RegrowVictimTier
+    }
+
+    /// The regrow's targets, and the survivors it unloads (in order).
+    struct RegrowPlan: Sendable, Equatable {
+        var targets: [String: Int]
+        var victims: [String]
+        /// How far the kept survivors fall short of what they should keep:
+        /// Σ min(floor, previous grant) (an unknown floor: its previous
+        /// grant) minus the budget. Nil when nothing falls short.
+        var shortfallBytes: Int?
+    }
+
+    /// What new work gets, at every admission path, from a model a regrow is
+    /// unloading (retryable: 503).
+    static let regrowUnloadingRefusal = "model unloading to free memory"
+
+    /// Plan a regrow of `survivors` against `fleetKVBudgetBytes`, with one
+    /// durable budget for every victim (see the overload below).
+    static func regrowPlan(
+        survivors: [RegrowSlot], fleetKVBudgetBytes: UInt64,
+        durableFleetKVBudgetBytes: UInt64, allowIdleVictims: Bool
+    ) -> RegrowPlan {
+        regrowPlan(
+            survivors: survivors, fleetKVBudgetBytes: fleetKVBudgetBytes,
+            durableFleetKVBudgetBytesExcluding: { _ in durableFleetKVBudgetBytes },
+            allowIdleVictims: allowIdleVictims)
+    }
+
+    /// Plan a regrow of `survivors` against `fleetKVBudgetBytes`.
+    /// `durableFleetKVBudgetBytesExcluding(victims)` is the same budget without
+    /// its transient reservations (MTP staging, a native MiMo retirement) and
+    /// without the weights of `victims`, the ones already chosen; idle victims
+    /// are chosen against it, and only when `allowIdleVictims` is set. Each
+    /// further victim is judged against the budget the ones before it leave,
+    /// so a plan never unloads more than the durable budget needs.
+    ///
+    /// The re-slice's own split is kept wherever it leaves every survivor
+    /// with a known floor at or above min(floor, previous grant). Only where
+    /// it doesn't:
+    ///   * an unknown floor (`Int.max`) holds its previous grant;
+    ///   * known slots get their floors if they fit beside those, else
+    ///     min(floor, previous), and the rest of the budget by weight;
+    ///   * with `allowIdleVictims`, while those minimums exceed the DURABLE
+    ///     budget, the least recently used idle survivor is unloaded (an
+    ///     exact tie unloads the most recently loaded), never the last one;
+    ///   * if the minimums still exceed the real budget, the re-slice's own
+    ///     split of the kept survivors stands, and `shortfallBytes` says by
+    ///     how much they fall short.
+    static func regrowPlan(
+        survivors: [RegrowSlot], fleetKVBudgetBytes: UInt64,
+        durableFleetKVBudgetBytesExcluding durableBudget: (Set<String>) -> UInt64,
+        allowIdleVictims: Bool
+    ) -> RegrowPlan {
+        let budget = min(fleetKVBudgetBytes, UInt64(Int.max))
+        let base = regrowBaseSplit(survivors, budget: budget)
+        if survivors.allSatisfy({ $0.floor == Int.max || (base[$0.slot.modelId] ?? 0) >= regrowMinimum($0) }) {
+            return RegrowPlan(targets: base, victims: [], shortfallBytes: nil)
+        }
+        var kept = survivors
+        var victims: [String] = []
+        if allowIdleVictims {
+            while kept.count > 1 {
+                let durable = min(durableBudget(Set(victims)), UInt64(Int.max))
+                guard regrowMinimums(kept, budget: durable).total > durable,
+                    let victim = kept.filter({ $0.tier == .idle }).min(by: regrowUnloadsBefore)
+                else { break }
+                victims.append(victim.slot.modelId)
+                kept.removeAll { $0.slot.modelId == victim.slot.modelId }
+            }
+        }
+        let minimums = regrowMinimums(kept, budget: budget)
+        var targets: [String: Int]
+        var shortfall: Int?
+        if minimums.total > budget {
+            targets = regrowBaseSplit(kept, budget: budget)
+            shortfall = Int(clamping: minimums.total - budget)
+        } else {
+            targets = [:]
+            let known = kept.filter { $0.floor != Int.max }
+            for survivor in kept where survivor.floor == Int.max {
+                targets[survivor.slot.modelId] = survivor.previousGrant
+            }
+            let remainder = known.isEmpty
+                ? [:] : proportionalGrants(known.map(\.slot), budget: budget - minimums.total)
+            for survivor in known {
+                let floor = minimums.bySlot[survivor.slot.modelId] ?? 0
+                let (sum, overflow) = floor.addingReportingOverflow(remainder[survivor.slot.modelId] ?? 0)
+                targets[survivor.slot.modelId] = overflow ? Int.max : sum
+            }
+        }
+        for victim in victims { targets[victim] = 0 }
+        return RegrowPlan(targets: targets, victims: victims, shortfallBytes: shortfall)
+    }
+
+    /// The re-slice's own split of `survivors`, their floors included.
+    private static func regrowBaseSplit(_ survivors: [RegrowSlot], budget: UInt64) -> [String: Int] {
+        var floors: [String: Int] = [:]
+        for survivor in survivors { floors[survivor.slot.modelId] = survivor.floor }
+        return resliceGrants(
+            existing: survivors.map(\.slot), newcomer: nil,
+            fleetKVBudgetBytes: budget, minimumGrantBytes: floors)
+    }
+
+    /// What a survivor keeps at least: min(floor, previous grant); an unknown
+    /// floor keeps its previous grant.
+    private static func regrowMinimum(_ survivor: RegrowSlot) -> Int {
+        survivor.floor == Int.max
+            ? max(0, survivor.previousGrant)
+            : min(regrowFloor(survivor), max(0, survivor.previousGrant))
+    }
+
+    /// A known floor, by the one floor rule (`serviceabilityFloor(declared:)`).
+    private static func regrowFloor(_ survivor: RegrowSlot) -> Int {
+        serviceabilityFloor(declared: survivor.floor)
+    }
+
+    /// Each survivor's base before the remainder: unknown floors hold their
+    /// previous grant; known slots get their floors if Σ floors fits beside
+    /// those, else min(floor, previous). `total` is the sum.
+    private static func regrowMinimums(
+        _ survivors: [RegrowSlot], budget: UInt64
+    ) -> (bySlot: [String: Int], total: UInt64) {
+        var fixed: UInt64 = 0
+        var floors: UInt64 = 0
+        for survivor in survivors {
+            if survivor.floor == Int.max {
+                let (sum, overflow) = fixed.addingReportingOverflow(UInt64(max(0, survivor.previousGrant)))
+                fixed = overflow ? .max : sum
+            } else {
+                let (sum, overflow) = floors.addingReportingOverflow(UInt64(regrowFloor(survivor)))
+                floors = overflow ? .max : sum
+            }
+        }
+        let floorsFit = fixed <= budget && floors <= budget - fixed
+        var bySlot: [String: Int] = [:]
+        var total = fixed
+        for survivor in survivors where survivor.floor != Int.max {
+            let value = floorsFit ? regrowFloor(survivor) : regrowMinimum(survivor)
+            bySlot[survivor.slot.modelId] = value
+            let (sum, overflow) = total.addingReportingOverflow(UInt64(value))
+            total = overflow ? .max : sum
+        }
+        return (bySlot, total)
+    }
+
+    /// The load-time LRU: the least recently used goes first; an exact tie
+    /// sends the most recently loaded first.
+    private static func regrowUnloadsBefore(_ a: RegrowSlot, _ b: RegrowSlot) -> Bool {
+        if a.lastUsed != b.lastUsed { return a.lastUsed < b.lastUsed }
+        return a.loadedAt > b.loadedAt
     }
 }

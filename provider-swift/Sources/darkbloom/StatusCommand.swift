@@ -311,7 +311,10 @@ struct Status: AsyncParsableCommand {
         {
             print(line)
         }
-        for line in Self.recoveryLines(state: state, now: now) + Self.evictionExclusionLines(state: state) {
+        for line in Self.recoveryLines(state: state, now: now) + Self.evictionExclusionLines(state: state)
+            + Self.unloadLines(state: state, now: now)
+            + Self.slotLimitLines(advertised: state.advertisedModels,
+                                  configuredMaxModelSlots: config.backend.maxModelSlots) {
             print(line)
         }
         print("\(WarmModelsFormat.mostRecentlyUsedLabel): \(WarmModelsFormat.mostRecentlyUsedLine(currentModel: state.currentModel))")

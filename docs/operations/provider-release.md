@@ -29,20 +29,18 @@ staging and publication chain for one environment. To find the newest dev releas
 `https://api.dev.darkbloom.dev/v1/releases/latest`.
 
 `ProviderCore.version` is prepared as `0.10.21`, a patch release over `v0.10.20`
-with the changes listed in the [`v0.10.21` changelog entry](../../CHANGELOG.md): JSON answers to requests with images
-or video take the JSON grammar (on by default), Qwen JSON answers keep room after thinking, cap whitespace outside
-strings and follow the grammar with a tool choice but no tools, and Bonsai 2 9B JSON answers take the grammar (all on
-by default), and opt-in reasoning holds for Inkling 2 Mini and Gemma 4 tool requests (off by default).
+with the model-specific defaults and serving fixes listed in the [candidate changelog](../../CHANGELOG.md).
+The release includes Inkling tool-call validation, Gemma and Qwen argument parsing, and fixed-grid Gemma SSD reuse.
 
 Before tagging `v0.10.21`:
 
 - Required order: unchanged from `v0.10.20`. The production coordinator (api.darkbloom.dev) reads sealed terminal
   fields (darkbloom-platform #2299; on production its hotfix #2361); never roll a coordinator back below that.
 - Full CI green on the release PR's final head (every required job, SDK 27
-  qualification, Release Integrity); no run is waived. The release branch is `master` (`v0.10.20`) plus the
-  commits of #2863, #2864, #2868, #2869 and #2872, picked in dev's merge order (each pick's patch id equals its
-  source's), and this Prepare. `master` already keeps the
-  plain-build `prod` default, so the branch has no default commit and no merge.
+  qualification and Release Integrity). The release builds on the production branch from `v0.10.20` with the
+  #2881 picks (#2863, #2864, #2868, #2869 and #2872), the provider parsing and LaunchAgent changes
+  qualified on #2875 and #2876, and the Inkling and Gemma fixes from #2879 and #2880.
+  Verify the SDK gitlink in the tag tree and the production coordinator default in the built product.
 - Hardware smokes on a bench Mac before the cut, each on a signed development build holding the same changes (the
   picks' patch ids equal their sources'), decided the new defaults:
   - JSON answers with media (on): passed on Gemma 4 26B and Qwen 3.5 9B, image requests with `json_object` and
@@ -61,7 +59,7 @@ Before tagging `v0.10.21`:
   `build_sdk_version == '27.2'`; the release build runs
   `scripts/check-provider-weak-imports.py`.
 - Pins: `libs/mlx` `72dffa2dbbdce95601fd84f5e8b6d7b4ec97a11b`, `libs/mlx-swift` `b1c94d29c5ddff16838fdc25b83fbe8fde48b3e8`
-  and `libs/mlx-swift-lm` `e684401f0222c20e579c65004b7e754212abebe3`, all unchanged from `v0.10.20` (check
+  and `libs/mlx-swift-lm` `521e2727b2501c190a58752ecb2e832c661581e7`, the verified merge of SDK #573 (check
   `git rev-parse v0.10.21:libs/mlx-swift-lm`). Compare the packaged Metal library and
   application inventory with the manifests for this exact build.
 - Cluster runtime facts: run the release's facts step read-only on the exact tag

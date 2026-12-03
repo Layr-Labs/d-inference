@@ -60,7 +60,7 @@ struct QwenStrictToolSchema: Sendable {
     /// other value is free text up to `</parameter>`, which the parser reads as
     /// it does without a grammar.
     init(declared: [OpenAITool], rendered: [OpenAITool], forbidding markers: [[UInt8]], family: String,
-         lenient: Bool = false) throws {
+         lenient: Bool = false, admitsParsedNullChoice: Bool = false) throws {
         guard !declared.isEmpty, declared.count <= ToolConstraintSchemaCompiler.maxTools else {
             throw ToolConstraintSchemaError.unsupported("strict tool grammars need 1...\(ToolConstraintSchemaCompiler.maxTools) tools")
         }
@@ -82,6 +82,9 @@ struct QwenStrictToolSchema: Sendable {
             } else {
                 parsedProperties = [:]
             }
+            // The pinned SDK bridges null enum members through its own toolSpec.
+            // Read the same map as the XML parser before admitting a new spelling.
+            lazy var parsedSpec = parsed.toolSpec()
             var parameters: [Parameter] = []
             var required = FlintJSONPropertySet()
             do {
@@ -92,7 +95,14 @@ struct QwenStrictToolSchema: Sendable {
                 for (index, property) in properties.enumerated() {
                     let conversion = Self.parserConversion(parsedProperties[property.name])
                     let value = try Self.value(property.schema, conversion: conversion, forbidding: markers,
-                                               family: family)
+                                               family: family, parsesNull: {
+                        guard admitsParsedNullChoice, tool.function.strict == true,
+                              Self.declaresNullAlternative(tool.function.parameters, property: property.name)
+                        else { return false }
+                        let frame = "<tool_call>\n<function=\(name)>\n<parameter=\(property.name)>\nnull\n</parameter>\n</function>\n</tool_call>"
+                        let parser = Qwen35ToolCallParser(startTag: "<tool_call>", endTag: "</tool_call>")
+                        return parser.parse(content: frame, tools: [parsedSpec])?.function.arguments[property.name] == .null
+                    })
                     parameters.append(Parameter(name: Array(property.name.utf8), value: value))
                     if property.required { required.insert(index) }
                 }
@@ -179,6 +189,18 @@ struct QwenStrictToolSchema: Sendable {
         return [rewritten]
     }
 
+    /// Check the original property before union folding drops render-only sibling types.
+    /// Only a direct union with a separate null branch was qualified on real weights.
+    private static func declaresNullAlternative(_ raw: StrictJSON?, property: String) -> Bool {
+        guard let node = raw?.objectValue?["properties"]?.objectValue?[property]?.objectValue else { return false }
+        let assertions = node.filter { !annotationKeywords.contains($0.key) }
+        guard assertions.count == 1, let (keyword, branches) = assertions.first,
+              keyword == "anyOf" || keyword == "oneOf", case .array(let members) = branches,
+              members.count == 2 else { return false }
+        return members.contains { $0.objectValue?.filter { !annotationKeywords.contains($0.key) }
+            == ["type": .string("null")] }
+    }
+
     /// The parameters schema with local `$ref`s inlined and the shapes the
     /// subset can hold exactly rewritten into it, compiled. A missing or empty
     /// schema takes no arguments.
@@ -203,13 +225,13 @@ struct QwenStrictToolSchema: Sendable {
     /// read back is dropped, as are choices whose text would not survive its
     /// framing.
     private static func value(_ schema: ToolValueSchema, conversion: ParserConversion,
-                              forbidding markers: [[UInt8]], family: String) throws -> Value {
+                              forbidding markers: [[UInt8]], family: String, parsesNull: () -> Bool = { false }) throws -> Value {
         let null = conversion.acceptsNull && conversion.kind != .text
         let json: ToolValueSchema
         switch (schema, conversion.kind) {
-        case (.string(let values, _), .text):
+        case (.string(let values, let nullable), .text):
             guard let values else { return .text }
-            let spellings = Set(values.compactMap { value -> [UInt8]? in
+            var spellings = Set(values.compactMap { value -> [UInt8]? in
                 let bytes = Array(value.utf8)
                 // The parser drops one framing line break on each side; a value
                 // ending in CR would lose it as part of CRLF.
@@ -220,6 +242,11 @@ struct QwenStrictToolSchema: Sendable {
                 }) else { return nil }
                 return bytes + valueClose
             })
+            // The compiler carries JSON null separately from the finite strings.
+            // Offer its spelling only when this parser returns the typed null.
+            if nullable, conversion.literal("null") == .null, parsesNull() {
+                spellings.insert(Array("null".utf8) + valueClose)
+            }
             guard !spellings.isEmpty else {
                 throw ToolConstraintSchemaError.unsupported("no enum value survives the call framing")
             }

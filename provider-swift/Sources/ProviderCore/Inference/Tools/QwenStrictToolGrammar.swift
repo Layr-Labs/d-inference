@@ -184,7 +184,9 @@ enum QwenStrictToolGrammar {
         guard !MediaIngest.hasMedia(request) else { return declined("media request") }
         return build(prepared: prepared, request: request, family: family, tokenizer: tokenizer,
                      defaultMaxTokens: defaultMaxTokens, stopTokenIDs: stopTokenIDs, promptTokens: promptTokens,
-                     runsTokenConstraints: runsTokenConstraints)
+                     runsTokenConstraints: runsTokenConstraints,
+                     admitsParsedNullChoice: parser == .qwen35 && modelType == "qwen3_5_moe"
+                         && request.model == "qwen3.6-35b-a3b-vl-mtp-mxfp8")
     }
 
     /// The constraint for a request its route already found eligible, text or
@@ -198,7 +200,8 @@ enum QwenStrictToolGrammar {
         defaultMaxTokens: Int,
         stopTokenIDs: Set<Int>,
         promptTokens: [Int]?,
-        runsTokenConstraints: Bool
+        runsTokenConstraints: Bool,
+        admitsParsedNullChoice: Bool = false
     ) -> QwenStrictToolConstraint? {
         guard let rendered = prepared.tools else { return nil }
         guard runsTokenConstraints else { return declined("the engine does not run token constraints") }
@@ -209,7 +212,7 @@ enum QwenStrictToolGrammar {
             schema = try QwenStrictToolSchema(declared: prepared.declaredTools ?? rendered,
                                               rendered: prepared.argumentTools ?? rendered,
                                               forbidding: family.forbiddenMarkers, family: family.profile.family,
-                                              lenient: family.allTools)
+                                              lenient: family.allTools, admitsParsedNullChoice: admitsParsedNullChoice)
         } catch {
             return declined("a schema outside the constrained subset")
         }

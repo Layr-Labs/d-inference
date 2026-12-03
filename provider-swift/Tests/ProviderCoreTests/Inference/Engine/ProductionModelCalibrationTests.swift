@@ -178,18 +178,31 @@ struct ProductionModelCalibrationTests {
         await other.shutdown()
     }
 
-    @Test("the shape warmup's wall budget includes prompt rendering")
-    func shapeWarmupBudgetIncludesPromptRender() async throws {
+    @Test("a long excluded warmup cell tokenizes only a short passage")
+    func longShapeWarmupUsesShortTokenization() async throws {
         let budget = GlobalKVCacheBudget(capFraction: 0.9, activationReserveBytes: 0) {
             .init(total: 8 << 30, active: 0, cache: 0, systemAvailable: 8 << 30)
         }
-        // Sizing the first cell's prompt takes five renders, about 1 s here.
         let bridge = try await makeQwenSlot(modelID: "EigenLabs/Qwen3.8-27B-4bit-mtp", backend: "auto",
-            budget: budget, tokenizer: SlowTemplateTokenizer(renderDelay: 0.2)).bridge
+            budget: budget, tokenizer: WarmupSeedTokenizer(encodeDelay: 0)).bridge
+        let tokens = await bridge.shapeWarmupPrompt(targetTokens: 8_192, variant: 1)
+        #expect(tokens.count == 8_192)
+        #expect(Set(tokens) == [3, 4])
+        await bridge.shutdown()
+    }
+
+    @Test("the shape warmup's wall budget includes seed encoding")
+    func shapeWarmupBudgetIncludesPromptEncoding() async throws {
+        let budget = GlobalKVCacheBudget(capFraction: 0.9, activationReserveBytes: 0) {
+            .init(total: 8 << 30, active: 0, cache: 0, systemAvailable: 8 << 30)
+        }
+        // The short seed's encoding uses up the first cell's execution allowance.
+        let bridge = try await makeQwenSlot(modelID: "EigenLabs/Qwen3.8-27B-4bit-mtp", backend: "auto",
+            budget: budget, tokenizer: WarmupSeedTokenizer(encodeDelay: 1.0)).bridge
         let engine = try #require(await bridge.ownedEngine as? EngineV2)
         await bridge.setShapeWarmupModeTest(.always)
         let steps = engine.capacity().stepsExecuted
-        // Under the 1 s step minimum after rendering, though not before it.
+        // Under the 1 s step minimum after encoding, though not before it.
         await bridge.runShapeWarmupIfNeeded(requireNominalPosture: false, grace: false, budgetSeconds: 1.5)
         #expect(await bridge.shapeWarmupCompletedTest(), "a spent budget completes the attempt")
         #expect(await bridge.shapeWarmupCellsCompletedTest() == 0)
@@ -421,11 +434,15 @@ struct ProductionModelCalibrationTests {
     }
 }
 
-/// The calibration fixture's tokens, with each chat-template render taking `renderDelay` seconds.
-private struct SlowTemplateTokenizer: Tokenizer {
-    let renderDelay: Double
+/// Only bounded plain text encodes to the two seed IDs. Template IDs are distinct.
+private struct WarmupSeedTokenizer: Tokenizer {
+    let encodeDelay: Double
     private let tokens = ModelCalibrationTokenizer()
-    func encode(text: String, addSpecialTokens: Bool) -> [Int] { tokens.encode(text: text, addSpecialTokens: addSpecialTokens) }
+    func encode(text: String, addSpecialTokens: Bool) -> [Int] {
+        guard !addSpecialTokens, text.utf8.count <= 256 else { return [] }
+        Thread.sleep(forTimeInterval: encodeDelay)
+        return [3, 4]
+    }
     func decode(tokenIds: [Int], skipSpecialTokens: Bool) -> String {
         tokens.decode(tokenIds: tokenIds, skipSpecialTokens: skipSpecialTokens)
     }
@@ -436,7 +453,6 @@ private struct SlowTemplateTokenizer: Tokenizer {
     var unknownToken: String? { nil }
     func applyChatTemplate(messages: [[String: any Sendable]], tools: [[String: any Sendable]]?,
         additionalContext: [String: any Sendable]?) throws -> [Int] {
-        Thread.sleep(forTimeInterval: renderDelay)
         return try tokens.applyChatTemplate(messages: messages, tools: tools, additionalContext: additionalContext)
     }
 }

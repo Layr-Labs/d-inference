@@ -29,10 +29,11 @@ PROD_NAMES, DEV_NAMES, STAGING_NAMES = (release_identity.identity(v) for v in (P
 
 
 MACHO_ARM64 = bytes.fromhex("cffaedfe0c000001") + b"\0" * 24
-# Apple's platform restrictions, which every shipped executable must carry.
+# Apple's platform restrictions, exactly as qualified, which every shipped executable must carry.
 PLATFORM_RESTRICTIONS = {"com.apple.security.hardened-process": True,
                          "com.apple.security.hardened-process.enhanced-security-version-string": "2",
-                         "com.apple.security.hardened-process.platform-restrictions-string": "2"}
+                         "com.apple.security.hardened-process.platform-restrictions-string": "2",
+                         "com.apple.security.hardened-process.no-guard-objects": True}
 RUNTIME_EXCEPTIONS = tuple("com.apple.security.cs." + name for name in (
     "allow-dyld-environment-variables", "disable-library-validation", "allow-unsigned-executable-memory",
     "allow-jit", "disable-executable-page-protection", "debugger", "some-later-exception"))
@@ -615,7 +616,10 @@ class SigningValidationTests(unittest.TestCase):
     def test_signed_cli_entitlements_require_group_push_and_no_debug_task(self):
         restrictions = ["no-hardened-process", "hardened-process-string", "no-platform-restrictions",
                         "platform-restrictions-1", "platform-restrictions-integer", "platform-restrictions-text",
-                        "no-version", "version-integer", "integer-key-only"]
+                        "platform-restrictions-3", "platform-restrictions-8", "platform-restrictions-10",
+                        "platform-restrictions-superscript", "platform-restrictions-padded",
+                        "no-version", "version-integer", "version-text", "version-1", "version-empty",
+                        "integer-key-only", "guard-objects-on", "guard-objects-false"]
         for scenario in ["valid", "missing-group", "wrong-aps", "debug", "legacy-debug", "malformed-debug",
                          *RUNTIME_EXCEPTIONS, *restrictions]:
             with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as temporary:
@@ -629,9 +633,22 @@ class SigningValidationTests(unittest.TestCase):
                 if scenario == "platform-restrictions-1": value[level] = "1"
                 if scenario == "platform-restrictions-integer": value[level] = 2
                 if scenario == "platform-restrictions-text": value[level] = "two"
+                # The kernel refuses to launch "two", "8" and "10"; "3" is the unqualified level V3.
+                if scenario == "platform-restrictions-3": value[level] = "3"
+                if scenario == "platform-restrictions-8": value[level] = "8"
+                if scenario == "platform-restrictions-10": value[level] = "10"
+                if scenario == "platform-restrictions-superscript": value[level] = "\u00b2"
+                if scenario == "platform-restrictions-padded": value[level] = "02"
                 if scenario == "no-version": value.pop(version)
                 if scenario == "version-integer": value[version] = 2
-                # The older integer key alone gets only version 1 of the policy on macOS 27.
+                # The kernel refuses to launch a version that is not a number; Apple documents "2" or later.
+                if scenario == "version-text": value[version] = "two"
+                if scenario == "version-1": value[version] = "1"
+                if scenario == "version-empty": value[version] = ""
+                # Version "2" without the opt-out turns guard objects on, which were never qualified.
+                if scenario == "guard-objects-on": value.pop("com.apple.security.hardened-process.no-guard-objects")
+                if scenario == "guard-objects-false": value["com.apple.security.hardened-process.no-guard-objects"] = False
+                # The deprecated integer key (macOS 26.0 to 26.3) instead of the string key.
                 if scenario == "integer-key-only":
                     value.pop(level)
                     value["com.apple.security.hardened-process.platform-restrictions"] = 2
@@ -992,6 +1009,20 @@ sys.stdout.write(signed[path])
             with self.subTest(file=path):
                 self.assertIn(expected, (ROOT / path).read_text())
 
+    def test_native_qualification_stages_and_signs_the_cluster_helpers(self):
+        # The local candidate must be the release's bytes: `stage` requires the
+        # cluster helpers, and each is signed with the cluster entitlements
+        # before the whole bundle is checked and read back from the kernel.
+        script = (ROOT / "scripts/nativequalification/stage-signed-app.sh").read_text()
+        self.assertIn('--cluster-helpers "$cluster_helpers"', script)
+        self.assertIn('--entitlements "$source_directory/provider-swift/entitlements-cluster-worker.plist"', script)
+        for name in ("darkbloom-cluster-worker darkbloom-cluster-plan", "mlx.metallib pagedattention.metal"):
+            self.assertIn("for name in " + name, script)
+        signed = script.index('--sign "$identity" "$app"\n')
+        self.assertLess(script.index("entitlements-cluster-worker.plist"), signed)
+        self.assertLess(signed, script.index("provider-signing-validation.py\" bundle-entitlements"))
+        self.assertLess(signed, script.index("check-platform-restrictions.sh"))
+
     def test_release_and_validation_check_the_running_restrictions_after_signing(self):
         release = (ROOT / ".github/workflows/release-provider.yml").read_text()
         self.assertLess(release.index("xcrun notarytool submit"),
@@ -1028,7 +1059,9 @@ sys.stdout.write(signed[path])
             result, unrestricted = policy(None)
             if result != 0 or unrestricted == 0:
                 self.skipTest("this kernel does not report the IPC policy (before macOS 26)")
-            self.assertEqual(unrestricted & 0x600, 0, hex(unrestricted))
+            # The level is an enumerated field (osfmk/ipc/ipc_types.h): V0 0x100,
+            # V1 0x200, V2 0x300, V3 0x400, mask 0x700. The hardened runtime alone is V0.
+            self.assertEqual(unrestricted & 0x700, 0x100, hex(unrestricted))
             for name in VALIDATION.SIGNING_ENTITLEMENTS:
                 with self.subTest(file=name):
                     # An ad-hoc signature may carry only the keys that need no
@@ -1041,8 +1074,17 @@ sys.stdout.write(signed[path])
                         {key: value for key, value in shipped.items() if key.startswith("com.apple.security.")}))
                     result, restricted = policy(unprofiled)
                     self.assertEqual(result, 0)
-                    self.assertTrue(restricted & 0x2 and restricted & 0x600, hex(restricted))
+                    # Enhanced (0x2) at exactly V2 (0x300), not relaxed (0xE0).
+                    self.assertTrue(restricted & 0x2, hex(restricted))
+                    self.assertEqual(restricted & 0x700, 0x300, hex(restricted))
                     self.assertEqual(restricted & 0xE0, 0, hex(restricted))
+            # The field is a number, not one bit per level: level "3" reads V3 (0x400).
+            higher = root / "level-3.plist"
+            higher.write_bytes(plistlib.dumps({**PLATFORM_RESTRICTIONS,
+                "com.apple.security.hardened-process.platform-restrictions-string": "3"}))
+            result, level3 = policy(higher)
+            self.assertEqual(result, 0)
+            self.assertEqual(level3 & 0x700, 0x400, hex(level3))
 
 
 if __name__ == "__main__":

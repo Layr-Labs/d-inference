@@ -51,16 +51,19 @@ DEBUG_TASK_ENTITLEMENTS = ("get-task-allow", "com.apple.security.get-task-allow"
 # any later one) all share this prefix. No shipped executable may carry one.
 RUNTIME_EXCEPTION_PREFIX = "com.apple.security.cs."
 # Apple's platform restrictions (Enhanced Security), in the form Xcode writes
-# for macOS 26.4 and later, at Apple's documented level "2": with these keys the
-# kernel runs the executable under its enhanced Mach IPC policy (an ad-hoc test
-# copy got version 1 on macOS 27). While SIP is on, no one may give it an
-# exception handler that is sent its task port. Every shipped
-# executable must carry them (scripts/check-platform-restrictions.sh checks the
-# running result).
+# for macOS 26.4 and later, at Apple's only documented level "2": with these keys
+# the kernel sets the executable's platform-restrictions version to 2 and reports
+# its Mach IPC policy at level V2 (0x303 on macOS 27 for an ad hoc test copy).
+# From V1, while SIP is on, no one may give it an exception handler that is sent
+# its task port. Kernels before macOS 26.4 do not read these keys. Every shipped
+# executable must carry exactly this configuration, guard objects off
+# (scripts/check-platform-restrictions.sh checks the running result).
 HARDENED_PROCESS_ENTITLEMENT = "com.apple.security.hardened-process"
 ENHANCED_SECURITY_VERSION_ENTITLEMENT = "com.apple.security.hardened-process.enhanced-security-version-string"
 PLATFORM_RESTRICTIONS_ENTITLEMENT = "com.apple.security.hardened-process.platform-restrictions-string"
-PLATFORM_RESTRICTIONS_VERSION = 2
+NO_GUARD_OBJECTS_ENTITLEMENT = "com.apple.security.hardened-process.no-guard-objects"
+ENHANCED_SECURITY_VERSION = "2"
+PLATFORM_RESTRICTIONS_LEVEL = "2"
 # The hardened runtime's CodeDirectory flag (CS_RUNTIME).
 HARDENED_RUNTIME_FLAG = 0x10000
 # The Developer ID team every shipped executable is signed by (dev, staging and production).
@@ -324,14 +327,17 @@ def debug_task_allowed(entitlements):
 
 
 def platform_restricted(entitlements):
-    """True when the entitlements opt in to Apple's platform restrictions at
-    level 2 or later: the hardened-process key true, an Enhanced Security
-    version string, and the restrictions level a string of a whole number."""
-    version = entitlements.get(ENHANCED_SECURITY_VERSION_ENTITLEMENT)
-    level = entitlements.get(PLATFORM_RESTRICTIONS_ENTITLEMENT)
+    """True when the entitlements are exactly the qualified opt-in to Apple's
+    platform restrictions: the hardened-process key true, the Enhanced Security
+    version string "2", the restrictions level string "2", and guard objects
+    off. The kernel refuses to launch an executable whose version or level is
+    not a base-10 number (or whose level is outside 2 to 7), and level "3" or
+    later is a different kernel level (V3) that was never qualified; any other
+    value needs its own qualification first."""
     return (entitlements.get(HARDENED_PROCESS_ENTITLEMENT) is True
-            and isinstance(version, str) and version != ""
-            and isinstance(level, str) and level.isdigit() and int(level) >= PLATFORM_RESTRICTIONS_VERSION)
+            and entitlements.get(ENHANCED_SECURITY_VERSION_ENTITLEMENT) == ENHANCED_SECURITY_VERSION
+            and entitlements.get(PLATFORM_RESTRICTIONS_ENTITLEMENT) == PLATFORM_RESTRICTIONS_LEVEL
+            and entitlements.get(NO_GUARD_OBJECTS_ENTITLEMENT) is True)
 
 
 def runtime_exceptions(entitlements):

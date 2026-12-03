@@ -575,6 +575,9 @@ public enum LaunchAgent: Sendable {
     /// `DARKBLOOM_INKLING_AUTO_CALL_RETRY`: off by default; an on word serves an
     /// Inkling 2 `auto` request whose call was refused before anything left once
     /// more on the same Mac, its call framed (`InklingAutoCallRetry`).
+    /// `DARKBLOOM_TOOL_ARGUMENT_FORMATS`: off by default; an on word makes the
+    /// tool-call check assert a string argument's `format` (date-time, date,
+    /// time, email, uuid, ipv4, uri) as OpenRouter's validator does.
     /// `DARKBLOOM_GEMMA_AUTO_CALL_CHECK`: a Gemma 4 `auto` call is checked the
     /// same way, and leaves whole, by default (`GemmaAutoCallCheck`); an off
     /// word streams it and returns it as generated.
@@ -782,6 +785,7 @@ public enum LaunchAgent: Sendable {
         InklingToolReasoningHold.gemmaEnvironmentKey,
         InklingAutoCallRetry.environmentKey,
         GemmaAutoCallCheck.environmentKey,
+        ToolConstraintValidation.formatsEnvironmentKey,
         GrammarOnlyToolParsing.environmentKey,
         GPTOSSForcedToolCalls.environmentKey,
         GPTOSSAutoToolGrammar.environmentKey,

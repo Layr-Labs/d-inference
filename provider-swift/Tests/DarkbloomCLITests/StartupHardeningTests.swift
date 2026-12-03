@@ -64,8 +64,9 @@ private let csrAllowUnrestrictedFilesystem: UInt32 = 0x2
     /// Apple's platform restrictions, from the shipped entitlements: a copy of
     /// the built fan helper (whose entitlements need no provisioning profile),
     /// signed ad hoc with `provider-swift/entitlements-fan-helper.plist`, runs
-    /// under the kernel's enhanced Mach IPC policy at version 2 and says so in
-    /// its own record. While SIP is on, a launcher can no longer give it, at
+    /// under the kernel's enhanced Mach IPC policy (version 1 or later) and says
+    /// so in its own record; a copy signed with the hardened runtime alone does
+    /// not (the control). While SIP is on, a launcher can no longer give it, at
     /// spawn, a handler that would be sent its task port: the handler never
     /// reaches a running child. The release checks the same record on every
     /// signed executable (`scripts/check-platform-restrictions.sh`).
@@ -76,32 +77,44 @@ private let csrAllowUnrestrictedFilesystem: UInt32 = 0x2
             .appendingPathComponent("platform-restrictions-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
-        let signed = directory.appendingPathComponent("darkbloom-fan-helper")
-        try FileManager.default.copyItem(at: Self.built("darkbloom-fan-helper"), to: signed)
         let entitlements = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().appendingPathComponent("entitlements-fan-helper.plist")
-        let codesign = Process()
-        codesign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
-        codesign.arguments = ["--force", "--options", "runtime", "--entitlements", entitlements.path, "--sign", "-",
-                              signed.path]
-        codesign.standardError = FileHandle.nullDevice
-        try codesign.run()
-        codesign.waitUntilExit()
-        try #require(codesign.terminationStatus == 0, "codesign could not sign the copy")
+        func signedCopy(_ name: String, entitlements: URL?) throws -> URL {
+            let copy = directory.appendingPathComponent(name)
+            try FileManager.default.copyItem(at: Self.built("darkbloom-fan-helper"), to: copy)
+            let codesign = Process()
+            codesign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+            codesign.arguments = ["--force", "--options", "runtime"]
+                + (entitlements.map { ["--entitlements", $0.path] } ?? []) + ["--sign", "-", copy.path]
+            codesign.standardError = FileHandle.nullDevice
+            try codesign.run()
+            codesign.waitUntilExit()
+            try #require(codesign.terminationStatus == 0, "codesign could not sign \(name)")
+            return copy
+        }
+        let control = try Self.run(binary: try signedCopy("runtime-only", entitlements: nil),
+                                   handing: .inheritedFromLauncher(Self.neverRaised))
+        print("platform restrictions control record: \(control.fields)")
+        #expect(control.bool("platform_restrictions") == false, "\(control.fields)")
 
+        let signed = try signedCopy("darkbloom-fan-helper", entitlements: entitlements)
         let report = try Self.run(binary: signed, handing: .inheritedFromLauncher(Self.neverRaised))
+        print("platform restrictions record: \(report.fields)")
         #expect(report.bool("platform_restrictions") == true, "\(report.fields)")
         #expect(report.bool("clean") == true, "\(report.fields)")
 
         // The kernel enforces the identity-protected rule only while SIP lets
         // it (`exception_is_identity_protected`).
         var configuration: UInt32 = 0
-        guard csrGetActiveConfig(&configuration) == 0, configuration & csrAllowUnrestrictedFilesystem == 0 else { return }
+        let sipRead = csrGetActiveConfig(&configuration)
+        print("platform restrictions: SIP configuration \(String(configuration, radix: 16)) (read \(sipRead))")
+        guard sipRead == 0, configuration & csrAllowUnrestrictedFilesystem == 0 else { return }
         let port = try ReceiveRight()
         defer { port.destroy() }
         let attempt = Self.spawnAttempt(signed, handler: port.name, mask: InheritedExceptionPorts.everyException)
         let record = (try? JSONSerialization.jsonObject(with: attempt.output)) as? [String: Any]
         let reached = (record?["inherited_task"] as? Int).map { $0 & Int(InheritedExceptionPorts.everyException) != 0 }
+        print("platform restrictions: spawn-time task-port handler: \(attempt)")
         #expect(attempt.spawned != 0 || reached != true,
                 "a handler that is sent the task port reached a platform-restricted child: \(attempt)")
     }

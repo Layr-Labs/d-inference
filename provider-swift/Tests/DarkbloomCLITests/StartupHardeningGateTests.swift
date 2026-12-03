@@ -38,11 +38,16 @@ import Testing
         #expect(StartupHardeningGate.refusal.contains("doctor"))
     }
 
-    /// Apple's platform restrictions: the enhanced policy at version 2 or
-    /// later, not relaxed for a simulated, translated or opted-out task.
-    @Test func platformRestrictionsNeedEnhancedVersionTwoUnrelaxed() {
-        let restricted: [UInt32] = [0x0403, 0x0603, 0x0407, 0x0C03]
-        let not: [UInt32?] = [nil, 0x0001, 0x0003, 0x0103, 0x0203, 0x0401, 0x0423, 0x0443, 0x0483]
+    /// Apple's platform restrictions: the enhanced policy at version 1 or
+    /// later (macOS 27 reported 0x303), not relaxed for a simulated,
+    /// translated or opted-out task. Version 0 (the hardened runtime alone)
+    /// has no task-port rule.
+    @Test func platformRestrictionsNeedEnhancedVersionOneUnrelaxed() {
+        let restricted: [UInt32] = [0x0203, 0x0303, 0x0403, 0x0703, 0x0407]
+        let not: [UInt32?] = [nil, 0x0001, 0x0003, 0x0103, 0x0102, 0x0201, 0x0401, 0x0323, 0x0343, 0x0383, 0x0423]
+        #expect(MachIPCPolicy.enhancedVersion(0x0303) == 1)
+        #expect(MachIPCPolicy.enhancedVersion(0x0703) == 2)
+        #expect(MachIPCPolicy.enhancedVersion(0x0103) == 0)
         for policy in restricted {
             #expect(MachIPCPolicy.isPlatformRestricted(policy), "\(String(policy, radix: 16))")
         }

@@ -1004,8 +1004,8 @@ sys.stdout.write(signed[path])
                          "needs macOS codesign and clang")
     def test_kernel_applies_platform_restrictions_from_the_shipped_entitlements(self):
         # The kernel's own record (TASK_IPC_SPACE_POLICY_INFO, as MachIPCPolicy
-        # reads it): the enhanced policy (0x2) at version 2 (0x400) with the
-        # shipped entitlements, and not without them.
+        # reads it): the enhanced policy (0x2) at version 1 (0x200) or 2 (0x400)
+        # with the shipped entitlements, and not without them.
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root / "policy.c").write_text(
@@ -1028,7 +1028,7 @@ sys.stdout.write(signed[path])
             result, unrestricted = policy(None)
             if result != 0 or unrestricted == 0:
                 self.skipTest("this kernel does not report the IPC policy (before macOS 26)")
-            self.assertNotEqual(unrestricted & 0x402, 0x402)
+            self.assertEqual(unrestricted & 0x600, 0, hex(unrestricted))
             for name in VALIDATION.SIGNING_ENTITLEMENTS:
                 with self.subTest(file=name):
                     # An ad-hoc signature may carry only the keys that need no
@@ -1041,7 +1041,7 @@ sys.stdout.write(signed[path])
                         {key: value for key, value in shipped.items() if key.startswith("com.apple.security.")}))
                     result, restricted = policy(unprofiled)
                     self.assertEqual(result, 0)
-                    self.assertEqual(restricted & 0x402, 0x402, hex(restricted))
+                    self.assertTrue(restricted & 0x2 and restricted & 0x600, hex(restricted))
                     self.assertEqual(restricted & 0xE0, 0, hex(restricted))
 
 

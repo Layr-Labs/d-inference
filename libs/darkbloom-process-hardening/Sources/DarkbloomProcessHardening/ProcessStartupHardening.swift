@@ -29,8 +29,9 @@ public enum ProcessStartupHardening {
         /// Removed and confirmed: no handler this process did not choose is left.
         public var isClean: Bool { removalAccepted && remaining?.isEmpty == true }
 
-        /// The kernel runs this process under Apple's platform restrictions
-        /// (`com.apple.security.hardened-process.platform-restrictions-string` "2").
+        /// The kernel runs this process under Apple's platform restrictions, at
+        /// a version that refuses exception handlers sent the task port
+        /// (`MachIPCPolicy`).
         public var isPlatformRestricted: Bool { MachIPCPolicy.isPlatformRestricted(ipcPolicy) }
     }
 
@@ -117,8 +118,8 @@ public enum ProcessStartupHardening {
 
     /// One JSON line: whether the removal ran, whether it left the process
     /// clean, the masks found at launch and now, and the kernel's Mach IPC
-    /// policy (`ipc_policy`, and `platform_restrictions` when it is Apple's
-    /// platform restrictions). Keys are sorted; `abort-after-startup.c`, the
+    /// policy (`ipc_policy`, its enhanced version `ipc_policy_version`, and
+    /// `platform_restrictions` when it is Apple's platform restrictions). Keys are sorted; `abort-after-startup.c`, the
     /// worker's `run.sh` and `scripts/check-platform-restrictions.sh` match on
     /// that order.
     public static func report() -> String {
@@ -132,6 +133,7 @@ public enum ProcessStartupHardening {
         ]
         if let policy {
             fields["ipc_policy"] = Int(policy)
+            fields["ipc_policy_version"] = MachIPCPolicy.enhancedVersion(policy)
         }
         if let inherited = recorded?.inherited {
             fields["inherited_task"] = Int(inherited.task)

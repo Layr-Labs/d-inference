@@ -8,7 +8,7 @@
     <true/>
     <!-- Apple's platform restrictions (Enhanced Security, the form Xcode writes
          for macOS 26.4 and later): the kernel runs this
-         executable under its enhanced Mach IPC policy, version 2. While SIP is
+         executable under its enhanced Mach IPC policy. While SIP is
          on, no one may give it an exception handler that is sent its task
          port, at spawn or later, and misuse of Mach messages is fatal.
          scripts/provider-signing-validation.py refuses a shipped executable

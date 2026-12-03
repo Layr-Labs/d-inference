@@ -3,8 +3,9 @@
 # and fail unless the kernel runs it under Apple's platform restrictions: its
 # startup record (ProcessStartupHardening.report) must say
 # "platform_restrictions":true. The entitlements only ask for them; this checks
-# the kernel applied them. Needs macOS 26 or later. The flag makes each
-# executable print its record and exit before it does anything else.
+# the kernel applied them. Needs macOS 26.4 or later (earlier kernels do not
+# read the string-form keys) and proves only the host it runs on. The flag makes
+# each executable print its record and exit before it does anything else.
 #
 # usage: check-platform-restrictions.sh APP CLI_NAME ENCLAVE_NAME FAN_HELPER_NAME
 set -euo pipefail

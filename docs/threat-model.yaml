@@ -1178,15 +1178,26 @@ threats:
       - description: >
           Every shipped executable opts in to Apple's platform restrictions
           (com.apple.security.hardened-process, enhanced-security-version-string
-          and platform-restrictions-string "2"). The kernel runs them under its
-          enhanced Mach IPC policy (version 1 for an ad-hoc test copy on macOS
-          27). While SIP is enabled, the kernel refuses any exception handler for the
-          process that would be sent its task port, including one set at spawn,
-          and makes misuse of Mach messages fatal. The release checks that the
-          kernel applied them (scripts/check-platform-restrictions.sh). A handler
-          the launcher holds on itself is still inherited at exec; start-up
-          hardening removes it first in main.
+          and platform-restrictions-string "2", guard objects off). On macOS
+          26.4 and later the kernel runs them under its enhanced Mach IPC policy
+          at level V2 (ipc_policy 0x303; observed on macOS 27 for ad hoc copies).
+          From level V1, while SIP is enabled, the kernel refuses any exception
+          handler for the process that would be sent its task port, including
+          one set at spawn, and makes misuse of Mach messages fatal. The release
+          checks that the kernel applied them to the final bytes on its runner
+          (scripts/check-platform-restrictions.sh). A handler the launcher holds
+          on itself is still inherited at exec; start-up hardening removes it
+          first in main.
         status: implemented
+      - description: >
+          Platform restrictions are not yet a serving condition. A signed
+          provider on a Mac before macOS 26.4 (the kernel does not read the
+          string keys), with SIP off, or running relaxed (Rosetta, simulated,
+          opted out) gets no task-port exception rule, yet serves; the provider
+          reports the policy only in doctor and its startup record, not to the
+          coordinator. Also outside this control: task-port rights obtained other
+          than through an exception handler, and Apple-entitled tooling.
+        status: open
       - description: SE P-256 key is non-exportable and never present in regular process memory.
         status: implemented
       - description: Memory wiping applied to inference buffers after each request.

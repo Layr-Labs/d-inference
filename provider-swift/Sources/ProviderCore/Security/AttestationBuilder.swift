@@ -301,6 +301,12 @@ public final class AttestationBuilder: @unchecked Sendable {
 
 // MARK: - Challenge-Response
 
+/// An attestation challenge that is not the coordinator's shape, or whose
+/// timestamp is not current; nothing was signed.
+public struct AttestationChallengeRefused: Error, CustomStringConvertible, Equatable {
+    public var description: String { "attestation challenge is not a current coordinator challenge" }
+}
+
 extension AttestationBuilder {
 
     /// Sign an attestation challenge from the coordinator.
@@ -310,7 +316,15 @@ extension AttestationBuilder {
     /// with its Secure Enclave key to prove the same hardware is still running.
     ///
     /// Returns a base64-encoded DER ECDSA signature of the nonce bytes.
-    public func signChallenge(nonce: String, timestamp: String) throws -> String {
+    ///
+    /// The same key signs the registration attestation, so only a challenge of
+    /// the coordinator's shape with a current timestamp is signed
+    /// (`SealedChallengeShape.isAttestationChallenge`); anything else throws
+    /// before the key is used.
+    public func signChallenge(nonce: String, timestamp: String, now: Date = Date()) throws -> String {
+        guard SealedChallengeShape.isAttestationChallenge(nonce: nonce, timestamp: timestamp, now: now) else {
+            throw AttestationChallengeRefused()
+        }
         let sigData = try identity.sign(Data((nonce + timestamp).utf8))
         return sigData.base64EncodedString()
     }
@@ -326,9 +340,11 @@ extension AttestationBuilder {
         binaryHash: String? = nil,
         activeModelHash: String? = nil,
         runtimeHashes: RuntimeHashes? = nil,
-        modelHashes: [String: String] = [:]
+        modelHashes: [String: String] = [:],
+        now: Date = Date()
     ) throws -> ProviderMessage.AttestationResponse {
-        let signature = try signChallenge(nonce: nonce, timestamp: timestamp)
+        // First: a refused challenge signs nothing, the status below included.
+        let signature = try signChallenge(nonce: nonce, timestamp: timestamp, now: now)
 
         let rdmaDisabled = checkRDMADisabled()
         let sipEnabled = checkSIPEnabled()

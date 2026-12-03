@@ -1,6 +1,6 @@
 # Provider Attestation
 
-> Last updated: 2026-11-18
+> Last updated: 2026-12-03
 
 Provider attestation binds keys and reported runtime identity to an approved
 process. It does not prove model correctness, physical uniqueness, certified
@@ -110,6 +110,15 @@ Fresh challenge responses bind the received nonce to current evidence. Never
 reuse a signed response across a new challenge or bypass verification because
 the transport reconnected. Preserve cancellation, deadlines and key ownership.
 The exact verifier and freshness policy live in the external platform.
+
+The Secure Enclave key that signs a challenge also signs the registration
+evidence, so the provider signs only a challenge of the coordinator's shape: a
+nonce that is the canonical standard base64 of 32 bytes, and a timestamp that
+is a UTC RFC 3339 time to the second within five minutes of the provider's
+clock (`SealedChallengeShape.isAttestationChallenge`, checked in
+`AttestationBuilder.signChallenge`). Any other challenge is refused before the
+key is used and gets no reply. The signed bytes carry no purpose label; adding
+one needs a coordinator change.
 
 ### Runtime manifest
 

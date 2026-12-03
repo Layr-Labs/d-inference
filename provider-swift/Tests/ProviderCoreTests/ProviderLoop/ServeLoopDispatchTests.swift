@@ -128,8 +128,8 @@ struct ServeLoopDispatchTests {
         let task = fixture.start()
         let register = try await fixture.awaitRegistration()
 
-        let nonce = "c2VydmUtbG9vcA=="
-        let timestamp = "2026-09-30T12:00:00Z"
+        let nonce = MockCoordinator.challengeNonce(1)
+        let timestamp = MockCoordinator.challengeTimestamp()
         try await fixture.mock.pushAttestationChallenge(nonce: nonce, timestamp: timestamp)
         let answered = try await fixture.mock.waitForSnapshot(timeout: .seconds(10)) {
             !$0.attestationResponses.isEmpty
@@ -147,10 +147,37 @@ struct ServeLoopDispatchTests {
             publicKey: signerKey))
         #expect(!SecureEnclaveIdentity.verify(
             signature: signature,
-            for: Data(("b3RoZXItbm9uY2U=" + timestamp).utf8),
+            for: Data((MockCoordinator.challengeNonce(2) + timestamp).utf8),
             publicKey: signerKey))
         #expect(Set(response.modelHashes.keys) == [ServeLoopFixture.modelId],
                 "the reply reports only the model this loop serves")
+
+        #expect(await fixture.stop(task))
+    }
+
+    @Test("a challenge that is not a current coordinator challenge gets no reply")
+    func malformedAttestationChallengeIsNotAnswered() async throws {
+        let fixture = try await ServeLoopFixture.make()
+        let task = fixture.start()
+        _ = try await fixture.awaitRegistration()
+
+        let now = Date()
+        let refused = [
+            ("not a nonce", MockCoordinator.challengeTimestamp(now)),
+            ("c2VydmUtbG9vcA==", MockCoordinator.challengeTimestamp(now)),
+            (MockCoordinator.challengeNonce(3), MockCoordinator.challengeTimestamp(now.addingTimeInterval(-3_600))),
+            (MockCoordinator.challengeNonce(4), "2026-09-30T12:00:00+00:00"),
+        ]
+        for (nonce, timestamp) in refused {
+            try await fixture.mock.pushAttestationChallenge(nonce: nonce, timestamp: timestamp)
+        }
+        // Challenges are answered in order: once this one is, the earlier ones were refused.
+        let barrier = MockCoordinator.challengeNonce(5)
+        try await fixture.mock.pushAttestationChallenge(nonce: barrier, timestamp: MockCoordinator.challengeTimestamp())
+        let answered = try #require(try await fixture.mock.waitForSnapshot(timeout: .seconds(10)) {
+            $0.attestationResponses.contains { $0.nonce == barrier }
+        })
+        #expect(answered.attestationResponses.map(\.nonce) == [barrier])
 
         #expect(await fixture.stop(task))
     }

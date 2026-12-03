@@ -1,6 +1,6 @@
 # Provider inference engine
 
-> Last updated: 2026-12-01
+> Last updated: 2026-12-02
 
 How a chat-completion request is served inside the `darkbloom` provider
 process: one in-process engine (`mlx-swift-lm`
@@ -4467,6 +4467,10 @@ GLM's whole-run rule ([configuration](../reference/configuration.md)).
 
 The SDK parser behind `DARKBLOOM_GEMMA_SCHEMA_COERCION` is adopted through the `libs/mlx-swift-lm` gitlink. Numeric marker strings become numbers at frame close only when the parameter schema unambiguously requests a numeric type. Potentially converted values stay withheld from argument deltas until the completed parse; unsupported or ambiguous schemas preserve their quoted text. The provider still validates strict calls. See the [process switch](../reference/configuration.md#engine-and-scheduler). Source: `libs/mlx-swift-lm/Libraries/MLXLMCommon/Tool/Parsers/GemmaFunctionParser.swift` (`GemmaFunctionParser`).
 
+Gemma's recursive argument parser preserves commas in bare object keys declared at that level, including keys in a nullable object branch.
+
+Qwen XML checks root `properties` first. For a field missing there, it can read a single root `anyOf` or `oneOf` with up to 32 explicitly typed object branches, or an `allOf` with one such branch. Exactly one branch must declare the field. Each other branch must set `additionalProperties` to `false` and omit `patternProperties`. If the lookup finds no unambiguous declaration, the argument keeps its text. Complete parsing and incremental rendering share this lookup in `libs/mlx-swift-lm/Libraries/MLXLMCommon/Tool/Parsers/ParserUtilities.swift` (`xmlParameterSchema`).
+
 ### Constrained Qwen JSON answers
 
 Qwen, Bonsai 2 27B, Nemotron 3.5 Lightning and GLM-5.3-Flash share this
@@ -5101,7 +5105,9 @@ Inkling 2 (`inkling2_loop`) reads a call from its own `invoke_tool_json` frame
 (`Inkling2OutputChannels.parseCall`): `{"name", "args"}`, or
 `{"name", "arguments"}` (the OpenAI shape), and nothing else (both keys,
 neither, another key, or arguments that are not an object are refused). A
-frame that does not parse is refused as the model's native noncompliance
+frame with two distinct JSON keys that compare equal as Swift strings is
+refused before conversion can discard an argument. Keys in separate objects
+keep their original spelling. A frame that does not parse is refused as the model's native noncompliance
 with any tool choice: 422 `tool_noncompliance`,
 `tool_check` `native_output` (`NativeToolStreamRouter.checkNativeToolFailure`).
 After reasoning has streamed it is an in-band error, never a 500 counted against

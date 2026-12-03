@@ -587,14 +587,40 @@ struct Inkling2OutputChannels {
         guard let object = try? JSONSerialization.jsonObject(with: Data(body)) else {
             return .failure(.invalidJSON)
         }
-        guard let root = object as? [String: Any], root.count == 2,
+        guard let root = object as? NSDictionary, root.count == 2,
             let name = root["name"] as? String, !name.isEmpty,
-            let arguments = (root["args"] ?? root["arguments"]) as? [String: Any]
+            let raw = (root["args"] ?? root["arguments"]) as? NSDictionary,
+            let arguments = toolObject(raw)
         else { return .failure(.wrongShape) }
         if !header.isEmpty, String(decoding: header, as: UTF8.self) != name {
             return .failure(.nameMismatch)
         }
-        return .success(ToolCall(function: .init(name: name, arguments: arguments.mapValues { MLXLMCommon.JSONValue.from($0) })))
+        return .success(ToolCall(function: .init(name: name, arguments: arguments)))
+    }
+
+    /// Foundation preserves JSON keys with distinct scalar sequences. Two such
+    /// keys can compare equal in a Swift dictionary; refuse the frame before
+    /// conversion would silently drop one of the caller's argument values.
+    private static func toolObject(_ raw: NSDictionary) -> [String: MLXLMCommon.JSONValue]? {
+        var result: [String: MLXLMCommon.JSONValue] = [:]
+        for (key, child) in raw {
+            guard let name = key as? String, result[name] == nil, let value = toolValue(child) else { return nil }
+            result[name] = value
+        }
+        return result
+    }
+
+    private static func toolValue(_ raw: Any) -> MLXLMCommon.JSONValue? {
+        if let object = raw as? NSDictionary { return toolObject(object).map(MLXLMCommon.JSONValue.object) }
+        if let array = raw as? NSArray {
+            var values: [MLXLMCommon.JSONValue] = []
+            for child in array {
+                guard let value = toolValue(child) else { return nil }
+                values.append(value)
+            }
+            return .array(values)
+        }
+        return MLXLMCommon.JSONValue.from(raw)
     }
 
     // MARK: - Markers

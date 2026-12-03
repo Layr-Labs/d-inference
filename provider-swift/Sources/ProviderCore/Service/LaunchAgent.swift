@@ -437,6 +437,10 @@ public enum LaunchAgent: Sendable {
     /// default; `off` stops advertising it and renders version 1 everywhere.
     /// `DARKBLOOM_QWEN_JSON_SCHEMA_REWRITE`: Qwen JSON answers constrain client
     /// schemas outside the subset by default; `off` restores their decline.
+    /// `DARKBLOOM_QWEN_JSON_WHITESPACE_CAP` / `DARKBLOOM_QWEN_JSON_TOOL_FREE_CHOICES`:
+    /// Qwen JSON answers cap whitespace outside strings and end a closed value
+    /// with its terminator, and a request with a tool-free `tool_choice` is
+    /// constrained, by default; each `0` rollback must reach the job.
     /// `DARKBLOOM_TOOLSCHEMA_REF_RESOLVE_MODELS`: the local API's tool-schema
     /// `$ref` resolution per model; `off` keeps the repair's string typing.
     /// `DARKBLOOM_TTFT_SHAPE_WARMUP`: the load-time shape warmup is on by
@@ -686,6 +690,8 @@ public enum LaunchAgent: Sendable {
         ToolStreamPreparation.streamGLMToolCallsEnvironmentKey,
         JSONAnswerPolicy.familiesEnvironmentKey,
         QwenJSONSchemaRewrite.environmentKey,
+        JSONAnswerPolicy.qwenWhitespaceCapEnvironmentKey,
+        JSONAnswerPolicy.qwenToolFreeChoicesEnvironmentKey,
         ReasoningPromptProbe.plainTailContentSeedEnvironmentKey,
         "DARKBLOOM_GEMMA4_NAX_ROW_MAP",
         "DARKBLOOM_GEMMA4_MTP_COMMAND_BUFFERS",

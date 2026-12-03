@@ -42,6 +42,48 @@ enum JSONAnswerPolicy {
         return !["0", "off", "false", "no"].contains(value)
     }
 
+    /// `DARKBLOOM_QWEN_JSON_WHITESPACE_CAP`: constrained Qwen answers cap JSON
+    /// whitespace outside strings at 64 bytes and end a closed value with its
+    /// terminator only, as Gemma's do, so a model reaching for a refused
+    /// spelling (a code fence) cannot fill its budget with blank lines and end
+    /// as a cut `length` answer. On by default; `0`, `off`, `false` or `no`
+    /// restores unbounded whitespace. Read once per process.
+    static let qwenWhitespaceCapEnvironmentKey = "DARKBLOOM_QWEN_JSON_WHITESPACE_CAP"
+    static let qwenWhitespaceCap = qwenWhitespaceCap(
+        environmentValue: ProcessInfo.processInfo.environment[qwenWhitespaceCapEnvironmentKey])
+
+    static func qwenWhitespaceCap(environmentValue: String?) -> Bool {
+        let value = environmentValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        return !["0", "off", "false", "no"].contains(value)
+    }
+
+    /// `DARKBLOOM_QWEN_JSON_TOOL_FREE_CHOICES`: a Qwen JSON answer whose
+    /// request renders no tool is constrained although it names a
+    /// `tool_choice`: `auto` or `none` with no tools declared, or `none`,
+    /// whose tools are removed before rendering (`ToolChoicePromptPolicy`).
+    /// On by default; `0`, `off`, `false` or `no` keeps those requests
+    /// prompt-only, as before. Read once per process.
+    static let qwenToolFreeChoicesEnvironmentKey = "DARKBLOOM_QWEN_JSON_TOOL_FREE_CHOICES"
+    static let qwenToolFreeChoices = qwenToolFreeChoices(
+        environmentValue: ProcessInfo.processInfo.environment[qwenToolFreeChoicesEnvironmentKey])
+
+    /// The same off words as `qwenWhitespaceCap(environmentValue:)`.
+    static func qwenToolFreeChoices(environmentValue: String?) -> Bool {
+        qwenWhitespaceCap(environmentValue: environmentValue)
+    }
+
+    /// The request renders no tool: none declared and no `tool_choice`, or,
+    /// with `toolFreeChoices`, a choice that leaves the prompt tool-free.
+    static func rendersNoTools(_ request: OpenAIChatCompletionRequest, toolFreeChoices: Bool) -> Bool {
+        let declaresNone = request.tools?.isEmpty ?? true
+        switch request.toolChoice {
+        case nil: return declaresNone
+        case .mode(.auto)?: return toolFreeChoices && declaresNone
+        case .mode(.none)?: return toolFreeChoices
+        default: return false
+        }
+    }
+
     private static let logger = ProviderLogger(
         subsystem: BuildEnvironment.current.serviceLogSubsystem, category: "json-answer")
 
@@ -75,8 +117,9 @@ enum JSONAnswerPolicy {
         }
     }
 
-    /// The constraint for an eligible request, or nil. Requests with tools or a
-    /// `tool_choice` are out of scope, and so are requests with media unless
+    /// The constraint for an eligible request, or nil. Requests with a rendered
+    /// tool are out of scope, as is any `tool_choice` beyond Qwen's tool-free
+    /// ones (`rendersNoTools`), and so are requests with media unless
     /// `allowsMedia` (the media path, `MediaJSONAnswers`), and a prompt that
     /// opens a thought on a family admitted for its answers alone (Lightning's
     /// default). On Qwen a schema outside the subset is widened first
@@ -96,13 +139,15 @@ enum JSONAnswerPolicy {
         families: Families = .current,
         glm: Bool = glmEnabled,
         widensSchemas: Bool = QwenJSONSchemaRewrite.enabled,
-        allowsMedia: Bool = false
+        allowsMedia: Bool = false,
+        capsQwenWhitespace: Bool = qwenWhitespaceCap,
+        admitsQwenToolFreeChoices: Bool = qwenToolFreeChoices
     ) -> JSONAnswerConstraint? {
         guard let profile = profile(modelID: modelID, modelType: modelType, families: families,
                                     servesDistributedPair: servesDistributedPair,
                                     acceptsTokenConstraints: acceptsTokenConstraints, glm: glm),
               let format = request.responseFormat, format.requiresJSONOutput,
-              request.tools?.isEmpty ?? true, request.toolChoice == nil,
+              rendersNoTools(request, toolFreeChoices: admitsQwenToolFreeChoices && profile.family == "Qwen"),
               request.reasoningParser == .qwen3, allowsMedia || !MediaIngest.hasMedia(request) else { return nil }
         let phase = promptTokens.flatMap { tokens in
             tokens.isEmpty ? nil : profile.initialPhase(promptTail: tokenizer.inner.decode(
@@ -125,7 +170,8 @@ enum JSONAnswerPolicy {
         let maxTokens = request.maxTokens ?? defaultMaxTokens
         let built: JSONAnswerConstraint? = profile.family == "Qwen"
             ? try? QwenJSONAnswerConstraint(format: answer, profile: profile, vocabulary: vocabulary,
-                                            initialPhase: phase, maxTokens: maxTokens) as JSONAnswerConstraint
+                                            initialPhase: phase, maxTokens: maxTokens,
+                                            capsWhitespace: capsQwenWhitespace) as JSONAnswerConstraint
             : try? JSONAnswerConstraint(format: answer, profile: profile, vocabulary: vocabulary,
                                         initialPhase: phase, maxTokens: maxTokens)
         guard let constraint = built else {

@@ -4478,7 +4478,12 @@ constraint: a text request with a JSON `response_format`, no `tools`, no
 when its model is admitted (`JSONAnswerPolicy.profile`). Since 0.10.21 a request
 with images or video gets the same constraint on the media path
 (`MediaJSONAnswers`), with the answer's own channel and end checks as on the
-text path; GLM-5.3-Flash's media path keeps its own withheld, checked answers:
+text path; GLM-5.3-Flash's media path keeps its own withheld, checked answers.
+On the Qwen profile a request whose prompt renders no tool is admitted
+although it names a choice: `tool_choice` `auto` or `none` with no tools
+declared, or `none`, whose tools are removed before rendering
+(`JSONAnswerPolicy.rendersNoTools`; `DARKBLOOM_QWEN_JSON_TOOL_FREE_CHOICES=0`
+keeps those prompt-only):
 
 | Family | Admission | Contract (`JSONAnswerProfile`) |
 |---|---|---|
@@ -4590,6 +4595,20 @@ answer ran 1,955 tokens repeating its `reply` before closing it), and one asked
 for a `json_object` without a JSON-shaped prompt may put its prose in a key.
 These rows have no loop guard; a long one ends at `max_tokens` as a `length`
 finish with its answer as generated (unchecked).
+
+On the Qwen profile, JSON whitespace outside strings runs at most 64 bytes
+(`JSONAnswerBoundary.maximumWhitespaceRun`, Gemma's cap), and a value that
+delimits itself (an object, array or string, or a number or literal a
+whitespace byte ended) is followed by the terminator only, so a model that
+keeps reaching for a refused spelling (a code fence before or after the value)
+cannot fill its budget with blank lines and end as a cut `length` answer. A
+piece fits after a run iff the whitespace it starts with fits the room left,
+so states that differ only in runs leaving the same longest fitting leading
+run (of the vocabulary's distinct ones; the real Qwen vocabulary's reach 128)
+admit the same pieces and share one mask key
+(`JSONAnswerBoundary.maskEquivalent`); indentation adds states but few mask
+builds. `DARKBLOOM_QWEN_JSON_WHITESPACE_CAP=0` restores unbounded whitespace.
+Bonsai, Lightning and GLM keep it unbounded.
 
 **Client schemas outside the subset (Qwen).** On the Qwen profile a
 `json_schema` the subset refuses is widened before it is declined

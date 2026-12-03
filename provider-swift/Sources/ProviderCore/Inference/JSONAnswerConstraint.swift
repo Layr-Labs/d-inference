@@ -4,15 +4,28 @@ import Foundation
 import MLXLMCommon
 
 /// Interned parse position of a constrained JSON answer: the phase, the
-/// rolling marker window of that phase, and the JSON lexer once answering.
+/// rolling marker window of that phase, the JSON lexer once answering and, on
+/// a whitespace-capped answer, the current run of whitespace outside strings.
 /// No reasoning text or string body is accumulated.
 struct JSONAnswerBoundary: Hashable {
+    /// Consecutive JSON whitespace bytes a capped answer allows outside
+    /// strings, as on Gemma (`GemmaJSONAnswerBoundary.maximumWhitespaceRun`):
+    /// room for any indentation, while a model that keeps reaching for a
+    /// refused spelling (a code fence) cannot fill its budget with blank lines.
+    static let maximumWhitespaceRun = GemmaJSONAnswerBoundary.maximumWhitespaceRun
+
     private(set) var phase: JSONAnswerPhase
     private(set) var window: [UInt8] = []
     private(set) var json: FlintJSONState?
+    /// Always 0 on an uncapped answer.
+    private(set) var whitespace = 0
+    /// Qwen answers (`JSONAnswerPolicy.qwenWhitespaceCap`): the whitespace run
+    /// is capped and a closed value is followed by its terminator only.
+    let capsWhitespace: Bool
 
-    init(phase: JSONAnswerPhase, grammar: FlintJSONGrammar) {
+    init(phase: JSONAnswerPhase, grammar: FlintJSONGrammar, capsWhitespace: Bool = false) {
         self.phase = phase
+        self.capsWhitespace = capsWhitespace
         if phase == .answer { json = FlintJSONState(grammar: grammar) }
     }
 
@@ -20,6 +33,26 @@ struct JSONAnswerBoundary: Hashable {
     var inStringBody: Bool { json?.inStringBody == true }
 
     func isComplete(_ grammar: FlintJSONGrammar) -> Bool { json?.isComplete(grammar) == true }
+
+    /// The value is complete and delimits itself (a number or an integer
+    /// literal could still grow).
+    var isClosed: Bool { json.map { $0.stack.isEmpty && $0.lexer == .afterValue } == true }
+
+    /// The same answer position with the longest run that admits exactly the
+    /// same pieces. Outside strings a piece fits iff the whitespace run it
+    /// starts with (one of `leadingRuns`, ascending with 0) is at most the
+    /// room left, so the allowed set depends on the run only through the
+    /// longest such length that fits, `l`; the canonical run is `64 - l`.
+    /// Inside strings and keys the run never counts. Uncapped answers and
+    /// reasoning are returned as they are.
+    func maskEquivalent(leadingRuns: [Int]) -> JSONAnswerBoundary {
+        guard capsWhitespace, phase == .answer else { return self }
+        let room = Self.maximumWhitespaceRun - whitespace
+        guard let fitting = leadingRuns.last(where: { $0 <= room }) else { return self }
+        var canonical = self
+        canonical.whitespace = Self.maximumWhitespaceRun - fitting
+        return canonical
+    }
 
     mutating func consume(_ byte: UInt8, profile: JSONAnswerProfile, grammar: FlintJSONGrammar) -> Bool {
         switch phase {
@@ -30,11 +63,24 @@ struct JSONAnswerBoundary: Hashable {
             guard marker == profile.thinkClose else { return false }
             phase = .answer
             window = []
+            whitespace = 0
             json = FlintJSONState(grammar: grammar)
             return true
         case .answer:
             guard Self.advance(&window, with: byte, markers: profile.contentMarkers) == nil else { return false }
-            return json?.consume(byte, grammar: grammar) == true
+            guard capsWhitespace else { return json?.consume(byte, grammar: grammar) == true }
+            // A closed value is followed by its terminator only, never by
+            // text the client would have to strip (a fence, blank lines).
+            guard var json, !isClosed else { return false }
+            if FlintJSONState.whitespace(byte), !json.isInStringOrKey {
+                whitespace += 1
+                guard whitespace <= Self.maximumWhitespaceRun else { return false }
+            } else {
+                whitespace = 0
+            }
+            guard json.consume(byte, grammar: grammar) else { return false }
+            self.json = json
+            return true
         }
     }
 
@@ -47,6 +93,16 @@ struct JSONAnswerBoundary: Hashable {
             window.removeFirst()
         }
         return markers.first { window.count >= $0.count && window.suffix($0.count).elementsEqual($0) }
+    }
+}
+
+private extension FlintJSONState {
+    /// Inside a string or a declared key, where whitespace is content.
+    var isInStringOrKey: Bool {
+        switch lexer {
+        case .string, .key: return true
+        default: return false
+        }
     }
 }
 
@@ -63,19 +119,27 @@ class JSONAnswerConstraint: CBv2TokenConstraint, @unchecked Sendable {
     let fallbackTokenID: Int
     let format: JSONAnswerFormat
     let initialPhase: JSONAnswerPhase
+    /// The answer caps JSON whitespace (`JSONAnswerBoundary.capsWhitespace`).
+    let capsWhitespace: Bool
     private let profile: JSONAnswerProfile
     private let vocabulary: JSONAnswerVocabulary
     private let lock = NSLock()
     private var states: [JSONAnswerBoundary]
     private var stateIndex: [JSONAnswerBoundary: Int]
-    private var allowedCache: [(state: Int, tokens: [Int])] = []
+    /// Per state, its mask key: states with the same `maskEquivalent` share
+    /// one allowed set (the first such state's id), so indentation on a
+    /// whitespace-capped answer does not multiply mask builds.
+    private var maskKeys: [Int]
+    private var maskKeyIndex: [JSONAnswerBoundary: Int]
+    private let leadingRuns: [Int]
+    private var allowedCache: [(key: Int, tokens: [Int])] = []
     private var broadMasks: [(rejected: Set<Int>, tokens: [Int])] = []
     private var resourceExhausted = false
     static let maximumStates = 8192
     private static let maximumMaskEntries = 4
 
     init(format: JSONAnswerFormat, profile: JSONAnswerProfile, vocabulary: JSONAnswerVocabulary,
-         initialPhase: JSONAnswerPhase, maxTokens: Int) throws {
+         initialPhase: JSONAnswerPhase, maxTokens: Int, capsWhitespace: Bool = false) throws {
         guard maxTokens > 0 else {
             throw ToolConstraintSchemaError.invalid("\(profile.family) JSON answers require a positive output budget")
         }
@@ -84,10 +148,15 @@ class JSONAnswerConstraint: CBv2TokenConstraint, @unchecked Sendable {
         self.vocabulary = vocabulary
         self.initialPhase = initialPhase
         self.maxTokens = maxTokens
+        self.capsWhitespace = capsWhitespace
         fallbackTokenID = vocabulary.fallbackTokenID
-        let initial = JSONAnswerBoundary(phase: initialPhase, grammar: format.grammar)
+        let runs = vocabulary.leadingWhitespaceRuns
+        leadingRuns = runs
+        let initial = JSONAnswerBoundary(phase: initialPhase, grammar: format.grammar, capsWhitespace: capsWhitespace)
         states = [initial]
         stateIndex = [initial: 0]
+        maskKeys = [0]
+        maskKeyIndex = [initial.maskEquivalent(leadingRuns: runs): 0]
     }
 
     /// The prompt-side channel state for the stream's native reasoning split.
@@ -99,12 +168,13 @@ class JSONAnswerConstraint: CBv2TokenConstraint, @unchecked Sendable {
     func allowedTokenIDs(state: Int, remainingTokens: Int) -> [Int] {
         lock.lock(); defer { lock.unlock() }
         guard !resourceExhausted, remainingTokens > 0, states.indices.contains(state) else { return [] }
-        if let index = allowedCache.firstIndex(where: { $0.state == state }) {
+        let key = maskKeys[state]
+        if let index = allowedCache.firstIndex(where: { $0.key == key }) {
             let entry = allowedCache.remove(at: index)
             allowedCache.append(entry)
             return entry.tokens
         }
-        let boundary = states[state]
+        let boundary = states[state].maskEquivalent(leadingRuns: leadingRuns)
         var allowed: [Int]
         if let sensitive = broadCandidates(boundary) {
             // Opaque spans: only sensitive pieces can be refused, so the rest
@@ -127,17 +197,18 @@ class JSONAnswerConstraint: CBv2TokenConstraint, @unchecked Sendable {
         }
         if boundary.isComplete(format.grammar) { allowed = (allowed + vocabulary.answerEOS).sorted() }
         if allowedCache.count == Self.maximumMaskEntries { allowedCache.removeFirst() }
-        allowedCache.append((state, allowed))
+        allowedCache.append((key, allowed))
         return allowed
     }
 
     /// The allowed set depends on the budget only through `remainingTokens > 0`,
     /// and interned state ids are never reused, so the CBv2 sampler may keep one
-    /// uploaded device mask per state.
+    /// uploaded device mask per mask key (a state id; mask-equivalent states
+    /// share the first one's).
     func maskCacheKey(state: Int, remainingTokens: Int) -> Int? {
         lock.lock(); defer { lock.unlock() }
         guard !resourceExhausted, remainingTokens > 0, states.indices.contains(state) else { return nil }
-        return state
+        return maskKeys[state]
     }
 
     /// `allowedTokenIDs` has no observable effect beyond its result, and
@@ -190,8 +261,13 @@ class JSONAnswerConstraint: CBv2TokenConstraint, @unchecked Sendable {
             return nil
         }
         states.append(next)
-        stateIndex[next] = states.count - 1
-        return states.count - 1
+        let index = states.count - 1
+        stateIndex[next] = index
+        let equivalent = next.maskEquivalent(leadingRuns: leadingRuns)
+        let maskKey = maskKeyIndex[equivalent] ?? index
+        maskKeyIndex[equivalent] = maskKey
+        maskKeys.append(maskKey)
+        return index
     }
 
     var cachedStateCount: Int { lock.lock(); defer { lock.unlock() }; return states.count }

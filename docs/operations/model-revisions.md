@@ -1,6 +1,6 @@
 # Publish new weights for an existing model
 
-> Last updated: 2026-11-25
+> Last updated: 2026-12-03
 
 Use this runbook to change an existing model's weights while keeping its model
 ID, pricing and aliases. The [revision architecture](../architecture/model-revisions.md)
@@ -12,6 +12,64 @@ Use a new revision for replacement weights, tokenizer/config updates or an
 embedded MTP checkpoint under an existing model ID. For a new model ID or a
 quantization exposed as a separate build, use [model migration](model-migration.md).
 Overwriting an already published R2 revision is rejected.
+
+### Stage the Qwen 3.6 35B historical tool-argument template offline
+
+The [literal-history patch](../../scripts/qwen36_revision/literal-history.patch)
+preserves non-ASCII characters in the JSON spelling of a prior structured tool
+argument. It applies to `qwen3.6-35b-a3b-vl-mtp-mxfp8` revision
+`2026-08-11-r1`. Use a fresh local snapshot copy on an APFS volume.
+Set `QWEN_SNAPSHOT` to the source directory and `PUBLISH_BIN` to the absolute
+path of the built `darkbloom-publish` executable. Run from the provider
+repository root. Use a temporary directory outside the source snapshot and on
+the same APFS volume. The commands print the staging path before copying, so a
+failed attempt can be inspected there.
+
+```bash
+(
+  set -euo pipefail
+  : "${QWEN_SNAPSHOT:?set the path to the source snapshot}"
+  : "${PUBLISH_BIN:?set the absolute path to darkbloom-publish}"
+  root="$PWD"
+  temp_root="$(cd "${TMPDIR:-/tmp}" && pwd -P)"
+  source_root="$(cd "$QWEN_SNAPSHOT" && pwd -P)"
+  python3 - "$source_root" "$temp_root" <<'PYTHON'
+from pathlib import Path
+import sys
+
+source, temp = map(Path, sys.argv[1:])
+if any(parent.samefile(source) for parent in (temp, *temp.parents)):
+    sys.exit("TMPDIR is inside the source snapshot")
+if source.stat().st_dev != temp.stat().st_dev:
+    sys.exit("Use the source APFS volume for TMPDIR")
+PYTHON
+  stage="$(mktemp -d "$temp_root/qwen36-literal.XXXXXX")"
+  printf 'Staging directory: %s\n' "$stage"
+  mkdir "$stage/model"
+  cp -cRL "$source_root/." "$stage/model/"
+  model=qwen3.6-35b-a3b-vl-mtp-mxfp8
+  verify_revision() {
+    "$PUBLISH_BIN" hash "$stage/model" --id "$model" \
+      --version "$1" -o "$stage/$1.json"
+    python3 -c 'import json, sys
+m = json.load(open(sys.argv[1]))
+if m["file_count"] != 13 or m["aggregate_sha256"] != sys.argv[2]:
+    sys.exit("unexpected model inventory or aggregate")' "$stage/$1.json" "$2"
+  }
+  verify_revision 2026-08-11-r1 d932e96b00404b0575fff47e2dac8ed113056b3f22d0040c3c8d3f9ef25b09ed
+  (cd "$stage/model" && patch -p1 < "$root/scripts/qwen36_revision/literal-history.patch")
+  verify_revision local-literal-history 021364455f94c8f8f6766e9f0d70d3e80aa4042981867b16c37cb5af9604db9c
+  printf 'Local review artifact: %s\n' "$stage"
+)
+```
+
+The recorded candidate prompt contract is
+`1a16c04e4871833aef7ff7faa7f0a95dff0f3af3281cfdf1cf81fa9d6eda059f`.
+The recorded published prompt contract is
+`4b92f730e11bdd53c0a1a6c09e90c2fd745b66d232b719a6caec0d63f500d84f`.
+A release of the staged bytes requires a new immutable model version and matching
+coordinator prompt artifacts. Warm checkpoints from the published version stay
+in the published version’s namespace, even for prompts that tokenize identically.
 
 ### Choose the operation first
 

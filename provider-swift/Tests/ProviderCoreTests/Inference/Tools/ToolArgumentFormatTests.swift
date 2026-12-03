@@ -2,6 +2,7 @@
 
 import Foundation
 import MLXLMCommon
+import MLXLMServer
 import Testing
 
 @testable import ProviderCore

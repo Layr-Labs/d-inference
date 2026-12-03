@@ -69,6 +69,10 @@ extension EngineV2SlotFactory {
         guard PrefixCachePolicy.checkpointIdentityHash(weightHash) != nil else {
             return .init(cache: nil, status: .init(state: .disabled, reason: .weightHashUnavailable))
         }
+        let gridFields = historicalCheckpointGridIdentity(
+            requiresGrid: historicalCapability?.cbv2RequiresHistoricalPrefillGrid == true,
+            layout: storage.backendLayout, hasDrafter: mtpDrafter != nil,
+            scheduler: preparedBackend.schedulerConfig)
         let identity = identityOverride ?? PrefixCachePolicy.completeCheckpointIdentity(
             modelAggregateHash: weightHash, promptContractID: promptContractID,
             binaryHash: PrefixCachePolicy.checkpointBinaryHash,
@@ -77,7 +81,7 @@ extension EngineV2SlotFactory {
             mtpConfig: effectiveMTPConfig,
             assistantCodecID: (mtpDrafter as? any CBv2MTPPrefixCheckpointCoding)?.prefixCheckpointCodecID,
             environment: environment, processEnvironment: ProcessInfo.processInfo.environment,
-            storage: storage)
+            storage: storage, additionalNumerics: gridFields)
         guard let identity,
             identity.modelAggregateHash == weightHash,
             identity.promptContractID == promptContractID
@@ -96,6 +100,20 @@ extension EngineV2SlotFactory {
         case .failure(let failure):
             return .init(cache: nil, status: .init(refusal: failure.reason))
         }
+    }
+
+    /// Disk duplicates retain the first authenticated file at a prefix position.
+    /// Separate a proven width-one grid from other writers before opening the store.
+    static func historicalCheckpointGridIdentity(
+        requiresGrid: Bool, layout: String, hasDrafter: Bool, scheduler: CBv2SchedulerConfig
+    ) -> [String: String] {
+        guard requiresGrid, layout == CBv2CompleteCheckpointManifest.historicalAttentionLayout,
+            !hasDrafter, scheduler.maxConcurrentRequests == 1,
+            (scheduler.soloPrefillStripeTokens ?? 0) <= scheduler.prefillChunkSize
+        else { return [:] }
+        let grid = min(scheduler.prefillChunkSize, scheduler.maxBatchedTokensPerStep)
+        guard grid > 1 else { return [:] }
+        return ["historical.fixedTextGrid": String(grid)]
     }
 
     enum CompleteCheckpointAssistant: Equatable {

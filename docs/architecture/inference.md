@@ -10656,6 +10656,8 @@ resolve or waive a separate cross-chip numerical difference. Each corrected
 full-artifact solo/pair run still uses the existing comparator. See
 [prefix reuse](prefix-cache.md#gemma-chunk-grid-reuse).
 
+For single-Mac Gemma 4 26B-A4B text, width-one target-only serving with native paged KV can restore historical SSD checkpoints at complete fixed-grid prefill boundaries. A larger optional solo stripe can change the cold partition when another request waits, so this configuration recomputes. See [checkpoint identity](prefix-cache.md#context).
+
 ## Gemma prompt projection reductions
 
 Registered Gemma stages explicitly scope multi-token BF16 affine4/8 group64

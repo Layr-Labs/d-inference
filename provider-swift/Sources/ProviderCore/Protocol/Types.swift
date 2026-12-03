@@ -488,6 +488,18 @@ public struct PrivacyCapabilities: Codable, Sendable, Equatable {
     /// `internal`, `network`, `disk_image`, `removable`, `external` or `unknown`;
     /// omitted when unread.
     public var servingVolume: String?
+    /// The serving process's Mach IPC policy as the kernel reports it
+    /// (`MachIPCPolicy`); absent when this macOS does not report it.
+    public var ipcPolicy: UInt32?
+    /// Apple's platform restrictions apply to the serving process (level V1 or
+    /// later, not relaxed).
+    public var platformRestrictions: Bool?
+    /// `ServingHardening.isHardened`: platform restrictions, no exception
+    /// handler from its launcher that is not identity-protected, and
+    /// `ProcessIntegrity` clean. A release build serves only when true.
+    public var processIntegrity: Bool?
+    /// AMFI Developer Mode; reported only.
+    public var developerMode: Bool?
 
     enum CodingKeys: String, CodingKey {
         case textBackendInprocess = "text_backend_inprocess"
@@ -502,6 +514,10 @@ public struct PrivacyCapabilities: Codable, Sendable, Equatable {
         case secureBootReadAttempts = "secure_boot_read_attempts"
         case authenticatedRoot = "authenticated_root"
         case servingVolume = "serving_volume"
+        case ipcPolicy = "ipc_policy"
+        case platformRestrictions = "platform_restrictions"
+        case processIntegrity = "process_integrity"
+        case developerMode = "developer_mode"
     }
 
     public init(
@@ -544,6 +560,12 @@ public struct PrivacyCapabilities: Codable, Sendable, Equatable {
         copy.secureBootReadFailure = failure?.rawValue
         copy.secureBootReadAttempts = failure == nil ? nil : bootSecurity.secureBootReadAttempts
         copy.authenticatedRoot = bootSecurity.authenticatedRoot
+        if let hardening = bootSecurity.hardening {
+            copy.ipcPolicy = hardening.ipcPolicy
+            copy.platformRestrictions = hardening.platformRestricted
+            copy.processIntegrity = hardening.isHardened
+            copy.developerMode = hardening.integrity.developerMode
+        }
         return copy
     }
 }

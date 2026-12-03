@@ -191,8 +191,10 @@ struct Status: AsyncParsableCommand {
         let sandbox = bootSecurity.processSandbox == .notSandboxed
             ? "" : "; process sandbox (this command): \(bootSecurity.processSandboxSummary)"
         let root = bootSecurity.authenticatedRoot == true ? "" : "; authenticated root \(bootSecurity.authenticatedRootSummary)"
+        // What `ServingHardening` found about this process, so a warning or refusal it causes is named.
+        let hardening = (bootSecurity.hardening?.issues ?? []).map { "; \($0.name): \($0.detail)" }.joined()
         return "Local boot checks: \(status.marker) \(bootSecurity.macOSSummary); "
-            + "SIP \(bootSecurity.sipSummary); Secure Boot \(bootSecurity.secureBootSummary)\(root)\(sandbox)"
+            + "SIP \(bootSecurity.sipSummary); Secure Boot \(bootSecurity.secureBootSummary)\(root)\(hardening)\(sandbox)"
     }
 
     /// The boot-security hold of the provider that writes this Mac's state file (single-Mac serving, or a pair's part),

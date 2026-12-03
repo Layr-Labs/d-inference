@@ -374,9 +374,16 @@ manual signing validation and the local native qualification
 (`scripts/nativequalification/stage-signed-app.sh`) run the same check after
 signing. The check runs on the release runner (macOS 27): it proves the bytes,
 not every provider Mac. A Mac before macOS 26.4 does not read these entitlements,
-and the task-port exception rule is enforced only while SIP is on; the provider
-reports the policy in `doctor` and its startup record but does not yet refuse to
-serve without it, and does not report it to the coordinator.
+and the task-port exception rule is enforced only while SIP is on. On each Mac,
+a release build therefore serves the network only when its own process reads as
+hardened (`ServingHardening`: platform restrictions applied, no launcher
+exception handler other than an identity-protected one, not traced or
+translated, a hardened-runtime signature without get-task-allow, never debugged,
+slid, and no external modification in `TASK_EXTMOD_INFO`), together with the
+SIP and boot-security holds; it reports `ipc_policy`, `platform_restrictions`,
+`process_integrity` and `developer_mode` in the registration's
+`privacy_capabilities`. Coordinator admission on `process_integrity` is a
+separate, coordinator-side switch.
 
 `version_override`, if supplied, must equal the source. Production without a
 source-matching tag is refused, except the validated retained-build recovery

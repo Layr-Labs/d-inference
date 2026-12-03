@@ -1190,13 +1190,29 @@ threats:
           first in main.
         status: implemented
       - description: >
-          Platform restrictions are not yet a serving condition. A signed
-          provider on a Mac before macOS 26.4 (the kernel does not read the
-          string keys), with SIP off, or running relaxed (Rosetta, simulated,
-          opted out) gets no task-port exception rule, yet serves; the provider
-          reports the policy only in doctor and its startup record, not to the
-          coordinator. Also outside this control: task-port rights obtained other
-          than through an exception handler, and Apple-entitled tooling.
+          Release builds serve the network only from a process the kernel
+          reports as hardened (ServingHardening): platform restrictions apply
+          (macOS 26.4 or later, not relaxed; SIP is required separately), no
+          exception handler it was started with is other than identity-protected,
+          it is not traced or translated, its signature is valid hardened runtime
+          without get-task-allow and never debugged, it is slid, and no other
+          process has taken its task port, created a thread in it or set a
+          thread's state (TASK_EXTMOD_INFO). Unread facts refuse. While serving,
+          a request is opened only while that count stays zero and no debugger
+          traces it; otherwise the process stops. The registration reports
+          ipc_policy, platform_restrictions, process_integrity and
+          developer_mode; local and test builds report the same facts as advisory
+          and claim no equal protection.
+        status: implemented
+      - description: >
+          Coordinator admission on process_integrity is not yet on; a provider
+          older than the release that reports it still registers.
+        status: open
+      - description: >
+          Outside what the provider can enforce: task rights granted under
+          Apple's own platform policy, and Apple-entitled tooling. The
+          external-modification count is a tripwire, not proof that no other
+          process has read the provider's memory.
         status: open
       - description: SE P-256 key is non-exportable and never present in regular process memory.
         status: implemented

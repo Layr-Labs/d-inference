@@ -59,7 +59,7 @@ Before tagging `v0.10.21`:
   `build_sdk_version == '27.2'`; the release build runs
   `scripts/check-provider-weak-imports.py`.
 - Pins: `libs/mlx` `72dffa2dbbdce95601fd84f5e8b6d7b4ec97a11b`, `libs/mlx-swift` `b1c94d29c5ddff16838fdc25b83fbe8fde48b3e8`
-  and `libs/mlx-swift-lm` `521e2727b2501c190a58752ecb2e832c661581e7`, the verified merge of SDK #573 (check
+  and `libs/mlx-swift-lm` `5c04ce2ac628f0ac1dd577327f5d36c91132cb88`, the verified merge of SDK #575 (check
   `git rev-parse v0.10.21:libs/mlx-swift-lm`). Compare the packaged Metal library and
   application inventory with the manifests for this exact build.
 - Cluster runtime facts: run the release's facts step read-only on the exact tag

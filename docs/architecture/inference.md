@@ -4779,6 +4779,13 @@ a pointer shared by many references, or into a large `$defs`, costs one lookup
 
 ### Tool-call parsers
 
+The .21 provider pins the MLX language-model SDK at
+`5c04ce2ac628f0ac1dd577327f5d36c91132cb88`. The SDK can carry ordered
+top-level argument pairs from a parser through Chat and Responses. Inkling's
+native frame parser builds a Swift dictionary and refuses distinct argument
+names that compare equal in it. Its accepted calls use the dictionary
+serializer. [SDK #575](https://github.com/Layr-Labs/mlx-swift-lm/pull/575)
+
 `ServerToolParser.resolve(requested:modelType:)` honours an explicit
 `tool_call_parser`, else `ToolCallFormat.infer(from:configData:)`
 (`libs/mlx-swift-lm/Libraries/MLXLMServer/Parsing/ServerToolParser.swift`,

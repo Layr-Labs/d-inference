@@ -183,6 +183,46 @@ struct JSONAnswerFamilyTests {
         }
     }
 
+    @Test func bonsai9BOptInAdmitsOnlyEligibleSingleMacAnswers() throws {
+        let optIn = JSONAnswerPolicy.Families(environmentValue: " Bonsai9B ")
+        #expect(optIn == .includingBonsai9B)
+        for id in [Bonsai9BModelPolicy.eigenModelID, Bonsai9BModelPolicy.modelID] {
+            let req = try request(F.schemaFormat(F.schema), model: id)
+            func build(_ families: JSONAnswerPolicy.Families, pair: Bool = false,
+                       accepts: Bool = true, prompt: [Int] = Self.qwenPrompt) -> JSONAnswerConstraint? {
+                JSONAnswerPolicy.constraint(request: req, tokenizer: Self.qwenHandle, modelID: id,
+                    modelType: "prism_hadamard_qwen35", defaultMaxTokens: 100, stopTokenIDs: F.stops,
+                    promptTokens: prompt, servesDistributedPair: pair, acceptsTokenConstraints: accepts,
+                    families: families)
+            }
+            #expect(build(optIn)?.format.family == "Bonsai")
+            #expect(build(.all) == nil)
+            #expect(build(.qwenOnly) == nil)
+            #expect(build(optIn, pair: true) == nil)
+            #expect(build(optIn, accepts: false) == nil)
+            #expect(build(optIn, prompt: QwenByteTestTokenizer.tokens(QwenByteTestTokenizer.prompt(thinking: true))) == nil)
+        }
+        #expect(JSONAnswerPolicy.profile(modelID: "another/9B", modelType: "prism_hadamard_qwen35",
+            families: optIn, acceptsTokenConstraints: true) == nil)
+        #expect(JSONAnswerPolicy.profile(modelID: Self.bonsaiIDs[0], modelType: "prism_hadamard_qwen35",
+            families: optIn)?.family == "Bonsai")
+        #expect(JSONAnswerPolicy.profile(modelID: Self.lightningIDs[0], modelType: "nemotron_h",
+            families: optIn)?.family == "Nemotron")
+    }
+
+    @Test func bonsai9BMediaRemainsPromptOnlyUnderTheTextOptIn() throws {
+        let id = Bonsai9BModelPolicy.eigenModelID
+        for part in [OpenAIContentPart.imageURL("data:image/png;base64,AA=="),
+                     .videoURL("data:video/mp4;base64,AA==")] {
+            var req = try request(F.jsonObject, model: id)
+            req.messages = [.init(role: .user, content: .parts([part, .text("Describe.")]))]
+            #expect(JSONAnswerPolicy.constraint(request: req, tokenizer: Self.qwenHandle, modelID: id,
+                modelType: "prism_hadamard_qwen35", defaultMaxTokens: 100, stopTokenIDs: F.stops,
+                promptTokens: Self.qwenPrompt, servesDistributedPair: false, acceptsTokenConstraints: true,
+                families: .includingBonsai9B) == nil)
+        }
+    }
+
     /// The switch's `qwen` value keeps the grammar to the Qwen types, which
     /// are admitted under either value.
     @Test func theQwenOnlySwitchAdmitsOnlyTheQwenTypes() throws {

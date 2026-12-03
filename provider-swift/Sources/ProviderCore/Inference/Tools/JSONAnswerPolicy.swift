@@ -14,19 +14,24 @@ enum JSONAnswerPolicy {
     /// `DARKBLOOM_JSON_ANSWER_GRAMMAR=qwen` (or `0`, `off`, `false`, `no`,
     /// `none`) keeps the grammar to the Qwen 3.5, 3.6 and 3.8 types, as before
     /// Bonsai and Lightning were admitted; unset or any other value admits
-    /// every family below. GLM-5.3-Flash keeps its own switch
+    /// the default families. `bonsai9b` also admits the listed 9B builds. GLM-5.3-Flash keeps its own switch
     /// (`glmEnvironmentKey`). Read once per process.
     static let familiesEnvironmentKey = "DARKBLOOM_JSON_ANSWER_GRAMMAR"
 
     enum Families: Equatable, Sendable {
         case all
         case qwenOnly
+        case includingBonsai9B
 
         static let current = Families(environmentValue: ProcessInfo.processInfo.environment[familiesEnvironmentKey])
 
         init(environmentValue: String?) {
             let value = environmentValue?.trimmingCharacters(in: .whitespaces).lowercased() ?? ""
-            self = ["qwen", "0", "off", "false", "no", "none"].contains(value) ? .qwenOnly : .all
+            switch value {
+            case "bonsai9b": self = .includingBonsai9B
+            case "qwen", "0", "off", "false", "no", "none": self = .qwenOnly
+            default: self = .all
+            }
         }
     }
 
@@ -52,8 +57,8 @@ enum JSONAnswerPolicy {
     /// constraint before reserving (`constrainedDecodingUnsupported`), so their
     /// pairs keep today's prompt-only service instead of gaining that refusal.
     /// A Qwen pair's refusal predates them and is failed over upstream. The
-    /// Bonsai 2 9B is not admitted: it drafts, and its JSON rows (thinking off
-    /// by default) would stop its whole decode cohort from speculating.
+    /// Bonsai 2 9B requires explicit opt-in on an engine that accepts token constraints.
+    /// A constrained 9B row can suspend drafting for other rows in its decode step.
     /// GLM-5.3-Flash is admitted only where its engine accepts token
     /// constraints (`EngineV2.acceptsTokenConstraints`: the native page-bank
     /// profiles, never a cluster pair), with `glm` on.
@@ -64,9 +69,12 @@ enum JSONAnswerPolicy {
         switch modelType {
         case "qwen3_5", "qwen3_5_moe":
             return .qwen35
-        case "prism_hadamard_qwen35" where families == .all && !servesDistributedPair:
-            return EngineV2SupportedModels.isBonsai2ListingModelID(modelID) ? .bonsai2 : nil
-        case "nemotron_h" where families == .all && !servesDistributedPair:
+        case "prism_hadamard_qwen35" where families != .qwenOnly && !servesDistributedPair:
+            if EngineV2SupportedModels.isBonsai2ListingModelID(modelID) { return .bonsai2 }
+            guard families == .includingBonsai9B, acceptsTokenConstraints,
+                  Bonsai9BModelPolicy.matchesModelID(modelID) else { return nil }
+            return .bonsai2
+        case "nemotron_h" where families != .qwenOnly && !servesDistributedPair:
             return EngineV2SupportedModels.isNemotron35ListingModelID(modelID) ? .nemotron35 : nil
         case "glm5_next" where glm && acceptsTokenConstraints:
             return .glm5Next
@@ -96,6 +104,9 @@ enum JSONAnswerPolicy {
         glm: Bool = glmEnabled,
         widensSchemas: Bool = QwenJSONSchemaRewrite.enabled
     ) -> JSONAnswerConstraint? {
+        // The 9B opt-in qualifies the text path only, including on releases
+        // where other families' media paths reuse this policy.
+        if Bonsai9BModelPolicy.matchesModelID(modelID), MediaIngest.hasMedia(request) { return nil }
         guard let profile = profile(modelID: modelID, modelType: modelType, families: families,
                                     servesDistributedPair: servesDistributedPair,
                                     acceptsTokenConstraints: acceptsTokenConstraints, glm: glm),

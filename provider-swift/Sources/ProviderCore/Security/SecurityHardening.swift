@@ -334,6 +334,20 @@ public struct SecurityPosture: Sendable {
     /// the Secure Boot policy, reported to the coordinator.
     public let bootSecurity: BootSecuritySnapshot
 
+    /// Why Darkbloom must not serve with this posture: the boot-security
+    /// refusals, then, in a release build (`enforced`), an app bundle that
+    /// failed its signature verification. Debug builds only log that failure.
+    public func servingRefusals(enforced: Bool = ServiceLaunchCheck.enforcedInThisBuild) -> [BootSecurityIssue] {
+        var refusals = bootSecurity.servingRefusals
+        if enforced, !bundleSignatureValid {
+            refusals.append(BootSecurityIssue(
+                kind: .bundleSignature,
+                detail: "the app bundle does not match its code signature (`codesign --verify`)",
+                fix: BootSecurityIssue.Kind.bundleSignature.fix))
+        }
+        return refusals
+    }
+
     /// This posture with a later Secure Boot reading (`BootSecuritySnapshot.rereadingSecureBoot`).
     public func rereadingSecureBoot(_ reading: SecureBootReading) -> SecurityPosture {
         let bootSecurity = bootSecurity.rereadingSecureBoot(reading)

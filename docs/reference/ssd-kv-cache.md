@@ -1,6 +1,6 @@
 # SSD KV cache reference
 
-> Last updated: 2026-12-01
+> Last updated: 2026-12-03
 
 Exact on-disk format, paths, identity binding, environment knobs, size and
 eviction rules, and per-family reuse capability of the provider's encrypted SSD
@@ -69,7 +69,7 @@ None holds prompt or output text, media, token IDs or a prompt digest:
 | `~/.darkbloom/usage-history.json` (owner-only, the last 4,096 records) | Each completed coordinator request (`ProviderUsageHistory`, from `ProviderLoop.handleInferenceRequest`) | Request ID, session start, completion time, model, input, output, cached and reasoning token counts |
 | `~/.darkbloom/daemon-state.json` | While requests run (`DaemonStateFile`) | Each running request's model, the first 8 hex digits of its request ID's SHA-256, elapsed time, output tokens and speed; served and cached token counters; the last request's time |
 | `~/.darkbloom/provider.log` | The background service's output (`LaunchAgent`) | Request IDs, prompt token counts and timings |
-| Unified log | During the request (`ProviderLogger`) | Public lines of a fixed vocabulary with model IDs, counts and timings, and a loop-guard stop's public line with the request ID, model and token counts (`EngineV2Bridge.stopRepeatingRow`); every free-form line is private, so macOS stores it redacted |
+| Unified log | During the request (`ProviderLogger`) | Public lines of a fixed vocabulary with model IDs, counts and timings, and a loop-guard stop's public line with the request ID, model and token counts (`EngineV2Bridge.stopRepeatingRow`); a release build logs every free-form line as only the logger's category and call site (`ProviderLogger.unifiedLogRecord`), and a debug build logs it private, so macOS stores it redacted |
 | `~/.darkbloom/cluster/pair-telemetry.json`, `served-speed.json`, on a pair's leader | Each finished pair request (`ClusterPairTelemetry`) | The engine's generation ID, model, mode, prompt, cached and completion token counts, first-token time, speed, outcome, route and ranks |
 | `worker.log` in a pair's setup folder, on each Mac (owner-only, 4 MiB, then rotated) | Each pair request (`ClusterWorkerDiagnosticsLog`) | Worker request IDs and prompt, reused and stored token counts |
 | `~/.darkbloom/desktop/usage-history.json` | While the desktop app is open (`DesktopUsageArchive`) | The coordinator's settled records for this Mac: request and job IDs, completion time, token counts, earnings |

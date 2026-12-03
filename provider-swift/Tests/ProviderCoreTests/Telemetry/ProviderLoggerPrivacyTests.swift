@@ -47,6 +47,35 @@ private final class ProviderLogRecorder: @unchecked Sendable {
     ])
 }
 
+/// A release build hands unified logging a fixed line for each free-form message, never the message: an
+/// administrator can turn on the recording of private log data.
+@Test func releaseFormatterNeverEmitsTheFreeFormText() {
+    let site = ProviderLogSite(fileID: "ProviderCore/Example.swift", line: 42)
+    let secrets = [
+        "request=req-secret url=https://private.invalid model=user/model error=raw",
+        "[req-1234] prompt: tell me a secret",
+        "loop: detail withheld (ProviderCore/Other.swift:7)",
+        "",
+    ]
+    for secret in secrets {
+        let release = ProviderLogger.unifiedLogRecord(secret, category: "loop", site: site, release: true)
+        #expect(release.visibility == .public)
+        #expect(release.text == "loop: detail withheld (ProviderCore/Example.swift:42)")
+        #expect(secret.isEmpty || !release.text.contains(secret))
+        #expect(!release.text.contains("secret"))
+
+        let debug = ProviderLogger.unifiedLogRecord(secret, category: "loop", site: site, release: false)
+        #expect(debug.visibility == .private)
+        #expect(debug.text == secret)
+    }
+}
+
+@Test func freeFormLinesRecordTheirCallSite() {
+    let site = ProviderLogSite(fileID: #fileID, line: #line)
+    #expect(site.fileID == "ProviderCoreTests/ProviderLoggerPrivacyTests.swift")
+    #expect(site.line > 0)
+}
+
 @Test func inferenceFailurePublishesOnlyItsClosedCategory() {
     let recorder = ProviderLogRecorder()
     let logger = ProviderLogger(

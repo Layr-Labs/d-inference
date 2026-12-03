@@ -125,6 +125,8 @@ extension EngineV2Bridge {
             // probe nor another cell of this pass uses.
             let variant = probing ? cells.count : index + earlyStops * (cells.count + 1)
             let tokens = shapeWarmupPrompt(targetTokens: cell.promptTokens, variant: variant)
+            preemption = shapeWarmupPreemption(requireNominalPosture: requireNominalPosture)
+            if preemption != nil { break }
             guard !tokens.isEmpty else { outcome = "refused"; break }
             // Seed encoding shares the cell budget.
             let cellSeconds = remainingSeconds()

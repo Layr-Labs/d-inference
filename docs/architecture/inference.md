@@ -5293,7 +5293,13 @@ breaking a contract, and OpenRouter does not count a call cut by the caller's
 
 - What already left stays as generated, including reasoning that spent the
   whole budget.
-- A streamed `auto` call stays open with the fragments it sent, and the
+- Gemma automatic tool choice preserves complete argument objects in order at
+  the cap, including an object whose final brace was generated just before the
+  closing frame tag. An interrupted next frame contributes no answer text.
+  Both chat surfaces report `length` alongside the preceding calls. Responses
+  reports `incomplete` with the completed function items. An already exposed
+  streaming argument fragment stays open.
+- For other formats, a streamed `auto` call stays open with the fragments it sent, and the
   end-of-generation parse completes no call
   (`NativeToolStreamRouter.finishToolCalls`): the provider closes nothing (the
   parse's remainder is its own closure, not generated text), so the arguments

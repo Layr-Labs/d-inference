@@ -2500,7 +2500,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                         let outcomes = [
                             ("open_call", router.callsLeftOpenAtCut > 0),
                             ("dropped_calls", droppedCalls + router.callsDroppedAtCut > 0),
-                            ("dropped_frame", router.hasNativeToolFailure || router.glmFramesDroppedAtCut),
+                            ("dropped_frame", router.hasNativeToolFailure || router.glmFramesDroppedAtCut || router.truncatedGemmaCall),
                             ("forced_no_call", prepared.requiresToolCall && !hasToolCalls),
                             ("unchecked_answer", answerLeftUnchecked),
                         ]
@@ -2582,6 +2582,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                         completionTokens: completionTokens, startedAt: startedAt,
                         firstTokenAt: firstTokenAt, lastTokenAt: lastTokenAt,
                         stopReason: stopReason, matchedAnswerStop: answerStops?.matchedSequence,
+                        truncatedToolCall: router.truncatedGemmaCall,
                         usageSignal: usageSignal)
                     await releaseBox.fire()
                     continuation.finish()
@@ -2607,7 +2608,8 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                 let droppedCalls: Int
                 do {
                     droppedCalls = try ToolConstraintValidation.validateWithheld(&toolCalls, prepared: prepared,
-                        truncated: stopReason == "length", cutAtLimit: cutAtLimit,
+                        truncated: stopReason == "length" && !router.settledGemmaCallsAtLimit,
+                        cutAtLimit: cutAtLimit && !router.settledGemmaCallsAtLimit,
                         responseStarted: router.responseStarted)
                 } catch {
                     await releaseBox.fire()
@@ -2656,7 +2658,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                     completionTokens: completionTokens, startedAt: startedAt,
                     firstTokenAt: firstTokenAt, lastTokenAt: lastTokenAt,
                     stopReason: stopReason, matchedAnswerStop: answerStops?.matchedSequence,
-                    usageSignal: usageSignal)
+                    truncatedToolCall: router.truncatedGemmaCall, usageSignal: usageSignal)
                 await releaseBox.fire()
                 continuation.finish()
         }
@@ -2696,7 +2698,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
     private static func yieldTerminalInfo(
         _ continuation: AsyncThrowingStream<MLXServerGenerationEvent, Error>.Continuation,
         promptTokenCount: Int, completionTokens: Int, startedAt: Date, firstTokenAt: Date?,
-        lastTokenAt: Date?, stopReason: String, matchedAnswerStop: String?,
+        lastTokenAt: Date?, stopReason: String, matchedAnswerStop: String?, truncatedToolCall: Bool,
         usageSignal: EngineV2RequestUsageSignal
     ) {
         var stopReason = stopReason
@@ -2710,18 +2712,15 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         let promptTime = (firstTokenAt ?? now).timeIntervalSince(startedAt)
         let generateTime = (lastTokenAt ?? now)
             .timeIntervalSince(firstTokenAt ?? startedAt)
-        continuation.yield(
-            .info(
-                ServerGenerationInfo(
-                    promptTokens: promptTokenCount,
-                    completionTokens: completionTokens,
-                    promptTime: max(0, promptTime),
-                    generationTime: max(0, generateTime),
-                    stopReason: stopReason,
-                    cachedPromptTokens: usageSignal.prefixCacheHitTokens
-                )
-            )
-        )
+        var info = ServerGenerationInfo(
+            promptTokens: promptTokenCount,
+            completionTokens: completionTokens,
+            promptTime: max(0, promptTime),
+            generationTime: max(0, generateTime),
+            stopReason: stopReason,
+            cachedPromptTokens: usageSignal.prefixCacheHitTokens)
+        info.truncatedToolCall = truncatedToolCall
+        continuation.yield(.info(info))
     }
 
     #if DEBUG

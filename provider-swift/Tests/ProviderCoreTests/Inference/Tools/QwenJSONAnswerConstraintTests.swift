@@ -61,10 +61,10 @@ enum QwenAnswerFixture {
 
     static func constraint(_ format: String, phase: JSONAnswerPhase = .answer, extra: [String] = [],
                            extraBytes: [[UInt8]] = [], maxTokens: Int = 100_000,
-                           capsWhitespace: Bool = false) throws -> JSONAnswerConstraint {
+                           capsWhitespace: Bool = false, reservesAnswer: Bool = false) throws -> JSONAnswerConstraint {
         try JSONAnswerConstraint(format: answerFormat(format), profile: profile,
             vocabulary: vocabulary(extra: extra, extraBytes: extraBytes), initialPhase: phase, maxTokens: maxTokens,
-            capsWhitespace: capsWhitespace)
+            capsWhitespace: capsWhitespace, reservesAnswer: reservesAnswer)
     }
 
     static func walk(_ text: String, _ constraint: JSONAnswerConstraint, from initial: Int = 0) -> Int? {
@@ -515,6 +515,42 @@ struct QwenJSONAnswerConstraintTests {
         }
     }
 
+    @Test func reservedThoughtEndsWithinTheAnswerAllowance() throws {
+        // Half the output, between 64 and 256 tokens, plus the close marker.
+        for (maxTokens, reserve) in [(1000, 257), (300, 151), (100, 65), (40, 65)] {
+            let constraint = try F.constraint(F.jsonObject, phase: .reasoning, maxTokens: maxTokens,
+                                              reservesAnswer: true)
+            #expect(constraint.answerReserve == reserve, "\(maxTokens)")
+        }
+        let constraint = try F.constraint(F.jsonObject, phase: .reasoning, maxTokens: 1000, reservesAnswer: true)
+        let thought = try #require(F.walk("plan", constraint))
+        let free = constraint.allowedTokenIDs(state: thought, remainingTokens: 258)
+        #expect(free.contains(97) && free.contains(F.thinkClose))
+        #expect(constraint.maskCacheKey(state: thought, remainingTokens: 258) == thought)
+        for remaining in [257, 100, 1] {
+            #expect(constraint.allowedTokenIDs(state: thought, remainingTokens: remaining) == [F.thinkClose])
+            #expect(constraint.maskCacheKey(state: thought, remainingTokens: remaining) == -1)
+        }
+        // A thought holding a marker prefix still closes; the answer is then
+        // the grammar's at any budget.
+        let partial = try #require(F.walk("plan </thi", constraint))
+        #expect(constraint.allowedTokenIDs(state: partial, remainingTokens: 10) == [F.thinkClose])
+        let answer = try #require(constraint.nextState(state: partial, tokenID: F.thinkClose))
+        let allowed = constraint.allowedTokenIDs(state: answer, remainingTokens: 10)
+        #expect(allowed.contains(123) && !allowed.contains(F.thinkClose))
+        #expect(constraint.maskCacheKey(state: answer, remainingTokens: 10) != -1)
+        let done = try #require(F.walk("\n\n{\"a\":1}", constraint, from: answer))
+        #expect(constraint.nextState(state: done, tokenID: F.imEnd) == -1)
+        // Off, or a prompt that closed the thought: nothing is reserved.
+        let off = try F.constraint(F.jsonObject, phase: .reasoning, maxTokens: 1000)
+        #expect(off.answerReserve == nil)
+        let offThought = try #require(F.walk("plan", off))
+        #expect(off.allowedTokenIDs(state: offThought, remainingTokens: 1).contains(97))
+        let answerFirst = try F.constraint(F.jsonObject, maxTokens: 1000, reservesAnswer: true)
+        #expect(answerFirst.answerReserve == nil)
+        #expect(answerFirst.allowedTokenIDs(state: 0, remainingTokens: 1).contains(123))
+    }
+
     @Test func qwenSwitchesDefaultOn() {
         for value in [nil, "", "1", "on", "yes", "qwen"] {
             #expect(JSONAnswerPolicy.qwenWhitespaceCap(environmentValue: value), "\(value ?? "nil")")
@@ -527,8 +563,12 @@ struct QwenJSONAnswerConstraintTests {
         #expect(JSONAnswerPolicy.qwenWhitespaceCapEnvironmentKey == "DARKBLOOM_QWEN_JSON_WHITESPACE_CAP")
         #expect(JSONAnswerPolicy.qwenToolFreeChoicesEnvironmentKey == "DARKBLOOM_QWEN_JSON_TOOL_FREE_CHOICES")
         // Each `0` rollback reaches a provider started by `darkbloom start`.
+        for value in [nil, "1"] { #expect(JSONAnswerPolicy.qwenAnswerReserve(environmentValue: value)) }
+        for value in ["0", " Off "] { #expect(!JSONAnswerPolicy.qwenAnswerReserve(environmentValue: value)) }
+        #expect(JSONAnswerPolicy.qwenAnswerReserveEnvironmentKey == "DARKBLOOM_QWEN_JSON_ANSWER_RESERVE")
         for key in [JSONAnswerPolicy.qwenWhitespaceCapEnvironmentKey,
-                    JSONAnswerPolicy.qwenToolFreeChoicesEnvironmentKey] {
+                    JSONAnswerPolicy.qwenToolFreeChoicesEnvironmentKey,
+                    JSONAnswerPolicy.qwenAnswerReserveEnvironmentKey] {
             #expect(LaunchAgent.passthroughEnvironment(from: [key: "0"])[key] == "0", "\(key)")
         }
     }
@@ -553,18 +593,24 @@ struct QwenJSONAnswerConstraintTests {
     private static let qwenHandle = TokenizerHandle(QwenByteTestTokenizer())
 
     @Test func policyCapsQwenWhitespaceAndAdmitsToolFreeChoices() throws {
-        let prompt = QwenByteTestTokenizer.tokens(QwenByteTestTokenizer.prompt(thinking: false))
-        func make(_ request: OpenAIChatCompletionRequest, caps: Bool = true,
-                  choices: Bool = true) -> JSONAnswerConstraint? {
-            JSONAnswerPolicy.constraint(request: request, tokenizer: Self.qwenHandle, modelID: request.model,
+        func make(_ request: OpenAIChatCompletionRequest, caps: Bool = true, choices: Bool = true,
+                  thinking: Bool = false, reserve: Bool = true) -> JSONAnswerConstraint? {
+            let prompt = QwenByteTestTokenizer.tokens(QwenByteTestTokenizer.prompt(thinking: thinking))
+            return JSONAnswerPolicy.constraint(request: request, tokenizer: Self.qwenHandle, modelID: request.model,
                 modelType: "qwen3_5_moe", defaultMaxTokens: 100, stopTokenIDs: F.stops, promptTokens: prompt,
-                servesDistributedPair: false, capsQwenWhitespace: caps, admitsQwenToolFreeChoices: choices)
+                servesDistributedPair: false, capsQwenWhitespace: caps, admitsQwenToolFreeChoices: choices,
+                reservesQwenAnswer: reserve)
         }
         let plain = try F.request(format: F.jsonObject)
         let capped = try #require(make(plain))
         #expect(capped.capsWhitespace)
+        #expect(capped.answerReserve == nil)
         let uncapped = try #require(make(plain, caps: false))
         #expect(!uncapped.capsWhitespace)
+        // A thinking prompt keeps 1 + 64 of the fixture's 64 tokens: the thought ends at once.
+        let thinking = try #require(make(plain, thinking: true))
+        #expect(thinking.answerReserve == 65)
+        #expect(try #require(make(plain, thinking: true, reserve: false)).answerReserve == nil)
         let none = try F.request(format: F.jsonObject, tools: F.tools, choice: #""none""#)
         let autoWithoutTools = try F.request(format: F.jsonObject, choice: #""auto""#)
         for request in [none, autoWithoutTools] {

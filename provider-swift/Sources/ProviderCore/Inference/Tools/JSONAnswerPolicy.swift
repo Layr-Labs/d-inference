@@ -72,6 +72,22 @@ enum JSONAnswerPolicy {
         qwenWhitespaceCap(environmentValue: environmentValue)
     }
 
+    /// `DARKBLOOM_QWEN_JSON_ANSWER_RESERVE`: a constrained Qwen JSON answer
+    /// whose prompt opens a thought keeps half its output, 64 to 256 tokens,
+    /// for the answer, as GPT-OSS's JSON answers do: once only that much is
+    /// left, the thought must end (`JSONAnswerConstraint.answerReserve`), so a
+    /// long thought can no longer leave an empty `length` answer. On by
+    /// default; `0`, `off`, `false` or `no` lets the thought run to the
+    /// budget, as before. Read once per process.
+    static let qwenAnswerReserveEnvironmentKey = "DARKBLOOM_QWEN_JSON_ANSWER_RESERVE"
+    static let qwenAnswerReserve = qwenAnswerReserve(
+        environmentValue: ProcessInfo.processInfo.environment[qwenAnswerReserveEnvironmentKey])
+
+    /// The same off words as `qwenWhitespaceCap(environmentValue:)`.
+    static func qwenAnswerReserve(environmentValue: String?) -> Bool {
+        qwenWhitespaceCap(environmentValue: environmentValue)
+    }
+
     /// The request renders no tool: none declared and no `tool_choice`, or,
     /// with `toolFreeChoices`, a choice that leaves the prompt tool-free.
     static func rendersNoTools(_ request: OpenAIChatCompletionRequest, toolFreeChoices: Bool) -> Bool {
@@ -141,7 +157,8 @@ enum JSONAnswerPolicy {
         widensSchemas: Bool = QwenJSONSchemaRewrite.enabled,
         allowsMedia: Bool = false,
         capsQwenWhitespace: Bool = qwenWhitespaceCap,
-        admitsQwenToolFreeChoices: Bool = qwenToolFreeChoices
+        admitsQwenToolFreeChoices: Bool = qwenToolFreeChoices,
+        reservesQwenAnswer: Bool = qwenAnswerReserve
     ) -> JSONAnswerConstraint? {
         guard let profile = profile(modelID: modelID, modelType: modelType, families: families,
                                     servesDistributedPair: servesDistributedPair,
@@ -171,7 +188,8 @@ enum JSONAnswerPolicy {
         let built: JSONAnswerConstraint? = profile.family == "Qwen"
             ? try? QwenJSONAnswerConstraint(format: answer, profile: profile, vocabulary: vocabulary,
                                             initialPhase: phase, maxTokens: maxTokens,
-                                            capsWhitespace: capsQwenWhitespace) as JSONAnswerConstraint
+                                            capsWhitespace: capsQwenWhitespace,
+                                            reservesAnswer: reservesQwenAnswer) as JSONAnswerConstraint
             : try? JSONAnswerConstraint(format: answer, profile: profile, vocabulary: vocabulary,
                                         initialPhase: phase, maxTokens: maxTokens)
         guard let constraint = built else {

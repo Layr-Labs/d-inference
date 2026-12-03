@@ -121,6 +121,13 @@ class JSONAnswerConstraint: CBv2TokenConstraint, @unchecked Sendable {
     let initialPhase: JSONAnswerPhase
     /// The answer caps JSON whitespace (`JSONAnswerBoundary.capsWhitespace`).
     let capsWhitespace: Bool
+    /// Output kept back for the answer while the prompt-opened thought runs
+    /// (the close marker plus `answerAllowance`), or nil: within it the
+    /// thought must end, as GPT-OSS's analysis does
+    /// (`GPTOSSJSONAnswerConstraint.analysisReserve`).
+    let answerReserve: Int?
+    /// The close marker's own token, the only one allowed within the reserve.
+    private let thinkCloseTokenID: Int?
     private let profile: JSONAnswerProfile
     private let vocabulary: JSONAnswerVocabulary
     private let lock = NSLock()
@@ -137,9 +144,19 @@ class JSONAnswerConstraint: CBv2TokenConstraint, @unchecked Sendable {
     private var resourceExhausted = false
     static let maximumStates = 8192
     private static let maximumMaskEntries = 4
+    /// The mask key of a thought that must end now; state ids are never negative.
+    private static let thoughtMustEndKey = -1
+
+    /// Answer budget kept back while a reserved thought runs: half the output,
+    /// between 64 and 256 tokens, as GPT-OSS keeps for its JSON answers
+    /// (`GPTOSSJSONAnswerConstraint.answerAllowance`).
+    static func answerAllowance(maxTokens: Int) -> Int {
+        GPTOSSJSONAnswerConstraint.answerAllowance(maxTokens: maxTokens)
+    }
 
     init(format: JSONAnswerFormat, profile: JSONAnswerProfile, vocabulary: JSONAnswerVocabulary,
-         initialPhase: JSONAnswerPhase, maxTokens: Int, capsWhitespace: Bool = false) throws {
+         initialPhase: JSONAnswerPhase, maxTokens: Int, capsWhitespace: Bool = false,
+         reservesAnswer: Bool = false) throws {
         guard maxTokens > 0 else {
             throw ToolConstraintSchemaError.invalid("\(profile.family) JSON answers require a positive output budget")
         }
@@ -149,6 +166,10 @@ class JSONAnswerConstraint: CBv2TokenConstraint, @unchecked Sendable {
         self.initialPhase = initialPhase
         self.maxTokens = maxTokens
         self.capsWhitespace = capsWhitespace
+        let close = profile.pieceTokens.first { Array($0.spelling.utf8) == profile.thinkClose }?.id
+        let reserved = reservesAnswer && initialPhase == .reasoning && close != nil
+        thinkCloseTokenID = reserved ? close : nil
+        answerReserve = reserved ? 1 + Self.answerAllowance(maxTokens: maxTokens) : nil
         fallbackTokenID = vocabulary.fallbackTokenID
         let runs = vocabulary.leadingWhitespaceRuns
         leadingRuns = runs
@@ -168,6 +189,9 @@ class JSONAnswerConstraint: CBv2TokenConstraint, @unchecked Sendable {
     func allowedTokenIDs(state: Int, remainingTokens: Int) -> [Int] {
         lock.lock(); defer { lock.unlock() }
         guard !resourceExhausted, remainingTokens > 0, states.indices.contains(state) else { return [] }
+        if let close = thinkCloseTokenID, thoughtMustEnd(states[state], remainingTokens: remainingTokens) {
+            return [close]
+        }
         let key = maskKeys[state]
         if let index = allowedCache.firstIndex(where: { $0.key == key }) {
             let entry = allowedCache.remove(at: index)
@@ -201,14 +225,28 @@ class JSONAnswerConstraint: CBv2TokenConstraint, @unchecked Sendable {
         return allowed
     }
 
-    /// The allowed set depends on the budget only through `remainingTokens > 0`,
+    /// The allowed set depends on the budget only through `remainingTokens > 0`
+    /// and, on a reserved thought, whether it must end now (one shared key),
     /// and interned state ids are never reused, so the CBv2 sampler may keep one
     /// uploaded device mask per mask key (a state id; mask-equivalent states
     /// share the first one's).
     func maskCacheKey(state: Int, remainingTokens: Int) -> Int? {
         lock.lock(); defer { lock.unlock() }
         guard !resourceExhausted, remainingTokens > 0, states.indices.contains(state) else { return nil }
+        if thinkCloseTokenID != nil, thoughtMustEnd(states[state], remainingTokens: remainingTokens) {
+            return Self.thoughtMustEndKey
+        }
         return maskKeys[state]
+    }
+
+    /// A reserved thought must end once the output left is within the reserve.
+    /// A free span drafted by MTP (`isFreeSpanContinuation`) is not budget-aware
+    /// and may run past that point by its draft length; the next sampled
+    /// position then ends the thought, and the overrun comes out of the
+    /// answer allowance (at least 64 tokens).
+    private func thoughtMustEnd(_ boundary: JSONAnswerBoundary, remainingTokens: Int) -> Bool {
+        guard let reserve = answerReserve else { return false }
+        return boundary.phase == .reasoning && remainingTokens <= reserve
     }
 
     /// `allowedTokenIDs` has no observable effect beyond its result, and

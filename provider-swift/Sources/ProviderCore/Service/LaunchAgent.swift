@@ -441,6 +441,9 @@ public enum LaunchAgent: Sendable {
     /// Qwen JSON answers cap whitespace outside strings and end a closed value
     /// with its terminator, and a request with a tool-free `tool_choice` is
     /// constrained, by default; each `0` rollback must reach the job.
+    /// `DARKBLOOM_QWEN_JSON_ANSWER_RESERVE`: a Qwen JSON answer's thought ends
+    /// with 64 to 256 tokens left for the answer by default; its `0` rollback
+    /// must reach the job.
     /// `DARKBLOOM_TOOLSCHEMA_REF_RESOLVE_MODELS`: the local API's tool-schema
     /// `$ref` resolution per model; `off` keeps the repair's string typing.
     /// `DARKBLOOM_TTFT_SHAPE_WARMUP`: the load-time shape warmup is on by
@@ -691,6 +694,7 @@ public enum LaunchAgent: Sendable {
         QwenJSONSchemaRewrite.environmentKey,
         JSONAnswerPolicy.qwenWhitespaceCapEnvironmentKey,
         JSONAnswerPolicy.qwenToolFreeChoicesEnvironmentKey,
+        JSONAnswerPolicy.qwenAnswerReserveEnvironmentKey,
         ReasoningPromptProbe.plainTailContentSeedEnvironmentKey,
         "DARKBLOOM_GEMMA4_NAX_ROW_MAP",
         "DARKBLOOM_GEMMA4_MTP_COMMAND_BUFFERS",

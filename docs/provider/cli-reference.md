@@ -1,6 +1,6 @@
 # Provider CLI reference
 
-> Last updated: 2026-11-27
+> Last updated: 2026-12-03
 
 Reference for the `darkbloom` command-line tool: every subcommand and flag, the
 files and identifiers it creates, the `provider.toml` keys it reads with their
@@ -87,7 +87,10 @@ into launchd. When no daily choice is saved, the environment/default rules in
 [configuration](../reference/configuration.md#ssd-prefix-cache) still apply.
 Invalid, missing or changed selected storage disables SSD caching; inference can
 continue cold. See [selecting cache storage](cache-storage.md) for disk preparation,
-limits and verification. These checks do not certify disk firmware.
+limits and verification. These checks do not certify disk firmware. A provider serving the
+Darkbloom network (`start --foreground` for Darkbloom or Both) keeps its cache
+key only in memory, so its caches start cold after each restart; Only me keeps
+the persistent key ([cache keys](../reference/ssd-kv-cache.md)).
 
 ## Desktop frontend control
 

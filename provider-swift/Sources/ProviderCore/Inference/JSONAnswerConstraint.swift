@@ -43,7 +43,8 @@ struct JSONAnswerBoundary: Hashable {
     /// starts with (one of `leadingRuns`, ascending with 0) is at most the
     /// room left, so the allowed set depends on the run only through the
     /// longest such length that fits, `l`; the canonical run is `64 - l`.
-    /// Inside strings and keys the run never counts. Uncapped answers and
+    /// Inside strings, keys and string enum / const values the run never
+    /// counts (`isInStringContent`). Uncapped answers and
     /// reasoning are returned as they are.
     func maskEquivalent(leadingRuns: [Int]) -> JSONAnswerBoundary {
         guard capsWhitespace, phase == .answer else { return self }
@@ -72,7 +73,7 @@ struct JSONAnswerBoundary: Hashable {
             // A closed value is followed by its terminator only, never by
             // text the client would have to strip (a fence, blank lines).
             guard var json, !isClosed else { return false }
-            if FlintJSONState.whitespace(byte), !json.isInStringOrKey {
+            if FlintJSONState.whitespace(byte), !json.isInStringContent(grammar) {
                 whitespace += 1
                 guard whitespace <= Self.maximumWhitespaceRun else { return false }
             } else {
@@ -97,10 +98,14 @@ struct JSONAnswerBoundary: Hashable {
 }
 
 private extension FlintJSONState {
-    /// Inside a string or a declared key, where whitespace is content.
-    var isInStringOrKey: Bool {
+    /// Inside a string, a declared key, or a string `enum` / `const` value
+    /// (compiled to a literal spelling that starts with its quote), where
+    /// whitespace is content and never counts toward the cap. A complete
+    /// string spelling is unique in its range, so it is never still `.literal`.
+    func isInStringContent(_ grammar: FlintJSONGrammar) -> Bool {
         switch lexer {
         case .string, .key: return true
+        case .literal(let set, let lower, _, _): return grammar.literalSets[Int(set)][Int(lower)].first == 34
         default: return false
         }
     }

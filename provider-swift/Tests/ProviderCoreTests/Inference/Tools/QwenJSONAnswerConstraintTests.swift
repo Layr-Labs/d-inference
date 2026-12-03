@@ -457,6 +457,28 @@ struct QwenJSONAnswerConstraintTests {
         }
     }
 
+    @Test func cappedAnswerKeepsSpacesInsideStringEnumAndConstValues() throws {
+        // String enum / const values compile to literal spellings; their
+        // spaces are string content, so the cap never refuses them.
+        let spaced = String(repeating: " ", count: 65)
+        let value = "a" + spaced + "b"
+        let enumSchema = #"{"type":"object","properties":{"v":{"type":"string","enum":["x",""#
+            + value + #""]}},"required":["v"],"additionalProperties":false}"#
+        let constSchema = #"{"type":"object","properties":{"v":{"type":"string","const":""#
+            + value + #""}},"required":["v"],"additionalProperties":false}"#
+        for schema in [enumSchema, constSchema] {
+            let capped = try F.constraint(F.schemaFormat(schema), capsWhitespace: true)
+            let state = try #require(F.walk("{\"v\":\"" + value + "\"}", capped), "\(schema.prefix(48))")
+            #expect(capped.nextState(state: state, tokenID: F.imEnd) == -1)
+            // Outside the value the cap still holds.
+            #expect(F.walk("{\"v\":" + spaced + "\"" + value + "\"}", capped) == nil)
+        }
+        let ints = try F.constraint(F.schemaFormat(
+            #"{"type":"object","properties":{"n":{"type":"integer","enum":[1,12]}},"required":["n"],"additionalProperties":false}"#),
+            capsWhitespace: true)
+        #expect(F.walk("{ \"n\" : 12 }", ints) != nil)
+    }
+
     @Test func cappedRunsShareMasksWhileTheSamePiecesFit() throws {
         // Leading runs 0, 1 (single bytes), 2 ("\n\n") and 128 (as in the
         // real Qwen vocabulary, whose longest leading run is 128): a run up
@@ -562,10 +584,10 @@ struct QwenJSONAnswerConstraintTests {
         }
         #expect(JSONAnswerPolicy.qwenWhitespaceCapEnvironmentKey == "DARKBLOOM_QWEN_JSON_WHITESPACE_CAP")
         #expect(JSONAnswerPolicy.qwenToolFreeChoicesEnvironmentKey == "DARKBLOOM_QWEN_JSON_TOOL_FREE_CHOICES")
-        // Each `0` rollback reaches a provider started by `darkbloom start`.
         for value in [nil, "1"] { #expect(JSONAnswerPolicy.qwenAnswerReserve(environmentValue: value)) }
         for value in ["0", " Off "] { #expect(!JSONAnswerPolicy.qwenAnswerReserve(environmentValue: value)) }
         #expect(JSONAnswerPolicy.qwenAnswerReserveEnvironmentKey == "DARKBLOOM_QWEN_JSON_ANSWER_RESERVE")
+        // Each `0` rollback reaches a provider started by `darkbloom start`.
         for key in [JSONAnswerPolicy.qwenWhitespaceCapEnvironmentKey,
                     JSONAnswerPolicy.qwenToolFreeChoicesEnvironmentKey,
                     JSONAnswerPolicy.qwenAnswerReserveEnvironmentKey] {

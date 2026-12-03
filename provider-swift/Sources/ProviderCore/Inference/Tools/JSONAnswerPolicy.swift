@@ -76,9 +76,11 @@ enum JSONAnswerPolicy {
     /// whose prompt opens a thought keeps half its output, 64 to 256 tokens,
     /// for the answer, as GPT-OSS's JSON answers do: once only that much is
     /// left, the thought must end (`JSONAnswerConstraint.answerReserve`), so a
-    /// long thought can no longer leave an empty `length` answer. On by
-    /// default; `0`, `off`, `false` or `no` lets the thought run to the
-    /// budget, as before. Read once per process.
+    /// long thought can no longer leave an empty `length` answer. The share is
+    /// at least 64 tokens, so below a `max_tokens` of 128 it is more than
+    /// half, and at 65 or less (64 plus the close marker) the thought closes
+    /// at its first token. On by default; `0`, `off`, `false` or `no` lets the
+    /// thought run to the budget, as before. Read once per process.
     static let qwenAnswerReserveEnvironmentKey = "DARKBLOOM_QWEN_JSON_ANSWER_RESERVE"
     static let qwenAnswerReserve = qwenAnswerReserve(
         environmentValue: ProcessInfo.processInfo.environment[qwenAnswerReserveEnvironmentKey])

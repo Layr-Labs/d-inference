@@ -130,6 +130,27 @@ public enum SDKFeatureDefaults {
     /// identical greedy and seeded output, Inkling 2 Mini +1-2 %.
     static let topKFirst: [String] = ["DARKBLOOM_CBV2_TOPK_FIRST"]
 
+    /// Process-wide switches on by default only on an M5 Ultra, the chip they
+    /// were measured on, as `MTPAutomaticVerificationPolicy` scopes Gemma 4's
+    /// draft depth by chip. Empty in this release. Any other chip, and an
+    /// operator's value on any chip, keep the SDK's own default.
+    static let m5UltraOnly: [String] = []
+
+    /// `onByDefault` plus the chip-scoped switches for `chipName`
+    /// (`parseChipIdentity`); `m5Ultra` is `m5UltraOnly` unless a test passes one.
+    static func chipScopedOnByDefault(chipName: String, m5Ultra: [String] = SDKFeatureDefaults.m5UltraOnly) -> [String] {
+        switch parseChipIdentity(chipName) {
+        case (.m5, .ultra): return SDKFeatureDefaults.onByDefault + m5Ultra
+        default: return SDKFeatureDefaults.onByDefault
+        }
+    }
+
+    /// The running Mac's list: `onByDefault` plus its chip's switches
+    /// (`machdep.cpu.brand_string`). `apply` turns these on.
+    public static var resolvedOnByDefault: [String] {
+        chipScopedOnByDefault(chipName: MTPAutomaticVerificationPolicy.resolvedChipName(nil))
+    }
+
     static let constraintSpansKey = "DARKBLOOM_CONSTRAINT_SPANS"
     static let grammarMTPKey = "DARKBLOOM_CBV2_MTP_GRAMMAR"
 
@@ -140,10 +161,10 @@ public enum SDKFeatureDefaults {
 
     /// Every key this mechanism may set process-wide, whatever a release
     /// lists; a marker naming any other key is not trusted.
-    static let injectableKeys: Set<String> = [
+    static let injectableKeys: Set<String> = Set([
         "DARKBLOOM_GEMMA_SCHEMA_COERCION", NativeReasoningBudget.environmentKey, "DARKBLOOM_GEMMA_REOPENED_THOUGHTS",
         "DARKBLOOM_CBV2_FINISHING_PROMPT_LANE", "DARKBLOOM_CBV2_TOPK_FIRST",
-    ]
+    ]).union(m5UltraOnly)
 
     /// The keys a parent `darkbloom` injected: named in `environment`'s marker,
     /// injectable, with the value still `1`.
@@ -298,7 +319,7 @@ public enum SDKFeatureDefaults {
     /// Returns the keys it turned on.
     @discardableResult
     public static func apply(
-        onByDefault: [String] = onByDefault,
+        onByDefault: [String] = resolvedOnByDefault,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> [String] {
         let changes = plan(onByDefault: onByDefault, environment: environment)

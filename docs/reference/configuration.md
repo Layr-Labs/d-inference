@@ -1,6 +1,6 @@
 # Configuration reference
 
-> Last updated: 2026-12-01
+> Last updated: 2026-12-03
 
 Provider CLI and native-runtime environment variables, compiled defaults and reading symbols. Secrets are named, never valued. Unless specified otherwise, values are read at process start.
 
@@ -114,14 +114,20 @@ file (`registered_models`), not from configuration. It has no setting. See
 ## Runtime metallib snapshots
 
 The provider creates an anonymous snapshot before binding the runtime metallib.
-It copies and hashes the metallib in 1 MiB chunks and releases each chunk
-before the next read.
+It copies the metallib in 1 MiB chunks, releasing each chunk before the next
+read, then hashes the written snapshot through its open descriptor, the bytes
+MLX loads; a snapshot whose read-back bytes differ from the copied bytes is
+refused. A release build ignores `TMPDIR`: it creates the snapshot in an
+owner-only (0700) `darkbloom-mlx-metallib` directory under the per-user
+temporary directory the system reports (`confstr(_CS_DARWIN_USER_TEMP_DIR)`),
+opened without following symbolic links. The variable below applies to debug
+builds only.
 
 | Variable | Default / accepted values | Consumer |
 |---|---|---|
-| `TMPDIR` | When absent, Foundation's temporary directory. When present, an absolute path without NUL bytes to an existing writable directory; invalid or inaccessible values fail snapshot creation without fallback. Read when creating the snapshot. | `provider-swift/Sources/ProviderCore/Security/BinaryHasher.swift` (`makeRuntimeMetallibSnapshot`) |
+| `TMPDIR` | Debug builds only. When absent, Foundation's temporary directory. When present, an absolute path without NUL bytes to an existing writable directory; invalid or inaccessible values fail snapshot creation without fallback. Read when creating the snapshot. | `provider-swift/Sources/ProviderCore/Security/BinaryHasher.swift` (`makeRuntimeMetallibSnapshot`) |
 
-Set `TMPDIR` in the environment of the process that serves inference. A shell
+In a debug build, set `TMPDIR` in the environment of the process that serves inference. A shell
 export applies to `darkbloom start --local --here` (and, in a debug build, `darkbloom start --foreground`).
 For background `darkbloom start`, it applies to the invoking CLI's startup
 snapshot, but is not copied into the installed provider's launchd environment:

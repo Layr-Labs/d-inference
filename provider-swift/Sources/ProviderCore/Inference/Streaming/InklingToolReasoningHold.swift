@@ -25,12 +25,16 @@ import MLXLMServer
 /// a named function, with logprobs, with reasoning withheld, and every other
 /// model are unchanged.
 ///
-/// `DARKBLOOM_INKLING_TOOL_REASONING_HOLD`: unset or any other value holds;
-/// `0`, `off`, `false` or `no` (trimmed, any letter case) streams the thought
-/// at once, as in 0.10.20. Read once per process.
+/// `DARKBLOOM_INKLING_TOOL_REASONING_HOLD`: off by default (unset or any other
+/// value streams the thought at once, as in 0.10.20); `1`, `on`, `true` or
+/// `yes` (trimmed, any letter case) holds. Measured on a bench Mac, the hold
+/// delayed the first visible chunk of reasoning-shown tool requests by about
+/// 3 s at the median and 8 s at the 95th percentile, and found no breaking
+/// call to refuse, so it stays opt-in. Read once per process.
 enum InklingToolReasoningHold {
     static let environmentKey = "DARKBLOOM_INKLING_TOOL_REASONING_HOLD"
-    static let enabled = InklingToolHeartbeatHold.isEnabled(ProcessInfo.processInfo.environment[environmentKey])
+    /// The on-words parse of `InklingAutoCallRetry` (off unless an on word).
+    static let enabled = InklingAutoCallRetry.isEnabled(ProcessInfo.processInfo.environment[environmentKey])
 
     /// DEV-CHANNEL LAB SEAM, for measurement only. In a dev-channel build
     /// (`BuildEnvironment.current == .dev`, fixed when the binary is built),

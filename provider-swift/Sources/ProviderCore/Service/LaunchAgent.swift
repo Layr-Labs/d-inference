@@ -444,8 +444,8 @@ public enum LaunchAgent: Sendable {
     /// `DARKBLOOM_QWEN_JSON_ANSWER_RESERVE`: a Qwen JSON answer's thought ends
     /// with 64 to 256 tokens left for the answer by default; its `0` rollback
     /// must reach the job. `DARKBLOOM_BONSAI9B_JSON_ANSWERS`: the Bonsai 2 9B's
-    /// JSON answers are grammar-constrained by default; its `0` rollback must
-    /// reach the job.
+    /// JSON answers are grammar-constrained when it is on (off by default);
+    /// its `1` must reach the job.
     /// `DARKBLOOM_TOOLSCHEMA_REF_RESOLVE_MODELS`: the local API's tool-schema
     /// `$ref` resolution per model; `off` keeps the repair's string typing.
     /// `DARKBLOOM_TTFT_SHAPE_WARMUP`: the load-time shape warmup is on by

@@ -170,9 +170,9 @@ struct JSONAnswerFamilyTests {
     }
 
     /// The Bonsai 2 9B answers under Bonsai's contract while
-    /// `DARKBLOOM_BONSAI9B_JSON_ANSWERS` is on, on a single Mac and for
-    /// answer-first prompts; off, a pair or a thinking prompt keeps it
-    /// prompt-only, as before.
+    /// `DARKBLOOM_BONSAI9B_JSON_ANSWERS` is on (opt-in), on a single Mac and
+    /// for answer-first prompts; off (the default), a pair or a thinking
+    /// prompt keeps it prompt-only, as before.
     @Test func bonsai9BAnswersUnderBonsaisContractWhileOn() throws {
         func make9B(_ request: OpenAIChatCompletionRequest, on: Bool, pair: Bool = false,
                     prompt: [Int] = Self.qwenPrompt) -> JSONAnswerConstraint? {
@@ -194,11 +194,13 @@ struct JSONAnswerFamilyTests {
         }
         #expect(JSONAnswerPolicy.profile(modelID: Bonsai9BModelPolicy.modelID, modelType: "prism_hadamard_qwen35",
             families: .qwenOnly, bonsai9B: true) == nil)
-        for value in [nil, "", "1"] { #expect(JSONAnswerPolicy.bonsai9BEnabled(environmentValue: value)) }
-        for value in ["0", "off", " FALSE ", "no"] { #expect(!JSONAnswerPolicy.bonsai9BEnabled(environmentValue: value)) }
+        for value in [nil, "", "0", "off", " FALSE ", "no"] {
+            #expect(!JSONAnswerPolicy.bonsai9BEnabled(environmentValue: value), "\(value ?? "nil")")
+        }
+        for value in ["1", "on", " TRUE ", "yes"] { #expect(JSONAnswerPolicy.bonsai9BEnabled(environmentValue: value)) }
         #expect(JSONAnswerPolicy.bonsai9BEnvironmentKey == "DARKBLOOM_BONSAI9B_JSON_ANSWERS")
         let key = JSONAnswerPolicy.bonsai9BEnvironmentKey
-        #expect(LaunchAgent.passthroughEnvironment(from: [key: "0"])[key] == "0")
+        #expect(LaunchAgent.passthroughEnvironment(from: [key: "1"])[key] == "1")
     }
 
     /// A shared `model_type` admits only the listed builds (the Bonsai 2 9B

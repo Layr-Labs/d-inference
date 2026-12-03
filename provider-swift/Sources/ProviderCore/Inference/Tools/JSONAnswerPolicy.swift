@@ -108,16 +108,16 @@ enum JSONAnswerPolicy {
     /// `DARKBLOOM_BONSAI9B_JSON_ANSWERS`: the Bonsai 2 9B's JSON answers are
     /// grammar-constrained under Bonsai's contract (`bonsai2`, Qwen 3.5's
     /// tokenizer and ids). Its JSON rows then decode without drafting, and a
-    /// decode step that holds one does not speculate. On by default; `0`,
-    /// `off`, `false` or `no` keeps them prompt-only, as before. Read once
-    /// per process.
+    /// decode step that holds one does not speculate. Off by default: `1`,
+    /// `on`, `true` or `yes` turns it on; unset or any other value keeps them
+    /// prompt-only, as before. Read once per process.
     static let bonsai9BEnvironmentKey = "DARKBLOOM_BONSAI9B_JSON_ANSWERS"
     static let bonsai9BEnabled = bonsai9BEnabled(
         environmentValue: ProcessInfo.processInfo.environment[bonsai9BEnvironmentKey])
 
-    /// The same off words as `qwenWhitespaceCap(environmentValue:)`.
     static func bonsai9BEnabled(environmentValue: String?) -> Bool {
-        qwenWhitespaceCap(environmentValue: environmentValue)
+        let value = environmentValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        return ["1", "on", "true", "yes"].contains(value)
     }
 
     /// The answer contract of an admitted model, or nil. The Qwen types are

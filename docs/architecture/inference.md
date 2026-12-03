@@ -4506,7 +4506,8 @@ them. Neither is constrained on a cluster pair, which refuses any token
 constraint before reserving (`constrainedDecodingUnsupported`); their pairs
 keep prompt-only service. Qwen keeps both, as before. The Bonsai 2 9B
 (`Bonsai9BModelPolicy.matchesModelID`) is admitted under the same `bonsai2`
-contract while `DARKBLOOM_BONSAI9B_JSON_ANSWERS` is on (the default). It
+contract while `DARKBLOOM_BONSAI9B_JSON_ANSWERS` is on (opt-in: `1`, `on`,
+`true` or `yes`; off by default). It
 drafts when an assistant is available, and its JSON prompts render thinking
 off by default, so each of its JSON rows decodes without drafting and stops
 its decode step from speculating. On the 0.10.21 catalog (read 2026-12-03
@@ -4518,7 +4519,7 @@ must include this measurement on its own drafter, or set
 DARKBLOOM_BONSAI9B_JSON_ANSWERS=0 first; (ii) a Mac with a local
 mtp_drafter_path (a canary) can still draft today. "This measurement" is the
 Bonsai 9B decode tok/s with and without a live JSON row (the 0.10.21 release
-record). `0` restores its prompt-only answers.
+record). Off (unset, `0` or any other value), its answers stay prompt-only.
 
 GLM-5.3-Flash is admitted unless `DARKBLOOM_GLM_JSON_ANSWERS` is `0`, `off`,
 `false` or `no` (read once per process; forwarded to the LaunchAgent), and only

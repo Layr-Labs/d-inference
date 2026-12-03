@@ -64,6 +64,70 @@ struct StreamedToolCallTests {
         events.compactMap { if case .toolCallDelta(let delta) = $0 { delta } else { nil } }
     }
 
+    @Test(arguments: [false, true])
+    func gemmaAutoPublishedCallsSurviveACut(streams: Bool) async throws {
+        let first = Self.gemmaCall("location:Paris")
+        let second = "<|tool_call>call:get_weather{location:Rome"
+        for (suffix, parallel, reason, locations) in [
+            (second, true, "length", ["Paris"]), (second + "}", true, "tool_calls", ["Paris", "Rome"]),
+            ("", true, "tool_calls", ["Paris"]), (second, false, "tool_calls", ["Paris"]),
+        ] {
+            let upstream = AsyncStream<GenerationEvent>.makeStream()
+            for piece in Self.characters("Answer: " + first + suffix) {
+                upstream.continuation.yield(.chunk(piece))
+            }
+            upstream.continuation.yield(.info(promptTokens: 9, completionTokens: 30,
+                tokensPerSecond: 0, finishReason: "length"))
+            upstream.continuation.finish()
+            let service = MLXOpenAIService(engine: RoutedEngine(upstream: upstream.stream, modelType: "gemma4"))
+            var request = try Self.request(parallel: parallel, deltas: streams)
+            request.stream = streams
+            if streams {
+                var chunks = [ProviderLoop.StreamChunkExtract]()
+                for try await frame in try await service.streamChatCompletionFrames(request: request) {
+                    if let chunk = ProviderLoop.parseStreamChunk(frame) { chunks.append(chunk) }
+                }
+                #expect(chunks.compactMap(\.contentDelta).joined() == "Answer: ")
+                #expect(chunks.compactMap(\.finishReason) == [reason])
+                let deltas = chunks.flatMap { $0.toolCallsDelta ?? [] }
+                for (index, city) in locations.enumerated() {
+                    let arguments = deltas.filter { $0.index == index }
+                        .compactMap { $0.function?.arguments }.joined()
+                    #expect(try JSONDecoder().decode([String: String].self, from: Data(arguments.utf8))
+                        == ["location": city])
+                }
+            } else {
+                let response = try await service.createChatCompletion(request: request)
+                let choice = try #require(response.choices.first)
+                #expect(choice.finishReason == reason)
+                #expect(choice.message.content == .text("Answer: "))
+                let calls = choice.message.toolCalls ?? []
+                #expect(try calls.map {
+                    try JSONDecoder().decode([String: String].self, from: Data($0.function.arguments.utf8))
+                } == locations.map { ["location": $0] })
+            }
+        }
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func completeGemmaAutoCallsUseTheOrdinaryValidationAtTheCap(streams: Bool, trailingFrame: Bool) throws {
+        let request = try Self.request()
+        var router = try Self.router(request, streamToolCalls: streams)
+        let text = "<|tool_call>call:get_weather{days:3}" + (trailingFrame ? "<|tool_call>call:get_weather{" : "")
+        for piece in Self.characters(text) { _ = try router.process(piece) }
+        _ = try router.finishText(cutAtLimit: true)
+        let calls: [ToolCall]
+        if streams {
+            _ = try router.finishToolCalls(truncated: true, cutAtLimit: true)
+            calls = router.completedToolCalls
+        } else {
+            calls = try router.finishCompleteCalls(truncated: true, cutAtLimit: true).calls
+            #expect(router.settledGemmaCallsAtLimit)
+        }
+        #expect(calls.map(\.function.arguments) == [["days": .int(3)]])
+        #expect(router.truncatedGemmaCall == trailingFrame)
+    }
+
     // MARK: - Eligibility
 
     @Test func onlyAutoChatStreamsExposeCallsEarly() throws {

@@ -16,8 +16,7 @@ import MLXLMServer
 ///
 /// Without it an `auto` call is sampled freely and checked after the fact: a
 /// frame that does not parse, an undeclared function or arguments its schema
-/// refuses are refused before the response starts (`InklingAutoCallCheck`) and
-/// returned as generated after. Under the grammar the model can only write
+/// refuses end the response when the call check is enabled (`InklingAutoCallCheck`). Under the grammar the model can only write
 /// calls that validate.
 ///
 /// It applies to an Inkling 2 request that declares tools with `tool_choice`

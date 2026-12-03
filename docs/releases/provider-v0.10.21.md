@@ -9,6 +9,9 @@ JSON answers to requests with images or video now follow the requested format, Q
 
 ## Upgrade notes
 
+- **Tool calls.** Qwen preserves declared XML argument types through supported local schema references and unambiguous object branches. Gemma preserves commas in declared argument keys. Inkling refuses a completed call that would lose an argument key. A completed Inkling auto call with an unknown name or invalid arguments ends with an explicit error even after reasoning has streamed. Clients should treat this terminal error as a failed request.
+- **Gemma prefix reuse.** On the width-one native SSD path, a compatible fixed prefill grid can reuse historical checkpoints across turns. Workers with different grids retain separate checkpoints. A variable stripe recomputes where a waiting request can change prefill geometry. The background service forwards an explicit `DARKBLOOM_GEMMA4_FUSED_NORMS=1` opt-in on eligible hardware. Its default is off.
+
 - **JSON answers to requests with images or video, on by default.** A request with a JSON `response_format`
   (`json_object` or `json_schema`) that also carries images or video was served without the JSON grammar on every
   model, so its answer could be prose, a fenced block or JSON that breaks its schema. It now takes the same grammar as

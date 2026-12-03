@@ -17,8 +17,8 @@ import MLXLMServer
 /// (`InklingForcedToolConstraint`). The model already chose to call; now it can
 /// only write a declared function with arguments its schema takes.
 ///
-/// The response is the retry's. Of the failed attempt only the withheld-thought
-/// heartbeat, an empty delta, can have left. The usage is the retry's alone:
+/// The response is the retry's. No first-attempt event may have left the
+/// splice, including an empty heartbeat. The usage is the retry's alone:
 /// prompt, completion and cached tokens come from the retry's terminal, the
 /// failed attempt's engine row is released before the retry is submitted, and
 /// what it recorded on the request's usage signal is dropped
@@ -112,7 +112,7 @@ enum InklingAutoCallRetry {
         forced.cutAnswersEndAtLength = prepared.cutAnswersEndAtLength
         forced.strictCallsAsGenerated = prepared.strictCallsAsGenerated
         forced.clientStreams = prepared.clientStreams
-        forced.validatesAutoCallsBeforeStart = prepared.validatesAutoCallsBeforeStart
+        forced.autoCallCheck = prepared.autoCallCheck
         return forced
     }
 
@@ -124,10 +124,9 @@ enum InklingAutoCallRetry {
         return true
     }
 
-    /// `first`'s events and, once, when it fails as `retryable` having sent
-    /// nothing but the withheld-thought heartbeat, `retry`'s after them. A retry
-    /// that cannot start ends the stream with the first failure. Ending the
-    /// consumer cancels whichever attempt runs.
+    /// Forward the first attempt. Retry once if it fails before emitting any event.
+    /// If the retry cannot start, surface the first failure. Cancel the active
+    /// attempt when the consumer ends.
     static func splice(
         first: AsyncThrowingStream<MLXServerGenerationEvent, Error>,
         retryable: @escaping @Sendable (Error) -> Bool,
@@ -138,7 +137,8 @@ enum InklingAutoCallRetry {
                 var sentOutput = false
                 do {
                     for try await event in first {
-                        if event != InklingWithheldReasoningHeartbeat.event { sentOutput = true }
+                        // Even the empty heartbeat may already have left the downstream hold.
+                        sentOutput = true
                         continuation.yield(event)
                     }
                     continuation.finish()

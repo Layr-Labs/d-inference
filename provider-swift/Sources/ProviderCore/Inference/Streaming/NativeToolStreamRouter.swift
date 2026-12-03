@@ -32,6 +32,7 @@ struct NativeToolStreamRouter {
     private let glmUnparsedOutputIsText: Bool
     /// The request's tool choice is `auto`: the only mode whose residual text
     /// the caller publishes.
+    private let allowsParallelCalls: Bool
     private let autoToolChoice: Bool
     /// `finishCompleteCalls` has released the EOS suffix that way, which
     /// answers its parse failure.
@@ -69,6 +70,8 @@ struct NativeToolStreamRouter {
     /// the response started.
     private(set) var callsLeftOpenAtCut = 0
     private(set) var callsDroppedAtCut = 0
+    private(set) var truncatedGemmaCall = false
+    private(set) var settledGemmaCallsAtLimit = false
     private(set) var glmFramesDroppedAtCut = false
     private(set) var strictCallsReturnedAsGenerated = 0
     /// Calls this response returned as generated that break its declaration
@@ -117,6 +120,7 @@ struct NativeToolStreamRouter {
         self.streamedCallPolicy = handler?.streamsCalls == true || glmCalls != nil
             || (nativeInklingChannels && inklingStreamsCalls) ? streamedCalls : nil
         // The scheduler passes the prepared choice here on every path.
+        self.allowsParallelCalls = streamedCalls?.allowsParallelCalls ?? true
         self.autoToolChoice = streamedCalls.map { $0.mode == .auto } ?? !requiresToolCall
         if requiresToolCall, handler?.format == .harmony { harmonyAnalysis = HarmonyForcedCallText() }
         harmonyAutoChoice = harmonyAutoToolGrammar && handler?.format == .harmony && streamedCalls?.mode == .auto
@@ -231,7 +235,8 @@ struct NativeToolStreamRouter {
         // Whichever source is in use: GLM's own stream or the handler. GLM's
         // never counts in `handler.parseFailureCount`, so the native checks
         // below never fire for it; its unparsed frames have their own rule.
-        var segments = glmCalls?.finish(cutAtLimit: cutAtLimit) ?? handler.finishSegments()
+        let gemma = cutAtLimit && autoToolChoice ? handler.finishGemmaFrameAtLimit() : nil
+        var segments = gemma ?? glmCalls?.finish(cutAtLimit: cutAtLimit) ?? handler.finishSegments()
         try refuseUnparsedGLMFrames(since: unparsed, cutAtLimit: cutAtLimit)
         if glmCalls?.droppedFrameAtCut == true { glmFramesDroppedAtCut = true }
         if cutAtLimit, hasNativeToolFailure {
@@ -247,19 +252,20 @@ struct NativeToolStreamRouter {
             if cutAtLimit, laterCalls.drops(segment, exposedCalls: exposedCallCount, prepared: prepared) { continue }
             switch segment {
             case .callFailed where truncated:
+                if gemma != nil && (allowsParallelCalls || completedToolCalls.isEmpty) { truncatedGemmaCall = true }
                 if cutAtLimit { recordCut(leftOpen: openCallIndex != nil) }
                 openCallIndex = nil
-            case .callCompleted where cutAtLimit:
+            case .callCompleted where cutAtLimit && gemma == nil:
                 // Its remainder is the parse's closure, not generated text.
                 recordCut(leftOpen: openCallIndex != nil)
                 openCallIndex = nil
-            case .callStarted where cutAtLimit:
+            case .callStarted where cutAtLimit && gemma == nil:
                 continue
-            case .call where cutAtLimit:
+            case .call where cutAtLimit && gemma == nil:
                 recordCut(leftOpen: false)
             default:
-                events += try routeToolSegment(segment, prepared: prepared, truncated: truncated,
-                    cutAtLimit: cutAtLimit)
+                events += try routeToolSegment(segment, prepared: prepared, truncated: truncated && gemma == nil,
+                    cutAtLimit: cutAtLimit && gemma == nil)
             }
         }
         return events
@@ -372,7 +378,12 @@ struct NativeToolStreamRouter {
             return (inklingCalls, nil)
         }
         guard let handler else { return ([], nil) }
+        settledGemmaCallsAtLimit = cutAtLimit && autoToolChoice && handler.supportsGemmaFrameAtLimit
+        let gemma = settledGemmaCallsAtLimit ? handler.finishGemmaFrameAtLimit() : nil
         let calls = handler.finish()
+        if allowsParallelCalls || calls.isEmpty {
+            truncatedGemmaCall = gemma?.contains { if case .callFailed = $0 { true } else { false } } ?? false
+        }
         let residual = handler.takeResidualText()
         for call in calls { try refuseUndeclaredHarmonyCall(call) }
         guard returnsUnparsedGLMOutputAsText, calls.isEmpty, let residual else { return (calls, residual) }

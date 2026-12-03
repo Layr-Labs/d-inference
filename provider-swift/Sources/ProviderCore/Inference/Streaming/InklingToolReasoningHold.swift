@@ -7,18 +7,13 @@ import MLXLMServer
 /// declares tools until its first call or answer byte, as
 /// `InklingToolHeartbeatHold` holds the heartbeat of a withheld one.
 ///
-/// `InklingAutoCallCheck` refuses a call that breaks the request's declaration
-/// only while nothing of the response has left. With reasoning on, the thought
-/// streams first, so the response has started before any call exists and every
-/// such call leaves as generated, where OpenRouter counts it (UnknownName,
-/// SchemaMismatch). Held, the thought leaves just before the call or answer
-/// that follows it, so a call that fails its check is refused with nothing
-/// sent, and Darkbloom can retry the request on another Mac.
+/// Holding the thought keeps a refusal retryable before anything visible
+/// leaves. Once the thought leaves, the same refusal ends the active stream.
 ///
 /// The hold ends `deadlineMargin` before the request's first-content deadline,
 /// or `fallbackHold` after the stream starts, whichever is sooner
 /// (`releaseAt`): then the held thought leaves in one piece and streams on as
-/// before, and a later call leaves as generated. The engine checks the time
+/// before. The engine checks the time
 /// at each event it reads, so the margin is wider than the heartbeat's.
 /// Only the coordinator serving path holds (a local request has no other Mac
 /// to go to). Requests without tools, with `tool_choice` `none`, `required` or

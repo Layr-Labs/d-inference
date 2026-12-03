@@ -8,9 +8,9 @@ import Testing
 
 @testable import ProviderCore
 
-/// Inkling 2 `auto` calls are checked like `strict` ones until the response
+/// Inkling 2 `auto` calls are checked before and after the response
 /// starts (`InklingAutoCallCheck`).
-@Suite("Inkling auto calls: checked before the response starts")
+@Suite("Inkling auto calls: checked across the stream")
 struct InklingAutoCallCheckTests {
     static let inkling = Inkling2ModelIdentity.modelType
     static let tools = #","tools":[{"type":"function","function":{"name":"get_weather","parameters":{"type":"object","properties":{"location":{"type":"string"}},"required":["location"]}}}]"#
@@ -19,7 +19,7 @@ struct InklingAutoCallCheckTests {
         let json = #"{"model":"m","messages":[{"role":"user","content":"Weather in Paris?"}]"# + tools + "}"
         let request = try JSONDecoder().decode(OpenAIChatCompletionRequest.self, from: Data(json.utf8))
         var prepared = try ToolChoicePromptPolicy.prepare(request, modelType: inkling)
-        prepared.validatesAutoCallsBeforeStart = checked
+        prepared.autoCallCheck = checked ? .everyCall : .standard
         return prepared
     }
 
@@ -35,7 +35,7 @@ struct InklingAutoCallCheckTests {
         #expect(!InklingAutoCallCheck.applies(modelType: Self.inkling, enabled: false))
     }
 
-    @Test func aBreakingCallIsRefusedOnlyBeforeTheResponseStarts() throws {
+    @Test func aBreakingCallIsRefusedEvenAfterTheResponseStarts() throws {
         let checked = try Self.prepared(checked: true)
         let unchecked = try Self.prepared(checked: false)
         let good = Self.call("get_weather", ["location": .string("Paris")])
@@ -48,16 +48,18 @@ struct InklingAutoCallCheckTests {
             try ToolConstraintValidation.validate([bad], prepared: unchecked, responseStarted: false)
         }
 
-        // Checked: refused while nothing left, as generated once started.
+        // Checked calls remain subject to the declaration throughout.
         #expect(!checked.returnsAutoCallsAsGenerated(afterResponseStarted: false))
-        #expect(checked.returnsAutoCallsAsGenerated(afterResponseStarted: true))
+        #expect(!checked.returnsAutoCallsAsGenerated(afterResponseStarted: true))
         #expect(checked.returnsAutoCallsAsGenerated, "the request's own kind is unchanged")
         try ToolConstraintValidation.validate([good], prepared: checked, responseStarted: false)
         for bad in [undeclared, offSchema] {
             #expect(throws: (any Error).self) {
                 try ToolConstraintValidation.validate([bad], prepared: checked, responseStarted: false)
             }
-            try ToolConstraintValidation.validate([bad], prepared: checked, responseStarted: true)
+            #expect(throws: (any Error).self) {
+                try ToolConstraintValidation.validate([bad], prepared: checked, responseStarted: true)
+            }
         }
     }
 }

@@ -31,8 +31,8 @@ Prepared on 2026-12-03; tagging and publication are separate steps.
   answer.
 - Required order unchanged from 0.10.20: the coordinator 0.10.21 providers connect to reads sealed terminal fields;
   never roll a coordinator back below that.
-- `libs/mlx`, `libs/mlx-swift` and `libs/mlx-swift-lm` are unchanged from 0.10.20. 6 changelog fragments are
-  rendered below.
+- The provider pins `libs/mlx-swift-lm` to `521e2727b2501c190a58752ecb2e832c661581e7` for the parser and cache fixes below.
+  The lower-level `libs/mlx` and `libs/mlx-swift` retain their 0.10.20 pins. This release includes 12 changelog fragments.
 - Pairs: both Macs of a pair must run the same version; a pair on 0.10.20 updates itself. `darkbloom update
   --rollback` puts back 0.10.20.
 
@@ -90,6 +90,30 @@ Prepared on 2026-12-03; tagging and publication are separate steps.
   prompt), is now held to the JSON grammar like a request without a
   `tool_choice`. Before, it was guided by the prompt only.
   `DARKBLOOM_QWEN_JSON_TOOL_FREE_CHOICES=0` keeps such requests prompt-only.
+
+### Forward the Gemma 4 fused-norm setting to the background provider
+
+The LaunchAgent now preserves an explicit `DARKBLOOM_GEMMA4_FUSED_NORMS` setting so a background worker using a compatible SDK can participate in the same opt-in as a foreground worker. The setting defaults to off.
+
+### Preserve Gemma historical checkpoint reuse across worker profiles
+
+Gemma 4 26B-A4B width-one text workers reuse native SSD checkpoints from compatible fixed prefill steps. Workers with different prefill geometry can retain checkpoints for the same prompt. A variable solo stripe recomputes the prefix to preserve cold output under queue contention.
+
+### Preserve typed tool arguments in Gemma and Qwen
+
+Gemma preserves declared commas in bare object keys. Qwen reads XML argument types from unambiguous root object branches, including when streaming.
+
+### Inkling 2 Mini validates calls after reasoning
+
+A completed auto call with an undeclared name or invalid arguments now ends the stream with an error even after visible reasoning or an earlier call. Valid calls and ordinary text retain their existing finish reasons.
+
+### Inkling 2 Mini preserves tool argument keys
+
+Inkling refuses a native tool call when two keys in the same argument object would collapse into one Swift dictionary entry. Previously it could return a successful call with a field missing.
+
+### Preserve Qwen XML argument types through a parameters reference
+
+Qwen tool calls now preserve declared argument types when a tool points to its parameter object with a local JSON Schema reference. This applies to collected and streaming responses.
 
 ## v0.10.20
 

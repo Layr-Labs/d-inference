@@ -2,19 +2,10 @@
 
 import Foundation
 
-/// Inkling 2 `tool_choice` `auto` calls are checked like `strict` ones until
-/// the response starts (`ToolChoicePromptPolicy.Prepared.validatesAutoCallsBeforeStart`).
-///
-/// An `auto` call without `strict` leaves as generated, as OpenAI and vLLM
-/// return it: a call to an undeclared function, or with arguments its schema
-/// refuses, reaches the client, and OpenRouter counts it against the endpoint
-/// (UnknownName, SchemaMismatch). While nothing of the response has left, such
-/// a call is refused instead, as model noncompliance (422
-/// `tool_noncompliance`), so Darkbloom can retry the request on another Mac.
-/// Once the response has started (an answer, reasoning, or an earlier call
-/// left), calls leave as generated, as before, so a started response never
-/// breaks for this check. The heartbeat of a withheld thought does not start
-/// it while `InklingToolHeartbeatHold` holds that heartbeat.
+/// A completed Inkling 2 auto-call frame must satisfy the request's tool
+/// declarations before its name or arguments leave. After visible reasoning,
+/// answer text or an earlier call, a bad frame ends the stream with an error.
+/// The retry wrapper only retries before commitment.
 ///
 /// `DARKBLOOM_INKLING_AUTO_CALL_CHECK`: unset or any other value checks;
 /// `0`, `off`, `false` or `no` (trimmed, any letter case) returns every `auto`
@@ -23,7 +14,7 @@ enum InklingAutoCallCheck {
     static let environmentKey = "DARKBLOOM_INKLING_AUTO_CALL_CHECK"
     static let enabled = InklingToolHeartbeatHold.isEnabled(ProcessInfo.processInfo.environment[environmentKey])
 
-    /// Whether this model's `auto` calls are checked before the response starts.
+    /// Whether this model's `auto` calls are checked throughout the response.
     static func applies(modelType: String?, enabled: Bool = enabled) -> Bool {
         enabled && Inkling2PromptContract.applies(modelType: modelType)
     }

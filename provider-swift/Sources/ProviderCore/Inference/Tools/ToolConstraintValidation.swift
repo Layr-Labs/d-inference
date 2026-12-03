@@ -67,7 +67,10 @@ enum ToolConstraintValidation {
         guard calls.allSatisfy({ allowed.contains($0.function.name) }) else {
             throw violation(ToolNoncomplianceCheck.undeclaredNameViolation)
         }
-        if prepared.mode == .auto, let declared = prepared.declaredTools {
+        // A local forced retry still serves the original Inkling auto request.
+        let checksOriginalCall = prepared.autoCallCheck == .everyCall
+        let declarations = prepared.declaredTools ?? (checksOriginalCall ? prepared.tools : nil)
+        if (prepared.mode == .auto || checksOriginalCall), let declared = declarations {
             // `strict` auto holds a call to the caller's schema as sent. The
             // ingress normalizer fills `type: "string"` into every typeless
             // property for the chat templates (and the compiled subset infers
@@ -81,11 +84,20 @@ enum ToolConstraintValidation {
                     throw violation(ToolNoncomplianceCheck.undeclaredNameViolation)
                 }
                 guard let schema = parameters else { continue }
-                guard validateJSONSchema(.object(call.function.arguments), schema: schema, depth: 0) else {
+                if checksOriginalCall, prepared.declaredTools != nil,
+                    hasUnevaluatedArgument(call, in: schema) || InklingArgumentPattern.rejects(call, schema: schema)
+                {
+                    throw violation(ToolNoncomplianceCheck.schemaViolation)
+                }
+                var budget = QwenStrictToolSchema.maximumInlinedNodes
+                let resolved = checksOriginalCall
+                    ? (try? QwenStrictToolSchema.inlineReferences(schema, budget: &budget)) ?? schema
+                    : schema
+                guard validateJSONSchema(.object(call.function.arguments), schema: resolved, depth: 0) else {
                     throw violation(ToolNoncomplianceCheck.schemaViolation)
                 }
             }
-            return
+            if prepared.mode == .auto { return }
         }
         if let schemas = prepared.compiledTools {
             let byName = Dictionary(
@@ -113,6 +125,29 @@ enum ToolConstraintValidation {
                     throw violation(ToolNoncomplianceCheck.schemaViolation)
                 }
             }
+        }
+    }
+
+    // At this root only properties can evaluate a property name. Inspect the
+    // received declaration before inlining, which can remove a reference.
+    private static let flatObjectKeywords: Set<String> = [
+        "type", "properties", "required", "unevaluatedProperties", "$schema", "title", "description",
+    ]
+
+    private static func hasUnevaluatedArgument(_ call: ToolCall, in schema: ToolArgumentJSONValue) -> Bool {
+        guard case .object(let root) = schema,
+            root["unevaluatedProperties"] == .bool(false), root["type"] == .string("object"),
+            case .object(let properties)? = root["properties"],
+            root.keys.allSatisfy(flatObjectKeywords.contains)
+        else { return false }
+        switch root["$schema"] {
+        case nil, .string("https://json-schema.org/draft/2019-09/schema"),
+            .string("https://json-schema.org/draft/2020-12/schema"):
+            // Swift may have collapsed canonically equivalent declared names
+            // during decode. Only refuse names absent even under that lookup.
+            return call.function.arguments.keys.contains { properties[$0] == nil }
+        default:
+            return false
         }
     }
 
@@ -198,7 +233,10 @@ enum ToolConstraintValidation {
             try validate(calls, prepared: prepared, truncated: truncated, responseStarted: responseStarted)
             return 0
         } catch {
-            guard cutAtLimit, prepared.allowsParallelCalls || calls.count <= 1,
+            // The Inkling parser withholds unfinished frames itself. A complete
+            // auto call with an invalid declaration remains an explicit failure at length.
+            guard prepared.autoCallCheck != .everyCall,
+                cutAtLimit, prepared.allowsParallelCalls || calls.count <= 1,
                 prepared.mode != .none || calls.isEmpty
             else { throw error }
             let held = calls

@@ -548,8 +548,7 @@ public enum LaunchAgent: Sendable {
     /// default; an off word turns that off on this Mac, whatever the
     /// coordinator's `answer_prefill` hint says.
     /// `DARKBLOOM_INKLING_THINKING_OFF_TOOLS_ANSWER_PREFILL`: the same for a
-    /// request with `auto` tools in its prompt, on by default; an off word
-    /// turns only that case off.
+    /// request with `auto` tools in its prompt, enabled only by an on word.
     /// `DARKBLOOM_INKLING_THINKING_OFF_FORCED_CALL_PREFILL`: on by default since
     /// 0.10.20 (an off word turns it off); on, a thinking-off Inkling 2 request
     /// with a forced call calls at once (its prompt ends with an empty thought).
@@ -702,6 +701,7 @@ public enum LaunchAgent: Sendable {
         "DARKBLOOM_GEMMA4_NAX_ROW_MAP",
         "DARKBLOOM_GEMMA4_MTP_COMMAND_BUFFERS",
         "DARKBLOOM_GEMMA4_CB_OPS",
+        "DARKBLOOM_GEMMA4_FUSED_NORMS",
         "DARKBLOOM_GEMMA4_COMPILED_FEEDFORWARD",
         "DARKBLOOM_GEMMA4_COMPILED_FEEDFORWARD_SORTED",
         MTPAutomaticVerificationPolicy.gemmaLoneRowEnvironmentKey,

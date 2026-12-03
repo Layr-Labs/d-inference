@@ -40,8 +40,9 @@ enum InklingToolReasoningHold {
     /// (`BuildEnvironment.current == .dev`, fixed when the binary is built),
     /// `DARKBLOOM_LAB_REASONING_HOLD_LOCAL=1` (exactly) lets a local, loopback
     /// request hold as a coordinator request does, so the hold can be measured
-    /// on a local server. It only widens `applies`'s coordinator condition;
-    /// prod and staging builds never honour the key.
+    /// on a local server. It only widens the coordinator condition of
+    /// `applies` and `appliesToGemma`, so each hold's own switch (off by
+    /// default) must be on too; prod and staging builds never honour the key.
     static let labLocalEnvironmentKey = "DARKBLOOM_LAB_REASONING_HOLD_LOCAL"
     static let labLocal = labLocalApplies(environment: ProcessInfo.processInfo.environment, channel: BuildEnvironment.current)
 
@@ -55,6 +56,18 @@ enum InklingToolReasoningHold {
     /// The hold when the request carries no first-content deadline, or a later one.
     static let fallbackHold: Duration = InklingToolHeartbeatHold.fallbackHold
 
+    /// What a request's gate holds. The request sets it (`applies`,
+    /// `appliesToGemma`); it is never read off an event's shape.
+    enum Mode: Equatable, Sendable {
+        /// Inkling 2's thought: the router's reasoning deltas.
+        case inklingReasoning
+        /// Gemma 4's thought: answer text from `<|channel>` to `<channel|>`,
+        /// which reaches the stream unsplit (the SDK's `gemma4` reasoning
+        /// parser splits it downstream), so it starts the response like an
+        /// answer would.
+        case gemmaThoughtText
+    }
+
     /// Whether this request's visible thought is held: an Inkling 2 stream on
     /// the coordinator path whose `auto` calls are checked before the response
     /// starts, with some tool declared, reasoning shown, and no logprobs.
@@ -64,6 +77,36 @@ enum InklingToolReasoningHold {
     ) -> Bool {
         enabled && nativeInklingChannels && servesCoordinator && prepared.validatesAutoCallsBeforeStart
             && prepared.mode == .auto && prepared.tools?.isEmpty == false && !withholdsReasoning && !logprobs
+    }
+
+    // MARK: Gemma 4
+
+    /// `DARKBLOOM_GEMMA_TOOL_REASONING_HOLD`: Gemma 4 `auto` tool requests hold
+    /// their thought the same way (`Mode.gemmaThoughtText`, `appliesToGemma`),
+    /// so `GemmaAutoCallCheck` can refuse a call that follows it. Off unless
+    /// `1`, `on`, `true` or `yes` (trimmed, any letter case; the opt-in words
+    /// of `InklingAutoCallRetry`): a held thought moves its response's first
+    /// byte to the end of the thought. Read once per process.
+    static let gemmaEnvironmentKey = "DARKBLOOM_GEMMA_TOOL_REASONING_HOLD"
+    static let gemmaEnabled = InklingAutoCallRetry.isEnabled(ProcessInfo.processInfo.environment[gemmaEnvironmentKey])
+    private static let gemmaModelTypes: Set<String> = ["gemma4", "gemma4_text"]
+
+    /// Whether `modelType` writes its thought as Gemma 4 answer text.
+    static func writesGemmaThoughtText(modelType: String?) -> Bool {
+        modelType.map(gemmaModelTypes.contains) ?? false
+    }
+
+    /// Whether this Gemma 4 request's thought is held (`Mode.gemmaThoughtText`):
+    /// a stream on the coordinator path whose `auto` calls are checked before
+    /// the response starts (`GemmaAutoCallCheck`), with some tool declared and
+    /// no logprobs. Visible and hidden thoughts alike: both reach the stream
+    /// as answer text.
+    static func appliesToGemma(
+        prepared: ToolChoicePromptPolicy.Prepared, gemmaThoughtText: Bool, servesCoordinator: Bool,
+        logprobs: Bool, enabled: Bool = gemmaEnabled
+    ) -> Bool {
+        enabled && gemmaThoughtText && servesCoordinator && prepared.validatesAutoCallsBeforeStart
+            && prepared.mode == .auto && prepared.tools?.isEmpty == false && !logprobs
     }
 
     /// When the hold ends: `deadlineMargin` before the first-content
@@ -80,34 +123,77 @@ enum InklingToolReasoningHold {
     struct Gate: Equatable {
         /// When the hold ends by time; nil for a request that holds nothing.
         let releaseAt: ContinuousClock.Instant?
+        let mode: Mode
         private(set) var held = ""
         private(set) var released: Bool
 
-        init(releaseAt: ContinuousClock.Instant?) {
+        init(releaseAt: ContinuousClock.Instant?, mode: Mode = .inklingReasoning) {
             self.releaseAt = releaseAt
+            self.mode = mode
             released = releaseAt == nil
         }
 
         /// Whether the hold is still on.
         var holding: Bool { !released }
 
+        /// Whether answer text goes through `pass(text:)`: a Gemma 4 gate
+        /// whose hold is on.
+        var takesText: Bool { mode == .gemmaThoughtText && !released }
+
         /// Holds `event` while the hold is on and the event is reasoning
-        /// alone (the router's reasoning delta); false: send it, after the
-        /// held thought (`release()`).
+        /// alone (the router's reasoning delta) on an Inkling 2 gate; false:
+        /// send it, after the held thought (`release()`).
         mutating func holds(_ event: MLXServerGenerationEvent) -> Bool {
-            guard !released, case .parsed(let piece) = event, piece.content.isEmpty,
+            guard !released, mode == .inklingReasoning, case .parsed(let piece) = event, piece.content.isEmpty,
                 let reasoning = piece.reasoningContent, !reasoning.isEmpty
             else { return false }
             held += reasoning
             return true
         }
 
-        /// Ends the hold: the held thought as one reasoning event, or none.
+        /// Gemma 4: takes a piece of answer text while the hold is on and
+        /// returns what leaves now, in order. Nothing while every byte so far
+        /// can still be the thought (leading whitespace, a prefix of
+        /// `<|channel>`, an open thought, whitespace after `<channel|>`);
+        /// else the held thought as one `.content` event, then the text past
+        /// it, which ends the hold. Text that opens no thought leaves at once.
+        mutating func pass(text: String) -> [MLXServerGenerationEvent] {
+            guard takesText else { return text.isEmpty ? [] : [.content(text)] }
+            let pending = held + text
+            guard let end = Self.gemmaThoughtEnd(pending) else {
+                held = pending
+                return []
+            }
+            released = true
+            held = ""
+            return [pending[..<end], pending[end...]].filter { !$0.isEmpty }
+                .map { MLXServerGenerationEvent.content(String($0)) }
+        }
+
+        /// Where `text`, from the start of the answer, stops being a Gemma 4
+        /// thought: nil while all of it can still be one, else the first
+        /// byte past the thought and the whitespace after it (the start
+        /// when it opens none).
+        static func gemmaThoughtEnd(_ text: String) -> String.Index? {
+            let opener = GemmaAnswerPieces.thoughtOpen, closer = GemmaAnswerPieces.thoughtClose
+            guard let first = text.firstIndex(where: { !$0.isWhitespace }) else { return nil }
+            let rest = text[first...]
+            guard rest.hasPrefix(opener) else { return opener.hasPrefix(rest) ? nil : text.startIndex }
+            guard let close = rest.range(of: closer, range: rest.index(first, offsetBy: opener.count)..<rest.endIndex)
+            else { return nil }
+            return text[close.upperBound...].firstIndex(where: { !$0.isWhitespace })
+        }
+
+        /// Ends the hold: the held thought as one event (reasoning on an
+        /// Inkling 2 gate, answer text on a Gemma 4 one), or none.
         mutating func release() -> [MLXServerGenerationEvent] {
             released = true
             guard !held.isEmpty else { return [] }
             defer { held = "" }
-            return [.parsed(.init(content: "", reasoningContent: held))]
+            switch mode {
+            case .inklingReasoning: return [.parsed(.init(content: "", reasoningContent: held))]
+            case .gemmaThoughtText: return [.content(held)]
+            }
         }
 
         /// The held thought once `now` reaches `releaseAt`, which ends the

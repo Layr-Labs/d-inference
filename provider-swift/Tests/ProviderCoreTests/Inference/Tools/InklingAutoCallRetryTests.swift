@@ -144,7 +144,7 @@ struct InklingAutoCallRetryTests {
     /// framed as `required` over the declared tools.
     @Test func theRetryKeepsThePromptAndFramesTheCall() throws {
         var auto = try F.prepared("auto", parallel: false)
-        auto.validatesAutoCallsBeforeStart = true
+        auto.autoCallCheck = .everyCall
         auto.clientStreams = true
         let forced = try #require(InklingAutoCallRetry.forced(auto))
         #expect(forced.mode == .required && forced.requiresToolCall)

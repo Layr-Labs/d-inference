@@ -198,7 +198,10 @@ enum ToolConstraintValidation {
             try validate(calls, prepared: prepared, truncated: truncated, responseStarted: responseStarted)
             return 0
         } catch {
-            guard cutAtLimit, prepared.allowsParallelCalls || calls.count <= 1,
+            // The Inkling parser withholds unfinished frames itself. A complete
+            // auto call with an invalid declaration remains an explicit failure at length.
+            guard !(prepared.mode == .auto && prepared.autoCallCheck == .everyCall),
+                cutAtLimit, prepared.allowsParallelCalls || calls.count <= 1,
                 prepared.mode != .none || calls.isEmpty
             else { throw error }
             let held = calls

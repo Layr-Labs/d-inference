@@ -112,7 +112,7 @@ enum InklingAutoCallRetry {
         forced.cutAnswersEndAtLength = prepared.cutAnswersEndAtLength
         forced.strictCallsAsGenerated = prepared.strictCallsAsGenerated
         forced.clientStreams = prepared.clientStreams
-        forced.validatesAutoCallsBeforeStart = prepared.validatesAutoCallsBeforeStart
+        forced.autoCallCheck = prepared.autoCallCheck
         return forced
     }
 

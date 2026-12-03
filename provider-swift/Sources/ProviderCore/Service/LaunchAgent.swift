@@ -512,6 +512,14 @@ public enum LaunchAgent: Sendable {
     /// `DARKBLOOM_GEMMA4_COMPILED_FEEDFORWARD_SORTED` (SDK-read, once per
     /// process): that trace also covers decode and verification steps of 8 to
     /// 16 rows; `0` keeps those rows eager. Outputs are the same.
+    /// `DARKBLOOM_GEMMA4_FUSED_NORMS` (SDK-read, once per process): exact `1`
+    /// opts Gemma 4's decode-shaped forwards into the checked M5 kernels (norm
+    /// chains, paged attention prologue, expert routing, GeGLU, expert sum);
+    /// unset or anything else keeps the reference path. Outputs keep their
+    /// bits. `DARKBLOOM_GEMMA4_FUSED_ATTENTION_PROLOGUE`,
+    /// `DARKBLOOM_GEMMA4_FUSED_ROUTING`, `DARKBLOOM_EXACT_GEGLU` and
+    /// `DARKBLOOM_GEMMA4_FUSED_EXPERT_SUM` (SDK-read): exact `0` keeps that one
+    /// component unfused while the opt-in is on.
     /// `DARKBLOOM_QWEN35_DECODE_COMMAND_BUFFERS` (SDK-read, once per process):
     /// the Qwen 3.5 family's plain decode steps commit by operation count by
     /// default; `0`, `off`, `false` or `no` restores MLX's command buffers.
@@ -705,6 +713,11 @@ public enum LaunchAgent: Sendable {
         "DARKBLOOM_GEMMA4_CB_OPS",
         "DARKBLOOM_GEMMA4_COMPILED_FEEDFORWARD",
         "DARKBLOOM_GEMMA4_COMPILED_FEEDFORWARD_SORTED",
+        "DARKBLOOM_GEMMA4_FUSED_NORMS",
+        "DARKBLOOM_GEMMA4_FUSED_ATTENTION_PROLOGUE",
+        "DARKBLOOM_GEMMA4_FUSED_ROUTING",
+        "DARKBLOOM_EXACT_GEGLU",
+        "DARKBLOOM_GEMMA4_FUSED_EXPERT_SUM",
         MTPAutomaticVerificationPolicy.gemmaLoneRowEnvironmentKey,
         MTPAutomaticVerificationPolicy.gemmaTwoDraftsEnvironmentKey,
         MTPAutomaticVerificationPolicy.gemmaM5UltraLoneRowEnvironmentKey,

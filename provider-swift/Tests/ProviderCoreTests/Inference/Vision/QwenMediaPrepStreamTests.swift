@@ -396,8 +396,15 @@ struct QwenMediaPrepStreamTests {
         let configuration = try mediaPrepStreamConfiguration()
         #expect(EngineV2VisionPrefill.preparesOnOwnStream(MLXVLM.Qwen35(configuration)))
         #expect(EngineV2VisionPrefill.preparesOnOwnStream(MLXVLM.Qwen35MoE(configuration)))
+        // The Gemma 4 opt-in (`DARKBLOOM_GEMMA_MEDIA_PREP_STREAM`) neither
+        // adds nor removes a Qwen wrapper.
+        for qwen in [MLXVLM.Qwen35(configuration), MLXVLM.Qwen35MoE(configuration)] {
+            #expect(EngineV2VisionPrefill.preparesOnOwnStream(qwen, gemma4OptedIn: false))
+            #expect(EngineV2VisionPrefill.preparesOnOwnStream(qwen, gemma4OptedIn: true))
+        }
         let qwen3VL = try qwen3VLExclusionFixture()
         #expect(!EngineV2VisionPrefill.preparesOnOwnStream(qwen3VL))
+        #expect(!EngineV2VisionPrefill.preparesOnOwnStream(qwen3VL, gemma4OptedIn: true))
         #expect(!EngineV2VisionPrefill.preparesOnOwnStream(NSObject()))
     }
 

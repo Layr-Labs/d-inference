@@ -384,6 +384,8 @@ public enum LaunchAgent: Sendable {
     /// rollback must reach the provider job too.
     /// `DARKBLOOM_TTFT_MEDIA_PREP_STREAM`: Qwen 3.5-family media preparation
     /// runs on its own GPU stream by default; its rollback must reach the job.
+    /// `DARKBLOOM_GEMMA_MEDIA_PREP_STREAM`: off by default; an on word moves
+    /// Gemma 4 media preparation to its own GPU stream too.
     /// `DARKBLOOM_MIMO_PERSISTENT_WIRED_RESIDENCY`: native MiMo standing
     /// residency is on by default; exact `0` / `false` / `no` / `off` is the
     /// rollback, which must reach the launchd provider job to take effect.
@@ -637,6 +639,7 @@ public enum LaunchAgent: Sendable {
         EngineV2Factory.segmentRetentionEnvironmentKey,
         EngineV2Factory.segmentHostZerosEnvironmentKey,
         EngineV2VisionPrefill.mediaPrepStreamEnvironmentKey,
+        EngineV2VisionPrefill.gemmaMediaPrepStreamEnvironmentKey,
         SystemMemory.availabilityEnvironmentKey,
         MiMoV26WiredResidency.environmentFlag,
         GLM5NextWiredResidency.environmentFlag,

@@ -22,7 +22,7 @@ import Foundation
 /// (`parallel_tool_calls: false` already keeps only the first call,
 /// `ParallelToolCallPolicy`). A response with
 /// calls that were complete before the cut still finishes `tool_calls`, as it
-/// does today.
+/// does today, unless a subsequent Gemma auto frame was interrupted.
 ///
 /// `DARKBLOOM_LENGTH_FINISH_AT_LIMIT`: unset or any other value keeps it on;
 /// `0`, `off`, `false` or `no` restores the refusal. Read once per process.

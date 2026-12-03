@@ -1,6 +1,6 @@
 # Provider inference engine
 
-> Last updated: 2026-12-02
+> Last updated: 2026-12-03
 
 How a chat-completion request is served inside the `darkbloom` provider
 process: one in-process engine (`mlx-swift-lm`
@@ -64,8 +64,8 @@ entries on every request with logprobs, whether its reasoning is returned or
 withheld (`InklingWithheldReasoningLogprobsFilter`, which classifies each entry
 by the message its token lands in, as `Inkling2OutputChannels` reads the
 output, and drops the frame markers), so its entries join to `content`. An Inkling 2 thinking-off request that answers at once
-(`Inkling2AnswerPrefill`, when the coordinator's `answer_prefill` or this Mac's override asks) has no logprobs: the prefill applies only
-without them, so this filter always reads the output from its first frame. Since 0.10.20 two more cases answer at once by default:
+(`Inkling2AnswerPrefill`, when this Mac enables prefill for that request) has no logprobs: the prefill applies only
+without them, so this filter always reads the output from its first frame. On thinking-off turns with automatic tool choice, the scheduler normally submits the catalog tokens through the last complete message. Explicitly enabling the tools-prefill switch appends the open text-answer markers. Since 0.10.20 two more cases answer at once by default:
 a thinking-off request with a forced call, whose prompt ends with an empty closed thought
 (`DARKBLOOM_INKLING_THINKING_OFF_FORCED_CALL_PREFILL`; first token −45 % on an M5 Ultra, calls as valid and correct), and a
 request that declined its reasoning, served as thinking off (`DARKBLOOM_INKLING_DECLINED_REASONING_ANSWER_PREFILL`; first
@@ -5293,7 +5293,13 @@ breaking a contract, and OpenRouter does not count a call cut by the caller's
 
 - What already left stays as generated, including reasoning that spent the
   whole budget.
-- A streamed `auto` call stays open with the fragments it sent, and the
+- Gemma automatic tool choice preserves complete argument objects in order at
+  the cap, including an object whose final brace was generated just before the
+  closing frame tag. An interrupted next frame contributes no answer text.
+  Both chat surfaces report `length` alongside the preceding calls. Responses
+  reports `incomplete` with the completed function items. An already exposed
+  streaming argument fragment stays open.
+- For other formats, a streamed `auto` call stays open with the fragments it sent, and the
   end-of-generation parse completes no call
   (`NativeToolStreamRouter.finishToolCalls`): the provider closes nothing (the
   parse's remainder is its own closure, not generated text), so the arguments
@@ -6349,7 +6355,9 @@ serializes SSE frames; the provider encrypts and sends them back over the
 coordinator connection. This integration does not start a local HTTP endpoint
 or change consumer/OpenRouter routing.
 
-The Inkling 2 auto-call parser delivers each complete native call only after checking its name and arguments against the request’s tool declarations. A failure after visible reasoning or other output terminates the same stream. Ordinary auto-mode text can finish with `stop`. See [configuration](../reference/configuration.md) for the existing auto-call check.
+The Inkling 2 auto-call parser delivers each complete native call only after checking its name and arguments against the request’s tool declarations. A failure after visible reasoning or other output terminates the same stream. For an Inkling auto call with a flat argument object and `unevaluatedProperties: false`, the provider rejects a top-level argument absent from the received `properties`. This check covers an implicit dialect or the standard 2019-09 and 2020-12 dialects when the root contains only `type`, `properties`, `required`, `unevaluatedProperties`, `$schema`, `title` or `description`. The name lookup accepts canonically equivalent Unicode spellings. Composed schemas still use the existing validator. Ordinary auto-mode text can finish with `stop`. See [configuration](../reference/configuration.md) for the existing auto-call check.
+
+For string arguments on directly declared properties, the same Inkling check recognizes the anchored ASCII ranges `^[A-Z]{n}$`, `^[a-z]{n}$` and `^[0-9]{n}$` with an exact decimal count from 1 through 128. It compares UTF-8 bytes directly. This extra check covers property names composed of lowercase ASCII letters, digits and underscores. A missing received declaration, a reference at either level, an unsupported dialect, a value above 16 KiB or a trailing line terminator leaves the pattern to existing handling.
 
 ### Cluster member registration
 

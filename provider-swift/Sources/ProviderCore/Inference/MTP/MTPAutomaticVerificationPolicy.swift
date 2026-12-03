@@ -31,6 +31,81 @@ public enum MTPAutomaticVerificationPolicy {
         return (depth, nil)
     }
 
+    /// How many decoding requests one exact Muse Glimmer round may hold.
+    public struct MuseGlimmerSpeculativeRows: Sendable, Equatable {
+        /// The drafter's speculative batch and the engine's batch gate.
+        public let rows: Int
+        /// Fixed depth by planned decode rows, applied only under a fixed
+        /// depth; nil keeps one depth for every width.
+        public let depthByDecodeRows: [Int]?
+
+        /// One request per round (the default): more than one decoding row
+        /// drafts nothing.
+        public static let single = MuseGlimmerSpeculativeRows(rows: 1, depthByDecodeRows: nil)
+        /// Two requests per round (`2`): one row alone keeps the cap, two draft
+        /// `pairedRoundDraftTokens` each, so a paired round verifies the same
+        /// 8 target rows as one row at depth 7. Three or more decoding rows
+        /// exceed the gate and decode plainly.
+        public static let paired = MuseGlimmerSpeculativeRows(
+            rows: 2,
+            depthByDecodeRows: [
+                MuseGlimmerModelPolicy.maximumDraftTokens, MuseGlimmerModelPolicy.pairedRoundDraftTokens,
+            ])
+        /// Up to four requests per round (`wide`): one row keeps the cap, two
+        /// draft `pairedRoundDraftTokens`, three or four draft
+        /// `wideRoundDraftTokens` each (at most 12 target rows).
+        public static let wide = MuseGlimmerSpeculativeRows(
+            rows: 4,
+            depthByDecodeRows: [
+                MuseGlimmerModelPolicy.maximumDraftTokens, MuseGlimmerModelPolicy.pairedRoundDraftTokens,
+                MuseGlimmerModelPolicy.wideRoundDraftTokens, MuseGlimmerModelPolicy.wideRoundDraftTokens,
+            ])
+    }
+
+    /// Unset, empty or `1` is the default, `single`: one decoding request per
+    /// round. `2` opts in to paired rounds (two per round) and `wide` up to
+    /// four. The prefix puts the variable in the complete-checkpoint
+    /// fingerprint, and the batch is there as `mtp.maxSpeculativeBatch`.
+    public static let museGlimmerSpeculativeRowsEnvironmentKey = "DARKBLOOM_MTP_MUSE_GLIMMER_ROWS"
+
+    /// The row policy with nothing set, and for an unreadable value.
+    public static let museGlimmerDefaultSpeculativeRows = MuseGlimmerSpeculativeRows.single
+
+    /// The selected row policy and the value it could not read, if any. An
+    /// unreadable value keeps the default.
+    public static func museGlimmerSpeculativeRows(
+        environment: [String: String]
+    ) -> (rows: MuseGlimmerSpeculativeRows, unrecognized: String?) {
+        guard let raw = environment[museGlimmerSpeculativeRowsEnvironmentKey]?
+            .trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty
+        else { return (museGlimmerDefaultSpeculativeRows, nil) }
+        switch raw {
+        case "1": return (.single, nil)
+        case "2": return (.paired, nil)
+        case "wide": return (.wide, nil)
+        default: return (museGlimmerDefaultSpeculativeRows, raw)
+        }
+    }
+
+    /// Gives an enabled Muse Glimmer configuration its row policy: the batch
+    /// gate, and under a fixed depth the width table. The single-row policy
+    /// (`1`) leaves the configuration as it is, the drafter's one-row binding
+    /// being the gate. Every other model and a disabled configuration are
+    /// untouched. Returns the unreadable variable value, if any.
+    @discardableResult
+    static func applyMuseGlimmerSpeculativeRows(
+        to config: inout CBv2MTPConfig, modelID: String?, environment: [String: String]
+    ) -> String? {
+        guard MuseGlimmerModelPolicy.matchesModelID(modelID), config.enabled else { return nil }
+        let (policy, unrecognized) = museGlimmerSpeculativeRows(environment: environment)
+        guard policy != .single else { return unrecognized }
+        config.maxSpeculativeBatch = policy.rows
+        if let fixed = config.fixedDraftTokens, let table = policy.depthByDecodeRows {
+            config.fixedDraftTokensByDecodeRows = table.map { min($0, fixed) }
+        }
+        return unrecognized
+    }
+
     /// Qwen retains its request-stateful controller and drafter-owned cap.
     /// Exact Muse Glimmer drafts its cap every round by default, or adapts up
     /// to it when `DARKBLOOM_MTP_MUSE_GLIMMER_DEPTH=adaptive`, with or without

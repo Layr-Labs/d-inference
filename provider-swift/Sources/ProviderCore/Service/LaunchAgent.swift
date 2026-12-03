@@ -637,6 +637,9 @@ public enum LaunchAgent: Sendable {
     /// `DARKBLOOM_GLM_SHARED_GRANT_WAIT`: a GLM request that fits GLM alone waits
     /// for its share beside other loaded models by default; `0`, `false`, `no` or
     /// `off` refuses it at once, as 0.10.17 did.
+    /// `DARKBLOOM_MTP_MUSE_GLIMMER_ROWS`: exact Muse Glimmer rounds hold one
+    /// decoding request by default (`1`); the `2` and `wide` opt-ins must reach
+    /// the job.
     /// `DARKBLOOM_DECODE_RATE_IDLE_MAX_AGE_SECONDS`: an idle slot stops publishing
     /// a decode rate older than this (1,800 s by default); `0`, `false`, `no` or
     /// `off` publishes the last rate however old, as 0.10.17 did.
@@ -734,6 +737,7 @@ public enum LaunchAgent: Sendable {
         MTPAutomaticVerificationPolicy.gemmaTwoDraftsEnvironmentKey,
         MTPAutomaticVerificationPolicy.gemmaM5UltraLoneRowEnvironmentKey,
         MTPAutomaticVerificationPolicy.gemmaMaxDraftPromptTokensEnvironmentKey,
+        MTPAutomaticVerificationPolicy.museGlimmerSpeculativeRowsEnvironmentKey,
         EngineV2KVQuantizationPolicy.gemmaNativeRowsBeforeAssistantEnvironmentKey,
         "DARKBLOOM_QWEN35_DECODE_COMMAND_BUFFERS",
         // SDK-read (`CBv2MTPConfig.envPenaltySpeculation`, once per process): rows

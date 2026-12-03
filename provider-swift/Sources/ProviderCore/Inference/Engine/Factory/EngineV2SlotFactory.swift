@@ -321,6 +321,15 @@ enum EngineV2SlotFactory {
             maxDraftPromptTokens: MTPAutomaticVerificationPolicy.maxDraftPromptTokens(
                 modelID: modelId,
                 hasBenchmarkVerificationOverride: assemblyOverrides.gemmaMTPVerification != nil))
+        // Exact Muse Glimmer rounds hold one decoding request by default;
+        // `DARKBLOOM_MTP_MUSE_GLIMMER_ROWS=2` (or `wide`) opts in to paired
+        // (or up to four) rows per round.
+        if let unrecognized = MTPAutomaticVerificationPolicy.applyMuseGlimmerSpeculativeRows(
+            to: &mtpConfig, modelID: modelId, environment: environment) {
+            logWarning(
+                "engine_v2: unrecognized \(MTPAutomaticVerificationPolicy.museGlimmerSpeculativeRowsEnvironmentKey) "
+                    + "value \"\(unrecognized)\" for \(modelId) — using \"1\"")
+        }
         if assistantHandle != nil, let limit = mtpConfig.maxDraftPromptTokens {
             logInfo("engine_v2: \(modelId) MTP drafts only for prompts of at most \(limit) tokens")
         }

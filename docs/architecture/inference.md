@@ -7223,17 +7223,23 @@ that cannot (`MuseGlimmerRowExactError`), or that reports another profile, fails
 the load rather than serve MLX's kernels.
 
 MTP intent is automatic for the identity (`MTPMode.isAutomaticExternalTarget`)
-and acceptance is exact (`MTPAcceptancePolicy.builtInIsExact`).
+and acceptance is exact (`MTPAcceptancePolicy.resolve`, universal exact default).
 `SpecDecArtifactFunnel` admits the two identities only, and the store's verified
 artifact (`SpecDecLimits` unchanged) binds through `MuseGlimmerDrafterBinding`:
 the SDK's `MuseGlimmerDFlashDraftModel.load` checks it against the pinned
 quantized DFlash drafter (`.museGlimmer30BQuantized`), a second check
 independent of the store's digests, so other bytes fail closed (`loadFailed`)
 even when a catalog publishes them. The drafter's settings
-(`MuseGlimmerDFlashDrafter.Settings.verifying`, one speculative row) require
+(`MuseGlimmerDFlashDrafter.Settings.verifying`) require
 rectangular-exact verification on the exact tower: one target window scores each
 round, its columns attended as rows of one paged decode dispatch per layer, and
-accepted rows commit one by one. The drafter also requires exact acceptance: under
+accepted rows commit one by one. One decoding request drafts seven tokens a round
+by default (`DARKBLOOM_MTP_MUSE_GLIMMER_ROWS` unset or `1`); `ROWS=2` opts in to
+paired rounds (two rows drafting three each, `MuseGlimmerModelPolicy.pairedRoundDraftTokens`,
+the same 8 verify rows; three or more decode without drafting) and `ROWS=wide`
+up to four (`[7, 3, 2, 2]`, `wideRoundDraftTokens`, at most 12 verify rows;
+`MTPAutomaticVerificationPolicy.applyMuseGlimmerSpeculativeRows`). Every setting
+is byte-exact against drafter off (exact acceptance). The drafter also requires exact acceptance: under
 an operator `typical` setting its requests run target only. Depth is fixed at seven
 (`MuseGlimmerModelPolicy.maximumDraftTokens`); `DARKBLOOM_MTP_MUSE_GLIMMER_DEPTH=adaptive`
 selects the adaptive controller bounded by seven

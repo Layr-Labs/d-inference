@@ -265,7 +265,7 @@ struct NativeToolStreamRouter {
                 recordCut(leftOpen: false)
             default:
                 events += try routeToolSegment(segment, prepared: prepared, truncated: truncated && gemma == nil,
-                    cutAtLimit: cutAtLimit)
+                    cutAtLimit: cutAtLimit && gemma == nil)
             }
         }
         return events

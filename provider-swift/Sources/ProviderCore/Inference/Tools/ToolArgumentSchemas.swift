@@ -139,11 +139,30 @@ enum ToolArgumentSchemas {
 /// `ToolArgumentSchemas.typingFiniteValues`) then looks like a string schema
 /// to the reader, which keeps the model's `null` as the text "null": a call
 /// that breaks the caller's schema. With the switch on, `parserSpecs` writes
-/// null as `NSNull`, which the reader reads as null. Off unless `1`, `on`,
-/// `true` or `yes` (trimmed, any letter case). Read once per process.
+/// null as `NSNull`, which the reader reads as null. Set, `1`, `on`, `true` or
+/// `yes` (trimmed, any letter case) turns it on for every model and any other
+/// value turns it off for every model. Unset (or blank), it is on only for
+/// Qwen 3.6 (`defaultOnModelIDs`), the model an A/B measured it on, and off
+/// for every other model. Read once per process.
 enum ToolArgumentNulls {
     static let environmentKey = "DARKBLOOM_TOOL_ARGUMENT_NULLS"
-    static let enabled = InklingAutoCallRetry.isEnabled(ProcessInfo.processInfo.environment[environmentKey])
+    /// The models whose call parser keeps null as null while the switch is unset.
+    static let defaultOnModelIDs: Set<String> = ["qwen3.6-35b-a3b", "qwen3.6-35b-a3b-vl-mtp-mxfp8"]
+    /// The switch's set value; `nil` when it is unset or blank.
+    static let configured = setting(ProcessInfo.processInfo.environment[environmentKey])
+    /// The switch where the model is not known: its set value, else off.
+    static let enabled = configured ?? false
+
+    static func setting(_ raw: String?) -> Bool? {
+        guard let raw, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return InklingAutoCallRetry.isEnabled(raw)
+    }
+
+    /// The switch for a request to `model`: its set value for every model;
+    /// unset, on only for `defaultOnModelIDs`.
+    static func isOn(forModel model: String?, configured: Bool? = ToolArgumentNulls.configured) -> Bool {
+        configured ?? model.map { defaultOnModelIDs.contains($0.lowercased()) } ?? false
+    }
 }
 
 extension ToolArgumentSchemas {

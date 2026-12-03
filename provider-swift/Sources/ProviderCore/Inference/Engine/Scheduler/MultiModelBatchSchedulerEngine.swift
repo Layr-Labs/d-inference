@@ -2194,6 +2194,8 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                 var failedTerminal: MultiModelBatchSchedulerEngineError?
                 var router = NativeToolStreamRouter(handler: toolHandler,
                     requiresToolCall: prepared.requiresToolCall, nativePrefix: nativeReasoningPrefix,
+                    // The set `ToolArgumentNulls` value only: Qwen 3.6's unset default is the
+                    // handler's (`makeHandler`); a Qwen frame's parse-or-not check here agrees either way.
                     tools: ToolArgumentSchemas.parserSpecs(prepared.tools),
                     preserveInnerReasoningSpans: preserveInnerReasoningSpans,
                     promotesTrailingReasoningCalls: promotesTrailingReasoningCalls,

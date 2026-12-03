@@ -175,6 +175,23 @@ struct PrefixCacheCheckpointIdentityTests {
         #expect(identity(process: ["HOME": "/different/home"]) == identity())
     }
 
+    @Test("Media-preparation stream switches keep every checkpoint namespace", arguments: [
+        EngineV2VisionPrefill.gemmaMediaPrepStreamEnvironmentKey,
+        EngineV2VisionPrefill.mediaPrepStreamEnvironmentKey,
+    ])
+    func mediaPrepStreamSwitchesAreNotNumerics(key: String) throws {
+        // Which GPU stream prepares media changes no numerics, so neither
+        // switch may cold-start a model's checkpoints.
+        #expect(!key.hasPrefix("DARKBLOOM_GEMMA4_"))
+        let base = try #require(identity())
+        for value in ["1", "0"] {
+            #expect(identity(environment: [key: value]) == base)
+            #expect(identity(process: [key: value]) == base)
+        }
+        let gemmaPrefixed = try #require(identity(process: ["DARKBLOOM_GEMMA4_MEDIA_PREP_STREAM": "1"]))
+        #expect(gemmaPrefixed.numericsFingerprint != base.numericsFingerprint)
+    }
+
     @Test("Native layout and prefill geometry bind independent fingerprint fields")
     func nativeContract() throws {
         let fields = ["layout": CBv2CompleteCheckpointManifest.diffusionBlockLayout, "prefillChunkSize": "512"]

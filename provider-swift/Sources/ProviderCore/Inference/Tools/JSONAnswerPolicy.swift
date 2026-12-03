@@ -42,8 +42,83 @@ enum JSONAnswerPolicy {
         return !["0", "off", "false", "no"].contains(value)
     }
 
+    /// `DARKBLOOM_QWEN_JSON_WHITESPACE_CAP`: constrained Qwen answers cap JSON
+    /// whitespace outside strings at 64 bytes and end a closed value with its
+    /// terminator only, as Gemma's do, so a model reaching for a refused
+    /// spelling (a code fence) cannot fill its budget with blank lines and end
+    /// as a cut `length` answer. On by default; `0`, `off`, `false` or `no`
+    /// restores unbounded whitespace. Read once per process.
+    static let qwenWhitespaceCapEnvironmentKey = "DARKBLOOM_QWEN_JSON_WHITESPACE_CAP"
+    static let qwenWhitespaceCap = qwenWhitespaceCap(
+        environmentValue: ProcessInfo.processInfo.environment[qwenWhitespaceCapEnvironmentKey])
+
+    static func qwenWhitespaceCap(environmentValue: String?) -> Bool {
+        let value = environmentValue?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        return !["0", "off", "false", "no"].contains(value)
+    }
+
+    /// `DARKBLOOM_QWEN_JSON_TOOL_FREE_CHOICES`: a Qwen JSON answer whose
+    /// request renders no tool is constrained although it names a
+    /// `tool_choice`: `auto` or `none` with no tools declared, or `none`,
+    /// whose tools are removed before rendering (`ToolChoicePromptPolicy`).
+    /// On by default; `0`, `off`, `false` or `no` keeps those requests
+    /// prompt-only, as before. Read once per process.
+    static let qwenToolFreeChoicesEnvironmentKey = "DARKBLOOM_QWEN_JSON_TOOL_FREE_CHOICES"
+    static let qwenToolFreeChoices = qwenToolFreeChoices(
+        environmentValue: ProcessInfo.processInfo.environment[qwenToolFreeChoicesEnvironmentKey])
+
+    /// The same off words as `qwenWhitespaceCap(environmentValue:)`.
+    static func qwenToolFreeChoices(environmentValue: String?) -> Bool {
+        qwenWhitespaceCap(environmentValue: environmentValue)
+    }
+
+    /// `DARKBLOOM_QWEN_JSON_ANSWER_RESERVE`: a constrained Qwen JSON answer
+    /// whose prompt opens a thought keeps half its output, 64 to 256 tokens,
+    /// for the answer, as GPT-OSS's JSON answers do: once only that much is
+    /// left, the thought must end (`JSONAnswerConstraint.answerReserve`), so a
+    /// long thought can no longer leave an empty `length` answer. The share is
+    /// at least 64 tokens, so below a `max_tokens` of 128 it is more than
+    /// half, and at 65 or less (64 plus the close marker) the thought closes
+    /// at its first token. On by default; `0`, `off`, `false` or `no` lets the
+    /// thought run to the budget, as before. Read once per process.
+    static let qwenAnswerReserveEnvironmentKey = "DARKBLOOM_QWEN_JSON_ANSWER_RESERVE"
+    static let qwenAnswerReserve = qwenAnswerReserve(
+        environmentValue: ProcessInfo.processInfo.environment[qwenAnswerReserveEnvironmentKey])
+
+    /// The same off words as `qwenWhitespaceCap(environmentValue:)`.
+    static func qwenAnswerReserve(environmentValue: String?) -> Bool {
+        qwenWhitespaceCap(environmentValue: environmentValue)
+    }
+
+    /// The request renders no tool: none declared and no `tool_choice`, or,
+    /// with `toolFreeChoices`, a choice that leaves the prompt tool-free.
+    static func rendersNoTools(_ request: OpenAIChatCompletionRequest, toolFreeChoices: Bool) -> Bool {
+        let declaresNone = request.tools?.isEmpty ?? true
+        switch request.toolChoice {
+        case nil: return declaresNone
+        case .mode(.auto)?: return toolFreeChoices && declaresNone
+        case .mode(.none)?: return toolFreeChoices
+        default: return false
+        }
+    }
+
     private static let logger = ProviderLogger(
         subsystem: BuildEnvironment.current.serviceLogSubsystem, category: "json-answer")
+
+    /// `DARKBLOOM_BONSAI9B_JSON_ANSWERS`: the Bonsai 2 9B's JSON answers are
+    /// grammar-constrained under Bonsai's contract (`bonsai2`, Qwen 3.5's
+    /// tokenizer and ids). Its JSON rows then decode without drafting, and a
+    /// decode step that holds one does not speculate. On by default; `0`,
+    /// `off`, `false` or `no` keeps them prompt-only, as before. Read once
+    /// per process.
+    static let bonsai9BEnvironmentKey = "DARKBLOOM_BONSAI9B_JSON_ANSWERS"
+    static let bonsai9BEnabled = bonsai9BEnabled(
+        environmentValue: ProcessInfo.processInfo.environment[bonsai9BEnvironmentKey])
+
+    /// The same off words as `qwenWhitespaceCap(environmentValue:)`.
+    static func bonsai9BEnabled(environmentValue: String?) -> Bool {
+        qwenWhitespaceCap(environmentValue: environmentValue)
+    }
 
     /// The answer contract of an admitted model, or nil. The Qwen types are
     /// admitted by `model_type` alone; `prism_hadamard_qwen35` and
@@ -52,20 +127,23 @@ enum JSONAnswerPolicy {
     /// constraint before reserving (`constrainedDecodingUnsupported`), so their
     /// pairs keep today's prompt-only service instead of gaining that refusal.
     /// A Qwen pair's refusal predates them and is failed over upstream. The
-    /// Bonsai 2 9B is not admitted: it drafts, and its JSON rows (thinking off
-    /// by default) would stop its whole decode cohort from speculating.
+    /// Bonsai 2 9B is admitted with `bonsai9B` (`DARKBLOOM_BONSAI9B_JSON_ANSWERS`):
+    /// it drafts, so a decode step holding one of its JSON rows (thinking off by
+    /// default) does not speculate; prompt-only answers missed their format
+    /// far more often than that costs.
     /// GLM-5.3-Flash is admitted only where its engine accepts token
     /// constraints (`EngineV2.acceptsTokenConstraints`: the native page-bank
     /// profiles, never a cluster pair), with `glm` on.
     static func profile(modelID: String?, modelType: String?, families: Families = .current,
                         servesDistributedPair: Bool = false, acceptsTokenConstraints: Bool = false,
-                        glm: Bool = glmEnabled) -> JSONAnswerProfile?
+                        glm: Bool = glmEnabled, bonsai9B: Bool = bonsai9BEnabled) -> JSONAnswerProfile?
     {
         switch modelType {
         case "qwen3_5", "qwen3_5_moe":
             return .qwen35
         case "prism_hadamard_qwen35" where families == .all && !servesDistributedPair:
-            return EngineV2SupportedModels.isBonsai2ListingModelID(modelID) ? .bonsai2 : nil
+            if EngineV2SupportedModels.isBonsai2ListingModelID(modelID) { return .bonsai2 }
+            return bonsai9B && Bonsai9BModelPolicy.matchesModelID(modelID) ? .bonsai2 : nil
         case "nemotron_h" where families == .all && !servesDistributedPair:
             return EngineV2SupportedModels.isNemotron35ListingModelID(modelID) ? .nemotron35 : nil
         case "glm5_next" where glm && acceptsTokenConstraints:
@@ -75,8 +153,10 @@ enum JSONAnswerPolicy {
         }
     }
 
-    /// The constraint for an eligible request, or nil. Requests with media,
-    /// tools or a `tool_choice` are out of scope, and so is a prompt that
+    /// The constraint for an eligible request, or nil. Requests with a rendered
+    /// tool are out of scope, as is any `tool_choice` beyond Qwen's tool-free
+    /// ones (`rendersNoTools`), and so are requests with media unless
+    /// `allowsMedia` (the media path, `MediaJSONAnswers`), and a prompt that
     /// opens a thought on a family admitted for its answers alone (Lightning's
     /// default). On Qwen a schema outside the subset is widened first
     /// (`QwenJSONSchemaRewrite`). An unsupported schema, an unrecognized prompt
@@ -94,14 +174,20 @@ enum JSONAnswerPolicy {
         acceptsTokenConstraints: Bool = false,
         families: Families = .current,
         glm: Bool = glmEnabled,
-        widensSchemas: Bool = QwenJSONSchemaRewrite.enabled
+        widensSchemas: Bool = QwenJSONSchemaRewrite.enabled,
+        allowsMedia: Bool = false,
+        capsQwenWhitespace: Bool = qwenWhitespaceCap,
+        admitsQwenToolFreeChoices: Bool = qwenToolFreeChoices,
+        reservesQwenAnswer: Bool = qwenAnswerReserve,
+        bonsai9B: Bool = bonsai9BEnabled
     ) -> JSONAnswerConstraint? {
         guard let profile = profile(modelID: modelID, modelType: modelType, families: families,
                                     servesDistributedPair: servesDistributedPair,
-                                    acceptsTokenConstraints: acceptsTokenConstraints, glm: glm),
+                                    acceptsTokenConstraints: acceptsTokenConstraints, glm: glm,
+                                    bonsai9B: bonsai9B),
               let format = request.responseFormat, format.requiresJSONOutput,
-              request.tools?.isEmpty ?? true, request.toolChoice == nil,
-              request.reasoningParser == .qwen3, !MediaIngest.hasMedia(request) else { return nil }
+              rendersNoTools(request, toolFreeChoices: admitsQwenToolFreeChoices && profile.family == "Qwen"),
+              request.reasoningParser == .qwen3, allowsMedia || !MediaIngest.hasMedia(request) else { return nil }
         let phase = promptTokens.flatMap { tokens in
             tokens.isEmpty ? nil : profile.initialPhase(promptTail: tokenizer.inner.decode(
                 tokenIds: Array(tokens.suffix(ReasoningPromptProbe.tailTokenCount)), skipSpecialTokens: false))
@@ -123,7 +209,9 @@ enum JSONAnswerPolicy {
         let maxTokens = request.maxTokens ?? defaultMaxTokens
         let built: JSONAnswerConstraint? = profile.family == "Qwen"
             ? try? QwenJSONAnswerConstraint(format: answer, profile: profile, vocabulary: vocabulary,
-                                            initialPhase: phase, maxTokens: maxTokens) as JSONAnswerConstraint
+                                            initialPhase: phase, maxTokens: maxTokens,
+                                            capsWhitespace: capsQwenWhitespace,
+                                            reservesAnswer: reservesQwenAnswer) as JSONAnswerConstraint
             : try? JSONAnswerConstraint(format: answer, profile: profile, vocabulary: vocabulary,
                                         initialPhase: phase, maxTokens: maxTokens)
         guard let constraint = built else {

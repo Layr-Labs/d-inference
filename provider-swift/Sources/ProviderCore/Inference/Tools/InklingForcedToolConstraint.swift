@@ -6,7 +6,9 @@
 // then it may only open a call message of a declared function, write one JSON
 // body `{"name": NAME, "args": {...}}` of that function's compiled schema and
 // close the message. Its channel lexer and the shared validator check every
-// call again before it is exposed (`Inkling2OutputChannels`).
+// call again before it is exposed (`Inkling2OutputChannels`). A thinking-off
+// request's prompt may end with an empty, closed thought
+// (`Inkling2AnswerPrefill`): the thought is then over and the call comes first.
 
 import Foundation
 import MLXLMCommon
@@ -91,6 +93,10 @@ final class InklingForcedToolConstraint: CBv2TokenConstraint, @unchecked Sendabl
     static let thoughtCap = 16_384
     /// Calls one response may make when parallel calls are allowed.
     static let maximumCalls = 16
+    /// The empty, closed thought a thinking-off forced call's prompt ends
+    /// with (`Inkling2AnswerPrefill.emptyThoughtMarkers`). The template never
+    /// renders an empty thought, so only that prefill ends a prompt this way.
+    static let emptyThoughtSuffix = Inkling2AnswerPrefill.emptyThoughtMarkers.joined()
     static let maximumStates = 2 * JSONAnswerConstraint.maximumStates
     private static let maximumTokenSets = 4
 
@@ -134,9 +140,12 @@ final class InklingForcedToolConstraint: CBv2TokenConstraint, @unchecked Sendabl
 
     /// `opensInMessage`: the rendered prompt already ends with
     /// `<|message_model|>`, so output starts at the message's header.
+    /// `thoughtOver`: the prompt ends with a closed thought
+    /// (`Inkling2AnswerPrefill.Kind.forcedCall`), so no thought may open and
+    /// the first message is a call.
     init(mode: ToolConstraintMode, tools: [CompiledToolSchema], allowsParallel: Bool,
          tokenizer: any MLXLMCommon.Tokenizer, vocabulary: JSONAnswerVocabulary, maxTokens: Int,
-         opensInMessage: Bool = false) throws {
+         opensInMessage: Bool = false, thoughtOver: Bool = false) throws {
         guard maxTokens > 0 else {
             throw ToolConstraintSchemaError.invalid("Inkling forced tool calls require a positive output budget")
         }
@@ -192,14 +201,17 @@ final class InklingForcedToolConstraint: CBv2TokenConstraint, @unchecked Sendabl
         let longestHeader = framing.callHeaders.map(\.count).max() ?? 0
         callReserve = 1 + longestHeader + Self.argumentsAllowance + 1 + 1
         thoughtReserve = 1 + callReserve
-        let initial: Phase = opensInMessage ? .header(calls: 0, thought: false) : .boundary(calls: 0, thought: false)
+        let initial: Phase = opensInMessage
+            ? .header(calls: 0, thought: thoughtOver) : .boundary(calls: 0, thought: thoughtOver)
         phases = [initial]
         phaseIndex = [initial: 0]
     }
 
     /// The constraint for a prepared forced request whose rendered prompt ends
     /// between messages (`<|end_message|>`) or at an open model message
-    /// (`<|message_model|>`). Refusals are typed 400s.
+    /// (`<|message_model|>`). A prompt that ends with an empty, closed thought
+    /// (`emptyThoughtSuffix`) starts with the thought over. Refusals are typed
+    /// 400s.
     static func make(prepared: ToolChoicePromptPolicy.Prepared, tokenizer: TokenizerHandle, maxTokens: Int,
                      stopTokenIDs: Set<Int>, promptTokens: [Int]?) throws -> InklingForcedToolConstraint {
         let tail = promptTokens.map { tokenizer.inner.decode(tokenIds: Array($0.suffix(8)), skipSpecialTokens: false) }
@@ -221,7 +233,8 @@ final class InklingForcedToolConstraint: CBv2TokenConstraint, @unchecked Sendabl
                 stopTokenIDs: stopTokenIDs.union(profile.answerEOS.map(\.id)))
             return try InklingForcedToolConstraint(mode: prepared.mode, tools: tools,
                 allowsParallel: prepared.allowsParallelCalls, tokenizer: tokenizer.inner, vocabulary: vocabulary,
-                maxTokens: maxTokens, opensInMessage: tail.hasSuffix(InklingCallFraming.messageModelText))
+                maxTokens: maxTokens, opensInMessage: tail.hasSuffix(InklingCallFraming.messageModelText),
+                thoughtOver: tail.hasSuffix(Self.emptyThoughtSuffix))
         } catch let error as ToolConstraintSchemaError {
             throw MultiModelBatchSchedulerEngineError.invalidToolPayload(
                 error.localizedDescription, refusal: .unsupportedForcedToolChoice)

@@ -91,12 +91,8 @@ public enum MediaIngest {
                 return "failed to percent-decode data: URI payload"
             case .imageDecodeFailed:
                 return "failed to decode image data into a CIImage"
-            case .invalidURL(let uri):
-                // Actionable for clients porting from OpenAI/OpenRouter: our wire
-                // format is identical, but media must be an inline base64 data:
-                // URI — remote/file URLs are rejected for E2E + SSRF safety.
-                let shown = uri.count > 200 ? String(uri.prefix(200)) + "…" : uri
-                return "media must be sent as an inline base64 data: URI (e.g. \"data:image/jpeg;base64,…\") on this end-to-end-encrypted endpoint; remote http(s):// and file:// URLs are rejected. Got: \(shown)"
+            case .invalidURL:
+                return "media must be sent as an inline base64 data: URI (e.g. \"data:image/jpeg;base64,…\") on this end-to-end-encrypted endpoint; remote http(s):// and file:// URLs are rejected."
             case .mediaTooLarge(let detail):
                 return "inline media exceeds a decode limit (\(detail))"
             case .unsupportedMedia(let detail):

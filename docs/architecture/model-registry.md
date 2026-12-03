@@ -1,6 +1,6 @@
 # Provider Model Registry Boundary
 
-> Last updated: 2026-11-09
+> Last updated: 2026-12-02
 
 Providers discover model identity through external registry manifests, then
 download and verify model bytes locally. The database and catalog API are owned
@@ -151,6 +151,12 @@ entry or accept arbitrary shard-only families.
 The native loader accepts the [Flint package contract](../reference/model-registry-format.md#flint-local-package-exception)
 without rewriting the artifact or synthesizing an index. HF/R2 publication and
 catalog activation remain separate operations after end-to-end qualification.
+Source: `provider-swift/Sources/ProviderCoreFoundation/ModelScanner.swift`.
+
+## Root model metadata
+
+`ModelScanner.collectWeightFiles` lists the files that count toward a model's weights and integrity check: integrity files anywhere in the snapshot, and the model's own metadata files (`modelSpecificIntegrityFileNames`) only at the snapshot root. A metadata file is at the root when its directory's standardized path equals the snapshot's, so the form of the snapshot URL (a trailing slash, `.` or `..`) does not change which files count.
+
 Source: `provider-swift/Sources/ProviderCoreFoundation/ModelScanner.swift`.
 
 ## Related

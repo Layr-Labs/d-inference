@@ -573,3 +573,88 @@ struct ProviderAutoRestartConfigTests {
         #expect(!decoded.provider.autoRestart)
     }
 }
+
+/// How the provider went down sets the grace: a confirmed unclean exit (no live
+/// process, last run never recorded a clean stop) restarts within about two
+/// ticks; a hang, an intentional stop and a crash loop keep their old shapes.
+@Suite("Watchdog confirmed unclean exit")
+struct WatchdogConfirmedExitTests {
+    let now: Double = 1_000_000
+    /// One watchdog tick after the outage was first seen.
+    let oneTick = Double(WatchdogAgent.checkIntervalSeconds)
+
+    @Test("only a loaded job with no live process and a run still marked running is confirmed")
+    func evidenceTable() {
+        #expect(WatchdogPolicy.downEvidence(
+            providerLoaded: true, processRunning: false, lastRunMarkedRunning: true) == .confirmedUncleanExit)
+        // Hang: the process is alive (its heartbeat may be stale).
+        #expect(WatchdogPolicy.downEvidence(
+            providerLoaded: true, processRunning: true, lastRunMarkedRunning: true) == .unconfirmed)
+        // The last run recorded a clean stop (update relaunch, restart, SIGTERM).
+        #expect(WatchdogPolicy.downEvidence(
+            providerLoaded: true, processRunning: false, lastRunMarkedRunning: false) == .unconfirmed)
+        // Intentional stop: `darkbloom stop` unloads the job.
+        #expect(WatchdogPolicy.downEvidence(
+            providerLoaded: false, processRunning: false, lastRunMarkedRunning: true) == .unconfirmed)
+    }
+
+    @Test("a confirmed exit that starts a chain gets the short grace")
+    func shortGraceForFirstConfirmedExit() {
+        let neverRestarted = WatchdogState(downSince: now - oneTick)
+        #expect(WatchdogPolicy.graceSeconds(
+            for: .confirmedUncleanExit, current: neverRestarted, effectiveDownSince: now - oneTick)
+            == WatchdogPolicy.confirmedExitGraceSeconds)
+        // Up for hours after the last restart: a new chain, so still short.
+        let longAgo = WatchdogState(downSince: now - oneTick, lastRestartAt: now - 6 * 3600)
+        #expect(WatchdogPolicy.graceSeconds(
+            for: .confirmedUncleanExit, current: longAgo, effectiveDownSince: now - oneTick)
+            == WatchdogPolicy.confirmedExitGraceSeconds)
+    }
+
+    @Test("a confirmed exit soon after the last restart keeps the full window as backoff")
+    func crashLoopKeepsBackoff() {
+        let recent = WatchdogState(downSince: now - oneTick, lastRestartAt: now - 120, consecutiveCrashLoopRestarts: 1)
+        #expect(WatchdogPolicy.graceSeconds(
+            for: .confirmedUncleanExit, current: recent, effectiveDownSince: now - oneTick)
+            == WatchdogPolicy.defaultGraceSeconds)
+    }
+
+    @Test("unconfirmed outages keep the full window")
+    func unconfirmedKeepsFullWindow() {
+        #expect(WatchdogPolicy.graceSeconds(
+            for: .unconfirmed, current: WatchdogState(), effectiveDownSince: now - oneTick)
+            == WatchdogPolicy.defaultGraceSeconds)
+    }
+
+    @Test("the second tick after a confirmed unclean exit restarts; hang, stop and crash loop do not")
+    func secondTickOutcomes() {
+        func decide(_ evidence: WatchdogDownEvidence, state: WatchdogState, loaded: Bool = true) -> WatchdogDecision {
+            WatchdogPolicy.decide(
+                autoRestartEnabled: true, providerLoaded: loaded, providerRunning: false,
+                downSince: now - oneTick, now: now,
+                graceSeconds: WatchdogPolicy.graceSeconds(
+                    for: evidence, current: state, effectiveDownSince: now - oneTick))
+        }
+        let first = WatchdogState(downSince: now - oneTick)
+        #expect(decide(.confirmedUncleanExit, state: first) == .restart)
+        // A hung process: same timing as before this change.
+        #expect(decide(.unconfirmed, state: first)
+            == .waiting(remaining: WatchdogPolicy.defaultGraceSeconds - oneTick))
+        // An intentional stop is never restarted.
+        #expect(decide(.unconfirmed, state: first, loaded: false) == .notManaged)
+        // A crash loop waits out the full window.
+        let looping = WatchdogState(downSince: now - oneTick, lastRestartAt: now - 200, consecutiveCrashLoopRestarts: 2)
+        #expect(decide(.confirmedUncleanExit, state: looping)
+            == .waiting(remaining: WatchdogPolicy.defaultGraceSeconds - oneTick))
+    }
+
+    @Test("the first tick of any outage only arms the window")
+    func firstTickArms() {
+        let d = WatchdogPolicy.decide(
+            autoRestartEnabled: true, providerLoaded: true, providerRunning: false,
+            downSince: nil, now: now,
+            graceSeconds: WatchdogPolicy.graceSeconds(
+                for: .confirmedUncleanExit, current: WatchdogState(), effectiveDownSince: now))
+        #expect(d == .startGrace)
+    }
+}

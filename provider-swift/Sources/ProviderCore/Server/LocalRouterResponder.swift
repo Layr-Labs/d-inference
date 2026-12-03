@@ -91,14 +91,16 @@ public final class LocalRouter: Sendable {
             body = try await request.collectBody(upTo: limit)
         } catch is NIOTooManyBytesError {
             var response = Self.errorResponse(.contentTooLarge,
-                message: "request body exceeds the \(limit / (1024 * 1024)) MiB local endpoint limit")
+                message: "request body exceeds the \(limit / (1024 * 1024)) MiB local endpoint limit",
+                allowWildcardCORS: config.localKeyRequired)
             response.headers[LocalRouterPolicy.servedByHeader] = LocalRouterPolicy.thisMac
             return response
         }
         // Checked here as well as by this Mac's routes: a pass-on parses the body, recursing per JSON level on this
         // task's stack, and this Mac can answer before its own check runs (a pair's gate refuses a POST at once, 503).
         guard !JSONNestingLimit.refuses(body) else {
-            var response = Self.errorResponse(.badRequest, message: JSONNestingLimit.refusalMessage)
+            var response = Self.errorResponse(.badRequest, message: JSONNestingLimit.refusalMessage,
+                allowWildcardCORS: config.localKeyRequired)
             response.headers[LocalRouterPolicy.servedByHeader] = LocalRouterPolicy.thisMac
             return response
         }
@@ -224,7 +226,8 @@ public final class LocalRouter: Sendable {
         } catch {
             log("Darkbloom could not be reached: \(Self.plain(error))")
             var response = Self.errorResponse(.badGateway, message: "This Mac can't take this request, and Darkbloom "
-                + "could not be reached to pass it on: \(Self.plain(error)).", code: "darkbloom_unreachable")
+                + "could not be reached to pass it on: \(Self.plain(error)).", code: "darkbloom_unreachable",
+                allowWildcardCORS: config.localKeyRequired)
             response.headers[LocalRouterPolicy.routeUsedHeader] = hop.rawValue
             return .answer(response)
         }
@@ -344,7 +347,8 @@ public final class LocalRouter: Sendable {
                             hop: LocalRouterUpstreamRoute, key: String) -> Response {
         guard var bytes = body else {
             var response = Self.errorResponse(.badGateway, message: "Darkbloom answered \(upstream.status) with an "
-                + "error this Mac could not read.", code: "darkbloom_error_unreadable")
+                + "error this Mac could not read.", code: "darkbloom_error_unreadable",
+                allowWildcardCORS: config.localKeyRequired)
             response.headers[LocalRouterPolicy.routeUsedHeader] = hop.rawValue
             return response
         }
@@ -354,7 +358,8 @@ public final class LocalRouter: Sendable {
             let detail = Self.errorMessage(in: bytes).map { " (\($0))" } ?? ""
             var response = Self.errorResponse(.badGateway, message: "Darkbloom refused this Mac's saved account key"
                 + "\(detail). Save a new one with `\(BuildEnvironment.current.cliName) route key`.",
-                code: "account_key_refused")
+                code: "account_key_refused",
+                allowWildcardCORS: config.localKeyRequired)
             response.headers[LocalRouterPolicy.routeUsedHeader] = hop.rawValue
             return response
         }
@@ -374,14 +379,15 @@ public final class LocalRouter: Sendable {
         }
         headers[LocalRouterPolicy.servedByHeader] = LocalRouterPolicy.darkbloom
         headers[LocalRouterPolicy.routeUsedHeader] = hop.rawValue
-        headers[.accessControlAllowOrigin] = "*"
+        if config.localKeyRequired { headers[.accessControlAllowOrigin] = "*" }
         return headers
     }
 
     /// This Mac's refusal, said plainly, when its request was not passed on because only this Mac could take it.
     private func thisMacOnly(_ local: Response, model: String) -> Response {
         var response = Self.errorResponse(local.status, message: "This Mac can't take this request right now, and "
-            + "none of your other Macs serves \(model), so it was not passed on.", code: "this_mac_only")
+            + "none of your other Macs serves \(model), so it was not passed on.", code: "this_mac_only",
+            allowWildcardCORS: config.localKeyRequired)
         if let retryAfter = local.headers[.retryAfter] { response.headers[.retryAfter] = retryAfter }
         response.headers[LocalRouterPolicy.servedByHeader] = LocalRouterPolicy.thisMac
         return response
@@ -401,7 +407,8 @@ public final class LocalRouter: Sendable {
         let refusal = local.status == .notFound ? "This Mac doesn't serve \(model ?? "the requested model")"
             : "This Mac can't take this request right now"
         var response = Self.errorResponse(local.status, message: "\(refusal), and reaching \(Self.reach(route)) needs an "
-            + "account key: run `\(cli) route key`.", code: "account_key_needed")
+            + "account key: run `\(cli) route key`.", code: "account_key_needed",
+            allowWildcardCORS: config.localKeyRequired)
         if let retryAfter = local.headers[.retryAfter] { response.headers[.retryAfter] = retryAfter }
         response.headers[LocalRouterPolicy.servedByHeader] = LocalRouterPolicy.thisMac
         return response
@@ -436,7 +443,9 @@ public final class LocalRouter: Sendable {
         let merged = LocalRouterModelMerge.merge(local: list.data, upstream: upstream, localLimits: localLimits,
                                                  catalog: catalog)
         let encoded = try JSONEncoder().encode(LocalRouterModelList(data: merged))
-        return Response(status: .ok, headers: [.contentType: "application/json", .accessControlAllowOrigin: "*"],
+        var headers: HTTPFields = [.contentType: "application/json"]
+        if config.localKeyRequired { headers[.accessControlAllowOrigin] = "*" }
+        return Response(status: .ok, headers: headers,
                         body: .init(byteBuffer: ByteBuffer(data: encoded)))
     }
 
@@ -545,12 +554,15 @@ public final class LocalRouter: Sendable {
         return sink.buffer
     }
 
-    static func errorResponse(_ status: HTTPResponse.Status, message: String, code: String? = nil) -> Response {
+    static func errorResponse(_ status: HTTPResponse.Status, message: String, code: String? = nil,
+                              allowWildcardCORS: Bool = true) -> Response {
         var error: [String: Any] = ["message": message, "type": status.code >= 500 ? "server_error" : "invalid_request_error"]
         if let code { error["code"] = code }
         let data = (try? JSONSerialization.data(withJSONObject: ["error": error], options: [.sortedKeys]))
             ?? Data(#"{"error":{"message":"local router error","type":"server_error"}}"#.utf8)
-        return Response(status: status, headers: [.contentType: "application/json", .accessControlAllowOrigin: "*"],
+        var headers: HTTPFields = [.contentType: "application/json"]
+        if allowWildcardCORS { headers[.accessControlAllowOrigin] = "*" }
+        return Response(status: status, headers: headers,
                         body: .init(byteBuffer: ByteBuffer(data: data)))
     }
 

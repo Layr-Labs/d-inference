@@ -54,7 +54,7 @@ public final class SendHandle: @unchecked Sendable {
     /// terminal that overtook a chunk would make it drop the chunk's tail.
     public func send(_ message: OutboundMessage) {
         switch message {
-        case .inferenceComplete(_, _, _, _, _, let profile, _),
+        case .inferenceComplete(_, _, let profile, _, _),
             .inferenceError(_, _, let profile):
             if let profile {
                 let flushStart = SuspendingClock.now
@@ -71,6 +71,13 @@ public final class SendHandle: @unchecked Sendable {
             break
         }
         fn(message)
+    }
+
+    /// This handle, with `transform` applied to every message it sends on the
+    /// control path; chunks keep the direct path.
+    func mappingControlMessages(_ transform: @escaping @Sendable (OutboundMessage) -> OutboundMessage) -> SendHandle {
+        let fn = self.fn
+        return SendHandle({ fn(transform($0)) }, chunkSender: chunkSender)
     }
 
     /// Inference-chunk hot path. Encodes + writes the frame directly to the live
@@ -249,7 +256,7 @@ public actor ProviderLoop {
     internal let signer: (any AttestationSigner)?
     internal let attestationBuilder: AttestationBuilder?
     internal let stats: AtomicProviderStats
-    internal let usageHistory = ProviderUsageHistory()
+    internal var usageHistory = ProviderUsageHistory()
     internal let state: ProviderState
     internal let cancellationRegistry: InferenceCancellationRegistry
     internal let kvBudget: GlobalKVCacheBudget
@@ -348,6 +355,9 @@ public actor ProviderLoop {
     /// Maps request IDs to the model they're running on, so the idle
     /// monitor knows which model has in-flight work.
     internal var requestToModel: [String: String] = [:]
+
+    /// The latest unload decisions and their causes (`noteResidencyUnload`), oldest first, for the daemon state.
+    internal var recentUnloads: [DaemonState.UnloadRecord] = []
 
     /// Per-model count of in-flight requests from the LOCAL HTTP endpoint
     /// (unified mode), used to keep eviction and the idle monitor from pulling a
@@ -549,6 +559,14 @@ public actor ProviderLoop {
     /// terminal read of MLX's allocator (active and peak bytes), for the same
     /// reason.
     internal var terminalMemoryForTesting: (@Sendable () -> (active: Int64, peak: Int64))?
+    #if DEBUG
+    /// Test seam, false in production: every later coordinator request's usage
+    /// seal fails, as a failed seal would.
+    internal var usageSealFailsForTesting = false
+    /// Test seam, false in production: every later blind request's usage
+    /// signature fails, as a failed signer would.
+    internal var blindUsageSigningFailsForTesting = false
+    #endif
     /// Test seam, nil in production: awaited by a coordinator request's
     /// handler right after its cancellation token is registered, so a test
     /// can give way at that point and check the handler's exits.
@@ -600,6 +618,27 @@ public actor ProviderLoop {
     internal let localResponseTracker = LocalResponseTracker()
     internal var mtpStagingReservations = MTPStagingReservations()
     internal var mtpAdmissionDrains = MTPAdmissionDrains()
+    /// `[backend] regrow_idle_unload`: whether a regrow may unload an idle
+    /// survivor when the durable budget can't keep every floor. Default off.
+    internal var regrowIdleUnloadEnabled = false
+    /// The last regrow's shortfall (`RegrowPlan.shortfallBytes`), for tests.
+    internal var lastRegrowShortfallBytes: Int?
+    /// Idle survivors a regrow chose to unload: ceiling 0, their unload queued
+    /// outside the re-slice gate. Every admission path refuses them. Not
+    /// survivors of any later regrow; their weights still count in the fleet
+    /// budget until they leave `modelSlots`.
+    internal var regrowPendingUnload: Set<String> = []
+    #if DEBUG
+    /// Test seam: awaited at each `RegrowHoldPoint` (`setRegrowHoldForTesting`).
+    internal var regrowHoldForTesting: (@Sendable (RegrowHoldPoint) async -> Void)?
+    #endif
+    /// The queued regrow unloads; each one removes itself when it ends
+    /// (`awaitRegrowUnloadsForTesting` waits for them).
+    internal var regrowUnloadTasks: [UUID: Task<Void, Never>] = [:]
+    #if DEBUG
+    /// Test seam: while set, queued regrow unloads wait (`holdRegrowUnloadsForTesting`).
+    internal var regrowUnloadHeld = false
+    #endif
     internal var mtpUpgradeMonitorTask: Task<Void, Never>?
     internal var modelRevisionMonitorTask: Task<Void, Never>?
     internal var modelRevisionAttempt: (entry: CoordinatorMessage.DesiredModelEntry, task: Task<Void, Never>)?
@@ -940,6 +979,12 @@ public actor ProviderLoop {
     /// Cached security posture from startup verification.
     internal var securityPosture: SecurityPosture?
 
+    /// The coordinator request-signing keys blind requests are verified
+    /// against (`BlindRequestRegistration.pinnedKeys`).
+    internal var blindRequestPins = BlindRequestRegistration.pinnedKeys(for: .current)
+    /// Client nonces of blind requests already served (`checkBlindBody`).
+    internal var servedBlindClientNonces = CoordinatorServedRequests()
+
     #if DEBUG
     /// Stand-ins for the boot-settings reading (its command results and the kernel
     /// SIP value), set only by `setBootSettingsReadingForTesting`: startup then
@@ -1072,6 +1117,7 @@ public actor ProviderLoop {
         self.logger = ProviderLogger(subsystem: BuildEnvironment.current.serviceLogSubsystem, category: "loop",
             sink: logSinkForTesting)
         self.loopConfig = config
+        self.regrowIdleUnloadEnabled = config.config.backend.regrowIdleUnload
         self.ordinaryServingModelIDs = Set(config.models.map(\.id))
         let enabledModels = config.config.backend.enabledModels
         self.operatorModelFilter = enabledModels.isEmpty
@@ -1242,6 +1288,12 @@ public actor ProviderLoop {
             engineBundle.hasAssistant ? engineBundle : nil
         }
         var lastInferenceAt: ContinuousClock.Instant
+        /// When this slot's model was loaded. A load also sets
+        /// `lastInferenceAt`, so it defaults to that; a replacement of the
+        /// same load (an MTP upgrade, a wedge rebuild) keeps the original's.
+        /// The regrow's LRU breaks an exact tie by it (the most recently
+        /// loaded goes first).
+        let loadedAt: ContinuousClock.Instant
 
         init(
             engineBundle: ProviderEngineBundle,
@@ -1252,12 +1304,13 @@ public actor ProviderLoop {
             cacheEligibleWeightHash: String? = nil,
             isVLM: Bool,
             modelType: String?,
-            lastInferenceAt: ContinuousClock.Instant
+            lastInferenceAt: ContinuousClock.Instant,
+            loadedAt: ContinuousClock.Instant? = nil
         ) {
             self.init(engineBundle: engineBundle, modelContainer: .autoregressive(container),
                 tokenizer: tokenizer, sizing: sizing, modelArtifactSHA256: modelArtifactSHA256,
                 cacheEligibleWeightHash: cacheEligibleWeightHash,
-                isVLM: isVLM, modelType: modelType, lastInferenceAt: lastInferenceAt)
+                isVLM: isVLM, modelType: modelType, lastInferenceAt: lastInferenceAt, loadedAt: loadedAt)
         }
 
         init(
@@ -1269,7 +1322,8 @@ public actor ProviderLoop {
             cacheEligibleWeightHash: String? = nil,
             isVLM: Bool,
             modelType: String?,
-            lastInferenceAt: ContinuousClock.Instant
+            lastInferenceAt: ContinuousClock.Instant,
+            loadedAt: ContinuousClock.Instant? = nil
         ) {
             self.engineBundle = engineBundle
             self.modelContainer = modelContainer
@@ -1280,6 +1334,7 @@ public actor ProviderLoop {
             self.isVLM = isVLM
             self.modelType = modelType
             self.lastInferenceAt = lastInferenceAt
+            self.loadedAt = loadedAt ?? lastInferenceAt
         }
 
         /// Compatibility initializer for existing target-only test seams.

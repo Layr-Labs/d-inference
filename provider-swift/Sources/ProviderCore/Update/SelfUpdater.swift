@@ -523,17 +523,60 @@ public struct SelfUpdater: Sendable {
 
     /// Download the release bundle and verify its SHA-256 hash.
     public func downloadAndVerify(release: ReleaseInfo) async -> Result<URL, UpdateError> {
+        await downloadAndVerify(release: release, maximumBytes: UpdateArchiveLimit.maximumBytes)
+    }
+
+    /// `downloadAndVerify(release:)` with the archive size cap given (`UpdateArchiveLimit`; tests use a small one).
+    func downloadAndVerify(release: ReleaseInfo, maximumBytes: Int64) async -> Result<URL, UpdateError> {
         guard let downloadURL = URL(string: release.url) else {
             return .failure(.invalidURL(release.url))
         }
 
         do {
-            let (tempFileURL, response) = try await urlSession.download(from: downloadURL)
+            // An archive whose server declares a length above the size cap is
+            // refused before the download. A HEAD request that fails, times out,
+            // or declares no length, is not a refusal: the download below stops
+            // at the cap. Its short timeout keeps a server that holds the HEAD
+            // open from delaying the update by the session's default.
+            var headRequest = URLRequest(url: downloadURL)
+            headRequest.httpMethod = "HEAD"
+            headRequest.timeoutInterval = 10
+            if let head = try? await urlSession.data(for: headRequest),
+               let headResponse = head.1 as? HTTPURLResponse,
+               headResponse.statusCode == 200,
+               !UpdateArchiveLimit.allows(declaredLength: headResponse.expectedContentLength,
+                                          maximumBytes: maximumBytes) {
+                return .failure(.downloadFailed(
+                    "the release archive is larger than \(maximumBytes) bytes"
+                        + " (its server declares \(headResponse.expectedContentLength))"))
+            }
 
-            guard let httpResponse = response as? HTTPURLResponse,
+            // The download writes at most the cap: past it, it stops and its file is deleted.
+            let download: (file: URL?, response: URLResponse)
+            do {
+                download = try await UpdateArchiveLimit.download(downloadURL, session: urlSession,
+                                                                 maximumBytes: maximumBytes)
+            } catch is UpdateArchiveLimit.TooLarge {
+                return .failure(.downloadFailed(
+                    "the release archive is larger than \(maximumBytes) bytes; its download was stopped"))
+            }
+            let response = download.response
+            guard let tempFileURL = download.file,
+                  let httpResponse = response as? HTTPURLResponse,
                   httpResponse.statusCode == 200
             else {
                 return .failure(.downloadFailed("HTTP \((response as? HTTPURLResponse)?.statusCode ?? 0)"))
+            }
+
+            // An archive above the size cap, or one whose size can't be read,
+            // is never hashed or extracted.
+            guard UpdateArchiveLimit.allows(declaredLength: httpResponse.expectedContentLength,
+                                            maximumBytes: maximumBytes),
+                  UpdateArchiveLimit.fits(tempFileURL, maximumBytes: maximumBytes)
+            else {
+                try? FileManager.default.removeItem(at: tempFileURL)
+                return .failure(.downloadFailed(
+                    "the release archive is larger than \(maximumBytes) bytes, or its size can't be read"))
             }
 
             // Verify SHA-256

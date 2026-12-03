@@ -1,0 +1,172 @@
+// Copyright © 2026 Eigen Labs.
+
+import Foundation
+import Logging
+import MLXLMServer
+
+/// One more try on the same Mac, with the call framed in the sampler, for an
+/// Inkling 2 `auto` request whose call failed its checks before any of the
+/// response left.
+///
+/// Such a call (a frame that does not parse, an undeclared function, arguments
+/// its schema refuses) is refused as model noncompliance (422
+/// `tool_noncompliance`, `InklingAutoCallCheck`), and the coordinator sends the
+/// request to another Mac. With this switch on, this Mac serves it once more
+/// instead: the same rendered prompt (its prefix is cached), as `tool_choice`
+/// `required` over the request's declared tools, so the sampler frames the call
+/// (`InklingForcedToolConstraint`). The model already chose to call; now it can
+/// only write a declared function with arguments its schema takes.
+///
+/// The response is the retry's. Of the failed attempt only the withheld-thought
+/// heartbeat, an empty delta, can have left. The usage is the retry's alone:
+/// prompt, completion and cached tokens come from the retry's terminal, the
+/// failed attempt's engine row is released before the retry is submitted, and
+/// what it recorded on the request's usage signal is dropped
+/// (`EngineV2RequestUsageSignal.discardFailedAttemptOutput`). Its tokens are not
+/// billed, as when the coordinator retries on another Mac. A retry that cannot
+/// start (the declared schemas have no forced framing, the failed row still
+/// holds its slot after `rowReleaseBound`, the first-content deadline passed,
+/// a full Mac) ends the response with the first refusal, so the coordinator
+/// fails over as before; a retry that fails is refused as any request is, and
+/// is never retried.
+///
+/// Only for an Inkling 2 `auto` request with declared tools, forced calls
+/// framed (`InklingForcedToolCalls`), no `logprobs`, no media, no JSON
+/// `response_format`, on one Mac's engine (not a pair or a native-tracked
+/// engine) and without a loop-exit continuation. Never once an answer,
+/// reasoning or a call has left.
+///
+/// `DARKBLOOM_INKLING_AUTO_CALL_RETRY`: off unless `1`, `on`, `true` or `yes`
+/// (trimmed, any letter case). Read once per process.
+enum InklingAutoCallRetry {
+    static let environmentKey = "DARKBLOOM_INKLING_AUTO_CALL_RETRY"
+    static let enabled = isEnabled(ProcessInfo.processInfo.environment[environmentKey])
+    /// How long the retry waits for the failed attempt's row to release its slot.
+    static let rowReleaseBound: Duration = .seconds(5)
+
+    static let logger = Logger(label: "darkbloom.inkling.auto-call-retry")
+
+    static func isEnabled(_ value: String?) -> Bool {
+        guard let word = value?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else { return false }
+        return ["1", "on", "true", "yes"].contains(word)
+    }
+
+    /// Which attempt of a request the serving path prepares.
+    enum Attempt: Sendable {
+        /// The request as sent; the row it submits is recorded when it may be
+        /// retried.
+        case first(Row)
+        /// The one retry: `auto` served as a framed `required` call.
+        case retry
+    }
+
+    /// The attempt this task prepares; nil when the switch is off.
+    @TaskLocal static var current: Attempt?
+
+    /// A first attempt's engine row, recorded by the serving path once the row
+    /// is submitted and the request may be retried.
+    final class Row: @unchecked Sendable {
+        private let lock = NSLock()
+        private var submitted: (requestId: String, bridge: EngineV2Bridge)?
+
+        func admit(requestId: String, bridge: EngineV2Bridge) {
+            lock.withLock { submitted = (requestId, bridge) }
+        }
+
+        var admitted: (requestId: String, bridge: EngineV2Bridge)? {
+            lock.withLock { submitted }
+        }
+    }
+
+    /// The retry did not start; the first refusal stands.
+    struct NotRetried: Error {}
+
+    /// Whether a prepared first attempt may be retried this way.
+    static func admits(
+        prepared: ToolChoicePromptPolicy.Prepared, request: OpenAIChatCompletionRequest, modelType: String?,
+        logprobs: Bool, enabled: Bool = enabled, forcedCalls: Bool = InklingForcedToolCalls.enabled
+    ) -> Bool {
+        guard enabled, InklingForcedToolCalls.applies(modelType: modelType, enabled: forcedCalls), !logprobs,
+              !MediaIngest.hasMedia(request), prepared.responseFormat == nil,
+              request.responseFormat?.requiresJSONOutput != true else { return false }
+        return forced(prepared) != nil
+    }
+
+    /// `prepared`, an `auto` choice with declared tools, as `required` over
+    /// the same tools, with the same messages: the prompt renders as before
+    /// (Inkling 2's template has no tool-choice control), and the sampler frames
+    /// the call. Nil for any other choice, or when the declared schemas have no
+    /// forced framing.
+    static func forced(_ prepared: ToolChoicePromptPolicy.Prepared) -> ToolChoicePromptPolicy.Prepared? {
+        guard prepared.mode == .auto, let tools = prepared.tools, !tools.isEmpty,
+              let compiled = try? ToolConstraintSchemaCompiler.compile(tools: tools, mode: .required)
+        else { return nil }
+        var forced = ToolChoicePromptPolicy.Prepared(
+            messages: prepared.messages, tools: tools, mode: .required, compiledTools: compiled,
+            allowsParallelCalls: prepared.allowsParallelCalls, allowedToolNames: prepared.allowedToolNames)
+        forced.responseFormat = prepared.responseFormat
+        forced.glmResponseFormat = prepared.glmResponseFormat
+        forced.glm5PairPostValidation = prepared.glm5PairPostValidation
+        forced.declaredTools = prepared.declaredTools
+        forced.argumentTools = prepared.argumentTools
+        forced.cutAnswersEndAtLength = prepared.cutAnswersEndAtLength
+        forced.strictCallsAsGenerated = prepared.strictCallsAsGenerated
+        forced.clientStreams = prepared.clientStreams
+        forced.validatesAutoCallsBeforeStart = prepared.validatesAutoCallsBeforeStart
+        return forced
+    }
+
+    /// A refused call: the model's noncompliance, which the coordinator would
+    /// send to another Mac.
+    static func isRetryable(_ error: Error) -> Bool {
+        guard let failure = error as? MultiModelBatchSchedulerEngineError,
+              case .toolChoiceViolation = failure else { return false }
+        return true
+    }
+
+    /// `first`'s events and, once, when it fails as `retryable` having sent
+    /// nothing but the withheld-thought heartbeat, `retry`'s after them. A retry
+    /// that cannot start ends the stream with the first failure. Ending the
+    /// consumer cancels whichever attempt runs.
+    static func splice(
+        first: AsyncThrowingStream<MLXServerGenerationEvent, Error>,
+        retryable: @escaping @Sendable (Error) -> Bool,
+        retry: @escaping @Sendable () async throws -> AsyncThrowingStream<MLXServerGenerationEvent, Error>
+    ) -> AsyncThrowingStream<MLXServerGenerationEvent, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                var sentOutput = false
+                do {
+                    for try await event in first {
+                        if event != InklingWithheldReasoningHeartbeat.event { sentOutput = true }
+                        continuation.yield(event)
+                    }
+                    continuation.finish()
+                    return
+                } catch let failure {
+                    guard !sentOutput, !Task.isCancelled, retryable(failure) else {
+                        continuation.finish(throwing: failure)
+                        return
+                    }
+                    let second: AsyncThrowingStream<MLXServerGenerationEvent, Error>
+                    do {
+                        second = try await retry()
+                    } catch {
+                        InklingAutoCallRetry.logger.notice(
+                            "Inkling auto call retry did not start; the first refusal stands")
+                        continuation.finish(throwing: failure)
+                        return
+                    }
+                    InklingAutoCallRetry.logger.notice("Inkling auto call retried on this Mac with the call framed")
+                    do {
+                        for try await event in second { continuation.yield(event) }
+                        continuation.finish()
+                    } catch {
+                        continuation.finish(throwing: error)
+                    }
+                }
+            }
+            continuation.onTermination = { @Sendable _ in task.cancel() }
+        }
+    }
+}

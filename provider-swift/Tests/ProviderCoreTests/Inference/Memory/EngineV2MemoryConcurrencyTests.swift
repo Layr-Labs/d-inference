@@ -240,20 +240,195 @@ struct EngineV2MemoryConcurrencyTests {
         await bridge.shutdown()
     }
 
-    @Test("zero-overhead ordinary engines retain their existing width and token reporting")
+    @Test("zero-overhead ordinary engines keep their width at or above 1 GiB and advertise width 0 below it")
     func statelessOrdinaryBehaviorIsUnchanged() async {
         let (_, bridge) = fixture(grant: 8 * gib, configured: 8, fixedBytes: 0)
         for grant in [8 * gib, 2 * gib, gib - 1, 1, 0] {
             await bridge.updateKVBytesCapacity(grant)
+            let belowFloor = grant < gib
             #expect(await bridge.maximumRequestOverheadBytes() == 0)
             #expect(await bridge.effectiveServingConcurrency(allowExpansion: true) == 8)
             let slot = await bridge.backendSlotCapacity()
-            #expect(slot.maxConcurrency == 8)
-            #expect(slot.activeTokenBudgetMax == Int64(grant / rate))
-            #expect(await bridge.acquireServiceAllowance(requestID: "stateless"))
+            #expect(slot.maxConcurrency == (belowFloor ? 0 : 8))
+            #expect(slot.activeTokenBudgetMax == (belowFloor ? 0 : Int64(grant / rate)))
+            #expect(await bridge.acquireServiceAllowance(requestID: "stateless") == !belowFloor)
             await bridge.releaseServiceAllowance(requestID: "stateless")
         }
         await bridge.shutdown()
+    }
+
+    @Test("G: a zero-overhead request below 1 GiB is refused before any token, with the allowance marker")
+    func subFloorRequestIsRefusedBeforeAnyToken() async throws {
+        let (_, bridge) = fixture(grant: 8 * gib, configured: 8, fixedBytes: 0)
+        let request = ChatCompletionRequest(model: "ordinary-fixed-workspace", messages: [], max_tokens: 1)
+        await bridge.updateKVBytesCapacity(gib - 1)
+        #expect(await bridge.lastRequestedKVBytesCapacity == gib - 1, "G: the grant is set by a real resize")
+        let below = try #require(await Self.drain(bridge.submitTokenized(promptTokens: [1, 1], request: request,
+            requestId: "g-below", cacheEnabled: false), within: .seconds(10)), "G: the request ends within 10 s")
+        #expect(!below.contains(where: Self.isToken), "G: no token before the refusal")
+        #expect(Self.errors(below) == [EngineV2Bridge.serviceAllowanceExhausted],
+            "G: exactly the allowance's retryable marker")
+        #expect(await bridge.subFloorRefusalCountForTesting == 1, "G: the sub-floor refusal counter ticks")
+
+        await bridge.updateKVBytesCapacity(gib)
+        let control = try #require(await Self.drain(bridge.submitTokenized(promptTokens: [1, 1], request: request,
+            requestId: "g-control", cacheEnabled: false), within: .seconds(10)), "G control: the request ends within 10 s")
+        #expect(control.contains(where: Self.isToken), "G control: at exactly 1 GiB the request is served")
+        await bridge.shutdown()
+    }
+
+    @Test("R2' pin: a zero-overhead bridge resized to exactly 1 GiB keeps its width, grants, and serves")
+    func zeroOverheadExactlyAtTheFloorServes() async throws {
+        let (_, bridge) = fixture(grant: 8 * gib, configured: 8, fixedBytes: 0)
+        await bridge.updateKVBytesCapacity(gib)
+        #expect(await bridge.lastRequestedKVBytesCapacity == gib, "R2': the grant is set to exactly 1 GiB")
+        #expect(await bridge.grantBelowMinimumKV() == false, "R2': exactly 1 GiB is not below the floor")
+        #expect(await bridge.backendSlotCapacity().maxConcurrency == 8, "R2': width n at exactly 1 GiB")
+        let granted = await bridge.acquireServiceAllowance(requestID: "r2-at-floor")
+        await bridge.releaseServiceAllowance(requestID: "r2-at-floor")
+        #expect(granted, "R2': the allowance grants at exactly 1 GiB")
+        let request = ChatCompletionRequest(model: "ordinary-fixed-workspace", messages: [], max_tokens: 1)
+        let events = try #require(await Self.drain(bridge.submitTokenized(promptTokens: [1, 1], request: request,
+            requestId: "r2-first-token", cacheEnabled: false), within: .seconds(10)), "R2': the request ends within 10 s")
+        #expect(events.contains(where: Self.isToken), "R2': a first token arrives at exactly 1 GiB")
+        await bridge.shutdown()
+    }
+
+    @Test("pin: a bridge never resized is never refused, even when built below 1 GiB")
+    func unsetGrantNeverRefuses() async throws {
+        let (_, bridge) = fixture(grant: 512 << 20, configured: 8, fixedBytes: 0)
+        #expect(await bridge.lastRequestedKVBytesCapacity == nil, "unset: the grant was never set")
+        #expect(await bridge.grantBelowMinimumKV() == false, "unset: an unset grant never counts")
+        #expect(await bridge.backendSlotCapacity().maxConcurrency == 8, "unset: the advertised width is unchanged")
+        let request = ChatCompletionRequest(model: "ordinary-fixed-workspace", messages: [], max_tokens: 1)
+        let events = try #require(await Self.drain(bridge.submitTokenized(promptTokens: [1, 1], request: request,
+            requestId: "unset-grant", cacheEnabled: false), within: .seconds(10)), "unset: the request ends within 10 s")
+        #expect(events.contains(where: Self.isToken), "unset: the request is served")
+        #expect(await bridge.subFloorRefusalCountForTesting == 0, "unset: no sub-floor refusal")
+        await bridge.shutdown()
+    }
+
+    @Test("T-b (i) pin: a lone row shrunk below its live use, whose first re-prefill chunk fits, ends with the exhaustion marker after its tokens")
+    func shrunkRowEndsWithTheExhaustionMarker() async throws {
+        let model = PausableModel()
+        defer { model.resume() }
+        let (engine, bridge) = textFixture(model: model, grant: 8 * gib, configured: 1)
+        // 40 prompt tokens prefill in five 8-token chunks; the hold lands on the first decode step.
+        model.pauseAtDecode(rows: 1)
+        let request = ChatCompletionRequest(model: "ordinary-fixed-workspace", messages: [], max_tokens: 64)
+        let tally = StreamTally(await bridge.submitTokenized(promptTokens: Array(repeating: 1, count: 40),
+            request: request, requestId: "tb-exhaust", cacheEnabled: false))
+        try #require(await model.waitUntilPaused(within: .seconds(10)), "the row is held at its first decode step")
+        let admission = engine.admissionForTesting
+        // 20 tokens' bytes: the first 8-token re-prefill chunk fits the ledger, but the
+        // contiguous backend's estimate for the re-admitted row (its tokens + 256 slots) doesn't.
+        let ceiling = admission.allocatedBytes(forTokens: 20)
+        try #require(admission.allocatedBytes(forTokens: 8) <= ceiling, "the first re-prefill chunk fits the shrunk ledger")
+        try #require(admission.bytesReserved > ceiling, "the row's live use exceeds the shrunk ledger")
+        await bridge.updateKVBytesCapacity(ceiling)
+        #expect(await bridge.lastRequestedKVBytesCapacity == ceiling, "T-b (i): the grant is set by a real resize")
+        model.resume()
+        let events = try #require(await tally.finished(within: .seconds(30)), "T-b (i): the stream ends within 30 s")
+        let errors = Self.errors(events)
+        #expect(events.contains(where: Self.isToken), "T-b (i): tokens were streamed before the end")
+        #expect(errors.count == 1 && errors[0].hasPrefix("token_budget_exhausted: KV capacity exhausted after requeues"),
+            "T-b (i): exactly one retryable exhaustion marker")
+        #expect(engine.preemptionCount >= 1, "T-b (i): the row was preempted")
+        await bridge.shutdown()
+    }
+
+    @Test("N1-MIN pin: two rows on a survivor shrunk below their live use both complete, the younger after a preemption")
+    func shrunkRowsBothComplete() async throws {
+        let model = PausableModel()
+        defer { model.resume() }
+        let (engine, bridge) = textFixture(model: model, grant: 8 * gib, configured: 2)
+        // The hold lands on the first decode step over both rows: the older (600 prompt
+        // tokens, 32 to go) has just finished its prefill, the younger (40 prompt
+        // tokens, 200 to go) is still decoding.
+        model.pauseAtDecode(rows: 2)
+        let older = ChatCompletionRequest(model: "ordinary-fixed-workspace", messages: [], max_tokens: 32)
+        let younger = ChatCompletionRequest(model: "ordinary-fixed-workspace", messages: [], max_tokens: 200)
+        let first = StreamTally(await bridge.submitTokenized(promptTokens: Array(repeating: 1, count: 600),
+            request: older, requestId: "n1-older", cacheEnabled: false))
+        let second = StreamTally(await bridge.submitTokenized(promptTokens: Array(repeating: 1, count: 40),
+            request: younger, requestId: "n1-younger", cacheEnabled: false))
+        try #require(await model.waitUntilPaused(within: .seconds(20)), "both rows are held at a shared decode step")
+        let admission = engine.admissionForTesting
+        // The older row's whole sequence fits; the two rows' live use doesn't.
+        let ceiling = admission.allocatedBytes(forTokens: 600 + 32)
+        try #require(admission.bytesReserved > ceiling, "the two rows' live use exceeds the shrunk ledger")
+        await bridge.updateKVBytesCapacity(ceiling)
+        #expect(await bridge.lastRequestedKVBytesCapacity == ceiling, "N1-MIN: the grant is set by a real resize")
+        model.resume()
+        let olderEvents = try #require(await first.finished(within: .seconds(30)), "N1-MIN: the older row ends within 30 s")
+        let youngerEvents = try #require(await second.finished(within: .seconds(30)), "N1-MIN: the younger row ends within 30 s")
+        #expect(Self.errors(olderEvents).isEmpty && Self.finishReason(olderEvents) == "length",
+            "N1-MIN: the older row completes")
+        #expect(Self.errors(youngerEvents).isEmpty && Self.finishReason(youngerEvents) == "length",
+            "N1-MIN: the younger row completes after its preemption")
+        #expect(engine.preemptionCount >= 1, "N1-MIN: a row was preempted")
+        await bridge.shutdown()
+    }
+
+    /// A real ordinary zero-overhead engine (no watermark) whose detokenizer
+    /// emits text, so streamed tokens reach the client as chunks.
+    private func textFixture(model: PausableModel, grant: Int, configured: Int) -> (engine: EngineV2, bridge: EngineV2Bridge) {
+        let engine = EngineV2(
+            model: model, layerKinds: model.kinds,
+            backend: CBv2ContiguousKVBackend(config: .init(bytesCapacity: grant)),
+            cacheProvider: CBv2LayerCacheBank(layerKinds: model.kinds),
+            sampler: CBv2GreedySampler(),
+            detokenizerFactory: CBv2TextDetokenizerFactory(tokenizer: TextTokenizer()),
+            schedulerConfig: .init(
+                maxConcurrentRequests: configured, maxBatchedTokensPerStep: 8,
+                prefillChunkSize: 8, maxWaiting: 8, enablePrefixCache: false),
+            admissionConfig: .init(watermarkFraction: 0, elementBytes: 4, fixedBytesPerRequest: 0))
+        let bridge = EngineV2Bridge(
+            engine: engine, modelId: "ordinary-fixed-workspace",
+            tokenizer: TokenizerHandle(TextTokenizer()), eosTokenIds: [],
+            maxConcurrentRequests: configured, kvBytesPerToken: rate,
+            fixedRequestBytes: engine.resolvedFixedBytesPerRequest)
+        return (engine, bridge)
+    }
+
+    /// Every event of `stream`, or nil if it hasn't finished within `limit`.
+    private static func drain(_ stream: AsyncStream<GenerationEvent>, within limit: Duration) async -> [GenerationEvent]? {
+        await withTaskGroup(of: [GenerationEvent]?.self) { group in
+            group.addTask {
+                var events: [GenerationEvent] = []
+                for await event in stream { events.append(event) }
+                return events
+            }
+            group.addTask {
+                try? await Task.sleep(for: limit)
+                return nil
+            }
+            let first = await group.next() ?? nil
+            group.cancelAll()
+            return first
+        }
+    }
+
+    /// A token reached the client: a text chunk, or completion tokens in the final usage.
+    private static func isToken(_ event: GenerationEvent) -> Bool {
+        switch event {
+        case .chunk: return true
+        case .info(_, let completionTokens, _, _): return completionTokens > 0
+        default: return false
+        }
+    }
+
+    private static func errors(_ events: [GenerationEvent]) -> [String] {
+        events.compactMap { event -> String? in
+            if case .error(let message) = event { return message } else { return nil }
+        }
+    }
+
+    private static func finishReason(_ events: [GenerationEvent]) -> String? {
+        for event in events {
+            if case .info(_, _, _, let reason) = event { return reason }
+        }
+        return nil
     }
 
     private func errors(in stream: AsyncStream<GenerationEvent>) async -> [String] {
@@ -300,4 +475,84 @@ private final class MemoryConcurrencyFixedBackend: CBv2KVBackend {
     }
 
     func release(_ state: [CBv2SequenceKV?]) {}
+}
+
+/// The fixture model, with one forward held: `pauseAtDecode(rows:)` arms it,
+/// and the first decode-only step over exactly that many rows (tokens shaped
+/// [rows, 1]) blocks until `resume`. So the hold lands at a known point: every
+/// row has finished its prefill and sampled its first token.
+private final class PausableModel: CBv2SteppableModel {
+    private let model = DeadlineAdmissionFixtureModel()
+    var kinds: [CBv2LayerKind] { model.kinds }
+    private let lock = NSLock()
+    private let gate = DispatchSemaphore(value: 0)
+    private var armedRows: Int?
+    private var blocked = false
+
+    func pauseAtDecode(rows: Int) { lock.withLock { armedRows = rows } }
+    func resume() { gate.signal() }
+
+    func waitUntilPaused(within limit: Duration) async -> Bool {
+        let deadline = ContinuousClock.now + limit
+        while ContinuousClock.now < deadline {
+            if lock.withLock({ blocked }) { return true }
+            try? await Task.sleep(for: .milliseconds(2))
+        }
+        return lock.withLock { blocked }
+    }
+
+    func forward(tokens: MLXArray, caches: [CBv2AttendingLayerCache]) -> MLXArray {
+        let rows = tokens.dim(0), length = tokens.dim(1)
+        let hold = lock.withLock { () -> Bool in
+            guard let armed = armedRows, rows == armed, length == 1 else { return false }
+            armedRows = nil
+            blocked = true
+            return true
+        }
+        if hold {
+            _ = gate.wait(timeout: .now() + 30)
+            lock.withLock { blocked = false }
+        }
+        return model.forward(tokens: tokens, caches: caches)
+    }
+}
+
+/// Decodes every token to one character, so streamed tokens become chunks.
+private struct TextTokenizer: MLXLMCommon.Tokenizer {
+    func encode(text: String, addSpecialTokens: Bool) -> [Int] { [] }
+    func decode(tokenIds: [Int], skipSpecialTokens: Bool) -> String { String(repeating: "x", count: tokenIds.count) }
+    func convertTokenToId(_ token: String) -> Int? { nil }
+    func convertIdToToken(_ id: Int) -> String? { "x" }
+    var bosToken: String? { nil }
+    var eosToken: String? { nil }
+    var unknownToken: String? { nil }
+    func applyChatTemplate(
+        messages: [[String: any Sendable]],
+        tools: [[String: any Sendable]]?,
+        additionalContext: [String: any Sendable]?
+    ) throws -> [Int] { [] }
+}
+
+/// Collects a stream's events as they arrive.
+private final class StreamTally: @unchecked Sendable {
+    private let lock = NSLock()
+    private var events: [GenerationEvent] = []
+    private var done = false
+    private var task: Task<Void, Never>?
+
+    init(_ stream: AsyncStream<GenerationEvent>) {
+        task = Task { [self] in
+            for await event in stream { lock.withLock { events.append(event) } }
+            lock.withLock { done = true }
+        }
+    }
+
+    func finished(within limit: Duration) async -> [GenerationEvent]? {
+        let deadline = ContinuousClock.now + limit
+        while ContinuousClock.now < deadline {
+            if let all = lock.withLock({ done ? events : nil }) { return all }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        return lock.withLock { done ? events : nil }
+    }
 }

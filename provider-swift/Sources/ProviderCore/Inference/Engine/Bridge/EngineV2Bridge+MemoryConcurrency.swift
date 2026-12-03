@@ -54,9 +54,11 @@ extension EngineV2Bridge {
         guard usesMemoryLimitedConcurrency else { return minimumKV }
         guard maxConcurrentRequests > 0, let overhead = maximumRequestOverheadBytes(),
             let engine = ownedEngine as? EngineV2 else { return Int.max }
-        // Both reads occur without suspension under the bridge's resize owner.
-        // Occupied request bytes are not subtracted from the admission ceiling.
+        // The ledger's capacity and admissible ceiling come from ONE ledger
+        // read, so a step-published gauge can't pair a stale capacity with a
+        // live admissible. Occupied request bytes are not subtracted.
         let snapshot = engine.capacity()
+        let ceilings = engine.admissionCeilings
         let engineFloor: Int
         if tracksNativeShutdown {
             // The native execution profile retains its validated 5% policy.
@@ -66,8 +68,8 @@ extension EngineV2Bridge {
             guard let admissionWatermarkFraction else { return Int.max }
             engineFloor = Self.minimumOrdinaryGrantBytes(
                 fixedRequestBytes: overhead,
-                capacityBytes: snapshot.kvBytesCapacity,
-                admissibleCapacityBytes: engine.admissibleKVBytesCapacity,
+                capacityBytes: ceilings.bytesCapacity,
+                admissibleCapacityBytes: ceilings.admissibleBytesCapacity,
                 watermarkFraction: admissionWatermarkFraction)
         }
         guard engineFloor < Int.max else { return Int.max }
@@ -124,6 +126,49 @@ extension EngineV2Bridge {
     func requireServiceableOrdinaryGrant() throws {
         guard usesMemoryLimitedConcurrency, !tracksNativeShutdown else { return }
         guard effectiveServingConcurrency > 0 else { throw EngineV2ProductionError.noKVHeadroom }
+    }
+
+    /// The one sub-floor predicate the heartbeat and the service allowance
+    /// share: this EngineV2 slot's last requested grant, before any carve,
+    /// is below `UnifiedMemoryCap.minimumLoadKVBytes`. An unset grant never
+    /// counts. Every floor is at least the minimum on the grant, so a slot at
+    /// or above its own floor is never below it.
+    func grantBelowMinimumKV() -> Bool {
+        Self.isBelowMinimumKV(grant: lastRequestedKVBytesCapacity, isEngineV2: ownedEngine is EngineV2)
+    }
+
+    /// `DARKBLOOM_SUB_FLOOR_REFUSAL`: unset or any other value keeps the
+    /// sub-floor rule (`grantBelowMinimumKV`: an EngineV2 slot whose grant is
+    /// below `UnifiedMemoryCap.minimumLoadKVBytes` advertises width 0 and
+    /// refuses new requests); `0`, `off`, `false` or `no` (trimmed, any
+    /// letter case) turns it off, so such a slot keeps its width and serves,
+    /// as in 0.10.19. Read once per process.
+    static let subFloorRefusalKey = "DARKBLOOM_SUB_FLOOR_REFUSAL"
+    static let subFloorRefusalEnabled = isSubFloorRefusalEnabled(
+        ProcessInfo.processInfo.environment[subFloorRefusalKey])
+
+    nonisolated static func isSubFloorRefusalEnabled(_ value: String?) -> Bool {
+        guard let value else { return true }
+        let word = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return !["0", "off", "false", "no"].contains(word)
+    }
+
+    /// The sub-floor rule: an EngineV2 slot with a requested grant below the
+    /// minimum KV grant, while the rule is on. An unset grant never counts.
+    nonisolated static func isBelowMinimumKV(
+        grant: Int?, isEngineV2: Bool, enabled: Bool = subFloorRefusalEnabled
+    ) -> Bool {
+        guard enabled, isEngineV2, let grant else { return false }
+        return grant < Int(UnifiedMemoryCap.minimumLoadKVBytes)
+    }
+
+    /// Refusals the sub-floor predicate made at the service allowance.
+    var subFloorRefusalCountForTesting: Int { subFloorRefusals }
+
+    /// A rebuild of a live slot keeps the grant last requested of the bridge
+    /// it replaces, without resizing anything.
+    func carryRequestedKVBytesCapacity(_ bytes: Int) {
+        lastRequestedKVBytesCapacity = bytes
     }
 
     nonisolated static func minimumNativeGrantBytes(fixedRequestBytes: Int) -> Int {

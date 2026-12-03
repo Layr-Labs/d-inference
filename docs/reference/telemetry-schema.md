@@ -1,6 +1,6 @@
 # Telemetry event schema
 
-> Last updated: 2026-11-25
+> Last updated: 2026-12-03
 
 The shape of a telemetry *event* as it exists in three mirrors (Go, Swift,
 TypeScript), the closed enums it carries, and the tests that keep the mirrors
@@ -25,6 +25,16 @@ profile's optional tool-call counts, `tool_calls` and
 `tool_calls_breaking_declaration` ([profile counts](protocol-messages.md)):
 counts only, absent when a response returned no call, and ignored by a
 coordinator that does not read them.
+So does the profile's optional `answer_prefill_applied`: `true` when the
+request answered at once (its prompt ended with an open answer message,
+[`answer_prefill`](protocol-messages.md#inference_request)), absent otherwise.
+Its optional `answer_prefill_tools_applied` is `true` when such a request also
+had tools in its prompt with `tool_choice` `auto`, absent otherwise.
+Its optional `answer_prefill_forced_call_applied` is `true` when a thinking-off
+request with a forced call had its prompt end with an empty, closed thought,
+absent otherwise. Its optional `reasoning_declined` is `true` when an Inkling 2
+request declined its reasoning (`reasoning.exclude` true or `include_reasoning`
+false), whether or not it was then served as thinking off, absent otherwise.
 
 Durable cache statistics use optional typed heartbeat objects, not event
 `fields`: [`slots[].prefix_cache`](protocol-messages.md#slotsprefix_cache) and

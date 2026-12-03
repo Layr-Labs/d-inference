@@ -88,7 +88,8 @@ on
    `--model <id>` skips the picker. A Mac with no model it can serve ends with
    ``No model to serve yet. See them: `darkbloom models catalog`. Get one:
    `darkbloom models download <id>`, then `darkbloom start`.``
-3. **Memory when idle:** keep models loaded (`Always ready`), or unload them
+3. **Memory when idle:** turn off the idle timeout (`Always ready`; memory and
+   model-slot limits still apply), or unload them
    after 60 minutes without requests and load them again on demand
    (`Free when idle`, the default), or another window. `darkbloom idle`
    changes it later. Selected models start loading right away
@@ -270,9 +271,10 @@ private_only = false         # true = serve only your own self-route traffic
 - `backend.enabled_models` — if non-empty, only these models are advertised.
 - `backend.idle_timeout_mins` — the idle-memory policy: minutes without
   requests before a model is unloaded and its memory returned to the Mac
-  (default 60; reloaded on demand with a ~10-30 s cold start), or `0` to keep
-  models loaded for instant responses. `darkbloom start` asks for this
-  interactively; change it later with `darkbloom idle keep-loaded` /
+  (default 60; reloaded on demand with a ~10-30 s cold start), or `0` to turn
+  the idle timeout off (memory and `max_model_slots` limits still apply).
+  `darkbloom start` asks for this interactively; change it later with
+  `darkbloom idle keep-loaded` /
   `darkbloom idle unload-after <minutes>`.
 - `backend.max_model_slots` — maximum resident models at once (default 3).
 - `backend.engine_v2_max_concurrent` configures the per-engine request cap.

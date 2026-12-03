@@ -86,13 +86,14 @@ import Testing
 }
 
 @Test func standaloneServerReportsModelNotFoundForUnknownModel() async throws {
-    let app = standaloneTestServer().makeApplication()
+    let token = "dk-local-cors-test"
+    let app = StandaloneServer(config: StandaloneServerConfig(authToken: token)).makeApplication()
 
     try await app.test(.router) { client in
         try await client.execute(
             uri: "/v1/chat/completions",
             method: .post,
-            headers: [.contentType: "application/json"],
+            headers: [.contentType: "application/json", .authorization: "Bearer \(token)"],
             body: ByteBuffer(string: #"{"model":"mlx-test","messages":[{"role":"user","content":"hello"}],"stream":false}"#)
         ) { response in
             // P2 #4: the standalone server's lazy loader rejects an
@@ -112,15 +113,15 @@ import Testing
             #expect(body.contains(InferenceFailureCode.modelUnavailable.message),
                 "error envelope must use the fixed model-unavailable message, got \(body)")
             #expect(response.headers[.accessControlAllowOrigin] == "*",
-                "CORS allow-origin header must be present on engine-error responses (P2 #7)")
+                "CORS allow-origin header must be present on authenticated engine-error responses (P2 #7)")
         }
     }
 }
 
-// P2 #7: CORS-related coverage for the wrapped responder.
+// P2 #7: CORS-related coverage for the wrapped responder (authenticated mode).
 
 @Test func standaloneServerOptionsPreflightReturns204WithCORSHeaders() async throws {
-    let app = standaloneTestServer().makeApplication()
+    let app = StandaloneServer(config: StandaloneServerConfig(authToken: "dk-local-cors-test")).makeApplication()
 
     try await app.test(.router) { client in
         try await client.execute(
@@ -137,13 +138,13 @@ import Testing
 }
 
 @Test func standaloneServerSetsCORSHeaderOnNormalResponses() async throws {
-    let app = standaloneTestServer().makeApplication()
+    let app = StandaloneServer(config: StandaloneServerConfig(authToken: "dk-local-cors-test")).makeApplication()
 
     try await app.test(.router) { client in
         try await client.execute(uri: "/health", method: .get) { response in
             #expect(response.status == .ok)
             #expect(response.headers[.accessControlAllowOrigin] == "*",
-                "CORS allow-origin must be added on every response (P2 #7)")
+                "CORS allow-origin must be added on every authenticated response (P2 #7)")
         }
     }
 }

@@ -1,0 +1,522 @@
+// Copyright © 2026 Eigen Labs.
+//
+// `tool_choice` `auto` for Inkling 2 (`inkling2_loop`), held in the sampler:
+// the model still chooses whether to think, answer or call, but a call can
+// only name a declared function and write one JSON body
+// `{"name": NAME, "args": {...}}` of that function's compiled schema.
+// Thoughts and answers are free spans, watched only for the message tokens
+// that end them. The channel lexer and the shared validator still check every
+// call before it leaves (`Inkling2OutputChannels`, `InklingAutoCallCheck`).
+
+import Foundation
+import MLXLMCommon
+import MLXLMServer
+
+/// The process switch and admission of Inkling 2's `auto` tool grammar.
+///
+/// Without it an `auto` call is sampled freely and checked after the fact: a
+/// frame that does not parse, an undeclared function or arguments its schema
+/// refuses are refused before the response starts (`InklingAutoCallCheck`) and
+/// returned as generated after. Under the grammar the model can only write
+/// calls that validate.
+///
+/// It applies to an Inkling 2 request that declares tools with `tool_choice`
+/// `auto`, on one Mac's engine that runs token constraints. A request it
+/// declines (a schema outside the compiled subset, an unrecognized prompt
+/// boundary or vocabulary, media, `logprobs`, a JSON `response_format`, a Mac
+/// with a thought budget, a cluster pair or a native-tracked engine) is served
+/// exactly as before, never refused.
+///
+/// A token constraint keeps its row from drafting outside free spans. Inkling
+/// 2's other rows keep drafting beside it: its recurrent target decodes a row
+/// that cannot draft beside the rows that do. With the grammar on, its
+/// thoughts and answers draft too: the slot factory turns constraint spans on
+/// for the served Inkling 2 builds (`SDKFeatureDefaults.inklingGrammarSpansBuilds`).
+///
+/// `DARKBLOOM_INKLING_AUTO_TOOL_GRAMMAR`: off unless `1`, `on`, `true` or `yes`
+/// (trimmed, any letter case). Read once per process.
+enum InklingAutoToolGrammar {
+    static let environmentKey = "DARKBLOOM_INKLING_AUTO_TOOL_GRAMMAR"
+    static let enabled = isEnabled(ProcessInfo.processInfo.environment[environmentKey])
+
+    private static let logger = ProviderLogger(
+        subsystem: BuildEnvironment.current.serviceLogSubsystem, category: "inkling-auto-tool-grammar")
+
+    static func isEnabled(_ value: String?) -> Bool {
+        guard let word = value?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else { return false }
+        return ["1", "on", "true", "yes"].contains(word)
+    }
+
+    /// Cheap pre-check before the engine is asked whether it runs constraints:
+    /// the switch, Inkling 2, and `auto` with declared tools.
+    static func isCandidate(prepared: ToolChoicePromptPolicy.Prepared, modelType: String?,
+                            enabled: Bool = enabled) -> Bool {
+        enabled && Inkling2PromptContract.applies(modelType: modelType) && prepared.mode == .auto
+            && prepared.tools?.isEmpty == false
+    }
+
+    /// The constraint for a candidate request, or nil (today's unconstrained
+    /// calls). `runsTokenConstraints`: the slot's engine samples under one
+    /// (not a cluster pair, not a native-tracked engine).
+    static func constraint(
+        prepared: ToolChoicePromptPolicy.Prepared,
+        request: OpenAIChatCompletionRequest,
+        tokenizer: TokenizerHandle,
+        maxTokens: Int,
+        stopTokenIDs: Set<Int>,
+        promptTokens: [Int]?,
+        logprobs: Bool,
+        runsTokenConstraints: Bool,
+        thoughtBudget: Bool = InklingThoughtBudget.current != nil
+    ) -> InklingAutoToolConstraint? {
+        guard runsTokenConstraints else { return declined("the engine does not run token constraints") }
+        guard !MediaIngest.hasMedia(request) else { return declined("media request") }
+        // Constrained positions would leave masked logprobs; such a row keeps today's output.
+        guard !logprobs else { return declined("logprobs") }
+        guard prepared.responseFormat == nil, request.responseFormat?.requiresJSONOutput != true else {
+            return declined("a JSON response_format")
+        }
+        // The budget ends a thought through the loop exit, which a constrained
+        // row does not take (`GenerationLoopGuardPolicy`).
+        guard !thoughtBudget else { return declined("this Mac sets a thought budget") }
+        guard let tools = prepared.compiledTools, !tools.isEmpty else {
+            return declined("a schema outside the constrained subset")
+        }
+        guard let promptTokens, !promptTokens.isEmpty,
+              let start = InklingAutoToolConstraint.Start(promptTail: tokenizer.inner.decode(
+                  tokenIds: Array(promptTokens.suffix(8)), skipSpecialTokens: false)) else {
+            return declined("unrecognized prompt boundary")
+        }
+        // As forced calls: the call body ends at `<|end_message|>`, which never
+        // ends the request; only the body's delegate reads it as its terminator.
+        let profile = JSONAnswerProfile.inkling2Arguments
+        guard let vocabulary = try? JSONAnswerVocabulary.cached(for: tokenizer, profile: profile,
+            stopTokenIDs: stopTokenIDs.union(profile.answerEOS.map(\.id))) else {
+            return declined("tokenizer does not match the pinned vocabulary")
+        }
+        guard let constraint = try? InklingAutoToolConstraint(tools: tools,
+            allowsParallel: prepared.allowsParallelCalls, tokenizer: tokenizer.inner, vocabulary: vocabulary,
+            requestStopTokenIDs: stopTokenIDs, maxTokens: maxTokens, start: start) else {
+            return declined("the declared tools or message tokens do not frame")
+        }
+        return constraint
+    }
+
+    /// Fixed reasons only: never names, schemas, prompt content or token IDs.
+    static func declined(_ reason: StaticString) -> InklingAutoToolConstraint? {
+        logger.info("Inkling auto tool calls served unconstrained: \(reason)")
+        return nil
+    }
+}
+
+/// Token automaton of one Inkling 2 `auto` response. Between messages the
+/// request's stop tokens may end the output, or `<|message_model|>` opens a
+/// message: a thought (`<|content_thinking|>`, at most one, before any call
+/// or answer), an answer (`<|content_text|>`), or a declared function's name
+/// and `<|content_invoke_tool_json|>`, whose body is delegated to a
+/// `JSONAnswerConstraint` of `{"name": NAME, "args": <the function's compiled
+/// schema>}` that admits `<|end_message|>` only once the object is complete.
+/// Thoughts and answers are free text that ends at `<|end_message|>` or a stop
+/// token and never spells a message token as text. An answer that opens with
+/// a declared name may turn into that call with `<|content_invoke_tool_json|>`
+/// (the lexer reads it so, `Inkling2OutputChannels.readsCallOpeningAnswer`);
+/// no other name can. After a call: another call or an answer when parallel
+/// calls are allowed, else only the end of the output. No text call, tool
+/// error, image or XML message opens. A call opens only with room for its
+/// header, `argumentsAllowance` tokens of arguments and its ends; a call cut by
+/// the budget is never completed or repaired. Should the interned states run
+/// out, the rest of the output is released (`releasedState`): every piece, the
+/// message tokens and the stops, checked after the fact as without the grammar.
+final class InklingAutoToolConstraint: CBv2FreeSpanTokenConstraint, @unchecked Sendable {
+    static let argumentsAllowance = InklingForcedToolConstraint.argumentsAllowance
+    static let maximumCalls = InklingForcedToolConstraint.maximumCalls
+    static let defaultMaximumStates = InklingForcedToolConstraint.maximumStates
+    /// After resource exhaustion every later token is free (`released`).
+    static let releasedState = Int.max
+    private static let maximumTokenSets = 4
+
+    /// Where the rendered prompt leaves the output.
+    enum Start: Equatable, Sendable {
+        /// Between messages: the prompt ends with `<|end_message|>`.
+        case boundary
+        /// At an open model message's header: `<|message_model|>`.
+        case header
+        /// Inside an open answer, `<|message_model|><|content_text|>`
+        /// (`Inkling2AnswerPrefill`).
+        case answer
+
+        static let contentTextText = "<|content_text|>"
+
+        init?(promptTail tail: String) {
+            if tail.hasSuffix(InklingCallFraming.messageModelText + Self.contentTextText) {
+                self = .answer
+            } else if tail.hasSuffix(InklingCallFraming.messageModelText) {
+                self = .header
+            } else if tail.hasSuffix(InklingCallFraming.endMessageText) {
+                self = .boundary
+            } else {
+                return nil
+            }
+        }
+    }
+
+    private enum Phase: Hashable {
+        /// Between messages: `calls` made so far, and whether a thought may no
+        /// longer open.
+        case boundary(calls: Int, thought: Bool)
+        /// After `<|message_model|>`.
+        case header(calls: Int, thought: Bool)
+        /// The suffix of the thought that still starts a message spelling.
+        case thought(window: [UInt8])
+        /// An answer: its window, as a thought's, and while every token so far
+        /// is a declared call header's, the header trie node it reached.
+        case answer(calls: Int, window: [UInt8], node: Int?)
+        case callHeader(calls: Int, node: Int)
+        case arguments(calls: Int, tool: Int, state: Int)
+    }
+
+    private struct CallHeaderNode {
+        var next: [Int: Int] = [:]
+        /// Set where a declared function's whole header ends.
+        var tool: Int?
+    }
+
+    let mode = CBv2TokenConstraintMode.auto
+    let maxTokens: Int
+    let initialState = 0
+    let fallbackTokenID: Int
+    let allowsParallel: Bool
+    /// Output a call needs from its header on: the longest header, the
+    /// arguments allowance, its `<|end_message|>` and the end of sampling.
+    let callReserve: Int
+    /// Output a call an answer opens needs from `<|content_invoke_tool_json|>` on.
+    let answerCallReserve: Int
+    let maximumStates: Int
+    private let framing: InklingCallFraming
+    private let contentText: Int
+    private let vocabulary: JSONAnswerVocabulary
+    /// The request's own stop tokens (`<|end_message|>` is not one), ascending.
+    private let freeStops: [Int]
+    private let freeStopSet: Set<Int>
+    private let markers = JSONAnswerProfile.inkling2Arguments.contentMarkers
+    private let argumentConstraints: [JSONAnswerConstraint]
+    private let callHeaderTrie: [CallHeaderNode]
+    private let lock = NSLock()
+    private var phases: [Phase]
+    private var phaseIndex: [Phase: Int]
+    private var freeTokenSets: [(rejected: Set<Int>, tokens: [Int])] = []
+    private var releasedMask: [Int]?
+
+    /// `vocabulary`: the `inkling2Arguments` vocabulary whose stops are
+    /// `requestStopTokenIDs` and `<|end_message|>`.
+    init(tools: [CompiledToolSchema], allowsParallel: Bool, tokenizer: any MLXLMCommon.Tokenizer,
+         vocabulary: JSONAnswerVocabulary, requestStopTokenIDs: Set<Int>, maxTokens: Int,
+         start: Start = .boundary, maximumStates: Int = InklingAutoToolConstraint.defaultMaximumStates) throws {
+        guard maxTokens > 0 else {
+            throw ToolConstraintSchemaError.invalid("Inkling auto tool calls require a positive output budget")
+        }
+        guard !tools.isEmpty, tools.count <= ToolConstraintSchemaCompiler.maxTools,
+              tools.allSatisfy({ ToolChoicePromptPolicy.isValidFunctionName($0.name) }) else {
+            throw ToolConstraintSchemaError.invalid("Inkling call framing requires valid declared function names")
+        }
+        let profile = JSONAnswerProfile.inkling2Arguments
+        framing = try InklingCallFraming(tokenizer: tokenizer, names: tools.map(\.name),
+            firstAddedTokenID: profile.bpeIDs.upperBound)
+        let textSpelling = Start.contentTextText
+        guard let text = tokenizer.convertTokenToId(textSpelling), text >= profile.bpeIDs.upperBound,
+              tokenizer.convertIdToToken(text) == textSpelling,
+              tokenizer.encode(text: textSpelling, addSpecialTokens: false) == [text],
+              tokenizer.decode(tokenIds: [text], skipSpecialTokens: false) == textSpelling else {
+            throw ToolConstraintSchemaError.invalid("Inkling vocabulary does not match its message tokens")
+        }
+        contentText = text
+        let stops = requestStopTokenIDs.subtracting([framing.endMessage])
+        guard stops.contains(framing.endOfSampling), stops.isSubset(of: vocabulary.stopTokenIDs),
+              vocabulary.answerEOS == [framing.endMessage] else {
+            throw ToolConstraintSchemaError.invalid("Inkling auto calls require its end of sampling as a stop token")
+        }
+        freeStops = stops.filter { vocabulary.pieces.indices.contains($0) }.sorted()
+        freeStopSet = Set(freeStops)
+        argumentConstraints = try tools.map { tool in
+            let body = CompiledToolSchema(name: tool.name, parameters: .object(properties: [
+                .init(name: "name", schema: .string(values: [tool.name], nullable: false), required: true),
+                .init(name: "args", schema: tool.parameters, required: true),
+            ], allowsAdditional: false, nullable: false))
+            return try JSONAnswerConstraint(format: JSONAnswerFormat(arguments: body, profile: profile),
+                profile: profile, vocabulary: vocabulary, initialPhase: .answer, maxTokens: maxTokens)
+        }
+        var trie = [CallHeaderNode()]
+        for (tool, tokens) in framing.callHeaders.enumerated() {
+            var node = 0
+            for token in tokens {
+                if let child = trie[node].next[token] {
+                    node = child
+                } else {
+                    trie.append(CallHeaderNode())
+                    trie[node].next[token] = trie.count - 1
+                    node = trie.count - 1
+                }
+            }
+            trie[node].tool = tool
+        }
+        callHeaderTrie = trie
+        self.vocabulary = vocabulary
+        self.maxTokens = maxTokens
+        self.allowsParallel = allowsParallel
+        self.maximumStates = max(1, maximumStates)
+        fallbackTokenID = framing.endOfSampling
+        let longestHeader = framing.callHeaders.map(\.count).max() ?? 0
+        answerCallReserve = 1 + Self.argumentsAllowance + 1 + 1
+        callReserve = longestHeader + Self.argumentsAllowance + 1 + 1
+        let initial: Phase
+        switch start {
+        case .boundary: initial = .boundary(calls: 0, thought: false)
+        case .header: initial = .header(calls: 0, thought: false)
+        case .answer: initial = .answer(calls: 0, window: [], node: 0)
+        }
+        phases = [initial]
+        phaseIndex = [initial: 0]
+    }
+
+    func allowedTokenIDs(state: Int, remainingTokens: Int) -> [Int] {
+        lock.lock(); defer { lock.unlock() }
+        guard remainingTokens > 0 else { return [] }
+        if state == Self.releasedState { return released() }
+        guard phases.indices.contains(state) else { return [] }
+        switch phases[state] {
+        case .boundary(let calls, _):
+            return opensMessage(calls: calls) ? Self.merged(freeStops, [framing.messageModel]) : freeStops
+        case .header(let calls, let thought):
+            var allowed = [contentText]
+            if calls == 0, !thought { allowed.append(framing.contentThinking) }
+            if opensCall(calls: calls, remainingTokens: remainingTokens, reserve: callReserve) {
+                allowed += callHeaderTrie[0].next.keys
+            }
+            return allowed.sorted()
+        case .thought(let window):
+            return freeTokens(window)
+        case .answer(let calls, let window, let node):
+            let tokens = freeTokens(window)
+            guard let node, endsDeclaredName(node),
+                  opensCall(calls: calls, remainingTokens: remainingTokens, reserve: answerCallReserve)
+            else { return tokens }
+            return Self.merged(tokens, [framing.invokeToolJSON])
+        case .callHeader(_, let node):
+            return callHeaderTrie[node].next.keys.sorted()
+        case .arguments(_, let tool, let inner):
+            return argumentConstraints[tool].allowedTokenIDs(state: inner, remainingTokens: remainingTokens)
+        }
+    }
+
+    /// Thoughts, answers that cannot open a call, call headers and bodies
+    /// depend on the budget only through `remainingTokens > 0`; the message
+    /// boundary and header (a few ids), and an answer that has spelled a whole
+    /// declared name, are recomputed. Interned state ids are never reused.
+    func maskCacheKey(state: Int, remainingTokens: Int) -> Int? {
+        lock.lock(); defer { lock.unlock() }
+        guard remainingTokens > 0 else { return nil }
+        if state == Self.releasedState { return state }
+        guard phases.indices.contains(state) else { return nil }
+        switch phases[state] {
+        case .boundary, .header:
+            return nil
+        case .answer(_, _, let node):
+            if let node, endsDeclaredName(node) { return nil }
+            return state
+        case .thought, .callHeader, .arguments:
+            return state
+        }
+    }
+
+    /// `allowedTokenIDs` has no observable effect beyond its result, and
+    /// `nextState` interns only host-confirmed tokens.
+    var allowsChainedDecode: Bool { true }
+
+    /// A thought, and an answer past any call header, with no partial message
+    /// spelling pending: their masks never depend on the budget.
+    func isFreeSpan(state: Int) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard phases.indices.contains(state) else { return false }
+        switch phases[state] {
+        case .thought(let window): return window.isEmpty
+        case .answer(_, let window, let node): return window.isEmpty && node == nil
+        default: return false
+        }
+    }
+
+    /// Pure: interns nothing. A piece that starts a message spelling leaves
+    /// the free state even when it could still return to it.
+    func isFreeSpanContinuation(state: Int, tokenID: Int) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        guard phases.indices.contains(state) else { return false }
+        let window: [UInt8]
+        switch phases[state] {
+        case .thought(let open): window = open
+        case .answer(_, let open, let node):
+            guard node == nil else { return false }
+            window = open
+        default: return false
+        }
+        guard window.isEmpty, let advanced = advancedWindow(window, tokenID) else { return false }
+        return advanced.isEmpty
+    }
+
+    func nextState(state: Int, tokenID: Int) -> Int? {
+        lock.lock(); defer { lock.unlock() }
+        if state == Self.releasedState {
+            return freeStopSet.contains(tokenID) ? -1 : Self.releasedState
+        }
+        guard phases.indices.contains(state) else { return nil }
+        let next: Phase
+        switch phases[state] {
+        case .boundary(let calls, let thought):
+            if freeStopSet.contains(tokenID) { return -1 }
+            guard tokenID == framing.messageModel, opensMessage(calls: calls) else { return nil }
+            next = .header(calls: calls, thought: thought)
+        case .header(let calls, let thought):
+            if tokenID == framing.contentThinking {
+                guard calls == 0, !thought else { return nil }
+                next = .thought(window: [])
+            } else if tokenID == contentText {
+                next = .answer(calls: calls, window: [], node: 0)
+            } else {
+                guard canCall(calls: calls), let child = callHeaderTrie[0].next[tokenID] else { return nil }
+                next = callHeaderPhase(calls: calls, node: child)
+            }
+        case .thought(let window):
+            if freeStopSet.contains(tokenID) { return -1 }
+            if tokenID == framing.endMessage {
+                next = .boundary(calls: 0, thought: true)
+            } else {
+                guard let advanced = advancedWindow(window, tokenID) else { return nil }
+                next = .thought(window: advanced)
+            }
+        case .answer(let calls, let window, let node):
+            if freeStopSet.contains(tokenID) { return -1 }
+            if tokenID == framing.endMessage {
+                next = .boundary(calls: calls, thought: true)
+            } else if tokenID == framing.invokeToolJSON {
+                guard let node, canCall(calls: calls), let child = callHeaderTrie[node].next[tokenID],
+                      let tool = callHeaderTrie[child].tool else { return nil }
+                next = .arguments(calls: calls, tool: tool, state: argumentConstraints[tool].initialState)
+            } else {
+                guard let advanced = advancedWindow(window, tokenID) else { return nil }
+                next = .answer(calls: calls, window: advanced,
+                               node: node.flatMap { callHeaderTrie[$0].next[tokenID] })
+            }
+        case .callHeader(let calls, let node):
+            guard let child = callHeaderTrie[node].next[tokenID] else { return nil }
+            next = callHeaderPhase(calls: calls, node: child)
+        case .arguments(let calls, let tool, let inner):
+            guard let advanced = argumentConstraints[tool].nextState(state: inner, tokenID: tokenID) else {
+                return nil
+            }
+            if advanced == -1 {
+                // The delegate's only terminator is `<|end_message|>`.
+                guard tokenID == framing.endMessage else { return nil }
+                next = .boundary(calls: calls + 1, thought: true)
+            } else {
+                next = .arguments(calls: calls, tool: tool, state: advanced)
+            }
+        }
+        if let known = phaseIndex[next] { return known }
+        guard phases.count < maximumStates else { return Self.releasedState }
+        phases.append(next)
+        phaseIndex[next] = phases.count - 1
+        return phases.count - 1
+    }
+
+    var cachedStateCount: Int { lock.lock(); defer { lock.unlock() }; return phases.count }
+
+    /// After a call, only parallel calls let another message open.
+    private func opensMessage(calls: Int) -> Bool { calls == 0 || allowsParallel }
+
+    private func canCall(calls: Int) -> Bool {
+        opensMessage(calls: calls) && calls < Self.maximumCalls
+    }
+
+    private func opensCall(calls: Int, remainingTokens: Int, reserve: Int) -> Bool {
+        canCall(calls: calls) && remainingTokens >= reserve
+    }
+
+    /// The node ends a declared function's name: its header goes on with
+    /// `<|content_invoke_tool_json|>` alone.
+    private func endsDeclaredName(_ node: Int) -> Bool {
+        guard let child = callHeaderTrie[node].next[framing.invokeToolJSON] else { return false }
+        return callHeaderTrie[child].tool != nil
+    }
+
+    private func callHeaderPhase(calls: Int, node: Int) -> Phase {
+        if let tool = callHeaderTrie[node].tool {
+            return .arguments(calls: calls, tool: tool, state: argumentConstraints[tool].initialState)
+        }
+        return .callHeader(calls: calls, node: node)
+    }
+
+    /// Thought and answer tokens: every piece except one that would complete
+    /// a message spelling (only pieces holding a marker's final byte can),
+    /// `<|end_message|>` and the request's stops.
+    private func freeTokens(_ window: [UInt8]) -> [Int] {
+        let rejected = Set(vocabulary.reasoningSensitive.filter { advance(window, vocabulary.pieces[$0]) == nil })
+        if let index = freeTokenSets.firstIndex(where: { $0.rejected == rejected }) {
+            let entry = freeTokenSets.remove(at: index)
+            freeTokenSets.append(entry)
+            return entry.tokens
+        }
+        let pieces = rejected.isEmpty ? vocabulary.pieceTokenIDs
+            : vocabulary.pieceTokenIDs.filter { !rejected.contains($0) }
+        let tokens = Self.merged(pieces, Self.merged(freeStops, [framing.endMessage]))
+        if freeTokenSets.count == Self.maximumTokenSets { freeTokenSets.removeFirst() }
+        freeTokenSets.append((rejected, tokens))
+        return tokens
+    }
+
+    /// Every piece, the message tokens this grammar reads and the stops.
+    private func released() -> [Int] {
+        if let releasedMask { return releasedMask }
+        let controls = Set([framing.messageModel, framing.contentThinking, contentText, framing.endMessage,
+                            framing.invokeToolJSON] + freeStops)
+        let mask = Self.merged(vocabulary.pieceTokenIDs, controls.sorted())
+        releasedMask = mask
+        return mask
+    }
+
+    /// The window after a text piece, or nil for a token that is no text
+    /// piece or completes a message spelling.
+    private func advancedWindow(_ window: [UInt8], _ tokenID: Int) -> [UInt8]? {
+        guard vocabulary.pieces.indices.contains(tokenID), !vocabulary.stopTokenIDs.contains(tokenID),
+              !vocabulary.pieces[tokenID].isEmpty else { return nil }
+        return advance(window, vocabulary.pieces[tokenID])
+    }
+
+    /// The longest suffix of `window + piece` that still starts a message
+    /// spelling, or nil when the piece completes one.
+    private func advance(_ window: [UInt8], _ piece: [UInt8]) -> [UInt8]? {
+        var window = window
+        for byte in piece {
+            window.append(byte)
+            while !window.isEmpty && !markers.contains(where: { $0.starts(with: window) }) {
+                window.removeFirst()
+            }
+            if markers.contains(where: { $0.count <= window.count && window.suffix($0.count).elementsEqual($0) }) {
+                return nil
+            }
+        }
+        return window
+    }
+
+    /// Two ascending lists of distinct ids as one.
+    private static func merged(_ lhs: [Int], _ rhs: [Int]) -> [Int] {
+        var result: [Int] = []
+        result.reserveCapacity(lhs.count + rhs.count)
+        var i = 0, j = 0
+        while i < lhs.count || j < rhs.count {
+            if j == rhs.count || (i < lhs.count && lhs[i] < rhs[j]) {
+                result.append(lhs[i]); i += 1
+            } else {
+                result.append(rhs[j]); j += 1
+            }
+        }
+        return result
+    }
+}

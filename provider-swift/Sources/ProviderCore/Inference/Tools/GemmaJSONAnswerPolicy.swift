@@ -29,12 +29,14 @@ enum GemmaJSONAnswerPolicy {
         return !["off", "0", "false", "no"].contains(value)
     }
 
-    /// The constraint for an eligible request, or nil. Requests with media,
-    /// tools, a `tool_choice` other than a tool-free `auto`, or client stop
-    /// sequences are out of scope. A schema outside the constrained subset is
-    /// held to a JSON object when its root is one, else prompt-only; an
-    /// unpinned template or tokenizer, an unrecognized prompt end or a
-    /// nonpositive budget falls back with a content-free log line.
+    /// The constraint for an eligible request, or nil. Requests with tools, a
+    /// `tool_choice` other than a tool-free `auto`, or client stop sequences
+    /// are out of scope, and so are requests with media unless `allowsMedia`
+    /// (the media path, `MediaJSONAnswers`, with its rendered media prompt). A
+    /// schema outside the constrained subset is held to a JSON object when its
+    /// root is one, else prompt-only; an unpinned template or tokenizer, an
+    /// unrecognized prompt end or a nonpositive budget falls back with a
+    /// content-free log line.
     static func constraint(
         request: OpenAIChatCompletionRequest,
         tokenizer: TokenizerHandle,
@@ -42,13 +44,14 @@ enum GemmaJSONAnswerPolicy {
         defaultMaxTokens: Int,
         stopTokenIDs: Set<Int>,
         promptTokens: [Int]?,
-        enabled: Bool = enabled
+        enabled: Bool = enabled,
+        allowsMedia: Bool = false
     ) -> GemmaJSONAnswerConstraint? {
         guard enabled, let modelType, modelTypes.contains(modelType),
               let format = request.responseFormat, format.requiresJSONOutput,
               request.tools?.isEmpty ?? true, request.toolChoice == nil || request.toolChoice == .mode(.auto),
               request.stop?.isEmpty ?? true, request.reasoningParser == .gemma4,
-              !MediaIngest.hasMedia(request) else { return nil }
+              allowsMedia || !MediaIngest.hasMedia(request) else { return nil }
         guard tokenizer.toolConstraintContractVerified else {
             return declined("unpinned Gemma 4 chat template")
         }

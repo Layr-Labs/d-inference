@@ -257,9 +257,7 @@ final class LiveContext: @unchecked Sendable {
             return URL(fileURLWithPath: saved.peers[saved.localRank].modelDirectory).deletingLastPathComponent().path
         }
         // No folder given, remembered or saved: the cluster's own model store beside the product's models.
-        let store = ClusterModelStoreLocation.defaultDirectory()
-        try? FileManager.default.createDirectory(at: store, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o755])
-        return store.path
+        return ClusterModelStoreLocation.defaultDirectory().path
     }
 
     /// Where this Mac's installation is and its address on the cable, for the other Mac's plan.
@@ -557,10 +555,15 @@ final class LiveContext: @unchecked Sendable {
             // One row per catalog entry: two folders of the same entry (a catalog download beside a copy) are one
             // model to the person choosing, and the setup's own folder is the one kept.
             let current = URL(fileURLWithPath: local.modelDirectory).lastPathComponent
-            let folders = try ClusterSetupModelFolders.list(parent: parent).sorted { ($0.folder == current ? 0 : 1) < ($1.folder == current ? 0 : 1) }
+            let managedStore = settings.derivedPlacement
+                && parent.standardizedFileURL.path == ClusterModelStoreLocation.defaultDirectory().standardizedFileURL.path
+            let folders = try ClusterSetupModelFolders.list(parent: parent, createManagedStore: managedStore)
+                .sorted { ($0.folder == current ? 0 : 1) < ($1.folder == current ? 0 : 1) }
             models = folders.reduce(into: [ClusterSetupLocalModel]()) { kept, model in
                 if !kept.contains(where: { $0.sameEntry(model) }) { kept.append(model) }
             }.sorted { $0.folder < $1.folder }
+        } catch let failure as ClusterSetupFailure {
+            return .failed(failure.text)
         } catch {
             return .failed("the model folders could not be listed: \(clean(ClusterConsoleText.bounded(error)))")
         }

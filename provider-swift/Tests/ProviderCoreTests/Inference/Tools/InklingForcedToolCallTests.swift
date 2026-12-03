@@ -118,11 +118,11 @@ struct InklingForcedToolCallTests {
 
     static func constraint(_ choice: Any = "required", tools: [[String: Any]] = [weather, calculate],
                            parallel: Bool? = nil, maxTokens: Int = 4_096,
-                           opensInMessage: Bool = false) throws -> InklingForcedToolConstraint {
+                           opensInMessage: Bool = false, thoughtOver: Bool = false) throws -> InklingForcedToolConstraint {
         let prepared = try prepared(choice, tools: tools, parallel: parallel)
         return try InklingForcedToolConstraint(mode: prepared.mode, tools: #require(prepared.compiledTools),
             allowsParallel: prepared.allowsParallelCalls, tokenizer: T(), vocabulary: vocabulary(),
-            maxTokens: maxTokens, opensInMessage: opensInMessage)
+            maxTokens: maxTokens, opensInMessage: opensInMessage, thoughtOver: thoughtOver)
     }
 
     static func thought(_ text: String) -> String { "<|message_model|><|content_thinking|>" + text + "<|end_message|>" }
@@ -256,6 +256,25 @@ struct InklingForcedToolCallTests {
             + Self.call("calculate", #"{"name":"calculate","args":{"expression":"1"}}"#)
             + "<|content_model_end_sampling|>"
         #expect(Self.walk(output, constraint) == -1)
+    }
+
+    /// A thinking-off forced call's prompt ends with an empty, closed thought
+    /// (`Inkling2AnswerPrefill.Kind.forcedCall`): the thought is over, so the
+    /// first message is the call and no thought can open.
+    @Test func anEmptyThoughtPromptStartsWithTheThoughtOver() throws {
+        #expect(InklingForcedToolConstraint.emptyThoughtSuffix
+            == "<|message_model|><|content_thinking|><|end_message|>")
+        let call = Self.call("calculate", #"{"name":"calculate","args":{"expression":"1"}}"#)
+        let constraint = try Self.constraint(thoughtOver: true)
+        #expect(constraint.allowedTokenIDs(state: 0, remainingTokens: 4_000) == [T.messageModel])
+        let header = try #require(Self.walk("<|message_model|>", constraint))
+        let allowed = constraint.allowedTokenIDs(state: header, remainingTokens: 4_000)
+        #expect(!allowed.contains(T.contentThinking) && !allowed.contains(T.contentText))
+        #expect(Self.walk(Self.thought("Hmm.") + call, constraint) == nil)
+        #expect(Self.walk(call + "<|content_model_end_sampling|>", constraint) == -1)
+        // Opened at the model message, the same holds.
+        let open = try Self.constraint(opensInMessage: true, thoughtOver: true)
+        #expect(!open.allowedTokenIDs(state: 0, remainingTokens: 4_000).contains(T.contentThinking))
     }
 
     // MARK: - What the stream reads

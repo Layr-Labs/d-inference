@@ -92,6 +92,17 @@ public enum EngineFinishReason: String, ProfilerFoldingEnum {
     case cancelled
     case error
     case other
+
+    /// The value the clear profile carries: `stop`, `length`, `cancelled`,
+    /// `error` or `other`. A stop string's finish reads as `stop`; which stop
+    /// string ended the response travels only in the sealed usage
+    /// (`SealedTerminalFields`).
+    public var clearWireValue: EngineFinishReason {
+        switch self {
+        case .stopSequence: .stop
+        case .stop, .length, .cancelled, .error, .other: self
+        }
+    }
 }
 
 /// Last kernel memory-pressure level observed by `MemoryPressureMonitor`.
@@ -241,12 +252,33 @@ public struct InferenceProfile: Codable, Sendable, Equatable {
     public var mlxActiveBytesAtFinish: Int64?
     public var mlxPeakBytes: Int64?
     public var lowPowerMode: Bool?
+    /// The request answered at once (`Inkling2AnswerPrefill`): its prompt
+    /// ended with an open answer message. Absent otherwise.
+    public var answerPrefillApplied: Bool?
+    /// The request answered at once with `auto` tools in its prompt
+    /// (`Inkling2AnswerPrefill.Kind.autoTools`); `answerPrefillApplied` is
+    /// then true as well. Absent otherwise.
+    public var answerPrefillToolsApplied: Bool?
+    /// The request's forced call came at once
+    /// (`Inkling2AnswerPrefill.Kind.forcedCall`): its prompt ended with an
+    /// empty, closed thought. `answerPrefillApplied` stays absent. Absent
+    /// otherwise.
+    public var answerPrefillForcedCallApplied: Bool?
+    /// The Inkling 2 request declined its reasoning (`reasoning.exclude` true
+    /// or `include_reasoning` false), whether or not it was then served as
+    /// thinking off (`Inkling2PromptContract.declinesReasoning`). Absent
+    /// otherwise.
+    public var reasoningDeclined: Bool?
     public var tokensAfterCancel: Int64?
     /// Tool calls the response returned, and how many of them break the
     /// request's declaration (an undeclared function or arguments its schema
     /// refuses; returned as generated). Absent when it returned none.
     public var toolCalls: Int64?
     public var toolCallsBreakingDeclaration: Int64?
+    /// The Inkling 2 engine output cap the request applied
+    /// (`InklingMaxTokensCap`): its engine request asked for at most this many
+    /// tokens, fewer than the client's `max_tokens`. Absent otherwise.
+    public var maxTokensCap: Int64?
 
     // Closed enums
     public var deadlineMode: DeadlineMode?
@@ -309,9 +341,14 @@ public struct InferenceProfile: Codable, Sendable, Equatable {
         case mlxActiveBytesAtFinish = "mlx_active_bytes_at_finish"
         case mlxPeakBytes = "mlx_peak_bytes"
         case lowPowerMode = "low_power_mode"
+        case answerPrefillApplied = "answer_prefill_applied"
+        case answerPrefillToolsApplied = "answer_prefill_tools_applied"
+        case answerPrefillForcedCallApplied = "answer_prefill_forced_call_applied"
+        case reasoningDeclined = "reasoning_declined"
         case tokensAfterCancel = "tokens_after_cancel"
         case toolCalls = "tool_calls"
         case toolCallsBreakingDeclaration = "tool_calls_breaking_declaration"
+        case maxTokensCap = "max_tokens_cap"
         case deadlineMode = "deadline_mode"
         case thermalState = "thermal_state"
         case cancelStage = "cancel_stage"
@@ -336,9 +373,11 @@ public struct InferenceProfile: Codable, Sendable, Equatable {
     public static let maxWireBytes: Int64 = 1 << 48
 
     /// Every numeric pinned into the validator's accepted range (negatives to
-    /// 0, overflows to the ceiling). Producers call this at the wire boundary
-    /// so a lifetime counter (engine `steps_executed`) or an absurd duration
-    /// degrades one field instead of invalidating the whole record.
+    /// 0, overflows to the ceiling), and the engine finish reason narrowed to
+    /// its clear value (`EngineFinishReason.clearWireValue`). Producers call
+    /// this at the wire boundary so a lifetime counter (engine
+    /// `steps_executed`) or an absurd duration degrades one field instead of
+    /// invalidating the whole record.
     public func saturatedToWireRanges() -> InferenceProfile {
         @inline(__always) func us(_ v: Int64?) -> Int64? { v.map { min(max(0, $0), Self.maxWireMicros) } }
         @inline(__always) func n(_ v: Int64?) -> Int64? { v.map { min(max(0, $0), Self.maxWireCount) } }
@@ -386,6 +425,7 @@ public struct InferenceProfile: Codable, Sendable, Equatable {
         p.tokensAfterCancel = n(p.tokensAfterCancel)
         p.toolCalls = n(p.toolCalls)
         p.toolCallsBreakingDeclaration = n(p.toolCallsBreakingDeclaration)
+        p.maxTokensCap = n(p.maxTokensCap)
         p.bytesEmitted = b(p.bytesEmitted)
         p.kvBytesInUseAtAdmit = b(p.kvBytesInUseAtAdmit)
         p.kvBytesCapacity = b(p.kvBytesCapacity)
@@ -398,8 +438,8 @@ public struct InferenceProfile: Codable, Sendable, Equatable {
 }
 
 extension EngineProfile {
-    /// `_ns` ≤ 3.6e12, counts ≤ 1e9, negatives to 0 (see
-    /// `InferenceProfile.saturatedToWireRanges`).
+    /// `_ns` ≤ 3.6e12, counts ≤ 1e9, negatives to 0, and the finish reason
+    /// to its clear value (see `InferenceProfile.saturatedToWireRanges`).
     public func saturatedToWireRanges() -> EngineProfile {
         @inline(__always) func ns(_ v: Int64?) -> Int64? { v.map { min(max(0, $0), InferenceProfile.maxWireNanos) } }
         @inline(__always) func n(_ v: Int64?) -> Int64? { v.map { min(max(0, $0), InferenceProfile.maxWireCount) } }
@@ -433,6 +473,7 @@ extension EngineProfile {
         e.detokDelayFirstNs = ns(e.detokDelayFirstNs)
         e.prefixLookupNs = ns(e.prefixLookupNs)
         e.prefixAdoptionNs = ns(e.prefixAdoptionNs)
+        e.finishReason = e.finishReason?.clearWireValue
         return e
     }
 }

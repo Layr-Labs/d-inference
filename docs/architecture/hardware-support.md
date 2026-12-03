@@ -1,6 +1,6 @@
 # Hardware support and the provider memory model
 
-> Last updated: 2026-12-02
+> Last updated: 2026-11-24
 
 What hardware the provider runs on and how it decides, in bytes, whether a
 model may load and how much KV cache each resident model may use. Read this to
@@ -1407,12 +1407,6 @@ admitted against live memory again when it is reserved
 (`QwenResidentRuntime.reserveLane`); a lane the host cannot hold is refused
 alone, retryably. The measured activation floor still applies: prompt frames
 run one per step and decode rows add only M=1 work.
-
-## Bonsai 9B JSON sampling
-
-A single Mac can opt into [constrained JSON answers](inference.md#constrained-qwen-json-answers)
-on a 9B engine that accepts token constraints. A constrained row can suspend
-speculative decoding for its batch. Cluster pairs retain prompt steering.
 
 ## Bonsai packed projection arithmetic
 

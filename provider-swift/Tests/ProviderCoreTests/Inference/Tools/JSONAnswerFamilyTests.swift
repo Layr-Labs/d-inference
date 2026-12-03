@@ -169,60 +169,48 @@ struct JSONAnswerFamilyTests {
         }
     }
 
-    /// A shared `model_type` admits only the listed builds: not the Bonsai 2
-    /// 9B, which drafts, nor Nano or Super.
+    /// The Bonsai 2 9B answers under Bonsai's contract while
+    /// `DARKBLOOM_BONSAI9B_JSON_ANSWERS` is on, on a single Mac and for
+    /// answer-first prompts; off, a pair or a thinking prompt keeps it
+    /// prompt-only, as before.
+    @Test func bonsai9BAnswersUnderBonsaisContractWhileOn() throws {
+        func make9B(_ request: OpenAIChatCompletionRequest, on: Bool, pair: Bool = false,
+                    prompt: [Int] = Self.qwenPrompt) -> JSONAnswerConstraint? {
+            JSONAnswerPolicy.constraint(request: request, tokenizer: Self.qwenHandle, modelID: request.model,
+                modelType: "prism_hadamard_qwen35", defaultMaxTokens: 100, stopTokenIDs: F.stops,
+                promptTokens: prompt, servesDistributedPair: pair, bonsai9B: on)
+        }
+        let thinking = QwenByteTestTokenizer.tokens(QwenByteTestTokenizer.prompt(thinking: true))
+        for model in [Bonsai9BModelPolicy.modelID, Bonsai9BModelPolicy.eigenModelID] {
+            for format in [F.jsonObject, F.schemaFormat(F.schema)] {
+                let request = try request(format, model: model)
+                let constraint = try #require(make9B(request, on: true), "\(model)")
+                #expect(constraint.initialPhase == .answer && constraint.format.family == "Bonsai")
+                #expect(constraint.fallbackTokenID == F.imEnd && !(constraint is QwenJSONAnswerConstraint))
+                #expect(make9B(request, on: false) == nil, "\(model)")
+                #expect(make9B(request, on: true, pair: true) == nil, "\(model)")
+                #expect(make9B(request, on: true, prompt: thinking) == nil, "\(model)")
+            }
+        }
+        #expect(JSONAnswerPolicy.profile(modelID: Bonsai9BModelPolicy.modelID, modelType: "prism_hadamard_qwen35",
+            families: .qwenOnly, bonsai9B: true) == nil)
+        for value in [nil, "", "1"] { #expect(JSONAnswerPolicy.bonsai9BEnabled(environmentValue: value)) }
+        for value in ["0", "off", " FALSE ", "no"] { #expect(!JSONAnswerPolicy.bonsai9BEnabled(environmentValue: value)) }
+        #expect(JSONAnswerPolicy.bonsai9BEnvironmentKey == "DARKBLOOM_BONSAI9B_JSON_ANSWERS")
+        let key = JSONAnswerPolicy.bonsai9BEnvironmentKey
+        #expect(LaunchAgent.passthroughEnvironment(from: [key: "0"])[key] == "0")
+    }
+
+    /// A shared `model_type` admits only the listed builds (the Bonsai 2 9B
+    /// under its switch, above): not Nano or Super, nor other Hadamard builds.
     @Test func unlistedBuildsOfAnAdmittedTypeStayPromptOnly() throws {
-        for model in [Bonsai9BModelPolicy.modelID, Bonsai9BModelPolicy.eigenModelID,
-                      "PrismML/Some-Other-Hadamard-Qwen", "EigenLabs/Qwen3.5-9B-MLX-4bit-mtp"] {
+        for model in ["PrismML/Some-Other-Hadamard-Qwen", "EigenLabs/Qwen3.5-9B-MLX-4bit-mtp"] {
             #expect(make(try request(F.jsonObject, model: model), modelType: "prism_hadamard_qwen35",
                 handle: Self.qwenHandle, prompt: Self.qwenPrompt, stops: F.stops) == nil, "\(model)")
         }
         for model in ["nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B", "nvidia-nemotron-3.5-super"] {
             #expect(make(try request(F.jsonObject, model: model), modelType: "nemotron_h", handle: Self.nemotronHandle,
                 prompt: Self.nemotronPrompt, stops: Self.nemotronStops) == nil, "\(model)")
-        }
-    }
-
-    @Test func bonsai9BOptInAdmitsOnlyEligibleSingleMacAnswers() throws {
-        let optIn = JSONAnswerPolicy.Families(environmentValue: " Bonsai9B ")
-        #expect(optIn == .includingBonsai9B)
-        for id in [Bonsai9BModelPolicy.eigenModelID, Bonsai9BModelPolicy.modelID] {
-            let req = try request(F.schemaFormat(F.schema), model: id)
-            func build(_ families: JSONAnswerPolicy.Families, pair: Bool = false,
-                       accepts: Bool = true, prompt: [Int] = Self.qwenPrompt) -> JSONAnswerConstraint? {
-                JSONAnswerPolicy.constraint(request: req, tokenizer: Self.qwenHandle, modelID: id,
-                    modelType: "prism_hadamard_qwen35", defaultMaxTokens: 100, stopTokenIDs: F.stops,
-                    promptTokens: prompt, servesDistributedPair: pair, acceptsTokenConstraints: accepts,
-                    families: families)
-            }
-            #expect(build(optIn)?.format.family == "Bonsai")
-            #expect(build(.all) == nil)
-            #expect(build(.qwenOnly) == nil)
-            #expect(build(optIn, pair: true) == nil)
-            #expect(build(optIn, accepts: false) == nil)
-            #expect(build(optIn, prompt: QwenByteTestTokenizer.tokens(QwenByteTestTokenizer.prompt(thinking: true))) == nil)
-        }
-        #expect(JSONAnswerPolicy.profile(modelID: "another/9B", modelType: "prism_hadamard_qwen35",
-            families: optIn, acceptsTokenConstraints: true) == nil)
-        #expect(JSONAnswerPolicy.profile(modelID: Self.bonsaiIDs[0], modelType: "prism_hadamard_qwen35",
-            families: optIn)?.family == "Bonsai")
-        #expect(JSONAnswerPolicy.profile(modelID: Self.lightningIDs[0], modelType: "nemotron_h",
-            families: optIn)?.family == "Nemotron")
-    }
-
-    @Test func bonsai9BMediaRemainsPromptOnlyUnderTheTextOptIn() throws {
-        for part in [OpenAIContentPart.imageURL("data:image/png;base64,AA=="),
-                     .videoURL("data:video/mp4;base64,AA==")] {
-            func mediaAnswer(model: String) throws -> JSONAnswerConstraint? {
-                var req = try request(F.jsonObject, model: model)
-                req.messages = [.init(role: .user, content: .parts([part, .text("Describe.")]))]
-                return JSONAnswerPolicy.constraint(request: req, tokenizer: Self.qwenHandle, modelID: model,
-                    modelType: "prism_hadamard_qwen35", defaultMaxTokens: 100, stopTokenIDs: F.stops,
-                    promptTokens: Self.qwenPrompt, servesDistributedPair: false, acceptsTokenConstraints: true,
-                    families: .includingBonsai9B, allowsMedia: true)
-            }
-            #expect(try mediaAnswer(model: Bonsai9BModelPolicy.eigenModelID) == nil)
-            #expect(try mediaAnswer(model: Self.bonsaiIDs[0])?.format.family == "Bonsai")
         }
     }
 

@@ -60,9 +60,11 @@ enum QwenAnswerFixture {
     }
 
     static func constraint(_ format: String, phase: JSONAnswerPhase = .answer, extra: [String] = [],
-                           extraBytes: [[UInt8]] = [], maxTokens: Int = 100_000) throws -> JSONAnswerConstraint {
+                           extraBytes: [[UInt8]] = [], maxTokens: Int = 100_000,
+                           capsWhitespace: Bool = false, reservesAnswer: Bool = false) throws -> JSONAnswerConstraint {
         try JSONAnswerConstraint(format: answerFormat(format), profile: profile,
-            vocabulary: vocabulary(extra: extra, extraBytes: extraBytes), initialPhase: phase, maxTokens: maxTokens)
+            vocabulary: vocabulary(extra: extra, extraBytes: extraBytes), initialPhase: phase, maxTokens: maxTokens,
+            capsWhitespace: capsWhitespace, reservesAnswer: reservesAnswer)
     }
 
     static func walk(_ text: String, _ constraint: JSONAnswerConstraint, from initial: Int = 0) -> Int? {
@@ -401,6 +403,245 @@ struct QwenJSONAnswerConstraintTests {
                         "\(group[0]) token \(token)")
             }
         }
+    }
+
+    @Test func cappedAnswerEndsAClosedValueWithItsTerminatorOnly() throws {
+        let capped = try F.constraint(F.jsonObject, capsWhitespace: true)
+        #expect(capped.capsWhitespace)
+        let closed = try #require(F.walk(#"{"a":[1,"x"]}"#, capped))
+        #expect(capped.allowedTokenIDs(state: closed, remainingTokens: 10) == [F.endOfText, F.imEnd])
+        #expect(capped.nextState(state: closed, tokenID: F.imEnd) == -1)
+        for text in ["{\"a\":1}\n", "{\"a\":1} ", "{\"a\":1}\n```"] {
+            #expect(F.walk(text, capped) == nil, "\(text)")
+        }
+        // A root number does not delimit itself: it may grow or end, and one
+        // whitespace byte ends it, closing the value.
+        let integer = try F.constraint(F.schemaFormat(#"{"type":"integer"}"#), capsWhitespace: true)
+        for text in ["12", "12 "] {
+            let number = try #require(F.walk(text, integer), "\(text)")
+            #expect(integer.nextState(state: number, tokenID: F.imEnd) == -1, "\(text)")
+        }
+        #expect(F.walk("123", integer) != nil)
+        #expect(F.walk("12 \n", integer) == nil)
+        // The default (uncapped) machine keeps its trailing whitespace.
+        let uncapped = try F.constraint(F.jsonObject)
+        #expect(!uncapped.capsWhitespace)
+        #expect(F.walk("{\"a\":1}\n\n", uncapped) != nil)
+    }
+
+    @Test func cappedAnswerBoundsWhitespaceRunsOutsideStrings() throws {
+        let capped = try F.constraint(F.jsonObject, capsWhitespace: true)
+        let limit = JSONAnswerBoundary.maximumWhitespaceRun
+        #expect(limit == 64)
+        let run = String(repeating: "\n", count: limit), over = String(repeating: " ", count: limit + 1)
+        for text in [run + "{}", "{" + run + "\"a\"" + run + ":" + run + "1" + run + "}",
+                     "{\n  \"a\": [\n    1,\n    2\n  ]\n}",
+                     // Whitespace inside a string is content, never counted.
+                     "{\"a\":\"" + String(repeating: " ", count: 400) + "\"}",
+                     "{" + run + "\"a\":1," + run + "\"b\":2}"] {
+            let state = try #require(F.walk(text, capped), "\(text.prefix(24))")
+            #expect(capped.nextState(state: state, tokenID: F.imEnd) == -1)
+        }
+        let overs = [over, "{" + over, "{\"a\"" + over, "{\"a\":" + over, "{\"a\":1" + over, "{\"a\":[1," + over]
+        for text in overs {
+            #expect(F.walk(text, capped) == nil, "\(text.prefix(8))")
+        }
+        // At the cap the mask refuses whitespace and keeps the structure.
+        let full = try #require(F.walk("{" + run, capped))
+        let allowed = F.singleBytes(capped.allowedTokenIDs(state: full, remainingTokens: 10))
+        #expect(!allowed.contains(where: FlintJSONState.whitespace))
+        #expect(allowed.contains(34) && allowed.contains(125))
+        let uncapped = try F.constraint(F.jsonObject)
+        for text in overs {
+            #expect(F.walk(text, uncapped) != nil, "\(text.prefix(8))")
+        }
+    }
+
+    @Test func cappedAnswerKeepsSpacesInsideStringEnumAndConstValues() throws {
+        // String enum / const values compile to literal spellings; their
+        // spaces are string content, so the cap never refuses them.
+        let spaced = String(repeating: " ", count: 65)
+        let value = "a" + spaced + "b"
+        let enumSchema = #"{"type":"object","properties":{"v":{"type":"string","enum":["x",""#
+            + value + #""]}},"required":["v"],"additionalProperties":false}"#
+        let constSchema = #"{"type":"object","properties":{"v":{"type":"string","const":""#
+            + value + #""}},"required":["v"],"additionalProperties":false}"#
+        for schema in [enumSchema, constSchema] {
+            let capped = try F.constraint(F.schemaFormat(schema), capsWhitespace: true)
+            let state = try #require(F.walk("{\"v\":\"" + value + "\"}", capped), "\(schema.prefix(48))")
+            #expect(capped.nextState(state: state, tokenID: F.imEnd) == -1)
+            // Outside the value the cap still holds.
+            #expect(F.walk("{\"v\":" + spaced + "\"" + value + "\"}", capped) == nil)
+        }
+        let ints = try F.constraint(F.schemaFormat(
+            #"{"type":"object","properties":{"n":{"type":"integer","enum":[1,12]}},"required":["n"],"additionalProperties":false}"#),
+            capsWhitespace: true)
+        #expect(F.walk("{ \"n\" : 12 }", ints) != nil)
+    }
+
+    @Test func cappedRunsShareMasksWhileTheSamePiecesFit() throws {
+        // Leading runs 0, 1 (single bytes), 2 ("\n\n") and 128 (as in the
+        // real Qwen vocabulary, whose longest leading run is 128): a run up
+        // to 62 admits the 2-run, 63 only the 1-runs, 64 none.
+        let spaces = String(repeating: " ", count: 128)
+        let capped = try F.constraint(F.jsonObject, extra: ["\n\n", "\n\"k\"", spaces], capsWhitespace: true)
+        let limit = JSONAnswerBoundary.maximumWhitespaceRun
+        func state(_ count: Int) throws -> Int {
+            try #require(F.walk("{" + String(repeating: " ", count: count), capped), "\(count)")
+        }
+        let open = try state(0)
+        let key = try #require(capped.maskCacheKey(state: open, remainingTokens: 10))
+        let base = capped.allowedTokenIDs(state: open, remainingTokens: 10)
+        for count in [1, 2, 40, limit - 2] {
+            let current = try state(count)
+            #expect(capped.maskCacheKey(state: current, remainingTokens: 10) == key, "\(count)")
+            #expect(capped.allowedTokenIDs(state: current, remainingTokens: 10) == base, "\(count)")
+        }
+        let nearlyFull = try state(limit - 1), full = try state(limit)
+        let edgeKey = try #require(capped.maskCacheKey(state: nearlyFull, remainingTokens: 10))
+        let fullKey = try #require(capped.maskCacheKey(state: full, remainingTokens: 10))
+        #expect(Set([key, edgeKey, fullKey]).count == 3)
+        let candidates = [10, 32, 34, 125, 256, 257, 258]
+        for count in [0, 1, limit - 2, limit - 1, limit] {
+            let current = try state(count)
+            let allowed = capped.allowedTokenIDs(state: current, remainingTokens: 10)
+            #expect(allowed.contains(256) == (count <= limit - 2), "\(count)")
+            #expect(allowed.contains(257) == (count <= limit - 1), "\(count)")
+            #expect(!allowed.contains(258), "\(count)")
+            for token in candidates {
+                #expect(allowed.contains(token) == (capped.nextState(state: current, tokenID: token) != nil),
+                        "\(count) token \(token)")
+            }
+        }
+        // Inside a string the 128-space piece is content.
+        let string = try #require(F.walk("{\"a\":\"", capped))
+        #expect(capped.allowedTokenIDs(state: string, remainingTokens: 10).contains(258))
+        #expect(capped.nextState(state: string, tokenID: 258) != nil)
+    }
+
+    @Test func prettyPrintedAnswersStayFarUnderTheStatePool() throws {
+        for indent in [2, 4] {
+            let capped = try F.constraint(F.jsonObject, capsWhitespace: true)
+            let pad = { (level: Int) in String(repeating: " ", count: indent * level) }
+            var text = "{\n" + pad(1) + "\"items\": [\n"
+            for item in 0..<300 {
+                text += pad(2) + "{\n" + pad(3) + "\"id\": \(item),\n" + pad(3) + "\"name\": \"n\(item)\",\n"
+                    + pad(3) + "\"tags\": [\n" + pad(4) + "\"a\",\n" + pad(4) + "null\n" + pad(3) + "],\n"
+                    + pad(3) + "\"ok\": true\n" + pad(2) + "}" + (item < 299 ? "," : "") + "\n"
+            }
+            text += pad(1) + "]\n}"
+            let end = try #require(F.walk(text, capped), "indent \(indent)")
+            #expect(capped.nextState(state: end, tokenID: F.imEnd) == -1)
+            #expect(capped.cachedStateCount < JSONAnswerConstraint.maximumStates / 8,
+                    "indent \(indent): \(capped.cachedStateCount)")
+        }
+    }
+
+    @Test func reservedThoughtEndsWithinTheAnswerAllowance() throws {
+        // Half the output, between 64 and 256 tokens, plus the close marker.
+        for (maxTokens, reserve) in [(1000, 257), (300, 151), (100, 65), (40, 65)] {
+            let constraint = try F.constraint(F.jsonObject, phase: .reasoning, maxTokens: maxTokens,
+                                              reservesAnswer: true)
+            #expect(constraint.answerReserve == reserve, "\(maxTokens)")
+        }
+        let constraint = try F.constraint(F.jsonObject, phase: .reasoning, maxTokens: 1000, reservesAnswer: true)
+        let thought = try #require(F.walk("plan", constraint))
+        let free = constraint.allowedTokenIDs(state: thought, remainingTokens: 258)
+        #expect(free.contains(97) && free.contains(F.thinkClose))
+        #expect(constraint.maskCacheKey(state: thought, remainingTokens: 258) == thought)
+        for remaining in [257, 100, 1] {
+            #expect(constraint.allowedTokenIDs(state: thought, remainingTokens: remaining) == [F.thinkClose])
+            #expect(constraint.maskCacheKey(state: thought, remainingTokens: remaining) == -1)
+        }
+        // A thought holding a marker prefix still closes; the answer is then
+        // the grammar's at any budget.
+        let partial = try #require(F.walk("plan </thi", constraint))
+        #expect(constraint.allowedTokenIDs(state: partial, remainingTokens: 10) == [F.thinkClose])
+        let answer = try #require(constraint.nextState(state: partial, tokenID: F.thinkClose))
+        let allowed = constraint.allowedTokenIDs(state: answer, remainingTokens: 10)
+        #expect(allowed.contains(123) && !allowed.contains(F.thinkClose))
+        #expect(constraint.maskCacheKey(state: answer, remainingTokens: 10) != -1)
+        let done = try #require(F.walk("\n\n{\"a\":1}", constraint, from: answer))
+        #expect(constraint.nextState(state: done, tokenID: F.imEnd) == -1)
+        // Off, or a prompt that closed the thought: nothing is reserved.
+        let off = try F.constraint(F.jsonObject, phase: .reasoning, maxTokens: 1000)
+        #expect(off.answerReserve == nil)
+        let offThought = try #require(F.walk("plan", off))
+        #expect(off.allowedTokenIDs(state: offThought, remainingTokens: 1).contains(97))
+        let answerFirst = try F.constraint(F.jsonObject, maxTokens: 1000, reservesAnswer: true)
+        #expect(answerFirst.answerReserve == nil)
+        #expect(answerFirst.allowedTokenIDs(state: 0, remainingTokens: 1).contains(123))
+    }
+
+    @Test func qwenSwitchesDefaultOn() {
+        for value in [nil, "", "1", "on", "yes", "qwen"] {
+            #expect(JSONAnswerPolicy.qwenWhitespaceCap(environmentValue: value), "\(value ?? "nil")")
+            #expect(JSONAnswerPolicy.qwenToolFreeChoices(environmentValue: value), "\(value ?? "nil")")
+        }
+        for value in ["0", "off", "FALSE", " no "] {
+            #expect(!JSONAnswerPolicy.qwenWhitespaceCap(environmentValue: value), "\(value)")
+            #expect(!JSONAnswerPolicy.qwenToolFreeChoices(environmentValue: value), "\(value)")
+        }
+        #expect(JSONAnswerPolicy.qwenWhitespaceCapEnvironmentKey == "DARKBLOOM_QWEN_JSON_WHITESPACE_CAP")
+        #expect(JSONAnswerPolicy.qwenToolFreeChoicesEnvironmentKey == "DARKBLOOM_QWEN_JSON_TOOL_FREE_CHOICES")
+        for value in [nil, "1"] { #expect(JSONAnswerPolicy.qwenAnswerReserve(environmentValue: value)) }
+        for value in ["0", " Off "] { #expect(!JSONAnswerPolicy.qwenAnswerReserve(environmentValue: value)) }
+        #expect(JSONAnswerPolicy.qwenAnswerReserveEnvironmentKey == "DARKBLOOM_QWEN_JSON_ANSWER_RESERVE")
+        // Each `0` rollback reaches a provider started by `darkbloom start`.
+        for key in [JSONAnswerPolicy.qwenWhitespaceCapEnvironmentKey,
+                    JSONAnswerPolicy.qwenToolFreeChoicesEnvironmentKey,
+                    JSONAnswerPolicy.qwenAnswerReserveEnvironmentKey] {
+            #expect(LaunchAgent.passthroughEnvironment(from: [key: "0"])[key] == "0", "\(key)")
+        }
+    }
+
+    @Test func toolFreeChoicesAreAdmittedOnlyWhenNoToolRenders() throws {
+        let named = #"{"type":"function","function":{"name":"weather"}}"#
+        let cases: [(tools: String?, choice: String?, on: Bool, off: Bool)] = [
+            (nil, nil, true, true), ("[]", nil, true, true),
+            (nil, #""auto""#, true, false), ("[]", #""auto""#, true, false),
+            (nil, #""none""#, true, false), (F.tools, #""none""#, true, false),
+            (F.tools, nil, false, false), (F.tools, #""auto""#, false, false),
+            (F.tools, #""required""#, false, false), (F.tools, named, false, false),
+        ]
+        for item in cases {
+            let request = try F.request(format: F.jsonObject, tools: item.tools, choice: item.choice)
+            let label = "\(item.tools ?? "nil") / \(item.choice ?? "nil")"
+            #expect(JSONAnswerPolicy.rendersNoTools(request, toolFreeChoices: true) == item.on, "\(label)")
+            #expect(JSONAnswerPolicy.rendersNoTools(request, toolFreeChoices: false) == item.off, "\(label)")
+        }
+    }
+
+    private static let qwenHandle = TokenizerHandle(QwenByteTestTokenizer())
+
+    @Test func policyCapsQwenWhitespaceAndAdmitsToolFreeChoices() throws {
+        func make(_ request: OpenAIChatCompletionRequest, caps: Bool = true, choices: Bool = true,
+                  thinking: Bool = false, reserve: Bool = true) -> JSONAnswerConstraint? {
+            let prompt = QwenByteTestTokenizer.tokens(QwenByteTestTokenizer.prompt(thinking: thinking))
+            return JSONAnswerPolicy.constraint(request: request, tokenizer: Self.qwenHandle, modelID: request.model,
+                modelType: "qwen3_5_moe", defaultMaxTokens: 100, stopTokenIDs: F.stops, promptTokens: prompt,
+                servesDistributedPair: false, capsQwenWhitespace: caps, admitsQwenToolFreeChoices: choices,
+                reservesQwenAnswer: reserve)
+        }
+        let plain = try F.request(format: F.jsonObject)
+        let capped = try #require(make(plain))
+        #expect(capped.capsWhitespace)
+        #expect(capped.answerReserve == nil)
+        let uncapped = try #require(make(plain, caps: false))
+        #expect(!uncapped.capsWhitespace)
+        // A thinking prompt keeps 1 + 64 of the fixture's 64 tokens: the thought ends at once.
+        let thinking = try #require(make(plain, thinking: true))
+        #expect(thinking.answerReserve == 65)
+        #expect(try #require(make(plain, thinking: true, reserve: false)).answerReserve == nil)
+        let none = try F.request(format: F.jsonObject, tools: F.tools, choice: #""none""#)
+        let autoWithoutTools = try F.request(format: F.jsonObject, choice: #""auto""#)
+        for request in [none, autoWithoutTools] {
+            let constraint = try #require(make(request))
+            #expect(constraint.capsWhitespace)
+            #expect(make(request, choices: false) == nil)
+        }
+        let autoWithTools = try F.request(format: F.jsonObject, tools: F.tools, choice: #""auto""#)
+        #expect(make(autoWithTools) == nil)
     }
 
     @Test func chainedSpeculationReproducesTheUnchainedStream() throws {

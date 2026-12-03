@@ -211,15 +211,18 @@ struct JSONAnswerFamilyTests {
     }
 
     @Test func bonsai9BMediaRemainsPromptOnlyUnderTheTextOptIn() throws {
-        let id = Bonsai9BModelPolicy.eigenModelID
         for part in [OpenAIContentPart.imageURL("data:image/png;base64,AA=="),
                      .videoURL("data:video/mp4;base64,AA==")] {
-            var req = try request(F.jsonObject, model: id)
-            req.messages = [.init(role: .user, content: .parts([part, .text("Describe.")]))]
-            #expect(JSONAnswerPolicy.constraint(request: req, tokenizer: Self.qwenHandle, modelID: id,
-                modelType: "prism_hadamard_qwen35", defaultMaxTokens: 100, stopTokenIDs: F.stops,
-                promptTokens: Self.qwenPrompt, servesDistributedPair: false, acceptsTokenConstraints: true,
-                families: .includingBonsai9B) == nil)
+            func mediaAnswer(model: String) throws -> JSONAnswerConstraint? {
+                var req = try request(F.jsonObject, model: model)
+                req.messages = [.init(role: .user, content: .parts([part, .text("Describe.")]))]
+                return JSONAnswerPolicy.constraint(request: req, tokenizer: Self.qwenHandle, modelID: model,
+                    modelType: "prism_hadamard_qwen35", defaultMaxTokens: 100, stopTokenIDs: F.stops,
+                    promptTokens: Self.qwenPrompt, servesDistributedPair: false, acceptsTokenConstraints: true,
+                    families: .includingBonsai9B, allowsMedia: true)
+            }
+            #expect(try mediaAnswer(model: Bonsai9BModelPolicy.eigenModelID) == nil)
+            #expect(try mediaAnswer(model: Self.bonsaiIDs[0])?.format.family == "Bonsai")
         }
     }
 

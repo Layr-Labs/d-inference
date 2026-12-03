@@ -230,6 +230,19 @@ struct InboundChatRequest: Decodable {
     let request: OpenAIChatCompletionRequest
     let extensions: InboundChatExtensions
 
+    /// Sealed coordinator chat only. Use the effective choice from the request
+    /// that will actually be served and the unrepaired bytes for authored keys.
+    static func inklingPropertyRefusal(
+        body: Data, request: OpenAIChatCompletionRequest, modelType: String?
+    ) -> InferenceRefusalReason? {
+        guard Inkling2PromptContract.applies(modelType: modelType),
+            request.tools?.count == 1, request.tools?.first?.type == "function",
+            request.toolChoice == nil || request.toolChoice == .mode(.auto),
+            NemotronSuperOrderedJSON.hasSingleFunctionPropertyCollision(in: body)
+        else { return nil }
+        return .invalidToolSchema
+    }
+
     init(request: OpenAIChatCompletionRequest, extensions: InboundChatExtensions) {
         self.request = request
         self.extensions = extensions

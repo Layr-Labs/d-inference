@@ -46,6 +46,19 @@ enum NemotronSuperOrderedJSON {
         }
     }
 
+    /// Inspect only the names on the wrapped function's declaration path.
+    /// Unrelated schema values do not need to fit a Jinja number or dictionary.
+    static func hasSingleFunctionPropertyCollision(in data: Data) -> Bool {
+        guard data.count <= ToolSchemaNormalization.maxNormalizationBytes else { return false }
+        return data.withUnsafeBytes { bytes in
+            var parser = Parser(bytes: bytes)
+            // Foundation accepts a UTF-8 BOM on the enclosing document.
+            if bytes.starts(with: [0xef, 0xbb, 0xbf]) { parser.index = 3 }
+            let path = ["tools", "function", "parameters", "properties"]
+            return (try? parser.collidingProperties(path: path[...])) == true
+        }
+    }
+
     /// Reads bytes it does not own: it lives only inside `withUnsafeBytes`,
     /// and every value it returns copies what it keeps.
     private struct Parser {
@@ -86,10 +99,22 @@ enum NemotronSuperOrderedJSON {
 
         /// `parsing` selects the members to decode; the others are skipped.
         private mutating func object(depth: Int, parsing: (String) -> Bool = { _ in true }) throws -> Value {
-            index += 1
             var members = OrderedDictionary<String, Value>()
+            try readObject { parser, key in
+                if parsing(key) {
+                    members[key] = try parser.value(depth: depth + 1)
+                } else { try parser.skipValue() }
+            }
+            return .object(members)
+        }
+
+        /// The visitor consumes exactly one value. Every occurrence of a
+        /// repeated member is visited before a caller chooses how to store it.
+        private mutating func readObject(allowTrailingComma: Bool = false,
+            _ visit: (inout Parser, String) throws -> Void) throws {
+            guard consume(UInt8(ascii: "{")) else { throw Failure.invalid }
             skipWhitespace()
-            if consume(UInt8(ascii: "}")) { return .object(members) }
+            if consume(UInt8(ascii: "}")) { return }
             while true {
                 skipWhitespace()
                 guard index < bytes.count, bytes[index] == UInt8(ascii: "\"") else { throw Failure.invalid }
@@ -97,12 +122,57 @@ enum NemotronSuperOrderedJSON {
                 skipWhitespace()
                 guard consume(UInt8(ascii: ":")) else { throw Failure.invalid }
                 skipWhitespace()
-                if parsing(key) { members[key] = try value(depth: depth + 1) } else { try skipValue() }
+                try visit(&self, key)
                 skipWhitespace()
-                if consume(UInt8(ascii: ",")) { continue }
+                if consume(UInt8(ascii: ",")) {
+                    skipWhitespace()
+                    if allowTrailingComma, consume(UInt8(ascii: "}")) { return }
+                    continue
+                }
                 guard consume(UInt8(ascii: "}")) else { throw Failure.invalid }
-                return .object(members)
+                return
             }
+        }
+
+        mutating func collidingProperties(path: ArraySlice<String>) throws -> Bool {
+            skipWhitespace()
+            guard index < bytes.count, bytes[index] == UInt8(ascii: "{") else {
+                try skipValue()
+                return false
+            }
+            var found = false
+            var names = Set<String>()
+            try readObject(allowTrailingComma: true) { parser, key in
+                guard let expected = path.first else {
+                    let insertion = names.insert(key)
+                    if !insertion.inserted && !insertion.memberAfterInsert.utf8.elementsEqual(key.utf8) {
+                        found = true
+                    }
+                    try parser.skipValue()
+                    return
+                }
+                guard key == expected else { try parser.skipValue(); return }
+                if expected == "tools" {
+                    let start = parser.index
+                    if parser.consume(UInt8(ascii: "[")) {
+                        parser.skipWhitespace()
+                        if parser.consume(UInt8(ascii: "]")) { return }
+                        let hit = try parser.collidingProperties(path: path.dropFirst())
+                        parser.skipWhitespace()
+                        // The inbound decoder accepts a trailing comma.
+                        if parser.consume(UInt8(ascii: ",")) { parser.skipWhitespace() }
+                        if parser.consume(UInt8(ascii: "]")) {
+                            found = found || hit
+                            return
+                        }
+                    }
+                    parser.index = start
+                    try parser.skipValue()
+                } else if try parser.collidingProperties(path: path.dropFirst()) {
+                    found = true
+                }
+            }
+            return found
         }
 
         /// Advances past one value without decoding it. Brackets are matched

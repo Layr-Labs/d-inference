@@ -586,10 +586,12 @@ extension ProviderLoop {
         let modelId = chatRequest.model
         // This metadata is provider-authored, never a caller model_type/name
         // heuristic. Revalidate against the actual acquired slot below.
-        if let refusal = ProviderPromptContractPipeline.nativeControlsRefusal(templateControls,
-            modelType: modelSlots[modelId]?.modelType ?? advertisedModels[modelId]?.modelType)
+        let advertisedType = modelSlots[modelId]?.modelType ?? advertisedModels[modelId]?.modelType
+        if let refusal = InboundChatRequest.inklingPropertyRefusal(
+            body: decryptedData, request: chatRequest, modelType: advertisedType)
+            ?? ProviderPromptContractPipeline.nativeControlsRefusal(templateControls, modelType: advertisedType)
         {
-            rejectInvalidRequest(refusal) // Never publish raw decrypted validation details.
+            rejectInvalidRequest(refusal)
             return
         }
         // Refuse blind v1 requests up front before acceptance or cold loading
@@ -838,7 +840,12 @@ extension ProviderLoop {
         // <think> tokens for a Gemma build. The slot carries the type captured at
         // load, so it is correct for startup, prefetched, AND dropped-resident.
         let modelType = slot.modelType
-        if let refusal = ProviderPromptContractPipeline.nativeControlsRefusal(templateControls, modelType: modelType) {
+        // Only a newly identified Inkling slot needs the raw declaration check here.
+        let propertyRefusal = modelType == advertisedType ? nil : InboundChatRequest.inklingPropertyRefusal(
+            body: decryptedData, request: chatRequest, modelType: modelType)
+        if let refusal = propertyRefusal
+            ?? ProviderPromptContractPipeline.nativeControlsRefusal(templateControls, modelType: modelType)
+        {
             await finishAcceptedRequestWithoutTask(requestId: requestId)
             rejectInvalidRequest(refusal)
             return

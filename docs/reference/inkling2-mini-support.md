@@ -1,6 +1,6 @@
 # Inkling 2 Mini provider contract reference
 
-> Last updated: 2026-12-01
+> Last updated: 2026-12-03
 
 Reference for the provider's side of Thinking Machines' Inkling 2 Mini (`inkling2_loop`): identity, prompt, output, cache and drafter contracts read from the pinned checkpoint `thinkingmachines/Inkling-2-Mini` at `6e7c8248f75265bdd4fbab5273304243b5d8c2cb`. The native model lives in the SDK (`Inkling2Model`, and the `Inkling2VLM` wrapper with its vision tower); nothing here publishes a model, approves a catalog entry or qualifies hardware.
 
@@ -59,6 +59,19 @@ Output after the prompt is a run of `[<|message_model|>NAME]<|content_KIND|>BODY
 | `text`, `tool_error`, `invoke_tool_text` | content | Refused for a forced choice | `provider-swift/Sources/ProviderCore/Inference/Streaming/NativeToolStreamRouter.swift` (`routeInkling`) |
 | `invoke_tool_json` | one call | Exactly `{"name": NAME, "args": {...}}`, or `{"name": NAME, "arguments": {...}}` (the OpenAI shape): `name` and one of the two, holding an object, and nothing else; a header name must match; `<|end_message|>` inside a JSON string is data; body, header and nesting are bounded; a malformed frame is refused as the model's native noncompliance (422 `tool_noncompliance`, `tool_check` `native_output`, with any tool choice), and a public log line names the failed check (`Inference failure: Inkling tool frame (…)`) | `Inkling2OutputChannels.parseCall`; `NativeToolStreamRouter.checkNativeToolFailure` |
 | `image`, `xml`, text outside messages | none | Dropped and counted, as the response template ignores them | `Inkling2OutputChannels` (`droppedBytes`) |
+
+The sealed coordinator receiver can refuse an automatic Inkling chat with
+one wrapped function when two directly declared argument names would
+collapse into a single Swift dictionary key. For example, JSON Schema
+distinguishes `K` and the Kelvin sign `K`. For a UTF-8 body up to 4 MiB
+the provider checks the original `function.parameters.properties` names
+including escaped spellings and repeated enclosing members. A confirmed
+collision returns 400 `invalid_tool_schema` before generation, even for
+a request that could have produced valid free text. Each spelling alone
+continues through ordinary handling. The receiver uses provider-owned
+architecture metadata before admission when available, and checks a newly
+identified slot after acquisition. Local HTTP, nested property maps, multiple
+tools and other tool choices are outside this check.
 
 Calls leave complete when their message closes to a client that streams, else at the end of generation (`provider-swift/Sources/ProviderCore/Inference/ToolStreamPreparation.swift`, `streamsInklingCalls`). No text tool parser reads the output (`makeHandler`).
 

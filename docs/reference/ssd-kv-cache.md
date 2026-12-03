@@ -66,7 +66,7 @@ None holds prompt or output text, media, token IDs or a prompt digest:
 
 | File | Written when | Holds |
 |---|---|---|
-| `~/.darkbloom/usage-history.json` (owner-only, the last 4,096 records) | Each completed coordinator request (`ProviderUsageHistory`, from `ProviderLoop.handleInferenceRequest`) | Request ID, session start, completion time, model, input, output, cached and reasoning token counts |
+| `~/.darkbloom/usage-history.json` (owner-only, the last 4,096 records) and its key, `usage-history.key` (owner-only, 32 random bytes) | Each completed coordinator request (`ProviderUsageHistory`, from `ProviderLoop.handleInferenceRequest`) | The request ID's HMAC-SHA256 under that key (not the ID itself; the desktop joins settlements by the same digest), session start, completion time, model, input, output, cached and reasoning token counts |
 | `~/.darkbloom/daemon-state.json` | While requests run (`DaemonStateFile`) | Each running request's model, the first 8 hex digits of its request ID's SHA-256, elapsed time, output tokens and speed; served and cached token counters; the last request's time |
 | `~/.darkbloom/provider.log` | The background service's output (`LaunchAgent`) | Request IDs, prompt token counts and timings |
 | Unified log | During the request (`ProviderLogger`) | Public lines of a fixed vocabulary with model IDs, counts and timings, and a loop-guard stop's public line with the request ID, model and token counts (`EngineV2Bridge.stopRepeatingRow`); a release build logs every free-form line as only the logger's category and call site (`ProviderLogger.unifiedLogRecord`), and a debug build logs it private, so macOS stores it redacted |

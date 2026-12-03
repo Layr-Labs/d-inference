@@ -67,9 +67,13 @@ private let csrAllowUnrestrictedFilesystem: UInt32 = 0x2
     /// under the kernel's enhanced Mach IPC policy (version 1 or later) and says
     /// so in its own record; a copy signed with the hardened runtime alone does
     /// not (the control). While SIP is on, a launcher can no longer give it, at
-    /// spawn, a handler that would be sent its task port: the handler never
-    /// reaches a running child. The release checks the same record on every
-    /// signed executable (`scripts/check-platform-restrictions.sh`).
+    /// spawn, a handler that would be sent its task port: the kernel ends the
+    /// launcher with a guard exception (`posix_spawn` applies the handler on the
+    /// launcher's thread) or refuses the spawn, and the handler never reaches a
+    /// running child; the same launcher hands it to the control. The launcher is
+    /// a separate process, so the guard exception cannot end this test run. The
+    /// release checks the same record on every signed executable
+    /// (`scripts/check-platform-restrictions.sh`).
     @Test func shippedEntitlementsPutTheProcessUnderPlatformRestrictions() throws {
         // A kernel before macOS 26 reports no policy, and has none to apply.
         guard MachIPCPolicy.current() != nil else { return }
@@ -109,14 +113,87 @@ private let csrAllowUnrestrictedFilesystem: UInt32 = 0x2
         let sipRead = csrGetActiveConfig(&configuration)
         print("platform restrictions: SIP configuration \(String(configuration, radix: 16)) (read \(sipRead))")
         guard sipRead == 0, configuration & csrAllowUnrestrictedFilesystem == 0 else { return }
-        let port = try ReceiveRight()
-        defer { port.destroy() }
-        let attempt = Self.spawnAttempt(signed, handler: port.name, mask: InheritedExceptionPorts.everyException)
-        let record = (try? JSONSerialization.jsonObject(with: attempt.output)) as? [String: Any]
-        let reached = (record?["inherited_task"] as? Int).map { $0 & Int(InheritedExceptionPorts.everyException) != 0 }
-        print("platform restrictions: spawn-time task-port handler: \(attempt)")
-        #expect(attempt.spawned != 0 || reached != true,
+        let launcher = try Self.buildSpawnLauncher(in: directory)
+        let controlAttempt = try Self.launch(launcher, target: directory.appendingPathComponent("runtime-only"))
+        print("platform restrictions: control spawn with a task-port handler: \(controlAttempt)")
+        #expect(controlAttempt.handlerReachedChild, "the harness did not hand the control its handler: \(controlAttempt)")
+        let attempt = try Self.launch(launcher, target: signed)
+        print("platform restrictions: spawn with a task-port handler: \(attempt)")
+        #expect(!attempt.handlerReachedChild,
                 "a handler that is sent the task port reached a platform-restricted child: \(attempt)")
+    }
+
+    struct LaunchAttempt: CustomStringConvertible {
+        let status: Int32
+        let output: String
+        /// The child started and its record shows the launcher's handler.
+        var handlerReachedChild: Bool {
+            output.split(separator: "\n").contains { line in
+                guard let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+                      let inherited = object["inherited_task"] as? Int else { return false }
+                return inherited != 0
+            }
+        }
+        var description: String {
+            let signal = status & 0x7f
+            let ending = signal == 0 ? "exit \((status >> 8) & 0xff)" : "signal \(signal)"
+            return "\(ending), output \(output.debugDescription)"
+        }
+    }
+
+    /// A launcher that starts its argument with `--report-startup-hardening`
+    /// and a handler for every exception type set at spawn with
+    /// `EXCEPTION_DEFAULT` (the handler would be sent the task port).
+    static func buildSpawnLauncher(in directory: URL) throws -> URL {
+        let source = directory.appendingPathComponent("spawn-launcher.c")
+        try """
+        #include <mach/mach.h>
+        #include <spawn.h>
+        #include <stdio.h>
+        #include <sys/wait.h>
+        extern char **environ;
+        int main(int argc, char **argv) {
+            mach_port_t port = MACH_PORT_NULL;
+            if (argc != 2 || mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &port) != KERN_SUCCESS
+                || mach_port_insert_right(mach_task_self(), port, port, MACH_MSG_TYPE_MAKE_SEND) != KERN_SUCCESS) return 3;
+            posix_spawnattr_t attributes;
+            posix_spawnattr_init(&attributes);
+            if (posix_spawnattr_setexceptionports_np(&attributes, EXC_MASK_ALL, port, EXCEPTION_DEFAULT,
+                                                     THREAD_STATE_NONE) != 0) return 3;
+            char *arguments[] = {argv[1], "--report-startup-hardening", NULL};
+            pid_t pid = 0;
+            fflush(stdout);
+            int spawned = posix_spawn(&pid, argv[1], NULL, &attributes, arguments, environ);
+            if (spawned != 0) { printf("refused %d\\n", spawned); return 0; }
+            int status = 0;
+            waitpid(pid, &status, 0);
+            printf("child status %d\\n", status);
+            return 0;
+        }
+        """.write(to: source, atomically: true, encoding: .utf8)
+        let launcher = directory.appendingPathComponent("spawn-launcher")
+        let clang = Process()
+        clang.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+        clang.arguments = ["clang", "-o", launcher.path, source.path]
+        try clang.run()
+        clang.waitUntilExit()
+        try #require(clang.terminationStatus == 0, "clang could not build the spawn launcher")
+        return launcher
+    }
+
+    static func launch(_ launcher: URL, target: URL) throws -> LaunchAttempt {
+        let process = Process()
+        process.executableURL = launcher
+        process.arguments = [target.path]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        let status = process.terminationReason == .uncaughtSignal
+            ? process.terminationStatus : process.terminationStatus << 8
+        return LaunchAttempt(status: status, output: String(decoding: data, as: UTF8.self))
     }
 
     /// The removal is `main`'s first statement, so no key, prompt, answer or

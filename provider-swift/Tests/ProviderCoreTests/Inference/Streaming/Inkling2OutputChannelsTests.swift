@@ -280,6 +280,37 @@ struct Inkling2OutputChannelsTests {
         #expect(call.function.arguments["text"] == .string(#"a <|end_message|> b <|content_text|> "q" \ é 日本"#))
     }
 
+    @Test(arguments: [
+        #"{"é":1,"e\u0301":2}"#,
+        #"{"record":{"Å":false,"A\u030a":true}}"#,
+        #"{"records":[{"ñ":null,"n\u0303":3}]}"#,
+    ])
+    func collidingArgumentKeysRefuseTheWholeCall(arguments: String) {
+        let text = Self.call("save", #"{"name":"save","args":"# + arguments + "}")
+        for chunks in [[text], text.map(String.init)] {
+            let (reading, lexer) = Self.read(chunks)
+            #expect(reading.calls.isEmpty)
+            #expect(lexer.toolFailures == [.wrongShape])
+        }
+    }
+
+    @Test func equivalentKeysInSeparateObjectsRetainTheirSpelling() throws {
+        let body = #"{"name":"save","arguments":{"records":[{"é":1},{"e\u0301":2}]}}"#
+        let (reading, lexer) = Self.read(Self.call("save", body))
+        let call = try #require(reading.calls.first)
+        guard case .array(let records) = call.function.arguments["records"] else {
+            Issue.record("missing records array")
+            return
+        }
+        #expect(records == [.object(["é": .int(1)]), .object(["e\u{301}": .int(2)])])
+        let keys = records.compactMap { record -> [UInt32]? in
+            guard case .object(let object) = record, let key = object.keys.first else { return nil }
+            return key.unicodeScalars.map(\.value)
+        }
+        #expect(keys == [[0xE9], [0x65, 0x301]])
+        #expect(lexer.toolFailures.isEmpty)
+    }
+
     /// A call drafted inside a thought stays the thought's text: a body ends
     /// only at `<|end_message|>`, and no closer is invented.
     @Test func callDraftedInAThoughtIsReasoning() {

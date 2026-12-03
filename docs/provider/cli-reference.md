@@ -1,6 +1,6 @@
 # Provider CLI reference
 
-> Last updated: 2026-11-27
+> Last updated: 2026-12-02
 
 Reference for the `darkbloom` command-line tool: every subcommand and flag, the
 files and identifiers it creates, the `provider.toml` keys it reads with their
@@ -4462,6 +4462,10 @@ short MTP verification, not larger prefill chunks. These Qwen-specific controls
 are not in the daemon passthrough list below: source defaults apply there,
 while shell overrides require foreground/local serving. This candidate adds
 no release or catalog command.
+
+For Bonsai 2 9B, `darkbloom start` forwards `DARKBLOOM_JSON_ANSWER_GRAMMAR=bonsai9b`
+to the daemon. It enables [constrained JSON answers](../architecture/inference.md#constrained-qwen-json-answers)
+on a single Mac for eligible answer-first requests.
 
 `darkbloom start` copies only these variables from the invoking shell into the
 provider plist's `EnvironmentVariables`

@@ -1,6 +1,6 @@
 # Provider inference engine
 
-> Last updated: 2026-12-01
+> Last updated: 2026-12-02
 
 How a chat-completion request is served inside the `darkbloom` provider
 process: one in-process engine (`mlx-swift-lm`
@@ -4467,6 +4467,10 @@ GLM's whole-run rule ([configuration](../reference/configuration.md)).
 
 The SDK parser behind `DARKBLOOM_GEMMA_SCHEMA_COERCION` is adopted through the `libs/mlx-swift-lm` gitlink. Numeric marker strings become numbers at frame close only when the parameter schema unambiguously requests a numeric type. Potentially converted values stay withheld from argument deltas until the completed parse; unsupported or ambiguous schemas preserve their quoted text. The provider still validates strict calls. See the [process switch](../reference/configuration.md#engine-and-scheduler). Source: `libs/mlx-swift-lm/Libraries/MLXLMCommon/Tool/Parsers/GemmaFunctionParser.swift` (`GemmaFunctionParser`).
 
+Gemma's recursive argument parser preserves commas in bare object keys declared at that level, including keys in a nullable object branch.
+
+Qwen XML checks root `properties` first. For a field missing there, it can read a single root `anyOf` or `oneOf` with up to 32 explicitly typed object branches, or an `allOf` with one such branch. Exactly one branch must declare the field. Each other branch must set `additionalProperties` to `false` and omit `patternProperties`. If the lookup finds no unambiguous declaration, the argument keeps its text. Complete parsing and incremental rendering share this lookup in `libs/mlx-swift-lm/Libraries/MLXLMCommon/Tool/Parsers/ParserUtilities.swift` (`xmlParameterSchema`).
+
 ### Constrained Qwen JSON answers
 
 Qwen, Bonsai 2 27B, Nemotron 3.5 Lightning and GLM-5.3-Flash share this
@@ -4488,6 +4492,7 @@ text path; GLM-5.3-Flash's media path keeps its own withheld, checked answers:
 |---|---|---|
 | Qwen 3.5, 3.6, 3.8 | `model_type` `qwen3_5` or `qwen3_5_moe` | `qwen35` |
 | PrismML Bonsai 2 27B | `prism_hadamard_qwen35` and a 27B listing id (`EngineV2SupportedModels.isBonsai2ListingModelID`; the 9B shares the type) | `bonsai2`: Qwen 3.5's tokenizer and ids, its own name in messages, `<|im_end|>` its one terminator |
+| PrismML Bonsai 2 9B | `prism_hadamard_qwen35` and either listing in `Bonsai9BModelPolicy`, with `DARKBLOOM_JSON_ANSWER_GRAMMAR=bonsai9b` on a single Mac whose engine accepts token constraints | `bonsai2` |
 | Nemotron 3.5 Lightning | `nemotron_h` and a Lightning listing id (`EngineV2SupportedModels.isNemotron35ListingModelID`; Nano shares the type) | `nemotron35` |
 | GLM-5.3-Flash | `glm5_next`, `DARKBLOOM_GLM_JSON_ANSWERS` not off, and an engine that runs token constraints (`EngineV2Bridge.acceptsTokenConstraints`) | `glm5Next` |
 
@@ -4499,9 +4504,10 @@ no row in its decode step does (below); Lightning's reasoning runs long, and
 both families' thinking answers met the schema in the checks that motivated
 them. Neither is constrained on a cluster pair, which refuses any token
 constraint before reserving (`constrainedDecodingUnsupported`); their pairs
-keep prompt-only service. Qwen keeps both, as before. The Bonsai 2 9B is not
-admitted: it drafts, and its JSON prompts render thinking off by default, so
-each of its JSON rows would stop its whole decode cohort from speculating.
+keep prompt-only service. Qwen keeps both, as before. Bonsai 2 9B uses prompt steering by default. On a single Mac,
+`DARKBLOOM_JSON_ANSWER_GRAMMAR=bonsai9b` additionally admits its listed builds
+when the engine supports constraints. Its answer-first JSON rows can suspend
+drafting for the other rows in the same decode step.
 
 GLM-5.3-Flash is admitted unless `DARKBLOOM_GLM_JSON_ANSWERS` is `0`, `off`,
 `false` or `no` (read once per process; forwarded to the LaunchAgent), and only
@@ -5058,7 +5064,9 @@ Inkling 2 (`inkling2_loop`) reads a call from its own `invoke_tool_json` frame
 (`Inkling2OutputChannels.parseCall`): `{"name", "args"}`, or
 `{"name", "arguments"}` (the OpenAI shape), and nothing else (both keys,
 neither, another key, or arguments that are not an object are refused). A
-frame that does not parse is refused as the model's native noncompliance
+frame with two distinct JSON keys that compare equal as Swift strings is
+refused before conversion can discard an argument. Keys in separate objects
+keep their original spelling. A frame that does not parse is refused as the model's native noncompliance
 with any tool choice: 422 `tool_noncompliance`,
 `tool_check` `native_output` (`NativeToolStreamRouter.checkNativeToolFailure`).
 After reasoning has streamed it is an in-band error, never a 500 counted against

@@ -64,8 +64,8 @@ entries on every request with logprobs, whether its reasoning is returned or
 withheld (`InklingWithheldReasoningLogprobsFilter`, which classifies each entry
 by the message its token lands in, as `Inkling2OutputChannels` reads the
 output, and drops the frame markers), so its entries join to `content`. An Inkling 2 thinking-off request that answers at once
-(`Inkling2AnswerPrefill`, when the coordinator's `answer_prefill` or this Mac's override asks) has no logprobs: the prefill applies only
-without them, so this filter always reads the output from its first frame. Since 0.10.20 two more cases answer at once by default:
+(`Inkling2AnswerPrefill`, when this Mac enables prefill for that request) has no logprobs: the prefill applies only
+without them, so this filter always reads the output from its first frame. On thinking-off turns with automatic tool choice, the scheduler normally submits the catalog tokens through the last complete message. Explicitly enabling the tools-prefill switch appends the open text-answer markers. Since 0.10.20 two more cases answer at once by default:
 a thinking-off request with a forced call, whose prompt ends with an empty closed thought
 (`DARKBLOOM_INKLING_THINKING_OFF_FORCED_CALL_PREFILL`; first token −45 % on an M5 Ultra, calls as valid and correct), and a
 request that declined its reasoning, served as thinking off (`DARKBLOOM_INKLING_DECLINED_REASONING_ANSWER_PREFILL`; first

@@ -130,11 +130,22 @@ public enum SDKFeatureDefaults {
     /// identical greedy and seeded output, Inkling 2 Mini +1-2 %.
     static let topKFirst: [String] = ["DARKBLOOM_CBV2_TOPK_FIRST"]
 
+    /// Inkling 2 Mini's DSpark drafter runs each row's draft block over its own
+    /// context instead of padding every row's context to the longest
+    /// (`Inkling2DSparkDrafter.rowBlocksEnabled`); the SDK reads it once per
+    /// process and it touches no other model. Measured on an M5 Ultra (live
+    /// 0.10.20, drained): four rows with 32K-token prompts decode 1.16x per
+    /// row (19.2 -> 22.2 tok/s; run-to-run noise 0.02); a lone long prompt
+    /// and four short ones are unchanged (1.02x, 1.00x). On by default on an
+    /// M5 Ultra only (`m5UltraOnly`): a block forward per row is not measured
+    /// on lower-bandwidth chips.
+    static let inklingRowBlocks: [String] = ["DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS"]
+
     /// Process-wide switches on by default only on an M5 Ultra, the chip they
     /// were measured on, as `MTPAutomaticVerificationPolicy` scopes Gemma 4's
-    /// draft depth by chip. Empty in this release. Any other chip, and an
-    /// operator's value on any chip, keep the SDK's own default.
-    static let m5UltraOnly: [String] = []
+    /// draft depth by chip. In this release: Inkling 2 DSpark row blocks. Any
+    /// other chip, and an operator's value on any chip, keep the SDK's own default.
+    static let m5UltraOnly: [String] = inklingRowBlocks
 
     /// `onByDefault` plus the chip-scoped switches for `chipName`
     /// (`parseChipIdentity`); `m5Ultra` is `m5UltraOnly` unless a test passes one.

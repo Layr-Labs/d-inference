@@ -213,8 +213,7 @@ field allowlist.
 
 ### Provider early terminal
 
-With `DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION` on (the default
-unless the variable is negative), the event pump
+With `DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION`, the event pump
 times each request that asked to be answered before its complete-checkpoint
 publication, from its terminal to its retirement (that publication, then the
 rows' release). One that retires at least 1 ms after its answer

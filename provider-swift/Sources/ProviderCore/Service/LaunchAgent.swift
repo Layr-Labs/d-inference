@@ -399,8 +399,8 @@ public enum LaunchAgent: Sendable {
     /// and authenticate chunks ahead of the copy by default; the rollback to
     /// the sequential stage must reach the job.
     /// `DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION`: a donor's
-    /// terminal precedes its complete-checkpoint write by default; the
-    /// rollback to wait for the write must reach the job.
+    /// terminal follows its complete-checkpoint write by default; the opt-in
+    /// to answer first must reach the job to apply to an installed provider.
     /// `DARKBLOOM_PREFIX_CACHE_FOLLOW_UP_WRITES`: on by default since 0.10.20
     /// (`0`, `false`, `no` or `off` turns it off); on, a fleet-novel prompt that
     /// declares tools or continues a conversation still writes its complete

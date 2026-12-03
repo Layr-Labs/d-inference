@@ -257,15 +257,14 @@ enum SSDPrefixCachePolicy {
     }
 
     /// Deliver a donor's response before its complete checkpoint is durable
-    /// (default on). Rows, the service allowance and the KV reservation are
+    /// (default off). Rows, the service allowance and the KV reservation are
     /// still held until the write finishes; only the client stops waiting.
-    /// A negative value keeps the response until the write settles.
     static let terminalBeforePublicationFlag = "DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION"
 
     static func terminalBeforePublication(
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Bool {
-        !isOptedOut(terminalBeforePublicationFlag, environment: environment)
+        isOptedIn(terminalBeforePublicationFlag, environment: environment)
     }
 
     static func strictFsync(

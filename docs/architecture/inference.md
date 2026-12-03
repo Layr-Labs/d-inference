@@ -1,6 +1,6 @@
 # Provider inference engine
 
-> Last updated: 2026-12-01
+> Last updated: 2026-12-03
 
 How a chat-completion request is served inside the `darkbloom` provider
 process: one in-process engine (`mlx-swift-lm`
@@ -2324,16 +2324,16 @@ admission; reported usage, deadline work and calibration evidence start at
 submission, as before. Atomic
 deadline admission passes its retirement acknowledgement to the event pump;
 an early terminal returns to the caller while the service and KV reservations
-remain owned until that acknowledgement completes. An unseeded request on
+remain owned until that acknowledgement completes. With
+`DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION` (default off), an unseeded request on
 the ordinary path also submits through `EngineV2.submitWithRetirement` and sets
-`CBv2Request.terminalPrecedesCheckpointPublication`
-(`DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION`, on unless negative):
+`CBv2Request.terminalPrecedesCheckpointPublication`:
 its client terminal does not wait for its complete-checkpoint write, while the
 service and KV reservations, staging and the ready receipt are released at
 retirement, after that write settles (`EngineV2Bridge+Submission.swift`). Seeded
 requests, every request on a native-tracked engine (GLM-5.3-Flash, MiMo V2.6),
 whose loop ignores the flag (`EngineLoopV2.finishRequest`), every Nemotron
-Super request, and every request when the variable is negative keep the
+Super request, and every request without the variable keep the
 terminal after publication. Seeded sampling reuses a stable engine ID; Super's
 binding answers only after the request's cleanup, so its bridge never sets the
 flag (`NemotronSuperLocalBridgeBuilder`, `NemotronSuperLocalBinding`). The pump times each request that carries the
@@ -2696,7 +2696,7 @@ A donor's stream retires only after its complete checkpoint is published
 (`EngineLoopV2.finishAfterCompletePrefixPublication`), so export time holds the
 donor's rows and reservations. It is added to the response's end only where the
 terminal follows publication: seeded donors, Nemotron Super, native-tracked engines, and every
-donor when `DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION` is negative
+donor unless `DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION` is affirmative
 ([early terminal](#prompt-completion-measurements-and-qualified-profiles)).
 At a quantized checkpoint precision, export encodes each older attention row
 on the CPU and writes the scalar codec's exact

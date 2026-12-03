@@ -277,7 +277,10 @@ struct QwenConstraintSpanServingTests {
     }
 
     /// Next vertical slice: the same public serving path must draft while
-    /// thinking, then remain protected through the JSON value and trailing space.
+    /// thinking, then remain protected through the JSON value. The target
+    /// still scripts trailing space after the value; the capped answer ends a
+    /// closed value with its terminator only, so the mask turns it into EOS.
+    /// The budget (400) leaves the thought free of the answer reserve.
     @Test(.timeLimit(.minutes(3)), arguments: [false, true])
     func jsonAnswerDraftsOnlyBeforeTheValue(thinking: Bool) async throws {
         var pieces = thinking ? ["Let", " me", " check", " the", " value", ".", "</think>"] : []
@@ -288,10 +291,10 @@ struct QwenConstraintSpanServingTests {
         for enabled in [false, true] {
             let (native, drafter, tokenizer) = engine(target, enabled: enabled, pieces: pieces, thinking: thinking)
             let outcome = try await stream(native, tokenizer: tokenizer, thinking: thinking,
-                extra: #""response_format":{"type":"json_object"}"#)
+                extra: #""response_format":{"type":"json_object"}"#, maxTokens: 400)
             let metrics = try #require(native.mtpMetricsSnapshot())
             #expect(outcome.reasoning == (thinking ? "Let me check the value." : ""))
-            #expect(outcome.content == "{\"city\":\"Rome\"} \n ")
+            #expect(outcome.content == "{\"city\":\"Rome\"}")
             #expect(outcome.deltas.isEmpty && outcome.terminals == 1)
             #expect(!drafter.starts.contains { $0 >= answerStart })
             if enabled && thinking {
@@ -377,14 +380,17 @@ struct QwenConstraintSpanServingTests {
                 promptToken: SpanStreamTokenizer.promptID, stopToken: StrictToolFixture.imEnd)
             let (native, observed) = try makeProviderQwenSpanEngine(target: target, native: assistant,
                 tokenizer: tokenizer, enabled: enabled)
+            // JSON: a budget (400) the answer reserve leaves the thought free in;
+            // the scripted trailing space after the closed value becomes EOS.
             let outcome = try await stream(native, tokenizer: tokenizer, thinking: thinking,
-                extra: json ? #""response_format":{"type":"json_object"}"# : #""tools":\#(Self.tools)"#)
+                extra: json ? #""response_format":{"type":"json_object"}"# : #""tools":\#(Self.tools)"#,
+                maxTokens: json ? 400 : 64)
             #expect(outcome.reasoning == (thinking
                 ? (json ? "Let me check the value." : "Let me check the time.") : ""))
-            #expect(outcome.content == (json ? "{\"city\":\"Rome\"} \n "
+            #expect(outcome.content == (json ? "{\"city\":\"Rome\"}"
                 : (thinking ? "One moment, please. All done, thank you." : "All done, thank you.")))
             #expect(outcome.terminals == 1 && outcome.info?.stopReason == "stop")
-            #expect(outcome.info?.completionTokens == (json ? (thinking ? 19 : 12) : (thinking ? 28 : 15)))
+            #expect(outcome.info?.completionTokens == (json ? (thinking ? 16 : 9) : (thinking ? 28 : 15)))
             let calls = outcome.deltas.compactMap(\.completed)
             #expect(calls.count == (json ? 0 : 1))
             if !json { #expect(calls.first?.function.arguments == ["city": .string("Rome")]) }

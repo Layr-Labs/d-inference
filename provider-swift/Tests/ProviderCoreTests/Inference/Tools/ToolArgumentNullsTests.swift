@@ -1,0 +1,116 @@
+import Foundation
+import MLXLMCommon
+import MLXLMServer
+import Testing
+
+@testable import ProviderCore
+
+/// A parameter that admits only null (`{"enum": [null]}`, `{"const": null}`,
+/// or a local `$ref` to one) and a Qwen XML call that passes `null` for it.
+/// `OpenAITool.toolSpec()` writes the schema's JSON null as a value the SDK's
+/// argument reader takes for a string, so the call keeps the text "null" and
+/// breaks the caller's schema; with `ToolArgumentNulls` the parser's
+/// declarations write null as `NSNull` and the argument is JSON null
+/// (`ToolArgumentSchemas.parserSpecs`). The production decode, preparation,
+/// parser and validator over a scripted model frame, with the switch passed in.
+@Suite("Tool arguments: a null-only parameter reads as null")
+struct ToolArgumentNullsTests {
+    private static let modelID = "qwen3.6-35b-a3b"
+    private static let modelType = "qwen3_5_moe"
+
+    /// Client parameter objects whose `p` admits only null.
+    private static var shapes: [(label: String, parameters: [String: Any])] {
+        [
+            ("enum", ["type": "object", "properties": ["p": ["enum": [NSNull()]]], "required": ["p"]]),
+            ("enum with a description", ["type": "object", "required": ["p"],
+                "properties": ["p": ["description": "Must be null.", "enum": [NSNull()]]]]),
+            ("const", ["type": "object", "properties": ["p": ["const": NSNull()]], "required": ["p"]]),
+            ("local reference", ["type": "object", "required": ["p"],
+                "properties": ["p": ["$ref": "#/$defs/Nothing"]],
+                "$defs": ["Nothing": ["description": "Must be null.", "enum": [NSNull()]]]]),
+        ]
+    }
+
+    private static func body(_ parameters: [String: Any], strict: Bool) throws -> Data {
+        try JSONSerialization.data(withJSONObject: [
+            "model": modelID,
+            "messages": [["role": "user", "content": "Clear it."]],
+            "tools": [["type": "function", "function": [
+                "name": "clear", "strict": strict, "parameters": parameters,
+            ] as [String: Any]]],
+            "tool_choice": "auto",
+        ] as [String: Any])
+    }
+
+    /// The arguments of the one call in a Qwen XML frame passing `null`, and
+    /// whether they pass the caller's schema.
+    private static func serve(_ parameters: [String: Any], strict: Bool, nulls: Bool) throws
+        -> (arguments: [String: MLXLMCommon.JSONValue], valid: Bool)
+    {
+        let data = try body(parameters, strict: strict)
+        let request = try ProviderLoop.decodeOpenAIRequest(data, modelType: modelType)
+        // The caller's declarations as sent, as the serving path keeps them.
+        let declared = try JSONDecoder().decode(OpenAIChatCompletionRequest.self, from: data).tools
+        let prepared = try ToolChoicePromptPolicy.prepare(request, modelType: modelType)
+            .withDeclaredTools(declared, modelType: modelType)
+        let format = try ServerToolParser.resolve(requested: request.toolCallParser, modelType: modelType)
+        let handler = BatchedToolStreamHandler(format: format,
+            tools: ToolArgumentSchemas.parserSpecs(prepared.argumentTools ?? prepared.tools, nulls: nulls),
+            streaming: nil)
+        _ = handler.processChunk("<tool_call>\n<function=clear>\n<parameter=p>\nnull\n</parameter>\n</function>\n</tool_call>")
+        let calls = handler.finish()
+        let arguments = try #require(calls.first?.function.arguments)
+        let valid = (try? ToolConstraintValidation.validate(calls, prepared: prepared)) != nil
+            && !ToolConstraintValidation.breaksDeclaration(calls[0], prepared: prepared)
+        return (arguments, valid)
+    }
+
+    @Test func theSwitchIsOffUnlessSetOnAndForwarded() {
+        #expect(ToolArgumentNulls.environmentKey == "DARKBLOOM_TOOL_ARGUMENT_NULLS")
+        #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(ToolArgumentNulls.environmentKey))
+        #expect(ToolArgumentNulls.enabled
+            == InklingAutoCallRetry.isEnabled(ProcessInfo.processInfo.environment[ToolArgumentNulls.environmentKey]))
+    }
+
+    @Test(arguments: shapes.map(\.label))
+    func withTheSwitchNullReadsAsNullAndPasses(_ label: String) throws {
+        let shape = try #require(Self.shapes.first { $0.label == label })
+        for strict in [false, true] {
+            let served = try Self.serve(shape.parameters, strict: strict, nulls: true)
+            #expect(served.arguments["p"] == .null, "\(label), strict \(strict)")
+            #expect(served.valid, "\(label), strict \(strict)")
+        }
+    }
+
+    /// Off, the reader keeps the text, as before: the case this switch fixes.
+    /// (`const: null` is typed `null` without a null value in `enum`, so it
+    /// reads as null either way.)
+    @Test(arguments: shapes.map(\.label).filter { $0 != "const" })
+    func withoutTheSwitchNullStaysText(_ label: String) throws {
+        let shape = try #require(Self.shapes.first { $0.label == label })
+        let served = try Self.serve(shape.parameters, strict: false, nulls: false)
+        #expect(served.arguments["p"] == .string("null"), "\(label)")
+    }
+
+    /// Every other value is written as `toolSpec()` writes it.
+    @Test func onlyNullChangesInTheParserDeclarations() throws {
+        let tool = try JSONDecoder().decode(OpenAITool.self, from: Data(#"""
+            {"type":"function","function":{"name":"f","strict":true,"parameters":{"type":"object",
+            "properties":{"a":{"type":"integer","minimum":1,"enum":[1,2.5,null]},"b":{"type":"string","default":"x"},
+            "c":{"type":"boolean"}},"required":["a"]}}}
+            """#.utf8))
+        let off = try #require(ToolArgumentSchemas.parserSpecs([tool], nulls: false)?.first)
+        let on = try #require(ToolArgumentSchemas.parserSpecs([tool], nulls: true)?.first)
+        let function = try #require(on["function"] as? [String: any Sendable])
+        let parameters = try #require(function["parameters"] as? [String: any Sendable])
+        #expect(MLXLMCommon.JSONValue.from(parameters) == tool.function.parameters)
+        let a = try #require((parameters["properties"] as? [String: any Sendable])?["a"] as? [String: any Sendable])
+        #expect((a["enum"] as? [any Sendable])?.last is NSNull)
+        // The rest of the spec is toolSpec()'s.
+        let offFunction = try #require(off["function"] as? [String: any Sendable])
+        #expect(function["name"] as? String == offFunction["name"] as? String)
+        #expect(function["strict"] as? Bool == offFunction["strict"] as? Bool)
+        #expect(on["type"] as? String == off["type"] as? String)
+        #expect(ToolArgumentSchemas.parserSpecs(nil, nulls: true) == nil)
+    }
+}

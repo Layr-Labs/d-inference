@@ -20,6 +20,11 @@ struct NativeToolStreamRouter {
     private let declaredToolNames: Set<String>
     /// Muse Glimmer tool channels that held no parseable call.
     private var glimmerToolFailures = 0
+    /// Muse Glimmer's reference reading of its invokes
+    /// (`MuseGlimmerToolCallReading`); nil keeps the SDK's strict parser.
+    private let glimmerReader: ATEMReferenceReader?
+    /// The calls that reading returned, in order.
+    private var glimmerCalls: [ToolCall] = []
     private let nativeGemmaReasoningEnabled: Bool
     private let nativeMiMoChannels: Bool
     private let nativeMiMoRequiresConstraint: Bool
@@ -102,12 +107,17 @@ struct NativeToolStreamRouter {
          inklingUndeclaredCallsAreText: Bool = Inkling2OutputChannels.undeclaredCallsAreTextByDefault,
          inklingStartsInAnswer: Bool = false,
          withheldReasoningHeartbeat: Bool = false,
-         nativeGlimmerChannels: Bool = false) {
+         nativeGlimmerChannels: Bool = false,
+         glimmerReferenceCalls: Bool = MuseGlimmerToolCallReading.current,
+         glimmerDeclaredTools: [[String: any Sendable]]? = nil) {
         self.handler = handler
         self.declaredToolNames = nativeGlimmerChannels
             ? Set((tools ?? []).compactMap { tool in
                 ((tool["function"] as? [String: any Sendable]) ?? tool)["name"] as? String
             }) : []
+        // Values are typed by the caller's declarations as sent, when kept.
+        self.glimmerReader = nativeGlimmerChannels && glimmerReferenceCalls
+            ? ATEMReferenceReader(tools: glimmerDeclaredTools ?? tools) : nil
         self.withholdReasoning = withholdReasoning
         self.withheldReasoningHeartbeat = withheldReasoningHeartbeat && withholdReasoning && nativeInklingChannels
         self.tools = tools
@@ -321,7 +331,9 @@ struct NativeToolStreamRouter {
     /// a failure; one the SDK refused while streaming still is.
     var hasNativeToolFailure: Bool {
         if let inklingParser { return !inklingParser.toolFailures.isEmpty }
-        if glimmerParser != nil { return (handler?.parseFailureCount ?? 0) + glimmerToolFailures > 0 }
+        if glimmerParser != nil {
+            return (glimmerReader == nil ? handler?.parseFailureCount ?? 0 : 0) + glimmerToolFailures > 0
+        }
         return (nativeMiMoChannels || handler?.format == .glm5 || handler?.format == .flint)
             && (handler?.parseFailureCount ?? 0) > 0 && !glmSuffixSplit
     }
@@ -348,16 +360,18 @@ struct NativeToolStreamRouter {
     /// is published. GLM validates the entire retained suffix only at EOS; on
     /// an `auto` request a suffix that does not parse there is text
     /// (`finishCompleteCalls`), not a failure. A suffix the SDK rejects as
-    /// oversized while streaming still fails.
+    /// oversized while streaming still fails. A Muse Glimmer tool frame that
+    /// holds no call is the model's output failing, never the provider's:
+    /// it is refused as noncompliance (422) on every request.
     func checkNativeToolFailure() throws {
         guard hasNativeToolFailure else { return }
         let model = inklingParser != nil ? "Inkling"
             : glimmerParser != nil ? "Muse Glimmer"
             : handler?.format == .glm5 ? "GLM" : handler?.format == .flint ? "Flint" : "MiMo"
         let message = "native \(model) tool output is invalid"
-        // An Inkling 2 frame that does not parse is the model's answer breaking
-        // its own call contract, whatever the request's choice: model
-        // noncompliance (422 `tool_noncompliance`, `tool_check`
+        // An Inkling 2 or Muse Glimmer frame that does not parse is the model's
+        // answer breaking its own call contract, whatever the request's choice:
+        // model noncompliance (422 `tool_noncompliance`, `tool_check`
         // `native_output`), as a forced choice's failure is. An untyped 500
         // would count against the Mac that served it, although the frame is
         // the model's output.
@@ -366,7 +380,7 @@ struct NativeToolStreamRouter {
             // a run of these failures names its kind without a code read.
             Self.frameFailureLogger.error(ProviderOperationalMessage(inklingToolFrameFailure: failure))
         }
-        if requiresToolCall || nativeMiMoRequiresConstraint || inklingParser != nil {
+        if requiresToolCall || nativeMiMoRequiresConstraint || inklingParser != nil || glimmerParser != nil {
             throw MultiModelBatchSchedulerEngineError.toolChoiceViolation(message)
         }
         throw MultiModelBatchSchedulerEngineError.generationFailed(message)
@@ -390,6 +404,9 @@ struct NativeToolStreamRouter {
             defer { inklingCalls = [] }
             return (inklingCalls, nil)
         }
+        // The reference reading's calls, with or without declared tools: the
+        // request's validation decides what leaves (`MuseGlimmerToolCallReading`).
+        if glimmerReader != nil { return (glimmerCalls, nil) }
         guard let handler else { return ([], nil) }
         let calls = handler.finish()
         let residual = handler.takeResidualText()
@@ -478,6 +495,15 @@ struct NativeToolStreamRouter {
                 }
                 events.append(visibleEvent(text))
             case .invoke(let element):
+                if let glimmerReader {
+                    let reading = glimmerReader.read(element)
+                    glimmerCalls += reading.calls.map(\.toolCall)
+                    // An invoke that names no tool is no call.
+                    if reading.calls.isEmpty || reading.unnamedInvokes > 0 || reading.endsInsideInvoke {
+                        glimmerToolFailures += 1
+                    }
+                    continue
+                }
                 // Without declared tools there is no parser: the call is invalid.
                 guard let handler else {
                     glimmerToolFailures += 1

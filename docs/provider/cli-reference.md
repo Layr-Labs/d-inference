@@ -4520,6 +4520,9 @@ must support the checkpoint contract described in
 | `DARKBLOOM_LOCAL_MEMORY_WAIT_SECONDS` | `provider-swift/Sources/ProviderCore/Inference/Engine/Bridge/EngineV2Bridge+OwnerMemoryWait.swift` (`OwnerMemoryWait.limit`); a bound on how long your local request waits for memory, whole seconds (`0` refuses at once); unset, it waits as long as it takes. A request's own `X-Darkbloom-Max-Wait` header can shorten it |
 | `DARKBLOOM_GLM_JSON_ANSWERS` | `provider-swift/Sources/ProviderCore/Inference/Tools/JSONAnswerPolicy.swift` (`glmEnvironmentKey`); `0`/`off`/`false`/`no` turns off the JSON answer grammar for GLM-5.3-Flash JSON answers (on by default) |
 | `DARKBLOOM_GLM_JSON_SCHEMA_MISS` | `provider-swift/Sources/ProviderCore/Inference/Prompting/GLM5NextResponseFormat.swift` (`GLM5NextSchemaMiss`); `release` exposes a GLM JSON answer that misses its schema at a natural stop |
+| `DARKBLOOM_MUSE_GLIMMER_REFERENCE_TOOL_CALLS` | `provider-swift/Sources/ProviderCore/Inference/Streaming/MuseGlimmerToolCallReading.swift` (`enabled`); `0`/`off`/`false` restores the strict ATEM parser |
+| `DARKBLOOM_MUSE_GLIMMER_REFERENCE_PROMPT` | `provider-swift/Sources/ProviderCore/Inference/Prompting/MuseGlimmerReferencePrompt.swift` (`enabled`); `0`/`off`/`false` renders the earlier Muse Glimmer prompt |
+| `DARKBLOOM_MTP_MUSE_GLIMMER_ROWS` | `provider-swift/Sources/ProviderCore/Inference/MTP/MTPAutomaticVerificationPolicy.swift` (`museGlimmerSpeculativeRows`); `1` default, `2` paired or `wide` up to four rows per exact round |
 | `DARKBLOOM_MLX_RESOURCE_DEBUG` | forwarded to `mlx-swift-lm` |
 | `DARKBLOOM_TTFT_GDN_BLOCKED` | `libs/mlx-swift-lm/Libraries/MLXLMCommon/GatedDelta.swift` (`GatedDeltaPrefill.mode`); `0` keeps the stock Qwen GDN prompt kernel |
 | `DARKBLOOM_GEMMA4_NAX_ROW_MAP` | `libs/mlx-swift-lm/Libraries/MLXLMCommon/Gemma4RowMappedNAX.swift` (`requested`, `tryPair`); exact `0` restores the original Gemma expert-prefill graph |

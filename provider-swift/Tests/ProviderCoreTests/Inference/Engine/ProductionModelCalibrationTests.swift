@@ -191,6 +191,26 @@ struct ProductionModelCalibrationTests {
         await bridge.shutdown()
     }
 
+    @Test("cancellation during seed encoding leaves the startup warmup due")
+    func cancelledSeedEncodingLeavesWarmupDue() async throws {
+        let budget = GlobalKVCacheBudget(capFraction: 0.9, activationReserveBytes: 0) {
+            .init(total: 8 << 30, active: 0, cache: 0, systemAvailable: 8 << 30)
+        }
+        let gate = RecoveryStepGate()
+        let bridge = try await makeQwenSlot(modelID: "EigenLabs/Qwen3.8-27B-4bit-mtp", backend: "auto",
+            budget: budget, tokenizer: WarmupSeedTokenizer(encodeDelay: 0, emptySeedGate: gate)).bridge
+        await bridge.setShapeWarmupModeTest(.always)
+        let warmup = Task { await bridge.runShapeWarmupIfNeeded(requireNominalPosture: false, grace: false) }
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !gate.entered && ContinuousClock.now < deadline { await Task.yield() }
+        #expect(gate.entered)
+        warmup.cancel()
+        gate.release()
+        await warmup.value
+        #expect(!(await bridge.shapeWarmupCompletedTest()))
+        await bridge.shutdown()
+    }
+
     @Test("the shape warmup's wall budget includes seed encoding")
     func shapeWarmupBudgetIncludesPromptEncoding() async throws {
         let budget = GlobalKVCacheBudget(capFraction: 0.9, activationReserveBytes: 0) {
@@ -437,9 +457,14 @@ struct ProductionModelCalibrationTests {
 /// Only bounded plain text encodes to the two seed IDs. Template IDs are distinct.
 private struct WarmupSeedTokenizer: Tokenizer {
     let encodeDelay: Double
+    var emptySeedGate: RecoveryStepGate? = nil
     private let tokens = ModelCalibrationTokenizer()
     func encode(text: String, addSpecialTokens: Bool) -> [Int] {
         guard !addSpecialTokens, text.utf8.count <= 256 else { return [] }
+        if let emptySeedGate, text.hasPrefix("Example ") {
+            emptySeedGate.block()
+            return []
+        }
         Thread.sleep(forTimeInterval: encodeDelay)
         return [3, 4]
     }

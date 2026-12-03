@@ -334,12 +334,13 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         // A local HTTP engine may be shared by concurrent Chat/Responses calls.
         // The fallback usage channel belongs to this request, never to the engine.
         let requestUsage = engineV2Usage ?? EngineV2RequestUsageSignal()
-        guard InklingAutoCallRetry.enabled else {
+        guard InklingAutoCallRetry.enabled || GemmaAutoCallRetry.enabled else {
             return try await streamChatCompletionAttempt(request: request, requestUsage: requestUsage)
         }
-        // An Inkling 2 `auto` request whose call is refused before anything
-        // leaves may be served once more on this Mac, its call framed
-        // (`InklingAutoCallRetry`); the preparation records the row it submits.
+        // An Inkling 2 or Gemma 4 `auto` request whose call is refused before
+        // anything leaves may be served once more on this Mac, its call framed
+        // (`InklingAutoCallRetry`, `GemmaAutoCallRetry`); the preparation
+        // records the row it submits.
         let row = InklingAutoCallRetry.Row()
         let first = try await InklingAutoCallRetry.$current.withValue(.first(row)) {
             try await streamChatCompletionAttempt(request: request, requestUsage: requestUsage)
@@ -612,8 +613,10 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
             // The one retry on this Mac of an Inkling 2 `auto` request whose
             // call was refused before anything left (`InklingAutoCallRetry`):
             // the same prompt, its call framed as `required` over the declared tools.
+            // Gemma 4's retry holds the call to its schema with its tool grammar (`GemmaAutoCallRetry`).
             if case .retry? = InklingAutoCallRetry.current {
-                guard InklingForcedToolCalls.applies(modelType: modelType),
+                guard InklingForcedToolCalls.applies(modelType: modelType)
+                        || GemmaAutoCallRetry.applies(modelType: modelType),
                       let forced = InklingAutoCallRetry.forced(policy) else { throw InklingAutoCallRetry.NotRetried() }
                 policy = forced
             }
@@ -1602,7 +1605,9 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         if case .first(let retry)? = InklingAutoCallRetry.current, let bridge = engineV2Bridge,
            releaseBox.nativeConsumerLease == nil, exitThinking == nil || loopGuard == nil,
            InklingAutoCallRetry.admits(prepared: prepared, request: request, modelType: modelType,
-               logprobs: engineV2Logprobs != nil),
+               logprobs: engineV2Logprobs != nil)
+               || GemmaAutoCallRetry.admits(prepared: prepared, request: request, modelType: modelType,
+                   logprobs: engineV2Logprobs != nil),
            await bridge.servesDistributedPair == false, await bridge.tracksNativeShutdown == false {
             retry.admit(requestId: requestId, bridge: bridge)
         }

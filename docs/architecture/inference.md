@@ -1,6 +1,6 @@
 # Provider inference engine
 
-> Last updated: 2026-12-01
+> Last updated: 2026-12-02
 
 How a chat-completion request is served inside the `darkbloom` provider
 process: one in-process engine (`mlx-swift-lm`
@@ -5058,7 +5058,9 @@ Inkling 2 (`inkling2_loop`) reads a call from its own `invoke_tool_json` frame
 (`Inkling2OutputChannels.parseCall`): `{"name", "args"}`, or
 `{"name", "arguments"}` (the OpenAI shape), and nothing else (both keys,
 neither, another key, or arguments that are not an object are refused). A
-frame that does not parse is refused as the model's native noncompliance
+frame with two distinct JSON keys that compare equal as Swift strings is
+refused before conversion can discard an argument. Keys in separate objects
+keep their original spelling. A frame that does not parse is refused as the model's native noncompliance
 with any tool choice: 422 `tool_noncompliance`,
 `tool_check` `native_output` (`NativeToolStreamRouter.checkNativeToolFailure`).
 After reasoning has streamed it is an in-band error, never a 500 counted against

@@ -28,7 +28,7 @@ struct GemmaAutoCallCheckTests {
     {
         var prepared = try ToolChoicePromptPolicy.prepare(request, modelType: "gemma4")
         prepared.clientStreams = true
-        prepared.validatesAutoCallsBeforeStart = checked
+        prepared.autoCallCheck = checked ? .beforeStart : .standard
         return prepared
     }
 

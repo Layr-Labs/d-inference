@@ -1,6 +1,6 @@
 # Provider inference engine
 
-> Last updated: 2026-12-01
+> Last updated: 2026-12-02
 
 How a chat-completion request is served inside the `darkbloom` provider
 process: one in-process engine (`mlx-swift-lm`
@@ -4467,6 +4467,10 @@ GLM's whole-run rule ([configuration](../reference/configuration.md)).
 
 The SDK parser behind `DARKBLOOM_GEMMA_SCHEMA_COERCION` is adopted through the `libs/mlx-swift-lm` gitlink. Numeric marker strings become numbers at frame close only when the parameter schema unambiguously requests a numeric type. Potentially converted values stay withheld from argument deltas until the completed parse; unsupported or ambiguous schemas preserve their quoted text. The provider still validates strict calls. See the [process switch](../reference/configuration.md#engine-and-scheduler). Source: `libs/mlx-swift-lm/Libraries/MLXLMCommon/Tool/Parsers/GemmaFunctionParser.swift` (`GemmaFunctionParser`).
 
+Gemma's recursive argument parser preserves commas in bare object keys declared at that level, including keys in a nullable object branch.
+
+Qwen XML checks root `properties` first. For a field missing there, it can read a single root `anyOf` or `oneOf` with up to 32 explicitly typed object branches, or an `allOf` with one such branch. Exactly one branch must declare the field. Each other branch must set `additionalProperties` to `false` and omit `patternProperties`. If the lookup finds no unambiguous declaration, the argument keeps its text. Complete parsing and incremental rendering share this lookup in `libs/mlx-swift-lm/Libraries/MLXLMCommon/Tool/Parsers/ParserUtilities.swift` (`xmlParameterSchema`).
+
 ### Constrained Qwen JSON answers
 
 Qwen, Bonsai 2 27B, Nemotron 3.5 Lightning and GLM-5.3-Flash share this
@@ -4893,8 +4897,7 @@ For `tool_choice` `auto` on the `.gemma`, `.qwen35`, `.harmony` and `.json`
 formats, `ToolStreamPreparation.makeHandler` then gives `ToolCallProcessor`
 streaming options, except on Gemma 4 while `DARKBLOOM_GEMMA_AUTO_CALL_CHECK`
 is on (the default): its `auto` calls are checked like `strict` ones until
-the response starts (`GemmaAutoCallCheck`, as `InklingAutoCallCheck` does for
-Inkling 2), so they leave whole when generation ends, and one whose arguments
+the response starts (`GemmaAutoCallCheck`), so they leave whole when generation ends, and one whose arguments
 the declared schema refuses is refused (422 `tool_noncompliance`) while
 nothing has left, for the coordinator to retry on another Mac. Gemma 4's
 thought reaches the engine's stream as answer text (the SDK's `gemma4`
@@ -5101,7 +5104,9 @@ Inkling 2 (`inkling2_loop`) reads a call from its own `invoke_tool_json` frame
 (`Inkling2OutputChannels.parseCall`): `{"name", "args"}`, or
 `{"name", "arguments"}` (the OpenAI shape), and nothing else (both keys,
 neither, another key, or arguments that are not an object are refused). A
-frame that does not parse is refused as the model's native noncompliance
+frame with two distinct JSON keys that compare equal as Swift strings is
+refused before conversion can discard an argument. Keys in separate objects
+keep their original spelling. A frame that does not parse is refused as the model's native noncompliance
 with any tool choice: 422 `tool_noncompliance`,
 `tool_check` `native_output` (`NativeToolStreamRouter.checkNativeToolFailure`).
 After reasoning has streamed it is an in-band error, never a 500 counted against
@@ -6343,6 +6348,8 @@ are not reparsed as reasoning markers. `MLXOpenAIService.streamChatCompletionFra
 serializes SSE frames; the provider encrypts and sends them back over the
 coordinator connection. This integration does not start a local HTTP endpoint
 or change consumer/OpenRouter routing.
+
+The Inkling 2 auto-call parser delivers each complete native call only after checking its name and arguments against the request’s tool declarations. A failure after visible reasoning or other output terminates the same stream. Ordinary auto-mode text can finish with `stop`. See [configuration](../reference/configuration.md) for the existing auto-call check.
 
 ### Cluster member registration
 
@@ -10649,6 +10656,8 @@ This corrects the prefix-on versus prefix-off frame difference; it does not
 resolve or waive a separate cross-chip numerical difference. Each corrected
 full-artifact solo/pair run still uses the existing comparator. See
 [prefix reuse](prefix-cache.md#gemma-chunk-grid-reuse).
+
+For single-Mac Gemma 4 26B-A4B text, width-one target-only serving with native paged KV can restore historical SSD checkpoints at complete fixed-grid prefill boundaries. A larger optional solo stripe can change the cold partition when another request waits, so this configuration recomputes. See [checkpoint identity](prefix-cache.md#context).
 
 ## Gemma prompt projection reductions
 

@@ -77,6 +77,20 @@ struct Inkling2ToolStreamRouterTests {
         return events + (try router.finishText())
     }
 
+    @Test func closedInvalidAutoCallAtLengthIsAnError() throws {
+        var (_, policy) = try Self.prepared()
+        policy.autoCallCheck = .everyCall
+        var router = Self.router(policy, streams: false)
+        _ = try router.process(Self.call.replacingOccurrences(of: "get_weather", with: "missing"))
+        _ = try router.finishText(cutAtLimit: true)
+        var calls = try router.finishCompleteCalls(truncated: true, cutAtLimit: true).calls
+        #expect(calls.count == 1)
+        #expect(throws: (any Error).self) {
+            _ = try ToolConstraintValidation.validateWithheld(&calls, prepared: policy, truncated: true,
+                cutAtLimit: true, responseStarted: true)
+        }
+    }
+
     @Test func autoCallsHeldToTheEndForAClientThatDoesNotStream() throws {
         let (_, prepared) = try Self.prepared(clientStreams: false)
         for width in [1, 5, 4096] {

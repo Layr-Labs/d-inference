@@ -90,6 +90,20 @@ struct LaunchAgentEnvironmentTests {
         #expect(out == ["DARKBLOOM_PREFIX_CACHE": "0", "DARKBLOOM_PREFIX_CACHE_MEMORY": "1"])
     }
 
+    @Test func gemmaFusedNormsPreservesTheOperatorSettingInTheServicePlist() {
+        let key = "DARKBLOOM_GEMMA4_FUSED_NORMS"
+        for value: String? in [nil, "0", "1", "true"] {
+            var environment: [String: String] = [:]
+            environment[key] = value
+            #expect(SDKFeatureDefaults.plan(environment: environment).set[key] == nil)
+            let plist = LaunchAgent.makeServicePlist(label: LaunchAgent.label,
+                programArguments: ["/test/darkbloom", "start", "--foreground"],
+                logPath: "/test/provider.log", environment: environment)
+            let forwarded = plist["EnvironmentVariables"] as? [String: String]
+            #expect(forwarded?[key] == value)
+        }
+    }
+
     @Test func forwardsModelCDNOverride() {
         let out = LaunchAgent.passthroughEnvironment(from: [
             "DARKBLOOM_R2_CDN_URL": "https://cdn.example.test", "PATH": "/usr/bin",

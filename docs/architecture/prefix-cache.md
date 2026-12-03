@@ -12,6 +12,8 @@ see [`../reference/ssd-kv-cache.md`](../reference/ssd-kv-cache.md), and for the
 coordinator's use of cache state in routing see
 [cache-aware-routing.md](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/docs/architecture/cache-aware-routing.md).
 
+A fixed-grid Gemma 4 26B-A4B text writer binds its effective grid to the native historical SSD directory. A wider worker can write the same tenant prefix and boundary in its own directory. Each reader can then reopen its own compatible checkpoint. [SSD compatibility fields](../reference/ssd-kv-cache.md)
+
 ## Context
 
 CBv2 owns one KV cache per running request. Two backends exist; the choice is

@@ -2606,12 +2606,8 @@ struct PrefillDeadlineProductionConfigTests {
 
 // MARK: - Inkling 2 thinking off: answering at once
 
-/// By default (this Mac's switches unset or on), or with the coordinator's
-/// hint under `followsHint`, a thinking-off Inkling 2 request with no tools,
-/// or with `auto` tools, in its prompt submits its prompt with the open answer
-/// message appended and streams the reply as content from its first byte;
-/// with the switch off (or, for `auto` tools, the tools switch off), with
-/// `followsHint` and no hint, or with thinking on it submits exactly as before.
+/// Thinking-off requests with no tools open a text answer by default. With
+/// automatic tool choice, only an explicit tools-prefill opt-in opens text.
 @Suite("EngineV2 production wiring: Inkling 2 answering at once")
 struct EngineV2InklingAnswerPrefillWiringTests {
     static let model = Inkling2ModelIdentity.upstreamModelID
@@ -2721,8 +2717,44 @@ struct EngineV2InklingAnswerPrefillWiringTests {
         }
     }
 
-    @Test("thinking off, auto tools, NO hint, both switches unset: answers at once by default")
-    func thinkingOffWithAutoToolsAnswersAtOnceByDefault() async throws {
+    @Test func nativeAutoToolReplyWithholdsThoughtAndEmitsTheDeclaredCall() async throws {
+        let thought = "<|message_model|><|content_thinking|>Check the forecast.<|end_message|>"
+        let call = #"<|message_model|>get_weather<|content_invoke_tool_json|>{"name":"get_weather","args":{"city":"Paris"}}<|end_message|><|content_model_end_sampling|>"#
+        let engine = WiringScriptedEngine(script: .stream([
+            .delta(text: thought, tokens: [10], logprobs: nil),
+            .delta(text: call, tokens: [11], logprobs: nil),
+            .finished(reason: .stop, usage: CBv2Usage(promptTokens: 7, completionTokens: 2)),
+        ]))
+        let bridge = makeBridge(engine: engine, modelId: Self.model)
+        let providerEngine = MultiModelBatchSchedulerEngine(registryProvider: { @Sendable in
+            [Self.model: .init(tokenizer: Self.tokenizer(), modelType: Inkling2ModelIdentity.modelType,
+                               engineV2Bridge: bridge)]
+        })
+        let request = try Self.request(#","stream":true,"reasoning":{"enabled":false},"tools":"# + Self.tools)
+        let unset = Inkling2AnswerPrefill.override(environment: [:])
+        let toolsUnset = Inkling2AnswerPrefill.override(environment: [:], key: Inkling2AnswerPrefill.toolsEnvironmentKey)
+        let frames = try await Inkling2AnswerPrefill.$localOverride.withValue(unset) {
+            try await Inkling2AnswerPrefill.$localToolsOverride.withValue(toolsUnset) {
+                var frames: [String] = []
+                for try await frame in try await MLXOpenAIService(engine: providerEngine)
+                    .streamChatCompletionFrames(request: request) {
+                    frames.append(frame)
+                }
+                return frames
+            }
+        }
+        let chunks = frames.compactMap(ProviderLoop.parseStreamChunk)
+        let calls = chunks.flatMap { $0.toolCallsDelta ?? [] }
+        #expect(!frames.joined().contains("Check the forecast."))
+        #expect(chunks.compactMap(\.contentDelta).joined().isEmpty)
+        #expect(chunks.compactMap(\.finishReason) == ["tool_calls"])
+        #expect(calls.compactMap { $0.function?.name } == ["get_weather"])
+        let arguments = calls.compactMap { $0.function?.arguments }.joined()
+        #expect(try JSONDecoder().decode([String: String].self, from: Data(arguments.utf8)) == ["city": "Paris"])
+    }
+
+    @Test("thinking off with auto tools starts at the catalog boundary unless the Mac opts into text prefill")
+    func autoToolsKeepTheCatalogBoundaryByDefault() async throws {
         let request = try Self.request(#","reasoning":{"enabled":false},"tools":"# + Self.tools)
         let reply = "Paris.<|end_message|><|content_model_end_sampling|>"
         let asBefore = "<|message_model|><|content_text|>" + reply
@@ -2730,13 +2762,14 @@ struct EngineV2InklingAnswerPrefillWiringTests {
         // Both switches as an empty environment reads them: the shipped defaults.
         let unset = Inkling2AnswerPrefill.override(environment: [:])
         let toolsUnset = Inkling2AnswerPrefill.override(environment: [:], key: Inkling2AnswerPrefill.toolsEnvironmentKey)
-        #expect(unset == .on && toolsUnset == .on)
-        let byDefault = try await Self.run(request, hint: false, local: unset, tools: toolsUnset, reply: reply)
-        #expect(byDefault.prompt == before.prompt + Self.openAnswer)
-        #expect(byDefault.content == "Paris.")
-        // The tools switch off alone restores the prompt as before.
-        let toolsOff = try await Self.run(request, hint: false, local: unset, tools: .off, reply: asBefore)
-        #expect(toolsOff.prompt == before.prompt)
-        #expect(toolsOff.content == "Paris.")
+        #expect(unset == .on && toolsUnset == .off)
+        for hint in [false, true] {
+            let byDefault = try await Self.run(request, hint: hint, local: unset, tools: toolsUnset, reply: asBefore)
+            #expect(byDefault.prompt == before.prompt)
+            #expect(byDefault.content == "Paris.")
+        }
+        let optedIn = try await Self.run(request, hint: false, local: unset, tools: .on, reply: reply)
+        #expect(optedIn.prompt == before.prompt + Self.openAnswer)
+        #expect(optedIn.content == "Paris.")
     }
 }

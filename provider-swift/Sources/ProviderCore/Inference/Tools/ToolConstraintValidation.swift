@@ -85,7 +85,7 @@ enum ToolConstraintValidation {
                 }
                 guard let schema = parameters else { continue }
                 if checksOriginalCall, prepared.declaredTools != nil,
-                    hasUnevaluatedArgument(call, in: schema)
+                    hasUnevaluatedArgument(call, in: schema) || InklingArgumentPattern.rejects(call, schema: schema)
                 {
                     throw violation(ToolNoncomplianceCheck.schemaViolation)
                 }

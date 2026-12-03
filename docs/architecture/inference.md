@@ -6351,6 +6351,8 @@ or change consumer/OpenRouter routing.
 
 The Inkling 2 auto-call parser delivers each complete native call only after checking its name and arguments against the request’s tool declarations. A failure after visible reasoning or other output terminates the same stream. For an Inkling auto call with a flat argument object and `unevaluatedProperties: false`, the provider rejects a top-level argument absent from the received `properties`. This check covers an implicit dialect or the standard 2019-09 and 2020-12 dialects when the root contains only `type`, `properties`, `required`, `unevaluatedProperties`, `$schema`, `title` or `description`. The name lookup accepts canonically equivalent Unicode spellings. Composed schemas still use the existing validator. Ordinary auto-mode text can finish with `stop`. See [configuration](../reference/configuration.md) for the existing auto-call check.
 
+For string arguments on directly declared properties, the same Inkling check recognizes the anchored ASCII ranges `^[A-Z]{n}$`, `^[a-z]{n}$` and `^[0-9]{n}$` with an exact decimal count from 1 through 128. It compares UTF-8 bytes directly. This extra check covers property names composed of lowercase ASCII letters, digits and underscores. A missing received declaration, a reference at either level, an unsupported dialect, a value above 16 KiB or a trailing line terminator leaves the pattern to existing handling.
+
 ### Cluster member registration
 
 A member whose saved setup carries a cluster approval registers the roster and

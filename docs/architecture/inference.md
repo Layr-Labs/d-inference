@@ -4610,6 +4610,18 @@ admit the same pieces and share one mask key
 builds. `DARKBLOOM_QWEN_JSON_WHITESPACE_CAP=0` restores unbounded whitespace.
 Bonsai, Lightning and GLM keep it unbounded.
 
+A Qwen prompt that opens a thought keeps part of the output for the answer,
+as [GPT-OSS JSON answers](#gpt-oss-json-answers) do: half of `max_tokens`,
+between 64 and 256 tokens, plus the close marker
+(`JSONAnswerConstraint.answerReserve`). Once only that much is left and the
+thought is still open, `</think>` is the one allowed token, under its own
+mask key, so a long thought can no longer use the whole budget and leave an
+empty `length` answer. A free span drafted by MTP is not budget-aware and can
+run past that point by its draft length; the next sampled position then ends
+the thought, out of the allowance. Answer-first prompts (thinking off) are
+unchanged. `DARKBLOOM_QWEN_JSON_ANSWER_RESERVE=0` lets the thought run to the
+budget again.
+
 **Client schemas outside the subset (Qwen).** On the Qwen profile a
 `json_schema` the subset refuses is widened before it is declined
 (`QwenJSONSchemaRewrite`; `DARKBLOOM_QWEN_JSON_SCHEMA_REWRITE`, on by default,

@@ -1,6 +1,6 @@
 # Provider trust with App Attest
 
-> Last updated: 2026-12-03
+> Last updated: 2026-12-04
 
 Qualified App Attest is the only provider authorization path. This explanation separates App Attest authorization from the shared dispatch checks, from the legacy evidence fields that remain, and from claims App Attest does not prove. The [authorization reference](../../reference/provider-authorization.md) owns configuration, deadlines and migration procedures.
 
@@ -130,6 +130,13 @@ constraint on the main executable is also ruled out because the same
 executable runs `doctor`, `status` and `start` from terminals; moving serving
 into a separate constrained executable would not close the case above.
 
+This is an open residual, not an accepted one (`T-064`). It covers both the
+main process's bootstrap port and a launchd job that is only a wrapper around
+`darkbloom`, which the launch check cannot tell apart from launchd starting
+it directly. Accepting either is a maintainer risk decision that has not been
+made. Until then, the mitigation is the per-service checks and coordinator
+attestation described above.
+
 ### Cluster workers start only under the provider
 
 The worker is the one helper that receives prompts, so a release signs it with
@@ -192,8 +199,8 @@ provider records no reading, and the advice names the rule alone.
 
 | Failure or adversarial action | Consequence / residual risk | Threat-model entries |
 |---|---|---|
-| Start the provider under a launchd job whose program sets the bootstrap port, then executes `darkbloom` | The launch check and launch constraints both see launchd; every service lookup is answered by the owner's port, so each service the serving path uses must be checked by itself | `T-063` |
-| Start the cluster worker from another program | The kernel kills it before its first instruction (parent launch constraint); a signed provider refuses a worker without the constraint | `T-063` |
+| Start the provider under a launchd job whose program sets the bootstrap port, then executes `darkbloom` | The launch check and launch constraints both see launchd; every service lookup is answered by the owner's port, so each service the serving path uses must be checked by itself | `T-064` |
+| Start the cluster worker from another program | The kernel kills it before its first instruction (parent launch constraint); a signed provider refuses a worker without the constraint | `T-064` |
 | Reuse shadow output, enrollment success or a stale badge as authorization | Must remain observation; public and owner policy must remain distinct | `T-052`, `T-058` |
 | Expire/revoke/replace a provider between selection and write | Final handoff rejects stale authorization; committed frames remain in flight | `T-053` |
 | Revoke a qualified build or collide a truncated measurement | Fresh durable policy must reject stale/ambiguous approval | `T-054` |

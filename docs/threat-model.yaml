@@ -2,6 +2,9 @@ version: "1.1"
 created: "2026-05-14"
 methodology: STRIDE
 # Provider ownership rescope, 2026-10-09. Retained entries keep their original
+
+> Last updated: 2026-12-04
+
 # evidence, IDs and limitations; this does not re-verify every historical threat.
 # Backend-only entries are available in the immutable platform threat model:
 # https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/docs/threat-model.yaml
@@ -424,7 +427,7 @@ trust_boundaries:
       A release signs the cluster worker with a parent launch constraint: the
       kernel starts it only from the provider's own Developer ID executable, so it
       inherits a Darkbloom process's bootstrap port and exception handlers rather
-      than those of any program that starts it directly (T-063). Each
+      than those of any program that starts it directly (T-064). Each
       executable's startup record lists the launch constraints of the image the
       kernel validated for it (launch_constraints).
 
@@ -505,7 +508,7 @@ trust_boundaries:
         (AntiDebug.swift)."
       - "Whoever starts the provider chooses its bootstrap port, through which every
         Mach and XPC service lookup goes, and the launch check cannot tell a launchd job
-        whose program then executes darkbloom from one that runs it directly (T-063)."
+        whose program then executes darkbloom from one that runs it directly (T-064)."
       - "The operator can read and replace model weight files at
         ~/.cache/huggingface. The coordinator's weight hash check is currently fail-open
         (SEC-007), so a substituted model may be served without detection."
@@ -2566,7 +2569,7 @@ threats:
       the installed plist holds exactly Label, ProgramArguments, RunAtLoad,
       StandardOutPath and StandardErrorPath.
 
-  - id: T-063
+  - id: T-064
     trust_boundary: TB-003
     stride: Spoofing
     title: The program that starts a provider process answers its system-service lookups
@@ -2618,8 +2621,11 @@ threats:
           correctly once says nothing about the next. Confidentiality and integrity
           therefore have to rest on checking each service the serving path relies
           on by itself, and on coordinator attestation, not on the bootstrap
-          namespace.
-        status: accepted
+          namespace. This residual, and the launchd job that is only a wrapper
+          around darkbloom (which the launch check cannot tell from launchd
+          starting it directly, for the same reason), stay open: accepting them is
+          a maintainer risk decision that has not been made.
+        status: open
     open_findings: []
     severity: high
     detection_hint: >

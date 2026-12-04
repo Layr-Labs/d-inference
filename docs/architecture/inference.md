@@ -1,6 +1,6 @@
 # Provider inference engine
 
-> Last updated: 2026-12-01
+> Last updated: 2026-12-03
 
 How a chat-completion request is served inside the `darkbloom` provider
 process: one in-process engine (`mlx-swift-lm`
@@ -2523,7 +2523,12 @@ sequenceDiagram
     S-->>C: SSE chunks / final response
 ```
 
-For coordinator requests, `ProviderLoop+InferenceHandler.swift` encrypts each
+Before it decrypts a coordinator request, a release build checks that no
+other process has modified the serving process since it started and that
+nothing traces it (`ServingTripwire.check`,
+`provider-swift/Sources/ProviderCore/Security/ServingHardening.swift`); if
+either fails, the process stops rather than open the request. Local and test
+builds skip the check. For coordinator requests, `ProviderLoop+InferenceHandler.swift` encrypts each
 SSE frame and sends it through `SendHandle.sendChunk`. The serial queue in
 `provider-swift/Sources/ProviderCore/Coordinator/ChunkBatcher.swift` coalesces
 frames for `ChunkFrameWriter`, while `SendHandle.send` flushes queued frames

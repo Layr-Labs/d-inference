@@ -35,10 +35,29 @@ enum StartupHardeningGate {
             return .init(name: "startup hardening", status: .fail,
                          detail: "could not be applied; this Mac will not serve")
         }
-        // Apple's platform restrictions come from the signature, so a release
-        // build has them and a local or test build does not; neither refuses.
-        let restrictions = outcome.isPlatformRestricted
-            ? "platform restrictions on" : "platform restrictions off (not a signed release build)"
-        return .init(name: "startup hardening", status: .pass, detail: "applied; \(restrictions)")
+        // Apple's platform restrictions need the signature (a release build has
+        // it, a local or test build does not) AND a kernel that reads it (macOS
+        // 26.4 or later); the task-port rule also needs SIP on. Say what the
+        // kernel reported, not why; neither state refuses here.
+        return .init(name: "startup hardening", status: .pass,
+                     detail: "applied; \(platformRestrictionsDetail(outcome.ipcPolicy))")
+    }
+
+    static func platformRestrictionsDetail(_ policy: UInt32?) -> String {
+        guard let policy else {
+            return "platform restrictions not reported by this macOS (needs macOS 26.4 or later)"
+        }
+        let raw = "0x" + String(policy, radix: 16)
+        if MachIPCPolicy.isRelaxed(policy) {
+            return "platform restrictions relaxed by the kernel (policy \(raw))"
+        }
+        if MachIPCPolicy.isPlatformRestricted(policy) {
+            let level = MachIPCPolicy.enhancedVersion(policy).map { "V\($0)" } ?? "platform"
+            return "platform restrictions on (kernel level \(level), policy \(raw)); "
+                + "the task-port exception rule is enforced only while SIP is on"
+        }
+        let level = MachIPCPolicy.enhancedVersion(policy).map { "V\($0)" } ?? "none"
+        return "platform restrictions off (kernel level \(level), policy \(raw): this executable is not "
+            + "signed with them, or this macOS does not read them)"
     }
 }

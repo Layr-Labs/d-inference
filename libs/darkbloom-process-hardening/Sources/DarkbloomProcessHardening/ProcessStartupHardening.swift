@@ -28,11 +28,6 @@ public enum ProcessStartupHardening {
 
         /// Removed and confirmed: no handler this process did not choose is left.
         public var isClean: Bool { removalAccepted && remaining?.isEmpty == true }
-
-        /// The kernel runs this process under Apple's platform restrictions, at
-        /// a version that refuses exception handlers sent the task port
-        /// (`MachIPCPolicy`).
-        public var isPlatformRestricted: Bool { MachIPCPolicy.isPlatformRestricted(ipcPolicy) }
     }
 
     public enum Refusal: Error, Equatable, CustomStringConvertible {
@@ -118,10 +113,12 @@ public enum ProcessStartupHardening {
 
     /// One JSON line: whether the removal ran, whether it left the process
     /// clean, the masks found at launch and now, and the kernel's Mach IPC
-    /// policy (`ipc_policy`, its enhanced version `ipc_policy_version`, and
-    /// `platform_restrictions` when it is Apple's platform restrictions). Keys are sorted; `abort-after-startup.c`, the
-    /// worker's `run.sh` and `scripts/check-platform-restrictions.sh` match on
-    /// that order.
+    /// policy: `ipc_policy` (the raw bits), `ipc_policy_relaxed`,
+    /// `ipc_policy_version` (the enhanced level, 0 to 3, absent when the
+    /// policy is not enhanced) and `platform_restrictions` (level 1 or later,
+    /// not relaxed). No `ipc_policy` key: this macOS does not report it.
+    /// Keys are sorted; `abort-after-startup.c`, the worker's `run.sh` and
+    /// `scripts/check-platform-restrictions.sh` match on that order.
     public static func report() -> String {
         let recorded = outcome
         let now = recorded?.remaining ?? InheritedExceptionPorts.current()
@@ -133,11 +130,14 @@ public enum ProcessStartupHardening {
         ]
         if let policy {
             fields["ipc_policy"] = Int(policy)
-            fields["ipc_policy_version"] = MachIPCPolicy.enhancedVersion(policy)
+            fields["ipc_policy_relaxed"] = MachIPCPolicy.isRelaxed(policy)
+            if let version = MachIPCPolicy.enhancedVersion(policy) { fields["ipc_policy_version"] = version }
         }
         if let inherited = recorded?.inherited {
             fields["inherited_task"] = Int(inherited.task)
             fields["inherited_thread"] = Int(inherited.thread)
+            fields["inherited_exposing_task"] = Int(inherited.exposingTask)
+            fields["inherited_exposing_thread"] = Int(inherited.exposingThread)
         }
         if let now {
             fields["remaining_task"] = Int(now.task)

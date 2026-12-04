@@ -1,6 +1,6 @@
 # Test Provider And Native Contracts
 
-> Last updated: 2026-12-01
+> Last updated: 2026-12-03
 
 Run isolated Swift, native-resource, public-fixture and landing tests here.
 Backend integration and cross-implementation qualification are platform-owned.
@@ -146,7 +146,11 @@ built `darkbloom` (daemon, Only me and worker-owner entry points),
 startup, and from source that the hardening is the first statement of all five
 shipped entry points (with the cluster worker and planner).
 `StartupHardeningGateTests` and `DoctorChecksTests` cover the diagnostics-only
-gate and the `startup hardening` doctor line;
+gate and the `startup hardening` doctor line; `ServingHardeningTests` and
+`StatusCommandTests` cover the release serving gate and the request tripwire
+from fixed readings, and the status line that names them (the `darkbloom` CLI
+tests link `DarkbloomProcessHardening` for those readings), and
+`StartupHardeningGateTests` also decodes Mach IPC policy values;
 `libs/darkbloom-cluster-worker/Tests/StartupChecks/run.sh` asks a built worker
 for its record. No model, GPU or network is used.
 

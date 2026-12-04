@@ -24,9 +24,14 @@ bash "$source_directory/scripts/check-release-version.sh" "$version"
 METALLIB_CACHE_DIR="$source_directory/provider-swift/.build/metallib-cache" \
     bash "$source_directory/scripts/fetch-metallib.sh" "$bin_directory"
 cmp -s "$metallib" "$bin_directory/mlx.metallib"
+# The release ships the cluster worker and planner in Contents/Helpers; `stage`
+# requires them, and a candidate without them is not the release's bytes.
+cluster_helpers="$output.cluster-helpers"
+[[ ! -e "$cluster_helpers" ]]
+bash "$source_directory/scripts/build-cluster-helpers.sh" "$metallib" "$cluster_helpers"
 python3 "$source_directory/scripts/provider-signing-validation.py" stage \
     --source "$source_directory" --bin "$bin_directory" --metallib "$metallib" \
-    --output "$output" --version "$version"
+    --cluster-helpers "$cluster_helpers" --output "$output" --version "$version"
 app="$output/Darkbloom.app"
 security cms -D -i "$profile" -o "$output/profile.plist"
 python3 "$source_directory/scripts/provider-signing-validation.py" profile --profile "$output/profile.plist"
@@ -38,6 +43,16 @@ codesign --force --options runtime --timestamp --identifier io.darkbloom.fan-hel
     --entitlements "$source_directory/provider-swift/entitlements-fan-helper.plist" \
     --sign "$identity" "$app/Contents/Helpers/darkbloom-fan-helper"
 codesign --force --options runtime --timestamp --sign "$identity" "$app/Contents/MacOS/mlx.metallib"
+# As scripts/sign-cluster-helpers.sh does in the release: resources first, then
+# the worker and planner under their own identifiers with the cluster entitlements.
+for name in mlx.metallib pagedattention.metal; do
+    codesign --force --options runtime --timestamp --sign "$identity" "$app/Contents/Helpers/$name"
+done
+for name in darkbloom-cluster-worker darkbloom-cluster-plan; do
+    codesign --force --options runtime --timestamp --identifier "io.darkbloom.$name" \
+        --entitlements "$source_directory/provider-swift/entitlements-cluster-worker.plist" \
+        --sign "$identity" "$app/Contents/Helpers/$name"
+done
 codesign --force --options runtime --timestamp \
     --entitlements "$source_directory/provider-swift/entitlements-enclave.plist" \
     --sign "$identity" "$app/Contents/MacOS/darkbloom-enclave"
@@ -51,5 +66,13 @@ python3 "$source_directory/scripts/provider-signing-validation.py" cli-entitleme
 python3 "$source_directory/scripts/prepare-app-attest-entitlements.py" \
     --base "$source_directory/provider-swift/entitlements.plist" --profile "$output/profile.plist" \
     --output "$output/signing-entitlements.plist" --verify "$output/signed-entitlements.plist"
+python3 "$source_directory/scripts/provider-signing-validation.py" cluster-helpers --app "$app"
+# Every executable: Developer ID, hardened runtime, no get-task-allow or runtime
+# exception, and the qualified platform restrictions; then the kernel's own
+# read-back from each one (it prints its startup record and exits).
+python3 "$source_directory/scripts/provider-signing-validation.py" bundle-entitlements --app "$app"
+bash "$source_directory/scripts/check-platform-restrictions.sh" "$app" darkbloom darkbloom-enclave darkbloom-fan-helper
 codesign -d --verbose=4 "$app/Contents/MacOS/darkbloom"
-shasum -a 256 "$app/Contents/MacOS/darkbloom" "$app/Contents/MacOS/mlx.metallib"
+shasum -a 256 "$app/Contents/MacOS/darkbloom" "$app/Contents/MacOS/darkbloom-enclave" \
+    "$app/Contents/Helpers/darkbloom-fan-helper" "$app/Contents/Helpers/darkbloom-cluster-worker" \
+    "$app/Contents/Helpers/darkbloom-cluster-plan" "$app/Contents/MacOS/mlx.metallib"

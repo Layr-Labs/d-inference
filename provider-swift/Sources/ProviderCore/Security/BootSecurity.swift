@@ -1,3 +1,4 @@
+import DarkbloomProcessHardening
 import Foundation
 
 public enum BootSecurityVerdict: Sendable, Equatable {
@@ -16,6 +17,8 @@ public struct BootSecurityIssue: Sendable, Equatable {
         case processSandbox = "process_sandbox"
         case authenticatedRoot = "authenticated_root"
         case macOS = "macos"
+        case platformRestrictions = "platform_restrictions"
+        case processIntegrity = "process_integrity"
 
         public var displayName: String {
             switch self {
@@ -24,6 +27,8 @@ public struct BootSecurityIssue: Sendable, Equatable {
             case .processSandbox: return "Process sandbox"
             case .authenticatedRoot: return "Authenticated root"
             case .macOS: return "macOS"
+            case .platformRestrictions: return "Apple platform restrictions"
+            case .processIntegrity: return "Process integrity"
             }
         }
 
@@ -38,6 +43,12 @@ public struct BootSecurityIssue: Sendable, Equatable {
                     + "that sandbox. Only me (`\(cli) start --local`) serves your own requests meanwhile."
             case .authenticatedRoot: return "In recoveryOS, run `csrutil authenticated-root enable`, then restart."
             case .macOS: return "Update in System Settings > General > Software Update."
+            case .platformRestrictions:
+                return "Update macOS to 26.4 or later in System Settings > General > Software Update. If it is already "
+                    + "current, reinstall Darkbloom from its official download: this copy isn't signed with them."
+            case .processIntegrity:
+                return "Start Darkbloom normally with `\(cli) start`: not under a debugger, Rosetta or another program "
+                    + "that launches it. Then run `\(cli) doctor`."
             }
         }
     }
@@ -85,6 +96,12 @@ public struct BootSecuritySnapshot: Sendable, Equatable {
     /// The signed system volume check (`authenticatedRootPolicy`): false only when
     /// `csrutil` says it is disabled; nil when unread or not read.
     public let authenticatedRoot: Bool?
+    /// The serving process's own protection from other processes
+    /// (`ServingHardening`); nil when not read.
+    public let hardening: ServingHardening?
+    /// Whether `hardening` decides serving: release builds. Otherwise its
+    /// issues are advisory, and an unread `hardening` reports nothing.
+    public let hardeningEnforced: Bool
 
     /// Each authenticated-root command (`csrutil authenticated-root status`,
     /// `diskutil info /`) gets this long; a hung tool is killed and the reading is
@@ -106,7 +123,9 @@ public struct BootSecuritySnapshot: Sendable, Equatable {
         secureBootReadFailure: SecureBootReadFailure? = nil,
         secureBootReadAttempts: Int = 0,
         processSandbox: ProcessSandbox = .notSandboxed,
-        authenticatedRoot: Bool? = nil
+        authenticatedRoot: Bool? = nil,
+        hardening: ServingHardening? = nil,
+        hardeningEnforced: Bool = ServiceLaunchCheck.enforcedInThisBuild
     ) {
         self.macOSMajorVersion = macOSMajorVersion
         self.sip = sip
@@ -116,6 +135,8 @@ public struct BootSecuritySnapshot: Sendable, Equatable {
         self.secureBootReadAttempts = secureBootReadAttempts
         self.processSandbox = processSandbox
         self.authenticatedRoot = authenticatedRoot
+        self.hardening = hardening
+        self.hardeningEnforced = hardeningEnforced
     }
 
     /// This Mac's reading. `runner` stands in for every boot-settings command
@@ -128,7 +149,8 @@ public struct BootSecuritySnapshot: Sendable, Equatable {
         runner: SecurityCommandRunner? = nil,
         macOSMajorVersion: Int = ProcessInfo.processInfo.operatingSystemVersion.majorVersion,
         kernelSIP: () -> SIPConfiguration? = { SIPConfigurationReader.current() },
-        secureBoot: SecureBootReading? = nil
+        secureBoot: SecureBootReading? = nil,
+        hardening: ServingHardening = .live()
     ) -> BootSecuritySnapshot {
         let sip = SIPStatusChecker(runner: runner ?? .bounded(timeout: sipCommandTimeout)).status()
         let sipConfiguration = kernelSIP()
@@ -141,7 +163,8 @@ public struct BootSecuritySnapshot: Sendable, Equatable {
             secureBootReadFailure: secureBoot.failure,
             secureBootReadAttempts: secureBoot.attempts,
             processSandbox: ProcessSandbox.current(),
-            authenticatedRoot: authenticatedRootPolicy(runner: runner ?? liveRunner)
+            authenticatedRoot: authenticatedRootPolicy(runner: runner ?? liveRunner),
+            hardening: hardening
         )
     }
 
@@ -156,7 +179,9 @@ public struct BootSecuritySnapshot: Sendable, Equatable {
             secureBootReadFailure: reading.failure,
             secureBootReadAttempts: secureBootReadAttempts + reading.attempts,
             processSandbox: processSandbox,
-            authenticatedRoot: authenticatedRoot
+            authenticatedRoot: authenticatedRoot,
+            hardening: hardening,
+            hardeningEnforced: hardeningEnforced
         )
     }
 
@@ -260,11 +285,29 @@ public struct BootSecuritySnapshot: Sendable, Equatable {
             result.append(BootSecurityIssue(kind: .processSandbox, detail: processSandboxSummary,
                                             fix: BootSecurityIssue.Kind.processSandbox.fix))
         }
+        if hardeningEnforced {
+            result += hardeningIssues
+        }
         return result
     }
 
+    /// `servingRefusals` that a service launchd starts from this executable
+    /// meets too: every one but this process's own integrity, which depends on
+    /// how this process was started. The service checks its own before it
+    /// serves (`ProviderLoop.holdWithoutDarkbloomServing`).
+    public var serviceInstallRefusals: [BootSecurityIssue] {
+        servingRefusals.filter { $0.kind != .processIntegrity }
+    }
+
+    /// What `hardening` says is wrong; an unread one, all of it.
+    private var hardeningIssues: [BootSecurityIssue] {
+        (hardening ?? ServingHardening(ipcPolicy: nil, inheritedExposingHandler: nil,
+                                       integrity: ProcessIntegrity.Reading())).issues
+    }
+
     /// Serving refusals first, then the advisory ones: an unanswered sandbox
-    /// check and the macOS version.
+    /// check, the macOS version and, where `hardeningEnforced` is false, what a
+    /// read `hardening` found.
     public var issues: [BootSecurityIssue] {
         var result = servingRefusals
         if processSandbox == .unknown {
@@ -276,6 +319,9 @@ public struct BootSecuritySnapshot: Sendable, Equatable {
         }
         if macOSVerdict == .warn {
             result.append(BootSecurityIssue(kind: .macOS, detail: macOSSummary, fix: BootSecurityIssue.Kind.macOS.fix))
+        }
+        if !hardeningEnforced, let hardening {
+            result += hardening.issues
         }
         return result
     }

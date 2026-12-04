@@ -1,4 +1,5 @@
 import ArgumentParser
+import DarkbloomProcessHardening
 import ProviderCore
 import Testing
 @testable import darkbloom
@@ -113,6 +114,39 @@ struct BootSecurityWarningTests {
         let servable = BootSecuritySnapshot(macOSMajorVersion: 27, sip: .enabled,
                                             sipConfiguration: SIPConfiguration(rawValue: 0), secureBoot: .full)
         #expect(!Start.refusesBeforeSetup(.service, bootSecurity: servable))
+    }
+
+    /// A release build's start that installs the service: this command's own
+    /// process integrity (for example a handler its terminal left it) only
+    /// warns, since the service checks its own; platform restrictions, which
+    /// come from the executable and macOS, still refuse.
+    @Test("a service install is refused for platform restrictions, not for this command's own process")
+    func serviceInstallIgnoresThisProcessIntegrity() throws {
+        let integrity = ProcessIntegrity.Reading(developerMode: false, traced: false, translated: false,
+                                                 codeSigningStatus: 0x2201_1311, slide: 0x40_0000,
+                                                 externalModifications: 0)
+        func release(_ policy: UInt32, exposed: Bool) -> BootSecuritySnapshot {
+            BootSecuritySnapshot(macOSMajorVersion: 27, sip: .enabled, sipConfiguration: SIPConfiguration(rawValue: 0),
+                                 secureBoot: .full, authenticatedRoot: true,
+                                 hardening: ServingHardening(ipcPolicy: policy, inheritedExposingHandler: exposed,
+                                                             integrity: integrity),
+                                 hardeningEnforced: true)
+        }
+        let fromTerminal = release(0x303, exposed: true)
+        #expect(fromTerminal.servingRefusals.map(\.kind) == [.processIntegrity])
+        #expect(fromTerminal.serviceInstallRefusals.isEmpty)
+        #expect(!Start.refusesBeforeSetup(.service, bootSecurity: fromTerminal))
+        let start = try Start.parse([])
+        var lines: [String] = []
+        try start.refuseUnservableBootSecurity(snapshot: fromTerminal, emit: { lines.append($0) })
+        #expect(lines.joined(separator: "\n").contains("WARNING: local boot security needs attention"))
+        #expect(!lines.joined(separator: "\n").contains("Darkbloom serving stays off"))
+
+        let unrestricted = release(0x103, exposed: false)
+        #expect(Start.refusesBeforeSetup(.service, bootSecurity: unrestricted))
+        #expect(throws: ExitCode.failure) {
+            try start.refuseUnservableBootSecurity(snapshot: unrestricted, emit: { _ in })
+        }
     }
 
     @Test("a paired --solo start goes on from the [local] settings it checked before touching the pair")

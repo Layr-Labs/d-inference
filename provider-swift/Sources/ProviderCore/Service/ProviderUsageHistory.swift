@@ -38,10 +38,10 @@ public struct ProviderUsageRecord: Codable, Sendable, Equatable {
 
 /// A bounded, owner-only journal shared by the provider and desktop reader.
 /// Atomic replacement keeps readers from observing half of a terminal record.
-/// It holds no raw request IDs: each record's `id` is the HMAC-SHA256 (hex) of
-/// the request ID under a random per-install key in an owner-only file beside
-/// it (`keyURL`); a reader that joins on request IDs digests its own with
-/// `requestDigester`.
+/// Each record's `id` is the HMAC-SHA256 (hex) of the request ID under a random
+/// per-install key in an owner-only file beside it (`keyURL`); a reader that
+/// joins on request IDs digests its own with `requestDigester`. A journal an
+/// earlier version wrote keeps its raw request IDs until the next `record`.
 public final class ProviderUsageHistory: @unchecked Sendable {
     public static var defaultURL: URL {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".darkbloom/usage-history.json")

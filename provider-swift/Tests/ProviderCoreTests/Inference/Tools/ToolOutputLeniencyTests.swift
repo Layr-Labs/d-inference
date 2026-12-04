@@ -369,9 +369,8 @@ struct ToolOutputLeniencyTests {
 
     /// The cut rule's second case: a cut after a call's `</function>`, before
     /// `</tool_call>`, leaves a complete call, returned with finish
-    /// `tool_calls`. On this Qwen 3.5 handler path the end-of-generation flush
-    /// completes that call and the router still reads it as cut, since it
-    /// cannot tell that `</function>` arrived: a known issue, its outcome logged.
+    /// `tool_calls`, streamed or withheld. The flush completes a call only
+    /// when its payload closed (`NativeToolStreamRouter.flushCompletesWholeCalls`).
     @Test(arguments: [false, true])
     func aCutAfterTheFunctionCloseReturnsTheCall(clientStreams: Bool) async throws {
         let whole = "<tool_call>\n<function=write_file>\n<parameter=path>\na.py\n</parameter>\n"
@@ -381,14 +380,17 @@ struct ToolOutputLeniencyTests {
         let served = try await Self.serveQwen(whole + closed, finish: "length", strict: false, reasoning: false,
             clientStreams: clientStreams)
         #expect(served.error == nil, "\(String(describing: served.error))")
-        let names = served.chunks.flatMap { $0.toolCallsDelta ?? [] }.compactMap { $0.function?.name }
-        let finishes = served.chunks.compactMap(\.finishReason)
-        print("[cut-rule] after </function>, qwen3.5 handler, streams \(clientStreams): calls \(names) finish \(finishes)")
-        withKnownIssue("Qwen 3.5-3.8 handler path: a call only the flush completes reads as cut",
-            isIntermittent: true) {
-            #expect(names == ["write_file", "write_file"])
-            #expect(finishes == ["tool_calls"])
-        }
+        let calls = served.chunks.flatMap { $0.toolCallsDelta ?? [] }
+        #expect(calls.compactMap { $0.function?.name } == ["write_file", "write_file"], "streams \(clientStreams)")
+        #expect(Set(calls.compactMap(\.index)).count == 2, "streams \(clientStreams)")
+        #expect(served.chunks.compactMap(\.finishReason) == ["tool_calls"], "streams \(clientStreams)")
+        // Cut inside the second call's arguments instead: still `length`.
+        let inside = "<tool_call>\n<function=write_file>\n<parameter=path>\nb.py\n</parameter>\n"
+            + "<parameter=content>\ny"
+        let cut = try await Self.serveQwen(whole + inside, finish: "length", strict: false, reasoning: false,
+            clientStreams: clientStreams)
+        #expect(cut.error == nil, "\(String(describing: cut.error))")
+        #expect(cut.chunks.compactMap(\.finishReason) == ["length"], "streams \(clientStreams)")
     }
 
     /// Nothing left during generation: a withheld strict call that fails its

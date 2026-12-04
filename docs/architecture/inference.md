@@ -5449,11 +5449,18 @@ breaking a contract, and OpenRouter does not count a call cut by the caller's
     (`NativeToolStreamRouter.droppingPartialStartTag`; the text before it
     stays). The same switch restores that text.
 
-  Qwen4's native frames follow the second case. On the Qwen 3.5–3.8 handler
-  path, a call that only the end-of-generation flush completes is still read
-  as cut (left open, `length`), because the router cannot tell whether its
-  `</function>` arrived. `ToolOutputLeniencyTests.aCutAfterTheFunctionCloseReturnsTheCall`
-  tracks that case.
+  For the second case the end-of-generation flush is the signal. On the
+  `qwen35`, `nemotron` and `json` formats it completes a call only when the
+  payload closed (`</function>`, or the JSON call object). Every earlier cut
+  gives `.callFailed(.unterminated)`, or the frame as text when the call was
+  never exposed. So at a cut, the router routes a call the flush completed as at
+  a normal close (`NativeToolStreamRouter.flushCompletesWholeCalls`), and the
+  response finishes `tool_calls`. GLM, Gemma 4, Harmony and MiMo keep their own
+  cut rules; MiMo never completes a call at the end of output, so its cut calls
+  stay `length`. A cut inside the end tag itself (`</function>\n</tool_`) is
+  still read as cut until the SDK drops a partial end tag at the end of output.
+  `DARKBLOOM_LENGTH_FINISH_FOR_CUT_CALLS=0` restores reading a flush-completed
+  call as cut.
 - The text the end of generation flushes leaves after the calls' checks, so a
   refusal with nothing else sent stays one the router can fail over on. This
   order does not depend on the switch: with it off, such a refusal also comes

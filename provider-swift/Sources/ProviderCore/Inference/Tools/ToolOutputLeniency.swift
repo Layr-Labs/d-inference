@@ -40,7 +40,8 @@ enum TokenLimitCutPolicy {
     ///   parameter or value, or before `</function>`) finishes `length`;
     /// - a cut after a call's `</function>` but before `</tool_call>` leaves a
     ///   complete, usable call: it is returned and the response finishes
-    ///   `tool_calls`;
+    ///   `tool_calls` (the flush completes a call only when its payload closed,
+    ///   `NativeToolStreamRouter.flushCompletesWholeCalls`);
     /// - a start tag the cut left partial (`<tool_`) after complete calls opens
     ///   no call: its text is dropped and the response finishes `tool_calls`
     ///   with the complete calls (`NativeToolStreamRouter.droppingPartialStartTag`).

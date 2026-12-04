@@ -229,10 +229,12 @@ struct NativeToolStreamRouter {
     /// output-token limit stays truncated, as in OpenAI streams, even when a
     /// lenient EOS parse reads its partial arguments as a different call;
     /// any other unfinished exposed call is model noncompliance. When the cut
-    /// ends as `length` (`cutAtLimit`, `TokenLimitCutPolicy`), the flush
-    /// completes no call: an exposed one stays open with the fragments it sent,
-    /// unclosed, so the stream finishes `length` and no client can parse it,
-    /// and one never exposed is not exposed.
+    /// ends as `length` (`cutAtLimit`, `TokenLimitCutPolicy`), a call whose
+    /// arguments the cut left incomplete stays open with the fragments it
+    /// sent, unclosed, so the stream finishes `length` and no client can parse
+    /// it, and one never exposed is not exposed. A call the flush completed
+    /// on a format whose flush completes only closed payloads
+    /// (`flushCompletesWholeCalls`) is complete and leaves as at a normal close.
     mutating func finishToolCalls(truncated: Bool, cutAtLimit: Bool = false) throws
         -> [MLXServerGenerationEvent]
     {
@@ -271,6 +273,16 @@ struct NativeToolStreamRouter {
                     recordCutFrame(prepared)
                 }
                 openCallIndex = nil
+            case .callCompleted(let call, _) where cutAtLimit && gemma == nil && flushCompletesWholeCalls:
+                // The flush completed this call, which on these formats it
+                // does only when the payload closed (`</function>`, or the
+                // JSON call object): complete and usable, routed as at a
+                // normal close, and the response finishes `tool_calls`. One
+                // whose start was never exposed leaves whole.
+                events += try routeToolSegment(buffersCallDeltas || openCallIndex != nil ? segment : .call(call),
+                    prepared: prepared)
+            case .call where cutAtLimit && gemma == nil && flushCompletesWholeCalls:
+                events += try routeToolSegment(segment, prepared: prepared)
             case .callCompleted where cutAtLimit && gemma == nil:
                 // Its remainder is the parse's closure, not generated text.
                 if buffersCallDeltas { truncatedToolCall = true }
@@ -338,6 +350,17 @@ struct NativeToolStreamRouter {
         let starts = ([parser.startTag].compactMap { $0 } + parser.alternateStartTags).filter { !$0.isEmpty }
         let trimmed = text.drop(while: \.isWhitespace)
         return starts.contains { trimmed.hasPrefix($0) }
+    }
+
+    /// The cut rule's second case (`TokenLimitCutPolicy`): on `.qwen35`,
+    /// `.nemotron` and `.json` the end-of-generation flush completes a call
+    /// only when its payload closed (`</function>`, or the JSON call object);
+    /// a cut before that gives `.callFailed(.unterminated)` or the frame as
+    /// text. So a call the flush completes at a cut is complete. GLM, Gemma,
+    /// Harmony and MiMo keep their own rules.
+    var flushCompletesWholeCalls: Bool {
+        guard TokenLimitCutPolicy.cutFramesEndAtLength, let format = handler?.format else { return false }
+        return [.qwen35, .nemotron, .json].contains(format)
     }
 
     /// `text` without a trailing partial start tag (a proper prefix of one of

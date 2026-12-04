@@ -643,7 +643,9 @@ struct NativeToolStreamRouter {
         try validate(call, prepared: prepared, truncated: truncated)
         let index = try admitCall(prepared)
         completedToolCalls.append(call)
-        let arguments = String(decoding: try JSONEncoder.openAIServer.encode(call.function.arguments), as: UTF8.self)
+        // The call's own JSON: members in generation order when its parser kept
+        // them (`ToolArgumentOrder`), as the non-stream response writes them.
+        let arguments = String(decoding: try call.function.encodedArguments(using: .openAIServer), as: UTF8.self)
         return [.toolCallDelta(.init(index: index, name: call.function.name, arguments: arguments, completed: call))]
     }
 

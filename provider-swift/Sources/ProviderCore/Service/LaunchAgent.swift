@@ -836,6 +836,10 @@ public enum LaunchAgent: Sendable {
         // SDK-read (`GemmaFunctionParser.schemaCoercionEnabled`): quoted Gemma
         // numbers typed by the tool's schema at frame close; `0` keeps strings.
         "DARKBLOOM_GEMMA_SCHEMA_COERCION",
+        // SDK-read (`ToolArgumentOrder.enabledInProcess`, once per process):
+        // Qwen XML tool calls keep their arguments in generation order; `0`
+        // returns them key-sorted.
+        "DARKBLOOM_TOOL_ARGUMENT_ORDER",
         GenerationLoopGuardPolicy.environmentKey,
         GenerationLoopExitThinkingPolicy.environmentKey,
         GenerationLoopExitThinkingPolicy.finalExitEnvironmentKey,

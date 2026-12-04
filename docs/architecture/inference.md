@@ -5118,6 +5118,25 @@ the serving Mac. A public log line names the failed frame check
 (`Inference failure: Inkling tool frame (…)`). Answer text shaped like a call
 stays text.
 
+### Tool-call argument order
+
+A call in the Qwen XML dialect (`<function=…><parameter=…>`: Qwen 3.5–3.8,
+Qwen4, Nemotron and the SDK's cross-dialect recovery) returns its top-level
+arguments in the order the model wrote the parameters, not sorted by key. The
+SDK parser builds `ToolCall.Function(name:argumentPairs:)`, and every surface
+writes that call's own JSON (`encodedArguments(using: .openAIServer)`): the
+non-stream Chat and Responses bodies, a call `NativeToolStreamRouter` publishes
+whole (a buffered `strict` Qwen 3.6 call, a forced call, a call that was never
+exposed), and the fragments of a streamed call, whose members never exposed
+follow in the parsed order. The fragments add up to the non-stream string byte
+for byte, so a client that replays a call in history replays what the model
+wrote. Nested objects stay key-sorted. A payload that repeats a parameter name
+keeps the earlier sorted dictionary. Validation reads the dictionary view, and
+history keeps the request's own JSON order (`TemplateJSONOrder`), so neither
+changes. `DARKBLOOM_TOOL_ARGUMENT_ORDER=0` (read once per process by the SDK,
+`ToolArgumentOrder`) returns the arguments key-sorted, as before; the
+LaunchAgent forwards it. Tokens, MTP and the prefix cache are unaffected.
+
 ### GPT-OSS auto tool-call grammar
 
 GPT-OSS (`gpt_oss`) `auto` requests that declare tools are sampled under

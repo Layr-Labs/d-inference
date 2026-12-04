@@ -122,6 +122,15 @@ extension ModelScanner {
             ? parseConfigJSON(at: configPath)
             : (nil, nil)
 
+        // Qwen4 MoE's own tokenizer is remote code: a snapshot without the
+        // compat tokenizer and template it is served with is not offered.
+        let missingCompat = Qwen4CompatTokenizer.missingFiles(in: snapshotDir, modelType: modelType)
+        guard missingCompat.isEmpty else {
+            discoveryLogger.warning(
+                "Skipping \(modelName): \(Qwen4CompatTokenizer.Failure.missingCompatFiles(missingCompat).errorDescription ?? "")")
+            return nil
+        }
+
         var quantization = detectQuantization(modelName: modelName, snapshotDir: snapshotDir)
         let glmLoad = modelType == "glm5_next" ? glm5NextLoadEstimate(snapshotDir: snapshotDir) : nil
         // An unknown/malformed GLM layout is not a loadable disk×1.2 fallback.

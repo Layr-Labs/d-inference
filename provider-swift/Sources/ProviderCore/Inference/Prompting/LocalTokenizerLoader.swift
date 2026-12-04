@@ -26,6 +26,11 @@ public struct LocalTokenizerLoader: TokenizerLoader, Sendable {
     }
 
     public func load(from directory: URL) async throws -> any MLXLMCommon.Tokenizer {
+        let modelType = ModelScanner.parseConfigJSON(
+            at: directory.appendingPathComponent("config.json")).modelType
+        // A Qwen4 MoE snapshot without its compat tokenizer and template
+        // fails here, before a remote-code class name reaches the tokenizer.
+        try Qwen4CompatTokenizer.requireFiles(in: directory, modelType: modelType)
         let upstream: any Tokenizers.Tokenizer
         var configurations: PromptTokenCache.Configurations?
         if let inputs = try DiffusionGemmaTokenizerConfiguration.load(from: directory) {
@@ -39,15 +44,14 @@ public struct LocalTokenizerLoader: TokenizerLoader, Sendable {
             guard let published = try await hub.tokenizerConfig else {
                 throw Tokenizers.TokenizerError.missingConfig
             }
-            let tokenizerConfig = Self.resolvingDecodeCleanup(published)
+            let tokenizerConfig = Qwen4CompatTokenizer.resolvingTokenizerClass(
+                Self.resolvingDecodeCleanup(published), modelType: modelType)
             let tokenizerData = try await hub.tokenizerData
             upstream = try PreTrainedTokenizer(tokenizerConfig: tokenizerConfig, tokenizerData: tokenizerData)
             if PromptTokenCachePolicy.isEnabled(environment: environment) {
                 configurations = .init(tokenizerConfig: tokenizerConfig, tokenizerData: tokenizerData)
             }
         }
-        let modelType = ModelScanner.parseConfigJSON(
-            at: directory.appendingPathComponent("config.json")).modelType
         let templateURL = directory.appendingPathComponent("chat_template.jinja")
         let chatTemplate: String?
         if FileManager.default.fileExists(atPath: templateURL.path) {

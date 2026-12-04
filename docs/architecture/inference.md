@@ -2404,7 +2404,19 @@ and the coordinator drops a published rate above it. A probe that prefills
 faster gives no prefill sample, but its decode sample still counts. One counted
 probe is enough to complete the bootstrap. If no probe counts and no fresh
 serving rate exists, the bootstrap fails. Failure backs off for 120 seconds;
-interruption backs off for 30 seconds.
+interruption backs off for 30 seconds, except for an ordinary engine's first
+bootstrap. Until that bootstrap finishes, a slot without a reviewed deadline
+profile has no isolated prefill rate, so [deadline admission](#deadlines)
+admits coordinator requests unprojected and cannot refuse one as
+`deadline_unreachable`. When a request preempts it, the bootstrap retries on the
+next capacity tick (every half heartbeat, 2 s by default) that finds the Mac
+idle for at least 0.5 seconds (`ModelCalibrationPolicy.fastRetryIdleGap`). That
+retry also needs the gap, so neither it nor a shape-warmup session starts
+between two requests of a burst. A bootstrap that a sustained burst keeps
+preempting is retried at each such gap, and each preemption costs the request
+that preempts it the probe step in flight. Evidence probes and native MiMo keep
+the 30-second backoff; `DARKBLOOM_CALIBRATION_FAST_RETRY=0` restores it for the
+bootstrap too.
 An unfinished bootstrap retries when that backoff expires even if its completed
 probes left fresh partial rates. Fresh serving samples from an early request do
 not suppress an unfinished first bootstrap either. Only completed native MiMo

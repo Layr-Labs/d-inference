@@ -452,6 +452,9 @@ public enum LaunchAgent: Sendable {
     /// `$ref` resolution per model; `off` keeps the repair's string typing.
     /// `DARKBLOOM_TTFT_SHAPE_WARMUP`: the load-time shape warmup is on by
     /// default; its `0` rollback must reach the job too.
+    /// `DARKBLOOM_CALIBRATION_FAST_RETRY`: an interrupted first calibration
+    /// bootstrap retries at the next idle gap by default; its `0` rollback
+    /// must reach the job.
     /// `DARKBLOOM_GLM_RECTANGULAR_VERIFY`: rectangular adaptive MTP verification
     /// is the GLM default; its serial-target rollback must reach the job.
     /// `DARKBLOOM_GLM_JSON_ANSWERS`: GLM JSON `response_format` answers are
@@ -711,6 +714,9 @@ public enum LaunchAgent: Sendable {
         "DARKBLOOM_GEMMA_REOPENED_THOUGHTS",
         WorkFIFOPolicy.coldLoadReleaseEnvironmentKey,
         ModelCalibrationPolicy.shapeWarmupEnvironmentKey,
+        // An interrupted first bootstrap retries at the next 0.5 s idle gap;
+        // `0` restores the 30 s backoff (`ModelCalibrationPolicy.fastRetry`).
+        ModelCalibrationPolicy.fastRetryEnvironmentKey,
         TokenLimitCutPolicy.environmentKey,
         TokenLimitCutPolicy.cutFramesEnvironmentKey,
         StrictToolCallPolicy.environmentKey,

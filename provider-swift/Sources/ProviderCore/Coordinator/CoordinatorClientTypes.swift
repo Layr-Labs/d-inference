@@ -125,7 +125,11 @@ public enum CoordinatorEvent: Sendable {
         /// See `InferenceRequest.answerPrefill`.
         answerPrefill: Bool = false,
         /// See `InferenceRequest.blind`; nil for an ordinary request.
-        blind: BlindFrame? = nil
+        blind: BlindFrame? = nil,
+        /// The signed `model` of an ordinary request whose coordinator
+        /// signature verified; the handler refuses a body that asks for
+        /// another (`model_mismatch`). Nil for every other request.
+        signedModel: String? = nil
     )
     /// `reason` is nil from a coordinator that sends none.
     case cancel(requestId: String, reason: CoordinatorCancelReason? = nil)
@@ -152,6 +156,11 @@ public enum CoordinatorEvent: Sendable {
     /// Coordinator informs the provider of its current trust level and status.
     case trustStatus(trustLevel: String, status: String, reason: String,
                      authorization: ProviderAuthorizationStatus? = nil)
+    /// A build that requires coordinator signatures measured a clock skew on
+    /// the other side of the coordinator's stop from the one it registered
+    /// (`RequestSigningClockSkew`): it registers again, after its work drains,
+    /// so the signing gate decides on the new value.
+    case requestSigningSkewCrossed
 }
 
 
@@ -203,8 +212,8 @@ public struct CoordinatorClientConfig: Sendable {
     /// How long one member connection's acceptance may take after its
     /// registration (`ClusterMemberNegotiation.window` unless set).
     public let memberNegotiationWindow: Duration
-    /// Which coordinator request signatures this provider requires
-    /// (`CoordinatorRequestVerifier.pinned()` unless set).
+    /// What this provider requires of the coordinator's signature on an
+    /// ordinary request (`CoordinatorRequestVerifier.pinned()` unless set).
     public let requestVerifier: CoordinatorRequestVerifier
     /// What a provider that serves blind requests registers: the protocol and
     /// the request-signing keys it pins (`ProviderLoop.blindRequestRegistration`),

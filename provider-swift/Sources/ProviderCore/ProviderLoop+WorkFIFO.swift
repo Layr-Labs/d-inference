@@ -89,7 +89,7 @@ extension CoordinatorEvent {
             .runtimeOutdated:
             true
         case .drainAck, .connected, .disconnected, .appAttestShadow, .trustStatus, .loadModel,
-            .modelAutopilotControl, .modelAutopilot, .prefetchModel, .desiredModels:
+            .modelAutopilotControl, .modelAutopilot, .prefetchModel, .desiredModels, .requestSigningSkewCrossed:
             false
         }
     }
@@ -165,6 +165,13 @@ extension ProviderLoop {
         guard releasedAdmissions[requestId] != nil else { return false }
         releasedAdmissions[requestId]?.cancelPending = true
         return true
+    }
+
+    /// Whether `requestId` is queued for admission, being admitted, waiting
+    /// for its model, or running here.
+    func coordinatorRequestIsLive(_ requestId: String) -> Bool {
+        unreturnedCoordinatorAdmissions[requestId] != nil || releasedAdmissions[requestId] != nil
+            || inflightProfiles[requestId] != nil || inflightTasks[requestId] != nil
     }
 
     /// The connection reader queues a coordinator request for admission if it

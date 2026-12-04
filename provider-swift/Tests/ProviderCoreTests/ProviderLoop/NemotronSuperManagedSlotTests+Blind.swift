@@ -18,7 +18,7 @@ extension NemotronSuperManagedSlotTests {
         let loop = fixture.loop
         try await loop.ensureModelLoaded(modelId: Self.modelID, allowEviction: false,
                                          revisionDirectory: fixture.directory)
-        await loop.setBlindRequestPinsForTesting([BlindRequestFixture.pin])
+        await loop.setRequestSigningForTesting(pins: [BlindRequestFixture.pin])
         await loop.setSecurityPostureForTesting(BlindRequestServeTests.posture())
         fixture.script.set(Array(repeating: "a", count: 16))
 

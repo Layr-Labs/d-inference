@@ -88,3 +88,28 @@ public struct SignedInferenceRequest: Decodable, Sendable, Equatable {
         return nil
     }
 }
+
+extension CoordinatorMessage.InferenceRequest {
+    /// This request as the coordinator signed it: every outer field a provider
+    /// acts on comes from `payload`, an absent one included, never from its
+    /// clear copy in the frame. Of the fields no signature covers, a frame
+    /// `cache_policy` is kept because it can only narrow the sealed policy,
+    /// and `answer_prefill` is dropped (it asks nothing).
+    func signed(by payload: SignedInferenceRequest) -> Self {
+        Self(
+            requestId: payload.requestID,
+            encryptedBody: encryptedBody,
+            firstContentBudgetMs: payload.firstContentBudgetMs,
+            cacheReceiptNonce: payload.cacheReceiptNonce,
+            cacheScope: payload.cacheScope,
+            prefixCacheProtocol: payload.prefixCacheProtocol,
+            cacheReceiptBoundaryMode: payload.cacheReceiptBoundaryMode,
+            cacheRepeatedPrefixTokens: payload.cacheRepeatedPrefixTokens,
+            toolSchemaMetadataProtocol: payload.toolSchemaMetadataProtocol,
+            serviceReservationID: payload.serviceReservationID,
+            promptWork: payload.promptWork,
+            gemmaPromptContract: payload.gemmaPromptContract,
+            signedRequest: signedRequest,
+            frameCachePolicy: frameCachePolicy)
+    }
+}

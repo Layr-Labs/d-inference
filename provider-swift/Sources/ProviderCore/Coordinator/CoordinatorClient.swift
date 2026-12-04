@@ -37,8 +37,12 @@ public actor CoordinatorClient {
     /// one AsyncStream across reconnects silently kills outbound delivery.
     internal let outboundRouter = OutboundRouter()
     internal var drainAcknowledgements: [String: AsyncStream<Bool>.Continuation] = [:]
-    /// Signed coordinator requests already served, across connections.
+    /// Signed ordinary requests already served, across connections
+    /// (`CoordinatorRequestVerifier.check`).
     internal var servedSignedRequests = CoordinatorServedRequests()
+    /// This process's clock skew against the signing coordinator, which each
+    /// registration reports (`register.request_signing.clock_skew_ms`).
+    internal var requestSigningSkew = RequestSigningClockSkew()
     /// Blind requests whose signature verified, so a repeat is not served
     /// (`CoordinatorServedRequests.admitBlindSignature`).
     internal var servedBlindRequests = CoordinatorServedRequests()

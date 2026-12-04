@@ -979,9 +979,11 @@ public actor ProviderLoop {
     /// Cached security posture from startup verification.
     internal var securityPosture: SecurityPosture?
 
-    /// The coordinator request-signing keys blind requests are verified
-    /// against (`BlindRequestRegistration.pinnedKeys`).
-    internal var blindRequestPins = BlindRequestRegistration.pinnedKeys(for: .current)
+    /// The coordinator request-signing keys this build pins and whether it
+    /// requires a signature (`CoordinatorRequestSigningKeys`): ordinary
+    /// requests are verified against them on arrival, blind requests in
+    /// their handler.
+    internal var requestVerifier = CoordinatorRequestVerifier.pinned()
     /// Client nonces of blind requests already served (`checkBlindBody`).
     internal var servedBlindClientNonces = CoordinatorServedRequests()
 

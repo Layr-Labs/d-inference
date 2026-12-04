@@ -144,22 +144,3 @@ enum BlindBodyCheck {
         return signed + "|s:" + suffix
     }
 }
-
-extension CoordinatorServedRequests {
-    /// Records a verified blind request's signed bytes until its signature's
-    /// window ends; false for the same signed request again, which gets no
-    /// answer: the first copy is the one served.
-    mutating func admitBlindSignature(_ signature: CoordinatorRequestJWS.Verified, now: Date) -> Bool {
-        let issuedAt = Date(timeIntervalSince1970: TimeInterval(signature.payload.issuedAtMs) / 1000)
-        return admit(signature.signingInputSHA256,
-            until: issuedAt.addingTimeInterval(TimeInterval(CoordinatorRequestJWS.freshnessMs) / 1000), now: now)
-    }
-
-    /// Records a blind request's client nonce until the client clock window
-    /// ends; false for a nonce already served.
-    mutating func admitBlindClientNonce(_ terms: BlindSignedTerms, now: Date) -> Bool {
-        let sealedAt = Date(timeIntervalSince1970: TimeInterval(terms.clientTs) / 1000)
-        return admit(Data(SHA256.hash(data: Data(terms.clientNonce.utf8))),
-            until: sealedAt.addingTimeInterval(TimeInterval(BlindBodyCheck.clientClockWindowMs) / 1000), now: now)
-    }
-}

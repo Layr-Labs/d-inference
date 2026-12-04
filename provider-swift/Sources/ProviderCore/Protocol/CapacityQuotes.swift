@@ -71,7 +71,10 @@ extension CapacityRejectionReason {
             self = .deadline
         case .jinjaChannelTags, .jinjaNullBridge, .jinjaTemplate:
             self = .template
-        case .cancelled, .clientError, .toolNoncompliance, .mediaMemoryUnavailable:
+        case .cancelled, .clientError, .toolNoncompliance, .mediaMemoryUnavailable,
+            .signatureMissing, .signatureMalformed, .signatureUnknownKey, .signatureExpiredKey,
+            .signatureInvalid, .signatureStale, .signatureFuture, .signatureWrongRecipient,
+            .signatureWrongBody, .signatureBadPayload, .signatureModelMismatch, .signatureReplaySetFull:
             return nil
         }
     }

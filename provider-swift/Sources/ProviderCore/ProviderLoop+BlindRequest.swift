@@ -24,9 +24,9 @@ extension ProviderLoop {
     /// request-signing key is live or it cannot serve them
     /// (`blindServingPostureHolds`).
     func blindRequestRegistration() -> BlindRequestRegistration? {
-        guard ProviderRequestSigning(pins: blindRequestPins, now: Date()) != nil, blindServingPostureHolds()
+        guard ProviderRequestSigning(pins: requestVerifier.pins, now: Date()) != nil, blindServingPostureHolds()
         else { return nil }
-        return BlindRequestRegistration(pins: blindRequestPins)
+        return BlindRequestRegistration(pins: requestVerifier.pins)
     }
 
     /// The checks of a blind frame before its body is opened.
@@ -37,7 +37,7 @@ extension ProviderLoop {
         let checked = BlindFrameCheck.verify(
             frame, requestID: requestId, serviceReservationID: serviceReservationID,
             ownPublicKey: keyPair.publicKeyBytes, senderPublicKey: senderPublicKey, ciphertext: ciphertext,
-            pins: blindRequestPins, now: Date())
+            pins: requestVerifier.pins, now: Date())
         guard case .success(let verified) = checked else { return checked }
         // A client key of small order leaves no seal to open: the client's
         // fault, refused before the body is touched.

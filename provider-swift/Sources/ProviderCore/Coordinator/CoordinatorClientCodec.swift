@@ -22,7 +22,8 @@ public enum CoordinatorClientCodec {
         memberRegistrationNonce: String? = nil,
         clusterResume: ClusterMembership.Resume? = nil,
         appAttestResumeNonce: String? = nil,
-        busy: ProviderBusy? = nil
+        busy: ProviderBusy? = nil,
+        requestSigningClockSkewMs: Int64 = 0
     ) -> ProviderMessage {
         // A token that arrived after the config was built (APNs slow at startup)
         // overrides the config value so a reconnect re-registers WITH it.
@@ -103,9 +104,9 @@ public enum CoordinatorClientCodec {
             terminalFieldsSealed: SealedTerminalFields.protocolVersion,
             // A member never serves blind requests.
             blindProtocol: memberMode ? nil : config.blindRequests?.protocolVersion,
-            requestSigning: memberMode ? nil : config.blindRequests.flatMap {
-                ProviderRequestSigning(pins: $0.pins, now: Date())
-            }
+            // Every role verifies an ordinary request's signature.
+            requestSigning: config.requestVerifier.registration(
+                now: Date(), clockSkewMs: requestSigningClockSkewMs)
         ))
     }
 
@@ -127,7 +128,8 @@ public enum CoordinatorClientCodec {
         memberRegistrationNonce: String? = nil,
         clusterResume: ClusterMembership.Resume? = nil,
         appAttestResumeNonce: String? = nil,
-        busy: ProviderBusy? = nil
+        busy: ProviderBusy? = nil,
+        requestSigningClockSkewMs: Int64 = 0
     ) throws -> Data {
         try ProviderProtocolCodec.encodeProviderMessage(
             registrationMessage(
@@ -148,7 +150,8 @@ public enum CoordinatorClientCodec {
                 memberRegistrationNonce: memberRegistrationNonce,
                 clusterResume: clusterResume,
                 appAttestResumeNonce: appAttestResumeNonce,
-                busy: busy
+                busy: busy,
+                requestSigningClockSkewMs: requestSigningClockSkewMs
             )
         )
     }

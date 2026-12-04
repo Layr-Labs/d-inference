@@ -225,6 +225,7 @@ extension ProviderLoop {
             clusterMembership: try nativePairMemberControl?.installation.membership,
             pairServingGrantedModelIDs: loopConfig.pairServingGrantedModelIDs,
             memberNegotiationWindow: clusterMemberNegotiationWindow,
+            requestVerifier: requestVerifier,
             blindRequests: blindRequestRegistration()
         )
 
@@ -384,7 +385,8 @@ extension ProviderLoop {
                     let toolSchemaMetadataProtocol, let firstContentDeadline,
                     let receivedAt,
                     let profile, let serviceReservationID, let promptWork,
-                    let gemmaPromptContract, let frameCachePolicy, let answerPrefill, let blind
+                    let gemmaPromptContract, let frameCachePolicy, let answerPrefill, let blind,
+                    let signedModel
                 ):
                     await admitInWorkFIFO(requestId: requestId, queuedBytes: ciphertext.count) { gate in
                         await self.handleInferenceRequest(
@@ -406,13 +408,14 @@ extension ProviderLoop {
                             frameCachePolicy: frameCachePolicy,
                             answerPrefill: answerPrefill,
                             blind: blind,
+                            signedModel: signedModel,
                             send: send,
                             workFIFOGate: gate
                         )
                     }
 
                 case .cancel, .attestationChallenge, .codeAttestationResumeChallenge,
-                    .appAttestShadow, .trustStatus:
+                    .appAttestShadow, .trustStatus, .requestSigningSkewCrossed:
                     // Consumed by the connection-control reader below.
                     break
 
@@ -477,17 +480,27 @@ extension ProviderLoop {
                 case .cancel(let requestId, let reason):
                     routeCoordinatorCancel(requestId, reason: reason)
                     continue
+                case .requestSigningSkewCrossed:
+                    requestPlannedReconnect()
+                    continue
                 case .connected, .disconnected:
                     noteCoordinatorConnection(connected: event.isConnected)
                     clearConnectionAuthorization()
                     cancelAppAttestShadow()
                 case .inferenceRequest(
-                    let requestId, let ciphertext, _, _, _, _, _, _, _, _, _, let profile, let serviceReservationID, _, _, _, _, _
+                    let requestId, let ciphertext, _, _, _, _, _, _, _, _, _, let profile, let serviceReservationID,
+                    _, _, _, _, _, let signedModel
                 ):
                     // Here, not in the work reader: on arrival, in order with
                     // the trust statuses `ServingReadiness` compares it to.
                     // A request refused below was routed here all the same.
                     noteCoordinatorRequest()
+                    // A signed request whose id is queued or running here gets
+                    // no answer: an answer would end the one being served.
+                    if signedModel != nil, coordinatorRequestIsLive(requestId) {
+                        logger.error("Ignoring a signed request \(requestId) that is already live")
+                        continue
+                    }
                     guard queueCoordinatorAdmission(requestId, bytes: ciphertext.count) else {
                         refuseCoordinatorRequestPastQueueBudget(
                             requestId, profile: profile, serviceReservationID: serviceReservationID, send: send)

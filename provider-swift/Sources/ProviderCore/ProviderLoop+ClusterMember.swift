@@ -45,7 +45,7 @@ extension ProviderLoop {
         case .runtimeOutdated:
             memberConnectionID = nil
             latchMemberControlStop(Self.memberStopReasonRuntimeOutdated)
-        case .inferenceRequest(let id, _, _, _, _, _, _, _, _, _, _, _, let serviceReservationID, _, _, _, _, _):
+        case .inferenceRequest(let id, _, _, _, _, _, _, _, _, _, _, _, let serviceReservationID, _, _, _, _, _, _):
             // A leader serving its pair slot handles the request like any
             // provider; the handler checks the requested model. Every other
             // member refuses it with the retryable no-model answer.
@@ -54,6 +54,11 @@ extension ProviderLoop {
             return true
         case .loadModel(let id):
             rejectClusterMemberLoad(id, send: send)
+            return true
+        case .requestSigningSkewCrossed:
+            // A member keeps no grant across a reconnect, so it does not
+            // register again for a skew: requests its clock refuses are
+            // refused `stale` or `future`, which the coordinator retries elsewhere.
             return true
         case .prefetchModel(let id, _):
             rejectClusterMemberPrefetch(id, send: send)

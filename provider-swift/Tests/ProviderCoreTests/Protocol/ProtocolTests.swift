@@ -468,7 +468,8 @@ private func fullyPopulatedRegister(attestation: RawJSON) throws -> ProviderMess
         gemmaPromptContract: 2,
         terminalFieldsSealed: 1,
         blindProtocol: 1,
-        requestSigning: ProviderRequestSigning(keys: [.init(keyID: "kid-1", expiresAtMs: 1_900_000_000_000)]))
+        requestSigning: ProviderRequestSigning(
+            keys: [.init(keyID: "kid-1", expiresAtMs: 1_900_000_000_000)], requireSignature: true, clockSkewMs: 1_250))
 }
 
 /// The fields of `register` left empty (nil, empty, `false`, zero or the solo

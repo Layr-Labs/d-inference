@@ -9,12 +9,15 @@ import Darwin
 
 /// Where a native Qwen4 checkpoint keeps its n-gram (PLE) embedding table.
 ///
-/// The SDK decides it once per model construction from one process switch,
-/// `DARKBLOOM_QWEN4_PLE_SSD_OFFLOAD` (`Qwen4ExpPLEResidency.useMmap(forModelType:)`):
-/// `1`, `true`, `yes` or `on` reads rows from the checkpoint's shards on SSD
-/// for every Qwen4 type; `0`, `false`, `no` or `off` keeps every row resident;
-/// unset, each type keeps its default (`qwen4_moe`: memory, `qwen4_exp`: SSD).
-/// The LaunchAgent forwards an operator's value, which always wins.
+/// The SDK decides it once per model construction
+/// (`Qwen4ExpPLEResidency.resolvedMode(forModelType:)`) from two process
+/// switches: `DARKBLOOM_QWEN4_PLE_RESIDENCY` (`memory` or `ssd`), which wins,
+/// then `DARKBLOOM_QWEN4_PLE_SSD_OFFLOAD`: `1`, `true`, `yes` or `on` reads rows
+/// from the checkpoint's shards on SSD for every Qwen4 type; `0`, `false`, `no`
+/// or `off` keeps every row resident; unset, each type keeps its default
+/// (`qwen4_moe`: memory, `qwen4_exp`: SSD). The LaunchAgent forwards an
+/// operator's values, which always win. A loaded model reports its residency
+/// (`reportLoaded`).
 ///
 /// `[backend] qwen4_ngram_residency_by_model` in `provider.toml` (model ID →
 /// `memory` | `ssd`) asks for a residency per qualified build. Because the
@@ -35,6 +38,12 @@ public enum Qwen4NgramResidency: String, Sendable, Equatable, CaseIterable {
 
     /// The SDK's process switch.
     public static let environmentKey = Qwen4ExpPLEResidency.mmapFlag
+    /// The SDK's named residency switch (`memory`/`resident` or `ssd`/`mmap`),
+    /// which wins over `environmentKey` there
+    /// (`Qwen4ExpPLEResidency.resolvedMode(forModelType:)`). Only an operator
+    /// sets it: the provider never projects it, the LaunchAgent forwards it,
+    /// and it wins over the map like `environmentKey`.
+    public static let residencyEnvironmentKey = Qwen4ExpPLEResidency.residencyFlag
     /// Set beside a projected value, holding the same value; never forwarded.
     public static let injectedMarkerKey = "DARKBLOOM_QWEN4_NGRAM_RESIDENCY_INJECTED"
 
@@ -115,6 +124,11 @@ public enum Qwen4NgramResidency: String, Sendable, Equatable, CaseIterable {
             wanted[build] = residency
             owners[build] = modelID
         }
+        if let named = environment[residencyEnvironmentKey],
+            !named.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            result.operatorOverride = true
+            return result
+        }
         let operatorValue = environment[environmentKey].flatMap { $0.isEmpty ? nil : $0 }
         if operatorValue != nil, !isInjected(in: environment, projectedHere: projectedHere) {
             result.operatorOverride = true
@@ -162,6 +176,25 @@ public enum Qwen4NgramResidency: String, Sendable, Equatable, CaseIterable {
             state.projected = false
         }
         return projection
+    }
+
+    /// Log the residency a loaded native Qwen4 model reports
+    /// (`Qwen4ExpPLEResidencyReporting`) beside the one the scanner quoted its
+    /// memory for (the SDK's resolution for `modelType` in this process). They
+    /// agree unless the switches changed between the scan and the load.
+    @discardableResult
+    public static func reportLoaded(
+        _ loaded: Qwen4ExpPLEResidencyMode, modelType: String?, modelID: String?
+    ) -> Bool {
+        let quoted = Qwen4ExpPLEResidency.resolvedMode(forModelType: modelType)
+        let id = modelID ?? modelType ?? "qwen4"
+        if loaded == quoted {
+            logger.info("qwen4 n-gram table for \(id): \(loaded.rawValue) (as quoted)")
+            return true
+        }
+        logger.warning(
+            "qwen4 n-gram table for \(id): loaded \(loaded.rawValue) but its memory was quoted for \(quoted.rawValue)")
+        return false
     }
 
     /// Whether this process set the switch itself.

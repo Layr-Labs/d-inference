@@ -802,6 +802,9 @@ public enum LaunchAgent: Sendable {
         // for every Qwen4 model; unset keeps each type's default
         // (`Qwen4NgramResidency`). A value `provider.toml` projected is not forwarded.
         Qwen4NgramResidency.environmentKey,
+        // SDK-read (`Qwen4ExpPLEResidency.resolvedMode(forModelType:)`): `memory`
+        // or `ssd` for every Qwen4 model, winning over the switch above.
+        Qwen4NgramResidency.residencyEnvironmentKey,
         // SDK-read (`CBv2SchedulerConfig.envFinishingPromptsPassPartialCap`, once
         // per process): a waiting text prompt that finishes in one step is
         // admitted beside a partial prefill; on by default, `0` turns it off.

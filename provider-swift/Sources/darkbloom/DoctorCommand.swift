@@ -274,6 +274,18 @@ func serviceHoldCheck(_ kinds: [BootSecurityIssue.Kind], servesDarkbloom: Bool) 
         detail: "the running service holds Darkbloom serving off: \(kinds.map(\.displayName).joined(separator: ", "))")
 }
 
+/// The service's log (`~/.darkbloom/provider.log`) is owner-only (`ProviderLogFile`): a warning otherwise, which the
+/// service's next start fixes.
+func providerLogCheck(_ permissions: mode_t?) -> DoctorCheck {
+    guard let permissions else { return DoctorCheck(name: "provider log", status: .pass, detail: "not written yet") }
+    let mode = String(permissions, radix: 8)
+    guard ProviderLogFile.isOwnerOnly(permissions) else {
+        return DoctorCheck(name: "provider log", status: .warn,
+                           detail: "readable by other users (mode \(mode)); the service makes it owner-only when it next starts")
+    }
+    return DoctorCheck(name: "provider log", status: .pass, detail: "owner-only (mode \(mode))")
+}
+
 /// `servesDarkbloom` false (Only me): a boot-security refusal is a warning,
 /// since it keeps only Darkbloom serving off.
 func buildDoctorChecks(
@@ -282,7 +294,8 @@ func buildDoctorChecks(
     contention: LocalContentionSnapshot = .live(),
     startupHardening: ProcessStartupHardening.Outcome? = ProcessStartupHardening.outcome,
     fanHelperVersion: () -> String? = Fan.runningHelperVersion,
-    servesDarkbloom: Bool = true
+    servesDarkbloom: Bool = true,
+    providerLogPermissions: mode_t? = ProviderLogFile.permissions(at: LaunchAgent.logPath())
 ) -> [DoctorCheck] {
     var checks: [DoctorCheck] = []
     func servingStatus(_ verdict: BootSecurityVerdict) -> CheckStatus {
@@ -388,6 +401,7 @@ func buildDoctorChecks(
         detail: debuggerAttached ? "attached" : "not attached"
     ))
     checks.append(StartupHardeningGate.doctorCheck(startupHardening))
+    checks.append(providerLogCheck(providerLogPermissions))
 
     if let binaryHash = selfBinaryHash() {
         checks.append(.init(

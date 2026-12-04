@@ -55,6 +55,27 @@ struct ModelCalibrationTests {
         await bridge.shutdown()
     }
 
+    /// F27 (4): a slot without a reviewed deadline profile (Qwen4-35B-A3B's
+    /// case: the reviewed catalog is empty) has no prefill rate before its
+    /// bootstrap, so a coordinator request is admitted unprojected (only the
+    /// absolute deadline holds). Once the bootstrap's solo probes have run,
+    /// the next request is deadline-projected, so `deadline_unreachable` can
+    /// refuse it before any customer request measured the slot.
+    @Test("the bootstrap gives the first coordinator request a deadline projection")
+    func bootstrapEnablesDeadlineAdmission() async throws {
+        let (bridge, _, _) = try fixture()
+        let deadline = FirstContentDeadline(relativeBudgetMilliseconds: 10_000)
+        #expect(await bridge.firstTokenDeadlineAdmission(deadline: deadline, isMultimodal: false,
+            promptTokens: 1_000) == nil, "cold: admitted unprojected")
+        #expect(await bridge.startModelCalibrationIfNeeded(requireNominalPosture: false))
+        await bridge.waitForCalibrationTest()
+        let admission = await bridge.firstTokenDeadlineAdmission(deadline: deadline, isMultimodal: false,
+            promptTokens: 1_000)
+        #expect(admission?.conservativePrefillTokensPerSecond.map { $0 > 0 } == true)
+        #expect(await bridge.backendSlotCapacity().observedPrefillTps > 0, "published in the heartbeat")
+        await bridge.shutdown()
+    }
+
     @Test("an early serving sample cannot suppress the first bounded bootstrap")
     func firstBootstrapRunsWithFreshServingRates() async throws {
         let (bridge, _, _) = try fixture()

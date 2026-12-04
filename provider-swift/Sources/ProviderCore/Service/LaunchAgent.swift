@@ -639,8 +639,8 @@ public enum LaunchAgent: Sendable {
     /// video frame cap and visual-token budget (`8` / `1024` is the earlier size).
     /// `DARKBLOOM_QWEN4_VIDEO_BUDGET`: Qwen4-35B-A3B's clips take those caps by
     /// default; `0` keeps the checkpoint's own sampling (up to 768 frames).
-    /// `DARKBLOOM_QWEN4_NATIVE_ENCODER`: `1` renders Qwen4-35B-A3B prompts with
-    /// the SDK's native encoder instead of the compat template (off by default).
+    /// `DARKBLOOM_QWEN4_NATIVE_ENCODER`: Qwen4-35B-A3B prompts come from the
+    /// SDK's native encoder by default; `0` restores the compat template.
     /// `DARKBLOOM_QWEN4_IMAGE_GEOMETRY_RESERVATION`: a native Qwen4 image's KV
     /// reservation is its own visual tokens by default; `0` restores the flat 1,024.
     /// `DARKBLOOM_LOCAL_MEMORY_WAIT_SECONDS`: a bound on how long the owner's

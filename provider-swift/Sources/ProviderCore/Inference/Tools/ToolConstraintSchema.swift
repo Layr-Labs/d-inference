@@ -310,10 +310,16 @@ enum ToolConstraintSchemaCompiler {
 
         let explicitNullable = try bool(
             object["nullable"], default: false, path: "\(path).nullable")
-        let (kind, typeNullable) = try schemaType(
+        let (declaredKind, typeNullable) = try schemaType(
             object, path: "\(path).type")
-        var nullable = explicitNullable || typeNullable
         let enumValues = try finiteValues(object: object, path: path)
+        // In grammar modes a typeless node whose enum/const holds null takes
+        // the type the ingress repair would give it, behind its switch
+        // (`TypelessNullToolSchemas`); otherwise it reads as a string.
+        let typelessNullKind = allowRenderMetadata
+            ? TypelessNullToolSchemas.kind(of: object, finiteValues: enumValues) : nil
+        let kind = typelessNullKind ?? declaredKind
+        var nullable = explicitNullable || typeNullable || typelessNullKind != nil
         // JSON Schema applies `type` and `enum`/`const` conjunctively: a
         // nullable type admits null only when the finite value set itself
         // contains null. Without this the grammar would build a null branch —

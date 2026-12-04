@@ -11660,7 +11660,14 @@ the GLM calibration and quotation workers.
    would come too late. `DistributedInstalledLaunchImage.require` needs Code
    Signing Services to find the code valid, and both the kernel's cdhash of
    the image (`CS_OPS_CDHASH`) and the reported one to be expected; the
-   reported one alone is read from the file on disk.
+   reported one alone is read from the file on disk. For the worker, a
+   signed provider also needs the parent launch constraint a release signs
+   into it (`DistributedInstalledHelper.launchConstraints`): on the file
+   before the spawn, and in the signature the kernel validated for the
+   suspended child (`LaunchConstraints.running`, `CS_OPS_BLOB`). The kernel
+   has already enforced that constraint when it executed the child, so a
+   worker any other program starts never runs
+   ([cluster helpers](../operations/provider-release.md#cluster-helpers)).
 4. Suspension does not stop another process of the same user from resuming
    the child during the check, and a child that ran could have changed what
    the check saw. So after the check accepts the child, and before resuming

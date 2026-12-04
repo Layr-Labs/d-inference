@@ -927,6 +927,93 @@ sys.stdout.write(signed[path])
                     mock.patch("sys.stdout", new=io.StringIO()):
                 VALIDATION.bundle_entitlements(argparse.Namespace(app=app))
 
+    # The parent constraint `codesign --launch-constraint-parent` embedded for
+    # {"signing-identifier": "io.test.parent"} (slot 9 blob payload, after its
+    # 8-byte header), read from an ad hoc signature made on macOS 27.
+    FIXED_PARENT_CONSTRAINT = bytes.fromhex(
+        "7056020101b05130090c046363617402010030090c04636f6d70020101302e0c0472657173b02630240c127369676e69"
+        "6e672d6964656e7469666965720c0e696f2e746573742e706172656e7430090c0476657273020101")
+
+    def test_launch_constraint_der_decodes_a_fixed_reading(self):
+        self.assertEqual(VALIDATION.der(self.FIXED_PARENT_CONSTRAINT),
+                         [1, {"ccat": 0, "comp": 1, "reqs": {"signing-identifier": "io.test.parent"}, "vers": 1}])
+        for broken in (self.FIXED_PARENT_CONSTRAINT[:-1], self.FIXED_PARENT_CONSTRAINT + b"\0",
+                       bytes.fromhex("b0053003020101")):
+            with self.assertRaises((ValueError, IndexError)):
+                VALIDATION.der(broken)
+
+    def test_worker_parent_constraint_names_the_provider_of_the_team(self):
+        self.assertEqual(VALIDATION.worker_parent_constraint("SLDQ2GJ6TL"),
+                         {"team-identifier": "SLDQ2GJ6TL", "signing-identifier": "io.darkbloom.provider",
+                          "validation-category": 6})
+        self.assertEqual(VALIDATION.CONSTRAINED_EXECUTABLES, {"Contents/Helpers/darkbloom-cluster-worker": "parent"})
+
+    @unittest.skipUnless(sys.platform == "darwin" and shutil.which("codesign") and shutil.which("clang"),
+                         "needs macOS codesign and clang")
+    def test_launch_constraints_read_real_signatures(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            app = root / "Darkbloom.app"
+            for directory in ["MacOS", "Helpers"]:
+                (app / "Contents" / directory).mkdir(parents=True)
+            (root / "main.c").write_text("int main(void) { return 0; }\n")
+            names = ["Helpers/darkbloom-fan-helper", "Helpers/darkbloom-cluster-worker",
+                     "Helpers/darkbloom-cluster-plan", "MacOS/darkbloom-enclave", "MacOS/darkbloom"]
+            for name in names:
+                path = app / "Contents" / name
+                subprocess.run(["clang", "-o", str(path), str(root / "main.c")], check=True)
+                subprocess.run(["codesign", "--force", "--sign", "-", str(path)], check=True, capture_output=True)
+            constraint = root / "worker-parent.plist"
+            VALIDATION.parent_constraint_plist(argparse.Namespace(team="SLDQ2GJ6TL", output=constraint))
+            worker = app / "Contents/Helpers/darkbloom-cluster-worker"
+
+            def sign(path, plist, option="--launch-constraint-parent"):
+                subprocess.run(["codesign", "--force", "--sign", "-", option, str(plist), str(path)],
+                               check=True, capture_output=True)
+
+            def check(**kwargs):
+                with mock.patch("sys.stdout", new=io.StringIO()):
+                    VALIDATION.check_launch_constraints(app, "SLDQ2GJ6TL", **kwargs)
+
+            # Without the worker's constraint the app is refused; with it, accepted.
+            with self.assertRaisesRegex(ValueError, "darkbloom-cluster-worker carries launch constraints \\{\\}"):
+                check()
+            sign(worker, constraint)
+            self.assertEqual(VALIDATION.launch_constraints(worker), {"parent": VALIDATION.worker_parent_constraint("SLDQ2GJ6TL")})
+            check()
+            check(only=["Contents/Helpers/darkbloom-cluster-worker", "Contents/Helpers/darkbloom-cluster-plan"])
+            # Another team's provider as the parent is refused.
+            with self.assertRaisesRegex(ValueError, "darkbloom-cluster-worker carries launch constraints"), \
+                    mock.patch("sys.stdout", new=io.StringIO()):
+                VALIDATION.check_launch_constraints(app, "AAAAAAAAAA")
+            # The CLI runs from terminals: any constraint on it (or on another helper) is refused.
+            sign(app / "Contents/MacOS/darkbloom", constraint, "--launch-constraint-self")
+            with self.assertRaisesRegex(ValueError, "MacOS/darkbloom carries launch constraints \\{'self'"):
+                check()
+            check(only=["Contents/Helpers/darkbloom-cluster-worker"])
+            # A missing worker is named when it is asked for.
+            worker.unlink()
+            with self.assertRaisesRegex(ValueError, "darkbloom-cluster-worker is missing"):
+                check(only=["Contents/Helpers/darkbloom-cluster-worker"])
+
+    def test_cluster_helper_signing_constrains_the_worker_and_verifies_the_final_bytes(self):
+        signer = (ROOT / "scripts/sign-cluster-helpers.sh").read_text()
+        self.assertIn("parent-constraint-plist", signer)
+        self.assertIn('--launch-constraint-parent "$constraint"', signer)
+        self.assertIn('[[ "$name" == darkbloom-cluster-worker ]]', signer)
+        verify = signer.split('else\n  # The final app', 1)[1]
+        self.assertIn('launch-constraints --app "$app" --team "$team"\n', verify)
+        self.assertIn('"$directory/darkbloom-cluster-worker" --report-startup-hardening', verify)
+        self.assertIn('"$status" != 137', verify)
+        # The refusal is judged against a control with the same constraint: a machine that does not enforce
+        # launch constraints must still show the parent constraint in the worker's kernel-validated image.
+        self.assertIn('--launch-constraint-parent "$control_dir/parent.plist"', verify)
+        self.assertLess(verify.index('"$control_status" == 137'), verify.index('"$status" != 137'))
+        self.assertIn('"launch_constraints":["parent"]', verify)
+        # Both workflows verify the final signed app with the script.
+        for workflow in ["release-provider.yml", "provider-signing-validation.yml"]:
+            self.assertIn("sign-cluster-helpers.sh --verify", (ROOT / ".github/workflows" / workflow).read_text())
+
     def test_release_checks_every_executable_after_signing_and_before_notarization(self):
         release = (ROOT / ".github/workflows/release-provider.yml").read_text()
         signed = release.index('--sign "$DEVELOPER_ID" "$APP"\n')

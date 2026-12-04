@@ -148,7 +148,18 @@ shipped entry points (with the cluster worker and planner).
 `StartupHardeningGateTests` and `DoctorChecksTests` cover the diagnostics-only
 gate and the `startup hardening` doctor line;
 `libs/darkbloom-cluster-worker/Tests/StartupChecks/run.sh` asks a built worker
-for its record. No model, GPU or network is used.
+for its record; it runs on unsigned builds, because the kernel refuses a
+release-signed worker that a shell starts. The record's `launch_constraints`
+lists the constraints of the image the kernel validated.
+`DistributedInstalledLaunchConstraintTests` reads them from a fixed signature,
+from ad hoc copies of `/bin/echo` and from their suspended children, and sees
+the kernel kill a copy whose parent constraint this process does not meet;
+`scripts/test-provider-signing-validation.py` decodes real ad hoc constraints.
+No model, GPU or network is used.
+
+```bash
+swift test --skip-build --filter DistributedInstalledLaunchConstraintTests
+```
 
 ```bash
 swift test --skip-build --filter 'StartupHardening|DoctorChecks'

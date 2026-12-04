@@ -5919,6 +5919,33 @@ requests 1 %), so `auto` requests, which return calls as generated, are left as 
   the image as sent (a side above 4,096 px is scaled down), so the 384 Mpx
   request cap bounds its 64 images to about 240K visual tokens.
   The pixel caps still count source pixels.
+- **Media decoded outside the process.** ImageIO decodes JPEG, PNG, WebP,
+  GIF, BMP, TIFF and JPEG 2000 inside the provider process
+  (`InProcessImageTypes` in
+  `libs/darkbloom-cluster/Sources/DarkbloomClusterProtocol/InProcessImageTypes.swift`;
+  pinned by `InProcessImageDecodeTests`). HEIC and AVIF frames, and every
+  H.264 or HEVC video frame, decode in VideoToolbox's decoder service
+  (`com.apple.coremedia.videodecoder`, `VTDecoderXPCService`). That holds for
+  `AVAssetReader` and for `VTDecompressionSession` with software or hardware
+  decoding requested, and macOS has no public in-process video decoder.
+  Reading the type, an image header or a video container stays in process. A
+  process reaches that service by name through the bootstrap port its launcher
+  chose, so release builds still decode these types there. That is an accepted
+  residual (`docs/threat-model.yaml`, T-063), which closes once only launchd
+  can start the serving process. Every generic decode site asks
+  `InProcessImageTypes.refusal(for:)` before decoding any raster:
+  `MediaIngest.decodeImageData`, the Qwen pair leader's and MiMo's
+  encoded-media admission, and, in the cluster runtime,
+  `QwenMediaDecoding.image` and `GLM5NextTensorParallelMedia.image`. Today it
+  refuses nothing in any build (`refusesOtherTypesInReleaseBuilds` is off).
+  Turned on, a release build would refuse an image ImageIO recognises no type
+  in as `imageDecodeFailed` (`invalid_media`), and any other type as
+  `unsupportedMedia` (`unsupported_media`) with fixed text. Video would need its
+  own refusal. Nemotron Super's decoder already accepts only JPEG, PNG, WebP,
+  GIF and BMP, and the GLM pair's still-image path accepts only PNG. Observed on
+  macOS 27 (26A428): the fixture and a scratch program read
+  `launchctl print pid/<own pid>` after decoding; no other process was
+  inspected.
 - **Inline video formats.** `MediaIngest.decodeVideo` decides by the bytes,
   not the `data:` media type: MP4 or QuickTime bytes are opened under any
   label (`video/mov`, `video/x-m4v`, `application/octet-stream`, a `codecs`

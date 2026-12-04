@@ -88,6 +88,7 @@ extension DistributedQwenMediaIngress {
                 }
                 encodedBytes += bytes.count
                 if kind == .image {
+                    try MediaIngest.requireInProcessImageType(bytes)
                     let size = try Self.imageSize(bytes)
                     let grid = try processor.imageGrid(height: size.height, width: size.width)
                     guard let patches = VisionTowerBudget.patchCount(grid), patches > 0,

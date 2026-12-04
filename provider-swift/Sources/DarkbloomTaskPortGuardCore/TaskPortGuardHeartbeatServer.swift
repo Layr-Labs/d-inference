@@ -49,6 +49,13 @@ public final class TaskPortGuardHeartbeatServer: @unchecked Sendable {
             let descriptor = accept(listener, nil, nil)
             if descriptor < 0 {
                 if errno == EINTR || errno == ECONNABORTED { continue }
+                // Out of descriptors or buffers for a moment: keep listening, or the provider would see no
+                // heartbeat until the guard restarted.
+                if [EMFILE, ENFILE, ENOBUFS, ENOMEM].contains(errno) {
+                    usleep(100_000)
+                    continue
+                }
+                // The listener itself is gone (`stop`).
                 return
             }
             var on: Int32 = 1

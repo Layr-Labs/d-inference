@@ -68,6 +68,9 @@ methodology: STRIDE
 # TB-009, TB-011, T-036, T-037 and T-057 describe that system; IDs are unchanged.
 # Earlier analysis:
 # https://github.com/Layr-Labs/d-inference/blob/63a82b502c/docs/threat-model.yaml
+# Desktop release provider-code refusal reviewed 2026-12-03: T-014 records that
+# the desktop release refuses an app carrying a provider executable, which its
+# signer would give Electron's runtime exceptions (scripts/desktop_app_code.py).
 description: >
   Provider and native-runtime threat model, including the external trust
   contracts the provider consumes. The provider and coordinator remain plaintext
@@ -1168,6 +1171,9 @@ threats:
     affected_files:
       - provider-swift/Sources/ProviderCore/Security/AntiDebug.swift
       - provider-swift/Sources/ProviderCore/Security/SecurityHardening.swift
+      - scripts/desktop_app_code.py
+      - scripts/sign-desktop-app.py
+      - desktop-app/scripts/package-preview.mjs
     mitigations:
       - description: PT_DENY_ATTACH applied at startup; kernel denies task_for_pid.
         status: implemented
@@ -1175,6 +1181,23 @@ threats:
         status: implemented
       - description: Hardened Runtime (no get-task-allow) blocks debugger attachment and task_for_pid from other processes while SIP is enabled.
         status: implemented
+      - description: >
+          No provider executable ships signed with the desktop app's Electron runtime
+          exceptions (JIT, unsigned executable memory, no library validation). The
+          desktop release refuses an app with the local preview runtime, Mach-O code
+          outside the bundle executable and Contents/Frameworks, or a Mach-O file
+          embedding the provider's module name or application identifier; the check
+          runs on the unsigned app, in the release signer before any codesign call,
+          and on the released app (scripts/desktop_app_code.py, release-desktop.yml).
+        status: implemented
+      - description: >
+          A signed local preview bundles a developer-signed provider build for desktop
+          review. electron-builder leaves it unsigned by the app (signIgnore) and
+          package-preview.mjs refuses it if it carries any entitlement, but it has
+          none of the provider release's entitlements either, which need the
+          provider's provisioning profile. Previews are never released. The provider
+          markers recognise builds from this repository, not code built to evade them.
+        status: accepted
       - description: SE P-256 key is non-exportable and never present in regular process memory.
         status: implemented
       - description: Memory wiping applied to inference buffers after each request.

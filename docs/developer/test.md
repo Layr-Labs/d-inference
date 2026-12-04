@@ -2731,12 +2731,16 @@ ancestry publishes, a dispatch on `master`'s head is a dry run, and a
 lightweight, unsigned or differently named tag is refused.
 `scripts/test-sign-desktop-app.py` runs the release signer on a synthetic app
 with a stand-in for `codesign`: every Mach-O file and nested bundle, deepest
-first, the app last, no link followed, one set of options. With
+first, the app last, no link followed, one set of options. It also requires
+that `scripts/desktop_app_code.py` refuses a preview runtime, Mach-O code
+outside the bundle executable and `Contents/Frameworks`, and a provider
+executable anywhere, and that the signer refuses such an app before it calls
+`codesign`. With
 `DARKBLOOM_DESKTOP_UNSIGNED_APP` set to a built unsigned app on a Mac with
 `desktop-app/node_modules`, it also signs one copy with the signer and one with
 `@electron/osx-sign` under electron-builder's options, both ad hoc, and
-requires the same code signature on every signed path; the release's `build`
-job runs it that way. `scripts/check-desktop-packages.sh` has no offline test:
+requires the same code signature on every signed path and no provider code in
+any of the three apps; the release's `build` job runs it that way. `scripts/check-desktop-packages.sh` has no offline test:
 it needs `codesign`, `hdiutil` and a notarized app.
 
 `scripts/test-darkbloom-route.py` runs the actual

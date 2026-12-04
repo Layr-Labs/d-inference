@@ -1,27 +1,30 @@
-import CryptoKit
 import Foundation
 import Network
 import Security
 
-/// The coordinator host and certificate authority keys a build expects of its
-/// coordinator connection.
+/// The coordinator host and certificate authority keys a build accepts for its
+/// coordinator connections.
 ///
-/// Once the system's trust evaluation has accepted a `wss://` or `https://`
-/// coordinator connection, the provider compares it with the build's pin: the
-/// URL's host must be the build's coordinator host, and the certificate chain
-/// the system builds for that host must contain an issuing certificate whose
-/// key is one of `authorityKeys`. Each kind of difference is logged once per
-/// process (`coordinatorHostNotPinned`, `coordinatorCertificateNotPinned`) and
-/// nothing else changes: the connection is never refused here.
+/// Every TLS connection to the coordinator is checked during its handshake:
+/// the provider WebSocket (`CoordinatorClient.connectionParameters`) and the
+/// HTTP API, release check included (`CoordinatorURLSession`). A connection
+/// passes when
+/// 1. the system's trust evaluation for the URL's host accepts it;
+/// 2. the URL's host is the build's coordinator host; and
+/// 3. the presented chain reaches one of `CoordinatorPinnedAuthorities` through
+///    signatures this process verifies itself (`CoordinatorCertificatePath`),
+///    so neither a root added to the system's trust settings nor another
+///    answer from the trust service satisfies it.
 ///
-/// The pinned keys belong to certificate authorities, not to the coordinator's
-/// own certificate, whose key changes when its certificate is renewed.
-enum CoordinatorServerPin {
-    struct Pin: Sendable, Equatable {
+/// A release build (`ServiceLaunchCheck.enforcedInThisBuild`) refuses a
+/// connection that fails 2 or 3. A debug build logs the difference and
+/// continues, as every build did before. The last result is kept for the
+/// daemon state and `doctor` (`outcomes`).
+public enum CoordinatorServerPin {
+    public struct Pin: Sendable {
         /// Host name of the build's coordinator (`normalizedHost`).
-        var host: String
-        /// Base64 SHA-256 of DER SubjectPublicKeyInfo (the `pin-sha256` form).
-        var keys: Set<String>
+        public var host: String
+        var authorities: [SubjectPublicKey]
     }
 
     enum Difference: Sendable, Hashable {
@@ -47,7 +50,7 @@ enum CoordinatorServerPin {
         }
     }
 
-    /// One connection's report, empty until its comparison ends. Each
+    /// One connection's report, empty until its handshake is checked. Each
     /// connection gets its own, so a late result never lands on the next one.
     final class ConnectionReport: @unchecked Sendable {
         private let lock = NSLock()
@@ -58,85 +61,116 @@ enum CoordinatorServerPin {
         func record(_ report: Report) { lock.withLock { self.report = report } }
     }
 
-    /// The roots the coordinators' certificates chain to today (ISRG, which
-    /// runs Let's Encrypt), and the roots of a second ACME authority kept as a
-    /// backup (Sectigo, which issues ZeroSSL certificates).
-    static let authorityKeys: Set<String> = [
-        "C5+lpZ7tcVwmwQIMcRtPbsQtWLABXhQzejna0wHFr8M=", // ISRG Root X1 (RSA 4096)
-        "diGVwiVYbubAI3RW4hB9xU8e/CH2GnkuvVFZE8zmgzI=", // ISRG Root X2 (ECDSA P-384)
-        "sCkq5UWXjg+7mKu9lMhhYF5bGLsy7VI/UNW3tccdR7w=", // Root YE (ISRG, ECDSA P-384)
-        "fk6IOKit1ild5647BH06ujSIq5XbCgqlbYl6ANhhi88=", // Root YR (ISRG, RSA 4096)
-        "sLVjNUaFYfW7n6EtgBeEpjOlcnBdNPMrZDRF36iwBdE=", // Sectigo Public Server Authentication Root E46
-        "Douxi77vs4G+Ib/BogbTFymEYq0QSFXwSgVCaZcI09Q=", // Sectigo Public Server Authentication Root R46
-        "ICGRfpgmOUXIWcQ/HXPLQTkFPEFPoDyjvH7ohhQpjzs=", // USERTrust ECC Certification Authority
-        "x4QzPSC810K5/cMjb05Qm4k3Bw5zBn4lTdO/nEW/Td4=", // USERTrust RSA Certification Authority
-    ]
+    /// One handshake's checks.
+    struct Evaluation: Sendable, Equatable {
+        var systemAccepted: Bool
+        var hostDiffers: Bool
+        /// Nil when the chain reaches a pinned key.
+        var finding: CoordinatorCertificatePath.Finding?
 
-    static func pin(for environment: BuildEnvironment = .current) -> Pin {
-        Pin(host: normalizedHost(URL(string: environment.coordinatorWebSocketURL)), keys: authorityKeys)
+        var differences: [Difference] {
+            (hostDiffers ? [.host] : []) + (systemAccepted && finding == nil ? [] : [.certificateKey])
+        }
+
+        func accepts(enforcing: Bool) -> Bool { systemAccepted && (!enforcing || differences.isEmpty) }
+
+        /// The fixed word for why a connection is refused (`DaemonState`,
+        /// `doctor`); nil when nothing differs and the system accepts it.
+        var refusalReason: String? {
+            if hostDiffers { return CoordinatorServerPin.hostNotPinned }
+            if !systemAccepted { return CoordinatorServerPin.systemTrustRefused }
+            return finding?.rawValue
+        }
+    }
+
+    /// The refusal reasons the pin itself names; the others are
+    /// `CoordinatorCertificatePath.Finding` raw values.
+    static let hostNotPinned = "host_not_pinned"
+    static let systemTrustRefused = "system_trust_refused"
+
+    /// Release builds refuse a connection the pin does not accept; debug
+    /// builds (tests, development) log it and continue.
+    public static var enforcedInThisBuild: Bool { ServiceLaunchCheck.enforcedInThisBuild }
+
+    public static func pin(for environment: BuildEnvironment = .current) -> Pin {
+        Pin(host: normalizedHost(URL(string: environment.coordinatorWebSocketURL)),
+            authorities: CoordinatorPinnedAuthorities.all.map(\.key))
     }
 
     /// The URL's host in lowercase without a trailing dot, or "" without one.
-    static func normalizedHost(_ url: URL?) -> String {
-        var host = url?.host?.lowercased() ?? ""
+    public static func normalizedHost(_ url: URL?) -> String { normalizedHost(url?.host ?? "") }
+
+    public static func normalizedHost(_ host: String) -> String {
+        var host = host.lowercased()
         if host.hasSuffix(".") { host.removeLast() }
         return host
     }
 
-    /// What differs between a connection to `url` that presented `presented`
-    /// (DER, leaf first) and `pin`. The chain is the one the system's trust
-    /// evaluation builds for the URL's host; one it does not accept differs.
-    static func differences(url: URL, presented: [Data], pin: Pin, at date: Date? = nil) -> [Difference] {
-        let host = normalizedHost(url)
-        var differences: [Difference] = host == pin.host ? [] : [.host]
-        if !carriesPinnedKey(evaluatedChain(presented: presented, host: host, at: date) ?? [], pin: pin) {
-            differences.append(.certificateKey)
-        }
-        return differences
-    }
-
-    /// True when an issuing certificate of `chain` (DER, leaf first) has one of
-    /// the pinned keys. The leaf is not one: the pins name authorities.
-    static func carriesPinnedKey(_ chain: [Data], pin: Pin) -> Bool {
-        chain.dropFirst().contains { subjectPublicKeyInfoDigest(certificateDER: $0).map(pin.keys.contains) == true }
-    }
-
-    /// The chain (DER, leaf first, anchor last) the system's SSL trust
-    /// evaluation builds for `host` from `presented`, or nil when it does not
-    /// accept them.
-    static func evaluatedChain(presented: [Data], host: String, at date: Date? = nil) -> [Data]? {
-        let certificates = presented.compactMap { SecCertificateCreateWithData(nil, $0 as CFData) }
-        guard !certificates.isEmpty, certificates.count == presented.count else { return nil }
-        var trust: SecTrust?
-        guard SecTrustCreateWithCertificates(certificates as CFArray, SecPolicyCreateSSL(true, host as CFString),
-                                             &trust) == errSecSuccess, let trust else { return nil }
+    /// Checks a handshake's `trust` for `host`. `presented` is the chain the
+    /// peer sent (DER, leaf first) when the TLS stack offers it; otherwise the
+    /// system's chain supplies the issuers, which only verified signatures
+    /// connect (`CoordinatorCertificatePath`). The leaf is always the one
+    /// whose key the handshake proved: `SecTrustCopyKey` reads the input leaf
+    /// in this process (Security `SecTrust.c`).
+    static func evaluate(_ trust: SecTrust, host: String, presented: [Data]?, pin: Pin,
+                         at date: Date? = nil) -> Evaluation {
+        let peerKey = SecTrustCopyKey(trust).flatMap { SecKeyCopyExternalRepresentation($0, nil) as Data? }
         if let date { SecTrustSetVerifyDate(trust, date as CFDate) }
-        guard SecTrustEvaluateWithError(trust, nil),
-              let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate] else { return nil }
-        return chain.map { SecCertificateCopyData($0) as Data }
+        let systemAccepted = SecTrustEvaluateWithError(trust, nil)
+        let certificates = presented ?? ((SecTrustCopyCertificateChain(trust) as? [SecCertificate]) ?? [])
+            .map { SecCertificateCopyData($0) as Data }
+        let host = normalizedHost(host)
+        let finding = peerKey.map {
+            CoordinatorCertificatePath.check(certificates: certificates, peerKey: $0, host: host,
+                                             authorities: pin.authorities, at: date ?? Date())
+        } ?? .unreadable
+        return Evaluation(systemAccepted: systemAccepted, hostDiffers: host != pin.host, finding: finding)
     }
 
-    /// Base64 SHA-256 of the certificate's DER SubjectPublicKeyInfo, or nil
-    /// when `der` is not an X.509 certificate.
-    static func subjectPublicKeyInfoDigest(certificateDER der: Data) -> String? {
-        subjectPublicKeyInfo(certificateDER: der).map { Data(SHA256.hash(data: $0)).base64EncodedString() }
+    /// Records, logs and decides one handshake: true to accept it.
+    static func conclude(_ evaluation: Evaluation, host: String, enforcing: Bool, logger: ProviderLogger,
+                         report: ConnectionReport? = nil, now: Date = Date(),
+                         alreadyLogged: LoggedDifferences = logged, outcomes: Outcomes = outcomes) -> Bool {
+        report?.record(Report(evaluation.differences))
+        log(evaluation.differences, host: host, enforcing: enforcing, reason: evaluation.refusalReason,
+            logger: logger, alreadyLogged: alreadyLogged)
+        let accepted = evaluation.accepts(enforcing: enforcing)
+        outcomes.record(Outcome(host: normalizedHost(host), accepted: accepted, reason: evaluation.refusalReason,
+                                enforced: enforcing, at: now.timeIntervalSince1970))
+        return accepted
     }
 
-    /// The SubjectPublicKeyInfo element (tag and length included) of an X.509
-    /// certificate: Certificate → TBSCertificate → [0] version (optional),
-    /// serialNumber, signature, issuer, validity, subject, subjectPublicKeyInfo.
-    static func subjectPublicKeyInfo(certificateDER der: Data) -> Data? {
-        var outer = DERReader(der)
-        guard let certificate = outer.next(tag: 0x30) else { return nil }
-        var certificateFields = DERReader(certificate.content)
-        guard let tbs = certificateFields.next(tag: 0x30) else { return nil }
-        var fields = DERReader(tbs.content)
-        _ = fields.next(tag: 0xA0) // optional: a v1 certificate has no version field
-        for tag: UInt8 in [0x02, 0x30, 0x30, 0x30, 0x30] {
-            guard fields.next(tag: tag) != nil else { return nil }
+    /// One coordinator handshake's result, as `status` and `doctor` show it.
+    public struct Outcome: Sendable, Equatable {
+        public var host: String
+        public var accepted: Bool
+        /// `Evaluation.refusalReason`: what differs, whether or not it was refused.
+        public var reason: String?
+        /// Whether this build refuses a difference.
+        public var enforced: Bool
+        /// Epoch seconds.
+        public var at: Double
+
+        public init(host: String, accepted: Bool, reason: String?, enforced: Bool, at: Double) {
+            self.host = host
+            self.accepted = accepted
+            self.reason = reason
+            self.enforced = enforced
+            self.at = at
         }
-        return fields.next(tag: 0x30)?.element
     }
+
+    /// The last coordinator handshake of this process.
+    public final class Outcomes: @unchecked Sendable {
+        private let lock = NSLock()
+        private var last: Outcome?
+
+        public var latest: Outcome? { lock.withLock { last } }
+
+        func record(_ outcome: Outcome) { lock.withLock { last = outcome } }
+    }
+
+    public static let outcomes = Outcomes()
 
     /// The kinds of difference a process has logged. A provider that
     /// reconnects to the same coordinator would otherwise repeat them.
@@ -150,84 +184,65 @@ enum CoordinatorServerPin {
 
     static let logged = LoggedDifferences()
 
-    /// Logs each difference of a ready coordinator connection whose kind
-    /// `alreadyLogged` has not seen: a public warning, then the host as a
-    /// private line.
-    static func log(_ differences: [Difference], host: String, logger: ProviderLogger,
-                    alreadyLogged: LoggedDifferences = logged) {
+    /// Logs each difference whose kind `alreadyLogged` has not seen: a public
+    /// warning that says whether the connection is refused, then the host and
+    /// the reason as a private line.
+    static func log(_ differences: [Difference], host: String, enforcing: Bool, reason: String?,
+                    logger: ProviderLogger, alreadyLogged: LoggedDifferences = logged) {
         for difference in differences where alreadyLogged.isFirst(difference) {
-            switch difference {
-            case .host: logger.warning(.coordinatorHostNotPinned)
-            case .certificateKey: logger.warning(.coordinatorCertificateNotPinned)
+            switch (difference, enforcing) {
+            case (.host, false): logger.warning(.coordinatorHostNotPinned)
+            case (.host, true): logger.warning(.coordinatorHostRefused)
+            case (.certificateKey, false): logger.warning(.coordinatorCertificateNotPinned)
+            case (.certificateKey, true): logger.warning(.coordinatorCertificateRefused)
             }
-            logger.warning("coordinator connection to \(host): \(difference) differs from the build's pin")
+            logger.warning("coordinator connection to \(normalizedHost(host)): \(difference) differs from the build's pin"
+                + (reason.map { " (\($0))" } ?? ""))
         }
     }
 
-    /// One evaluation at a time, off the connection's path.
-    private static let queue = DispatchQueue(label: "darkbloom.coordinator.server-pin", qos: .utility)
+    static let logger = ProviderLogger(subsystem: BuildEnvironment.current.serviceLogSubsystem, category: "coordinator-pin")
 
-    /// Compares a ready `wss://` or `https://` coordinator connection with the
-    /// build's pin off the connection's path, and logs what differs. Returns
-    /// the connection's report, which records the result once the comparison
-    /// ends and stays empty for a connection without TLS (or when a debug
-    /// build skips the comparison).
-    static func observe(_ connection: NWConnection, url: URL, logger: ProviderLogger,
-                        environment: BuildEnvironment = .current) -> ConnectionReport {
-        let report = ConnectionReport()
-        #if DEBUG
-        // A debug build pinned to a local test coordinator's own certificate.
-        if CoordinatorDebugCertificatePin.pinnedDigest(
-            ProcessInfo.processInfo.environment[CoordinatorDebugCertificatePin.environmentKey]) != nil { return report }
-        #endif
-        // Only a `wss://` or `https://` connection runs TLS (`connectionParameters(for:)`).
-        guard let metadata = connection.metadata(definition: NWProtocolTLS.definition) as? NWProtocolTLS.Metadata
-        else { return report }
-        var presented: [Data] = []
-        _ = sec_protocol_metadata_access_peer_certificate_chain(metadata.securityProtocolMetadata) { certificate in
-            presented.append(SecCertificateCopyData(sec_certificate_copy_ref(certificate).takeRetainedValue()) as Data)
-        }
+    /// One handshake check at a time, off the connection's queue.
+    private static let queue = DispatchQueue(label: "darkbloom.coordinator.server-pin", qos: .userInitiated)
+
+    /// TLS options for a `wss://` or `https://` coordinator connection to
+    /// `url` that check the pin during the handshake and record the result in
+    /// `report`.
+    static func tlsOptions(for url: URL, report: ConnectionReport, logger: ProviderLogger = logger,
+                           enforcing: Bool = enforcedInThisBuild,
+                           environment: BuildEnvironment = .current) -> NWProtocolTLS.Options {
+        let options = NWProtocolTLS.Options()
         let expected = pin(for: environment)
-        queue.async { [presented] in
-            let found = differences(url: url, presented: presented, pin: expected)
-            report.record(Report(found))
-            log(found, host: normalizedHost(url), logger: logger)
-        }
-        return report
-    }
-}
-
-/// Reads DER elements one after another. Only definite lengths of up to four
-/// length bytes are read; anything else, or another tag, reads as nil and
-/// leaves the reader where it was.
-private struct DERReader {
-    struct Element {
-        let element: Data
-        let content: Data
+        let host = normalizedHost(url)
+        sec_protocol_options_set_verify_block(options.securityProtocolOptions, { metadata, trust, complete in
+            var presented: [Data] = []
+            _ = sec_protocol_metadata_access_peer_certificate_chain(metadata) { certificate in
+                presented.append(SecCertificateCopyData(sec_certificate_copy_ref(certificate).takeRetainedValue()) as Data)
+            }
+            let trust = sec_trust_copy_ref(trust).takeRetainedValue()
+            // The system's evaluation names the URL's host itself rather than
+            // relying on the policy the TLS stack set.
+            SecTrustSetPolicies(trust, SecPolicyCreateSSL(true, host as CFString))
+            let evaluation = evaluate(trust, host: host, presented: presented, pin: expected)
+            complete(conclude(evaluation, host: host, enforcing: enforcing, logger: logger, report: report))
+        }, queue)
+        return options
     }
 
-    private let data: Data
-    private var offset: Int
-
-    init(_ data: Data) {
-        self.data = data
-        self.offset = data.startIndex
-    }
-
-    mutating func next(tag: UInt8) -> Element? {
-        guard offset + 1 < data.endIndex, data[offset] == tag else { return nil }
-        var cursor = offset + 1
-        var length = Int(data[cursor])
-        cursor += 1
-        if length & 0x80 != 0 {
-            let count = length & 0x7F
-            guard (1...4).contains(count), cursor + count <= data.endIndex else { return nil }
-            length = data[cursor..<cursor + count].reduce(0) { $0 << 8 | Int($1) }
-            cursor += count
-        }
-        guard length <= data.endIndex - cursor else { return nil }
-        let end = cursor + length
-        defer { offset = end }
-        return Element(element: data[offset..<end], content: data[cursor..<end])
+    /// The URLSession answer to a server-trust challenge: the pin decides for
+    /// the build's coordinator host, and the system as usual for any other
+    /// host (a release archive is checked against the hashes the pinned
+    /// release check returned).
+    static func handle(_ challenge: URLAuthenticationChallenge, enforcing: Bool = enforcedInThisBuild,
+                       environment: BuildEnvironment = .current)
+        -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+        let space = challenge.protectionSpace
+        let expected = pin(for: environment)
+        guard space.authenticationMethod == NSURLAuthenticationMethodServerTrust, let trust = space.serverTrust,
+              normalizedHost(space.host) == expected.host else { return (.performDefaultHandling, nil) }
+        let evaluation = evaluate(trust, host: space.host, presented: nil, pin: expected)
+        return conclude(evaluation, host: space.host, enforcing: enforcing, logger: logger)
+            ? (.useCredential, URLCredential(trust: trust)) : (.cancelAuthenticationChallenge, nil)
     }
 }

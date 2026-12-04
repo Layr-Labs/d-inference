@@ -760,6 +760,8 @@ jobs:
           # the cluster worker and plan) must be signed by the Developer ID with
           # get-task-allow absent.
           python3 scripts/provider-signing-validation.py bundle-entitlements --app "$APP"
+          # The signed CLI carries the reviewed coordinator certificate pin.
+          python3 scripts/provider-signing-validation.py coordinator-pin --app "$APP"
           if [ "${{ steps.profile.outputs.profile_available }}" = "true" ]; then
             if [ ! -f "$APP/Contents/embedded.provisionprofile" ]; then
               echo "::error::Provisioning profile secret set but not embedded in app bundle"

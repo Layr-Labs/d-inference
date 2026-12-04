@@ -2,14 +2,22 @@ import Foundation
 
 extension ProviderLoop {
     /// A reconnect that keeps failing reports one disconnect per attempt. The
-    /// connection has been down since the first, so those keep `since`.
-    internal func noteCoordinatorConnection(connected: Bool, now: Double = Date().timeIntervalSince1970) {
+    /// connection has been down since the first, so those keep `since`; each
+    /// updates why the last TLS handshake was refused, if it was.
+    internal func noteCoordinatorConnection(
+        connected: Bool, now: Double = Date().timeIntervalSince1970,
+        lastHandshake: CoordinatorServerPin.Outcome? = CoordinatorServerPin.outcomes.latest
+    ) {
         unauthorizedSince = nil
         let previous = coordinatorConnection
-        if !connected, previous?.connected == false { return }
+        let refusal = connected ? nil : lastHandshake.flatMap { $0.accepted ? nil : $0.reason ?? CoordinatorServerPin.systemTrustRefused }
+        if !connected, previous?.connected == false {
+            coordinatorConnection?.certificateRefusal = refusal
+            return
+        }
         coordinatorConnection = DaemonState.CoordinatorConnection(
             connected: connected, since: now,
-            connections: (previous?.connections ?? 0) + (connected ? 1 : 0))
+            connections: (previous?.connections ?? 0) + (connected ? 1 : 0), certificateRefusal: refusal)
     }
 
     /// A request the coordinator routes here is newer evidence than a refusal

@@ -153,6 +153,8 @@ enum ProviderOperationalMessage: String, CaseIterable, Sendable {
     case coordinatorTransportReady = "Coordinator transport ready; sending registration"
     case coordinatorHostNotPinned = "Coordinator host is not this build's coordinator; the connection continues"
     case coordinatorCertificateNotPinned = "Coordinator certificate is not from an expected authority; the connection continues"
+    case coordinatorHostRefused = "Coordinator host is not this build's coordinator; the connection is refused"
+    case coordinatorCertificateRefused = "Coordinator certificate does not chain to this build's pinned authorities; the connection is refused"
     case coordinatorRegistrationSent = "Coordinator registration sent"
     case coordinatorConnected = "Connected to coordinator"
     case coordinatorDisconnected = "Disconnected from coordinator"

@@ -1,6 +1,6 @@
 # Release A Provider Version
 
-> Last updated: 2026-12-02
+> Last updated: 2026-12-03
 
 Build, sign, notarize and publish an explicitly authorized provider artifact.
 The pipeline registers its exact official identity through the external platform
@@ -725,7 +725,7 @@ run is a tooling failure, not a model or notarization failure.
 | 1 | Verify source version and selected SDK; download the unsigned artifact by its artifact id and digest and check its inventory/source/version |
 | 2 | Validate the embedded profile, stage the app with its SwiftPM resources and run the runtime smoke on the unsigned app |
 | 3 | Import the Developer ID certificate, sign the canonical app with hardened runtime, then delete the keychain ([signing key lifetime](#signing-key-lifetime)) |
-| 4 | Check the signed entitlements and the evaluator command; `scripts/provider-signing-validation.py bundle-entitlements` checks every file in the app that could run (any Mach-O file by its header, any file with an execute bit, and every file in `Contents/MacOS` and `Contents/Helpers`; the only exceptions are `mlx.metallib` in both, which must be present and carry the Metal library header, and `Helpers/pagedattention.metal`, which must be UTF-8 text with no NUL byte; none of the three may be executable or carry a Mach-O header). It refuses any symbolic link in `Contents/MacOS` or `Contents/Helpers`, and any elsewhere that resolves outside the app. It refuses one (the CLI, the enclave and fan helpers, the cluster worker and plan, or any other) that is not signed by the Developer ID (ad hoc or only linker-signed included), that is signed without the hardened runtime, that is not a thin arm64 Mach-O file (only thin arm64 executables ship, and a signature check reads one slice of a universal file), or that carries `get-task-allow` or any hardened-runtime exception entitlement (`com.apple.security.cs.*`, such as `allow-jit`, `allow-unsigned-executable-memory`, `allow-dyld-environment-variables` or `disable-library-validation`), whatever its value; copy `darkbloom`, `darkbloom-enclave` and `mlx.metallib` into regular files under `bin/`; these verification copies support current and older updaters, not flat installation |
+| 4 | Check the signed entitlements and the evaluator command; `scripts/provider-signing-validation.py bundle-entitlements` checks every file in the app that could run (any Mach-O file by its header, any file with an execute bit, and every file in `Contents/MacOS` and `Contents/Helpers`; the only exceptions are `mlx.metallib` in both, which must be present and carry the Metal library header, and `Helpers/pagedattention.metal`, which must be UTF-8 text with no NUL byte; none of the three may be executable or carry a Mach-O header). It refuses any symbolic link in `Contents/MacOS` or `Contents/Helpers`, and any elsewhere that resolves outside the app. It refuses one (the CLI, the enclave and fan helpers, the cluster worker and plan, or any other) that is not signed by the Developer ID (ad hoc or only linker-signed included), that is signed without the hardened runtime, that is not a thin arm64 Mach-O file (only thin arm64 executables ship, and a signature check reads one slice of a universal file), or that carries `get-task-allow` or any hardened-runtime exception entitlement (`com.apple.security.cs.*`, such as `allow-jit`, `allow-unsigned-executable-memory`, `allow-dyld-environment-variables` or `disable-library-validation`), whatever its value. `scripts/provider-signing-validation.py coordinator-pin` then refuses a signed CLI that lacks any pinned coordinator certificate authority key or digest in `CoordinatorPinnedAuthorities.swift`, a source digest that is not the SHA-256 of its key, or a pin set without both a current and a backup authority ([encryption → Coordinator connection](../architecture/security/encryption.md#coordinator-connection)); copy `darkbloom`, `darkbloom-enclave` and `mlx.metallib` into regular files under `bin/`; these verification copies support current and older updaters, not flat installation |
 | 5 | Notarize; then staple, rebuild/extract the final archive, run packaged smoke and compute final binary/archive/metallib and full CodeDirectory SHA-256 hashes |
 | 6 | Compute the [cluster runtime facts](#cluster-runtime-facts) from the final archive, show them in the job summary and retain them as a run artifact |
 | 7 | Run `scripts/provider-release-publication.py prepare` to retain exact registration payload, original annotated-tag notes without the signature suffix, and source/run provenance |
@@ -1286,6 +1286,33 @@ Replace a certificate in this order:
    rollback material. Do not revoke it: Apple
    [stops a revoked certificate's apps from launching](https://developer.apple.com/support/developer-id/),
    while an expired certificate's timestamped signatures stay valid.
+
+## Coordinator Certificate Pin
+
+A release refuses every coordinator connection whose certificate does not chain
+to a key in `CoordinatorPinnedAuthorities.swift`
+([encryption → Coordinator connection](../architecture/security/encryption.md#coordinator-connection)).
+A mis-pinned release stops every provider that installs it from serving. Before
+tagging, read each coordinator's chain (read-only, in an empty directory) and
+confirm an issuing certificate's key digest is in the pinned list (on
+2026-12-03 each chain carried Root YE, `sCkq5UWX…`, and ISRG Root X2,
+`diGVwiVY…`):
+
+```bash
+for host in api.darkbloom.dev api.dev.darkbloom.dev api.staging.darkbloom.dev; do
+  echo | openssl s_client -connect "$host:443" -servername "$host" -showcerts 2>/dev/null \
+    | awk -v p="$host" '/BEGIN CERT/{n++} /BEGIN CERT/,/END CERT/{print > (p "-" n ".pem")}'
+  for pem in "$host"-*.pem; do
+    openssl x509 -in "$pem" -noout -subject
+    openssl x509 -in "$pem" -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | base64
+  done
+done
+```
+
+When a chain carries no pinned key itself (a short chain ending at an
+intermediate), its top certificate's issuer must be a pinned root. Do not move
+the coordinators to an issuer whose root is not pinned until the fleet runs a
+release that pins it; the rotation plan is in the encryption document.
 
 ## Recovery
 

@@ -488,6 +488,11 @@ public struct PrivacyCapabilities: Codable, Sendable, Equatable {
     /// `internal`, `network`, `disk_image`, `removable`, `external` or `unknown`;
     /// omitted when unread.
     public var servingVolume: String?
+    /// Whether the running app bundle matched its code signature
+    /// (`SecurityPosture.bundleSignatureValid`; false when `codesign` could
+    /// not check it). A release build serves only when true. Omitted when
+    /// unread.
+    public var bundleSignature: Bool?
 
     enum CodingKeys: String, CodingKey {
         case textBackendInprocess = "text_backend_inprocess"
@@ -502,6 +507,7 @@ public struct PrivacyCapabilities: Codable, Sendable, Equatable {
         case secureBootReadAttempts = "secure_boot_read_attempts"
         case authenticatedRoot = "authenticated_root"
         case servingVolume = "serving_volume"
+        case bundleSignature = "bundle_signature"
     }
 
     public init(

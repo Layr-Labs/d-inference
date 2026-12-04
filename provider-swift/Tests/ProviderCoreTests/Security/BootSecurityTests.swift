@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import ProviderCore
 
@@ -72,5 +73,21 @@ struct BootSecurityTests {
         #if DEBUG
         #expect(Self.posture(passing, bundleSignatureValid: false).servingRefusals().isEmpty)
         #endif
+    }
+
+    @Test("the registration reports the bundle signature, and omits it when unread")
+    func bundleSignatureReported() throws {
+        let passing = BootSecuritySnapshot(macOSMajorVersion: 26, sip: .enabled)
+        func reported(_ posture: SecurityPosture?) throws -> [String: Any] {
+            let capabilities = ProviderLoop.registrationPrivacyCapabilities(posture, servingVolume: .serve)
+            return try #require(JSONSerialization.jsonObject(with: JSONEncoder().encode(capabilities)) as? [String: Any])
+        }
+        #expect(try reported(Self.posture(passing, bundleSignatureValid: true))["bundle_signature"] as? Bool == true)
+        #expect(try reported(Self.posture(passing, bundleSignatureValid: false))["bundle_signature"] as? Bool == false)
+        #expect(try reported(nil).keys.contains("bundle_signature") == false)
+        // A report without it, as an older provider sends, still decodes.
+        let older = try JSONDecoder().decode(PrivacyCapabilities.self, from: Data(
+            #"{"text_backend_inprocess":true,"text_proxy_disabled":true,"sip_enabled":true,"anti_debug_enabled":true,"core_dumps_disabled":true,"env_scrubbed":true}"#.utf8))
+        #expect(older.bundleSignature == nil)
     }
 }

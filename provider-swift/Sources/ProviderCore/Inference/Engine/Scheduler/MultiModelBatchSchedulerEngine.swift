@@ -2612,7 +2612,8 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                 let droppedCalls: Int
                 do {
                     droppedCalls = try ToolConstraintValidation.validateWithheld(&toolCalls, prepared: prepared,
-                        truncated: stopReason == "length", cutAtLimit: cutAtLimit,
+                        truncated: stopReason == "length" && !router.settledGemmaCallsAtLimit,
+                        cutAtLimit: cutAtLimit && !router.settledGemmaCallsAtLimit,
                         responseStarted: router.responseStarted)
                 } catch {
                     await releaseBox.fire()

@@ -134,7 +134,9 @@ dmd_status dmd_decode_heif(const uint8_t *data, size_t size, uint64_t max_pixels
             if (icc_size && !icc) {
                 status = DMD_ERROR_MEMORY;
             } else if (icc && heif_image_handle_get_raw_color_profile(handle, icc).code == heif_error_Ok) {
-                status = copy_icc(icc, icc_size, out);
+                out->icc = icc;
+                out->icc_size = icc_size;
+                icc = NULL;
             }
             free(icc);
         }

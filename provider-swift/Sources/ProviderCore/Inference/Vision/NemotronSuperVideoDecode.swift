@@ -43,10 +43,10 @@ enum NemotronSuperVideoDecode {
     /// 4096 x 2160 movie may decode 4,250 frames (2 min 21 s at 30 fps).
     static let maximumDecodedPixels = 18_000 * 1_920 * 1_088
     /// H.264 (`avc1`) and HEVC (`hvc1`), which the sandboxed media helper
-    /// decodes (`IsolatedVideoProxy`). The in-band parameter-set entries (`avc3`, `hev1`) are
-    /// refused with every other codec before a frame decodes: AVFoundation
-    /// does not decode them here, and in-band parameter sets could change a
-    /// frame's size after inspection.
+    /// decodes (`IsolatedVideoProxy`). The in-band parameter-set entries
+    /// (`avc3`, `hev1`) are refused with every other codec before a frame
+    /// decodes: AVFoundation does not decode them here, and in-band parameter
+    /// sets could change a frame's size after inspection.
     static let admittedCodecs: Set<FourCharCode> = [kCMVideoCodecType_H264, kCMVideoCodecType_HEVC]
 
     /// The wall time `Frames` may spend waiting on the decoder for `frames`
@@ -91,16 +91,9 @@ enum NemotronSuperVideoDecode {
         fileprivate let rotation: Rotation
         fileprivate let asset: InMemoryVideoAsset
         /// The proxy movie the sandboxed helper decodes frames for.
-        fileprivate let frames: InMemoryVideoAsset
+        fileprivate var frames: InMemoryVideoAsset
 
         var codedPixels: Int { codedWidth * codedHeight }
-
-        fileprivate func decodingFrames(from frames: InMemoryVideoAsset) -> Plan {
-            Plan(
-                sourceFrames: sourceFrames, sourceFPS: sourceFPS, frameIndices: frameIndices, labels: labels,
-                codedWidth: codedWidth, codedHeight: codedHeight, width: width, height: height, grid: grid,
-                rotation: rotation, asset: asset, frames: frames)
-        }
         /// Frames the decoder produces: every one up to the last sampled.
         var decodedFrames: Int { frameIndices[frameIndices.count - 1] + 1 }
         /// The retained decoded copy of the movie.
@@ -191,7 +184,7 @@ enum NemotronSuperVideoDecode {
                 let grid = try NemotronSuperVideoPreprocessing.frameGrid(width: width, height: height)
                 guard grid.widthPatches * grid.heightPatches <= NemotronSuperServingPolicy.maximumVideoGridPatches
                 else { throw Failure.limit }
-                let plan = Plan(sourceFrames: timing.frames, sourceFPS: timing.fps, frameIndices: indices,
+                var plan = Plan(sourceFrames: timing.frames, sourceFPS: timing.fps, frameIndices: indices,
                     labels: NemotronSuperVideoPreprocessing.tubeletLabels(frameIndices: indices,
                                                                           sourceFPS: timing.fps),
                     codedWidth: coded.width, codedHeight: coded.height, width: width, height: height,
@@ -202,7 +195,8 @@ enum NemotronSuperVideoDecode {
                 guard let proxy = try await IsolatedVideoProxy.make(data) else {
                     throw Failure.unsupportedRepresentation
                 }
-                return plan.decodingFrames(from: try InMemoryVideoAsset(proxy: proxy))
+                plan.frames = try InMemoryVideoAsset(proxy: proxy)
+                return plan
             }
         }
     }

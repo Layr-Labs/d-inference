@@ -152,9 +152,9 @@ private final class InMemoryVideoResourceLoader: NSObject, AVAssetResourceLoader
 
     var failedProxyRead: (any Error)? { lock.withLock { firstFailedProxyRead } }
 
-    /// Produced frames are served in pieces of this size, so one long read
-    /// never materializes at once and stops when AVFoundation cancels it.
-    private static let proxyPieceBytes = 8 << 20
+    /// Bytes are served in pieces of this size, so one long read of the proxy
+    /// never produces its frames at once and stops when AVFoundation cancels it.
+    private static let pieceBytes = 8 << 20
 
     init(bytes: InMemoryVideoBytes, url: URL, contentType: String) {
         self.bytes = bytes
@@ -194,7 +194,7 @@ private final class InMemoryVideoResourceLoader: NSObject, AVAssetResourceLoader
         do {
             var position = Int(start)
             while position < Int(end), !loadingRequest.isCancelled {
-                let next = min(Int(end), position + Self.proxyPieceBytes)
+                let next = min(Int(end), position + Self.pieceBytes)
                 request.respond(with: try bytes.bytes(in: position ..< next))
                 position = next
             }

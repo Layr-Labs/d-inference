@@ -45,18 +45,6 @@ struct IsolatedVideoDemux: Sendable {
     /// The most samples one track may have: 600 s at 240 frames per second.
     static let maxSamples = 144_000
 
-    /// The helper's codec for the movie's first video track; nil when the
-    /// helper does not decode it.
-    static func helperCodec(of data: Data) async throws -> VideoCodec? {
-        let asset = try InMemoryVideoAsset(videoData: data)
-        return try await asset.withAsset { movie in
-            guard let track = try await movie.loadTracks(withMediaType: .video).first,
-                let description = try await track.load(.formatDescriptions).first
-            else { return nil }
-            return try? codec(of: description).0
-        }
-    }
-
     /// Splits `data` (an MP4 or QuickTime movie that passed
     /// `MemoryBackedVideoAsset`'s container check). `movieTimescale` is the
     /// timescale the edits are written in.

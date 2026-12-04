@@ -92,10 +92,7 @@ final class MediaDecoderHelper: @unchecked Sendable {
         defer { lock.unlock() }
         guard !exited else { return }
         exited = true
-        Darwin.kill(processIdentifier, SIGKILL)
-        var status: Int32 = 0
-        while waitpid(processIdentifier, &status, 0) < 0 && errno == EINTR {}
-        waitStatus = status
+        waitStatus = MediaDecoderLauncher.killAndReap(processIdentifier)
     }
 
     private func setReceiveTimeout(_ timeout: TimeInterval) throws {
@@ -105,25 +102,24 @@ final class MediaDecoderHelper: @unchecked Sendable {
         else { throw Failure.helperFailed }
     }
 
-    /// Polls the helper's physical footprint while a request runs and kills it
-    /// past the budget or the deadline; the pending read then fails.
-    private func startWatchdog(until deadline: Date) -> DispatchWorkItem {
+    /// Polls the helper's physical footprint every 20 ms while a request runs
+    /// and kills it past the budget or the deadline; the pending read then fails.
+    private func startWatchdog(until deadline: Date) -> DispatchSourceTimer {
         let pid = processIdentifier
         let budget = memoryBudget
-        let item = DispatchWorkItem {}
-        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
-            while !item.isCancelled {
-                let late = Date() > deadline
-                if late || (MediaDecoderHelper.footprint(of: pid) ?? 0) > budget {
-                    guard let self else { return }
-                    lock.withLock { killReason = late ? "past its reply deadline" : "over its memory budget" }
-                    terminate()
-                    return
-                }
-                usleep(20_000)
-            }
+        let timer = DispatchSource.makeTimerSource(queue: .global(qos: .userInitiated))
+        timer.schedule(deadline: .now(), repeating: .milliseconds(20))
+        timer.setEventHandler { [weak self] in
+            let late = Date() > deadline
+            guard late || (MediaDecoderHelper.footprint(of: pid) ?? 0) > budget else { return }
+            // Cancelling also releases this handler and its hold on the timer.
+            timer.cancel()
+            guard let self else { return }
+            lock.withLock { killReason = late ? "past its reply deadline" : "over its memory budget" }
+            terminate()
         }
-        return item
+        timer.resume()
+        return timer
     }
 
     static func footprint(of pid: pid_t) -> UInt64? {
@@ -276,14 +272,20 @@ final class MediaDecoderLauncher: @unchecked Sendable {
         do {
             try check?(pid)
         } catch {
-            Darwin.kill(pid, SIGKILL)
-            var status: Int32 = 0
-            while waitpid(pid, &status, 0) < 0 && errno == EINTR {}
+            _ = killAndReap(pid)
             close(provider)
             throw MediaDecoderHelper.Failure.launchFailed
         }
         Darwin.kill(pid, SIGCONT)
         return (pid, provider)
+    }
+
+    /// Kills a spawned helper and reaps it; its wait status.
+    static func killAndReap(_ pid: pid_t) -> Int32 {
+        Darwin.kill(pid, SIGKILL)
+        var status: Int32 = 0
+        while waitpid(pid, &status, 0) < 0 && errno == EINTR {}
+        return status
     }
 }
 

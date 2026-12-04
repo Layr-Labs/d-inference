@@ -926,8 +926,8 @@ approval.
 ### Fixed Main-Thread Stack
 
 Every shipped executable (`darkbloom`, `darkbloom-enclave`,
-`darkbloom-fan-helper`, `darkbloom-cluster-worker`, `darkbloom-cluster-plan`)
-links a fixed 8 MiB main-thread stack: the release lane's product builds
+`darkbloom-fan-helper`, `darkbloom-media-decoder`, `darkbloom-cluster-worker`,
+`darkbloom-cluster-plan`) links a fixed 8 MiB main-thread stack: the release lane's product builds
 (`.github/actions/provider-release-build/action.yml`), the signing validation
 workflow and `libs/darkbloom-cluster-worker/build-native-worker.sh` pass
 `-Xlinker -stack_size -Xlinker 0x800000`, and `scripts/check-fixed-stack.sh`
@@ -959,6 +959,28 @@ reboots ([always on](../provider/cluster-always-on.md)). The
 [signing validation](#signing-validation) workflow builds, stages, signs and verifies the helpers
 the same way. An owner signing a local build runs the same script with the
 Developer ID identity, then signs and notarizes the app as the workflow does.
+
+### Media Decoder
+
+The release ships the isolated media decoder (`docs/threat-model.yaml` T-072)
+as `Darkbloom.app/Contents/Helpers/darkbloom-media-decoder`. The provider
+spawns one per HEIC/HEIF or AVIF image and per H.264, HEVC or AV1 video, and
+the helper decodes it in a pure-computation sandbox with bundled software
+decoders (`libs/darkbloom-media-decoder`). The release lane builds it with the
+other products and the fixed stack
+(`.github/actions/provider-release-build/action.yml`), and
+`scripts/provider-signing-validation.py stage` copies it into the unsigned app
+with mode `0755`. Signing runs `scripts/sign-media-decoder.sh` before the app
+itself is signed: Developer ID, hardened runtime, timestamp, the identifier
+`io.darkbloom.darkbloom-media-decoder`, no entitlements, and a parent launch
+constraint that lets only `io.darkbloom.provider` of the team start it. The
+script fails when the helper is missing. After notarization,
+`sign-media-decoder.sh --verify` checks the final archived bytes, and
+`bundle-entitlements` and the executable-mode check cover it like every other
+executable. The [signing validation](#signing-validation) workflow builds,
+stages, signs and verifies it the same way. A signed provider checks the file
+against that identifier and its own certificate, and each spawned child before
+it runs (`MediaDecoderLauncher`).
 
 ### Cluster Runtime Facts
 

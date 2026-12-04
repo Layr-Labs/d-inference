@@ -75,6 +75,10 @@ extension ProviderLoop {
         networkAssertion.acquire()
         defer { networkAssertion.release() }
 
+        // The task port guard's heartbeat: each coordinator connection asks for it first, and serving watches it.
+        startTaskPortGuard()
+        defer { stopTaskPortGuard() }
+
         // Suppress App Nap for the lifetime of the serve loop. macOS throttles
         // "napping" background processes — Task.sleep-driven timers (heartbeat,
         // ping/pong) stop firing on schedule, the coordinator stops receiving
@@ -256,11 +260,16 @@ extension ProviderLoop {
         // the result; a downgrade that read finds keeps this Mac from
         // registering. A policy startup read is final, so then connecting asks
         // nothing. A pair's member keeps its startup reading: its registration
-        // runs on the pair's negotiation deadlines.
-        if !isClusterMember, securityPosture?.bootSecurity.secureBoot == .unknown {
+        // runs on the pair's negotiation deadlines. Every connection, a
+        // member's too, then needs a required task port guard's heartbeat;
+        // without it the attempt fails and the client tries again later.
+        let rereadsSecureBoot = !isClusterMember && securityPosture?.bootSecurity.secureBoot == .unknown
+        if rereadsSecureBoot || taskPortGuard != nil {
             await coordinator.setRegistrationPrivacyRefresh { [weak self] in
                 guard let self else { throw CancellationError() }
-                return try await self.privacyCapabilitiesBeforeConnecting()
+                let capabilities = rereadsSecureBoot ? try await self.privacyCapabilitiesBeforeConnecting() : nil
+                try await self.requireTaskPortGuardBeforeConnecting()
+                return capabilities
             }
         }
         coordinatorClient = coordinator
@@ -280,6 +289,7 @@ extension ProviderLoop {
         // the client's first reconnects inside it as well.
         await coordinator.setMemberRegistrationDeadline(memberRegistrationWaitDeadline)
         let (events, sendFn) = await coordinator.start()
+        watchTaskPortGuard()
         if Task.isCancelled || servingDrain.refusingForServiceChange {
             guard await shutdownBeforeRegistration() else {
                 throw InferenceError.modelLoadFailed("Native MiMo startup shutdown remains pending or requires process restart")

@@ -63,7 +63,7 @@ WEIGHTS = Path(__file__).resolve().with_name("provider-test-shard-weights.json")
 PARALLEL_MODULES = (
     "DarkbloomFanCoreTests", "DarkbloomFanHelperTests", "DarkbloomFanServiceTests",
     "DarkbloomHardwareLoadTests", "DarkbloomPublishTests", "DarkbloomSigningIdentityTests",
-    "ProviderAppAttestTests", "ProviderCoreFoundationTests",
+    "DarkbloomTaskPortGuardCoreTests", "ProviderAppAttestTests", "ProviderCoreFoundationTests",
 )
 # Prompt Parity's suites, run with their artifacts required (scripts/verify-*-parity.sh).
 PARITY_FILTERS = ("ProductionPromptParityTests", "NemotronTemplateParityLiveTests")

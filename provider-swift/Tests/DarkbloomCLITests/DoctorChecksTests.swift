@@ -1,5 +1,6 @@
 import DarkbloomFanProtocol
 import DarkbloomProcessHardening
+import DarkbloomTaskPortGuardCore
 import Foundation
 import ProviderCore
 import Testing
@@ -22,6 +23,7 @@ struct DoctorChecksTests {
         contention: LocalContentionSnapshot = .empty,
         startupHardening: ProcessStartupHardening.Outcome? = StartupHardeningGateTests.clean,
         fanHelperVersion: String? = nil,
+        taskPortGuard: TaskPortGuardReading = .init(installation: .absent, status: .off("not installed")),
         servesDarkbloom: Bool = true
     ) -> [DoctorCheck] {
         buildDoctorChecks(
@@ -41,6 +43,7 @@ struct DoctorChecksTests {
             contention: contention,
             startupHardening: startupHardening,
             fanHelperVersion: { fanHelperVersion },
+            taskPortGuard: { taskPortGuard },
             servesDarkbloom: servesDarkbloom
         )
     }
@@ -68,13 +71,29 @@ struct DoctorChecksTests {
         }
     }
 
+    @Test("doctor reports the task port guard and fails a required guard that is missing where Darkbloom serves")
+    func taskPortGuard() {
+        func line(_ installation: TaskPortGuardInstallation, _ status: TaskPortGuardStatus,
+                  serves: Bool = true) -> DoctorCheck? {
+            check(checks(taskPortGuard: .init(installation: installation, status: status), servesDarkbloom: serves),
+                  "task port guard")
+        }
+        #expect(line(.absent, .off("not installed"))?.status == .pass)
+        #expect(line(.withoutEntitlement, .off("installed without the entitlement"))?.status == .pass)
+        #expect(line(.entitled, .active(deniedControl: 0, deniedRead: 3))?.status == .pass)
+        #expect(line(.entitled, .off("no heartbeat; not enforced in this build"))?.status == .warn)
+        #expect(line(.entitled, .refused("no heartbeat from the guard"))?.status == .fail)
+        #expect(line(.entitled, .refused("no heartbeat from the guard"))?.detail == "no heartbeat from the guard")
+        #expect(line(.entitled, .refused("no heartbeat"), serves: false)?.status == .warn)
+    }
+
     @Test("check backbone includes local posture, Secure Boot included")
     func stableBackbone() {
         #expect(checks(hardware: hardware).map(\.name) == [
             "hardware", "metal gpu", "config", "huggingface cache", "local mlx models",
             "macos", "sip", "secure boot", "process sandbox", "rdma", "authenticated root", "hardened runtime",
             "debugger",
-            "startup hardening", "binary hash", "competing inference",
+            "startup hardening", "task port guard", "binary hash", "competing inference",
         ])
     }
 

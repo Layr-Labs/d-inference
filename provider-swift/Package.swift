@@ -31,6 +31,7 @@ let package = Package(
         .library(name: "DarkbloomFanService", targets: ["DarkbloomFanService"]),
         .executable(name: "darkbloom", targets: ["darkbloom"]),
         .executable(name: "darkbloom-fan-helper", targets: ["DarkbloomFanHelper"]),
+        .executable(name: "darkbloom-task-port-guard", targets: ["DarkbloomTaskPortGuard"]),
         .executable(name: "darkbloom-enclave", targets: ["DarkbloomEnclaveCLI"]),
         .executable(name: "darkbloom-publish", targets: ["darkbloom-publish"]),
     ],
@@ -142,6 +143,33 @@ let package = Package(
             ],
             path: "Sources/DarkbloomFanHelper"
         ),
+        // The task port guard: a root helper that answers Endpoint Security's
+        // task control and read port authorization events for the provider,
+        // and the heartbeat release network serving requires once Apple's
+        // entitlement is granted. The core (policy, heartbeat channel, serving
+        // gate) has no Endpoint Security dependency, so the provider links it
+        // and its tests run anywhere.
+        .target(
+            name: "DarkbloomTaskPortGuardCore",
+            dependencies: ["DarkbloomSigningIdentity"],
+            path: "Sources/DarkbloomTaskPortGuardCore",
+            linkerSettings: [.linkedFramework("Security"), .linkedLibrary("bsm")]
+        ),
+        .executableTarget(
+            name: "DarkbloomTaskPortGuard",
+            dependencies: [
+                .product(name: "DarkbloomProcessHardening", package: "darkbloom-process-hardening"),
+                "DarkbloomSigningIdentity",
+                "DarkbloomTaskPortGuardCore",
+            ],
+            path: "Sources/DarkbloomTaskPortGuard",
+            linkerSettings: [.linkedLibrary("EndpointSecurity"), .linkedLibrary("bsm")]
+        ),
+        .testTarget(
+            name: "DarkbloomTaskPortGuardCoreTests",
+            dependencies: ["DarkbloomTaskPortGuardCore"],
+            path: "Tests/DarkbloomTaskPortGuardCoreTests"
+        ),
 
         // ----------------------------------------------------------------
         // DarkbloomHardwareLoad: sudoless whole-machine load sampling for the
@@ -202,6 +230,7 @@ let package = Package(
             name: "ProviderCore",
             dependencies: [
                 "DarkbloomSigningIdentity",
+                "DarkbloomTaskPortGuardCore",
                 "ProviderAppAttest",
                 "ProviderBuildEnvironment",
                 "ProviderCoreFoundation",
@@ -268,6 +297,7 @@ let package = Package(
                 "DarkbloomFanProtocol",
                 "DarkbloomFanService",
                 "DarkbloomHardwareLoad",
+                "DarkbloomTaskPortGuardCore",
                 "ProviderAppAttest",
                 "ProviderCore",
                 "ProviderBenchmark",
@@ -368,6 +398,7 @@ let package = Package(
         .testTarget(
             name: "ProviderCoreTests",
             dependencies: [
+                "DarkbloomTaskPortGuardCore",
                 "ProviderAppAttest",
                 "ProviderCore",
                 "ProviderBenchmark",
@@ -438,7 +469,7 @@ let package = Package(
         .testTarget(
             name: "DarkbloomCLITests",
             dependencies: [
-                "darkbloom", "DarkbloomHardwareLoad",
+                "darkbloom", "DarkbloomHardwareLoad", "DarkbloomTaskPortGuardCore",
                 .product(name: "DarkbloomProcessHardening", package: "darkbloom-process-hardening"),
                 .product(name: "HummingbirdTesting", package: "hummingbird"),
             ],

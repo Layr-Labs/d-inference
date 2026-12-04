@@ -133,6 +133,20 @@ extension ProviderLoop {
     }
 
     #if DEBUG
+    /// Test seam: the task port guard `run()` serves with. Release builds read
+    /// the installed guard in `startTaskPortGuard`.
+    func setTaskPortGuardForTesting(_ monitor: TaskPortGuardMonitor?) {
+        taskPortGuard = monitor
+    }
+
+    /// Test seam: the gate each coordinator connection attempt asks first.
+    func requireTaskPortGuardBeforeConnectingForTesting() throws {
+        try requireTaskPortGuardBeforeConnecting()
+    }
+
+    /// Test seam: the step the guard's watch takes when the heartbeat stops.
+    var taskPortGuardWatchIsRunning: Bool { taskPortGuardWatch != nil }
+
     /// Test seam: the request-signing keys blind requests are verified
     /// against, in place of the build's (`BlindRequestRegistration.pinnedKeys`).
     func setBlindRequestPinsForTesting(_ pins: [CoordinatorRequestSigningPin]) {

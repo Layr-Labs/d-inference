@@ -282,6 +282,7 @@ func buildDoctorChecks(
     contention: LocalContentionSnapshot = .live(),
     startupHardening: ProcessStartupHardening.Outcome? = ProcessStartupHardening.outcome,
     fanHelperVersion: () -> String? = Fan.runningHelperVersion,
+    taskPortGuard: () -> TaskPortGuardReading = { .live() },
     servesDarkbloom: Bool = true
 ) -> [DoctorCheck] {
     var checks: [DoctorCheck] = []
@@ -388,6 +389,7 @@ func buildDoctorChecks(
         detail: debuggerAttached ? "attached" : "not attached"
     ))
     checks.append(StartupHardeningGate.doctorCheck(startupHardening))
+    checks.append(taskPortGuardCheck(taskPortGuard(), servesDarkbloom: servesDarkbloom))
 
     if let binaryHash = selfBinaryHash() {
         checks.append(.init(

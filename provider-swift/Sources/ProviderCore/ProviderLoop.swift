@@ -979,6 +979,10 @@ public actor ProviderLoop {
     /// Cached security posture from startup verification.
     internal var securityPosture: SecurityPosture?
 
+    /// The task port guard while serving, and its watch (`ProviderLoop+TaskPortGuard`).
+    internal var taskPortGuard: TaskPortGuardMonitor?
+    internal var taskPortGuardWatch: Task<Void, Never>?
+
     /// The coordinator request-signing keys blind requests are verified
     /// against (`BlindRequestRegistration.pinnedKeys`).
     internal var blindRequestPins = BlindRequestRegistration.pinnedKeys(for: .current)

@@ -1,7 +1,7 @@
 #!/bin/bash
-# Run every Darkbloom executable in an app with --report-startup-hardening and
-# fail unless the kernel runs it under Apple's platform restrictions: its
-# startup record (ProcessStartupHardening.report) must say
+# Run every executable in an app with --report-startup-hardening and fail
+# unless the kernel runs it under Apple's platform restrictions: its startup
+# record (ProcessStartupHardening.report) must say
 # "platform_restrictions":true. The entitlements only ask for them; this checks
 # the kernel applied them. Needs macOS 26.4 or later (earlier kernels do not
 # read the string-form keys) and proves only the host it runs on. The flag makes
@@ -17,15 +17,25 @@
 # ("process_integrity_problems":[]). Without --signed, for a local unsigned
 # build, only the platform restrictions are checked, from a direct run.
 #
+# The executables are not a fixed list: they are every file the static check
+# (provider-signing-validation.py bundle-entitlements) holds to the executable
+# rules, listed by the same function (bundle-executables), so one added later is
+# read back too. An app with none fails. CHECKED is the list bundle-entitlements
+# --record wrote of the executables it checked; unless the app holds exactly the
+# names there (none added, none gone), none is started. It is required with
+# --signed; a local unsigned build has no static check to compare.
+#
 # --check-record checks one record given on the command line, as the loop does
 # (the tests use it with fixed records).
 #
-# usage: check-platform-restrictions.sh [--signed] APP CLI_NAME ENCLAVE_NAME FAN_HELPER_NAME
+# usage: check-platform-restrictions.sh --signed APP CHECKED
+#        check-platform-restrictions.sh APP [CHECKED]
 #        check-platform-restrictions.sh --check-record [--signed] NAME RECORD
 set -euo pipefail
 
 usage() {
-  echo 'usage: check-platform-restrictions.sh [--signed] APP CLI_NAME ENCLAVE_NAME FAN_HELPER_NAME' >&2
+  echo 'usage: check-platform-restrictions.sh --signed APP CHECKED' >&2
+  echo '       check-platform-restrictions.sh APP [CHECKED]' >&2
   echo '       check-platform-restrictions.sh --check-record [--signed] NAME RECORD' >&2
   exit 2
 }
@@ -87,19 +97,26 @@ if [[ "$check_only" == 1 ]]; then
   exit
 fi
 
-[[ $# == 4 ]] || usage
+[[ $# == 2 || ( "$signed" == 0 && $# == 1 ) ]] || usage
 app="$(cd "$1" && pwd -P)"
-executables=("MacOS/$2" "MacOS/$3" "Helpers/$4" "Helpers/darkbloom-cluster-worker" "Helpers/darkbloom-cluster-plan")
+enumerate=(python3 "$(dirname "${BASH_SOURCE[0]}")/provider-signing-validation.py" bundle-executables --app "$app")
+[[ $# == 1 ]] || enumerate+=(--expect "$2")
+if ! listing="$("${enumerate[@]}")"; then
+  echo "::error::$app has no executable to read back, or not exactly the ones the static check checked" >&2
+  exit 1
+fi
+executables=()
+while IFS= read -r name; do executables+=("$name"); done <<<"$listing"
 for name in "${executables[@]}"; do
-  path="$app/Contents/$name"
+  path="$app/$name"
   if [[ "$signed" == 1 ]]; then
     if ! record=$(launchd_record "$path"); then
-      echo "::error::Contents/$name could not report its startup hardening as a launchd job" >&2
+      echo "::error::$name could not report its startup hardening as a launchd job" >&2
       exit 1
     fi
   elif ! record=$("$path" --report-startup-hardening); then
-    echo "::error::Contents/$name could not report its startup hardening" >&2
+    echo "::error::$name could not report its startup hardening" >&2
     exit 1
   fi
-  check_record "Contents/$name" "$signed" "$record"
+  check_record "$name" "$signed" "$record"
 done

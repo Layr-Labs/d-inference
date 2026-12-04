@@ -1194,8 +1194,11 @@ threats:
           each signed executable as a launchd job and require its startup
           record to show platform restrictions, no exposing inherited handler
           (read, not absent) and no process integrity problem
-          (scripts/check-platform-restrictions.sh --signed). This proves the
-          signed bytes on the release runner, not every provider Mac.
+          (scripts/check-platform-restrictions.sh --signed). The executables
+          are every one the static signature check covers, enumerated by the
+          same rule rather than named, and must be exactly the ones that check
+          recorded; an app with none fails. This proves the signed bytes on the
+          release runner, not every provider Mac.
         status: implemented
       - description: >
           A release-signed cluster worker (kernel-reported team SLDQ2GJ6TL; a

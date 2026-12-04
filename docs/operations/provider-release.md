@@ -363,10 +363,17 @@ production release key keep a dev build out of production. The installer
 (`scripts/install.sh`, `DARKBLOOM_DESIGNATED_REQUIREMENT`) holds every version,
 dev and staging included, to the same requirement.
 
-It also starts every executable in the final archived app (`darkbloom`,
-`darkbloom-enclave`, the fan helper, the cluster worker and planner) as a
-launchd job (`launchctl submit`) with `--report-startup-hardening`
-(`scripts/check-platform-restrictions.sh --signed`) and fails unless each one's
+It also starts every executable in the final archived app as a launchd job
+(`launchctl submit`) with `--report-startup-hardening`
+(`scripts/check-platform-restrictions.sh --signed`). The executables are not a
+fixed list: they are every file `bundle-entitlements` holds to the executable
+rules (today `darkbloom`, `darkbloom-enclave`, the fan helper, the cluster
+worker and planner), enumerated the same way
+(`scripts/provider-signing-validation.py bundle-executables`), so one added
+later is read back too. `bundle-entitlements --record` writes the executables it
+checked; before starting any of them, the read-back fails when the final app
+has none or does not hold exactly those (none added, none gone).
+It then fails unless each one's
 record says `"platform_restrictions":true`: the kernel runs it under Apple's
 platform restrictions (Mach IPC policy level V1 or later, not relaxed), not only
 its signature asking for them. Each record must also show the release serving
@@ -381,8 +388,10 @@ first line is written. The record also carries the raw `ipc_policy`,
 level V2 (`ipc_policy` 0x303) on macOS 26.4 and later. The manual signing
 validation and the local native qualification
 (`scripts/nativequalification/stage-signed-app.sh`) run the same check after
-signing. Without `--signed` (a local unsigned build) the script runs each
-executable directly and checks the platform restrictions only. The check runs
+signing, each against its own `bundle-entitlements` record. Without `--signed`
+(a local unsigned build, with no static check) the script runs each executable
+directly and checks the platform restrictions only; the record is optional
+there. The check runs
 on the release runner (macOS 27): it proves the bytes, not every provider Mac. A Mac before macOS 26.4 does not read these entitlements,
 and the task-port exception rule is enforced only while SIP is on. On each Mac,
 a release build therefore serves the network only when its own process reads as
@@ -744,8 +753,8 @@ run is a tooling failure, not a model or notarization failure.
 | 1 | Verify source version and selected SDK; download the unsigned artifact by its artifact id and digest and check its inventory/source/version |
 | 2 | Validate the embedded profile, stage the app with its SwiftPM resources and run the runtime smoke on the unsigned app |
 | 3 | Import the Developer ID certificate, sign the canonical app with hardened runtime, then delete the keychain ([signing key lifetime](#signing-key-lifetime)) |
-| 4 | Check the signed entitlements and the evaluator command; `scripts/provider-signing-validation.py bundle-entitlements` checks every file in the app that could run (any Mach-O file by its header, any file with an execute bit, and every file in `Contents/MacOS` and `Contents/Helpers`; the only exceptions are `mlx.metallib` in both, which must be present and carry the Metal library header, and `Helpers/pagedattention.metal`, which must be UTF-8 text with no NUL byte; none of the three may be executable or carry a Mach-O header). It refuses any symbolic link in `Contents/MacOS` or `Contents/Helpers`, and any elsewhere that resolves outside the app. It refuses one (the CLI, the enclave and fan helpers, the cluster worker and plan, or any other) that is not signed by the Developer ID (ad hoc or only linker-signed included), that is signed without the hardened runtime, that is not a thin arm64 Mach-O file (only thin arm64 executables ship, and a signature check reads one slice of a universal file), or that carries `get-task-allow` or any hardened-runtime exception entitlement (`com.apple.security.cs.*`, such as `allow-jit`, `allow-unsigned-executable-memory`, `allow-dyld-environment-variables` or `disable-library-validation`), whatever its value, or that does not carry exactly the qualified opt-in to Apple's platform restrictions (`com.apple.security.hardened-process` true, `com.apple.security.hardened-process.enhanced-security-version-string` "2", `com.apple.security.hardened-process.platform-restrictions-string` "2", Apple's only documented level, and `com.apple.security.hardened-process.no-guard-objects` true; the form Xcode writes for macOS 26.4 and later; the kernel refuses to launch an executable whose version or level string is not a number, or whose level is outside 2 to 7, and level "3" is a different, unqualified kernel level; the deprecated integer `platform-restrictions` key alone is refused; the fan helper's only entitlements are these, from `provider-swift/entitlements-fan-helper.plist`); copy `darkbloom`, `darkbloom-enclave` and `mlx.metallib` into regular files under `bin/`; these verification copies support current and older updaters, not flat installation |
-| 5 | Notarize; then staple, rebuild/extract the final archive, run packaged smoke and compute final binary/archive/metallib and full CodeDirectory SHA-256 hashes |
+| 4 | Check the signed entitlements and the evaluator command; `scripts/provider-signing-validation.py bundle-entitlements` checks every file in the app that could run (any Mach-O file by its header, any file with an execute bit, and every file in `Contents/MacOS` and `Contents/Helpers`; the only exceptions are `mlx.metallib` in both, which must be present and carry the Metal library header, and `Helpers/pagedattention.metal`, which must be UTF-8 text with no NUL byte; none of the three may be executable or carry a Mach-O header). It refuses any symbolic link in `Contents/MacOS` or `Contents/Helpers`, and any elsewhere that resolves outside the app. It refuses one (the CLI, the enclave and fan helpers, the cluster worker and plan, or any other) that is not signed by the Developer ID (ad hoc or only linker-signed included), that is signed without the hardened runtime, that is not a thin arm64 Mach-O file (only thin arm64 executables ship, and a signature check reads one slice of a universal file), or that carries `get-task-allow` or any hardened-runtime exception entitlement (`com.apple.security.cs.*`, such as `allow-jit`, `allow-unsigned-executable-memory`, `allow-dyld-environment-variables` or `disable-library-validation`), whatever its value, or that does not carry exactly the qualified opt-in to Apple's platform restrictions (`com.apple.security.hardened-process` true, `com.apple.security.hardened-process.enhanced-security-version-string` "2", `com.apple.security.hardened-process.platform-restrictions-string` "2", Apple's only documented level, and `com.apple.security.hardened-process.no-guard-objects` true; the form Xcode writes for macOS 26.4 and later; the kernel refuses to launch an executable whose version or level string is not a number, or whose level is outside 2 to 7, and level "3" is a different, unqualified kernel level; the deprecated integer `platform-restrictions` key alone is refused; the fan helper's only entitlements are these, from `provider-swift/entitlements-fan-helper.plist`); with `--record` it writes the executables it checked, which step 5's runtime read-back must find exactly in the final archived app; copy `darkbloom`, `darkbloom-enclave` and `mlx.metallib` into regular files under `bin/`; these verification copies support current and older updaters, not flat installation |
+| 5 | Notarize; then staple, rebuild/extract the final archive, run packaged smoke and the runtime read-back (`scripts/check-platform-restrictions.sh --signed`) of exactly the executables step 4 recorded, and compute final binary/archive/metallib and full CodeDirectory SHA-256 hashes |
 | 6 | Compute the [cluster runtime facts](#cluster-runtime-facts) from the final archive, show them in the job summary and retain them as a run artifact |
 | 7 | Run `scripts/provider-release-publication.py prepare` to retain exact registration payload, original annotated-tag notes without the signature suffix, and source/run provenance |
 | 8 | Retain `provider-publication-<SOURCE_SHA>-<SIGNING_ATTEMPT>` for 30 days |

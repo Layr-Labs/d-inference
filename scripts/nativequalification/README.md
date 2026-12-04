@@ -67,8 +67,9 @@ release does (the cluster helpers with `entitlements-cluster-worker.plist`), and
 verifies the complete app: `bundle-entitlements` (Developer ID, hardened runtime,
 no `get-task-allow` or runtime exception, the qualified platform restrictions)
 and `scripts/check-platform-restrictions.sh` (each executable's own kernel
-read-back). The profile's
-decoded intermediate stays private under `OUTPUT`; never publish that directory.
+read-back, for exactly the executables `bundle-entitlements` recorded). The
+profile's decoded intermediate stays private under `OUTPUT`; never publish that
+directory.
 
 ```bash
 DARKBLOOM_NATIVE_APP_ATTEST_QUALIFICATION=1 \

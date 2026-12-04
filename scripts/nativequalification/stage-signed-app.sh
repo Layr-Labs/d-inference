@@ -69,10 +69,11 @@ python3 "$source_directory/scripts/prepare-app-attest-entitlements.py" \
 python3 "$source_directory/scripts/provider-signing-validation.py" cluster-helpers --app "$app"
 # Every executable: Developer ID, hardened runtime, no get-task-allow or runtime
 # exception, and the qualified platform restrictions; then the kernel's own
-# read-back from each one, started as a launchd job (it prints its startup
-# record and exits), with the release serving gate's facts.
-python3 "$source_directory/scripts/provider-signing-validation.py" bundle-entitlements --app "$app"
-bash "$source_directory/scripts/check-platform-restrictions.sh" --signed "$app" darkbloom darkbloom-enclave darkbloom-fan-helper
+# read-back from each one it recorded, started as a launchd job (it prints its
+# startup record and exits), with the release serving gate's facts.
+python3 "$source_directory/scripts/provider-signing-validation.py" bundle-entitlements --app "$app" \
+    --record "$output/checked-executables.txt"
+bash "$source_directory/scripts/check-platform-restrictions.sh" --signed "$app" "$output/checked-executables.txt"
 codesign -d --verbose=4 "$app/Contents/MacOS/darkbloom"
 shasum -a 256 "$app/Contents/MacOS/darkbloom" "$app/Contents/MacOS/darkbloom-enclave" \
     "$app/Contents/Helpers/darkbloom-fan-helper" "$app/Contents/Helpers/darkbloom-cluster-worker" \

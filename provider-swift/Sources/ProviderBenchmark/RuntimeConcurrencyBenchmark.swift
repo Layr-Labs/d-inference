@@ -64,6 +64,32 @@ public enum RuntimeConcurrencyBenchmark {
         }
     }
 
+    /// `DARKBLOOM_BENCH_LONG_ROW_RECORDS=<n>[,<n>...]`: row i's prompt starts
+    /// with the i-th count of numbered records (about 14 tokens each), so long
+    /// rows decode beside short ones. Rows past the list, and unset, carry only
+    /// their short prompt.
+    static func longRowPrefixes(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> [String] {
+        guard let raw = environment["DARKBLOOM_BENCH_LONG_ROW_RECORDS"] else { return [] }
+        return raw.split(separator: ",").map { field in
+            guard let count = Int(field.trimmingCharacters(in: .whitespaces)), count > 0,
+                count <= 20_000
+            else { return "" }
+            return (1 ... count).map {
+                "Record \($0): sensor \($0 % 97) reported value \(($0 * 37) % 1009).\n"
+            }.joined() + "\n"
+        }
+    }
+
+    /// `DARKBLOOM_BENCH_SOLO_REFERENCES=1`: the one-row cell also runs every
+    /// wider row's prompt alone (extra one-row cells after the first).
+    static func soloReferencesRequested(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        environment["DARKBLOOM_BENCH_SOLO_REFERENCES"] == "1"
+    }
+
     public static func run(
         modelID: String, modelDirectory: URL, prompt: String, batchSizes: [Int],
         maxTokens: Int, staggered: Bool = false, warmupMaxTokens: Int = 32, backend: String,
@@ -88,9 +114,11 @@ public enum RuntimeConcurrencyBenchmark {
         var retirementUnproven = false
         do {
             // Distinct public prompts per row; greedy or seeded, so each row is reproducible.
+            let longRows = longRowPrefixes()
             let prompts = try (0 ..< widest).map { row in
                 try RuntimeGenerationBenchmark.preparedPrompt(
-                    "Request \(row + 1). \(prompt)", modelID: modelID, maxTokens: maxTokens,
+                    (row < longRows.count ? longRows[row] : "") + "Request \(row + 1). \(prompt)",
+                    modelID: modelID, maxTokens: maxTokens,
                     target: target, date: date, sampling: sampling.bodyFields(row: row))
             }
             let environment = RuntimeGenerationBenchmark.prefixCacheDisabledEnvironment()
@@ -116,6 +144,18 @@ public enum RuntimeConcurrencyBenchmark {
                             try await measure(
                                 session, prompts: prompts.prefix(batchSize), rowMaxTokens: quotas,
                                 staggered: staggered, warmupMaxTokens: warmupMaxTokens))
+                        // Solo references: every wider row's prompt alone on the
+                        // one-row slot, so each batched row (matched by its
+                        // promptTokensSHA256) has its own one-request output.
+                        if batchSize == 1, soloReferencesRequested() {
+                            for row in 1 ..< widest {
+                                cells.append(
+                                    try await measure(
+                                        session, prompts: prompts[row ... row],
+                                        rowMaxTokens: quotas, staggered: staggered,
+                                        warmupMaxTokens: warmupMaxTokens))
+                            }
+                        }
                     } else {
                         refusedCells.append(
                             RefusedCell(

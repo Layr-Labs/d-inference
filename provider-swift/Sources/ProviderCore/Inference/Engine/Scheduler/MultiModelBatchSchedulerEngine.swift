@@ -790,6 +790,12 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
             var kvTokens = MediaIngest.projectedKVTokens(
                 visionRequest, defaultMaxTokens: defaultMaxTokens,
                 contextLength: mediaGate.contextLength)
+            if !glmMedia, let container, Qwen4SupportPolicy.isQwen4ModelType(modelType) {
+                // A native Qwen4 image is charged its own visual tokens, not a flat 1,024.
+                kvTokens = await Qwen4ImageReservation.kvTokens(
+                    container: container, request: visionRequest, defaultMaxTokens: defaultMaxTokens,
+                    contextLength: mediaGate.contextLength, generic: kvTokens)
+            }
             if glmMedia, let container {
                 // GLM's tower runs inside this reservation, priced from each
                 // image's and video's own geometry (or its processor's caps).

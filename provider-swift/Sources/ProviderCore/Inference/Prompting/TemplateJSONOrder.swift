@@ -112,7 +112,9 @@ enum TemplateJSONOrder {
     /// `tojson`, which keeps the caller's member order and `null`s; its
     /// reference renders exactly that. Other families keep the provider's
     /// normalization unless the request asks.
-    static let callerArgumentModelTypes: Set<String> = [Inkling2ModelIdentity.modelType]
+    static let callerArgumentModelTypes: Set<String> = [
+        Inkling2ModelIdentity.modelType, "qwen4_moe", "qwen4_moe_text",
+    ]
 
     static func rendersCallerArguments(modelType: String?) -> Bool {
         modelType.map(callerArgumentModelTypes.contains) ?? false

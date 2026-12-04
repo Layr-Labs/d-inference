@@ -112,6 +112,20 @@ import Testing
         }
     }
 
+    /// `/v1/responses` reads the decline as chat does (`LocalResponseRequest`):
+    /// its controls carried only the MiMo, GLM-5.3 and Flint captures.
+    @Test func theResponsesRouteReadsTheDecline() throws {
+        func declines(_ fields: String) throws -> Bool {
+            try JSONDecoder().decode(LocalResponseRequest.self,
+                from: Data((#"{"model":"m","input":"hi""# + fields + "}").utf8)).templateControls.declinesReasoning
+        }
+        #expect(try declines(#","reasoning":{"effort":"low","exclude":true}"#))
+        #expect(try declines(#","include_reasoning":false"#))
+        #expect(!(try declines(#","reasoning":{"effort":"low"}"#)))
+        #expect(!(try declines(#","include_reasoning":true"#)))
+        #expect(!(try declines("")))
+    }
+
     @Test func theDeclineSwitchRestoresTheEarlierRule() {
         let key = ProviderPromptContractPipeline.declinedReasoningEnvironmentKey
         #expect(key == "DARKBLOOM_DECLINED_REASONING_WITHHOLD")

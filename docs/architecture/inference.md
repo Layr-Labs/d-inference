@@ -7392,7 +7392,9 @@ A request that declines its reasoning (`reasoning.exclude: true` or
 none: the model still reasons as asked, and `NativeToolStreamRouter` withholds
 it from chat completions, the Responses API and the coordinator relay. Flint,
 GLM-5.3 and Inkling 2 read the decline with their own rules (above); the other
-families take it from `ProviderPromptContractPipeline.declinesReasoning`.
+families take it from `ProviderPromptContractPipeline.declinesReasoning`. The
+local `/v1/responses` route reads it from the body as chat does
+(`LocalResponseRequest`, `ChatTemplateControls.withDeclinedReasoning`).
 
 The router withholds only reasoning it reads. Native channels (Qwen4, MiMo,
 Diffusion Gemma, and Qwen 3.5–3.8 tool requests) already put reasoning there.

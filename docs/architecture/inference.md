@@ -5455,7 +5455,9 @@ breaking a contract, and OpenRouter does not count a call cut by the caller's
   gives `.callFailed(.unterminated)`, or the frame as text when the call was
   never exposed. So at a cut, the router routes a call the flush completed as at
   a normal close (`NativeToolStreamRouter.flushCompletesWholeCalls`), and the
-  response finishes `tool_calls`. GLM, Gemma 4, Harmony and MiMo keep their own
+  response finishes `tool_calls`, when the call passes the check a normal close
+  applies (`passesAtClose`). One that fails it (a forced call missing a required
+  argument) is still read as cut and ends `length`: at a cut nothing is refused. GLM, Gemma 4, Harmony and MiMo keep their own
   cut rules; MiMo never completes a call at the end of output, so its cut calls
   stay `length`. A cut inside the end tag itself (`</function>\n</tool_`) is
   still read as cut until the SDK drops a partial end tag at the end of output.

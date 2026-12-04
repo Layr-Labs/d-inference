@@ -901,14 +901,31 @@ struct StreamedToolCallTests {
         }
     }
 
+    /// A later JSON frame the cut left inside its arguments: `length` (the cut
+    /// rule's first case), `tool_calls` when `parallel_tool_calls: false`
+    /// drops it anyway.
     @Test(arguments: [true, false])
     func qwen36StrictLaterJSONFrameMissingItsClosePreservesLength(parallel: Bool) async throws {
         let valid = Self.weather([("location", "007"), ("days", "3")])
-        let partial = #"<tool_call>{"function":{"name":"get_weather","arguments":{"location":"Paris"}}}"#
+        let partial = #"<tool_call>{"function":{"name":"get_weather","arguments":{"location":"Par"#
         let frames = try await Self.qwen36Frames(valid + partial, finish: "length", parallel: parallel)
         let chunks = frames.compactMap(ProviderLoop.parseStreamChunk)
         #expect(chunks.flatMap { $0.toolCallsDelta ?? [] }.count == 1)
         #expect(chunks.compactMap(\.finishReason) == [parallel ? "length" : "tool_calls"])
+    }
+
+    /// The cut rule's second case on the JSON dialect: a later frame whose
+    /// call object closed, cut before `</tool_call>`, is a complete call,
+    /// returned with finish `tool_calls` (one call when
+    /// `parallel_tool_calls: false` keeps only the first).
+    @Test(arguments: [true, false])
+    func qwen36StrictLaterJSONFrameCutBeforeItsCloseTagIsReturned(parallel: Bool) async throws {
+        let valid = Self.weather([("location", "007"), ("days", "3")])
+        let closed = #"<tool_call>{"function":{"name":"get_weather","arguments":{"location":"Paris","days":2}}}"#
+        let frames = try await Self.qwen36Frames(valid + closed, finish: "length", parallel: parallel)
+        let chunks = frames.compactMap(ProviderLoop.parseStreamChunk)
+        #expect(Set(chunks.flatMap { $0.toolCallsDelta ?? [] }.compactMap(\.index)).count == (parallel ? 2 : 1))
+        #expect(chunks.compactMap(\.finishReason) == ["tool_calls"])
     }
 
     @Test func qwen36StrictMediaKeepsIncrementalPublication() async throws {

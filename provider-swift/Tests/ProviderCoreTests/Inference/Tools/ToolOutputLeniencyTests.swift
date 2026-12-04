@@ -204,11 +204,12 @@ struct ToolOutputLeniencyTests {
         #expect(served.chunks.contains { $0.finishReason == "tool_calls" })
     }
 
-    /// The budget ended the call: its fragments as generated, the call left
-    /// open, and the stream ends `length` with usage, as an OpenAI stream does.
+    /// The budget ended the call inside its arguments (before `</function>`):
+    /// its fragments as generated, the call left open, and the stream ends
+    /// `length` with usage, as an OpenAI stream does.
     @Test(arguments: [true, false])
     func aCallCutAtTheLimitEndsAsLength(strict: Bool) async throws {
-        let served = try await Self.serveQwen(Self.thought + Self.pathOnlyUnclosed, finish: "length",
+        let served = try await Self.serveQwen(Self.thought + Self.pathOnly, finish: "length",
             strict: strict)
         #expect(served.error == nil, "\(String(describing: served.error))")
         let call = Self.streamedCall(served.chunks)

@@ -273,15 +273,19 @@ struct NativeToolStreamRouter {
                     recordCutFrame(prepared)
                 }
                 openCallIndex = nil
-            case .callCompleted(let call, _) where cutAtLimit && gemma == nil && flushCompletesWholeCalls:
+            case .callCompleted(let call, _) where cutAtLimit && gemma == nil && flushCompletesWholeCalls
+                && passesAtClose(call, prepared: prepared):
                 // The flush completed this call, which on these formats it
                 // does only when the payload closed (`</function>`, or the
                 // JSON call object): complete and usable, routed as at a
                 // normal close, and the response finishes `tool_calls`. One
-                // whose start was never exposed leaves whole.
+                // whose start was never exposed leaves whole. A call that
+                // fails the check a normal close applies stays the cut's
+                // (below): at a cut nothing is refused.
                 events += try routeToolSegment(buffersCallDeltas || openCallIndex != nil ? segment : .call(call),
                     prepared: prepared)
-            case .call where cutAtLimit && gemma == nil && flushCompletesWholeCalls:
+            case .call(let call) where cutAtLimit && gemma == nil && flushCompletesWholeCalls
+                && passesAtClose(call, prepared: prepared):
                 events += try routeToolSegment(segment, prepared: prepared)
             case .callCompleted where cutAtLimit && gemma == nil:
                 // Its remainder is the parse's closure, not generated text.
@@ -361,6 +365,14 @@ struct NativeToolStreamRouter {
     var flushCompletesWholeCalls: Bool {
         guard TokenLimitCutPolicy.cutFramesEndAtLength, let format = handler?.format else { return false }
         return [.qwen35, .nemotron, .json].contains(format)
+    }
+
+    /// Whether `call` passes the check a normal close would apply to it
+    /// (`ToolConstraintValidation.validate`, without side effects). A flush-
+    /// completed call that fails it at a cut (a forced call missing a required
+    /// argument) is read as cut, `length`, as before: never refused there.
+    func passesAtClose(_ call: ToolCall, prepared: ToolChoicePromptPolicy.Prepared) -> Bool {
+        (try? ToolConstraintValidation.validate([call], prepared: prepared, responseStarted: responseStarted)) != nil
     }
 
     /// `text` without a trailing partial start tag (a proper prefix of one of

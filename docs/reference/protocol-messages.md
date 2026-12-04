@@ -505,6 +505,21 @@ the sinks of each field are in [telemetry-inventory.md](https://github.com/Layr-
 | `apns_device_token`, `apns_environment` | `string` | `String?` | opt | late or rotated APNs token so the coordinator can re-arm a code challenge without a reconnect; the token alone never grants `CodeAttested` |
 | `busy_reason`, `busy_since_ms`, `busy_addon` | — | `ProviderBusy?` | opt | Only beside `status: draining` while an add-on holds the provider or the owner pause is on; [add-on hold busy fields](#add-on-hold-busy-fields) |
 | `coordinator_connection_check` | `string` | `String?` | opt | How this connection compares with the build's coordinator host and certificate authorities: `matches`, `host_differs`, `certificate_differs` or `host_and_certificate_differ` (`CoordinatorServerPin.Report`, [encryption.md → Coordinator connection](../architecture/security/encryption.md#coordinator-connection)). Omitted until the comparison of this connection ends, and for a connection without TLS. Informational: nothing is refused on it |
+| `cluster_session` | `*ClusterSessionStatus` | `ClusterSessionStatus?` | opt | Present only on cluster-member connections while an owner runs for a coordinator-formed session; omitted while no owner runs. [`cluster_session`](#cluster_session) |
+
+#### `cluster_session`
+
+Go `protocol.ClusterSessionStatus` · Swift `ClusterSessionStatus` (`ProviderCore/Protocol/ClusterSessionStatus.swift`).
+Each heartbeat replaces the previous report; an omitted or malformed report withdraws it. It grants nothing on its own: the coordinator admits a cluster to public or Track A ACI serving only while every rank's fresh heartbeat names the active `(epoch, generation)` and satisfies every security invariant.
+
+| JSON key | Go | Swift | Presence | Notes |
+|---|---|---|---|---|
+| `epoch` | `string` | `String` | req | Nonzero 16-byte session epoch in lowercase hex (32 hex chars) |
+| `generation` | `uint64` | `UInt64` | req | Positive membership generation (`> 0`) |
+| `encrypted_data_plane` | `bool` | `Bool` | req | `true` only when every inter-rank data-plane frame is sealed and authenticated (`encrypted_v1`) |
+| `peer_verified` | `bool` | `Bool` | req | `true` only when `encrypted_data_plane` is `true` and every neighbour's hello verified against its countersigned roster Secure Enclave pin before key derivation |
+| `data_plane_transcript_sha256` | `string` (`omitempty`) | `String?` | opt | Nonzero 32-byte lowercase hex SHA-256 of the confirmed `encrypted_v1` data-plane handshake transcript (`ClusterDataPlaneReceipt.transcriptHex`). Omitted until the worker is ready with `encrypted_data_plane && peer_verified`. Required and must match across all ranks for Track A ACI cluster serving |
+| `helper_code_directory_sha256` | `string` (`omitempty`) | `String?` | opt | Nonzero 32-byte lowercase hex SHA-256 CodeDirectory digest (hash type 2) of this rank's verified `darkbloom-cluster-worker` executable. Omitted before worker readiness/`peer_verified`, or when unsigned, non-SHA-256, or ambiguous across fat slices (fail closed). Verified per rank for Track A ACI cluster serving |
 
 #### `stats`
 

@@ -54,6 +54,7 @@ final class NativePairMemberSession: @unchecked Sendable {
     private var peerBinding: Data?, peerConfirmation: Data?
     private var nextRound: UInt64 = 0
     private var endpoint: ClusterRemoteWorkerEndpoint?
+    private var workerCodeDirectorySHA256: String?
     private var timer: DispatchSourceTimer?
     private var outcome: String = "preparing"
     /// Why the session ends, as the first `cancel` named it; nil while it runs or when its owner ended cleanly.
@@ -70,24 +71,54 @@ final class NativePairMemberSession: @unchecked Sendable {
     private var timelineLogged = false
     private let onFinished: @Sendable (NativePairMemberSession, Bool) -> Void
     var status: String { condition.lock(); defer { condition.unlock() }; return outcome }
+    struct DataPlaneObservation: Sendable, Equatable {
+        let encrypted: Bool
+        let peerVerified: Bool
+        let transcriptSHA256: String?
+        let helperCodeDirectorySHA256: String?
+    }
+
+    /// Computes the heartbeat observation from the session's live state,
+    /// worker readiness, and verified worker CodeDirectory digest. Both
+    /// `transcriptSHA256` and `helperCodeDirectorySHA256` are emitted only once
+    /// the worker is ready with an encrypted, peer-verified data plane.
+    static func observeDataPlane(
+        live: Bool,
+        readiness: ClusterWorkerReady?,
+        workerCodeDirectorySHA256: String?
+    ) -> DataPlaneObservation? {
+        guard live else { return nil }
+        let plane = readiness?.dataPlane
+        let encrypted = plane?.protection == ClusterWorkerDataPlane.encrypted
+        let peerVerified = plane?.encryptedAndVerified == true
+        let readyAndVerified = readiness != nil && peerVerified
+        return DataPlaneObservation(
+            encrypted: encrypted,
+            peerVerified: peerVerified,
+            transcriptSHA256: readyAndVerified ? plane?.transcriptSHA256 : nil,
+            helperCodeDirectorySHA256: readyAndVerified ? workerCodeDirectorySHA256 : nil
+        )
+    }
+
     /// S16: nil unless this session's owner is launched and not stopped;
     /// then what its worker published in its readiness (both false before it
     /// is ready, or when its data plane is not keyed).
     /// The first observation of the worker's readiness also closes this
     /// session's timeline and logs it (`logTimeline`); nothing else changes.
-    var dataPlaneObservation: (encrypted: Bool, peerVerified: Bool)? {
-        condition.lock(); let live = launched && !stopped, endpoint = endpoint; condition.unlock()
+    var dataPlaneObservation: DataPlaneObservation? {
+        condition.lock(); let live = launched && !stopped, endpoint = endpoint, helperCD = workerCodeDirectorySHA256; condition.unlock()
         guard live, let endpoint else { return nil }
         let readiness = endpoint.readiness
-        let plane = readiness?.dataPlane
-        let value = (encrypted: plane?.protection == ClusterWorkerDataPlane.encrypted, peerVerified: plane?.encryptedAndVerified == true)
+        guard let value = Self.observeDataPlane(live: true, readiness: readiness, workerCodeDirectorySHA256: helperCD) else {
+            return nil
+        }
         if readiness != nil {
             let now = DispatchTime.now().uptimeNanoseconds
             let first = condition.withLock { () -> Bool in
                 guard ownerTimeline.firstReady == nil else { return false }
                 ownerTimeline.firstReady = now; return true
             }
-            if first { logTimeline(dataPlane: value) }
+            if first { logTimeline(dataPlane: (encrypted: value.encrypted, peerVerified: value.peerVerified)) }
         }
         return value
     }
@@ -288,9 +319,11 @@ final class NativePairMemberSession: @unchecked Sendable {
             // start this Mac's owner would refuse.
             guard installation.ownerServesCommittedStart else { throw NativePairMemberError.unconfigured }
             let pins = try installation.prepare(start: start, deadline: prepareDeadline)
+            let workerCDHash = pins.worker.singleCodeDirectorySHA256
             condition.lock()
             do { try requireLive(); guard DispatchTime.now().uptimeNanoseconds < prepareDeadline else { throw NativePairMemberError.deadline } }
             catch { condition.unlock(); throw error }
+            workerCodeDirectorySHA256 = workerCDHash
             outcome = "prepared"; ownerTimeline.prepared = DispatchTime.now().uptimeNanoseconds; condition.unlock()
             try send("native_pair_prepared", start.canonicalBytes)
             condition.lock()
@@ -299,7 +332,7 @@ final class NativePairMemberSession: @unchecked Sendable {
             }
             let mayLaunch = !stopped && committed && currentConnection.isLive && DispatchTime.now().uptimeNanoseconds < prepareDeadline; condition.unlock()
             guard mayLaunch else { throw NativePairMemberError.deadline }
-            for pin in pins { try pin.requireUnchanged() }
+            try pins.requireUnchanged()
             // The owner is opened with one rank-lease grant, never past the
             // coordinator's current one; its endpoint renews it until this
             // session stops it, which the coordinator's lease decides.
@@ -333,7 +366,7 @@ final class NativePairMemberSession: @unchecked Sendable {
             // credential its own Secure Enclave key certifies, pinned to the
             // peer member's roster key (never issued by another Mac).
             let trust = try installation.roster.map { try $0.dataPlaneTrust(start: start, signer: connection.memberSigner) }
-            let owner = pins[0]
+            let owner = pins.owner
             let created = try bootstrap.map { try installation.launch(start: start, until: firstGrant, bootstrap: $0,
                     dataPlaneTrust: trust, owner: owner) }
                 ?? installation.launch(start: start, until: firstGrant, relay: relay!, owner: owner)

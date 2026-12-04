@@ -14,6 +14,16 @@ enum DistributedInstalledFiles {
         /// verified bytes (`DistributedInstalledCodeDirectory`); empty when
         /// it has no usable code signature, and for any other file.
         let codeDirectoryHashes: Set<Data>
+        /// Full 64-hex SHA-256 CodeDirectory digests of arm64 images whose
+        /// embedded signature uses SHA-256 (hash type 2).
+        let codeDirectorySHA256s: Set<String>
+
+        /// Unambiguous 64-hex SHA-256 CodeDirectory digest when every arm64
+        /// slice uses a SHA-256 CodeDirectory (hash type 2) and there is a
+        /// single arm64 image identity; nil otherwise (fail closed).
+        var singleCodeDirectorySHA256: String? {
+            codeDirectoryHashes.count == 1 && codeDirectorySHA256s.count == 1 ? codeDirectorySHA256s.first : nil
+        }
 
         /// The check a launcher runs on the `helper` it spawned from this
         /// file, before that child runs: its image must be these bytes and,
@@ -91,7 +101,8 @@ enum DistributedInstalledFiles {
             throw ClusterConfigurationError.invalid("Installed input identity or SHA-256 differs")
         }
         try parent.check()
-        return (.init(url: url, information: after, codeDirectoryHashes: codeDirectory?.finish() ?? []),
+        return (.init(url: url, information: after, codeDirectoryHashes: codeDirectory?.finish() ?? [],
+                      codeDirectorySHA256s: codeDirectory?.finishSHA256() ?? []),
                 hasher.finalize().map({ String(format: "%02x", $0) }).joined())
     }
 

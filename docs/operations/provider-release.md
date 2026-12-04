@@ -950,9 +950,22 @@ library as the provider and checks the copy is byte-identical;
 into the unsigned app and refuses an artifact without them. Signing runs
 `scripts/sign-cluster-helpers.sh` before the app itself is signed: Developer ID,
 hardened runtime, timestamp, their own identifiers and the network-only
-entitlements of `provider-swift/entitlements-cluster-worker.plist`. After
-notarization, `provider-signing-validation.py cluster-helpers --app` and
-`sign-cluster-helpers.sh --verify` check the final archived bytes. The app's
+entitlements of `provider-swift/entitlements-cluster-worker.plist`. The worker
+also gets a parent launch constraint (`codesign --launch-constraint-parent`,
+written by `provider-signing-validation.py parent-constraint-plist`): its
+parent must be signed by team `SLDQ2GJ6TL` as `io.darkbloom.provider` with a
+Developer ID signature (validation category 6). AMFI evaluates it when the
+kernel executes the worker, against the process that started it, so the
+worker runs only under a Darkbloom provider and inherits that process's
+bootstrap port and exception handlers ([provider trust](../architecture/security/provider-trust.md#cluster-workers-start-only-under-the-provider)).
+The planner, which an SSH session runs, and every other executable carry no
+constraint. After notarization, `provider-signing-validation.py cluster-helpers
+--app` and `sign-cluster-helpers.sh --verify` check the final archived bytes;
+`--verify` decodes every executable's launch constraints
+(`provider-signing-validation.py launch-constraints`) and starts the final
+worker from its shell, which the kernel must refuse (exit 137) before it prints
+anything. A release-signed worker is therefore never run by hand or by a
+qualification script; those use unsigned builds. The app's
 `Info.plist` carries `NSLocalNetworkUsageDescription`, so macOS asks for Local
 Network once for the signed identity and keeps the approval across updates and
 reboots ([always on](../provider/cluster-always-on.md)). The

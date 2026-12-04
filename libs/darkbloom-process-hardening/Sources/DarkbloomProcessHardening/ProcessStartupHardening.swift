@@ -108,8 +108,10 @@ public enum ProcessStartupHardening {
     }
 
     /// One JSON line: whether the removal ran, whether it left the process
-    /// clean, and the masks found at launch and now. Keys are sorted;
-    /// `abort-after-startup.c` and the worker's `run.sh` match on that order.
+    /// clean, the masks found at launch and now, and the launch constraints of
+    /// the image the kernel validated for this process (`LaunchConstraints`,
+    /// omitted when unreadable). Keys are sorted; `abort-after-startup.c` and
+    /// the worker's `run.sh` match on that order.
     public static func report() -> String {
         let recorded = outcome
         let now = recorded?.remaining ?? InheritedExceptionPorts.current()
@@ -124,6 +126,9 @@ public enum ProcessStartupHardening {
         if let now {
             fields["remaining_task"] = Int(now.task)
             fields["remaining_thread"] = Int(now.thread)
+        }
+        if let constraints = LaunchConstraints.current {
+            fields["launch_constraints"] = constraints.names
         }
         guard let data = try? JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys]) else { return "{}" }
         return String(decoding: data, as: UTF8.self)

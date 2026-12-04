@@ -421,6 +421,13 @@ trust_boundaries:
       with a fixed 8 MiB main-thread stack, independent of the limit it is started
       with (scripts/check-fixed-stack.sh).
 
+      A release signs the cluster worker with a parent launch constraint: the
+      kernel starts it only from the provider's own Developer ID executable, so it
+      inherits a Darkbloom process's bootstrap port and exception handlers rather
+      than those of any program that starts it directly (T-063). Each
+      executable's startup record lists the launch constraints of the image the
+      kernel validated for it (launch_constraints).
+
       SIP is checked once at startup by spawning /usr/bin/csrutil status and parsing for
       "enabled" (SecurityHardening.swift). If disabled the process aborts. The
       check is not repeated after startup; it is sound because disabling SIP requires a
@@ -496,6 +503,9 @@ trust_boundaries:
       - "PT_DENY_ATTACH is applied early in startup, but a narrow race window exists on
         very fast process restart where a debugger could attach before the syscall fires
         (AntiDebug.swift)."
+      - "Whoever starts the provider chooses its bootstrap port, through which every
+        Mach and XPC service lookup goes, and the launch check cannot tell a launchd job
+        whose program then executes darkbloom from one that runs it directly (T-063)."
       - "The operator can read and replace model weight files at
         ~/.cache/huggingface. The coordinator's weight hash check is currently fail-open
         (SEC-007), so a substituted model may be served without detection."
@@ -2555,3 +2565,64 @@ threats:
       or a backslash, that other chips and sizes exit 2 before any prompt, and that
       the installed plist holds exactly Label, ProgramArguments, RunAtLoad,
       StandardOutPath and StandardErrorPath.
+
+  - id: T-063
+    trust_boundary: TB-003
+    stride: Spoofing
+    title: The program that starts a provider process answers its system-service lookups
+    description: >
+      macOS gives a process the bootstrap port of the program that started it, and
+      every Mach and XPC service lookup (keychain, trust evaluation, helpers) goes
+      through that port. A process inherits it at fork and spawn and keeps it across
+      exec (xnu osfmk/kern/ipc_tt.c ipc_task_init and task_set_special_port_internal;
+      ipc_task_reset, the setuid exec path, leaves it in place), and a spawner can set
+      it for the child (bsd/kern/kern_exec.c exec_handle_port_actions). The Mac owner
+      can start the provider, or a helper, under a bootstrap port of their own, or
+      register a launchd job whose program sets one and then executes darkbloom in
+      the same process.
+    adversaries: [ADV-001]
+    affected_assets: [A-001, A-002, A-003]
+    affected_files:
+      - provider-swift/Sources/ProviderCore/Service/ServiceLaunchCheck.swift
+      - provider-swift/Sources/ProviderCore/Inference/Distributed/Installed/DistributedInstalledHelperSignature.swift
+      - provider-swift/Sources/ProviderCore/Inference/Distributed/Installed/DistributedInstalledLaunchImage.swift
+      - libs/darkbloom-process-hardening/Sources/DarkbloomProcessHardening/LaunchConstraints.swift
+      - scripts/sign-cluster-helpers.sh
+      - scripts/provider-signing-validation.py
+    mitigations:
+      - description: >
+          A release build serves the network only from Darkbloom's launchd job or a
+          part it runs, by the kernel's process facts and the original parent
+          (ServiceLaunchCheck), so a terminal or another program cannot start a
+          serving provider under its own bootstrap port.
+        status: implemented
+      - description: >
+          The cluster worker carries a parent launch constraint (team SLDQ2GJ6TL,
+          signing identifier io.darkbloom.provider, Developer ID validation category
+          6). AMFI evaluates it when the kernel executes the worker
+          (security/mac_process.c mac_proc_check_launch_constraints, against the
+          original parent), so it runs only under a Darkbloom provider process and
+          inherits that process's bootstrap port and exception handlers. A signed
+          provider launches a worker only if its file and the image the kernel
+          validated for the suspended child carry the constraint
+          (DistributedInstalledLaunchImage.require); the release lane checks its
+          content and that the final worker is refused when a shell starts it.
+        status: implemented
+      - description: >
+          No control available to a Developer ID process proves that launchd started
+          the provider's own executable directly, or authenticates the bootstrap
+          port. A launch constraint names the original parent, which is launchd for
+          a job whose program executes darkbloom in place; a lookup answered
+          correctly once says nothing about the next. Confidentiality and integrity
+          therefore have to rest on checking each service the serving path relies
+          on by itself, and on coordinator attestation, not on the bootstrap
+          namespace.
+        status: accepted
+    open_findings: []
+    severity: high
+    detection_hint: >
+      Check that sign-cluster-helpers.sh signs only the worker with
+      --launch-constraint-parent from provider-signing-validation.py
+      parent-constraint-plist, that --verify runs launch-constraints on the whole
+      final app and sees the worker killed (137) when started from the shell, and
+      that DistributedInstalledHelper.worker.launchConstraints is .parent.

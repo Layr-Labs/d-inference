@@ -98,7 +98,10 @@ struct InProcessImageDecodeTests {
         try MediaIngest.requireInProcessImageType(png, enforced: true)
         let garbage = Data("not an image at all, only text".utf8)
         #expect(InProcessImageTypes.refusal(for: garbage, enforced: true) == .unrecognized)
-        #expect(throws: MediaIngest.MediaError.self) { try MediaIngest.requireInProcessImageType(garbage, enforced: true) }
+        do {
+            try MediaIngest.requireInProcessImageType(garbage, enforced: true)
+            Issue.record("unrecognized bytes were admitted where enforced")
+        } catch MediaIngest.MediaError.imageDecodeFailed {}
         if let heic = Self.encoded("public.heic") {
             do {
                 try MediaIngest.requireInProcessImageType(heic, enforced: true)

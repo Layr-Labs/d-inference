@@ -977,7 +977,7 @@ public enum MediaIngest {
     }
 
     /// Where the in-process type policy is on (`InProcessImageTypes`; off in
-    /// every build today), decodes only an image type that ImageIO decodes in
+    /// every build today), admits only an image type that ImageIO decodes in
     /// this process. Bytes ImageIO recognizes no type in fail as undecodable; a
     /// recognized type outside the set is unsupported media. Called before any
     /// raster is decoded, wherever encoded image bytes are admitted for decoding.

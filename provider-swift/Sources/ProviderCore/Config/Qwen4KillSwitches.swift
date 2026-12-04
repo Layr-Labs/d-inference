@@ -1,0 +1,149 @@
+// Copyright © 2026 Eigen Labs.
+import Foundation
+
+/// The reviewed native Qwen4 kill switches an installed service carries.
+///
+/// The SDK reads each of these once per process. Unset, the Qwen4-35B-A3B
+/// fast path runs; the listed value restores the earlier path. An installed
+/// service sees only what its plist forwards, so `LaunchAgent.passthroughEnvironment`
+/// forwards these switches, and only with a restoring value (`restores`):
+/// a value that turns something on, a diagnostic (token-logging round logs,
+/// profilers), a non-exact opt-in (tensor-unit QSA) and a test-only key are
+/// never written into the plist.
+///
+/// A reviewed serving profile is a measured runtime. A switch that changes
+/// how many rows batch, speculate or share a prefill step (`changesCapacity`)
+/// still drops it, as any other engine override does
+/// (`ServingPerformanceProfiles.runtimeOverridesAreAbsent`). The kernel and
+/// fusion switches keep it: each restores launches that produce the same
+/// tokens at the same widths.
+public enum Qwen4KillSwitches {
+    /// How a switch's restoring value is spelled.
+    public enum Restore: Sendable, Equatable {
+        /// Exactly `0`: the SDK compares the raw value.
+        case zero
+        /// `0`, `false`, `no` or `off`, trimmed and in any case.
+        case offWord
+    }
+
+    public struct Switch: Sendable, Equatable {
+        public let key: String
+        public let restore: Restore
+        /// Throwing it changes how many rows batch, speculate or share a step.
+        public let changesCapacity: Bool
+        /// Unset means on (`1`) for every target; false for the per-model MTP
+        /// defaults, whose unset value differs by model and whose `1` forces
+        /// a path on for every Qwen4 target.
+        public let onByDefault: Bool
+
+        init(_ key: String, _ restore: Restore, capacity: Bool = false, onByDefault: Bool = true) {
+            self.key = key
+            self.restore = restore
+            self.changesCapacity = capacity
+            self.onByDefault = onByDefault
+        }
+
+        /// Whether `value` restores the earlier path.
+        public func restores(_ value: String) -> Bool {
+            switch restore {
+            case .zero: value == "0"
+            case .offWord:
+                ["0", "false", "no", "off"].contains(value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+            }
+        }
+    }
+
+    /// The reviewed list. Ten of these keys are read only by SDK integrations
+    /// newer than the provider's pin (the configuration reference marks them);
+    /// forwarding them to an older SDK is inert.
+    public static let all: [Switch] = [
+        // Exact multirow and batching.
+        Switch("DARKBLOOM_QWEN4_BATCHED_QSA", .zero, capacity: true, onByDefault: false),
+        Switch("DARKBLOOM_QWEN4_MULTIROW", .offWord, capacity: true),
+        Switch("DARKBLOOM_QWEN4_COMPANY_INVARIANT_PREFILL", .offWord, capacity: true),
+        Switch("DARKBLOOM_QWEN4_MULTIROW_BANK", .offWord),
+        Switch("DARKBLOOM_QWEN4_MULTIROW_DENSE", .offWord),
+        Switch("DARKBLOOM_QWEN4_MULTIROW_LAYER_ASYNC", .zero),
+        Switch("DARKBLOOM_QWEN4_ROUTER_WIDE", .offWord),
+        Switch("DARKBLOOM_QWEN4_QMV_INTERLEAVE", .offWord),
+        Switch("DARKBLOOM_QWEN4_GDN_ROW_BATCH", .offWord),
+        Switch("DARKBLOOM_CBV2_PAGED_SHARED_ROW_TRANSFERS", .offWord),
+        // MTP.
+        Switch("DARKBLOOM_QWEN4_MTP_COHORTS", .offWord, capacity: true),
+        Switch("DARKBLOOM_QWEN4_MTP_ROW_WIDTHS", .offWord, capacity: true),
+        Switch("DARKBLOOM_QWEN4_MTP_COHORT_DRAFTS", .offWord),
+        Switch("DARKBLOOM_QWEN4_MTP_ORDINARY_HISTORY", .offWord),
+        Switch("DARKBLOOM_QWEN4_MTP_CB_OPS", .zero),
+        // MTP per-model defaults: `0` gives every target Flash-Next's earlier path.
+        Switch("DARKBLOOM_QWEN4_MTP_CONTEXT_COPY", .zero, onByDefault: false),
+        Switch("DARKBLOOM_QWEN4_MTP_COST_REFRESH", .zero, onByDefault: false),
+        Switch("DARKBLOOM_QWEN4_MTP_PRIME_TOKENS", .zero, onByDefault: false),
+        Switch("DARKBLOOM_QWEN4_MTP_DRAFT_VOCAB", .offWord, onByDefault: false),
+        Switch("DARKBLOOM_QWEN4_MTP_DRAFT_VOCAB_ALL", .zero, onByDefault: false),
+        // Decode and verify kernels.
+        Switch("DARKBLOOM_QWEN4_DECODE_CB_OPS", .zero),
+        Switch("DARKBLOOM_QWEN4_ROW_OWNED_ROUTER", .offWord),
+        Switch("DARKBLOOM_QWEN4_FUSED_ROUTER", .offWord),
+        Switch("DARKBLOOM_QWEN4_ROUTER_GEMV", .zero),
+        Switch("DARKBLOOM_QWEN4_MOE_DECODE_FOLDS", .offWord),
+        Switch("DARKBLOOM_QWEN4_MOE_FOLD_FRONT", .zero),
+        Switch("DARKBLOOM_QWEN4_MOE_FOLD_COMBINE", .zero),
+        Switch("DARKBLOOM_QWEN4_MOE_FOLD_TAIL", .zero),
+        Switch("DARKBLOOM_QWEN4_MOE_FOLD_ROUTED", .zero),
+        Switch("DARKBLOOM_QWEN4_MOE_FOLD_ROUTER", .zero),
+        Switch("DARKBLOOM_QWEN4_MOE_FRONT_SPLIT", .zero),
+        Switch("DARKBLOOM_QWEN4_MOE_TAIL_PARALLEL", .zero),
+        Switch("DARKBLOOM_QWEN4_SHARED_SWIGLU", .offWord),
+        Switch("DARKBLOOM_QWEN4_COMPILED_MOE", .offWord),
+        Switch("DARKBLOOM_QWEN4_COMPILED_GDN", .offWord),
+        Switch("DARKBLOOM_QWEN4_GDN_FUSED_CONV", .offWord),
+        Switch("DARKBLOOM_QWEN4_GDN_FUSED_QK", .offWord),
+        Switch("DARKBLOOM_QWEN4_GDN_FUSED_NORM", .offWord),
+        Switch("DARKBLOOM_QWEN4_GDN_FUSED_GATES", .zero),
+        Switch("DARKBLOOM_QWEN4_GDN_FUSED_STEP", .zero),
+        Switch("DARKBLOOM_QWEN4_GDN_FUSED_VERIFY", .zero),
+        Switch("DARKBLOOM_QWEN4_RMSNORM_KERNEL", .zero),
+        Switch("DARKBLOOM_QWEN4_QSA_QK_KERNEL", .zero),
+        Switch("DARKBLOOM_QWEN4_INDEX_QUERY_KERNEL", .zero),
+        Switch("DARKBLOOM_QWEN4_QSA_PROJECTION_FOLD", .zero),
+        Switch("DARKBLOOM_QWEN4_VERIFY_CAUSAL_SDPA", .offWord),
+        Switch("DARKBLOOM_QWEN4_QMV_KSPLIT", .zero),
+        Switch("DARKBLOOM_QWEN4_QMV_TOKEN_MINOR", .offWord),
+        Switch("DARKBLOOM_QWEN4_QMV_TOKEN_GROUPED", .offWord),
+        Switch("DARKBLOOM_QWEN4_HC_FUSED", .offWord),
+        Switch("DARKBLOOM_QWEN4_HC_TWO_LAUNCH", .offWord),
+        Switch("DARKBLOOM_QWEN4_HC_TOKEN_GROUPED", .offWord),
+        Switch("DARKBLOOM_QWEN4_HC_FUSE_RESIDUAL", .offWord),
+        // Prefill.
+        Switch("DARKBLOOM_QWEN4_HC_PREFILL", .offWord),
+        Switch("DARKBLOOM_QWEN4_HC_PREFILL_NAX", .offWord),
+        Switch("DARKBLOOM_QWEN4_QSA_PREFILL_STRIDED_KV", .offWord),
+        Switch("DARKBLOOM_QWEN4_PREFILL_MIRROR", .zero, onByDefault: false),
+        // N-gram table and logits.
+        Switch("DARKBLOOM_QWEN4_PLE_GPU_GATHER", .offWord),
+        Switch("DARKBLOOM_QWEN4_PLE_MADVISE", .offWord),
+        Switch("DARKBLOOM_QWEN4_RESERVED_TOKEN_MASK", .offWord),
+        Switch("DARKBLOOM_RESPONSES_TEXT_FORMAT", .offWord),
+    ]
+
+    static let byKey: [String: Switch] = Dictionary(uniqueKeysWithValues: all.map { ($0.key, $0) })
+
+    /// The switches `environment` throws, with the values it throws them to,
+    /// for the service plist. Unlisted keys and values that do not restore
+    /// are left out.
+    public static func passthrough(from environment: [String: String]) -> [String: String] {
+        var out: [String: String] = [:]
+        for entry in all {
+            if let value = environment[entry.key], entry.restores(value) { out[entry.key] = value }
+        }
+        return out
+    }
+
+    /// Whether `key = value` leaves a reviewed serving profile valid: a listed
+    /// switch that does not change capacity, at a restoring value or (for an
+    /// on-by-default switch) its default `1`.
+    static func keepsServingProfile(key: String, value: String) -> Bool {
+        guard let entry = byKey[key], !entry.changesCapacity else { return false }
+        return entry.restores(value) || (entry.onByDefault && value == "1")
+    }
+}

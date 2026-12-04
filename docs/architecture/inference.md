@@ -4368,8 +4368,8 @@ building the whole grammar
 
 ### Forced tool choice outside the compiled subset
 
-Qwen 3.5–3.8 and Nemotron prompt-force a `required` or named call, and Qwen4
-frames it natively (`Qwen4NativeToolConstraint`); none of them holds the
+Qwen 3.5–3.8, Nemotron and MiMo prompt-force a `required` or named call, and
+Qwen4 frames it natively (`Qwen4NativeToolConstraint`); none of them holds the
 arguments to a schema grammar. A forced request whose parameters fall outside
 the compiled subset (`anyOf`/`oneOf`/`allOf`, `pattern`, `format`, string
 lengths, numeric bounds, number enums, arrays of more than 16 items, property
@@ -4382,9 +4382,22 @@ arguments are checked against the caller's schema as sent (Draft 7,
 `ToolConstraintValidation.validateJSONSchema`) when the function is `strict`
 or the call was cut off at the token limit; otherwise a call that misses the
 schema leaves as generated, as an `auto` call without `strict` does. A schema
-inside the subset keeps its compiled check. Gemma 4, Inkling 2, GPT-OSS and
-MiMo need the compiled schema for their grammar and still refuse such a
-request. `DARKBLOOM_FORCED_TOOL_WIDEN=0` (or `false`, `no`, `off`; read once per
+inside the subset keeps its compiled check.
+
+Gemma 4, Inkling 2 and GPT-OSS hold a forced call with a grammar over the
+compiled declaration. For them each tool that does not compile as written is
+widened instead (`ForcedToolWiden.widenedTools`): `ResponseSchemaRewrite`
+rewrites its parameters into the subset, exactly where it can and otherwise
+dropping the assertions the subset cannot spell (`pattern`, `format`, lengths,
+numeric bounds), with every node stating its type
+(`requireExplicitResponseTypes`). The grammar then holds that superset, so
+every argument the declaration accepts can still be written, and the types,
+enums and required keys stay held. `forcedSchemaWidened` is set and the
+arguments are checked as above: against the declaration as sent for a
+`strict` function or a cut call, otherwise left as generated. A tool the
+rewrite cannot bring into the subset (an allow-all `{}` value, a union wider
+than the grammar spells) is refused as before, and so is a declaration the
+family's own grammar cannot spell (Gemma's keys). `DARKBLOOM_FORCED_TOOL_WIDEN=0` (or `false`, `no`, `off`; read once per
 process; forwarded by the LaunchAgent) restores the refusal on every family
 (`provider-swift/Sources/ProviderCore/Inference/Tools/ForcedToolWiden.swift`).
 

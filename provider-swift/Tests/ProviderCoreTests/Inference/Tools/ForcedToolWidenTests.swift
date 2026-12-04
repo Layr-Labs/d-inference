@@ -6,7 +6,8 @@ import Testing
 @testable import ProviderCore
 
 /// A forced call whose schema falls outside the compiled subset is served on
-/// Qwen 3.5–3.8, Qwen4 and Nemotron (`ForcedToolWiden`), not refused.
+/// Qwen 3.5–3.8, Qwen4, Nemotron and MiMo, and held to a widened grammar on
+/// Gemma 4, Inkling 2 and GPT-OSS (`ForcedToolWiden`), not refused.
 @Suite("Forced tool choice outside the compiled schema subset")
 struct ForcedToolWidenTests {
     private typealias F = StrictToolFixture
@@ -24,7 +25,10 @@ struct ForcedToolWidenTests {
 
     static let named = #"{"type":"function","function":{"name":"convert_currency"}}"#
     static let choices = [#""required""#, named]
-    static let servedTypes = ["qwen3_5", "qwen3_5_moe", "qwen4_moe", "nemotron_h"]
+    static let servedTypes = ["qwen3_5", "qwen3_5_moe", "qwen4_moe", "nemotron_h", "mimo_v2"]
+    /// Grammar families: a model id and type each.
+    static let grammarFamilies = [("gemma-4-26b-qat-4bit", "gemma4"), ("gpt-oss-20b", "gpt_oss"),
+                                  (Inkling2ModelIdentity.upstreamModelID, Inkling2ModelIdentity.modelType)]
 
     static func call(amount: String, from: String, to: String) -> String {
         "<tool_call>\n<function=convert_currency>\n<parameter=amount>\n\(amount)\n</parameter>\n"
@@ -66,19 +70,69 @@ struct ForcedToolWidenTests {
         }
     }
 
-    @Test func switchedOffOrOnAnotherFamilyTheRequestIsRefusedAsBefore() throws {
+    @Test func switchedOffTheRequestIsRefusedAsBefore() throws {
         for choice in Self.choices {
             let body = F.body(tools: Self.tools, choice: choice)
             try ForcedToolWiden.$override.withValue(false) {
                 #expect(throws: MultiModelBatchSchedulerEngineError.self) {
                     _ = try F.prepared(body, modelType: "qwen3_5")
                 }
+                for (model, type) in Self.grammarFamilies {
+                    #expect(throws: MultiModelBatchSchedulerEngineError.self, "\(type)") {
+                        _ = try F.prepared(F.body(tools: Self.tools, choice: choice, model: model), modelType: type)
+                    }
+                }
             }
-            // Gemma 4's grammar needs the compiled schema.
-            let gemma = F.body(tools: Self.tools, choice: choice, model: "gemma-4-26b-qat-4bit")
-            #expect(throws: MultiModelBatchSchedulerEngineError.self) {
-                _ = try F.prepared(gemma, modelType: "gemma4")
+        }
+    }
+
+    /// Gemma 4, GPT-OSS and Inkling 2 hold the forced call with their
+    /// grammar over the widened declaration: the tool that compiles keeps its
+    /// schema, the other loses only what the subset cannot spell (its
+    /// `minimum` and `pattern`), its types and required keys kept.
+    @Test func grammarFamiliesHoldAWidenedDeclaration() throws {
+        for (model, type) in Self.grammarFamilies {
+            for choice in Self.choices {
+                let prepared = try F.prepared(F.body(tools: Self.tools, choice: choice, model: model), modelType: type).1
+                #expect(prepared.forcedSchemaWidened && !prepared.forcedSchemaUncompiled, "\(type) \(choice)")
+                let compiled = try #require(prepared.compiledTools, "\(type)")
+                let currency = try #require(compiled.first { $0.name == "convert_currency" })
+                let text = String(describing: currency.parameters)
+                #expect(!text.contains("pattern") && !text.contains("minimum"), "\(type): \(text)")
+                #expect(text.contains("amount") && text.contains("from") && text.contains("to"))
+                if choice == Self.choices[0] {
+                    #expect(compiled.map(\.name).sorted() == ["convert_currency", "get_weather"])
+                }
             }
+        }
+        // A value the grammar cannot spell even widened (an allow-all `{}`)
+        // is refused as before.
+        let open = #"[{"type":"function","function":{"name":"f","parameters":{"type":"object","#
+            + #""properties":{"v":{}},"required":["v"]}}}]"#
+        for (model, type) in Self.grammarFamilies {
+            #expect(throws: MultiModelBatchSchedulerEngineError.self, "\(type)") {
+                _ = try F.prepared(F.body(tools: open, choice: #""required""#, model: model), modelType: type)
+            }
+        }
+    }
+
+    /// Under the widened grammar, a call outside the declaration leaves as
+    /// generated unless its function is `strict` or it was cut off.
+    @Test func aWidenedCallIsHeldToTheDeclarationOnlyWhenStrict() throws {
+        let miss = ToolCall(function: .init(name: "convert_currency",
+            arguments: ["amount": .int(-5), "from": .string("usd"), "to": .string("EUR")]))
+        let fits = ToolCall(function: .init(name: "convert_currency",
+            arguments: ["amount": .double(12.5), "from": .string("USD"), "to": .string("EUR")]))
+        let strictTools = Self.tools.replacingOccurrences(
+            of: #""name":"convert_currency","#, with: #""name":"convert_currency","strict":true,"#)
+        for (model, type) in Self.grammarFamilies {
+            let loose = try F.prepared(F.body(tools: Self.tools, choice: Self.named, model: model), modelType: type).1
+            try ToolConstraintValidation.validate([miss], prepared: loose)
+            #expect(throws: (any Error).self) { try ToolConstraintValidation.validate([miss], prepared: loose, truncated: true) }
+            let strict = try F.prepared(F.body(tools: strictTools, choice: Self.named, model: model), modelType: type).1
+            #expect(strict.forcedSchemaWidened, "\(type)")
+            #expect(throws: (any Error).self) { try ToolConstraintValidation.validate([miss], prepared: strict) }
+            try ToolConstraintValidation.validate([fits], prepared: strict)
         }
     }
 

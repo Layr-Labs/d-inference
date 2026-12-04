@@ -97,11 +97,12 @@ enum ToolConstraintValidation {
             }
             return
         }
-        if prepared.forcedSchemaUncompiled {
-            // A forced call outside the compiled subset (`ForcedToolWiden`):
-            // held to the caller's schema as sent when its function is
-            // `strict` or the call was cut off; otherwise it leaves as
-            // generated, as an `auto` call without `strict` does.
+        if prepared.forcedSchemaUncompiled || prepared.forcedSchemaWidened {
+            // A forced call outside the compiled subset (`ForcedToolWiden`),
+            // served uncompiled or under a widened grammar: held to the
+            // caller's schema as sent when its function is `strict` or the
+            // call was cut off; otherwise it leaves as generated, as an
+            // `auto` call without `strict` does.
             let byName = Dictionary(
                 (prepared.declaredTools ?? prepared.tools ?? []).map { ($0.function.name, $0.function) },
                 uniquingKeysWith: { first, _ in first })

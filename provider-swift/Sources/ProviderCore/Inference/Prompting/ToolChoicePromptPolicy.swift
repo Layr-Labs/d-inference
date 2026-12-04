@@ -32,6 +32,12 @@ enum ToolChoicePromptPolicy {
         /// (`ForcedToolWiden`): `compiledTools` is nil, and its arguments are
         /// held to the caller's schema only for a `strict` function.
         var forcedSchemaUncompiled = false
+        /// A forced call's parameters fall outside the compiled subset and
+        /// the family's grammar holds them widened (`ForcedToolWiden
+        /// .widenedTools`): `compiledTools` is that superset, and the
+        /// arguments are held to the caller's schema only for a `strict`
+        /// function.
+        var forcedSchemaWidened = false
         /// The declarations the call parser reads arguments with
         /// (`ToolArgumentSchemas.reading`): `tools`, each with the caller's
         /// parameters instead of their render types. Nil reads `tools`.
@@ -222,7 +228,7 @@ enum ToolChoicePromptPolicy {
                         + "Your entire response must be the tool call; a text answer is forbidden."
                 }
             }
-            let compiled = try compileConstrainedTools(
+            let (compiled, widened) = try compileConstrainedTools(
                 tools, mode: .required, modelId: request.model, modelType: modelType)
             var prepared = Prepared(
                 messages: nativeFramingHandlesChoice ? request.messages
@@ -233,6 +239,7 @@ enum ToolChoicePromptPolicy {
                 allowsParallelCalls: allowsParallelCalls,
                 allowedToolNames: Set(tools.map(\.function.name)))
             prepared.forcedSchemaUncompiled = compiled == nil
+            prepared.forcedSchemaWidened = widened
             return prepared
 
         case .function(let name):
@@ -255,7 +262,7 @@ enum ToolChoicePromptPolicy {
                     + "Your entire response must be that tool call; a text answer is forbidden. For any required "
                     + "string argument without an obvious value, use the user's request text."
             }
-            let compiled = try compileConstrainedTools(
+            let (compiled, widened) = try compileConstrainedTools(
                 [selected], mode: .named(name), modelId: request.model, modelType: modelType)
             var prepared = Prepared(
                 messages: nativeFramingHandlesChoice ? request.messages
@@ -266,6 +273,7 @@ enum ToolChoicePromptPolicy {
                 allowsParallelCalls: allowsParallelCalls,
                 allowedToolNames: [name])
             prepared.forcedSchemaUncompiled = compiled == nil
+            prepared.forcedSchemaWidened = widened
             return prepared
         }
     }
@@ -305,20 +313,25 @@ enum ToolChoicePromptPolicy {
         }
     }
 
-    /// Nil when the schemas fall outside the compiled subset on a family
-    /// that forces a call without a schema grammar (`ForcedToolWiden`);
-    /// otherwise such schemas are refused.
+    /// The forced call's compiled declarations. Outside the compiled subset
+    /// (`ForcedToolWiden`): nil on a family that forces a call without a
+    /// schema grammar, a widened superset (`widened`) on one whose grammar
+    /// holds it; otherwise such schemas are refused.
     private static func compileConstrainedTools(
         _ tools: [OpenAITool],
         mode: ToolConstraintMode,
         modelId: String,
         modelType: String?
-    ) throws -> [CompiledToolSchema]? {
+    ) throws -> (compiled: [CompiledToolSchema]?, widened: Bool) {
         do {
-            return try ToolConstraintSchemaCompiler.compile(tools: tools, mode: mode)
+            return (try ToolConstraintSchemaCompiler.compile(tools: tools, mode: mode), false)
         } catch let error as ToolConstraintSchemaError {
-            if ForcedToolWiden.isEnabled, ForcedToolWiden.applies(modelId: modelId, modelType: modelType) {
-                return nil
+            if ForcedToolWiden.isEnabled {
+                if ForcedToolWiden.applies(modelId: modelId, modelType: modelType) { return (nil, false) }
+                if ForcedToolWiden.widensGrammar(modelId: modelId, modelType: modelType),
+                   let widened = ForcedToolWiden.widenedTools(tools, mode: mode) {
+                    return (widened, true)
+                }
             }
             throw MultiModelBatchSchedulerEngineError.invalidToolPayload(
                 error.localizedDescription, refusal: .unsupportedForcedToolChoice)

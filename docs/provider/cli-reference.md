@@ -1,6 +1,6 @@
 # Provider CLI reference
 
-> Last updated: 2026-12-03
+> Last updated: 2026-12-04
 
 Reference for the `darkbloom` command-line tool: every subcommand and flag, the
 files and identifiers it creates, the `provider.toml` keys it reads with their
@@ -1135,6 +1135,15 @@ other command (serving included) exits 1 saying so; the enclave helper and the
 cluster worker exit 1 too
 (`provider-swift/Sources/darkbloom/StartupHardeningGate.swift`,
 `libs/darkbloom-process-hardening/`).
+
+The `task port guard` check reads the installed
+[task port guard](../architecture/security/provider-trust.md#task-port-guard) and
+one heartbeat from it. It passes when no guard is installed, when the guard was
+signed without Apple's Endpoint Security entitlement (it then only reports), and
+when an entitled guard's client is active, with the counts of denied requests. An
+entitled guard without a heartbeat or a running client fails where this Mac serves
+Darkbloom, since release serving waits for it, and warns in a debug build, which
+does not enforce it (`provider-swift/Sources/darkbloom/TaskPortGuardDoctor.swift`).
 
 ### `darkbloom verify`
 

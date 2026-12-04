@@ -1,6 +1,6 @@
 # Provider trust with App Attest
 
-> Last updated: 2026-11-20
+> Last updated: 2026-12-04
 
 Qualified App Attest is the only provider authorization path. This explanation separates App Attest authorization from the shared dispatch checks, from the legacy evidence fields that remain, and from claims App Attest does not prove. The [authorization reference](../../reference/provider-authorization.md) owns configuration, deadlines and migration procedures.
 
@@ -134,6 +134,72 @@ are not loaded images, so they can stay on an external disk
 (`provider-swift/Sources/ProviderCore/Diagnostics/ServingReadiness.swift`). An older
 provider records no reading, and the advice names the rule alone.
 
+### Task port guard
+
+A process that holds another process's task control port can read and change
+that process's memory; a task read port can read it. While SIP and the Hardened
+Runtime are on, macOS refuses both for the provider (`T-014`). Before the guard,
+nothing on the Mac reported such a request or refused it a second time. The
+task port guard (`darkbloom-task-port-guard`) is a root helper that subscribes to
+Endpoint Security's authorization events for a task control port
+(`ES_EVENT_TYPE_AUTH_GET_TASK`) and a task read port
+(`ES_EVENT_TYPE_AUTH_GET_TASK_READ`), and answers each with one policy
+(`TaskPortGuardPolicy`). It identifies the provider from the kernel's code-signing
+facts in the event (`es_process_t`): Darkbloom's team ID and the signing identifier
+`io.darkbloom.provider` or `io.darkbloom.darkbloom-cluster-worker`. A platform
+binary never counts.
+
+| Target | Requester | Answer |
+|---|---|---|
+| Any other process | Any | Allowed at once; the kernel may cache it, keyed by (requester executable, target executable) |
+| The provider | The same process (pid and pid version) | Allowed, not cached |
+| The provider | Through an identity token the provider created and gave away itself (`ES_GET_TASK_TYPE_IDENTITY_TOKEN`), as a system framework's daemon asks of a process it serves | Allowed, not cached |
+| The provider | Any other: by pid, as part of a set, or untyped | Denied, not cached, and counted |
+
+The guard keeps only counts of denied control and read port requests. It logs the
+requester's signing identifier with each denial, never a process's contents. It
+mutes no target paths: Endpoint Security matches a target path as VFS sees it, and
+a path that did not match would drop the provider's events silently. The kernel's
+cache of allowed answers gives the speed instead.
+
+The guard sends the provider a heartbeat over a UNIX-domain socket,
+`/var/run/io.darkbloom.task-port-guard/heartbeat.sock`, not a Mach service, so no
+bootstrap lookup is involved. The guard creates the directory as root (mode 0755,
+and it refuses a directory that anyone else owns or can write), binds the socket
+and calls `listen` itself. The kernel records the credentials of the process that
+called `connect` or `listen`, so each side reads the other's from the connection
+(`LOCAL_PEERTOKEN`, `getpeereid`); a socket launchd made would name launchd. The
+provider requires a peer running as root and signed as the guard. The guard
+requires a peer signed as the provider and sends nothing to any other. A heartbeat
+is one JSON line sent every 5 s: the state of the Endpoint Security client and the
+denial counts. It counts only in sequence, and it is stale after 15 s on a clock
+that keeps running through sleep (`TaskPortGuardLink`, `TaskPortGuardHeartbeatRecord`).
+
+The serving gate (`TaskPortGuardGate`) needs the guard only when the installed
+guard at `/Library/PrivilegedHelperTools/io.darkbloom.task-port-guard` (root-owned,
+signed as the guard) carries Apple's entitlement
+`com.apple.developer.endpoint-security.client`, and only in a release build.
+
+| Installed guard | Heartbeat | Release network serving |
+|---|---|---|
+| None, or signed without the entitlement | Any | Serves; `doctor` reports the guard as off |
+| Signed with the entitlement | Fresh, client `active` | Serves |
+| Signed with the entitlement | Missing, stale, or a client that is not running (`not_entitled`, `not_permitted`, `not_privileged`, `unavailable`) | Each coordinator connection attempt fails before it connects, and the client tries again with its usual backoff (`TaskPortGuardMissing`) |
+| Present but not readable as Darkbloom's guard | Any | Fails closed, as above |
+
+While serving, the provider checks the guard every 5 s. When a required heartbeat
+stops, admission closes, the connection ends once accepted work has finished
+(`requestPlannedReconnect`), and the next connection waits for the heartbeat
+(`provider-swift/Sources/ProviderCore/ProviderLoop+TaskPortGuard.swift`). Debug
+builds report the gate's answer and never refuse. `darkbloom doctor` reads the
+installed guard and one heartbeat (`task port guard`).
+
+The guard is inert today. Apple has not granted the entitlement, so
+`es_new_client` refuses it, and the release neither builds, signs nor installs the
+guard. Shipping it needs the entitlement, a provisioning profile that grants it,
+an installer like the fan helper's, and the owner's Full Disk Access approval for
+the guard. Each is a later change.
+
 ## Failure modes and limits
 
 | Failure or adversarial action | Consequence / residual risk | Threat-model entries |
@@ -144,6 +210,7 @@ provider records no reading, and the advice names the rule alone.
 | Reinstall, rotate credentials or inflate hardware claims | Known associations deduplicate rewards; they do not prove unique physical hardware or certified capacity | `T-055` |
 | Compromise the running provider or substitute computation | Process memory/GPU remain the inference endpoint; neither path supplies a computation proof | `T-056` |
 | Lose Apple/receipt availability | App Attest may become pending; there is no fallback and no automatic relaxation of authorization | `T-023`, `T-057` |
+| Ask for the provider's task control or read port | Until Apple grants the Endpoint Security entitlement, only macOS's own checks refuse it. With an entitled guard, the guard denies it and serving requires the guard's heartbeat. A root user can remove the installed guard, after which the provider reports it as off and serves; inspect and name ports are outside the guard | `T-014`, `T-074` |
 
 Platform security, signed-artifact qualification and physical SIP/boot transitions need adversarial evidence on supported hardware. Synthetic tests establish code behavior, not resistance to every host compromise. The [encryption explanation](encryption.md) owns the plaintext and key-lifetime model; attestation does not alter it.
 
@@ -167,6 +234,7 @@ same thresholds. The release build refuses a binary that imports either symbol
 | Proof and bounded authorization | [coordinator/appattest/verify.go](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/appattest/verify.go), `authorization.go`, `service/authorization_identity.go`, `service/authorizer.go` |
 | Binding and final socket handoff | [coordinator/registry/inference_authorization.go](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/registry/inference_authorization.go); [coordinator/internal/inference/providerwire/provider_frame_handoff.go](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/internal/inference/providerwire/provider_frame_handoff.go) (`WriteDeferred`) |
 | Provider endpoint custody and transcript | `provider-swift/Sources/ProviderCore/ProviderLoop+AppAttestShadow.swift`; `provider-swift/Sources/ProviderAppAttest/ShadowProtocol.swift` |
+| Task port guard | `provider-swift/Sources/DarkbloomTaskPortGuard/` (Endpoint Security client); `provider-swift/Sources/DarkbloomTaskPortGuardCore/` (policy, heartbeat channel, serving gate); `provider-swift/Sources/ProviderCore/ProviderLoop+TaskPortGuard.swift` |
 | Canonical risk register | [Threat model](../../threat-model.yaml), especially `TB-002`, `TB-009`, `TB-011` and `T-052`–`T-058` |
 
 ## Related

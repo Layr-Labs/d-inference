@@ -1,6 +1,6 @@
 # Build The Provider And Landing
 
-> Last updated: 2026-11-21
+> Last updated: 2026-12-04
 
 Build the provider, its source-matched native resources, and the independent
 landing site from this repository. Backend, sidecar, console and admin builds
@@ -134,6 +134,17 @@ a new CLI alone does not update an old test binary or qualify a checkpoint forma
 `landing/` has its own npm lockfile, configuration and API routes. It needs a
 Next.js server runtime, not static file hosting. Follow its [README](../../landing/README.md)
 for local development; keep production credentials out of builds and tests.
+
+### Task Port Guard
+
+`make provider-build` also builds `darkbloom-task-port-guard`, the root Endpoint
+Security helper (`DarkbloomTaskPortGuard`, which links `libEndpointSecurity` and
+`libbsm`). Its policy, heartbeat channel and serving gate are in
+`DarkbloomTaskPortGuardCore`, which has no Endpoint Security or MLX dependency;
+the provider links it, and its tests (`DarkbloomTaskPortGuardCoreTests`) run in
+CI's parallel class. A local build runs nothing of Endpoint Security: without
+Apple's entitlement `es_new_client` refuses. The release does not ship the guard
+yet ([task port guard](../architecture/security/provider-trust.md#task-port-guard)).
 
 ### Cluster Packages
 

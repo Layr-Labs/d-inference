@@ -61,6 +61,10 @@ methodology: STRIDE
 # GPU limit for a GLM pair reviewed 2026-11-01: TB-014, A-020 and T-062 describe
 # darkbloom cluster gpu-limit raising the macOS GPU and wire limits and installing
 # a boot job as root, behind the owner's confirmation and an administrator prompt.
+# Task port guard reviewed 2026-12-04: T-074 describes the root Endpoint Security
+# helper that denies other processes the provider's task control and read ports,
+# its heartbeat socket and the release serving gate on it. Inert until Apple grants
+# the entitlement; it does not revalidate T-014 or other entries.
 # App Attest-only verification reviewed 2026-11-18: App Attest is the only
 # verification. The provider reads only `profiles status -type enrollment`
 # unprivileged (scripts/test-provider-profiles-unprivileged.py) to point at the
@@ -2555,3 +2559,64 @@ threats:
       or a backslash, that other chips and sizes exit 2 before any prompt, and that
       the installed plist holds exactly Label, ProgramArguments, RunAtLoad,
       StandardOutPath and StandardErrorPath.
+
+  - id: T-074
+    trust_boundary: TB-003
+    stride: Information_Disclosure
+    title: A local process obtains the provider's task control or read port
+    description: >
+      A process holding the provider's task control port could read or change its
+      memory, and one holding its task read port could read it: decrypted prompts
+      and completions, and the process's X25519 key. macOS refuses both while SIP
+      and the Hardened Runtime are on (T-014); before this entry nothing reported
+      such a request or refused it a second time.
+    adversaries: [ADV-001]
+    affected_assets: [A-001, A-003]
+    affected_files:
+      - provider-swift/Sources/DarkbloomTaskPortGuard/main.swift
+      - provider-swift/Sources/DarkbloomTaskPortGuard/TaskPortGuardEndpointSecurity.swift
+      - provider-swift/Sources/DarkbloomTaskPortGuardCore/TaskPortGuardPolicy.swift
+      - provider-swift/Sources/DarkbloomTaskPortGuardCore/TaskPortGuardSocket.swift
+      - provider-swift/Sources/DarkbloomTaskPortGuardCore/TaskPortGuardLink.swift
+      - provider-swift/Sources/DarkbloomTaskPortGuardCore/TaskPortGuardGate.swift
+      - provider-swift/Sources/ProviderCore/ProviderLoop+TaskPortGuard.swift
+    mitigations:
+      - description: >
+          A root Endpoint Security client answers AUTH_GET_TASK and
+          AUTH_GET_TASK_READ: a request for a process with Darkbloom's team ID and
+          the provider's or the cluster worker's signing identifier is denied unless
+          it comes from that process itself or through an identity token the
+          provider gave away; every other target is allowed at once. Denials are
+          counted, with no process contents.
+        status: implemented
+      - description: >
+          The guard sends a heartbeat over a root-owned UNIX socket it listens on
+          itself; each side checks the other from the connection's audit token
+          (root and the guard's signature; the provider's signature). Once an
+          entitled guard is installed, a release build connects to the coordinator
+          only with a fresh heartbeat from an active client, and closes admission
+          and ends its connection after accepted work when the heartbeat stops. An
+          installed guard that can't be read fails closed. Debug builds report only.
+        status: implemented
+      - description: >
+          Inert until Apple grants com.apple.developer.endpoint-security.client: the
+          client can't be created without it, and the release does not yet build,
+          sign or install the guard (installer, provisioning profile and the
+          owner's Full Disk Access approval come later). Until then macOS's own
+          checks (T-014) are the control.
+        status: accepted
+      - description: >
+          A root user can remove the installed guard; the provider then reports it
+          as off and serves, as no coordinator policy requires it yet. Task inspect
+          and name ports are outside the guard. Endpoint Security itself, and the
+          peer checks with Darkbloom-signed binaries, are not exercised by tests.
+        status: accepted
+    open_findings: []
+    severity: high
+    detection_hint: >
+      Check that TaskPortGuardPolicy denies, without caching, every request for a
+      protected target except the process itself and an identity-token request; that
+      only non-protected targets are allowed with the cache; that the guard binds
+      and listens on its socket itself in a directory only root can write; that
+      both peer checks read LOCAL_PEERTOKEN; and that requireTaskPortGuardBeforeConnecting
+      runs before every coordinator connection in release builds.

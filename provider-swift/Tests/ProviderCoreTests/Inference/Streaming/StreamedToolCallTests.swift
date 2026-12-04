@@ -1,5 +1,5 @@
 import Foundation
-import MLXLMCommon
+@testable import MLXLMCommon
 import MLXLMServer
 import Testing
 
@@ -808,8 +808,29 @@ struct StreamedToolCallTests {
     }
 
     @Test func qwen36StrictRefusalWithholdsTheCallEvenAfterVisibleText() async throws {
+        // A repeated parameter keeps its first value with the parser fixes
+        // (`ToolParserFixes`, C9): the call is valid and leaves whole. With
+        // them off the parse keeps the last value, which diverges, and the
+        // call is withheld like the other invalid ones.
+        let repeated = Self.weather([("location", "Paris"), ("location", "Rome")])
+        for fixes in [true, false] {
+            let frames = try await ToolParserFixes.$override.withValue(fixes) {
+                try await Self.qwen36Frames("Checking.\n" + repeated)
+            }
+            let chunks = frames.compactMap(ProviderLoop.parseStreamChunk)
+            #expect(chunks.compactMap(\.contentDelta).joined() == "Checking.\n")
+            if fixes {
+                let call = Self.streamedCall(chunks)
+                #expect(call.name == "get_weather")
+                #expect(try JSONDecoder().decode([String: MLXLMCommon.JSONValue].self, from: Data(call.arguments.utf8))
+                    == ["location": .string("Paris")])
+                #expect(chunks.compactMap(\.finishReason) == ["tool_calls"])
+            } else {
+                #expect(chunks.flatMap { $0.toolCallsDelta ?? [] }.isEmpty)
+                #expect(chunks.compactMap(\.finishReason) == ["error"])
+            }
+        }
         for invalid in [Self.weather([("unit", "celsius"), ("extra", "wrong")]),
-                        Self.weather([("location", "Paris"), ("location", "Rome")]),
                         "<tool_call>\n<function=get_weather>\n<parameter=location>\nParis"] {
             let frames = try await Self.qwen36Frames("Checking.\n" + invalid)
             let chunks = frames.compactMap(ProviderLoop.parseStreamChunk)
@@ -913,15 +934,13 @@ struct StreamedToolCallTests {
         }
     }
 
-    /// A Qwen 3.5 XML call that fails after it started streaming: a repeated
-    /// parameter with another value, text inside the frame, generation
-    /// stopping inside a value. Each is refused with its check, `strict` or
-    /// not; what already left never becomes a finished call.
+    /// A Qwen 3.5 XML call that fails after it started streaming: text
+    /// inside the frame, generation stopping inside a value. Each is refused
+    /// with its check, `strict` or not; what already left never becomes a
+    /// finished call.
     @Test(arguments: [
         ("<tool_call>\n<function=get_weather>\n<parameter=location>\nParis\n</parameter>\n"
-            + "<parameter=location>\nRome\n</parameter>\n</function>\n</tool_call>", ToolNoncomplianceCheck.diverged),
-        ("<tool_call>\n<function=get_weather>\n<parameter=location>\nParis\n</parameter>\n"
-            + "oops</function>\n</tool_call>", .malformed),
+            + "oops</function>\n</tool_call>", ToolNoncomplianceCheck.malformed),
         ("<tool_call>\n<function=write_file>\n<parameter=path>\nfib.py\n</parameter>\n"
             + "<parameter=content>\nprint(", .unterminated),
     ])
@@ -932,6 +951,28 @@ struct StreamedToolCallTests {
             #expect(classifyToolNoncomplianceCheck(error) == check, "strict \(strict)")
             #expect(!served.chunks.contains { $0.finishReason != nil }, "strict \(strict)")
             #expect(Self.streamedCall(served.chunks).name != nil, "strict \(strict): it had started streaming")
+        }
+    }
+
+    /// A repeated parameter with another value: with the parser fixes
+    /// (`ToolParserFixes`, C9) the parse keeps the first value, which is the
+    /// one that left, so the call completes, `strict` or not. With them off it
+    /// keeps the last, diverges from the streamed prefix and is refused.
+    @Test func qwenRepeatedParameterKeepsItsFirstValue() async throws {
+        let text = "<tool_call>\n<function=get_weather>\n<parameter=location>\nParis\n</parameter>\n"
+            + "<parameter=location>\nRome\n</parameter>\n</function>\n</tool_call>"
+        for strict in [false, true] {
+            let kept = try await ToolParserFixes.$override.withValue(true) { try await Self.serveQwen(text, strict: strict) }
+            #expect(kept.error == nil, "strict \(strict): \(String(describing: kept.error))")
+            #expect(kept.chunks.contains { $0.finishReason == "tool_calls" }, "strict \(strict)")
+            #expect(try JSONDecoder().decode([String: MLXLMCommon.JSONValue].self,
+                from: Data(Self.streamedCall(kept.chunks).arguments.utf8)) == ["location": .string("Paris")])
+            let refused = try await ToolParserFixes.$override.withValue(false) {
+                try await Self.serveQwen(text, strict: strict)
+            }
+            let error = try #require(refused.error, "strict \(strict)")
+            #expect(classifyToolNoncomplianceCheck(error) == .diverged, "strict \(strict)")
+            #expect(!refused.chunks.contains { $0.finishReason != nil }, "strict \(strict)")
         }
     }
 
@@ -956,7 +997,8 @@ struct StreamedToolCallTests {
     }
 
     /// A repeated parameter with the same value reads as the streamed prefix
-    /// (the parse keeps the last value), so the call completes.
+    /// (the parse keeps the first value with the parser fixes, the last
+    /// without; both are the same here), so the call completes.
     @Test func qwenRepeatedParameterWithTheSameValueCompletes() async throws {
         let text = "<tool_call>\n<function=get_weather>\n<parameter=location>\nParis\n</parameter>\n"
             + "<parameter=location>\nParis\n</parameter>\n</function>\n</tool_call>"
@@ -1401,17 +1443,26 @@ struct StreamedToolCallTests {
         #expect(Self.streamedCall(schema.chunks).name == "get_weather", "it had started streaming")
         #expect(!schema.chunks.contains { $0.finishReason != nil })
 
-        // Held to its generated text: a repeated parameter with another value
-        // (the complete-call path kept the parse's last value) is refused, as
-        // is text after the last parameter (refused on both paths), never a
-        // call the model did not write.
-        for (text, check) in [
-            ("<tool_call>\n<function=get_weather>\n<parameter=location>\nParis\n</parameter>\n"
-                + "<parameter=location>\nRome\n</parameter>\n</function>\n</tool_call>", ToolNoncomplianceCheck.diverged),
-            ("<tool_call>\n<function=get_weather>\n<parameter=location>\nParis\n</parameter>\n"
+        // Held to its generated text: text after the last parameter is
+        // refused on both paths, never a call the model did not write. A
+        // repeated parameter with another value keeps its first value with
+        // the parser fixes (`ToolParserFixes`, C9), the one that left, and
+        // completes; with them off the parse keeps the last and is refused.
+        let repeated = "<tool_call>\n<function=get_weather>\n<parameter=location>\nParis\n</parameter>\n"
+            + "<parameter=location>\nRome\n</parameter>\n</function>\n</tool_call>"
+        let kept = try await ToolParserFixes.$override.withValue(true) { try await Self.serveForced("qwen3_5", repeated) }
+        #expect(kept.error == nil && kept.chunks.contains { $0.finishReason == "tool_calls" },
+            "\(String(describing: kept.error))")
+        #expect(try JSONDecoder().decode([String: MLXLMCommon.JSONValue].self,
+            from: Data(Self.streamedCall(kept.chunks).arguments.utf8)) == ["location": .string("Paris")])
+        for (fixes, text, check) in [
+            (false, repeated, ToolNoncomplianceCheck.diverged),
+            (true, "<tool_call>\n<function=get_weather>\n<parameter=location>\nParis\n</parameter>\n"
                 + "oops</function>\n</tool_call>", .malformed),
         ] {
-            let served = try await Self.serveForced("qwen3_5", text)
+            let served = try await ToolParserFixes.$override.withValue(fixes) {
+                try await Self.serveForced("qwen3_5", text)
+            }
             #expect(served.error.flatMap(classifyToolNoncomplianceCheck) == check, "\(String(describing: served.error))")
             #expect(Self.streamedCall(served.chunks).name == "get_weather", "it had started streaming")
             #expect(!served.chunks.contains { $0.finishReason != nil })

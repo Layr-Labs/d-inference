@@ -4159,6 +4159,15 @@ template controls while allowing parser selection before service creation
 markers. It emits unclosed-frame payload incrementally and retains only a
 possible closing-marker suffix; it does not buffer an entire unfinished tool
 call (`provider-swift/Sources/ProviderCore/Inference/Streaming/NativeChannelSplitter.swift`).
+It finds, holds and cuts its markers (`<think>`, `</think>`, `<tool_call>`,
+`<function=`, a frame's end tag) by Unicode scalar (`searchesByScalar`). A mark
+that joins a marker's first or last character into one Character, such as a
+prepend mark (U+0600) before `<` or a combining mark after `>`, neither hides
+the marker nor moves across it. The prepend mark stays with the text before,
+the combining mark with the text after. A Character search missed such a
+marker: a `</think>` after U+0600 kept the answer, and its calls, in the
+thought. `DARKBLOOM_NATIVE_SPLITTER_SCALAR=0` (forwarded by the LaunchAgent)
+restores the Character search.
 
 GPT-OSS can open its answer with Harmony header attributes, as in
 `<|channel|>final <|constrain|>json<|message|>`. The SDK's Harmony reasoning

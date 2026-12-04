@@ -166,4 +166,88 @@ struct NativeChannelSplitterTests {
         #expect(splitter.finish().map(\.content).joined().isEmpty)
         #expect(splitter.bufferedCharacterCount == 0)
     }
+
+    // MARK: - Markers by scalar (`DARKBLOOM_NATIVE_SPLITTER_SCALAR`)
+
+    /// Every native-split configuration: plain think splitting, Qwen 3.x/4 and
+    /// MiMo structured frames, Flint, GLM, Nemotron (stray-close absorption,
+    /// held frames) and preserved inner spans.
+    static let families: [(name: String, frames: Bool, make: @Sendable (String) -> NativeChannelSplitter)] = [
+        ("plain", false, { NativeChannelSplitter(prefix: $0, protectToolFrames: false) }),
+        ("qwen", true, { NativeChannelSplitter(prefix: $0, protectToolFrames: true, qwenStructuredFrames: true) }),
+        ("flint", false, { NativeChannelSplitter(prefix: $0, protectToolFrames: true, flintFrames: true) }),
+        ("glm", true, { NativeChannelSplitter(prefix: $0, protectToolFrames: true, glmFrames: true) }),
+        ("nemotron", true, { NativeChannelSplitter(prefix: $0, protectToolFrames: true,
+            absorbStrayThinkClose: true, holdsFramesAfterThought: true) }),
+        ("inner spans", true, { NativeChannelSplitter(prefix: $0, protectToolFrames: true,
+            preserveInnerReasoningSpans: true) }),
+    ]
+
+    /// `text` split whole or one scalar per chunk, under the scalar switch `byScalar`.
+    static func split(_ text: String, prefix: String, perScalar: Bool, byScalar: Bool = true,
+                      make: (String) -> NativeChannelSplitter) -> (content: String, reasoning: String) {
+        var splitter = NativeChannelSplitter.$scalarOverride.withValue(byScalar) { make(prefix) }
+        var pieces: [ParsedReasoning] = []
+        if perScalar {
+            for scalar in text.unicodeScalars { pieces += splitter.parse(String(scalar)) }
+        } else {
+            pieces += splitter.parse(text)
+        }
+        pieces += splitter.finish()
+        return (pieces.map(\.content).joined(), pieces.compactMap(\.reasoningContent).joined())
+    }
+
+    static func scalars(_ text: String) -> [Unicode.Scalar] { Array(text.unicodeScalars) }
+
+    /// A prepend mark (U+0600) before a marker's `<`, or a combining mark
+    /// (U+0301) after its `>`, joins them into one Character. By scalar the
+    /// marker is still found, whole or one scalar per chunk, and the mark
+    /// stays on its own side.
+    @Test func marksBesideAMarkerNeitherHideItNorCrossIt() {
+        let cases: [(prefix: String, text: String, content: String, reasoning: String)] = [
+            ("<think>", "Weigh.\u{0600}</think>Answer.", "Answer.", "Weigh.\u{0600}"),
+            ("<think>", "Weigh.</think>\u{0301}Answer.", "\u{0301}Answer.", "Weigh."),
+            ("<think></think>", "Hi\u{0600}<think>plan</think>\u{0301}Answer.", "Hi\u{0600}\u{0301}Answer.", "plan"),
+        ]
+        for family in Self.families {
+            for item in cases {
+                for perScalar in [false, true] {
+                    let label = "\(family.name) \(item.text.debugDescription) perScalar \(perScalar)"
+                    let out = Self.split(item.text, prefix: item.prefix, perScalar: perScalar, make: family.make)
+                    #expect(Self.scalars(out.content) == Self.scalars(item.content), "\(label): \(out.content.debugDescription)")
+                    #expect(Self.scalars(out.reasoning) == Self.scalars(item.reasoning), "\(label): \(out.reasoning.debugDescription)")
+                }
+            }
+        }
+    }
+
+    /// A tool frame after a prepend mark, ended by a combining mark: the frame
+    /// is found, so a `<think>` inside its argument stays opaque content, and
+    /// the text keeps every scalar.
+    @Test func aFrameBesideMarksStaysAFrame() {
+        let text = "Hi\u{0600}<tool_call>\n<function=f>\n<parameter=a>\nx<think>y\n</parameter>\n</function>\n</tool_call>\u{0301}Done"
+        for family in Self.families where family.frames {
+            for perScalar in [false, true] {
+                let out = Self.split(text, prefix: "<think></think>", perScalar: perScalar, make: family.make)
+                #expect(Self.scalars(out.content) == Self.scalars(text), "\(family.name) perScalar \(perScalar): \(out.content.debugDescription)")
+                #expect(out.reasoning.isEmpty, "\(family.name) perScalar \(perScalar): \(out.reasoning.debugDescription)")
+            }
+        }
+    }
+
+    /// Switched off, the Character search misses the close after a prepend
+    /// mark, as before: the answer stays in the thought.
+    @Test func theScalarSwitchRestoresTheCharacterSearch() {
+        let out = Self.split("Weigh.\u{0600}</think>Answer.", prefix: "<think>", perScalar: false, byScalar: false,
+            make: Self.families[0].make)
+        #expect(out.content.isEmpty)
+        #expect(out.reasoning.unicodeScalars.contains("A"))
+        let key = NativeChannelSplitter.scalarEnvironmentKey
+        #expect(key == "DARKBLOOM_NATIVE_SPLITTER_SCALAR")
+        #expect(NativeChannelSplitter.scalarEnabled(in: [:]))
+        for off in ["0", "false", " OFF ", "no"] {
+            #expect(!NativeChannelSplitter.scalarEnabled(in: [key: off]), "\(off)")
+        }
+        #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key))
+    }
 }

@@ -66,7 +66,7 @@ methodology: STRIDE
 # unprivileged (scripts/test-provider-profiles-unprivileged.py) to point at the
 # inert old Darkbloom enrollment profile, which the user removes. ADV-003, A-010,
 # TB-009, TB-011, T-036, T-037 and T-057 describe that system; IDs are unchanged.
-# Mach IPC guard crashes reviewed 2026-12-03: T-063 records the doctor and
+# Mach IPC guard crashes reviewed 2026-12-03: T-066 records the doctor and
 # status count of EXC_GUARD reports, the release's cluster worker start check
 # and what CI does not exercise under the platform restrictions.
 # Earlier analysis:
@@ -2559,7 +2559,7 @@ threats:
       the installed plist holds exactly Label, ProgramArguments, RunAtLoad,
       StandardOutPath and StandardErrorPath.
 
-  - id: T-063
+  - id: T-066
     trust_boundary: TB-003
     stride: Denial_of_Service
     title: A Mach IPC misuse in our code or a dependency ends a provider process

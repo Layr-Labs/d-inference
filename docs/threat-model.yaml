@@ -2598,13 +2598,13 @@ threats:
           and BMP, and the GLM pair still-image path only PNG.
         status: implemented
       - description: >
-          Accepted residual, a maintainer decision on 2026-12-03: release builds keep
-          decoding video (H.264, HEVC), HEIC and AVIF in VideoToolbox's decoder
-          service, because refusing them would break common requests. HEIC is the
-          default iPhone photo format. A substituted service could read those frames.
-          This depends on the bootstrap-port residual (T-064), for which no
-          Developer ID control exists today. A ready refusal
-          path exists for images: every generic decode site asks
+          Accepted residual, a maintainer decision on 2026-12-03, re-confirmed on
+          2026-12-04 knowing it depends on the bootstrap-port residual (T-064), for
+          which no Developer ID control exists today: release builds keep decoding
+          video (H.264, HEVC), HEIC and AVIF in VideoToolbox's decoder service,
+          because refusing them would break common requests. HEIC is the default
+          iPhone photo format. A substituted service could read those frames. A
+          ready refusal path exists for images: every generic decode site asks
           `InProcessImageTypes.refusal(for:)` first, and setting
           `refusesOtherTypesInReleaseBuilds` makes release builds refuse other image
           types. Video would need its own refusal; macOS has no public in-process

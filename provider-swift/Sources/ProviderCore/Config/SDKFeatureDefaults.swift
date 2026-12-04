@@ -141,11 +141,24 @@ public enum SDKFeatureDefaults {
     /// on lower-bandwidth chips.
     static let inklingRowBlocks: [String] = ["DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS"]
 
+    /// Gemma 4's checked M5 decode kernels (`DARKBLOOM_GEMMA4_FUSED_NORMS`, read
+    /// once per process by the SDK: norm chains, the paged attention prologue,
+    /// expert routing, GeGLU and the expert sum) together with early layer
+    /// submission for the Gemma 4 26B QAT engine (`DARKBLOOM_GEMMA_LAYER_SUBMIT`,
+    /// which `GemmaLayerSubmission` already limits to that build on an M5 Ultra).
+    /// Measured together on an M5 Ultra (the signed 0.10.21 release, drained,
+    /// 3 interleaved starts each, a chat mix at 1, 2 and 4 streams): median
+    /// decode 1.27x at one stream, 1.13x at two and 1.09x at four; time to
+    /// first token no slower (1 to 3 % lower); greedy output identical, seeded sampled output
+    /// identical. On by default on an M5 Ultra only: not measured on other chips.
+    static let gemmaFusedDecode: [String] = ["DARKBLOOM_GEMMA4_FUSED_NORMS", "DARKBLOOM_GEMMA_LAYER_SUBMIT"]
+
     /// Process-wide switches on by default only on an M5 Ultra, the chip they
     /// were measured on, as `MTPAutomaticVerificationPolicy` scopes Gemma 4's
-    /// draft depth by chip. In this release: Inkling 2 DSpark row blocks. Any
-    /// other chip, and an operator's value on any chip, keep the SDK's own default.
-    static let m5UltraOnly: [String] = inklingRowBlocks
+    /// draft depth by chip. In this release: Inkling 2 DSpark row blocks, and
+    /// Gemma 4's fused decode kernels with its layer submission. Any other
+    /// chip, and an operator's value on any chip, keep the SDK's own default.
+    static let m5UltraOnly: [String] = inklingRowBlocks + gemmaFusedDecode
 
     /// `onByDefault` plus the chip-scoped switches for `chipName`
     /// (`parseChipIdentity`); `m5Ultra` is `m5UltraOnly` unless a test passes one.

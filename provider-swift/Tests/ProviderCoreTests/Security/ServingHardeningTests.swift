@@ -53,10 +53,11 @@ struct ServingHardeningTests {
         #expect(problems { $0.codeSigningStatus = 0x2201_1315 } == [.debuggable]) // CS_GET_TASK_ALLOW
         #expect(problems { $0.codeSigningStatus = 0x3201_1311 } == [.debuggable]) // CS_DEBUGGED
         #expect(problems { $0.slide = 0 } == [.noASLR])
+        #expect(problems { $0.slide = nil } == [.noASLR])
         #expect(problems { $0.externalModifications = 1 } == [.externallyModified])
         #expect(problems { $0.developerMode = false } == [])
         #expect(Set(ProcessIntegrity.Reading().problems)
-            == [.traced, .translated, .notHardened, .externallyModified])
+            == [.traced, .translated, .notHardened, .noASLR, .externallyModified])
     }
 
     @Test func releaseBuildsRefuseAndLocalBuildsOnlyAdvise() {
@@ -105,8 +106,9 @@ struct ServingHardeningTests {
         #expect(ServingTripwire.check(enforced: true, externalModifications: { 0 }, traced: { nil }) == .traced)
     }
 
-    /// Only identity-protected behaviours pass, whatever the option bits;
-    /// `EXCEPTION_STATE` does not, because its reply sets the registers.
+    /// Only identity-protected behaviours avoid sending ports, whatever the
+    /// option bits; `EXCEPTION_STATE` carries none but its reply sets the
+    /// registers.
     @Test func onlyIdentityProtectedHandlersPass() {
         let passes: [UInt32] = [4, 5, 0x8000_0004, 0xA000_0004, 0xE000_0005]
         let fails: [UInt32] = [1, 2, 3, 0x8000_0001, 0x8000_0002, 0x8000_0003, 0xA000_0003]
@@ -118,5 +120,33 @@ struct ServingHardeningTests {
         }
         #expect(InheritedExceptionPorts.Handlers(task: 0x2800, thread: 0).exposesProcess == false)
         #expect(InheritedExceptionPorts.Handlers(task: 0x2802, thread: 0, exposingTask: 0x2).exposesProcess)
+    }
+
+    /// A handler whose reply sets the registers exposes every type it handles
+    /// except a corpse notification, whose state the kernel never applies;
+    /// one that is sent ports exposes every type; `EXCEPTION_IDENTITY_PROTECTED`
+    /// exposes none.
+    @Test func stateSettingHandlersExposeAllButCorpseNotification() {
+        let corpse = exception_mask_t(EXC_MASK_CORPSE_NOTIFY)
+        let badAccess = exception_mask_t(EXC_MASK_BAD_ACCESS)
+        let guardMask = exception_mask_t(EXC_MASK_GUARD)
+        func exposing(_ mask: exception_mask_t, _ behavior: UInt32) -> exception_mask_t {
+            InheritedExceptionPorts.exposingTypes(mask, behavior: exception_behavior_t(bitPattern: behavior))
+        }
+        // EXCEPTION_STATE_IDENTITY_PROTECTED, with and without option bits.
+        for behavior: UInt32 in [5, 0x8000_0005, 0xE000_0005] {
+            #expect(exposing(corpse, behavior) == 0)
+            #expect(exposing(badAccess | corpse, behavior) == badAccess)
+            #expect(exposing(guardMask, behavior) == guardMask)
+        }
+        // EXCEPTION_IDENTITY_PROTECTED: neither ports nor registers.
+        #expect(exposing(badAccess | guardMask | corpse, 0x8000_0004) == 0)
+        // Ports, or registers without identity protection: every type.
+        for behavior: UInt32 in [1, 2, 3, 0x8000_0001, 0x8000_0002, 0x8000_0003] {
+            #expect(exposing(badAccess | corpse, behavior) == badAccess | corpse)
+        }
+        #expect(InheritedExceptionPorts.setsThreadState(exception_behavior_t(bitPattern: 0x8000_0005)))
+        #expect(!InheritedExceptionPorts.setsThreadState(exception_behavior_t(bitPattern: 0x8000_0004)))
+        #expect(!InheritedExceptionPorts.setsThreadState(exception_behavior_t(bitPattern: 1)))
     }
 }

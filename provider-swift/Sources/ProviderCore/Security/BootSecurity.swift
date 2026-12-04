@@ -291,6 +291,14 @@ public struct BootSecuritySnapshot: Sendable, Equatable {
         return result
     }
 
+    /// `servingRefusals` that a service launchd starts from this executable
+    /// meets too: every one but this process's own integrity, which depends on
+    /// how this process was started. The service checks its own before it
+    /// serves (`ProviderLoop.holdWithoutDarkbloomServing`).
+    public var serviceInstallRefusals: [BootSecurityIssue] {
+        servingRefusals.filter { $0.kind != .processIntegrity }
+    }
+
     /// What `hardening` says is wrong; an unread one, all of it.
     private var hardeningIssues: [BootSecurityIssue] {
         (hardening ?? ServingHardening(ipcPolicy: nil, inheritedExposingHandler: nil,

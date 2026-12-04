@@ -85,7 +85,7 @@ public enum ProcessIntegrity {
             } else {
                 result.append(.notHardened)
             }
-            if slide == 0 { result.append(.noASLR) }
+            if slide == nil || slide == 0 { result.append(.noASLR) }
             if externalModifications != 0 { result.append(.externallyModified) }
             return result
         }

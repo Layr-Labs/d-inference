@@ -136,6 +136,8 @@ public enum ProcessStartupHardening {
         if let inherited = recorded?.inherited {
             fields["inherited_task"] = Int(inherited.task)
             fields["inherited_thread"] = Int(inherited.thread)
+            fields["inherited_exposing_task"] = Int(inherited.exposingTask)
+            fields["inherited_exposing_thread"] = Int(inherited.exposingThread)
         }
         if let now {
             fields["remaining_task"] = Int(now.task)

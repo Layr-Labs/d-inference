@@ -18,9 +18,9 @@ public enum InheritedExceptionPorts {
     public struct Handlers: Equatable, Sendable {
         public let task: exception_mask_t
         public let thread: exception_mask_t
-        /// Of those, the types whose handler is not identity-protected
-        /// (`isIdentityProtected`): on an exception it would be sent the task
-        /// and thread ports, or could rewrite the faulting thread's registers.
+        /// Of those, the types whose handler exposes the process
+        /// (`exposingTypes`): on an exception it would be sent the task and
+        /// thread ports, or its reply would set the faulting thread's registers.
         public let exposingTask: exception_mask_t
         public let exposingThread: exception_mask_t
 
@@ -34,21 +34,41 @@ public enum InheritedExceptionPorts {
 
         public var isEmpty: Bool { task == 0 && thread == 0 }
 
-        /// A handler was present that is not identity-protected. A process
-        /// started by launchd has only the system's identity-protected crash
-        /// and resource handler, so this one came from whoever started it.
+        /// A handler was present that exposes the process. A process started by
+        /// launchd has only the system's identity-protected corpse-notification
+        /// handler, so this one came from whoever started it.
         public var exposesProcess: Bool { exposingTask != 0 || exposingThread != 0 }
     }
 
     /// `EXCEPTION_IDENTITY_PROTECTED` or `EXCEPTION_STATE_IDENTITY_PROTECTED`,
     /// whatever the `MACH_EXCEPTION_*` option bits: the handler is sent an
-    /// identity token, never a task or thread port, and cannot set the
-    /// faulting thread's state. `EXCEPTION_STATE` is not: although it carries
-    /// no port, its reply sets the thread's registers.
+    /// identity token, never a task or thread port.
     public static func isIdentityProtected(_ behavior: exception_behavior_t) -> Bool {
-        let options: UInt32 = 0x8000_0000 | 0x4000_0000 | 0x2000_0000 // CODES | ERRORS | BACKTRACE_PREFERRED
-        let base = UInt32(bitPattern: behavior) & ~options
+        let base = baseBehavior(behavior)
         return base == 4 /* EXCEPTION_IDENTITY_PROTECTED */ || base == 5 /* EXCEPTION_STATE_IDENTITY_PROTECTED */
+    }
+
+    /// `EXCEPTION_STATE`, `EXCEPTION_STATE_IDENTITY` or
+    /// `EXCEPTION_STATE_IDENTITY_PROTECTED`: the kernel applies the thread
+    /// state in the handler's reply to the faulting thread, for every
+    /// exception type except a corpse notification (`exception_deliver`).
+    public static func setsThreadState(_ behavior: exception_behavior_t) -> Bool {
+        let base = baseBehavior(behavior)
+        return base == 2 || base == 3 || base == 5
+    }
+
+    /// The types in `mask` whose handler, registered with `behavior`, exposes
+    /// the process: all of them when it is sent ports, those other than a
+    /// corpse notification when its reply sets registers, none otherwise.
+    public static func exposingTypes(_ mask: exception_mask_t, behavior: exception_behavior_t) -> exception_mask_t {
+        if !isIdentityProtected(behavior) { return mask }
+        if setsThreadState(behavior) { return mask & ~exception_mask_t(EXC_MASK_CORPSE_NOTIFY) }
+        return 0
+    }
+
+    private static func baseBehavior(_ behavior: exception_behavior_t) -> UInt32 {
+        let options: UInt32 = 0x8000_0000 | 0x4000_0000 | 0x2000_0000 // CODES | ERRORS | BACKTRACE_PREFERRED
+        return UInt32(bitPattern: behavior) & ~options
     }
 
     /// The live handlers now, or nil when the kernel refuses either query.
@@ -84,8 +104,7 @@ public enum InheritedExceptionPorts {
     ) -> kern_return_t
 
     /// Runs one handler query and releases every send right it returned: the
-    /// types with a live handler, and those whose handler is not
-    /// identity-protected.
+    /// types with a live handler, and those whose handler exposes the process.
     private static func liveHandlerMasks(_ query: Query) -> (live: exception_mask_t, exposing: exception_mask_t)? {
         let capacity = Int(EXC_TYPES_COUNT)
         var masks = [exception_mask_t](repeating: 0, count: capacity)
@@ -103,7 +122,7 @@ public enum InheritedExceptionPorts {
             // `MACH_PORT_DEAD`: the receiver is gone, nothing can be delivered.
             if port != mach_port_t.max {
                 live |= masks[index]
-                if !isIdentityProtected(behaviors[index]) { exposing |= masks[index] }
+                exposing |= exposingTypes(masks[index], behavior: behaviors[index])
             }
             mach_port_deallocate(mach_task_self_, port)
         }

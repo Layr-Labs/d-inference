@@ -105,7 +105,8 @@ public enum CoordinatorClientCodec {
             blindProtocol: memberMode ? nil : config.blindRequests?.protocolVersion,
             requestSigning: memberMode ? nil : config.blindRequests.flatMap {
                 ProviderRequestSigning(pins: $0.pins, now: Date())
-            }
+            },
+            attestationSigningProtocol: AttestationSigningProtocol.advertised.rawValue
         ))
     }
 

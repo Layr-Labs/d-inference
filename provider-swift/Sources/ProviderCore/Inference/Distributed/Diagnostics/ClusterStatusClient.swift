@@ -41,9 +41,8 @@ enum ClusterStatusClient {
     }
 }
 
-/// Refuses every redirect: a cluster client reads only the exact URL it asked for. A coordinator host's
-/// certificate is checked against the build's pin (`CoordinatorTrustDelegate`).
-final class ClusterNoRedirect: CoordinatorTrustDelegate, URLSessionTaskDelegate, @unchecked Sendable {
+/// Refuses every redirect: a cluster client reads only the exact URL it asked for.
+final class ClusterNoRedirect: NSObject, URLSessionTaskDelegate {
     func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
         completionHandler(nil)

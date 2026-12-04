@@ -55,7 +55,9 @@ enum CoordinatorCertificatePath {
         var current = parsed[leafIndex]
         var used: Set<Int> = [leafIndex]
         for _ in 0...maximumIssuers {
-            guard current.notBefore <= date, date <= current.notAfter else { return .outsideValidity }
+            guard date.timeIntervalSince(current.notBefore) >= 0, date.timeIntervalSince(current.notAfter) <= 0 else {
+                return .outsideValidity
+            }
             guard !current.hasUnreadCriticalExtension else { return .unreadCriticalExtension }
             if authorities.contains(where: { $0.verifies(current) }) { return nil }
             guard let issuer = parsed.indices.first(where: {

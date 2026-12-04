@@ -2556,7 +2556,7 @@ threats:
       the installed plist holds exactly Label, ProgramArguments, RunAtLoad,
       StandardOutPath and StandardErrorPath.
 
-  - id: T-063
+  - id: T-065
     trust_boundary: TB-002
     stride: Spoofing
     title: A substituted coordinator certificate puts a relay between the provider and its coordinator

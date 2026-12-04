@@ -687,6 +687,7 @@ public enum LaunchAgent: Sendable {
         PromptTokenCachePolicy.ttlEnvironmentKey,
         QwenStrictToolGrammar.environmentKey,
         QwenStrictToolGrammar.allToolsEnvironmentKey,
+        QwenStrictToolGrammar.nullableChoiceEnvironmentKey,
         QwenStrictToolGrammar.nemotronEnvironmentKey,
         NemotronSuperToolGrammar.environmentKey,
         ChatTemplateLoopRewrites.environmentKey,

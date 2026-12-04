@@ -106,8 +106,10 @@ enum QwenStrictToolGrammar {
     static func isEnabled(modelId: String, modelType: String?, setting: Setting = current,
                           nemotron: Bool = currentNemotron,
                           argumentGrammar: ToolArgumentGrammar.Setting = ToolArgumentGrammar.current) -> Bool {
-        if ToolArgumentGrammar.covers(modelType: modelType, setting: argumentGrammar) { return true }
         let type = modelType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if ToolArgumentGrammar.covers(modelType: modelType, setting: argumentGrammar) {
+            return type != nemotronModelType || EngineV2SupportedModels.isNemotron35ListingModelID(modelId)
+        }
         if type == nemotronModelType {
             return nemotron && EngineV2SupportedModels.isNemotron35ListingModelID(modelId)
         }
@@ -150,6 +152,14 @@ enum QwenStrictToolGrammar {
                                 bareFunctionCalls: bareFunctionCalls, allTools: true)
             family.unmaskedOutsideCalls = true
             return family
+        }
+
+        /// Every tool held leniently, text outside calls masked as this
+        /// family masks it: `ToolArgumentGrammar` on a request the call grammar
+        /// already held, whose output before a frame therefore stays as it was.
+        func holdingAllTools() -> Family {
+            Family(profile: profile, forbiddenMarkers: forbiddenMarkers,
+                   bareFunctionCalls: bareFunctionCalls, allTools: true)
         }
 
         /// The same frame for a forced choice: every declared tool (only the
@@ -215,8 +225,20 @@ enum QwenStrictToolGrammar {
               isCandidate(prepared: prepared, parser: parser, allTools: allTools, modelType: modelType,
                           argumentGrammar: argumentGrammar),
               let parsed = Family(parser: parser) else { return nil }
-        let family = ToolArgumentGrammar.covers(modelType: modelType, setting: argumentGrammar)
-            ? parsed.holdingCallFramesOnly() : parsed
+        // `ToolArgumentGrammar`: every tool held. A request the call grammar
+        // held without it keeps its masks outside calls; any other leaves
+        // them unmasked. Either way the output before a frame is unchanged.
+        let family: Family
+        if !ToolArgumentGrammar.covers(modelType: modelType, setting: argumentGrammar) {
+            family = parsed
+        } else if isEnabled(modelId: request.model, modelType: modelType, setting: setting, nemotron: nemotron,
+                             argumentGrammar: .off),
+                  isCandidate(prepared: prepared, parser: parser, allTools: allTools, modelType: modelType,
+                              argumentGrammar: .off) {
+            family = parsed.holdingAllTools()
+        } else {
+            family = parsed.holdingCallFramesOnly()
+        }
         guard runsTokenConstraints else { return declined("the engine does not run token constraints") }
         guard !MediaIngest.hasMedia(request) else { return declined("media request") }
         return build(prepared: prepared, request: request, family: family, tokenizer: tokenizer,
@@ -234,6 +256,7 @@ enum QwenStrictToolGrammar {
     static func forcedConstraint(
         prepared: ToolChoicePromptPolicy.Prepared,
         request: OpenAIChatCompletionRequest,
+        parser: ToolCallFormat? = .qwen35,
         tokenizer: TokenizerHandle,
         modelType: String?,
         defaultMaxTokens: Int,
@@ -243,7 +266,9 @@ enum QwenStrictToolGrammar {
     ) -> QwenStrictToolConstraint? {
         guard prepared.mode.requiresInferenceConstraint,
               ToolArgumentGrammar.covers(modelType: modelType, setting: argumentGrammar),
-              let family = Family(parser: .qwen35), !MediaIngest.hasMedia(request) else { return nil }
+              isEnabled(modelId: request.model, modelType: modelType, setting: .off, nemotron: false,
+                        argumentGrammar: argumentGrammar),
+              let family = Family(parser: parser), !MediaIngest.hasMedia(request) else { return nil }
         // A named choice renders and declares only the selected function; the
         // caller's other declarations are not callable here.
         var prepared = prepared

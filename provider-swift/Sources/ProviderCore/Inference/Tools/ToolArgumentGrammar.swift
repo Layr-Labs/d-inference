@@ -13,17 +13,25 @@ import Foundation
 /// Whether a request is held depends only on its schemas and the setting,
 /// never on time.
 ///
+/// Forced choices (`required`, named) are held the same way, with a call
+/// required (`QwenStrictToolGrammar.forcedConstraint`).
+///
 /// `DARKBLOOM_TOOL_ARGUMENT_GRAMMAR`: unset or an off word (`off`, `0`,
 /// `false`, `no`, `none`, `disabled`): off. An on word (`on`, `1`, `true`,
-/// `yes`): the native Qwen4 types. Any other value is a comma-separated list
-/// of `model_type`s. Read once per process; tests set `override`.
+/// `yes`): every supported type (native Qwen4, Qwen 3.5–3.8, Nemotron 3.5
+/// Lightning's listing builds). Any other value is a comma-separated list of
+/// those `model_type`s. Read once per process; tests set `override`.
 enum ToolArgumentGrammar {
     static let environmentKey = "DARKBLOOM_TOOL_ARGUMENT_GRAMMAR"
 
     /// The native Qwen4 types, which write the Qwen 3.5 call frame.
     static let qwen4ModelTypes: Set<String> = ["qwen4_exp", "qwen4_exp_text", "qwen4_moe", "qwen4_moe_text"]
-    /// The types this setting can name.
-    static let supportedModelTypes = qwen4ModelTypes
+    /// The Qwen 3.5 template family (Qwen 3.5, 3.6, 3.8).
+    static let qwen35ModelTypes: Set<String> = ["qwen3_5", "qwen3_5_moe"]
+    /// Nemotron 3.5; only its listing builds (`QwenStrictToolGrammar.isEnabled`).
+    static let nemotronModelType = "nemotron_h"
+    /// The types this setting can name: every one writes the Qwen XML call frame.
+    static let supportedModelTypes = qwen4ModelTypes.union(qwen35ModelTypes).union([nemotronModelType])
 
     enum Setting: Sendable, Equatable {
         case off
@@ -43,7 +51,7 @@ enum ToolArgumentGrammar {
     static func setting(environment: [String: String]) -> Setting {
         guard let raw = environment[environmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
               !raw.isEmpty, !offWords.contains(raw) else { return .off }
-        if onWords.contains(raw) { return .models(qwen4ModelTypes) }
+        if onWords.contains(raw) { return .models(supportedModelTypes) }
         let entries = Set(raw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) })
             .intersection(supportedModelTypes)
         return entries.isEmpty ? .off : .models(entries)

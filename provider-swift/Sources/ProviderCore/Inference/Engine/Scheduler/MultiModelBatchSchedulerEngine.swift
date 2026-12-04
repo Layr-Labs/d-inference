@@ -1339,6 +1339,23 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
             // The first such request per tokenizer builds its vocabulary.
             profile?.markDuration(.toolConstraint, start: start)
         }
+        // `ToolArgumentGrammar`: a forced Qwen 3.5–3.8 or Nemotron 3.5 call held
+        // to its declaration (Qwen4's is built with its native framing above).
+        // A request the grammar declines keeps the guard below.
+        if tokenConstraint == nil, let bridge = engineV2Bridge, prepared.mode.requiresInferenceConstraint,
+           ToolArgumentGrammar.covers(modelType: modelType),
+           let parser = toolHandler?.format, parser == .qwen35 || parser == .nemotron {
+            let start = SuspendingClock.now
+            let pair = await bridge.servesDistributedPair
+            let native = await bridge.tracksNativeShutdown
+            if !pair && !native {
+                tokenConstraint = QwenStrictToolGrammar.forcedConstraint(
+                    prepared: prepared, request: request, parser: parser, tokenizer: tokenizer,
+                    modelType: modelType, defaultMaxTokens: bridge.defaultMaxTokens,
+                    stopTokenIDs: bridge.stopTokenIds, promptTokens: promptTokens)
+            }
+            profile?.markDuration(.toolConstraint, start: start)
+        }
         // Qwen 3.5–3.8 forced calls (`required` or named): no end of turn while
         // a call frame is open (`QwenCallEndGuard`); everything else free. A
         // request the guard declines is served as before.

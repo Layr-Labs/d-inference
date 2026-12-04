@@ -5915,12 +5915,14 @@ cards' presence penalty keeps those builds from drafting unless a request sets
 every answer decoding beside it run target-only while it decodes. That is why
 the 9B takes the grammar only when a Mac opts in.
 
-### Tool-call argument grammar (Qwen4)
+### Tool-call argument grammar
 
-`DARKBLOOM_TOOL_ARGUMENT_GRAMMAR` (unset or an off word: off; `on`: the
-native Qwen4 types `qwen4_exp`, `qwen4_exp_text`, `qwen4_moe`,
-`qwen4_moe_text`; or a list of those `model_type`s; read once per process,
-forwarded by the LaunchAgent; `ToolArgumentGrammar`) holds every `auto` tool
+`DARKBLOOM_TOOL_ARGUMENT_GRAMMAR` (unset or an off word: off; `on`: every
+supported type, which is native Qwen4 (`qwen4_exp`, `qwen4_exp_text`,
+`qwen4_moe`, `qwen4_moe_text`), the Qwen 3.5 template family (`qwen3_5`,
+`qwen3_5_moe`: Qwen 3.5, 3.6 and 3.8) and `nemotron_h` (Nemotron 3.5
+Lightning's listing builds only); or a list of those `model_type`s; read once
+per process, forwarded by the LaunchAgent; `ToolArgumentGrammar`) holds every `auto` tool
 call of a named build, `strict` or not, with the strict grammar's call
 automaton (`QwenStrictToolConstraint`, lenient schemas):
 - Once `<tool_call>` opens a frame, the function name must be a declared tool
@@ -5937,20 +5939,28 @@ automaton (`QwenStrictToolConstraint`, lenient schemas):
   before a frame opens the output is bit-identical to the grammar off, so
   whether and when the model calls is untouched. `parallel_tool_calls: false`
   never stops a second frame (the first call is kept, as without the grammar).
+  A request the call grammar already held without the switch (a `strict` tool
+  on a build the strict grammar takes, every Lightning `auto` request) keeps
+  that grammar's masks outside calls instead, so its output before a frame is
+  also what it was; the switch then holds all of its tools leniently.
 - `required` and named: the same automaton in forced mode replaces
-  `Qwen4NativeToolConstraint` (`QwenStrictToolGrammar.forcedConstraint`):
+  `Qwen4NativeToolConstraint` on Qwen4 and the end-of-turn guard
+  (`QwenCallEndGuard`) on Qwen 3.5–3.8 and Lightning
+  (`QwenStrictToolGrammar.forcedConstraint`):
   reasoning stays free but cannot end the answer; after it only framing
   whitespace and call frames are admitted, each held to the declaration as
   above (named: only the selected function), with no JSON-dialect frame; the
   answer ends only after a call closed, and `parallel_tool_calls: false`
-  admits one call. A request the grammar declines keeps the native framing.
-  `none` is unchanged.
+  admits one call. A request the grammar declines keeps the native framing or
+  the guard. `none` is unchanged.
 - A request the grammar declines (a tool without declared properties, a
   parameter name the frame cannot carry, an unverified tokenizer or prompt
   boundary, an engine without token constraints) is served unconstrained.
   This depends only on the request, never on time.
-- MTP: the build's engine turns constraint spans on (`SDKFeatureDefaults`), so
-  reasoning and text draft; a call frame decodes target-only, and on Qwen4
+- MTP: a named build's engine turns constraint spans on (`SDKFeatureDefaults`),
+  so reasoning and text draft (Lightning does not draft under `auto`); a call
+  frame decodes target-only unless the build already runs grammar MTP
+  (Qwen3.8-27B), and on Qwen4
   every row of that step then decodes without drafting until the frame closes.
   A text state holding a partial marker (an answer that writes `<`) does not
   draft either. A held row with a penalty, a logit bias or logprobs does not

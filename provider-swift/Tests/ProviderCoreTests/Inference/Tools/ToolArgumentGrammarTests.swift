@@ -38,13 +38,14 @@ struct ToolArgumentGrammarTests {
 
     // MARK: - The switch
 
-    @Test func theSwitchIsOffUnlessSetAndNamesQwen4Types() {
+    @Test func theSwitchIsOffUnlessSetAndNamesTheSupportedTypes() {
         #expect(ToolArgumentGrammar.setting(environment: [:]) == .off)
         for off in ["0", "off", "false", "no", "none", "disabled", " OFF "] {
             #expect(ToolArgumentGrammar.setting(environment: [ToolArgumentGrammar.environmentKey: off]) == .off)
         }
         for on in ["1", "on", "true", "yes"] {
-            #expect(ToolArgumentGrammar.setting(environment: [ToolArgumentGrammar.environmentKey: on]) == Self.on)
+            #expect(ToolArgumentGrammar.setting(environment: [ToolArgumentGrammar.environmentKey: on])
+                == .models(ToolArgumentGrammar.supportedModelTypes))
         }
         #expect(ToolArgumentGrammar.setting(environment: [ToolArgumentGrammar.environmentKey: "qwen4_moe, gemma4"])
             == .models(["qwen4_moe"]))

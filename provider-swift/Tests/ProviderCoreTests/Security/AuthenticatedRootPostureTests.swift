@@ -157,6 +157,7 @@ struct AuthenticatedRootPostureTests {
             let snapshot = BootSecuritySnapshot.live(runner: commands.runner, kernelSIP: { kernel })
             #expect(snapshot.authenticatedRoot == expected, "\(kernel?.hexString ?? "no kernel value"), \(answer.stdout)")
             #expect(snapshot.secureBoot == .full)
+            #expect(snapshot.sipAtDefault == (kernel != rootRelaxed))
             #expect(commands.ran.contains(Self.rootStatus), "the commands are asked even when the kernel decides")
         }
     }

@@ -2563,10 +2563,11 @@ threats:
     description: >
       The provider serves the network only when Secure Boot is not Reduced or
       Permissive and authenticated root (the signed system volume check) is not off.
-      It reads the Secure Boot policy with system_profiler and authenticated root with
-      csrutil, each in a child process. A provider that only warned when either setting
-      couldn't be read would serve on a Mac whose Secure Boot is lowered or whose
-      authenticated root is off whenever those reads failed, for any reason.
+      It reads the Secure Boot policy with system_profiler, in a child process, and
+      authenticated root from the kernel's SIP value and csrutil. A provider that only
+      warned when either setting couldn't be read would serve on a Mac whose Secure
+      Boot is lowered or whose authenticated root is off whenever those reads failed,
+      for any reason.
     adversaries: [ADV-001]
     affected_assets: [A-001, A-010]
     affected_files:
@@ -2596,16 +2597,18 @@ threats:
           No public macOS interface reports the Secure Boot policy inside a process.
           The device tree carries LocalPolicy values, but their meaning is
           undocumented and could not be checked against a Mac in Reduced or
-          Permissive Security, so system_profiler stays the only reading. App
-          Attest's Mac access policy still requires Full Security before the
-          coordinator authorizes a Mac, and the coordinator can make a registration
-          that reports secure_boot unknown ineligible.
+          Permissive Security, so system_profiler stays the only reading. The
+          coordinator can make a registration that reports secure_boot unknown
+          ineligible (EIGENINFERENCE_SECURE_BOOT_UNKNOWN_ENFORCED, off by default:
+          https://github.com/Layr-Labs/darkbloom-platform/blob/edaee9dbf8390bbf6f0984b43abf99833010b61c/coordinator/app/boot_security_eligibility.go#L36-L63).
         status: accepted
       - description: >
           A Mac where either read fails for an ordinary reason stops serving until the
           read works and the service restarts (darkbloom restart): the hold does not
           read again. The coordinator counts registrations that report secure_boot
-          unknown, which estimates how many Macs this stops.
+          unknown (providers.secure_boot_unknown,
+          https://github.com/Layr-Labs/darkbloom-platform/blob/edaee9dbf8390bbf6f0984b43abf99833010b61c/coordinator/api/provider/self_reported_values.go#L28-L50),
+          which estimates how many Macs this stops.
         status: accepted
     open_findings: []
     severity: high

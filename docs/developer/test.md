@@ -1874,8 +1874,9 @@ summary and the registration fields. `BootSecurityServeLoopTests` runs scripted
 `system_profiler` answers through the serve loop
 (`ProviderLoop.setSecureBootReadRetryForTesting` makes startup read exactly
 twice), one test at a time: a failure then `Full Security` registers `full`; in
-this debug build an unread startup is read once more before connecting, and registers `unknown`
-with the reason and three reads, or `full` when that read works; after a
+a debug build an unread startup is read once more before connecting, and
+registers `unknown` with the reason and three reads, or `full` when that read
+works; after a
 dropped connection the reconnect reads it again; a downgrade found before
 connecting closes local admission and the quote and heartbeat mirrors at once
 and for good (no drain's resume reopens them), opens no connection, ends serving as a stop does and holds with

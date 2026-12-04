@@ -157,8 +157,14 @@ The hold does not read again.
 
 No public macOS interface reports the Secure Boot policy inside a process, so it
 keeps its child-process reading. A Mac whose reads fail for an ordinary reason
-stops serving; the coordinator counts registrations that report `secure_boot:
-unknown`, which estimates how many.
+stops serving. The coordinator counts registrations that report `secure_boot:
+unknown` (`providers.secure_boot_unknown`, `provider_secure_boot_unknown_total`
+in [coordinator/api/provider/self_reported_values.go](https://github.com/Layr-Labs/darkbloom-platform/blob/edaee9dbf8390bbf6f0984b43abf99833010b61c/coordinator/api/provider/self_reported_values.go#L28-L50)
+(`observeSecureBootUnknown`)), which estimates how many. Its own switch,
+`EIGENINFERENCE_SECURE_BOOT_UNKNOWN_ENFORCED` in
+[coordinator/app/boot_security_eligibility.go](https://github.com/Layr-Labs/darkbloom-platform/blob/edaee9dbf8390bbf6f0984b43abf99833010b61c/coordinator/app/boot_security_eligibility.go#L36-L63)
+(`configureSecureBootUnknown`), makes such a registration ineligible and is
+off (observe-only) by default at that revision.
 
 ## Failure modes and limits
 

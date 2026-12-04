@@ -1,5 +1,5 @@
 // Test-only: runs the serve loop's startup collector (`collectSecurityPosture`) with the boot-settings command results
-// a scenario names and a default kernel SIP value, then the loop's own gate (`ProviderLoop.bootSecurityHold`) and,
+// and kernel SIP value a scenario names, then the loop's own gate (`ProviderLoop.bootSecurityHold`) and,
 // when that lets the loop register, its registration report (`ProviderLoop.registrationPrivacyCapabilities`). Prints
 // them as JSON with the commands it answered, for `BootSettingsCollectorFixtureTests`, and the gate as a release build
 // judges the same reading (`release_hold`, `BootSecuritySnapshot.refusesUnread`): this helper is a debug build.
@@ -29,9 +29,7 @@ case "enabled":
 case "disabled":
     rootAnswer = SecurityCommandResult(terminationStatus: 0, stdout: "Authenticated Root status: disabled\n"); seal = "Yes"
     secureBootAnswers = [fullSecurity]
-case "unread":
-    rootAnswer = nil; seal = "Broken"; secureBootAnswers = [fullSecurity]
-case "root-unread":
+case "unread", "root-unread":
     rootAnswer = nil; seal = "Broken"; secureBootAnswers = [fullSecurity]
 case "secure-boot-retry":
     rootAnswer = enabledRoot; seal = "Yes"; secureBootAnswers = [failedReport, failedReport, fullSecurity]
@@ -100,12 +98,12 @@ func collect(_ commands: SecurityCommandRunner, kernelSIP: SIPConfiguration?) ->
 
 guard let posture = collect(commands, kernelSIP: kernelSIP) else { exit(70) }
 let hold = ProviderLoop.bootSecurityHold(posture).map(\.kind.rawValue)
-let read = posture.bootSecurity
+let reading = posture.bootSecurity
 let releaseHold = BootSecuritySnapshot(
-    macOSMajorVersion: read.macOSMajorVersion, sip: read.sip, sipConfiguration: read.sipConfiguration,
-    secureBoot: read.secureBoot, secureBootReadFailure: read.secureBootReadFailure,
-    secureBootReadAttempts: read.secureBootReadAttempts, processSandbox: read.processSandbox,
-    authenticatedRoot: read.authenticatedRoot, refusesUnread: true
+    macOSMajorVersion: reading.macOSMajorVersion, sip: reading.sip, sipConfiguration: reading.sipConfiguration,
+    secureBoot: reading.secureBoot, secureBootReadFailure: reading.secureBootReadFailure,
+    secureBootReadAttempts: reading.secureBootReadAttempts, processSandbox: reading.processSandbox,
+    authenticatedRoot: reading.authenticatedRoot, refusesUnread: true
 ).servingRefusals.map(\.kind.rawValue)
 var registration: Any = NSNull()
 if hold.isEmpty {

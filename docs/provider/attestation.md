@@ -247,8 +247,8 @@ identity cleanup. Options are in
   value is read from the kernel and reported at registration), when
   `Startup Security Utility` doesn't report `Reduced Security` or
   `Permissive Security`, and when authenticated root (the signed system volume
-  check) isn't disabled. A release build also needs to read both: when the
-  Secure Boot report or authenticated root can't be read, for any reason, it
+  check) isn't disabled. A release build also needs to read the Secure Boot
+  report and authenticated root: when either can't be read, for any reason, it
   keeps Darkbloom serving off as for a setting that is off. The service reads
   Secure Boot again for up to a minute at startup before it holds; once a
   setting reads, `darkbloom restart` starts serving. Authenticated root comes
@@ -257,8 +257,8 @@ identity cleanup. Options are in
   before each connection on a Mac that serves alone, then reports it as
   `unknown` with why (`secure_boot_read_failure`) and after how many reads
   (`secure_boot_read_attempts`), and leaves an unread authenticated root out of
-  the registration. The provider also
-  refuses to serve from inside a macOS sandbox it didn't set up, since it can't
+  the registration. The provider also refuses to serve from inside a macOS
+  sandbox it didn't set up, since it can't
   verify the boot settings there. If one of these keeps Darkbloom serving off, a
   `darkbloom start` that would install the Darkbloom service stops with the fix,
   a running service stays up without connecting to Darkbloom, and

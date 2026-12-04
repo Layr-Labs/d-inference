@@ -1,1 +1,0 @@
-Qwen3.6 35B strict tools can opt into typed null for parser-verified direct string/null choices with `DARKBLOOM_QWEN36_STRICT_NULLABLE_CHOICE=1`. Default off. The strict grammar kill still takes precedence.

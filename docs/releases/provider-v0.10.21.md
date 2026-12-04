@@ -5,7 +5,7 @@ The GitHub release notes of provider v0.10.21 (scripts/provider_release_notes.py
 This comment holds the docs freshness stamp; GitHub does not show it.
 -->
 
-JSON answers to requests with images or video now follow the requested format, Qwen JSON answers keep room for the answer after thinking, cap whitespace outside strings, and follow the JSON grammar when a request names a tool choice but no tools, Bonsai 2 9B JSON answers follow the requested format, tool requests that think on Inkling 2 Mini and Gemma 4 can hold their thought until their first call (opt-in), Qwen 3.6 tool calls read a parameter that admits only null as null, and several new switches are added off by default. Update with `darkbloom update`.
+JSON answers to requests with images or video now follow the requested format, Qwen JSON answers keep room for the answer after thinking, cap whitespace outside strings, and follow the JSON grammar when a request names a tool choice but no tools, Bonsai 2 9B JSON answers follow the requested format, tool requests that think on Inkling 2 Mini and Gemma 4 can hold their thought until their first call (opt-in), Qwen 3.6 tool calls read a parameter that admits only null as null, and several new switches are added off by default, among them two Qwen 3.6 tool-call opt-ins. Update with `darkbloom update`.
 
 ## Upgrade notes
 
@@ -88,8 +88,13 @@ JSON answers to requests with images or video now follow the requested format, Q
   turn (`DARKBLOOM_INKLING_LATER_SYSTEM_AS_USER`); decode can submit its graph a few layers at a time
   (`DARKBLOOM_GEMMA_LAYER_SUBMIT` for Gemma 4 on an M5 Ultra, `DARKBLOOM_CBV2_LAYER_SUBMIT=N` for every model); Qwen
   3.5 and 3.6 MTP can draft for several requests at once (`DARKBLOOM_QWEN_MTP_MAX_BATCH`); and Gemma 4 decode on M5
-  Macs can use checked fused kernels that keep the output bits (`DARKBLOOM_GEMMA4_FUSED_NORMS`). Unset, each behaves
-  as in 0.10.20. The Gemma 4 auto-call retry stays off because its A/B was inconclusive (no refusals in the test
+  Macs can use checked fused kernels that keep the output bits (`DARKBLOOM_GEMMA4_FUSED_NORMS`). Two more tool-call
+  switches are off unless set: Qwen 3.6 35B strict tool calls can take a typed null for a direct
+  string-or-null choice the parser has verified (`DARKBLOOM_QWEN36_STRICT_NULLABLE_CHOICE=1`); and with started-call
+  leniency off (`DARKBLOOM_STRICT_CALLS_AS_GENERATED=0`), a text-only streaming caller that declares a strict function
+  receives each Qwen 3.6 35B call after validation, and a refused call sends no tool name or arguments. Their
+  switch-on paths were not measured on a signed build before release. Unset, each behaves as in 0.10.20. The Gemma 4
+  auto-call retry stays off because its A/B was inconclusive (no refusals in the test
   set).
   Gemma 4's early layer submission stays off because its A/B had no verdict; the process-wide form is not measured.
 - **SDK fixes:** the SDK's Gemma 4 tool-call parser keeps declared object keys (keys with commas included) and
@@ -124,5 +129,7 @@ Set the variable before `darkbloom start`, then restart; the installed service k
 | `DARKBLOOM_CBV2_LAYER_SUBMIT=N` | off | Every model's decode submits its graph every N attention layers (`DARKBLOOM_CBV2_LAYER_SUBMIT_PREFILL=1` also with prompt work) |
 | `DARKBLOOM_QWEN_MTP_MAX_BATCH=2` (up to 8) | off | That many Qwen 3.5 / 3.6 requests draft and verify together |
 | `DARKBLOOM_GEMMA4_FUSED_NORMS=1` | off | Gemma 4 decode on M5 Macs uses checked fused kernels that keep the output bits |
+| `DARKBLOOM_QWEN36_STRICT_NULLABLE_CHOICE=1` | off | Qwen 3.6 35B strict tool calls take a typed null for a verified direct string-or-null choice |
+| `DARKBLOOM_STRICT_CALLS_AS_GENERATED=0` | on | With it off, Qwen 3.6 35B strict calls stream to text-only callers only after validation |
 
 The full technical changelog is in [CHANGELOG.md](https://github.com/Layr-Labs/d-inference/blob/v0.10.21/CHANGELOG.md).

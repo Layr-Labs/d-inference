@@ -34,7 +34,9 @@ Prepared on 2026-12-04; tagging and publication are separate steps.
   8 schema violations off, 0 on. `DARKBLOOM_TOOL_ARGUMENT_NULLS=0` turns it off; `=1` turns it on for every model.
 - Under the opt-in early answer (`DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION=1`), Nemotron Super keeps
   the old order, and an answered request not retired 60 s after its answer is logged once.
-- New and off by default: `DARKBLOOM_GEMMA_AUTO_CALL_RETRY`, `DARKBLOOM_TOOL_ARGUMENT_FORMATS`,
+- New and off by default: `DARKBLOOM_QWEN36_STRICT_NULLABLE_CHOICE`, and Qwen
+  3.6 35B strict streaming after validation with `DARKBLOOM_STRICT_CALLS_AS_GENERATED=0` (their switch-on paths not
+  measured on a signed build before release); `DARKBLOOM_GEMMA_AUTO_CALL_RETRY`, `DARKBLOOM_TOOL_ARGUMENT_FORMATS`,
   `DARKBLOOM_GEMMA_MEDIA_PREP_STREAM`, `DARKBLOOM_INKLING_LATER_SYSTEM_AS_USER`, `DARKBLOOM_GEMMA_LAYER_SUBMIT` /
   `DARKBLOOM_CBV2_LAYER_SUBMIT`, `DARKBLOOM_QWEN_MTP_MAX_BATCH` and `DARKBLOOM_GEMMA4_FUSED_NORMS`.
 - Limits: the nulls default covers only the two Qwen 3.6 35B ids (other models not measured); Gemma 4 layer submission
@@ -45,7 +47,7 @@ Prepared on 2026-12-04; tagging and publication are separate steps.
 - Required order unchanged from 0.10.20: the coordinator 0.10.21 providers connect to reads sealed terminal fields;
   never roll a coordinator back below that.
 - `libs/mlx` and `libs/mlx-swift` are unchanged from 0.10.20; `libs/mlx-swift-lm` moves from `e684401f` to `70183a70`
-  (the SDK fixes, and the opt-in layer submission and Qwen MTP cohorts). 15 changelog fragments are rendered below.
+  (the SDK fixes, and the opt-in layer submission and Qwen MTP cohorts). 17 changelog fragments are rendered below.
 - Pairs: both Macs of a pair must run the same version; a pair on 0.10.20 updates itself. `darkbloom update
   --rollback` puts back 0.10.20.
 
@@ -139,6 +141,14 @@ With `DARKBLOOM_INKLING_LATER_SYSTEM_AS_USER=1`, a system message sent after the
 ### Qwen 3.5 and 3.6 MTP can draft for several requests at once (opt-in)
 
 - A Mac decoding two or more Qwen 3.5-family requests at once decodes them without speculative drafts. `DARKBLOOM_QWEN_MTP_MAX_BATCH=2` (up to 8) lets that many requests draft and verify together, each keeping its own accepted tokens. Off by default: unset, decoding is unchanged. `DARKBLOOM_QWEN_MTP_ROW_WIDTHS=0`, `DARKBLOOM_QWEN_MTP_COHORT_DRAFTS=0` and `DARKBLOOM_QWEN_MTP_VERIFY_SORT_MIN` adjust it. The launchd job forwards all four.
+
+### Qwen 3.6 strict tool calls can take a typed null (opt-in)
+
+Qwen3.6 35B strict tools can opt into typed null for parser-verified direct string/null choices with `DARKBLOOM_QWEN36_STRICT_NULLABLE_CHOICE=1`. Default off. The strict grammar kill still takes precedence.
+
+### Qwen 3.6 strict automatic tool calls
+
+- With started-call leniency disabled, text-only streaming chat callers that declare a strict function receive each Qwen 3.6 35B call after validation. A refused call emits no tool name or arguments.
 
 ### Tool-call parsing fixes and opt-in Gemma 4 M5 decode kernels from the SDK
 

@@ -42,7 +42,8 @@ Before tagging `v0.10.21`:
 - Full CI green on the release PR's final head (every required job, SDK 27
   qualification, Release Integrity); no run is waived. The release branch is `master` (`v0.10.20`) plus the
   commits of #2863, #2864, #2868, #2869, #2872 and #2862, and dev's merges of #2895, #2894, #2896, #2897, #2898, #2893, #2772, #2774, #2900 and #2903, picked in dev's merge order
-  (each pick's patch id, or its added and removed lines, equals its source's), and this Prepare. `master` already
+  (each pick's patch id, or its added and removed lines, equals its source's), the first Prepare, dev's merge of
+  #2906 picked onto it (its tree checked against the reviewed patch), and this Prepare. `master` already
   keeps the
   plain-build `prod` default, so the branch has no default commit and no merge.
 - Hardware smokes on a bench Mac before the cut, each on a signed development build holding the same changes (the
@@ -62,6 +63,9 @@ Before tagging `v0.10.21`:
     341 paired tool-call requests, 8 schema violations off and 0 on; other models stay off by default.
   - Gemma 4 early layer submission was not decided (its bench A/B had no verdict), so it ships off; the process-wide
     `DARKBLOOM_CBV2_LAYER_SUBMIT` was not measured.
+  - The two Qwen 3.6 tool-call opt-ins of #2906 (`DARKBLOOM_QWEN36_STRICT_NULLABLE_CHOICE=1`,
+    `DARKBLOOM_STRICT_CALLS_AS_GENERATED=0`) ship off unless set; their switch-on paths were not measured on a signed
+    build before release.
   - The Gemma 4 auto-call retry ships off: its A/B was inconclusive (no refusals in the test set).
   - Gemma 4 speculative decoding was checked on signed development builds with every switch unset: decode speed
     matched the previous build at each SDK step (within 0.5 %), and on the final build drafts were proposed and

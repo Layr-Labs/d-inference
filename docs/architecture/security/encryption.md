@@ -80,6 +80,30 @@ from the sealed usage. The plaintext `usage` stays for coordinators that read
 only it, and every chunk is still an ordinary NaCl box
 (`provider-swift/Sources/ProviderCore/Crypto/ResponseFrameSealer.swift`).
 
+A streamed delta is one chunk, so an unpadded sealed chunk is as long as the
+text in it plus a constant. For a coordinator that asks
+(`inference_request.response_padding`, sent only to a provider that registered
+`response_padding`), the provider pads each chunk's plaintext before sealing it:
+the chunk, a `0x80` byte, then zeros to a multiple of 256 bytes, or to Padmé's
+step past 8 KiB. The coordinator strips the padding and refuses a malformed one
+like a chunk that does not open
+([response chunk padding](../../reference/protocol-messages.md#response-chunk-padding)).
+A token's few bytes then stay inside one bucket, so anything that sees the
+sealed traffic but not the session key no longer reads token lengths from chunk
+sizes. It still sees how many chunks there are and when they leave, a delta that
+crosses a bucket boundary, and the unpadded `inference_complete`. A blind
+request's chunks, which the client opens, are never padded. Measured in a debug test build on an
+Apple-silicon Mac with one-token OpenAI chunks (about 214 bytes of plaintext):
+the `inference_response_chunk` frame grows from about 532 to 588 bytes (+56
+bytes, about 10%, or about 4.5 KB/s at 80 tokens/s), ten different tokens give
+one frame size instead of four, and sealing a frame takes about 27 µs instead of
+10 µs, under 0.2% of an 80 tokens/s token interval. Chunks are not coalesced,
+so no delta waits.
+
+A release build serves the prefix cache only under a scope that reached it
+sealed, so the clear `cache_scope` of a frame never selects cached state
+([sealed cache scope](../../reference/protocol-messages.md#sealed-cache-scope)).
+
 The sealed usage also carries the response's terminal fields: the finish
 reason, the caller's stop string that ended it, the response hash and its
 Secure Enclave signature. A request with a stop string longer than 4096 UTF-8

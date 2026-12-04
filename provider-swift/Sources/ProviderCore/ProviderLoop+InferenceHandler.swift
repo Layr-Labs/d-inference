@@ -204,6 +204,7 @@ extension ProviderLoop {
         serviceReservationID: String? = nil,
         promptWork: PromptWork? = nil,
         gemmaPromptContract: Int? = nil,
+        responsePadding: Int? = nil,
         frameCachePolicy: RequestCachePolicy = .default,
         answerPrefill: Bool = false,
         blind: BlindFrame? = nil,
@@ -857,16 +858,28 @@ extension ProviderLoop {
             stats.incrementPromptCacheSkippedToolUnionType()
             logger.info(.promptCacheSkippedToolUnionType)
         }
-        let (remoteCache, rawToolSchemaServedCold) = GPTOSSToolSchemaCache.servingContext(
+        let (rawToolSchemaContext, rawToolSchemaServedCold) = GPTOSSToolSchemaCache.servingContext(
             unionTypeContext, for: chatRequest, declared: templateControls.declaredTools, modelType: modelType)
         if rawToolSchemaServedCold {
             stats.incrementPromptCacheSkippedToolRawSchema()
             logger.info(.promptCacheSkippedToolRawSchema)
         }
+        // A blind request's scope is sealed when the client's sealed salt
+        // narrows it; any other request's when the sealed copy set it.
+        let (remoteCache, unsealedScopeServedCold) = SealedCacheScopeRequirement.servingContext(
+            rawToolSchemaContext,
+            scopeSealed: blindFrame == nil
+                ? frameCache.takesScope(from: inbound.extensions.sealedPrefixCache)
+                : blindTerms?.cacheSalt != nil)
+        if unsealedScopeServedCold {
+            stats.incrementPromptCacheSkippedUnsealedScope()
+            logger.info(.promptCacheSkippedUnsealedScope)
+        }
         // Cache identity is coordinator-authored: the sealed copy bound to this
-        // attempt's receipt nonce, else the frame's scope. Never trust
-        // caller-controlled prompt_cache_key/user for remote cache partitioning.
-        // Without a scope, requests still serve, but with caching disabled.
+        // attempt's receipt nonce, else (in local and test builds only) the
+        // frame's scope. Never trust caller-controlled prompt_cache_key/user
+        // for remote cache partitioning. Without a scope, requests still
+        // serve, but with caching disabled.
         let cacheScope = remoteCache.scope ?? ""
         // `DARKBLOOM_PREFIX_CACHE_FOLLOW_UP_WRITES` (off by default): a
         // fleet-novel prompt that declares tools or continues a conversation
@@ -1074,8 +1087,12 @@ extension ProviderLoop {
                 return
             }
             if rejectExpiredDeadline() { return }
+            // Frames are padded only for a coordinator that asked to strip
+            // the padding, and never for a blind request, whose frames the
+            // client opens (`ResponseFramePadding`).
             let responseSealer = ResponseFrameSealer(
-                keyPair: kp, sharedKey: sharedKey, digestsFrames: blindFrame != nil)
+                keyPair: kp, sharedKey: sharedKey, digestsFrames: blindFrame != nil,
+                padsFrames: blindFrame == nil && responsePadding == ResponseFramePadding.protocolVersion)
 
             /// Encrypts and emits an SSE frame string. Returns `false` if
             /// encryption failed — callers must abort the inference task

@@ -101,6 +101,8 @@ public enum CoordinatorClientCodec {
             busy: busy,
             gemmaPromptContract: GemmaPromptContract.advertisedVersion,
             terminalFieldsSealed: SealedTerminalFields.protocolVersion,
+            responsePadding: ResponseFramePadding.protocolVersion,
+            sealedCacheScope: SealedPrefixCacheMetadata.protocolVersion,
             // A member never serves blind requests.
             blindProtocol: memberMode ? nil : config.blindRequests?.protocolVersion,
             requestSigning: memberMode ? nil : config.blindRequests.flatMap {

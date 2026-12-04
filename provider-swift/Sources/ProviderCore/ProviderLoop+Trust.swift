@@ -76,7 +76,8 @@ extension ProviderLoop {
                 endedEarly: stats.endedEarly,
                 promptCacheSkippedToolCallNull: stats.promptCacheSkippedToolCallNull,
                 promptCacheSkippedToolUnionType: stats.promptCacheSkippedToolUnionType,
-                promptCacheSkippedToolRawSchema: stats.promptCacheSkippedToolRawSchema
+                promptCacheSkippedToolRawSchema: stats.promptCacheSkippedToolRawSchema,
+                promptCacheSkippedUnsealedScope: stats.promptCacheSkippedUnsealedScope
             ),
             capacity: cap.map {
                 DaemonState.Capacity(

@@ -67,17 +67,18 @@ struct ToolArgumentNullsTests {
         return (arguments, valid)
     }
 
-    @Test func theSwitchIsOnForQwen36UnlessSetAndIsForwarded() {
+    @Test func theSwitchIsOnForTheMeasuredQwenModelsUnlessSetAndIsForwarded() {
         #expect(ToolArgumentNulls.environmentKey == "DARKBLOOM_TOOL_ARGUMENT_NULLS")
         #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(ToolArgumentNulls.environmentKey))
         #expect(ToolArgumentNulls.configured
             == ToolArgumentNulls.setting(ProcessInfo.processInfo.environment[ToolArgumentNulls.environmentKey]))
         #expect(ToolArgumentNulls.enabled == (ToolArgumentNulls.configured ?? false))
-        let qwen36: [String?] = [Self.modelID, "qwen3.6-35b-a3b-vl-mtp-mxfp8", "Qwen3.6-35B-A3B"]
-        let others: [String?] = ["qwen3.5-35b-a3b", "Qwen3.5-9B", "glm-5", "gpt-oss-120b", "gemma-4-26b-qat-4bit", nil]
-        for model in qwen36 { #expect(ToolArgumentNulls.isOn(forModel: model, configured: nil)) }
+        let measured: [String?] = [Self.modelID, "qwen3.6-35b-a3b-vl-mtp-mxfp8", "Qwen3.6-35B-A3B",
+                                   "qwen3.5-35b-a3b", "Qwen3.5-35B-A3B"]
+        let others: [String?] = ["Qwen3.5-9B", "glm-5", "gpt-oss-120b", "gemma-4-26b-qat-4bit", nil]
+        for model in measured { #expect(ToolArgumentNulls.isOn(forModel: model, configured: nil)) }
         for model in others { #expect(!ToolArgumentNulls.isOn(forModel: model, configured: nil)) }
-        for model in qwen36 + others {
+        for model in measured + others {
             #expect(ToolArgumentNulls.isOn(forModel: model, configured: true))
             #expect(!ToolArgumentNulls.isOn(forModel: model, configured: false))
         }

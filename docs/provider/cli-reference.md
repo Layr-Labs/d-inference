@@ -1139,6 +1139,18 @@ the kernel reported: platform restrictions on (with its level and raw policy),
 relaxed, off (the copy is not signed with them, or the macOS does not apply
 them), or not reported (before macOS 26.4).
 
+`<executable> --report-startup-hardening` (that argument alone) makes any of
+them print its startup record as one JSON line with sorted keys and exit 0
+before it does anything else: `applied`, `clean`, the exception masks found at
+launch (`inherited_task`, `inherited_thread`) and the identity-exposing ones
+among them (`inherited_exposing_task`, `inherited_exposing_thread`; absent when
+the handlers were not read), the masks left (`remaining_task`,
+`remaining_thread`), the Mach IPC policy (`ipc_policy`, `ipc_policy_relaxed`,
+`ipc_policy_version`, `platform_restrictions`) and `process_integrity_problems`,
+the `ProcessIntegrity` problems by raw value (`traced`, `translated`,
+`not_hardened`, `debuggable`, `no_aslr`, `externally_modified`; `[]` when there
+are none). A local ad hoc build always lists `not_hardened`.
+
 A release build serves the network only when its serving process is hardened
 (`ServingHardening`, `provider-swift/Sources/ProviderCore/Security/ServingHardening.swift`):
 platform restrictions on, no exception handler from its launcher that is not
@@ -1156,7 +1168,13 @@ would set the registers of a thread (every exception type but a corpse
 notification); launchd's own identity-protected corpse-notification handler
 does not. While serving, a release build checks the last two again before it
 opens each request and, if either changed, stops (`ServingTripwire`); a fresh
-process is checked again before it serves.
+process is checked again before it serves. A release-signed cluster worker
+applies the same handler and integrity facts before it holds a rank's keys, and
+the same two checks before each request or batch (`WorkerServingGate`). The
+enclave helper does not: each key it uses is a fresh Secure Enclave key whose
+private half never leaves the Secure Enclave, it receives no prompt, answer or
+serving key, and it runs on every Mac during `install.sh`; its startup record
+still reports the facts.
 
 ### `darkbloom verify`
 

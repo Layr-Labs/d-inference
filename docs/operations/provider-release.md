@@ -363,17 +363,27 @@ production release key keep a dev build out of production. The installer
 (`scripts/install.sh`, `DARKBLOOM_DESIGNATED_REQUIREMENT`) holds every version,
 dev and staging included, to the same requirement.
 
-It also runs every executable in the final archived app with
-`--report-startup-hardening` (`scripts/check-platform-restrictions.sh`) and
-fails unless each one's record says `"platform_restrictions":true`: the kernel
-runs it under Apple's platform restrictions (Mach IPC policy level V1 or later,
-not relaxed), not only its signature asking for them. The record also carries
-the raw `ipc_policy`, `ipc_policy_version` and `ipc_policy_relaxed`; the shipped
-entitlements give level V2 (`ipc_policy` 0x303) on macOS 26.4 and later. The
-manual signing validation and the local native qualification
+It also starts every executable in the final archived app (`darkbloom`,
+`darkbloom-enclave`, the fan helper, the cluster worker and planner) as a
+launchd job (`launchctl submit`) with `--report-startup-hardening`
+(`scripts/check-platform-restrictions.sh --signed`) and fails unless each one's
+record says `"platform_restrictions":true`: the kernel runs it under Apple's
+platform restrictions (Mach IPC policy level V1 or later, not relaxed), not only
+its signature asking for them. Each record must also show the release serving
+gate's facts: `"inherited_exposing_task":0,"inherited_exposing_thread":0`
+(present; absent means the handlers were not read) and
+`"process_integrity_problems":[]`: started as the provider's service is, the
+signed bytes have no exposing inherited handler, a valid hardened-runtime
+signature without `get-task-allow`, a slid image, and are neither traced,
+translated nor modified by another process. The job is removed as soon as its
+first line is written. The record also carries the raw `ipc_policy`,
+`ipc_policy_version` and `ipc_policy_relaxed`; the shipped entitlements give
+level V2 (`ipc_policy` 0x303) on macOS 26.4 and later. The manual signing
+validation and the local native qualification
 (`scripts/nativequalification/stage-signed-app.sh`) run the same check after
-signing. The check runs on the release runner (macOS 27): it proves the bytes,
-not every provider Mac. A Mac before macOS 26.4 does not read these entitlements,
+signing. Without `--signed` (a local unsigned build) the script runs each
+executable directly and checks the platform restrictions only. The check runs
+on the release runner (macOS 27): it proves the bytes, not every provider Mac. A Mac before macOS 26.4 does not read these entitlements,
 and the task-port exception rule is enforced only while SIP is on. On each Mac,
 a release build therefore serves the network only when its own process reads as
 hardened (`ServingHardening`: platform restrictions applied, no launcher

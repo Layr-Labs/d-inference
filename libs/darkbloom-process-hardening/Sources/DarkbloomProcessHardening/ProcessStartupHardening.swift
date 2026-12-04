@@ -6,7 +6,8 @@ import Foundation
 /// keys, prompts or answers calls `requireClean()` (or `exitUnlessClean(as:)`):
 /// `darkbloom` (serving and every other non-diagnostic command), the enclave
 /// helper and the cluster worker refuse; the planner and the root fan helper,
-/// which hold neither, only record.
+/// which hold neither, only record. A release build's serving CLI and cluster
+/// worker also require `ProcessServingGate` before they hold prompts.
 public enum ProcessStartupHardening {
     public struct Outcome: Equatable, Sendable {
         /// The handlers present at launch; nil when they could not be read.
@@ -112,21 +113,31 @@ public enum ProcessStartupHardening {
     }
 
     /// One JSON line: whether the removal ran, whether it left the process
-    /// clean, the masks found at launch and now, and the kernel's Mach IPC
+    /// clean, the masks found at launch and now, the kernel's Mach IPC
     /// policy: `ipc_policy` (the raw bits), `ipc_policy_relaxed`,
     /// `ipc_policy_version` (the enhanced level, 0 to 3, absent when the
     /// policy is not enhanced) and `platform_restrictions` (level 1 or later,
-    /// not relaxed). No `ipc_policy` key: this macOS does not report it.
+    /// not relaxed), and `process_integrity_problems`, the raw values of
+    /// `ProcessIntegrity.Reading.problems` now (empty when there are none).
+    /// No `ipc_policy` key: this macOS does not report it. No
+    /// `inherited_exposing_*` keys: the handlers at launch were not read.
     /// Keys are sorted; `abort-after-startup.c`, the worker's `run.sh` and
     /// `scripts/check-platform-restrictions.sh` match on that order.
     public static func report() -> String {
         let recorded = outcome
-        let now = recorded?.remaining ?? InheritedExceptionPorts.current()
-        let policy = recorded?.ipcPolicy ?? MachIPCPolicy.current()
+        return record(outcome: recorded, now: recorded?.remaining ?? InheritedExceptionPorts.current(),
+                      ipcPolicy: recorded?.ipcPolicy ?? MachIPCPolicy.current(), integrity: ProcessIntegrity.current())
+    }
+
+    /// `report()` from given readings: the outcome of `applyAtLaunch()` (nil
+    /// when it did not run), the handlers now, the policy and the integrity facts.
+    public static func record(outcome recorded: Outcome?, now: InheritedExceptionPorts.Handlers?, ipcPolicy policy: UInt32?,
+                              integrity: ProcessIntegrity.Reading) -> String {
         var fields: [String: Any] = [
             "applied": recorded != nil,
             "clean": recorded?.isClean ?? false,
             "platform_restrictions": MachIPCPolicy.isPlatformRestricted(policy),
+            "process_integrity_problems": integrity.problems.map(\.rawValue),
         ]
         if let policy {
             fields["ipc_policy"] = Int(policy)

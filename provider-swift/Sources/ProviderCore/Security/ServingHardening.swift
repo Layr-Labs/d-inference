@@ -9,7 +9,9 @@ import Foundation
 ///
 /// A release build serves the network only when `issues` is empty
 /// (`BootSecuritySnapshot.servingRefusals`); a local or test build reports the
-/// same issues as advisory and makes no claim of equal protection.
+/// same issues as advisory and makes no claim of equal protection. The handler
+/// and integrity facts are `ProcessServingGate`'s, which the cluster worker
+/// applies too.
 public struct ServingHardening: Sendable, Equatable {
     /// `MachIPCPolicy.current()` of this process; nil when this macOS does not report it.
     public var ipcPolicy: UInt32?
@@ -42,13 +44,8 @@ public struct ServingHardening: Sendable, Equatable {
             result.append(BootSecurityIssue(kind: .platformRestrictions, detail: platformRestrictionsSummary,
                                             fix: BootSecurityIssue.Kind.platformRestrictions.fix))
         }
-        var clauses: [String] = []
-        switch inheritedExposingHandler {
-        case false?: break
-        case true?: clauses.append("started with an exception handler that could be sent its task port or rewrite its registers")
-        case nil: clauses.append("unable to say which exception handlers it was started with")
-        }
-        clauses += integrity.problems.map(\.phrase)
+        let clauses = ProcessServingGate.refusalClauses(inheritedExposingHandler: inheritedExposingHandler,
+                                                        integrity: integrity)
         if !clauses.isEmpty {
             result.append(BootSecurityIssue(kind: .processIntegrity, detail: "this process is " + clauses.joined(separator: "; "),
                                             fix: BootSecurityIssue.Kind.processIntegrity.fix))
@@ -82,10 +79,7 @@ public enum ServingTripwire {
     public static func check(enforced: Bool = ServiceLaunchCheck.enforcedInThisBuild,
                              externalModifications: () -> Int64? = ProcessIntegrity.externalModifications,
                              traced: () -> Bool? = ProcessIntegrity.traced) -> ProcessIntegrity.Problem? {
-        guard enforced else { return nil }
-        if externalModifications() != 0 { return .externallyModified }
-        if traced() != false { return .traced }
-        return nil
+        ProcessServingGate.tripwire(enforced: enforced, externalModifications: externalModifications, traced: traced)
     }
 
     /// Ends this process: one that another process may control must not open

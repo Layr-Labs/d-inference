@@ -264,16 +264,61 @@ private final class TelemetryCapture: @unchecked Sendable {
     }
 }
 
-/// Grid rows and placement span lengths of the MP4 readiness clip.
+/// Grid rows and placement span lengths of the MP4 readiness clip, and of
+/// any movie with its geometry and timing.
 private let readinessMP4Prepared = [[5, 52, 92], Array(repeating: 52 * 92 / 4, count: 5)]
 
-/// The MP4 readiness clip through the scheduler with GLM's request
-/// normalization and processor, its in-memory asset created under `fault`.
-private func readinessMP4(under fault: VideoDataRequestFault, telemetry: TelemetryCapture)
+/// The MP4 readiness clip, whose H.264 frames the isolated decoder serves.
+private func readinessMP4() throws -> Data {
+    try openRouterVideo(
+        "input-video-url.mp4", sha256: "dc11648bd3546cd0a37ecc1077ccc426d42c409fe4822ece0354eb250804431e")
+}
+
+/// A Motion JPEG movie written here with the readiness clip's geometry and
+/// timing (1280 × 720, 121 frames at 24 fps). The isolated decoder does not
+/// take JPEG, so AVFoundation's reader decodes it, and its failed passes are
+/// the ones these tests inject. The writer keeps `moov` after `mdat`.
+private func readerDecodedMovie() async throws -> Data {
+    let (width, height) = (1_280, 720)
+    let url = FileManager.default.temporaryDirectory.appendingPathComponent("glm-reader-\(UUID().uuidString).mov")
+    defer { try? FileManager.default.removeItem(at: url) }
+    let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+    let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+        AVVideoCodecKey: AVVideoCodecType.jpeg, AVVideoWidthKey: width, AVVideoHeightKey: height,
+    ])
+    let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+        kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+        kCVPixelBufferWidthKey as String: width, kCVPixelBufferHeightKey as String: height,
+    ])
+    writer.add(input)
+    #expect(writer.startWriting())
+    writer.startSession(atSourceTime: .zero)
+    for index in 0 ..< 121 {
+        while !input.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(2)) }
+        var buffer: CVPixelBuffer?
+        CVPixelBufferPoolCreatePixelBuffer(nil, try #require(adaptor.pixelBufferPool), &buffer)
+        let pixels = try #require(buffer)
+        CVPixelBufferLockBaseAddress(pixels, [])
+        let base = try #require(CVPixelBufferGetBaseAddress(pixels))
+        let stride = CVPixelBufferGetBytesPerRow(pixels)
+        for row in 0 ..< height { memset(base + row * stride, Int32((row + 2 * index) % 256), width * 4) }
+        CVPixelBufferUnlockBaseAddress(pixels, [])
+        #expect(adaptor.append(pixels, withPresentationTime: CMTime(value: Int64(index), timescale: 24)))
+    }
+    input.markAsFinished()
+    await writer.finishWriting()
+    #expect(writer.status == .completed)
+    let data = try Data(contentsOf: url)
+    let order = QuickTimeBoxes.children(of: data[...]).map(\.type)
+    #expect((order.firstIndex(of: "mdat") ?? .max) < (order.firstIndex(of: "moov") ?? -1), "\(order)")
+    return data
+}
+
+/// `movie` through the scheduler with GLM's request normalization and
+/// processor, its in-memory asset created under `fault`.
+private func scheduledVideo(_ movie: Data, under fault: VideoDataRequestFault, telemetry: TelemetryCapture)
     async throws -> (submitted: Int, prepared: [[Int]], failure: InferenceFailure?)
 {
-    let mp4 = try openRouterVideo(
-        "input-video-url.mp4", sha256: "dc11648bd3546cd0a37ecc1077ccc426d42c409fe4822ece0354eb250804431e")
     let engine = GLMScriptedEngine()
     let bridge = EngineV2Bridge(
         engine: engine, modelId: "test/glm-stub", tokenizer: TokenizerHandle(GLMStubTokenizer()),
@@ -294,7 +339,7 @@ private func readinessMP4(under fault: VideoDataRequestFault, telemetry: Telemet
             return preparedSubmission()
         }, emitTelemetry: { telemetry.record($0) })
     let request = imageRequest([
-        .text("What's in this video?"), .videoURL("data:video/mp4;base64," + mp4.base64EncodedString()),
+        .text("What's in this video?"), .videoURL("data:video/quicktime;base64," + movie.base64EncodedString()),
     ])
     let failure = await VideoDataRequestFault.$current.withValue(fault) { () async -> InferenceFailure? in
         do {
@@ -308,13 +353,11 @@ private func readinessMP4(under fault: VideoDataRequestFault, telemetry: Telemet
     return (engine.submitted.count, prepared.values, failure)
 }
 
-/// The clip keeps `moov` after `mdat`, so its middle byte is sample data that
-/// only a full reader pass requests. AVFoundation requests a failed range again,
-/// so a reader pass fails only while the fault stays armed.
-private func midMP4Fault(error: any Error & Sendable) throws -> VideoDataRequestFault {
-    let mp4 = try openRouterVideo(
-        "input-video-url.mp4", sha256: "dc11648bd3546cd0a37ecc1077ccc426d42c409fe4822ece0354eb250804431e")
-    return VideoDataRequestFault(offset: mp4.count / 2, error: error)
+/// The movie keeps `moov` after `mdat`, so its middle byte is sample data
+/// that only a full reader pass requests. AVFoundation requests a failed range
+/// again, so a reader pass fails only while the fault stays armed.
+private func midMovieFault(_ movie: Data, error: any Error & Sendable) -> VideoDataRequestFault {
+    VideoDataRequestFault(offset: movie.count / 2, error: error)
 }
 
 @Suite("GLM5Next media routing")
@@ -593,16 +636,21 @@ struct GLM5NextMediaRoutingTests {
         }
     }
 
-    /// Data requests fail partway through the MP4 until the first reader pass
-    /// fails: a second pass decodes the same frames, and the provider reports
-    /// the first pass with the reader's codes.
-    @Test func aReaderPassThatFailsPartwayThroughTheMP4IsDecodedAgain() async throws {
-        let fault = try midMP4Fault(error: MemoryBackedVideoAssetError.invalidRange)
+    /// Data requests fail partway through a movie AVFoundation decodes until
+    /// the first reader pass fails: a second pass decodes the same frames, and
+    /// the provider reports the first pass with the reader's codes.
+    @Test func aReaderPassThatFailsPartwayThroughTheMovieIsDecodedAgain() async throws {
+        let movie = try await readerDecodedMovie()
+        let clean = try await scheduledVideo(
+            movie, under: VideoDataRequestFault(offset: 0, error: CancellationError(), armed: false),
+            telemetry: TelemetryCapture())
+        #expect(clean.failure == nil && clean.prepared == readinessMP4Prepared, "\(clean)")
+        let fault = midMovieFault(movie, error: MemoryBackedVideoAssetError.invalidRange)
         let telemetry = TelemetryCapture(disarming: fault)
-        let run = try await readinessMP4(under: fault, telemetry: telemetry)
+        let run = try await scheduledVideo(movie, under: fault, telemetry: telemetry)
         #expect(run.failure == nil, "\(String(describing: run.failure))")
         #expect(run.submitted == 1)
-        #expect(run.prepared == readinessMP4Prepared)
+        #expect(run.prepared == clean.prepared)
         #expect(fault.injected >= 1)
         let failures = telemetry.readerFailures
         #expect(failures.map { $0.retrying } == [true])
@@ -613,9 +661,10 @@ struct GLM5NextMediaRoutingTests {
     /// A resource that ends partway (the loader refuses every range past it) is
     /// the media's fault on both passes: the deterministic `invalid_media` 400.
     @Test func aVideoTruncatedForBothPassesStaysInvalidMedia() async throws {
-        let fault = try midMP4Fault(error: MemoryBackedVideoAssetError.invalidRange)
+        let movie = try await readerDecodedMovie()
+        let fault = midMovieFault(movie, error: MemoryBackedVideoAssetError.invalidRange)
         let telemetry = TelemetryCapture()
-        let run = try await readinessMP4(under: fault, telemetry: telemetry)
+        let run = try await scheduledVideo(movie, under: fault, telemetry: telemetry)
         #expect(run.submitted == 0)
         #expect(run.failure?.code == .invalidMedia && run.failure?.statusCode == 400,
                 "\(String(describing: run.failure))")
@@ -629,9 +678,10 @@ struct GLM5NextMediaRoutingTests {
     @Test func aTransientDecoderFaultOnBothPassesIsARetryableRefusal() async throws {
         let decoderUnavailable = NSError(
             domain: AVFoundationErrorDomain, code: AVError.Code.decoderTemporarilyUnavailable.rawValue)
-        let fault = try midMP4Fault(error: decoderUnavailable)
+        let movie = try await readerDecodedMovie()
+        let fault = midMovieFault(movie, error: decoderUnavailable)
         let telemetry = TelemetryCapture()
-        let run = try await readinessMP4(under: fault, telemetry: telemetry)
+        let run = try await scheduledVideo(movie, under: fault, telemetry: telemetry)
         #expect(run.submitted == 0)
         #expect(run.failure?.code == .capacity && run.failure?.statusCode == 503
                     && run.failure?.errorReason == .mediaMemoryUnavailable,
@@ -640,6 +690,24 @@ struct GLM5NextMediaRoutingTests {
         #expect(telemetry.refusalErrors.count == 1
                 && telemetry.refusalErrors.allSatisfy { $0.contains("AVFoundationErrorDomain -11839") },
                 "\(telemetry.refusalErrors)")
+    }
+
+    /// A read of the isolated decoder's proxy movie that fails partway through
+    /// a frame, which AVFoundation would hand the model half filled, refuses
+    /// the request as the media's fault before anything reaches the engine.
+    @Test func aFailedReadOfTheProxyMovieIsInvalidMedia() async throws {
+        let mp4 = try readinessMP4()
+        let proxy = try #require(try await IsolatedVideoProxy.make(mp4))
+        let frames = proxy.byteCount - proxy.frameBytes * proxy.frameCount
+        let fault = VideoDataRequestFault(
+            offset: frames + proxy.frameBytes * (proxy.frameCount / 2) + proxy.frameBytes / 2,
+            error: MemoryBackedVideoAssetError.invalidRange)
+        let telemetry = TelemetryCapture()
+        let run = try await scheduledVideo(mp4, under: fault, telemetry: telemetry)
+        #expect(fault.injected >= 1)
+        #expect(run.submitted == 0)
+        #expect(run.failure?.code == .invalidMedia && run.failure?.statusCode == 400,
+                "\(String(describing: run.failure))")
     }
 
     @Test func processorRefusalsAreDeterministicClientFaults() {

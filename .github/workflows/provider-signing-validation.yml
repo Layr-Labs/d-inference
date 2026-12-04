@@ -95,10 +95,12 @@ jobs:
           swift build -c release --scratch-path "$RUNNER_TEMP/provider-build" --product "$PRODUCT_CLI_NAME" "${stack[@]}"
           swift build -c release --scratch-path "$RUNNER_TEMP/provider-build" --product "$PRODUCT_ENCLAVE_NAME" "${stack[@]}"
           swift build -c release --scratch-path "$RUNNER_TEMP/provider-build" --product darkbloom-fan-helper "${stack[@]}"
+          swift build -c release --scratch-path "$RUNNER_TEMP/provider-build" --product darkbloom-media-decoder "${stack[@]}"
           bin_dir=$(swift build -c release --scratch-path "$RUNNER_TEMP/provider-build" --show-bin-path)
           cd "$GITHUB_WORKSPACE"
           bash tooling/scripts/check-fixed-stack.sh \
-            "$bin_dir/$PRODUCT_CLI_NAME" "$bin_dir/$PRODUCT_ENCLAVE_NAME" "$bin_dir/darkbloom-fan-helper"
+            "$bin_dir/$PRODUCT_CLI_NAME" "$bin_dir/$PRODUCT_ENCLAVE_NAME" "$bin_dir/darkbloom-fan-helper" \
+            "$bin_dir/darkbloom-media-decoder"
           METALLIB_CACHE_DIR="$RUNNER_TEMP/metallib-cache" candidate/scripts/fetch-metallib.sh "$RUNNER_TEMP/metallib"
           DARKBLOOM_CLUSTER_WORKER_BUILD_JOBS="$(sysctl -n hw.logicalcpu)" \
             candidate/scripts/build-cluster-helpers.sh "$RUNNER_TEMP/metallib/mlx.metallib" "$RUNNER_TEMP/cluster-helpers"
@@ -203,6 +205,7 @@ jobs:
             --sign "$DEVELOPER_ID" "$app/Contents/MacOS/mlx.metallib"
           bash tooling/scripts/sign-cluster-helpers.sh "$app" "$keychain" "$DEVELOPER_ID" "$APPLE_TEAM_ID" \
             tooling/provider-swift/entitlements-cluster-worker.plist
+          bash tooling/scripts/sign-media-decoder.sh "$app" "$keychain" "$DEVELOPER_ID" "$APPLE_TEAM_ID"
           codesign --force --options runtime --timestamp --keychain "$keychain" \
             --entitlements tooling/provider-swift/entitlements-enclave.plist \
             --sign "$DEVELOPER_ID" "$app/Contents/MacOS/$ENCLAVE_NAME"
@@ -216,8 +219,8 @@ jobs:
           codesign -d --entitlements - --xml "$app/Contents/MacOS/$CLI_NAME" > "$RUNNER_TEMP/cli-entitlements.plist"
           python3 tooling/scripts/provider-signing-validation.py cli-entitlements --plist "$RUNNER_TEMP/cli-entitlements.plist"
           # Every executable in the app (the CLI, the enclave and fan helpers,
-          # the cluster worker and plan) must be signed by the Developer ID with
-          # get-task-allow absent, as in the release workflow.
+          # the cluster worker and plan, the media decoder) must be signed by
+          # the Developer ID with get-task-allow absent, as in the release workflow.
           python3 tooling/scripts/provider-signing-validation.py bundle-entitlements --app "$app"
           python3 tooling/scripts/prepare-app-attest-entitlements.py \
             --base tooling/provider-swift/entitlements.plist --profile "$RUNNER_TEMP/profile.plist" \
@@ -247,6 +250,7 @@ jobs:
           codesign --verify --deep --strict --verbose=2 "$app"
           python3 tooling/scripts/provider-signing-validation.py cluster-helpers --app "$app"
           bash tooling/scripts/sign-cluster-helpers.sh --verify "$app" "$APPLE_TEAM_ID"
+          bash tooling/scripts/sign-media-decoder.sh --verify "$app" "$APPLE_TEAM_ID"
           python3 tooling/scripts/provider-signing-validation.py receipt \
             --output "$RUNNER_TEMP/signing-stage" --notary "$RUNNER_TEMP/notary-result.json"
           tar czf "$RUNNER_TEMP/signed-validation.tar.gz" -C "$RUNNER_TEMP/signing-stage" .

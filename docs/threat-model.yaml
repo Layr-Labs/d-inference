@@ -2588,6 +2588,8 @@ threats:
       - libs/darkbloom-cluster/Sources/DarkbloomClusterRuntime/Models/Qwen/Media/QwenMediaDecoding.swift
       - libs/darkbloom-cluster/Sources/DarkbloomClusterRuntime/Models/GLM5Next/TensorParallel/GLM5NextTensorParallelMedia.swift
       - provider-swift/Sources/ProviderCore/Inference/Vision/NemotronSuperVideoDecode.swift
+      - provider-swift/Sources/ProviderCore/Inference/Vision/IsolatedMedia/IsolatedStillDecode.swift
+      - provider-swift/Sources/ProviderCore/Inference/Vision/IsolatedMedia/IsolatedVideoProxy.swift
       - libs/mlx-swift/Source/Cmlx/mlx/mlx/backend/metal/device.cpp
     mitigations:
       - description: >
@@ -2598,17 +2600,37 @@ threats:
           and BMP, and the GLM pair still-image path only PNG.
         status: implemented
       - description: >
+          HEIC/HEIF and AVIF stills, and H.264, HEVC and AV1 video, decode in the
+          isolated media decoder (T-072): a sandboxed helper process of the
+          provider's own, with bundled software decoders, that reaches no service.
+          `MediaIngest.decodeImageData` sends HEIC/HEIF and AVIF there.
+          `MediaIngest.decodeVideo` re-presents an H.264, HEVC or AV1 movie as an
+          uncompressed BGRA proxy movie whose frames the helper decodes as
+          AVFoundation reads them; AVFoundation reads uncompressed frames, and
+          sound tracks copied as they are, without the decoder service. That path
+          serves every SDK video reader (`MediaProcessing`, Qwen4Exp, GLM5Next,
+          EmbeddingGemma2, DiffusionGemma and MiMo V2.6 video) and Nemotron Super
+          video. `IsolatedMediaDecodeTests` pins it: a fresh fixture process decodes
+          HEIC, AVIF and H.264/HEVC/AV1 movies this way and launchd started no
+          decoder service for it. Tried first and refused: no Apple decode path
+          (`AVAssetReader`, `VTDecompressionSession` with software decoding
+          requested, ImageIO, Core Image) keeps these formats out of the service on
+          macOS 27 (26A428).
+        status: implemented
+      - description: >
           Accepted residual, a maintainer decision on 2026-12-03, re-confirmed on
           2026-12-04 knowing it depends on the bootstrap-port residual (T-064), for
-          which no Developer ID control exists today: release builds keep decoding
-          video (H.264, HEVC), HEIC and AVIF in VideoToolbox's decoder service,
-          because refusing them would break common requests. HEIC is the default
-          iPhone photo format. A substituted service could read those frames. A
-          ready refusal path exists for images: every generic decode site asks
-          `InProcessImageTypes.refusal(for:)` first, and setting
+          which no Developer ID control exists today, and narrowed on 2026-12-04 by
+          the isolated media decoder: release builds still decode in VideoToolbox's
+          decoder service MiMo V2.6 images (its native plan keeps the encoded
+          bytes, which the SDK decodes with ImageIO), the media a cluster member
+          decodes (`QwenMediaDecoding`, `GLM5NextTensorParallelMedia`), and video
+          in codecs the helper lacks (ProRes, MPEG-4 Part 2, Motion JPEG and
+          others an MP4 or QuickTime file may carry). A substituted service could
+          read those frames. A ready refusal path exists for images: every generic
+          decode site asks `InProcessImageTypes.refusal(for:)` first, and setting
           `refusesOtherTypesInReleaseBuilds` makes release builds refuse other image
-          types. Video would need its own refusal; macOS has no public in-process
-          video decoder.
+          types. Video in other codecs would need its own refusal.
         status: accepted
       - description: >
           Open: Metal compilation. MLX builds libraries from source at runtime
@@ -2639,7 +2661,96 @@ threats:
     severity: medium
     detection_hint: >
       Any new ImageIO, Core Image or AVFoundation decode of request bytes must ask
-      `InProcessImageTypes.refusal(for:)` first or carry a documented residual.
+      `InProcessImageTypes.refusal(for:)` first, decode through the isolated media
+      decoder (T-072), or carry a documented residual.
       Adding a type to `InProcessImageTypes.identifiers` needs the fixture's
       observation that it starts no service. New `metalKernel`, `compile` or
       `newLibraryWithSource:` paths widen the Metal residual.
+  - id: T-072
+    trust_boundary: TB-003
+    stride: Elevation_of_Privilege
+    title: Crafted media compromises a bundled decoder in the isolated media decoder
+    description: >
+      The isolated media decoder (`darkbloom-media-decoder`,
+      `libs/darkbloom-media-decoder`) parses request media with C decoders built
+      from source: libheif and libde265 (HEIC/HEIF, HEVC), libavif and dav1d (AVIF,
+      AV1) and openh264 (H.264). A memory-safety bug in one of them, reached by
+      crafted media, could run code in the process that decodes it. Before these
+      decoders, the same frames went to VideoToolbox's decoder service (T-063),
+      outside the provider. The helper keeps them outside the provider and reaches
+      no service.
+    adversaries: [ADV-001]
+    affected_assets: [A-001]
+    affected_files:
+      - libs/darkbloom-media-decoder/Sources/DarkbloomMediaCodecs/images.c
+      - libs/darkbloom-media-decoder/Sources/DarkbloomMediaCodecs/video.c
+      - libs/darkbloom-media-decoder/Sources/DarkbloomMediaDecoderService/MediaDecoderProcess.swift
+      - libs/darkbloom-media-decoder/Sources/CMediaDecoderSandbox/CMediaDecoderSandbox.c
+      - libs/darkbloom-media-decoder/Sources/DarkbloomMediaDecoderProtocol/MediaDecoderMessages.swift
+      - provider-swift/Sources/ProviderCore/Inference/Vision/IsolatedMedia/MediaDecoderHelper.swift
+      - provider-swift/Sources/ProviderCore/Inference/Vision/IsolatedMedia/IsolatedVideoProxy.swift
+      - provider-swift/Sources/ProviderCore/Inference/Vision/InMemoryVideoAsset.swift
+      - scripts/sign-media-decoder.sh
+    mitigations:
+      - description: >
+          Confinement: after its startup hardening and library setup the helper
+          enters the pure-computation sandbox (`kSBXProfilePureComputation`). It
+          then asks the sandbox about its own policy and refuses to serve (exit 70)
+          unless file reads and writes, outbound network, fork and exec, and the
+          decoder service's lookup are all denied. `IsolatedMediaDecodeTests` pins
+          those answers for the built helper.
+        status: implemented
+      - description: >
+          Spawn: the provider spawns one helper per image and per video, suspended,
+          with an empty environment, `/dev/null` on descriptors 0 to 2 and one end
+          of a socket pair on descriptor 3, nothing else
+          (`POSIX_SPAWN_CLOEXEC_DEFAULT`). A provider signed with this project's
+          certificate checks the file against its own leaf certificate and the
+          identifier `io.darkbloom.darkbloom-media-decoder` before the first spawn,
+          and each suspended child against that image before it runs
+          (`DistributedInstalledHelperSignature.metadataVerifier`). The release
+          signs the helper with a parent launch constraint
+          (`scripts/sign-media-decoder.sh`): the kernel starts it only from the
+          provider's own Developer ID executable.
+        status: implemented
+      - description: >
+          Bounds: the provider kills a helper whose physical footprint passes its
+          budget (stills 384 MiB plus 24 bytes a pixel; video 512 MiB, twice the
+          coded samples and 160 bytes a pixel) or whose reply is late (120 s a
+          still or frame), and treats any malformed or oversized reply as a failed
+          decode. Messages are length-prefixed and decoded strictly on both sides;
+          decoded frames must be the track's coded size. A helper serves one
+          request's media and exits with it, so a compromised helper holds no
+          other request's data.
+        status: implemented
+      - description: >
+          Failed reads: AVFoundation fills an uncompressed frame it could not read
+          with blank or partial bytes and reports success. Once a read of the proxy
+          movie has failed (a helper that stopped, was killed or refused a frame),
+          every later use of that movie fails as a reader failure, through the
+          SDK's `MemoryBackedVideoAsset` and the provider's `InMemoryVideoAsset`,
+          so no half-filled frame reaches a model. `IsolatedMediaDecodeTests` and
+          `GLM5NextMediaRoutingTests` pin it.
+        status: implemented
+      - description: >
+          Accepted: a helper compromised through its own media can return wrong
+          pixels for that request, and can read that media, which it was given.
+          Helper memory, like the decoder service's before, is outside the
+          provider's capacity quotations; the footprint budget bounds it.
+        status: accepted
+      - description: >
+          Open, for a maintainer decision: the bundled decoders' licenses and
+          patents. libde265 and libheif are LGPL-3.0-or-later and are linked
+          statically into a signed, launch-constrained helper; HEVC and H.264 are
+          covered by patent pools; openh264 built from source carries no Cisco
+          patent license; AV1 is royalty-free under the AOMedia license, while a
+          third-party pool asserts AV1 patents. The PR that added the helper lists
+          the questions.
+        status: open
+    open_findings: []
+    severity: medium
+    detection_hint: >
+      A new decoder or codec in the helper widens this threat. A change that gives
+      the helper a descriptor, environment variable, entitlement or sandbox
+      exception, or that decodes request media in the provider with a bundled
+      decoder instead of the helper, removes a mitigation above.

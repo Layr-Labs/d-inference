@@ -98,9 +98,9 @@ extension DistributedQwenMediaIngress {
                     imagePixels += size.pixels
                     images.append(.init(kind: kind, bytes: bytes, decodedPixels: size.pixels, maximumPatches: patches))
                 } else {
-                    // decodeVideo reads track metadata and creates a bounded
+                    // admitVideo reads track metadata and creates a bounded
                     // in-memory asset; it does not decode or sample frames.
-                    let metadata = try await MediaIngest.decodeVideo(uri,
+                    let metadata = try await MediaIngest.admitVideo(uri,
                         maxFramePixels: min(ClusterQwenMedia.maximumItemPixels, MediaIngest.maxImagePixels))
                     guard metadata.framePixels > 0,
                         metadata.framePixels <= min(ClusterQwenMedia.maximumKindPixels,

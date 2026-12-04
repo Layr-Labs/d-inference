@@ -2,31 +2,43 @@
 
 @preconcurrency import AVFoundation
 import Foundation
+import MLXLMCommon
 
-/// An `AVURLAsset` whose bytes are served from memory, for the Super video
-/// reader. The SDK's `MemoryBackedVideoAsset` validates the same bytes in
-/// `MediaIngest.decodeVideo` but keeps its asset package-private, so the
-/// reader owns this copy. It keeps the asset, loader, bytes and delegate
-/// queue alive together (the resource loader holds its delegate weakly); the
-/// custom URL is never backed by a file or network resource.
-final class NemotronSuperVideoAsset: @unchecked Sendable {
+/// An `AVURLAsset` whose bytes are served from memory, for the provider's own
+/// readers: the Super video reader and the demuxer of the isolated video
+/// decoder (`IsolatedVideoDemux`). The SDK's `MemoryBackedVideoAsset`
+/// validates the same bytes in `MediaIngest.decodeVideo` but keeps its asset
+/// package-private, so the provider owns this copy. It keeps the asset,
+/// loader, bytes and delegate queue alive together (the resource loader holds
+/// its delegate weakly); the custom URL is never backed by a file or network
+/// resource.
+final class InMemoryVideoAsset: @unchecked Sendable {
     private let asset: AVURLAsset
-    private let loader: NemotronSuperVideoResourceLoader
+    private let loader: InMemoryVideoResourceLoader
     private let queue: DispatchQueue
 
-    var byteCount: Int { loader.data.count }
+    var byteCount: Int { loader.bytes.count }
     /// The QuickTime or MP4 type hint, by `contentType(of:)`.
     let contentType: AVFileType
 
     /// `data` must already have passed `MemoryBackedVideoAsset`'s container
     /// check; the same rule (`contentType(of:)`) chooses its type hint.
-    init(videoData data: Data) throws {
-        let contentType = try Self.contentType(of: data)
+    convenience init(videoData data: Data) throws {
+        try self.init(bytes: .data(data), contentType: try Self.contentType(of: data))
+    }
+
+    /// The proxy movie of the isolated video decoder, whose frames the helper
+    /// decodes as AVFoundation reads them.
+    convenience init(proxy: IsolatedVideoProxy) throws {
+        try self.init(bytes: .proxy(proxy), contentType: proxy.contentType)
+    }
+
+    private init(bytes: InMemoryVideoBytes, contentType: AVFileType) throws {
         let token = UUID().uuidString.lowercased()
         guard let url = URL(string: "darkbloom-super-video://\(token)/asset.\(contentType == .mov ? "mov" : "mp4")")
         else { throw NemotronSuperVideoDecode.Failure.invalidVideo }
         self.contentType = contentType
-        loader = NemotronSuperVideoResourceLoader(data: data, url: url, contentType: contentType.rawValue)
+        loader = InMemoryVideoResourceLoader(bytes: bytes, url: url, contentType: contentType.rawValue)
         queue = DispatchQueue(label: "ai.darkbloom.super-video.\(token)", qos: .userInitiated)
         asset = AVURLAsset(url: url, options: [
             AVURLAssetPreferPreciseDurationAndTimingKey: true,
@@ -35,14 +47,27 @@ final class NemotronSuperVideoAsset: @unchecked Sendable {
         asset.resourceLoader.setDelegate(loader, queue: queue)
     }
 
-    /// Runs `operation` while this owner, and so the loader and bytes, stay alive.
-    func withAsset<Result>(_ operation: (AVURLAsset) async throws -> Result) async rethrows -> Result {
+    /// Runs `operation` while this owner, and so the loader and bytes, stay
+    /// alive. Once a proxy read has failed, it throws even if `operation` returned.
+    func withAsset<Result>(_ operation: (AVURLAsset) async throws -> Result) async throws -> Result {
         defer { withExtendedLifetime(self) {} }
-        return try await operation(asset)
+        try throwIfProxyReadFailed()
+        let result = try await operation(asset)
+        try throwIfProxyReadFailed()
+        return result
     }
 
     /// The asset for a reader that retains this owner for its whole lifetime.
+    /// That reader calls `throwIfProxyReadFailed()` before it uses a frame.
     var retainedAsset: AVURLAsset { asset }
+
+    /// AVFoundation fills an uncompressed frame it could not read with blank
+    /// or partial bytes and reports success, so a proxy movie that failed a
+    /// read fails every later use, as the reader failure of that read.
+    func throwIfProxyReadFailed() throws {
+        guard let failure = loader.failedProxyRead else { return }
+        throw VideoReaderFailure(status: AVAssetReader.Status.failed.rawValue, error: failure)
+    }
 
     /// The container rule of the SDK's `MemoryBackedVideoAsset`, which keeps
     /// it package-private: the top-level atoms must tile the data; an `ftyp`
@@ -95,14 +120,44 @@ final class NemotronSuperVideoAsset: @unchecked Sendable {
     }
 }
 
-private final class NemotronSuperVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate,
+/// Bytes held in memory, or produced by the proxy movie on demand.
+private enum InMemoryVideoBytes: @unchecked Sendable {
+    case data(Data)
+    case proxy(IsolatedVideoProxy)
+
+    var count: Int {
+        switch self {
+        case .data(let data): data.count
+        case .proxy(let proxy): proxy.byteCount
+        }
+    }
+
+    func bytes(in range: Range<Int>) throws -> Data {
+        switch self {
+        case .data(let data):
+            data[data.index(data.startIndex, offsetBy: range.lowerBound) ..< data.index(
+                data.startIndex, offsetBy: range.upperBound)]
+        case .proxy(let proxy): try proxy.bytes(in: range)
+        }
+    }
+}
+
+private final class InMemoryVideoResourceLoader: NSObject, AVAssetResourceLoaderDelegate,
     @unchecked Sendable {
-    let data: Data
+    let bytes: InMemoryVideoBytes
     private let url: URL
     private let contentType: String
+    private let lock = NSLock()
+    private var firstFailedProxyRead: (any Error)?
 
-    init(data: Data, url: URL, contentType: String) {
-        self.data = data
+    var failedProxyRead: (any Error)? { lock.withLock { firstFailedProxyRead } }
+
+    /// Produced frames are served in pieces of this size, so one long read
+    /// never materializes at once and stops when AVFoundation cancels it.
+    private static let proxyPieceBytes = 8 << 20
+
+    init(bytes: InMemoryVideoBytes, url: URL, contentType: String) {
+        self.bytes = bytes
         self.url = url
         self.contentType = contentType
         super.init()
@@ -116,8 +171,9 @@ private final class NemotronSuperVideoResourceLoader: NSObject, AVAssetResourceL
         }
         if let information = loadingRequest.contentInformationRequest {
             information.contentType = contentType
-            information.contentLength = Int64(data.count)
+            information.contentLength = Int64(bytes.count)
             information.isByteRangeAccessSupported = true
+            if case .proxy = bytes { information.isEntireLengthAvailableOnDemand = true }
         }
         guard let request = loadingRequest.dataRequest else {
             loadingRequest.finishLoading()
@@ -125,7 +181,7 @@ private final class NemotronSuperVideoResourceLoader: NSObject, AVAssetResourceL
         }
         // A request past the end is clamped to it; a negative, overflowing or
         // wholly out-of-resource range fails the load.
-        let length = Int64(data.count)
+        let length = Int64(bytes.count)
         let start = max(request.requestedOffset, request.currentOffset)
         let (requestedEnd, overflow) = request.requestedOffset.addingReportingOverflow(Int64(request.requestedLength))
         let end = request.requestsAllDataToEndOfResource ? length : min(requestedEnd, length)
@@ -135,10 +191,19 @@ private final class NemotronSuperVideoResourceLoader: NSObject, AVAssetResourceL
             loadingRequest.finishLoading(with: NemotronSuperVideoDecode.Failure.invalidVideo)
             return true
         }
-        if start < end {
-            let lower = data.index(data.startIndex, offsetBy: Int(start))
-            let upper = data.index(data.startIndex, offsetBy: Int(end))
-            request.respond(with: data[lower ..< upper])
+        do {
+            var position = Int(start)
+            while position < Int(end), !loadingRequest.isCancelled {
+                let next = min(Int(end), position + Self.proxyPieceBytes)
+                request.respond(with: try bytes.bytes(in: position ..< next))
+                position = next
+            }
+        } catch {
+            if case .proxy = bytes {
+                lock.withLock { if firstFailedProxyRead == nil { firstFailedProxyRead = error } }
+            }
+            loadingRequest.finishLoading(with: NemotronSuperVideoDecode.Failure.invalidVideo)
+            return true
         }
         loadingRequest.finishLoading()
         return true

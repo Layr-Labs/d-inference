@@ -23,6 +23,8 @@ name: Provider Release Lane (reusable)
 #   - Darkbloom.app/Contents/Helpers/darkbloom-cluster-worker, darkbloom-cluster-plan
 #     (+ mlx.metallib, pagedattention.metal): the cluster rank and placement tool
 #     a cluster member launches; required, refused when missing
+#   - Darkbloom.app/Contents/Helpers/darkbloom-media-decoder: the sandboxed
+#     decoder the provider spawns for HEIC, AVIF and video; required
 #   - Darkbloom.app/Contents/Resources/*.bundle (SwiftPM resources)
 #   - bin/darkbloom, bin/darkbloom-enclave, bin/mlx.metallib: regular-file
 #     copies of the app's CLI, Secure Enclave helper and Metal kernels. Release
@@ -664,6 +666,10 @@ jobs:
           # missing (the unsigned artifact was already refused without them).
           ./scripts/sign-cluster-helpers.sh "$APP" "$KEYCHAIN_PATH" "$DEVELOPER_ID" "$APPLE_TEAM_ID" \
             provider-swift/entitlements-cluster-worker.plist
+          # The isolated media decoder (T-072): its own identifier, no
+          # entitlements, and a launch constraint that lets only the provider
+          # start it. Required: the script fails when it is missing.
+          ./scripts/sign-media-decoder.sh "$APP" "$KEYCHAIN_PATH" "$DEVELOPER_ID" "$APPLE_TEAM_ID"
           # darkbloom-enclave only uses ephemeral SE keys (no keychain).
           # It gets its own entitlements without keychain-access-groups and
           # application-identifier so AMFI doesn't require a provisioning
@@ -757,8 +763,8 @@ jobs:
           fi
           echo "APNs code-identity entitlements verified: aps-environment=production, get-task-allow absent"
           # Every executable in the app (the CLI, the enclave and fan helpers,
-          # the cluster worker and plan) must be signed by the Developer ID with
-          # get-task-allow absent.
+          # the cluster worker and plan, the media decoder) must be signed by
+          # the Developer ID with get-task-allow absent.
           python3 scripts/provider-signing-validation.py bundle-entitlements --app "$APP"
           if [ "${{ steps.profile.outputs.profile_available }}" = "true" ]; then
             if [ ! -f "$APP/Contents/embedded.provisionprofile" ]; then
@@ -866,7 +872,8 @@ jobs:
           grep -qx \
             "./$APP_NAME/Contents/Helpers/darkbloom-fan-helper" \
             /tmp/darkbloom-bundle-files.txt
-          for helper in darkbloom-cluster-worker darkbloom-cluster-plan mlx.metallib pagedattention.metal; do
+          for helper in darkbloom-cluster-worker darkbloom-cluster-plan mlx.metallib pagedattention.metal \
+              darkbloom-media-decoder; do
             grep -qx "./$APP_NAME/Contents/Helpers/$helper" /tmp/darkbloom-bundle-files.txt
           done
           grep -qx \
@@ -944,6 +951,9 @@ jobs:
           # signed under their own Developer ID identifiers.
           python3 scripts/provider-signing-validation.py cluster-helpers --app "$SMOKE_ROOT/$APP_NAME"
           ./scripts/sign-cluster-helpers.sh --verify "$SMOKE_ROOT/$APP_NAME" "$APPLE_TEAM_ID"
+          # The media decoder in the FINAL archived bytes: its identifier, no
+          # entitlements and only the provider as its permitted parent.
+          ./scripts/sign-media-decoder.sh --verify "$SMOKE_ROOT/$APP_NAME" "$APPLE_TEAM_ID"
           # The provider self-updater accepts only this designated requirement
           # (DarkbloomCodeSignature.designatedRequirement, policy
           # .darkbloomProduction), for every environment.

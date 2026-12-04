@@ -1,0 +1,84 @@
+// Copyright © 2026 Eigen Labs.
+@preconcurrency import AVFoundation
+import CoreImage
+import Foundation
+@testable import ProviderCore
+
+// Test-only (`IsolatedMediaDecodeTests`): decodes each HEIC/HEIF, AVIF or
+// movie file it is given the way serving does (images through
+// `MediaIngest.decodeImageData`, movies through the isolated helper's proxy
+// movie, read with AVAssetReader and AVAssetImageGenerator), then prints the
+// XPC services launchd started for this process (`launchctl print pid/<own
+// pid>`), one per line after `services:`. It reads only its own pid domain.
+// Exit 2 when a file does not decode or launchd's answer is unreadable.
+
+func fail(_ message: String) -> Never {
+    FileHandle.standardError.write(Data((message + "\n").utf8))
+    exit(2)
+}
+
+func decodeImage(_ data: Data, path: String) {
+    guard let decoded = try? MediaIngest.decodeImageData(data), case .ciImage(let image) = decoded.source else {
+        fail("\(path) does not decode")
+    }
+    var pixel = [UInt8](repeating: 0, count: 4)
+    CIContext(options: [.useSoftwareRenderer: true]).render(
+        image, toBitmap: &pixel, rowBytes: 4, bounds: CGRect(x: 0, y: 0, width: 1, height: 1), format: .RGBA8,
+        colorSpace: CGColorSpace(name: CGColorSpace.sRGB))
+}
+
+func decodeMovie(_ data: Data, path: String) async {
+    do {
+        guard let proxy = try await IsolatedVideoProxy.make(data) else { fail("\(path) is not a helper codec") }
+        let asset = try InMemoryVideoAsset(proxy: proxy)
+        let frames = try await asset.withAsset { movie -> Int in
+            guard let track = try await movie.loadTracks(withMediaType: .video).first else { return 0 }
+            let reader = try AVAssetReader(asset: movie)
+            let output = AVAssetReaderTrackOutput(
+                track: track, outputSettings: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA])
+            reader.add(output)
+            guard reader.startReading() else { return 0 }
+            var count = 0
+            while let sample = output.copyNextSampleBuffer() {
+                if CMSampleBufferGetImageBuffer(sample) != nil { count += 1 }
+            }
+            let generator = AVAssetImageGenerator(asset: movie)
+            generator.appliesPreferredTrackTransform = true
+            _ = try await generator.image(at: .zero)
+            return reader.status == .completed ? count : 0
+        }
+        guard frames == proxy.frameCount else { fail("\(path) read \(frames) of \(proxy.frameCount) frames") }
+    } catch {
+        fail("\(path) does not decode: \(error)")
+    }
+}
+
+for path in CommandLine.arguments.dropFirst() {
+    guard let data = FileManager.default.contents(atPath: path) else { fail("\(path) is unreadable") }
+    switch URL(fileURLWithPath: path).pathExtension {
+    case "mp4", "mov": await decodeMovie(data, path: path)
+    default: decodeImage(data, path: path)
+    }
+}
+
+let launchctl = Process()
+launchctl.executableURL = URL(fileURLWithPath: "/bin/launchctl")
+launchctl.arguments = ["print", "pid/\(getpid())"]
+let output = Pipe()
+launchctl.standardOutput = output
+launchctl.standardError = FileHandle.nullDevice
+do { try launchctl.run() } catch { fail("launchctl did not run") }
+let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+launchctl.waitUntilExit()
+guard launchctl.terminationStatus == 0 else { fail("launchctl print failed") }
+
+// The block reads `services = {`, one `<pid> <status> <label>` line per
+// service, then `}`.
+let lines = text.split(separator: "\n", omittingEmptySubsequences: false)
+guard let start = lines.firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == "services = {" }),
+      let end = lines[start...].firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == "}" })
+else { fail("launchctl printed no services block") }
+print("services:")
+for line in lines[(start + 1)..<end] {
+    if let label = line.split(whereSeparator: { $0 == " " || $0 == "\t" }).last { print(label) }
+}

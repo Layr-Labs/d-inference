@@ -31,6 +31,7 @@ let package = Package(
         .library(name: "DarkbloomFanService", targets: ["DarkbloomFanService"]),
         .executable(name: "darkbloom", targets: ["darkbloom"]),
         .executable(name: "darkbloom-fan-helper", targets: ["DarkbloomFanHelper"]),
+        .executable(name: "darkbloom-media-decoder", targets: ["DarkbloomMediaDecoderHelper"]),
         .executable(name: "darkbloom-enclave", targets: ["DarkbloomEnclaveCLI"]),
         .executable(name: "darkbloom-publish", targets: ["darkbloom-publish"]),
     ],
@@ -46,6 +47,7 @@ let package = Package(
         // Build-graph only; no serving call site consumes it yet.
         .package(path: "../libs/darkbloom-cluster"),
         .package(path: "../libs/darkbloom-process-hardening"),
+        .package(path: "../libs/darkbloom-media-decoder"),
         .package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.4.0"),
         .package(url: "https://github.com/apple/swift-crypto.git", from: "4.0.0"),
         .package(url: "https://github.com/apple/swift-log.git", from: "1.5.0"),
@@ -142,6 +144,17 @@ let package = Package(
             ],
             path: "Sources/DarkbloomFanHelper"
         ),
+        // The sandboxed decoder for HEIC, AVIF and H.264/HEVC/AV1 video
+        // (libs/darkbloom-media-decoder). Only this executable links the
+        // codecs; ProviderCore links the wire protocol alone.
+        .executableTarget(
+            name: "DarkbloomMediaDecoderHelper",
+            dependencies: [
+                .product(name: "DarkbloomProcessHardening", package: "darkbloom-process-hardening"),
+                .product(name: "DarkbloomMediaDecoderService", package: "darkbloom-media-decoder"),
+            ],
+            path: "Sources/DarkbloomMediaDecoderHelper"
+        ),
 
         // ----------------------------------------------------------------
         // DarkbloomHardwareLoad: sudoless whole-machine load sampling for the
@@ -208,6 +221,7 @@ let package = Package(
                 "ProviderMetallibControl",
                 "ProviderSandboxCheck",
                 .product(name: "DarkbloomClusterProtocol", package: "darkbloom-cluster"),
+                .product(name: "DarkbloomMediaDecoderProtocol", package: "darkbloom-media-decoder"),
                 .product(name: "DarkbloomClusterProcess", package: "darkbloom-cluster"),
                 .product(name: "DarkbloomClusterSecurity", package: "darkbloom-cluster"),
                 .product(name: "DarkbloomClusterRemote", package: "darkbloom-cluster"),
@@ -347,6 +361,16 @@ let package = Package(
             path: "Tests/ImageDecodeServiceFixture"
         ),
 
+        // Test-only: decodes HEIC, AVIF and movies through the isolated media
+        // decoder as serving does and prints the XPC services launchd started for
+        // its own process (`IsolatedMediaDecodeTests`). Not a product, so no
+        // release build ships it.
+        .executableTarget(
+            name: "isolated-media-service-fixture",
+            dependencies: ["ProviderCore"],
+            path: "Tests/IsolatedMediaServiceFixture"
+        ),
+
         // Test-only: runs the serve loop's startup collector with boot-settings command
         // results a scenario names, then the loop's own gate and registration report
         // (`BootSettingsCollectorFixtureTests`). Not a product, so no release build
@@ -383,6 +407,9 @@ let package = Package(
                 "cluster-member-fixture-child",
                 "process-sandbox-check-fixture",
                 "image-decode-service-fixture",
+                "isolated-media-service-fixture",
+                // The isolated media decoder runs beside the test bundle.
+                "DarkbloomMediaDecoderHelper",
                 // Exercise the actual pure capability producer in image-policy tests.
                 // The normal provider target continues to exclude this runtime.
                 .product(name: "DarkbloomClusterRuntime", package: "darkbloom-cluster"),

@@ -42,25 +42,28 @@ enum NemotronSuperVideoDecode {
     /// of 30 fps 1080p (18,000 frames of 1,920 x 1,088 coded pixels). A
     /// 4096 x 2160 movie may decode 4,250 frames (2 min 21 s at 30 fps).
     static let maximumDecodedPixels = 18_000 * 1_920 * 1_088
-    /// H.264 (`avc1`) and HEVC (`hvc1`), which Apple silicon decodes in
-    /// hardware. The in-band parameter-set entries (`avc3`, `hev1`) are
+    /// H.264 (`avc1`) and HEVC (`hvc1`), which the sandboxed media helper
+    /// decodes (`IsolatedVideoProxy`). The in-band parameter-set entries (`avc3`, `hev1`) are
     /// refused with every other codec before a frame decodes: AVFoundation
     /// does not decode them here, and in-band parameter sets could change a
     /// frame's size after inspection.
     static let admittedCodecs: Set<FourCharCode> = [kCMVideoCodecType_H264, kCMVideoCodecType_HEVC]
 
     /// The wall time `Frames` may spend waiting on the decoder for `frames`
-    /// frames of `codedPixels`: five seconds, then 2 ms a frame and 4 ns a
-    /// coded pixel (ten times the 0.2 ms a frame and 0.4 ns a pixel an M3
-    /// Ultra measured decoding H.264 and HEVC to BGRA), at most
-    /// `maximumDecodeAllowance`. The cap lowers that margin for the largest
-    /// movies: for 18,000 frames of 1,920 x 1,088 (`maximumDecodedPixels`) an
-    /// idle M3 Ultra needs about 18.6 s, so 120 s is about 6.4 times that, not
-    /// 10 times. Normalization and the tower do not count.
+    /// frames of `codedPixels`: five seconds, then 2 ms a frame and 70 ns a
+    /// coded pixel, at most `maximumDecodeAllowance`. The per-pixel term is
+    /// ten times the slowest admitted codec in the media helper: OpenH264 on
+    /// one thread needs about 7 ns a coded pixel (14 ms a 1,920 x 1,088
+    /// frame) on a lightly loaded M5 Max, and HEVC a little less. The cap
+    /// removes that margin for long movies: in 120 s that Mac decodes about
+    /// 8,400 frames of 1080p H.264 (four and a half minutes at 30 fps) or
+    /// 10,700 of 1080p HEVC, fewer than `maximumDecodedPixels` admits, so a
+    /// longer movie spends the allowance on every provider. Normalization
+    /// and the tower do not count.
     /// This is wall time, so a loaded machine spends it faster than the
     /// decoder's work alone does.
     static func decodeAllowance(frames: Int, codedPixels: Int) -> Duration {
-        let perFrame = Duration.milliseconds(2) + .nanoseconds(4) * codedPixels
+        let perFrame = Duration.milliseconds(2) + .nanoseconds(70) * codedPixels
         return min(maximumDecodeAllowance, .seconds(5) + perFrame * frames)
     }
 
@@ -86,9 +89,18 @@ enum NemotronSuperVideoDecode {
         let height: Int
         let grid: NemotronSuperImagePreprocessing.Grid
         fileprivate let rotation: Rotation
-        fileprivate let asset: NemotronSuperVideoAsset
+        fileprivate let asset: InMemoryVideoAsset
+        /// The proxy movie the sandboxed helper decodes frames for.
+        fileprivate let frames: InMemoryVideoAsset
 
         var codedPixels: Int { codedWidth * codedHeight }
+
+        fileprivate func decodingFrames(from frames: InMemoryVideoAsset) -> Plan {
+            Plan(
+                sourceFrames: sourceFrames, sourceFPS: sourceFPS, frameIndices: frameIndices, labels: labels,
+                codedWidth: codedWidth, codedHeight: codedHeight, width: width, height: height, grid: grid,
+                rotation: rotation, asset: asset, frames: frames)
+        }
         /// Frames the decoder produces: every one up to the last sampled.
         var decodedFrames: Int { frameIndices[frameIndices.count - 1] + 1 }
         /// The retained decoded copy of the movie.
@@ -141,8 +153,9 @@ enum NemotronSuperVideoDecode {
     /// refused.
     static func inspect(_ uri: String, decodedPixelBudget: Int = maximumDecodedPixels) async throws -> Plan {
         let pixelCap = min(MediaIngest.maxImagePixels, NemotronSuperServingPolicy.maximumVideoFramePixels)
-        _ = try await MediaIngest.decodeVideo(uri, maxFramePixels: pixelCap)
-        let asset = try NemotronSuperVideoAsset(videoData: try MediaIngest.dataFromDataURI(uri))
+        _ = try await MediaIngest.admitVideo(uri, maxFramePixels: pixelCap)
+        let data = try MediaIngest.dataFromDataURI(uri)
+        let asset = try InMemoryVideoAsset(videoData: data)
         return try await reading {
             try await asset.withAsset { (movie: AVURLAsset) async throws -> Plan in
                 let track = try await videoTrack(movie)
@@ -182,10 +195,14 @@ enum NemotronSuperVideoDecode {
                     labels: NemotronSuperVideoPreprocessing.tubeletLabels(frameIndices: indices,
                                                                           sourceFPS: timing.fps),
                     codedWidth: coded.width, codedHeight: coded.height, width: width, height: height,
-                    grid: grid, rotation: rotation, asset: asset)
+                    grid: grid, rotation: rotation, asset: asset, frames: asset)
                 let (decodedPixels, decodedOverflow) = plan.decodedFrames.multipliedReportingOverflow(by: pixels)
                 guard !decodedOverflow, decodedPixels <= decodedPixelBudget else { throw Failure.limit }
-                return plan
+                // Every admitted codec is one the helper decodes.
+                guard let proxy = try await IsolatedVideoProxy.make(data) else {
+                    throw Failure.unsupportedRepresentation
+                }
+                return plan.decodingFrames(from: try InMemoryVideoAsset(proxy: proxy))
             }
         }
     }
@@ -196,6 +213,10 @@ enum NemotronSuperVideoDecode {
         do {
             return try await body()
         } catch let error as Failure {
+            throw error
+        } catch let error as MediaIngest.MediaError {
+            throw error
+        } catch let error as MediaDecoderHelper.Failure {
             throw error
         } catch let error as VideoReaderFailure {
             throw error
@@ -238,7 +259,7 @@ enum NemotronSuperVideoDecode {
     /// integral rate exact, so `int(1000 / fps)` steps match. Like FFmpeg's
     /// demuxer, a zero-duration last sample counts as a frame and adds no
     /// time; a zero duration anywhere else is refused.
-    private static func sampleTiming(_ movie: AVAsset, track: AVAssetTrack, source: NemotronSuperVideoAsset)
+    private static func sampleTiming(_ movie: AVAsset, track: AVAssetTrack, source: InMemoryVideoAsset)
         async throws -> (frames: Int, fps: Double) {
         let reader = try AVAssetReader(asset: movie)
         let output = AVAssetReaderTrackOutput(track: track, outputSettings: nil)
@@ -326,13 +347,13 @@ enum NemotronSuperVideoDecode {
         /// `decodeAllowance` replaces the plan's
         /// `NemotronSuperVideoDecode.decodeAllowance`.
         init(_ plan: Plan, decodeAllowance: Duration? = nil) async throws {
-            let movie = plan.asset.retainedAsset
+            let movie = plan.frames.retainedAsset
             let track = try await NemotronSuperVideoDecode.reading {
                 try await NemotronSuperVideoDecode.videoTrack(movie)
             }
             let (reader, output) = try NemotronSuperVideoDecode.decodedReader(movie, track: track)
             self.plan = plan
-            self.reader = SerialReader(reader, output: output, source: plan.asset, allowance: decodeAllowance
+            self.reader = SerialReader(reader, output: output, source: plan.frames, allowance: decodeAllowance
                 ?? NemotronSuperVideoDecode.decodeAllowance(frames: plan.decodedFrames,
                                                             codedPixels: plan.codedPixels),
                 reopen: { try NemotronSuperVideoDecode.decodedReader(movie, track: track) })
@@ -392,6 +413,7 @@ enum NemotronSuperVideoDecode {
                     try NemotronSuperVideoDecode.validateDecodedFrame(buffer, codedWidth: plan.codedWidth,
                                                                      codedHeight: plan.codedHeight)
                     guard index == plan.frameIndices[produced] else { return nil }
+                    try plan.frames.throwIfProxyReadFailed()
                     reader.stopCharging()
                     return try normalized(buffer)
                 }
@@ -500,7 +522,7 @@ private final class SerialReader: @unchecked Sendable {
     private var reopened = false
     /// The in-memory asset the reader loads through; its resource loader
     /// holds the delegate serving the bytes only weakly.
-    private let source: NemotronSuperVideoAsset
+    private let source: InMemoryVideoAsset
     private let queue = DispatchQueue(label: "ai.darkbloom.super-video.reader", qos: .userInitiated,
                                       autoreleaseFrequency: .workItem)
     private let cancelledForTesting: (@Sendable (AVAssetReader) -> Void)?
@@ -516,7 +538,7 @@ private final class SerialReader: @unchecked Sendable {
     private var stopped = false
     private var expired = false
 
-    init(_ reader: AVAssetReader, output: AVAssetReaderOutput, source: NemotronSuperVideoAsset,
+    init(_ reader: AVAssetReader, output: AVAssetReaderOutput, source: InMemoryVideoAsset,
          allowance: Duration? = nil, reopen: (() throws -> (AVAssetReader, AVAssetReaderOutput))? = nil) {
         self.reader = reader
         self.output = output

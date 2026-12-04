@@ -792,6 +792,11 @@ public enum LaunchAgent: Sendable {
         // sampled row whose top-k is at most 1,024 sorts only its top-k
         // candidates; on by default (`SDKFeatureDefaults`), `0` turns it off.
         "DARKBLOOM_CBV2_TOPK_FIRST",
+        // SDK-read (`Qwen4ExpPLEResidency.useMmap(forModelType:)`, at each native
+        // Qwen4 load): `1` reads n-gram rows from SSD, `0` keeps them resident,
+        // for every Qwen4 model; unset keeps each type's default
+        // (`Qwen4NgramResidency`). A value `provider.toml` projected is not forwarded.
+        Qwen4NgramResidency.environmentKey,
         // SDK-read (`CBv2SchedulerConfig.envFinishingPromptsPassPartialCap`, once
         // per process): a waiting text prompt that finishes in one step is
         // admitted beside a partial prefill; on by default, `0` turns it off.
@@ -892,10 +897,13 @@ public enum LaunchAgent: Sendable {
     /// whether the route runs, and `trust` is the default whenever it does.
     /// Keys `SDKFeatureDefaults` injected into this process are not the
     /// operator's: they are left out, so the installed service applies the
-    /// running release's own defaults (`injected`).
+    /// running release's own defaults (`injected`). Nor is a Qwen4 n-gram
+    /// residency `provider.toml` projected (`Qwen4NgramResidency.isInjected`):
+    /// the service projects its own configuration.
     static func passthroughEnvironment(
         from environment: [String: String],
-        injected: Set<String> = SDKFeatureDefaults.injectedKeys
+        injected: Set<String> = SDKFeatureDefaults.injectedKeys,
+        qwen4ResidencyProjected: Bool = Qwen4NgramResidency.projectedHere
     ) -> [String: String] {
         var out = GemmaOptimizationEnvironment.daemonDrainPassthrough(
             from: environment)
@@ -903,6 +911,9 @@ public enum LaunchAgent: Sendable {
             if let value = environment[key], !value.isEmpty {
                 out[key] = value
             }
+        }
+        if Qwen4NgramResidency.isInjected(in: environment, projectedHere: qwen4ResidencyProjected) {
+            out[Qwen4NgramResidency.environmentKey] = nil
         }
         // Explicit empty disables this SDK route; dropping it would restore
         // the unset default. Preserve every supplied value without parsing it.

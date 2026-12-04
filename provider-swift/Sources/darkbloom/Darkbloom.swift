@@ -223,6 +223,9 @@ func loadRuntimeSnapshot(configOptions: ConfigOptions) throws -> RuntimeSnapshot
 
 func loadRuntimeSnapshot(configPath rawPath: String?) throws -> RuntimeSnapshot {
     let loaded = try loadRuntimeConfiguration(configPath: rawPath)
+    // Before the scan quotes any model: the n-gram residency the SDK will load
+    // a native Qwen4 model with decides how much memory it is quoted.
+    Qwen4NgramResidency.apply(byModel: loaded.config.backend.qwen4NgramResidencyByModel)
     let configuredDirectory = try ConfigManager.modelCacheDirectory(
         in: loaded.config, relativeTo: loaded.configPath)
     let cacheDirectory = ModelScanner.resolveCache(configuredDirectory: configuredDirectory).url

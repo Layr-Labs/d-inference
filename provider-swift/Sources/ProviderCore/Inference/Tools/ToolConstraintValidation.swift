@@ -97,6 +97,25 @@ enum ToolConstraintValidation {
             }
             return
         }
+        if prepared.forcedSchemaUncompiled {
+            // A forced call outside the compiled subset (`ForcedToolWiden`):
+            // held to the caller's schema as sent when its function is
+            // `strict` or the call was cut off; otherwise it leaves as
+            // generated, as an `auto` call without `strict` does.
+            let byName = Dictionary(
+                (prepared.declaredTools ?? prepared.tools ?? []).map { ($0.function.name, $0.function) },
+                uniquingKeysWith: { first, _ in first })
+            for call in calls {
+                guard let function = byName[call.function.name] else {
+                    throw violation(ToolNoncomplianceCheck.undeclaredNameViolation)
+                }
+                guard function.strict == true || truncated, let schema = function.parameters else { continue }
+                guard validateJSONSchema(.object(call.function.arguments), schema: schema, depth: 0) else {
+                    throw violation(ToolNoncomplianceCheck.schemaViolation)
+                }
+            }
+            return
+        }
         if let schemas = prepared.compiledTools {
             let byName = Dictionary(
                 uniqueKeysWithValues: schemas.map { ($0.name, $0.parameters) })

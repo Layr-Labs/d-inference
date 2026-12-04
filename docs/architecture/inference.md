@@ -4366,6 +4366,28 @@ building the whole grammar
 (`provider-swift/Sources/ProviderCore/Inference/Tools/GemmaToolConstraintGrammar.swift`,
 `provider-swift/Sources/ProviderCore/Inference/Tools/GemmaToolCallTokenConstraint.swift`).
 
+### Forced tool choice outside the compiled subset
+
+Qwen 3.5–3.8 and Nemotron prompt-force a `required` or named call, and Qwen4
+frames it natively (`Qwen4NativeToolConstraint`); none of them holds the
+arguments to a schema grammar. A forced request whose parameters fall outside
+the compiled subset (`anyOf`/`oneOf`/`allOf`, `pattern`, `format`, string
+lengths, numeric bounds, number enums, arrays of more than 16 items, property
+names outside `^[a-zA-Z0-9_-]{1,64}$`, a schema for `additionalProperties`) is
+served on these families instead of refused before generation (400
+`unsupported_forced_tool_choice`): `Prepared.compiledTools` is nil and
+`forcedSchemaUncompiled` set (`ForcedToolWiden`). The call is still forced:
+its presence, name and cardinality are checked as for every forced call. Its
+arguments are checked against the caller's schema as sent (Draft 7,
+`ToolConstraintValidation.validateJSONSchema`) when the function is `strict`
+or the call was cut off at the token limit; otherwise a call that misses the
+schema leaves as generated, as an `auto` call without `strict` does. A schema
+inside the subset keeps its compiled check. Gemma 4, Inkling 2, GPT-OSS and
+MiMo need the compiled schema for their grammar and still refuse such a
+request. `DARKBLOOM_FORCED_TOOL_WIDEN=0` (or `false`, `no`, `off`; read once per
+process; forwarded by the LaunchAgent) restores the refusal on every family
+(`provider-swift/Sources/ProviderCore/Inference/Tools/ForcedToolWiden.swift`).
+
 ### Constrained Gemma 4 JSON answers
 
 Gemma 4 answers to a JSON `response_format` are sampled under the same JSON
@@ -5131,11 +5153,31 @@ exposed), and the fragments of a streamed call, whose members never exposed
 follow in the parsed order. The fragments add up to the non-stream string byte
 for byte, so a client that replays a call in history replays what the model
 wrote. Nested objects stay key-sorted. A payload that repeats a parameter name
-keeps the earlier sorted dictionary. Validation reads the dictionary view, and
+keeps its first value and the repeat is dropped (below). Validation reads the dictionary view, and
 history keeps the request's own JSON order (`TemplateJSONOrder`), so neither
 changes. `DARKBLOOM_TOOL_ARGUMENT_ORDER=0` (read once per process by the SDK,
 `ToolArgumentOrder`) returns the arguments key-sorted, as before; the
 LaunchAgent forwards it. Tokens, MTP and the prefix cache are unaffected.
+
+A parameter repeated within one Qwen XML call keeps its first value; the
+repeat is dropped from the streamed fragments and the complete call alike
+(logged at debug level), so the arguments never hold a duplicate key and the
+fragments still add up to the non-stream string byte for byte. Readers
+disagree on duplicate names (Foundation's `JSONDecoder` and
+`JSONSerialization` keep the first, `JSON.parse` and Python's `json` the
+last), so this deviates on purpose from vLLM's `qwen3_coder` parser, which
+keeps the last. Before, `.qwen35` kept the last value and failed the streamed
+call (`diverged`), `.xmlFunction` kept the last and `.nemotron` refused the
+call. The same switch, `DARKBLOOM_TOOL_PARSER_FIXES=0` (read once per process
+by the SDK, `ToolParserFixes`; forwarded by the LaunchAgent), restores the
+earlier behaviour of this rule and of the SDK's other parser fixes: a frame
+after a held start-tag prefix that turns out to be text is found, `.nemotron`
+and `.xmlFunction` keep the text before a frame that stays open past its
+chunk, one framing line feed is trimmed by Unicode scalar (a value ending in a
+carriage return keeps it), and JSON values keep a leading U+FEFF. A Nemotron
+or `.xmlFunction` frame still ends at its first textual end tag, as vLLM's
+`qwen3_coder` parser's non-greedy patterns end it, so a value that holds
+`</tool_call>` (a bare frame's `</function>`) breaks the call there.
 
 ### GPT-OSS auto tool-call grammar
 

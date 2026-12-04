@@ -840,6 +840,12 @@ public enum LaunchAgent: Sendable {
         // Qwen XML tool calls keep their arguments in generation order; `0`
         // returns them key-sorted.
         "DARKBLOOM_TOOL_ARGUMENT_ORDER",
+        // SDK-read (`ToolParserFixes.enabledInProcess`, once per process):
+        // `0` restores the earlier tool-call parser behaviour.
+        "DARKBLOOM_TOOL_PARSER_FIXES",
+        // A forced call outside the compiled schema subset is served on the
+        // families without a schema grammar; `0` refuses it (`ForcedToolWiden`).
+        ForcedToolWiden.environmentKey,
         GenerationLoopGuardPolicy.environmentKey,
         GenerationLoopExitThinkingPolicy.environmentKey,
         GenerationLoopExitThinkingPolicy.finalExitEnvironmentKey,

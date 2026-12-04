@@ -341,10 +341,15 @@ struct QwenStrictToolGrammarTests {
             + #""required":["any"],"additionalProperties":false}}}]"#
         if choice != nil {
             // A forced choice compiles the declared tools, where a `false`
-            // marker (`none`) is refused before any argument reading
+            // marker (`none`) is outside the compiled subset
             // (`ToolConstraintSchema`); the annotated `true` marker (`any`)
             // compiles as free text (`annotatedRenderMarkersCompileUnderAForcedChoice`).
-            #expect(throws: (any Error).self) { try F.prepared(F.body(tools: tools, choice: choice)) }
+            // Qwen 3.5 forces the call without a schema grammar, so it is
+            // served uncompiled (`ForcedToolWiden`), and refused with that off.
+            #expect(try F.prepared(F.body(tools: tools, choice: choice)).1.forcedSchemaUncompiled)
+            try ForcedToolWiden.$override.withValue(false) {
+                #expect(throws: (any Error).self) { try F.prepared(F.body(tools: tools, choice: choice)) }
+            }
             return
         }
         let (request, base) = try F.prepared(F.body(tools: tools, choice: choice))

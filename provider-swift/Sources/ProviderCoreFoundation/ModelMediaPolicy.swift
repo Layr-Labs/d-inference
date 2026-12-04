@@ -16,6 +16,7 @@ public enum ModelMediaPolicy {
             .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         else { return false }
         return modelType == "qwen4_exp" || modelType == "qwen4_exp_text"
+            || modelType == "qwen4_moe" || modelType == "qwen4_moe_text"
     }
 
     public static func advertisesMedia(_ configuration: [String: Any], modelID: String? = nil) -> Bool {

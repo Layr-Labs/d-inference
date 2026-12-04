@@ -13,7 +13,7 @@ enum QwenStrayThinkClose {
     /// not a thought the template closed, so there is no stray close to absorb.
     static let modelTypes: Set<String> = [
         "qwen3", "qwen3_moe", "qwen3_next",
-        "qwen3_5", "qwen3_5_moe", "qwen4_exp", "qwen4_exp_text",
+        "qwen3_5", "qwen3_5_moe", "qwen4_exp", "qwen4_exp_text", "qwen4_moe", "qwen4_moe_text",
     ]
 
     static func applies(_ context: ChatTemplateFixContext,

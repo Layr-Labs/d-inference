@@ -170,7 +170,7 @@ enum ReasoningEffortPolicy {
     /// is refused for them. Any other model ignores the effort.
     /// `qwen3_vl_moe` is left out: it holds instruct-only Qwen3-VL builds.
     static let reasoningModelTypes: Set<String> = [
-        "qwen3_5", "qwen3_5_moe", "prism_hadamard_qwen35", "qwen4_exp", "qwen4_exp_text",
+        "qwen3_5", "qwen3_5_moe", "prism_hadamard_qwen35", "qwen4_exp", "qwen4_exp_text", "qwen4_moe", "qwen4_moe_text",
         "gemma4", "gemma4_text", "gemma4_vision", "diffusion_gemma", "gpt_oss",
         "nemotron_h", "nemotron_h_omni", "mimo_v2", "glm5_next", "glm5_next_text", "glm5_next_mtp", "flint",
         "inkling2_loop",

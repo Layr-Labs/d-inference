@@ -22,7 +22,7 @@ enum Qwen4SupportPolicy {
 
     static func isQwen4ModelType(_ modelType: String?) -> Bool {
         switch modelType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-        case "qwen4_exp", "qwen4_exp_text": return true
+        case "qwen4_exp", "qwen4_exp_text", "qwen4_moe", "qwen4_moe_text": return true
         default: return false
         }
     }

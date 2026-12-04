@@ -120,7 +120,9 @@ public enum EngineV2SupportedModels {
         if raw == "diffusion_gemma" { return true }
         if raw == "qwen3_5" || raw == "qwen3_5_moe" || raw == "prism_hadamard_qwen35" { return true }
         if raw == "qwen3_vl_moe" { return true }
-        if raw == "qwen4_exp" || raw == "qwen4_exp_text" { return true }
+        if raw == "qwen4_exp" || raw == "qwen4_exp_text" || raw == "qwen4_moe"
+            || raw == "qwen4_moe_text"
+        { return true }
         return gemma4TargetTypes.contains(raw)
     }
 

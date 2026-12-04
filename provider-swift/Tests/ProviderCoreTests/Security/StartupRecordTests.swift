@@ -73,15 +73,18 @@ struct ProcessServingGateTests {
         #expect(!ProcessServingGate.enforced(teamIdentifier: nil))
     }
 
-    @Test func startRefusalNamesEveryFactAndOnlyWhenEnforced() throws {
+    /// Whether a refusal stops the process is the caller's: a release build of
+    /// the serving CLI (`BootSecuritySnapshot.servingRefusals`) and a
+    /// release-signed worker (`WorkerServingGateTests`).
+    @Test func startRefusalNamesEveryFactAndUnreadFails() throws {
         let good = ServingHardeningTests.good
-        #expect(ProcessServingGate.startRefusal(enforced: true, inheritedExposingHandler: false, integrity: good) == nil)
-        #expect(ProcessServingGate.startRefusal(enforced: false, inheritedExposingHandler: nil,
-                                                integrity: ProcessIntegrity.Reading()) == nil)
+        #expect(ProcessServingGate.startRefusal(inheritedExposingHandler: false, integrity: good) == nil)
+        let unread = try #require(ProcessServingGate.startRefusal(inheritedExposingHandler: nil,
+                                                                  integrity: ProcessIntegrity.Reading()))
+        #expect(unread.hasPrefix("this process is unable to say which exception handlers it was started with; "))
         var traced = good
         traced.traced = true
-        let refusal = try #require(ProcessServingGate.startRefusal(enforced: true, inheritedExposingHandler: true,
-                                                                   integrity: traced))
+        let refusal = try #require(ProcessServingGate.startRefusal(inheritedExposingHandler: true, integrity: traced))
         #expect(refusal.hasPrefix("this process is started with an exception handler"))
         #expect(refusal.hasSuffix("; " + ProcessIntegrity.Problem.traced.phrase))
         // The serving CLI's detail is the same sentence.

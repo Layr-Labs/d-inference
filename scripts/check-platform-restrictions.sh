@@ -78,17 +78,15 @@ launchd_record() {
   return "$status"
 }
 
-if [[ "${1:-}" == --check-record ]]; then
-  shift
-  signed=0
-  if [[ "${1:-}" == --signed ]]; then signed=1; shift; fi
+check_only=0 signed=0
+if [[ "${1:-}" == --check-record ]]; then check_only=1; shift; fi
+if [[ "${1:-}" == --signed ]]; then signed=1; shift; fi
+if [[ "$check_only" == 1 ]]; then
   [[ $# == 2 ]] || usage
   check_record "$1" "$signed" "$2"
   exit
 fi
 
-signed=0
-if [[ "${1:-}" == --signed ]]; then signed=1; shift; fi
 [[ $# == 4 ]] || usage
 app="$(cd "$1" && pwd -P)"
 executables=("MacOS/$2" "MacOS/$3" "Helpers/$4" "Helpers/darkbloom-cluster-worker" "Helpers/darkbloom-cluster-plan")

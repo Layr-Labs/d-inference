@@ -1166,7 +1166,8 @@ class PlatformRestrictionsCheckTests(unittest.TestCase):
             result = run()
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual([line.split(":")[0] for line in result.stdout.splitlines()], ["Contents/" + n for n in names])
-            write("Helpers/darkbloom-cluster-plan", GOOD_RECORD.replace("true,\"process", "false,\"process"))
+            write("Helpers/darkbloom-cluster-plan", GOOD_RECORD.replace('"platform_restrictions":true',
+                                                                       '"platform_restrictions":false'))
             result = run()
             self.assertEqual(result.returncode, 1)
             self.assertIn("::error::Contents/Helpers/darkbloom-cluster-plan does not run", result.stderr)

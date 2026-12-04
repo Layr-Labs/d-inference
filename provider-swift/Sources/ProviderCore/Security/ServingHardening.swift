@@ -44,10 +44,9 @@ public struct ServingHardening: Sendable, Equatable {
             result.append(BootSecurityIssue(kind: .platformRestrictions, detail: platformRestrictionsSummary,
                                             fix: BootSecurityIssue.Kind.platformRestrictions.fix))
         }
-        let clauses = ProcessServingGate.refusalClauses(inheritedExposingHandler: inheritedExposingHandler,
-                                                        integrity: integrity)
-        if !clauses.isEmpty {
-            result.append(BootSecurityIssue(kind: .processIntegrity, detail: "this process is " + clauses.joined(separator: "; "),
+        if let detail = ProcessServingGate.startRefusal(inheritedExposingHandler: inheritedExposingHandler,
+                                                        integrity: integrity) {
+            result.append(BootSecurityIssue(kind: .processIntegrity, detail: detail,
                                             fix: BootSecurityIssue.Kind.processIntegrity.fix))
         }
         return result

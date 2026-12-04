@@ -17,7 +17,7 @@ struct WorkerServingGate: Sendable {
     func requireAtStart(inheritedExposingHandler: Bool? = ProcessStartupHardening.outcome?.inherited?.exposesProcess,
                         integrity: @autoclosure () -> ProcessIntegrity.Reading = ProcessIntegrity.current()) throws {
         guard enforced else { return }
-        if let refusal = ProcessServingGate.startRefusal(enforced: true, inheritedExposingHandler: inheritedExposingHandler,
+        if let refusal = ProcessServingGate.startRefusal(inheritedExposingHandler: inheritedExposingHandler,
                                                          integrity: integrity()) {
             throw WorkerFailure.invalid("will not serve: \(refusal)")
         }

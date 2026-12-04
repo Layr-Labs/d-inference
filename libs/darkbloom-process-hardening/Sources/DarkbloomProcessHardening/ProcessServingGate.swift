@@ -16,24 +16,17 @@
 /// checks as they are. Local and test builds only report the facts (the
 /// startup record, `darkbloom doctor`).
 public enum ProcessServingGate {
-    /// One clause per fact the process cannot vouch for, each to follow
-    /// "this process is"; empty when it can vouch for all of them.
-    public static func refusalClauses(inheritedExposingHandler: Bool?, integrity: ProcessIntegrity.Reading) -> [String] {
+    /// The sentence a refusing process gives, "this process is" and one clause
+    /// per fact it cannot vouch for; nil when it can vouch for all of them and
+    /// may hold prompts. The caller decides whether it enforces.
+    public static func startRefusal(inheritedExposingHandler: Bool?, integrity: ProcessIntegrity.Reading) -> String? {
         var clauses: [String] = []
         switch inheritedExposingHandler {
         case false?: break
         case true?: clauses.append("started with an exception handler that could be sent its task port or rewrite its registers")
         case nil: clauses.append("unable to say which exception handlers it was started with")
         }
-        return clauses + integrity.problems.map(\.phrase)
-    }
-
-    /// The sentence a refusing process gives, or nil when it may hold prompts
-    /// (always nil when not `enforced`).
-    public static func startRefusal(enforced: Bool, inheritedExposingHandler: Bool?,
-                                    integrity: ProcessIntegrity.Reading) -> String? {
-        guard enforced else { return nil }
-        let clauses = refusalClauses(inheritedExposingHandler: inheritedExposingHandler, integrity: integrity)
+        clauses += integrity.problems.map(\.phrase)
         return clauses.isEmpty ? nil : "this process is " + clauses.joined(separator: "; ")
     }
 

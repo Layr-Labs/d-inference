@@ -21,8 +21,8 @@ invalid_reasoning_effort `param`); `error` marks a request refused otherwise
 (contradictory spellings).
 
 The file also lists each set the table keeps: the model types that reason, the
-Qwen 3.5 template family's types, the types whose effort sets a thinking
-switch, and the concrete Qwen 3.8 builds. Every copy that keeps a set checks it
+Qwen 3.5 template family's types, Qwen4-35B-A3B's template types, the types
+whose effort sets a thinking switch, and the concrete Qwen 3.8 builds. Every copy that keeps a set checks it
 for equality, and every type that reasons has cases, so a type or a build added
 or dropped on one side only fails a test on the other.
 
@@ -47,7 +47,7 @@ NAMES = ["none", "minimal", "low", "medium", "high", "xhigh", "max"]
 # ReasoningEffortPolicy.reasoningModelTypes: an effort that is none of the
 # names is refused for these types; any other type ignores the effort.
 REASONING_MODEL_TYPES = [
-    "qwen3_5", "qwen3_5_moe", "prism_hadamard_qwen35", "qwen4_exp", "qwen4_exp_text",
+    "qwen3_5", "qwen3_5_moe", "prism_hadamard_qwen35", "qwen4_exp", "qwen4_exp_text", "qwen4_moe", "qwen4_moe_text",
     "gemma4", "gemma4_text", "gemma4_vision", "diffusion_gemma", "gpt_oss",
     "nemotron_h", "nemotron_h_omni", "mimo_v2", "glm5_next", "glm5_next_text", "glm5_next_mtp", "flint",
     "inkling2_loop",
@@ -56,6 +56,10 @@ REASONING_MODEL_TYPES = [
 # ReasoningEffortPolicy.qwen35TemplateTypes: the Qwen 3.5 template family,
 # which takes Qwen 3.8's levels while thinking.
 QWEN35_TEMPLATE_MODEL_TYPES = ["qwen3_5", "qwen3_5_moe", "prism_hadamard_qwen35"]
+
+# ReasoningEffortPolicy.qwen4MoETemplateTypes: Qwen4-35B-A3B's template, which
+# takes low, high and xhigh while thinking and off with thinking off.
+QWEN4_MOE_TEMPLATE_MODEL_TYPES = ["qwen4_moe", "qwen4_moe_text"]
 
 # ReasoningEffortPolicy.effortSwitchTypes: Gemma 4 and DiffusionGemma, whose
 # effort sets their thinking switch (ReasoningEffort.oneDepthThinking).
@@ -66,6 +70,7 @@ THINKING_SWITCH_MODEL_TYPES = ["gemma4", "gemma4_text", "gemma4_vision", "diffus
 QWEN38_MODEL_IDS = ["EigenLabs/Qwen3.8-27B-4bit", "EigenLabs/Qwen3.8-27B-4bit-mtp"]
 
 QWEN38_LEVELS = ["low", "medium", "xhigh"]
+QWEN4_MOE_LEVELS = ["low", "high", "xhigh"]
 HARMONY_LEVELS = ["low", "medium", "high"]
 GLM_LEVELS = ["low", "high", "max"]
 SUPER_LEVELS = ["medium", "high"]
@@ -164,6 +169,19 @@ class QwenFamily(Family):
         if effort == "none":
             return {"enable_thinking": False, "reasoning_effort": as_sent(field, value)}
         return {"enable_thinking": None, "reasoning_effort": level(effort, QWEN38_LEVELS)}
+
+
+class Qwen4MoE(Family):
+    """Qwen4-35B-A3B: low, high and xhigh while thinking; none switches thinking
+    off, and its template then takes off, the one effort it accepts with
+    thinking off (ReasoningEffort.qwen4MoELevel)."""
+
+    name, model, model_type = "qwen4_moe", "qwen4-35b-a3b", "qwen4_moe"
+
+    def context(self, field, value, effort):
+        if effort == "none":
+            return {"enable_thinking": False, "reasoning_effort": "off"}
+        return {"enable_thinking": None, "reasoning_effort": level(effort, QWEN4_MOE_LEVELS)}
 
 
 class Gemma4(Family):
@@ -292,6 +310,7 @@ FAMILIES: list[Family] = [
     QwenFamily("qwen3_5_moe", "qwen3.5-35b-a3b", "qwen3_5_moe"),
     QwenFamily("prism_hadamard_qwen35", "ternary-bonsai-2-27b", "prism_hadamard_qwen35"),
     QwenFamily("qwen4_exp", "DarkBloom/Qwen3.8-Flash-Next-Q4-mtp", "qwen4_exp"),
+    Qwen4MoE(),
     Gemma4(), DiffusionGemma(), Lightning(), Harmony(), MiMo(), Super(), GLM(), Flint(), Inkling(), NoReasoning(),
 ]
 
@@ -311,6 +330,7 @@ def variant(of: str, model: str, model_type: str) -> Family:
 
 VARIANTS: list[Family] = [
     variant("qwen4_exp", "DarkBloom/Qwen3.8-Flash-Next-Q4-mtp", "qwen4_exp_text"),
+    variant("qwen4_moe", "qwen4-35b-a3b", "qwen4_moe_text"),
     variant("gemma4", "gemma-4-26b-text", "gemma4_text"),
     variant("gemma4", "gemma-4-vision", "gemma4_vision"),
     variant("glm5_next", "glm-5.3-flash", "glm5_next_text"),
@@ -355,6 +375,7 @@ def document() -> dict:
         },
         "reasoning_model_types": REASONING_MODEL_TYPES,
         "qwen35_template_model_types": QWEN35_TEMPLATE_MODEL_TYPES,
+        "qwen4_moe_template_model_types": QWEN4_MOE_TEMPLATE_MODEL_TYPES,
         "thinking_switch_model_types": THINKING_SWITCH_MODEL_TYPES,
         "qwen38_model_ids": QWEN38_MODEL_IDS,
         "cases": cases,

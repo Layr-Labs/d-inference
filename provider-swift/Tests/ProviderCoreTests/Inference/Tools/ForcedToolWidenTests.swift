@@ -105,14 +105,13 @@ struct ForcedToolWidenTests {
                 }
             }
         }
-        // A value the grammar cannot spell even widened (an allow-all `{}`)
-        // is refused as before.
+        // An untyped property (`{}`) compiles as written, as before: the
+        // widening is not involved.
         let open = #"[{"type":"function","function":{"name":"f","parameters":{"type":"object","#
             + #""properties":{"v":{}},"required":["v"]}}}]"#
         for (model, type) in Self.grammarFamilies {
-            #expect(throws: MultiModelBatchSchedulerEngineError.self, "\(type)") {
-                _ = try F.prepared(F.body(tools: open, choice: #""required""#, model: model), modelType: type)
-            }
+            let prepared = try F.prepared(F.body(tools: open, choice: #""required""#, model: model), modelType: type).1
+            #expect(!prepared.forcedSchemaWidened && prepared.compiledTools != nil, "\(type)")
         }
     }
 

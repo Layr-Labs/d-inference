@@ -476,18 +476,23 @@ struct GemmaToolConstraintTests {
         #expect(!property.required)
     }
 
+    /// An assertion the grammar cannot enforce fails closed with the forced
+    /// widening off. On (`ForcedToolWiden`, F17d), Gemma 4 holds the call to
+    /// the widened declaration, flagged so a strict or cut call is still
+    /// checked against the declaration as written.
     @Test("unimplemented schema assertions never become prompt-only theater")
-    func unknownSchemaKeywordFailsClosed() {
+    func unknownSchemaKeywordFailsClosed() throws {
         let parameters: MLXLMCommon.JSONValue = .object([
             "type": .string("object"),
             "minProperties": .int(1),
         ])
-        #expect(throws: MultiModelBatchSchedulerEngineError.self) {
-            _ = try ToolChoicePromptPolicy.prepare(
-                request(
-                    choice: .mode(.required),
-                    tools: [tool(parameters: parameters)]))
+        let forced = request(choice: .mode(.required), tools: [tool(parameters: parameters)])
+        ForcedToolWiden.$override.withValue(false) {
+            #expect(throws: MultiModelBatchSchedulerEngineError.self) {
+                _ = try ToolChoicePromptPolicy.prepare(forced)
+            }
         }
+        #expect(try ToolChoicePromptPolicy.prepare(forced).forcedSchemaWidened)
     }
 
     @Test("provider and coordinator share the grammar complexity ceiling")
@@ -1537,12 +1542,15 @@ struct GemmaToolConstraintTests {
                     name: "weather", arguments: ["anything": .int(1)])),
             ], prepared: prepared)
         }
-        #expect(throws: MultiModelBatchSchedulerEngineError.self) {
-            _ = try ToolChoicePromptPolicy.prepare(
-                request(
-                    choice: .mode(.required),
-                    tools: [tool(parameters: parameters)]))
+        // `required` fails closed with the forced widening off; on (F17d) it is
+        // held to the widened declaration and flagged.
+        let forced = request(choice: .mode(.required), tools: [tool(parameters: parameters)])
+        ForcedToolWiden.$override.withValue(false) {
+            #expect(throws: MultiModelBatchSchedulerEngineError.self) {
+                _ = try ToolChoicePromptPolicy.prepare(forced)
+            }
         }
+        #expect(try ToolChoicePromptPolicy.prepare(forced).forcedSchemaWidened)
     }
 
     @Test("direct requests reject reserved boolean schema metadata")

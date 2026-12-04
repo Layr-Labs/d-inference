@@ -299,6 +299,12 @@ public struct BackendSettings: Sendable, Equatable, Codable {
     /// `[backend]`, TOML table of model id → "exact" | "typical"). Missing
     /// ids use `mtpAcceptance`.
     public var mtpAcceptanceByModel: [String: String]
+    /// Optional per-model n-gram table residency (`qwen4_ngram_residency_by_model`
+    /// under `[backend]`, TOML table of qualified native Qwen4 model id →
+    /// `"memory"` | `"ssd"`). Missing ids keep their build's default
+    /// (`Qwen4NgramResidency`); `DARKBLOOM_QWEN4_PLE_SSD_OFFLOAD` wins.
+    /// Encoded only when non-empty.
+    public var qwen4NgramResidencyByModel: [String: String]
     /// `regrow_idle_unload` under `[backend]`: whether a regrow whose DURABLE
     /// budget can't keep every survivor's floor may unload an IDLE survivor
     /// (least recently used first). Default false: the regrow keeps every
@@ -351,6 +357,7 @@ public struct BackendSettings: Sendable, Equatable, Codable {
         mtpDrafterPath: String? = nil,
         mtpAcceptance: String? = nil,
         mtpAcceptanceByModel: [String: String] = [:],
+        qwen4NgramResidencyByModel: [String: String] = [:],
         modelAutopilot: ModelAutopilotSettings = .init(),
         autopilotDownloads: AutopilotDownloadSettings? = nil,
         regrowIdleUnload: Bool = false
@@ -380,6 +387,7 @@ public struct BackendSettings: Sendable, Equatable, Codable {
         self.mtpDrafterPath = mtpDrafterPath
         self.mtpAcceptance = mtpAcceptance
         self.mtpAcceptanceByModel = mtpAcceptanceByModel
+        self.qwen4NgramResidencyByModel = qwen4NgramResidencyByModel
         self.modelAutopilot = modelAutopilot
         self.autopilotDownloads = autopilotDownloads
         self.regrowIdleUnload = regrowIdleUnload
@@ -412,6 +420,7 @@ public struct BackendSettings: Sendable, Equatable, Codable {
         case mtpDrafterPath = "mtp_drafter_path"
         case mtpAcceptance = "mtp_acceptance"
         case mtpAcceptanceByModel = "mtp_acceptance_by_model"
+        case qwen4NgramResidencyByModel = "qwen4_ngram_residency_by_model"
         case regrowIdleUnload = "regrow_idle_unload"
     }
 
@@ -476,6 +485,9 @@ public struct BackendSettings: Sendable, Equatable, Codable {
         self.mtpAcceptanceByModel =
             try container.decodeIfPresent(
                 [String: String].self, forKey: .mtpAcceptanceByModel) ?? [:]
+        self.qwen4NgramResidencyByModel =
+            try container.decodeIfPresent(
+                [String: String].self, forKey: .qwen4NgramResidencyByModel) ?? [:]
         self.regrowIdleUnload = try container.decodeIfPresent(Bool.self, forKey: .regrowIdleUnload) ?? false
         // Retired keys: presence-only scan so startup can WARN (values are
         // ignored; an old provider.toml must keep loading cleanly).
@@ -515,6 +527,9 @@ public struct BackendSettings: Sendable, Equatable, Codable {
         try container.encodeIfPresent(mtpDrafterPath, forKey: .mtpDrafterPath)
         try container.encodeIfPresent(mtpAcceptance, forKey: .mtpAcceptance)
         try container.encode(mtpAcceptanceByModel, forKey: .mtpAcceptanceByModel)
+        if !qwen4NgramResidencyByModel.isEmpty {
+            try container.encode(qwen4NgramResidencyByModel, forKey: .qwen4NgramResidencyByModel)
+        }
         if regrowIdleUnload { try container.encode(true, forKey: .regrowIdleUnload) }
     }
 }

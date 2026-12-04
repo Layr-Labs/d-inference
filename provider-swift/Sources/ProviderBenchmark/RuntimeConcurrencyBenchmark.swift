@@ -64,17 +64,22 @@ public enum RuntimeConcurrencyBenchmark {
         }
     }
 
-    /// `DARKBLOOM_BENCH_LONG_ROW_RECORDS=<n>`: row 0's prompt starts with `n`
-    /// numbered records (about 14 tokens each), so one long row decodes beside
-    /// short ones. Unset: every row carries only its short prompt.
-    static func longRowPrefix(
+    /// `DARKBLOOM_BENCH_LONG_ROW_RECORDS=<n>[,<n>...]`: row i's prompt starts
+    /// with the i-th count of numbered records (about 14 tokens each), so long
+    /// rows decode beside short ones. Rows past the list, and unset, carry only
+    /// their short prompt.
+    static func longRowPrefixes(
         environment: [String: String] = ProcessInfo.processInfo.environment
-    ) -> String {
-        guard let raw = environment["DARKBLOOM_BENCH_LONG_ROW_RECORDS"],
-            let count = Int(raw.trimmingCharacters(in: .whitespaces)), count > 0, count <= 20_000
-        else { return "" }
-        return (1 ... count).map { "Record \($0): sensor \($0 % 97) reported value \(($0 * 37) % 1009).\n" }
-            .joined() + "\n"
+    ) -> [String] {
+        guard let raw = environment["DARKBLOOM_BENCH_LONG_ROW_RECORDS"] else { return [] }
+        return raw.split(separator: ",").map { field in
+            guard let count = Int(field.trimmingCharacters(in: .whitespaces)), count > 0,
+                count <= 20_000
+            else { return "" }
+            return (1 ... count).map {
+                "Record \($0): sensor \($0 % 97) reported value \(($0 * 37) % 1009).\n"
+            }.joined() + "\n"
+        }
     }
 
     /// `DARKBLOOM_BENCH_SOLO_REFERENCES=1`: the one-row cell also runs every
@@ -109,10 +114,10 @@ public enum RuntimeConcurrencyBenchmark {
         var retirementUnproven = false
         do {
             // Distinct public prompts per row; greedy or seeded, so each row is reproducible.
-            let longRow = longRowPrefix()
+            let longRows = longRowPrefixes()
             let prompts = try (0 ..< widest).map { row in
                 try RuntimeGenerationBenchmark.preparedPrompt(
-                    (row == 0 ? longRow : "") + "Request \(row + 1). \(prompt)",
+                    (row < longRows.count ? longRows[row] : "") + "Request \(row + 1). \(prompt)",
                     modelID: modelID, maxTokens: maxTokens,
                     target: target, date: date, sampling: sampling.bodyFields(row: row))
             }

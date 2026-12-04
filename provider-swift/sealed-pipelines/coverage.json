@@ -1,0 +1,31 @@
+{
+  "schema": "darkbloom-sealed-coverage/1",
+  "uncovered": "report",
+  "targets": [
+    {
+      "macos_major": 26,
+      "architectures": [
+        "applegpu_g13g", "applegpu_g13s", "applegpu_g13d",
+        "applegpu_g14g", "applegpu_g14s", "applegpu_g14d",
+        "applegpu_g15g", "applegpu_g15s", "applegpu_g15d",
+        "applegpu_g16g", "applegpu_g16s",
+        "applegpu_g17g", "applegpu_g17s"
+      ]
+    },
+    {
+      "macos_major": 27,
+      "architectures": [
+        "applegpu_g13g", "applegpu_g13s", "applegpu_g13d",
+        "applegpu_g14g", "applegpu_g14s", "applegpu_g14d",
+        "applegpu_g15g", "applegpu_g15s", "applegpu_g15d",
+        "applegpu_g16g", "applegpu_g16s",
+        "applegpu_g17g", "applegpu_g17s", "applegpu_g17d",
+        "applegpu_g18g"
+      ]
+    }
+  ],
+  "recordings": [
+    {"model": "gemma-4-26b-qat-4bit", "file": "recordings/gemma-4-26b-qat-4bit.json"}
+  ],
+  "enforce": []
+}

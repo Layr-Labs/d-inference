@@ -2553,6 +2553,7 @@ python3 scripts/test-provider-release-cache.py
 python3 scripts/test-darkbloom-route.py
 python3 scripts/test-ci-tested-tree.py
 python3 scripts/test-provider-signing-validation.py
+python3 scripts/test-build-sealed-pipelines.py
 python3 scripts/test-prepare-metal-toolchain.py
 python3 scripts/test-stage-swiftpm-resource-bundles.py
 python3 scripts/test-provider-profiles-unprivileged.py

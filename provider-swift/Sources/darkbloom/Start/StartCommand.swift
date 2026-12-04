@@ -578,9 +578,25 @@ struct Start: AsyncParsableCommand {
         // authoritative TOML, bind the immutable default runtime metallib, and
         // only then let requireMetal() perform the first MLX touch.
         let boundMetallibHash: String?
+        // Sealed Metal pipelines (T-068): release network serving takes the
+        // mode from the bundle's manifest; coverage must hold every model this
+        // start can serve (before the capability filter, a superset).
+        let releaseNetworkServing = !localOnly && SealedMetalPipelines.isReleaseBuild()
+        let candidateModels = advertisedModels(
+            from: snapshot.models, config: effectiveConfig, modelOverrides: model, includeDisabled: all
+        ).map(\.id)
         do {
             boundMetallibHash = try Self.prepareServeRuntime(
-                settings: snapshot.config.gemmaOptimizations)
+                settings: snapshot.config.gemmaOptimizations,
+                sealPipelines: { boundHash in
+                    try SealedMetalPipelines.prepare(
+                        context: .init(
+                            releaseNetworkServing: releaseNetworkServing,
+                            architecture: SealedMetalPipelines.gpuArchitecture(),
+                            macosMajor: ProcessInfo.processInfo.operatingSystemVersion.majorVersion,
+                            boundMetallibSHA256: boundHash,
+                            candidateModels: candidateModels))
+                })
         } catch {
             printError("Cannot start: \(error)")
             throw ExitCode.failure
@@ -723,6 +739,9 @@ struct Start: AsyncParsableCommand {
         bindMetallib: () -> String? = {
             bindRuntimeMetallibForMLX(from: nil)
         },
+        sealPipelines: (String?) throws -> Void = { boundHash in
+            try ServeRuntimePreparer.sealPipelinesForDeveloperRun(boundMetallibHash: boundHash)
+        },
         requireMetal: () throws -> Void = {
             _ = try GPUEnforcement.requireMetal()
         }
@@ -731,6 +750,7 @@ struct Start: AsyncParsableCommand {
             settings: settings,
             apply: apply,
             bindMetallib: bindMetallib,
+            sealPipelines: sealPipelines,
             requireMetal: requireMetal
         )
     }

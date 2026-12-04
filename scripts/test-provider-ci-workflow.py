@@ -119,6 +119,7 @@ RELEASE_INTEGRITY_CHECKS = (
     "python3 scripts/test-signing-keychain.py", "python3 scripts/test-desktop-release.py",
     "python3 scripts/test-sign-desktop-app.py", "python3 scripts/test-provider-release-artifact.py",
     "python3 scripts/test-provider-signing-validation.py", "python3 scripts/test-provider-identity.py",
+    "python3 scripts/test-build-sealed-pipelines.py",
     "python3 scripts/test-signing-certificate-pins.py", "python3 scripts/test-provider-test-watchdog.py",
     "python3 scripts/test-stage-test-metallib.py", "python3 scripts/test-provider-ci-cache.py",
     "python3 scripts/test-provider-ci-workflow.py", "python3 scripts/test-provider-test-shards.py",
@@ -459,6 +460,7 @@ class ProviderCIWorkflowTests(unittest.TestCase):
         self.assertEqual(run_command(signing).splitlines(),
                          ["python3 scripts/test-provider-release-pipeline.py", "python3 scripts/test-release-dev-branch.py",
                           "python3 scripts/test-provider-signing-validation.py",
+                          "python3 scripts/test-build-sealed-pipelines.py",
                           "python3 scripts/test-provider-release-resume.py",
                           "python3 scripts/test-provider-release-build-list.py", "python3 scripts/test-signing-keychain.py",
                           "python3 scripts/test-desktop-release.py", "python3 scripts/test-sign-desktop-app.py"])

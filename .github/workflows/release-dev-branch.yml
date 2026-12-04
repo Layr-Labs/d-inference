@@ -136,6 +136,7 @@ jobs:
               'scripts/install-macos-github-cli.sh',
               'scripts/install-release-cmake.sh',
               'scripts/fetch-metallib.sh',
+              'scripts/build-sealed-pipelines.py',
               'scripts/test-qwen4-packaged-resources.py',
               'scripts/verify-prompt-parity.sh',
               'scripts/verify-nemotron-prompt-parity.sh',

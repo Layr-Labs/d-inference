@@ -27,6 +27,9 @@ MAX_ARCHIVE_MEMBERS = 16_384
 CLUSTER_HELPER_EXECUTABLES = ("darkbloom-cluster-worker", "darkbloom-cluster-plan")
 CLUSTER_HELPER_RESOURCES = ("mlx.metallib", "pagedattention.metal")
 FAN_HELPER = "darkbloom-fan-helper"
+# Contents/Resources/<this>: the sealed Metal pipelines (T-068), plain data
+# files that the bundle signature seals.
+SEALED_PIPELINES = "darkbloom-mlx-sealed"
 # The mode of every executable the app ships. The final release check and the
 # installer refuse a fan helper with any other mode.
 EXECUTABLE_MODE = 0o755
@@ -129,6 +132,11 @@ def stage(arguments):
         copy_executable(arguments.bin / product, binaries / name)
     copy_executable(arguments.bin / FAN_HELPER, helpers / FAN_HELPER)
     shutil.copy2(arguments.metallib, binaries / "mlx.metallib")
+    # The release lane and its cache warm-up stage them; the signing check
+    # lane stages none.
+    sealed = getattr(arguments, "sealed_pipelines", None)
+    if sealed is not None:
+        stage_sealed_pipelines(sealed, app / f"Contents/Resources/{SEALED_PIPELINES}")
     stage_cluster_helpers(arguments.cluster_helpers, helpers)
     (resources / "fan-helper-v1").write_text("1\n")
     info = {
@@ -198,6 +206,29 @@ def unpack(arguments):
     for name in SIGNING_ENTITLEMENTS:
         if sha256(arguments.output / "validation-inputs" / name) != sha256(tooling / "provider-swift" / name):
             raise ValueError("Candidate signing entitlements differ from reviewed workflow tooling")
+
+
+def stage_sealed_pipelines(source, destination):
+    """Copy the sealed Metal pipelines (scripts/build-sealed-pipelines.py) as
+    plain data files: the manifest, the kernel pack and the archives it names,
+    nothing else. The bundle signature seals them."""
+    manifest = json.loads((source / "manifest.json").read_text())
+    if manifest.get("schema") != "darkbloom-sealed-pipelines/1":
+        raise ValueError("The sealed pipeline manifest has an unknown schema")
+    names = ["manifest.json", manifest["kernel_pack"]["file"]] + [a["file"] for a in manifest["archives"]]
+    extra = sorted({path.name for path in source.iterdir()} - set(names))
+    if extra:
+        raise ValueError(f"Unlisted files beside the sealed pipeline manifest: {extra}")
+    destination.mkdir(parents=True)
+    for name in names:
+        path = source / name
+        if PurePosixPath(name).name != name or not path.is_file() or path.is_symlink():
+            raise ValueError(f"Sealed pipeline file {name} is not a regular file in the build output")
+        with path.open("rb") as data:
+            if data.read(4) in MACHO_MAGICS:
+                raise ValueError(f"Sealed pipeline file {name} is a Mach-O file; archives ship wrapped")
+        shutil.copyfile(path, destination / name)
+        (destination / name).chmod(0o644)
 
 
 def stage_cluster_helpers(source, helpers):
@@ -527,6 +558,8 @@ def main():
     stage_parser.add_argument("--version", required=True)
     stage_parser.add_argument("--cluster-helpers", type=Path, required=True,
                               help="Output of scripts/build-cluster-helpers.sh")
+    stage_parser.add_argument("--sealed-pipelines", type=Path,
+                              help="Output of scripts/build-sealed-pipelines.py")
     unpack_parser = commands.add_parser("unpack")
     for name in ["archive", "output"]:
         unpack_parser.add_argument("--" + name, type=Path, required=True)

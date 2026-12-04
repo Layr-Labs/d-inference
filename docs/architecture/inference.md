@@ -5668,6 +5668,19 @@ Which requests render this way:
   re-encodes the bodies it forwards sorted; darkbloom-platform#919 keeps the
   caller's order for the builds it names).
 
+No object of a prompt renders in a Swift dictionary's order, which differs
+between dictionary instances (each storage seeds its own hashing) and between
+processes. Members the request's JSON does not order render sorted by key
+(`TemplateJSONOrder.overlay`, `Qwen4NativeChatEncoding.json`,
+`Jinja.Value(any:)`), so the same body always gives the same prompt and
+prefix-cache key. When a `callerArgumentModelTypes` request (Qwen4-35B-A3B,
+Inkling 2) declares tools whose declarations as sent were not read, or whose
+name the body does not hold exactly once, those declarations render sorted,
+and an info line in the `template-json` log category says so; the model's
+reference renders the request's order there. `Qwen4ToolDeclarationOrderTests`
+holds the served decode to the official render of a two-tool request and the
+prompt fixed across dictionary layouts.
+
 ### Native reasoning token budgets
 
 Supported local Super and MiMo requests can opt into a thought-token ceiling

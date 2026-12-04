@@ -41,6 +41,16 @@ import ProviderCoreFoundation
 ///   the request offers after the provider's preparation.
 /// Both are functions of the request's own JSON, so the same client JSON
 /// always gives the same prompt (and prefix-cache key).
+///
+/// No object ever renders in a Swift dictionary's order, which differs from
+/// one dictionary instance to another (each storage seeds its own hashing)
+/// and from one process to the next. Members the request's JSON does not
+/// order render sorted by key (`overlay`, `Qwen4NativeChatEncoding.json`,
+/// `Jinja.Value(any:)`). A `callerArgumentModelTypes` request that declares
+/// tools whose declarations as sent were not read (`declaredTools` nil) or
+/// whose name the body does not hold exactly once therefore renders those
+/// declarations sorted, and logs it (`logSortedDeclarations`): deterministic,
+/// though not the order the model's reference renders.
 enum TemplateJSONOrder {
     static let environmentKey = "DARKBLOOM_TEMPLATE_JSON"
     static let transformers = "transformers"
@@ -140,7 +150,11 @@ enum TemplateJSONOrder {
         guard !MediaIngest.hasMedia(request) else { return (messages, tools, additionalContext) }
         if rendersCallerArguments(modelType: modelType) {
             let messages = orderingToolCalls(in: messages, request: request)
-            guard let tools, let declared = declaredTools(tools, evidence: evidence) else {
+            guard let tools else { return (messages, tools, additionalContext) }
+            guard let declared = declaredTools(tools, evidence: evidence) else {
+                // The body's declarations were not read: the tokenizer renders
+                // these dictionaries sorted by key.
+                logSortedDeclarations(tools.count, of: tools.count)
                 return (messages, tools, additionalContext)
             }
             var context = additionalContext ?? [:]
@@ -191,11 +205,24 @@ enum TemplateJSONOrder {
             guard let name = declaredName(declaration) else { continue }
             if byName.updateValue(declaration, forKey: name) != nil { repeated.insert(name) }
         }
-        return tools.map { tool in
+        var sorted = 0
+        let rendered = tools.map { tool in
             let name = stringValue(tool["function"].flatMap(objectMembers)?["name"]) ?? stringValue(tool["name"])
             if let name, !repeated.contains(name), let sent = byName[name] { return sent }
+            sorted += 1
             return overlay(sanitizeForJinja(tool) ?? tool, order: nil)
         }
+        if sorted > 0 { logSortedDeclarations(sorted, of: tools.count) }
+        return rendered
+    }
+
+    private static let logger = ProviderLogger(
+        subsystem: BuildEnvironment.current.serviceLogSubsystem, category: "template-json")
+
+    /// A caller-JSON family rendered `count` of its `total` declarations
+    /// sorted by key, without the request's own member order.
+    private static func logSortedDeclarations(_ count: Int, of total: Int) {
+        logger.info("tool declarations rendered with sorted keys, not the request's member order: \(count) of \(total)")
     }
 
     private static func declaredName(_ tool: Value) -> String? {

@@ -26,3 +26,10 @@ The fixture establishes prompt-string parity of the template and the encoder,
 not token-ID parity (the encoder tokenizes message text without special tokens,
 which a flat string cannot express), model quality or GPU qualification. No
 weights or model runtime code are included.
+
+`tool_order_parallel.json` is one two-tool `auto` request as a client sent it
+(`body_json`, member order as written) with the prompt the served
+`chat_template.jinja` renders for it through Transformers'
+`apply_chat_template` and the artifact's tokenizer files (`text`, `ids`); Qwen's
+reference encoder renders the same text and IDs.
+`Qwen4ToolDeclarationOrderTests` checks the provider's prompt path against it.

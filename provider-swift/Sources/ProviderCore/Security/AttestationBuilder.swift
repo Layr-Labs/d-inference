@@ -337,7 +337,8 @@ extension AttestationBuilder {
     ///
     /// Includes the signed nonce, current security state, and the signed
     /// canonical status for the coordinator to verify provider state. Both
-    /// signatures follow `signingProtocol`, each under its own label.
+    /// signatures follow `signingProtocol`: under ``AttestationSigningProtocol/purposeLabelled``
+    /// each carries its own label.
     public func buildChallengeResponse(
         nonce: String,
         timestamp: String,

@@ -13,7 +13,8 @@ import Foundation
 /// labels asks for them in each challenge (`attestation_challenge.signing_protocol`)
 /// and then accepts only labelled signatures from this connection. A challenge
 /// without the field comes from a coordinator that predates labels and gets the
-/// unlabelled bytes it verifies. Any other value is refused unsigned.
+/// unlabelled bytes it verifies. A value that is not a case here is refused
+/// unsigned.
 public enum AttestationSigningProtocol: Int, Sendable, Equatable {
     /// `nonce + timestamp` and the canonical status JSON, as before labels.
     case unlabelled = 0

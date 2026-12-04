@@ -1697,10 +1697,10 @@ Go `time.RFC3339`), both required. The provider answers only a challenge of
 exactly this shape whose timestamp is within five minutes of its own clock
 ([Layer 2](../architecture/security/attestation.md#layer-2--periodic-challenge)).
 `signing_protocol` (`int`, opt): `1` from a coordinator that verifies
-purpose-labelled signatures for this connection (it registered
+purpose-labelled signatures for this connection (the provider registered
 `attestation_signing_protocol: 1`); absent from an older coordinator, which
-gets unlabelled signatures. The provider answers no challenge that names any
-other value.
+gets unlabelled signatures, as does an explicit `0`. The provider answers no
+challenge that names any other value.
 
 ### `code_attestation_resume_challenge`
 

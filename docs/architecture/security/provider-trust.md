@@ -1,6 +1,6 @@
 # Provider trust with App Attest
 
-> Last updated: 2026-11-20
+> Last updated: 2026-12-04
 
 Qualified App Attest is the only provider authorization path. This explanation separates App Attest authorization from the shared dispatch checks, from the legacy evidence fields that remain, and from claims App Attest does not prove. The [authorization reference](../../reference/provider-authorization.md) owns configuration, deadlines and migration procedures.
 
@@ -102,6 +102,25 @@ macOS reports each process's original parent. A build switch
 makes the check require that fact: before macOS 15.4, a network-serving start is
 then refused and says to update macOS. Debug builds do not enforce it.
 
+### Service lookups answered by launchd
+
+Everything a serving provider asks of macOS by service name (logging,
+preferences, keychain and Secure Enclave keys, trust evaluation, Metal
+compilation, Disk Arbitration, the fan helper) goes through the bootstrap port
+the starting program gave it. libxpc checks each lookup reply against the
+kernel's audit trailer: launchd (pid 1, root) must have sent it, for this
+process's own pid and pid version. So a bootstrap port another program serves
+fails every lookup rather than answering it. libxpc skips that check in
+libsystem_kernel's build-chroot mode, which the starting environment
+(`XBS_IS_CHROOTED=1`) or a root-created `/AppleInternal/XBS/.isChrooted`
+selects at process start. A release build refuses to serve the network in that
+mode, after the launch check and without asking launchd to start it again
+(`provider-swift/Sources/ProviderCore/Service/BootstrapLookupCheck.swift`,
+`Start.requireServiceLaunch`). The libxpc check is undocumented (read from its
+code on macOS 27.0), and it proves that launchd answered, not which job a name
+resolves to: T-071 in the [threat model](../../threat-model.yaml) lists the
+services the serving path looks up and the residual.
+
 ### Where serving processes run from
 
 The registration reports where the provider's executable, and every other image
@@ -144,6 +163,7 @@ provider records no reading, and the advice names the rule alone.
 | Reinstall, rotate credentials or inflate hardware claims | Known associations deduplicate rewards; they do not prove unique physical hardware or certified capacity | `T-055` |
 | Compromise the running provider or substitute computation | Process memory/GPU remain the inference endpoint; neither path supplies a computation proof | `T-056` |
 | Lose Apple/receipt availability | App Attest may become pending; there is no fallback and no automatic relaxation of authorization | `T-023`, `T-057` |
+| Answer the provider's service lookups from something other than launchd | libxpc refuses replies not sent by launchd for this process; a release build refuses to serve where that check is off. Which job launchd resolves a name to is not checked | `T-071` |
 
 Platform security, signed-artifact qualification and physical SIP/boot transitions need adversarial evidence on supported hardware. Synthetic tests establish code behavior, not resistance to every host compromise. The [encryption explanation](encryption.md) owns the plaintext and key-lifetime model; attestation does not alter it.
 

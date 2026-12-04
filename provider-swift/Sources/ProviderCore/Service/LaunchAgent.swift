@@ -640,6 +640,8 @@ public enum LaunchAgent: Sendable {
     /// `false`, `no` or `off` restores the refusal.
     /// `DARKBLOOM_QWEN_VIDEO_MAX_FRAMES` / `_MAX_TOKENS`: the Qwen builds'
     /// video frame cap and visual-token budget (`8` / `1024` is the earlier size).
+    /// `DARKBLOOM_QWEN4_VIDEO_BUDGET`: Qwen4-35B-A3B's clips take those caps by
+    /// default; `0` keeps the checkpoint's own sampling (up to 768 frames).
     /// `DARKBLOOM_LOCAL_MEMORY_WAIT_SECONDS`: a bound on how long the owner's
     /// local request waits for memory running requests hold (`OwnerMemoryWait`;
     /// none by default); `0` refuses it at once.
@@ -856,6 +858,7 @@ public enum LaunchAgent: Sendable {
         GLM5NextVisionBudget.longVideoSamplingEnvironmentKey,
         MediaIngest.qwenVideoFramesEnvironmentKey,
         MediaIngest.qwenVideoTokensEnvironmentKey,
+        MediaIngest.qwen4MoEVideoBudgetEnvironmentKey,
         OwnerMemoryWait.environmentName,
         OwnerMemoryWait.firstTokenWaitEnvironmentName,
         OwnerMemoryWait.sharedGrantWaitEnvironmentName,

@@ -2,9 +2,6 @@ version: "1.1"
 created: "2026-05-14"
 methodology: STRIDE
 # Provider ownership rescope, 2026-10-09. Retained entries keep their original
-
-> Last updated: 2026-12-04
-
 # evidence, IDs and limitations; this does not re-verify every historical threat.
 # Backend-only entries are available in the immutable platform threat model:
 # https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/docs/threat-model.yaml
@@ -2617,7 +2614,10 @@ threats:
           No control available to a Developer ID process proves that launchd started
           the provider's own executable directly, or authenticates the bootstrap
           port. A launch constraint names the original parent, which is launchd for
-          a job whose program executes darkbloom in place; a lookup answered
+          a job whose program executes darkbloom in place, and launchd starts a
+          third-party LaunchAgent with launch type 0, as a shell does (tested on
+          macOS 27.0; a self-claimed type is refused, so a type-1 constraint
+          cannot run as the provider's LaunchAgent); a lookup answered
           correctly once says nothing about the next. Confidentiality and integrity
           therefore have to rest on checking each service the serving path relies
           on by itself, and on coordinator attestation, not on the bootstrap

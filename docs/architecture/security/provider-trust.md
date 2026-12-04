@@ -119,9 +119,26 @@ provider's label. Nothing a Developer ID process can read tells those apart.
 Apple's launch constraints do not either: the kernel evaluates a parent
 constraint against the original parent (`mac_proc_check_launch_constraints`,
 `security/mac_process.c`, which passes `proc_original_ppid`), and that is
-launchd in both cases. The launch types a constraint can name are set by the
-spawner (`posix_spawnattr_set_launch_type_np`), and Apple reserves the ones for
-system services. Checking a lookup from inside the process proves nothing
+launchd in both cases. The `launch-type` fact does not separate them for a
+LaunchAgent either. XNU sets it only from the spawn attributes
+(`psa_launch_type`, default `CS_LAUNCH_TYPE_NONE`), and launchd starts a
+third-party LaunchAgent with type 0, the same as a shell. This was tested on
+macOS 27.0 (26A428) with ad hoc executables run as LaunchAgents in the user's
+GUI domain:
+
+| Executable's constraint | Started by | Result |
+|---|---|---|
+| self `launch-type` 0 | launchd (agent) | runs |
+| self `launch-type` 1, 2 or 3 | launchd (agent) | refused (`OS_REASON_CODESIGNING`) |
+| parent `is-init-proc` | launchd (agent) | runs |
+| parent `is-init-proc` | an agent's program that executes it in place | runs |
+| self `launch-type` 1 | a program that sets type 1 itself (`posix_spawnattr_set_launch_type_np` with `POSIX_SPAWN_SETEXEC`), from a shell or an agent | refused |
+
+AMFI refuses a launch type that a third-party spawner claims for itself. A
+separate serving executable constrained to type 1 and to launchd as its parent
+therefore cannot run as Darkbloom's LaunchAgent at all. Whether launchd gives
+a LaunchDaemon type 1 was not tested: that needs root, and a daemon would run
+the provider as root rather than as the Mac's user. Checking a lookup from inside the process proves nothing
 either, since whoever answers the port can answer one lookup truthfully and
 the next falsely. The provider therefore does not treat its bootstrap
 namespace as trusted: each service the serving path relies on has to be

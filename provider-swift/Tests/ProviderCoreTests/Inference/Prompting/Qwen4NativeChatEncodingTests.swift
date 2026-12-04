@@ -22,12 +22,14 @@ struct Qwen4NativeChatEncodingTests {
         var text: String { segments.map(\.0).joined() }
     }
 
-    @Test func switchIsOffByDefaultAndOnlyForQwen4MoE() {
+    @Test func switchIsOnByDefaultAndOnlyForQwen4MoE() {
         let key = Qwen4NativeChatEncoding.environmentKey
         #expect(key == "DARKBLOOM_QWEN4_NATIVE_ENCODER")
-        #expect(!Qwen4NativeChatEncoding.enabled(environment: [:]))
+        #expect(Qwen4NativeChatEncoding.enabled(environment: [:]))
         #expect(Qwen4NativeChatEncoding.enabled(environment: [key: "1"]))
-        #expect(!Qwen4NativeChatEncoding.enabled(environment: [key: "0"]))
+        for off in ["0", "false", "NO", " off "] {
+            #expect(!Qwen4NativeChatEncoding.enabled(environment: [key: off]), "\(off)")
+        }
         #expect(Qwen4NativeChatEncoding.applies(modelType: "qwen4_moe", enabled: true))
         #expect(Qwen4NativeChatEncoding.applies(modelType: "qwen4_moe_text", enabled: true))
         #expect(!Qwen4NativeChatEncoding.applies(modelType: "qwen4_exp", enabled: true))

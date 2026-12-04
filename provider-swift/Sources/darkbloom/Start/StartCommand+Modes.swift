@@ -252,7 +252,8 @@ extension Start {
         let inventory = autopilot.hasConsent
             ? snapshot.models.filter {
                 autopilot.allows($0.id)
-                    && ModelRuntimeRequirements.isEligible(modelID: $0.id, available: runtimeCapabilities)
+                    && ModelRuntimeRequirements.isEligible(
+                        modelID: $0.id, modelType: $0.modelType, available: runtimeCapabilities)
             } : []
         let combined = selectedModels + inventory.filter { !selectedIDs.contains($0.id) }
         let (verified, modelHashes, modelHashFingerprints) = attachWeightHashes(

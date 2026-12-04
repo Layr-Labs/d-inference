@@ -46,7 +46,8 @@ extension DesktopBackend {
       let local = localModels.first { $0.id == id }
       let runtimeOK =
         !fresh || daemon?.runtimeCapabilities == nil
-        || ModelRuntimeRequirements.isEligible(modelID: id, available: capabilities)
+        || ModelRuntimeRequirements.isEligible(
+          modelID: id, modelType: local?.modelType, available: capabilities)
       let catalogReason: String? = entry.flatMap { entry in
         if Double(entry.minRamGb ?? 0) > totalMemory { return "Needs \(entry.minRamGb ?? 0) GB of unified memory" }
         if !Start.modelFitsBudget(sizeGb: local?.estimatedMemoryGb ?? entry.sizeGb, memoryGb: totalMemory) { return "Does not fit this Mac’s model load allowance" }

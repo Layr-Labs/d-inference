@@ -13,6 +13,18 @@ extension ChatTemplateControls: Decodable {
         case reasoning
         case stream
         case includeReasoning = "include_reasoning"
+        case messages
+    }
+
+    /// A message's role alone; every other field is decoded elsewhere.
+    private struct MessageRole: Decodable {
+        let role: String?
+
+        private enum Keys: String, CodingKey { case role }
+
+        init(from decoder: any Decoder) {
+            role = try? decoder.container(keyedBy: Keys.self).decode(String.self, forKey: .role)
+        }
     }
 
     private enum ReasoningKeys: String, CodingKey {
@@ -55,5 +67,7 @@ extension ChatTemplateControls: Decodable {
         templateJSON.requested =
             (try? values.decode(String.self, forKey: .templateJSON)) == TemplateJSONOrder.transformers
         clientStreams = (try? values.decode(Bool.self, forKey: .stream)) == true
+        hasDeveloperMessage = (try? values.decode([MessageRole].self, forKey: .messages))?
+            .contains { $0.role == "developer" } ?? false
     }
 }

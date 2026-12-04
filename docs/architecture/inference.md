@@ -2842,7 +2842,7 @@ elapsed nanoseconds. Numerics only — never tokens, text or hashes
 | `maxConcurrentRequests` | `engine_v2_max_concurrent` (default and clamp: [`../provider/cli-reference.md#providertoml-keys-read-by-the-cli`](../provider/cli-reference.md#providertoml-keys-read-by-the-cli); per-model map `engine_v2_max_concurrent_by_model`) | `provider-swift/Sources/ProviderCore/Config/ProviderConfig.swift`, `productionSchedulerConfig` |
 | `prefillChunkSize` / `maxBatchedTokensPerStep` | 2048 / 4096 (`widePrefillChunkTokens`; the step defaults to twice the chunk) for Gemma 4 (`usesWidePrefillChunk`); 1024 / 2048 (`qwen38PrefillChunkTokens`) for the Qwen3.8-27B builds on an M5 Ultra (`usesQwen38PrefillChunk`, `DARKBLOOM_QWEN38_PREFILL_CHUNK=0` restores 512); 512 / 2048 (`CBv2SchedulerConfig` init defaults) for every other family; `DARKBLOOM_CBV2_PREFILL_CHUNK`, `DARKBLOOM_CBV2_STEP_TOKENS` | `EngineV2Factory+Configuration.swift` (`prefillGeometry`) |
 | `maxWaiting` | 64 (`CBv2SchedulerConfig` init default) | `CBv2Contracts.swift`, `CBv2SchedulerConfig` |
-| `soloPrefillStripeTokens` | 4096 for dense Qwen3.5/3.8 (`Qwen35Model`, not `Qwen35MoEModel`); 2048 (`defaultSoloPrefillStripeTokens`) for families on the 512-token chunk; none for Gemma 4, because a stripe arms only above the plain chunk; `DARKBLOOM_CBV2_SOLO_PREFILL_STRIPE` | `EngineV2Factory+Configuration.swift` (`soloPrefillStripeTokens`) |
+| `soloPrefillStripeTokens` | 4096 for dense Qwen3.5/3.8 (`Qwen35Model`, not `Qwen35MoEModel`); 1024 for Muse Glimmer (`museGlimmerSoloPrefillStripeTokens`: one cell of the SDK's prompt grid, which cuts its prompts instead; off-grid settings refuse the load, see [prefix cache](prefix-cache.md#muse-glimmer-30b)); 2048 (`defaultSoloPrefillStripeTokens`) for families on the 512-token chunk; none for Gemma 4, because a stripe arms only above the plain chunk; `DARKBLOOM_CBV2_SOLO_PREFILL_STRIPE` | `EngineV2Factory+Configuration.swift` (`soloPrefillStripeTokens`) |
 | `bidirectionalMediaPrefillChunkCeiling` | 512 whenever the plain chunk is wider, otherwise unset | `EngineV2Factory+Configuration.swift` (`prefillGeometry`); `CBv2Contracts.swift` (`plainPrefillChunkSize`) |
 | `demandedLatestCheckpointMinimumTokens` | The paged complete store's effective-token floor for dense Qwen3.5/3.8 (`Qwen35Model`, not `Qwen35MoEModel`), otherwise unset: a range ends just below the prompt end when that saves at least the floor ([end-of-prompt boundary](prefix-cache.md#streamed-complete-checkpoints)) | `EngineV2Factory+DemandedCheckpoint.swift` (`demandedLatestCheckpointMinimumTokens`) |
 | `maxConcurrentPartialPrefills` | 1; `DARKBLOOM_CBV2_MAX_PARTIAL_PREFILLS` | `EngineV2Factory+Configuration.swift`, `maxPartialPrefillsKey` |
@@ -3564,7 +3564,9 @@ memory-ineligible assistants preserve target-only serving; explicit `off` and
 `MTPAutomaticVerificationPolicy`: `initialDraftTokens = 1`;
 `fixedDraftTokens = nil` for request-stateful drafters (controller bounded by
 the assistant: Qwen 0…4, Nemotron 0…7)
-and exact stateless `gemma-4-26b-qat-4bit` under its lone-row policy (controller bounded to 0…1; on M5 Ultra, M3 Ultra and M5 Max a fixed depth of 2 with a per-row table, below).
+and exact stateless `gemma-4-26b-qat-4bit` under its lone-row policy (controller bounded to 0…1; on M5 Ultra, M3 Ultra and M5 Max a fixed depth of 2 with a per-row table, below); the
+two Muse Glimmer 30B identities are fixed at `7` unless
+`DARKBLOOM_MTP_MUSE_GLIMMER_DEPTH=adaptive` (controller bounded to 0…7).
 Other stateless assistants and explicit offline Gemma verification controls
 retain fixed depth `1`; `maxRectangularTokens = 8` on
 M3/M4/M5 and `4` on M1/M2/unknown, lowered by
@@ -3997,7 +3999,10 @@ stops such a row early.
 - **Models** (`GenerationLoopGuardPolicy`, by `model_type`): on by default
   for `gemma4`, `gemma4_text`, `qwen3_5`, `qwen3_5_moe`, `qwen4_exp`,
   `qwen4_exp_text`, `gpt_oss`, `nemotron_h` (Lightning), `nemotron_h_omni`
-  (Super), `glm5_next` and `mimo_v2`. `DARKBLOOM_LOOP_GUARD=0` (or `off`)
+  (Super), `glm5_next` and `mimo_v2`. `muse_glimmer` is off by default until an
+  A/B shows it firing on the model; added to the list, it treats its ATEM frame
+  (`<atem:function_calls>`, a bare invoke) as the call markers
+  (`museGlimmerToolCallMarkers`). `DARKBLOOM_LOOP_GUARD=0` (or `off`)
   turns it off; a comma-separated list of `model_type`s replaces the default list.
 - **A loop inside a Gemma 4, GPT-OSS, Qwen 3.5 9B/35B or Qwen 3.6 35B thought (or a named Qwen 3.8
   27B or Nemotron 3.5 Super one) ends the thought, not the answer** (`GenerationLoopExitThinkingPolicy`, `LoopExitThinkingContinuation`).
@@ -4110,7 +4115,13 @@ stops such a row early.
   resolves the exit from the rendered prompt
   (`NemotronSuperRequestPlan.exitThinking`; the exit is `</think>` alone, as its
   template writes a thought) and `NemotronSuperLocalBinding` continues the
-  answer the same way, within the same admitted request. A cancel or drain
+  answer the same way, within the same admitted request. Muse Glimmer
+  (`muse_glimmer`: listed, off by default until its A/B) follows its Onyx
+  reasoning message (`to=self<|message|>` … `<|eom|>`); the exit ends it with
+  `<|eom|><|start|>assistant`, so the model picks the recipient itself, and a
+  request without tools also gets the answer's header (` to=user<|message|>`,
+  `museOnyxToAnswer`), with the request's stops applied from the first token. Its exit needs the
+  guard on for `muse_glimmer` too. A cancel or drain
   during the stopped row's release wait submits no second row (one that races
   the submission cancels it at once); the request joins the splice and then
   waits for both rows' terminal observations before the owner's admission
@@ -5660,6 +5671,7 @@ as it is, or passes the request's body on unchanged.
 | Nemotron 3.5 Lightning | a thinking switch | `none` switches thinking off; any other effort keeps the template's default (on) | `MultiModelBatchSchedulerEngine.templateAdditionalContext` |
 | GPT-OSS | Harmony's `low`, `medium` (its default) and `high`; no thinking switch | `none`, `minimal` and `low` render `low`, `medium` renders `medium`, `high`, `xhigh` and `max` render `high`, for every caller: the coordinator passes every effort as sent, OpenRouter's included (darkbloom-platform#721, below) | `ReasoningEffort.harmonyLevel`, `ReasoningEffortPolicy.templateEffort` |
 | Flint | none: Flint decides whether to reason | Every effort is taken, with no effect | `FlintRequestPolicy` |
+| Muse Glimmer 30B (`muse_glimmer`) | `Reasoning strength:` `low`, `medium`, `high` (its default) and `xhigh`; no thinking switch | `none`, `minimal` and `low` render `low`, `medium` renders `medium`, `high` renders `high`, `xhigh` and `max` render `xhigh`. A thinking switch set to off (`reasoning.enabled`, else `enable_thinking`) renders `low` whatever effort comes with it | `ReasoningEffort.museGlimmerStrength` (`MuseGlimmerRequestPolicy.templateContext`) |
 
 An effort that is none of the names is refused on any model that reasons,
 with `MultiModelBatchSchedulerEngineError.unsupportedReasoningEffort(field)`
@@ -5697,7 +5709,7 @@ served.
 The coordinator maps every effort from a copy of these tables: darkbloom-platform's
 ingress refusal, first-party pool and prompt sidecar, which plans these prompts
 for cache-aware routing. `fixtures/prompt-contract/v1/reasoning_effort_vectors.json`
-is the agreement test, the provider's reading of 446 requests: every family and
+is the agreement test, the provider's reading of 475 requests: every family and
 every type that reasons, every effort in both fields, other spellings, an effort
 that is none of the names, and both fields together. It also lists the sets
 these tables keep (the types that reason, the Qwen 3.5 template family's, the
@@ -6035,7 +6047,7 @@ Quantization is detected by name, in order: `4bit`|`q4`|`int4` → `4bit`;
 (`provider-swift/Sources/ProviderCore/Models/ModelScanner+Discovery.swift`,
 `detectQuantization`). Weight precision is independent of live KV and checkpoint
 precision. `EngineV2KVQuantizationPolicy` defaults to native live execution and
-separately requests balanced checkpoint storage (native for `nemotron_h`). Native `auto` backend selection
+separately requests balanced checkpoint storage (native for `nemotron_h` and `muse_glimmer`). Native `auto` backend selection
 is unchanged; storage compression never forces paging. Eligible native paged
 and contiguous checkpoints encode older attention rows and restore into native
 state, preserving exact recent and recurrent/auxiliary state. Older reconstructed
@@ -7160,6 +7172,204 @@ Sources: `libs/mlx-swift-lm/Libraries/MLXLLM/Models/Flint/`,
 `provider-swift/Sources/ProviderCore/Inference/Engine/Factory/EngineV2Factory+Production.swift`,
 and [SDK notices](../../libs/mlx-swift-lm/ThirdPartyNotices/Flint.md) (Prince Canuma/mlx-vlm, MIT;
 Recursive rec, Apache-2.0, immutable revisions and full license texts).
+
+### Native Muse Glimmer 30B
+
+`model_type: muse_glimmer` is served for two exact identities only, the catalog
+id `muse-glimmer-30b` and the local id `nvidia/Muse-Glimmer-30B-NVFP4`
+(`MuseGlimmerModelPolicy`, `EngineV2SupportedModels.isSupported(model:)`); the
+type under any other id is not advertised. No SDK model factory builds it.
+`MuseGlimmerServingLoad` calls the SDK's `MuseGlimmerInstallation.stage`, which
+verifies the pinned NVIDIA revision (the index and every shard by SHA-256) and
+installs the projections it reads from the verified shard headers, inside the
+slot owner's ordinary LOAD claim and weight-hash bracket. The slot is a text
+slot: `ModelMediaPolicy.advertisesMedia` is false for the type, so its
+`vision_config` selects neither the vision factory nor the generic media path.
+Image input takes its own route ([below](#muse-glimmer-30b-images)) and is
+always on for the pinned artifact.
+
+The text tower is attention only, with sliding and full layers. Its
+`cbv2LayerKinds` and capabilities drive `ProductionModelAdapter` and the sizing
+snapshot's KV rate. It is served only on paged attention, as Flint is:
+`EngineV2KVBackendPolicy` resolves automatic to paged for the identity, and
+`EngineV2Factory.prepareProductionBackend` refuses the load, keyed on the
+loaded model's `requiresPagedKV` capability, when a contiguous selection, the
+paged kill switch or the crash-loop guard would serve it contiguous. The engine
+steps it through the SDK's `MuseGlimmerCBv2Adapter`
+(`EngineV2Factory.steppableModel`) instead of the generic
+`CBv2SteppableLanguageModelAdapter`, on which a request-stateful drafter never
+activates for an attention-only target; without a drafter both serve the same
+tokens. The SSD prefix
+cache defaults on for the identity and stores complete historical-attention
+checkpoints ([prefix cache](prefix-cache.md#muse-glimmer-30b)).
+
+Requests render the served chat template: the publisher's text with the date
+taken from the request (`PromptRenderDate`) and one call argument parenthesized
+so that minijinja, the coordinator's renderer, compiles it (no rendered byte
+changes), Python-compatible `tojson`
+(`PythonJSONTemplateFilter`, bound to this type by `MuseGlimmerTemplateFilters`)
+and history normalization (`MuseGlimmerTemplateFix`). Tool-call arguments in
+history that are not a JSON object replay as an empty mapping. Reasoning effort
+becomes the template's `reasoning_strength` ([table](#reasoning-effort)).
+Omitted sampling fields take the model card's values: temperature 1.0, top-p
+0.95, top-k 64 (`EngineV2SamplingDefaults`).
+
+The prompt is the one the reference servers (Transformers, vLLM) render
+(`MuseGlimmerReferencePrompt`, applied by
+`ChatTemplateControls.restoringOriginalRequest` on every path that renders a
+request: serving, the prompt-token floor, `tokenizeProviderBody` and the
+benchmark prompt). The template writes a full system block (strength line,
+tool definitions, recipients) for each system message and its default block
+(helpful-assistant line, knowledge cutoff, date) only when there is none, so:
+tool declarations render as the caller sent them, never with the ingress
+repair's render types or its reserved marker key (declarations that carry the
+reserved metadata keep the decoded ones, and admission decides as before); a
+body with a `developer` message has its system messages merged into one
+leading message, as vLLM merges them (texts in order, joined by a blank line;
+a list's text parts joined by a newline; empty texts dropped); and an
+instruction the service adds (the JSON `response_format` instruction,
+`tool_choice: none`, the system half of a forced choice) is appended to the
+leading system message, else to the last user turn, instead of becoming a new
+system message. A forced choice's instruction goes into the system message
+only when the caller sent one. `tool_choice: none` still leaves the tools out
+of the prompt (vLLM keeps them). The coordinator's sidecar renders the same
+contract for providers that report `muse_glimmer_v1`; there is no
+normalization-version change.
+`DARKBLOOM_MUSE_GLIMMER_REFERENCE_PROMPT=0` (or `off`, `false`) renders the
+earlier prompt in DEBUG builds only; release builds always render the reference
+prompt so one Mac cannot fork the prompt contract.
+
+The model loads and is advertised only on an Apple M5 Ultra with at least 96 GiB
+of unified memory ([hardware support](hardware-support.md#muse-glimmer-memory-admission)).
+
+The model writes framed channels. `MuseGlimmerChannelSplitter`, routed by
+`NativeToolStreamRouter` (`nativeGlimmerChannels`), sends the reasoning channel
+to `reasoning_content`, the answer channel to `content`, and each ATEM invoke on
+a tool channel through `MuseGlimmerToolFrame` to the ATEM parser and the
+declared tools' validation, then to `tool_calls`; no framing reaches the client,
+and `ProviderLoop.inferReasoningParser` selects no think-tag parser for the type.
+Invokes are read as the reference servers read them (`ATEMReferenceReader`,
+`MuseGlimmerToolCallReading`): every complete invoke is a call, typed by the
+caller's declarations as sent (a string parameter keeps its text, a local
+`$ref` is resolved, an integral float such as `6.0` is an integer where only
+an integer is admitted). The request's own rules then decide: an `auto` choice
+without `strict` returns the call as generated, an undeclared name or
+arguments off the schema included, as vLLM does; a `strict` tool or a forced
+choice holds it to the declarations and refuses it as the model's
+noncompliance, `toolChoiceViolation` (HTTP 422). A tool frame that holds no
+call is the same 422 on every request, never `generationFailed` (HTTP 500).
+`DARKBLOOM_MUSE_GLIMMER_REFERENCE_TOOL_CALLS=0` (or `off`, `false`) restores
+the SDK's strict parser (`ATEMToolCallParser`) in DEBUG builds only (release
+builds always use `ATEMReferenceReader`), still as a 422. A request cut by its
+token limit inside a frame ends with what was complete, without that check.
+Declined reasoning (`reasoning.exclude`, `include_reasoning: false`,
+`reasoning.enabled: false`) is generated, counted and withheld
+(`MuseGlimmerRequestPolicy.withholdsReasoning`); combining declined reasoning
+with `logprobs: true` is refused upfront with HTTP 400
+(`unsupported_output_control`), because a logprob cannot be separated by
+channel before the splitter reads its frame.
+
+Every load turns on the SDK's exact windows right after staging
+(`MuseGlimmerServingLoad.enableExactWindows`), drafter or not: each decode or
+verify row then gets the projection and norm bytes it gets alone, at any row
+count, while prompt chunks keep MLX's arithmetic on the model's fixed 1,024-token
+grid (`prefillChunkAlignment`), so load does not move a prompt's bytes. The tower so has one numerics
+profile, the one `MuseGlimmerModelPolicy.servedNumericsProfile` names. A tower
+that cannot (`MuseGlimmerRowExactError`), or that reports another profile, fails
+the load rather than serve MLX's kernels.
+
+MTP intent is automatic for the identity (`MTPMode.isAutomaticExternalTarget`)
+and acceptance is exact (`MTPAcceptancePolicy.resolve`, universal exact default).
+`SpecDecArtifactFunnel` admits the two identities only, and the store's verified
+artifact (`SpecDecLimits` unchanged) binds through `MuseGlimmerDrafterBinding`:
+the SDK's `MuseGlimmerDFlashDraftModel.load` checks it against the pinned
+quantized DFlash drafter (`.museGlimmer30BQuantized`), a second check
+independent of the store's digests, so other bytes fail closed (`loadFailed`)
+even when a catalog publishes them. The drafter's settings
+(`MuseGlimmerDFlashDrafter.Settings.verifying`) require
+rectangular-exact verification on the exact tower: one target window scores each
+round, its columns attended as rows of one paged decode dispatch per layer, and
+accepted rows commit one by one. Wide rounds are on by default
+(`DARKBLOOM_MTP_MUSE_GLIMMER_ROWS` unset or `wide`): up to four decoding
+requests share a round (`[7, 3, 2, 2]`, `wideRoundDraftTokens`, at most 12
+verify rows; five or more decode without drafting;
+`MTPAutomaticVerificationPolicy.applyMuseGlimmerSpeculativeRows`). `ROWS=2`
+overrides to paired rounds (two rows drafting three each,
+`MuseGlimmerModelPolicy.pairedRoundDraftTokens`, 8 verify rows; three or more
+decode without drafting) and `ROWS=1` restores one decoding request per round
+(depth 7). Because `MuseGlimmerTextModel` does not yet adopt
+`CBv2MTPRequestScopedMediaFallback`, under `wide` (default) or `2` an active
+image row temporarily disables drafting for its co-scheduled neighbours (`1` has
+no neighbour effect). Every setting
+is byte-exact against drafter off (exact acceptance). The drafter also requires exact acceptance: under
+an operator `typical` setting its requests run target only. Depth is fixed at seven
+(`MuseGlimmerModelPolicy.maximumDraftTokens`); `DARKBLOOM_MTP_MUSE_GLIMMER_DEPTH=adaptive`
+selects the adaptive controller bounded by seven
+(`MTPAutomaticVerificationPolicy.draftDepthPolicy`). Admission is the generic
+bounded charge: fixed bytes per request, none per token. A missing, invalid or
+incompatible artifact keeps target-only serving.
+
+Sources: `provider-swift/Sources/ProviderCoreFoundation/MuseGlimmerModelPolicy.swift`,
+`provider-swift/Sources/ProviderCore/Inference/Engine/Factory/MuseGlimmerServingLoad.swift`,
+`provider-swift/Sources/ProviderCore/Inference/Engine/Factory/EngineV2Factory+BackendPreparation.swift`,
+`provider-swift/Sources/ProviderCore/Inference/Prompting/MuseGlimmerRequestPolicy.swift`,
+`provider-swift/Sources/ProviderCore/Inference/Prompting/MuseGlimmerTemplateFix.swift`,
+`provider-swift/Sources/ProviderCore/Inference/Streaming/MuseGlimmerChannelSplitter.swift`,
+`provider-swift/Sources/ProviderCore/Inference/Streaming/MuseGlimmerToolFrame.swift`,
+`provider-swift/Sources/ProviderCoreFoundation/PythonJSONTemplateFilter.swift`,
+and `libs/mlx-swift-lm/Libraries/MLXLLM/Models/MuseGlimmer/`.
+
+### Muse Glimmer 30B images
+
+Images have no switch. Discovery advertises `is_vision` for the exact identity
+whenever the artifact passes its integrity checks (`MuseGlimmerVisionArtifact`):
+the configuration declares the pinned vision stack
+(`MuseGlimmerVisionPolicy.configurationRefusal`: `model_type`, `vision_config`,
+the image and video token ids, no text-only overlay), and `config.json`,
+`processor_config.json` and the index are the pinned bytes, each read as a
+bounded regular file, never through a symlink. The load makes the same
+decision from the same files, after the installer has verified every shard,
+vision tensors included, and builds the SDK's `MuseGlimmerImageEncoder` from
+those verified sources with `config.json` cross-checked. An advertised slot
+whose encoder fails to load fails the whole load; it never serves text alone.
+The slot's input processor (`MuseGlimmerServingProcessor`) carries the
+encoder, or the reason images are refused.
+
+An image request takes the text route (`MuseGlimmerImagePrefill`), with its
+tool-choice preparation, template input, parser, constraints and stream. Each
+user image part renders as the template's `{"type": "image"}`, one
+`<|patch|>`, so the prompt is the text render with one placeholder at each
+image; a message the normalization changed is refused rather than rendered
+from other text. Images decode through `MediaIngest` (data URLs only, EXIF
+orientation, the per-image, per-request and count caps). The SDK's geometry
+(upstream's `smart_resize`, 28-pixel units, at most 4,096 merged tokens) gives
+each image's grid, `MuseGlimmerImagePrompt.expand` replaces each placeholder
+with `<|image_start|>`, the image's patches and `<|image_end|>`, and the
+encoder evaluates one image at a time under `MLX.withError`, checking
+cancellation and the first-content deadline before each. The features enter
+the engine as causal spans (`CBv2MultimodalAttention.causal`): no positions or
+span masks of their own, so the 1,024-token prompt grid cuts them as it cuts
+text. The row has no prefix identity, so it neither reuses nor publishes the
+prefix cache, and the SDK never drafts beside it.
+
+Before any decode, the media memory gate reserves each image at its ceiling:
+4,098 prompt tokens of KV and the encoded features, plus one full-size tower
+run (`MuseGlimmerVisionBudget`, an analytic bound until a measurement replaces
+it). Refusals are typed 400s, decided before any tower work: a slot whose artifact
+fails an integrity check (`unsupported_media`; the reason, not the exact
+identity, not the pinned vision stack, an unpinned file or no encoder, is in
+the error's description and the Mac's log and never sent), video (`unsupported_media` until the SDK takes it), an
+image outside a user message, a placeholder count that does not match the
+images, an image size outside the processor's range (`invalid_media`), and a
+required or named tool choice. The memory gate's refusal is the retryable
+`media_memory_unavailable`.
+
+Sources: `provider-swift/Sources/ProviderCoreFoundation/MuseGlimmerVisionPolicy.swift`,
+`provider-swift/Sources/ProviderCore/Inference/Vision/MuseGlimmerVisionArtifact.swift`,
+`provider-swift/Sources/ProviderCore/Inference/Vision/MuseGlimmerImagePrefill.swift`,
+`provider-swift/Sources/ProviderCore/Inference/Vision/MuseGlimmerVisionBudget.swift`,
+`provider-swift/Sources/ProviderCore/Inference/Engine/Factory/MuseGlimmerServingLoad.swift`
+and `libs/mlx-swift-lm/Libraries/MLXVLM/Models/MuseGlimmerImageEncoder.swift`.
 
 ## Related
 

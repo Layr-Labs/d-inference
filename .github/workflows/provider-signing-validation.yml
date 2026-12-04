@@ -75,6 +75,11 @@ jobs:
             python3 tooling/scripts/provider_release_identity.py --source candidate "$EXPECTED_VERSION"
             echo "DARKBLOOM_RELEASE_ENVIRONMENT=$(python3 tooling/scripts/provider_release_identity.py --environment --source candidate "$EXPECTED_VERSION")"
           } | tee -a "$GITHUB_ENV" >> "$GITHUB_OUTPUT"
+      # The runner image does not carry the Metal toolchain for Xcode 27.2;
+      # the release build installs it the same way (provider-release-build).
+      - name: Ensure matching Metal compiler is available
+        timeout-minutes: 20
+        run: python3 tooling/scripts/prepare-metal-toolchain.py
       - name: Install pinned CMake for Metal build
         run: bash tooling/scripts/install-release-cmake.sh
       - name: Build exact source and stage unsigned app

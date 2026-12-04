@@ -117,6 +117,9 @@ private func measuredProfileFixture() -> ServingPerformanceProfile {
     #expect(resolved(["DARKBLOOM_QWEN4_MTP_COHORTS": "0"]) == nil)
     #expect(resolved(["DARKBLOOM_QWEN4_BATCHED_QSA": "1"]) == nil)
     #expect(resolved(["DARKBLOOM_QWEN4_QSA_NAX": "1"]) == nil)
+    #expect(resolved(["DARKBLOOM_QWEN4_MULTIROW_MOE_FOLDS": "0", "DARKBLOOM_QWEN4_MTP_D3_BUMP": "1"]) == profile)
+    #expect(resolved(["DARKBLOOM_QWEN4_WIDE_PREFILL": "0"]) == nil)
+    #expect(resolved(["DARKBLOOM_CBV2_MTP_CHAINED_PROBE": "0"]) == nil)
 }
 
 @Test func servingPerformanceDefaultsPreserveOperatorIntentAcrossSerialization() throws {

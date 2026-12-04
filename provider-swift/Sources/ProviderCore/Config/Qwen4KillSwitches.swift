@@ -4,7 +4,8 @@ import Foundation
 /// The reviewed native Qwen4 kill switches an installed service carries.
 ///
 /// The SDK reads each of these once per process. Unset, the Qwen4-35B-A3B
-/// fast path runs; the listed value restores the earlier path. An installed
+/// fast path runs; the listed value restores the earlier path (`0` for most;
+/// `1` for the few whose new behaviour is a removal, `Restore.onWord`). An installed
 /// service sees only what its plist forwards, so `LaunchAgent.passthroughEnvironment`
 /// forwards these switches, and only with a restoring value (`restores`):
 /// a value that turns something on, a diagnostic (token-logging round logs,
@@ -12,11 +13,11 @@ import Foundation
 /// never written into the plist.
 ///
 /// A reviewed serving profile is a measured runtime. A switch that changes
-/// how many rows batch, speculate or share a prefill step (`changesCapacity`)
-/// still drops it, as any other engine override does
-/// (`ServingPerformanceProfiles.runtimeOverridesAreAbsent`). The kernel and
-/// fusion switches keep it: each restores launches that produce the same
-/// tokens at the same widths.
+/// how many rows batch or speculate, or how wide a prompt step is
+/// (`changesCapacity`), still drops it, as any other engine override does
+/// (`ServingPerformanceProfiles.runtimeOverridesAreAbsent`). The kernel,
+/// fusion and depth-policy switches keep it: each restores launches or draft
+/// depths that produce the same tokens at the same widths.
 public enum Qwen4KillSwitches {
     /// How a switch's restoring value is spelled.
     public enum Restore: Sendable, Equatable {
@@ -24,12 +25,16 @@ public enum Qwen4KillSwitches {
         case zero
         /// `0`, `false`, `no` or `off`, trimmed and in any case.
         case offWord
+        /// `1`, `true`, `yes` or `on`, trimmed and in any case: the switch
+        /// brings back what the new path removed.
+        case onWord
     }
 
     public struct Switch: Sendable, Equatable {
         public let key: String
         public let restore: Restore
-        /// Throwing it changes how many rows batch, speculate or share a step.
+        /// Throwing it changes how many rows batch or speculate, or how wide a
+        /// prompt step is.
         public let changesCapacity: Bool
         /// Unset means on (`1`) for every target; false for the per-model MTP
         /// defaults, whose unset value differs by model and whose `1` forces
@@ -49,12 +54,14 @@ public enum Qwen4KillSwitches {
             case .zero: value == "0"
             case .offWord:
                 ["0", "false", "no", "off"].contains(value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+            case .onWord:
+                ["1", "true", "yes", "on"].contains(value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
             }
         }
     }
 
-    /// The reviewed list. Ten of these keys are read only by SDK integrations
-    /// newer than the provider's pin (the configuration reference marks them);
+    /// The reviewed list. Some keys are read only by SDK integrations newer
+    /// than the provider's pin (the configuration reference marks them);
     /// forwarding them to an older SDK is inert.
     public static let all: [Switch] = [
         // Exact multirow and batching.
@@ -68,12 +75,23 @@ public enum Qwen4KillSwitches {
         Switch("DARKBLOOM_QWEN4_QMV_INTERLEAVE", .offWord),
         Switch("DARKBLOOM_QWEN4_GDN_ROW_BATCH", .offWord),
         Switch("DARKBLOOM_CBV2_PAGED_SHARED_ROW_TRANSFERS", .offWord),
+        Switch("DARKBLOOM_QWEN4_MULTIROW_GDN_STEP", .offWord),
+        Switch("DARKBLOOM_QWEN4_MULTIROW_MOE_FOLDS", .offWord),
+        Switch("DARKBLOOM_QWEN4_MULTIROW_QSA_FOLDS", .offWord),
+        Switch("DARKBLOOM_QWEN4_MULTIROW_QMV_GROUPED", .offWord),
+        Switch("DARKBLOOM_QWEN4_INDEX_ROW_BATCH", .offWord),
         // MTP.
         Switch("DARKBLOOM_QWEN4_MTP_COHORTS", .offWord, capacity: true),
         Switch("DARKBLOOM_QWEN4_MTP_ROW_WIDTHS", .offWord, capacity: true),
         Switch("DARKBLOOM_QWEN4_MTP_COHORT_DRAFTS", .offWord),
         Switch("DARKBLOOM_QWEN4_MTP_ORDINARY_HISTORY", .offWord),
         Switch("DARKBLOOM_QWEN4_MTP_CB_OPS", .zero),
+        // Whether a cohort drafts: priced against chained plain steps.
+        Switch("DARKBLOOM_QWEN4_MTP_CHAINED_BASELINE", .offWord, capacity: true),
+        Switch("DARKBLOOM_CBV2_MTP_CHAINED_PROBE", .offWord, capacity: true),
+        // Depth policy: `1` brings back the earlier rule for every Qwen4 target.
+        Switch("DARKBLOOM_QWEN4_MTP_D3_BUMP", .onWord, onByDefault: false),
+        Switch("DARKBLOOM_QWEN4_MTP_COPY_ROUNDS_AS_SAMPLES", .onWord, onByDefault: false),
         // MTP per-model defaults: `0` gives every target Flash-Next's earlier path.
         Switch("DARKBLOOM_QWEN4_MTP_CONTEXT_COPY", .zero, onByDefault: false),
         Switch("DARKBLOOM_QWEN4_MTP_COST_REFRESH", .zero, onByDefault: false),
@@ -114,11 +132,17 @@ public enum Qwen4KillSwitches {
         Switch("DARKBLOOM_QWEN4_HC_TWO_LAUNCH", .offWord),
         Switch("DARKBLOOM_QWEN4_HC_TOKEN_GROUPED", .offWord),
         Switch("DARKBLOOM_QWEN4_HC_FUSE_RESIDUAL", .offWord),
+        Switch("DARKBLOOM_QWEN4_HC_WIDE_SPLIT", .zero),
+        // Shared Qwen 3.5 GDN code: `1` gives Qwen4 the parameter-tree walk again.
+        Switch("DARKBLOOM_QWEN_GDN_FROZEN_TREE_WALK", .onWord, onByDefault: false),
         // Prefill.
         Switch("DARKBLOOM_QWEN4_HC_PREFILL", .offWord),
         Switch("DARKBLOOM_QWEN4_HC_PREFILL_NAX", .offWord),
         Switch("DARKBLOOM_QWEN4_QSA_PREFILL_STRIDED_KV", .offWord),
         Switch("DARKBLOOM_QWEN4_PREFILL_MIRROR", .zero, onByDefault: false),
+        Switch("DARKBLOOM_QWEN4_GDN_PACKED", .offWord),
+        // The serving scheduler widens Qwen4 prompt steps only while it is on.
+        Switch("DARKBLOOM_QWEN4_WIDE_PREFILL", .offWord, capacity: true),
         // N-gram table and logits.
         Switch("DARKBLOOM_QWEN4_PLE_GPU_GATHER", .offWord),
         Switch("DARKBLOOM_QWEN4_PLE_MADVISE", .offWord),

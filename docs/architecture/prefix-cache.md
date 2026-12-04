@@ -268,6 +268,26 @@ block alignment on the provider. The coordinator's promptsidecar computes the sa
 can predict which provider holds a prefix — see
 [prompt-contract-sidecar.md](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/docs/architecture/prompt-contract-sidecar.md).
 
+A contract names its renderer. Every family uses the shared swift-jinja
+renderer (`PromptContractIdentity.rendererVersion`) except Qwen4-35B-A3B
+(`qwen4_moe`, `qwen4_moe_text`), whose prompts the sidecar does not render.
+The native encoder prints tool JSON as Transformers does and tokenizes each
+segment on its own; with `DARKBLOOM_QWEN4_NATIVE_ENCODER=0` the template still
+renders with Transformers' filters. A plan from the shared renderer would
+therefore contradict the receipts of its tool requests (`prompt_anchor_mismatch`,
+which fences the provider's cache routing). Its contract names
+`qwen4-native-encoder-v1`, or `qwen4-moe-template-transformers-json-v1` with
+the encoder off (`PromptContractIdentity.renderer(modelType:environment:)`,
+read from the hashed `config.json`), so no sidecar or verified artifact
+matches it: nothing plans its prompts, and no exact prompt-work count
+qualifies for it. There is no switch back, since the shared contract would
+re-open those receipt failures. Before the model is listed for cache
+planning, the platform must render it the same way: mirror `encoding_qwen4.py`
+and its segment tokenization, with a cross-repo parity test on the encoder's
+golden cases and on tool fixtures, and compute the same contract.
+`Qwen4PromptContractIdentityTests` pins the new contracts and every other
+family's unchanged one.
+
 Each ordinary COMPLETE donation hashes only through its validated checkpoint
 position, bounded by the same backend lookup maximum. Earlier retained windows
 therefore avoid hashing the donor's unused suffix while preserving the exact

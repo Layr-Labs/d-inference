@@ -32,13 +32,13 @@ import Tokenizers
 /// too; 1.4.0's Tokenizers give 672/672. With the switch off the template
 /// route renders every prompt, as before.
 enum Qwen4NativeChatEncoding {
-    static let environmentKey = "DARKBLOOM_QWEN4_NATIVE_ENCODER"
+    static let environmentKey = PromptContractIdentity.qwen4NativeEncoderEnvironmentKey
 
     static let enabledInProcess = enabled(environment: ProcessInfo.processInfo.environment)
 
+    /// The same reading as the prompt contract's (`PromptContractIdentity.renderer`).
     static func enabled(environment: [String: String]) -> Bool {
-        let raw = environment[environmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return !["0", "false", "no", "off"].contains(raw ?? "")
+        PromptContractIdentity.qwen4NativeEncoderEnabled(environment: environment)
     }
 
     static func applies(modelType: String?, enabled: Bool = enabledInProcess) -> Bool {

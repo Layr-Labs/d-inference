@@ -35,6 +35,10 @@ enum StartupHardeningGate {
             return .init(name: "startup hardening", status: .fail,
                          detail: "could not be applied; this Mac will not serve")
         }
-        return .init(name: "startup hardening", status: .pass, detail: "applied")
+        // Apple's platform restrictions come from the signature, so a release
+        // build has them and a local or test build does not; neither refuses.
+        let restrictions = outcome.isPlatformRestricted
+            ? "platform restrictions on" : "platform restrictions off (not a signed release build)"
+        return .init(name: "startup hardening", status: .pass, detail: "applied; \(restrictions)")
     }
 }

@@ -35,6 +35,7 @@ python3 "$source_directory/scripts/prepare-app-attest-entitlements.py" \
     --base "$source_directory/provider-swift/entitlements.plist" --profile "$output/profile.plist" \
     --output "$output/signing-entitlements.plist"
 codesign --force --options runtime --timestamp --identifier io.darkbloom.fan-helper \
+    --entitlements "$source_directory/provider-swift/entitlements-fan-helper.plist" \
     --sign "$identity" "$app/Contents/Helpers/darkbloom-fan-helper"
 codesign --force --options runtime --timestamp --sign "$identity" "$app/Contents/MacOS/mlx.metallib"
 codesign --force --options runtime --timestamp \

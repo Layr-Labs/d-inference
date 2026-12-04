@@ -1175,6 +1175,18 @@ threats:
         status: implemented
       - description: Hardened Runtime (no get-task-allow) blocks debugger attachment and task_for_pid from other processes while SIP is enabled.
         status: implemented
+      - description: >
+          Every shipped executable opts in to Apple's platform restrictions
+          (com.apple.security.hardened-process, enhanced-security-version-string
+          and platform-restrictions-string "2"). The kernel runs them under its
+          enhanced Mach IPC policy (version 1 for an ad-hoc test copy on macOS
+          27). While SIP is enabled, the kernel refuses any exception handler for the
+          process that would be sent its task port, including one set at spawn,
+          and makes misuse of Mach messages fatal. The release checks that the
+          kernel applied them (scripts/check-platform-restrictions.sh). A handler
+          the launcher holds on itself is still inherited at exec; start-up
+          hardening removes it first in main.
+        status: implemented
       - description: SE P-256 key is non-exportable and never present in regular process memory.
         status: implemented
       - description: Memory wiping applied to inference buffers after each request.

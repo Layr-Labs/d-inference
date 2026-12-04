@@ -697,6 +697,19 @@ of an ordinary serving default or of full-model performance.
 
 ### Inkling 2 Mini contract tests
 
+Qwen4-35B-A3B's template checks (`Qwen4MoETemplateParityTests`,
+`Qwen4CompatTokenizerTests`, `Qwen4MoEFootprintTests`) need no weights or GPU.
+They read the served compat template pinned in
+`provider-swift/Tests/ProviderCoreTests/Fixtures/Qwen4MoE/` (provenance and
+hashes in its README) and its `template_parity_vectors.json`, which
+`scripts/generate-qwen4-moe-template-vectors.py` writes from Qwen's reference
+encoder (`--encoding`, pinned by hash) and, with `--template`, checks against
+Jinja2:
+
+```bash
+swift test --skip-build --filter 'Qwen4MoE|Qwen4CompatTokenizer|Qwen4NgramResidency'
+```
+
 `Inkling2PromptContractTests`, `Inkling2OutputChannelsTests`,
 `Inkling2ToolStreamRouterTests` and `Inkling2DSparkArtifactTests` need no weights
 or GPU. They read the unmodified upstream template, configuration and tokenizer
@@ -1710,12 +1723,13 @@ Super's refusal of two efforts that differ through `SuperHTTPErrors` and
 an unknown `reasoning.effort`, through the real application (it needs Metal,
 so it runs in CI).
 
-`fixtures/prompt-contract/v1/reasoning_effort_vectors.json` (446 cases) is
+`fixtures/prompt-contract/v1/reasoning_effort_vectors.json` (516 cases) is
 also this repository's, and it is the contract with the coordinator: every
 family's reading of every effort, in both fields and other spellings (a
 non-ASCII `HİGH` among them), with the field an unknown effort is refused in,
 and cases for every type that reasons. It also lists the sets the table keeps:
-the types that reason, the Qwen 3.5 template family's, the types whose effort
+the types that reason, the Qwen 3.5 template family's, Qwen4-35B-A3B's
+template types, the types whose effort
 sets a thinking switch, and the concrete Qwen 3.8 builds. It is generated,
 never edited by hand: `scripts/generate-reasoning-effort-vectors.py` restates
 the tables in `ReasoningEffort.swift` and writes it, and running the script

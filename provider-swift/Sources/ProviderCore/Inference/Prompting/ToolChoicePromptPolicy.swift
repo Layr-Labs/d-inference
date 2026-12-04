@@ -154,8 +154,8 @@ enum ToolChoicePromptPolicy {
         // FlintRequestPolicy refuses media. Keep this predicate synchronized
         // with the coordinator prompt sidecar and contract version.
         let nativeFramingHandlesChoice = modelType == "flint"
-            || (Qwen4SupportPolicy.isOwnedModelID(request.model)
-                && modelType == "qwen4_exp" && !MediaIngest.hasMedia(request))
+            || (Qwen4ModelIdentity.isQualified(request.model, nativeModelType: modelType)
+                && !MediaIngest.hasMedia(request))
         switch request.toolChoice {
         case nil, .mode(.auto):
             try ToolConstraintValidation.rejectReservedSchemaMetadata(

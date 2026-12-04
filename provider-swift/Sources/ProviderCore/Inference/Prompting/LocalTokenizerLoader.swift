@@ -103,6 +103,8 @@ private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer,
     /// Qwen4-35B-A3B's native encoder's tokenizers (`Qwen4NativeChatEncoding`),
     /// when it renders this model's prompts instead of the template.
     private let qwen4Segments: Qwen4DualSegmentTokenizer?
+    /// Its long segments' IDs within a prompt-cache scope (`Qwen4SegmentTokenCache`).
+    private let qwen4SegmentCache: Qwen4SegmentTokenCache?
 
     init(
         _ upstream: any Tokenizers.Tokenizer, chatTemplate: String?, modelType: String?,
@@ -111,6 +113,8 @@ private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer,
     ) {
         self.upstream = upstream
         self.qwen4Segments = qwen4Segments
+        self.qwen4SegmentCache = qwen4Segments != nil && Qwen4SegmentTokenCache.enabledInProcess
+            ? Qwen4SegmentTokenCache() : nil
         heldBackBytes = Self.byteTokens(heldBackBy: upstream)
         self.chatTemplate = chatTemplate.map {
             HFTemplateFilters.bindingFilters(
@@ -241,6 +245,12 @@ private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer,
         promptCacheScope: String
     ) throws -> [Int] {
         try TemplateRenderStack.run {
+            if let qwen4Segments, let qwen4SegmentCache {
+                // The native encoder, reusing this scope's earlier long segments.
+                return try Qwen4NativeChatEncoding.tokens(
+                    messages: messages, tools: tools, additionalContext: additionalContext,
+                    tokenizer: qwen4SegmentCache.scoped(qwen4Segments, scope: promptCacheScope))
+            }
             if let promptTokenCache, let tokens = promptTokenCache.applyChatTemplate(
                 messages: messages, tools: tools,
                 additionalContext: effectiveContext(additionalContext), scope: promptCacheScope)

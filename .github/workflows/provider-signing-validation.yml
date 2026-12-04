@@ -217,9 +217,10 @@ jobs:
           codesign -d --entitlements - --xml "$app/Contents/MacOS/$CLI_NAME" > "$RUNNER_TEMP/cli-entitlements.plist"
           python3 tooling/scripts/provider-signing-validation.py cli-entitlements --plist "$RUNNER_TEMP/cli-entitlements.plist"
           # Every executable in the app (the CLI, the enclave and fan helpers,
-          # the cluster worker and plan) must be signed by the Developer ID with
-          # get-task-allow absent, as in the release workflow.
-          python3 tooling/scripts/provider-signing-validation.py bundle-entitlements --app "$app"
+          # the cluster worker and plan, and any other) must be signed by the
+          # Developer ID with get-task-allow absent, as in the release workflow.
+          python3 tooling/scripts/provider-signing-validation.py bundle-entitlements --app "$app" \
+            --record "$RUNNER_TEMP/checked-executables.txt"
           python3 tooling/scripts/prepare-app-attest-entitlements.py \
             --base tooling/provider-swift/entitlements.plist --profile "$RUNNER_TEMP/profile.plist" \
             --output "$RUNNER_TEMP/provider-signing-entitlements.plist" --verify "$RUNNER_TEMP/cli-entitlements.plist"
@@ -248,9 +249,10 @@ jobs:
           codesign --verify --deep --strict --verbose=2 "$app"
           python3 tooling/scripts/provider-signing-validation.py cluster-helpers --app "$app"
           bash tooling/scripts/sign-cluster-helpers.sh --verify "$app" "$APPLE_TEAM_ID"
-          # Each executable, started as a launchd job: the kernel runs it under
-          # Apple's platform restrictions, and it meets the release serving gate.
-          bash tooling/scripts/check-platform-restrictions.sh --signed "$app" "$CLI_NAME" "$ENCLAVE_NAME" darkbloom-fan-helper
+          # Each executable the static check recorded, started as a launchd
+          # job: the kernel runs it under Apple's platform restrictions, and it
+          # meets the release serving gate.
+          bash tooling/scripts/check-platform-restrictions.sh --signed "$app" "$RUNNER_TEMP/checked-executables.txt"
           python3 tooling/scripts/provider-signing-validation.py receipt \
             --output "$RUNNER_TEMP/signing-stage" --notary "$RUNNER_TEMP/notary-result.json"
           tar czf "$RUNNER_TEMP/signed-validation.tar.gz" -C "$RUNNER_TEMP/signing-stage" .

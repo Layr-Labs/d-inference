@@ -412,6 +412,15 @@ def bundle_files(app):
     return found
 
 
+def bundle_executables(app):
+    """The files bundle-entitlements holds to the executable rules, relative to
+    the app and in path order: every file bundle_files finds except the reviewed
+    data files. The runtime read-back (scripts/check-platform-restrictions.sh)
+    runs exactly these, so an executable added later is read back too."""
+    names = [str(path.relative_to(app)) for path in bundle_files(app)]
+    return [name for name in names if name not in REVIEWED_DATA_FILES]
+
+
 def macho_files(app):
     """Every regular Mach-O file in the app bundle, in path order."""
     found = []
@@ -471,7 +480,9 @@ def bundle_entitlements(arguments):
     arm64 Mach-O file signed by the Developer ID with the hardened runtime,
     leaves get-task-allow absent or false, carries no hardened-runtime
     exception entitlement, and opts in to platform restrictions. The reviewed
-    data files are the only exception, and they must not be executable."""
+    data files are the only exception, and they must not be executable. With
+    --record, once every check passes, it writes the executables it checked,
+    one per line, for the runtime read-back to match against the final bytes."""
     app = arguments.app
     with (app / "Contents/Info.plist").open("rb") as source:
         main = app / "Contents/MacOS" / plistlib.load(source)["CFBundleExecutable"]
@@ -480,15 +491,18 @@ def bundle_entitlements(arguments):
     refused = symlink_problems(app)
     refused += [f"{name} is missing" for name in REQUIRED_DATA_FILES
                 if not (app / name).is_file() or (app / name).is_symlink()]
-    for path in bundle_files(app):
-        name = str(path.relative_to(app))
-        if name in REVIEWED_DATA_FILES:
-            problem = data_file_problem(path, REVIEWED_DATA_FILES[name])
-            if problem:
-                refused.append(f"{name} {problem}")
-            else:
-                print(f"{name}: listed data file, not executable")
+    for name, form in REVIEWED_DATA_FILES.items():
+        path = app / name
+        if path.is_symlink() or not path.is_file():
             continue
+        problem = data_file_problem(path, form)
+        if problem:
+            refused.append(f"{name} {problem}")
+        else:
+            print(f"{name}: listed data file, not executable")
+    executables = bundle_executables(app)
+    for name in executables:
+        path = app / name
         problem = architecture_problem(path) or developer_id_problem(path) or entitlement_problem(path)
         if problem:
             refused.append(f"{name} {problem}")
@@ -497,6 +511,27 @@ def bundle_entitlements(arguments):
               "no runtime exception, platform restrictions")
     if refused:
         raise ValueError("; ".join(refused))
+    if arguments.record is not None:
+        arguments.record.write_text("".join(name + "\n" for name in executables))
+
+
+def executables_to_read_back(arguments):
+    """Prints the app's executables, the set bundle-entitlements checks, one per
+    line, for the runtime read-back to run each. Fails when the app has none,
+    or, given the record bundle-entitlements wrote (--expect), unless the app
+    holds exactly the executables it checked: nothing added, nothing gone."""
+    found = bundle_executables(arguments.app)
+    if not found:
+        raise ValueError(f"{arguments.app} has no executable to read back")
+    if arguments.expect is not None:
+        checked = set(arguments.expect.read_text().splitlines())
+        problems = [f"{name} is in the app but bundle-entitlements did not check it"
+                    for name in found if name not in checked]
+        problems += [f"{name} was checked by bundle-entitlements but is not in the app"
+                     for name in sorted(checked - set(found))]
+        if problems:
+            raise ValueError("; ".join(problems))
+    print("\n".join(found))
 
 
 def profile(arguments):
@@ -576,6 +611,12 @@ def main():
     modes_parser.add_argument("--version", required=True)
     bundle_parser = commands.add_parser("bundle-entitlements")
     bundle_parser.add_argument("--app", type=Path, required=True)
+    bundle_parser.add_argument("--record", type=Path,
+                               help="Write the executables checked, one per line, once every check passes")
+    read_back_parser = commands.add_parser("bundle-executables")
+    read_back_parser.add_argument("--app", type=Path, required=True)
+    read_back_parser.add_argument("--expect", type=Path,
+                                  help="The record bundle-entitlements --record wrote; the app must match it")
     receipt_parser = commands.add_parser("receipt")
     for name in ["output", "notary"]:
         receipt_parser.add_argument("--" + name, type=Path, required=True)
@@ -583,7 +624,8 @@ def main():
     {"stage": stage, "unpack": unpack, "profile": profile,
      "cli-entitlements": cli_entitlements, "cluster-helpers": cluster_helpers,
      "executable-modes": executable_modes,
-     "bundle-entitlements": bundle_entitlements, "receipt": receipt}[arguments.command](arguments)
+     "bundle-entitlements": bundle_entitlements, "bundle-executables": executables_to_read_back,
+     "receipt": receipt}[arguments.command](arguments)
 
 
 if __name__ == "__main__":

@@ -1303,6 +1303,7 @@
 "ProviderCoreTests.SwiftJinjaLoopContextTests": 0.004,
 "ProviderCoreTests.TOMLParseMemoryTests": 6.563,
 "ProviderCoreTests.TOMLTableBehaviorTests": 0.002,
+"ProviderCoreTests.TaskPortGuardServeLoopTests": 15.986,
 "ProviderCoreTests.TeacherForcedBenchmarkTests": 0.004,
 "ProviderCoreTests.TelemetryClientTests": 0.0,
 "ProviderCoreTests.TelemetryOverflowQueueTests": 0.001,

@@ -7364,12 +7364,27 @@ to what the window leaves after the prompt (`EngineV2Bridge.outputTokens`).
 
 A request that declines its reasoning (`reasoning.exclude: true` or
 `include_reasoning: false`, `ChatTemplateControls.declinesReasoning`) gets
-none on every family: the model still reasons as asked, and
-`NativeToolStreamRouter` withholds it from chat completions, the Responses API
-and the coordinator relay. Flint, GLM-5.3 and Inkling 2 read the decline with
-their own rules (above); every other family takes it from
-`ProviderPromptContractPipeline.declinesReasoning`. Withheld reasoning counts in
+none: the model still reasons as asked, and `NativeToolStreamRouter` withholds
+it from chat completions, the Responses API and the coordinator relay. Flint,
+GLM-5.3 and Inkling 2 read the decline with their own rules (above); the other
+families take it from `ProviderPromptContractPipeline.declinesReasoning`.
+
+The router withholds only reasoning it reads. Native channels (Qwen4, MiMo,
+Diffusion Gemma, and Qwen 3.5–3.8 tool requests) already put reasoning there.
+On the raw-text route, the downstream `<think>` parser (`qwen3` and
+`deepseek_r1` formats, seeded with the prompt's think state) would split the
+thought after the router, so the event stream splits a declined thought on the
+native channel from that same seed instead
+(`MultiModelBatchSchedulerEngine.declinedThoughtSeed`, in `makeEventStream`).
+This covers Qwen 3.5–3.8 without tools (pair media included) and Nemotron,
+wherever the prompt carries a think state. The answer is the
+same either way: like a returned thought, a withheld one leaves the blank lines
+after `</think>` at the start of the content. GPT-OSS and Gemma 4 are not covered:
+the SDK's Harmony and Gemma 4 parsers split their reasoning after the router,
+so a declined thought is still returned there. Withheld reasoning counts in
 `completion_tokens` and in `completion_tokens_details.reasoning_tokens`.
+`DARKBLOOM_DECLINED_REASONING_WITHHOLD=0` (forwarded by the LaunchAgent)
+restores the earlier rule: only Flint, GLM-5.3 and Inkling 2 withhold.
 
 Every chat-completions usage block, streamed or collected, carries
 `completion_tokens_details.reasoning_tokens`, 0 when nothing was reasoned

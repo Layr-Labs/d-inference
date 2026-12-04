@@ -95,7 +95,7 @@ import Testing
             let controls = ProviderLoop.extractChatTemplateControls(from: body)
             return ProviderPromptContractPipeline.withholdsReasoning(request, controls: controls, modelType: modelType)
         }
-        for type in ["qwen4_moe", "qwen3_5_moe", "qwen3_5", "nemotron_h", "mimo_v2", "gemma4", "gpt_oss"] {
+        for type in ["qwen4_moe", "qwen3_5_moe", "qwen3_5", "nemotron_h", "mimo_v2", "diffusion_gemma"] {
             #expect(try withholds(#","reasoning":{"effort":"low","exclude":true}"#, modelType: type), "\(type)")
             #expect(try withholds(#","include_reasoning":false"#, modelType: type), "\(type)")
             #expect(!(try withholds(#","reasoning":{"effort":"low","exclude":false}"#, modelType: type)), "\(type)")
@@ -104,8 +104,89 @@ import Testing
         }
         let controls = ProviderLoop.extractChatTemplateControls(
             from: Data(#"{"model":"m","messages":[],"include_reasoning":false}"#.utf8))
-        for type in ["flint", "glm5_next", Inkling2ModelIdentity.modelType] {
+        // Flint, GLM-5.3 and Inkling 2 keep their own rules. GPT-OSS and
+        // Gemma 4 reasoning is split by the SDK's Harmony and Gemma 4 parsers
+        // after the router, so it is returned as before.
+        for type in ["flint", "glm5_next", Inkling2ModelIdentity.modelType, "gpt_oss", "gemma4", "gemma3"] {
             #expect(!ProviderPromptContractPipeline.declinesReasoning(controls, modelType: type), "\(type)")
         }
     }
+
+    @Test func theDeclineSwitchRestoresTheEarlierRule() {
+        let key = ProviderPromptContractPipeline.declinedReasoningEnvironmentKey
+        #expect(key == "DARKBLOOM_DECLINED_REASONING_WITHHOLD")
+        #expect(ProviderPromptContractPipeline.declinedReasoningEnabled(in: [:]))
+        for off in ["0", "false", " OFF ", "no"] {
+            #expect(!ProviderPromptContractPipeline.declinedReasoningEnabled(in: [key: off]), "\(off)")
+        }
+        let controls = ProviderLoop.extractChatTemplateControls(
+            from: Data(#"{"model":"m","messages":[],"include_reasoning":false}"#.utf8))
+        let off = ProviderPromptContractPipeline.$declinedReasoningOverride.withValue(false) {
+            ProviderPromptContractPipeline.declinesReasoning(controls, modelType: "qwen3_5_moe")
+        }
+        #expect(!off)
+        #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key))
+    }
+
+    /// The stream itself, through the production event stream and the SDK's
+    /// OpenAI service with the `qwen3` think parser, as Qwen 3.6 is served
+    /// without tools (the raw-text route): a declined thought is split on the
+    /// native channel and withheld, and the answer is the same as when the
+    /// thought is returned.
+    @Test func aDeclinedThoughtIsWithheldFromTheStream() async throws {
+        func serve(_ fields: String) async throws -> (reasoning: String, content: String) {
+            let body = Data((#"{"model":"m","messages":[{"role":"user","content":"Hello"}]"# + fields + "}").utf8)
+            var request = try ProviderLoop.decodeOpenAIRequest(body, modelType: "qwen3_5_moe")
+            request.reasoningParser = .qwen3
+            let withholds = ProviderPromptContractPipeline.withholdsReasoning(
+                request, controls: ProviderLoop.extractChatTemplateControls(from: body), modelType: "qwen3_5_moe")
+            let engine = DeclinedThoughtEngine(withholds: withholds,
+                chunks: ["The user says hello.", " Keep it short.", "</think>\n\n", "Hello", " there."])
+            var reasoning = ""
+            var content = ""
+            for try await frame in try await MLXOpenAIService(engine: engine).streamChatCompletionFrames(
+                request: request) {
+                guard let chunk = ProviderLoop.parseStreamChunk(frame) else { continue }
+                reasoning += chunk.reasoningDelta ?? ""
+                content += chunk.contentDelta ?? ""
+            }
+            return (reasoning, content)
+        }
+        let shown = try await serve("")
+        #expect(shown.reasoning == "The user says hello. Keep it short.")
+        #expect(shown.content.hasSuffix("Hello there."))
+        for decline in [#","reasoning":{"effort":"low","exclude":true}"#, #","include_reasoning":false"#] {
+            let withheld = try await serve(decline)
+            #expect(withheld.reasoning.isEmpty, "\(decline)")
+            #expect(withheld.content == shown.content, "\(decline)")
+        }
+    }
+}
+
+/// The production event stream on the raw-text route, as
+/// `MultiModelBatchSchedulerEngine` builds it for Qwen 3.6 without tools: the
+/// prompt's open thought seeds the downstream `<think>` parser.
+private struct DeclinedThoughtEngine: MLXServerEngine {
+    let withholds: Bool
+    let chunks: [String]
+
+    func availableModels() async throws -> [MLXServerModel] { [] }
+
+    func streamChatCompletion(
+        request: OpenAIChatCompletionRequest
+    ) async throws -> AsyncThrowingStream<MLXServerGenerationEvent, Error> {
+        let upstream = AsyncStream<GenerationEvent>.makeStream()
+        for chunk in chunks { upstream.continuation.yield(.chunk(chunk)) }
+        upstream.continuation.yield(.info(promptTokens: 9, completionTokens: 9, tokensPerSecond: 0, finishReason: nil))
+        upstream.continuation.finish()
+        let prepared = try ToolChoicePromptPolicy.prepare(request, modelType: "qwen3_5_moe")
+        return try MultiModelBatchSchedulerEngine(registryProvider: { [:] })._testMakeEventStream(
+            upstream: upstream.stream, cancelUpstream: {}, prepared: prepared,
+            releaseBox: OneShotRelease(release: { _ in }, modelId: request.model),
+            reasoningPrefix: ReasoningPromptProbe.thinkOpen, withholdReasoning: withholds)
+    }
+
+    func tokenize(_ request: TokenizeRequest) async throws -> TokenizeResponse { .init(tokens: []) }
+    func detokenize(_ request: DetokenizeRequest) async throws -> DetokenizeResponse { .init(text: "") }
+    func applyTemplate(_ request: ApplyTemplateRequest) async throws -> TokenizeResponse { .init(tokens: []) }
 }

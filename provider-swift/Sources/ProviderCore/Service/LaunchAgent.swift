@@ -859,6 +859,9 @@ public enum LaunchAgent: Sendable {
         // Empty messages, an out-of-range temperature and an invalid
         // json_schema are refused with 400; `0` serves them (`RequestValidation`).
         RequestValidation.environmentKey,
+        // Declined reasoning is withheld on every covered family; `0` keeps
+        // it to Flint, GLM-5.3 and Inkling 2 (`ProviderPromptContractPipeline`).
+        ProviderPromptContractPipeline.declinedReasoningEnvironmentKey,
         GenerationLoopGuardPolicy.environmentKey,
         GenerationLoopExitThinkingPolicy.environmentKey,
         GenerationLoopExitThinkingPolicy.finalExitEnvironmentKey,

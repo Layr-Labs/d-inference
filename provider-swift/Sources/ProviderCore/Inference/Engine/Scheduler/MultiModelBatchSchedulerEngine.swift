@@ -1934,7 +1934,9 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                 nativeReasoningPrefix: QwenStrayThinkClose.nativePrefix(promptReasoningPrefix,
                     context: modelContext),
                 preserveInnerReasoningSpans: ToolChoiceEnforcementPolicy.preservesInnerReasoningSpans(modelContext),
-                absorbStrayThinkClose: QwenStrayThinkClose.applies(modelContext))
+                absorbStrayThinkClose: QwenStrayThinkClose.applies(modelContext),
+                withholdReasoning: ProviderPromptContractPipeline.withholdsReasoning(
+                    visionRequest, controls: templateControls, modelType: acquired.modelType))
         } catch { await bridge.cancel(requestId: id); throw error }
     }
 
@@ -2175,6 +2177,13 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         gemmaHoldEnabled: Bool = InklingToolReasoningHold.gemmaEnabled,
         harmonyCallRecovery: GPTOSSToolCallRecovery? = nil
     ) throws -> AsyncThrowingStream<MLXServerGenerationEvent, Error> {
+        // A declined thought on the raw-text route, where the downstream
+        // `<think>` parser (seeded with `reasoningPrefix`, set only for the
+        // `qwen3` / `deepseek_r1` formats) would split and send it, is split
+        // on the native channel from the same seed instead, so the router
+        // withholds it (`ProviderPromptContractPipeline.declinesReasoning`).
+        let nativeReasoningPrefix = nativeReasoningPrefix
+            ?? (withholdReasoning ? Self.declinedThoughtSeed(reasoningPrefix) : nil)
         // Read where the stream starts, inside the coordinator path's scope.
         let withheldReasoningHeartbeat = InklingWithheldReasoningHeartbeat.enabled
         // The serving path holds this request's heartbeat until its first call
@@ -2755,6 +2764,14 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
             cachedPromptTokens: usageSignal.prefixCacheHitTokens)
         info.truncatedToolCall = truncatedToolCall
         continuation.yield(.info(info))
+    }
+
+    /// The native channel's start for a declined thought on the raw-text
+    /// route: the downstream parser's own `<think>` seed, when it is one.
+    static func declinedThoughtSeed(_ reasoningPrefix: String?) -> String? {
+        let open = ReasoningPromptProbe.thinkOpen
+        guard reasoningPrefix == open || reasoningPrefix == open + ReasoningPromptProbe.thinkClose else { return nil }
+        return reasoningPrefix
     }
 
     #if DEBUG

@@ -42,11 +42,38 @@ enum ProviderPromptContractPipeline {
     /// not read the decline itself (Flint, GLM-5.3 and Inkling 2 do, each with
     /// its own rule): the reasoning is generated as asked, withheld from the
     /// response and counted in `reasoning_tokens` and `completion_tokens`.
+    ///
+    /// The reasoning is withheld where the provider's stream router reads it:
+    /// a native channel, or a `<think>` thought the scheduler splits there for
+    /// this (`MultiModelBatchSchedulerEngine.makeEventStream`). GPT-OSS and
+    /// Gemma 4 are not covered: the SDK's Harmony and Gemma 4 parsers split
+    /// their reasoning after the router, so it is returned as before.
+    /// Diffusion Gemma's native channels are covered.
     static func declinesReasoning(_ controls: ChatTemplateControls, modelType: String?) -> Bool {
-        guard controls.declinesReasoning else { return false }
+        guard controls.declinesReasoning, withholdsDeclinedReasoning else { return false }
+        let type = modelType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        if type == "gpt_oss" || (type.hasPrefix("gemma") && type != "diffusion_gemma") { return false }
         return modelType != "flint" && !GLM5NextPromptPolicy.applies(modelType: modelType)
             && !Inkling2PromptContract.applies(modelType: modelType)
     }
+
+    /// `DARKBLOOM_DECLINED_REASONING_WITHHOLD=0` (or `false`, `no`, `off`;
+    /// read once per process; forwarded by the LaunchAgent) restores the
+    /// earlier rule: only Flint, GLM-5.3 and Inkling 2 withhold declined reasoning.
+    static let declinedReasoningEnvironmentKey = "DARKBLOOM_DECLINED_REASONING_WITHHOLD"
+    static let declinedReasoningInProcess = declinedReasoningEnabled(
+        in: ProcessInfo.processInfo.environment)
+
+    static func declinedReasoningEnabled(in environment: [String: String]) -> Bool {
+        let raw = environment[declinedReasoningEnvironmentKey]?
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return !["0", "false", "no", "off"].contains(raw ?? "")
+    }
+
+    /// Tests only (nil: the process's setting).
+    @TaskLocal static var declinedReasoningOverride: Bool?
+
+    static var withholdsDeclinedReasoning: Bool { declinedReasoningOverride ?? declinedReasoningInProcess }
     static func tokenizeProviderBody(
         _ body: Data,
         tokenizer: any MLXLMCommon.Tokenizer,

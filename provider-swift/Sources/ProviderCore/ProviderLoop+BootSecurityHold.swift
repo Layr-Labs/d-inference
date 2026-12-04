@@ -7,8 +7,9 @@ extension ProviderLoop {
     /// How often the hold looks for a stop, update or other service change.
     internal static let bootSecurityHoldPollInterval: Duration = .seconds(2)
 
-    /// Darkbloom serving needs Apple's default boot security (see
-    /// `BootSecuritySnapshot.servingRefusals`). Without it this process stays
+    /// Darkbloom serving needs Apple's default boot security and, in a release
+    /// build, a valid app bundle signature (see `SecurityPosture.servingRefusals`,
+    /// which `bootSecurityHold` returns). Without them this process stays
     /// up with no coordinator connection until a stop, update or other service
     /// change begins, keeping the daemon-state stamp fresh: an exit would read
     /// to the crash-recovery watchdog as a crash loop and roll the update back.

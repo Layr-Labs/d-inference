@@ -16,6 +16,9 @@ public struct BootSecurityIssue: Sendable, Equatable {
         case processSandbox = "process_sandbox"
         case authenticatedRoot = "authenticated_root"
         case macOS = "macos"
+        /// The running app bundle failed `codesign --verify` (release builds;
+        /// `SecurityPosture.servingRefusals`).
+        case bundleSignature = "bundle_signature"
 
         public var displayName: String {
             switch self {
@@ -24,6 +27,7 @@ public struct BootSecurityIssue: Sendable, Equatable {
             case .processSandbox: return "Process sandbox"
             case .authenticatedRoot: return "Authenticated root"
             case .macOS: return "macOS"
+            case .bundleSignature: return "App bundle signature"
             }
         }
 
@@ -38,6 +42,8 @@ public struct BootSecurityIssue: Sendable, Equatable {
                     + "that sandbox. Only me (`\(cli) start --local`) serves your own requests meanwhile."
             case .authenticatedRoot: return "In recoveryOS, run `csrutil authenticated-root enable`, then restart."
             case .macOS: return "Update in System Settings > General > Software Update."
+            case .bundleSignature:
+                return "Reinstall Darkbloom with install.sh so the app matches its signature, then run `\(cli) start`."
             }
         }
     }

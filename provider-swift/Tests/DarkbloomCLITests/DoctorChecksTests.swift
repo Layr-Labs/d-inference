@@ -172,6 +172,19 @@ struct DoctorChecksTests {
         #expect(both?.contains("Process sandbox (the running service): Start Darkbloom from a standard installation") == true)
     }
 
+    @Test("a service held for its app bundle signature fails the row and gives the reinstall remedy")
+    func serviceHoldForBundleSignature() {
+        #expect(serviceBootSecurityHold(["bundle_signature"]) == [.bundleSignature])
+        #expect(serviceHoldCheck([.bundleSignature], servesDarkbloom: true)?.detail
+                == "the running service holds Darkbloom serving off: App bundle signature")
+        let clean = BootSecuritySnapshot(macOSMajorVersion: 27, sip: .enabled,
+                                         sipConfiguration: SIPConfiguration(rawValue: 0), secureBoot: .full)
+        #expect(bootSecurityActionGuide(clean, serviceHold: [.bundleSignature])?
+            .contains("App bundle signature (the running service): Reinstall Darkbloom with install.sh") == true)
+        #expect(bootSecurityActionHeading(clean, serviceHold: [.bundleSignature], servesDarkbloom: true)
+                == "BOOT SECURITY — ACTION REQUIRED")
+    }
+
     @Test("ACTION REQUIRED only for a refusal on a Mac that serves Darkbloom; otherwise advisory")
     func actionHeading() {
         let unchecked = BootSecuritySnapshot(macOSMajorVersion: 27, sip: .enabled,

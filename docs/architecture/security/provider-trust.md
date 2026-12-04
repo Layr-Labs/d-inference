@@ -1,6 +1,6 @@
 # Provider trust with App Attest
 
-> Last updated: 2026-11-20
+> Last updated: 2026-12-03
 
 Qualified App Attest is the only provider authorization path. This explanation separates App Attest authorization from the shared dispatch checks, from the legacy evidence fields that remain, and from claims App Attest does not prove. The [authorization reference](../../reference/provider-authorization.md) owns configuration, deadlines and migration procedures.
 
@@ -94,13 +94,14 @@ A release build serves the network only from Darkbloom's background service:
 the provider's launchd job, or a part that the service runs (the always-on
 member under its supervisor, a pair's member under the cluster service). The
 check reads facts from macOS, not from any service the starting program could
-answer. Any other start says so, asks launchd to start the service and exits
+answer, except the job's label, which is the `XPC_SERVICE_NAME` environment
+variable the launcher sets. Any other start says so, asks launchd to start the service and exits
 (`provider-swift/Sources/ProviderCore/Service/ServiceLaunchCheck.swift`,
-`Start.requireServiceLaunch`). The check is stronger on macOS 15.4 and later, where
+`Start.requireServiceLaunch`). The check relies on macOS 15.4 and later, where
 macOS reports each process's original parent. A build switch
-(`ServiceLaunchCheck.requiresOriginalParentInThisBuild`, off in current builds)
+(`ServiceLaunchCheck.requiresOriginalParentInThisBuild`, on in current builds)
 makes the check require that fact: before macOS 15.4, a network-serving start is
-then refused and says to update macOS. Debug builds do not enforce it.
+refused and says to update macOS. Debug builds do not enforce it.
 
 ### Where serving processes run from
 
@@ -147,7 +148,7 @@ provider records no reading, and the advice names the rule alone.
 
 Platform security, signed-artifact qualification and physical SIP/boot transitions need adversarial evidence on supported hardware. Synthetic tests establish code behavior, not resistance to every host compromise. The [encryption explanation](encryption.md) owns the plaintext and key-lifetime model; attestation does not alter it.
 
-`verifyBundleSignature` (`SecurityHardening.swift`) waits for `codesign` with no time limit, so a stuck child holds up that check. The exit comes from `ProcessExitObserver`, which does not run the calling thread's run loop. `checkMDMEnrollment` reads `profiles status` through `SecurityCommandRunner.live`, also without a time limit.
+In a release build, an app bundle that fails `verifyBundleSignature` (`SecurityHardening.swift`) keeps Darkbloom serving off like a boot-security refusal (`SecurityPosture.servingRefusals`, hold kind `bundle_signature`, shown by `status` and `doctor`); a debug build only logs the failure. `verifyBundleSignature` waits for `codesign` with no time limit, so a stuck child holds up that check. The exit comes from `ProcessExitObserver`, which does not run the calling thread's run loop. `checkMDMEnrollment` reads `profiles status` through `SecurityCommandRunner.live`, also without a time limit.
 
 A build made with SDK 27.2 must not compare Dates with `>=` or `<=`. SDK 27.2
 back-deploys those two operators as weak imports, and pre-release macOS 27.2

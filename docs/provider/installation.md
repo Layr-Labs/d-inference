@@ -1,6 +1,6 @@
 # Install, update, and uninstall the provider
 
-> Last updated: 2026-11-18
+> Last updated: 2026-12-03
 
 How to put the `darkbloom` CLI on an Apple Silicon Mac with `scripts/install.sh`,
 what the script verifies before it touches an existing install, how the binary
@@ -187,7 +187,10 @@ verifies the code signature (production always constructs the updater with
 `verifyCodeSignatures: true`), requires the signed app's
 `CFBundleShortVersionString` to equal the release's `version` exactly (the
 coordinator's version only labels the bundle, so an older signed build under a
-newer label is refused), replaces the install, registers the new
+newer label is refused), refuses to stage or install a release older than the
+running version (`SelfUpdater.versionFloorRefusal`; `darkbloom update
+--rollback` restores the retained predecessor by its own path), replaces the
+install, registers the new
 `Darkbloom.app` with macOS LaunchServices (`LSRegisterURL`; App Attest reports
 `is_supported_false` while LaunchServices still describes the replaced bundle,
 see [attestation](./attestation.md#app-attest-setup-and-recovery)), and — if

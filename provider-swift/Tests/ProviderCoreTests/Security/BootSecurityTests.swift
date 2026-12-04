@@ -36,4 +36,41 @@ struct BootSecurityTests {
         #expect(snapshot.issues.first?.fix.contains("csrutil enable") == false)
     }
 
+    private static func posture(_ bootSecurity: BootSecuritySnapshot, bundleSignatureValid: Bool) -> SecurityPosture {
+        SecurityPosture(
+            sipEnabled: bootSecurity.sipAtDefault, rdmaDisabled: true, secureBootEnabled: true,
+            authenticatedRootEnabled: true, hardenedRuntimeEnabled: true, antiDebugEnabled: true,
+            coreDumpsDisabled: true, envScrubbed: true, bundleSignatureValid: bundleSignatureValid,
+            binaryHash: String(repeating: "a", count: 64), bootSecurity: bootSecurity)
+    }
+
+    @Test("a failed bundle signature refuses serving in a release build, after the boot refusals")
+    func bundleSignatureRefusal() {
+        let passing = BootSecuritySnapshot(macOSMajorVersion: 26, sip: .enabled)
+        let invalid = Self.posture(passing, bundleSignatureValid: false)
+        #expect(invalid.servingRefusals(enforced: true).map(\.kind) == [.bundleSignature])
+        #expect(ProviderLoop.bootSecurityHold(invalid, enforced: true).map(\.kind.rawValue) == ["bundle_signature"])
+        let refusal = invalid.servingRefusals(enforced: true)[0]
+        #expect(refusal.name == "App bundle signature")
+        #expect(refusal.fix.contains("install.sh"))
+        #expect(BootSecurityIssue.Kind(rawValue: "bundle_signature") == .bundleSignature)
+
+        let refusedBoot = BootSecuritySnapshot(macOSMajorVersion: 26, sip: .disabled)
+        #expect(Self.posture(refusedBoot, bundleSignatureValid: false).servingRefusals(enforced: true).map(\.kind)
+                == [.sip, .bundleSignature])
+        // The boot snapshot alone (what `doctor` and `status` read) never carries it.
+        #expect(!passing.servingRefusals.contains { $0.kind == .bundleSignature })
+    }
+
+    @Test("a valid bundle signature, or a debug build, adds no refusal")
+    func bundleSignatureNoRefusal() {
+        let passing = BootSecuritySnapshot(macOSMajorVersion: 26, sip: .enabled)
+        #expect(Self.posture(passing, bundleSignatureValid: true).servingRefusals(enforced: true).isEmpty)
+        #expect(Self.posture(passing, bundleSignatureValid: false).servingRefusals(enforced: false).isEmpty)
+        #expect(ProviderLoop.bootSecurityHold(Self.posture(passing, bundleSignatureValid: false), enforced: false).isEmpty)
+        #expect(ProviderLoop.bootSecurityHold(nil, enforced: true).isEmpty)
+        #if DEBUG
+        #expect(Self.posture(passing, bundleSignatureValid: false).servingRefusals().isEmpty)
+        #endif
+    }
 }

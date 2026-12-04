@@ -43,9 +43,10 @@ struct StreamedToolCallTests {
     private static func router(
         _ request: OpenAIChatCompletionRequest, modelType: String = "gemma4",
         harmonyAutoToolGrammar: Bool = GPTOSSAutoToolGrammar.enabled, streamToolCalls: Bool = true,
-        strictCallsAsGenerated: Bool = false
+        strictCallsAsGenerated: Bool = false, settleAtLimit: Bool = false
     ) throws -> NativeToolStreamRouter {
         var prepared = try ToolChoicePromptPolicy.prepare(request, modelType: modelType)
+        prepared.settlesGemmaFrameAtLimit = settleAtLimit
         prepared.strictCallsAsGenerated = strictCallsAsGenerated
         let handler = try ToolStreamPreparation.makeHandler(
             request: request, prepared: prepared, modelType: modelType, streamToolCalls: streamToolCalls)
@@ -62,6 +63,121 @@ struct StreamedToolCallTests {
 
     private static func deltas(_ events: [MLXServerGenerationEvent]) -> [ServerToolCallDelta] {
         events.compactMap { if case .toolCallDelta(let delta) = $0 { delta } else { nil } }
+    }
+
+    @Test(arguments: [false, true])
+    func gemmaAutoPublishedCallsSurviveACut(streams: Bool) async throws {
+        let first = Self.gemmaCall("location:Paris")
+        let second = "<|tool_call>call:get_weather{location:Rome"
+        // SSE can expose a later call before the cap. Collected Chat only owns completed calls.
+        for (optedIn, suffix, parallel, streamReason, collectedReason, locations) in [
+            (true, second, true, "length", "length", ["Paris"]),
+            (true, second + "}", true, "tool_calls", "tool_calls", ["Paris", "Rome"]),
+            (true, "", true, "tool_calls", "tool_calls", ["Paris"]),
+            (true, second, false, "tool_calls", "tool_calls", ["Paris"]),
+            (false, second, true, "length", "tool_calls", ["Paris"]),
+            (false, "", true, "tool_calls", "tool_calls", ["Paris"]),
+            (false, second, false, "tool_calls", "tool_calls", ["Paris"]),
+        ] {
+            let arm = "optedIn=\(optedIn), suffix=\(suffix), parallel=\(parallel), streams=\(streams)"
+            let upstream = AsyncStream<GenerationEvent>.makeStream()
+            for piece in Self.characters("Answer: " + first + suffix) {
+                upstream.continuation.yield(.chunk(piece))
+            }
+            upstream.continuation.yield(.info(promptTokens: 9, completionTokens: 30,
+                tokensPerSecond: 0, finishReason: "length"))
+            upstream.continuation.finish()
+            let service = MLXOpenAIService(engine: RoutedEngine(upstream: upstream.stream, modelType: "gemma4", settleAtLimit: optedIn))
+            var request = try Self.request(parallel: parallel, deltas: streams)
+            request.stream = streams
+            if streams {
+                var frames: [String] = []
+                for try await frame in try await service.streamChatCompletionFrames(request: request) {
+                    frames.append(frame)
+                }
+                let payloads = frames.compactMap(ProviderLoop.joinedDataPayload)
+                #expect(payloads.count == frames.count, "\(arm)")
+                #expect(payloads.filter { $0 == "[DONE]" }.count == 1, "\(arm)")
+                #expect(payloads.last == "[DONE]", "\(arm)")
+                let chunks = try frames.dropLast().map { try #require(ProviderLoop.parseStreamChunk($0)) }
+                let content = chunks.compactMap(\.contentDelta).joined()
+                #expect(content.hasPrefix("Answer: "))
+                if optedIn { #expect(content == "Answer: ") }
+                #expect(chunks.compactMap(\.finishReason) == [streamReason], "\(arm)")
+                let usage = chunks.compactMap(\.usage)
+                #expect(usage.count == 1 && usage.first?.completionTokens == 30 && usage.first?.promptTokens == 9, "\(arm)")
+                let deltas = chunks.flatMap { $0.toolCallsDelta ?? [] }
+                let openSecond = parallel && suffix == second
+                let publishedCount = locations.count + (openSecond ? 1 : 0)
+                #expect(deltas.allSatisfy { $0.index != nil }, "\(arm)")
+                #expect(Set(deltas.compactMap(\.index)) == Set(0..<publishedCount), "\(arm)")
+                for index in 0..<publishedCount {
+                    let names = deltas.filter { $0.index == index }.compactMap { $0.function?.name }
+                    #expect(names == ["get_weather"], "\(arm)")
+                }
+                if openSecond {
+                    let partial = deltas.filter { $0.index == 1 }.compactMap { $0.function?.arguments }.joined()
+                    #expect((try? JSONSerialization.jsonObject(with: Data(partial.utf8))) == nil, "\(arm)")
+                }
+                for (index, city) in locations.enumerated() {
+                    let arguments = deltas.filter { $0.index == index }
+                        .compactMap { $0.function?.arguments }.joined()
+                    #expect(try JSONDecoder().decode([String: String].self, from: Data(arguments.utf8))
+                        == ["location": city])
+                }
+            } else {
+                let response = try await service.createChatCompletion(request: request)
+                let choice = try #require(response.choices.first)
+                #expect(choice.finishReason == collectedReason, "\(arm)")
+                if optedIn { #expect(choice.message.content == .text("Answer: ")) }
+                let calls = choice.message.toolCalls ?? []
+                #expect(try calls.map {
+                    try JSONDecoder().decode([String: String].self, from: Data($0.function.arguments.utf8))
+                } == locations.map { ["location": $0] })
+            }
+        }
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func completeGemmaAutoCallsUseTheOrdinaryValidationAtTheCap(streams: Bool, trailingFrame: Bool) throws {
+        let request = try Self.request()
+        var router = try Self.router(request, streamToolCalls: streams, settleAtLimit: true)
+        let text = "<|tool_call>call:get_weather{days:3}" + (trailingFrame ? "<|tool_call>call:get_weather{" : "")
+        for piece in Self.characters(text) { _ = try router.process(piece) }
+        _ = try router.finishText(cutAtLimit: true)
+        let calls: [ToolCall]
+        if streams {
+            _ = try router.finishToolCalls(truncated: true, cutAtLimit: true)
+            calls = router.completedToolCalls
+        } else {
+            calls = try router.finishCompleteCalls(truncated: true, cutAtLimit: true).calls
+            #expect(router.settledGemmaCallsAtLimit)
+        }
+        #expect(calls.map(\.function.arguments) == [["days": .int(3)]])
+        #expect(router.truncatedToolCall == trailingFrame)
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func gemmaCapRequiresBothOptInAndLengthPolicy(optedIn: Bool, endsAtLength: Bool) throws {
+        let request = try Self.request()
+        var prepared = try ToolChoicePromptPolicy.prepare(request, modelType: "gemma4")
+        prepared.cutAnswersEndAtLength = endsAtLength
+        let cut = prepared.cutAtLimit(finishReason: "length")
+        for streams in [false, true] {
+            var router = try Self.router(request, streamToolCalls: streams, settleAtLimit: optedIn)
+            for c in Self.characters(Self.gemmaCall("location:Paris") + "<|tool_call>call:get_weather{location:Rome") {
+                _ = try router.process(c)
+            }
+            _ = try router.finishText(cutAtLimit: cut)
+            // With length leniency killed the normal terminal may refuse the incomplete call.
+            if streams {
+                _ = try? router.finishToolCalls(truncated: true, cutAtLimit: cut)
+            } else {
+                _ = try router.finishCompleteCalls(truncated: true, cutAtLimit: cut)
+                #expect(router.settledGemmaCallsAtLimit == (optedIn && endsAtLength))
+            }
+            #expect(router.truncatedToolCall == (optedIn && endsAtLength))
+        }
     }
 
     // MARK: - Eligibility
@@ -1585,8 +1701,8 @@ private struct RoutedEngine: MLXServerEngine {
     /// The native reasoning split the text path would install, if any.
     var nativeReasoningPrefix: String? = nil
     var promotesTrailingReasoningCalls = false
-
     var strictAsGenerated = false
+    var settleAtLimit = false
     var lengthPolicy = TokenLimitCutPolicy.endsAtLength
 
     func availableModels() async throws -> [MLXServerModel] { [] }
@@ -1596,6 +1712,7 @@ private struct RoutedEngine: MLXServerEngine {
     ) async throws -> AsyncThrowingStream<MLXServerGenerationEvent, Error> {
         var prepared = try ToolChoicePromptPolicy.prepare(request, modelType: modelType)
             .withDeclaredTools(request.tools, modelType: modelType)
+        prepared.settlesGemmaFrameAtLimit = settleAtLimit
         prepared.cutAnswersEndAtLength = lengthPolicy
         prepared.configureClientStream(prepared.clientStreams, request: request, modelType: modelType,
                                        returnsStrictAsGenerated: strictAsGenerated)

@@ -139,6 +139,9 @@ enum QwenStrictToolGrammar {
         /// Reasoning and text outside calls are sampled with no mask
         /// (`ToolArgumentGrammar`): only call frames are held.
         private(set) var unmaskedOutsideCalls = false
+        /// A forced choice: outside reasoning only call frames, and an end
+        /// only after a call (`ToolArgumentGrammar`, `required` or named).
+        private(set) var requiresCall = false
 
         /// The same frame held as `ToolArgumentGrammar` holds it: every tool,
         /// leniently, and nothing outside calls masked.
@@ -146,6 +149,15 @@ enum QwenStrictToolGrammar {
             var family = Family(profile: profile, forbiddenMarkers: forbiddenMarkers,
                                 bareFunctionCalls: bareFunctionCalls, allTools: true)
             family.unmaskedOutsideCalls = true
+            return family
+        }
+
+        /// The same frame for a forced choice: every declared tool (only the
+        /// named one is declared then), leniently, and a call required.
+        func forcingCalls() -> Family {
+            var family = Family(profile: profile, forbiddenMarkers: forbiddenMarkers,
+                                bareFunctionCalls: bareFunctionCalls, allTools: true)
+            family.requiresCall = true
             return family
         }
 
@@ -214,6 +226,34 @@ enum QwenStrictToolGrammar {
                          && request.model == "qwen3.6-35b-a3b-vl-mtp-mxfp8")
     }
 
+    /// A forced (`required` or named) call on a build `ToolArgumentGrammar`
+    /// names: the call automaton in forced mode (reasoning free, then only
+    /// call frames held to the declaration, an end only after a call), or
+    /// nil, so the route keeps its native framing constraint. A decline
+    /// depends only on the request.
+    static func forcedConstraint(
+        prepared: ToolChoicePromptPolicy.Prepared,
+        request: OpenAIChatCompletionRequest,
+        tokenizer: TokenizerHandle,
+        modelType: String?,
+        defaultMaxTokens: Int,
+        stopTokenIDs: Set<Int>,
+        promptTokens: [Int]?,
+        argumentGrammar: ToolArgumentGrammar.Setting = ToolArgumentGrammar.current
+    ) -> QwenStrictToolConstraint? {
+        guard prepared.mode.requiresInferenceConstraint,
+              ToolArgumentGrammar.covers(modelType: modelType, setting: argumentGrammar),
+              let family = Family(parser: .qwen35), !MediaIngest.hasMedia(request) else { return nil }
+        // A named choice renders and declares only the selected function; the
+        // caller's other declarations are not callable here.
+        var prepared = prepared
+        prepared.declaredTools = prepared.declaredTools?.filter { prepared.allowedToolNames.contains($0.function.name) }
+        prepared.argumentTools = prepared.argumentTools?.filter { prepared.allowedToolNames.contains($0.function.name) }
+        return build(prepared: prepared, request: request, family: family.forcingCalls(), tokenizer: tokenizer,
+                     defaultMaxTokens: defaultMaxTokens, stopTokenIDs: stopTokenIDs, promptTokens: promptTokens,
+                     runsTokenConstraints: true)
+    }
+
     /// The constraint for a request its route already found eligible, text or
     /// media alike (the media prompt's tail is the same assistant boundary),
     /// or nil, served as before.
@@ -256,7 +296,7 @@ enum QwenStrictToolGrammar {
         guard let constraint = try? QwenStrictToolConstraint(schema: schema, vocabulary: vocabulary,
             forbidding: family.forbiddenMarkers, startsInReasoning: prefix == ReasoningPromptProbe.thinkOpen,
             allowsParallelCalls: prepared.allowsParallelCalls, bareFunctionCalls: family.bareFunctionCalls,
-            unmaskedOutsideCalls: family.unmaskedOutsideCalls,
+            unmaskedOutsideCalls: family.unmaskedOutsideCalls, requiresCall: family.requiresCall,
             maxTokens: request.maxTokens ?? defaultMaxTokens) else {
             return declined("no positive output budget")
         }

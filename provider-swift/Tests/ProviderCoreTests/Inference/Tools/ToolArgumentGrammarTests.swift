@@ -170,6 +170,62 @@ struct ToolArgumentGrammarTests {
         }
     }
 
+    // MARK: - Forced choices
+
+    static func forced(_ choice: String, thinking: Bool = false, parallel: Bool? = nil,
+                       argumentGrammar: ToolArgumentGrammar.Setting = on) throws -> QwenStrictToolConstraint? {
+        let (request, prepared) = try F.prepared(F.body(tools: Self.tools, choice: choice, parallel: parallel),
+                                                 modelType: "qwen4_moe")
+        return QwenStrictToolGrammar.forcedConstraint(prepared: prepared, request: request, tokenizer: F.handle,
+            modelType: "qwen4_moe", defaultMaxTokens: 512, stopTokenIDs: F.stops,
+            promptTokens: QwenByteTestTokenizer.tokens(QwenByteTestTokenizer.prompt(thinking: thinking)),
+            argumentGrammar: argumentGrammar)
+    }
+
+    static let named = #"{"type":"function","function":{"name":"get_time"}}"#
+    static let imEnd = 248046
+
+    /// `required` and named: framing whitespace and call frames only, held to
+    /// the declaration, and an end only after a call; reasoning stays free
+    /// but cannot end the answer.
+    @Test func aForcedChoiceAdmitsOnlyDeclaredCalls() throws {
+        #expect(try Self.forced(#""required""#, argumentGrammar: .off) == nil)
+        #expect(try Self.forced(#""auto""#) == nil)
+        let required = try #require(try Self.forced(#""required""#))
+        #expect(!required.leavesUnmasked(state: required.initialState))
+        #expect(!required.isFreeSpan(state: required.initialState))
+        #expect(!required.allowedTokenIDs(state: required.initialState, remainingTokens: 400).contains(Self.imEnd))
+        #expect(F.walk("Sure, calling it.", required) == nil)
+        #expect(F.walk("<tool_call>{\"name\"", required) == nil)
+        #expect(F.walk("<tool_call>\nhello", required) == nil)
+        #expect(F.walk("<tool_call>\n<function=delete_all>", required) == nil)
+        let called = try #require(F.walk("\n" + Self.call("get_time", [("city", "Rome")]), required))
+        #expect(required.allowedTokenIDs(state: called, remainingTokens: 400).contains(Self.imEnd))
+        #expect(required.nextState(state: called, tokenID: Self.imEnd) == -1)
+        #expect(F.walk(Self.call("get_time", [("city", "Rome")]) + "\nDone.", required) == nil)
+        #expect(F.walk(F.validOrder, required) != nil)
+
+        let named = try #require(try Self.forced(Self.named))
+        #expect(F.walk(Self.call("get_time", [("city", "Rome")]), named) != nil)
+        #expect(F.walk("<tool_call>\n<function=place_order>", named) == nil)
+
+        let thinking = try #require(try Self.forced(#""required""#, thinking: true))
+        #expect(thinking.isFreeSpan(state: thinking.initialState))
+        #expect(!thinking.allowedTokenIDs(state: thinking.initialState, remainingTokens: 400).contains(Self.imEnd))
+        let thought = try #require(F.walk("I should call get_time.</think>\n\n", thinking))
+        #expect(!thinking.allowedTokenIDs(state: thought, remainingTokens: 400).contains(Self.imEnd))
+        #expect(F.walk("I should call get_time.</think>\n\nOK", thinking) == nil)
+        #expect(F.walk("I should call get_time.</think>\n\n" + Self.call("get_time", [("city", "Rome")]), thinking)
+            != nil)
+
+        let single = try #require(try Self.forced(#""required""#, parallel: false))
+        let first = Self.call("get_time", [("city", "Rome")])
+        #expect(F.walk(first + "\n", single) != nil)
+        #expect(F.walk(first + "\n<tool_call>", single) == nil)
+        let parallel = try #require(try Self.forced(#""required""#))
+        #expect(F.walk(first + "\n" + Self.call("get_time", [("city", "Oslo")]), parallel) != nil)
+    }
+
     // MARK: - MTP
 
     /// A held tool request's reasoning and text draft (constraint spans); its

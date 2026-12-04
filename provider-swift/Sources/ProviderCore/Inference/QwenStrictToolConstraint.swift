@@ -56,11 +56,16 @@ struct QwenStrictToolMarkers: Sendable {
     /// The last bytes of the `content` markers: a piece holding none of them
     /// cannot complete one.
     let contentFinals: Set<UInt8>
+    /// A forced choice (`required` or named): outside reasoning only framing
+    /// whitespace and call frames, and the answer ends only after a call.
+    let requiresCall: Bool
 
-    init(forbidding markers: [[UInt8]], singleCall: Bool = false, bareFunctionCalls: Bool = false) {
+    init(forbidding markers: [[UInt8]], singleCall: Bool = false, bareFunctionCalls: Bool = false,
+         requiresCall: Bool = false) {
         text = markers + [QwenStrictToolBoundary.parameterClose]
         value = text + QwenStrictToolBoundary.surrogateEscapes
         self.singleCall = singleCall
+        self.requiresCall = requiresCall
         content = bareFunctionCalls ? [QwenStrictToolBoundary.callOpen, QwenStrictToolBoundary.functionOpen]
             : [QwenStrictToolBoundary.callOpen]
         bareText = text + [QwenStrictToolBoundary.functionClose]
@@ -178,6 +183,22 @@ struct QwenStrictToolBoundary: Hashable {
             }
             return true
         case .content:
+            if markers.requiresCall {
+                // Only framing whitespace and a call marker, byte by byte.
+                if window.isEmpty, Self.isOpeningWhitespace(byte) { return true }
+                window.append(byte)
+                guard markers.content.contains(where: { $0.starts(with: window) }) else { return false }
+                guard let marker = markers.content.first(where: { $0 == window }) else { return true }
+                guard !(markers.singleCall && closedCall) else { return false }
+                window = []
+                if marker == Self.functionOpen {
+                    bare = true
+                    step = .name([])
+                } else {
+                    step = .opening(0)
+                }
+                return true
+            }
             if let marker = Self.advance(&window, with: byte, markers: markers.content) {
                 guard !(markers.singleCall && closedCall) else { return false }
                 window = []
@@ -196,6 +217,8 @@ struct QwenStrictToolBoundary: Hashable {
                 return true
             }
             if matched == 0, Self.isRefusedAfterCallMarker(byte) { return false }
+            // A forced choice never turns a call opening back into text.
+            if markers.requiresCall { return false }
             // Text again, watched from the bytes after `<tool_call>` on.
             step = .content
             for previous in Self.functionOpen.prefix(Int(matched)) {
@@ -373,7 +396,7 @@ final class QwenStrictToolConstraint: CBv2FreeSpanTokenConstraint, @unchecked Se
 
     init(schema: QwenStrictToolSchema, vocabulary: JSONAnswerVocabulary, forbidding markers: [[UInt8]],
          startsInReasoning: Bool, allowsParallelCalls: Bool = true, bareFunctionCalls: Bool = false,
-         unmaskedOutsideCalls: Bool = false, maxTokens: Int) throws {
+         unmaskedOutsideCalls: Bool = false, requiresCall: Bool = false, maxTokens: Int) throws {
         guard maxTokens > 0 else {
             throw ToolConstraintSchemaError.invalid("strict tool grammars require a positive output budget")
         }
@@ -384,7 +407,8 @@ final class QwenStrictToolConstraint: CBv2FreeSpanTokenConstraint, @unchecked Se
         // false` then keeps the first, as without the grammar.
         self.markers = QwenStrictToolMarkers(forbidding: markers,
                                              singleCall: !allowsParallelCalls && !unmaskedOutsideCalls,
-                                             bareFunctionCalls: bareFunctionCalls)
+                                             bareFunctionCalls: bareFunctionCalls,
+                                             requiresCall: requiresCall && !unmaskedOutsideCalls)
         self.startsInReasoning = startsInReasoning
         self.maxTokens = maxTokens
         fallbackTokenID = vocabulary.fallbackTokenID
@@ -411,30 +435,28 @@ final class QwenStrictToolConstraint: CBv2FreeSpanTokenConstraint, @unchecked Se
         }
         let boundary = states[state]
         var allowed: [Int]
-        if case .opening(let matched) = boundary.step {
+        if markers.requiresCall, case .reasoning = boundary.step {
+            // Forced: reasoning stays free, but the answer cannot end in it.
+            allowed = broadAllowed(boundary, free: false)
+        } else if markers.requiresCall, boundary.isFree {
+            // Forced: framing whitespace and call markers, and an end only
+            // after a call closed.
+            allowed = vocabulary.acceptedTokens(from: boundary) {
+                $0.consume($1, schema: schema, markers: markers)
+            }
+            if canStop(boundary) { allowed = Self.merged(allowed, freeStops) }
+        } else if case .opening(let matched) = boundary.step {
             if let mask = openingMasks[Int(matched)] {
                 allowed = mask
             } else {
                 allowed = openingMask(boundary, matched: Int(matched))
                 openingMasks[Int(matched)] = allowed
             }
-        } else if let sensitive = broadCandidates(boundary) {
+        } else if broadCandidates(boundary) != nil {
             // Opaque spans: only sensitive pieces can be refused, so the rest
             // of the vocabulary is admitted without simulation. Outside calls
             // an answer may also end.
-            let rejected = Set(sensitive.filter { transition(boundary, token: $0) == nil })
-            let free = boundary.isFree
-            if let index = broadMasks.firstIndex(where: { $0.rejected == rejected && $0.free == free }) {
-                let mask = broadMasks.remove(at: index)
-                broadMasks.append(mask)
-                allowed = mask.tokens
-            } else {
-                allowed = rejected.isEmpty ? vocabulary.pieceTokenIDs
-                    : vocabulary.pieceTokenIDs.filter { !rejected.contains($0) }
-                if free { allowed = Self.merged(allowed, freeStops) }
-                if broadMasks.count == Self.maximumMaskEntries { broadMasks.removeFirst() }
-                broadMasks.append((rejected, free, allowed))
-            }
+            allowed = broadAllowed(boundary, free: boundary.isFree)
         } else {
             // Structural positions are inside calls, where no answer ends.
             allowed = vocabulary.acceptedTokens(from: boundary) {
@@ -444,6 +466,33 @@ final class QwenStrictToolConstraint: CBv2FreeSpanTokenConstraint, @unchecked Se
         if allowedCache.count == Self.maximumMaskEntries { allowedCache.removeFirst() }
         allowedCache.append((state, allowed))
         return allowed
+    }
+
+    /// An opaque span's mask: every piece but the sensitive ones it refuses,
+    /// and the stops when the answer may end here. Caller holds `lock`.
+    private func broadAllowed(_ boundary: QwenStrictToolBoundary, free: Bool) -> [Int] {
+        let sensitive = broadCandidates(boundary) ?? []
+        let rejected = Set(sensitive.filter { transition(boundary, token: $0) == nil })
+        if let index = broadMasks.firstIndex(where: { $0.rejected == rejected && $0.free == free }) {
+            let mask = broadMasks.remove(at: index)
+            broadMasks.append(mask)
+            return mask.tokens
+        }
+        var allowed = rejected.isEmpty ? vocabulary.pieceTokenIDs
+            : vocabulary.pieceTokenIDs.filter { !rejected.contains($0) }
+        if free { allowed = Self.merged(allowed, freeStops) }
+        if broadMasks.count == Self.maximumMaskEntries { broadMasks.removeFirst() }
+        broadMasks.append((rejected, free, allowed))
+        return allowed
+    }
+
+    /// Whether the answer may end in `boundary`: outside calls, and for a
+    /// forced choice only in text after a call closed.
+    private func canStop(_ boundary: QwenStrictToolBoundary) -> Bool {
+        guard boundary.isFree else { return false }
+        guard markers.requiresCall else { return true }
+        if case .content = boundary.step { return boundary.closedCall && boundary.window.isEmpty }
+        return false
     }
 
     /// The allowed set depends on the budget only through `remainingTokens > 0`,
@@ -461,7 +510,15 @@ final class QwenStrictToolConstraint: CBv2FreeSpanTokenConstraint, @unchecked Se
 
     func isFreeSpan(state: Int) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        return states.indices.contains(state) && states[state].isFreeSpan
+        return states.indices.contains(state) && freeSpan(states[state])
+    }
+
+    /// Forced text outside calls is held (whitespace and call markers), so
+    /// only its reasoning is a free span. Caller holds `lock`.
+    private func freeSpan(_ boundary: QwenStrictToolBoundary) -> Bool {
+        guard boundary.isFreeSpan else { return false }
+        if markers.requiresCall, case .content = boundary.step { return false }
+        return true
     }
 
     /// Preview a copy: discarded proposals must not intern states or release
@@ -469,7 +526,7 @@ final class QwenStrictToolConstraint: CBv2FreeSpanTokenConstraint, @unchecked Se
     /// bytes return to the same free state.
     func isFreeSpanContinuation(state: Int, tokenID: Int) -> Bool {
         lock.lock(); defer { lock.unlock() }
-        guard states.indices.contains(state), states[state].isFreeSpan,
+        guard states.indices.contains(state), freeSpan(states[state]),
               vocabulary.pieces.indices.contains(tokenID),
               !vocabulary.stopTokenIDs.contains(tokenID) else { return false }
         let piece = vocabulary.pieces[tokenID]
@@ -477,7 +534,7 @@ final class QwenStrictToolConstraint: CBv2FreeSpanTokenConstraint, @unchecked Se
         let boundary = states[state]
         var next = boundary
         for byte in piece {
-            guard next.consume(byte, schema: schema, markers: markers), next.isFreeSpan else { return false }
+            guard next.consume(byte, schema: schema, markers: markers), freeSpan(next) else { return false }
         }
         return next == boundary
     }
@@ -497,7 +554,7 @@ final class QwenStrictToolConstraint: CBv2FreeSpanTokenConstraint, @unchecked Se
         }
         guard states.indices.contains(state) else { return nil }
         let boundary = states[state]
-        if vocabulary.stopTokenIDs.contains(tokenID) { return boundary.isFree ? -1 : nil }
+        if vocabulary.stopTokenIDs.contains(tokenID) { return canStop(boundary) ? -1 : nil }
         guard let next = transition(boundary, token: tokenID) else { return nil }
         if let known = stateIndex[next] { return known }
         guard states.count < Self.maximumStates else { return Self.releasedState }

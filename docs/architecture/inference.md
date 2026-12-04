@@ -5924,8 +5924,14 @@ automaton (`QwenStrictToolConstraint`, lenient schemas):
   before a frame opens the output is bit-identical to the grammar off, so
   whether and when the model calls is untouched. `parallel_tool_calls: false`
   never stops a second frame (the first call is kept, as without the grammar).
-- `tool_choice` `none`, `required` and named are unchanged (forced Qwen4 calls
-  keep `Qwen4NativeToolConstraint`).
+- `required` and named: the same automaton in forced mode replaces
+  `Qwen4NativeToolConstraint` (`QwenStrictToolGrammar.forcedConstraint`):
+  reasoning stays free but cannot end the answer; after it only framing
+  whitespace and call frames are admitted, each held to the declaration as
+  above (named: only the selected function), with no JSON-dialect frame; the
+  answer ends only after a call closed, and `parallel_tool_calls: false`
+  admits one call. A request the grammar declines keeps the native framing.
+  `none` is unchanged.
 - A request the grammar declines (a tool without declared properties, a
   parameter name the frame cannot carry, an unverified tokenizer or prompt
   boundary, an engine without token constraints) is served unconstrained.

@@ -103,6 +103,14 @@ enum ToolConstraintFactory {
                                 skipSpecialTokens: false)) else {
                         throw ToolConstraintSchemaError.invalid("Native Qwen4 tool framing requires the rendered prompt boundary")
                     }
+                    // `ToolArgumentGrammar`: the frame and its arguments held
+                    // to the declaration; a declined request keeps the native
+                    // framing below.
+                    if let held = QwenStrictToolGrammar.forcedConstraint(prepared: prepared, request: request,
+                        tokenizer: tokenizer, modelType: modelContext.modelType, defaultMaxTokens: defaultMaxTokens,
+                        stopTokenIDs: stopTokenIDs, promptTokens: nativePromptTokens) {
+                        return held
+                    }
                     return try Qwen4NativeToolConstraint(mode: prepared.mode,
                         maxTokens: request.maxTokens ?? defaultMaxTokens,
                         vocabulary: tokenizer.qwen4FramingVocabulary(stopTokenIDs: stopTokenIDs),

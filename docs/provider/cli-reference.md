@@ -1,6 +1,6 @@
 # Provider CLI reference
 
-> Last updated: 2026-11-27
+> Last updated: 2026-12-03
 
 Reference for the `darkbloom` command-line tool: every subcommand and flag, the
 files and identifiers it creates, the `provider.toml` keys it reads with their
@@ -1134,7 +1134,22 @@ runs only `doctor`, `verify`, `status`, `logs`, help and `--version`, and every
 other command (serving included) exits 1 saying so; the enclave helper and the
 cluster worker exit 1 too
 (`provider-swift/Sources/darkbloom/StartupHardeningGate.swift`,
-`libs/darkbloom-process-hardening/`).
+`libs/darkbloom-process-hardening/`). The line also names the Mach IPC policy
+the kernel reported: platform restrictions on (with its level and raw policy),
+relaxed, off (the copy is not signed with them, or the macOS does not apply
+them), or not reported (before macOS 26.4).
+
+A release build serves the network only when its serving process is hardened
+(`ServingHardening`, `provider-swift/Sources/ProviderCore/Security/ServingHardening.swift`):
+platform restrictions on, no exception handler from its launcher that is not
+identity-protected, not traced or translated, a valid hardened-runtime
+signature without `get-task-allow`, a slid main image, and no modification
+by another process since it started. `doctor`, `verify` and `status` name each
+condition that does not hold as `Apple platform restrictions` or
+`process integrity`, with a fix; a local or test build reports them as
+warnings. While serving, a release build checks the last two again before it
+opens each request and, if either changed, stops (`ServingTripwire`); a fresh
+process is checked again before it serves.
 
 ### `darkbloom verify`
 

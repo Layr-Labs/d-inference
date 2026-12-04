@@ -1,6 +1,6 @@
 # Provider ↔ coordinator protocol messages
 
-> Last updated: 2026-12-01
+> Last updated: 2026-12-03
 
 Every JSON frame on the provider WebSocket (`GET /ws/provider`), with the Go
 type, the Swift type, and the presence rule for each field. Go is the canon in
@@ -466,7 +466,15 @@ reported value means for routing. Only me is unaffected. The optional
 where the provider runs from: `internal`, `network`, `disk_image`, `removable`,
 `external` or `unknown` (`ServingVolumeCheck`; `unknown` when the volume could not be
 read or described). `internal` grants nothing; another class can only narrow where
-the provider is eligible.
+the provider is eligible. Four more optional fields report the serving
+process's own hardening (`ServingHardening`; an older coordinator ignores
+them, and they are absent when unread): `ipc_policy` (`uint32`, the Mach IPC
+policy the kernel reports for the process, e.g. 771 = 0x303, enhanced level
+V2; absent before macOS 26.4), `platform_restrictions` (`bool`, Apple's
+platform restrictions apply: enhanced level V1 or later and not relaxed),
+`process_integrity` (`bool`, every `ServingHardening` condition holds; a release
+build does not serve when it is false) and `developer_mode` (`bool`, AMFI
+Developer Mode; reported only). Like `serving_volume`, they are self-reports.
 
 #### Prefix-cache objects
 

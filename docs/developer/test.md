@@ -1,6 +1,6 @@
 # Test Provider And Native Contracts
 
-> Last updated: 2026-12-01
+> Last updated: 2026-12-04
 
 Run isolated Swift, native-resource, public-fixture and landing tests here.
 Backend integration and cross-implementation qualification are platform-owned.
@@ -1388,6 +1388,34 @@ The binary tests use `nm -m` and `otool -tV` lines from DevNet build
 `0.10.6-dev.branch.87`, which crashed on macOS 27.2 26B5091g. The release lane
 runs `scripts/check-provider-weak-imports.py` on the built binaries
 ([build guide](build.md#sdk-27-release-builds-and-caches)).
+
+## Contribution Rules
+
+`scripts/check-contribution-rules.py` checks the tracked tree for rules that
+contributor and agent instructions used to state only as prose. A full
+`scripts/docs-check.sh` run (`make docs-check`, and CI's Docs Lint job) runs its
+self-test and then the rules; a run limited to named files skips them. To run
+them alone:
+
+```bash
+python3 scripts/test-check-contribution-rules.py
+python3 scripts/check-contribution-rules.py
+```
+
+| Rule | Fails on |
+|---|---|
+| `ignored-tracked` | A tracked file that a `.gitignore` excludes (build output, keys, `.external/`, local state); files tracked before the check are listed in `IGNORED_TRACKED_ALLOWED` |
+| `executable-object` | A tracked Mach-O, ELF or static-archive file |
+| `platform-code` | Backend, console or admin code: the retired platform roots, Go or Rust sources |
+| `private-checkout` | A workflow or action that checks out `darkbloom-platform` |
+| `instruction-references` | A `make` target or YAML file named in an `AGENTS.md`, `CLAUDE.md`, `.cursorrules`, `.cursor/rules` or `.agents/skills` file that does not exist, and the missing paths and links in those files that `scripts/docs-check.sh` does not already check |
+| `instruction-size` | An instruction file over its byte budget (`INSTRUCTION_BUDGETS`) |
+| `skill-metadata` | A skill whose `name` differs from its directory or that has no `description` |
+| `doc-line-citation` | A `path:line` citation in a current doc (frozen records exempt; `LINE_CITATIONS_ALLOWED` lists the ones that predate the check) |
+| `plaintext-claim` | A doc or landing page that denies the coordinator access to plaintext, which the hop-by-hop model contradicts ([encryption](../architecture/security/encryption.md)) |
+
+`--rule NAME` runs one rule. The rules read files only; `ignored-tracked` uses
+`git ls-files` with the repository's own `.gitignore` files.
 
 `Qwen4StandaloneAdmissionTests` uses scripted memory through the real standalone
 server to cover low-headroom refusal before loading, pending-load cleanup and

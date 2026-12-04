@@ -2650,6 +2650,12 @@ header, key and signature. It applies each change rule (release, republish,
 revoke, floor) and refuses every other successor. It runs the commands end to
 end with `gh` faked, including the publication order (the numbered list first,
 without replacing an asset) and the refusal of a list no pinned key verifies.
+It runs the Cloud KMS signer against a fake `gcloud` backed by a local key. It
+checks the exact commands (the whole signing input sent as data, no digest) and
+refuses anything but an enabled `EC_SIGN_ED25519` key version named in full, and
+any signature its public key does not verify. A KMS dry run's list passes
+`publish --dry-run` only against a key named with `--keys`; the pinned keys
+refuse it.
 It also pins the workflow: no secret, no write permission to the repository,
 only the test signer, dry-run sign and publish, and a schedule gated on its
 variable.

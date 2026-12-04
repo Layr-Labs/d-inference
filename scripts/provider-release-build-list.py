@@ -13,14 +13,15 @@
   check    the published list's state for the daily check: current, due to be
            re-signed (4 days old) or escalated (2 days or less left)
   verify   check a list against pinned keys
+  key      the key-file entry of a Cloud KMS key version, to pin it
   dry-run-seed  a current list for a dry run, signed with the test key, and a
            key file that pins the test key
 
 A dry run (--dry-run) takes the current list from the prepared directory
 instead of the published release, accepts the RFC 8032 test key beside the
-pinned keys, and publishes nothing. Until a signing key is configured the only
-signer is that test key, whose lists no pinned key verifies, so nothing this
-script signs can be published.
+pinned keys, and publishes nothing. `sign --signer kms --kms-key-version <name>`
+signs with a Cloud KMS Ed25519 key version through gcloud; until that key is
+pinned, `publish` refuses its lists as it refuses the test key's.
 """
 import argparse
 import http.client
@@ -178,7 +179,7 @@ def prepare(args, openssl, now):
 
 
 def sign(args, openssl, now):
-    signer = lists.signer(args.signer, openssl)
+    signer = lists.signer(args.signer, openssl, args.kms_key_version)
     document = prepared_document(args)
     _, current, history = state_for(args, openssl, now)
     change = change_of(args, document)
@@ -198,7 +199,12 @@ def sign(args, openssl, now):
     lists.write_list(args.output, signed, jws)
     title = ('Signed provider build list (dry run: RFC 8032 test key, never published)'
              if signer.name == lists.TestSigner.name else 'Signed provider build list')
-    write_summary(describe(title, current, signed) + ['', f'- Key ID: `{kid}`'])
+    key_lines = [f'- Key ID: `{kid}`']
+    if signer.name == lists.KMSSigner.name:
+        key_lines.append(f'- Cloud KMS key version: `{signer.key_version}` ({signer.protection_level})')
+    if kid not in dict(lists.load_keys(args.keys)):
+        key_lines.append('- This key is not pinned: `publish` refuses the list')
+    write_summary(describe(title, current, signed) + [''] + key_lines)
 
 
 def publish(args, openssl, now, run=subprocess.run):
@@ -267,6 +273,10 @@ def verify(args, openssl, now):
     write_summary(describe('Verified provider build list', None, document))
 
 
+def key(args, openssl, now):
+    print(lists.keys_text([lists.KMSSigner(args.kms_key_version, openssl).public_key]), end='')
+
+
 def dry_run_seed(args, openssl, now):
     document = json.loads(lists.DRY_RUN_DOCUMENT.read_text())
     signer = lists.TestSigner(openssl)
@@ -306,7 +316,8 @@ def main(argv=None):
 
     command = commands.add_parser('sign')
     prepared_arguments(command)
-    command.add_argument('--signer', required=True)
+    command.add_argument('--signer', required=True, choices=(lists.TestSigner.name, lists.KMSSigner.name))
+    command.add_argument('--kms-key-version', help='kms: the full Cloud KMS key version name')
     command.add_argument('--bundle', type=Path, help='release: the published release bundle')
     command.add_argument('--output', type=Path, required=True)
 
@@ -323,12 +334,15 @@ def main(argv=None):
     keys_argument(command)
     command.add_argument('--minimum-seq', type=int, default=1)
 
+    command = commands.add_parser('key')
+    command.add_argument('--kms-key-version', required=True, help='the full Cloud KMS key version name')
+
     command = commands.add_parser('dry-run-seed')
     command.add_argument('--output', type=Path, required=True)
 
     args = parser.parse_args(argv)
     operation = {'prepare': prepare, 'sign': sign, 'publish': publish, 'check': check, 'verify': verify,
-                 'dry-run-seed': dry_run_seed}[args.command]
+                 'key': key, 'dry-run-seed': dry_run_seed}[args.command]
     return operation(args, lists.OpenSSL(), time.time()) or 0
 
 

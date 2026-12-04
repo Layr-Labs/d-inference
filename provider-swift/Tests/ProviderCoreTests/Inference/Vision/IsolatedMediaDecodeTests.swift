@@ -39,7 +39,14 @@ struct IsolatedMediaDecodeTests {
     @Test func theHelperRunsConfinedInItsSandbox() throws {
         let helper = try MediaDecoderHelper.start(memoryBudget: 512 << 20)
         defer { helper.terminate() }
-        let reply = try helper.exchange(.sandboxStatus, maxReplyBytes: 64, timeout: 30)
+        let reply: MediaDecoderReply
+        do {
+            reply = try helper.exchange(.sandboxStatus, maxReplyBytes: 64, timeout: 30)
+        } catch {
+            // Exit 70 is the helper refusing its sandbox (`MediaDecoderProcess.ExitCode`).
+            Issue.record("the helper failed (\(error)): \(Self.describe(waitStatus: helper.reapedWaitStatus))")
+            return
+        }
         guard case .sandboxStatus(let status) = reply else {
             Issue.record("the helper answered \(reply)")
             return
@@ -48,6 +55,35 @@ struct IsolatedMediaDecodeTests {
         #expect(status.fileReadDenied && status.fileWriteDenied && status.networkDenied)
         #expect(status.processExecDenied && status.decoderServiceDenied)
         #expect(status.isConfined)
+    }
+
+    /// The helper's sandbox entry and self-check, run in the fixture process,
+    /// which prints each denial: on a Mac whose sandbox the helper refuses,
+    /// this names the one it lacks.
+    @Test func thisMacsSandboxDeniesWhatTheHelperRequires() throws {
+        let process = Process()
+        process.executableURL = Self.products.appendingPathComponent("isolated-media-service-fixture")
+        process.arguments = ["--sandbox-status"]
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        try #require(process.terminationReason == .exit && process.terminationStatus == 0, "\(text)")
+        let reported = Dictionary(uniqueKeysWithValues: text.split(separator: "\n").compactMap { line in
+            let pair = line.split(separator: " ")
+            return pair.count == 2 ? (String(pair[0]), pair[1] == "true") : nil
+        })
+        let required = ["entered", "sandboxed", "fileReadDenied", "fileWriteDenied", "networkDenied",
+                        "processExecDenied", "decoderServiceDenied"]
+        #expect(required.allSatisfy { reported[$0] == true }, "the sandbox reported: \(text)")
+    }
+
+    private static func describe(waitStatus: Int32?) -> String {
+        guard let status = waitStatus else { return "not reaped" }
+        let signal = status & 0x7f
+        return signal == 0 ? "exit \((status >> 8) & 0xff)" : "signal \(signal)"
     }
 
     @Test func aMissingHelperFailsToLaunchAndAnOverBudgetHelperIsKilled() throws {

@@ -1,6 +1,7 @@
 // Copyright © 2026 Eigen Labs.
 @preconcurrency import AVFoundation
 import CoreImage
+import DarkbloomMediaDecoderService
 import Foundation
 @testable import ProviderCore
 
@@ -11,10 +12,32 @@ import Foundation
 // XPC services launchd started for this process (`launchctl print pid/<own
 // pid>`), one per line after `services:`. It reads only its own pid domain.
 // Exit 2 when a file does not decode or launchd's answer is unreadable.
+//
+// `--sandbox-status` instead enters the helper's sandbox
+// (`MediaDecoderProcess.confine`) and prints what it reports, one
+// `<name> <true|false>` line each, so a Mac whose sandbox the helper refuses
+// shows which denial it lacks.
 
 func fail(_ message: String) -> Never {
     FileHandle.standardError.write(Data((message + "\n").utf8))
     exit(2)
+}
+
+if Array(CommandLine.arguments.dropFirst()) == ["--sandbox-status"] {
+    guard let status = MediaDecoderProcess.confine() else {
+        print("entered false")
+        exit(0)
+    }
+    print("""
+        entered true
+        sandboxed \(status.sandboxed)
+        fileReadDenied \(status.fileReadDenied)
+        fileWriteDenied \(status.fileWriteDenied)
+        networkDenied \(status.networkDenied)
+        processExecDenied \(status.processExecDenied)
+        decoderServiceDenied \(status.decoderServiceDenied)
+        """)
+    exit(0)
 }
 
 func decodeImage(_ data: Data, path: String) {

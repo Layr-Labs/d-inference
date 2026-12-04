@@ -1025,7 +1025,8 @@ class ReleasePipelineTests(unittest.TestCase):
         products = ACTION.split('- name: Build optimized provider products\n', 1)[1].split('\n    - name:', 1)[0]
         for workflow, text in [('provider-release-build', products), ('provider-signing-validation', SIGNING_VALIDATION)]:
             builds = [line for line in text.splitlines() if 'swift build -c release' in line and '--product' in line]
-            self.assertEqual(len(builds), 3, workflow)
+            # The provider, enclave CLI, fan helper and media decoder.
+            self.assertEqual(len(builds), 4, workflow)
             self.assertIn(f'stack=({FIXED_STACK})', text, workflow)
             for line in builds:
                 self.assertTrue(line.rstrip().endswith('"${stack[@]}"'), f'{workflow}: {line.strip()}')

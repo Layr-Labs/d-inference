@@ -363,11 +363,15 @@ let package = Package(
 
         // Test-only: decodes HEIC, AVIF and movies through the isolated media
         // decoder as serving does and prints the XPC services launchd started for
-        // its own process (`IsolatedMediaDecodeTests`). Not a product, so no
-        // release build ships it.
+        // its own process, or enters the helper's sandbox and prints what it
+        // denies (`IsolatedMediaDecodeTests`). Not a product, so no release
+        // build ships it.
         .executableTarget(
             name: "isolated-media-service-fixture",
-            dependencies: ["ProviderCore"],
+            dependencies: [
+                "ProviderCore",
+                .product(name: "DarkbloomMediaDecoderService", package: "darkbloom-media-decoder"),
+            ],
             path: "Tests/IsolatedMediaServiceFixture"
         ),
 

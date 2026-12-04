@@ -29,15 +29,20 @@ public enum MediaDecoderProcess {
         // Library setup that reads system state (dav1d's CPU features) runs
         // before the sandbox takes that away.
         dmd_prepare()
-        guard dmd_enter_pure_computation_sandbox() == 0, sandboxStatus().isConfined else {
-            exit(ExitCode.sandboxRefused.rawValue)
-        }
+        guard confine()?.isConfined == true else { exit(ExitCode.sandboxRefused.rawValue) }
         do {
             try MediaDecoderService().serve(MediaDecoderChannel(descriptor: MediaDecoderChannel.helperDescriptor))
             exit(ExitCode.served.rawValue)
         } catch {
             exit(ExitCode.channelFailed.rawValue)
         }
+    }
+
+    /// Enters the pure-computation sandbox and returns the policy it then
+    /// reports; nil when the sandbox could not be entered. Irreversible: the
+    /// process stays confined.
+    public static func confine() -> SandboxStatus? {
+        dmd_enter_pure_computation_sandbox() == 0 ? sandboxStatus() : nil
     }
 
     /// This process's sandbox policy, from `sandbox_check` queries alone.

@@ -127,6 +127,7 @@ jobs:
               'scripts/check-fixed-stack.sh',
               'scripts/check-provider-weak-imports.py',
               'scripts/sign-cluster-helpers.sh',
+              'scripts/sign-media-decoder.sh',
               'scripts/import-signing-certificate.sh',
               'scripts/remove-signing-keychain.sh',
               'scripts/stage-swiftpm-resource-bundles.sh',

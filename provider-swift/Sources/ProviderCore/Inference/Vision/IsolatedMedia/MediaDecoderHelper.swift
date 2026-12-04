@@ -85,6 +85,9 @@ final class MediaDecoderHelper: @unchecked Sendable {
         }
     }
 
+    /// The helper's wait status once it has been reaped.
+    var reapedWaitStatus: Int32? { lock.withLock { waitStatus } }
+
     /// Kills the helper (idempotent) and reaps it. The wait status is SIGKILL,
     /// or the helper's own exit if it had already stopped.
     func terminate() {

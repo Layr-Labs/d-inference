@@ -7644,9 +7644,10 @@ Sources: `provider-swift/Sources/ProviderCore/Inference/Distributed/Onboarding/C
 ## The pairing's link key in the Keychain
 
 A pairing's edge secret (the 32 bytes both Macs key their link control channel with) is a generic password in
-the data-protection Keychain (`ClusterKeychainEdgeSecretVault`): `kSecUseDataProtectionKeychain`, the signed app's
-access group (`SLDQ2GJ6TL.io.darkbloom.provider`, the Secure Enclave key's; in debug builds
-`DARKBLOOM_KEYCHAIN_ACCESS_GROUP` overrides both), `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, not
+the data-protection Keychain (`ClusterKeychainEdgeSecretVault`): `kSecUseDataProtectionKeychain`, the key epoch's
+access group (`SLDQ2GJ6TL.io.darkbloom.provider.keys.e<epoch>`, DevNet's `….provider.dev.keys.e<epoch>`, the Secure
+Enclave key's, `KeychainAccessGroup.currentKeys`; in debug builds `DARKBLOOM_KEYCHAIN_ACCESS_GROUP` overrides both),
+`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, not
 synchronisable, no access control, so the signed CLI and its LaunchAgents read it without a prompt once the Mac was
 unlocked since it started. One item per other Mac: service `<install's keychain prefix>.cluster-pairing.edge-secret.<store>` (production `io.darkbloom.…`,
 DevNet `io.darkbloom.dev.…`; `<store>` is 12 hex digits of SHA-256 of the store's real path, `storeTag`: the deepest existing
@@ -7658,6 +7659,12 @@ store without one, or a process that holds no keychain access group at all (ad-h
 Keychain answers `errSecMissingEntitlement`), keeps 0.10.12's `edge-<pin>.secret` (one hex line, 0600); a signed build
 that gets that status fails closed instead. `pairings.json` keeps each record's `link.secretFile` path, so 0.10.12
 still reads the store, and that path stays the name a setup's `linkControl` gives the pairing's secret.
+
+No build reads link keys of another key epoch (threat T-073): a build of an earlier epoch does not name a later epoch's
+group, and the items earlier epochs left (the shared group `SLDQ2GJ6TL.io.darkbloom.provider`, and from epoch 3 on the
+previous epoch's) are deleted at each start (`EarlierKeyRetirement`). So after an update that raises the key epoch
+each Mac has a new Secure Enclave key and no link key, the roster names the keys the Macs paired with, and the Macs
+pair again. Updates within an epoch keep both.
 
 Each pairing's record is kept beside its link key too, so `pairings.json` is not trusted from the file alone: a
 second item of the same service, account `record-<pin>`, holds the SHA-256 of the record's canonical encoding (sorted

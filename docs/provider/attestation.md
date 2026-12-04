@@ -261,7 +261,10 @@ identity cleanup. Options are in
   `darkbloom doctor` names each protection that is off. Only me (`darkbloom start --local`) still serves
   your own requests.
 - **Keep the same identity.** The Secure Enclave signing key is persistent in
-  the keychain, so your SE public key survives restarts
+  the keychain, so your SE public key survives restarts and updates. A release
+  that raises the [key epoch](../operations/provider-release.md#key-epoch)
+  makes a new key once; the coordinator keeps your Mac's history when the Mac
+  presents the same App Attest key
   ([`../architecture/security/identity-binding.md`](../architecture/security/identity-binding.md)).
   If the keychain path fails — for example a binary without the
   `keychain-access-groups` entitlement — `ProviderLoop.swift` falls back to an

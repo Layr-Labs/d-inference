@@ -33,7 +33,7 @@ python3 "$source_directory/scripts/provider-signing-validation.py" profile --pro
 ditto "$profile" "$app/Contents/embedded.provisionprofile"
 python3 "$source_directory/scripts/prepare-app-attest-entitlements.py" \
     --base "$source_directory/provider-swift/entitlements.plist" --profile "$output/profile.plist" \
-    --output "$output/signing-entitlements.plist"
+    --version "$version" --output "$output/signing-entitlements.plist"
 codesign --force --options runtime --timestamp --identifier io.darkbloom.fan-helper \
     --sign "$identity" "$app/Contents/Helpers/darkbloom-fan-helper"
 codesign --force --options runtime --timestamp --sign "$identity" "$app/Contents/MacOS/mlx.metallib"
@@ -49,6 +49,6 @@ codesign -d --entitlements "$output/signed-entitlements.plist" --xml "$app/Conte
 python3 "$source_directory/scripts/provider-signing-validation.py" cli-entitlements --plist "$output/signed-entitlements.plist"
 python3 "$source_directory/scripts/prepare-app-attest-entitlements.py" \
     --base "$source_directory/provider-swift/entitlements.plist" --profile "$output/profile.plist" \
-    --output "$output/signing-entitlements.plist" --verify "$output/signed-entitlements.plist"
+    --version "$version" --output "$output/signing-entitlements.plist" --verify "$output/signed-entitlements.plist"
 codesign -d --verbose=4 "$app/Contents/MacOS/darkbloom"
 shasum -a 256 "$app/Contents/MacOS/darkbloom" "$app/Contents/MacOS/mlx.metallib"

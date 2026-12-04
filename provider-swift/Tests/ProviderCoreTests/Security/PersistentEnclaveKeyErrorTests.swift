@@ -33,9 +33,10 @@ struct PersistentEnclaveKeyErrorTests {
             == "Key creation failed: missing keychain-access-groups entitlement (OSStatus -34018)")
     }
 
-    @Test("the default access group carries the team prefix and the provider bundle id")
+    @Test("the default access group is the key epoch's: the team prefix, the provider bundle id and the epoch")
     func defaultAccessGroup() {
-        #expect(PersistentEnclaveKey.defaultAccessGroup.hasSuffix(".io.darkbloom.provider"))
+        #expect(PersistentEnclaveKey.defaultAccessGroup.hasSuffix(".keys.e\(KeychainAccessGroup.keyEpoch)"))
+        #expect(PersistentEnclaveKey.defaultAccessGroup.contains(".io.darkbloom.provider"))
         #expect(PersistentEnclaveKey.defaultAccessGroup.split(separator: ".").first?.count == 10)
     }
 }

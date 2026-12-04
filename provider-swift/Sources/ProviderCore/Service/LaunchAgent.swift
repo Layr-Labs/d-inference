@@ -648,6 +648,8 @@ public enum LaunchAgent: Sendable {
     /// earlier long segments' token IDs by default; `0` tokenizes every segment.
     /// `DARKBLOOM_QWEN4_IMAGE_GEOMETRY_RESERVATION`: a native Qwen4 image's KV
     /// reservation is its own visual tokens by default; `0` restores the flat 1,024.
+    /// The SDK's native Qwen4 kill switches (`Qwen4KillSwitches.all`) are
+    /// forwarded by `passthroughEnvironment` only at a restoring value.
     /// `DARKBLOOM_LOCAL_MEMORY_WAIT_SECONDS`: a bound on how long the owner's
     /// local request waits for memory running requests hold (`OwnerMemoryWait`;
     /// none by default); `0` refuses it at once.
@@ -935,6 +937,9 @@ public enum LaunchAgent: Sendable {
         if Qwen4NgramResidency.isInjected(in: environment, projectedHere: qwen4ResidencyProjected) {
             out[Qwen4NgramResidency.environmentKey] = nil
         }
+        // The reviewed native Qwen4 kill switches, only at a restoring value:
+        // never a diagnostic, an opt-in or a value that turns a path on.
+        out.merge(Qwen4KillSwitches.passthrough(from: environment)) { _, killSwitch in killSwitch }
         // Explicit empty disables this SDK route; dropping it would restore
         // the unset default. Preserve every supplied value without parsing it.
         let rowMapKey = "DARKBLOOM_GEMMA4_NAX_ROW_MAP"

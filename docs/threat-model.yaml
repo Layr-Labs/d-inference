@@ -2606,7 +2606,9 @@ threats:
           provider launches a worker only if its file and the image the kernel
           validated for the suspended child carry the constraint
           (DistributedInstalledLaunchImage.require); the release lane checks its
-          content and that the final worker is refused when a shell starts it.
+          content, and that the final worker is refused when a shell starts it on
+          a runner whose ad hoc control is refused (elsewhere, that the worker's
+          kernel-validated image reports the constraint).
         status: implemented
       - description: >
           No control available to a Developer ID process proves that launchd started
@@ -2624,5 +2626,6 @@ threats:
       Check that sign-cluster-helpers.sh signs only the worker with
       --launch-constraint-parent from provider-signing-validation.py
       parent-constraint-plist, that --verify runs launch-constraints on the whole
-      final app and sees the worker killed (137) when started from the shell, and
+      final app and, where its control is refused, sees the worker killed (137)
+      when started from the shell, and
       that DistributedInstalledHelper.worker.launchConstraints is .parent.

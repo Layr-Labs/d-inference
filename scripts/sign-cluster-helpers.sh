@@ -82,14 +82,40 @@ if [[ "$verify_only" == 0 ]]; then
 else
   # The final app: the worker carries exactly its parent constraint and no other executable carries any.
   python3 "$scripts/provider-signing-validation.py" launch-constraints --app "$app" --team "$team"
-  # The final bytes: the kernel refuses a worker this shell starts (SIGKILL, 137) before it prints anything.
+  # The final bytes. First a control: an ad hoc copy of /bin/echo with the
+  # worker's own parent constraint, which this shell never satisfies. A Mac
+  # that enforces launch constraints kills it (SIGKILL, 137); a virtual
+  # machine with that enforcement relaxed runs it.
+  control_dir="$(mktemp -d)"
+  trap 'rm -rf "$control_dir"' EXIT
+  python3 "$scripts/provider-signing-validation.py" parent-constraint-plist --team "$team" \
+    --output "$control_dir/parent.plist"
+  lipo /bin/echo -thin "$(uname -m | sed 's/^arm64$/arm64e/')" -output "$control_dir/control"
+  codesign --force --sign - --identifier io.darkbloom.launch-constraint-control \
+    --launch-constraint-parent "$control_dir/parent.plist" "$control_dir/control"
   set +e
+  "$control_dir/control" control >/dev/null 2>&1
+  control_status=$?
   started="$("$directory/darkbloom-cluster-worker" --report-startup-hardening 2>/dev/null)"
   status=$?
   set -e
-  if [[ "$status" != 137 || -n "$started" ]]; then
-    echo "::error::The signed cluster worker started from a shell (exit $status): its parent launch constraint is not enforced" >&2
+  if [[ "$control_status" == 137 ]]; then
+    # Enforced here: the kernel refuses the final worker before it prints anything.
+    if [[ "$status" != 137 || -n "$started" ]]; then
+      echo "::error::The signed cluster worker started from a shell (exit $status): its parent launch constraint is not enforced" >&2
+      exit 1
+    fi
+    echo "darkbloom-cluster-worker: refused by the kernel when started outside Darkbloom"
+  elif [[ "$control_status" == 0 ]]; then
+    # Not enforced on this machine, so no refusal can be observed. The worker's
+    # startup record still reads the kernel's validated copy of its signature.
+    if [[ "$status" != 0 || "$started" != *'"launch_constraints":["parent"]'* ]]; then
+      echo "::error::The signed cluster worker's running image does not report its parent launch constraint (exit $status)" >&2
+      exit 1
+    fi
+    echo "::warning::This machine does not enforce launch constraints (an ad hoc control was not refused); the kernel's copy of the worker's signature carries its parent constraint, but the refusal itself was not observed here"
+  else
+    echo "::error::The launch-constraint control exited $control_status; the worker's refusal cannot be judged" >&2
     exit 1
   fi
-  echo "darkbloom-cluster-worker: refused by the kernel when started outside Darkbloom"
 fi

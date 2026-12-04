@@ -134,10 +134,29 @@ struct DistributedInstalledLaunchConstraintTests {
         do {
             try child.run()
             child.waitUntilExit()
-            #expect(child.terminationReason == .uncaughtSignal && child.terminationStatus == SIGKILL)
         } catch {
-            // Some releases fail the spawn itself instead of killing the child.
+            return // Some releases fail the spawn itself instead of killing the child.
         }
+        let refused = child.terminationReason == .uncaughtSignal && child.terminationStatus == SIGKILL
+        // A Mac at its default System Integrity Protection enforces launch constraints. A virtual machine with SIP
+        // disabled (some CI images) does not, and the child runs; the release lane's `sign-cluster-helpers.sh
+        // --verify` judges the final worker against a control for the same reason.
+        if try Self.integrityProtectionEnabled() {
+            #expect(refused)
+        } else {
+            #expect(refused || (child.terminationReason == .exit && child.terminationStatus == 0))
+        }
+    }
+
+    static func integrityProtectionEnabled() throws -> Bool {
+        let status = Process(), output = Pipe()
+        status.executableURL = URL(fileURLWithPath: "/usr/bin/csrutil")
+        status.arguments = ["status"]
+        status.standardOutput = output; status.standardError = FileHandle.nullDevice
+        try status.run()
+        let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        status.waitUntilExit()
+        return text.contains("System Integrity Protection status: enabled.")
     }
 
     @Test func onlyTheWorkerTakesALaunchConstraint() {

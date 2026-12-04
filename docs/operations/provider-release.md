@@ -963,8 +963,14 @@ constraint. After notarization, `provider-signing-validation.py cluster-helpers
 --app` and `sign-cluster-helpers.sh --verify` check the final archived bytes;
 `--verify` decodes every executable's launch constraints
 (`provider-signing-validation.py launch-constraints`) and starts the final
-worker from its shell, which the kernel must refuse (exit 137) before it prints
-anything. A release-signed worker is therefore never run by hand or by a
+worker from its shell. It first starts an ad hoc control carrying the same
+parent constraint. Where the kernel refuses the control (exit 137), it must
+refuse the worker the same way before the worker prints anything. A virtual
+machine with System Integrity Protection disabled does not enforce launch
+constraints, so it runs the control. On such a runner, the worker's startup
+record must report `"launch_constraints":["parent"]` from the kernel's copy of
+its signature, and the step warns that the refusal itself was not observed
+there. A release-signed worker is therefore never run by hand or by a
 qualification script; those use unsigned builds. The app's
 `Info.plist` carries `NSLocalNetworkUsageDescription`, so macOS asks for Local
 Network once for the signed identity and keeps the approval across updates and

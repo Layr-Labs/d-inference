@@ -143,7 +143,8 @@ checks cover, and never those of another program that starts it directly. A
 signed provider launches only a worker whose file and kernel-validated image
 carry the constraint (`DistributedInstalledLaunchImage.require`), and the
 release lane decodes it and sees the final worker refused when its shell starts
-it ([cluster helpers](../../operations/provider-release.md#cluster-helpers)).
+it, on a runner that enforces launch constraints
+([cluster helpers](../../operations/provider-release.md#cluster-helpers)).
 Each executable's `--report-startup-hardening` record lists the constraints of
 the image the kernel validated for it (`launch_constraints`, read with
 `CS_OPS_BLOB`). The placement tool, which runs over SSH and holds no prompt,

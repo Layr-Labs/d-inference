@@ -1005,6 +1005,11 @@ sys.stdout.write(signed[path])
         self.assertIn('launch-constraints --app "$app" --team "$team"\n', verify)
         self.assertIn('"$directory/darkbloom-cluster-worker" --report-startup-hardening', verify)
         self.assertIn('"$status" != 137', verify)
+        # The refusal is judged against a control with the same constraint: a machine that does not enforce
+        # launch constraints must still show the parent constraint in the worker's kernel-validated image.
+        self.assertIn('--launch-constraint-parent "$control_dir/parent.plist"', verify)
+        self.assertLess(verify.index('"$control_status" == 137'), verify.index('"$status" != 137'))
+        self.assertIn('"launch_constraints":["parent"]', verify)
         # Both workflows verify the final signed app with the script.
         for workflow in ["release-provider.yml", "provider-signing-validation.yml"]:
             self.assertIn("sign-cluster-helpers.sh --verify", (ROOT / ".github/workflows" / workflow).read_text())

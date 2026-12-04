@@ -835,7 +835,8 @@ setting into it before it scans models, so the memory each model is quoted
 ### Native Qwen4 kill switches in the service
 
 The SDK reads each native Qwen4 kill switch once per process; unset, the fast
-path runs, and the listed value restores the earlier path. An installed service
+path runs, and the listed value restores the earlier path (`1` for the three
+whose new behaviour removed a rule). An installed service
 sees only what its plist carries, so `LaunchAgent.passthroughEnvironment`
 forwards these reviewed switches, and only at a restoring value
 (`provider-swift/Sources/ProviderCore/Config/Qwen4KillSwitches.swift`,
@@ -848,8 +849,10 @@ forwarded; set them in a foreground process.
 
 Any other `DARKBLOOM_QWEN4_*` or `DARKBLOOM_CBV2_*` key drops reviewed serving
 profiles (`ServingPerformanceProfiles.runtimeOverridesAreAbsent`). A listed
-kernel or fusion switch at its restoring value or its default `1` keeps them;
-a switch marked "changes capacity" still drops them.
+kernel, fusion or depth-policy switch at its restoring value (or the default
+`1` of an on-by-default switch) keeps them; a switch marked "changes capacity"
+(how many rows batch or speculate, or how wide a prompt step is) still drops
+them.
 
 | Switch | Restoring value | Notes |
 |---|---|---|
@@ -863,11 +866,20 @@ a switch marked "changes capacity" still drops them.
 | `DARKBLOOM_QWEN4_QMV_INTERLEAVE` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_GDN_ROW_BATCH` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_CBV2_PAGED_SHARED_ROW_TRANSFERS` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_MULTIROW_GDN_STEP` | `0`, `false`, `no` or `off` | read by SDK integrations newer than aa6e3672 |
+| `DARKBLOOM_QWEN4_MULTIROW_MOE_FOLDS` | `0`, `false`, `no` or `off` | read by SDK integrations newer than aa6e3672 |
+| `DARKBLOOM_QWEN4_MULTIROW_QSA_FOLDS` | `0`, `false`, `no` or `off` | read by SDK integrations newer than aa6e3672 |
+| `DARKBLOOM_QWEN4_MULTIROW_QMV_GROUPED` | `0`, `false`, `no` or `off` | read by SDK integrations newer than aa6e3672 |
+| `DARKBLOOM_QWEN4_INDEX_ROW_BATCH` | `0`, `false`, `no` or `off` | read by SDK integrations newer than aa6e3672 |
 | `DARKBLOOM_QWEN4_MTP_COHORTS` | `0`, `false`, `no` or `off` | changes capacity: drops reviewed serving profiles |
 | `DARKBLOOM_QWEN4_MTP_ROW_WIDTHS` | `0`, `false`, `no` or `off` | changes capacity: drops reviewed serving profiles |
 | `DARKBLOOM_QWEN4_MTP_COHORT_DRAFTS` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_MTP_ORDINARY_HISTORY` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_MTP_CB_OPS` | `0` | - |
+| `DARKBLOOM_QWEN4_MTP_CHAINED_BASELINE` | `0`, `false`, `no` or `off` | changes capacity: drops reviewed serving profiles; read by SDK integrations newer than aa6e3672 |
+| `DARKBLOOM_CBV2_MTP_CHAINED_PROBE` | `0`, `false`, `no` or `off` | changes capacity: drops reviewed serving profiles; read by SDK integrations newer than aa6e3672 |
+| `DARKBLOOM_QWEN4_MTP_D3_BUMP` | `1`, `true`, `yes` or `on` | restores a rule the new path removed, for every target; read by SDK integrations newer than aa6e3672 |
+| `DARKBLOOM_QWEN4_MTP_COPY_ROUNDS_AS_SAMPLES` | `1`, `true`, `yes` or `on` | restores a rule the new path removed, for every target; read by SDK integrations newer than aa6e3672 |
 | `DARKBLOOM_QWEN4_MTP_CONTEXT_COPY` | `0` | per-model MTP default: `0` gives every Qwen4 target the earlier path |
 | `DARKBLOOM_QWEN4_MTP_COST_REFRESH` | `0` | per-model MTP default: `0` gives every Qwen4 target the earlier path |
 | `DARKBLOOM_QWEN4_MTP_PRIME_TOKENS` | `0` | per-model MTP default: `0` gives every Qwen4 target the earlier path |
@@ -876,15 +888,15 @@ a switch marked "changes capacity" still drops them.
 | `DARKBLOOM_QWEN4_DECODE_CB_OPS` | `0` | - |
 | `DARKBLOOM_QWEN4_ROW_OWNED_ROUTER` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_FUSED_ROUTER` | `0`, `false`, `no` or `off` | - |
-| `DARKBLOOM_QWEN4_ROUTER_GEMV` | `0` | read by SDK integrations newer than 1099889f |
+| `DARKBLOOM_QWEN4_ROUTER_GEMV` | `0` | - |
 | `DARKBLOOM_QWEN4_MOE_DECODE_FOLDS` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_MOE_FOLD_FRONT` | `0` | - |
 | `DARKBLOOM_QWEN4_MOE_FOLD_COMBINE` | `0` | - |
 | `DARKBLOOM_QWEN4_MOE_FOLD_TAIL` | `0` | - |
 | `DARKBLOOM_QWEN4_MOE_FOLD_ROUTED` | `0` | - |
 | `DARKBLOOM_QWEN4_MOE_FOLD_ROUTER` | `0` | - |
-| `DARKBLOOM_QWEN4_MOE_FRONT_SPLIT` | `0` | read by SDK integrations newer than 1099889f |
-| `DARKBLOOM_QWEN4_MOE_TAIL_PARALLEL` | `0` | read by SDK integrations newer than 1099889f |
+| `DARKBLOOM_QWEN4_MOE_FRONT_SPLIT` | `0` | - |
+| `DARKBLOOM_QWEN4_MOE_TAIL_PARALLEL` | `0` | - |
 | `DARKBLOOM_QWEN4_SHARED_SWIGLU` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_COMPILED_MOE` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_COMPILED_GDN` | `0`, `false`, `no` or `off` | - |
@@ -893,23 +905,27 @@ a switch marked "changes capacity" still drops them.
 | `DARKBLOOM_QWEN4_GDN_FUSED_NORM` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_GDN_FUSED_GATES` | `0` | - |
 | `DARKBLOOM_QWEN4_GDN_FUSED_STEP` | `0` | - |
-| `DARKBLOOM_QWEN4_GDN_FUSED_VERIFY` | `0` | read by SDK integrations newer than 1099889f |
-| `DARKBLOOM_QWEN4_RMSNORM_KERNEL` | `0` | read by SDK integrations newer than 1099889f |
-| `DARKBLOOM_QWEN4_QSA_QK_KERNEL` | `0` | read by SDK integrations newer than 1099889f |
-| `DARKBLOOM_QWEN4_INDEX_QUERY_KERNEL` | `0` | read by SDK integrations newer than 1099889f |
+| `DARKBLOOM_QWEN4_GDN_FUSED_VERIFY` | `0` | - |
+| `DARKBLOOM_QWEN4_RMSNORM_KERNEL` | `0` | - |
+| `DARKBLOOM_QWEN4_QSA_QK_KERNEL` | `0` | - |
+| `DARKBLOOM_QWEN4_INDEX_QUERY_KERNEL` | `0` | - |
 | `DARKBLOOM_QWEN4_QSA_PROJECTION_FOLD` | `0` | - |
-| `DARKBLOOM_QWEN4_VERIFY_CAUSAL_SDPA` | `0`, `false`, `no` or `off` | read by SDK integrations newer than 1099889f |
-| `DARKBLOOM_QWEN4_QMV_KSPLIT` | `0` | read by SDK integrations newer than 1099889f |
+| `DARKBLOOM_QWEN4_VERIFY_CAUSAL_SDPA` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_QMV_KSPLIT` | `0` | - |
 | `DARKBLOOM_QWEN4_QMV_TOKEN_MINOR` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_QMV_TOKEN_GROUPED` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_HC_FUSED` | `0`, `false`, `no` or `off` | - |
-| `DARKBLOOM_QWEN4_HC_TWO_LAUNCH` | `0`, `false`, `no` or `off` | read by SDK integrations newer than 1099889f |
+| `DARKBLOOM_QWEN4_HC_TWO_LAUNCH` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_HC_TOKEN_GROUPED` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_HC_FUSE_RESIDUAL` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_HC_WIDE_SPLIT` | `0` | read by SDK integrations newer than aa6e3672 |
+| `DARKBLOOM_QWEN_GDN_FROZEN_TREE_WALK` | `1`, `true`, `yes` or `on` | restores a rule the new path removed, for every target; read by SDK integrations newer than aa6e3672 |
 | `DARKBLOOM_QWEN4_HC_PREFILL` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_HC_PREFILL_NAX` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_QSA_PREFILL_STRIDED_KV` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_PREFILL_MIRROR` | `0` | - |
+| `DARKBLOOM_QWEN4_GDN_PACKED` | `0`, `false`, `no` or `off` | read by the SDK prefill lane, not yet integrated |
+| `DARKBLOOM_QWEN4_WIDE_PREFILL` | `0`, `false`, `no` or `off` | changes capacity: drops reviewed serving profiles; read by the SDK prefill lane, not yet integrated |
 | `DARKBLOOM_QWEN4_PLE_GPU_GATHER` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_PLE_MADVISE` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_RESERVED_TOKEN_MASK` | `0`, `false`, `no` or `off` | - |

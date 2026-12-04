@@ -11,7 +11,13 @@ import Testing
 struct Qwen4KillSwitchesTests {
     static let capacity: Set<String> = [
         "DARKBLOOM_QWEN4_BATCHED_QSA", "DARKBLOOM_QWEN4_MULTIROW", "DARKBLOOM_QWEN4_COMPANY_INVARIANT_PREFILL",
-        "DARKBLOOM_QWEN4_MTP_COHORTS", "DARKBLOOM_QWEN4_MTP_ROW_WIDTHS",
+        "DARKBLOOM_QWEN4_MTP_COHORTS", "DARKBLOOM_QWEN4_MTP_ROW_WIDTHS", "DARKBLOOM_QWEN4_MTP_CHAINED_BASELINE",
+        "DARKBLOOM_CBV2_MTP_CHAINED_PROBE", "DARKBLOOM_QWEN4_WIDE_PREFILL",
+    ]
+    /// Switches whose new behaviour removed something: `1` brings it back.
+    static let restoreWithOne: Set<String> = [
+        "DARKBLOOM_QWEN4_MTP_D3_BUMP", "DARKBLOOM_QWEN4_MTP_COPY_ROUNDS_AS_SAMPLES",
+        "DARKBLOOM_QWEN_GDN_FROZEN_TREE_WALK",
     ]
     static let perModelMTPDefaults: Set<String> = [
         "DARKBLOOM_QWEN4_MTP_CONTEXT_COPY", "DARKBLOOM_QWEN4_MTP_COST_REFRESH", "DARKBLOOM_QWEN4_MTP_PRIME_TOKENS",
@@ -30,14 +36,16 @@ struct Qwen4KillSwitchesTests {
 
     @Test func theListIsReviewed() {
         let keys = Qwen4KillSwitches.all.map(\.key)
-        #expect(keys.count == 61)
+        #expect(keys.count == 74)
         #expect(Set(keys).count == keys.count)
         #expect(Set(Qwen4KillSwitches.all.filter(\.changesCapacity).map(\.key)) == Self.capacity)
         #expect(Set(Qwen4KillSwitches.all.filter { !$0.onByDefault }.map(\.key))
-            == Self.perModelMTPDefaults.union(["DARKBLOOM_QWEN4_BATCHED_QSA", "DARKBLOOM_QWEN4_PREFILL_MIRROR"]))
+            == Self.perModelMTPDefaults.union(Self.restoreWithOne)
+                .union(["DARKBLOOM_QWEN4_BATCHED_QSA", "DARKBLOOM_QWEN4_PREFILL_MIRROR"]))
+        #expect(Set(Qwen4KillSwitches.all.filter { $0.restore == .onWord }.map(\.key)) == Self.restoreWithOne)
         for key in keys {
-            #expect(key.hasPrefix("DARKBLOOM_QWEN4_") || key == "DARKBLOOM_CBV2_PAGED_SHARED_ROW_TRANSFERS"
-                || key == "DARKBLOOM_RESPONSES_TEXT_FORMAT", "\(key)")
+            #expect(key.hasPrefix("DARKBLOOM_QWEN4_") || key.hasPrefix("DARKBLOOM_CBV2_")
+                || ["DARKBLOOM_RESPONSES_TEXT_FORMAT", "DARKBLOOM_QWEN_GDN_FROZEN_TREE_WALK"].contains(key), "\(key)")
         }
         for key in Self.neverForwarded { #expect(!keys.contains(key), "\(key)") }
     }
@@ -45,8 +53,11 @@ struct Qwen4KillSwitchesTests {
     @Test func restoringValuesAreForwardedAndNothingElse() {
         for entry in Qwen4KillSwitches.all {
             let key = entry.key
-            #expect(LaunchAgent.passthroughEnvironment(from: [key: "0"], qwen4ResidencyProjected: false)[key] == "0")
-            for other in ["1", "", "on", "true", "2", "4096"] {
+            let restoring = entry.restore == .onWord ? "1" : "0"
+            let opposite = entry.restore == .onWord ? "0" : "1"
+            #expect(LaunchAgent.passthroughEnvironment(from: [key: restoring], qwen4ResidencyProjected: false)[key]
+                == restoring, "\(key)=\(restoring)")
+            for other in [opposite, "", "2", "4096"] {
                 #expect(LaunchAgent.passthroughEnvironment(from: [key: other], qwen4ResidencyProjected: false)[key]
                     == nil, "\(key)=\(other)")
             }
@@ -55,11 +66,17 @@ struct Qwen4KillSwitchesTests {
                     from: [key: word], qwen4ResidencyProjected: false)[key]
                 #expect(forwarded == (entry.restore == .offWord ? word : nil), "\(key)=\(word)")
             }
+            for word in ["on", " TRUE ", "yes"] {
+                let forwarded = LaunchAgent.passthroughEnvironment(
+                    from: [key: word], qwen4ResidencyProjected: false)[key]
+                #expect(forwarded == (entry.restore == .onWord ? word : nil), "\(key)=\(word)")
+            }
         }
         // Exactly `0` for the switches the SDK compares raw.
         #expect(Qwen4KillSwitches.byKey["DARKBLOOM_QWEN4_GDN_FUSED_GATES"]?.restore == .zero)
         #expect(Qwen4KillSwitches.byKey["DARKBLOOM_QWEN4_MULTIROW_LAYER_ASYNC"]?.restore == .zero)
         #expect(Qwen4KillSwitches.byKey["DARKBLOOM_QWEN4_MTP_DRAFT_VOCAB"]?.restore == .offWord)
+        #expect(Qwen4KillSwitches.byKey["DARKBLOOM_QWEN4_HC_WIDE_SPLIT"]?.restore == .zero)
         for key in Self.neverForwarded {
             for value in ["0", "1", "off"] {
                 #expect(LaunchAgent.passthroughEnvironment(from: [key: value], qwen4ResidencyProjected: false)[key]
@@ -79,11 +96,15 @@ struct Qwen4KillSwitchesTests {
     @Test func kernelSwitchesKeepReviewedProfilesAndCapacitySwitchesDropThem() {
         for entry in Qwen4KillSwitches.all where entry.key.hasPrefix("DARKBLOOM_QWEN4_")
             || entry.key.hasPrefix("DARKBLOOM_CBV2_") {
-            let restored = ServingPerformanceProfiles.runtimeOverridesAreAbsent([entry.key: "0"])
-            #expect(restored == !entry.changesCapacity, "\(entry.key)=0")
-            let enabled = ServingPerformanceProfiles.runtimeOverridesAreAbsent([entry.key: "1"])
-            #expect(enabled == (!entry.changesCapacity && entry.onByDefault), "\(entry.key)=1")
+            let restoring = entry.restore == .onWord ? "1" : "0"
+            let restored = ServingPerformanceProfiles.runtimeOverridesAreAbsent([entry.key: restoring])
+            #expect(restored == !entry.changesCapacity, "\(entry.key)=\(restoring)")
+            let opposite = entry.restore == .onWord ? "0" : "1"
+            let other = ServingPerformanceProfiles.runtimeOverridesAreAbsent([entry.key: opposite])
+            #expect(other == (!entry.changesCapacity && entry.onByDefault), "\(entry.key)=\(opposite)")
         }
+        // A key outside both prefixes never touched the profile.
+        #expect(ServingPerformanceProfiles.runtimeOverridesAreAbsent(["DARKBLOOM_QWEN_GDN_FROZEN_TREE_WALK": "1"]))
         // A value that is neither the restore nor the default, an unlisted key
         // and a diagnostic still drop the profile.
         for environment in [["DARKBLOOM_QWEN4_MTP_PRIME_TOKENS": "2048"], ["DARKBLOOM_QWEN4_HC_FUSED": "2"],

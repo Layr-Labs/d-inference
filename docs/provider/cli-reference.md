@@ -1147,7 +1147,14 @@ signature without `get-task-allow`, a slid main image, and no modification
 by another process since it started. `doctor`, `verify` and `status` name each
 condition that does not hold as `Apple platform restrictions` or
 `process integrity`, with a fix; a local or test build reports them as
-warnings. While serving, a release build checks the last two again before it
+warnings. A `start` that installs the service refuses for platform
+restrictions, which come from the executable and macOS, but only warns about
+its own process integrity: the service is a different process and checks its
+own before it serves (`BootSecuritySnapshot.serviceInstallRefusals`). An
+inherited handler counts when it would be sent the task port, or when its reply
+would set the registers of a thread (every exception type but a corpse
+notification); launchd's own identity-protected corpse-notification handler
+does not. While serving, a release build checks the last two again before it
 opens each request and, if either changed, stops (`ServingTripwire`); a fresh
 process is checked again before it serves.
 

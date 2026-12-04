@@ -6,8 +6,8 @@ import MLXLMCommon
 import Tokenizers
 
 /// Qwen4-35B-A3B prompts from the SDK's native encoder instead of the compat
-/// `chat_template.jinja`, behind `DARKBLOOM_QWEN4_NATIVE_ENCODER=1` (read once
-/// per process; off by default).
+/// `chat_template.jinja`: on by default; `DARKBLOOM_QWEN4_NATIVE_ENCODER=0`
+/// (read once per process) restores the template route.
 ///
 /// The model's own tokenizer (`encoding_qwen4.py`) renders a conversation as
 /// segments and tokenizes each one alone: protocol scaffolding recognises
@@ -29,7 +29,8 @@ import Tokenizers
 /// IDs are exact wherever the BPE is: swift-transformers 1.3.3 (the resolved
 /// version) gets 568/672 golden cases, the rest being that library's own
 /// `ignore_merges` and grapheme-split differences, which the template path has
-/// too; 1.4.0's Tokenizers give 672/672. With the switch off nothing changes.
+/// too; 1.4.0's Tokenizers give 672/672. With the switch off the template
+/// route renders every prompt, as before.
 enum Qwen4NativeChatEncoding {
     static let environmentKey = "DARKBLOOM_QWEN4_NATIVE_ENCODER"
 
@@ -37,7 +38,7 @@ enum Qwen4NativeChatEncoding {
 
     static func enabled(environment: [String: String]) -> Bool {
         let raw = environment[environmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return ["1", "true", "yes", "on"].contains(raw ?? "")
+        return !["0", "false", "no", "off"].contains(raw ?? "")
     }
 
     static func applies(modelType: String?, enabled: Bool = enabledInProcess) -> Bool {

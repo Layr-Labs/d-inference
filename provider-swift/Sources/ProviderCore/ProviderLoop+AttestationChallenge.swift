@@ -18,16 +18,22 @@ extension ProviderLoop {
     /// as it reads it (`ProviderLoop+Serve.swift`): the coordinator allows 30 s,
     /// and work queued ahead of it may wait on a pair's rank reservation that
     /// long. A challenge that is not the coordinator's shape, or not current,
-    /// is refused unsigned (`AttestationBuilder.signChallenge`) and gets no reply.
+    /// is refused unsigned (`AttestationBuilder.signChallenge`) and gets no reply,
+    /// and so is one that asks for a signing protocol this provider does not know.
     internal func handleAttestationChallenge(
         nonce: String,
         timestamp: String,
+        signingProtocol requested: Int?,
         send: SendHandle
     ) {
         logger.info(.attestationChallengeReceived)
 
         guard let builder = attestationBuilder else {
             logger.warning(.attestationIdentityUnavailable)
+            return
+        }
+        guard let signingProtocol = AttestationSigningProtocol(requested: requested) else {
+            logger.error(.attestationSigningProtocolRefused)
             return
         }
 
@@ -55,6 +61,7 @@ extension ProviderLoop {
             let response = try builder.buildChallengeResponse(
                 nonce: nonce,
                 timestamp: timestamp,
+                signingProtocol: signingProtocol,
                 providerPublicKey: keyPair.publicKeyBase64,
                 binaryHash: binaryHash,
                 activeModelHash: activeModelHash,

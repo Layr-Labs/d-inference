@@ -468,8 +468,9 @@ extension ProviderLoop {
                     handleTrustStatus(trustLevel: level, status: status, reason: reason,
                                       authorization: authorization)
                     continue
-                case .attestationChallenge(let nonce, let timestamp):
-                    handleAttestationChallenge(nonce: nonce, timestamp: timestamp, send: send)
+                case .attestationChallenge(let nonce, let timestamp, let signingProtocol):
+                    handleAttestationChallenge(
+                        nonce: nonce, timestamp: timestamp, signingProtocol: signingProtocol, send: send)
                     continue
                 case .codeAttestationResumeChallenge(let challenge):
                     handleCodeChallenge(challenge, send: send)

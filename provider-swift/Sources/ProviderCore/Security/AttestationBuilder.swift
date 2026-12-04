@@ -312,31 +312,37 @@ extension AttestationBuilder {
     /// Sign an attestation challenge from the coordinator.
     ///
     /// The coordinator sends periodic `attestation_challenge` messages with
-    /// a random nonce and timestamp. The provider signs `nonce + timestamp`
-    /// with its Secure Enclave key to prove the same hardware is still running.
+    /// a random nonce and timestamp. The provider signs them with its Secure
+    /// Enclave key to prove the same hardware is still running.
     ///
-    /// Returns a base64-encoded DER ECDSA signature of the UTF-8 bytes of
-    /// `nonce + timestamp`.
+    /// Returns a base64-encoded DER ECDSA signature of
+    /// `signingProtocol.challengeBytes`: the UTF-8 bytes of `nonce + timestamp`,
+    /// behind the challenge label when the coordinator asked for labels.
     ///
     /// The same key signs the registration attestation, so only a challenge of
     /// the coordinator's shape with a current timestamp is signed
     /// (`SealedChallengeShape.isAttestationChallenge`); anything else throws
     /// `AttestationChallengeRefused` before the key is used.
-    public func signChallenge(nonce: String, timestamp: String, now: Date = Date()) throws -> String {
+    public func signChallenge(
+        nonce: String, timestamp: String, signingProtocol: AttestationSigningProtocol, now: Date = Date()
+    ) throws -> String {
         guard SealedChallengeShape.isAttestationChallenge(nonce: nonce, timestamp: timestamp, now: now) else {
             throw AttestationChallengeRefused()
         }
-        let sigData = try identity.sign(Data((nonce + timestamp).utf8))
+        let sigData = try identity.sign(signingProtocol.challengeBytes(nonce: nonce, timestamp: timestamp))
         return sigData.base64EncodedString()
     }
 
     /// Build a full attestation response for a coordinator challenge.
     ///
-    /// Includes the signed nonce, current security state, and optionally
-    /// a signed status string for the coordinator to verify provider state.
+    /// Includes the signed nonce, current security state, and the signed
+    /// canonical status for the coordinator to verify provider state. Both
+    /// signatures follow `signingProtocol`: under ``AttestationSigningProtocol/purposeLabelled``
+    /// each carries its own label.
     public func buildChallengeResponse(
         nonce: String,
         timestamp: String,
+        signingProtocol: AttestationSigningProtocol,
         providerPublicKey: String,
         binaryHash: String? = nil,
         activeModelHash: String? = nil,
@@ -345,7 +351,8 @@ extension AttestationBuilder {
         now: Date = Date()
     ) throws -> ProviderMessage.AttestationResponse {
         // First: a refused challenge signs nothing, the status below included.
-        let signature = try signChallenge(nonce: nonce, timestamp: timestamp, now: now)
+        let signature = try signChallenge(
+            nonce: nonce, timestamp: timestamp, signingProtocol: signingProtocol, now: now)
 
         let rdmaDisabled = checkRDMADisabled()
         let sipEnabled = checkSIPEnabled()
@@ -361,7 +368,7 @@ extension AttestationBuilder {
             templateHashes: runtimeHashes?.templateHashes ?? [:],
             modelHashes: modelHashes
         ))
-        let statusSignature = try identity.sign(statusData).base64EncodedString()
+        let statusSignature = try identity.sign(signingProtocol.statusBytes(statusData)).base64EncodedString()
 
         return ProviderMessage.AttestationResponse(
             nonce: nonce,

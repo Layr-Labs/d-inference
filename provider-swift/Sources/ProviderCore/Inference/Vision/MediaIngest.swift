@@ -278,10 +278,14 @@ public enum MediaIngest {
     /// many input tokens. Output tokens are added on top (the generation extends
     /// past the prompt up to `maxOutputTokens`), mirroring the batched path's
     /// `promptTokenCount + maxTokens`. Saturating; never traps.
+    /// `imageTokens`, when given, is the request's whole image charge in place of
+    /// `projectedImageTokens` (a model that prices each image's geometry:
+    /// `Qwen4ImageReservation`).
     static func projectedKVTokens(
         _ request: OpenAIChatCompletionRequest,
         defaultMaxTokens: Int,
-        contextLength: Int
+        contextLength: Int,
+        imageTokens: Int? = nil
     ) -> Int {
         var promptTokens = 0
         var images = 0
@@ -309,7 +313,7 @@ public enum MediaIngest {
                 continue
             }
         }
-        add(projectedImageTokens(images, model: request.model))
+        add(imageTokens ?? projectedImageTokens(images, model: request.model))
         // The KV cache can't hold more input tokens than the context window.
         if contextLength > 0 { promptTokens = min(promptTokens, contextLength) }
         let maxOutput = max(0, resolveMaxOutputTokens(for: request, defaultMaxTokens: defaultMaxTokens))

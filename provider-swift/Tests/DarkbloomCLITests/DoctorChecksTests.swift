@@ -22,7 +22,8 @@ struct DoctorChecksTests {
         contention: LocalContentionSnapshot = .empty,
         startupHardening: ProcessStartupHardening.Outcome? = StartupHardeningGateTests.clean,
         fanHelperVersion: String? = nil,
-        servesDarkbloom: Bool = true
+        servesDarkbloom: Bool = true,
+        providerLogPermissions: mode_t? = 0o600
     ) -> [DoctorCheck] {
         buildDoctorChecks(
             snapshot: RuntimeSnapshot(
@@ -41,8 +42,18 @@ struct DoctorChecksTests {
             contention: contention,
             startupHardening: startupHardening,
             fanHelperVersion: { fanHelperVersion },
-            servesDarkbloom: servesDarkbloom
+            servesDarkbloom: servesDarkbloom,
+            providerLogPermissions: providerLogPermissions
         )
+    }
+
+    @Test("doctor warns about a provider log other users can read")
+    func providerLogPermissions() {
+        #expect(check(checks(), "provider log")?.detail == "owner-only (mode 600)")
+        #expect(check(checks(providerLogPermissions: nil), "provider log")?.status == .pass)
+        let readable = check(checks(providerLogPermissions: 0o644), "provider log")
+        #expect(readable?.status == .warn)
+        #expect(readable?.detail.contains("mode 644") == true)
     }
 
     @Test("doctor warns about an installed fan helper older than this build")
@@ -74,7 +85,7 @@ struct DoctorChecksTests {
             "hardware", "metal gpu", "config", "huggingface cache", "local mlx models",
             "macos", "sip", "secure boot", "process sandbox", "rdma", "authenticated root", "hardened runtime",
             "debugger",
-            "startup hardening", "binary hash", "competing inference",
+            "startup hardening", "provider log", "binary hash", "competing inference",
         ])
     }
 

@@ -35,6 +35,16 @@ enum TokenLimitCutPolicy {
         !ToolOutputLeniencySwitch.isOff(environment[environmentKey])
     }
 
+    /// The cut rule, as OpenRouter's Exacto reads a cut response:
+    /// - a cut that leaves a call whose arguments are incomplete (inside a
+    ///   parameter or value, or before `</function>`) finishes `length`;
+    /// - a cut after a call's `</function>` but before `</tool_call>` leaves a
+    ///   complete, usable call: it is returned and the response finishes
+    ///   `tool_calls`;
+    /// - a start tag the cut left partial (`<tool_`) after complete calls opens
+    ///   no call: its text is dropped and the response finishes `tool_calls`
+    ///   with the complete calls (`NativeToolStreamRouter.droppingPartialStartTag`).
+    ///
     /// A cut inside a call frame that has not finished ends `length` even when
     /// whole calls left before it, whether the frame's fragments left (the
     /// call stays open with them, as above) or not (the frame is dropped,
@@ -45,8 +55,8 @@ enum TokenLimitCutPolicy {
     ///
     /// `DARKBLOOM_LENGTH_FINISH_FOR_CUT_CALLS`: unset or any other value
     /// keeps it on; `0`, `off`, `false` or `no` restores the `tool_calls`
-    /// finish and the frame text. Read once per process; tests set
-    /// `cutFramesOverride`.
+    /// finish and the frame text, a partial start tag's included. Read once
+    /// per process; tests set `cutFramesOverride`.
     static let cutFramesEnvironmentKey = "DARKBLOOM_LENGTH_FINISH_FOR_CUT_CALLS"
 
     static let cutFramesEndAtLengthInProcess = cutFramesEnabled(environment: ProcessInfo.processInfo.environment)

@@ -5436,6 +5436,24 @@ breaking a contract, and OpenRouter does not count a call cut by the caller's
   LaunchAgent) restores the `tool_calls` finish and the withheld frame's text
   (`TokenLimitCutPolicy.cutFramesEndAtLength`). Super's own output path keeps
   its rules below.
+- The cut rule, as OpenRouter's Exacto reads a cut response
+  (`TokenLimitCutPolicy`):
+  - A cut that leaves a call whose arguments are incomplete (inside a parameter
+    or value, or before `</function>`) finishes `length`.
+  - A cut after a call's `</function>` but before `</tool_call>` leaves a
+    complete, usable call: it is returned and the response finishes
+    `tool_calls`.
+  - A start tag the cut left partial (`<tool_`) after complete calls opens no
+    call: the response finishes `tool_calls` with the complete calls, and the
+    partial tag's text is dropped, never shown
+    (`NativeToolStreamRouter.droppingPartialStartTag`; the text before it
+    stays). The same switch restores that text.
+
+  Qwen4's native frames follow the second case. On the Qwen 3.5–3.8 handler
+  path, a call that only the end-of-generation flush completes is still read
+  as cut (left open, `length`), because the router cannot tell whether its
+  `</function>` arrived. `ToolOutputLeniencyTests.aCutAfterTheFunctionCloseReturnsTheCall`
+  tracks that case.
 - The text the end of generation flushes leaves after the calls' checks, so a
   refusal with nothing else sent stays one the router can fail over on. This
   order does not depend on the switch: with it off, such a refusal also comes

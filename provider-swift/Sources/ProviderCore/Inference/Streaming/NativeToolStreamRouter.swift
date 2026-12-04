@@ -288,6 +288,15 @@ struct NativeToolStreamRouter {
                 // never its markup as text.
                 recordCut(leftOpen: false)
                 recordCutFrame(prepared)
+            case .text(let text) where cutAtLimit && TokenLimitCutPolicy.cutFramesEndAtLength
+                && droppingPartialStartTag(text).unicodeScalars.count < text.unicodeScalars.count:
+                // A start tag the cut left partial (`<tool_`) opens no call:
+                // its text is dropped; the text before it stays.
+                let kept = droppingPartialStartTag(text)
+                if !kept.isEmpty {
+                    events += try routeToolSegment(.text(kept), prepared: prepared, truncated: truncated,
+                        cutAtLimit: cutAtLimit)
+                }
             default:
                 events += try routeToolSegment(segment, prepared: prepared, truncated: truncated && gemma == nil,
                     cutAtLimit: cutAtLimit && gemma == nil)
@@ -331,6 +340,33 @@ struct NativeToolStreamRouter {
         return starts.contains { trimmed.hasPrefix($0) }
     }
 
+    /// `text` without a trailing partial start tag (a proper prefix of one of
+    /// the format's start tags, compared by scalar): at a cut it opens no call
+    /// and is dropped (`TokenLimitCutPolicy`). Same formats as `opensFrame`.
+    func droppingPartialStartTag(_ text: String) -> String {
+        guard let format = handler?.format, [.qwen35, .xmlFunction, .nemotron, .json].contains(format)
+        else { return text }
+        let parser = format.createParser()
+        let starts = ([parser.startTag].compactMap { $0 } + parser.alternateStartTags).filter { !$0.isEmpty }
+        let scalars = Array(text.unicodeScalars)
+        var drop = 0
+        for tag in starts {
+            let tagScalars = Array(tag.unicodeScalars)
+            var length = min(tagScalars.count - 1, scalars.count)
+            while length > drop {
+                if scalars.suffix(length).elementsEqual(tagScalars.prefix(length)) {
+                    drop = length
+                    break
+                }
+                length -= 1
+            }
+        }
+        guard drop > 0 else { return text }
+        var kept = String.UnicodeScalarView()
+        kept.append(contentsOf: scalars.dropLast(drop))
+        return String(kept)
+    }
+
     /// The complete-call path at a cut (`finishCompleteCalls`): the residual
     /// text and the calls the withheld check dropped. A residual that opens a
     /// frame is the frame the cut left, dropped instead of shown, and the
@@ -346,7 +382,9 @@ struct NativeToolStreamRouter {
         {
             truncatedToolCall = true
         }
-        return frame ? nil : residual
+        // A partial start tag the cut left opens no call: dropped.
+        guard !frame, let residual else { return nil }
+        return droppingPartialStartTag(residual)
     }
 
     private func checkReasoningState() throws {

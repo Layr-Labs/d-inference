@@ -153,7 +153,14 @@ Before most subcommands run, `runUpdateBannerIfEnabled`
 (`provider-swift/Sources/darkbloom/Darkbloom.swift`) checks for a newer release
 with a 2 s hard timeout and prints a one-line banner; `DARKBLOOM_NO_UPDATE_CHECK`
 set to any value skips it. Logging goes to stderr so launchd captures it in
-`~/.darkbloom/provider.log`. The local server's own two shutdown lines when its
+`~/.darkbloom/provider.log`, which is owner-only (0600): the install creates it
+so, and every `start` makes the file behind its own stdout and stderr
+owner-only (`ProviderLogFile`). In a release build, a line from any logger
+outside a short list of request-independent ones (release checks, model
+discovery, weight hashing, downloads, drafter selection, startup load and
+warm-up) is written as a fixed line naming the logger and call site, without
+its metadata, and MLX's own unified-log lines likewise
+(`ProviderLogRedaction`). The local server's own two shutdown lines when its
 owner ends it (`[HummingbirdCore] Server shutdown error: Already closed` and
 `Waiting on child channel: CancellationError()`, at Ctrl-C) are left out
 (`QuietShutdownLogHandler`); every other line is written as before.
@@ -1129,7 +1136,9 @@ key, request or model exists in the process. The release build links each with
 a fixed 8 MiB main-thread stack, independent of the limit it is started with
 (`-Xlinker -stack_size`, checked by `scripts/check-fixed-stack.sh`). The
 `startup hardening` check
-reports it for the `doctor` process itself. If it cannot be applied, `darkbloom`
+reports it for the `doctor` process itself. The `provider log` check warns when
+`~/.darkbloom/provider.log` is readable by other users; the service makes it
+owner-only at its next start (`providerLogCheck`). If it cannot be applied, `darkbloom`
 runs only `doctor`, `verify`, `status`, `logs`, help and `--version`, and every
 other command (serving included) exits 1 saying so; the enclave helper and the
 cluster worker exit 1 too
@@ -4312,7 +4321,7 @@ development); a release build keeps every file in its install directory
 | App Attest verified marker | `app-attest-verified.json` beside the daemon state file, `0600`; time of the last coordinator App Attest authorization, rewritten at most once per hour. When it is missing at serve start, it is seeded once from the previous daemon state (the last Apple success of an attested key, or an App Attest grant left by an unclean exit), with evidence from the last 7 days. It only allows the `is_supported_false` restart; it never authorizes serving | `provider-swift/Sources/ProviderAppAttest/AppAttestStallRestart.swift` (`AppAttestVerifiedMarker`) |
 | Provider run marker | `provider-run.json` beside the daemon state file, `0600`. Set to `running` when a serve process starts and to `clean` (with cause) after its drain or before an update/stall relaunch. Explicit update/stall relaunch causes survive later generic termination callbacks; a failed hand-off restores running state and clears the cause. The next process derives `previous_exit` and `start_reason` from it, and keeps the previous process's clean-stop cause in its own record (`previous_exit_cause`). The watchdog reads it to time a pending release's startup window ([`darkbloom update`](#darkbloom-update)), and to tell a confirmed unexpected exit (still `running` with no live process) from a clean stop when it sizes the restart grace ([`darkbloom watchdog`](#darkbloom-watchdog)) | `provider-swift/Sources/ProviderCore/Service/ProviderRunMarker.swift`, `ProviderProcessRun.swift` |
 | APNs push history | `apns-push-history.json` beside the daemon state file, `0600`. The last 50 code-identity push receipt times and reply times, plus whether a device token was present. No token, nonce or payload | `provider-swift/Sources/ProviderCore/Apns/APNsPushHistory.swift` |
-| Provider LaunchAgent | label `io.darkbloom.provider`; `~/Library/LaunchAgents/io.darkbloom.provider.plist`; `RunAtLoad = true`, `KeepAlive = false`; stdout/stderr → `~/.darkbloom/provider.log` | `provider-swift/Sources/ProviderCore/Service/LaunchAgent.swift` (`label`, `plistPath`, `logPath`) |
+| Provider LaunchAgent | label `io.darkbloom.provider`; `~/Library/LaunchAgents/io.darkbloom.provider.plist`; `RunAtLoad = true`, `KeepAlive = false`; stdout/stderr → `~/.darkbloom/provider.log` (owner-only, `ProviderLogFile`) | `provider-swift/Sources/ProviderCore/Service/LaunchAgent.swift` (`label`, `plistPath`, `logPath`) |
 | Watchdog LaunchAgent | label `io.darkbloom.watchdog`; `~/Library/LaunchAgents/io.darkbloom.watchdog.plist`; log `~/.darkbloom/watchdog.log` | `provider-swift/Sources/ProviderCore/Service/WatchdogAgent.swift` |
 | Unified-log subsystem | `dev.darkbloom.provider` | `provider-swift/Sources/darkbloom/LogsCommand.swift` (`Logs.subsystem`) |
 | Model cache | Hugging Face hub layout under the [resolved model cache](../reference/configuration.md#model-cache-location) | `provider-swift/Sources/ProviderCoreFoundation/ModelScanner+CacheDirectory.swift` (`ModelScanner.resolveCache`) |

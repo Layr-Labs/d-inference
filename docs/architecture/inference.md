@@ -1,6 +1,6 @@
 # Provider inference engine
 
-> Last updated: 2026-12-01
+> Last updated: 2026-12-03
 
 How a chat-completion request is served inside the `darkbloom` provider
 process: one in-process engine (`mlx-swift-lm`
@@ -3974,8 +3974,10 @@ stops such a row early.
   cancel bookkeeping (`EngineV2Bridge.stopRepeatingRow`), and turns the
   engine's cancelled terminal into a `length` finish with the engine's usage:
   `finish_reason: "length"`, the tokens produced, no error frame, paid like
-  any completion. It logs one line (category `engine_v2_loop_guard`: model,
-  `model_type`, period, span, tokens, and whether the stop ended a thought)
+  any completion. It logs one public line (category `engine_v2_loop_guard`:
+  model, `model_type`, period, span and whether the stop ended a thought; a
+  debug build adds the request ID and the tokens so far, a release build names
+  neither, `EngineV2Bridge.loopGuardLine`)
   and emits an `engine_v2_loop_guard` engine-health event with the same fields
   (`ends_thought`). To the coordinator it is a `length` finish below the
   request's bound.
@@ -11570,7 +11572,10 @@ types them ([fields](../reference/configuration.md#cluster-runtime-facts),
 1. The file digests (worker, metallib, paged-attention source, placement tool)
    come from `DistributedInstalledFiles.digest`. `DistributedInstalledFiles.verify`,
    which a member's `NativePairMemberInstallation.verifyInstalledFiles` calls,
-   hashes with the same function and compares the result.
+   hashes with the same function and compares the result. Before the committed
+   launch the member hashes the metallib and resource library again
+   (`DistributedInstalledFiles.Identity.requireSameBytes`): the native worker
+   maps them itself, so no launch verifier binds them to the verified bytes.
 2. The capability digest is the SHA-256 of the exact `--describe-runtime` output
    of the build's own worker, pinned to the worker hash just computed. A member's
    setup saves the same digest (`DistributedCapabilityProbe.verify` compares it).

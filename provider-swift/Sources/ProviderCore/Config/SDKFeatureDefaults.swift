@@ -239,7 +239,9 @@ public enum SDKFeatureDefaults {
         stopStringBuilds: Set<String> = stopStringRowBuilds,
         logprobBuilds: Set<String> = logprobRowBuilds,
         logitBiasBuilds: Set<String> = logitBiasRowBuilds,
-        inklingGrammarSpans: Bool = InklingAutoToolGrammar.enabled
+        inklingGrammarSpans: Bool = InklingAutoToolGrammar.enabled,
+        modelType: String? = nil,
+        argumentGrammar: ToolArgumentGrammar.Setting = ToolArgumentGrammar.current
     ) -> [String] {
         func unset(_ key: String) -> Bool {
             followsDefault(key, in: environment, injected: [])
@@ -248,7 +250,9 @@ public enum SDKFeatureDefaults {
         var on: [String] = []
         if unset(constraintSpansKey),
            matches(spansBuilds, modelId: modelId)
-               || (inklingGrammarSpans && inklingGrammarSpansBuilds.contains(modelId)) {
+               || (inklingGrammarSpans && inklingGrammarSpansBuilds.contains(modelId))
+               // A held tool request's reasoning and text draft; its call frames decode target-only.
+               || ToolArgumentGrammar.covers(modelType: modelType, setting: argumentGrammar) {
             config.freeSpanSpeculation = true
             on.append(constraintSpansKey)
         }

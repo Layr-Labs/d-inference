@@ -130,6 +130,14 @@ struct QwenStrictToolBoundary: Hashable {
 
     init(reasoning: Bool) { step = reasoning ? .reasoning : .content }
 
+    /// Reasoning or text outside calls, whatever partial marker it holds.
+    var isOutsideCalls: Bool {
+        switch step {
+        case .reasoning, .content: true
+        default: false
+        }
+    }
+
     /// Outside calls: an end of the answer may be sampled here.
     var isFree: Bool {
         switch step {
@@ -340,6 +348,10 @@ final class QwenStrictToolConstraint: CBv2FreeSpanTokenConstraint, @unchecked Se
     let fallbackTokenID: Int
     let schema: QwenStrictToolSchema
     let startsInReasoning: Bool
+    /// Reasoning and text outside calls are sampled with no mask at all
+    /// (`leavesUnmasked`), exactly as without the grammar: only a call frame
+    /// is held (`ToolArgumentGrammar`).
+    let unmaskedOutsideCalls: Bool
     private let vocabulary: JSONAnswerVocabulary
     private let markers: QwenStrictToolMarkers
     /// Stop tokens sampled outside calls end the answer, as without a grammar.
@@ -361,13 +373,17 @@ final class QwenStrictToolConstraint: CBv2FreeSpanTokenConstraint, @unchecked Se
 
     init(schema: QwenStrictToolSchema, vocabulary: JSONAnswerVocabulary, forbidding markers: [[UInt8]],
          startsInReasoning: Bool, allowsParallelCalls: Bool = true, bareFunctionCalls: Bool = false,
-         maxTokens: Int) throws {
+         unmaskedOutsideCalls: Bool = false, maxTokens: Int) throws {
         guard maxTokens > 0 else {
             throw ToolConstraintSchemaError.invalid("strict tool grammars require a positive output budget")
         }
         self.schema = schema
         self.vocabulary = vocabulary
-        self.markers = QwenStrictToolMarkers(forbidding: markers, singleCall: !allowsParallelCalls,
+        self.unmaskedOutsideCalls = unmaskedOutsideCalls
+        // Unmasked text can always open another call; `parallel_tool_calls:
+        // false` then keeps the first, as without the grammar.
+        self.markers = QwenStrictToolMarkers(forbidding: markers,
+                                             singleCall: !allowsParallelCalls && !unmaskedOutsideCalls,
                                              bareFunctionCalls: bareFunctionCalls)
         self.startsInReasoning = startsInReasoning
         self.maxTokens = maxTokens
@@ -468,6 +484,13 @@ final class QwenStrictToolConstraint: CBv2FreeSpanTokenConstraint, @unchecked Se
 
     func nextState(state: Int, tokenID: Int) -> Int? {
         lock.lock(); defer { lock.unlock() }
+        if unmaskedOutsideCalls, tokenID >= 0, unmasked(state) {
+            // Any id can be sampled here: one with no bytes of its own (an
+            // added token outside the pinned pieces) leaves the state as is.
+            if vocabulary.stopTokenIDs.contains(tokenID) { return -1 }
+            if state == Self.releasedState { return Self.releasedState }
+            if !vocabulary.pieces.indices.contains(tokenID) || vocabulary.pieces[tokenID].isEmpty { return state }
+        }
         guard vocabulary.pieces.indices.contains(tokenID) else { return nil }
         if state == Self.releasedState {
             return vocabulary.stopTokenIDs.contains(tokenID) ? -1 : Self.releasedState
@@ -484,6 +507,18 @@ final class QwenStrictToolConstraint: CBv2FreeSpanTokenConstraint, @unchecked Se
     }
 
     var cachedStateCount: Int { lock.lock(); defer { lock.unlock() }; return states.count }
+
+    /// Reasoning and text outside calls (and a released grammar), when the
+    /// constraint leaves them unmasked: the sampler draws them with no mask.
+    func leavesUnmasked(state: Int) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return unmaskedOutsideCalls && unmasked(state)
+    }
+
+    /// Caller holds `lock`.
+    private func unmasked(_ state: Int) -> Bool {
+        state == Self.releasedState || (states.indices.contains(state) && states[state].isOutsideCalls)
+    }
 
     /// After `<tool_call>` most pieces leave the opening at their first byte
     /// that is not whitespace (the answer goes on as free text), so only pieces

@@ -847,6 +847,9 @@ public enum LaunchAgent: Sendable {
         // A forced call outside the compiled schema subset is served on the
         // families without a schema grammar; `0` refuses it (`ForcedToolWiden`).
         ForcedToolWiden.environmentKey,
+        // Every `auto` call frame held to its declaration on the named builds
+        // (`ToolArgumentGrammar`); unset is off.
+        ToolArgumentGrammar.environmentKey,
         GenerationLoopGuardPolicy.environmentKey,
         GenerationLoopExitThinkingPolicy.environmentKey,
         GenerationLoopExitThinkingPolicy.finalExitEnvironmentKey,

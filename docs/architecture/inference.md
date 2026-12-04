@@ -5902,6 +5902,41 @@ cards' presence penalty keeps those builds from drafting unless a request sets
 every answer decoding beside it run target-only while it decodes. That is why
 the 9B takes the grammar only when a Mac opts in.
 
+### Tool-call argument grammar (Qwen4)
+
+`DARKBLOOM_TOOL_ARGUMENT_GRAMMAR` (unset or an off word: off; `on`: the
+native Qwen4 types `qwen4_exp`, `qwen4_exp_text`, `qwen4_moe`,
+`qwen4_moe_text`; or a list of those `model_type`s; read once per process,
+forwarded by the LaunchAgent; `ToolArgumentGrammar`) holds every `auto` tool
+call of a named build, `strict` or not, with the strict grammar's call
+automaton (`QwenStrictToolConstraint`, lenient schemas):
+- Once `<tool_call>` opens a frame, the function name must be a declared tool
+  (so a call to an undeclared function cannot be written), each parameter a
+  declared one at most once, the required ones present before `</function>`,
+  and each value one the parser reads as an argument of the declaration
+  widened to what the grammar can spell: `pattern`, `format`, lengths, numeric
+  bounds and the other value assertions are dropped (left to the model and to
+  validation), and a parameter that still does not compile is free text up to
+  `</parameter>`. No value may contain `</parameter>`, a call or turn marker,
+  or a think tag. Validation after the call is unchanged.
+- Reasoning and text outside calls, with or without a partial marker in them,
+  are sampled with no mask at all (`CBv2TokenConstraint.leavesUnmasked`):
+  before a frame opens the output is bit-identical to the grammar off, so
+  whether and when the model calls is untouched. `parallel_tool_calls: false`
+  never stops a second frame (the first call is kept, as without the grammar).
+- `tool_choice` `none`, `required` and named are unchanged (forced Qwen4 calls
+  keep `Qwen4NativeToolConstraint`).
+- A request the grammar declines (a tool without declared properties, a
+  parameter name the frame cannot carry, an unverified tokenizer or prompt
+  boundary, an engine without token constraints) is served unconstrained.
+  This depends only on the request, never on time.
+- MTP: the build's engine turns constraint spans on (`SDKFeatureDefaults`), so
+  reasoning and text draft; a call frame decodes target-only, and on Qwen4
+  every row of that step then decodes without drafting until the frame closes.
+  A text state holding a partial marker (an answer that writes `<`) does not
+  draft either. A held row with a penalty, a logit bias or logprobs does not
+  draft at all, as every constrained row. Tokens are exact either way.
+
 ### No end of turn inside a Qwen call frame
 
 Qwen 3.5–3.8 (`qwen3_5`, `qwen3_5_moe`) sometimes end their turn inside a call: on long forced writes the model stops

@@ -104,7 +104,9 @@ enum QwenStrictToolGrammar {
     }
 
     static func isEnabled(modelId: String, modelType: String?, setting: Setting = current,
-                          nemotron: Bool = currentNemotron) -> Bool {
+                          nemotron: Bool = currentNemotron,
+                          argumentGrammar: ToolArgumentGrammar.Setting = ToolArgumentGrammar.current) -> Bool {
+        if ToolArgumentGrammar.covers(modelType: modelType, setting: argumentGrammar) { return true }
         let type = modelType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if type == nemotronModelType {
             return nemotron && EngineV2SupportedModels.isNemotron35ListingModelID(modelId)
@@ -118,10 +120,12 @@ enum QwenStrictToolGrammar {
     /// an `auto` request with tools on the Qwen 3.5 call parser (`strict` tools
     /// unless `allTools`), or on Nemotron's (every tool).
     static func isCandidate(prepared: ToolChoicePromptPolicy.Prepared, parser: ToolCallFormat?,
-                            allTools: Bool = currentAllTools) -> Bool {
+                            allTools: Bool = currentAllTools, modelType: String? = nil,
+                            argumentGrammar: ToolArgumentGrammar.Setting = ToolArgumentGrammar.current) -> Bool {
         guard prepared.mode == .auto, let family = Family(parser: parser), let tools = prepared.tools, !tools.isEmpty
         else { return false }
-        return family.allTools || allTools || tools.contains { $0.function.strict == true }
+        return family.allTools || allTools || ToolArgumentGrammar.covers(modelType: modelType, setting: argumentGrammar)
+            || tools.contains { $0.function.strict == true }
     }
 
     /// What differs between the call parsers that read this frame.
@@ -132,6 +136,18 @@ enum QwenStrictToolGrammar {
         let bareFunctionCalls: Bool
         /// Every `auto` call is held, not only `strict` ones.
         let allTools: Bool
+        /// Reasoning and text outside calls are sampled with no mask
+        /// (`ToolArgumentGrammar`): only call frames are held.
+        private(set) var unmaskedOutsideCalls = false
+
+        /// The same frame held as `ToolArgumentGrammar` holds it: every tool,
+        /// leniently, and nothing outside calls masked.
+        func holdingCallFramesOnly() -> Family {
+            var family = Family(profile: profile, forbiddenMarkers: forbiddenMarkers,
+                                bareFunctionCalls: bareFunctionCalls, allTools: true)
+            family.unmaskedOutsideCalls = true
+            return family
+        }
 
         init?(parser: ToolCallFormat?) {
             guard let parser else { return nil }
@@ -179,11 +195,16 @@ enum QwenStrictToolGrammar {
         setting: Setting = current,
         allTools: Bool = currentAllTools,
         nemotron: Bool = currentNemotron,
-        nullableChoice: Bool = currentNullableChoice
+        nullableChoice: Bool = currentNullableChoice,
+        argumentGrammar: ToolArgumentGrammar.Setting = ToolArgumentGrammar.current
     ) -> QwenStrictToolConstraint? {
-        guard isEnabled(modelId: request.model, modelType: modelType, setting: setting, nemotron: nemotron),
-              isCandidate(prepared: prepared, parser: parser, allTools: allTools),
-              let family = Family(parser: parser) else { return nil }
+        guard isEnabled(modelId: request.model, modelType: modelType, setting: setting, nemotron: nemotron,
+                        argumentGrammar: argumentGrammar),
+              isCandidate(prepared: prepared, parser: parser, allTools: allTools, modelType: modelType,
+                          argumentGrammar: argumentGrammar),
+              let parsed = Family(parser: parser) else { return nil }
+        let family = ToolArgumentGrammar.covers(modelType: modelType, setting: argumentGrammar)
+            ? parsed.holdingCallFramesOnly() : parsed
         guard runsTokenConstraints else { return declined("the engine does not run token constraints") }
         guard !MediaIngest.hasMedia(request) else { return declined("media request") }
         return build(prepared: prepared, request: request, family: family, tokenizer: tokenizer,
@@ -235,6 +256,7 @@ enum QwenStrictToolGrammar {
         guard let constraint = try? QwenStrictToolConstraint(schema: schema, vocabulary: vocabulary,
             forbidding: family.forbiddenMarkers, startsInReasoning: prefix == ReasoningPromptProbe.thinkOpen,
             allowsParallelCalls: prepared.allowsParallelCalls, bareFunctionCalls: family.bareFunctionCalls,
+            unmaskedOutsideCalls: family.unmaskedOutsideCalls,
             maxTokens: request.maxTokens ?? defaultMaxTokens) else {
             return declined("no positive output budget")
         }

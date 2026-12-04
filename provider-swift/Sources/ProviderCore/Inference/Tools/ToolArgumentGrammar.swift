@@ -1,0 +1,59 @@
+// Copyright © 2026 Eigen Labs.
+import Foundation
+
+/// Every `auto` tool call held to its declaration in the sampler, `strict` or
+/// not, on the builds this setting names (`QwenStrictToolGrammar` with
+/// `lenient` schemas). Reasoning and text stay free; once a call frame opens,
+/// its function name must be a declared tool, its parameter names declared
+/// ones, its required parameters present, and each value one the parser reads
+/// as an argument of the widened declaration (the assertions the grammar
+/// cannot spell, such as `pattern` or `minimum`, are left to the model and to
+/// validation; a parameter that does not compile is free text up to
+/// `</parameter>`). A request the grammar declines is served as before.
+/// Whether a request is held depends only on its schemas and the setting,
+/// never on time.
+///
+/// `DARKBLOOM_TOOL_ARGUMENT_GRAMMAR`: unset or an off word (`off`, `0`,
+/// `false`, `no`, `none`, `disabled`): off. An on word (`on`, `1`, `true`,
+/// `yes`): the native Qwen4 types. Any other value is a comma-separated list
+/// of `model_type`s. Read once per process; tests set `override`.
+enum ToolArgumentGrammar {
+    static let environmentKey = "DARKBLOOM_TOOL_ARGUMENT_GRAMMAR"
+
+    /// The native Qwen4 types, which write the Qwen 3.5 call frame.
+    static let qwen4ModelTypes: Set<String> = ["qwen4_exp", "qwen4_exp_text", "qwen4_moe", "qwen4_moe_text"]
+    /// The types this setting can name.
+    static let supportedModelTypes = qwen4ModelTypes
+
+    enum Setting: Sendable, Equatable {
+        case off
+        case models(Set<String>)
+    }
+
+    private static let offWords: Set<String> = ["off", "0", "false", "no", "none", "disabled"]
+    private static let onWords: Set<String> = ["on", "1", "true", "yes"]
+
+    static let currentInProcess = setting(environment: ProcessInfo.processInfo.environment)
+
+    /// Tests only (nil: the process's setting).
+    @TaskLocal static var override: Setting?
+
+    static var current: Setting { override ?? currentInProcess }
+
+    static func setting(environment: [String: String]) -> Setting {
+        guard let raw = environment[environmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !raw.isEmpty, !offWords.contains(raw) else { return .off }
+        if onWords.contains(raw) { return .models(qwen4ModelTypes) }
+        let entries = Set(raw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) })
+            .intersection(supportedModelTypes)
+        return entries.isEmpty ? .off : .models(entries)
+    }
+
+    /// Whether `modelType`'s `auto` calls are held.
+    static func covers(modelType: String?, setting: Setting = current) -> Bool {
+        guard case .models(let types) = setting,
+              let type = modelType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        else { return false }
+        return types.contains(type)
+    }
+}

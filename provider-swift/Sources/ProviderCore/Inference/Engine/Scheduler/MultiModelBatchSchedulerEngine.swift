@@ -1328,7 +1328,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         // cannot run it, is served as before.
         if tokenConstraint == nil, let bridge = engineV2Bridge,
            QwenStrictToolGrammar.isEnabled(modelId: request.model, modelType: modelType),
-           QwenStrictToolGrammar.isCandidate(prepared: prepared, parser: toolHandler?.format) {
+           QwenStrictToolGrammar.isCandidate(prepared: prepared, parser: toolHandler?.format, modelType: modelType) {
             let start = SuspendingClock.now
             let pair = await bridge.servesDistributedPair
             let native = await bridge.tracksNativeShutdown

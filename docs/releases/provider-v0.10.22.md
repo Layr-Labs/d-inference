@@ -5,7 +5,7 @@ The GitHub release notes of provider v0.10.22 (scripts/provider_release_notes.py
 This comment holds the docs freshness stamp; GitHub does not show it.
 -->
 
-Qwen 3.5 35B tool calls read a parameter that admits only null as null, a `"null"` string that a schema lists now stays a string, and Gemma 4 auto tool calls can settle complete frames at the output limit (opt-in). On M5 Ultra Macs, Gemma 4 26B decodes faster by default, with slightly later first tokens under load. On M5 Ultra Macs, Inkling 2 Mini drafts each request over its own context by default. Update with `darkbloom update`.
+Qwen 3.5 35B tool calls read a parameter that admits only null as null, a `"null"` string that a schema lists now stays a string, and Gemma 4 auto tool calls can settle complete frames at the output limit (opt-in). On M5 Ultra Macs, Gemma 4 26B decodes faster by default, with slightly later first tokens under load. Update with `darkbloom update`.
 
 ## Upgrade notes
 
@@ -46,11 +46,6 @@ Qwen 3.5 35B tool calls read a parameter that admits only null as null, a `"null
   4,095 tokens 3.9% later (12 of 12 slower); with nothing else running, time to first token was unchanged. Other chips
   are unchanged. `DARKBLOOM_GEMMA4_FUSED_NORMS=0` and `DARKBLOOM_GEMMA_LAYER_SUBMIT=0` turn each off; both are read
   when the provider starts.
-- **Inkling 2 Mini drafts each request over its own context on M5 Ultra Macs, on by default there.** When several
-  Inkling 2 Mini requests draft in the same step, each request's draft block now runs over its own context instead of
-  every context padded to the longest one. On an M5 Ultra, four requests with 32K-token prompts each decode about 16%
-  faster; a lone request and short prompts are unchanged. Every draft is still verified by the full model, as before.
-  Other chips are unchanged. `DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS=0` restores the padded block.
 - **Documentation:** the architecture document now says the opt-in early answer's old order applies "when the
   variable is not affirmative", where 0.10.21's said "without the variable", as 0.10.21's notes said this release
   would fix.
@@ -69,6 +64,5 @@ Set the variable before `darkbloom start`, then restart; the installed service k
 | `DARKBLOOM_TOOL_SCHEMA_TYPELESS_NULL=1` | off | Forced tool calls accept a typeless parameter whose `enum` or `const` values include null, where the schema repair has not typed it |
 | `DARKBLOOM_GEMMA4_FUSED_NORMS=0` | on on an M5 Ultra; off on other chips | Gemma 4 decode does not use the checked fused kernels, as in 0.10.21 (`=1` turns them on on other M5 Macs) |
 | `DARKBLOOM_GEMMA_LAYER_SUBMIT=0` | on on an M5 Ultra; off on other chips | Gemma 4 26B decode does not submit its graph a few layers at a time, as in 0.10.21 |
-| `DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS=0` | on on an M5 Ultra; off on other chips | Inkling 2 Mini pads every drafting request's context to the longest one, as in 0.10.21 |
 
 Every other switch keeps its 0.10.21 default. The full technical changelog is in [CHANGELOG.md](https://github.com/Layr-Labs/d-inference/blob/v0.10.22/CHANGELOG.md).

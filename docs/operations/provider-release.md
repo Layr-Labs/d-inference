@@ -30,7 +30,7 @@ staging and publication chain for one environment. To find the newest dev releas
 
 `ProviderCore.version` is prepared as `0.10.22` over `v0.10.21`, with the `dev` pull requests merged since
 `v0.10.21` (#2899, #2912, #2925, #2926, #2927, #2928, #2929, #2933), listed in the
-[`v0.10.22` changelog entry](../../CHANGELOG.md).
+[`v0.10.22` changelog entry](../../CHANGELOG.md) (#2899's default is held).
 
 Before tagging `v0.10.22`:
 
@@ -42,13 +42,12 @@ Before tagging `v0.10.22`:
   merge order (of #2927 only its fragment heading applies: the 17 fragments it removes on `dev` are already absent
   on `master`), one docs commit (the row-blocks default dated `v0.10.22` in `docs/reference/configuration.md` and
   `docs/architecture/inference.md`, and the early-answer wording in `docs/architecture/inference.md` that `v0.10.21`
-  listed as a limit), a commit that states the Gemma 4 M5 Ultra defaults' measured gain and first-token cost in their changelog entry, `dev`'s merge of #2933 picked after the Gemma commit, and this Prepare. After the seven picks the branch equals `dev`
+  listed as a limit), a commit that states the Gemma 4 M5 Ultra defaults' measured gain and first-token cost in their changelog entry, `dev`'s merge of #2933 picked after the Gemma commit, and this Prepare, then a docs-only commit that keeps the `v0.10.15` release notes linked, then a commit that keeps `v0.10.21`'s default for Inkling 2 DSpark row blocks and takes it out of these notes (its twin on `dev`). After the seven picks the branch equals `dev`
   (`3a97d498`) on every path except the six kept from `master`: `CHANGELOG.md`, `docs/releases/provider-v0.10.21.md`,
   `docs/operations/provider-release.md`, `ProviderCore.version`, and the plain-build `prod` default in
   `provider-swift/Package.swift` with its test. So the branch has no default commit and no merge; `dev` takes
   `master`'s release files, and the docs commit's lines, in a sync pull request after publish.
-- Chip-scoped defaults: on an M5 Ultra, `DARKBLOOM_GEMMA4_FUSED_NORMS` and `DARKBLOOM_GEMMA_LAYER_SUBMIT` are on by default (#2925) by the owner's decision, although the pre-stated Gemma 4 M5 Ultra check (signed `v0.10.21`, both switches set, drafter attached, prefix cache off) failed on one band: decode 1.233x at one request (90 % CI 1.217-1.251) and 1.155x at two (1.150-1.158); greedy output identical on the check's 30 cases; with one background stream, time to first token for 4K-16K-token prompts 1.059x (median 1,348 against 1,273 ms; 10 of 12 slower, p 0.019), over the 1.05 bar, and for 1K-4K-token prompts 1.039x (12 of 12 slower, within the bar). `=0` turns each off (read at provider start); a revert commit is prepared for a `0.10.22.x`; on an M5 Ultra, `DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS` is on by default (#2899; its own measurement, live
-  `v0.10.20` drained on an M5 Ultra: four rows with 32K-token prompts 1.16x per row, a lone long prompt and four short ones 1.02x / 1.00x).
+- Chip-scoped defaults: on an M5 Ultra, `DARKBLOOM_GEMMA4_FUSED_NORMS` and `DARKBLOOM_GEMMA_LAYER_SUBMIT` are on by default (#2925) by the owner's decision, although the pre-stated Gemma 4 M5 Ultra check (signed `v0.10.21`, both switches set, drafter attached, prefix cache off) failed on one band: decode 1.233x at one request (90 % CI 1.217-1.251) and 1.155x at two (1.150-1.158); greedy output identical on the check's 30 cases; with one background stream, time to first token for 4K-16K-token prompts 1.059x (median 1,348 against 1,273 ms; 10 of 12 slower, p 0.019), over the 1.05 bar, and for 1K-4K-token prompts 1.039x (12 of 12 slower, within the bar). `=0` turns each off (read at provider start); a revert commit is prepared for a `0.10.22.x`; `DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS` keeps `v0.10.21`'s default, off: its M5 Ultra check was not passed before the cut.
 - Qwen 3.5 35B's `DARKBLOOM_TOOL_ARGUMENT_NULLS` default (#2926) is on as merged on `dev`. Basis: an A/B on the signed
   `v0.10.21` build (one M5 Ultra, the 341 tool-call schema cases of the Qwen 3.6 A/B behind #2903): 8 schema
   violations with it off, 0 with it on; 8 gains, 0 losses, no rejected, 5xx or transport errors. The readback after

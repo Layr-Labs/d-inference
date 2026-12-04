@@ -27,11 +27,9 @@ Prepared on 2026-12-04; tagging and publication are separate steps.
   although its pre-stated check failed on one band: decode about 23% faster at one request and about 15% at two; while
   another request is generating, the first token of a 4,096- to 16,383-token prompt 5.9% later and of a 1,024- to
   4,095-token prompt 3.9% later. `=0` turns each off. Other chips are unchanged.
-- On an M5 Ultra, Inkling 2 Mini's DSpark drafting runs each request's draft block over its own context by default
-  (`DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS`, off in 0.10.21); `=0` restores the padded block. Other chips are unchanged.
 - Required order unchanged from 0.10.21: the coordinator 0.10.22 providers connect to reads sealed terminal fields;
   never roll a coordinator back below that.
-- `libs/mlx`, `libs/mlx-swift` and `libs/mlx-swift-lm` are unchanged from 0.10.21. 6 changelog fragments are rendered below.
+- `libs/mlx`, `libs/mlx-swift` and `libs/mlx-swift-lm` are unchanged from 0.10.21. 5 changelog fragments are rendered below.
 - Pairs: both Macs of a pair must run the same version; a pair on 0.10.21 updates itself. `darkbloom update
   --rollback` puts back 0.10.21.
 
@@ -42,10 +40,6 @@ Gemma auto tools can settle complete generated frames at an output limit with `D
 ### Faster Gemma 4 decoding on M5 Ultra Macs
 
 - On by default on M5 Ultra Macs, by the owner's decision: Gemma 4 26B QAT decodes with the checked M5 decode kernels (`DARKBLOOM_GEMMA4_FUSED_NORMS`) and early layer submission (`DARKBLOOM_GEMMA_LAYER_SUBMIT`). Measured on an M5 Ultra running the signed 0.10.21 build with both switches set and the speculative drafter attached, decoding was about 23% faster with one request and about 15% faster with two, and greedy output was identical on the 30 checked prompts. The default ships although that check's pre-stated bar failed on one band: while another request was generating, prompts of 4,096 to 16,383 tokens reached their first token 5.9% later (10 of 12 slower; p 0.019), and prompts of 1,024 to 4,095 tokens 3.9% later (12 of 12 slower); with nothing else running, time to first token was unchanged. Other chips are unchanged. `DARKBLOOM_GEMMA4_FUSED_NORMS=0` and `DARKBLOOM_GEMMA_LAYER_SUBMIT=0` turn each off; both are read when the provider starts.
-
-### Inkling 2 Mini drafts each request over its own context
-
-- On by default on M5 Ultra Macs: when several Inkling 2 Mini requests draft in the same step, each request's draft block now runs over its own context instead of every context padded to the longest one. On an M5 Ultra, four requests with 32K-token prompts each decode about 16% faster; a lone request and short prompts are unchanged. Every draft is still verified by the full model, as before. `DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS=0` restores the padded block.
 
 ### Tool calls keep a "null" string the schema lists
 

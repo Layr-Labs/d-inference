@@ -7,24 +7,21 @@ import Foundation
 /// cache gate, disk budget rule, daily write cap and TTL): records go under
 /// `<cache base>/<namespace>/cluster-prefix-v1` (`darkbloom` in production; beside the product's own
 /// `kv3` tier, which it never touches) and are encrypted and named with this
-/// Mac's owner key: an owner serves one session (`cluster worker-owner
-/// --stdio`), and the records exist to warm the next one. The key, in order:
+/// owner's key: a random key of this owner process, held only in its memory and
+/// never written. An owner serves one session (`cluster worker-owner
+/// --stdio`), so the records last that session: a pair may serve other
+/// people's prompts, and a persistent key's storage and unwrapping depend on
+/// system services outside this process, so no owner opens or derives from the
+/// product's Secure Enclave-rooted key (as single-Mac network serving,
+/// `SSDCacheKeyScope`). The next rank that loads the plan deletes what it
+/// cannot read, and the TTL removes the rest. Each Mac's rank seals only its
+/// own Mac's records, so the two owners' keys need not agree and no key crosses
+/// the link. No key is ever kept in a file: a key file an earlier build wrote
+/// (`cluster-device/prefix-ssd-v1.key`) is deleted, never read.
 ///
-/// 1. Derived from the product's Secure Enclave-rooted key (the single-Mac SSD
-///    tier's key hierarchy, no new keychain item or permission) when the
-///    `cluster worker-owner` command installed that source and it loads. It
-///    outlives every owner process and is never written.
-/// 2. Otherwise (a build without the keychain entitlement, or a key that did
-///    not load in time) a random key of this owner process, never written:
-///    the records then last one session; the next rank that loads that plan
-///    deletes what it cannot read, and the TTL removes the rest. No key is
-///    ever kept in a file: a key file an earlier build wrote
-///    (`cluster-device/prefix-ssd-v1.key`) is deleted, never read.
-///
-/// Whichever it is, the rank receives the key bytes only as a line of its
-/// input, bound to its epoch and rank (`ClusterWorkerPrefixSSDKey`, sent with
-/// the data-plane credential), never in its environment or on its command
-/// line: an environment is readable by every process of the same user for the
+/// The rank receives the key bytes only as a line of its input, bound to its
+/// epoch and rank (`ClusterWorkerPrefixSSDKey`, sent with the data-plane
+/// credential), never in its environment or on its command line: an environment is readable by every process of the same user for the
 /// process's whole life. A worker built before this delivery is refused
 /// (`DistributedInstalledWorkerFeatures.acceptsPrefixSSDKeyInput`), and a
 /// current worker refuses a key in its environment.
@@ -47,26 +44,7 @@ enum DistributedInstalledPrefixSSD {
     static let passedThrough = ["MAX_GB", "MAX_RECORDS", "TTL_SECONDS", "STRIDE", "MIN_TOKENS",
                                 "MAX_WRITE_GB_PER_DAY", "MIN_FREE_GB"].map { "DARKBLOOM_CLUSTER_PREFIX_SSD_" + $0 }
 
-    /// Where this owner's key came from, with its 32 bytes. Descriptions
-    /// redact the key.
-    enum OwnerKey: Equatable, Sendable, CustomStringConvertible {
-        /// Derived from the product's Secure Enclave-rooted key; never written.
-        case derived(Data)
-        /// This owner process's own random key, never written.
-        case process(Data)
-
-        var key: Data {
-            switch self { case .derived(let key), .process(let key): key }
-        }
-        var description: String {
-            switch self {
-            case .derived: "derived(<redacted>)"
-            case .process: "process(<redacted>)"
-            }
-        }
-    }
-
-    /// Without the derived key: this owner process's key, random, never written.
+    /// This owner process's key: random, held only in memory, never written.
     static let processKey: Data = {
         var generator = SystemRandomNumberGenerator()
         return Data((0..<32).map { _ in UInt8.random(in: 0...255, using: &generator) })
@@ -127,7 +105,7 @@ enum DistributedInstalledPrefixSSD {
         let configured = environment(home: home, deviceDirectory: deviceDirectory, ownerEnvironment: ownerEnvironment,
             prefixCacheOff: prefixCacheOff, settings: settings)
         guard configured[directoryName] != nil, configured[switchName] == nil else { return nil }
-        return ownerKey(deviceDirectory: deviceDirectory).key
+        return ownerKey(deviceDirectory: deviceDirectory)
     }
 
     // MARK: the product's settings
@@ -145,37 +123,18 @@ enum DistributedInstalledPrefixSSD {
 
     // MARK: the owner key
 
-    /// Set once by the `cluster worker-owner` command: 32 bytes derived from
-    /// the product's Secure Enclave-rooted key, or nil when it is unavailable
-    /// (the owner then uses `processKey`).
-    static func installDurableKeySource(_ source: @escaping @Sendable () -> Data?) {
-        state.withLock { $0.source = source; $0.resolved = [:] }
-    }
-
-    /// This Mac's owner key for ranks whose device directory is
-    /// `deviceDirectory`, resolved once per owner process (see the type).
-    static func ownerKey(deviceDirectory: URL) -> OwnerKey {
+    /// This owner's key for ranks whose device directory is `deviceDirectory`:
+    /// always `processKey`. The first call for a directory in this process
+    /// deletes the key file an earlier build wrote there (see the type).
+    static func ownerKey(deviceDirectory: URL) -> Data {
         let path = deviceDirectory.path
-        let (cached, source) = state.withLock { ($0.resolved[path], $0.source) }
-        if let cached { return cached }
-        // Once per directory and process, whichever key it gets.
-        deleteEarlierKeyFile(deviceDirectory: deviceDirectory)
-        let value: OwnerKey
-        if let derived = source?(), derived.count == 32 {
-            value = .derived(derived)
-        } else {
-            value = .process(processKey)
-        }
-        return state.withLock { current in
-            if let raced = current.resolved[path] { return raced }
-            current.resolved[path] = value
-            return value
-        }
+        let first = state.withLock { $0.swept.insert(path).inserted }
+        if first { deleteEarlierKeyFile(deviceDirectory: deviceDirectory) }
+        return processKey
     }
 
     private struct State {
-        var source: (@Sendable () -> Data?)?
-        var resolved: [String: OwnerKey] = [:]
+        var swept: Set<String> = []
         var product: ClusterPrefixCacheSettings?
     }
     private static let state = DistributedInstalledPrefixSSDState(State())

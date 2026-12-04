@@ -64,6 +64,14 @@ public enum RuntimeConcurrencyBenchmark {
         }
     }
 
+    /// `DARKBLOOM_BENCH_SOLO_REFERENCES=1`: the one-row cell also runs every
+    /// wider row's prompt alone (extra one-row cells after the first).
+    static func soloReferencesRequested(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        environment["DARKBLOOM_BENCH_SOLO_REFERENCES"] == "1"
+    }
+
     public static func run(
         modelID: String, modelDirectory: URL, prompt: String, batchSizes: [Int],
         maxTokens: Int, staggered: Bool = false, warmupMaxTokens: Int = 32, backend: String,
@@ -116,6 +124,18 @@ public enum RuntimeConcurrencyBenchmark {
                             try await measure(
                                 session, prompts: prompts.prefix(batchSize), rowMaxTokens: quotas,
                                 staggered: staggered, warmupMaxTokens: warmupMaxTokens))
+                        // Solo references: every wider row's prompt alone on the
+                        // one-row slot, so each batched row (matched by its
+                        // promptTokensSHA256) has its own one-request output.
+                        if batchSize == 1, soloReferencesRequested() {
+                            for row in 1 ..< widest {
+                                cells.append(
+                                    try await measure(
+                                        session, prompts: prompts[row ... row],
+                                        rowMaxTokens: quotas, staggered: staggered,
+                                        warmupMaxTokens: warmupMaxTokens))
+                            }
+                        }
                     } else {
                         refusedCells.append(
                             RefusedCell(

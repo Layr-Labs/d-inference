@@ -5931,9 +5931,10 @@ requests 1 %), so `auto` requests, which return calls as generated, are left as 
   Reading the type, an image header or a video container stays in process. A
   process reaches that service by name through the bootstrap port its launcher
   chose, so release builds still decode these types there. That is an accepted
-  residual (`docs/threat-model.yaml`, T-063), which closes once only launchd
-  can start the serving process. Every generic decode site asks
-  `InProcessImageTypes.refusal(for:)` before decoding any raster:
+  residual (`docs/threat-model.yaml`, T-063). It depends on the bootstrap-port
+  residual (T-064), for which no Developer ID control exists today. Every
+  generic decode site asks `InProcessImageTypes.refusal(for:)` before decoding
+  any raster:
   `MediaIngest.decodeImageData`, the Qwen pair leader's and MiMo's
   encoded-media admission, and, in the cluster runtime,
   `QwenMediaDecoding.image` and `GLM5NextTensorParallelMedia.image`. Today it

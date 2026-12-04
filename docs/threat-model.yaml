@@ -2602,8 +2602,8 @@ threats:
           decoding video (H.264, HEVC), HEIC and AVIF in VideoToolbox's decoder
           service, because refusing them would break common requests. HEIC is the
           default iPhone photo format. A substituted service could read those frames.
-          This closes once only launchd can start the serving process, so that
-          launchd answers the lookup (launch constraints). A ready refusal
+          This depends on the bootstrap-port residual (T-064), for which no
+          Developer ID control exists today. A ready refusal
           path exists for images: every generic decode site asks
           `InProcessImageTypes.refusal(for:)` first, and setting
           `refusesOtherTypesInReleaseBuilds` makes release builds refuse other image
@@ -2625,8 +2625,9 @@ threats:
           (shape- and dtype-specific today) or disabling them in release builds. It
           also requires rebuilding archives for each macOS update, since Metal treats
           archives from an older compiler as misses, so serving would stop until a
-          matching release shipped. Neither is done. Launch constraints would
-          narrow this too, but not the owner-writable shader cache.
+          matching release shipped. Neither is done. The compiler service lookup
+          also depends on the bootstrap-port residual (T-064); the shader cache is
+          owner-writable either way.
         status: open
       - description: >
           The in-process image list is an observation of one macOS build. A later

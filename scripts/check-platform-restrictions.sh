@@ -1,7 +1,7 @@
 #!/bin/bash
-# Run every executable in an app with --report-startup-hardening and fail unless
-# the kernel runs it under Apple's platform restrictions: its
-# startup record (ProcessStartupHardening.report) must say
+# Run every executable in an app with --report-startup-hardening and fail
+# unless the kernel runs it under Apple's platform restrictions: its startup
+# record (ProcessStartupHardening.report) must say
 # "platform_restrictions":true. The entitlements only ask for them; this checks
 # the kernel applied them. Needs macOS 26.4 or later (earlier kernels do not
 # read the string-form keys) and proves only the host it runs on. The flag makes
@@ -19,11 +19,11 @@
 #
 # The executables are not a fixed list: they are every file the static check
 # (provider-signing-validation.py bundle-entitlements) holds to the executable
-# rules, enumerated the same way (bundle-executables), so one added later is
+# rules, listed by the same function (bundle-executables), so one added later is
 # read back too. An app with none fails. CHECKED is the list bundle-entitlements
-# --record wrote of the executables it checked; the app must hold exactly those,
-# so the bytes read back are the bytes checked. It is required with --signed;
-# a local unsigned build has no static check to compare.
+# --record wrote of the executables it checked; unless the app holds exactly the
+# names there (none added, none gone), none is started. It is required with
+# --signed; a local unsigned build has no static check to compare.
 #
 # --check-record checks one record given on the command line, as the loop does
 # (the tests use it with fixed records).

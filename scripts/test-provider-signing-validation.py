@@ -987,9 +987,9 @@ sys.stdout.write(signed[path])
             (empty / "Contents/Resources").mkdir(parents=True)
             (empty / "Contents/Info.plist").write_bytes(plistlib.dumps({}))
             (empty / "Contents/Resources/notes.txt").write_text("text")
-            for expect in (None, record, root / "nothing.txt"):
-                if expect is not None:
-                    expect.touch()
+            nothing = root / "nothing.txt"
+            nothing.touch()
+            for expect in (None, record, nothing):
                 with self.subTest(expect=expect), self.assertRaisesRegex(ValueError, "has no executable to read back"):
                     listing(empty, expect)
 
@@ -1303,15 +1303,15 @@ class PlatformRestrictionsCheckTests(unittest.TestCase):
             self.assertIn("::error::Contents/Helpers/darkbloom-cluster-plan does not run", result.stderr)
 
     def test_a_sixth_executable_is_read_back(self):
-        # Not one of the five, and not where they are: it is still run and checked.
-        sixth = ["Helpers/darkbloom-sixth", "Resources/extra.bundle/tool"]
+        # Not one of the five, and not where they are: each is still run and checked.
+        added = ["Helpers/darkbloom-sixth", "Resources/extra.bundle/tool"]
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
-            app = self.write_app(root, self.FIVE + sixth)
-            result = self.run_check(root, app, self.checked(root, self.FIVE + sixth))
+            app = self.write_app(root, self.FIVE + added)
+            result = self.run_check(root, app, self.checked(root, self.FIVE + added))
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual([line.split(": ")[0] for line in result.stdout.splitlines()],
-                             ["Contents/" + name for name in sorted(self.FIVE + sixth)])
+                             ["Contents/" + name for name in sorted(self.FIVE + added)])
             self.write_executable(app, "Resources/extra.bundle/tool",
                                   GOOD_RECORD.replace('"platform_restrictions":true', '"platform_restrictions":false'))
             result = self.run_check(root, app)

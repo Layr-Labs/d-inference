@@ -371,9 +371,9 @@ rules (today `darkbloom`, `darkbloom-enclave`, the fan helper, the cluster
 worker and planner), enumerated the same way
 (`scripts/provider-signing-validation.py bundle-executables`), so one added
 later is read back too. `bundle-entitlements --record` writes the executables it
-checked; the read-back fails before it starts any of them unless the final app
-holds exactly those (none added, none gone), or when the app has none. It fails
-unless each one's
+checked; before starting any of them, the read-back fails when the final app
+has none or does not hold exactly those (none added, none gone).
+It then fails unless each one's
 record says `"platform_restrictions":true`: the kernel runs it under Apple's
 platform restrictions (Mach IPC policy level V1 or later, not relaxed), not only
 its signature asking for them. Each record must also show the release serving

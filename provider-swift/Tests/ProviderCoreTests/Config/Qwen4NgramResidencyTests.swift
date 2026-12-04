@@ -104,6 +104,33 @@ struct Qwen4NgramResidencyTests {
             byModel: [:], environment: inherited, projectedHere: false).operatorOverride)
     }
 
+    @Test func theSDKsNamedSwitchIsAnOperatorOverrideAndIsForwarded() {
+        let named = Qwen4NgramResidency.residencyEnvironmentKey
+        #expect(named == "DARKBLOOM_QWEN4_PLE_RESIDENCY")
+        #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(named))
+        #expect(LaunchAgent.passthroughEnvironment(from: [named: "ssd"], qwen4ResidencyProjected: true)[named] == "ssd")
+        for value in ["memory", "ssd", "garbage"] {
+            let projection = Qwen4NgramResidency.projection(
+                byModel: [Self.a3b: "ssd"], environment: [named: value], projectedHere: false)
+            #expect(projection.operatorOverride && projection.value == nil, "\(value)")
+        }
+        // Blank is unset.
+        #expect(Qwen4NgramResidency.projection(
+            byModel: [Self.a3b: "ssd"], environment: [named: " "], projectedHere: false).value == "1")
+        // The SDK resolves the named switch before the legacy one and the type defaults.
+        #expect(Qwen4ExpPLEResidency.resolveMode(
+            modelType: "qwen4_moe", requested: nil, environment: [named: "ssd", Self.key: "0"]) == .ssd)
+        #expect(Qwen4ExpPLEResidency.resolveMode(modelType: "qwen4_moe", requested: nil, environment: [:]) == .memory)
+        #expect(Qwen4ExpPLEResidency.resolveMode(modelType: "qwen4_exp", requested: nil, environment: [:]) == .ssd)
+    }
+
+    @Test func aLoadedModelsResidencyIsComparedWithTheQuote() {
+        let quoted = Qwen4ExpPLEResidency.resolvedMode(forModelType: "qwen4_moe")
+        #expect(Qwen4NgramResidency.reportLoaded(quoted, modelType: "qwen4_moe", modelID: Self.a3b))
+        let other: Qwen4ExpPLEResidencyMode = quoted == .memory ? .ssd : .memory
+        #expect(!Qwen4NgramResidency.reportLoaded(other, modelType: "qwen4_moe", modelID: Self.a3b))
+    }
+
     @Test func configKeyDecodesAndIsWrittenOnlyWhenSet() throws {
         let config = ConfigManager.parse(
             """

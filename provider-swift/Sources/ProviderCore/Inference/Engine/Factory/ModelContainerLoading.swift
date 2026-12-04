@@ -106,6 +106,10 @@ enum ModelContainerLoading {
             loaded = container
             try await container.perform { context in
                 try (context.model as? any Qwen4ExpExternalPLEValidating)?.validateExternalPLEResources()
+                if let reporting = context.model as? any Qwen4ExpPLEResidencyReporting {
+                    Qwen4NgramResidency.reportLoaded(
+                        reporting.pleResidency, modelType: base.modelType, modelID: modelID)
+                }
             }
             return container
         } catch {

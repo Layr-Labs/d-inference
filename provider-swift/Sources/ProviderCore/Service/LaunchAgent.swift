@@ -834,6 +834,7 @@ public enum LaunchAgent: Sendable {
         InklingAutoCallRetry.environmentKey,
         GemmaAutoCallRetry.environmentKey,
         GemmaAutoCallCheck.environmentKey,
+        GemmaAutoCallCheck.frameAtLimitKey,
         ToolArgumentNulls.environmentKey,
         ToolConstraintValidation.formatsEnvironmentKey,
         GrammarOnlyToolParsing.environmentKey,

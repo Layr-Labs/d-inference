@@ -38,17 +38,18 @@ struct GemmaAutoCallCheckTests {
 
     /// The forwarder over a scripted Gemma 4 output: the calls the client
     /// receives, whether any content left, and the error that ended it.
-    static func serve(_ text: [String], checked: Bool) async throws
+    static func serve(_ text: [String], checked: Bool, finish: String? = nil, settleAtLimit: Bool = false) async throws
         -> (calls: [ToolCall], content: String, error: (any Error)?)
     {
         let request = try Self.request()
-        let prepared = try Self.prepared(request, checked: checked)
+        var prepared = try Self.prepared(request, checked: checked)
+        prepared.settlesGemmaFrameAtLimit = settleAtLimit
         let handler = try ToolStreamPreparation.makeHandler(
             request: request, prepared: prepared, modelType: "gemma4", streamToolCalls: true)
         let upstream = AsyncStream<GenerationEvent>.makeStream()
         for chunk in text { upstream.continuation.yield(.chunk(chunk)) }
         upstream.continuation.yield(.info(promptTokens: 9, completionTokens: 12, tokensPerSecond: 0,
-            finishReason: nil))
+            finishReason: finish))
         upstream.continuation.finish()
         let stream = try MultiModelBatchSchedulerEngine(registryProvider: { [:] })._testMakeEventStream(
             upstream: upstream.stream, cancelUpstream: {}, prepared: prepared,
@@ -68,6 +69,20 @@ struct GemmaAutoCallCheckTests {
             return (calls, content, error)
         }
         return (calls, content, nil)
+    }
+
+    @Test(arguments: [false, true])
+    func wholeCallAtLimitUsesTheSameValidationAsNaturalStop(trailingFrame: Bool) async throws {
+        let whole = "<|tool_call>call:get_weather{days:3}"
+        let suffix = trailingFrame ? "<|tool_call>call:get_weather{days:" : ""
+        for checked in [false, true] {
+            let natural = try await Self.serve([whole + "<tool_call|>"], checked: checked)
+            let cut = try await Self.serve([whole + suffix], checked: checked, finish: "length", settleAtLimit: true)
+            #expect(cut.content.isEmpty)
+            #expect(cut.calls == natural.calls)
+            #expect((cut.error == nil) == (natural.error == nil))
+            #expect((cut.error != nil) == checked)
+        }
     }
 
     @Test func theSwitchIsOnUnlessSetOffAndOnlyForGemma4() {

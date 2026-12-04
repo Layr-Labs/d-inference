@@ -64,6 +64,7 @@ enum ToolChoicePromptPolicy {
         /// the request can still go to another Mac (`InklingAutoCallCheck`).
         /// Set by the serving path.
         var validatesAutoCallsBeforeStart = false
+        var settlesGemmaFrameAtLimit = GemmaAutoCallCheck.frameAtLimitEnabled
 
         /// The engine cut the answer at the token limit (`finishReason`
         /// `length`) and it ends as a normal `length` finish.

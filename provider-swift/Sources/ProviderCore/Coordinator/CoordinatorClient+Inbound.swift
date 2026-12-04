@@ -82,12 +82,15 @@ extension CoordinatorClient {
         return !servedBlindRequests.admitBlindSignature(signature, now: now)
     }
 
-    /// Checks an ordinary request's coordinator signature
-    /// (`CoordinatorRequestVerifier.check`). A build that requires signatures
-    /// asks to register again when its measured clock skew crosses the
-    /// coordinator's stop, so the signing gate decides on the new value.
+    /// Checks an ordinary request's coordinator signature before it is queued
+    /// (`CoordinatorRequestVerifier.check`); a blind frame is verified by its
+    /// own terms in the handler (`BlindFrameCheck`), so it is `.unsigned`
+    /// here. A build that requires signatures asks to register again when its
+    /// measured clock skew crosses the coordinator's stop, so the signing
+    /// gate decides on the new value.
     private func checkRequestSignature(_ request: CoordinatorMessage.InferenceRequest,
         senderPublicKey: Data, ciphertext: Data) -> CoordinatorRequestVerifier.Outcome {
+        guard request.blind == nil else { return .unsigned }
         let verifier = config.requestVerifier
         let outcome = verifier.check(
             request.signedRequest, requestID: request.requestId,
@@ -214,12 +217,8 @@ extension CoordinatorClient {
                     serviceReservationID: frame.serviceReservationID)
                 return
             }
-            // A blind frame is verified by its own terms in the handler
-            // (`BlindFrameCheck`); an ordinary one here, before it is queued.
             let signature: CoordinatorRequestJWS.Verified?
-            switch frame.blind == nil
-                ? checkRequestSignature(frame, senderPublicKey: senderKeyBytes, ciphertext: cipherBytes)
-                : .unsigned {
+            switch checkRequestSignature(frame, senderPublicKey: senderKeyBytes, ciphertext: cipherBytes) {
             case .unsigned:
                 signature = nil
             case .verified(let verified):

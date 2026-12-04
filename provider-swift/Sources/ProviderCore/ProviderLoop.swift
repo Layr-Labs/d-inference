@@ -983,7 +983,7 @@ public actor ProviderLoop {
     /// requires a signature (`CoordinatorRequestSigningKeys`): ordinary
     /// requests are verified against them on arrival, blind requests in
     /// their handler.
-    internal var requestSigning = CoordinatorRequestVerifier.pinned()
+    internal var requestVerifier = CoordinatorRequestVerifier.pinned()
     /// Client nonces of blind requests already served (`checkBlindBody`).
     internal var servedBlindClientNonces = CoordinatorServedRequests()
 

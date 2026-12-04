@@ -61,8 +61,9 @@ public struct CoordinatorServedRequests: Sendable {
     }
 
     /// Records `digest` until `expiry`; false if it is already recorded and
-    /// not yet expired. At capacity the entry nearest expiry leaves first.
-    mutating func admit(_ digest: Data, until expiry: Date, now: Date) -> Bool {
+    /// not yet expired. At capacity the entry nearest expiry leaves first, so
+    /// only a blind admission may record through it.
+    private mutating func admit(_ digest: Data, until expiry: Date, now: Date) -> Bool {
         if isRecorded(digest, now: now) { return false }
         prune(now: now, force: expiries.count >= capacity)
         if expiries.count >= capacity, let nearest = expiries.min(by: { $0.value < $1.value }) {

@@ -124,7 +124,8 @@ struct CoordinatorRequestVerifierTests {
         let frame = try SignedRequestFixture().frame(
             recipient: provider.publicKeyBytes, signedFor: NodeKeyPair.generate().publicKeyBytes)
         #expect(try outcome(of: frame, for: provider) == .refused(.wrongRecipient))
-        #expect(try outcome(of: frame, for: provider, recipient: nil) == .refused(.wrongRecipient))
+        // A provider with no sealing key of its own is no recipient either.
+        #expect(try outcome(of: frame, for: provider, recipient: .some(nil)) == .refused(.wrongRecipient))
     }
 
     /// The same signed bytes, or the same request id signed again, are a
@@ -288,6 +289,9 @@ struct CoordinatorRequestVerifierTests {
         #expect(request.signedRequest == frame.signedRequest)
     }
 
+    /// The fixture-pin verifier's outcome for `frame` received by `provider`.
+    /// `recipient` replaces the provider's own key, `.some(nil)` for none: a
+    /// bare `nil` is the default.
     private func outcome(of frame: CoordinatorMessage.InferenceRequest, for provider: NodeKeyPair,
                          recipient: Data?? = .none, now: Date = Date()) throws -> CoordinatorRequestVerifier.Outcome {
         var served = CoordinatorServedRequests()

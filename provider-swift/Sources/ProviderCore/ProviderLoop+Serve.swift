@@ -225,7 +225,7 @@ extension ProviderLoop {
             clusterMembership: try nativePairMemberControl?.installation.membership,
             pairServingGrantedModelIDs: loopConfig.pairServingGrantedModelIDs,
             memberNegotiationWindow: clusterMemberNegotiationWindow,
-            requestVerifier: requestSigning,
+            requestVerifier: requestVerifier,
             blindRequests: blindRequestRegistration()
         )
 

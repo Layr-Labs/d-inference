@@ -76,13 +76,13 @@ public struct CoordinatorRequestVerifier: Sendable {
             return requireSignature ? .refused(.missingSignature) : .unsigned
         }
         guard let recipientPublicKey, recipientPublicKey.count == 32 else { return .refused(.wrongRecipient) }
-        let check = CoordinatorRequestJWS.check(
+        let checked = CoordinatorRequestJWS.check(
             signedRequest, pins: pins, requestID: requestID, serviceReservationID: serviceReservationID,
             recipientPublicKey: recipientPublicKey, senderPublicKey: senderPublicKey,
             ciphertext: ciphertext, now: now)
-        if let issuedAtMs = check.signedIssuedAtMs { skew.record(issuedAtMs: issuedAtMs, receivedAt: now) }
+        if let issuedAtMs = checked.signedIssuedAtMs { skew.record(issuedAtMs: issuedAtMs, receivedAt: now) }
         let verified: CoordinatorRequestJWS.Verified
-        switch check.result {
+        switch checked.result {
         case .failure(let refusal): return .refused(refusal)
         case .success(let signature): verified = signature
         }

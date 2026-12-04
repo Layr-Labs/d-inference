@@ -260,11 +260,12 @@ extension ProviderLoop {
         }
         let lookupReceiptFinalizer = PrefixCacheLookupReceiptFinalizer(
             callback: receiptCallbacks.lookup)
-        // Each refusal before the inference task logs its fixed reason publicly,
-        // so `darkbloom logs` accounts for it, and sends it on its frame.
-        func reject(_ failure: InferenceFailure, refusal: InferenceRefusalReason) {
+        // Each refusal before the inference task logs its fixed reason publicly
+        // (a client refusal's `refusal`, otherwise its failure code), so
+        // `darkbloom logs` accounts for it, and sends it on its frame.
+        func reject(_ failure: InferenceFailure, refusal: InferenceRefusalReason? = nil) {
             var failure = failure
-            failure.refusal = refusal
+            if let refusal { failure.refusal = refusal }
             InferenceFailureLogger(logger: logger).record(requestId: requestId, failure: failure)
             lookupReceiptFinalizer.sendTerminal(
                 .inferenceError(requestId: requestId, failure: failure, profile: profile),
@@ -470,12 +471,7 @@ extension ProviderLoop {
         // A signed request is served only for the model its coordinator
         // signature names (`CoordinatorRequestVerifier`).
         if let signedModel, chatRequest.model != signedModel {
-            let failure = InferenceFailure.signatureRefused(.modelMismatch)
-            InferenceFailureLogger(logger: logger).record(requestId: requestId, failure: failure)
-            lookupReceiptFinalizer.sendTerminal(
-                .inferenceError(requestId: requestId, failure: failure, profile: profile),
-                fallbackFailure: .policy,
-                send: send)
+            reject(.signatureRefused(.modelMismatch))
             return
         }
         // A blind body is held to its signed terms; a body sealed as one is

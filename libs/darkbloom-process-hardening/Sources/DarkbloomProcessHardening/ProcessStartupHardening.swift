@@ -28,11 +28,6 @@ public enum ProcessStartupHardening {
 
         /// Removed and confirmed: no handler this process did not choose is left.
         public var isClean: Bool { removalAccepted && remaining?.isEmpty == true }
-
-        /// The kernel runs this process under Apple's platform restrictions, at
-        /// a version that refuses exception handlers sent the task port
-        /// (`MachIPCPolicy`).
-        public var isPlatformRestricted: Bool { MachIPCPolicy.isPlatformRestricted(ipcPolicy) }
     }
 
     public enum Refusal: Error, Equatable, CustomStringConvertible {

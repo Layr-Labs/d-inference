@@ -292,13 +292,14 @@ public struct BootSecuritySnapshot: Sendable, Equatable {
     }
 
     /// What `hardening` says is wrong; an unread one, all of it.
-    public var hardeningIssues: [BootSecurityIssue] {
+    private var hardeningIssues: [BootSecurityIssue] {
         (hardening ?? ServingHardening(ipcPolicy: nil, inheritedExposingHandler: nil,
                                        integrity: ProcessIntegrity.Reading())).issues
     }
 
     /// Serving refusals first, then the advisory ones: an unanswered sandbox
-    /// check and the macOS version.
+    /// check, the macOS version and, where `hardeningEnforced` is false, what a
+    /// read `hardening` found.
     public var issues: [BootSecurityIssue] {
         var result = servingRefusals
         if processSandbox == .unknown {

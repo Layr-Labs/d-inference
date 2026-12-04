@@ -42,12 +42,13 @@ public struct ServingHardening: Sendable, Equatable {
             result.append(BootSecurityIssue(kind: .platformRestrictions, detail: platformRestrictionsSummary,
                                             fix: BootSecurityIssue.Kind.platformRestrictions.fix))
         }
-        var clauses = integrity.problems.map(\.phrase)
-        if inheritedExposingHandler != false {
-            clauses.insert(inheritedExposingHandler == nil
-                ? "unable to say which exception handlers it was started with"
-                : "started with an exception handler that could be sent its task port or rewrite its registers", at: 0)
+        var clauses: [String] = []
+        switch inheritedExposingHandler {
+        case false?: break
+        case true?: clauses.append("started with an exception handler that could be sent its task port or rewrite its registers")
+        case nil: clauses.append("unable to say which exception handlers it was started with")
         }
+        clauses += integrity.problems.map(\.phrase)
         if !clauses.isEmpty {
             result.append(BootSecurityIssue(kind: .processIntegrity, detail: "this process is " + clauses.joined(separator: "; "),
                                             fix: BootSecurityIssue.Kind.processIntegrity.fix))
@@ -80,7 +81,7 @@ public enum ServingTripwire {
     /// nil while nothing is wrong; otherwise what is.
     public static func check(enforced: Bool = ServiceLaunchCheck.enforcedInThisBuild,
                              externalModifications: () -> Int64? = ProcessIntegrity.externalModifications,
-                             traced: () -> Bool? = { ProcessIntegrity.current().traced }) -> ProcessIntegrity.Problem? {
+                             traced: () -> Bool? = ProcessIntegrity.traced) -> ProcessIntegrity.Problem? {
         guard enforced else { return nil }
         if externalModifications() != 0 { return .externallyModified }
         if traced() != false { return .traced }
@@ -88,8 +89,9 @@ public enum ServingTripwire {
     }
 
     /// Ends this process: one that another process may control must not open
-    /// another request. launchd starts a fresh one, which `ServingHardening`
-    /// checks again before it serves.
+    /// another request. The service job does not restart itself (`KeepAlive`
+    /// false); a fresh one, such as the watchdog's restart (`WatchdogDecision`),
+    /// is checked again by `ServingHardening` before it serves.
     public static func stopServing(_ problem: ProcessIntegrity.Problem) -> Never {
         let line = "\(BuildEnvironment.current.cliName): stopped serving: this process is \(problem.phrase)\n"
         FileHandle.standardError.write(Data(line.utf8))

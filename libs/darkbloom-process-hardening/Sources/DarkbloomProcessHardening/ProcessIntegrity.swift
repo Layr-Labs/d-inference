@@ -125,7 +125,8 @@ public enum ProcessIntegrity {
         return value != 0
     }
 
-    private static func traced() -> Bool? {
+    /// Whether a debugger traces this process (`P_TRACED`); nil when unreadable.
+    public static func traced() -> Bool? {
         var info = kinfo_proc()
         var size = MemoryLayout<kinfo_proc>.stride
         var mib: [Int32] = [CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()]

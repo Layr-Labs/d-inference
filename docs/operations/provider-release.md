@@ -952,7 +952,11 @@ into the unsigned app and refuses an artifact without them. Signing runs
 hardened runtime, timestamp, their own identifiers and the network-only
 entitlements of `provider-swift/entitlements-cluster-worker.plist`. After
 notarization, `provider-signing-validation.py cluster-helpers --app` and
-`sign-cluster-helpers.sh --verify` check the final archived bytes. The app's
+`sign-cluster-helpers.sh --verify` check the final archived bytes, and the
+cluster worker from those bytes must start and print its clock
+(`--uptime-nanoseconds`), on every lane: its load, start-up hardening and
+runtime start run under its final signature and entitlements, where a Mach IPC
+guard crash (`EXC_GUARD`) would stop it. The app's
 `Info.plist` carries `NSLocalNetworkUsageDescription`, so macOS asks for Local
 Network once for the signed identity and keeps the approval across updates and
 reboots ([always on](../provider/cluster-always-on.md)). The

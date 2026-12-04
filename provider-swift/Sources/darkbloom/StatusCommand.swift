@@ -129,6 +129,7 @@ struct Status: AsyncParsableCommand {
         {
             print(line)
         }
+        if let line = GuardCrashDiagnostics.liveStatusLine() { print(line) }
         if let notice = RetiredMDMProfile.notice(for: checkMDMEnrollment()) {
             print(notice)
         }

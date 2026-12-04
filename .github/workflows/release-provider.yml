@@ -964,6 +964,17 @@ jobs:
             | grep -Fqx 'qwen4-metal-resources-runtime-smoke: ok'
           printf '%s\n' "$FINAL_SMOKE_OUTPUT" \
             | grep -Eq "^build-environment-runtime-smoke: ${ENV_PREFIX} cli=${CLI_NAME} "
+          # The cluster worker's own start in the final bytes, on every lane
+          # (the cluster runtime facts step below may only warn): its load,
+          # runtime start and start-up hardening run under the signature and
+          # entitlements an installed worker gets. A Mach IPC guard crash
+          # (EXC_GUARD) there ends it before it prints its clock.
+          FINAL_WORKER_UPTIME=$(env -i PATH=/usr/bin:/bin \
+            "$SMOKE_ROOT/$APP_NAME/Contents/Helpers/darkbloom-cluster-worker" --uptime-nanoseconds)
+          if [[ ! "$FINAL_WORKER_UPTIME" =~ ^[0-9]+$ ]]; then
+            echo "::error::The final signed cluster worker did not start and print its clock"
+            exit 1
+          fi
           REPORTED=$("$SMOKE_ROOT/$APP_NAME/Contents/MacOS/$CLI_NAME" --version)
           ./scripts/check-release-version.sh "$VERSION" "$REPORTED"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' \

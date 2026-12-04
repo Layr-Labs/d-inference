@@ -142,12 +142,12 @@ enum ToolArgumentSchemas {
 /// null as `NSNull`, which the reader reads as null. Set, `1`, `on`, `true` or
 /// `yes` (trimmed, any letter case) turns it on for every model and any other
 /// value turns it off for every model. Unset (or blank), it is on only for
-/// Qwen 3.6 (`defaultOnModelIDs`), the model an A/B measured it on, and off
-/// for every other model. Read once per process.
+/// Qwen 3.6 and Qwen 3.5 35B (`defaultOnModelIDs`), the models an A/B measured
+/// it on, and off for every other model. Read once per process.
 enum ToolArgumentNulls {
     static let environmentKey = "DARKBLOOM_TOOL_ARGUMENT_NULLS"
     /// The models whose call parser keeps null as null while the switch is unset.
-    static let defaultOnModelIDs: Set<String> = ["qwen3.6-35b-a3b", "qwen3.6-35b-a3b-vl-mtp-mxfp8"]
+    static let defaultOnModelIDs: Set<String> = ["qwen3.6-35b-a3b", "qwen3.6-35b-a3b-vl-mtp-mxfp8", "qwen3.5-35b-a3b"]
     /// The switch's set value; `nil` when it is unset or blank.
     static let configured = setting(ProcessInfo.processInfo.environment[environmentKey])
     /// The switch where the model is not known: its set value, else off.

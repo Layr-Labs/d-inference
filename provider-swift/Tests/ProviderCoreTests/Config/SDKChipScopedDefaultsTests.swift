@@ -2,18 +2,23 @@ import Testing
 @testable import ProviderCore
 
 /// Process-wide SDK switches on by default only on an M5 Ultra
-/// (`SDKFeatureDefaults.m5UltraOnly`: Inkling 2 DSpark row blocks in this
-/// release), with an operator's value still winning.
+/// (`SDKFeatureDefaults.m5UltraOnly`: Inkling 2 DSpark row blocks, Gemma 4's
+/// fused decode kernels and its layer submission in this release), with an
+/// operator's value still winning.
 @Suite("SDK chip-scoped defaults")
 struct SDKChipScopedDefaultsTests {
     static let key = "DARKBLOOM_TEST_CHIP_SCOPED_SWITCH"
 
-    @Test func thisReleaseScopesInklingRowBlocksToAnM5Ultra() {
-        let rowBlocks = "DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS"
-        #expect(SDKFeatureDefaults.m5UltraOnly == [rowBlocks])
-        #expect(!SDKFeatureDefaults.onByDefault.contains(rowBlocks))
-        #expect(SDKFeatureDefaults.injectableKeys.contains(rowBlocks))
-        #expect(SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M5 Ultra") == SDKFeatureDefaults.onByDefault + [rowBlocks])
+    @Test func thisReleaseScopesItsSwitchesToAnM5Ultra() {
+        let scoped = ["DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS", "DARKBLOOM_GEMMA4_FUSED_NORMS", "DARKBLOOM_GEMMA_LAYER_SUBMIT"]
+        #expect(SDKFeatureDefaults.m5UltraOnly == scoped)
+        for key in scoped {
+            #expect(!SDKFeatureDefaults.onByDefault.contains(key), "\(key)")
+            #expect(SDKFeatureDefaults.injectableKeys.contains(key), "\(key)")
+            // A default is only a kill switch if the installed service forwards `0`.
+            #expect(LaunchAgent.passthroughEnvKeys.contains(key), "\(key)")
+        }
+        #expect(SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M5 Ultra") == SDKFeatureDefaults.onByDefault + scoped)
         for chip in ["Apple M5 Max", "Apple M5 Pro", "Apple M3 Ultra", "Apple M4 Max", "Unknown"] {
             #expect(SDKFeatureDefaults.chipScopedOnByDefault(chipName: chip) == SDKFeatureDefaults.onByDefault, "\(chip)")
         }
@@ -26,6 +31,18 @@ struct SDKChipScopedDefaultsTests {
             let list = SDKFeatureDefaults.chipScopedOnByDefault(chipName: chip, m5Ultra: [Self.key])
             #expect(!list.contains(Self.key), "\(chip)")
         }
+    }
+
+    @Test func theDefaultGemmaSwitchSetsTheMeasuredStrideAndZeroStillKillsIt() {
+        let gemma = MTPAcceptancePolicy.gemmaQATModelID, key = GemmaLayerSubmission.environmentKey
+        let ultra = SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M5 Ultra")
+        let defaults = SDKFeatureDefaults.projection(onByDefault: ultra, environment: [:])
+        #expect(defaults[key] == "1")
+        #expect(defaults["DARKBLOOM_GEMMA4_FUSED_NORMS"] == "1")
+        #expect(GemmaLayerSubmission.decide(modelID: gemma, chipName: "Apple M5 Ultra", environment: defaults).stride == 1)
+        let killed = SDKFeatureDefaults.projection(onByDefault: ultra, environment: [key: "0"])
+        #expect(killed[key] == nil)
+        #expect(GemmaLayerSubmission.decide(modelID: gemma, chipName: "Apple M5 Ultra", environment: [key: "0"]).stride == nil)
     }
 
     @Test func anOperatorValueStillWins() {

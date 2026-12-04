@@ -136,9 +136,9 @@ enum StrictToolFixture {
 
     /// Calls the production parser reads from `content`, and their check.
     static func calls(_ content: String, _ request: OpenAIChatCompletionRequest,
-                      _ prepared: ToolChoicePromptPolicy.Prepared) throws -> [ToolCall] {
+                      _ prepared: ToolChoicePromptPolicy.Prepared, modelType: String = "qwen3_5") throws -> [ToolCall] {
         let handler = try #require(try ToolStreamPreparation.makeHandler(
-            request: request, prepared: prepared, modelType: "qwen3_5", streamToolCalls: false))
+            request: request, prepared: prepared, modelType: modelType, streamToolCalls: false))
         _ = handler.processChunk(content)
         let calls = handler.finish()
         try ToolConstraintValidation.validate(calls, prepared: prepared)
@@ -212,6 +212,87 @@ struct QwenStrictToolGrammarTests {
         #expect(F.allows("true\n</parameter>\n", constraint, after: call + "<parameter=express>\n"))
         #expect(!F.allows("yes", constraint, after: call + "<parameter=express>\n"))
         #expect(F.allows("2.5\n</parameter>\n", constraint, after: call + "<parameter=weight>\n"))
+    }
+
+    @Test func directNullableStringUnionRoundTripsItsChoices() throws {
+        let model = "qwen3.6-35b-a3b-vl-mtp-mxfp8"
+        let mixedEnumReading: MLXLMCommon.JSONValue? = ToolArgumentNulls.isOn(forModel: model) ? .null : nil
+        let cases: [(schema: String, maskAllowsNull: Bool, parsedNull: MLXLMCommon.JSONValue?)] = [
+            (#"{"anyOf":[{"enum":["keep","later"]},{"type":"null"}]}"#, true, .null),
+            (#"{"oneOf":[{"enum":["keep","later","null"]},{"type":"null"}]}"#, true, .null),
+            // #2903 can read typed null here. The optional grammar covers only direct unions.
+            (#"{"type":["string","null"],"enum":["keep","later",null]}"#, false, mixedEnumReading),
+            (#"{"type":["string","null"],"enum":["keep","later"]}"#, false, nil),
+            (#"{"type":"string","enum":["keep","later","null"]}"#, true, .string("null")),
+        ]
+        for (schema, maskAllowsNull, parsedNull) in cases {
+            let tools = #"[{"type":"function","function":{"name":"save","strict":true,"parameters":{"type":"object","properties":{"value":\#(schema)},"required":["value"],"additionalProperties":false}}}]"#
+            let body = F.body(tools: tools, model: model)
+            let (request, policy) = try F.prepared(body, modelType: "qwen3_5_moe")
+            let prepared = policy.withDeclaredTools(policy.declaredTools, modelType: "qwen3_5_moe")
+            let constraint = try #require(QwenStrictToolGrammar.constraint(prepared: prepared, request: request,
+                parser: .qwen35, tokenizer: F.handle, modelType: "qwen3_5_moe", defaultMaxTokens: 512,
+                stopTokenIDs: F.stops, promptTokens: QwenByteTestTokenizer.tokens(QwenByteTestTokenizer.prompt(thinking: false)),
+                runsTokenConstraints: true, setting: F.qwenTypes, allTools: false, nullableChoice: true))
+            let samples: [(String, MLXLMCommon.JSONValue?)] = [
+                ("keep", .string("keep")), ("later", .string("later")), ("null", parsedNull), ("other", nil),
+            ]
+            for (text, expected) in samples {
+                let frame = "<tool_call>\n<function=save>\n<parameter=value>\n\(text)\n</parameter>\n</function>\n</tool_call>"
+                let allowed = text == "null" ? maskAllowsNull : expected != nil
+                #expect((F.walk(frame, constraint) != nil) == allowed, "\(schema) / \(text)")
+                if let expected {
+                    let calls = try F.calls(frame, request, prepared, modelType: "qwen3_5_moe")
+                    #expect(calls.count == 1)
+                    #expect(calls.first?.function.arguments["value"] == expected)
+                } else if text == "null" {
+                    #expect(throws: (any Error).self) { try F.calls(frame, request, prepared, modelType: "qwen3_5_moe") }
+                }
+            }
+        }
+    }
+
+    @Test func nullChoiceRequiresADirectUnqualifiedUnion() throws {
+        let union = #"{"anyOf":[{"enum":["keep","later"]},{"type":"null"}]}"#
+        let schemas = [
+            ##"{"$ref":"#/$defs/choices"}"##,
+            #"{"type":"string","anyOf":[{"enum":["keep","later"]},{"type":"null"}]}"#,
+        ]
+        for schema in schemas {
+            let tools = #"[{"type":"function","function":{"name":"save","strict":true,"parameters":{"type":"object","properties":{"value":\#(schema)},"$defs":{"choices":\#(union)},"required":["value"],"additionalProperties":false}}}]"#
+            let body = F.body(tools: tools, model: "qwen3.6-35b-a3b-vl-mtp-mxfp8")
+            let (request, policy) = try F.prepared(body, modelType: "qwen3_5_moe")
+            let constraint = try #require(QwenStrictToolGrammar.constraint(
+                prepared: policy.withDeclaredTools(policy.declaredTools, modelType: "qwen3_5_moe"), request: request,
+                parser: .qwen35, tokenizer: F.handle, modelType: "qwen3_5_moe", defaultMaxTokens: 512,
+                stopTokenIDs: F.stops, promptTokens: QwenByteTestTokenizer.tokens(QwenByteTestTokenizer.prompt(thinking: false)),
+                runsTokenConstraints: true, setting: F.qwenTypes, allTools: false, nullableChoice: true))
+            let prefix = "<tool_call>\n<function=save>\n<parameter=value>\n"
+            #expect(F.allows("keep\n</parameter>\n", constraint, after: prefix))
+            #expect(!F.allows("null\n</parameter>\n", constraint, after: prefix))
+        }
+    }
+
+    @Test(arguments: [false, true])
+    func nullableChoiceKeepsTheGrammarKillAndTheOrdinaryString(optedIn: Bool) throws {
+        let names = #"{"anyOf":[{"enum":["keep","later"]},{"type":"null"}]}"#
+        let tools = #"[{"type":"function","function":{"name":"save","strict":true,"parameters":{"type":"object","properties":{"value":\#(names)},"required":["value"],"additionalProperties":false}}}]"#
+        let body = F.body(tools: tools, model: "qwen3.6-35b-a3b-vl-mtp-mxfp8")
+        let (request, policy) = try F.prepared(body, modelType: "qwen3_5_moe")
+        let prepared = policy.withDeclaredTools(policy.declaredTools, modelType: "qwen3_5_moe")
+        func constraint(_ setting: QwenStrictToolGrammar.Setting, modelType: String = "qwen3_5_moe") -> QwenStrictToolConstraint? {
+            QwenStrictToolGrammar.constraint(prepared: prepared, request: request, parser: .qwen35, tokenizer: F.handle,
+                modelType: modelType, defaultMaxTokens: 512, stopTokenIDs: F.stops,
+                promptTokens: QwenByteTestTokenizer.tokens(QwenByteTestTokenizer.prompt(thinking: false)),
+                runsTokenConstraints: true, setting: setting, allTools: false, nullableChoice: optedIn)
+        }
+        #expect(constraint(.off) == nil)
+        let active = try #require(constraint(F.qwenTypes))
+        let prefix = "<tool_call>\n<function=save>\n<parameter=value>\n"
+        #expect(F.allows("keep\n</parameter>\n", active, after: prefix))
+        #expect(F.allows("null\n</parameter>\n", active, after: prefix) == optedIn)
+        let other = try #require(constraint(F.qwenTypes, modelType: "qwen3_5"))
+        #expect(!F.allows("null\n</parameter>\n", other, after: prefix))
     }
 
     @Test func enumsAdmitOnlyTheirValues() throws {

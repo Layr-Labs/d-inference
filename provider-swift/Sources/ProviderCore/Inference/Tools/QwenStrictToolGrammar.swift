@@ -48,7 +48,10 @@ enum QwenStrictToolGrammar {
     /// `model_type`, or a case-insensitive part of a model id (`qwen3.8-27b`);
     /// only Qwen 3.5-family builds qualify.
     static let environmentKey = "DARKBLOOM_STRICT_TOOL_GRAMMAR"
-    /// `on`, `1`, `true` or `yes` (any case): also requests whose tools are not `strict`.
+    /// Opt in to parser-verified strict string/null alternatives on the qualified Qwen build.
+    static let nullableChoiceEnvironmentKey = "DARKBLOOM_QWEN36_STRICT_NULLABLE_CHOICE"
+    static let currentNullableChoice = InklingAutoCallRetry.isEnabled(ProcessInfo.processInfo.environment[nullableChoiceEnvironmentKey])
+    /// Also constrain requests whose tools are not strict.
     static let allToolsEnvironmentKey = "DARKBLOOM_STRICT_TOOL_GRAMMAR_ALL_TOOLS"
 
     /// Unset or an on word: Nemotron 3.5 Lightning's `auto` calls follow the
@@ -175,7 +178,8 @@ enum QwenStrictToolGrammar {
         runsTokenConstraints: Bool,
         setting: Setting = current,
         allTools: Bool = currentAllTools,
-        nemotron: Bool = currentNemotron
+        nemotron: Bool = currentNemotron,
+        nullableChoice: Bool = currentNullableChoice
     ) -> QwenStrictToolConstraint? {
         guard isEnabled(modelId: request.model, modelType: modelType, setting: setting, nemotron: nemotron),
               isCandidate(prepared: prepared, parser: parser, allTools: allTools),
@@ -184,7 +188,9 @@ enum QwenStrictToolGrammar {
         guard !MediaIngest.hasMedia(request) else { return declined("media request") }
         return build(prepared: prepared, request: request, family: family, tokenizer: tokenizer,
                      defaultMaxTokens: defaultMaxTokens, stopTokenIDs: stopTokenIDs, promptTokens: promptTokens,
-                     runsTokenConstraints: runsTokenConstraints)
+                     runsTokenConstraints: runsTokenConstraints,
+                     admitsParsedNullChoice: nullableChoice && parser == .qwen35 && modelType == "qwen3_5_moe"
+                         && request.model == "qwen3.6-35b-a3b-vl-mtp-mxfp8")
     }
 
     /// The constraint for a request its route already found eligible, text or
@@ -198,7 +204,8 @@ enum QwenStrictToolGrammar {
         defaultMaxTokens: Int,
         stopTokenIDs: Set<Int>,
         promptTokens: [Int]?,
-        runsTokenConstraints: Bool
+        runsTokenConstraints: Bool,
+        admitsParsedNullChoice: Bool = false
     ) -> QwenStrictToolConstraint? {
         guard let rendered = prepared.tools else { return nil }
         guard runsTokenConstraints else { return declined("the engine does not run token constraints") }
@@ -209,7 +216,9 @@ enum QwenStrictToolGrammar {
             schema = try QwenStrictToolSchema(declared: prepared.declaredTools ?? rendered,
                                               rendered: prepared.argumentTools ?? rendered,
                                               forbidding: family.forbiddenMarkers, family: family.profile.family,
-                                              lenient: family.allTools)
+                                              lenient: family.allTools,
+                                              nullableChoiceParserNulls: admitsParsedNullChoice
+                                                  ? ToolArgumentNulls.isOn(forModel: request.model) : nil)
         } catch {
             return declined("a schema outside the constrained subset")
         }

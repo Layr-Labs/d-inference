@@ -522,6 +522,10 @@ public enum LaunchAgent: Sendable {
     /// `DARKBLOOM_GEMMA4_FUSED_ROUTING`, `DARKBLOOM_EXACT_GEGLU` and
     /// `DARKBLOOM_GEMMA4_FUSED_EXPERT_SUM` (SDK-read): exact `0` keeps that one
     /// component unfused while the opt-in is on.
+    /// `DARKBLOOM_QWEN_MTP_MAX_BATCH` (SDK-read, at model load): Qwen 3.5-family
+    /// decode rows that may speculate together, 1 to 8 (unset = 1, today's
+    /// path). `DARKBLOOM_QWEN_MTP_ROW_WIDTHS`, `DARKBLOOM_QWEN_MTP_COHORT_DRAFTS`
+    /// and `DARKBLOOM_QWEN_MTP_VERIFY_SORT_MIN`: its rollbacks.
     /// `DARKBLOOM_QWEN35_DECODE_COMMAND_BUFFERS` (SDK-read, once per process):
     /// the Qwen 3.5 family's plain decode steps commit by operation count by
     /// default; `0`, `off`, `false` or `no` restores MLX's command buffers.
@@ -545,6 +549,10 @@ public enum LaunchAgent: Sendable {
     /// default; `1` turns it on, `0` off); tokens are unaffected.
     /// `DARKBLOOM_GEMMA4_MTP_COUPLED`: Gemma 4's coupled drafting (off by
     /// default; `1` turns it on, `0` off); tokens are unaffected.
+    /// `DARKBLOOM_GEMMA_LAYER_SUBMIT`: early layer submission for the Gemma 4
+    /// 26B QAT engine on an M5 Ultra only (`GemmaLayerSubmission`), off by
+    /// default; an on word sets that engine's stride to 1, `0` is the kill
+    /// switch. Tokens are unaffected.
     /// `DARKBLOOM_GRAMMAR_ONLY_TOOL_PARSING` (SDK-read, `GrammarOnlyToolParsing`):
     /// the GLM, Gemma and MiMo parsers return calls that break only their
     /// schema; `0`, `off`, `false` or `no` restores their refusals.
@@ -592,8 +600,9 @@ public enum LaunchAgent: Sendable {
     /// `DARKBLOOM_GEMMA_AUTO_CALL_CHECK`: a Gemma 4 `auto` call is checked the
     /// same way, and leaves whole, by default (`GemmaAutoCallCheck`); an off
     /// word streams it and returns it as generated.
-    /// `DARKBLOOM_TOOL_ARGUMENT_NULLS`: off by default; an on word makes the call
-    /// parser read a schema's JSON `null` as null (`ToolArgumentNulls`).
+    /// `DARKBLOOM_TOOL_ARGUMENT_NULLS`: the call parser reads a schema's JSON
+    /// `null` as null (`ToolArgumentNulls`); unset, on for Qwen 3.6 and Qwen 3.5
+    /// 35B only; a set value decides for every model.
     /// `DARKBLOOM_TOOL_ARGUMENT_FORMATS`: off by default; an on word makes the
     /// tool-call check assert a string argument's `format` (date-time, date,
     /// time, email, uuid, ipv4, uri) as OpenRouter's validator does.
@@ -688,6 +697,7 @@ public enum LaunchAgent: Sendable {
         PromptTokenCachePolicy.ttlEnvironmentKey,
         QwenStrictToolGrammar.environmentKey,
         QwenStrictToolGrammar.allToolsEnvironmentKey,
+        QwenStrictToolGrammar.nullableChoiceEnvironmentKey,
         QwenStrictToolGrammar.nemotronEnvironmentKey,
         NemotronSuperToolGrammar.environmentKey,
         ChatTemplateLoopRewrites.environmentKey,
@@ -740,11 +750,19 @@ public enum LaunchAgent: Sendable {
         "DARKBLOOM_GEMMA4_FUSED_ROUTING",
         "DARKBLOOM_EXACT_GEGLU",
         "DARKBLOOM_GEMMA4_FUSED_EXPERT_SUM",
+        // SDK-read (`Qwen35InlineMTPAssistant`, at model load): Qwen 3.5-family decode
+        // rows that may speculate together (unset = one row, today's path) and the
+        // cohort rollbacks.
+        "DARKBLOOM_QWEN_MTP_MAX_BATCH",
+        "DARKBLOOM_QWEN_MTP_ROW_WIDTHS",
+        "DARKBLOOM_QWEN_MTP_COHORT_DRAFTS",
+        "DARKBLOOM_QWEN_MTP_VERIFY_SORT_MIN",
         MTPAutomaticVerificationPolicy.gemmaLoneRowEnvironmentKey,
         MTPAutomaticVerificationPolicy.gemmaTwoDraftsEnvironmentKey,
         MTPAutomaticVerificationPolicy.gemmaM5UltraLoneRowEnvironmentKey,
         MTPAutomaticVerificationPolicy.gemmaMaxDraftPromptTokensEnvironmentKey,
         MTPAutomaticVerificationPolicy.museGlimmerSpeculativeRowsEnvironmentKey,
+        GemmaLayerSubmission.environmentKey,
         EngineV2KVQuantizationPolicy.gemmaNativeRowsBeforeAssistantEnvironmentKey,
         "DARKBLOOM_QWEN35_DECODE_COMMAND_BUFFERS",
         // SDK-read (`CBv2MTPConfig.envPenaltySpeculation`, once per process): rows
@@ -789,6 +807,14 @@ public enum LaunchAgent: Sendable {
         // per process): a waiting text prompt that finishes in one step is
         // admitted beside a partial prefill; on by default, `0` turns it off.
         "DARKBLOOM_CBV2_FINISHING_PROMPT_LANE",
+        // SDK-read (`CBv2LayerSubmission.configuredStride`, once per process):
+        // every CBv2 engine without its own stride submits its decode steps'
+        // graphs every N attention layers; unset or `0` is off.
+        "DARKBLOOM_CBV2_LAYER_SUBMIT",
+        // SDK-read (`CBv2LayerSubmission.configuredIncludesPrefill`, once per
+        // process): `1`, `true`, `yes` or `on` also submits steps that carry
+        // prompt work early; unset or anything else keeps it to decode.
+        "DARKBLOOM_CBV2_LAYER_SUBMIT_PREFILL",
         // SDK-read (`Inkling2DSparkDrafter.rowBlocksFromEnvironment`, once per
         // process): `1` runs each row's DSpark block over its own context in a
         // multi-row round; on by default on an M5 Ultra, `0` turns it off.
@@ -819,6 +845,7 @@ public enum LaunchAgent: Sendable {
         InklingAutoCallRetry.environmentKey,
         GemmaAutoCallRetry.environmentKey,
         GemmaAutoCallCheck.environmentKey,
+        GemmaAutoCallCheck.frameAtLimitKey,
         ToolArgumentNulls.environmentKey,
         ToolConstraintValidation.formatsEnvironmentKey,
         GrammarOnlyToolParsing.environmentKey,

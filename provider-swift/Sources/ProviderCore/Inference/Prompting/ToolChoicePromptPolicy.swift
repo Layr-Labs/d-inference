@@ -45,11 +45,26 @@ enum ToolChoicePromptPolicy {
         /// only to such a client (`ToolStreamPreparation`); one that does not
         /// keeps the complete-call output.
         var clientStreams = false
+        /// Keep the incremental parser's consistency checks, but publish each call
+        /// whole when the caller requested strict validation and started-call leniency is off.
+        private(set) var buffersStrictQwen36Calls = false
+
+        mutating func configureClientStream(_ streams: Bool, request: OpenAIChatCompletionRequest, modelType: String?,
+                                           returnsStrictAsGenerated: Bool = StrictToolCallPolicy.returnsAsGenerated) {
+            clientStreams = streams
+            strictCallsAsGenerated = streams && returnsStrictAsGenerated
+            buffersStrictQwen36Calls = streams && !returnsStrictAsGenerated && mode == .auto
+                && request.model == "qwen3.6-35b-a3b-vl-mtp-mxfp8" && modelType == "qwen3_5_moe"
+                && !MediaIngest.hasMedia(request)
+                && (declaredTools ?? tools)?.contains { $0.function.strict == true } == true
+        }
+
         /// Inkling 2 `auto` calls are checked like `strict` ones until the
         /// response starts, so one that breaks the declaration is refused while
         /// the request can still go to another Mac (`InklingAutoCallCheck`).
         /// Set by the serving path.
         var validatesAutoCallsBeforeStart = false
+        var settlesGemmaFrameAtLimit = GemmaAutoCallCheck.frameAtLimitEnabled
 
         /// The engine cut the answer at the token limit (`finishReason`
         /// `length`) and it ends as a normal `length` finish.

@@ -139,11 +139,33 @@ enum ToolArgumentSchemas {
 /// `ToolArgumentSchemas.typingFiniteValues`) then looks like a string schema
 /// to the reader, which keeps the model's `null` as the text "null": a call
 /// that breaks the caller's schema. With the switch on, `parserSpecs` writes
-/// null as `NSNull`, which the reader reads as null. Off unless `1`, `on`,
-/// `true` or `yes` (trimmed, any letter case). Read once per process.
+/// null as `NSNull`, which the reader reads as null. A parameter whose schema
+/// lists the string "null" as an `enum` or `const` value keeps `toolSpec()`'s
+/// form (`readerParameters`): a Qwen XML call writes that string and JSON null
+/// alike, and the reader keeps the string, as without the switch. Set, `1`, `on`, `true` or
+/// `yes` (trimmed, any letter case) turns it on for every model and any other
+/// value turns it off for every model. Unset (or blank), it is on only for
+/// Qwen 3.6 and Qwen 3.5 35B (`defaultOnModelIDs`), the models an A/B measured
+/// it on, and off for every other model. Read once per process.
 enum ToolArgumentNulls {
     static let environmentKey = "DARKBLOOM_TOOL_ARGUMENT_NULLS"
-    static let enabled = InklingAutoCallRetry.isEnabled(ProcessInfo.processInfo.environment[environmentKey])
+    /// The models whose call parser keeps null as null while the switch is unset.
+    static let defaultOnModelIDs: Set<String> = ["qwen3.6-35b-a3b", "qwen3.6-35b-a3b-vl-mtp-mxfp8", "qwen3.5-35b-a3b"]
+    /// The switch's set value; `nil` when it is unset or blank.
+    static let configured = setting(ProcessInfo.processInfo.environment[environmentKey])
+    /// The switch where the model is not known: its set value, else off.
+    static let enabled = configured ?? false
+
+    static func setting(_ raw: String?) -> Bool? {
+        guard let raw, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return InklingAutoCallRetry.isEnabled(raw)
+    }
+
+    /// The switch for a request to `model`: its set value for every model;
+    /// unset, on only for `defaultOnModelIDs`.
+    static func isOn(forModel model: String?, configured: Bool? = ToolArgumentNulls.configured) -> Bool {
+        configured ?? model.map { defaultOnModelIDs.contains($0.lowercased()) } ?? false
+    }
 }
 
 extension ToolArgumentSchemas {
@@ -157,9 +179,59 @@ extension ToolArgumentSchemas {
             guard nulls, let parameters = tool.function.parameters,
                   var function = spec["function"] as? [String: any Sendable]
             else { return spec }
-            function["parameters"] = readerValue(parameters)
+            function["parameters"] = readerParameters(parameters, written: function["parameters"])
             spec["function"] = function
             return spec
+        }
+    }
+
+    /// `parameters` with JSON nulls as `NSNull`, except a parameter whose
+    /// schema lists the string "null" (`listsNullString`): it keeps
+    /// `toolSpec()`'s `written` form, so a call's `null` there stays the
+    /// string, while every other parameter, null-only ones included, reads
+    /// null as null. Where the listing is reached through a `$ref`, or the
+    /// root is not an object of `properties`, the whole tool keeps `written`.
+    static func readerParameters(_ parameters: MLXLMCommon.JSONValue, written: (any Sendable)?) -> any Sendable {
+        let converted = readerValue(parameters)
+        guard listsNullString(parameters) else { return converted }
+        guard case .object(let root) = parameters, case .object(let properties)? = root["properties"],
+              !["anyOf", "oneOf", "allOf", "$ref"].contains(where: { root[$0] != nil }),
+              !listsNullString(.object(root.filter { $0.key != "properties" })),
+              properties.values.allSatisfy({ !listsNullString($0) || !refersElsewhere($0) }),
+              var reader = converted as? [String: any Sendable], let written = written as? [String: any Sendable],
+              var readerProperties = reader["properties"] as? [String: any Sendable],
+              let writtenProperties = written["properties"] as? [String: any Sendable]
+        else { return written ?? converted }
+        for (name, schema) in properties where listsNullString(schema) { readerProperties[name] = writtenProperties[name] }
+        reader["properties"] = readerProperties
+        return reader
+    }
+
+    /// Whether `value` has a `$ref` anywhere (a key so named counts too).
+    private static func refersElsewhere(_ value: MLXLMCommon.JSONValue, depth: Int = 0) -> Bool {
+        guard depth < maximumDepth else { return true }
+        switch value {
+        case .object(let object): return object["$ref"] != nil || object.values.contains { refersElsewhere($0, depth: depth + 1) }
+        case .array(let members): return members.contains { refersElsewhere($0, depth: depth + 1) }
+        default: return false
+        }
+    }
+
+    /// Whether `value` lists the string "null" as an `enum` or `const` value
+    /// anywhere. There the text `null` of a Qwen XML call can mean that
+    /// string; with the schema's JSON null written as `NSNull` the reader,
+    /// which prefers a literal the schema admits, would read it as null.
+    static func listsNullString(_ value: MLXLMCommon.JSONValue, depth: Int = 0) -> Bool {
+        guard depth < maximumDepth else { return false }
+        switch value {
+        case .object(let object):
+            if object["const"] == .string("null") { return true }
+            if case .array(let members)? = object["enum"], members.contains(.string("null")) { return true }
+            return object.values.contains { listsNullString($0, depth: depth + 1) }
+        case .array(let members):
+            return members.contains { listsNullString($0, depth: depth + 1) }
+        default:
+            return false
         }
     }
 

@@ -1190,6 +1190,27 @@ threats:
           first in main.
         status: implemented
       - description: >
+          The release, signing-validation and local qualification lanes start
+          each signed executable as a launchd job and require its startup
+          record to show platform restrictions, no exposing inherited handler
+          (read, not absent) and no process integrity problem
+          (scripts/check-platform-restrictions.sh --signed). This proves the
+          signed bytes on the release runner, not every provider Mac.
+        status: implemented
+      - description: >
+          A release-signed cluster worker (kernel-reported team SLDQ2GJ6TL; a
+          signed provider starts only a worker with its own leaf certificate)
+          refuses before it reads its data-plane credential, a key or a request
+          unless it has no exposing inherited handler and no ProcessIntegrity
+          problem, and checks TASK_EXTMOD_INFO and P_TRACED again before each
+          request and batch step, failing the active requests and exiting if
+          either changed (WorkerServingGate, ProcessServingGate). Platform
+          restrictions are required by the provider that owns it, not by the
+          worker itself. The enclave helper does not take the gate: its keys are
+          fresh Secure Enclave keys whose private halves never leave the Secure
+          Enclave, and it receives no prompt, answer or serving key.
+        status: implemented
+      - description: >
           Release builds serve the network only from a process the kernel
           reports as hardened (ServingHardening): platform restrictions apply
           (macOS 26.4 or later, not relaxed; SIP is required separately), no

@@ -6361,7 +6361,29 @@ authenticated data plane (JACCL over RDMA). Before it reads its data-plane or
 prefix-SSD key, a request or a weight, the worker applies start-up hardening and
 exits 1 if it cannot (`WorkerMain`, `libs/darkbloom-process-hardening/`); its
 native build links a fixed 8 MiB main-thread stack, independent of the limit it
-is started with (`build-native-worker.sh`, `scripts/check-fixed-stack.sh`). The
+is started with (`build-native-worker.sh`, `scripts/check-fixed-stack.sh`). A
+release-signed worker then applies the release serving gate the serving CLI
+shares (`WorkerServingGate`, `ProcessServingGate`): before it reads its
+data-plane credential, any other key or a request (a rank, and the GLM
+calibration and quotation commands), it exits 1 if it was started with an exception
+handler that could be sent its task port or rewrite its registers (or cannot
+say), or if `ProcessIntegrity` reports a problem (traced, translated, not held
+to a hardened-runtime signature, debuggable, not slid, or modified by another
+process); unread facts refuse. Before each request starts, and before each step
+of a continuous batch, it checks again that no other process has modified it
+(`TASK_EXTMOD_INFO`) and that nothing traces it; if either changed, the
+coordinator fails the active requests, releases the model and the worker exits.
+The worker is always compiled with the release configuration, so "release" is
+the signature the kernel holds it to: team `SLDQ2GJ6TL`
+(`ProcessIntegrity.teamIdentifier`, `csops(CS_OPS_TEAMID)`). A signed provider
+starts only a worker with its own leaf certificate (see
+[launched cluster children](#launched-cluster-children-run-the-verified-executable)),
+so every worker of a release provider enforces; an ad hoc local build only
+reports the facts in its startup record. Apple's platform restrictions are not
+part of the worker's gate: the provider that owns it requires them before it
+serves, and the release lane checks the signed worker reports them. The `--describe-runtime` and
+`--uptime-nanoseconds` commands read no key and are not gated; the per-request
+check runs only for a rank. The
 stage runtimes reuse the CBv2
 engine: `libs/darkbloom-cluster/Sources/DarkbloomClusterRuntime/` hosts each
 stage's KV pool (`CBv2StageKVHost`, at the single-Mac live precision, see

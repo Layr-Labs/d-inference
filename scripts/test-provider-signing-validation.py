@@ -1024,12 +1024,19 @@ sys.stdout.write(signed[path])
         self.assertLess(signed, script.index("check-platform-restrictions.sh"))
 
     def test_release_and_validation_check_the_running_restrictions_after_signing(self):
+        # On the final signed bytes, each executable started as a launchd job
+        # (--signed) must also meet the release serving gate.
         release = (ROOT / ".github/workflows/release-provider.yml").read_text()
         self.assertLess(release.index("xcrun notarytool submit"),
-                        release.index('./scripts/check-platform-restrictions.sh "$SMOKE_ROOT/$APP_NAME"'))
+                        release.index('./scripts/check-platform-restrictions.sh --signed "$SMOKE_ROOT/$APP_NAME"'))
         validation = (ROOT / ".github/workflows/provider-signing-validation.yml").read_text()
         self.assertLess(validation.index("xcrun stapler staple"),
-                        validation.index('tooling/scripts/check-platform-restrictions.sh "$app"'))
+                        validation.index('tooling/scripts/check-platform-restrictions.sh --signed "$app"'))
+        staged = (ROOT / "scripts/nativequalification/stage-signed-app.sh").read_text()
+        self.assertIn('check-platform-restrictions.sh" --signed "$app"', staged)
+        for text in (release, validation, staged):
+            self.assertEqual(text.count("check-platform-restrictions.sh"), text.count("check-platform-restrictions.sh --signed")
+                             + text.count('check-platform-restrictions.sh" --signed'))
 
     @unittest.skipUnless(sys.platform == "darwin" and shutil.which("codesign") and shutil.which("clang"),
                          "needs macOS codesign and clang")
@@ -1085,6 +1092,90 @@ sys.stdout.write(signed[path])
             result, level3 = policy(higher)
             self.assertEqual(result, 0)
             self.assertEqual(level3 & 0x700, 0x400, hex(level3))
+
+
+# A launchd job of a signed release on macOS 27, as ProcessStartupHardening.record
+# writes it (provider-swift StartupRecordTests checks the same string).
+GOOD_RECORD = ('{"applied":true,"clean":true,"inherited_exposing_task":0,"inherited_exposing_thread":0,'
+               '"inherited_task":8192,"inherited_thread":0,"ipc_policy":771,"ipc_policy_relaxed":false,'
+               '"ipc_policy_version":2,"platform_restrictions":true,"process_integrity_problems":[],'
+               '"remaining_task":0,"remaining_thread":0}')
+
+
+class PlatformRestrictionsCheckTests(unittest.TestCase):
+    """scripts/check-platform-restrictions.sh against fixed startup records."""
+    SCRIPT = ROOT / "scripts/check-platform-restrictions.sh"
+
+    def check(self, record, signed):
+        arguments = ["bash", str(self.SCRIPT), "--check-record"] + (["--signed"] if signed else []) + ["Contents/X", record]
+        return subprocess.run(arguments, capture_output=True, text=True)
+
+    def test_a_good_record_passes_either_way(self):
+        for signed in (False, True):
+            result = self.check(GOOD_RECORD, signed)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(result.stdout, "Contents/X: " + GOOD_RECORD + "\n")
+
+    def test_signed_bytes_need_the_serving_gate_facts(self):
+        failing = {
+            "integrity problem": GOOD_RECORD.replace('"process_integrity_problems":[]',
+                                                     '"process_integrity_problems":["traced","no_aslr"]'),
+            "integrity unread": GOOD_RECORD.replace('"process_integrity_problems":[],', ""),
+            "exposing task handler": GOOD_RECORD.replace('"inherited_exposing_task":0', '"inherited_exposing_task":2'),
+            "exposing thread handler": GOOD_RECORD.replace('"inherited_exposing_thread":0', '"inherited_exposing_thread":4'),
+            "handlers unread": GOOD_RECORD.replace('"inherited_exposing_task":0,"inherited_exposing_thread":0,'
+                                                   '"inherited_task":8192,"inherited_thread":0,', ""),
+            "no restrictions": GOOD_RECORD.replace('"platform_restrictions":true', '"platform_restrictions":false'),
+            "not a record": "process startup hardening could not be applied",
+            "two lines": GOOD_RECORD + "\n" + GOOD_RECORD,
+        }
+        for name, record in failing.items():
+            with self.subTest(case=name):
+                self.assertNotEqual(record, GOOD_RECORD)
+                result = self.check(record, signed=True)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("::error::Contents/X ", result.stderr)
+                self.assertEqual(result.stdout, "")
+
+    def test_a_local_unsigned_build_needs_only_the_restrictions(self):
+        # A local build reports integrity problems (ad hoc, not hardened) and
+        # may come from an older record: the check stays as it was.
+        local = GOOD_RECORD.replace('"process_integrity_problems":[]', '"process_integrity_problems":["not_hardened"]')
+        older = '{"applied":true,"clean":true,"platform_restrictions":true,"remaining_task":0,"remaining_thread":0}'
+        for record in (local, older):
+            self.assertEqual(self.check(record, signed=False).returncode, 0)
+        off = GOOD_RECORD.replace('"platform_restrictions":true', '"platform_restrictions":false')
+        result = self.check(off, signed=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("does not run under Apple's platform restrictions", result.stderr)
+
+    def test_the_unsigned_loop_runs_each_shipped_executable(self):
+        names = ["MacOS/cli", "MacOS/enclave", "Helpers/fan", "Helpers/darkbloom-cluster-worker",
+                 "Helpers/darkbloom-cluster-plan"]
+        with tempfile.TemporaryDirectory() as temporary:
+            app = Path(temporary) / "Fake.app"
+            def write(name, record):
+                path = app / "Contents" / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('#!/bin/sh\n[ "$*" = --report-startup-hardening ] || exit 3\nprintf "%s\\n" \'' + record + "'\n")
+                path.chmod(0o755)
+            for name in names:
+                write(name, GOOD_RECORD)
+            run = lambda: subprocess.run(["bash", str(self.SCRIPT), str(app), "cli", "enclave", "fan"],
+                                         capture_output=True, text=True)
+            result = run()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual([line.split(":")[0] for line in result.stdout.splitlines()], ["Contents/" + n for n in names])
+            write("Helpers/darkbloom-cluster-plan", GOOD_RECORD.replace('"platform_restrictions":true',
+                                                                       '"platform_restrictions":false'))
+            result = run()
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("::error::Contents/Helpers/darkbloom-cluster-plan does not run", result.stderr)
+
+    def test_usage(self):
+        for arguments in ([], ["--signed"], ["--check-record"], ["--check-record", "--signed", "X"]):
+            with self.subTest(arguments=arguments):
+                self.assertEqual(subprocess.run(["bash", str(self.SCRIPT)] + arguments, capture_output=True).returncode, 2)
 
 
 if __name__ == "__main__":

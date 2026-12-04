@@ -1,25 +1,105 @@
 #!/bin/bash
-# Run every Darkbloom executable in a signed app with --report-startup-hardening
-# and fail unless the kernel runs it under Apple's platform restrictions: its
+# Run every Darkbloom executable in an app with --report-startup-hardening and
+# fail unless the kernel runs it under Apple's platform restrictions: its
 # startup record (ProcessStartupHardening.report) must say
 # "platform_restrictions":true. The entitlements only ask for them; this checks
 # the kernel applied them. Needs macOS 26.4 or later (earlier kernels do not
 # read the string-form keys) and proves only the host it runs on. The flag makes
 # each executable print its record and exit before it does anything else.
 #
-# usage: check-platform-restrictions.sh APP CLI_NAME ENCLAVE_NAME FAN_HELPER_NAME
+# With --signed (the release and signing-validation lanes, on the final signed
+# bytes), each executable is started as a launchd job (`launchctl submit`), as
+# the provider's own service is, instead of as a child of this shell, and its
+# record must also show the release serving gate's facts (ProcessServingGate):
+# no inherited exception handler that could be sent its task port or rewrite
+# its registers ("inherited_exposing_task":0,"inherited_exposing_thread":0,
+# present: absent means unread) and no integrity problem
+# ("process_integrity_problems":[]). Without --signed, for a local unsigned
+# build, only the platform restrictions are checked, from a direct run.
+#
+# --check-record checks one record given on the command line, as the loop does
+# (the tests use it with fixed records).
+#
+# usage: check-platform-restrictions.sh [--signed] APP CLI_NAME ENCLAVE_NAME FAN_HELPER_NAME
+#        check-platform-restrictions.sh --check-record [--signed] NAME RECORD
 set -euo pipefail
-[[ $# == 4 ]] || { echo 'usage: check-platform-restrictions.sh APP CLI_NAME ENCLAVE_NAME FAN_HELPER_NAME' >&2; exit 2; }
-app="$1"
+
+usage() {
+  echo 'usage: check-platform-restrictions.sh [--signed] APP CLI_NAME ENCLAVE_NAME FAN_HELPER_NAME' >&2
+  echo '       check-platform-restrictions.sh --check-record [--signed] NAME RECORD' >&2
+  exit 2
+}
+
+# Prints why RECORD fails, or nothing when it passes. Keys are sorted in the
+# record, so each pair of adjacent keys below is one match.
+record_problem() {
+  local signed="$1" record="$2"
+  if [[ "$record" != '{'*'}' || "$record" == *$'\n'* ]]; then
+    echo 'did not print one startup record'
+  elif [[ "$record" != *'"platform_restrictions":true'* ]]; then
+    echo "does not run under Apple's platform restrictions"
+  elif [[ "$signed" == 1 && "$record" != *'"inherited_exposing_task":0,"inherited_exposing_thread":0,"inherited_task":'* ]]; then
+    echo 'was started with an exception handler that could be sent its task port or rewrite its registers, or did not read its handlers'
+  elif [[ "$signed" == 1 && "$record" != *'"process_integrity_problems":[]'* ]]; then
+    echo 'reports process integrity problems, or none were read'
+  fi
+}
+
+check_record() {
+  local name="$1" signed="$2" record="$3" problem
+  problem="$(record_problem "$signed" "$record")"
+  if [[ -n "$problem" ]]; then
+    echo "::error::$name $problem: $record" >&2
+    return 1
+  fi
+  echo "$name: $record"
+}
+
+# Starts EXECUTABLE --report-startup-hardening as a launchd job and prints the
+# first line it writes. `launchctl submit` keeps a job alive, so the job is
+# removed as soon as that line is there (or after 60 s without it).
+launchd_record() {
+  local executable="$1" label directory status=1
+  label="io.darkbloom.check-platform-restrictions.$$.$RANDOM"
+  directory="$(mktemp -d "${TMPDIR:-/tmp}/check-platform-restrictions.XXXXXXXX")"
+  if launchctl submit -l "$label" -o "$directory/out" -e "$directory/err" -- "$executable" --report-startup-hardening; then
+    for _ in $(seq 1 120); do
+      if [[ -f "$directory/out" && "$(wc -l <"$directory/out")" -ge 1 ]]; then status=0; break; fi
+      sleep 0.5
+    done
+    launchctl remove "$label" >/dev/null 2>&1 || true
+  fi
+  if [[ "$status" == 0 ]]; then
+    head -n 1 "$directory/out"
+  elif [[ -s "$directory/err" ]]; then
+    head -c 2048 "$directory/err" >&2
+  fi
+  rm -rf "$directory"
+  return "$status"
+}
+
+check_only=0 signed=0
+if [[ "${1:-}" == --check-record ]]; then check_only=1; shift; fi
+if [[ "${1:-}" == --signed ]]; then signed=1; shift; fi
+if [[ "$check_only" == 1 ]]; then
+  [[ $# == 2 ]] || usage
+  check_record "$1" "$signed" "$2"
+  exit
+fi
+
+[[ $# == 4 ]] || usage
+app="$(cd "$1" && pwd -P)"
 executables=("MacOS/$2" "MacOS/$3" "Helpers/$4" "Helpers/darkbloom-cluster-worker" "Helpers/darkbloom-cluster-plan")
 for name in "${executables[@]}"; do
   path="$app/Contents/$name"
-  if ! record=$("$path" --report-startup-hardening); then
+  if [[ "$signed" == 1 ]]; then
+    if ! record=$(launchd_record "$path"); then
+      echo "::error::Contents/$name could not report its startup hardening as a launchd job" >&2
+      exit 1
+    fi
+  elif ! record=$("$path" --report-startup-hardening); then
     echo "::error::Contents/$name could not report its startup hardening" >&2
     exit 1
   fi
-  case "$record" in
-    *'"platform_restrictions":true'*) echo "Contents/$name: $record" ;;
-    *) echo "::error::Contents/$name does not run under Apple's platform restrictions: $record" >&2; exit 1 ;;
-  esac
+  check_record "Contents/$name" "$signed" "$record"
 done

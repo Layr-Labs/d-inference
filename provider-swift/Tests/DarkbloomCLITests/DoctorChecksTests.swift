@@ -200,6 +200,48 @@ struct DoctorChecksTests {
         #expect(bootSecurityActionGuide(posture(false))?.contains("csrutil authenticated-root enable") == true)
     }
 
+    @Test("a release build fails the secure boot and authenticated root rows when unread (warns on Only me); a debug build warns")
+    func unreadRows() {
+        func posture(refusesUnread: Bool) -> BootSecuritySnapshot {
+            BootSecuritySnapshot(macOSMajorVersion: 27, sip: .enabled, sipConfiguration: SIPConfiguration(rawValue: 0),
+                                 secureBoot: .unknown, secureBootReadFailure: .exitStatus, secureBootReadAttempts: 3,
+                                 authenticatedRoot: nil, refusesUnread: refusesUnread)
+        }
+        let release = checks(hardware: hardware, bootSecurity: posture(refusesUnread: true))
+        #expect(check(release, "secure boot")?.status == .fail)
+        #expect(check(release, "secure boot")?.detail
+                == "could not be read (`system_profiler SPiBridgeDataType`: it exited with an error, 3 tries); "
+                + "Darkbloom serves only when it can be read")
+        #expect(check(release, "authenticated root")?.status == .fail)
+        let onlyMe = checks(hardware: hardware, bootSecurity: posture(refusesUnread: true), servesDarkbloom: false)
+        #expect(check(onlyMe, "secure boot")?.status == .warn)
+        #expect(check(onlyMe, "authenticated root")?.status == .warn)
+        let debug = checks(hardware: hardware, bootSecurity: posture(refusesUnread: false))
+        #expect(check(debug, "secure boot")?.status == .warn)
+        #expect(check(debug, "authenticated root")?.status == .warn)
+
+        let guide = bootSecurityActionGuide(posture(refusesUnread: true))
+        #expect(guide?.contains("Secure Boot (unread): Run `\(BuildEnvironment.current.cliName) doctor`; once it reads Secure Boot") == true)
+        #expect(guide?.contains("Authenticated root (unread): Run") == true)
+        #expect(bootSecurityActionHeading(posture(refusesUnread: true), serviceHold: [], servesDarkbloom: true)
+                == "BOOT SECURITY — ACTION REQUIRED")
+        #expect(bootSecurityActionGuide(posture(refusesUnread: false)) == nil)
+    }
+
+    @Test("a service held for an unread setting is named, with the read-again remedy rather than recoveryOS")
+    func unreadServiceHold() {
+        let kinds = serviceBootSecurityHold(["secure_boot_unread", "authenticated_root_unread"])
+        #expect(kinds == [.secureBootUnread, .authenticatedRootUnread])
+        #expect(serviceHoldCheck(kinds, servesDarkbloom: true)?.detail
+                == "the running service holds Darkbloom serving off: Secure Boot (unread), Authenticated root (unread)")
+        let clean = BootSecuritySnapshot(macOSMajorVersion: 27, sip: .enabled, sipConfiguration: SIPConfiguration(rawValue: 0),
+                                         secureBoot: .full, authenticatedRoot: true, refusesUnread: true)
+        let guide = bootSecurityActionGuide(clean, serviceHold: kinds)
+        #expect(guide?.contains("Secure Boot (unread) (the running service): Run") == true)
+        #expect(guide?.contains("restart`. If it still can't be read, restart the Mac.") == true)
+        #expect(guide?.contains("Startup Security Utility") == false)
+    }
+
     @Test("the retired profile row shows only this install's profile, and never fails")
     func retiredProfileRow() throws {
         let ours = try #require(retiredMDMProfileCheck(.enrolledDarkbloom(serverURL: "https://api.darkbloom.dev/mdm/connect")))

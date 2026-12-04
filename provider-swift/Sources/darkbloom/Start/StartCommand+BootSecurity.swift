@@ -54,12 +54,13 @@ extension Start {
         path == .service && !bootSecurity.servingRefusals.isEmpty
     }
 
-    /// A sandbox Darkbloom didn't set up says nothing about the Mac's boot
-    /// settings, only that Darkbloom can't verify them from there.
+    /// A sandbox Darkbloom didn't set up, or a setting that couldn't be read,
+    /// says nothing about the Mac's boot settings, only that Darkbloom can't
+    /// verify them (`BootSecurityIssue.Kind.isUnverified`).
     static func servingOffBanner(_ refusals: [BootSecurityIssue]) -> String {
-        let sandboxed = refusals.contains { $0.kind == .processSandbox }
-        if !sandboxed { return "Darkbloom serving stays off on this Mac until its boot security is at Apple's default." }
-        return refusals.allSatisfy { $0.kind == .processSandbox }
+        let unverified = refusals.contains { $0.kind.isUnverified }
+        if !unverified { return "Darkbloom serving stays off on this Mac until its boot security is at Apple's default." }
+        return refusals.allSatisfy { $0.kind.isUnverified }
             ? "Darkbloom serving stays off while Darkbloom can't verify this Mac's boot security."
             : "Darkbloom serving stays off on this Mac until the issues below are resolved."
     }

@@ -185,7 +185,8 @@ final class WorkerProcessSlot: @unchecked Sendable {
             guard bootstrap.count <= 4096 else { throw AppAttestWorkerError.frameTooLarge }
             let (child, input) = try WorkerProcess.spawn(executable: executable, arguments: arguments)
             // Record ownership before the first fallible post-spawn operation.
-            // A failed bootstrap AND failed kill must quarantine this child too.
+            // A refused check or failed bootstrap AND a failed kill must
+            // quarantine this child too.
             process = child
             do { try child.resume(afterVerifying: verifyLaunched) }
             catch {

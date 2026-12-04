@@ -280,12 +280,7 @@ time.sleep(120)
     }
 
     private func processStatus(_ child: WorkerProcess) throws -> UInt32 {
-        var info = proc_bsdinfo()
-        let size = Int32(MemoryLayout<proc_bsdinfo>.size)
-        guard proc_pidinfo(child.pid, PROC_PIDTBSDINFO, 0, &info, size) == size else {
-            throw AppAttestWorkerError.connectionClosed
-        }
-        return info.pbi_status
+        try Self.status(child.pid)
     }
 
     func testHiddenEntryRejectsUnauthenticatedLaunchBeforeOrdinaryCLI() throws {

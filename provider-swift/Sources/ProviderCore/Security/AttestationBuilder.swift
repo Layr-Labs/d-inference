@@ -315,12 +315,13 @@ extension AttestationBuilder {
     /// a random nonce and timestamp. The provider signs `nonce + timestamp`
     /// with its Secure Enclave key to prove the same hardware is still running.
     ///
-    /// Returns a base64-encoded DER ECDSA signature of the nonce bytes.
+    /// Returns a base64-encoded DER ECDSA signature of the UTF-8 bytes of
+    /// `nonce + timestamp`.
     ///
     /// The same key signs the registration attestation, so only a challenge of
     /// the coordinator's shape with a current timestamp is signed
     /// (`SealedChallengeShape.isAttestationChallenge`); anything else throws
-    /// before the key is used.
+    /// `AttestationChallengeRefused` before the key is used.
     public func signChallenge(nonce: String, timestamp: String, now: Date = Date()) throws -> String {
         guard SealedChallengeShape.isAttestationChallenge(nonce: nonce, timestamp: timestamp, now: now) else {
             throw AttestationChallengeRefused()

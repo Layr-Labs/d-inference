@@ -37,6 +37,14 @@ import Testing
         #expect(ProviderLogFile.permissions(at: target) == 0o644)
     }
 
+    @Test func aFIFOIsRefusedWithoutWaitingForAReader() throws {
+        let root = try folder(); defer { try? FileManager.default.removeItem(at: root) }
+        let log = root.appendingPathComponent("provider.log")
+        #expect(mkfifo(log.path, 0o644) == 0)
+        #expect(!ProviderLogFile.prepare(at: log))
+        #expect(ProviderLogFile.permissions(at: log) == 0o644)
+    }
+
     @Test func aStreamIsRestrictedOnlyWhenItIsThisUsersRegularFile() throws {
         let root = try folder(); defer { try? FileManager.default.removeItem(at: root) }
         let log = root.appendingPathComponent("stream.log")

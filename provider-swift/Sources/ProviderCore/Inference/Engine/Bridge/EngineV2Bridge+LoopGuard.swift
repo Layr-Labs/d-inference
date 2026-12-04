@@ -21,12 +21,12 @@ extension EngineV2Bridge {
                               detection: GenerationLoopDetector.Detection, endsThought: Bool, release: Bool) -> String {
         let row = release ? "a row" : id
         let progress = release ? "" : " at \(detection.generatedTokens)"
-        let model = "\(model) (\(modelType ?? "?"))"
+        let typedModel = "\(model) (\(modelType ?? "?"))"
         if let budget = detection.thoughtBudget {
-            return "thought budget stopped \(row): \(model) budget \(budget)\(progress); "
+            return "thought budget stopped \(row): \(typedModel) budget \(budget)\(progress); "
                 + "it asks to end the thought and continue the answer"
         }
-        return "loop guard stopped \(row): \(model) period \(detection.period) span \(detection.span)\(progress)"
+        return "loop guard stopped \(row): \(typedModel) period \(detection.period) span \(detection.span)\(progress)"
             + (endsThought ? "; it asks to end the thought and continue the answer" : "")
     }
 

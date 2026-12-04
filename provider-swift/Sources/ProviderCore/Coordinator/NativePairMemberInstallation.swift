@@ -155,17 +155,17 @@ public struct NativePairMemberInstallation: Sendable {
         for file in files { try file.requireUnchanged() }
         return files
     }
-    /// Before launch, the files `verifyInstalledFiles` returned: the metallib
-    /// and resource library, which the native worker maps itself, hashed
-    /// again; the owner and native executable by their metadata (the owner's
-    /// launch verifier binds its running image to the verified bytes).
+    /// Before launch, the files `verifyInstalledFiles` returned, in its order:
+    /// the owner and native executable by their metadata, as each runs under a
+    /// launch verifier that binds its running image to verified bytes (this
+    /// member's for the owner, the owner's for its native worker); then the
+    /// metallib and resource library, which the native worker maps itself,
+    /// hashed again.
     func requireUnchanged(_ files: [DistributedInstalledFiles.Identity], deadline: UInt64) throws {
-        for (index, file) in files.enumerated() {
-            if index >= 2 {
-                try file.requireSameBytes(maximumBytes: Self.maximumInstalledFileBytes, deadline: deadline)
-            } else {
-                try file.requireUnchanged()
-            }
+        let executables = files.prefix(2), mappedInputs = files.dropFirst(2)
+        for file in executables { try file.requireUnchanged() }
+        for file in mappedInputs {
+            try file.requireSameBytes(maximumBytes: Self.maximumInstalledFileBytes, deadline: deadline)
         }
     }
     /// `owner` is the owner's identity from `prepare`: the endpoint writes

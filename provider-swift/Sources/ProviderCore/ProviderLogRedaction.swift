@@ -8,7 +8,7 @@ import MLX
 /// `MLXLogger`, which writes public unified-log lines. Free-form text can carry
 /// request-derived data (request IDs, token counts, error descriptions, names a
 /// request supplied), and the Mac's owner can read both sinks. A release build
-/// writes the sink's label and the call site in its place (`withheldLine`);
+/// writes the logger's label and the call site in its place (`withheldLine`);
 /// debug builds keep the text.
 public enum ProviderLogRedaction {
     /// The fixed line logged in place of free-form text: the label and the

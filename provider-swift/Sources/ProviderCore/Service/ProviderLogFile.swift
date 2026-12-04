@@ -15,9 +15,11 @@ public enum ProviderLogFile {
     /// Creates the file at `url` owner-only when absent, and makes an existing
     /// regular file of this user's owner-only. A link, or a file this user
     /// does not own, is left alone. Best-effort: false when it is not owner-only.
+    /// `O_NONBLOCK`: a FIFO at the path fails the open rather than holding the
+    /// install until a reader appears.
     @discardableResult
     public static func prepare(at url: URL) -> Bool {
-        let descriptor = open(url.path, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_CLOEXEC, 0o600)
+        let descriptor = open(url.path, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0o600)
         guard descriptor >= 0 else { return false }
         defer { close(descriptor) }
         return restrict(descriptor)

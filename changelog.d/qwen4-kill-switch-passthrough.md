@@ -1,0 +1,4 @@
+### Native Qwen4 kill switches reach the installed service
+
+- The LaunchAgent now forwards the reviewed native Qwen4 kill switches (`Qwen4KillSwitches.all`: the multirow, MTP, decode, verify, prefill, n-gram table and logits switches, the five per-model MTP defaults and `DARKBLOOM_QWEN4_BATCHED_QSA`), only at a value that restores the earlier path (`0`, or `0`/`false`/`no`/`off` where the SDK reads those). Diagnostics such as `DARKBLOOM_QWEN4_MTP_ROUND_LOG`, non-exact opt-ins such as `DARKBLOOM_QWEN4_QSA_NAX` and values that turn a path on are not forwarded.
+- A kernel or fusion kill switch at its restoring value or default no longer drops reviewed serving profiles; the switches that change how many rows batch or speculate (`DARKBLOOM_QWEN4_BATCHED_QSA`, `_MULTIROW`, `_COMPANY_INVARIANT_PREFILL`, `_MTP_COHORTS`, `_MTP_ROW_WIDTHS`) still do.

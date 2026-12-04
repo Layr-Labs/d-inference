@@ -1203,7 +1203,8 @@ Every list change has three steps:
    device, or at least a separate non-administrator macOS user with FileVault,
    that runs no automation. Use the tool from a verified checkout (a pinned
    commit whose signature you check), the shortest cloud session and no cached
-   credentials, and end the session after signing.
+   credentials, and end the session after signing. The signer is a Cloud KMS
+   Ed25519 key version ([signing with Cloud KMS](#signing-with-cloud-kms)).
 3. `publish` accepts only a list that a pinned key verifies, never the test key.
    Its document must have the prepared SHA-256 and follow the newest published
    list. It uploads `provider-builds-<seq>.jws` without replacing an existing
@@ -1226,9 +1227,40 @@ Dry run, until a signing key is configured:
 - the workflow's scheduled check waits for the repository variable
   `PROVIDER_BUILD_LIST_PUBLISHING`; a dispatched change starts from
   `scripts/provider-release-build-list-dry-run.json`, signed with the test key;
-- `sign --dry-run --signer test` and `publish --dry-run` check everything, show
-  the publication plan and upload nothing. The workflow's `prepare` and
-  `publish` jobs refuse a ref other than the default branch.
+- `sign --dry-run --signer test` (or `--signer kms`, off CI) and
+  `publish --dry-run` check everything, show the publication plan and upload
+  nothing. The workflow's `prepare` and `publish` jobs refuse a ref other than
+  the default branch.
+
+### Signing with Cloud KMS
+
+`sign --signer kms --kms-key-version <name>` signs with a Cloud KMS key version
+whose algorithm is `EC_SIGN_ED25519`, through `gcloud` (`GCLOUD`, else `gcloud`
+on PATH) and the account signed in to it, which needs the
+`cloudkms.cryptoKeyVersions` permissions `get`, `viewPublicKey` and `useToSign`
+on that key. `<name>` is the full name,
+`projects/<project>/locations/<location>/keyRings/<ring>/cryptoKeys/<key>/cryptoKeyVersions/<n>`.
+The tool refuses a key version that is not enabled or not Ed25519. It sends the
+whole signing input as data (`gcloud kms asymmetric-sign` without
+`--digest-algorithm`; pure Ed25519 hashes it inside), and verifies every
+signature with OpenSSL against the key version's public key before it uses it.
+The summary it prints names the key ID, the key version and its protection
+level, and says when the key is not pinned.
+
+`key --kms-key-version <name>` prints the key version's entry for
+`scripts/provider-release-build-list-keys.json`. Until that entry is pinned,
+`publish` refuses every list the key signs. A dry run checks one against the
+key named by hand, and uploads nothing:
+
+```bash
+python3 scripts/provider-release-build-list.py key --kms-key-version "$KEY_VERSION" > kms-key.json
+python3 scripts/provider-release-build-list.py sign republish --prepared prepared \
+  --document-sha256 "$DOCUMENT_SHA256" --dry-run --signer kms --kms-key-version "$KEY_VERSION" --output signed
+python3 scripts/provider-release-build-list.py publish republish --prepared prepared \
+  --document-sha256 "$DOCUMENT_SHA256" --dry-run --keys kms-key.json --list-dir signed
+```
+
+The workflows still sign with the test key only and hold no cloud credential.
 
 Check a list by hand (OpenSSL 3 is required; set `OPENSSL` on macOS, whose
 `/usr/bin/openssl` is LibreSSL):

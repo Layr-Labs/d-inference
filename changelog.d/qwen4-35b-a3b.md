@@ -1,0 +1,7 @@
+### Qwen4-35B-A3B on the native Qwen4 stack
+
+- `qwen4-35b-a3b` (served artifact `EigenLabs/Qwen4-35B-A3B-MLX-4bit-mtp`, alias `mlx-community/Qwen4-35B-A3B-oQ4e-mtp`) serves on one Mac like Flash-Next: paged KV, complete SSD prefix checkpoints, embedded MTP with exact acceptance, continuous batching, tools with native call framing, images and video. Its native 1,048,576-token context is advertised with no cap; omitted sampling knobs take its `generation_config.json` (temperature 1.0, top-p 0.95, top-k 20).
+- Efforts map to its template's `low`, `high` and `xhigh` while thinking (`medium` renders `high`, `max` renders `xhigh`) and to `off` with thinking off, for `qwen4_moe` and `qwen4_moe_text`; `reasoning_effort_vectors.json` carries the cases.
+- Media is served only for the qualified IDs with the published geometry (text 2,048 x 40 layers, `qwen4_moe_vision` tower 27 x 1,152, out 2,048).
+- The model is served from Qwen's compat `tokenizer.json` and `chat_template.jinja`; a snapshot without them is skipped at discovery and refused at load with a clear error. Its `Qwen4Tokenizer` class name loads as byte-level BPE.
+- The n-gram table stays in memory by default (35.2 GB of weights quoted); `[backend] qwen4_ngram_residency_by_model = { "qwen4-35b-a3b" = "ssd" }` or `DARKBLOOM_QWEN4_PLE_SSD_OFFLOAD=1` reads its rows from SSD (22.4 GB of weights quoted plus the loading allowance). The LaunchAgent now forwards `DARKBLOOM_QWEN4_PLE_SSD_OFFLOAD`; a value `provider.toml` projected is never written into the service plist.

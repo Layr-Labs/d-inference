@@ -1,6 +1,6 @@
 # Configuration reference
 
-> Last updated: 2026-12-03
+> Last updated: 2026-12-04
 
 Provider CLI and native-runtime environment variables, compiled defaults and reading symbols. Secrets are named, never valued. Unless specified otherwise, values are read at process start.
 
@@ -817,6 +817,19 @@ the desired process controls for actual rollback. See the
 for eligibility, fallback and still-required qualification. Port-specific eligibility and licenses are in the
 [SDK port map](https://github.com/Layr-Labs/mlx-swift-lm/blob/3fd4944c3b3ee5cb45c5cbfac8805876332d3a29/docs/mimo-v26/implementation-references.md).
 
+### Native Qwen4 n-gram residency
+
+Where a native Qwen4 model keeps its n-gram (PLE) table. The SDK decides at
+each load from one process switch; the provider projects the per-model
+setting into it before it scans models, so the memory each model is quoted
+(`Qwen4ExpMmapFootprint`, `Qwen4ExpLoadFootprint`) is the memory it loads into
+([Qwen4-35B-A3B quotes](qwen4-35b-a3b-support.md#n-gram-table-residency-and-memory)).
+
+| Control | Values | Default | Read in | Effect |
+|---|---|---|---|---|
+| `DARKBLOOM_QWEN4_PLE_SSD_OFFLOAD` | `1`, `true`, `yes`, `on` = SSD rows; `0`, `false`, `no`, `off` = resident; anything else = unset | unset: `qwen4_moe*` resident, `qwen4_exp*` SSD | `libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4Exp.swift` (`Qwen4ExpPLEResidency.useMmap(forModelType:)`) | A set value applies to every Qwen4 model in the process and wins over `provider.toml`. Forwarded by the LaunchAgent (`LaunchAgent.inferencePassthroughEnvKeys`). |
+| `[backend] qwen4_ngram_residency_by_model` | TOML table: qualified native Qwen4 model ID (`Qwen4ModelIdentity.build(for:)`) to `memory` or `ssd` | `{}` | `provider-swift/Sources/ProviderCore/Config/Qwen4NgramResidency.swift` (`projection`, `apply`); `provider-swift/Sources/darkbloom/Darkbloom.swift` (`loadRuntimeSnapshot`) | Sets the switch to the one value that gives each listed build its residency and every other build its default (`qwen4-35b-a3b = "ssd"` sets `1`). A map no single value honours, an unknown ID or an unknown value is logged and leaves the defaults. A projected value is marked (`DARKBLOOM_QWEN4_NGRAM_RESIDENCY_INJECTED`) and never written into the service plist; the service projects its own `provider.toml`. |
+
 ### Native Flash-Next candidate
 
 These controls belong to the [private candidate contract](qwen4-next-support.md),
@@ -828,7 +841,7 @@ Installed processes still use the source defaults.
 |---|---|---|---|---|
 | `DARKBLOOM_QWEN4_MODEL_PATH` | absolute existing native Qwen4 snapshot directory with config and weight index | unset; normal HF cache resolution | `provider-swift/Sources/ProviderCoreFoundation/Qwen4LocalModelPath.swift` (`directory`); `provider-swift/Sources/ProviderCoreFoundation/ModelScanner.swift` (`resolveLocalPath`); `provider-swift/Sources/ProviderCore/Models/ModelScanner+Discovery.swift` (`scanAllModels`) | Selects an isolated directory only for exact `DarkBloom/Qwen3.8-Flash-Next-Q4-mtp`. Scanner and load resolution agree. An invalid explicit override hides/refuses this model instead of using its old cached snapshot; other IDs are unchanged. Normal artifact hashing, admission and runtime checks remain active. No HOME or cache mutation. |
 | `DARKBLOOM_QWEN4_LISTING_CONTEXT` | positive integer, lower-only | positive native context; `262_144` fallback for the qualified IDs without metadata | `provider-swift/Sources/ProviderCore/Inference/Qwen4SupportPolicy.swift` (`configuredContextTokens`, `contextLimit`) | Bounds prompt plus resolved output reservation. Unset, empty, invalid, zero and negative values retain native capacity; a positive override can only lower it. Unknown native artifacts without metadata have no invented fallback. Coordinator SLA policy and physical-memory admission remain independent. |
-| `DARKBLOOM_QWEN4_PLE_SSD_OFFLOAD` | negative spellings disable the SDK mmap path | on | `libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4Exp.swift` (`Qwen4ExpPLEResidency.mmapFlag`, `useMmap`) | Immutable learned PLE weights remain SSD-backed independently of request prefix caching. Keep this enabled for candidate qualification; disabling request caching does not disable PLE. |
+| `DARKBLOOM_QWEN4_PLE_SSD_OFFLOAD` | see [n-gram residency](#native-qwen4-n-gram-residency) | per type: on for `qwen4_exp*` | `libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4Exp.swift` (`Qwen4ExpPLEResidency.mmapFlag`, `useMmap(forModelType:)`) | Immutable learned PLE weights remain SSD-backed independently of request prefix caching. Keep this enabled for Flash-Next candidate qualification; disabling request caching does not disable PLE. Forwarded by the LaunchAgent. |
 | `DARKBLOOM_QWEN4_QSA_PARALLEL_FULL_KV` | unset or exact `1` enables; explicit `0` disables | on | `libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpParallelQSA.swift` (`fullKVEnabled`) | Existing parallel QK/ordered-PV path for eligible native full-KV widths 1–6. Larger prefill retains existing dispatch. Other explicit spellings stay disabled. Separate compact-KV experiments remain opt-in. |
 | `DARKBLOOM_QWEN4_QSA_PARALLEL_VALUE_PARTITIONS` | `1`, `2`, `4`, `8`, `16`, `32` | `32` for full KV; caller fallback for compact KV | `libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpParallelQSA.swift` (`valuePartitions`) | A valid explicit caller argument wins over the environment. Invalid explicit values retain the caller fallback. This changes scheduling, not arithmetic order, precision or MTP depth. |
 | `DARKBLOOM_QWEN4_LAYER_ASYNC` | unset or exact `1` enables; explicit `0` disables | on | `libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpLayerSubmission.swift` (`enabled`, `plan`) | Early singleton text layer submission on valid native paged caches at widths 1–6. Media/explicit positions, wider/batched shapes and faulted or unknown caches retain the existing scheduling. Other explicit spellings stay disabled. |

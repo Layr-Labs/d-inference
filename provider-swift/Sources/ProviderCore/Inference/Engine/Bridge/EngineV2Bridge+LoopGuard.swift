@@ -13,6 +13,23 @@ extension EngineV2Bridge {
         subsystem: BuildEnvironment.current.logSubsystem, category: "engine_v2_loop_guard")
     #endif
 
+    /// The public unified-log line for one stop: the model, its type, the
+    /// period and span (or an Inkling 2 thought budget). A debug build also
+    /// names the request and its tokens so far; a release build names neither,
+    /// as the Mac's owner can read the line.
+    static func loopGuardLine(id: String, model: String, modelType: String?,
+                              detection: GenerationLoopDetector.Detection, endsThought: Bool, release: Bool) -> String {
+        let row = release ? "a row" : id
+        let progress = release ? "" : " at \(detection.generatedTokens)"
+        let model = "\(model) (\(modelType ?? "?"))"
+        if let budget = detection.thoughtBudget {
+            return "thought budget stopped \(row): \(model) budget \(budget)\(progress); "
+                + "it asks to end the thought and continue the answer"
+        }
+        return "loop guard stopped \(row): \(model) period \(detection.period) span \(detection.span)\(progress)"
+            + (endsThought ? "; it asks to end the thought and continue the answer" : "")
+    }
+
     /// Stop the row in the engine, as a cancel does, but not as the caller's
     /// cancel: the pump turns the engine's cancelled terminal into a `length`
     /// finish with the tokens produced, so no `tokens_after_cancel` is taken.
@@ -26,15 +43,9 @@ extension EngineV2Bridge {
             ownedEngine?.cancel(cbv2Id)
         }
         #if canImport(os)
-        if let budget = detection.thoughtBudget {
-            // An Inkling 2 thought budget, not a loop: the budget and the tokens so far.
-            Self.loopGuardLogger.notice(
-                "thought budget stopped \(id, privacy: .public): \(self.modelId, privacy: .public) (\(modelType ?? "?", privacy: .public)) budget \(budget) at \(detection.generatedTokens); it asks to end the thought and continue the answer")
-        } else {
-            // One line per stop: the model, its type, the period, the span and the tokens so far.
-            Self.loopGuardLogger.notice(
-                "loop guard stopped \(id, privacy: .public): \(self.modelId, privacy: .public) (\(modelType ?? "?", privacy: .public)) period \(detection.period) span \(detection.span) at \(detection.generatedTokens)\(endsThought ? "; it asks to end the thought and continue the answer" : "", privacy: .public)")
-        }
+        let line = Self.loopGuardLine(id: id, model: modelId, modelType: modelType, detection: detection,
+                                      endsThought: endsThought, release: ServiceLaunchCheck.enforcedInThisBuild)
+        Self.loopGuardLogger.notice("\(line, privacy: .public)")
         #endif
         let message: String
         if detection.thoughtBudget != nil {

@@ -302,6 +302,7 @@ final class CoordinatorStub: URLProtocol, @unchecked Sendable {
         }
         if register {
             _ = URLProtocol.registerClass(CoordinatorStub.self)
+            CoordinatorURLSession.answerSharedForTesting(with: [CoordinatorStub.self])
         }
     }
 

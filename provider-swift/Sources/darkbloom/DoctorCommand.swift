@@ -437,21 +437,23 @@ func buildCoordinatorDoctorChecks(
 
     if let profile = retiredMDMProfileCheck(checkMDMEnrollment()) { checks.append(profile) }
 
+    let healthError: Error?
     do {
         _ = try await doctorFetch(urlString: "\(base)/health", timeout: 5)
-        checks.append(.init(
-            name: "coordinator health",
-            status: .pass,
-            detail: base
-        ))
+        healthError = nil
     } catch {
-        checks.append(.init(
-            name: "coordinator health",
-            status: .fail,
-            detail: "\(base): \(error.localizedDescription)"
-        ))
-        return checks
+        healthError = error
     }
+    checks.append(.init(
+        name: "coordinator health",
+        status: healthError == nil ? .pass : .fail,
+        detail: healthError.map { "\(base): \($0.localizedDescription)" } ?? base
+    ))
+    // The health fetch is this run's own handshake with the coordinator.
+    if let certificate = coordinatorCertificateCheck(base: base, outcome: CoordinatorServerPin.outcomes.latest) {
+        checks.append(certificate)
+    }
+    if healthError != nil { return checks }
 
     if let authorization {
         checks.append(.init(name: "serving authorization",
@@ -517,6 +519,35 @@ func buildCoordinatorDoctorChecks(
     return checks
 }
 
+/// The doctor row for this run's own TLS handshake with the coordinator
+/// (`CoordinatorServerPin`): nil for a plain-HTTP local coordinator, or when
+/// no handshake with `base`'s host was checked.
+func coordinatorCertificateCheck(base: String, outcome: CoordinatorServerPin.Outcome?,
+                                 enforced: Bool = CoordinatorServerPin.enforcedInThisBuild,
+                                 environment: BuildEnvironment = .current) -> DoctorCheck? {
+    guard let url = URL(string: base), url.scheme?.lowercased() == "https" else { return nil }
+    let host = CoordinatorServerPin.normalizedHost(url)
+    let pinned = CoordinatorServerPin.pin(for: environment).host
+    let name = "coordinator certificate"
+    // A debug build pointed at another coordinator is a developer setup, not
+    // a fault: information there, a failure only where the pin is enforced.
+    guard host == pinned else {
+        return .init(name: name, status: enforced ? .fail : .info,
+                     detail: "\(host) is not this build's coordinator (\(pinned)); "
+                         + (enforced ? "the provider refuses to serve through it" : "a release build refuses to serve through it"))
+    }
+    guard let outcome, outcome.host == host else { return nil }
+    guard let reason = outcome.reason else {
+        return .init(name: name, status: .pass,
+                     detail: "chains to a pinned certificate authority" + (enforced ? "" : " (checked, not enforced in this build)"))
+    }
+    guard !outcome.accepted else {
+        return .init(name: name, status: .warn, detail: "differs from this build's pin (\(reason)); a release build refuses it")
+    }
+    let advice = ServingReadiness.certificateRefusalAdvice(reason, environment: environment)
+    return .init(name: name, status: .fail, detail: "refused (\(reason)): \(advice.fix ?? "")")
+}
+
 private func doctorFetch(urlString: String, timeout: TimeInterval) async throws -> Data {
     guard let url = URL(string: urlString) else {
         throw URLError(.badURL)
@@ -524,7 +555,7 @@ private func doctorFetch(urlString: String, timeout: TimeInterval) async throws 
     var request = URLRequest(url: url)
     request.timeoutInterval = timeout
     request.setValue("application/json", forHTTPHeaderField: "Accept")
-    let (data, response) = try await URLSession.shared.data(for: request)
+    let (data, response) = try await CoordinatorURLSession.shared.data(for: request)
     if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
         throw URLError(.badServerResponse)
     }

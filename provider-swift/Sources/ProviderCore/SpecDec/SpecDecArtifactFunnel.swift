@@ -23,7 +23,7 @@ actor SpecDecCatalogLookup: SpecDecCatalogLooking {
     private let client: ModelCatalogClient
     private var cached: [String: CatalogModel]?
 
-    init(coordinatorURL: String, urlSession: URLSession = .shared) {
+    init(coordinatorURL: String, urlSession: URLSession = CoordinatorURLSession.shared) {
         self.client = ModelCatalogClient(coordinatorURL: coordinatorURL, urlSession: urlSession)
     }
 

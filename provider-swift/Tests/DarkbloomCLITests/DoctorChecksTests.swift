@@ -327,4 +327,30 @@ struct DoctorChecksTests {
         #expect(check(llama, "competing inference")?.status == .warn)
         #expect(check(llama, "competing inference")?.detail.contains("llama-server") == true)
     }
+
+    /// The doctor row for this run's own coordinator handshake.
+    @Test func coordinatorCertificateRow() throws {
+        let base = "https://api.darkbloom.dev"
+        func outcome(accepted: Bool, reason: String?) -> CoordinatorServerPin.Outcome {
+            .init(host: "api.darkbloom.dev", accepted: accepted, reason: reason, enforced: true, at: 0)
+        }
+        let matching = try #require(coordinatorCertificateCheck(
+            base: base, outcome: outcome(accepted: true, reason: nil), enforced: true, environment: .prod))
+        #expect(matching.status == .pass && matching.detail == "chains to a pinned certificate authority")
+        let refused = try #require(coordinatorCertificateCheck(
+            base: base, outcome: outcome(accepted: false, reason: "unpinned_authority"), enforced: true, environment: .prod))
+        #expect(refused.status == .fail && refused.detail.hasPrefix("refused (unpinned_authority): "))
+        let advisory = try #require(coordinatorCertificateCheck(
+            base: base, outcome: outcome(accepted: true, reason: "unpinned_authority"), enforced: false, environment: .prod))
+        #expect(advisory.status == .warn && advisory.detail.contains("a release build refuses it"))
+        let otherHost = try #require(coordinatorCertificateCheck(
+            base: "https://relay.example", outcome: nil, enforced: true, environment: .prod))
+        #expect(otherHost.status == .fail && otherHost.detail.hasPrefix("relay.example is not this build's coordinator"))
+        let otherHostAdvisory = try #require(coordinatorCertificateCheck(
+            base: "https://relay.example", outcome: nil, enforced: false, environment: .prod))
+        #expect(otherHostAdvisory.status == .info && otherHostAdvisory.detail.hasSuffix("a release build refuses to serve through it"))
+        // No TLS, or no handshake with this host in this run: no row.
+        #expect(coordinatorCertificateCheck(base: "http://127.0.0.1:8080", outcome: nil, environment: .prod) == nil)
+        #expect(coordinatorCertificateCheck(base: base, outcome: nil, environment: .prod) == nil)
+    }
 }

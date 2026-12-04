@@ -10202,8 +10202,12 @@ The product's download keeps only a re-encoded receipt
 (`.darkbloom-manifest.json`, `ModelDownloader.writeRevisionReceipt`). When a
 model is cloned into the cluster store, `ClusterProductModelStore.catalogManifest`
 in `provider-swift/Sources/ProviderCore/Inference/Distributed/Onboarding/ClusterModelProvisioningStore.swift`
-fetches the CDN's file first and writes the first encoding this Mac's worker
-describes as `manifest.json`. A copy over the cable sends those same bytes, and
+fetches the CDN's file first, then the coordinator's answer through
+`CoordinatorURLSession` (the coordinator certificate pin,
+[encryption → Coordinator connection](security/encryption.md#coordinator-connection)),
+and writes the first encoding this Mac's worker describes as `manifest.json`.
+The cluster approval read (`ClusterApprovalFetch`) checks the same pin through
+its session delegate (`ClusterNoRedirect`). A copy over the cable sends those same bytes, and
 the receiving Mac's worker checks them before the folder is renamed into place.
 
 A folder whose manifest this Mac's worker refuses, for example a folder that

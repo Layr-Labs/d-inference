@@ -606,6 +606,9 @@ public enum LaunchAgent: Sendable {
     /// `DARKBLOOM_TOOL_ARGUMENT_FORMATS`: off by default; an on word makes the
     /// tool-call check assert a string argument's `format` (date-time, date,
     /// time, email, uuid, ipv4, uri) as OpenRouter's validator does.
+    /// `DARKBLOOM_TOOL_SCHEMA_TYPELESS_NULL`: off unless exactly `1`; then a
+    /// typeless `enum` / `const` holding null compiles for a forced tool
+    /// choice as the type its values share (`TypelessNullToolSchemas`).
     /// `DARKBLOOM_GEMMA_TOOL_REASONING_HOLD`: off by default; an on word makes a
     /// Gemma 4 `auto` request with tools hold its thought until the first byte
     /// past it (`InklingToolReasoningHold.Mode.gemmaThoughtText`).
@@ -837,6 +840,7 @@ public enum LaunchAgent: Sendable {
         GemmaAutoCallCheck.frameAtLimitKey,
         ToolArgumentNulls.environmentKey,
         ToolConstraintValidation.formatsEnvironmentKey,
+        TypelessNullToolSchemas.environmentKey,
         GrammarOnlyToolParsing.environmentKey,
         GPTOSSForcedToolCalls.environmentKey,
         GPTOSSAutoToolGrammar.environmentKey,

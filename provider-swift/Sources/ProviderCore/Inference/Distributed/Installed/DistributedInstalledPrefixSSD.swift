@@ -8,20 +8,21 @@ import Foundation
 /// `<cache base>/<namespace>/cluster-prefix-v1` (`darkbloom` in production; beside the product's own
 /// `kv3` tier, which it never touches) and are encrypted and named with this
 /// owner's key: a random key of this owner process, held only in its memory and
-/// never written. An owner serves one session (`cluster worker-owner
-/// --stdio`), so the records last that session: a pair may serve other
-/// people's prompts, and a persistent key's storage and unwrapping depend on
-/// system services outside this process, so no owner opens or derives from the
-/// product's Secure Enclave-rooted key (as single-Mac network serving,
-/// `SSDCacheKeyScope`). The next rank that loads the plan deletes what it
-/// cannot read, and the TTL removes the rest. Each Mac's rank seals only its
-/// own Mac's records, so the two owners' keys need not agree and no key crosses
-/// the link. No key is ever kept in a file: a key file an earlier build wrote
+/// never written. No owner opens or derives from the product's Secure
+/// Enclave-rooted key (as single-Mac network serving, `SSDCacheKeyScope`): a
+/// pair may serve other people's prompts, and a persistent key's storage and
+/// unwrapping depend on system services outside this process. An owner serves
+/// one session (`cluster worker-owner --stdio`), so the records last that
+/// session; the next rank that loads the plan deletes what it cannot read, and
+/// the TTL removes the rest. Each Mac's rank seals only its own Mac's records,
+/// so the two owners' keys need not agree and no key crosses the link. No key
+/// is ever kept in a file: a key file an earlier build wrote
 /// (`cluster-device/prefix-ssd-v1.key`) is deleted, never read.
 ///
 /// The rank receives the key bytes only as a line of its input, bound to its
 /// epoch and rank (`ClusterWorkerPrefixSSDKey`, sent with the data-plane
-/// credential), never in its environment or on its command line: an environment is readable by every process of the same user for the
+/// credential), never in its environment or on its command line: an
+/// environment is readable by every process of the same user for the
 /// process's whole life. A worker built before this delivery is refused
 /// (`DistributedInstalledWorkerFeatures.acceptsPrefixSSDKeyInput`), and a
 /// current worker refuses a key in its environment.

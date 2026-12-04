@@ -46,7 +46,7 @@ struct Qwen4MoEVideoBudgetTests {
         let off = [MediaIngest.qwen4MoEVideoBudgetEnvironmentKey: "0"]
         for id in Self.ids {
             #expect(MediaIngest.videoBudget(forModel: id, environment: off) == nil)
-            #expect(MediaIngest.videoProcessing(for: Self.request(model: id, videos: 1), environment: off) == nil)
+            #expect(try MediaIngest.videoProcessing(for: Self.request(model: id, videos: 1), environment: off) == nil)
         }
         let tuned = [MediaIngest.qwenVideoFramesEnvironmentKey: "16", MediaIngest.qwenVideoTokensEnvironmentKey: "2048"]
         #expect(MediaIngest.videoBudget(forModel: Qwen4ModelIdentity.qwen4MoEArtifactModelID, environment: tuned)

@@ -1136,6 +1136,19 @@ cluster worker exit 1 too
 (`provider-swift/Sources/darkbloom/StartupHardeningGate.swift`,
 `libs/darkbloom-process-hardening/`).
 
+`mach ipc guard crashes` counts the last 7 days' crash reports of this
+install's executables that ended with `EXC_GUARD`, the kernel's response to a
+misuse of Mach ports or messages (fatal under Apple's platform restrictions,
+whether in our code, MLX, Metal or another dependency). It names each
+executable and its count, warns, and gives the remedy; `status` prints the same
+counts only when there are any. It opens only files named as those executables'
+reports, reads at most 64 KiB of each and decodes only the header line and the
+type and codes of the body's top-level `exception`, never threads, registers,
+memory or the exception message; no count leaves the Mac
+(`provider-swift/Sources/ProviderCore/Diagnostics/GuardCrashReports.swift`,
+`provider-swift/Sources/darkbloom/Diagnostics/GuardCrashDiagnostics.swift`).
+`verify` leaves it out, so an old crash can't fail it.
+
 ### `darkbloom verify`
 
 | Flag | Type | Default | Effect |

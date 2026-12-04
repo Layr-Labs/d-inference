@@ -110,6 +110,9 @@ struct Doctor: AsyncParsableCommand {
             glmInUse: GLMWiredLimitAdvice.glmInUse(snapshot: snapshot, daemonState: daemonState),
             limits: .live())
         if let glmWiredLimit { checks.append(glmWiredLimit.check) }
+        // Here too: a past crash report must not fail `verify`.
+        let guardCrashes = GuardCrashDiagnostics.live()
+        checks.append(GuardCrashDiagnostics.doctorCheck(guardCrashes.scan, executables: guardCrashes.executables))
 
         // The high-signal diagnosis first (sectioned, with fixes).
         let color = DoctorTerminalStyle.enabled()

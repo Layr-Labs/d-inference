@@ -42,9 +42,13 @@ import Testing
         for off in ["0", "false", " OFF ", "no"] {
             #expect(!RequestValidation.enabled(in: [RequestValidation.environmentKey: off]))
         }
-        try RequestValidation.$override.withValue(false) {
-            #expect(RequestValidation.refusal(for: try Self.request("", messages: "[]")) == nil)
-            #expect(RequestValidation.refusal(for: try Self.request(#","temperature":7"#)) == nil)
+        // Built outside the closure: a `try` inside `#expect` there is not
+        // seen when the closure's throwing is inferred.
+        let empty = try Self.request("", messages: "[]")
+        let hot = try Self.request(#","temperature":7"#)
+        RequestValidation.$override.withValue(false) {
+            #expect(RequestValidation.refusal(for: empty) == nil)
+            #expect(RequestValidation.refusal(for: hot) == nil)
         }
         #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(RequestValidation.environmentKey))
     }

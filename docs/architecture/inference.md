@@ -5944,9 +5944,20 @@ automaton (`QwenStrictToolConstraint`, lenient schemas):
   and each value one the parser reads as an argument of the declaration
   widened to what the grammar can spell: `pattern`, `format`, lengths, numeric
   bounds and the other value assertions are dropped (left to the model and to
-  validation), and a parameter that still does not compile is free text up to
-  `</parameter>`. No value may contain `</parameter>`, a call or turn marker,
-  or a think tag. Validation after the call is unchanged.
+  validation). A parameter the compiled subset cannot hold even then is widened
+  node by node where the parser reads it as JSON (`FlintJSONGrammar.Shape`,
+  `QwenStrictToolSchema.widened`): only the node the grammar cannot spell
+  admits more. `oneOf`/`anyOf` become a union with one branch per first byte;
+  object branches merge into one object whose keys must stay within one
+  branch's keys and close with that branch's required keys. `allOf` objects
+  merge, keys may be any name a JSON string spells unescaped (non-ASCII,
+  dotted, spaced), arrays of arrays recurse with their item bounds, `[T, null]`
+  is `T` or `null`, and a node nothing describes is any JSON value. Objects
+  generate only their declared keys, as everywhere in this grammar. Only a
+  parameter the parser keeps as text (a union with a string, a type-less
+  schema) stays free text up to `</parameter>`. No value may contain
+  `</parameter>`, a call or turn marker, or a think tag. Validation after the
+  call is unchanged.
 - Reasoning and text outside calls, with or without a partial marker in them,
   are sampled with no mask at all (`CBv2TokenConstraint.leavesUnmasked`):
   before a frame opens the output is bit-identical to the grammar off, so

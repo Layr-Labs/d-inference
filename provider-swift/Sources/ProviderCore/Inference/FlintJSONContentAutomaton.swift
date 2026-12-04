@@ -8,6 +8,7 @@
 // JSONAnswerConstraint with their own forbidden markup.
 
 import Foundation
+import MLXLMCommon
 
 /// Up to `ToolConstraintSchemaCompiler.maxProperties` declared properties.
 struct FlintJSONPropertySet: Hashable, Sendable {
@@ -24,6 +25,12 @@ struct FlintJSONPropertySet: Hashable, Sendable {
     }
 
     func isSuperset(of other: Self) -> Bool { low & other.low == other.low && high & other.high == other.high }
+
+    func inserting(_ index: Int) -> Self {
+        var copy = self
+        copy.insert(index)
+        return copy
+    }
 }
 
 /// Immutable per-request grammar compiled from the shared fail-closed schema
@@ -32,7 +39,9 @@ struct FlintJSONPropertySet: Hashable, Sendable {
 /// strict structured-output engines); objects without declared properties and
 /// `json_object` admit arbitrary JSON members.
 struct FlintJSONGrammar: Sendable {
-    enum Kind: Sendable { case any, object, array, string, integer, number, literal }
+    /// `.union`: one branch per first byte (`Shape`), chosen by the value's
+    /// first byte; only node-by-node widening builds one.
+    enum Kind: Sendable { case any, object, array, string, integer, number, literal, union }
 
     struct Property: Sendable {
         let name: [UInt8]
@@ -49,6 +58,18 @@ struct FlintJSONGrammar: Sendable {
         var items: Int32 = 0
         var minItems = 0
         var maxItems: Int?
+        /// `.union`: the branches, at most one per first byte.
+        var branches: [Int32] = []
+        /// `.object` merged from union branches: the key sets the branches
+        /// allow and require. A key is admitted only while some branch allows
+        /// every key seen with it; the object closes only where one branch's
+        /// required keys are all present. Empty: `required` alone.
+        var alternatives: [Alternative] = []
+    }
+
+    struct Alternative: Sendable {
+        var allowed = FlintJSONPropertySet()
+        var required = FlintJSONPropertySet()
     }
 
     static let anyValue: Int32 = 0
@@ -159,6 +180,416 @@ struct FlintJSONGrammar: Sendable {
     private static func contains(_ haystack: [UInt8], _ needle: [UInt8]) -> Bool {
         guard needle.count <= haystack.count else { return false }
         return (0...(haystack.count - needle.count)).contains { haystack[$0..<($0 + needle.count)].elementsEqual(needle) }
+    }
+}
+
+// MARK: - Node-by-node widening
+
+extension FlintJSONGrammar {
+    /// A JSON schema read node by node into what this grammar spells, as a
+    /// superset: every instance the schema admits (with objects closed to
+    /// their declared keys, as everywhere in this grammar) is admitted. What a
+    /// node cannot spell widens that node only: value assertions (`pattern`,
+    /// `format`, lengths, bounds, `multipleOf`) are dropped and the type kept;
+    /// `anyOf`/`oneOf` is the union of its branches, merged to one branch per
+    /// first byte (objects into one object holding every branch's keys whose
+    /// keys stay within one branch's and close with that branch's required
+    /// keys, `Node.alternatives`; arrays into one array of the union of their
+    /// items); `allOf` merges its object branches; a declared key is
+    /// any name a JSON string spells without an escape (non-ASCII, dots and
+    /// spaces included); `const`/`enum` strings are their spellings, numbers
+    /// any number; a node nothing else describes, or one past the depth or
+    /// work bound, is any JSON value. An object with a key it cannot spell, or
+    /// one requiring a key it does not declare, admits any members.
+    indirect enum Shape {
+        struct Member {
+            let name: String
+            let shape: Shape
+        }
+
+        /// One union branch's keys: those it allows and those it requires.
+        struct Alternative {
+            let keys: Set<String>
+            let required: Set<String>
+        }
+
+        case any
+        /// Any members.
+        case openObject
+        /// Exactly the declared keys, each at most once, the required ones
+        /// present; with `alternatives`, the keys of one of them.
+        case object(members: [Member], required: Set<String>, alternatives: [Alternative])
+        case array(items: Shape, minItems: Int, maxItems: Int?)
+        case string
+        case strings([String])
+        case integer
+        case number
+        case booleans([Bool])
+        case null
+        /// At most one member per first byte (`FlintJSONGrammar.union`).
+        case union([Shape])
+
+        var isAny: Bool { if case .any = self { true } else { false } }
+        var isNull: Bool { if case .null = self { true } else { false } }
+    }
+
+    /// Reads schemas into `Shape`s; local `$ref`s resolve through
+    /// `definitions` (`#/$defs/NAME`, `#/definitions/NAME`).
+    struct Widening {
+        static let maximumDepth = 32
+        static let maximumReferences = 8
+        static let maximumWork = 16_384
+
+        let definitions: [String: MLXLMCommon.JSONValue]
+        private(set) var work = 0
+
+        init(definitions: [String: MLXLMCommon.JSONValue]) { self.definitions = definitions }
+
+        /// The definitions a root schema declares, by local reference.
+        static func definitions(of root: [String: MLXLMCommon.JSONValue]) -> [String: MLXLMCommon.JSONValue] {
+            var definitions: [String: MLXLMCommon.JSONValue] = [:]
+            for container in ["$defs", "definitions"] {
+                guard case .object(let entries)? = root[container] else { continue }
+                for (name, definition) in entries { definitions["#/\(container)/\(name)"] = definition }
+            }
+            return definitions
+        }
+
+        mutating func shape(_ schema: MLXLMCommon.JSONValue, depth: Int = 0, references: Int = 0) -> Shape {
+            work += 1
+            guard depth <= Self.maximumDepth, work <= Self.maximumWork,
+                  case .object(let node) = schema else { return .any }
+            if let reference = node["$ref"] {
+                guard case .string(let target) = reference, references < Self.maximumReferences,
+                      let definition = definitions[target] else { return .any }
+                return shape(definition, depth: depth + 1, references: references + 1)
+            }
+            var base: Shape?
+            if let constant = node["const"] {
+                base = Self.constant(constant)
+            } else if case .array(let values)? = node["enum"], !values.isEmpty {
+                base = FlintJSONGrammar.union(values.map(Self.constant))
+            } else if let type = node["type"] {
+                let names: [String]
+                switch type {
+                case .string(let name): names = [name]
+                case .array(let entries): names = entries.compactMap { if case .string(let name) = $0 { name } else { nil } }
+                default: names = []
+                }
+                base = names.isEmpty ? nil : FlintJSONGrammar.union(names.map { typed($0, node, depth: depth, references: references) })
+            } else if node["properties"] != nil {
+                base = typed("object", node, depth: depth, references: references)
+            } else if node["items"] != nil || node["prefixItems"] != nil {
+                base = typed("array", node, depth: depth, references: references)
+            }
+            if let shape = base, node["nullable"] == .bool(true) { base = FlintJSONGrammar.union([shape, .null]) }
+            var composed: Shape?
+            for keyword in ["anyOf", "oneOf"] where composed == nil {
+                guard case .array(let branches)? = node[keyword], !branches.isEmpty else { continue }
+                composed = FlintJSONGrammar.union(branches.map { shape($0, depth: depth + 1, references: references) })
+            }
+            if composed == nil, case .array(let branches)? = node["allOf"], !branches.isEmpty {
+                composed = Self.intersection(branches.map { shape($0, depth: depth + 1, references: references) })
+            }
+            switch (base, composed) {
+            case (nil, nil): return .any
+            case (let shape?, nil), (nil, let shape?): return shape
+            case (let base?, let composed?): return Self.combined(base, composed)
+            }
+        }
+
+        private mutating func typed(_ type: String, _ node: [String: MLXLMCommon.JSONValue], depth: Int,
+                                    references: Int) -> Shape {
+            switch type {
+            case "string": return .string
+            // `2.0` is an integer too; a parameter the parser reads as an
+            // integer is held to integral text by its root (`QwenStrictToolSchema.widened`).
+            case "integer", "number": return .number
+            case "boolean": return .booleans([false, true])
+            case "null": return .null
+            case "object":
+                guard case .object(let properties)? = node["properties"], !properties.isEmpty,
+                      properties.count <= FlintJSONPropertySet.capacity else { return .openObject }
+                var members: [Shape.Member] = []
+                for (name, schema) in properties.sorted(by: { $0.key < $1.key }) where schema != .bool(false) {
+                    guard Self.spellable(name) else { return .openObject }
+                    members.append(.init(name: name, shape: shape(schema, depth: depth + 1, references: references)))
+                }
+                var required = Set<String>()
+                if case .array(let names)? = node["required"] {
+                    for case .string(let name) in names { required.insert(name) }
+                }
+                guard required.isSubset(of: Set(members.map(\.name))) else { return .openObject }
+                return .object(members: members, required: required, alternatives: [])
+            case "array":
+                var items: [Shape] = []
+                switch node["items"] {
+                case .array(let tuple)?:
+                    items += tuple.map { shape($0, depth: depth + 1, references: references) }
+                    if let extra = node["additionalItems"], extra != .bool(false) {
+                        items.append(shape(extra, depth: depth + 1, references: references))
+                    } else if node["additionalItems"] == nil {
+                        items.append(.any)
+                    }
+                case .some(.bool(false)): break
+                case let schema?:
+                    items.append(shape(schema, depth: depth + 1, references: references))
+                case nil:
+                    if node["prefixItems"] == nil { items.append(.any) }
+                }
+                if case .array(let prefix)? = node["prefixItems"] {
+                    items += prefix.map { shape($0, depth: depth + 1, references: references) }
+                    if node["items"] == nil { items.append(.any) }
+                }
+                let bound = ToolConstraintSchemaCompiler.maxArrayItems
+                var minItems = Self.integer(node["minItems"]).map { $0 <= bound ? max(0, $0) : 0 } ?? 0
+                let maxItems = Self.integer(node["maxItems"]).flatMap { $0 <= bound && $0 >= 0 ? $0 : nil }
+                if let maxItems, minItems > maxItems { minItems = 0 }
+                // An array that admits no item is empty.
+                let itemShape = items.isEmpty ? Shape.any : FlintJSONGrammar.union(items)
+                return .array(items: itemShape, minItems: minItems, maxItems: items.isEmpty ? 0 : maxItems)
+            default:
+                return .any
+            }
+        }
+
+        /// A key spelled without an escape, so no escape can alias it.
+        static func spellable(_ name: String) -> Bool {
+            let bytes = Array(name.utf8)
+            return !bytes.isEmpty && bytes.count <= 256 && !bytes.contains { $0 == 34 || $0 == 92 || $0 < 0x20 }
+        }
+
+        static func constant(_ value: MLXLMCommon.JSONValue) -> Shape {
+            switch value {
+            case .string(let text): .strings([text])
+            case .bool(let flag): .booleans([flag])
+            case .null: .null
+            // A JSON number equals another spelling of it (`2` and `2.0`).
+            case .int, .double: .number
+            case .array, .object: .any
+            }
+        }
+
+        private static func integer(_ value: MLXLMCommon.JSONValue?) -> Int? {
+            switch value {
+            case .int(let number)?: number
+            case .double(let number)? where number.rounded() == number && abs(number) < 1e9: Int(number)
+            default: nil
+            }
+        }
+
+        /// `allOf`: its object branches' keys together, every branch's
+        /// required keys; otherwise its first branch that says anything.
+        private static func intersection(_ branches: [Shape]) -> Shape? {
+            let telling = branches.filter {
+                if case .any = $0 { return false }
+                if case .openObject = $0 { return false }
+                return true
+            }
+            guard let first = telling.first else { return nil }
+            var members: [Shape.Member] = []
+            var required = Set<String>()
+            for branch in telling {
+                guard case .object(let branchMembers, let branchRequired, _) = branch else { return first }
+                for member in branchMembers {
+                    if let index = members.firstIndex(where: { $0.name == member.name }) {
+                        members[index] = .init(name: member.name,
+                                               shape: FlintJSONGrammar.union([members[index].shape, member.shape]))
+                    } else {
+                        members.append(member)
+                    }
+                }
+                required.formUnion(branchRequired)
+            }
+            return .object(members: members, required: required, alternatives: [])
+        }
+
+        /// A node with its own description and a composition beside it: an
+        /// object that declares keys takes the composition's keys too
+        /// (required: its own); an open object or no description is the
+        /// composition; any other description is kept.
+        private static func combined(_ base: Shape, _ composed: Shape) -> Shape {
+            switch (base, composed) {
+            case (.any, _), (.openObject, .object):
+                return composed
+            case (.object(let members, let required, _), .object(let more, let moreRequired, let alternatives)):
+                var all = members
+                for member in more {
+                    if let index = all.firstIndex(where: { $0.name == member.name }) {
+                        all[index] = .init(name: member.name, shape: FlintJSONGrammar.union([all[index].shape, member.shape]))
+                    } else {
+                        all.append(member)
+                    }
+                }
+                // Its own keys stay allowed and its required keys required
+                // beside each branch of the composition.
+                let own = Set(members.map(\.name))
+                let branches = alternatives.isEmpty
+                    ? [Shape.Alternative(keys: Set(more.map(\.name)), required: moreRequired)] : alternatives
+                return .object(members: all, required: required, alternatives: branches.map {
+                    .init(keys: $0.keys.union(own), required: $0.required.union(required))
+                })
+            default:
+                return base
+            }
+        }
+    }
+
+    /// `shapes` admitted together, at most one member per first byte:
+    /// objects merge (every key, the keys all require), arrays merge (the
+    /// union of their items, the loosest bounds), strings are free if any is,
+    /// numbers are numbers if any is. Any member that admits anything makes
+    /// the union admit anything.
+    static func union(_ shapes: [Shape]) -> Shape {
+        var flat: [Shape] = []
+        func collect(_ shape: Shape) {
+            if case .union(let members) = shape { members.forEach(collect) } else { flat.append(shape) }
+        }
+        shapes.forEach(collect)
+        guard !flat.isEmpty, !flat.contains(where: \.isAny) else { return .any }
+        var object: Shape?
+        var array: Shape?
+        var string: Shape?
+        var number: Shape?
+        var booleans: [Bool] = []
+        var null = false
+        for shape in flat {
+            switch shape {
+            case .any, .union: break
+            case .openObject:
+                object = .openObject
+            case .object(let members, let required, let alternatives):
+                switch object {
+                case nil:
+                    object = shape
+                case .object(let existing, let existingRequired, let existingAlternatives)?:
+                    var all = existing
+                    for member in members {
+                        if let index = all.firstIndex(where: { $0.name == member.name }) {
+                            all[index] = .init(name: member.name, shape: union([all[index].shape, member.shape]))
+                        } else {
+                            all.append(member)
+                        }
+                    }
+                    // Each branch keeps its own keys and required keys.
+                    func branches(_ members: [Shape.Member], _ required: Set<String>,
+                                  _ alternatives: [Shape.Alternative]) -> [Shape.Alternative] {
+                        alternatives.isEmpty ? [.init(keys: Set(members.map(\.name)), required: required)] : alternatives
+                    }
+                    object = .object(members: all, required: existingRequired.intersection(required),
+                                     alternatives: branches(existing, existingRequired, existingAlternatives)
+                                         + branches(members, required, alternatives))
+                default:
+                    break
+                }
+            case .array(let items, let minItems, let maxItems):
+                if case .array(let existing, let existingMin, let existingMax)? = array {
+                    let bound = existingMax.flatMap { first in maxItems.map { max(first, $0) } }
+                    array = .array(items: union([existing, items]), minItems: min(existingMin, minItems), maxItems: bound)
+                } else {
+                    array = shape
+                }
+            case .string:
+                string = .string
+            case .strings(let values):
+                if case .strings(let existing)? = string {
+                    string = .strings(existing + values.filter { !existing.contains($0) })
+                } else if string == nil {
+                    string = shape
+                }
+            case .integer:
+                if number == nil { number = .integer }
+            case .number:
+                number = .number
+            case .booleans(let values):
+                booleans += values.filter { !booleans.contains($0) }
+            case .null:
+                null = true
+            }
+        }
+        var members = [object, array, string, number].compactMap { $0 }
+        if !booleans.isEmpty { members.append(.booleans(booleans)) }
+        if null { members.append(.null) }
+        return members.count == 1 ? members[0] : .union(members)
+    }
+
+    /// The grammar of a widened schema. A string value spelling the family's
+    /// markup cannot be written, so such an enum value is dropped (a free
+    /// string if none is left).
+    init(shape: Shape, forbidding markup: [[UInt8]], family: String) throws {
+        forbiddenMarkup = markup
+        self.family = family
+        root = try addShape(shape, nullable: false)
+    }
+
+    static let maximumWidenedNodes = 4_096
+
+    private mutating func addShape(_ shape: Shape, nullable: Bool) throws -> Int32 {
+        guard nodes.count < Self.maximumWidenedNodes else {
+            throw ToolConstraintSchemaError.unsupported("a widened schema outgrows the grammar")
+        }
+        let null: Int32? = nullable ? Self.nullLiteral : nil
+        let node: Node
+        switch shape {
+        case .any:
+            return Self.anyValue
+        case .openObject:
+            node = Node(kind: .object, literals: null, openMembers: true)
+        case .object(let members, let required, let alternatives):
+            guard members.count <= FlintJSONPropertySet.capacity else {
+                throw ToolConstraintSchemaError.unsupported("a widened object outgrows the grammar")
+            }
+            var object = Node(kind: .object, literals: null)
+            for (index, member) in members.enumerated() {
+                // A key spelling the family's markup could never be written.
+                guard !forbiddenMarkup.contains(where: { Self.contains(Array(member.name.utf8), $0) }) else {
+                    throw ToolConstraintSchemaError.unsupported("a declared key cannot contain \(family) markup")
+                }
+                object.properties.append(.init(name: Array(member.name.utf8), node: try addShape(member.shape, nullable: false)))
+                if required.contains(member.name) { object.required.insert(index) }
+            }
+            for alternative in alternatives {
+                var branch = Alternative()
+                for (index, member) in members.enumerated() {
+                    if alternative.keys.contains(member.name) { branch.allowed.insert(index) }
+                    if alternative.required.contains(member.name) { branch.required.insert(index) }
+                }
+                object.alternatives.append(branch)
+            }
+            node = object
+        case .array(let items, let minItems, let maxItems):
+            node = Node(kind: .array, literals: null, items: try addShape(items, nullable: false),
+                        minItems: minItems, maxItems: maxItems)
+        case .string:
+            node = Node(kind: .string, literals: null)
+        case .strings(let values):
+            let spellings = values.map(Self.spelling).filter { spelling in
+                !forbiddenMarkup.contains { Self.contains(spelling, $0) }
+            }
+            node = spellings.isEmpty ? Node(kind: .string, literals: null)
+                : widenedLiterals(spellings + (nullable ? [Array("null".utf8)] : []))
+        case .integer:
+            node = Node(kind: .integer, literals: null)
+        case .number:
+            node = Node(kind: .number, literals: null)
+        case .booleans(let values):
+            node = widenedLiterals(values.map { Array(String($0).utf8) } + (nullable ? [Array("null".utf8)] : []))
+        case .null:
+            node = Node(kind: .literal, literals: Self.nullLiteral)
+        case .union(let members):
+            let others = members.filter { !$0.isNull }
+            if others.count == 1, members.count == 2 { return try addShape(others[0], nullable: true) }
+            var union = Node(kind: .union)
+            for member in members { union.branches.append(try addShape(member, nullable: false)) }
+            node = union
+        }
+        nodes.append(node)
+        return Int32(nodes.count - 1)
+    }
+
+    private mutating func widenedLiterals(_ spellings: [[UInt8]]) -> Node {
+        literalSets.append(Array(Set(spellings)).sorted { $0.lexicographicallyPrecedes($1) })
+        return Node(kind: .literal, literals: Int32(literalSets.count - 1))
     }
 }
 
@@ -289,6 +720,17 @@ struct FlintJSONState: Hashable {
 
     private mutating func startValue(_ byte: UInt8, node index: Int32, grammar: FlintJSONGrammar) -> Bool {
         let node = grammar.nodes[Int(index)]
+        if node.kind == .union {
+            // Branches start with distinct bytes, so at most one accepts.
+            for branch in node.branches {
+                var attempt = self
+                if attempt.startValue(byte, node: branch, grammar: grammar) {
+                    self = attempt
+                    return true
+                }
+            }
+            return false
+        }
         if node.kind == .any {
             switch byte {
             case 123: return push(FlintJSONGrammar.anyObject, lexer: .objectOpen)
@@ -326,8 +768,13 @@ struct FlintJSONState: Hashable {
     }
 
     private mutating func closeObject(_ grammar: FlintJSONGrammar) -> Bool {
-        guard let frame = stack.last,
-              frame.seen.isSuperset(of: grammar.nodes[Int(frame.node)].required) else { return false }
+        guard let frame = stack.last else { return false }
+        let node = grammar.nodes[Int(frame.node)]
+        if node.alternatives.isEmpty {
+            guard frame.seen.isSuperset(of: node.required) else { return false }
+        } else {
+            guard node.alternatives.contains(where: { frame.seen.isSuperset(of: $0.required) }) else { return false }
+        }
         stack.removeLast()
         lexer = .afterValue
         return true
@@ -426,9 +873,10 @@ struct FlintJSONState: Hashable {
     private mutating func consumeKey(_ byte: UInt8, prefix: [UInt8], grammar: FlintJSONGrammar) -> Bool {
         guard let frame = stack.last else { return false }
         let properties = grammar.nodes[Int(frame.node)].properties
+        let node = grammar.nodes[Int(frame.node)]
         if byte == 34 {
             guard let index = properties.indices.first(where: {
-                !frame.seen.contains($0) && properties[$0].name == prefix
+                Self.admits($0, frame, node) && properties[$0].name == prefix
             }) else { return false }
             stack[stack.count - 1].seen.insert(index)
             lexer = .colon(properties[index].node)
@@ -436,14 +884,23 @@ struct FlintJSONState: Hashable {
         }
         let extended = prefix + [byte]
         guard properties.indices.contains(where: {
-            !frame.seen.contains($0) && properties[$0].name.starts(with: extended)
+            Self.admits($0, frame, node) && properties[$0].name.starts(with: extended)
         }) else { return false }
         lexer = .key(extended)
         return true
     }
 
     private static func hasUnseenProperty(_ frame: Frame, _ node: FlintJSONGrammar.Node) -> Bool {
-        node.properties.indices.contains { !frame.seen.contains($0) }
+        node.properties.indices.contains { admits($0, frame, node) }
+    }
+
+    /// Property `index` is unseen, and some branch allows it beside the keys
+    /// already seen (`FlintJSONGrammar.Node.alternatives`).
+    private static func admits(_ index: Int, _ frame: Frame, _ node: FlintJSONGrammar.Node) -> Bool {
+        guard !frame.seen.contains(index) else { return false }
+        guard !node.alternatives.isEmpty else { return true }
+        let seen = frame.seen.inserting(index)
+        return node.alternatives.contains { $0.allowed.isSuperset(of: seen) }
     }
 
     static func whitespace(_ byte: UInt8) -> Bool { byte == 32 || byte == 10 || byte == 13 || byte == 9 }

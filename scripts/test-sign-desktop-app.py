@@ -2,7 +2,9 @@
 """Offline tests of scripts/sign-desktop-app.py, the desktop release signer.
 
 The first tests run the signer on a synthetic app with a recording stand-in for
-codesign: what is signed, in which order and with which options.
+codesign: what is signed, in which order and with which options, and that an
+app carrying provider code (scripts/desktop_app_code.py) is refused before
+anything is signed.
 
 The last test needs a Mac, a built unsigned app and desktop-app/node_modules,
 and is skipped without them. It signs one copy of the app with the signer and
@@ -26,13 +28,20 @@ import unittest
 
 ROOT = Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "scripts/sign-desktop-app.py"
+CHECKER_SCRIPT = ROOT / "scripts/desktop_app_code.py"
 ENTITLEMENTS = ROOT / "desktop-app/resources/entitlements.mac.plist"
 SPEC = importlib.util.spec_from_file_location("sign_desktop_app", SCRIPT)
 SIGNER = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(SIGNER)
+CHECKER_SPEC = importlib.util.spec_from_file_location("desktop_app_code", CHECKER_SCRIPT)
+CHECKER = importlib.util.module_from_spec(CHECKER_SPEC)
+CHECKER_SPEC.loader.exec_module(CHECKER)
 
 MACHO = bytes.fromhex("cffaedfe0c000001") + b"\0" * 24
 UNIVERSAL = bytes.fromhex("cafebabe00000002") + b"\0" * 24
+# What every provider executable embeds: its Swift module and its application identifier.
+PROVIDER = MACHO + b"$s12ProviderCore7VersionV\0"
+PROVIDER_IDENTIFIER = MACHO + b"SLDQ2GJ6TL.io.darkbloom.provider\0"
 IDENTITY = "0123456789ABCDEF0123456789ABCDEF01234567"
 UNSIGNED_APP = os.environ.get("DARKBLOOM_DESKTOP_UNSIGNED_APP")
 NODE_MODULES = ROOT / "desktop-app/node_modules/@electron/osx-sign"
@@ -69,7 +78,7 @@ def synthetic_app(root):
     app = root / "Darkbloom.app"
     contents = app / "Contents"
     write(contents / "MacOS/Darkbloom")
-    write(contents / "Info.plist", b"<plist/>", 0o644)
+    write(contents / "Info.plist", plistlib.dumps({"CFBundleExecutable": "Darkbloom"}), 0o644)
     write(contents / "Resources/app.asar", b"\x04\x00\x00\x00 not code", 0o644)
     write(contents / "Resources/icon.icns", b"icns\x00\x01", 0o644)
     write(contents / "Resources/bootstrap/install-runtime.sh", b"#!/bin/bash\n")
@@ -194,6 +203,109 @@ class SignerTests(unittest.TestCase):
                 "com.apple.security.cs.disable-library-validation": True})
 
 
+class ProviderCodeTests(unittest.TestCase):
+    """The release refuses an app that carries a provider executable."""
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name).resolve()
+        self.app = synthetic_app(self.root)
+
+    def check(self, app=None):
+        return subprocess.run([sys.executable, str(CHECKER_SCRIPT), str(app or self.app)],
+                              capture_output=True, text=True)
+
+    def test_the_electron_layout_passes(self):
+        self.assertEqual(CHECKER.provider_code(self.app), [])
+        result = self.check()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # Resources that only mention the provider are not code.
+        write(self.app / "Contents/Resources/app.asar", b"io.darkbloom.provider ProviderCore", 0o644)
+        self.assertEqual(CHECKER.provider_code(self.app), [])
+
+    def test_the_signer_refuses_a_preview_runtime_before_signing_anything(self):
+        write(self.app / "Contents/Resources/preview-runtime/darkbloom", PROVIDER)
+        write(self.app / "Contents/Resources/preview-runtime/mlx-swift_Cmlx.bundle/default.metallib", b"MTLB", 0o644)
+        bin_directory = self.root / "bin"
+        bin_directory.mkdir()
+        (bin_directory / "codesign").write_text(CODESIGN)
+        (bin_directory / "codesign").chmod(0o755)
+        log = self.root / "codesign.log"
+        result = subprocess.run(
+            [sys.executable, str(SCRIPT), str(self.app), "--identity", IDENTITY,
+             "--keychain", str(self.root / "signing.keychain-db"), "--entitlements", str(ENTITLEMENTS)],
+            env={"PATH": f"{bin_directory}:/usr/bin:/bin", "STUB_LOG": str(log)}, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("The desktop app carries provider code", result.stderr)
+        self.assertIn("Contents/Resources/preview-runtime: a release app cannot carry the local preview runtime",
+                      result.stderr)
+        self.assertIn("Contents/Resources/preview-runtime/darkbloom: provider executable (contains ProviderCore)",
+                      result.stderr)
+        self.assertFalse(log.exists(), "codesign ran")
+
+    def test_the_preview_runtime_is_refused_even_without_code_or_as_a_link(self):
+        runtime = self.app / "Contents/Resources/preview-runtime"
+        runtime.mkdir()
+        self.assertEqual(len(CHECKER.provider_code(self.app)), 1)
+        runtime.rmdir()
+        runtime.symlink_to(self.root / "missing")
+        self.assertEqual(len(CHECKER.provider_code(self.app)), 1)
+
+    def test_code_is_refused_outside_the_bundle_executable_and_frameworks(self):
+        for relative in ("Contents/Resources/app.asar.unpacked/addon.node", "Contents/MacOS/darkbloom-enclave",
+                         "Contents/Library/LoginItems/Agent", "Contents/Resources/bootstrap/tool",
+                         "Contents/Darkbloom"):
+            with self.subTest(path=relative):
+                write(self.app / relative, UNIVERSAL)
+                self.assertEqual(CHECKER.provider_code(self.app),
+                                 [f"{relative}: executable code outside Contents/MacOS/Darkbloom and Contents/Frameworks"])
+                result = self.check()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(relative, result.stderr)
+                (self.app / relative).unlink()
+
+    def test_a_provider_executable_is_refused_wherever_it_is(self):
+        framework = "Contents/Frameworks/Electron Framework.framework/Versions/A"
+        for relative, data, marker in ((framework + "/Helpers/chrome_crashpad_handler", PROVIDER, "ProviderCore"),
+                                       ("Contents/Frameworks/Darkbloom Helper.app/Contents/MacOS/Darkbloom Helper",
+                                        PROVIDER_IDENTIFIER, "io.darkbloom.provider"),
+                                       ("Contents/MacOS/Darkbloom", PROVIDER, "ProviderCore")):
+            with self.subTest(path=relative):
+                original = (self.app / relative).read_bytes()
+                write(self.app / relative, data)
+                self.assertEqual(CHECKER.provider_code(self.app),
+                                 [f"{relative}: provider executable (contains {marker})"])
+                write(self.app / relative, original)
+
+    def test_an_unreadable_bundle_executable_fails_closed(self):
+        info = self.app / "Contents/Info.plist"
+        for data in (None, b"<plist/>", b"not a plist", b'<?xml version="1.0"?><plist><dict>', plistlib.dumps({}), plistlib.dumps({"CFBundleExecutable": "../Resources/x"}),
+                     plistlib.dumps({"CFBundleExecutable": ""}), plistlib.dumps({"CFBundleExecutable": 1})):
+            with self.subTest(info=data):
+                if data is None:
+                    info.unlink()
+                else:
+                    write(info, data, 0o644)
+                with self.assertRaises(ValueError):
+                    CHECKER.provider_code(self.app)
+                result = self.check()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("bundle executable", result.stderr)
+
+    def test_refuses_anything_but_a_real_app_bundle(self):
+        link = self.root / "Link.app"
+        link.symlink_to(self.app)
+        for app in (link, self.root / "Missing.app"):
+            with self.subTest(app=app.name):
+                result = self.check(app)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("Not an app bundle", result.stderr)
+        result = subprocess.run([sys.executable, str(CHECKER_SCRIPT)], capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("usage: desktop_app_code.py APP", result.stderr)
+
+
 def code_signature(path):
     """What codesign reports for one signed path, without the path itself."""
     described = subprocess.run(["codesign", "-d", "--verbose=4", str(path)], capture_output=True, text=True, check=True)
@@ -235,6 +347,9 @@ class BuilderParityTests(unittest.TestCase):
                     path = Path(directory) / name
                     if not path.is_symlink() and SIGNER.is_macho(path):
                         self.assertIn(path, signed)
+            # The release app and its signed copies carry no provider code.
+            for app in (Path(UNSIGNED_APP), native, builder):
+                self.assertEqual(CHECKER.provider_code(app), [])
 
 
 if __name__ == "__main__":

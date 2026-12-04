@@ -177,7 +177,9 @@ component boundary, and signed release qualification.
 For a Developer ID signed desktop DMG with a bundled review API, follow the
 [signed local preview procedure](desktop-app.md#signed-local-preview).
 `desktop-app/scripts/package-preview.mjs` keeps this build separate from the
-regular release app and verifies the bundled API's signing team.
+regular release app and verifies the bundled API's signing team, and that
+electron-builder left it without entitlements. The desktop release refuses any
+provider executable in the app (`scripts/desktop_app_code.py`).
 
 `make desktop-api-test` exercises the real Swift control API against isolated
 local fixtures (`scripts/test-desktop-api.py`). The fixture never starts a

@@ -145,7 +145,13 @@ DARKBLOOM_PREVIEW_TEAM_ID='<Apple team ID>' npm run preview:dist
 ```
 
 `desktop-app/scripts/package-preview.mjs` builds the CLI, stages its resource bundles, signs
-the API with the supplied identity and verifies its team before packaging. The
+the API with the supplied identity and verifies its team before packaging.
+electron-builder does not re-sign the bundled API (`signIgnore`); after
+packaging the script verifies the packaged copy again and refuses it if it
+carries any entitlement, such as the Electron runtime exceptions of the app's
+own signature. The bundled API has none of the provider release's entitlements
+either: those need the provider's provisioning profile. The release desktop app
+never carries it ([no provider code](../operations/desktop-release.md#no-provider-code-in-the-desktop-app)). The
 result is `release/mac-arm64/Darkbloom Preview.app` and a DMG/ZIP in `release/`.
 Verify the app with `codesign --verify --deep --strict` before opening it. This
 command signs the application and does not notarize it (`notarize: false`,

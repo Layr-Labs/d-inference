@@ -120,6 +120,8 @@ public enum CoordinatorEvent: Sendable {
         promptWork: PromptWork? = nil,
         /// See `InferenceRequest.gemmaPromptContract`; nil keeps version 1.
         gemmaPromptContract: Int? = nil,
+        /// See `InferenceRequest.responsePadding`; nil asks for no padding.
+        responsePadding: Int? = nil,
         /// See `InferenceRequest.frameCachePolicy`; it can only narrow.
         frameCachePolicy: RequestCachePolicy = .default,
         /// See `InferenceRequest.answerPrefill`.

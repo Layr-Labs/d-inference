@@ -423,7 +423,8 @@ public final class MockCoordinator: @unchecked Sendable {
         cacheScope: String? = nil,
         consumerKeyPair: NodeKeyPair? = nil,
         serviceReservationID: String? = nil,
-        gemmaPromptContract: Int? = nil
+        gemmaPromptContract: Int? = nil,
+        responsePadding: Int? = nil
     ) async throws {
         guard let providerPubKeyData = Data(base64Encoded: providerPublicKeyBase64),
               providerPubKeyData.count == 32
@@ -442,7 +443,8 @@ public final class MockCoordinator: @unchecked Sendable {
             cacheReceiptNonce: cacheReceiptNonce,
             cacheScope: cacheScope,
             serviceReservationID: serviceReservationID,
-            gemmaPromptContract: gemmaPromptContract
+            gemmaPromptContract: gemmaPromptContract,
+            responsePadding: responsePadding
         ))
         try await sendCoordinatorMessage(msg)
     }

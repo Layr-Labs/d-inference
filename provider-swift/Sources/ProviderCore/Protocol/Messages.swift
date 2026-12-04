@@ -268,6 +268,14 @@ public enum ProviderMessage: Sendable, Equatable {
         /// on every connection (`SealedTerminalFields`); omitted by older
         /// providers.
         public var terminalFieldsSealed: Int?
+        /// The response-frame padding this provider applies to a request that
+        /// asks for it (`ResponseFramePadding`); omitted by older providers.
+        public var responsePadding: Int?
+        /// This provider reads an attempt's cache scope from the sealed
+        /// `_darkbloom_cache` copy (`SealedPrefixCacheMetadata`), and a release
+        /// build serves the prefix cache only from it
+        /// (`SealedCacheScopeRequirement`); omitted by older providers.
+        public var sealedCacheScope: Int?
         /// The blind-request protocol this provider serves (`BlindSignedTerms`);
         /// omitted by a provider that serves none.
         public var blindProtocol: Int?
@@ -314,6 +322,8 @@ public enum ProviderMessage: Sendable, Equatable {
             busy: ProviderBusy? = nil,
             gemmaPromptContract: Int? = nil,
             terminalFieldsSealed: Int? = nil,
+            responsePadding: Int? = nil,
+            sealedCacheScope: Int? = nil,
             blindProtocol: Int? = nil,
             requestSigning: ProviderRequestSigning? = nil,
             attestationSigningProtocol: Int? = nil
@@ -321,6 +331,8 @@ public enum ProviderMessage: Sendable, Equatable {
             self.attestationSigningProtocol = attestationSigningProtocol
             self.gemmaPromptContract = gemmaPromptContract
             self.terminalFieldsSealed = terminalFieldsSealed
+            self.responsePadding = responsePadding
+            self.sealedCacheScope = sealedCacheScope
             self.blindProtocol = blindProtocol
             self.requestSigning = requestSigning
             self.executionRole = executionRole
@@ -1032,6 +1044,8 @@ extension ProviderMessage: Codable {
         case toolConstraintModels = "tool_constraint_models"
         case gemmaPromptContract = "gemma_prompt_contract"
         case terminalFieldsSealed = "terminal_fields_sealed"
+        case responsePadding = "response_padding"
+        case sealedCacheScope = "sealed_cache_scope"
         case blindProtocol = "blind_protocol"
         case attestationSigningProtocol = "attestation_signing_protocol"
         case requestSigning = "request_signing"
@@ -1185,6 +1199,8 @@ extension ProviderMessage: Codable {
                 try container.encode(version, forKey: .gemmaPromptContract)
             }
             try container.encodeIfPresent(r.terminalFieldsSealed, forKey: .terminalFieldsSealed)
+            try container.encodeIfPresent(r.responsePadding, forKey: .responsePadding)
+            try container.encodeIfPresent(r.sealedCacheScope, forKey: .sealedCacheScope)
             try container.encodeIfPresent(r.blindProtocol, forKey: .blindProtocol)
             try container.encodeIfPresent(r.attestationSigningProtocol, forKey: .attestationSigningProtocol)
             try container.encodeIfPresent(r.requestSigning, forKey: .requestSigning)
@@ -1478,6 +1494,8 @@ extension ProviderMessage: Codable {
                 busy: try Self.decodeBusy(from: container),
                 gemmaPromptContract: try container.decodeIfPresent(Int.self, forKey: .gemmaPromptContract),
                 terminalFieldsSealed: try container.decodeIfPresent(Int.self, forKey: .terminalFieldsSealed),
+                responsePadding: try container.decodeIfPresent(Int.self, forKey: .responsePadding),
+                sealedCacheScope: try container.decodeIfPresent(Int.self, forKey: .sealedCacheScope),
                 blindProtocol: try container.decodeIfPresent(Int.self, forKey: .blindProtocol),
                 requestSigning: try container.decodeIfPresent(ProviderRequestSigning.self, forKey: .requestSigning),
                 attestationSigningProtocol: try container.decodeIfPresent(
@@ -1793,6 +1811,12 @@ public enum CoordinatorMessage: Sendable, Equatable {
         /// template's text-parts render; nil (an older coordinator, or a
         /// coordinator that has not switched the model on) keeps version 1.
         public var gemmaPromptContract: Int?
+        /// `response_padding`: the version of `ResponseFramePadding` the
+        /// coordinator strips from this request's response frames; nil (an
+        /// older coordinator, or a provider that did not register it) asks for
+        /// none. In the `signed_request` payload; outside the version 1
+        /// signature, where dropping it in transit only leaves the frames unpadded.
+        public var responsePadding: Int?
         /// The coordinator's signature over this request; nil from a
         /// coordinator that does not sign (`CoordinatorRequestVerifier`).
         public var coordinatorSignature: CoordinatorRequestSignature?
@@ -1824,6 +1848,7 @@ public enum CoordinatorMessage: Sendable, Equatable {
             serviceReservationID: String? = nil,
             promptWork: PromptWork? = nil,
             gemmaPromptContract: Int? = nil,
+            responsePadding: Int? = nil,
             coordinatorSignature: CoordinatorRequestSignature? = nil,
             frameCachePolicy: RequestCachePolicy = .default,
             answerPrefill: Bool = false,
@@ -1832,6 +1857,7 @@ public enum CoordinatorMessage: Sendable, Equatable {
             self.answerPrefill = answerPrefill
             self.blind = blind
             self.gemmaPromptContract = gemmaPromptContract
+            self.responsePadding = responsePadding
             self.coordinatorSignature = coordinatorSignature
             self.frameCachePolicy = frameCachePolicy
             self.requestId = requestId
@@ -2051,6 +2077,7 @@ extension CoordinatorMessage: Codable {
         case cacheRepeatedPrefixTokens = "cache_repeated_prefix_tokens"
         case toolSchemaMetadataProtocol = "tool_schema_metadata_protocol"
         case gemmaPromptContract = "gemma_prompt_contract"
+        case responsePadding = "response_padding"
         case coordinatorSignature = "coordinator_signature"
         case cachePolicy = "cache_policy"
         case answerPrefill = "answer_prefill"
@@ -2113,6 +2140,7 @@ extension CoordinatorMessage: Codable {
             try container.encodeIfPresent(r.serviceReservationID, forKey: .serviceReservationID)
             try container.encodeIfPresent(r.promptWork, forKey: .promptWork)
             try container.encodeIfPresent(r.gemmaPromptContract, forKey: .gemmaPromptContract)
+            try container.encodeIfPresent(r.responsePadding, forKey: .responsePadding)
             try container.encodeIfPresent(r.coordinatorSignature, forKey: .coordinatorSignature)
             if r.frameCachePolicy != .default {
                 try container.encode(r.frameCachePolicy.rawValue, forKey: .cachePolicy)
@@ -2248,6 +2276,8 @@ extension CoordinatorMessage: Codable {
                 promptWork: try? container.decodeIfPresent(PromptWork.self, forKey: .promptWork),
                 // A malformed value renders version 1, never refuses the request.
                 gemmaPromptContract: try? container.decodeIfPresent(Int.self, forKey: .gemmaPromptContract),
+                // A malformed value asks for no padding, never refuses the request.
+                responsePadding: try? container.decodeIfPresent(Int.self, forKey: .responsePadding),
                 // A malformed signature reads as none: the request is then
                 // served or refused like an unsigned one, never dropped unanswered.
                 coordinatorSignature: try? container.decodeIfPresent(

@@ -784,7 +784,12 @@ copy bound to the attempt's receipt nonce supplies that context's scope, and
 the hint when it carries one; the frame supplies the rest
 (`RemotePrefixCacheContext.applying(sealed:)`,
 `provider-swift/Sources/ProviderCore/Inference/PrefixCache/SealedPrefixCacheMetadata.swift`;
-[protocol](../reference/protocol-messages.md#inference_request)).
+[protocol](../reference/protocol-messages.md#inference_request)). A release
+build uses no scope that arrived only in the frame: such a request is served
+cold, its counter is `promptCacheSkippedUnsealedScope`, and the provider
+registers `sealed_cache_scope` so the coordinator sends it the sealed copy
+([sealed cache scope](../reference/protocol-messages.md#sealed-cache-scope);
+`SealedCacheScopeRequirement`).
 
 A coordinator request whose earlier tool call carries a JSON null in its
 arguments is served without that context. The shared chat-template path

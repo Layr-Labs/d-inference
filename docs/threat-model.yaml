@@ -2555,3 +2555,52 @@ threats:
       or a backslash, that other chips and sizes exit 2 before any prompt, and that
       the installed plist holds exactly Label, ProgramArguments, RunAtLoad,
       StandardOutPath and StandardErrorPath.
+
+  - id: T-069
+    trust_boundary: TB-002
+    stride: Spoofing
+    title: A party other than the signing coordinator gets an ordinary request served
+    description: >
+      Anything that can write frames to the provider's coordinator connection without
+      holding the coordinator's request-signing key could ask the provider to serve a
+      request the coordinator never dispatched, serve one again, or change the outer
+      values the provider acts on (model, cache scope, reservation, prompt contract),
+      spending the Mac's capacity or crossing cache scopes. Sealing to the provider's
+      key does not prevent it: anyone may seal a body to that public key.
+    adversaries: [ADV-003]
+    affected_assets: [A-001, A-009, A-018]
+    affected_files:
+      - provider-swift/Sources/ProviderCore/Coordinator/CoordinatorRequestSigningKeys.swift
+      - provider-swift/Sources/ProviderCore/Coordinator/RequestSigning/CoordinatorRequestJWS.swift
+      - provider-swift/Sources/ProviderCore/Coordinator/RequestSigning/CoordinatorRequestVerifier.swift
+      - provider-swift/Sources/ProviderCore/Coordinator/RequestSigning/CoordinatorServedRequests.swift
+      - provider-swift/Sources/ProviderCore/Coordinator/RequestSigning/SignedInferenceRequest.swift
+      - provider-swift/Sources/ProviderCore/Coordinator/CoordinatorClient+Inbound.swift
+      - provider-swift/Sources/ProviderCore/ProviderLoop+InferenceHandler.swift
+      - provider-swift/Sources/ProviderCore/Protocol/ProviderRequestSigning.swift
+    mitigations:
+      - description: >
+          A build that pins a key checks every ordinary request's signed_request on
+          arrival (the shared JWS format, a pinned unexpired key, 300 s freshness, this
+          request, this provider's key and this sealed body), serves a verified request
+          only with the payload's values and only if the opened body asks for the signed
+          model, serves it once (by signed bytes and request id, never evicting a live
+          entry) and answers every refusal signature_refused with its reason. A signature
+          that is present must verify. It registers its pins, whether it requires a
+          signature and its measured clock skew; one that requires signatures registers
+          again when the skew crosses the coordinator's stop.
+        status: implemented
+      - description: >
+          No build pins a coordinator request-signing key or requires a signature yet, so
+          today every build serves an unsigned request. Production checks a signature only
+          when one is present until its coordinators sign apart from the combined
+          coordinator process; requiring one is a per-environment build setting.
+        status: open
+    open_findings: []
+    severity: high
+    detection_hint: >
+      Check that no ordinary request reaches the work queue before
+      CoordinatorRequestVerifier.check, that a verified request is served from the
+      payload's values (signed(by:)), that a repeat gets no answer, that no environment
+      reads a pin or the requirement from the connection or the environment, and that
+      the shared vectors pass through the frame decoder.

@@ -1784,9 +1784,12 @@ public enum CoordinatorMessage: Sendable, Equatable {
         /// template's text-parts render; nil (an older coordinator, or a
         /// coordinator that has not switched the model on) keeps version 1.
         public var gemmaPromptContract: Int?
-        /// The coordinator's signature over this request; nil from a
-        /// coordinator that does not sign (`CoordinatorRequestVerifier`).
-        public var coordinatorSignature: CoordinatorRequestSignature?
+        /// `signed_request`: the coordinator's JWS over this request
+        /// (`CoordinatorRequestJWS`); nil from a coordinator that does not
+        /// sign for this provider. An ordinary request's is checked on arrival
+        /// (`CoordinatorRequestVerifier`); a blind request's is read from
+        /// `blind` (`BlindFrame.signedRequest`).
+        public var signedRequest: String?
         /// A `cache_policy` on the plaintext frame. Coordinators never send
         /// one (the policy is sealed in `_darkbloom_cache`); when present it
         /// can only narrow the sealed policy (`RequestCachePolicy.narrowed`).
@@ -1815,7 +1818,7 @@ public enum CoordinatorMessage: Sendable, Equatable {
             serviceReservationID: String? = nil,
             promptWork: PromptWork? = nil,
             gemmaPromptContract: Int? = nil,
-            coordinatorSignature: CoordinatorRequestSignature? = nil,
+            signedRequest: String? = nil,
             frameCachePolicy: RequestCachePolicy = .default,
             answerPrefill: Bool = false,
             blind: BlindFrame? = nil
@@ -1823,7 +1826,7 @@ public enum CoordinatorMessage: Sendable, Equatable {
             self.answerPrefill = answerPrefill
             self.blind = blind
             self.gemmaPromptContract = gemmaPromptContract
-            self.coordinatorSignature = coordinatorSignature
+            self.signedRequest = signedRequest
             self.frameCachePolicy = frameCachePolicy
             self.requestId = requestId
             self.encryptedBody = encryptedBody
@@ -2037,7 +2040,6 @@ extension CoordinatorMessage: Codable {
         case cacheRepeatedPrefixTokens = "cache_repeated_prefix_tokens"
         case toolSchemaMetadataProtocol = "tool_schema_metadata_protocol"
         case gemmaPromptContract = "gemma_prompt_contract"
-        case coordinatorSignature = "coordinator_signature"
         case cachePolicy = "cache_policy"
         case answerPrefill = "answer_prefill"
         case blind
@@ -2098,7 +2100,6 @@ extension CoordinatorMessage: Codable {
             try container.encodeIfPresent(r.serviceReservationID, forKey: .serviceReservationID)
             try container.encodeIfPresent(r.promptWork, forKey: .promptWork)
             try container.encodeIfPresent(r.gemmaPromptContract, forKey: .gemmaPromptContract)
-            try container.encodeIfPresent(r.coordinatorSignature, forKey: .coordinatorSignature)
             if r.frameCachePolicy != .default {
                 try container.encode(r.frameCachePolicy.rawValue, forKey: .cachePolicy)
             }
@@ -2106,7 +2107,7 @@ extension CoordinatorMessage: Codable {
                 try container.encode(true, forKey: .answerPrefill)
             }
             try container.encodeIfPresent(r.blind?.member, forKey: .blind)
-            try container.encodeIfPresent(r.blind?.signedRequest, forKey: .signedRequest)
+            try container.encodeIfPresent(r.signedRequest ?? r.blind?.signedRequest, forKey: .signedRequest)
 
         case .cancel(let c):
             try container.encode(TypeValue.cancel, forKey: .type)
@@ -2232,10 +2233,10 @@ extension CoordinatorMessage: Codable {
                 promptWork: try? container.decodeIfPresent(PromptWork.self, forKey: .promptWork),
                 // A malformed value renders version 1, never refuses the request.
                 gemmaPromptContract: try? container.decodeIfPresent(Int.self, forKey: .gemmaPromptContract),
-                // A malformed signature reads as none: the request is then
-                // served or refused like an unsigned one, never dropped unanswered.
-                coordinatorSignature: try? container.decodeIfPresent(
-                    CoordinatorRequestSignature.self, forKey: .coordinatorSignature),
+                // A value that is not a string reads as none: the request is
+                // then served or refused like an unsigned one, never dropped
+                // unanswered.
+                signedRequest: try? container.decodeIfPresent(String.self, forKey: .signedRequest),
                 // The policy belongs in the sealed body only. A plaintext key,
                 // which no signature covers, may only narrow the request: any
                 // value but "default", a malformed one included, is memory_only.

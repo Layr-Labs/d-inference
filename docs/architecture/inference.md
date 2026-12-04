@@ -6873,6 +6873,16 @@ evidence, not a change to the normal final-row contract or the near-tie rule
    `provider-swift/Sources/ProviderCore/Inference/Engine/InferenceRefusalReason.swift`
    (`init(promptRefusal:)`). The lines are listed in the
    [CLI reference](../provider/cli-reference.md#refusal-lines).
+11. A coordinator request whose signature the build refuses
+   ([signed requests](../reference/protocol-messages.md#signed-requests)) never
+   reaches an engine: it is answered `failure_code` `signature_refused` (502)
+   with the failed check as `error_reason` (`InferenceFailure.signatureRefused`).
+   A signature refused on arrival keeps the request out of the work queue; a
+   body asking for a model other than the signed one is refused
+   `model_mismatch` once it opens, before its prompt is prepared —
+   `provider-swift/Sources/ProviderCore/Coordinator/CoordinatorClient+Inbound.swift`,
+   `provider-swift/Sources/ProviderCore/ProviderLoop+InferenceHandler.swift`
+   (`handleInferenceRequest`).
 
 ## Failure modes
 

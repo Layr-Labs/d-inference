@@ -133,10 +133,10 @@ extension ProviderLoop {
     }
 
     #if DEBUG
-    /// Test seam: the request-signing keys blind requests are verified
-    /// against, in place of the build's (`BlindRequestRegistration.pinnedKeys`).
-    func setBlindRequestPinsForTesting(_ pins: [CoordinatorRequestSigningPin]) {
-        blindRequestPins = pins
+    /// Test seam: the request-signing keys and requirement, in place of the
+    /// build's (`CoordinatorRequestSigningKeys`), for blind and ordinary requests.
+    func setRequestSigningForTesting(pins: [CoordinatorRequestSigningPin], requireSignature: Bool = false) {
+        requestSigning = CoordinatorRequestVerifier(pins: pins, requireSignature: requireSignature)
     }
 
     /// Test seam: every later request's usage seal fails, as a failed seal would.

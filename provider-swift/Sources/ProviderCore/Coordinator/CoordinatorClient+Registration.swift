@@ -45,8 +45,10 @@ extension CoordinatorClient {
             appAttestResumeNonce: nwConnection === connection ? appAttestResumeNonce : nil,
             // A hold survives reconnects: the fresh session must not look
             // routable until its first heartbeat.
-            busy: state.busy
+            busy: state.busy,
+            requestSigningClockSkewMs: requestSigningSkew.latestMs
         )
+        requestSigningSkew.noteRegistered()
         let jsonData = try ProviderProtocolCodec.encodeProviderMessage(registration)
         guard let jsonString = String(data: jsonData, encoding: .utf8) else {
             throw CoordinatorError.encodingFailed

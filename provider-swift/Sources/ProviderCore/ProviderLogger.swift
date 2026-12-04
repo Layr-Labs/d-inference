@@ -188,6 +188,7 @@ enum ProviderOperationalMessage: String, CaseIterable, Sendable {
     case inferenceFailureGeneration = "Inference failure: generation"
     case inferenceFailureInternal = "Inference failure: internal"
     case inferenceFailureBlindRefused = "Inference failure: blind request refused"
+    case inferenceFailureSignatureRefused = "Inference failure: coordinator signature refused"
 
     // Which check an Inkling 2 call frame failed (`Inkling2ToolFrameFailure`):
     // the check's name only, never the frame.

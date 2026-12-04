@@ -18,7 +18,10 @@ public enum CoordinatorRequestJWS {
 
     /// Why a signature was not accepted, in the order the checks run, except
     /// `bad_payload`: a payload that does not decode is refused before the
-    /// freshness checks, one whose bindings are malformed after them.
+    /// freshness checks, one whose bindings are malformed after them. The
+    /// raw values are the `error_reason` of a `signature_refused` answer
+    /// (`InferenceErrorReason`), the coordinator's
+    /// `protocol.InferenceErrorReasonsSignature`.
     public enum Refusal: String, Error, Sendable, Equatable, CaseIterable {
         case missingSignature = "missing_signature"
         case malformedJWS = "malformed_jws"
@@ -30,6 +33,22 @@ public enum CoordinatorRequestJWS {
         case wrongRecipient = "wrong_recipient"
         case wrongBody = "wrong_body"
         case badPayload = "bad_payload"
+        /// The opened body asks for another model than the signed `model`
+        /// (`ProviderLoop.handleInferenceRequest`); `verify` never returns it.
+        case modelMismatch = "model_mismatch"
+        /// A new request while the served-once set is full
+        /// (`CoordinatorServedRequests.admitSignedRequest`); `verify` never returns it.
+        case replaySetFull = "replay_set_full"
+    }
+
+    /// A check's result, and the coordinator's clock if the signature verified.
+    public struct Check: Sendable, Equatable {
+        public let result: Result<Verified, Refusal>
+        /// `issued_at_ms` of a payload whose signature verified and that
+        /// decoded, whatever came after: the coordinator's wall clock that
+        /// `register.request_signing.clock_skew_ms` is measured against
+        /// (`RequestSigningClockSkew`). Nil when the signature did not verify.
+        public let signedIssuedAtMs: Int64?
     }
 
     /// A signature that verified: the payload decoded from the signed bytes.
@@ -63,37 +82,53 @@ public enum CoordinatorRequestJWS {
         requestID: String, serviceReservationID: String?,
         recipientPublicKey: Data, senderPublicKey: Data, ciphertext: Data, now: Date
     ) -> Result<Verified, Refusal> {
-        guard let jws, !jws.isEmpty else { return .failure(.missingSignature) }
+        check(jws, pins: pins, requestID: requestID, serviceReservationID: serviceReservationID,
+              recipientPublicKey: recipientPublicKey, senderPublicKey: senderPublicKey,
+              ciphertext: ciphertext, now: now).result
+    }
+
+    /// `verify`, which also returns the signed `issued_at_ms` once the
+    /// signature verified and the payload decoded.
+    public static func check(
+        _ jws: String?, pins: [CoordinatorRequestSigningPin],
+        requestID: String, serviceReservationID: String?,
+        recipientPublicKey: Data, senderPublicKey: Data, ciphertext: Data, now: Date
+    ) -> Check {
+        func refused(_ refusal: Refusal, issuedAtMs: Int64? = nil) -> Check {
+            Check(result: .failure(refusal), signedIssuedAtMs: issuedAtMs)
+        }
+        guard let jws, !jws.isEmpty else { return refused(.missingSignature) }
         let segments = jws.split(separator: ".", omittingEmptySubsequences: false)
         guard segments.count == 3, segments.allSatisfy({ !$0.isEmpty && isBase64URL($0) }) else {
-            return .failure(.malformedJWS)
+            return refused(.malformedJWS)
         }
         let nowMs = Int64((now.timeIntervalSince1970 * 1000).rounded(.down))
         guard let pin = pins.first(where: { base64URL(Data(protectedHeader(kid: $0.keyID).utf8)) == segments[0] })
-        else { return .failure(.unknownKey) }
-        guard pin.expiresAtMs > nowMs else { return .failure(.expiredKey) }
+        else { return refused(.unknownKey) }
+        guard pin.expiresAtMs > nowMs else { return refused(.expiredKey) }
 
         let signingInput = Data(jws.utf8.prefix(segments[0].utf8.count + 1 + segments[1].utf8.count))
         guard let signature = decodeBase64URL(segments[2]), signature.count == 64,
               isCanonicalScalar(signature.suffix(32)),
               pin.publicKey.isValidSignature(signature, for: signingInput)
-        else { return .failure(.badSignature) }
+        else { return refused(.badSignature) }
 
         guard let payloadBytes = decodeBase64URL(segments[1]),
               let payload = try? JSONDecoder().decode(SignedInferenceRequest.self, from: payloadBytes)
-        else { return .failure(.badPayload) }
-        if nowMs - payload.issuedAtMs >= freshnessMs { return .failure(.stale) }
-        if payload.issuedAtMs - nowMs >= freshnessMs { return .failure(.future) }
+        else { return refused(.badPayload) }
+        let issuedAtMs = payload.issuedAtMs
+        if nowMs - issuedAtMs >= freshnessMs { return refused(.stale, issuedAtMs: issuedAtMs) }
+        if issuedAtMs - nowMs >= freshnessMs { return refused(.future, issuedAtMs: issuedAtMs) }
         if let refusal = payload.refusal(requestID: requestID, serviceReservationID: serviceReservationID,
                                          recipientPublicKey: recipientPublicKey,
                                          sealedBodySHA256: sealedBodySHA256(senderPublicKey: senderPublicKey,
                                                                             ciphertext: ciphertext)) {
-            return .failure(refusal)
+            return refused(refusal, issuedAtMs: issuedAtMs)
         }
-        return .success(Verified(
+        return Check(result: .success(Verified(
             keyID: pin.keyID, payload: payload,
             jwsSHA256: Data(SHA256.hash(data: Data(jws.utf8))),
-            signingInputSHA256: Data(SHA256.hash(data: signingInput))))
+            signingInputSHA256: Data(SHA256.hash(data: signingInput)))), signedIssuedAtMs: issuedAtMs)
     }
 
     /// SHA-256 over the raw sender public key followed by the raw ciphertext

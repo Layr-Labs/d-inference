@@ -82,6 +82,26 @@ extension CoordinatorClient {
         return !servedBlindRequests.admitBlindSignature(signature, now: now)
     }
 
+    /// Checks an ordinary request's coordinator signature
+    /// (`CoordinatorRequestVerifier.check`). A build that requires signatures
+    /// asks to register again when its measured clock skew crosses the
+    /// coordinator's stop, so the signing gate decides on the new value.
+    private func checkRequestSignature(_ request: CoordinatorMessage.InferenceRequest,
+        senderPublicKey: Data, ciphertext: Data) -> CoordinatorRequestVerifier.Outcome {
+        let verifier = config.requestVerifier
+        let outcome = verifier.check(
+            request.signedRequest, requestID: request.requestId,
+            serviceReservationID: request.serviceReservationID,
+            recipientPublicKey: config.publicKey.flatMap { Data(base64Encoded: $0) },
+            senderPublicKey: senderPublicKey, ciphertext: ciphertext, now: Date(),
+            served: &servedSignedRequests, skew: &requestSigningSkew)
+        if verifier.requireSignature, requestSigningSkew.takeReregistration() {
+            logger.warning("Coordinator clock skew crossed the signing stop; registering again")
+            eventContinuation?.yield(.requestSigningSkewCrossed)
+        }
+        return outcome
+    }
+
     internal func handleIncomingFrame(
         _ data: Data,
         receivedAt: ContinuousClock.Instant,
@@ -152,23 +172,15 @@ extension CoordinatorClient {
             completeModelReplacementReadiness(ack)
         case .drainAck(let id):
             if drainAcknowledgements[id] != nil { eventContinuation?.yield(.drainAck(id)) }
-        case .inferenceRequest(let request):
-            let requestId = request.requestId
+        case .inferenceRequest(let frame):
+            let requestId = frame.requestId
             // A member serving its pair slot (S09) hands the request to the
             // loop like any provider; every other member refuses it here.
             if config.executionRole == .clusterMember, state.memberPairSlotModel == nil {
                 refuseInferenceBeforeDispatch(requestId: requestId,
                     failure: InferenceFailure(code: .modelUnavailable, statusCode: 503),
-                    serviceReservationID: request.serviceReservationID)
+                    serviceReservationID: frame.serviceReservationID)
                 return
-            }
-            // The receive callback anchored this before executor scheduling,
-            // UTF-8 materialization, JSON parsing, logging, validation, or
-            // base64 decoding. Downstream work must not restart the clock.
-            let firstContentDeadline = request.firstContentBudgetMs.map {
-                FirstContentDeadline(
-                    relativeBudgetMilliseconds: $0,
-                    receivedAt: receivedAt)
             }
             // Profiler accumulator, created UNCONDITIONALLY (a request without
             // a first-content budget still gets a profile) and anchored on the
@@ -178,10 +190,10 @@ extension CoordinatorClient {
                 continuousAnchor: receivedAt)
             logger.info("Received inference request: \(requestId)")
 
-            guard let encrypted = request.encryptedBody else {
+            guard let encrypted = frame.encryptedBody else {
                 logger.error("Rejecting plaintext inference request: \(requestId)")
                 rejectInvalidInferenceRequest(requestId: requestId, profile: profile,
-                    serviceReservationID: request.serviceReservationID)
+                    serviceReservationID: frame.serviceReservationID)
                 return
             }
 
@@ -192,31 +204,46 @@ extension CoordinatorClient {
             guard let cipherBytes = Data(base64Encoded: encrypted.ciphertext) else {
                 logger.error("Rejecting inference request \(requestId): ciphertext is not valid base64")
                 rejectInvalidInferenceRequest(requestId: requestId, profile: profile,
-                    serviceReservationID: request.serviceReservationID)
+                    serviceReservationID: frame.serviceReservationID)
                 return
             }
             guard let senderKeyBytes = Data(base64Encoded: encrypted.ephemeralPublicKey),
                   senderKeyBytes.count == 32 else {
                 logger.error("Rejecting inference request \(requestId): invalid ephemeral public key")
                 rejectInvalidInferenceRequest(requestId: requestId, profile: profile,
-                    serviceReservationID: request.serviceReservationID)
+                    serviceReservationID: frame.serviceReservationID)
                 return
             }
-            // A blind frame is verified by its own signature (`signed_request`)
-            // in the handler; `coordinator_signature` is not read for it.
-            if request.blind == nil, config.requestVerifier.checksRequests, let refusal = config.requestVerifier.check(
-                request, senderPublicKey: senderKeyBytes, ciphertext: cipherBytes,
-                recipientPublicKey: config.publicKey.flatMap { Data(base64Encoded: $0) },
-                now: Date(), served: &servedSignedRequests) {
-                logger.error("Rejecting inference request \(requestId): coordinator signature \(refusal.rawValue)")
-                // A second copy of a request already served gets no answer:
-                // an error or a release would end the copy being served.
-                if refusal != .alreadyServed {
-                    refuseInferenceBeforeDispatch(requestId: requestId,
-                        failure: InferenceFailure(code: .encryptionFailure, statusCode: 502),
-                        profile: profile.wireObject(), serviceReservationID: request.serviceReservationID)
-                }
+            // A blind frame is verified by its own terms in the handler
+            // (`BlindFrameCheck`); an ordinary one here, before it is queued.
+            let signature: CoordinatorRequestJWS.Verified?
+            switch frame.blind == nil
+                ? checkRequestSignature(frame, senderPublicKey: senderKeyBytes, ciphertext: cipherBytes)
+                : .unsigned {
+            case .unsigned:
+                signature = nil
+            case .verified(let verified):
+                signature = verified
+            case .duplicate:
+                // An answer or a release would end the copy being served.
+                logger.error("Ignoring a repeat of signed request \(requestId)")
                 return
+            case .refused(let refusal):
+                logger.error("Refusing inference request \(requestId): coordinator signature \(refusal.rawValue)")
+                refuseInferenceBeforeDispatch(requestId: requestId, failure: .signatureRefused(refusal),
+                    profile: profile.wireObject(), serviceReservationID: frame.serviceReservationID)
+                return
+            }
+            // A signed request is served with the values it signs, never their
+            // clear copies.
+            let request = signature.map { frame.signed(by: $0.payload) } ?? frame
+            // The receive callback anchored this before executor scheduling,
+            // UTF-8 materialization, JSON parsing, logging, validation, or
+            // base64 decoding. Downstream work must not restart the clock.
+            let firstContentDeadline = request.firstContentBudgetMs.map {
+                FirstContentDeadline(
+                    relativeBudgetMilliseconds: $0,
+                    receivedAt: receivedAt)
             }
 
             // A repeat of a blind request already received gets no answer: an
@@ -244,7 +271,8 @@ extension CoordinatorClient {
                 gemmaPromptContract: request.gemmaPromptContract,
                 frameCachePolicy: request.frameCachePolicy,
                 answerPrefill: request.answerPrefill,
-                blind: request.blind
+                blind: request.blind,
+                signedModel: signature?.payload.model
             ))
 
         case .cancel(let cancel):

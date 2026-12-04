@@ -28,7 +28,7 @@ struct BlindRequestServeTests {
         modelType: String? = nil
     ) async throws -> (ServeLoopFixture, Task<Void, Error>) {
         let fixture = try await ServeLoopFixture.make(modelType: modelType)
-        await fixture.loop.setBlindRequestPinsForTesting([BlindRequestFixture.pin])
+        await fixture.loop.setRequestSigningForTesting(pins: [BlindRequestFixture.pin])
         await fixture.loop.setSecurityPostureForTesting(posture)
         let task = fixture.start()
         _ = try await fixture.awaitRegistration()
@@ -49,13 +49,15 @@ struct BlindRequestServeTests {
         #expect(await fixture.stop(task))
     }
 
-    @Test("a provider whose posture does not hold registers no blind serving")
+    /// Its pins still check ordinary requests, so it registers them.
+    @Test("a provider whose posture does not hold registers no blind serving, only its request signing")
     func noRegistrationWithoutPosture() async throws {
         let (fixture, task) = try await Self.serving(posture: Self.posture(coreDumpsDisabled: false))
         let frame = try #require(fixture.mock.snapshot().registerFrames.first)
         let object = try #require(try JSONSerialization.jsonObject(with: frame) as? [String: Any])
         #expect(object["blind_protocol"] == nil)
-        #expect(object["request_signing"] == nil)
+        let signing = try #require(object["request_signing"] as? [String: Any])
+        #expect((signing["keys"] as? [[String: Any]])?.first?["kid"] as? String == BlindRequestFixture.pin.keyID)
         #expect(await fixture.stop(task))
     }
 

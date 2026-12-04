@@ -1176,6 +1176,21 @@ Keep state paths isolated as in `scripts/run-provider-tests.sh`; these tests
 must never stop an operator process. They do not establish physical Apple
 qualification or end-to-end platform authorization.
 
+## Signed Requests
+
+These synthetic tests of the coordinator's signature on ordinary requests use
+the published RFC 8032 test keys, never a pinned coordinator key:
+
+| Coverage | Suites / sources |
+|---|---|
+| The shared vectors decoded as ordinary `inference_request` frames, with and without the requirement; the served-once set (signed bytes, request id, full set); clock skew and re-registration; `request_signing`; every refusal's `signature_refused` reason; serving with the signed values; every environment shipping no pin | `provider-swift/Tests/ProviderCoreTests/Coordinator/RequestSigning/CoordinatorRequestVerifierTests.swift` |
+| The receive path: a refused request released and never queued, a repeat unanswered, the signed values reaching the loop, a build without a pin serving every request, a skew crossing asking to register again | `provider-swift/Tests/ProviderCoreTests/Coordinator/RequestSigning/SignedRequestInboundTests.swift`; `provider-swift/Tests/ProviderCoreTests/Helpers/SignedRequestFixture.swift` |
+| The serve loop against the mock coordinator: registration, a signed request served, each refusal answered `signature_refused` with its reason (`model_mismatch` after the body opens), the skew re-registration, and a repeat of a request in flight unanswered | `provider-swift/Tests/ProviderCoreTests/ProviderLoop/SignedRequestServeTests.swift` |
+
+```bash
+swift test --skip-build --filter 'CoordinatorRequestJWSVector|CoordinatorRequestVerifier|SignedRequest'
+```
+
 ## Blind Requests
 
 These synthetic tests use the published RFC 8032 test keys, never a pinned

@@ -19,6 +19,11 @@ public enum InferenceFailureCode: String, Codable, Sendable, Equatable, CaseIter
     /// A blind request failed one of its checks; the frame carries the signed
     /// refusal that names which.
     case blindRefused = "blind_refused"
+    /// The coordinator's signature of an ordinary request (`signed_request`)
+    /// was refused, or a build that requires one got none; `error_reason`
+    /// names the check (`CoordinatorRequestJWS.Refusal`). The coordinator
+    /// retries elsewhere, signs again, and holds it against no provider.
+    case signatureRefused = "signature_refused"
 
     /// Whether a failure with this code follows from what the request asks
     /// for, not from this Mac's capacity, load or transport.
@@ -57,6 +62,8 @@ public enum InferenceFailureCode: String, Codable, Sendable, Equatable, CaseIter
             return "Internal inference failure."
         case .blindRefused:
             return "Blind request refused."
+        case .signatureRefused:
+            return "Coordinator request signature refused."
         }
     }
 }
@@ -90,6 +97,37 @@ public enum InferenceErrorReason: String, Codable, Sendable, Equatable, CaseIter
     /// without derating the (provider, model) pair or spending the request's
     /// capacity retries. Wire string mirrors coordinator/protocol/messages.go.
     case draining
+    // The checks of a `signature_refused` answer, one each
+    // (`CoordinatorRequestJWS.Refusal`, Go `protocol.InferenceErrorReasonsSignature`).
+    case signatureMissing = "missing_signature"
+    case signatureMalformed = "malformed_jws"
+    case signatureUnknownKey = "unknown_key"
+    case signatureExpiredKey = "expired_key"
+    case signatureInvalid = "bad_signature"
+    case signatureStale = "stale"
+    case signatureFuture = "future"
+    case signatureWrongRecipient = "wrong_recipient"
+    case signatureWrongBody = "wrong_body"
+    case signatureBadPayload = "bad_payload"
+    case signatureModelMismatch = "model_mismatch"
+    case signatureReplaySetFull = "replay_set_full"
+
+    init(signatureRefusal refusal: CoordinatorRequestJWS.Refusal) {
+        self = switch refusal {
+        case .missingSignature: .signatureMissing
+        case .malformedJWS: .signatureMalformed
+        case .unknownKey: .signatureUnknownKey
+        case .expiredKey: .signatureExpiredKey
+        case .badSignature: .signatureInvalid
+        case .stale: .signatureStale
+        case .future: .signatureFuture
+        case .wrongRecipient: .signatureWrongRecipient
+        case .wrongBody: .signatureWrongBody
+        case .badPayload: .signatureBadPayload
+        case .modelMismatch: .signatureModelMismatch
+        case .replaySetFull: .signatureReplaySetFull
+        }
+    }
 }
 
 /// Which check a `tool_noncompliance` failure failed, so production can tell
@@ -185,6 +223,13 @@ public struct InferenceFailure: Sendable, Equatable {
     }
 
     public var message: String { code.message }
+
+    /// The refusal of a request's coordinator signature: 502, which the
+    /// coordinator retries on another provider, signed again.
+    static func signatureRefused(_ refusal: CoordinatorRequestJWS.Refusal) -> InferenceFailure {
+        InferenceFailure(code: .signatureRefused, statusCode: 502,
+                         errorReason: InferenceErrorReason(signatureRefusal: refusal))
+    }
 }
 
 enum InferenceFailurePhase: Sendable, Equatable {
@@ -256,6 +301,7 @@ private extension ProviderOperationalMessage {
         case .generationFailure: .inferenceFailureGeneration
         case .internalFailure: .inferenceFailureInternal
         case .blindRefused: .inferenceFailureBlindRefused
+        case .signatureRefused: .inferenceFailureSignatureRefused
         }
     }
 

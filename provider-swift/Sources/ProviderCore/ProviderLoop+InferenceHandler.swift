@@ -207,6 +207,7 @@ extension ProviderLoop {
         frameCachePolicy: RequestCachePolicy = .default,
         answerPrefill: Bool = false,
         blind: BlindFrame? = nil,
+        signedModel: String? = nil,
         send coordinatorSend: SendHandle,
         workFIFOGate: WorkFIFOGate? = nil
     ) async {
@@ -466,6 +467,17 @@ extension ProviderLoop {
             return
         }
         let chatRequest = inbound.request
+        // A signed request is served only for the model its coordinator
+        // signature names (`CoordinatorRequestVerifier`).
+        if let signedModel, chatRequest.model != signedModel {
+            let failure = InferenceFailure.signatureRefused(.modelMismatch)
+            InferenceFailureLogger(logger: logger).record(requestId: requestId, failure: failure)
+            lookupReceiptFinalizer.sendTerminal(
+                .inferenceError(requestId: requestId, failure: failure, profile: profile),
+                fallbackFailure: .policy,
+                send: send)
+            return
+        }
         // A blind body is held to its signed terms; a body sealed as one is
         // served only as one.
         let blindTerms: BlindServingTerms?

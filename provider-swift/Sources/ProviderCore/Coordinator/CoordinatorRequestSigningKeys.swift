@@ -1,23 +1,38 @@
-/// The coordinator request-signing public keys each build serves, and whether
-/// it refuses a request that carries no signature (`CoordinatorRequestVerifier`).
+/// The coordinator request-signing keys each build pins, and whether it
+/// refuses an inference request that carries no signature
+/// (`CoordinatorRequestVerifier`, `docs/reference/protocol-messages.md#signed_request`).
 ///
-/// A key is the base64 of a raw 32-byte Ed25519 public key; its `key_id` is
-/// `CoordinatorRequestSignature.keyID`. A new key is listed next to the old
-/// one before signing moves to it; `requireSignature` stays off until every
-/// coordinator of that environment signs.
+/// A pin is the base64 of a raw 32-byte Ed25519 public key and its expiry in
+/// Unix milliseconds; its key id is the RFC 7638 thumbprint
+/// (`CoordinatorRequestJWS.keyID`). A build pins its environment's current
+/// key and the next one, each for twelve months, and only after a second
+/// person has checked the public key. No environment has a key yet, so every
+/// build pins none and serves every request unchecked.
+///
+/// `requireSignature` stays off in every environment until each coordinator
+/// that dispatches to it signs with a key the build pins. Production also
+/// keeps it off until its coordinators leave the combined internet-facing
+/// process (the request signature section of the platform's
+/// `docs/architecture/security/encryption.md`): until then a production build
+/// only checks a signature that is present.
 enum CoordinatorRequestSigningKeys {
-    struct Pin: Sendable, Equatable {
-        var publicKeys: [String]
+    struct Policy: Sendable {
+        var pins: [(publicKey: String, expiresAtMs: Int64)]
         var requireSignature: Bool
     }
 
-    static func pin(for environment: BuildEnvironment) -> Pin {
+    static func policy(for environment: BuildEnvironment) -> Policy {
         switch environment {
-        // key_id e7d53f46617e9494, logged by the production coordinator at startup.
-        case .prod: Pin(publicKeys: ["gvBKtKYQ8p/v1nY5kvhtUGMMvJUoznS9Rjj59QjPusM="], requireSignature: false)
-        // key_id 7c638fff1a85dd4a, logged by the DevNet coordinators at startup.
-        case .dev: Pin(publicKeys: ["wyhB/FIT7Nk4Mg2CVK2rBDpv730sGR6mG3AtgjaUg9s="], requireSignature: false)
-        case .staging: Pin(publicKeys: [], requireSignature: false)
+        case .prod: Policy(pins: [], requireSignature: false)
+        case .dev: Policy(pins: [], requireSignature: false)
+        case .staging: Policy(pins: [], requireSignature: false)
+        }
+    }
+
+    /// The pins of `environment`; a malformed key is dropped.
+    static func pins(for environment: BuildEnvironment) -> [CoordinatorRequestSigningPin] {
+        policy(for: environment).pins.compactMap {
+            CoordinatorRequestSigningPin(base64PublicKey: $0.publicKey, expiresAtMs: $0.expiresAtMs)
         }
     }
 }

@@ -110,6 +110,13 @@ where Inner.Context == BasicRequestContext {
 
     /// Tool-call `arguments` hold JSON in a string, which the body scan skips
     /// and template rendering parses recursively on this task's stack.
+    /// A request field refused before acceptance (`RequestValidation`): 400
+    /// with the reason's fixed message and the reason as its code.
+    static func validationRefusal(_ refusal: InferenceRefusalReason) -> Response {
+        CORSResponder<Inner>.openAIErrorResponse(status: .badRequest, message: refusal.clientMessage,
+                                                 code: refusal.rawValue)
+    }
+
     static func toolCallArgumentsRefusal() -> Response {
         CORSResponder<Inner>.openAIErrorResponse(status: .badRequest, message: JSONNestingLimit.argumentsRefusalMessage)
     }
@@ -341,6 +348,9 @@ where Inner.Context == BasicRequestContext {
         }
         guard !JSONNestingLimit.refusesToolCallArguments(in: item.request.messages) else {
             return Self.toolCallArgumentsRefusal()
+        }
+        if let refusal = RequestValidation.refusal(for: item.request) {
+            return Self.validationRefusal(refusal)
         }
         let raw = Data(buffer: buffer), channel = EngineV2LogprobsChannel()
         item.templateControls = item.templateControls.capturingLocalTemplateJSON(from: raw)

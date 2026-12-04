@@ -7328,6 +7328,26 @@ Sources: `libs/mlx-swift-lm/Libraries/MLXLLM/Models/Flint/`,
 and [SDK notices](../../libs/mlx-swift-lm/ThirdPartyNotices/Flint.md) (Prince Canuma/mlx-vlm, MIT;
 Recursive rec, Apache-2.0, immutable revisions and full license texts).
 
+### Request validation
+
+Three request shapes are refused with 400 before acceptance
+(`RequestValidation`), each with its own refusal reason and fixed message, on
+the local chat API (`LocalChatUploadResponder`) and, but for the first, which
+the coordinator refuses itself, on the coordinator relay
+(`ProviderLoop.handleInferenceRequest`):
+- an empty `messages` (`empty_messages`);
+- a `temperature` outside OpenAI's `[0, 2]` (`sampling_out_of_range`);
+- a `json_schema` `response_format` whose schema is not a JSON Schema by the
+  shape of its keywords (`invalid_response_schema`, `isWellFormed`): an unknown
+  `type` name, a subschema, map or list of the wrong shape, a non-string
+  `required` entry, a negative or fractional count, a non-numeric bound, a
+  `multipleOf` that is not positive, or a `pattern` that does not compile.
+  Before, such a schema reached generation and failed there as a 422.
+
+A `max_tokens` beyond the model's window is not refused: the engine clamps it
+to what the window leaves after the prompt (`EngineV2Bridge.outputTokens`).
+`DARKBLOOM_STRICT_REQUEST_VALIDATION=0` serves all three as before.
+
 ### Declined reasoning and reasoning-token usage
 
 A request that declines its reasoning (`reasoning.exclude: true` or

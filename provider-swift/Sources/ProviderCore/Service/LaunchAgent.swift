@@ -850,6 +850,9 @@ public enum LaunchAgent: Sendable {
         // Every `auto` call frame held to its declaration on the named builds
         // (`ToolArgumentGrammar`); unset is off.
         ToolArgumentGrammar.environmentKey,
+        // Empty messages, an out-of-range temperature and an invalid
+        // json_schema are refused with 400; `0` serves them (`RequestValidation`).
+        RequestValidation.environmentKey,
         GenerationLoopGuardPolicy.environmentKey,
         GenerationLoopExitThinkingPolicy.environmentKey,
         GenerationLoopExitThinkingPolicy.finalExitEnvironmentKey,

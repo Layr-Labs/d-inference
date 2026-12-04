@@ -528,6 +528,14 @@ extension ProviderLoop {
             return
         }
 
+        // A temperature outside [0, 2] or a json_schema that is not a JSON
+        // Schema is refused before acceptance (F26). The coordinator refuses
+        // an empty conversation itself.
+        if let refusal = RequestValidation.refusal(for: chatRequest, requiresMessages: false) {
+            rejectInvalidRequest(refusal)
+            return
+        }
+
         // Reject unknown/non-native audio before acceptance or cold loading.
         // Only provider-owned architecture metadata selects MiMo dispatch;
         // actual loaded slot/profile validation remains mandatory below.

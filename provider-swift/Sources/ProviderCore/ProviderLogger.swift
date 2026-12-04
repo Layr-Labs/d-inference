@@ -227,6 +227,9 @@ enum ProviderOperationalMessage: String, CaseIterable, Sendable {
     case refusalUnsupportedOutputControl = "Inference failure: invalid request (unsupported output control)"
     case refusalMissingUserQuery = "Inference failure: invalid request (missing user query)"
     case refusalMediaRoleNotRendered = "Inference failure: invalid request (media role not rendered)"
+    case refusalEmptyMessages = "Inference failure: invalid request (empty messages)"
+    case refusalSamplingOutOfRange = "Inference failure: invalid request (sampling out of range)"
+    case refusalInvalidResponseSchema = "Inference failure: invalid request (invalid response schema)"
 
     // Prompt cache (`ToolCallHistoryNullCache`).
     case promptCacheSkippedToolCallNull = "Prompt cache skipped: an earlier tool call has a null argument; served cold"

@@ -24,6 +24,11 @@ name: Provider Release Lane (reusable)
 #     (+ mlx.metallib, pagedattention.metal): the cluster rank and placement tool
 #     a cluster member launches; required, refused when missing
 #   - Darkbloom.app/Contents/Resources/*.bundle (SwiftPM resources)
+#   - Darkbloom.app/Contents/Resources/darkbloom-mlx-sealed: the sealed Metal
+#     pipelines (T-068): Metal binary archives for each GPU architecture and
+#     macOS major, and the kernel pack, built by scripts/build-sealed-pipelines.py
+#     from provider-swift/sealed-pipelines with metal-tt before the provider,
+#     which pins their manifest's SHA-256 (.github/actions/provider-release-build)
 #   - bin/darkbloom, bin/darkbloom-enclave, bin/mlx.metallib: regular-file
 #     copies of the app's CLI, Secure Enclave helper and Metal kernels. Release
 #     hashes are computed from them; installers verify them, then install the app.
@@ -273,6 +278,7 @@ jobs:
           BIN_DIR: ${{ steps.build.outputs.bin-dir }}
           METALLIB: ${{ steps.build.outputs.metallib }}
           CLUSTER_HELPERS: ${{ steps.build.outputs.cluster-helpers-dir }}
+          SEALED_PIPELINES: ${{ steps.build.outputs.sealed-pipelines-dir }}
           ENV_PREFIX: ${{ needs.resolve-env.outputs.environment }}
         run: |
           set -euo pipefail
@@ -281,6 +287,7 @@ jobs:
           python3 scripts/provider-signing-validation.py stage \
             --source "$GITHUB_WORKSPACE" --bin "$BIN_DIR" --metallib "$METALLIB" \
             --cluster-helpers "$CLUSTER_HELPERS" \
+            --sealed-pipelines "$SEALED_PIPELINES" \
             --output "$RUNNER_TEMP/unsigned-provider" --version "$VERSION"
           COPYFILE_DISABLE=1 tar czf "$RUNNER_TEMP/unsigned-provider.tar.gz" -C "$RUNNER_TEMP/unsigned-provider" .
           # dev and staging names carry the environment, so two lanes in one
@@ -883,6 +890,11 @@ jobs:
           grep -qx \
             "./$APP_NAME/Contents/Resources/darkbloom-runtime-capabilities/paged-kernel-v1" \
             /tmp/darkbloom-bundle-files.txt
+          for sealed in manifest.json kernels.mlxpack; do
+            grep -qx \
+              "./$APP_NAME/Contents/Resources/darkbloom-mlx-sealed/$sealed" \
+              /tmp/darkbloom-bundle-files.txt
+          done
 
           # Verify the FINAL archived layout, not merely the staging tree.
           # This runs after signing, notarization, stapling, and tar rebuild,

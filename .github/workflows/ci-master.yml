@@ -230,6 +230,7 @@ jobs:
           python3 scripts/test-ci-component-paths.py
           python3 scripts/test-provider-test-watchdog.py
           python3 scripts/test-provider-signing-validation.py
+          python3 scripts/test-build-sealed-pipelines.py
           python3 scripts/test-cluster-test-plan.py
           python3 scripts/test-provider-cluster-runtime-models.py
           # Native GPU CI routing without a GPU.

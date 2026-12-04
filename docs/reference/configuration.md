@@ -1,6 +1,6 @@
 # Configuration reference
 
-> Last updated: 2026-12-03
+> Last updated: 2026-12-04
 
 Provider CLI and native-runtime environment variables, compiled defaults and reading symbols. Secrets are named, never valued. Unless specified otherwise, values are read at process start.
 
@@ -129,6 +129,26 @@ snapshot, but is not copied into the installed provider's launchd environment:
 (`provider-swift/Sources/ProviderCore/Service/LaunchAgent.swift`,
 `passthroughEnvironment`). See [LaunchAgent environment passthrough](../provider/cli-reference.md#launchagent-environment-passthrough).
 This setting does not grant sandbox permissions or change snapshot binding checks.
+
+## Sealed Metal pipelines
+
+At start, before the first GPU kernel, the provider sets MLX's sealed-pipelines
+mode (T-068, [MLX Swift](../architecture/components/mlx-swift.md#sealed-metal-pipelines)).
+A release build that serves the network (not `--local`) ignores these
+variables: it reads only the manifest whose SHA-256 its executable pins, in
+`Contents/Resources/darkbloom-mlx-sealed`, and uses that manifest's coverage.
+For developer runs and benchmarks:
+
+| Variable | Default / accepted values | Consumer |
+|---|---|---|
+| `DARKBLOOM_MLX_SEALED_PIPELINES` | `off`, `report` or `enforce`. Unset: `off`, or `report` while recording. `report` uses shipped code where it has it and builds and logs each miss; `enforce` makes a miss an MLX error. Both run `compile` unfused and use no NAX kernels. | `provider-swift/Sources/ProviderCore/Security/SealedMetalPipelines.swift` (`decide`) |
+| `DARKBLOOM_MLX_SEALED_PIPELINES_DIR` | A directory holding `manifest.json` from `scripts/build-sealed-pipelines.py`. Unset: the bundle's `Contents/Resources/darkbloom-mlx-sealed` beside the executable. With no archive for this GPU and macOS major, the mode runs with no archive. | same (`manifestDirectory`) |
+| `DARKBLOOM_MLX_RECORD_PIPELINES` | A file path. Records, in `report` mode, the pipelines and generated sources the run builds, and writes them there at exit (`provider-swift/sealed-pipelines/README.md`). | same (`prepare`, `finishAtExit`) |
+
+The provider copies each archive and the kernel pack into an unlinked
+read-only file in `TMPDIR` (as for the
+[runtime metallib snapshot](#runtime-metallib-snapshots)) after checking its
+SHA-256. At exit it prints the archive and library hits and misses.
 
 ## Provider drain deadline
 

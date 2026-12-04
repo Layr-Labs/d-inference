@@ -66,6 +66,9 @@ methodology: STRIDE
 # unprivileged (scripts/test-provider-profiles-unprivileged.py) to point at the
 # inert old Darkbloom enrollment profile, which the user removes. ADV-003, A-010,
 # TB-009, TB-011, T-036, T-037 and T-057 describe that system; IDs are unchanged.
+# Sealed Metal pipelines reviewed 2026-12-04: T-068 describes the GPU code MLX
+# builds at run time through Metal's compiler service, and the precompiled GPU
+# code that release network serving uses instead where coverage is shown.
 # Earlier analysis:
 # https://github.com/Layr-Labs/d-inference/blob/63a82b502c/docs/threat-model.yaml
 description: >
@@ -2611,23 +2614,17 @@ threats:
           video decoder.
         status: accepted
       - description: >
-          Open: Metal compilation. MLX builds libraries from source at runtime
+          Metal compilation: see T-068. MLX builds libraries from source at runtime
           (`Device::build_library_`, `newLibraryWithSource:` in
           `libs/mlx-swift/Source/Cmlx/mlx/mlx/backend/metal/device.cpp`; core
           operations, `compile` fusion and roughly a hundred `MLXFast.metalKernel`
-          sources in the SDK). Every pipeline that misses Metal's shader cache needs
-          the compiler service. That cache lives in the operator's per-user cache
-          directory, outside the bundle signature. The evaluated fix: ship every
-          kernel precompiled, with GPU binaries in `MTLBinaryArchive`s in the signed
-          bundle for each supported GPU family and macOS compiler, and build pipelines
-          with `MTLPipelineOptionFailOnBinaryArchiveMiss` in release builds. That
-          requires enumerating `compile`-generated and parameterised kernels
-          (shape- and dtype-specific today) or disabling them in release builds. It
-          also requires rebuilding archives for each macOS update, since Metal treats
-          archives from an older compiler as misses, so serving would stop until a
-          matching release shipped. Neither is done. The compiler service lookup
-          also depends on the bootstrap-port residual (T-064); the shader cache is
-          owner-writable either way.
+          sources in the SDK), and every pipeline that misses Metal's shader cache
+          needs the compiler service. That cache lives in the operator's per-user
+          cache directory, outside the bundle signature. T-068 ships the GPU code
+          precompiled for the release network serving that its coverage shows, and
+          refuses to build any other code there; everywhere else the compiler
+          service and the shader cache are still used. The compiler service lookup
+          also depends on the bootstrap-port residual (T-064).
         status: open
       - description: >
           The in-process image list is an observation of one macOS build. A later
@@ -2642,4 +2639,107 @@ threats:
       `InProcessImageTypes.refusal(for:)` first or carry a documented residual.
       Adding a type to `InProcessImageTypes.identifiers` needs the fixture's
       observation that it starts no service. New `metalKernel`, `compile` or
-      `newLibraryWithSource:` paths widen the Metal residual.
+      `newLibraryWithSource:` paths widen the Metal residual (T-068).
+  - id: T-068
+    trust_boundary: TB-003
+    stride: Information_Disclosure
+    title: GPU code that runs over prompts is built at run time by a system service
+    description: >
+      MLX builds GPU code at run time through Metal's compiler service
+      (`com.apple.MTLCompilerService`): the library of each generated kernel source,
+      the `compile` fusion kernels, `MLXFast.metalKernel` sources, and the GPU binary
+      of each pipeline that is not in Metal's per-user shader cache. The process
+      reaches that service by name through its bootstrap port, which the program
+      that launched it chose (T-063, T-064), and the shader cache is in the
+      operator's cache directory, outside the bundle signature. GPU code from either
+      source runs over prompt and completion tensors.
+    adversaries: [ADV-001]
+    affected_assets: [A-001]
+    affected_files:
+      - libs/mlx-swift/Source/Cmlx/mlx/mlx/backend/metal/device.cpp
+      - libs/mlx-swift/Source/Cmlx/mlx/mlx/backend/metal/sealed_pipelines.cpp
+      - libs/mlx-swift/Source/Cmlx/mlx/mlx/backend/metal/compiled.cpp
+      - libs/mlx-swift/Source/Cmlx/mlx/mlx/backend/metal/custom_kernel.cpp
+      - libs/mlx-swift/Source/MLX/GPU+Metal.swift
+      - provider-swift/Sources/ProviderCore/Security/SealedMetalPipelines.swift
+      - provider-swift/Sources/darkbloom/Start/StartCommand.swift
+      - provider-swift/Sources/darkbloom/ServeRuntimePreparer.swift
+      - provider-swift/sealed-pipelines/coverage.json
+      - scripts/build-sealed-pipelines.py
+      - scripts/provider-signing-validation.py
+      - .github/workflows/release-provider.yml
+    mitigations:
+      - description: >
+          Sealed pipelines in MLX (opt-in, off by default). Pipelines load only from
+          shipped `MTLBinaryArchive`s with `MTLPipelineOptionFailOnBinaryArchiveMiss`,
+          and generated and `MLXFast.metalKernel` sources only from a shipped kernel
+          pack of compiled libraries. `compile` runs the unfused graph and MLX uses
+          the non-NAX kernels, which `metal-tt` can build. In
+          `enforce` mode a miss is an error and MLX never calls the compiler; in
+          `report` mode a miss is built as before, counted and logged. The mode is
+          set once, before the first GPU kernel. MLX's
+          `tests/standalone/sealed_pipelines_metal.cpp` and
+          `SealedMetalPipelinesTests` pin this. Both sealed modes give up `compile`
+          fusion and, on M5-generation GPUs, the NAX kernels. On an M5 Max that cost
+          49-84% of `gemma-4-26b-qat-4bit` prefill throughput, mostly from NAX;
+          fusion alone cost 7-23%
+          (`docs/reports/security/2026-12-04-sealed-metal-pipelines.md`).
+        status: implemented
+      - description: >
+          The release lane builds the archives with `metal-tt` for each GPU
+          architecture and macOS major in `provider-swift/sealed-pipelines/coverage.json`,
+          from recorded pipeline lists and the release `mlx.metallib`
+          (`scripts/build-sealed-pipelines.py`). The signed bundle ships them in
+          `Contents/Resources/darkbloom-mlx-sealed` with a manifest of SHA-256s.
+          The release build action builds them before the provider and stamps the
+          manifest's SHA-256 into it (`SealedMetalPipelines.pinnedManifestSHA256`),
+          so the executable's code signature covers the digest. Release network
+          serving reads only that manifest, wherever the executable runs from; a
+          missing or changed manifest stops the start. The provider reads each
+          archive and the kernel pack once, checks its SHA-256 and gives MLX an
+          unlinked, read-only copy of those bytes. Archives, GPU Mach-O files, ship
+          behind a header so the bundle checks still refuse any Mach-O file that is
+          not a signed arm64 executable. `scripts/test-build-sealed-pipelines.py`
+          and `SealedMetalPipelinesTests` pin this.
+        status: implemented
+      - description: >
+          Release network serving (a release build run as the bundle's main
+          executable, not `--local`) enforces only where a coverage entry holds
+          this GPU architecture, macOS major and every model the start can serve,
+          and the archives match the bound metallib. Each entry needs a recorded
+          check with no miss. At this change the coverage has no entry, so release
+          network serving runs `report` everywhere. A local check
+          (`docs/reports/security/2026-12-04-sealed-metal-pipelines.md`) ran
+          `gemma-4-26b-qat-4bit` in `enforce` on applegpu_g17s with macOS 27 over its
+          recorded workloads with no miss and no compiler service connection, and an
+          unrecorded model and an unrecorded prompt length stopped with an MLX error
+          instead of compiling. The recordings do not yet hold every shape that
+          production prompts reach.
+        status: implemented
+      - description: >
+          Open: everything the coverage does not show runs in `report` mode: GPU
+          code that is not shipped is still built through the compiler service, and
+          each miss is logged. At this change that is every release network serving.
+          Closing this needs recordings that hold every shape production prompts
+          reach for each served model, checked on each GPU family and macOS major.
+          Archives exist for macOS 26 (applegpu_g13 to g17s; the macOS 26 translator
+          has no g17d or g18g target) and macOS 27 (applegpu_g13 to g18g); a GPU
+          outside these runs without an archive. In `enforce` a miss raises an MLX
+          error, which most generation paths do not catch, so it stops the provider:
+          a shape or model the recordings lack, or a macOS update whose compiler
+          rejects the shipped archives, stops a covered start until a release ships
+          matching archives. Setting the manifest's `uncovered` to `enforce` would
+          stop the provider at its first miss wherever the recordings fall short.
+          The coordinator does not see the mode. The cluster worker does not set the
+          mode, and Core Image GPU rendering of request media (T-063) does not go
+          through MLX.
+        status: open
+    open_findings: []
+    severity: medium
+    detection_hint: >
+      A new `MLXFast.metalKernel`, `compile` or generated-source path, a new model or
+      a new shape needs a new recording and a rebuilt archive before its coverage
+      entry can enforce. A coverage entry with no evidence fails
+      `scripts/build-sealed-pipelines.py`. In the provider log, `sealed Metal
+      pipelines: report` at start and `built at run time` lines show where the
+      compiler service is still used.

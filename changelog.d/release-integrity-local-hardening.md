@@ -4,7 +4,8 @@
   per-user temporary directory, not the folder `TMPDIR` names, and its hash is
   taken from the bytes Metal loads. Debug builds keep using `TMPDIR`.
 - A release build no longer serves when the app bundle fails its signature
-  check; `darkbloom doctor` and `status` name it, with a reinstall fix.
+  check, or when `codesign` cannot run to check it; `darkbloom doctor` and
+  `status` name it, with a reinstall fix.
 - Free-form log text reaches the system log only as a fixed line naming its
   category and call site.
 - The updater refuses to stage or install a release older than the running

@@ -1,6 +1,6 @@
 # Provider inference engine
 
-> Last updated: 2026-12-01
+> Last updated: 2026-12-03
 
 How a chat-completion request is served inside the `darkbloom` provider
 process: one in-process engine (`mlx-swift-lm`
@@ -2325,14 +2325,19 @@ submission, as before. Atomic
 deadline admission passes its retirement acknowledgement to the event pump;
 an early terminal returns to the caller while the service and KV reservations
 remain owned until that acknowledgement completes. With
-`DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION`, an unseeded request on
+`DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION` (default off), an unseeded request on
 the ordinary path also submits through `EngineV2.submitWithRetirement` and sets
-`CBv2Request.terminalPrecedesCheckpointPublication`: its client terminal no longer
-waits for its complete-checkpoint write, while the service and KV reservations,
-staging and the ready receipt are released at retirement, after that write
-settles (`EngineV2Bridge+Submission.swift`). Seeded requests keep the default
-order because their sampling reuses a stable engine ID. The pump times each
-such request from its terminal to its retirement; one that retires at least
+`CBv2Request.terminalPrecedesCheckpointPublication`:
+its client terminal does not wait for its complete-checkpoint write, while the
+service and KV reservations, staging and the ready receipt are released at
+retirement, after that write settles (`EngineV2Bridge+Submission.swift`). Seeded
+requests, every request on a native-tracked engine (GLM-5.3-Flash, MiMo V2.6),
+whose loop ignores the flag (`EngineLoopV2.finishRequest`), every Nemotron
+Super request, and every request without the variable keep the
+terminal after publication. Seeded sampling reuses a stable engine ID; Super's
+binding answers only after the request's cleanup, so its bridge never sets the
+flag (`NemotronSuperLocalBridgeBuilder`, `NemotronSuperLocalBinding`). The pump times each request that carries the
+flag from its terminal to its retirement; one that retires at least
 1 ms after its answer is marked with that time in the provider log and an
 `engine_health` event (`EngineV2Bridge.noteRetirementAfterTerminal`,
 [early-terminal marker](../reference/telemetry-schema.md#provider-early-terminal)).
@@ -2688,9 +2693,13 @@ thread
 `CBv2NativeCheckpointRowDecoder`).
 
 A donor's stream retires only after its complete checkpoint is published
-(`EngineLoopV2.finishAfterCompletePrefixPublication`), so export time is added
-to the donating response's end. At a quantized checkpoint precision, export
-encodes each older attention row on the CPU and writes the scalar codec's exact
+(`EngineLoopV2.finishAfterCompletePrefixPublication`), so export time holds the
+donor's rows and reservations. It is added to the response's end only where the
+terminal follows publication: seeded donors, Nemotron Super, native-tracked engines, and every
+donor unless `DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION` is affirmative
+([early terminal](#prompt-completion-measurements-and-qualified-profiles)).
+At a quantized checkpoint precision, export encodes each older attention row
+on the CPU and writes the scalar codec's exact
 bytes ([conversion](../reference/ssd-kv-cache.md#complete-checkpoint-payload),
 `libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/Prefix/NativeQuantizedCheckpointTensorSource.swift`).
 It reads a head's consecutive native rows from the source in batches of up to
@@ -4366,7 +4375,10 @@ vocabulary, its thought framing, and best-effort semantics.
 on `gemma4` or `gemma4_text` with a JSON `response_format`, no `tools`, no
 `tool_choice` (or a tool-free `auto`), no client `stop`, the `gemma4` reasoning
 parser and the pinned chat template (`TokenizerHandle.toolConstraintContractVerified`)
-gets a `GemmaJSONAnswerConstraint`. The prompt is unchanged.
+gets a `GemmaJSONAnswerConstraint`. The prompt is unchanged. Since 0.10.21
+a request with images or video gets the same constraint on the media path
+(`MediaJSONAnswers`, over its rendered media prompt; `DARKBLOOM_JSON_ANSWERS_MEDIA=0`
+keeps such answers prompt-only, as before).
 
 **Vocabulary.** Gemma's tokenizer is SentencePiece BPE with byte fallback, not
 byte-level BPE. `GemmaAnswerPieces` gives every id the bytes its decoder writes:
@@ -4476,12 +4488,20 @@ sampled under a grammar, as on [exact Flint](#native-flint).
 `ToolConstraintFactory.make` asks `JSONAnswerPolicy` before any tool-choice
 constraint: a text request with a JSON `response_format`, no `tools`, no
 `tool_choice` and the `qwen3` reasoning parser gets a `JSONAnswerConstraint`
-when its model is admitted (`JSONAnswerPolicy.profile`):
+when its model is admitted (`JSONAnswerPolicy.profile`). Since 0.10.21 a request
+with images or video gets the same constraint on the media path
+(`MediaJSONAnswers`), with the answer's own channel and end checks as on the
+text path; GLM-5.3-Flash's media path keeps its own withheld, checked answers.
+On the Qwen profile a request whose prompt renders no tool is admitted
+although it names a choice: `tool_choice` `auto` or `none` with no tools
+declared, or `none`, whose tools are removed before rendering
+(`JSONAnswerPolicy.rendersNoTools`; `DARKBLOOM_QWEN_JSON_TOOL_FREE_CHOICES=0`
+keeps those prompt-only):
 
 | Family | Admission | Contract (`JSONAnswerProfile`) |
 |---|---|---|
 | Qwen 3.5, 3.6, 3.8 | `model_type` `qwen3_5` or `qwen3_5_moe` | `qwen35` |
-| PrismML Bonsai 2 27B | `prism_hadamard_qwen35` and a 27B listing id (`EngineV2SupportedModels.isBonsai2ListingModelID`; the 9B shares the type) | `bonsai2`: Qwen 3.5's tokenizer and ids, its own name in messages, `<|im_end|>` its one terminator |
+| PrismML Bonsai 2 27B, 9B | `prism_hadamard_qwen35` and a 27B listing id (`EngineV2SupportedModels.isBonsai2ListingModelID`), or the 9B's id with `DARKBLOOM_BONSAI9B_JSON_ANSWERS` on | `bonsai2`: Qwen 3.5's tokenizer and ids, its own name in messages, `<|im_end|>` its one terminator |
 | Nemotron 3.5 Lightning | `nemotron_h` and a Lightning listing id (`EngineV2SupportedModels.isNemotron35ListingModelID`; Nano shares the type) | `nemotron35` |
 | GLM-5.3-Flash | `glm5_next`, `DARKBLOOM_GLM_JSON_ANSWERS` not off, and an engine that runs token constraints (`EngineV2Bridge.acceptsTokenConstraints`) | `glm5Next` |
 
@@ -4493,9 +4513,21 @@ no row in its decode step does (below); Lightning's reasoning runs long, and
 both families' thinking answers met the schema in the checks that motivated
 them. Neither is constrained on a cluster pair, which refuses any token
 constraint before reserving (`constrainedDecodingUnsupported`); their pairs
-keep prompt-only service. Qwen keeps both, as before. The Bonsai 2 9B is not
-admitted: it drafts, and its JSON prompts render thinking off by default, so
-each of its JSON rows would stop its whole decode cohort from speculating.
+keep prompt-only service. Qwen keeps both, as before. The Bonsai 2 9B
+(`Bonsai9BModelPolicy.matchesModelID`) is admitted under the same `bonsai2`
+contract while `DARKBLOOM_BONSAI9B_JSON_ANSWERS` is on (the default). It
+drafts when an assistant is available, and its JSON prompts render thinking
+off by default, so each of its JSON rows decodes without drafting and stops
+its decode step from speculating. On the 0.10.21 catalog (read 2026-12-03
+00:29Z) its entry carries no `spec_dec` assistant, so the fleet's 9B is
+target-only and the grammar costs no speculation. Limits: (i) a catalog change
+can flip this with no provider release: registering a 9B sidecar makes each
+live JSON row cost the speculating row's gain, so that sidecar's qualification
+must include this measurement on its own drafter, or set
+DARKBLOOM_BONSAI9B_JSON_ANSWERS=0 first; (ii) a Mac with a local
+mtp_drafter_path (a canary) can still draft today. "This measurement" is the
+Bonsai 9B decode tok/s with and without a live JSON row (the 0.10.21 release
+record). `0` restores its prompt-only answers.
 
 GLM-5.3-Flash is admitted unless `DARKBLOOM_GLM_JSON_ANSWERS` is `0`, `off`,
 `false` or `no` (read once per process; forwarded to the LaunchAgent), and only
@@ -4588,6 +4620,32 @@ answer ran 1,955 tokens repeating its `reply` before closing it), and one asked
 for a `json_object` without a JSON-shaped prompt may put its prose in a key.
 These rows have no loop guard; a long one ends at `max_tokens` as a `length`
 finish with its answer as generated (unchecked).
+
+On the Qwen profile, JSON whitespace outside strings runs at most 64 bytes
+(`JSONAnswerBoundary.maximumWhitespaceRun`, Gemma's cap), and a value that
+delimits itself (an object, array or string, or a number or literal a
+whitespace byte ended) is followed by the terminator only, so a model that
+keeps reaching for a refused spelling (a code fence before or after the value)
+cannot fill its budget with blank lines and end as a cut `length` answer. A
+piece fits after a run iff the whitespace it starts with fits the room left,
+so states that differ only in runs leaving the same longest fitting leading
+run (of the vocabulary's distinct ones; the real Qwen vocabulary's reach 128)
+admit the same pieces and share one mask key
+(`JSONAnswerBoundary.maskEquivalent`); indentation adds states but few mask
+builds. `DARKBLOOM_QWEN_JSON_WHITESPACE_CAP=0` restores unbounded whitespace.
+Bonsai, Lightning and GLM keep it unbounded.
+
+A Qwen prompt that opens a thought keeps part of the output for the answer,
+as [GPT-OSS JSON answers](#gpt-oss-json-answers) do: half of `max_tokens`,
+between 64 and 256 tokens, plus the close marker
+(`JSONAnswerConstraint.answerReserve`). Once only that much is left and the
+thought is still open, `</think>` is the one allowed token, under its own
+mask key, so a long thought can no longer use the whole budget and leave an
+empty `length` answer. A free span drafted by MTP is not budget-aware and can
+run past that point by its draft length; the next sampled position then ends
+the thought, out of the allowance. Answer-first prompts (thinking off) are
+unchanged. `DARKBLOOM_QWEN_JSON_ANSWER_RESERVE=0` lets the thought run to the
+budget again.
 
 **Client schemas outside the subset (Qwen).** On the Qwen profile a
 `json_schema` the subset refuses is widened before it is declined
@@ -4847,7 +4905,13 @@ is on (the default): its `auto` calls are checked like `strict` ones until
 the response starts (`GemmaAutoCallCheck`, as `InklingAutoCallCheck` does for
 Inkling 2), so they leave whole when generation ends, and one whose arguments
 the declared schema refuses is refused (422 `tool_noncompliance`) while
-nothing has left, for the coordinator to retry on another Mac. A forced
+nothing has left, for the coordinator to retry on another Mac. Gemma 4's
+thought reaches the engine's stream as answer text (the SDK's `gemma4`
+reasoning parser splits it downstream), so on its own it would start the
+response. With `DARKBLOOM_GEMMA_TOOL_REASONING_HOLD=1` (off by default), on
+the coordinator path it is held until the first byte past it
+(`InklingToolReasoningHold`, `Mode.gemmaThoughtText`), bounded as Inkling 2's
+held thought. A forced
 (`required` or named) call gets streaming options too when the
 client itself streams (`Prepared.clientStreams`: the request's `stream`, on
 the coordinator path the body's own), on three families:
@@ -5031,10 +5095,10 @@ there. Every refusal that remains names its check on the error frame
 
 | Case | Behavior |
 |---|---|
-| Undeclared or unresolvable name | Never exposed early: completes in one piece, returned as generated (refused under `strict`), or the existing text fallback when it does not parse |
+| Undeclared or unresolvable name | Never exposed early: completes in one piece, returned as generated (refused under `strict`), or the existing text fallback when it does not parse, subject to the [strict Qwen 3.6 exception](#strict-calls-after-the-response-started) |
 | Parse failure, divergence or a frame still open when generation stops (not at the token limit), after exposure | Refused with its check (`tool_check` `malformed`, `diverged` or `unterminated`), `strict` or not: what already left is only part of the arguments, and closing it as it stands could hand the client a call the model did not make, so it is refused rather than finished (`FailedStreamedCallPolicy`; `DARKBLOOM_REFUSE_FAILED_STREAMED_CALLS=0` restores closing it with the arguments it sent, `finish_reason` `tool_calls`, for `auto` without `strict` and `strict` once the response started) |
 | Schema violation after exposure | Returned as generated; under `strict`, the same once the response started; before it, a typed `tool_choice` violation |
-| Call cut off by `max_tokens`, whether the end-of-generation parse of its partial frame fails, diverges or completes it | Fragments stop, unclosed, and the call stays open; `finish_reason` is `length` |
+| Call cut off by `max_tokens`, whether the end-of-generation parse of its partial frame fails, diverges or completes it | Previously exposed fragments stop, unclosed, and the call stays open; `finish_reason` is `length` |
 | Required or named `tool_choice` (except Gemma 4, Qwen 3.5–3.8, GPT-OSS, GLM-5.3-Flash, MiMo V2.6, Nemotron 3.5 and Bonsai 2 to a client that streams), MiMo V2.6, Nemotron 3.5 and Bonsai 2 to a client that does not stream, other native-channel families, other formats, GLM-5.3-Flash to a client that does not stream or with a JSON `response_format` or media, non-chat surfaces, `DARKBLOOM_TTFT_STREAM_TOOL_CALLS=0`, and for forced calls `DARKBLOOM_TTFT_STREAM_FORCED_TOOL_CALLS=0` or the family's own switch, `DARKBLOOM_TTFT_STREAM_GLM_TOOL_CALLS=0` for GLM calls, `DARKBLOOM_TTFT_STREAM_NATIVE_TOOL_CALLS=0` for MiMo, Nemotron 3.5 and Bonsai 2 | Complete calls released at the engine terminal after validation (for `auto`, as above) |
 
 The response hash adds one `tool_call` marker per fragment in wire order; a
@@ -5323,6 +5387,13 @@ checks; Super's output keeps refusing. Telemetry
 `tool_constraint_strict_as_generated` counts the responses that returned such
 a call. `DARKBLOOM_STRICT_CALLS_AS_GENERATED=0` (or `off`, `false`, `no`)
 restores the refusal; it is read once per process and reaches the launchd job.
+With that switch off, a text-only streaming chat request for
+`qwen3.6-35b-a3b-vl-mtp-mxfp8` (type `qwen3_5_moe`, native Qwen parser)
+that uses automatic choice and declares a strict function receives each validated
+call in one fragment when tool-call deltas are enabled. A fully wrapped call
+the parser cannot read is refused. An admitted call cut short stays withheld
+and its stream retains the length finish, including after an earlier valid call. Text and reasoning can
+still precede the call. A refusal can still end a started SSE stream in error.
 
 ### Media in system, assistant and tool messages
 
@@ -5811,6 +5882,21 @@ requests 1 %), so `auto` requests, which return calls as generated, are left as 
   Qwen 3.8 tensor-parallel owner already prepares its patches on a CPU stream
   of its own (`QwenTensorParallelMedia`). `DARKBLOOM_TTFT_MEDIA_PREP_STREAM=0`
   (or `false`, `no`, `off`) restores the shared stream.
+- **Own GPU stream (Gemma 4, opt-in).** With
+  `DARKBLOOM_GEMMA_MEDIA_PREP_STREAM=1` (or `on`, `true`, `yes`), a `Gemma4`
+  wrapper prepares media in the same scope
+  (`EngineV2VisionPrefill.preparesOnOwnStream`). Its processor resizes in Core
+  Image. Its SigLIP tower and projector use stock MLX operations and one
+  shapeless compiled GELU (`safeGeluApproximate`), whose trace mlx-swift keys
+  by the task's stream, so the pooled stream traces its own copy; none of the
+  SDK's default-stream-only fused kernels runs there. The embeddings are
+  therefore expected to be identical (`GemmaMediaPrepStreamTests`; the
+  weight-gated `GemmaMediaPrepStreamLiveTests` compares a production
+  checkpoint's bytes). The switch changes no numerics and sits outside the
+  `DARKBLOOM_GEMMA4_` prefix that complete-checkpoint identities fold in, so
+  setting it moves no model's checkpoint namespace. It stays off until that
+  identity and its first-token effect are measured on M5 hardware, and the
+  shared switch's off values turn it off too.
 - **N² budget.** `N_max = floor(sqrt(maxBufferLength / (headFactor ×
   attentionElementBytes)))` with `attentionElementBytes = 2`,
   `fusedAttentionHeadDims = {64, 80, 128}` (`headFactor = 1` when fused-eligible,
@@ -5939,7 +6025,7 @@ records tiny-model correctness and remaining release gates.
 | `qwen3_5_moe` | Qwen 3.5/3.6 MoE, recurrent state | Same complete-checkpoint and segmented-native paging gates as dense Qwen |
 | `qwen3_vl_moe` | Qwen3-VL MoE wrapper | Served via CBv2 adapter + vision prefill; paged KV supports its positioned wrapper attention. Prefix reuse, compiled decode, packed prefill and MTP capabilities remain disabled. |
 | `qwen4_exp`, `qwen4_exp_text` | Native Flash-Next candidate | Native QSA/GDN/HC/MoE with SSD PLE, retained embedded MTP, qualified image/video processing and identity-bound complete prefix state. Exact identity, capability limits and qualification are in the [support reference](../reference/qwen4-next-support.md) |
-| `inkling2_loop` | Inkling 2 Mini | Native looped target (`Inkling2Model`, `Inkling2VLM`) on paged KV only, with a 48-slot cache, still-image input, Transformers-filter template, effort table, its own output channels (`Inkling2OutputChannels`) and a separate DSpark drafter; see the [provider contract reference](../reference/inkling2-mini-support.md) |
+| `inkling2_loop` | Inkling 2 Mini | Native looped target (`Inkling2Model`, `Inkling2VLM`) on paged KV only, with a 48-slot cache, still-image input, Transformers-filter template, effort table, later system messages rendered in place as user turns when `DARKBLOOM_INKLING_LATER_SYSTEM_AS_USER=1` (`Inkling2PromptContract.normalizeSystemMessages`; off by default), its own output channels (`Inkling2OutputChannels`) and a separate DSpark drafter; see the [provider contract reference](../reference/inkling2-mini-support.md) |
 | `nemotron_h` | Nemotron 3.5 Lightning | Advertisement is limited to `EngineV2SupportedModels.isNemotron35ListingModelID`, not every checkpoint sharing this type. Native Mamba/MoE/attention target; `nemotron35LightningModelID` is target-only and `nemotron35LightningMTPModelID` retains the embedded head. Listing eligibility is not registry publication or performance qualification |
 
 Quantization is detected by name, in order: `4bit`|`q4`|`int4` → `4bit`;

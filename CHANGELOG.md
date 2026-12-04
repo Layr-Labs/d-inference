@@ -8,9 +8,169 @@ or console deployment, feature activation, model promotion or hardware
 qualification. Sections marked historical retain the original candidate's
 qualification, opt-in and deployment limits rather than claiming activation.
 
-## v0.10.20 — candidate (unpublished)
+## v0.10.21 — candidate (unpublished)
 
-Prepared on 2026-12-02; tagging and publication are separate steps.
+Prepared on 2026-12-04; tagging and publication are separate steps.
+
+### Upgrade and rollout notes
+
+- On by default: a JSON `response_format` request that carries images or video takes the JSON grammar on Gemma 4 and
+  the Qwen-family JSON-answer models, as a text request does. Smoke-tested on Gemma 4 26B and Qwen 3.5 9B (valid JSON only;
+  not the MoE Qwens); such a request does not draft ahead. `DARKBLOOM_JSON_ANSWERS_MEDIA=0` serves it as in 0.10.20.
+- On by default for Qwen JSON answers: a thought with thinking on leaves room for the answer, and with `max_tokens`
+  65 or less ends at its first token (`DARKBLOOM_QWEN_JSON_ANSWER_RESERVE=0` restores 0.10.20), and a request that names a tool choice but no tools
+  follows the grammar (`DARKBLOOM_QWEN_JSON_TOOL_FREE_CHOICES=0`), and whitespace outside strings runs at most 64 bytes
+  (`DARKBLOOM_QWEN_JSON_WHITESPACE_CAP=0`). Smoke-tested on Qwen 3.6 35B and Qwen 3.8 27B (valid JSON, and decode
+  speed for the cap; not answer quality; not Qwen 3.5 35B or Qwen 3.5 9B); the cap's smoke did not show it stopping a
+  runaway answer. Qwen JSON answers on images use the same defaults (cap and reserve on); the image row passed.
+- On by default: Bonsai 2 9B JSON answers take the JSON grammar on a single Mac with thinking off; requests sharing
+  such an answer's decode step don't draft ahead (`DARKBLOOM_BONSAI9B_JSON_ANSWERS=0` restores 0.10.20). Smoke-tested
+  on the 9B as served on a third pre-stated run, with drafting inactive by configuration (valid JSON and decode speed; not answer quality).
+- New and off by default: `DARKBLOOM_INKLING_TOOL_REASONING_HOLD` (Inkling 2 Mini) and
+  `DARKBLOOM_GEMMA_TOOL_REASONING_HOLD` (Gemma 4) hold a coordinator tool request's thought until its first call or
+  answer.
+- On by default for Qwen 3.6 (`qwen3.6-35b-a3b`, `qwen3.6-35b-a3b-vl-mtp-mxfp8`): a tool-call parameter that admits only
+  `null` reads a model's `null` as null, not the text `"null"`. An A/B on Qwen 3.6 35B (341 paired tool-call requests):
+  8 schema violations off, 0 on. `DARKBLOOM_TOOL_ARGUMENT_NULLS=0` turns it off; `=1` turns it on for every model.
+- Under the opt-in early answer (`DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION=1`), Nemotron Super keeps
+  the old order, and an answered request not retired 60 s after its answer is logged once.
+- New and off by default: `DARKBLOOM_QWEN36_STRICT_NULLABLE_CHOICE`, and Qwen
+  3.6 35B strict streaming after validation with `DARKBLOOM_STRICT_CALLS_AS_GENERATED=0` (their switch-on paths not
+  measured on a signed build before release); `DARKBLOOM_GEMMA_AUTO_CALL_RETRY`, `DARKBLOOM_TOOL_ARGUMENT_FORMATS`,
+  `DARKBLOOM_GEMMA_MEDIA_PREP_STREAM`, `DARKBLOOM_INKLING_LATER_SYSTEM_AS_USER`, `DARKBLOOM_GEMMA_LAYER_SUBMIT` /
+  `DARKBLOOM_CBV2_LAYER_SUBMIT`, `DARKBLOOM_QWEN_MTP_MAX_BATCH` and `DARKBLOOM_GEMMA4_FUSED_NORMS`.
+- Limits: the nulls default covers only the two Qwen 3.6 35B ids (other models not measured); Gemma 4 layer submission
+  stays off (its A/B had no verdict; the process-wide form not measured); the Gemma 4 auto-call retry stays off (its
+  A/B was inconclusive). Gemma 4 speculative decoding was checked on signed development builds with every switch
+  unset: decode speed matched the previous build at each SDK step (within 0.5 %), and on the final build drafts were
+  proposed and accepted in both compared builds.
+- Required order unchanged from 0.10.20: the coordinator 0.10.21 providers connect to reads sealed terminal fields;
+  never roll a coordinator back below that.
+- `libs/mlx` and `libs/mlx-swift` are unchanged from 0.10.20; `libs/mlx-swift-lm` moves from `e684401f` to `70183a70`
+  (the SDK fixes, and the opt-in layer submission and Qwen MTP cohorts). 17 changelog fragments are rendered below.
+- Pairs: both Macs of a pair must run the same version; a pair on 0.10.20 updates itself. `darkbloom update
+  --rollback` puts back 0.10.20.
+
+### Opt-in early answer: Nemotron Super keeps the old order
+
+- `DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION=1` (still off by default) ends a request's response as soon as
+  its answer is complete, before its complete checkpoint is written on the SSD. The request's rows, KV reservation and
+  service allowance are still held until the write settles.
+- Under it, Nemotron Super now keeps the old order too, as seeded requests and engines on the native tracked profile
+  (GLM-5.3-Flash, MiMo) do.
+- Under it, when an answered request hasn't retired 60 s after its answer, because its checkpoint write hasn't
+  settled, one warning is logged with the number of such requests and the oldest one's age (`Early terminal: … not
+  retired`), and one information line once none is past 60 s. The provider log is the only place it shows.
+- Set it in the shell for `darkbloom start`, which writes it into the provider's launchd job.
+
+### Bonsai 2 9B JSON answers follow the requested format
+
+- A Bonsai 2 9B request with a JSON `response_format` was guided by the prompt
+  only, and on OpenRouter about one answer in ten missed its format on
+  2026-12-02. These answers are now held to the JSON grammar, as the Bonsai 2
+  27B's already are, on a single Mac and when thinking is off (the default).
+  While such an answer is decoding, the requests that share its decode step do
+  not use speculative decoding.
+  `DARKBLOOM_BONSAI9B_JSON_ANSWERS=0` restores prompt-only answers.
+
+### Gemma 4 tool calls refused by their check can be retried on the same Mac (opt-in)
+
+- With `DARKBLOOM_GEMMA_AUTO_CALL_RETRY=1` (or `on`, `true`, `yes`), a Gemma 4 `tool_choice` `auto` call that breaks the tool's declared schema, and is refused before any of the response left, is served once more on the same Mac: the same prompt, as a `required` call that Gemma's tool grammar holds to a declared function and its schema. The request then ends with a valid call instead of a refusal the coordinator must retry elsewhere. The response and its usage are the retry's alone.
+- Off by default; `0` keeps it off, as in 0.10.20.
+
+### Early layer submission for decode, opt-in (Gemma 4 on M5 Ultra, or every model)
+
+- The SDK can submit a decode step's graph a few layers at a time while it is still being built, so the GPU starts the first layers earlier. Tokens are unaffected.
+- `DARKBLOOM_GEMMA_LAYER_SUBMIT=1` (or `on`, `true`, `yes`) turns it on for the Gemma 4 26B QAT engine on an M5 Ultra only, the chip it was measured on; other models served beside it and other chips are unchanged. Off by default; `0` keeps it off. Each engine logs one startup line naming its layer submission stride.
+- `DARKBLOOM_CBV2_LAYER_SUBMIT=N` turns it on process-wide, for every model, every N attention layers (and `DARKBLOOM_CBV2_LAYER_SUBMIT_PREFILL=1` also for steps with prompt work); when it is set, the Gemma switch sets nothing. Off by default. The launchd job forwards all three.
+
+### Gemma 4 image preparation can run on its own GPU stream (opt-in)
+
+- With `DARKBLOOM_GEMMA_MEDIA_PREP_STREAM=1` (or `on`, `true`, `yes`), a Gemma 4 image or video request runs its processor, vision tower and projector on a GPU stream of its own, as Qwen 3.5, 3.6 and 3.8 do since 0.10.18. Before, its tower shared the stream the running requests' decode steps use, whose command buffers run in submission order: on a busy Mac, the tower queued behind their steps and their steps behind the tower.
+- The kernels and inputs are unchanged, so the embeddings are expected to be identical, and setting the variable leaves every model's prefix-cache checkpoints valid. Off by default until the identity and the effect on the first token are measured on M5 hardware. `DARKBLOOM_TTFT_MEDIA_PREP_STREAM=0` keeps Gemma 4 on the shared stream as well. The variable is forwarded to the launchd provider job.
+
+### Gemma 4 tool requests that think can hold their thought until their first call (opt-in)
+
+- With `DARKBLOOM_GEMMA_TOOL_REASONING_HOLD=1` (or `on`, `true`, `yes`), a Gemma 4 `tool_choice` `auto` request that declares tools holds its thought until the first byte past it, then sends the thought in one piece, just before the call or answer. Without it, the thought starts the response, so a call after it that breaks the tool's declared schema is returned as generated. Held, such a call is refused with nothing sent, and Darkbloom retries the request on another Mac. The thought still goes out 4 seconds before the request's first-content deadline, or 8 seconds after the stream starts, whichever is sooner, and streams on as before. A response that opens no thought is not held. Only requests from the coordinator hold; requests with logprobs or with a forced or no tool choice are unchanged.
+- Off by default: a held thought delays the response's first byte until the thought ends.
+
+### Inkling 2 Mini can read system messages sent mid-conversation (off by default)
+
+With `DARKBLOOM_INKLING_LATER_SYSTEM_AS_USER=1`, a system message sent after the conversation began renders in place as a user turn with the same content for Inkling 2 Mini; system messages at the start stay system. Rendered as a system turn there, such an instruction could keep the model's reasoning searching for it until the request ended at its token limit with no answer. Rendering it in place keeps an earlier request's prompt a prefix of the next one's, so cached prompts are still reused. It is off by default, so later system messages render as system, until it is measured beyond that one failing case.
+
+### Inkling 2 Mini tool requests can hold a shown thought until their first call (opt-in)
+
+- New, off by default: with `DARKBLOOM_INKLING_TOOL_REASONING_HOLD=1` (or `true`, `yes`, `on`), an Inkling 2 Mini `tool_choice` `auto` request that declares tools and shows its reasoning holds its thought until its first call or answer byte, as a withheld thought's empty delta is held. The thought then leaves in one piece, just before the call or answer. So a call that breaks the request's declaration (a function it did not declare, or arguments its schema refuses) is refused with nothing sent, and Darkbloom can retry the request on another Mac. The thought still goes out 4 seconds before the request's first-content deadline, or 8 seconds after the stream starts, whichever is sooner. Only requests from the coordinator hold; requests with logprobs, with reasoning withheld, with a forced or no tool choice, and other models are unchanged.
+- It is off by default because, measured on a bench Mac, it delayed the first visible chunk of those requests by about 3 seconds at the median and 8 seconds at the 95th percentile and found no breaking call to refuse. Unset, the thought streams at once, as in 0.10.20.
+
+### JSON answers to requests with images or video follow the requested format
+
+- A request with a JSON `response_format` (`json_object` or `json_schema`) that also carries images or video was
+  served without the JSON grammar on every model, so its answer could be prose, a fenced block or JSON that breaks
+  its schema. It now takes the same grammar as a text request: on Gemma 4 and on the Qwen 3.5 / 3.6 / 3.8 models
+  (and the other Qwen-family JSON-answer models), the answer is one JSON value of the requested format, with the
+  same end checks. GLM-5.3-Flash keeps its own media handling.
+- `DARKBLOOM_JSON_ANSWERS_MEDIA=0` (or `off`, `false`, `no`) serves such answers as before. The launchd job forwards it.
+
+### Qwen JSON answers keep room for the answer after thinking
+
+- A Qwen 3.5, 3.6 or 3.8 request with a JSON `response_format` and thinking on
+  could spend all of `max_tokens` thinking and end as `length` with no JSON at
+  all. Such a thought now ends once only half the output, 64 to 256 tokens, is
+  left, and the model writes its JSON answer in that room, as GPT-OSS already
+  does. Requests with thinking off are unchanged.
+  `DARKBLOOM_QWEN_JSON_ANSWER_RESERVE=0` lets the thought use the whole budget
+  again.
+
+### Qwen JSON answers no longer fill their budget with blank lines
+
+- A Qwen 3.5, 3.6 or 3.8 answer to a JSON `response_format` request could keep
+  writing newlines or spaces when the model reached for something the JSON
+  grammar refuses, such as a code fence before or after the value, until it hit
+  `max_tokens`. The answer then ended as `length` with no value, or with a value
+  cut short, and OpenRouter counted it as a structured-output error. Whitespace
+  outside strings now runs at most 64 bytes, as on Gemma 4, and a finished
+  object, array or string is followed by the end of the answer only.
+  `DARKBLOOM_QWEN_JSON_WHITESPACE_CAP=0` restores unbounded whitespace.
+- A Qwen JSON request that declares no tools but names `tool_choice` `auto` or
+  `none`, or names `tool_choice` `none` (whose tools are dropped from the
+  prompt), is now held to the JSON grammar like a request without a
+  `tool_choice`. Before, it was guided by the prompt only.
+  `DARKBLOOM_QWEN_JSON_TOOL_FREE_CHOICES=0` keeps such requests prompt-only.
+
+### Qwen 3.5 and 3.6 MTP can draft for several requests at once (opt-in)
+
+- A Mac decoding two or more Qwen 3.5-family requests at once decodes them without speculative drafts. `DARKBLOOM_QWEN_MTP_MAX_BATCH=2` (up to 8) lets that many requests draft and verify together, each keeping its own accepted tokens. Off by default: unset, decoding is unchanged. `DARKBLOOM_QWEN_MTP_ROW_WIDTHS=0`, `DARKBLOOM_QWEN_MTP_COHORT_DRAFTS=0` and `DARKBLOOM_QWEN_MTP_VERIFY_SORT_MIN` adjust it. The launchd job forwards all four.
+
+### Qwen 3.6 strict tool calls can take a typed null (opt-in)
+
+Qwen3.6 35B strict tools can opt into typed null for parser-verified direct string/null choices with `DARKBLOOM_QWEN36_STRICT_NULLABLE_CHOICE=1`. Default off. The strict grammar kill still takes precedence.
+
+### Qwen 3.6 strict automatic tool calls
+
+- With started-call leniency disabled, text-only streaming chat callers that declare a strict function receive each Qwen 3.6 35B call after validation. A refused call emits no tool name or arguments.
+
+### Tool-call parsing fixes and opt-in Gemma 4 M5 decode kernels from the SDK
+
+- The SDK's Gemma 4 tool-call parser keeps declared object keys (keys with commas included) and arguments inside nested nullable containers. Its Qwen XML parser reads parameters through local schema references and keeps integer values of maps declared with integer `additionalProperties`.
+- The SDK's chat and Responses wire keeps top-level argument names a parser supplies in order, even ones Swift compares as equal, and can settle a Gemma frame that the output limit interrupts without losing the complete calls before it.
+- Gemma 4 text checkpoints restore on the same prefill boundaries as a cold prefill.
+- `DARKBLOOM_GEMMA4_FUSED_NORMS=1` opts Gemma 4 decode on M5 Macs into checked fused kernels (norms, attention prologue, expert routing, GeGLU, expert sum) that keep the output bits. Off by default. `DARKBLOOM_GEMMA4_FUSED_ATTENTION_PROLOGUE=0`, `DARKBLOOM_GEMMA4_FUSED_ROUTING=0`, `DARKBLOOM_EXACT_GEGLU=0` and `DARKBLOOM_GEMMA4_FUSED_EXPERT_SUM=0` each turn one component off. The launchd job forwards all five.
+
+### Tool-call checks can assert argument formats (opt-in)
+
+- With `DARKBLOOM_TOOL_ARGUMENT_FORMATS=1` (or `on`, `true`, `yes`), the tool-call check also asserts a string argument's JSON Schema `format` (`date-time`, `date`, `time`, `email`, `uuid`, `ipv4`, `uri`) the way OpenRouter's tool-call validator does. A Gemma 4 `auto` call whose argument breaks its format is then refused while nothing of the response has left, so Darkbloom can retry the request on another Mac, instead of being returned and counted by OpenRouter as a tool-call error. Other formats, and very long values, are not checked.
+- Off by default; off, `format` is never checked, as in 0.10.20.
+
+### Tool calls read a null-only parameter as null on Qwen 3.6
+
+- A text tool-call parser can read a schema's JSON `null` (`enum: [null]`, `const: null`) as null. Before, or with the switch off, a parameter that admits only null through `enum: [null]` (directly or through a local `$ref`), or an OpenAI `strict` nullable enum, kept a model's `null` as the text `"null"` on Qwen 3.6's XML calls, so the returned call broke the caller's schema, or a `strict` call was refused.
+- On by default for Qwen 3.6 only (`qwen3.6-35b-a3b`, `qwen3.6-35b-a3b-vl-mtp-mxfp8`); off by default for every other model.
+- When set, `DARKBLOOM_TOOL_ARGUMENT_NULLS` decides for every model: `1` (or `true`, `yes`, `on`) turns it on, any other value turns it off, Qwen 3.6 included.
+
+## v0.10.20
+
+Published 2026-12-03 ([release](https://github.com/Layr-Labs/d-inference/releases/tag/v0.10.20)).
 
 ### Upgrade and rollout notes
 

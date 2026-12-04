@@ -1,5 +1,6 @@
 // Copyright © 2026 Eigen Labs.
 
+import Foundation
 import MLXLMCommon
 import MLXLMServer
 
@@ -124,6 +125,77 @@ enum ToolArgumentSchemas {
         case .string: "string"
         case .array: "array"
         case .object: "object"
+        }
+    }
+}
+
+/// `DARKBLOOM_TOOL_ARGUMENT_NULLS`: the call parser's tool declarations keep a
+/// JSON `null` as null.
+///
+/// `OpenAITool.toolSpec()` writes a JSON `null` inside a schema (`enum: [null]`,
+/// `const: null`) as a value of a private type that the SDK's argument reader
+/// (`JSONValue.from`) does not know, so it reads that value as a string. A
+/// parameter that admits only null (`{"enum": [null]}`, typed `null` by
+/// `ToolArgumentSchemas.typingFiniteValues`) then looks like a string schema
+/// to the reader, which keeps the model's `null` as the text "null": a call
+/// that breaks the caller's schema. With the switch on, `parserSpecs` writes
+/// null as `NSNull`, which the reader reads as null. Set, `1`, `on`, `true` or
+/// `yes` (trimmed, any letter case) turns it on for every model and any other
+/// value turns it off for every model. Unset (or blank), it is on only for
+/// Qwen 3.6 (`defaultOnModelIDs`), the model an A/B measured it on, and off
+/// for every other model. Read once per process.
+enum ToolArgumentNulls {
+    static let environmentKey = "DARKBLOOM_TOOL_ARGUMENT_NULLS"
+    /// The models whose call parser keeps null as null while the switch is unset.
+    static let defaultOnModelIDs: Set<String> = ["qwen3.6-35b-a3b", "qwen3.6-35b-a3b-vl-mtp-mxfp8"]
+    /// The switch's set value; `nil` when it is unset or blank.
+    static let configured = setting(ProcessInfo.processInfo.environment[environmentKey])
+    /// The switch where the model is not known: its set value, else off.
+    static let enabled = configured ?? false
+
+    static func setting(_ raw: String?) -> Bool? {
+        guard let raw, !raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+        return InklingAutoCallRetry.isEnabled(raw)
+    }
+
+    /// The switch for a request to `model`: its set value for every model;
+    /// unset, on only for `defaultOnModelIDs`.
+    static func isOn(forModel model: String?, configured: Bool? = ToolArgumentNulls.configured) -> Bool {
+        configured ?? model.map { defaultOnModelIDs.contains($0.lowercased()) } ?? false
+    }
+}
+
+extension ToolArgumentSchemas {
+    /// The tool declarations the call parser reads arguments with: each tool's
+    /// `toolSpec()`, with its parameters' JSON nulls written as `NSNull` when
+    /// `nulls` is on (`ToolArgumentNulls`); exactly `toolSpec()` when it is off.
+    static func parserSpecs(_ tools: [OpenAITool]?, nulls: Bool = ToolArgumentNulls.enabled) -> [ToolSpec]? {
+        guard let tools else { return nil }
+        return tools.map { tool in
+            var spec = tool.toolSpec()
+            guard nulls, let parameters = tool.function.parameters,
+                  var function = spec["function"] as? [String: any Sendable]
+            else { return spec }
+            function["parameters"] = readerValue(parameters)
+            spec["function"] = function
+            return spec
+        }
+    }
+
+    /// `value` as the SDK's argument reader takes a schema value, with `null`
+    /// as `NSNull`; every other value as `toolSpec()` writes it. This is the
+    /// SDK's own conversion (`JSONValue.sendableValue`, internal to
+    /// MLXLMCommon); `toolSpec()`'s private copy differs only at `null`.
+    /// Remove it, and the switch, once the SDK's `toolSpec()` writes `NSNull`.
+    static func readerValue(_ value: MLXLMCommon.JSONValue) -> any Sendable {
+        switch value {
+        case .null: NSNull()
+        case .bool(let bool): bool
+        case .int(let int): int
+        case .double(let double): double
+        case .string(let string): string
+        case .array(let members): members.map(readerValue)
+        case .object(let object): object.mapValues(readerValue)
         }
     }
 }

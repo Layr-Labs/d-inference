@@ -83,7 +83,8 @@
 // STREAM NOTE: the engine's steps run on the process default GPU stream. With
 // `DARKBLOOM_TTFT_MEDIA_PREP_STREAM` on (the default), a Qwen 3.5-family
 // wrapper runs the processor and the tower on a GPU stream of their own
-// (`onMediaPrepStream`), so
+// (`onMediaPrepStream`), and so does a Gemma 4 wrapper when
+// `DARKBLOOM_GEMMA_MEDIA_PREP_STREAM` opts it in (off by default), so
 // its tower's command buffers are no longer ordered behind the running rows'
 // steps, nor theirs behind the tower's. The kernels and inputs are the same,
 // so the embeddings are expected to be too.
@@ -345,17 +346,38 @@ public enum EngineV2VisionPrefill {
                 .trimmingCharacters(in: .whitespaces).lowercased())
     }
 
+    /// `DARKBLOOM_GEMMA_MEDIA_PREP_STREAM`: a Gemma 4 wrapper prepares media
+    /// on its own GPU stream too. Off unless `1`, `on`, `true` or `yes`
+    /// (trimmed, case-insensitive); `0` or any other value keeps the process
+    /// default stream. The shared switch's off words turn it off as well.
+    /// The name stays outside the `DARKBLOOM_GEMMA4_` prefix, which every
+    /// complete-checkpoint identity folds in
+    /// (`PrefixCachePolicy.completeCheckpointIdentity`): the switch changes no
+    /// numerics, so setting it must not move any model's checkpoint namespace.
+    static let gemmaMediaPrepStreamEnvironmentKey = "DARKBLOOM_GEMMA_MEDIA_PREP_STREAM"
+
+    static func gemmaMediaPrepStreamEnabled(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        ["1", "on", "true", "yes"].contains(
+            environment[gemmaMediaPrepStreamEnvironmentKey]?
+                .trimmingCharacters(in: .whitespaces).lowercased())
+    }
+
     /// The wrappers whose media preparation runs on its own GPU stream:
-    /// `Qwen35` and its subclasses (Qwen 3.5, 3.6 and 3.8, dense and MoE).
-    /// Their processor and Qwen3-VL tower select kernels by device, shape,
-    /// dtype and settings, not by stream, so the embeddings are expected to be
-    /// identical (the tests measure it). Fused kernels
-    /// elsewhere in the SDK run only on the process default stream
-    /// (`MLXProcessStreams`), so other families keep it, including
-    /// `PrismHadamardQwen35`, `Qwen4Exp` and `Qwen3VL`, which share the tower
-    /// code but are not proven here.
-    static func preparesOnOwnStream(_ model: Any) -> Bool {
-        model is MLXVLM.Qwen35
+    /// `Qwen35` and its subclasses (Qwen 3.5, 3.6 and 3.8, dense and MoE),
+    /// and `Gemma4` when `gemma4OptedIn` (`gemmaMediaPrepStreamEnabled`).
+    /// Their processors and towers select kernels by device, shape, dtype and
+    /// settings, not by stream, so the embeddings are expected to be
+    /// identical (the tests measure it). Gemma 4's processor resizes in Core
+    /// Image; its SigLIP tower and projector use stock MLX operations and one
+    /// shapeless compiled GELU (`safeGeluApproximate`), whose trace mlx-swift
+    /// keys by the task's stream. Fused kernels elsewhere in the SDK run only
+    /// on the process default stream (`MLXProcessStreams`), so other families
+    /// keep it, including `PrismHadamardQwen35`, `Qwen4Exp` and `Qwen3VL`,
+    /// which share the tower code but are not proven here.
+    static func preparesOnOwnStream(_ model: Any, gemma4OptedIn: Bool = false) -> Bool {
+        model is MLXVLM.Qwen35 || (gemma4OptedIn && model is MLXVLM.Gemma4)
     }
 
     /// Run `body` on a new GPU stream when `own` is true.
@@ -406,7 +428,8 @@ public enum EngineV2VisionPrefill {
     /// A Qwen 3.5-family wrapper runs the scoped part on its own GPU stream
     /// (`onMediaPrepStream`) when `ownMediaPrepStream` (default:
     /// `DARKBLOOM_TTFT_MEDIA_PREP_STREAM` in `environment`, on unless an off
-    /// word is set) is true.
+    /// word is set) is true; a Gemma 4 wrapper does when, in addition,
+    /// `DARKBLOOM_GEMMA_MEDIA_PREP_STREAM` in `environment` opts it in.
     ///
     /// Throws `EngineV2VisionPrefillError` (and any `MediaError`/processor
     /// error the legacy path would also throw) — callers refuse loudly on
@@ -459,6 +482,7 @@ public enum EngineV2VisionPrefill {
         let towerLimits = VisionTowerBudget.liveLimits
         let mediaPrepStream =
             ownMediaPrepStream ?? Self.mediaPrepStreamEnabled(environment: environment)
+        let gemmaMediaPrepStream = Self.gemmaMediaPrepStreamEnabled(environment: environment)
         return try await container.perform(nonSendable: userInput) { ctx, userInput in
             // MLX's DEFAULT error handler is `fatalError`. A C++ fault raised
             // anywhere under this closure — most consequentially an allocation
@@ -480,7 +504,9 @@ public enum EngineV2VisionPrefill {
             do {
                 return try await MLX.withError { (mlxErrors: MLX.ErrorBox) in
                     try await Self.onMediaPrepStream(
-                        mediaPrepStream && Self.preparesOnOwnStream(ctx.model)
+                        mediaPrepStream
+                            && Self.preparesOnOwnStream(
+                                ctx.model, gemma4OptedIn: gemmaMediaPrepStream)
                     ) {
                         let submission = try await Self.buildSubmission(
                             ctx: ctx, userInput: userInput, towerLimits: towerLimits,

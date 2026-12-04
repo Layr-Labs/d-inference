@@ -384,6 +384,8 @@ public enum LaunchAgent: Sendable {
     /// rollback must reach the provider job too.
     /// `DARKBLOOM_TTFT_MEDIA_PREP_STREAM`: Qwen 3.5-family media preparation
     /// runs on its own GPU stream by default; its rollback must reach the job.
+    /// `DARKBLOOM_GEMMA_MEDIA_PREP_STREAM`: off by default; an on word moves
+    /// Gemma 4 media preparation to its own GPU stream too.
     /// `DARKBLOOM_MIMO_PERSISTENT_WIRED_RESIDENCY`: native MiMo standing
     /// residency is on by default; exact `0` / `false` / `no` / `off` is the
     /// rollback, which must reach the launchd provider job to take effect.
@@ -428,11 +430,24 @@ public enum LaunchAgent: Sendable {
     /// fully serial FIFO.
     /// `DARKBLOOM_GEMMA_JSON_ANSWERS`: Gemma 4 JSON `response_format` answers
     /// are grammar-constrained by default; `off` restores prompt-only answers.
+    /// `DARKBLOOM_JSON_ANSWERS_MEDIA`: JSON `response_format` answers to requests
+    /// with images or video take the same grammar on the media path (Gemma 4
+    /// and the Qwen-family JSON-answer models), by default; `0` keeps them
+    /// prompt-only.
     /// `DARKBLOOM_GEMMA_PROMPT_CONTRACT_V2`: the provider advertises Gemma 4
     /// prompt contract 2 and renders it when a coordinator request asks, by
     /// default; `off` stops advertising it and renders version 1 everywhere.
     /// `DARKBLOOM_QWEN_JSON_SCHEMA_REWRITE`: Qwen JSON answers constrain client
     /// schemas outside the subset by default; `off` restores their decline.
+    /// `DARKBLOOM_QWEN_JSON_WHITESPACE_CAP` / `DARKBLOOM_QWEN_JSON_TOOL_FREE_CHOICES`:
+    /// Qwen JSON answers cap whitespace outside strings and end a closed value
+    /// with its terminator, and a request with a tool-free `tool_choice` is
+    /// constrained, by default; each `0` rollback must reach the job.
+    /// `DARKBLOOM_QWEN_JSON_ANSWER_RESERVE`: a Qwen JSON answer's thought ends
+    /// with 64 to 256 tokens left for the answer by default; its `0` rollback
+    /// must reach the job. `DARKBLOOM_BONSAI9B_JSON_ANSWERS`: the Bonsai 2 9B's
+    /// JSON answers are grammar-constrained by default; its `0` rollback must
+    /// reach the job.
     /// `DARKBLOOM_TOOLSCHEMA_REF_RESOLVE_MODELS`: the local API's tool-schema
     /// `$ref` resolution per model; `off` keeps the repair's string typing.
     /// `DARKBLOOM_TTFT_SHAPE_WARMUP`: the load-time shape warmup is on by
@@ -499,6 +514,18 @@ public enum LaunchAgent: Sendable {
     /// `DARKBLOOM_GEMMA4_COMPILED_FEEDFORWARD_SORTED` (SDK-read, once per
     /// process): that trace also covers decode and verification steps of 8 to
     /// 16 rows; `0` keeps those rows eager. Outputs are the same.
+    /// `DARKBLOOM_GEMMA4_FUSED_NORMS` (SDK-read, once per process): exact `1`
+    /// opts Gemma 4's decode-shaped forwards into the checked M5 kernels (norm
+    /// chains, paged attention prologue, expert routing, GeGLU, expert sum);
+    /// unset or anything else keeps the reference path. Outputs keep their
+    /// bits. `DARKBLOOM_GEMMA4_FUSED_ATTENTION_PROLOGUE`,
+    /// `DARKBLOOM_GEMMA4_FUSED_ROUTING`, `DARKBLOOM_EXACT_GEGLU` and
+    /// `DARKBLOOM_GEMMA4_FUSED_EXPERT_SUM` (SDK-read): exact `0` keeps that one
+    /// component unfused while the opt-in is on.
+    /// `DARKBLOOM_QWEN_MTP_MAX_BATCH` (SDK-read, at model load): Qwen 3.5-family
+    /// decode rows that may speculate together, 1 to 8 (unset = 1, today's
+    /// path). `DARKBLOOM_QWEN_MTP_ROW_WIDTHS`, `DARKBLOOM_QWEN_MTP_COHORT_DRAFTS`
+    /// and `DARKBLOOM_QWEN_MTP_VERIFY_SORT_MIN`: its rollbacks.
     /// `DARKBLOOM_QWEN35_DECODE_COMMAND_BUFFERS` (SDK-read, once per process):
     /// the Qwen 3.5 family's plain decode steps commit by operation count by
     /// default; `0`, `off`, `false` or `no` restores MLX's command buffers.
@@ -522,6 +549,10 @@ public enum LaunchAgent: Sendable {
     /// default; `1` turns it on, `0` off); tokens are unaffected.
     /// `DARKBLOOM_GEMMA4_MTP_COUPLED`: Gemma 4's coupled drafting (off by
     /// default; `1` turns it on, `0` off); tokens are unaffected.
+    /// `DARKBLOOM_GEMMA_LAYER_SUBMIT`: early layer submission for the Gemma 4
+    /// 26B QAT engine on an M5 Ultra only (`GemmaLayerSubmission`), off by
+    /// default; an on word sets that engine's stride to 1, `0` is the kill
+    /// switch. Tokens are unaffected.
     /// `DARKBLOOM_GRAMMAR_ONLY_TOOL_PARSING` (SDK-read, `GrammarOnlyToolParsing`):
     /// the GLM, Gemma and MiMo parsers return calls that break only their
     /// schema; `0`, `off`, `false` or `no` restores their refusals.
@@ -556,12 +587,28 @@ public enum LaunchAgent: Sendable {
     /// `DARKBLOOM_INKLING_AUTO_CALL_CHECK`: an Inkling 2 `auto` call is checked
     /// against the request's declaration until the response starts by default
     /// (`InklingAutoCallCheck`); an off word returns it as generated.
+    /// `DARKBLOOM_INKLING_TOOL_REASONING_HOLD`: off by default; an on word makes
+    /// an Inkling 2 `auto` request with tools hold its visible thought until its
+    /// first call or answer byte (`InklingToolReasoningHold`).
     /// `DARKBLOOM_INKLING_AUTO_CALL_RETRY`: off by default; an on word serves an
     /// Inkling 2 `auto` request whose call was refused before anything left once
     /// more on the same Mac, its call framed (`InklingAutoCallRetry`).
+    /// `DARKBLOOM_GEMMA_AUTO_CALL_RETRY`: off by default; an on word serves a
+    /// Gemma 4 `auto` request whose call was refused before anything left once
+    /// more on the same Mac, its call held to its schema by Gemma's tool
+    /// grammar (`GemmaAutoCallRetry`).
     /// `DARKBLOOM_GEMMA_AUTO_CALL_CHECK`: a Gemma 4 `auto` call is checked the
     /// same way, and leaves whole, by default (`GemmaAutoCallCheck`); an off
     /// word streams it and returns it as generated.
+    /// `DARKBLOOM_TOOL_ARGUMENT_NULLS`: the call parser reads a schema's JSON
+    /// `null` as null (`ToolArgumentNulls`); unset, on for Qwen 3.6 only; a set
+    /// value decides for every model.
+    /// `DARKBLOOM_TOOL_ARGUMENT_FORMATS`: off by default; an on word makes the
+    /// tool-call check assert a string argument's `format` (date-time, date,
+    /// time, email, uuid, ipv4, uri) as OpenRouter's validator does.
+    /// `DARKBLOOM_GEMMA_TOOL_REASONING_HOLD`: off by default; an on word makes a
+    /// Gemma 4 `auto` request with tools hold its thought until the first byte
+    /// past it (`InklingToolReasoningHold.Mode.gemmaThoughtText`).
     /// `DARKBLOOM_GPTOSS_FORCED_TOOLS`: GPT-OSS forced tool calls are on by
     /// default; an off word (`off`, `false`, `0`, `none`, `no`, `disabled`)
     /// refuses them and stops advertising them.
@@ -618,6 +665,7 @@ public enum LaunchAgent: Sendable {
         EngineV2Factory.segmentRetentionEnvironmentKey,
         EngineV2Factory.segmentHostZerosEnvironmentKey,
         EngineV2VisionPrefill.mediaPrepStreamEnvironmentKey,
+        EngineV2VisionPrefill.gemmaMediaPrepStreamEnvironmentKey,
         SystemMemory.availabilityEnvironmentKey,
         MiMoV26WiredResidency.environmentFlag,
         GLM5NextWiredResidency.environmentFlag,
@@ -631,6 +679,7 @@ public enum LaunchAgent: Sendable {
         "DARKBLOOM_TTFT_GDN_BLOCKED",
         EngineV2SlotFactory.mimoRectangularVerifyEnvironmentKey,
         GemmaJSONAnswerPolicy.environmentKey,
+        MediaJSONAnswers.environmentKey,
         GemmaPromptContract.environmentKey,
         PromptTokenCachePolicy.environmentKey,
         PromptTokenCachePolicy.capacityEnvironmentKey,
@@ -638,9 +687,11 @@ public enum LaunchAgent: Sendable {
         PromptTokenCachePolicy.ttlEnvironmentKey,
         QwenStrictToolGrammar.environmentKey,
         QwenStrictToolGrammar.allToolsEnvironmentKey,
+        QwenStrictToolGrammar.nullableChoiceEnvironmentKey,
         QwenStrictToolGrammar.nemotronEnvironmentKey,
         NemotronSuperToolGrammar.environmentKey,
         ChatTemplateLoopRewrites.environmentKey,
+        Inkling2PromptContract.laterSystemEnvironmentKey,
         ToolSchemaRefPolicy.environmentKey,
         // SDK-read (`StreamingGemma4ReasoningParser.reopenedThoughtsEnabled`, once per
         // process): reopened Gemma thoughts go to reasoning; `0` keeps 0.10.12's parsing.
@@ -674,16 +725,33 @@ public enum LaunchAgent: Sendable {
         ToolStreamPreparation.streamGLMToolCallsEnvironmentKey,
         JSONAnswerPolicy.familiesEnvironmentKey,
         QwenJSONSchemaRewrite.environmentKey,
+        JSONAnswerPolicy.qwenWhitespaceCapEnvironmentKey,
+        JSONAnswerPolicy.qwenToolFreeChoicesEnvironmentKey,
+        JSONAnswerPolicy.qwenAnswerReserveEnvironmentKey,
+        JSONAnswerPolicy.bonsai9BEnvironmentKey,
         ReasoningPromptProbe.plainTailContentSeedEnvironmentKey,
         "DARKBLOOM_GEMMA4_NAX_ROW_MAP",
         "DARKBLOOM_GEMMA4_MTP_COMMAND_BUFFERS",
         "DARKBLOOM_GEMMA4_CB_OPS",
         "DARKBLOOM_GEMMA4_COMPILED_FEEDFORWARD",
         "DARKBLOOM_GEMMA4_COMPILED_FEEDFORWARD_SORTED",
+        "DARKBLOOM_GEMMA4_FUSED_NORMS",
+        "DARKBLOOM_GEMMA4_FUSED_ATTENTION_PROLOGUE",
+        "DARKBLOOM_GEMMA4_FUSED_ROUTING",
+        "DARKBLOOM_EXACT_GEGLU",
+        "DARKBLOOM_GEMMA4_FUSED_EXPERT_SUM",
+        // SDK-read (`Qwen35InlineMTPAssistant`, at model load): Qwen 3.5-family decode
+        // rows that may speculate together (unset = one row, today's path) and the
+        // cohort rollbacks.
+        "DARKBLOOM_QWEN_MTP_MAX_BATCH",
+        "DARKBLOOM_QWEN_MTP_ROW_WIDTHS",
+        "DARKBLOOM_QWEN_MTP_COHORT_DRAFTS",
+        "DARKBLOOM_QWEN_MTP_VERIFY_SORT_MIN",
         MTPAutomaticVerificationPolicy.gemmaLoneRowEnvironmentKey,
         MTPAutomaticVerificationPolicy.gemmaTwoDraftsEnvironmentKey,
         MTPAutomaticVerificationPolicy.gemmaM5UltraLoneRowEnvironmentKey,
         MTPAutomaticVerificationPolicy.gemmaMaxDraftPromptTokensEnvironmentKey,
+        GemmaLayerSubmission.environmentKey,
         EngineV2KVQuantizationPolicy.gemmaNativeRowsBeforeAssistantEnvironmentKey,
         "DARKBLOOM_QWEN35_DECODE_COMMAND_BUFFERS",
         // SDK-read (`CBv2MTPConfig.envPenaltySpeculation`, once per process): rows
@@ -728,6 +796,14 @@ public enum LaunchAgent: Sendable {
         // per process): a waiting text prompt that finishes in one step is
         // admitted beside a partial prefill; on by default, `0` turns it off.
         "DARKBLOOM_CBV2_FINISHING_PROMPT_LANE",
+        // SDK-read (`CBv2LayerSubmission.configuredStride`, once per process):
+        // every CBv2 engine without its own stride submits its decode steps'
+        // graphs every N attention layers; unset or `0` is off.
+        "DARKBLOOM_CBV2_LAYER_SUBMIT",
+        // SDK-read (`CBv2LayerSubmission.configuredIncludesPrefill`, once per
+        // process): `1`, `true`, `yes` or `on` also submits steps that carry
+        // prompt work early; unset or anything else keeps it to decode.
+        "DARKBLOOM_CBV2_LAYER_SUBMIT_PREFILL",
         // SDK-read (`Inkling2DSparkDrafter.rowBlocksFromEnvironment`, once per
         // process): `1` runs each row's DSpark block over its own context in a
         // multi-row round; off unless set.
@@ -753,8 +829,13 @@ public enum LaunchAgent: Sendable {
         InklingMaxTokensCap.environmentKey,
         InklingToolHeartbeatHold.environmentKey,
         InklingAutoCallCheck.environmentKey,
+        InklingToolReasoningHold.environmentKey,
+        InklingToolReasoningHold.gemmaEnvironmentKey,
         InklingAutoCallRetry.environmentKey,
+        GemmaAutoCallRetry.environmentKey,
         GemmaAutoCallCheck.environmentKey,
+        ToolArgumentNulls.environmentKey,
+        ToolConstraintValidation.formatsEnvironmentKey,
         GrammarOnlyToolParsing.environmentKey,
         GPTOSSForcedToolCalls.environmentKey,
         GPTOSSAutoToolGrammar.environmentKey,

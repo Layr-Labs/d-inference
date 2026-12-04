@@ -989,12 +989,30 @@ threats:
     affected_assets: [A-001]
     affected_files:
       - provider-swift/Sources/ProviderCore/ProviderLoop+InferenceHandler.swift
+      - provider-swift/Sources/ProviderCore/Crypto/ResponseFrameSealer.swift
+      - provider-swift/Sources/ProviderCore/Crypto/ResponseFramePadding.swift
       - https://github.com/Layr-Labs/d-inference/blob/48d2be458b3ce511a2a9006238b923295c9c6718/coordinator/api/provider.go
     mitigations:
       - description: Coordinator rejects plaintext inference chunks and marks provider untrusted.
         status: implemented
       - description: Provider fails closed with inference_error on key setup or chunk-encryption failure.
         status: implemented
+      - description: >
+          A sealed chunk's length shows its bucket, not the length of the delta
+          in it: for a coordinator that asks (inference_request.response_padding,
+          sent only to a provider that registered the same version), the provider
+          pads each response frame's plaintext before sealing it
+          (ResponseFramePadding: a 0x80 marker, then zeros to a multiple of 256
+          bytes, Padmé past 8 KiB), and the coordinator strips it
+          (responsepad.Strip), refusing malformed padding like a chunk that does
+          not open. Blind requests, whose frames the client opens, are never padded.
+        status: implemented
+      - description: >
+          Padding hides lengths within a bucket only: the number and timing of
+          chunks still show the stream's pace, a delta that crosses a bucket
+          boundary shows one bit, the sealed usage and inference_complete are not
+          padded, and an older coordinator or provider keeps unpadded frames.
+        status: accepted
     open_findings: []
     severity: medium
     detection_hint: >
@@ -1448,6 +1466,7 @@ threats:
       - provider-swift/Sources/ProviderCore/KVCacheSSD/CacheVolume.swift
       - provider-swift/Sources/ProviderCore/KVCacheSSD/SSDNoFollowIO.swift
       - provider-swift/Sources/ProviderCore/Inference/PrefixCache/PrefixCachePolicy.swift
+      - provider-swift/Sources/ProviderCore/Inference/PrefixCache/SealedPrefixCacheMetadata.swift
       - provider-swift/Sources/ProviderCore/Inference/Engine/Factory/EngineV2SlotFactory.swift
       - provider-swift/Sources/ProviderCore/Inference/Engine/Factory/EngineV2Factory+Production.swift
       - provider-swift/Sources/ProviderCore/Inference/Engine/Bridge/EngineV2Bridge.swift
@@ -1540,6 +1559,17 @@ threats:
           peripheral firmware or defeat UUID cloning, ciphertext retention,
           denial of service or every replay of still-valid ciphertext; operators
           must source trusted hardware. See encryption.md, Provider cache storage.
+        status: implemented
+      - description: >
+          A release build serves a coordinator request's prefix cache only under
+          a scope that reached it sealed: the attempt's _darkbloom_cache copy in
+          the encrypted body (bound by its receipt nonce), or a blind request's
+          signed scope narrowed by the client's sealed salt. A scope that arrived
+          only in the clear cache_scope serves the request cold
+          (SealedCacheScopeRequirement; promptCacheSkippedUnsealedScope in the
+          daemon state). The provider registers sealed_cache_scope, and the
+          coordinator sends such a provider the sealed copy alone, leaving
+          cache_scope out of the frame. Local and test builds keep the clear scope.
         status: implemented
     open_findings: [SEC-035]
     severity: medium

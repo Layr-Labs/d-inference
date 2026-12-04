@@ -119,3 +119,50 @@ struct SealedPrefixCacheMetadataTests {
         #expect(frame.applying(sealed: nil) == frame)
     }
 }
+
+@Suite("Sealed cache scope requirement")
+struct SealedCacheScopeRequirementTests {
+    private let frame = RemotePrefixCacheContext(
+        cacheScope: "frame-scope", cacheReceiptNonce: "n-1", repeatedPrefixTokens: 1024)
+    private let cold = RemotePrefixCacheContext(cacheScope: nil, cacheReceiptNonce: nil)
+
+    @Test("an enforcing build serves a scope that arrived only in the clear frame cold")
+    func unsealedScopeServesCold() {
+        let (context, servedCold) = SealedCacheScopeRequirement.servingContext(
+            frame, scopeSealed: false, enforced: true)
+        #expect(servedCold)
+        #expect(context == cold)
+        #expect(!context.cacheEnabled)
+        #expect(context.donationDemand == nil)
+    }
+
+    @Test("a sealed scope, a build that does not enforce, or no scope leaves the context as it was")
+    func otherwiseUnchanged() {
+        for (context, sealed, enforced) in [
+            (frame, true, true), (frame, false, false), (frame, true, false),
+            (RemotePrefixCacheContext(cacheScope: nil, cacheReceiptNonce: "n-1"), false, true), (cold, false, true),
+        ] {
+            let resolved = SealedCacheScopeRequirement.servingContext(context, scopeSealed: sealed, enforced: enforced)
+            #expect(resolved.context == context)
+            #expect(!resolved.servedCold)
+        }
+    }
+
+    @Test("only this attempt's copy makes the scope sealed")
+    func onlyThisAttemptsCopySeals() {
+        let copy = SealedPrefixCacheMetadata(receiptNonce: "n-1", scope: "sealed-scope", repeatedPrefixTokens: nil)
+        #expect(frame.takesScope(from: copy))
+        #expect(!frame.takesScope(from: nil))
+        #expect(!frame.takesScope(
+            from: SealedPrefixCacheMetadata(receiptNonce: "caller", scope: "s", repeatedPrefixTokens: nil)))
+        #expect(!RemotePrefixCacheContext(cacheScope: "frame-scope", cacheReceiptNonce: nil).takesScope(from: copy))
+    }
+
+    /// The release build is the one that enforces; this test build does not.
+    @Test("the requirement is enforced exactly in release builds")
+    func enforcedInReleaseBuilds() {
+        let (context, servedCold) = SealedCacheScopeRequirement.servingContext(frame, scopeSealed: false)
+        #expect(servedCold == ServiceLaunchCheck.enforcedInThisBuild)
+        #expect(context.cacheEnabled == !ServiceLaunchCheck.enforcedInThisBuild)
+    }
+}

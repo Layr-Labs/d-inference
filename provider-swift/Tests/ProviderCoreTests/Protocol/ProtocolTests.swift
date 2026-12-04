@@ -467,6 +467,8 @@ private func fullyPopulatedRegister(attestation: RawJSON) throws -> ProviderMess
         busy: ProviderBusy(reason: .addon, sinceMs: 1_700_000_000_000, addon: "io.darkbloom.sandbox"),
         gemmaPromptContract: 2,
         terminalFieldsSealed: 1,
+        responsePadding: 1,
+        sealedCacheScope: 1,
         blindProtocol: 1,
         requestSigning: ProviderRequestSigning(keys: [.init(keyID: "kid-1", expiresAtMs: 1_900_000_000_000)]))
 }

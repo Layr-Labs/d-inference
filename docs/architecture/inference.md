@@ -1557,7 +1557,9 @@ published one is refused. With the bank the slot advertises a resident
 capability (`prefix_cache_memory_models`), and such a load advertises nothing.
 Either way the coordinator can send the slot a cache scope, in the frame or in
 the sealed body's `_darkbloom_cache`
-([protocol](../reference/protocol-messages.md#inference_request)), and a request
+([protocol](../reference/protocol-messages.md#inference_request)); a release
+build uses only the sealed one
+([sealed cache scope](../reference/protocol-messages.md#sealed-cache-scope)), and a request
 reports its lookup and ready receipts, `prompt_tokens_details.cached_tokens`
 and its cache usage through the request's own usage signal, as on the generic
 engine. Image checkpoints have no durable layout, so only the bank reuses

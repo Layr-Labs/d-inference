@@ -133,7 +133,9 @@ enum BlindBodyCheck {
 
     /// The prefix-cache scope of a blind request: the coordinator's
     /// account-scoped `cache_scope`, narrowed by the client's salt. No scope,
-    /// no cache.
+    /// no cache. Without a salt the scope is the signed one, which travels in
+    /// the clear frame, so a release build serves such a request without the
+    /// cache (`SealedCacheScopeRequirement`).
     static func cacheScope(signed: String?, salt: Data?) -> String? {
         guard let signed, !signed.isEmpty else { return nil }
         guard let salt else { return signed }

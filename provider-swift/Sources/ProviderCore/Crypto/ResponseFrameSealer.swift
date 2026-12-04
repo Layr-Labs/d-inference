@@ -11,12 +11,16 @@ import os
 /// can tell from the frames it opens whether any is missing, repeated or out of
 /// place, and from the usage how many frames there were. The output is an
 /// ordinary NaCl box, so a coordinator that ignores the order still opens it.
+///
+/// A sealer that pads its frames seals each one padded
+/// (`ResponseFramePadding`); the usage is never padded.
 final class ResponseFrameSealer: Sendable {
     static let prefixLength = 16
 
     private let keyPair: NodeKeyPair
     private let sharedKey: Data
     let prefix: [UInt8]
+    private let padsFrames: Bool
 
     private struct Sealed {
         /// Frames sealed so far, which is also the next frame's number.
@@ -30,18 +34,27 @@ final class ResponseFrameSealer: Sendable {
     private let sealed: os.OSAllocatedUnfairLock<Sealed>
 
     /// `digestsFrames`: keep `framesSHA256`, which a blind request's signed
-    /// usage names.
+    /// usage names. `padsFrames`: pad each frame before it is sealed.
     init(keyPair: NodeKeyPair, sharedKey: Data, prefix: [UInt8] = ResponseFrameSealer.randomPrefix(),
-         digestsFrames: Bool = false) {
+         digestsFrames: Bool = false, padsFrames: Bool = false) {
         precondition(prefix.count == Self.prefixLength)
         self.keyPair = keyPair
         self.sharedKey = sharedKey
         self.prefix = prefix
+        self.padsFrames = padsFrames
         sealed = os.OSAllocatedUnfairLock(initialState: Sealed(digest: digestsFrames ? SHA256() : nil))
     }
 
     /// Seals the next frame of the response.
     func sealFrame(_ plaintext: some Collection<UInt8>) throws -> EncryptedPayload {
+        guard padsFrames else { return try sealNextFrame(plaintext) }
+        // The padded copy holds the frame's text: zero it as the seal zeroes its own.
+        var padded = ResponseFramePadding.pad(plaintext)
+        defer { padded.withUnsafeMutableBytes { secureZero($0) } }
+        return try sealNextFrame(padded)
+    }
+
+    private func sealNextFrame(_ plaintext: some Collection<UInt8>) throws -> EncryptedPayload {
         try sealed.withLockUnchecked { state in
             let payload = try keyPair.encryptPayloadFast(
                 sharedKey: sharedKey, plaintext: plaintext, nonce: nonce(state.count))

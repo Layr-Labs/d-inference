@@ -92,6 +92,10 @@ public enum MTPAutomaticVerificationPolicy {
     /// (`1`) leaves the configuration as it is, the drafter's one-row binding
     /// being the gate. Every other model and a disabled configuration are
     /// untouched. Returns the unreadable variable value, if any.
+    /// Applies `DARKBLOOM_MTP_MUSE_GLIMMER_ROWS` (`1` default, `2` paired, `wide` up to four rows).
+    /// Note: `MuseGlimmerTextModel` does not yet adopt `CBv2MTPRequestScopedMediaFallback`;
+    /// at the default (`1`) this has no effect, while with `2` or `wide` opt-ins an active
+    /// image row temporarily disables drafting for its co-scheduled neighbour rows.
     @discardableResult
     static func applyMuseGlimmerSpeculativeRows(
         to config: inout CBv2MTPConfig, modelID: String?, environment: [String: String]

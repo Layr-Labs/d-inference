@@ -103,9 +103,13 @@ enum MuseGlimmerImageService: Sendable {
 /// for the callers that hand a container a `UserInput`. Serving tokenizes
 /// through the provider's own prompt pipeline. It also carries the slot's
 /// image service, which the scheduler reads before any media work.
-struct MuseGlimmerServingProcessor: UserInputProcessor {
+struct MuseGlimmerServingProcessor: UserInputProcessor, ProcessorResidentWeights {
     let tokenizer: any Tokenizer
     let images: MuseGlimmerImageService
+
+    var residentParameterBytes: Int {
+        images.encoder?.parameterBytes ?? 0
+    }
 
     func prepare(input: UserInput) throws -> LMInput {
         let messages = DefaultMessageGenerator().generate(from: input)

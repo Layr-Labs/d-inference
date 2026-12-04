@@ -33,6 +33,9 @@ public enum MuseGlimmerVisionPolicy {
     /// The most prompt tokens one image adds. Admission and the media memory
     /// reserve this per image before any decode, so no image is under-counted.
     public static let maximumPromptTokensPerImage = maximumImageTokens + framingTokens
+    /// Default per-request image count cap for Muse Glimmer, shared between
+    /// upfront refusal (`MuseGlimmerImagePrefill.servingEncoder`) and `MediaIngest`.
+    public static let maximumImagesPerRequest = 16
 
     /// SHA-256 of the pinned artifact's `config.json` (revision
     /// 47818374517751c48c55cde2621594926b1888b6). The index pin is the SDK's

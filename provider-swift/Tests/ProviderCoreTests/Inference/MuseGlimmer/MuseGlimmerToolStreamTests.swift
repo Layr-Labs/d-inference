@@ -461,5 +461,39 @@ struct MuseGlimmerToolStreamTests {
         #expect(try await entries(withholding: false).map(\.token) == ["secret", "answer"])
         #expect(try await entries(withholding: true).isEmpty)
     }
+
+    @Test("combining logprobs with declined reasoning is refused upfront with HTTP 400")
+    func withheldReasoningAndLogprobsRefusedUpfront() async throws {
+        let handle = TokenizerHandle(MuseGlimmerTestTokenizer())
+        let engine = MuseGlimmerLoopTestEngine(.answers)
+        let bridge = EngineV2Bridge(
+            engine: engine, modelId: Self.modelID, tokenizer: handle,
+            eosTokenIds: MuseGlimmerTestTokenizer.stops,
+            stopStringScope: MuseGlimmerTemplateFix.answerStopScope,
+            defaultMaxTokens: 64, maxConcurrentRequests: 1)
+        defer { Task { await bridge.shutdown() } }
+        for extra in [
+            ["reasoning": ["exclude": true]],
+            ["include_reasoning": false],
+            ["reasoning": ["enabled": false]],
+        ] as [[String: Any]] {
+            let fixture = try Fixture(tools: nil, extra: extra)
+            let scheduler = MultiModelBatchSchedulerEngine(
+                registryProvider: { [Self.modelID: .init(tokenizer: handle, modelType: Self.modelType, engineV2Bridge: bridge)] },
+                templateControls: fixture.controls,
+                engineV2Logprobs: EngineV2LogprobsPlumbing(topLogprobs: 0))
+            do {
+                _ = try await scheduler.streamChatCompletion(request: fixture.request)
+                Issue.record("expected logprobs + declined reasoning to refuse upfront")
+            } catch let error as MultiModelBatchSchedulerEngineError {
+                guard case .unsupportedOutputControl(let detail) = error else {
+                    Issue.record("expected .unsupportedOutputControl, got \(error)")
+                    return
+                }
+                #expect(detail.hasPrefix(EngineV2Translation.unsupportedOutputControlPrefix))
+                #expect(ProviderLoop.mapInferenceErrorToStatus(error) == 400)
+            }
+        }
+    }
     #endif
 }

@@ -24,7 +24,11 @@ enum MuseGlimmerToolCallReading {
     static let current = enabled(environment: ProcessInfo.processInfo.environment)
 
     static func enabled(environment: [String: String]) -> Bool {
+        #if DEBUG
         let raw = environment[environmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return !["0", "off", "false"].contains(raw ?? "")
+        #else
+        return true
+        #endif
     }
 }

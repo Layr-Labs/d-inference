@@ -187,6 +187,7 @@ public enum ModelRuntimeRequirements {
 
     public static func requiredCapabilities(
         for modelID: String,
+        modelType: String? = nil,
         catalogRequirements: [ProviderRuntimeCapability]? = nil
     ) -> Set<ProviderRuntimeCapability> {
         var required = Set(catalogRequirements ?? [])
@@ -196,7 +197,7 @@ public enum ModelRuntimeRequirements {
         if glm5NextModelIDs.contains(modelID) {
             required.formUnion(glm5NextRequiredCapabilities)
         }
-        if museGlimmerModelIDs.contains(modelID) {
+        if museGlimmerModelIDs.contains(modelID) || MuseGlimmerModelPolicy.isModelType(modelType) {
             required.formUnion(museGlimmerRequiredCapabilities)
         }
         return required
@@ -204,34 +205,39 @@ public enum ModelRuntimeRequirements {
 
     public static func evaluate(
         modelID: String,
+        modelType: String? = nil,
         catalogRequirements: [ProviderRuntimeCapability]? = nil,
         available: Set<ProviderRuntimeCapability>
     ) -> ModelRuntimeEligibility {
         ModelRuntimeEligibility(
             modelID: modelID,
             required: requiredCapabilities(
-                for: modelID, catalogRequirements: catalogRequirements),
+                for: modelID, modelType: modelType, catalogRequirements: catalogRequirements),
             available: available)
     }
 
     public static func isEligible(
         modelID: String,
+        modelType: String? = nil,
         catalogRequirements: [ProviderRuntimeCapability]? = nil,
         available: Set<ProviderRuntimeCapability>
     ) -> Bool {
         evaluate(
             modelID: modelID,
+            modelType: modelType,
             catalogRequirements: catalogRequirements,
             available: available).isEligible
     }
 
     public static func requireEligible(
         modelID: String,
+        modelType: String? = nil,
         catalogRequirements: [ProviderRuntimeCapability]? = nil,
         available: Set<ProviderRuntimeCapability>
     ) throws {
         let eligibility = evaluate(
             modelID: modelID,
+            modelType: modelType,
             catalogRequirements: catalogRequirements,
             available: available)
         guard eligibility.isEligible else {

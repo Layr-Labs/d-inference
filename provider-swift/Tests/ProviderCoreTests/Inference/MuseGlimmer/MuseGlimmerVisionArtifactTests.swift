@@ -2,7 +2,10 @@
 
 import CryptoKit
 import Foundation
+import MLX
 import MLXLLM
+import MLXLMCommon
+import MLXNN
 import MLXVLM
 import ProviderCoreFoundation
 import Testing
@@ -76,15 +79,41 @@ struct MuseGlimmerVisionArtifactTests {
         #expect(pins.index == MuseGlimmerCheckpointPin.index)
     }
 
-    @Test("the provider's token ids and ceiling are the SDK's")
+    @Test("the provider's token ids, geometry, and tower constants match the SDK's pinned config")
     func constantsMatchTheSDK() {
+        let pinned = MuseGlimmerImageEncoder.pinnedConfiguration
+        let vision = pinned.visionConfiguration
         #expect(MuseGlimmerVisionPolicy.imageTokenID == MuseGlimmerImagePrompt.imageTokenID)
         #expect(MuseGlimmerVisionPolicy.videoTokenID == MuseGlimmerImagePrompt.videoTokenID)
+        #expect(MuseGlimmerVisionPolicy.imageTokenID == pinned.imageTokenId)
+        #expect(MuseGlimmerVisionPolicy.videoTokenID == pinned.videoTokenId)
         #expect(MuseGlimmerVisionPolicy.maximumImageTokens == MuseGlimmerImageGeometry.maximumImageTokens)
         #expect(MuseGlimmerVisionPolicy.framingTokens == MuseGlimmerImageGeometry.framingTokens)
         #expect(MuseGlimmerVisionPolicy.maximumPromptTokensPerImage
             == MuseGlimmerImageGeometry.maximumPromptTokensPerImage)
+        #expect(MuseGlimmerVisionBudget.maximumPatches
+            == MuseGlimmerImageGeometry.maximumImageTokens * vision.mergeSize * vision.mergeSize)
         #expect(MuseGlimmerVisionBudget.patchValues == MuseGlimmerImageGeometry.patchValues)
+        #expect(MuseGlimmerVisionBudget.visionHidden == vision.hiddenSize)
+        #expect(MuseGlimmerVisionBudget.visionIntermediate == vision.intermediateSize)
+        #expect(MuseGlimmerVisionBudget.mergedWidth == vision.hiddenSize * vision.mergeSize * vision.mergeSize)
+        #expect(MuseGlimmerVisionBudget.projectorHidden == pinned.projectorHiddenSize)
+        #expect(MuseGlimmerVisionBudget.featureWidth == pinned.textConfiguration.hiddenSize)
+        // Verify ProviderCoreFoundation's `declaresPinnedVision` agrees with the SDK's pinned configuration.
+        let sdkShape: [String: Any] = [
+            "model_type": pinned.modelType,
+            "image_token_id": pinned.imageTokenId,
+            "video_token_id": pinned.videoTokenId,
+            "vision_config": [
+                "model_type": vision.modelType,
+                "patch_size": vision.patchSize,
+                "merge_size": vision.mergeSize,
+                "patch_temporal": vision.patchTemporal,
+                "hidden_size": vision.hiddenSize,
+                "num_hidden_layers": vision.hiddenLayers,
+            ] as [String: Any],
+        ]
+        #expect(MuseGlimmerVisionPolicy.configurationRefusal(sdkShape, modelID: Self.modelID) == nil)
     }
 
     @Test("a pinned snapshot serves, and hands over the hashed configuration")
@@ -211,5 +240,33 @@ struct MuseGlimmerVisionArtifactTests {
         }
         let object = try #require(JSONSerialization.jsonObject(with: configuration) as? [String: Any])
         #expect(MuseGlimmerVisionPolicy.configurationRefusal(object, modelID: Self.modelID) == nil)
+    }
+
+    @Test("SlotSizingSnapshot counts processor-held vision weights in weightsBytes")
+    func slotSizingCountsProcessorResidentWeights() async {
+        final class EmptyModel: Module, LanguageModel, @unchecked Sendable {
+            func prepare(_ input: LMInput, cache: [KVCache], state: LMOutput.State?, prefill: PrefillParameters) throws -> PrepareResult {
+                .tokens(input.text)
+            }
+            func newCache(parameters: GenerateParameters?) -> [KVCache] { [] }
+        }
+        struct WeightedProcessor: UserInputProcessor, ProcessorResidentWeights {
+            let residentParameterBytes: Int
+            func prepare(input: UserInput) async throws -> LMInput { LMInput(tokens: MLXArray([1])) }
+        }
+        let visionBytes = 3_400_000_000
+        let container = ModelContainer(
+            context: ModelContext(
+                configuration: ModelConfiguration(id: Self.modelID),
+                model: EmptyModel(),
+                processor: WeightedProcessor(residentParameterBytes: visionBytes),
+                tokenizer: MuseGlimmerTestTokenizer()))
+        let sizing = await SlotSizingSnapshot.build(
+            container: container, modelPath: nil, fallbackDefaultMaxTokens: 64)
+        #expect(sizing.targetWeightsBytes == visionBytes)
+        #expect(sizing.weightsBytes == visionBytes)
+        let refusedProcessor = MuseGlimmerServingProcessor(
+            tokenizer: MuseGlimmerTestTokenizer(), images: .refused(.configuration))
+        #expect(refusedProcessor.residentParameterBytes == 0)
     }
 }

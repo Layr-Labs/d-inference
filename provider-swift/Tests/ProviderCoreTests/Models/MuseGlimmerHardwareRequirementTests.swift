@@ -93,6 +93,14 @@ struct MuseGlimmerHardwareRequirementTests {
         }
         for id in ["muse-glimmer-30b-r2", "Muse-Glimmer-30B", "nvidia/Muse-Glimmer-30B-NVFP4-r2"] {
             #expect(ModelRuntimeRequirements.requiredCapabilities(for: id).isEmpty, "\(id)")
+            // Passing the muse_glimmer architecture type gates future/renamed model IDs on M5 Ultra too.
+            #expect(ModelRuntimeRequirements.requiredCapabilities(
+                for: id, modelType: MuseGlimmerModelPolicy.modelType) == [.appleM5, .mlxNAX, .museGlimmer], "\(id)")
+            #expect(!ModelRuntimeRequirements.isEligible(
+                modelID: id, modelType: MuseGlimmerModelPolicy.modelType, available: [.appleM5, .mlxNAX]))
+            #expect(ModelRuntimeRequirements.isEligible(
+                modelID: id, modelType: MuseGlimmerModelPolicy.modelType, available: [.appleM5, .mlxNAX, .museGlimmer]))
+            #expect(ModelRuntimeRequirements.requiredCapabilities(for: id, modelType: "llama").isEmpty, "\(id)")
         }
         // Other models' messages are unchanged.
         let qwen = ModelRuntimeIneligibleError(eligibility: ModelRuntimeRequirements.evaluate(

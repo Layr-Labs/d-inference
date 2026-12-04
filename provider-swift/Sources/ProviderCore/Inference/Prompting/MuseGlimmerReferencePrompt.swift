@@ -31,8 +31,12 @@ enum MuseGlimmerReferencePrompt {
     static let current = enabled(environment: ProcessInfo.processInfo.environment)
 
     static func enabled(environment: [String: String]) -> Bool {
+        #if DEBUG
         let raw = environment[environmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return !["0", "off", "false"].contains(raw ?? "")
+        #else
+        return true
+        #endif
     }
 
     /// Whether injected instructions for `modelType` are appended rather than
@@ -80,6 +84,18 @@ enum MuseGlimmerReferencePrompt {
     static func consolidatingSystemMessages(_ messages: [OpenAIChatMessage]) -> [OpenAIChatMessage] {
         let systems = messages.indices.filter { messages[$0].role == .system }
         guard systems.count > 1 || systems.first.map({ $0 > 0 }) == true else { return messages }
+        // Never silently drop non-text media parts in system/developer turns:
+        // leave the original messages intact so downstream media validation refuses them.
+        let hasSystemMedia = systems.contains { index in
+            guard case .parts(let parts) = messages[index].content else { return false }
+            return parts.contains { part in
+                switch part {
+                case .imageURL, .videoURL, .inputAudio: return true
+                case .text, .unsupported: return false
+                }
+            }
+        }
+        guard !hasSystemMedia else { return messages }
         let text = systems.compactMap { index -> String? in
             let content: String
             switch messages[index].content {

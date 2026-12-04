@@ -125,14 +125,23 @@ struct MuseGlimmerReferencePromptTests {
         + "the final non-whitespace character must be \"}\"."
     private static let noTool = "Do not call any tool. Answer the user directly without emitting a tool call."
 
-    @Test("on by default, with a kill switch the launch agent passes through")
+    @Test("on by default, with a DEBUG-only kill switch never forwarded to release daemons")
     func killSwitch() {
         #expect(MuseGlimmerReferencePrompt.enabled(environment: [:]))
         #expect(MuseGlimmerReferencePrompt.enabled(environment: [MuseGlimmerReferencePrompt.environmentKey: "1"]))
+        #if DEBUG
         for off in ["0", "off", "OFF", " false "] {
             #expect(!MuseGlimmerReferencePrompt.enabled(environment: [MuseGlimmerReferencePrompt.environmentKey: off]))
+            #expect(!MuseGlimmerToolCallReading.enabled(environment: [MuseGlimmerToolCallReading.environmentKey: off]))
         }
-        #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(MuseGlimmerReferencePrompt.environmentKey))
+        #else
+        for off in ["0", "off", "OFF", " false "] {
+            #expect(MuseGlimmerReferencePrompt.enabled(environment: [MuseGlimmerReferencePrompt.environmentKey: off]))
+            #expect(MuseGlimmerToolCallReading.enabled(environment: [MuseGlimmerToolCallReading.environmentKey: off]))
+        }
+        #endif
+        #expect(!LaunchAgent.inferencePassthroughEnvKeys.contains(MuseGlimmerReferencePrompt.environmentKey))
+        #expect(!LaunchAgent.inferencePassthroughEnvKeys.contains(MuseGlimmerToolCallReading.environmentKey))
         #expect(MuseGlimmerReferencePrompt.appendsInstructions(modelType: Self.modelType, enabled: true))
         #expect(!MuseGlimmerReferencePrompt.appendsInstructions(modelType: Self.modelType, enabled: false))
         #expect(!MuseGlimmerReferencePrompt.appendsInstructions(modelType: "gpt_oss", enabled: true))
@@ -214,6 +223,20 @@ struct MuseGlimmerReferencePromptTests {
         let off = try Body([Self.message("system", "A."), Self.message("developer", "B."), Self.message("user", "Hi")])
         #expect(Self.shape(try off.restored(enabled: false).messages) == ["system: A.", "system: B.", "user: Hi"])
         #expect(Self.shape(try off.restored(modelType: "qwen3").messages) == ["system: A.", "system: B.", "user: Hi"])
+        // Non-text media parts inside system/developer messages are never silently dropped by consolidation,
+        // so downstream media checks still see and refuse them.
+        let imagePart: [String: Any] = ["type": "image_url", "image_url": ["url": "data:image/png;base64,AAAA"]]
+        let videoPart: [String: Any] = ["type": "video_url", "video_url": ["url": "data:video/mp4;base64,AAAA"]]
+        for mediaPart in [imagePart, videoPart] {
+            let withMedia = try Body([
+                Self.message("system", [["type": "text", "text": "Look:"], mediaPart]),
+                Self.message("developer", "Follow policy."),
+                Self.message("user", "Hi"),
+            ])
+            let restored = try withMedia.restored()
+            #expect(MediaIngest.hasMedia(restored))
+            #expect(restored.messages == withMedia.request.messages)
+        }
     }
 
     @Test("the JSON response_format instruction joins the caller's system message or the last user turn")

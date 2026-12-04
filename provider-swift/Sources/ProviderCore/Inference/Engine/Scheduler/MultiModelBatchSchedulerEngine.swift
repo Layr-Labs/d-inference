@@ -734,6 +734,15 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         // there, so GLM routes reasoning to that channel whenever it is withheld.
         let withholdsReasoning = ProviderPromptContractPipeline.withholdsReasoning(
             request, controls: templateControls, modelType: modelType)
+        // Muse Glimmer's reasoning is a framed Onyx message (`to=self`) that the
+        // logprobs filter cannot separate from the answer without risking leaking
+        // withheld reasoning tokens; refuse the combination upfront with a typed 400
+        // rather than silently dropping logprob entries.
+        if MuseGlimmerModelPolicy.isModelType(modelType), engineV2Logprobs != nil, withholdsReasoning {
+            await releaseBox.fire()
+            throw MultiModelBatchSchedulerEngineError.unsupportedOutputControl(
+                "\(EngineV2Translation.unsupportedOutputControlPrefix): logprobs are not supported when reasoning is excluded or disabled for Muse Glimmer")
+        }
         let glmWithholdsReasoning = GLM5NextPromptPolicy.withholdsReasoning(templateControls, modelType: modelType)
         // GLM images and video on the tensor-parallel pair: the product's own
         // media preparation on this leader, the vision tower on rank 0.

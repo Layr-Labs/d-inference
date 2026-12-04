@@ -7236,7 +7236,8 @@ of the prompt (vLLM keeps them). The coordinator's sidecar renders the same
 contract for providers that report `muse_glimmer_v1`; there is no
 normalization-version change.
 `DARKBLOOM_MUSE_GLIMMER_REFERENCE_PROMPT=0` (or `off`, `false`) renders the
-earlier prompt.
+earlier prompt in DEBUG builds only; release builds always render the reference
+prompt so one Mac cannot fork the prompt contract.
 
 The model loads and is advertised only on an Apple M5 Ultra
 ([hardware support](hardware-support.md#muse-glimmer-memory-admission)).
@@ -7258,14 +7259,15 @@ choice holds it to the declarations and refuses it as the model's
 noncompliance, `toolChoiceViolation` (HTTP 422). A tool frame that holds no
 call is the same 422 on every request, never `generationFailed` (HTTP 500).
 `DARKBLOOM_MUSE_GLIMMER_REFERENCE_TOOL_CALLS=0` (or `off`, `false`) restores
-the SDK's strict parser (`ATEMToolCallParser`), which rejects those calls,
-still as a 422. A request cut by its token limit inside a frame ends with what
-was complete, without that check.
+the SDK's strict parser (`ATEMToolCallParser`) in DEBUG builds only (release
+builds always use `ATEMReferenceReader`), still as a 422. A request cut by its
+token limit inside a frame ends with what was complete, without that check.
 Declined reasoning (`reasoning.exclude`, `include_reasoning: false`,
-`reasoning.enabled: false`) is generated, counted and withheld; such a request
-gets no logprob entries at all, because a logprob cannot be told apart by
-channel before the splitter reads its frame
-(`MuseGlimmerRequestPolicy.withholdsReasoning`).
+`reasoning.enabled: false`) is generated, counted and withheld
+(`MuseGlimmerRequestPolicy.withholdsReasoning`); combining declined reasoning
+with `logprobs: true` is refused upfront with HTTP 400
+(`unsupported_output_control`), because a logprob cannot be separated by
+channel before the splitter reads its frame.
 
 Every load turns on the SDK's exact windows right after staging
 (`MuseGlimmerServingLoad.enableExactWindows`), drafter or not: each decode or
@@ -7292,7 +7294,11 @@ by default (`DARKBLOOM_MTP_MUSE_GLIMMER_ROWS` unset or `1`); `ROWS=2` opts in to
 paired rounds (two rows drafting three each, `MuseGlimmerModelPolicy.pairedRoundDraftTokens`,
 the same 8 verify rows; three or more decode without drafting) and `ROWS=wide`
 up to four (`[7, 3, 2, 2]`, `wideRoundDraftTokens`, at most 12 verify rows;
-`MTPAutomaticVerificationPolicy.applyMuseGlimmerSpeculativeRows`). Every setting
+`MTPAutomaticVerificationPolicy.applyMuseGlimmerSpeculativeRows`). Because
+`MuseGlimmerTextModel` does not yet adopt `CBv2MTPRequestScopedMediaFallback`,
+at the default (`1`) image rows affect no neighbour rows, while with `2` or
+`wide` opt-ins an active image row temporarily disables drafting for its
+co-scheduled neighbours. Every setting
 is byte-exact against drafter off (exact acceptance). The drafter also requires exact acceptance: under
 an operator `typical` setting its requests run target only. Depth is fixed at seven
 (`MuseGlimmerModelPolicy.maximumDraftTokens`); `DARKBLOOM_MTP_MUSE_GLIMMER_DEPTH=adaptive`

@@ -2,6 +2,7 @@
 
 import Foundation
 import MLXLMServer
+import MLXVLM
 import ProviderCoreFoundation
 
 /// Unified-memory and KV reservation for one Muse Glimmer image request,
@@ -13,17 +14,25 @@ import ProviderCoreFoundation
 /// tokens: 4,096 patches merged 2 × 2 plus its two framing tokens), whatever
 /// its size, so no image is under-reserved before its header is read.
 enum MuseGlimmerVisionBudget {
-    /// Patches of the largest image: 4,096 merged tokens of 2 × 2 patches.
-    static let maximumPatches = MuseGlimmerVisionPolicy.maximumImageTokens * 4
-    /// Values of one patch row: temporal 2 × channels 3 × 14 × 14.
-    static let patchValues = 1_176
-    /// The pinned stack's widths (`config.json`, cross-checked at load).
-    static let visionHidden = 1_536
-    static let visionIntermediate = 8_960
-    static let mergedWidth = 6_144
-    static let projectorHidden = 4_096
+    private static var pinnedConfiguration: MuseGlimmerConfiguration {
+        MuseGlimmerImageEncoder.pinnedConfiguration
+    }
+    /// Patches of the largest image: `maximumImageTokens` merged tokens of `mergeSize × mergeSize` patches.
+    static var maximumPatches: Int {
+        MuseGlimmerImageGeometry.maximumImageTokens
+            * MuseGlimmerImageGeometry.mergeSize * MuseGlimmerImageGeometry.mergeSize
+    }
+    /// Values of one patch row: temporal 2 × channels 3 × 14 × 14 (from SDK).
+    static var patchValues: Int { MuseGlimmerImageGeometry.patchValues }
+    /// The pinned stack's widths, read directly from the SDK's pinned configuration.
+    static var visionHidden: Int { pinnedConfiguration.visionConfiguration.hiddenSize }
+    static var visionIntermediate: Int { pinnedConfiguration.visionConfiguration.intermediateSize }
+    static var mergedWidth: Int {
+        visionHidden * MuseGlimmerImageGeometry.mergeSize * MuseGlimmerImageGeometry.mergeSize
+    }
+    static var projectorHidden: Int { pinnedConfiguration.projectorHiddenSize }
     /// Text width: every feature row the encoder returns.
-    static let featureWidth = 6_656
+    static var featureWidth: Int { pinnedConfiguration.textConfiguration.hiddenSize }
 
     struct Reservation: Equatable {
         /// The tower's working set for the largest image (images run one at
@@ -69,7 +78,7 @@ enum MuseGlimmerVisionBudget {
     /// BF16 features of `images` images at their ceiling.
     static func featureBytes(images: Int) -> UInt64 {
         multiplied(UInt64(max(0, images)),
-            UInt64(MuseGlimmerVisionPolicy.maximumImageTokens * featureWidth * 2))
+            UInt64(MuseGlimmerImageGeometry.maximumImageTokens * featureWidth * 2))
     }
 
     static func reservation(
@@ -78,7 +87,7 @@ enum MuseGlimmerVisionBudget {
         let images = imageCount(request)
         // `projectedKVTokens` allots `visionTokensPerImage` (1,024) per image.
         let extraPerImage = max(
-            0, MuseGlimmerVisionPolicy.maximumPromptTokensPerImage - MediaIngest.visionTokensPerImage)
+            0, MuseGlimmerImageGeometry.maximumPromptTokensPerImage - MediaIngest.visionTokensPerImage)
         let base = MediaIngest.projectedKVTokens(
             request, defaultMaxTokens: defaultMaxTokens, contextLength: contextLength)
         let (extra, extraOverflow) = images.multipliedReportingOverflow(by: extraPerImage)

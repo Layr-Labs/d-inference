@@ -170,6 +170,51 @@ struct MuseGlimmerImagePrefillTests {
             == Prefill.refused(Self.modelID, .video))
     }
 
+    @Test("requests above the per-request image cap fail upfront before decode or budget reservation")
+    func imageCountCapEnforcedUpfront() throws {
+        let cap = MediaIngest.imageCap(forModel: Self.modelID)
+        #expect(cap == MuseGlimmerVisionPolicy.maximumImagesPerRequest)
+        #expect(MediaIngest.imageCap(forModel: MuseGlimmerModelPolicy.localModelID) == cap)
+        for count in [cap + 1, 1_000] {
+            let parts: [[String: Any]] = Array(repeating: Self.image, count: count) + [Self.text("Count?")]
+            let overCap = try Self.prepare(try Self.body([["role": "user", "content": parts]]))
+            do {
+                _ = try Prefill.servingEncoder(
+                    service: nil, request: overCap.request, prepared: overCap.prepared, modelID: Self.modelID)
+                Issue.record("expected image count \(count) > \(cap) to fail upfront")
+            } catch let error as MediaIngest.MediaError {
+                guard case .mediaTooLarge(let detail) = error else {
+                    Issue.record("expected .mediaTooLarge, got \(error)")
+                    return
+                }
+                #expect(detail.contains("\(count)"))
+                #expect(detail.contains("\(cap)"))
+                #expect(ProviderLoop.mapInferenceErrorToStatus(error) == 400)
+            }
+        }
+    }
+
+    @Test("extreme sliver aspect ratios refuse cleanly with HTTP 400 multimodal_rejected")
+    func sliverImageRefusedWith400() throws {
+        let sliver = Self.ciImage(height: 1, width: 1_048_576)
+        do {
+            _ = try Prefill.grids(for: [sliver])
+            Issue.record("expected extreme sliver 1_048_576x1 to fail geometry check")
+        } catch let error as MuseGlimmerImageError {
+            guard case .geometry = error else {
+                Issue.record("expected .geometry, got \(error)")
+                return
+            }
+            let fault = try #require(Prefill.clientFault(for: error, modelID: Self.modelID))
+            guard case .multimodalRejected(let message) = fault else {
+                Issue.record("expected .multimodalRejected, got \(fault)")
+                return
+            }
+            #expect(message.hasPrefix("multimodal_rejected: "))
+            #expect(ProviderLoop.mapInferenceErrorToStatus(fault) == 400)
+        }
+    }
+
     @Test("a forced tool choice with images is refused; auto and none are served")
     func forcedToolChoice() throws {
         let tools: [[String: Any]] = [[

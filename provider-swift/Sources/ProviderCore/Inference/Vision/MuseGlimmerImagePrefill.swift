@@ -38,8 +38,15 @@ enum MuseGlimmerImagePrefill {
     /// the request puts its images (`checkPlacement`).
     static func servingEncoder(
         service: MuseGlimmerImageService?, request: OpenAIChatCompletionRequest,
-        prepared: ToolChoicePromptPolicy.Prepared, modelID: String
+        prepared: ToolChoicePromptPolicy.Prepared, modelID: String,
+        maxImagesPerRequest: Int? = nil
     ) throws -> MuseGlimmerImageEncoder {
+        let cap = maxImagesPerRequest ?? MediaIngest.imageCap(forModel: modelID)
+        let count = MuseGlimmerVisionBudget.imageCount(request)
+        guard count <= cap else {
+            throw MediaIngest.MediaError.mediaTooLarge(
+                "request has \(count) images; cap is \(cap)")
+        }
         try checkMediaKinds(request, modelID: modelID)
         guard let service else { throw refused(modelID, .encoderUnavailable) }
         if let refusal = service.refusal { throw refused(modelID, refusal) }

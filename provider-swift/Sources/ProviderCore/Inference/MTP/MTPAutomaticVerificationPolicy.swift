@@ -39,20 +39,20 @@ public enum MTPAutomaticVerificationPolicy {
         /// depth; nil keeps one depth for every width.
         public let depthByDecodeRows: [Int]?
 
-        /// One request per round (the default): more than one decoding row
+        /// One request per round (`1` override): more than one decoding row
         /// drafts nothing.
         public static let single = MuseGlimmerSpeculativeRows(rows: 1, depthByDecodeRows: nil)
-        /// Two requests per round (`2`): one row alone keeps the cap, two draft
-        /// `pairedRoundDraftTokens` each, so a paired round verifies the same
-        /// 8 target rows as one row at depth 7. Three or more decoding rows
-        /// exceed the gate and decode plainly.
+        /// Two requests per round (`2` override): one row alone keeps the cap,
+        /// two draft `pairedRoundDraftTokens` each, so a paired round verifies
+        /// the same 8 target rows as one row at depth 7. Three or more decoding
+        /// rows exceed the gate and decode plainly.
         public static let paired = MuseGlimmerSpeculativeRows(
             rows: 2,
             depthByDecodeRows: [
                 MuseGlimmerModelPolicy.maximumDraftTokens, MuseGlimmerModelPolicy.pairedRoundDraftTokens,
             ])
-        /// Up to four requests per round (`wide`): one row keeps the cap, two
-        /// draft `pairedRoundDraftTokens`, three or four draft
+        /// Up to four requests per round (`wide`, the default): one row keeps
+        /// the cap, two draft `pairedRoundDraftTokens`, three or four draft
         /// `wideRoundDraftTokens` each (at most 12 target rows).
         public static let wide = MuseGlimmerSpeculativeRows(
             rows: 4,
@@ -62,14 +62,14 @@ public enum MTPAutomaticVerificationPolicy {
             ])
     }
 
-    /// Unset, empty or `1` is the default, `single`: one decoding request per
-    /// round. `2` opts in to paired rounds (two per round) and `wide` up to
-    /// four. The prefix puts the variable in the complete-checkpoint
-    /// fingerprint, and the batch is there as `mtp.maxSpeculativeBatch`.
+    /// Unset, empty or `wide` is the default: up to four decoding requests per
+    /// round. `1` (single) and `2` (paired) are overrides. The prefix puts the
+    /// variable in the complete-checkpoint fingerprint, and the batch is there
+    /// as `mtp.maxSpeculativeBatch`.
     public static let museGlimmerSpeculativeRowsEnvironmentKey = "DARKBLOOM_MTP_MUSE_GLIMMER_ROWS"
 
     /// The row policy with nothing set, and for an unreadable value.
-    public static let museGlimmerDefaultSpeculativeRows = MuseGlimmerSpeculativeRows.single
+    public static let museGlimmerDefaultSpeculativeRows = MuseGlimmerSpeculativeRows.wide
 
     /// The selected row policy and the value it could not read, if any. An
     /// unreadable value keeps the default.
@@ -88,14 +88,15 @@ public enum MTPAutomaticVerificationPolicy {
     }
 
     /// Gives an enabled Muse Glimmer configuration its row policy: the batch
-    /// gate, and under a fixed depth the width table. The single-row policy
+    /// gate, and under a fixed depth the width table. The single-row override
     /// (`1`) leaves the configuration as it is, the drafter's one-row binding
     /// being the gate. Every other model and a disabled configuration are
     /// untouched. Returns the unreadable variable value, if any.
-    /// Applies `DARKBLOOM_MTP_MUSE_GLIMMER_ROWS` (`1` default, `2` paired, `wide` up to four rows).
+    /// Applies `DARKBLOOM_MTP_MUSE_GLIMMER_ROWS` (`wide` default up to four rows,
+    /// `2` paired, `1` single-row override).
     /// Note: `MuseGlimmerTextModel` does not yet adopt `CBv2MTPRequestScopedMediaFallback`;
-    /// at the default (`1`) this has no effect, while with `2` or `wide` opt-ins an active
-    /// image row temporarily disables drafting for its co-scheduled neighbour rows.
+    /// under `wide` (default) or `2`, an active image row temporarily disables drafting
+    /// for its co-scheduled neighbour rows (`1` has no neighbour effect).
     @discardableResult
     static func applyMuseGlimmerSpeculativeRows(
         to config: inout CBv2MTPConfig, modelID: String?, environment: [String: String]

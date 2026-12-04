@@ -39,7 +39,7 @@ public struct ProviderRuntimeCapability: RawRepresentable, Codable, Hashable, Se
     /// in the registration and in the signed attestation alike.
     public static let cachePolicy = Self(rawValue: "cache_policy_v1")
     /// This build serves Muse Glimmer 30B and the Mac passes
-    /// `MuseGlimmerHardwareRequirement` (an Apple M5 Ultra Metal device).
+    /// `MuseGlimmerHardwareRequirement` (Apple M5 Ultra with at least 96 GiB).
     public static let museGlimmer = Self(rawValue: "muse_glimmer_v1")
 }
 
@@ -145,7 +145,7 @@ public struct ModelRuntimeIneligibleError: Error, LocalizedError, Sendable, Equa
     public var errorDescription: String? {
         let missing = eligibility.missing.sorted().map(\.rawValue).joined(separator: ", ")
         let reason = eligibility.missing.contains(.museGlimmer)
-            ? " (it serves only on an \(MuseGlimmerHardwareRequirement.metalDeviceName))" : ""
+            ? " (it serves only on an \(MuseGlimmerHardwareRequirement.metalDeviceName) with at least \(MuseGlimmerHardwareRequirement.minimumMemoryGiB) GB unified memory)" : ""
         return "Model '\(eligibility.modelID)' is \(Self.permanentFailureMarker): missing runtime capabilities [\(missing)]"
             + reason
     }

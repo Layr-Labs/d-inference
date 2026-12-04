@@ -56,10 +56,12 @@ refuses GLM loads and prefetches when MTP is disabled. The
 memory safeguards.
 
 Muse Glimmer 30B (`muse-glimmer-30b`, local `nvidia/Muse-Glimmer-30B-NVFP4`)
-loads and is advertised only on an Apple M5 Ultra. The provider reports
-runtime capability `muse_glimmer_v1` only when the chip is an M5 Ultra and its
-Metal device is named "Apple M5 Ultra"; both identities require `apple_m5`,
-`mlx_nax` and `muse_glimmer_v1` whatever the catalog lists. Every other Mac
+loads and is advertised only on an Apple M5 Ultra with at least 96 GiB of
+unified memory. The provider reports runtime capability `muse_glimmer_v1` only
+when the chip is an M5 Ultra, physical memory is at least 96 GiB, and its
+Metal device is named "Apple M5 Ultra"; both identities (and any model with
+`model_type == "muse_glimmer"`) require `apple_m5`, `mlx_nax` and
+`muse_glimmer_v1` whatever the catalog lists. Every other Mac
 leaves the model out of advertisement and refuses a load with the typed,
 permanent ineligibility, before any disk or loader work
 (`MuseGlimmerHardwareRequirement`, `ModelRuntimeRequirements.museGlimmerRequiredCapabilities`).

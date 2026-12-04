@@ -31,17 +31,32 @@ enum MuseGlimmerImagePrefill {
 
     // MARK: Refusals, before any decode or reservation
 
+    /// Effective per-request image cap for Muse Glimmer: honours operator
+    /// tightening via `DARKBLOOM_MAX_IMAGES_PER_REQUEST`, while keeping
+    /// `MuseGlimmerVisionPolicy.maximumImagesPerRequest` as a hard ceiling.
+    static func effectiveImageCap(
+        forModel modelID: String,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Int {
+        min(
+            MediaIngest.imageCap(forModel: modelID, environment: environment),
+            MuseGlimmerVisionPolicy.maximumImagesPerRequest)
+    }
+
     /// The slot's encoder for this media request, or its typed refusal, in
-    /// this order: media no Muse Glimmer slot takes (`checkMediaKinds`), a
-    /// slot that serves no images (`unsupported_media`; the reason rides the
-    /// error's description and this Mac's log, never the wire), then where
-    /// the request puts its images (`checkPlacement`).
+    /// this order: image count cap (`mediaTooLarge`), media no Muse Glimmer
+    /// slot takes (`checkMediaKinds`), a slot that serves no images
+    /// (`unsupported_media`; the reason rides the error's description and
+    /// this Mac's log, never the wire), then where the request puts its
+    /// images (`checkPlacement`).
     static func servingEncoder(
         service: MuseGlimmerImageService?, request: OpenAIChatCompletionRequest,
         prepared: ToolChoicePromptPolicy.Prepared, modelID: String,
         maxImagesPerRequest: Int? = nil
     ) throws -> MuseGlimmerImageEncoder {
-        let cap = maxImagesPerRequest ?? MediaIngest.imageCap(forModel: modelID)
+        let cap = min(
+            maxImagesPerRequest ?? effectiveImageCap(forModel: modelID),
+            MuseGlimmerVisionPolicy.maximumImagesPerRequest)
         let count = MuseGlimmerVisionBudget.imageCount(request)
         guard count <= cap else {
             throw MediaIngest.MediaError.mediaTooLarge(
@@ -55,8 +70,9 @@ enum MuseGlimmerImagePrefill {
         return encoder
     }
 
-    /// Video is `unsupported_media` until the SDK takes it; audio is refused
-    /// as on every path without an audio tower.
+    /// Video (`video_url`) is explicitly descoped for v1 (text + image only)
+    /// and deferred to a follow-up provider PR; audio is refused as on every
+    /// path without an audio tower.
     static func checkMediaKinds(_ request: OpenAIChatCompletionRequest, modelID: String) throws {
         if MediaIngest.hasVideo(request) { throw refused(modelID, .video) }
         try MediaIngest.rejectUnsupportedAudio(request)
@@ -165,7 +181,8 @@ enum MuseGlimmerImagePrefill {
         var rendered = request
         rendered.messages = prepared.messages
         let input = try await MediaIngest.buildUserInput(
-            from: rendered, templateControls: templateControls, modelType: modelType)
+            from: rendered, templateControls: templateControls, modelType: modelType,
+            maxImagesPerRequest: effectiveImageCap(forModel: rendered.model))
         return try input.images.map { try $0.asCIImage() }
     }
 

@@ -7239,8 +7239,8 @@ normalization-version change.
 earlier prompt in DEBUG builds only; release builds always render the reference
 prompt so one Mac cannot fork the prompt contract.
 
-The model loads and is advertised only on an Apple M5 Ultra
-([hardware support](hardware-support.md#muse-glimmer-memory-admission)).
+The model loads and is advertised only on an Apple M5 Ultra with at least 96 GiB
+of unified memory ([hardware support](hardware-support.md#muse-glimmer-memory-admission)).
 
 The model writes framed channels. `MuseGlimmerChannelSplitter`, routed by
 `NativeToolStreamRouter` (`nativeGlimmerChannels`), sends the reasoning channel
@@ -7289,16 +7289,18 @@ even when a catalog publishes them. The drafter's settings
 (`MuseGlimmerDFlashDrafter.Settings.verifying`) require
 rectangular-exact verification on the exact tower: one target window scores each
 round, its columns attended as rows of one paged decode dispatch per layer, and
-accepted rows commit one by one. One decoding request drafts seven tokens a round
-by default (`DARKBLOOM_MTP_MUSE_GLIMMER_ROWS` unset or `1`); `ROWS=2` opts in to
-paired rounds (two rows drafting three each, `MuseGlimmerModelPolicy.pairedRoundDraftTokens`,
-the same 8 verify rows; three or more decode without drafting) and `ROWS=wide`
-up to four (`[7, 3, 2, 2]`, `wideRoundDraftTokens`, at most 12 verify rows;
-`MTPAutomaticVerificationPolicy.applyMuseGlimmerSpeculativeRows`). Because
-`MuseGlimmerTextModel` does not yet adopt `CBv2MTPRequestScopedMediaFallback`,
-at the default (`1`) image rows affect no neighbour rows, while with `2` or
-`wide` opt-ins an active image row temporarily disables drafting for its
-co-scheduled neighbours. Every setting
+accepted rows commit one by one. Wide rounds are on by default
+(`DARKBLOOM_MTP_MUSE_GLIMMER_ROWS` unset or `wide`): up to four decoding
+requests share a round (`[7, 3, 2, 2]`, `wideRoundDraftTokens`, at most 12
+verify rows; five or more decode without drafting;
+`MTPAutomaticVerificationPolicy.applyMuseGlimmerSpeculativeRows`). `ROWS=2`
+overrides to paired rounds (two rows drafting three each,
+`MuseGlimmerModelPolicy.pairedRoundDraftTokens`, 8 verify rows; three or more
+decode without drafting) and `ROWS=1` restores one decoding request per round
+(depth 7). Because `MuseGlimmerTextModel` does not yet adopt
+`CBv2MTPRequestScopedMediaFallback`, under `wide` (default) or `2` an active
+image row temporarily disables drafting for its co-scheduled neighbours (`1` has
+no neighbour effect). Every setting
 is byte-exact against drafter off (exact acceptance). The drafter also requires exact acceptance: under
 an operator `typical` setting its requests run target only. Depth is fixed at seven
 (`MuseGlimmerModelPolicy.maximumDraftTokens`); `DARKBLOOM_MTP_MUSE_GLIMMER_DEPTH=adaptive`

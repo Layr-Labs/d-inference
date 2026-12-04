@@ -146,7 +146,7 @@ struct MuseGlimmerPolicyTests {
         }
     }
 
-    @Test("single row is the default; 2 opts in to paired rounds at depth three and wide up to four rows")
+    @Test("wide is the default (up to four rows); 1 and 2 stay as overrides")
     func speculativeRows() {
         let key = MTPAutomaticVerificationPolicy.museGlimmerSpeculativeRowsEnvironmentKey
         #expect(key == "DARKBLOOM_MTP_MUSE_GLIMMER_ROWS")
@@ -162,14 +162,14 @@ struct MuseGlimmerPolicyTests {
         #expect(paired.rows * (paired.depthByDecodeRows![1] + 1) == MuseGlimmerModelPolicy.maximumDraftTokens + 1)
         // The widest round verifies 12 target rows, inside one 16-row verify piece.
         #expect(wide.rows * (wide.depthByDecodeRows!.last! + 1) == 12)
-        #expect(MTPAutomaticVerificationPolicy.museGlimmerDefaultSpeculativeRows == single)
+        #expect(MTPAutomaticVerificationPolicy.museGlimmerDefaultSpeculativeRows == wide)
         let cases: [([String: String], MTPAutomaticVerificationPolicy.MuseGlimmerSpeculativeRows, String?)] = [
-            ([:], single, nil), ([key: ""], single, nil), ([key: " \n"], single, nil),
+            ([:], wide, nil), ([key: ""], wide, nil), ([key: " \n"], wide, nil),
             ([key: "1"], single, nil), ([key: " 1\n"], single, nil),
             ([key: "2"], paired, nil), ([key: " 2 "], paired, nil),
             ([key: "wide"], wide, nil), ([key: " wide\n"], wide, nil),
-            // An unreadable value keeps the default (`single`) and is reported.
-            ([key: "3"], single, "3"), ([key: "two"], single, "two"), ([key: "0"], single, "0"),
+            // An unreadable value keeps the default (`wide`) and is reported.
+            ([key: "3"], wide, "3"), ([key: "two"], wide, "two"), ([key: "0"], wide, "0"),
         ]
         for (environment, expected, unrecognized) in cases {
             let resolved = MTPAutomaticVerificationPolicy.museGlimmerSpeculativeRows(environment: environment)
@@ -180,7 +180,7 @@ struct MuseGlimmerPolicyTests {
         for id in Self.ids {
             let base = CBv2MTPConfig().maxSpeculativeBatch
             for (environment, rows, table) in [
-                ([:], base, nil), ([key: "1"], base, nil),
+                ([:], 4, [7, 3, 2, 2]), ([key: "1"], base, nil),
                 ([key: "2"], 2, [7, 3]), ([key: "wide"], 4, [7, 3, 2, 2]),
             ] as [([String: String], Int, [Int]?)] {
                 let depth = MTPAutomaticVerificationPolicy.draftDepthPolicy(
@@ -202,11 +202,11 @@ struct MuseGlimmerPolicyTests {
             _ = MTPAutomaticVerificationPolicy.applyMuseGlimmerSpeculativeRows(
                 to: &adaptiveWide, modelID: id, environment: [depthKey: "adaptive", key: "wide"])
             #expect(adaptiveWide.maxSpeculativeBatch == 4 && adaptiveWide.fixedDraftTokensByDecodeRows == nil)
-            // An unreadable value keeps the default (`single`) and is reported.
+            // An unreadable value keeps the default (`wide`) and is reported.
             var odd = CBv2MTPConfig(enabled: true, maxDraftTokens: 7, fixedDraftTokens: 7)
             #expect(MTPAutomaticVerificationPolicy.applyMuseGlimmerSpeculativeRows(
                 to: &odd, modelID: id, environment: [key: "4"]) == "4")
-            #expect(odd.maxSpeculativeBatch == base && odd.fixedDraftTokensByDecodeRows == nil)
+            #expect(odd.maxSpeculativeBatch == 4 && odd.fixedDraftTokensByDecodeRows == [7, 3, 2, 2])
         }
         // Every other model's configuration is untouched, the variable set or not.
         for id in Self.lookalikes + ["other"] {

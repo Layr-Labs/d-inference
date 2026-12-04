@@ -170,25 +170,36 @@ struct MuseGlimmerImagePrefillTests {
             == Prefill.refused(Self.modelID, .video))
     }
 
-    @Test("requests above the per-request image cap fail upfront before decode or budget reservation")
+    @Test("requests above the hard per-request image ceiling fail upfront before decode or budget reservation")
     func imageCountCapEnforcedUpfront() throws {
-        let cap = MediaIngest.imageCap(forModel: Self.modelID)
-        #expect(cap == MuseGlimmerVisionPolicy.maximumImagesPerRequest)
-        #expect(MediaIngest.imageCap(forModel: MuseGlimmerModelPolicy.localModelID) == cap)
-        for count in [cap + 1, 1_000] {
+        let cap = MuseGlimmerVisionPolicy.maximumImagesPerRequest
+        #expect(Prefill.effectiveImageCap(forModel: Self.modelID, environment: [:]) == cap)
+        #expect(Prefill.effectiveImageCap(forModel: MuseGlimmerModelPolicy.localModelID, environment: [:]) == cap)
+        // Operator override may tighten the cap, never raise it above the policy hard ceiling.
+        #expect(Prefill.effectiveImageCap(
+            forModel: Self.modelID, environment: ["DARKBLOOM_MAX_IMAGES_PER_REQUEST": "4"]) == 4)
+        #expect(Prefill.effectiveImageCap(
+            forModel: Self.modelID, environment: ["DARKBLOOM_MAX_IMAGES_PER_REQUEST": "32"]) == cap)
+        for (count, override, expectedCap) in [
+            (cap + 1, nil, cap),
+            (1_000, nil, cap),
+            (cap + 1, 32, cap),
+            (5, 4, 4),
+        ] as [(Int, Int?, Int)] {
             let parts: [[String: Any]] = Array(repeating: Self.image, count: count) + [Self.text("Count?")]
             let overCap = try Self.prepare(try Self.body([["role": "user", "content": parts]]))
             do {
                 _ = try Prefill.servingEncoder(
-                    service: nil, request: overCap.request, prepared: overCap.prepared, modelID: Self.modelID)
-                Issue.record("expected image count \(count) > \(cap) to fail upfront")
+                    service: nil, request: overCap.request, prepared: overCap.prepared,
+                    modelID: Self.modelID, maxImagesPerRequest: override)
+                Issue.record("expected image count \(count) > \(expectedCap) to fail upfront")
             } catch let error as MediaIngest.MediaError {
                 guard case .mediaTooLarge(let detail) = error else {
                     Issue.record("expected .mediaTooLarge, got \(error)")
                     return
                 }
                 #expect(detail.contains("\(count)"))
-                #expect(detail.contains("\(cap)"))
+                #expect(detail.contains("\(expectedCap)"))
                 #expect(ProviderLoop.mapInferenceErrorToStatus(error) == 400)
             }
         }

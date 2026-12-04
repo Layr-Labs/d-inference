@@ -5,10 +5,10 @@ import Testing
 
 @testable import ProviderCore
 
-private func hardware(_ family: ChipFamily, _ tier: ChipTier) -> HardwareInfo {
+private func hardware(_ family: ChipFamily, _ tier: ChipTier, memoryGb: UInt64 = 512) -> HardwareInfo {
     HardwareInfo(
         machineModel: "test", chipName: "Apple \(family.rawValue) \(tier.rawValue)",
-        chipFamily: family, chipTier: tier, memoryGb: 512, memoryAvailableGb: 500,
+        chipFamily: family, chipTier: tier, memoryGb: memoryGb, memoryAvailableGb: min(memoryGb, 500),
         cpuCores: CpuCores(total: 32, performance: 24, efficiency: 8),
         gpuCores: 80, memoryBandwidthGbs: 800)
 }
@@ -35,10 +35,21 @@ struct MuseGlimmerHardwareRequirementTests {
             hardware: hardware, boundMetallibHash: "abc", naxAvailable: { true }, metalDeviceName: { metal })
     }
 
-    @Test("the capability is reported only on an M5 Ultra whose Metal device names it")
+    @Test("the capability is reported only on an M5 Ultra with at least 96 GiB whose Metal device names it")
     func capabilityOnlyOnM5Ultra() {
         #expect(ProviderRuntimeCapability.museGlimmer.rawValue == "muse_glimmer_v1")
-        #expect(Self.detect(hardware(.m5, .ultra), metal: "Apple M5 Ultra").contains(.museGlimmer))
+        #expect(MuseGlimmerHardwareRequirement.minimumMemoryGiB == 96)
+        #expect(Self.detect(hardware(.m5, .ultra, memoryGb: 512), metal: "Apple M5 Ultra").contains(.museGlimmer))
+        #expect(Self.detect(hardware(.m5, .ultra, memoryGb: 96), metal: "Apple M5 Ultra").contains(.museGlimmer))
+        // An M5 Ultra below the 96 GiB floor fails closed before reading Metal.
+        for lowMemory in [64 as UInt64, 95] {
+            let reads = Reads()
+            let capabilities = ProviderRuntimeCapabilityDetector.detectPrepared(
+                hardware: hardware(.m5, .ultra, memoryGb: lowMemory), boundMetallibHash: "abc",
+                naxAvailable: { true }, metalDeviceName: { reads.read("Apple M5 Ultra") })
+            #expect(!capabilities.contains(.museGlimmer), "\(lowMemory) GiB")
+            #expect(reads.total == 0)
+        }
         for (family, tier) in [(ChipFamily.m5, ChipTier.max), (.m5, .pro), (.m5, .base), (.m3, .ultra),
                                (.m4, .max), (.m6, .ultra), (.m5, .unknown)] {
             // The Metal device is not even read for other chips.
@@ -58,17 +69,19 @@ struct MuseGlimmerHardwareRequirementTests {
             == [.appleM5, .mlxNAX, .modelRevisions, .cachePolicy, .glm5Next, .museGlimmer])
     }
 
-    @Test("the refusal names the requirement and this Mac")
+    @Test("the refusal names the requirement, 96 GB floor, and this Mac")
     func refusalReason() {
-        #expect(MuseGlimmerHardwareRequirement.refusal(hardware: hardware(.m5, .ultra)) { "Apple M5 Ultra" } == nil)
-        #expect(MuseGlimmerHardwareRequirement.refusal(hardware: hardware(.m3, .ultra)) { nil }
-            == "Muse Glimmer 30B requires an Apple M5 Ultra; this Mac is M3 Ultra")
-        #expect(MuseGlimmerHardwareRequirement.refusal(hardware: hardware(.m5, .base)) { nil }
-            == "Muse Glimmer 30B requires an Apple M5 Ultra; this Mac is M5")
+        #expect(MuseGlimmerHardwareRequirement.refusal(hardware: hardware(.m5, .ultra, memoryGb: 96)) { "Apple M5 Ultra" } == nil)
+        #expect(MuseGlimmerHardwareRequirement.refusal(hardware: hardware(.m5, .ultra, memoryGb: 64)) { "Apple M5 Ultra" }
+            == "Muse Glimmer 30B requires an Apple M5 Ultra with at least 96 GB unified memory; this Mac is M5 Ultra with 64 GB")
+        #expect(MuseGlimmerHardwareRequirement.refusal(hardware: hardware(.m3, .ultra, memoryGb: 512)) { nil }
+            == "Muse Glimmer 30B requires an Apple M5 Ultra with at least 96 GB unified memory; this Mac is M3 Ultra with 512 GB")
+        #expect(MuseGlimmerHardwareRequirement.refusal(hardware: hardware(.m5, .base, memoryGb: 32)) { nil }
+            == "Muse Glimmer 30B requires an Apple M5 Ultra with at least 96 GB unified memory; this Mac is M5 with 32 GB")
         #expect(MuseGlimmerHardwareRequirement.refusal(hardware: hardware(.m5, .ultra)) { "Apple M3 Ultra" }
-            == "Muse Glimmer 30B requires an Apple M5 Ultra; this Mac's Metal device is \"Apple M3 Ultra\"")
+            == "Muse Glimmer 30B requires an Apple M5 Ultra with at least 96 GB unified memory; this Mac's Metal device is \"Apple M3 Ultra\"")
         #expect(MuseGlimmerHardwareRequirement.refusal(hardware: hardware(.m5, .ultra)) { nil }
-            == "Muse Glimmer 30B requires an Apple M5 Ultra; this Mac's Metal device is unavailable")
+            == "Muse Glimmer 30B requires an Apple M5 Ultra with at least 96 GB unified memory; this Mac's Metal device is unavailable")
     }
 
     @Test("both Muse identities require it, whatever the catalog says; lookalikes do not")
@@ -88,7 +101,7 @@ struct MuseGlimmerHardwareRequirementTests {
                 #expect(error.eligibility.missing == [.museGlimmer])
                 let message = try #require(error.errorDescription)
                 #expect(message.contains(ModelRuntimeIneligibleError.permanentFailureMarker))
-                #expect(message.hasSuffix("missing runtime capabilities [muse_glimmer_v1] (it serves only on an Apple M5 Ultra)"))
+                #expect(message.hasSuffix("missing runtime capabilities [muse_glimmer_v1] (it serves only on an Apple M5 Ultra with at least 96 GB unified memory)"))
             }
         }
         for id in ["muse-glimmer-30b-r2", "Muse-Glimmer-30B", "nvidia/Muse-Glimmer-30B-NVFP4-r2"] {
@@ -106,9 +119,9 @@ struct MuseGlimmerHardwareRequirementTests {
         let qwen = ModelRuntimeIneligibleError(eligibility: ModelRuntimeRequirements.evaluate(
             modelID: ModelRuntimeRequirements.qwen38ConcreteModelID, available: []))
         #expect(qwen.errorDescription?.hasSuffix("[apple_m5, mlx_nax]") == true)
-        #expect(ProviderCapabilityLabels.label(for: .museGlimmer) == "Apple M5 Ultra")
+        #expect(ProviderCapabilityLabels.label(for: .museGlimmer) == "Apple M5 Ultra with 96 GB")
         #expect(ModelRequirementLine.lines(modelID: Self.catalogID, catalogRequirements: nil, available: [.appleM5])
-            == ["requires: Apple M5, NAX runtime, Apple M5 Ultra",
+            == ["requires: Apple M5, NAX runtime, Apple M5 Ultra with 96 GB",
                 "not eligible on this machine (missing: mlx_nax, muse_glimmer_v1)"])
     }
 

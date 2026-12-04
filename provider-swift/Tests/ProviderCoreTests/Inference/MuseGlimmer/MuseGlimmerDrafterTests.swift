@@ -211,10 +211,13 @@ struct MuseGlimmerDrafterTests {
         let drafter = try #require(handle.drafter as? MuseGlimmerDFlashDrafter)
         #expect(drafter.settings.verification == .rectangularExact)
         #expect(drafter.settings.commitsAcceptedPrefixPerRow)
-        // One decoding request per round by default; `2` lets two share a round
-        // and `wide` up to four.
-        #expect(drafter.settings.maximumSpeculativeRows == 1)
+        // Wide (up to four rows) by default; `1` restores one row and `2` pairs two.
+        #expect(drafter.settings.maximumSpeculativeRows == 4)
         let rowsKey = MTPAutomaticVerificationPolicy.museGlimmerSpeculativeRowsEnvironmentKey
+        let single = try #require(try MuseGlimmerDrafterBinding.bind(
+            directory: directory, target: target, pin: pin, environment: [rowsKey: "1"]).drafter
+            as? MuseGlimmerDFlashDrafter)
+        #expect(single.settings.maximumSpeculativeRows == 1 && single.settings.verification == .rectangularExact)
         let two = try #require(try MuseGlimmerDrafterBinding.bind(
             directory: directory, target: target, pin: pin, environment: [rowsKey: "2"]).drafter
             as? MuseGlimmerDFlashDrafter)
@@ -439,7 +442,7 @@ struct MuseGlimmerDrafterTests {
         return results.sorted { $0.0 < $1.0 }.map(\.1)
     }
 
-    @Test("paired and wide opt-ins share exact rounds; single-row default gates two decoding rows; tokens match target")
+    @Test("wide default and paired override share exact rounds; single-row override gates two decoding rows; tokens match target")
     func pairedAndWideRounds() async throws {
         let root = try Self.scratch()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -469,8 +472,8 @@ struct MuseGlimmerDrafterTests {
             let off = try await concurrentTokens(plain, requests)
             await plain.shutdown()
             #expect(off.map(\.count) == [32, 32])
-            for (environment, pairs) in [([rowsKey: "2"], true), ([rowsKey: "wide"], true),
-                                         ([rowsKey: "1"], false), ([:], false)]
+            for (environment, pairs) in [([:], true), ([rowsKey: "2"], true), ([rowsKey: "wide"], true),
+                                         ([rowsKey: "1"], false)]
                 as [([String: String], Bool)] {
                 let (drafter, config) = try resolved(environment)
                 let speculative = try engine(target, drafter: drafter, config: config, requests: 2)

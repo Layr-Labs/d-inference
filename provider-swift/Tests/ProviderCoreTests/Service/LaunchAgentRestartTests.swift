@@ -426,8 +426,8 @@ struct LaunchAgentEnvironmentTests {
     }
 
     @Test func forwardsMuseGlimmerSpeculativeRowsOptInToProviderJob() {
-        // One decoding request per Muse Glimmer round is the default; opt-ins
-        // (`2`, `wide`) work on an installed provider only if its plist carries the key.
+        // Wide rounds (`wide`) are the default for Muse Glimmer; overrides
+        // (`1`, `2`) work on an installed provider only if its plist carries the key.
         let key = MTPAutomaticVerificationPolicy.museGlimmerSpeculativeRowsEnvironmentKey
         #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key))
         #expect(!WatchdogAgent.passthroughEnvKeys.contains(key))

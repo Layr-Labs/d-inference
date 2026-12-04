@@ -18,13 +18,14 @@ import Foundation
 /// them; an encoder that does not load fails the whole load. Otherwise image
 /// parts are refused with a typed 400; the reason (`Refusal.reason`) is in
 /// the error's description and this Mac's log, never on the wire. Video is
-/// refused until the SDK takes it.
+/// explicitly descoped for v1 (text and image only; deferred to a follow-up
+/// provider PR).
 ///
 /// Pure: no MLX and no file access, so discovery and tests share it.
 public enum MuseGlimmerVisionPolicy {
     /// `<|patch|>`: the template writes one per image part.
     public static let imageTokenID = 200_092
-    /// `<|video|>`: refused until the SDK takes video.
+    /// `<|video|>`: explicitly descoped for v1 (text and image only).
     public static let videoTokenID = 200_091
     /// `max_image_tokens` of the pinned `processor_config.json`.
     public static let maximumImageTokens = 4_096
@@ -33,8 +34,9 @@ public enum MuseGlimmerVisionPolicy {
     /// The most prompt tokens one image adds. Admission and the media memory
     /// reserve this per image before any decode, so no image is under-counted.
     public static let maximumPromptTokensPerImage = maximumImageTokens + framingTokens
-    /// Default per-request image count cap for Muse Glimmer, shared between
-    /// upfront refusal (`MuseGlimmerImagePrefill.servingEncoder`) and `MediaIngest`.
+    /// Hard per-request image count ceiling for Muse Glimmer, enforced upfront
+    /// in `MuseGlimmerImagePrefill.servingEncoder` (an operator override via
+    /// `DARKBLOOM_MAX_IMAGES_PER_REQUEST` may tighten it, never raise it).
     public static let maximumImagesPerRequest = 16
 
     /// SHA-256 of the pinned artifact's `config.json` (revision

@@ -2555,3 +2555,66 @@ threats:
       or a backslash, that other chips and sizes exit 2 before any prompt, and that
       the installed plist holds exactly Label, ProgramArguments, RunAtLoad,
       StandardOutPath and StandardErrorPath.
+
+  - id: T-076
+    trust_boundary: TB-003
+    stride: Tampering
+    title: A Secure Boot policy or authenticated root the provider can't read hides a lowered setting
+    description: >
+      The provider serves the network only when Secure Boot is not Reduced or
+      Permissive and authenticated root (the signed system volume check) is not off.
+      It reads the Secure Boot policy with system_profiler, in a child process, and
+      authenticated root from the kernel's SIP value and csrutil. A provider that only
+      warned when either setting couldn't be read would serve on a Mac whose Secure
+      Boot is lowered or whose authenticated root is off whenever those reads failed,
+      for any reason.
+    adversaries: [ADV-001]
+    affected_assets: [A-001, A-010]
+    affected_files:
+      - provider-swift/Sources/ProviderCore/Security/BootSecurity.swift
+      - provider-swift/Sources/ProviderCore/Security/SecureBootPolicy.swift
+      - provider-swift/Sources/ProviderCore/Security/SecurityHardening.swift
+      - provider-swift/Sources/ProviderCore/ProviderLoop+BootSecurityHold.swift
+    mitigations:
+      - description: >
+          A release build refuses to serve the network when the Secure Boot policy or
+          authenticated root can't be read, for any reason, as it does for a setting
+          that is off (BootSecuritySnapshot.refusesUnread, servingRefusals). The
+          service holds without connecting and publishes secure_boot_unread or
+          authenticated_root_unread (DaemonState.bootSecurityHold), which status and
+          doctor name; a start that would install the service stops before its setup.
+          The service reads Secure Boot again for up to a minute at startup before it
+          holds. Debug builds only warn.
+        status: implemented
+      - description: >
+          Authenticated root comes from the kernel's SIP value, read in this process
+          (csr_get_active_config, CSR_ALLOW_UNAUTHENTICATED_ROOT), with no child
+          process. csrutil authenticated-root status and diskutil info / remain a
+          cross-check that can only turn it off, and decide alone only when the
+          kernel's value can't be read (BootSecuritySnapshot.authenticatedRoot).
+        status: implemented
+      - description: >
+          No public macOS interface reports the Secure Boot policy inside a process.
+          The device tree carries LocalPolicy values, but their meaning is
+          undocumented and could not be checked against a Mac in Reduced or
+          Permissive Security, so system_profiler stays the only reading. The
+          coordinator can make a registration that reports secure_boot unknown
+          ineligible (EIGENINFERENCE_SECURE_BOOT_UNKNOWN_ENFORCED, off by default:
+          https://github.com/Layr-Labs/darkbloom-platform/blob/edaee9dbf8390bbf6f0984b43abf99833010b61c/coordinator/app/boot_security_eligibility.go#L36-L63).
+        status: accepted
+      - description: >
+          A Mac where either read fails for an ordinary reason stops serving until the
+          read works and the service restarts (darkbloom restart): the hold does not
+          read again. The coordinator counts registrations that report secure_boot
+          unknown (providers.secure_boot_unknown,
+          https://github.com/Layr-Labs/darkbloom-platform/blob/edaee9dbf8390bbf6f0984b43abf99833010b61c/coordinator/api/provider/self_reported_values.go#L28-L50),
+          which estimates how many Macs this stops.
+        status: accepted
+    open_findings: []
+    severity: high
+    detection_hint: >
+      Check that a release build reaches network serving only through
+      BootSecuritySnapshot.servingRefusals with refusesUnread set, that only debug
+      builds (ServiceLaunchCheck.enforcedInThisBuild) leave it unset, and that the
+      authenticated root reading never turns a kernel value with
+      CSR_ALLOW_UNAUTHENTICATED_ROOT set into enabled.

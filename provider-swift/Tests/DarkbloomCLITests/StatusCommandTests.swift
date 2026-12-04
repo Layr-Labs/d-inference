@@ -65,6 +65,25 @@ func bootSecurityStatusLineAuthenticatedRoot() throws {
     #expect(Status.bootSecurityHoldLine(["authenticated_root"])?.contains("(Authenticated root)") == true)
 }
 
+@Test("status fails an unread Secure Boot policy or authenticated root in a release build, and names a service held for one")
+func bootSecurityStatusLineUnread() throws {
+    let status = try Status.parse([])
+    func posture(_ secureBoot: SecureBootPolicy, _ authenticatedRoot: Bool?, refusesUnread: Bool) -> BootSecuritySnapshot {
+        BootSecuritySnapshot(macOSMajorVersion: 27, sip: .enabled, sipConfiguration: SIPConfiguration(rawValue: 0),
+                             secureBoot: secureBoot, authenticatedRoot: authenticatedRoot, refusesUnread: refusesUnread)
+    }
+    let secureBoot = status.bootSecurityStatusLine(posture(.unknown, true, refusesUnread: true))
+    #expect(secureBoot.contains("[FAIL]"))
+    #expect(secureBoot.contains("Secure Boot could not be read (`system_profiler SPiBridgeDataType`); Darkbloom serves only when it can be read"))
+    let root = status.bootSecurityStatusLine(posture(.full, nil, refusesUnread: true))
+    #expect(root.contains("[FAIL]"))
+    #expect(root.contains("; authenticated root could not be read"))
+    #expect(status.bootSecurityStatusLine(posture(.full, nil, refusesUnread: true), servesDarkbloom: false).contains("[WARN]"))
+    #expect(status.bootSecurityStatusLine(posture(.full, nil, refusesUnread: false)).contains("[WARN]"))
+    #expect(Status.bootSecurityHoldLine(["secure_boot_unread", "authenticated_root_unread"])?
+        .contains("(Secure Boot (unread), Authenticated root (unread))") == true)
+}
+
 @Test("status names the boot-security refusals a running service holds for, as its own checks found them")
 func bootSecurityHoldLine() {
     #expect(Status.bootSecurityHoldLine(nil) == nil)

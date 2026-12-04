@@ -169,14 +169,15 @@ public func authenticatedRootStatus(runner: SecurityCommandRunner = .live) -> Bo
     return nil
 }
 
-/// The serving posture's reading. Only `csrutil authenticated-root status`'s
-/// exact answer decides: a zero exit, an empty stderr, and stdout that is
-/// exactly `Authenticated Root status: enabled` or `... disabled` (an optional
-/// final period, then at most one newline); output that doesn't decode is empty. Any other answer is unread from
-/// csrutil; then `diskutil info /` can only confirm a seal (`Sealed: Yes`),
-/// since macOS can say "Broken" for a healthy one. Unread is nil, so a Mac
-/// whose reading is unclear is never refused, only warned. The older signed
-/// readings (`authenticatedRootStatus`) keep their own contract.
+/// The serving posture's command reading, the cross-check on the kernel's SIP
+/// value (`BootSecuritySnapshot.authenticatedRoot(kernel:command:)`). Only
+/// `csrutil authenticated-root status`'s exact answer decides: a zero exit, an
+/// empty stderr, and stdout that is exactly `Authenticated Root status: enabled`
+/// or `... disabled` (an optional final period, then at most one newline); output
+/// that doesn't decode is empty. Any other answer is unread from csrutil; then
+/// `diskutil info /` can only confirm a seal (`Sealed: Yes`), since macOS can say
+/// "Broken" for a healthy one. Unread is nil. The older signed readings
+/// (`authenticatedRootStatus`) keep their own contract.
 public func authenticatedRootPolicy(runner: SecurityCommandRunner = BootSecuritySnapshot.liveRunner) -> Bool? {
     if let result = try? runner.run("/usr/bin/csrutil", ["authenticated-root", "status"]),
        result.terminationStatus == 0, !result.wroteToStderr {

@@ -251,7 +251,8 @@ extension ProviderLoop {
         // only after TLS readiness and its nonce-bound acceptance (inside the
         // client); an ordinary WebSocket acknowledgment never activates it.
         if let nativePairMemberControl { try await coordinator.installNativePairMember(nativePairMemberControl) }
-        // While startup couldn't read Secure Boot, every connection, the first
+        // While startup couldn't read Secure Boot (a debug build only: a
+        // release build holds at step 1 instead), every connection, the first
         // included, reads it again just before it connects and registers with
         // the result; a downgrade that read finds keeps this Mac from
         // registering. A policy startup read is final, so then connecting asks

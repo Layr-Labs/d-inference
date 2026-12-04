@@ -86,10 +86,12 @@ extension ProviderLoop {
     /// Asked by the coordinator client before each connection attempt, the
     /// first included, when startup couldn't read Secure Boot on a Mac that
     /// serves alone: the privacy capabilities that connection registers with
-    /// (nil without a startup posture: the client keeps its own). While the
-    /// policy is unread it is read once more (off this actor), so a
-    /// registration never reports `unknown` from the startup reading alone. A
-    /// policy once read is kept: it changes only in recoveryOS, with a restart.
+    /// (nil without a startup posture: the client keeps its own). A release
+    /// build never asks: it holds at startup while the policy is unread
+    /// (`BootSecuritySnapshot.refusesUnread`). While the policy is unread it is
+    /// read once more (off this actor), so a registration never reports
+    /// `unknown` from the startup reading alone. A policy once read is kept: it
+    /// changes only in recoveryOS, with a restart.
     /// A refusal (a downgrade that read found) is published like the startup
     /// hold's (`bootSecurityHoldKinds`), kept in `refusalsBeforeConnecting`
     /// and thrown as `RegistrationRefused`: no connection registers, the client

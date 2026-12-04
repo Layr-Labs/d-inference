@@ -138,6 +138,65 @@ struct GuardCrashReportsTests {
             .init(executable: "darkbloom-cluster-worker", nonFatal: 1),
         ])
         #expect(scan.unreadableDirectories == [locked.path])
+        #expect(scan.unreadableReports == 0)
+        #expect(!scan.isComplete)
+    }
+
+    @Test("a system reports folder this account can't list: nothing counted, and the scan says it is incomplete")
+    func unreadableSystemFolder() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("guard-crash-\(UUID().uuidString)")
+        let user = root.appendingPathComponent("user"), system = root.appendingPathComponent("system")
+        for dir in [user, system] { try fm.createDirectory(at: dir, withIntermediateDirectories: true) }
+        defer {
+            try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: system.path)
+            try? fm.removeItem(at: root)
+        }
+        // The provider's guard crash sits only in the system folder, which (like
+        // /Library/Logs/DiagnosticReports, rwxrwx--- root:_analyticsusers) this
+        // account can't list: group-only access, and the owner's bits are empty.
+        try guardReport().write(to: system.appendingPathComponent("darkbloom-2026-12-01-101010.ips"),
+                                atomically: true, encoding: .utf8)
+        try fm.setAttributes([.posixPermissions: 0o070], ofItemAtPath: system.path)
+        try #require((try? fm.contentsOfDirectory(atPath: system.path)) == nil, "running as root: the folder stays readable")
+
+        let scan = GuardCrashReports.scan(
+            dirs: [user, system, system.appendingPathComponent("Retired")], executables: ["darkbloom"],
+            since: Date().addingTimeInterval(-GuardCrashReports.window))
+        #expect(scan.reports.isEmpty)
+        #expect(scan.unreadableDirectories == [system.path])
+        #expect(!scan.isComplete)
+    }
+
+    @Test("a report named for an install executable that can't be opened is not counted as absent")
+    func unreadableReport() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("guard-crash-\(UUID().uuidString)")
+        let user = root.appendingPathComponent("user"), system = root.appendingPathComponent("system")
+        for dir in [user, system] { try fm.createDirectory(at: dir, withIntermediateDirectories: true) }
+        let closed = system.appendingPathComponent("darkbloom-2026-12-02-101010.ips")
+        let moved = system.appendingPathComponent("darkbloom-2026-12-01-101010.ips")
+        defer {
+            for file in [closed, moved] { try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path) }
+            try? fm.removeItem(at: root)
+        }
+        try guardReport().write(to: closed, atomically: true, encoding: .utf8)
+        try guardReport().write(to: moved, atomically: true, encoding: .utf8)
+        // The same report, readable in the user's folder: it counts once.
+        try guardReport().write(to: user.appendingPathComponent(moved.lastPathComponent), atomically: true, encoding: .utf8)
+        // A closed file of another app is never opened, so it is not reported.
+        let other = system.appendingPathComponent("Safari-2026-12-01-101010.ips")
+        try guardReport(name: "Safari").write(to: other, atomically: true, encoding: .utf8)
+        for file in [closed, moved, other] { try fm.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path) }
+        try #require(FileHandle(forReadingAtPath: closed.path) == nil, "running as root: the file stays readable")
+
+        let scan = GuardCrashReports.scan(
+            dirs: [system, user], executables: ["darkbloom"], since: Date().addingTimeInterval(-GuardCrashReports.window))
+        #expect(scan.reports == [.init(executable: "darkbloom", guardType: .machPort, fatal: true)])
+        #expect(scan.unreadableDirectories.isEmpty)
+        #expect(scan.unreadableReports == 1)
+        #expect(!scan.isComplete)
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: other.path)
     }
 
     @Test("the install's executables follow the build's names")

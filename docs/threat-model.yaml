@@ -2583,7 +2583,11 @@ threats:
           remedy. Only files named as those executables' reports are opened, at
           most 64 KiB of each; only the header line and the type and codes of the
           body's top-level exception are decoded, never threads, registers,
-          memory or the exception message. No count leaves the Mac.
+          memory or the exception message. No count leaves the Mac. When
+          /Library/Logs/DiagnosticReports (root, _analyticsusers and
+          administrators only) can't be read, as on a non-administrator
+          account, or a report can't be opened, doctor and status say the
+          crashes can't be counted on this account instead of showing none.
         status: implemented
       - description: >
           The release runs the CLI's runtime-smoke (MLX and Metal) and starts the

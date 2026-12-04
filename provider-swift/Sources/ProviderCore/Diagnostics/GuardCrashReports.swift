@@ -73,14 +73,24 @@ public enum GuardCrashReports {
 
     public struct Scan: Equatable, Sendable {
         public var reports: [Report]
-        /// Directories that exist but could not be listed (the system one needs
-        /// admin rights on some Macs), so their reports were not counted.
+        /// Directories that exist but could not be listed, so their reports were
+        /// not counted. `/Library/Logs/DiagnosticReports` is readable only by
+        /// root, `_analyticsusers` and administrators, and a provider whose
+        /// inherited exception handlers start-up hardening cleared has its crash
+        /// reports written there, so a non-administrator account counts none.
         public var unreadableDirectories: [String]
+        /// Reports named for an install executable that could not be opened, so
+        /// whether they are `EXC_GUARD` is unknown.
+        public var unreadableReports: Int
 
-        public init(reports: [Report] = [], unreadableDirectories: [String] = []) {
+        public init(reports: [Report] = [], unreadableDirectories: [String] = [], unreadableReports: Int = 0) {
             self.reports = reports
             self.unreadableDirectories = unreadableDirectories
+            self.unreadableReports = unreadableReports
         }
+
+        /// Every place a report could be was read: a zero count means none.
+        public var isComplete: Bool { unreadableDirectories.isEmpty && unreadableReports == 0 }
 
         /// One tally per executable with any report, in `executables` order.
         public func tallies(executables: [String]) -> [Tally] {
@@ -111,7 +121,8 @@ public enum GuardCrashReports {
     }
 
     /// Reports in `dirs` modified at or after `since`, deduplicated by file name
-    /// across dirs. Best effort: a missing directory or unreadable file is skipped.
+    /// across dirs. A missing directory is skipped; one that exists but can't be
+    /// listed, and a report that can't be opened, are recorded as not counted.
     public static func scan(
         dirs: [URL] = OOMDetector.defaultDiagnosticReportsDirs(),
         executables: [String] = executables(),
@@ -120,6 +131,7 @@ public enum GuardCrashReports {
     ) -> Scan {
         var scan = Scan()
         var seen = Set<String>()
+        var unopened = Set<String>()
         for dir in dirs {
             let entries: [URL]
             do {
@@ -135,13 +147,18 @@ public enum GuardCrashReports {
                 else { continue }
                 let mtime = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
                 if let mtime, mtime < since { continue }
-                guard let prefix = readPrefix(url),
-                      let report = parse(prefix, executable: candidate.executable, fatal: candidate.fatal)
-                else { continue }
+                guard let prefix = readPrefix(url) else {
+                    unopened.insert(name)
+                    continue
+                }
                 seen.insert(name)
-                scan.reports.append(report)
+                if let report = parse(prefix, executable: candidate.executable, fatal: candidate.fatal) {
+                    scan.reports.append(report)
+                }
             }
         }
+        // A report moved between folders counts as read if any copy was.
+        scan.unreadableReports = unopened.subtracting(seen).count
         return scan
     }
 

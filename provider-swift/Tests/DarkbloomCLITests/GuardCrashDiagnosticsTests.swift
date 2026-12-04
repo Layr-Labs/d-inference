@@ -38,11 +38,32 @@ struct GuardCrashDiagnosticsTests {
         #expect(line.hasSuffix("\n  → \(GuardCrashDiagnostics.remedy)"))
     }
 
-    @Test("an unreadable reports directory is named, so a clean row does not overclaim")
-    func unreadable() {
-        let check = GuardCrashDiagnostics.doctorCheck(
-            .init(unreadableDirectories: ["/Library/Logs/DiagnosticReports"]), executables: executables)
-        #expect(check.status == .pass)
-        #expect(check.detail.hasSuffix("(not readable: /Library/Logs/DiagnosticReports)"))
+    @Test("a reports folder this account can't read: doctor says the crashes can't be counted, not zero; status says so too")
+    func uncountable() throws {
+        let scan = GuardCrashReports.Scan(unreadableDirectories: ["/Library/Logs/DiagnosticReports"])
+        let check = GuardCrashDiagnostics.doctorCheck(scan, executables: executables)
+        let cli = BuildEnvironment.current.cliName
+        #expect(check.status == .info)
+        #expect(check.detail == "can't be counted on this account: /Library/Logs/DiagnosticReports can't be read. "
+            + "Run `\(cli) doctor` from an administrator account to count them")
+        #expect(!check.detail.contains("no EXC_GUARD"))
+        let line = try #require(GuardCrashDiagnostics.statusLine(scan, executables: executables))
+        #expect(line == "Mach IPC guard crashes (7 days): can't be counted on this account "
+            + "(/Library/Logs/DiagnosticReports can't be read)\n  → Run `\(cli) doctor` from an administrator account to count them")
+    }
+
+    @Test("counts from a readable folder still show, with what can't be counted on this account")
+    func partlyCounted() throws {
+        let scan = GuardCrashReports.Scan(
+            reports: [.init(executable: "darkbloom", guardType: .machPort, fatal: true)],
+            unreadableDirectories: ["/Library/Logs/DiagnosticReports"], unreadableReports: 2)
+        let check = GuardCrashDiagnostics.doctorCheck(scan, executables: executables)
+        #expect(check.status == .warn)
+        #expect(check.detail.hasPrefix("darkbloom: 1 EXC_GUARD crash (1 Mach port) in the last 7 days. "))
+        #expect(check.detail.hasSuffix(" More can't be counted on this account: /Library/Logs/DiagnosticReports "
+            + "can't be read; 2 Darkbloom crash reports can't be opened."))
+        let line = try #require(GuardCrashDiagnostics.statusLine(scan, executables: executables))
+        #expect(line.hasSuffix("\n  More can't be counted on this account: /Library/Logs/DiagnosticReports "
+            + "can't be read; 2 Darkbloom crash reports can't be opened"))
     }
 }

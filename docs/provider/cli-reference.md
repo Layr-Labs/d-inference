@@ -1141,7 +1141,13 @@ install's executables that ended with `EXC_GUARD`, the kernel's response to a
 misuse of Mach ports or messages (fatal under Apple's platform restrictions,
 whether in our code, MLX, Metal or another dependency). It names each
 executable and its count, warns, and gives the remedy; `status` prints the same
-counts only when there are any. It opens only files named as those executables'
+counts only when there are any. `/Library/Logs/DiagnosticReports`, where a
+provider's crash reports land once start-up hardening has cleared its inherited
+exception handlers, can be read only by root, `_analyticsusers` and
+administrators. When it can't be read, or a report named for an install
+executable can't be opened, `doctor` (INFO) and `status` say the crashes can't
+be counted on this account rather than showing none, and point to `doctor` from
+an administrator account. It opens only files named as those executables'
 reports, reads at most 64 KiB of each and decodes only the header line and the
 type and codes of the body's top-level `exception`, never threads, registers,
 memory or the exception message; no count leaves the Mac

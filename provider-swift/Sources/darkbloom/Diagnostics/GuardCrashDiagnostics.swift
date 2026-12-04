@@ -27,23 +27,39 @@ enum GuardCrashDiagnostics {
 
     /// Warns when any executable has a report; a warning, not a failure, since
     /// a crash already ended (or did not end) that process and serving resumes
-    /// on restart.
+    /// on restart. With nothing counted, it passes only when every place a
+    /// report could be was read; otherwise it says the crashes can't be counted
+    /// on this account rather than showing zero.
     static func doctorCheck(_ scan: GuardCrashReports.Scan, executables: [String]) -> DoctorCheck {
         let tallies = scan.tallies(executables: executables)
-        let unread = unreadNote(scan)
-        guard !tallies.isEmpty else {
-            return DoctorCheck(name: checkName, status: .pass,
-                               detail: "no EXC_GUARD crash reports from Darkbloom executables in the last 7 days" + unread)
+        if tallies.isEmpty {
+            guard let uncounted = uncountedReason(scan) else {
+                return DoctorCheck(name: checkName, status: .pass,
+                                   detail: "no EXC_GUARD crash reports from Darkbloom executables in the last 7 days")
+            }
+            return DoctorCheck(name: checkName, status: .info,
+                               detail: "can't be counted on this account: \(uncounted). \(administratorRemedy)")
         }
+        let more = uncountedReason(scan).map { " More can't be counted on this account: \($0)." } ?? ""
         return DoctorCheck(name: checkName, status: .warn,
-                           detail: summary(tallies) + " in the last 7 days" + unread + ". " + remedy)
+                           detail: summary(tallies) + " in the last 7 days. " + remedy + more)
     }
 
-    /// Shown only when there is a report.
+    /// Shown when there is a report, or when reports can't be counted on this account.
     static func statusLine(_ scan: GuardCrashReports.Scan, executables: [String]) -> String? {
         let tallies = scan.tallies(executables: executables)
-        guard !tallies.isEmpty else { return nil }
-        return "Mach IPC guard crashes (7 days): \(summary(tallies))\n  → \(remedy)"
+        let uncounted = uncountedReason(scan)
+        if tallies.isEmpty {
+            guard let uncounted else { return nil }
+            return "Mach IPC guard crashes (7 days): can't be counted on this account (\(uncounted))\n  → \(administratorRemedy)"
+        }
+        var line = "Mach IPC guard crashes (7 days): \(summary(tallies))\n  → \(remedy)"
+        if let uncounted { line += "\n  More can't be counted on this account: \(uncounted)" }
+        return line
+    }
+
+    static var administratorRemedy: String {
+        "Run `\(BuildEnvironment.current.cliName) doctor` from an administrator account to count them"
     }
 
     static var remedy: String {
@@ -66,8 +82,16 @@ enum GuardCrashDiagnostics {
         }.joined(separator: "; ")
     }
 
-    private static func unreadNote(_ scan: GuardCrashReports.Scan) -> String {
-        scan.unreadableDirectories.isEmpty ? ""
-            : " (not readable: \(scan.unreadableDirectories.joined(separator: ", ")))"
+    /// Why reports may be missing from the count, or nil when every place was read.
+    static func uncountedReason(_ scan: GuardCrashReports.Scan) -> String? {
+        var reasons: [String] = []
+        if !scan.unreadableDirectories.isEmpty {
+            reasons.append("\(scan.unreadableDirectories.joined(separator: ", ")) can't be read")
+        }
+        if scan.unreadableReports > 0 {
+            let count = scan.unreadableReports
+            reasons.append("\(count) Darkbloom crash report\(count == 1 ? "" : "s") can't be opened")
+        }
+        return reasons.isEmpty ? nil : reasons.joined(separator: "; ")
     }
 }

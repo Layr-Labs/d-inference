@@ -85,7 +85,8 @@ struct SSDCacheKeyMaterial {
             wrapper: SecureEnclaveKeyWrappingService(enclaveKey: enclave),
             storage: KeychainWrappedKEKStorage(
                 service: namespace?.wrappedKEKService ?? KeychainWrappedKEKStorage.defaultService,
-                account: namespace?.wrappedKEKAccount ?? KeychainWrappedKEKStorage.defaultAccount))
+                account: namespace?.wrappedKEKAccount ?? KeychainWrappedKEKStorage.defaultAccount,
+                accessGroup: namespace?.accessGroup ?? KeychainAccessGroup.ownKeys()))
         return try await kek.loadOrCreate()
     }
 }

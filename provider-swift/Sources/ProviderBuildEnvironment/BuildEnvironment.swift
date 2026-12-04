@@ -32,13 +32,15 @@ import Foundation
 /// - the code-signing identifier and bundle identifier `io.darkbloom.provider`
 ///   (`SignedReleaseIdentity.identifier`, `WorkerPeerIdentity.signingID`,
 ///   `DarkbloomCodeSignature.bundleIdentifier`),
-/// - the keychain access group `SLDQ2GJ6TL.io.darkbloom.provider`
-///   (`KeychainAccessGroup.signedApp`, an entitlement),
+/// - the shared keychain access group `SLDQ2GJ6TL.io.darkbloom.provider`
+///   (`KeychainAccessGroup.shared`, an entitlement),
 /// - the fan helper identifier `io.darkbloom.fan-helper` and its system
 ///   launchd service `io.darkbloom.fan`.
 ///
 /// Do not make these values depend on the environment. A dev value would not
 /// match the signed bundle, and the keychain or App Attest would refuse it.
+/// The keys themselves live in the key epoch's group for the environment
+/// (`KeychainAccessGroup.keyGroup(environment:epoch:)`).
 public enum BuildEnvironment: String, Sendable, CaseIterable {
     case prod
     case dev

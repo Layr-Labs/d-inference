@@ -432,13 +432,13 @@ trust_boundaries:
       blessed hashes. The hash is computed once at startup and not re-verified at runtime.
 
       The SE P-256 key is now persistent and stored in the macOS keychain via
-      the Security framework (PersistentEnclaveKey.swift). On first launch the key is
-      created with kSecAttrIsPermanent=true, bound to the keychain access group
-      SLDQ2GJ6TL.io.darkbloom.provider (team-scoped), and labeled
-      io.darkbloom.provider.attestation-signing.v2 (the current defaultLabel). A
-      legacy v1 keychain item is never read: releases after v0.9.10 dropped the
-      v1-to-v2 migration, so a host that holds only a v1 key creates a fresh v2
-      key, and with it a new SE identity. Subsequent launches load the existing
+      the Security framework (PersistentEnclaveKey.swift). On first launch in a key
+      epoch the key is created with kSecAttrIsPermanent=true, bound to the epoch's
+      keychain access group SLDQ2GJ6TL.io.darkbloom.provider.keys.e<epoch> (T-073),
+      and labeled io.darkbloom.provider.attestation-signing.v2 (the current
+      defaultLabel). Items earlier epochs left in the shared group
+      SLDQ2GJ6TL.io.darkbloom.provider (both labels) are deleted at each start and
+      never read. Subsequent launches and updates within the epoch load the existing
       key by access group and label query. The private key
       never leaves the SE silicon. Two operations are performed with it: (1) ECDSA
       signing of attestation blobs, and (2) ECIES unwrap/decryption — when the
@@ -447,7 +447,7 @@ trust_boundaries:
       same key decrypts the wrapped per-provider KEK that protects on-disk KV
       (PersistentEnclaveKey+ECIES.swift, SecureEnclaveKeyWrappingService.swift). This
       grants entitled same-team binaries a decryption capability on this key, not only
-      signing — the keychain item to audit is the v2 label above. ProviderLoop tries
+      signing — the keychain item to audit is the v2 label in the epoch's group. ProviderLoop tries
       the persistent key first and falls back to an ephemeral CryptoKit key with a
       warning if the persistent path fails (e.g. errSecMissingEntitlement=-34018, which
       fires when a patched or unsigned binary lacks the keychain-access-groups
@@ -500,12 +500,11 @@ trust_boundaries:
         ~/.cache/huggingface. The coordinator's weight hash check is currently fail-open
         (SEC-007), so a substituted model may be served without detection."
       - "The persistent SE key (PersistentEnclaveKey.swift) is accessible to any binary
-        presenting the same keychain access group (SLDQ2GJ6TL.io.darkbloom.provider) and
-        label query. A legitimately code-signed binary from the same Developer ID team
-        that includes the keychain-access-groups entitlement could load and sign with the
-        established identity. The entitlement is team-scoped, so this does NOT apply to
-        third-party binaries; it is limited to Apple-Developer-ID-signed code from team
-        SLDQ2GJ6TL."
+        whose signature grants its key epoch's keychain access group: every Darkbloom
+        release of that epoch and environment, and any later Developer-ID-signed build
+        that names it. Builds of an earlier epoch cannot (T-073). This does NOT apply
+        to third-party binaries; it is limited to Apple-Developer-ID-signed code from
+        team SLDQ2GJ6TL."
       - "errSecMissingEntitlement (-34018) fallback to an ephemeral key means a patched
         binary silently continues to operate rather than refusing to start. The ephemeral
         fallback key will differ from the registered public key, causing coordinator
@@ -1141,8 +1140,9 @@ threats:
       - description: Coordinator maintains registry of blessed binary hashes; unregistered hashes rejected.
         status: implemented
       - description: >
-          Persistent SE key access group (SLDQ2GJ6TL.io.darkbloom.provider) enforces that
-          only binaries with the matching keychain-access-groups entitlement can load the
+          Persistent SE key access group (the key epoch's,
+          SLDQ2GJ6TL.io.darkbloom.provider.keys.e<epoch>, T-073) enforces that only
+          binaries with the matching keychain-access-groups entitlement can load the
           established identity. A patched binary lacking the entitlement receives
           errSecMissingEntitlement (-34018) and falls back to an ephemeral key, which the
           coordinator will reject as the public key no longer matches the registered
@@ -2555,3 +2555,95 @@ threats:
       or a backslash, that other chips and sizes exit 2 before any prompt, and that
       the installed plist holds exactly Label, ProgramArguments, RunAtLoad,
       StandardOutPath and StandardErrorPath.
+
+  - id: T-073
+    trust_boundary: TB-003
+    stride: Elevation_of_Privilege
+    title: An earlier Darkbloom release opens the current release's identity, cache or link keys
+    description: >
+      The operator runs an older Darkbloom-signed release, one with a known gap that
+      lets the operator drive it or read its memory, beside or instead of the current
+      one. While every release held the one team keychain group
+      SLDQ2GJ6TL.io.darkbloom.provider, securityd gave that older process the current
+      release's Secure Enclave identity key (sign challenges and registrations as the
+      current release, unwrap the SSD cache key), the wrapped SSD cache key (decrypt
+      cached KV state of earlier requests) and the pairing's link keys (join the
+      two-Mac link as this Mac). Securityd decides by the process's signed entitlements
+      alone, so a correct signature on old code was enough. A dev build signed from any
+      branch held the same group as production.
+    adversaries: [ADV-001]
+    affected_assets: [A-002, A-001]
+    affected_files:
+      - provider-swift/Sources/ProviderBuildEnvironment/KeychainAccessGroup.swift
+      - provider-swift/Sources/ProviderCore/Security/EarlierKeyRetirement.swift
+      - provider-swift/Sources/ProviderCore/Security/PersistentEnclaveKey.swift
+      - provider-swift/Sources/ProviderCore/KVCache/WrappedKEKStorage.swift
+      - provider-swift/Sources/ProviderCore/Inference/Distributed/LinkControl/DistributedInstalledLinkSecret.swift
+      - provider-swift/entitlements.plist
+      - scripts/prepare-app-attest-entitlements.py
+      - scripts/provider-signing-validation.py
+    mitigations:
+      - description: >
+          The keys live in the keychain group of a key epoch,
+          SLDQ2GJ6TL.io.darkbloom.provider.keys.e<epoch> (dev and staging add their
+          environment, so no dev build holds production's keys). The signing step
+          writes it beside the shared group from KeychainAccessGroup.keyEpoch
+          (prepare-app-attest-entitlements.py), the Developer ID profile's
+          SLDQ2GJ6TL.* grant authorizes it, and the release lanes refuse a profile
+          without that wildcard and a signed CLI whose groups are not exactly the
+          shared group, the epoch's and (from epoch 3) the previous epoch's. A
+          build's signature never changes, so no build of an earlier epoch can name a
+          later epoch's group, and securityd refuses it every key there. Every
+          keychain query for these keys names the group. Epoch 2 excludes every
+          release before it.
+        status: implemented
+      - description: >
+          Keys are not carried into a new epoch: a build of the new epoch creates a
+          new Secure Enclave key, a new SSD cache key and (after pairing again) new
+          link keys. Moving a key would keep material an earlier build could already
+          use, and the cache key is a symmetric key an earlier build could have
+          copied. At each start the build deletes this environment's items earlier
+          epochs left (both Secure Enclave labels, both cache key generations, the
+          install's link keys), so after a rollback and upgrade they go again. Caches
+          under the old key no longer authenticate and are rebuilt once.
+        status: implemented
+      - description: >
+          The epoch is raised by hand, in the release that closes a way for the
+          operator to drive a signed provider or read its keychain or memory, together
+          with the coordinator's minimum provider version and the build list's
+          revocations (provider-release.md, Key epoch). A gap not yet known reaches
+          the keys of every later release of its epoch until that raise.
+        status: accepted
+      - description: >
+          Rollback: a release of an earlier epoch finds none of its keys and creates
+          new ones, as a new install does. The coordinator accepts the new
+          self-signed key as a new registration with no key comparison; machine
+          history continues when the Mac presents the same App Attest key on the same
+          account (its record stays in the shared group). Two-Mac pairs pair again
+          after an epoch change, because the roster pins each member's Secure Enclave
+          key. The coordinator does not yet record which key replaced which, so it
+          cannot refuse a retired key that an owner restores from a keychain backup.
+        status: accepted
+      - description: >
+          An earlier build can still use what the shared group holds: the App Attest
+          key record and the local router's account key. App Attest assertions carry
+          the asserting build's CodeDirectory hash, which the coordinator matches
+          against qualified builds and the signed provider build list.
+        status: accepted
+      - description: >
+          The group decides which builds the keychain hands a key to. It does not
+          bind a key's use to the process: a Secure Enclave key's wrapped handle or a
+          symmetric key read out of a running provider's memory works in another
+          process on the same Mac, and cache files and a keychain an owner copied
+          before an epoch change stay readable with each other on that Mac. Reading
+          the provider's memory is covered by the process-integrity threats.
+        status: accepted
+    open_findings: []
+    severity: high
+    detection_hint: >
+      Check that no keychain query for the Secure Enclave key, the wrapped cache key
+      or the link keys omits kSecAttrAccessGroup, that their default group is
+      KeychainAccessGroup.currentKeys, that the release lanes pass --version to
+      prepare-app-attest-entitlements.py, that the signed CLI's keychain-access-groups
+      are exactly the shared group then its epoch's group for its environment, and
+      that a release fixing an operator-reachable gap raises keyEpoch.

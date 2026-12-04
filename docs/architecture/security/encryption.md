@@ -196,13 +196,20 @@ in-process `environment:` dictionaries and compile-time
 qualification only, a DEBUG build can instead derive the KEK from an
 operator-created private file (`DARKBLOOM_DEBUG_CACHE_KEY_FILE`,
 `provider-swift/Sources/ProviderCore/KVCacheSSD/SSDDebugCacheKeyFile.swift`).
-The installation KEK has generations: since 0.10.15 the provider never reads the
-earlier generation's Keychain entry and deletes it each time it loads the current
-one, before opening or creating it; a failed deletion is logged and retried at the
-next load (`KeychainWrappedKEKStorage.retireEarlierGenerations` in
+The installation KEK and the Secure Enclave key that wraps it belong to a key
+epoch: they live in the epoch's keychain access group,
+`SLDQ2GJ6TL.io.darkbloom.provider.keys.e<epoch>`, which no build of an earlier
+epoch names, so securityd refuses such a build both (threat T-073;
+[key epoch](../../operations/provider-release.md#key-epoch)). The provider never
+reads the entries earlier epochs and generations left (the shared group
+`SLDQ2GJ6TL.io.darkbloom.provider`) and deletes them each time it loads the
+current KEK, before opening or creating it; a failed deletion is logged and
+retried at the next load (`KeychainWrappedKEKStorage.retireEarlierGenerations` in
 `provider-swift/Sources/ProviderCore/KVCache/WrappedKEKStorage.swift`, called from
-`SSDCacheKeyMaterial.load`). No key an earlier release held protects what a later
-release writes; caches written under it are rebuilt once, as below.
+`SSDCacheKeyMaterial.load`). No key an earlier epoch held protects what a later
+one writes; caches written under it are rebuilt once, as below. Cache files and
+a keychain an owner copied before the update stay readable with each other on
+that Mac: the epoch protects what is written after it.
 That key material sits on disk protected only by file ownership, mode `0600`
 and the volume's encryption, not the Secure Enclave; release builds do not
 contain this path. Lookup names remain keyed HMACs. Some operational

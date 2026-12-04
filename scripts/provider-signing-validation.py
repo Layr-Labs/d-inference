@@ -293,15 +293,36 @@ def cli_entitlements(arguments):
         value = plistlib.load(source)
     if not isinstance(value, dict):
         raise ValueError("Signed CLI entitlements are not a dictionary")
-    groups = value.get("keychain-access-groups", [])
-    if not isinstance(groups, list) or TEAM + "." + APP_ID not in groups:
-        raise ValueError("Signed CLI lacks the required keychain access group")
+    problem = keychain_groups_problem(value.get("keychain-access-groups"))
+    if problem:
+        raise ValueError("Signed CLI keychain access groups: " + problem)
     if value.get("com.apple.developer.aps-environment") != "production":
         raise ValueError("Signed CLI lacks the required APNs entitlement")
     if debug_task_allowed(value):
         raise ValueError("Signed CLI enables or malforms get-task-allow")
     if runtime_exceptions(value):
         raise ValueError("Signed CLI carries a hardened-runtime exception: " + ", ".join(runtime_exceptions(value)))
+
+
+def keychain_groups_problem(groups):
+    """Why `groups` is not the shared group, then one key epoch's group, then
+    from epoch 3 on the previous epoch's group of the same environment
+    (scripts/prepare-app-attest-entitlements.py checks the exact names); None
+    when it is."""
+    shared = TEAM + "." + APP_ID
+    if not isinstance(groups, list) or not all(isinstance(group, str) for group in groups):
+        return "not a list of names"
+    if len(groups) not in (2, 3) or groups[0] != shared:
+        return f"expected {shared} then a key epoch's group, got {groups}"
+    epoch_group = re.compile(re.escape(shared) + r"((?:\.dev|\.staging)?)\.keys\.e([2-9]|[1-9][0-9]+)")
+    current = epoch_group.fullmatch(groups[1])
+    if not current:
+        return f"{groups[1]} is not a key epoch's group"
+    scope, epoch = current.group(1), int(current.group(2))
+    retired = [f"{shared}{scope}.keys.e{epoch - 1}"] if epoch > 2 else []
+    if groups[2:] != retired:
+        return f"expected {retired or 'no'} retired group after {groups[1]}, got {groups[2:]}"
+    return None
 
 
 def debug_task_allowed(entitlements):
@@ -473,8 +494,11 @@ def profile(arguments):
     groups = entitlements.get("keychain-access-groups", [])
     if TEAM not in value.get("TeamIdentifier", []):
         raise ValueError("Provisioning profile team mismatch")
-    if TEAM + "." + APP_ID not in groups and TEAM + ".*" not in groups:
-        raise ValueError("Provisioning profile does not authorize the provider access group")
+    # Each key epoch's keychain group is new, so only the team wildcard
+    # authorizes it; a profile that names only the shared group would have
+    # AMFI kill the signed CLI at launch.
+    if not isinstance(groups, list) or TEAM + ".*" not in groups:
+        raise ValueError("Provisioning profile does not authorize key epoch keychain groups (" + TEAM + ".*)")
     if entitlements.get("aps-environment", entitlements.get("com.apple.developer.aps-environment")) != "production":
         raise ValueError("Provisioning profile lacks the required APNs entitlement")
     expected_app_id = TEAM + "." + APP_ID

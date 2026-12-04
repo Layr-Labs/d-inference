@@ -333,7 +333,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
     ) async throws -> AsyncThrowingStream<MLXServerGenerationEvent, Error> {
         // A local HTTP engine may be shared by concurrent Chat/Responses calls.
         // The fallback usage channel belongs to this request, never to the engine.
-        let requestUsage = engineV2Usage ?? EngineV2RequestUsageSignal()
+        let requestUsage = engineV2Usage ?? EngineV2RequestUsageSignal.localRequest ?? EngineV2RequestUsageSignal()
         guard InklingAutoCallRetry.enabled || GemmaAutoCallRetry.enabled else {
             return try await streamChatCompletionAttempt(request: request, requestUsage: requestUsage)
         }

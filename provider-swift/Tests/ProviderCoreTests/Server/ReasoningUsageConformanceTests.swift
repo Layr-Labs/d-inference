@@ -1,0 +1,111 @@
+// Copyright © 2026 Eigen Labs.
+import Foundation
+import Hummingbird
+import MLXLMServer
+import Testing
+@testable import ProviderCore
+
+/// F23: `usage.completion_tokens_details.reasoning_tokens` is present on every
+/// usage block, 0 when nothing was reasoned. F24: `reasoning.exclude: true` and
+/// `include_reasoning: false` withhold the reasoning on every family, which is
+/// still counted there.
+@Suite struct ReasoningUsageConformanceTests {
+    typealias Responder = LocalChatUploadResponder<RouterResponder<BasicRequestContext>>
+    typealias Decoration = ClusterAPIDecorationTests
+
+    static let usageFrame = Decoration.frame(["object": "chat.completion.chunk", "choices": [] as [Any],
+        "usage": ["prompt_tokens": 3, "completion_tokens": 4, "total_tokens": 7]])
+
+    static func reasoningTokens(_ frame: String) -> Int? {
+        let usage = Decoration.payload(frame)?["usage"] as? [String: Any]
+        return (usage?["completion_tokens_details"] as? [String: Any])?["reasoning_tokens"] as? Int
+    }
+
+    static func decorated(_ frames: [String], countTokens: (@Sendable (String) -> Int)?,
+                          usage: EngineV2RequestUsageSignal? = nil) async throws -> [String] {
+        let source = AsyncThrowingStream<String, Error> { continuation in
+            for frame in frames { continuation.yield(frame) }
+            continuation.finish()
+        }
+        var out: [String] = []
+        for try await frame in Responder.decorating(source, countTokens: countTokens, usage: usage) { out.append(frame) }
+        return out
+    }
+
+    static let words: @Sendable (String) -> Int = { $0.split(separator: " ").count }
+
+    @Test func theCoordinatorSpliceWritesZero() {
+        #expect(Self.reasoningTokens(ProviderLoop.injectReasoningTokens(into: Self.usageFrame, reasoningTokens: 0)) == 0)
+        #expect(Self.reasoningTokens(ProviderLoop.injectReasoningTokens(into: Self.usageFrame, reasoningTokens: 37)) == 37)
+        let both = ProviderLoop.injectCachedTokens(
+            into: ProviderLoop.injectReasoningTokens(into: Self.usageFrame, reasoningTokens: 0), cachedTokens: 5)
+        #expect(Self.reasoningTokens(both) == 0)
+        // Cached tokens keep their rule: written only when some were cached.
+        let uncached = ProviderLoop.injectCachedTokens(into: Self.usageFrame, cachedTokens: 0)
+        #expect((Decoration.payload(uncached)?["usage"] as? [String: Any])?["prompt_tokens_details"] == nil)
+    }
+
+    /// The local API: 0 without reasoning, with or without a counter; the
+    /// withheld reasoning counted with the reasoning sent.
+    @Test func everyStreamedUsageBlockCarriesReasoningTokens() async throws {
+        for counter in [Self.words, nil] as [(@Sendable (String) -> Int)?] {
+            let out = try await Self.decorated([Self.usageFrame], countTokens: counter)
+            #expect(Self.reasoningTokens(out[0]) == 0)
+        }
+        let thought = Decoration.frame(["object": "chat.completion.chunk",
+            "choices": [["index": 0, "delta": ["reasoning_content": "one two"]]]])
+        let signal = EngineV2RequestUsageSignal()
+        signal.recordWithheldReasoning(" three")
+        let out = try await Self.decorated([thought, Self.usageFrame], countTokens: Self.words, usage: signal)
+        #expect(Self.reasoningTokens(out[1]) == 3)
+        let withheldOnly = EngineV2RequestUsageSignal()
+        withheldOnly.recordWithheldReasoning("a b c d e f")
+        let excluded = try await Self.decorated([Self.usageFrame], countTokens: Self.words, usage: withheldOnly)
+        #expect(Self.reasoningTokens(excluded[0]) == 4, "clamped to completion_tokens")
+        // Reasoning that cannot be counted is not reported as zero.
+        let uncounted = try await Self.decorated([thought, Self.usageFrame], countTokens: nil)
+        #expect(Self.reasoningTokens(uncounted[1]) == nil)
+    }
+
+    @Test func aCollectedCompletionCarriesReasoningTokens() throws {
+        func tokens(_ reasoning: String?, withheld: String = "", counter: (@Sendable (String) -> Int)?) throws -> Int? {
+            let completion = OpenAIChatCompletionResponse(id: "chatcmpl-1", model: "m", choices: [
+                .init(index: 0, message: .init(role: .assistant, content: .text("Hi"), reasoningContent: reasoning),
+                      finishReason: "stop")], usage: .init(promptTokens: 3, completionTokens: 9))
+            let signal = EngineV2RequestUsageSignal()
+            signal.recordWithheldReasoning(withheld)
+            let bytes = try #require(try Responder.decoratedJSON(completion, countTokens: counter, usage: signal))
+            let object = try #require(try JSONSerialization.jsonObject(with: bytes) as? [String: Any])
+            let usage = object["usage"] as? [String: Any]
+            return (usage?["completion_tokens_details"] as? [String: Any])?["reasoning_tokens"] as? Int
+        }
+        #expect(try tokens(nil, counter: Self.words) == 0)
+        #expect(try tokens(nil, counter: nil) == 0)
+        #expect(try tokens("one two", counter: Self.words) == 2)
+        #expect(try tokens(nil, withheld: "one two three", counter: Self.words) == 3)
+        #expect(try tokens("one", counter: nil) == nil)
+    }
+
+    /// The decline withholds reasoning on the families that do not read it
+    /// themselves; Flint, GLM-5.3 and Inkling 2 keep their own rules.
+    @Test func aDeclineWithholdsTheReasoning() throws {
+        func withholds(_ fields: String, modelType: String) throws -> Bool {
+            let body = Data((#"{"model":"m","messages":[{"role":"user","content":"hi"}]"# + fields + "}").utf8)
+            let request = try ProviderLoop.decodeOpenAIRequest(body)
+            let controls = ProviderLoop.extractChatTemplateControls(from: body)
+            return ProviderPromptContractPipeline.withholdsReasoning(request, controls: controls, modelType: modelType)
+        }
+        for type in ["qwen4_moe", "qwen3_5_moe", "qwen3_5", "nemotron_h", "mimo_v2", "gemma4", "gpt_oss"] {
+            #expect(try withholds(#","reasoning":{"effort":"low","exclude":true}"#, modelType: type), "\(type)")
+            #expect(try withholds(#","include_reasoning":false"#, modelType: type), "\(type)")
+            #expect(!(try withholds(#","reasoning":{"effort":"low","exclude":false}"#, modelType: type)), "\(type)")
+            #expect(!(try withholds(#","include_reasoning":true"#, modelType: type)), "\(type)")
+            #expect(!(try withholds("", modelType: type)), "\(type)")
+        }
+        let controls = ProviderLoop.extractChatTemplateControls(
+            from: Data(#"{"model":"m","messages":[],"include_reasoning":false}"#.utf8))
+        for type in ["flint", "glm5_next", Inkling2ModelIdentity.modelType] {
+            #expect(!ProviderPromptContractPipeline.declinesReasoning(controls, modelType: type), "\(type)")
+        }
+    }
+}

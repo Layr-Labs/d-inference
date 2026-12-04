@@ -36,6 +36,11 @@ public final class EngineV2RequestUsageSignal: @unchecked Sendable {
     private let onLookupResolved: (@Sendable (PrefixCacheLookupResult) -> Void)?
     let onCacheReady: (@Sendable (PrefixCacheReadyResult) -> Void)?
 
+    /// A local API request's own signal (`LocalChatUploadResponder`): the
+    /// scheduler serving it records into this one when no slot-level signal
+    /// is set, so the responder can count the reasoning it withheld.
+    @TaskLocal static var localRequest: EngineV2RequestUsageSignal?
+
     public init(
         onLookupResolved: (@Sendable (PrefixCacheLookupResult) -> Void)? = nil,
         onCacheReady: (@Sendable (PrefixCacheReadyResult) -> Void)? = nil

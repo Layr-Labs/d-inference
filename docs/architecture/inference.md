@@ -7328,6 +7328,27 @@ Sources: `libs/mlx-swift-lm/Libraries/MLXLLM/Models/Flint/`,
 and [SDK notices](../../libs/mlx-swift-lm/ThirdPartyNotices/Flint.md) (Prince Canuma/mlx-vlm, MIT;
 Recursive rec, Apache-2.0, immutable revisions and full license texts).
 
+### Declined reasoning and reasoning-token usage
+
+A request that declines its reasoning (`reasoning.exclude: true` or
+`include_reasoning: false`, `ChatTemplateControls.declinesReasoning`) gets
+none on every family: the model still reasons as asked, and
+`NativeToolStreamRouter` withholds it from chat completions, the Responses API
+and the coordinator relay. Flint, GLM-5.3 and Inkling 2 read the decline with
+their own rules (above); every other family takes it from
+`ProviderPromptContractPipeline.declinesReasoning`. Withheld reasoning counts in
+`completion_tokens` and in `completion_tokens_details.reasoning_tokens`.
+
+Every chat-completions usage block, streamed or collected, carries
+`completion_tokens_details.reasoning_tokens`, 0 when nothing was reasoned
+(`ProviderLoop.injectReasoningTokens` on the coordinator relay,
+`LocalChatUploadResponder.decorating` and `decoratedJSON` on the local API).
+The count is the sent and withheld reasoning re-tokenized, clamped to
+`completion_tokens`. On the local API the request's own usage signal
+(`EngineV2RequestUsageSignal.localRequest`) carries the withheld reasoning to
+the responder. A response whose reasoning cannot be counted (no tokenizer for
+its model) omits the field rather than reporting 0.
+
 ## Related
 
 - [`prefix-cache.md`](prefix-cache.md) — KV layouts, resident prefix reuse, SSD tier

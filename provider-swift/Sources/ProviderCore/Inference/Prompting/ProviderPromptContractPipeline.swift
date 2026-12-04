@@ -34,6 +34,18 @@ enum ProviderPromptContractPipeline {
         FlintRequestPolicy.withholdsReasoning(request, controls: controls, modelType: modelType)
             || GLM5NextPromptPolicy.withholdsReasoning(controls, modelType: modelType)
             || Inkling2PromptContract.withholdsReasoning(request, controls: controls, modelType: modelType)
+            || declinesReasoning(controls, modelType: modelType)
+    }
+
+    /// `reasoning.exclude: true` or `include_reasoning: false`
+    /// (`ChatTemplateControls.declinesReasoning`) on every family that does
+    /// not read the decline itself (Flint, GLM-5.3 and Inkling 2 do, each with
+    /// its own rule): the reasoning is generated as asked, withheld from the
+    /// response and counted in `reasoning_tokens` and `completion_tokens`.
+    static func declinesReasoning(_ controls: ChatTemplateControls, modelType: String?) -> Bool {
+        guard controls.declinesReasoning else { return false }
+        return modelType != "flint" && !GLM5NextPromptPolicy.applies(modelType: modelType)
+            && !Inkling2PromptContract.applies(modelType: modelType)
     }
     static func tokenizeProviderBody(
         _ body: Data,

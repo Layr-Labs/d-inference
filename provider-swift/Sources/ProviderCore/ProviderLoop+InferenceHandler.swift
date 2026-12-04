@@ -1601,10 +1601,11 @@ extension ProviderLoop {
                                 // clamp to the engine's completion count — a
                                 // reasoning subset can never exceed the total.
                                 reasoningTokens = min(generatedReasoningTokenCount(), max(0, completionTokens))
-                                frameToEmit = Self.injectReasoningTokens(
-                                    into: frame, reasoningTokens: reasoningTokens
-                                )
                             }
+                            // Present even when no reasoning was generated (0, F23).
+                            frameToEmit = Self.injectReasoningTokens(
+                                into: frame, reasoningTokens: reasoningTokens
+                            )
                             // v2 prefix cache (T-041): splice OpenAI-standard
                             // `prompt_tokens_details.cached_tokens` into the
                             // trailing usage chunk. The bridge pump recorded

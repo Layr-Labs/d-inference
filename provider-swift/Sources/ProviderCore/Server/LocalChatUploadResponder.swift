@@ -370,6 +370,9 @@ where Inner.Context == BasicRequestContext {
             logprobs = nil
         }
         let countTokens = await reasoningTokenCounter?(item.request.model)
+        // The reasoning the scheduler withholds (`reasoning.exclude`) is
+        // recorded here and counted in the usage with the reasoning it sent.
+        let usage = EngineV2RequestUsageSignal()
         // Same service entry points as the upstream handler; pre-stream
         // throws (unknown model, admission refusal) travel to
         // `CORSResponder`'s status mapping unchanged.
@@ -393,12 +396,14 @@ where Inner.Context == BasicRequestContext {
                     if !channel.isActive { response.disconnect(); response.finish(); throw CancellationError() }
                     let frames = try await DistributedHTTPResponseScope.$current.withValue(response) {
                         try await LocalPrefillProgress.$current.withValue(prefillProgress) {
-                            try await requestService.streamChatCompletionFrames(
-                                request: item.request, frameGenerationErrors: true)
+                            try await EngineV2RequestUsageSignal.$localRequest.withValue(usage) {
+                                try await requestService.streamChatCompletionFrames(
+                                    request: item.request, frameGenerationErrors: true)
+                            }
                         }
                     }
                     return DistributedHTTPEventStream.response(
-                        Self.decorating(frames, countTokens: countTokens), control: response,
+                        Self.decorating(frames, countTokens: countTokens, usage: usage), control: response,
                         prefillProgress: prefillProgress)
                 } catch {
                     response.disconnect(); response.finish(); throw error
@@ -408,8 +413,10 @@ where Inner.Context == BasicRequestContext {
             // for engine admission (`LocalHeadHold`).
             let frames = try await LocalHeadHold.$enabled.withValue(logprobs == nil) {
                 try await LocalPrefillProgress.$current.withValue(prefillProgress) {
-                    try await requestService.streamChatCompletionFrames(
-                        request: item.request, frameGenerationErrors: true)
+                    try await EngineV2RequestUsageSignal.$localRequest.withValue(usage) {
+                        try await requestService.streamChatCompletionFrames(
+                            request: item.request, frameGenerationErrors: true)
+                    }
                 }
             }
             // A raw-body owner's entries are spliced as the coordinator relay
@@ -418,31 +425,36 @@ where Inner.Context == BasicRequestContext {
             if let logprobs {
                 return Self.sseResponse(Self.splicingLogprobs(frames, from: logprobs), prefillProgress: prefillProgress)
             }
-            return Self.sseResponse(Self.decorating(frames, countTokens: countTokens), prefillProgress: prefillProgress)
+            return Self.sseResponse(Self.decorating(frames, countTokens: countTokens, usage: usage),
+                                    prefillProgress: prefillProgress)
         }
-        let completion = try await requestService.createChatCompletion(request: item.request)
+        let completion = try await EngineV2RequestUsageSignal.$localRequest.withValue(usage) {
+            try await requestService.createChatCompletion(request: item.request)
+        }
         if let logprobs { return try Self.jsonResponse(completion, logprobs: logprobs.drain()) }
-        if countTokens != nil {
-            return try Self.jsonResponse(completion, countTokens: countTokens)
-        }
-        return try Self.jsonResponse(completion)
+        return try Self.jsonResponse(completion, countTokens: countTokens, usage: usage)
     }
 
     /// Usage decoration preserves the canonical service's event-bound logprobs.
+    /// Every usage block carries `completion_tokens_details.reasoning_tokens`
+    /// (F23): the reasoning sent and the reasoning withheld (`usage`), counted
+    /// in model tokens, 0 when there was none; absent only when there was
+    /// reasoning and no counter.
     static func decorating(_ frames: AsyncThrowingStream<String, Error>,
-                           countTokens: (@Sendable (String) -> Int)?) -> AsyncThrowingStream<String, Error> {
-        guard countTokens != nil else { return frames }
-        return AsyncThrowingStream { continuation in
+                           countTokens: (@Sendable (String) -> Int)?,
+                           usage signal: EngineV2RequestUsageSignal? = nil) -> AsyncThrowingStream<String, Error> {
+        AsyncThrowingStream { continuation in
             let task = Task {
                 var reasoning = ""
                 do {
                     for try await frame in frames {
                         var frame = frame
-                        if let countTokens, let parsed = ProviderLoop.parseStreamChunk(frame) {
+                        if let parsed = ProviderLoop.parseStreamChunk(frame) {
                             reasoning += parsed.reasoningDelta ?? ""
-                            if let usage = parsed.usage, !reasoning.isEmpty {
+                            if let usage = parsed.usage,
+                               let count = reasoningTokens(reasoning, withheldIn: signal, countTokens: countTokens) {
                                 frame = ProviderLoop.injectReasoningTokens(into: frame,
-                                    reasoningTokens: min(countTokens(reasoning), max(0, usage.completionTokens)))
+                                    reasoningTokens: min(count, max(0, usage.completionTokens)))
                             }
                         }
                         continuation.yield(frame)
@@ -457,8 +469,9 @@ where Inner.Context == BasicRequestContext {
     /// A collected completion with every token's logprobs on its choice and
     /// its reasoning tokens in the usage.
     static func jsonResponse(_ completion: OpenAIChatCompletionResponse,
-                             countTokens: (@Sendable (String) -> Int)?) throws -> Response {
-        guard let bytes = try decoratedJSON(completion, countTokens: countTokens) else {
+                             countTokens: (@Sendable (String) -> Int)?,
+                             usage signal: EngineV2RequestUsageSignal? = nil) throws -> Response {
+        guard let bytes = try decoratedJSON(completion, countTokens: countTokens, usage: signal) else {
             return try jsonResponse(completion)
         }
         return Response(status: .ok, headers: [.contentType: "application/json"],
@@ -466,17 +479,33 @@ where Inner.Context == BasicRequestContext {
     }
 
     static func decoratedJSON(_ completion: OpenAIChatCompletionResponse,
-                              countTokens: (@Sendable (String) -> Int)?) throws -> Data? {
+                              countTokens: (@Sendable (String) -> Int)?,
+                              usage signal: EngineV2RequestUsageSignal? = nil) throws -> Data? {
         let data = try JSONEncoder.openAIServer.encode(completion)
         guard var object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let choices = object["choices"] as? [[String: Any]], !choices.isEmpty else { return nil }
-        if let countTokens, let reasoning = completion.choices.first?.message.reasoningContent, !reasoning.isEmpty,
+        let reasoning = completion.choices.first?.message.reasoningContent ?? ""
+        if let count = reasoningTokens(reasoning, withheldIn: signal, countTokens: countTokens),
            var usage = object["usage"] as? [String: Any] {
-            usage["completion_tokens_details"] = ["reasoning_tokens":
-                min(countTokens(reasoning), max(0, completion.usage.completionTokens))]
+            var details = usage["completion_tokens_details"] as? [String: Any] ?? [:]
+            details["reasoning_tokens"] = min(count, max(0, completion.usage.completionTokens))
+            usage["completion_tokens_details"] = details
             object["usage"] = usage
         }
         return try JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes])
+    }
+
+    /// The reasoning tokens of a response: `sent` and what `signal` recorded
+    /// as withheld, counted together; 0 when both are empty; nil when there
+    /// is reasoning but no counter.
+    static func reasoningTokens(_ sent: String, withheldIn signal: EngineV2RequestUsageSignal?,
+                                countTokens: (@Sendable (String) -> Int)?) -> Int? {
+        let generated = ResponseTextBuffer()
+        generated.append(sent)
+        signal?.appendWithheldReasoning(to: generated)
+        if generated.isEmpty { return 0 }
+        guard let countTokens else { return nil }
+        return countTokens(generated.withText { $0 })
     }
 
     /// A raw-body owner's frames with its logprob entries spliced into the

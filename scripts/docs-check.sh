@@ -8,11 +8,15 @@
 #   3. an inline-code citation of a repo path that does not exist, e.g.
 #      `coordinator/api/server.go` or `provider-swift/Sources/ProviderCore/`
 #      (line/symbol suffixes such as `file.go:123` or `file.go:Func` are
-#      tolerated; globs and placeholders are skipped). Historical directories
+#      stripped before the path lookup, and globs and placeholders are
+#      skipped; scripts/check-contribution-rules.py separately refuses new
+#      line-number citations in current docs). Historical directories
 #      (docs/reports/, docs/releases/, docs/design/) are exempt from this check
 #      because they legitimately describe code that has since moved.
 #   4. a docs/ Markdown file that no other doc links to (orphan) — every page
 #      must be reachable from an index. Exempt: docs/README.md, docs/AGENTS.md.
+#   5. on full runs, a repository contribution rule
+#      (scripts/check-contribution-rules.py, after its self-test).
 #
 # Usage:
 #   scripts/docs-check.sh            # check git-tracked docs (what CI runs)
@@ -247,6 +251,17 @@ if [ "$ORPHAN_CHECK" -eq 1 ]; then
         fi
     done
     rm -f "$LINKED"
+fi
+
+# ---------------------------------------------------------------------------
+# 5. Contribution rules — full runs only: the repository rules that agent
+#    instructions used to state as prose. Its findings print above.
+# ---------------------------------------------------------------------------
+if [ "$ORPHAN_CHECK" -eq 1 ]; then
+    if ! python3 scripts/test-check-contribution-rules.py >/dev/null 2>&1; then
+        fail "scripts/test-check-contribution-rules.py fails; run it for details"
+    fi
+    python3 scripts/check-contribution-rules.py || fail "contribution rules (scripts/check-contribution-rules.py)"
 fi
 
 # ---------------------------------------------------------------------------

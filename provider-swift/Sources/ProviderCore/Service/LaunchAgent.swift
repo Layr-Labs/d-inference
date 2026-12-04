@@ -641,6 +641,8 @@ public enum LaunchAgent: Sendable {
     /// default; `0` keeps the checkpoint's own sampling (up to 768 frames).
     /// `DARKBLOOM_QWEN4_NATIVE_ENCODER`: Qwen4-35B-A3B prompts come from the
     /// SDK's native encoder by default; `0` restores the compat template.
+    /// `DARKBLOOM_QWEN4_ENCODER_TOKEN_CACHE`: that encoder reuses a scope's
+    /// earlier long segments' token IDs by default; `0` tokenizes every segment.
     /// `DARKBLOOM_QWEN4_IMAGE_GEOMETRY_RESERVATION`: a native Qwen4 image's KV
     /// reservation is its own visual tokens by default; `0` restores the flat 1,024.
     /// `DARKBLOOM_LOCAL_MEMORY_WAIT_SECONDS`: a bound on how long the owner's
@@ -862,6 +864,7 @@ public enum LaunchAgent: Sendable {
         MediaIngest.qwenVideoTokensEnvironmentKey,
         MediaIngest.qwen4MoEVideoBudgetEnvironmentKey,
         Qwen4NativeChatEncoding.environmentKey,
+        Qwen4SegmentTokenCache.environmentKey,
         Qwen4ImageReservation.environmentKey,
         OwnerMemoryWait.environmentName,
         OwnerMemoryWait.firstTokenWaitEnvironmentName,

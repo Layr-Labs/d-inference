@@ -2,7 +2,8 @@
 import Foundation
 import ProviderCoreFoundation
 
-/// Native capacity and identity policy for the qualified Flash-Next artifact.
+/// Native capacity and identity policy for the qualified native Qwen4 builds
+/// (Flash-Next and Qwen4-35B-A3B, `Qwen4ModelIdentity.Build`).
 /// Coordinator SLA admission is separate from the model's native window.
 /// These defaults
 /// neither register a catalog model nor establish artifact/runtime qualification.
@@ -10,8 +11,11 @@ import ProviderCoreFoundation
 enum Qwen4SupportPolicy {
     static let ownedModelID = ModelMediaPolicy.ownedQwen4ModelID
     static let registryModelID = Qwen4ModelIdentity.registryModelID
-    /// Metadata-only fallback for the two known artifact identities. Loaded
-    /// native configuration takes precedence; never derive this from test size.
+    /// Metadata-only fallback for Flash-Next's identities and for unknown
+    /// builds' configured limit. Each build's own declared window
+    /// (`Qwen4ModelIdentity.Build.nativeContextTokens`) is its listing fallback;
+    /// loaded native configuration takes precedence; never derive this from
+    /// test size.
     static let defaultContextTokens = 262_144
     static let contextEnvironmentKey = "DARKBLOOM_QWEN4_LISTING_CONTEXT"
     static let contextRejectionMessage = "advertised_context_exceeded"
@@ -27,12 +31,13 @@ enum Qwen4SupportPolicy {
         }
     }
 
-    /// Whether a request renders this owned artifact's template, whose effort
+    /// Whether a request renders the owned Flash-Next template, whose effort
     /// levels the concrete Qwen3.8-27B builds share
-    /// (`ReasoningEffort.qwen38Level`). Other Qwen4 artifacts may ship
-    /// different templates, so architecture identity alone is insufficient.
+    /// (`ReasoningEffort.qwen38Level`). Other Qwen4 artifacts ship different
+    /// templates (Qwen4-35B-A3B: `ReasoningEffortPolicy.qwen4MoETemplateTypes`),
+    /// so architecture identity alone is insufficient.
     static func ownsEffortTemplate(modelID: String, modelType: String?) -> Bool {
-        (isOwnedModelID(modelID) && isQwen4ModelType(modelType))
+        (Qwen4ModelIdentity.build(for: modelID) == .flashNext && isQwen4ModelType(modelType))
             || ModelRuntimeRequirements.qwen38ConcreteModelIDs.contains(modelID)
     }
 
@@ -62,8 +67,9 @@ enum Qwen4SupportPolicy {
                 environment: environment)
         }
         // An unknown artifact without native metadata has no proven capacity.
-        guard isOwnedModelID(modelID) else { return nil }
-        return configuredContextTokens(environment: environment)
+        guard let build = Qwen4ModelIdentity.build(for: modelID) else { return nil }
+        return configuredContextTokens(nativeContextTokens: build.nativeContextTokens,
+            environment: environment)
     }
 
     /// The factory already resolved this trusted value from model metadata and

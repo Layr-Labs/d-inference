@@ -197,7 +197,7 @@ enum ToolChoiceEnforcementPolicy {
     /// Admission is family-specific; this is a wire policy, not an architecture
     /// alias, and must not change legacy Nemotron or other model behavior.
     static func preservesInnerReasoningSpans(_ context: ChatTemplateFixContext) -> Bool {
-        if Qwen4ModelIdentity.isQualified(context.modelId), context.modelType == "qwen4_exp" {
+        if Qwen4ModelIdentity.isQualified(context.modelId, nativeModelType: context.modelType) {
             return true
         }
         return context.modelType == "prism_hadamard_qwen35"

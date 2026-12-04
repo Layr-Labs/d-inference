@@ -47,29 +47,19 @@ public enum ModelMediaPolicy {
                 && text["model_type"] as? String == "diffusion_gemma_text"
         }
         if isNativeQwen4Type(configuration["model_type"] as? String) {
-            // Restore only the owned full Flash-Next tower. Bare text types,
-            // unknown identities, and missing/true text-only overlays stay cold
-            // for media; retaining tensors alone does not qualify a checkpoint.
-            guard Qwen4ModelIdentity.isQualified(modelID),
-                (configuration["model_type"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "qwen4_exp",
+            // Restore only an owned build's full tower with its exact pinned
+            // geometry. Bare text types, unknown identities, another build's
+            // declaration and missing/true text-only overlays stay cold for
+            // media; retaining tensors alone does not qualify a checkpoint.
+            guard let build = Qwen4ModelIdentity.build(for: modelID),
+                (configuration["model_type"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+                    .lowercased() == build.modelType,
                 let overlay = configuration["language_model_only"] as? NSNumber,
                 CFGetTypeID(overlay) == CFBooleanGetTypeID(), !overlay.boolValue,
                 let vision = configuration["vision_config"] as? [String: Any],
-                let text = configuration["text_config"] as? [String: Any],
-                vision["model_type"] as? String == "qwen4_exp",
-                vision["hidden_act"] as? String == "gelu_pytorch_tanh",
-                text["hidden_size"] as? Int == 2560,
-                text["num_hidden_layers"] as? Int == 48,
-                vision["depth"] as? Int == 27,
-                vision["hidden_size"] as? Int == 1152,
-                vision["num_heads"] as? Int == 16,
-                vision["out_hidden_size"] as? Int == 2560,
-                vision["patch_size"] as? Int == 16,
-                vision["spatial_merge_size"] as? Int == 2,
-                vision["temporal_patch_size"] as? Int == 2,
-                let deepstack = vision["deepstack_visual_indexes"] as? [Any], deepstack.isEmpty
+                let text = configuration["text_config"] as? [String: Any]
             else { return false }
-            return true
+            return Qwen4NativeVisionGeometry(build).matches(text: text, vision: vision)
         }
         guard configuration["language_model_only"] as? Bool != true else { return false }
         return configuration["vision_config"] != nil
@@ -81,5 +71,59 @@ public enum ModelMediaPolicy {
         guard advertisesMedia(configuration, modelID: modelID) else { return false }
         return (configuration["model_type"] as? String)?
             .trimmingCharacters(in: .whitespacesAndNewlines).lowercased() != Inkling2ModelIdentity.modelType
+    }
+}
+
+/// The exact text and vision tower geometry each owned native Qwen4 build
+/// declares. Media is served only for a checkpoint that matches its build.
+struct Qwen4NativeVisionGeometry: Equatable {
+    let textHiddenSize: Int
+    let textLayers: Int
+    let visionModelType: String
+    let visionOutHiddenSize: Int
+
+    /// Shared by both builds: a 27-block, 1,152-wide, 16-head tower with
+    /// 16 px patches, 2x2 merge, temporal pairs, tanh GELU and no deepstack.
+    static let depth = 27
+    static let visionHiddenSize = 1_152
+    static let heads = 16
+    static let patchSize = 16
+    static let spatialMergeSize = 2
+    static let temporalPatchSize = 2
+    static let activation = "gelu_pytorch_tanh"
+
+    init(_ build: Qwen4ModelIdentity.Build) {
+        switch build {
+        case .flashNext:
+            self.init(textHiddenSize: 2_560, textLayers: 48, visionModelType: "qwen4_exp",
+                      visionOutHiddenSize: 2_560)
+        case .qwen4MoE35BA3B:
+            self.init(textHiddenSize: 2_048, textLayers: 40, visionModelType: "qwen4_moe_vision",
+                      visionOutHiddenSize: 2_048)
+        }
+    }
+
+    init(textHiddenSize: Int, textLayers: Int, visionModelType: String, visionOutHiddenSize: Int) {
+        self.textHiddenSize = textHiddenSize
+        self.textLayers = textLayers
+        self.visionModelType = visionModelType
+        self.visionOutHiddenSize = visionOutHiddenSize
+    }
+
+    func matches(text: [String: Any], vision: [String: Any]) -> Bool {
+        guard vision["model_type"] as? String == visionModelType,
+            vision["hidden_act"] as? String == Self.activation,
+            text["hidden_size"] as? Int == textHiddenSize,
+            text["num_hidden_layers"] as? Int == textLayers,
+            vision["depth"] as? Int == Self.depth,
+            vision["hidden_size"] as? Int == Self.visionHiddenSize,
+            vision["num_heads"] as? Int == Self.heads,
+            vision["out_hidden_size"] as? Int == visionOutHiddenSize,
+            vision["patch_size"] as? Int == Self.patchSize,
+            vision["spatial_merge_size"] as? Int == Self.spatialMergeSize,
+            vision["temporal_patch_size"] as? Int == Self.temporalPatchSize,
+            let deepstack = vision["deepstack_visual_indexes"] as? [Any], deepstack.isEmpty
+        else { return false }
+        return true
     }
 }

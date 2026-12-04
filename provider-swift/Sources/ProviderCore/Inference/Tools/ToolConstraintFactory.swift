@@ -95,8 +95,8 @@ enum ToolConstraintFactory {
                         maxTokens: request.maxTokens ?? defaultMaxTokens, stopTokenIDs: stopTokenIDs,
                         promptTokens: nativePromptTokens)
                 }
-                if Qwen4ModelIdentity.isQualified(modelContext.modelId),
-                   modelContext.modelType == "qwen4_exp" {
+                if Qwen4ModelIdentity.isQualified(modelContext.modelId,
+                                                  nativeModelType: modelContext.modelType) {
                     guard let nativePromptTokens, !nativePromptTokens.isEmpty,
                           let prefix = ReasoningPromptProbe.streamingPrefix(forPromptTail:
                             tokenizer.inner.decode(tokenIds: Array(nativePromptTokens.suffix(ReasoningPromptProbe.tailTokenCount)),

@@ -30,6 +30,9 @@ let rawArgs = Array(CommandLine.arguments.dropFirst())
 // reads them. An operator value (shell or LaunchAgent) wins, `0` = 0.10.12;
 // injected keys are never written into a service plist (`SDKFeatureDefaults`).
 SDKFeatureDefaults.apply()
+// Before any MLX code logs, in every command and early branch: a release build's MLX lines are fixed lines naming
+// only the logger and call site (`ProviderLogRedaction`), as MLX's own handler logs its text public.
+if ServiceLaunchCheck.enforcedInThisBuild { ProviderLogRedaction.installMLXLogHandler() }
 
 // A worker never enters AppKit, CLI lifecycle, inference or update startup.
 if rawArgs.first == AppAttestWorkerHost.argument {

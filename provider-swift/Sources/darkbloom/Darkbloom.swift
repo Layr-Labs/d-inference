@@ -17,14 +17,13 @@ struct Darkbloom: AsyncParsableCommand {
     // Bootstrap swift-log to write to stderr so launchd captures output
     // in provider.log. Without this, all Logger calls go to the no-op
     // handler and produce zero output. A release build withholds free-form
-    // text there and in MLX's unified-log lines (`ProviderLogRedaction`).
+    // text there (`ProviderLogRedaction`; MLX's lines from `main.swift`).
     static let _bootstrapLogging: Void = {
         let release = ServiceLaunchCheck.enforcedInThisBuild
         LoggingSystem.bootstrap { label in
             let stream = StreamLogHandler.standardError(label: label)
             return QuietShutdownLogHandler(release ? WithheldLogLineHandler(label: label, inner: stream) : stream)
         }
-        if release { ProviderLogRedaction.installMLXLogHandler() }
     }()
 
     static let configuration = CommandConfiguration(

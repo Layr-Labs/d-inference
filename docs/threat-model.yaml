@@ -2574,6 +2574,7 @@ threats:
       - provider-swift/Sources/ProviderCore/ProviderLogRedaction.swift
       - provider-swift/Sources/ProviderCore/ProviderLogger.swift
       - provider-swift/Sources/darkbloom/Darkbloom.swift
+      - provider-swift/Sources/darkbloom/main.swift
       - provider-swift/Sources/ProviderCore/Service/ProviderLogFile.swift
       - provider-swift/Sources/ProviderCore/Service/DaemonRunningRequests.swift
       - provider-swift/Sources/ProviderCore/Service/ProviderUsageHistory.swift
@@ -2614,8 +2615,9 @@ threats:
     severity: medium
     detection_hint: >
       In a release build, check that LoggingSystem is bootstrapped with
-      WithheldLogLineHandler and MLXLogger.factory with WithheldMLXLogHandler before
-      any subcommand logs, that a new swift-log label is absent from
+      WithheldLogLineHandler before any subcommand logs and that main.swift sets
+      MLXLogger.factory to WithheldMLXLogHandler before any command or early branch
+      runs MLX code, that a new swift-log label is absent from
       ProviderLogRedaction.freeFormLabels unless it runs apart from requests, and
       that no os.Logger call marks a request ID, prompt-derived text or a
       per-request token count .public.

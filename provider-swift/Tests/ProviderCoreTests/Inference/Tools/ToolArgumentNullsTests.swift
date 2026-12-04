@@ -46,7 +46,8 @@ struct ToolArgumentNullsTests {
 
     /// The arguments of the one call in a Qwen XML frame passing `null`, and
     /// whether they pass the caller's schema.
-    private static func serve(_ parameters: [String: Any], strict: Bool, nulls: Bool) throws
+    private static func serve(_ parameters: [String: Any], strict: Bool, nulls: Bool, names: [String] = ["p"],
+                              frame: String? = nil) throws
         -> (arguments: [String: MLXLMCommon.JSONValue], valid: Bool)
     {
         let data = try body(parameters, strict: strict)
@@ -59,7 +60,8 @@ struct ToolArgumentNullsTests {
         let handler = BatchedToolStreamHandler(format: format,
             tools: ToolArgumentSchemas.parserSpecs(prepared.argumentTools ?? prepared.tools, nulls: nulls),
             streaming: nil)
-        _ = handler.processChunk("<tool_call>\n<function=clear>\n<parameter=p>\nnull\n</parameter>\n</function>\n</tool_call>")
+        let passed = names.map { "<parameter=\($0)>\nnull\n</parameter>\n" }.joined()
+        _ = handler.processChunk(frame ?? "<tool_call>\n<function=clear>\n" + passed + "</function>\n</tool_call>")
         let calls = handler.finish()
         let arguments = try #require(calls.first?.function.arguments)
         let valid = (try? ToolConstraintValidation.validate(calls, prepared: prepared)) != nil
@@ -159,5 +161,97 @@ struct ToolArgumentNullsTests {
         #expect(function["strict"] as? Bool == offFunction["strict"] as? Bool)
         #expect(on["type"] as? String == off["type"] as? String)
         #expect(ToolArgumentSchemas.parserSpecs(nil, nulls: true) == nil)
+    }
+
+    /// Parameters whose `p` admits both the string "null" and JSON null, the
+    /// null only through a value (`enum`, `const`): a Qwen XML call writes
+    /// both as `null`, and the call keeps the string, with the switch or not.
+    private static var nullStringShapes: [(label: String, parameters: [String: Any])] {
+        [
+            ("enum", ["type": "object", "required": ["p"], "properties": ["p": ["enum": ["a", "null", NSNull()]]]]),
+            ("typed enum", ["type": "object", "required": ["p"],
+                "properties": ["p": ["type": ["string", "null"], "enum": ["a", "null", NSNull()]]]]),
+            ("union of consts", ["type": "object", "required": ["p"],
+                "properties": ["p": ["anyOf": [["const": "null"], ["enum": [NSNull()]]]]]]),
+            ("local reference", ["type": "object", "required": ["p"],
+                "properties": ["p": ["$ref": "#/$defs/Choice"]],
+                "$defs": ["Choice": ["enum": ["a", "null", NSNull()]]]]),
+            // A reviewer's synthetic opposite-intent fixture (mixed-enum.json), its `v` as `p`.
+            ("null first, closed", ["type": "object", "required": ["p"], "additionalProperties": false,
+                "properties": ["p": ["enum": [NSNull(), "null"]]]]),
+        ]
+    }
+
+    /// A typed JSON frame says which it is: null stays null and the string
+    /// "null" stays the string, with the switch on or off.
+    @Test func aTypedJSONFrameKeepsEitherIntent() throws {
+        let parameters: [String: Any] = ["type": "object", "required": ["p"], "additionalProperties": false,
+            "properties": ["p": ["enum": [NSNull(), "null"]]]]
+        let frames: [(String, MLXLMCommon.JSONValue)] = [
+            (#"<tool_call>{"name":"clear","arguments":{"p":null}}</tool_call>"#, .null),
+            (#"<tool_call>{"name":"clear","arguments":{"p":"null"}}</tool_call>"#, .string("null")),
+        ]
+        for nulls in [false, true] {
+            for (frame, expected) in frames {
+                let served = try Self.serve(parameters, strict: false, nulls: nulls, frame: frame)
+                #expect(served.arguments["p"] == expected, "nulls \(nulls), \(frame)")
+                #expect(served.valid, "nulls \(nulls), \(frame)")
+            }
+        }
+    }
+
+    @Test(arguments: nullStringShapes.map(\.label))
+    func aLiteralNullStringStaysTheString(_ label: String) throws {
+        let shape = try #require(Self.nullStringShapes.first { $0.label == label })
+        for nulls in [false, true] {
+            for strict in [false, true] {
+                let served = try Self.serve(shape.parameters, strict: strict, nulls: nulls)
+                #expect(served.arguments["p"] == .string("null"), "\(label), nulls \(nulls), strict \(strict)")
+                #expect(served.valid, "\(label), nulls \(nulls), strict \(strict)")
+            }
+        }
+    }
+
+    /// In one tool, the parameter that lists the string "null" keeps the
+    /// string and a null-only one still reads null as null.
+    @Test func aMixedToolKeepsTheFixForItsNullOnlyParameter() throws {
+        let parameters: [String: Any] = ["type": "object", "required": ["p", "q"], "properties": [
+            "p": ["enum": ["a", "null", NSNull()]], "q": ["enum": [NSNull()]]]]
+        for strict in [false, true] {
+            let on = try Self.serve(parameters, strict: strict, nulls: true, names: ["p", "q"])
+            #expect(on.arguments["p"] == .string("null"), "strict \(strict)")
+            #expect(on.arguments["q"] == .null, "strict \(strict)")
+            #expect(on.valid, "strict \(strict)")
+        }
+        let off = try Self.serve(parameters, strict: false, nulls: false, names: ["p", "q"])
+        #expect(off.arguments["q"] == .string("null"), "off, as before the switch")
+    }
+
+    /// The stated limit: a listing reached through a `$ref` keeps the whole
+    /// tool as `toolSpec()` writes it, so a null-only parameter beside it
+    /// reads the text "null", as before the switch.
+    @Test func aListingThroughAReferenceKeepsTheWholeTool() throws {
+        let parameters: [String: Any] = ["type": "object", "required": ["p", "q"],
+            "properties": ["p": ["$ref": "#/$defs/Choice"], "q": ["enum": [NSNull()]]],
+            "$defs": ["Choice": ["enum": ["a", "null", NSNull()]]]]
+        let on = try Self.serve(parameters, strict: false, nulls: true, names: ["p", "q"])
+        #expect(on.arguments["p"] == .string("null"))
+        #expect(on.arguments["q"] == .string("null"))
+    }
+
+    /// `listsNullString` finds a listed "null" string and nothing else.
+    @Test func onlyAListedNullStringCounts() throws {
+        func parameters(_ object: [String: Any]) throws -> MLXLMCommon.JSONValue {
+            try JSONDecoder().decode(MLXLMCommon.JSONValue.self, from: JSONSerialization.data(withJSONObject: object))
+        }
+        for shape in Self.nullStringShapes {
+            #expect(ToolArgumentSchemas.listsNullString(try parameters(shape.parameters)), "\(shape.label)")
+        }
+        for shape in Self.shapes {
+            #expect(!ToolArgumentSchemas.listsNullString(try parameters(shape.parameters)), "\(shape.label)")
+        }
+        // A string default or example "null" is not a listed value.
+        #expect(!ToolArgumentSchemas.listsNullString(try parameters(["type": "object",
+            "properties": ["p": ["type": "string", "default": "null", "examples": ["null"]]]])))
     }
 }

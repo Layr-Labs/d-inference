@@ -831,6 +831,89 @@ setting into it before it scans models, so the memory each model is quoted
 | `DARKBLOOM_QWEN4_PLE_RESIDENCY` | `memory` or `resident`; `ssd` or `mmap`; anything else = unset | unset | `libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpPLEResidencyMode.swift` (`Qwen4ExpPLEResidency.resolvedMode(forModelType:)`) | Wins over `DARKBLOOM_QWEN4_PLE_SSD_OFFLOAD` and over `provider.toml` for every Qwen4 model in the process. Forwarded by the LaunchAgent. |
 | `[backend] qwen4_ngram_residency_by_model` | TOML table: qualified native Qwen4 model ID (`Qwen4ModelIdentity.build(for:)`) to `memory` or `ssd` | `{}` | `provider-swift/Sources/ProviderCore/Config/Qwen4NgramResidency.swift` (`projection`, `apply`); `provider-swift/Sources/darkbloom/Darkbloom.swift` (`loadRuntimeSnapshot`) | Sets the switch to the one value that gives each listed build its residency and every other build its default (`qwen4-35b-a3b = "ssd"` sets `1`). A map no single value honours, an unknown ID or an unknown value is logged and leaves the defaults. A projected value is marked (`DARKBLOOM_QWEN4_NGRAM_RESIDENCY_INJECTED`) and never written into the service plist; the service projects its own `provider.toml`. |
 
+### Native Qwen4 kill switches in the service
+
+The SDK reads each native Qwen4 kill switch once per process; unset, the fast
+path runs, and the listed value restores the earlier path. An installed service
+sees only what its plist carries, so `LaunchAgent.passthroughEnvironment`
+forwards these reviewed switches, and only at a restoring value
+(`provider-swift/Sources/ProviderCore/Config/Qwen4KillSwitches.swift`,
+`Qwen4KillSwitches.all`). A value that turns a path on, the diagnostics
+(`DARKBLOOM_QWEN4_MTP_ROUND_LOG`, which writes token IDs, and the profilers),
+the non-exact or experimental opt-ins (`DARKBLOOM_QWEN4_QSA_NAX`,
+`DARKBLOOM_QWEN4_GDN_PIPELINED`, `DARKBLOOM_QWEN4_QSA_INDEXER_NAX`,
+`DARKBLOOM_QWEN4_QMV_MULTI_TOKEN`), tuning knobs and test-only keys are never
+forwarded; set them in a foreground process.
+
+Any other `DARKBLOOM_QWEN4_*` or `DARKBLOOM_CBV2_*` key drops reviewed serving
+profiles (`ServingPerformanceProfiles.runtimeOverridesAreAbsent`). A listed
+kernel or fusion switch at its restoring value or its default `1` keeps them;
+a switch marked "changes capacity" still drops them.
+
+| Switch | Restoring value | Notes |
+|---|---|---|
+| `DARKBLOOM_QWEN4_BATCHED_QSA` | `0` | changes capacity: drops reviewed serving profiles |
+| `DARKBLOOM_QWEN4_MULTIROW` | `0`, `false`, `no` or `off` | changes capacity: drops reviewed serving profiles |
+| `DARKBLOOM_QWEN4_COMPANY_INVARIANT_PREFILL` | `0`, `false`, `no` or `off` | changes capacity: drops reviewed serving profiles |
+| `DARKBLOOM_QWEN4_MULTIROW_BANK` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_MULTIROW_DENSE` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_MULTIROW_LAYER_ASYNC` | `0` | - |
+| `DARKBLOOM_QWEN4_ROUTER_WIDE` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_QMV_INTERLEAVE` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_GDN_ROW_BATCH` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_CBV2_PAGED_SHARED_ROW_TRANSFERS` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_MTP_COHORTS` | `0`, `false`, `no` or `off` | changes capacity: drops reviewed serving profiles |
+| `DARKBLOOM_QWEN4_MTP_ROW_WIDTHS` | `0`, `false`, `no` or `off` | changes capacity: drops reviewed serving profiles |
+| `DARKBLOOM_QWEN4_MTP_COHORT_DRAFTS` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_MTP_ORDINARY_HISTORY` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_MTP_CB_OPS` | `0` | - |
+| `DARKBLOOM_QWEN4_MTP_CONTEXT_COPY` | `0` | per-model MTP default: `0` gives every Qwen4 target the earlier path |
+| `DARKBLOOM_QWEN4_MTP_COST_REFRESH` | `0` | per-model MTP default: `0` gives every Qwen4 target the earlier path |
+| `DARKBLOOM_QWEN4_MTP_PRIME_TOKENS` | `0` | per-model MTP default: `0` gives every Qwen4 target the earlier path |
+| `DARKBLOOM_QWEN4_MTP_DRAFT_VOCAB` | `0`, `false`, `no` or `off` | per-model MTP default: `0` gives every Qwen4 target the earlier path |
+| `DARKBLOOM_QWEN4_MTP_DRAFT_VOCAB_ALL` | `0` | per-model MTP default: `0` gives every Qwen4 target the earlier path |
+| `DARKBLOOM_QWEN4_DECODE_CB_OPS` | `0` | - |
+| `DARKBLOOM_QWEN4_ROW_OWNED_ROUTER` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_FUSED_ROUTER` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_ROUTER_GEMV` | `0` | read by SDK integrations newer than 1099889f |
+| `DARKBLOOM_QWEN4_MOE_DECODE_FOLDS` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_MOE_FOLD_FRONT` | `0` | - |
+| `DARKBLOOM_QWEN4_MOE_FOLD_COMBINE` | `0` | - |
+| `DARKBLOOM_QWEN4_MOE_FOLD_TAIL` | `0` | - |
+| `DARKBLOOM_QWEN4_MOE_FOLD_ROUTED` | `0` | - |
+| `DARKBLOOM_QWEN4_MOE_FOLD_ROUTER` | `0` | - |
+| `DARKBLOOM_QWEN4_MOE_FRONT_SPLIT` | `0` | read by SDK integrations newer than 1099889f |
+| `DARKBLOOM_QWEN4_MOE_TAIL_PARALLEL` | `0` | read by SDK integrations newer than 1099889f |
+| `DARKBLOOM_QWEN4_SHARED_SWIGLU` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_COMPILED_MOE` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_COMPILED_GDN` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_GDN_FUSED_CONV` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_GDN_FUSED_QK` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_GDN_FUSED_NORM` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_GDN_FUSED_GATES` | `0` | - |
+| `DARKBLOOM_QWEN4_GDN_FUSED_STEP` | `0` | - |
+| `DARKBLOOM_QWEN4_GDN_FUSED_VERIFY` | `0` | read by SDK integrations newer than 1099889f |
+| `DARKBLOOM_QWEN4_RMSNORM_KERNEL` | `0` | read by SDK integrations newer than 1099889f |
+| `DARKBLOOM_QWEN4_QSA_QK_KERNEL` | `0` | read by SDK integrations newer than 1099889f |
+| `DARKBLOOM_QWEN4_INDEX_QUERY_KERNEL` | `0` | read by SDK integrations newer than 1099889f |
+| `DARKBLOOM_QWEN4_QSA_PROJECTION_FOLD` | `0` | - |
+| `DARKBLOOM_QWEN4_VERIFY_CAUSAL_SDPA` | `0`, `false`, `no` or `off` | read by SDK integrations newer than 1099889f |
+| `DARKBLOOM_QWEN4_QMV_KSPLIT` | `0` | read by SDK integrations newer than 1099889f |
+| `DARKBLOOM_QWEN4_QMV_TOKEN_MINOR` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_QMV_TOKEN_GROUPED` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_HC_FUSED` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_HC_TWO_LAUNCH` | `0`, `false`, `no` or `off` | read by SDK integrations newer than 1099889f |
+| `DARKBLOOM_QWEN4_HC_TOKEN_GROUPED` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_HC_FUSE_RESIDUAL` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_HC_PREFILL` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_HC_PREFILL_NAX` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_QSA_PREFILL_STRIDED_KV` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_PREFILL_MIRROR` | `0` | - |
+| `DARKBLOOM_QWEN4_PLE_GPU_GATHER` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_PLE_MADVISE` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_RESERVED_TOKEN_MASK` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_RESPONSES_TEXT_FORMAT` | `0`, `false`, `no` or `off` | - |
+
 ### Native Flash-Next candidate
 
 These controls belong to the [private candidate contract](qwen4-next-support.md),

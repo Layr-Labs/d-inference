@@ -796,6 +796,11 @@ public enum LaunchAgent: Sendable {
         // per process): a waiting text prompt that finishes in one step is
         // admitted beside a partial prefill; on by default, `0` turns it off.
         "DARKBLOOM_CBV2_FINISHING_PROMPT_LANE",
+        // SDK-read (`SchedulerV2.retiredInFlightEnabled`, once per process): `1`
+        // lets a first-token deadline projection place an in-flight row that
+        // already finished (a chained successor's) instead of refusing; off
+        // unless set.
+        "DARKBLOOM_CBV2_DEADLINE_RETIRED_INFLIGHT",
         // SDK-read (`CBv2LayerSubmission.configuredStride`, once per process):
         // every CBv2 engine without its own stride submits its decode steps'
         // graphs every N attention layers; unset or `0` is off.

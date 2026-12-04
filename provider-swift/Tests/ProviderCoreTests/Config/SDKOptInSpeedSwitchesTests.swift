@@ -11,7 +11,7 @@ struct SDKOptInSpeedSwitchesTests {
     static let onKeys = ["DARKBLOOM_CBV2_TOPK_FIRST", "DARKBLOOM_CBV2_FINISHING_PROMPT_LANE"]
 
     @Test func everySwitchReachesTheInstalledService() {
-        for key in Self.onKeys + ["DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS"] {
+        for key in Self.onKeys + ["DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS", "DARKBLOOM_CBV2_DEADLINE_RETIRED_INFLIGHT"] {
             #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key), "\(key)")
             #expect(LaunchAgent.passthroughEnvironment(from: [key: "0"], injected: [])[key] == "0", "\(key)")
         }
@@ -39,6 +39,7 @@ struct SDKOptInSpeedSwitchesTests {
 
     @Test func theUnmeasuredOrSlowerSwitchesStayOff() {
         for key in ["DARKBLOOM_INKLING2_DSPARK_PIPELINED",
+                    "DARKBLOOM_CBV2_DEADLINE_RETIRED_INFLIGHT",
                     "DARKBLOOM_INKLING2_DSPARK_COMPILED_CHAIN", "DARKBLOOM_INKLING2_DSPARK_CERTIFIED",
                     "DARKBLOOM_INKLING_MTP_COUPLED", "DARKBLOOM_GEMMA4_MTP_COUPLED", "DARKBLOOM_GEMMA4_CB_OPS",
                     "DARKBLOOM_INKLING2_MTP_CB_OPS"] {

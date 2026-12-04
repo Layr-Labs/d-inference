@@ -42,6 +42,7 @@ UNIVERSAL = bytes.fromhex("cafebabe00000002") + b"\0" * 24
 # What every provider executable embeds: its Swift module and its application identifier.
 PROVIDER = MACHO + b"$s12ProviderCore7VersionV\0"
 PROVIDER_IDENTIFIER = MACHO + b"SLDQ2GJ6TL.io.darkbloom.provider\0"
+PREVIEW_RUNTIME = "Contents/Resources/preview-runtime"
 IDENTITY = "0123456789ABCDEF0123456789ABCDEF01234567"
 UNSIGNED_APP = os.environ.get("DARKBLOOM_DESKTOP_UNSIGNED_APP")
 NODE_MODULES = ROOT / "desktop-app/node_modules/@electron/osx-sign"
@@ -195,6 +196,16 @@ class SignerTests(unittest.TestCase):
         self.assertIn("Missing entitlements", result.stderr)
         self.assertEqual(self.calls(), [])
 
+    def test_an_app_carrying_provider_code_is_refused_before_anything_is_signed(self):
+        write(self.app / PREVIEW_RUNTIME / "darkbloom", PROVIDER)
+        write(self.app / PREVIEW_RUNTIME / "mlx-swift_Cmlx.bundle/default.metallib", b"MTLB", 0o644)
+        result = self.sign()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("The desktop app carries provider code", result.stderr)
+        self.assertIn(f"{PREVIEW_RUNTIME}: a release app cannot carry the local preview runtime", result.stderr)
+        self.assertIn(f"{PREVIEW_RUNTIME}/darkbloom: provider executable (contains ProviderCore)", result.stderr)
+        self.assertEqual(self.calls(), [])
+
     def test_the_release_entitlements_are_the_three_electron_needs(self):
         with ENTITLEMENTS.open("rb") as stream:
             self.assertEqual(plistlib.load(stream), {
@@ -224,33 +235,14 @@ class ProviderCodeTests(unittest.TestCase):
         write(self.app / "Contents/Resources/app.asar", b"io.darkbloom.provider ProviderCore", 0o644)
         self.assertEqual(CHECKER.provider_code(self.app), [])
 
-    def test_the_signer_refuses_a_preview_runtime_before_signing_anything(self):
-        write(self.app / "Contents/Resources/preview-runtime/darkbloom", PROVIDER)
-        write(self.app / "Contents/Resources/preview-runtime/mlx-swift_Cmlx.bundle/default.metallib", b"MTLB", 0o644)
-        bin_directory = self.root / "bin"
-        bin_directory.mkdir()
-        (bin_directory / "codesign").write_text(CODESIGN)
-        (bin_directory / "codesign").chmod(0o755)
-        log = self.root / "codesign.log"
-        result = subprocess.run(
-            [sys.executable, str(SCRIPT), str(self.app), "--identity", IDENTITY,
-             "--keychain", str(self.root / "signing.keychain-db"), "--entitlements", str(ENTITLEMENTS)],
-            env={"PATH": f"{bin_directory}:/usr/bin:/bin", "STUB_LOG": str(log)}, capture_output=True, text=True)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("The desktop app carries provider code", result.stderr)
-        self.assertIn("Contents/Resources/preview-runtime: a release app cannot carry the local preview runtime",
-                      result.stderr)
-        self.assertIn("Contents/Resources/preview-runtime/darkbloom: provider executable (contains ProviderCore)",
-                      result.stderr)
-        self.assertFalse(log.exists(), "codesign ran")
-
     def test_the_preview_runtime_is_refused_even_without_code_or_as_a_link(self):
-        runtime = self.app / "Contents/Resources/preview-runtime"
+        runtime = self.app / PREVIEW_RUNTIME
+        refused = [f"{PREVIEW_RUNTIME}: a release app cannot carry the local preview runtime"]
         runtime.mkdir()
-        self.assertEqual(len(CHECKER.provider_code(self.app)), 1)
+        self.assertEqual(CHECKER.provider_code(self.app), refused)
         runtime.rmdir()
         runtime.symlink_to(self.root / "missing")
-        self.assertEqual(len(CHECKER.provider_code(self.app)), 1)
+        self.assertEqual(CHECKER.provider_code(self.app), refused)
 
     def test_code_is_refused_outside_the_bundle_executable_and_frameworks(self):
         for relative in ("Contents/Resources/app.asar.unpacked/addon.node", "Contents/MacOS/darkbloom-enclave",
@@ -280,7 +272,8 @@ class ProviderCodeTests(unittest.TestCase):
 
     def test_an_unreadable_bundle_executable_fails_closed(self):
         info = self.app / "Contents/Info.plist"
-        for data in (None, b"<plist/>", b"not a plist", b'<?xml version="1.0"?><plist><dict>', plistlib.dumps({}), plistlib.dumps({"CFBundleExecutable": "../Resources/x"}),
+        for data in (None, b"<plist/>", b"not a plist", b'<?xml version="1.0"?><plist><dict>', plistlib.dumps({}),
+                     plistlib.dumps({"CFBundleExecutable": "../Resources/x"}),
                      plistlib.dumps({"CFBundleExecutable": ""}), plistlib.dumps({"CFBundleExecutable": 1})):
             with self.subTest(info=data):
                 if data is None:

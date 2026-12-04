@@ -33,7 +33,7 @@ from xml.parsers.expat import ExpatError
 MACHO_MAGICS = {bytes.fromhex(magic) for magic in (
     "feedface", "cefaedfe", "feedfacf", "cffaedfe", "cafebabe", "bebafeca", "cafebabf", "bfbafeca")}
 PREVIEW_RUNTIME = Path("Contents/Resources/preview-runtime")
-CODE_DIRECTORY = Path("Contents/Frameworks")
+FRAMEWORKS = Path("Contents/Frameworks")
 PROVIDER_MARKERS = (b"ProviderCore", b"io.darkbloom.provider")
 
 
@@ -79,8 +79,8 @@ def provider_code(app):
             if path.is_symlink() or not is_macho(path):
                 continue
             relative = path.relative_to(app)
-            if relative != executable and CODE_DIRECTORY not in relative.parents:
-                problems.append(f"{relative}: executable code outside {executable} and {CODE_DIRECTORY}")
+            if relative != executable and FRAMEWORKS not in relative.parents:
+                problems.append(f"{relative}: executable code outside {executable} and {FRAMEWORKS}")
             marker = provider_marker(path)
             if marker:
                 problems.append(f"{relative}: provider executable (contains {marker.decode()})")

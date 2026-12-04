@@ -284,7 +284,8 @@ class DesktopReleaseWorkflowTests(unittest.TestCase):
         self.assertLess(names.index("Check the unsigned app"), names.index("Hand the unsigned app to the signing job"))
         signer = (ROOT / "scripts/sign-desktop-app.py").read_text()
         self.assertIn("from desktop_app_code import is_macho, refuse_provider_code\n", signer)
-        self.assertLess(signer.index("    refuse_provider_code(app)\n"), signer.index("    for path in order:\n"))
+        self.assertLess(signer.index("    refuse_provider_code(app)\n"),
+                        signer.index("    for path in signing_order(app):\n"))
 
     def test_no_check_is_the_first_half_of_an_and_list(self):
         # Under `set -e` a failing command before `&&` does not stop the script,

@@ -50,9 +50,8 @@ def signing_order(app):
 def sign(app, identity, keychain, entitlements):
     if not entitlements.is_file() or entitlements.is_symlink():
         raise ValueError(f"Missing entitlements: {entitlements}")
-    order = signing_order(app)
     refuse_provider_code(app)
-    for path in order:
+    for path in signing_order(app):
         subprocess.run(["codesign", "--sign", identity, "--force", "--keychain", str(keychain),
                         "--timestamp", "--options", "runtime", "--entitlements", str(entitlements),
                         str(path)], check=True)

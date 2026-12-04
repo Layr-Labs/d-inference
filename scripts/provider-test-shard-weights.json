@@ -414,7 +414,7 @@
 "ProviderCoreTests.ClusterPlacementTensorWidthRegisteredTests": 4.687,
 "ProviderCoreTests.ClusterPlacementTensorWidthTests": 1.642,
 "ProviderCoreTests.ClusterPrefixCacheSettingsTests": 0.002,
-"ProviderCoreTests.ClusterPrefixSSDKeyMaterialTests": 0.213,
+"ProviderCoreTests.ClusterPrefixSSDOwnerKeyTests": 0.213,
 "ProviderCoreTests.ClusterPublicServingCheckTests": 0.0,
 "ProviderCoreTests.ClusterPublicTensorAssistantTests": 1.868,
 "ProviderCoreTests.ClusterRosterMemberTests": 0.028,

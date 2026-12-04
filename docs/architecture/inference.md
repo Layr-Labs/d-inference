@@ -5946,7 +5946,9 @@ requests 1 %), so `auto` requests, which return calls as generated, are left as 
   does (`QwenVL.positionVideoGrids`). Per-model caps
   (`provider-swift/Sources/ProviderCore/Inference/Vision/MediaIngest+VideoBudget.swift`):
   the four Qwen builds (`EigenLabs/Qwen3.8-27B-4bit-mtp`, `Qwen3.5-9B`,
-  `qwen3.5-35b-a3b`, `qwen3.6-35b-a3b-vl-mtp-mxfp8`) sample up to 32 frames a clip,
+  `qwen3.5-35b-a3b`, `qwen3.6-35b-a3b-vl-mtp-mxfp8`) and Qwen4-35B-A3B's IDs (whose
+  `Qwen4ExpProcessor` reads `processing.video`; `DARKBLOOM_QWEN4_VIDEO_BUDGET=0` keeps its
+  checkpoint's sampling) sample up to 32 frames a clip,
   and a request's clips share 4,096 visual tokens (one per 32×32 px of a frame pair;
   no frame above a still image's 1,280). `DARKBLOOM_QWEN_VIDEO_MAX_FRAMES` (1–64) and
   `DARKBLOOM_QWEN_VIDEO_MAX_TOKENS` (256–16,384) replace them. Other Qwen3VL-processor
@@ -5965,7 +5967,10 @@ requests 1 %), so `auto` requests, which return calls as generated, are left as 
   request's decode memory and its KV (1,024 tokens per image; a Qwen request
   past its image budget at most the budget's 16,384, or 256 an image once an
   override above 64 images floors the share, plus a quarter,
-  `projectedImageTokens`) before any decode. A reservation that doesn't fit is refused as a retryable 503 with
+  `projectedImageTokens`; a native Qwen4 image is charged its own visual tokens
+  from its header size through the loaded processor's resize plus two delimiters,
+  `Qwen4ImageReservation`, `DARKBLOOM_QWEN4_IMAGE_GEOMETRY_RESERVATION=0` restoring
+  the flat charge) before any decode. A reservation that doesn't fit is refused as a retryable 503 with
   the reason `media_memory_unavailable`, as MiMo's media reservation is, so
   the coordinator sends the request elsewhere without a capacity strike or a
   budget clamp.
@@ -6024,7 +6029,7 @@ records tiny-model correctness and remaining release gates.
 | `qwen3_5` | Dense Qwen 3.5/3.8, recurrent state | Embedded MTP head; complete streamed SSD checkpoints on native contiguous or segmented paged KV; explicit paging requires observed native types; resident bank is opt-in |
 | `qwen3_5_moe` | Qwen 3.5/3.6 MoE, recurrent state | Same complete-checkpoint and segmented-native paging gates as dense Qwen |
 | `qwen3_vl_moe` | Qwen3-VL MoE wrapper | Served via CBv2 adapter + vision prefill; paged KV supports its positioned wrapper attention. Prefix reuse, compiled decode, packed prefill and MTP capabilities remain disabled. |
-| `qwen4_moe`, `qwen4_moe_text` | Qwen4-35B-A3B | The native Qwen4 stack (as `qwen4_exp`) with its own media geometry, effort levels, compat tokenizer/template and resident-by-default n-gram table. Identity, quotes and limits are in the [support reference](../reference/qwen4-35b-a3b-support.md) |
+| `qwen4_moe`, `qwen4_moe_text` | Qwen4-35B-A3B | The native Qwen4 stack (as `qwen4_exp`) with its own media geometry, effort levels, compat tokenizer/template (or, with `DARKBLOOM_QWEN4_NATIVE_ENCODER`, the SDK's segment-wise `Qwen4ChatEncoder` through the tokenizer bridge, `LocalTokenizerLoader`), reserved-token mask and resident-by-default n-gram table (a loaded model logs its residency against its quote, `ModelContainerLoading`). Identity, quotes and limits are in the [support reference](../reference/qwen4-35b-a3b-support.md) |
 | `qwen4_exp`, `qwen4_exp_text` | Native Flash-Next candidate | Native QSA/GDN/HC/MoE with SSD PLE, retained embedded MTP, qualified image/video processing and identity-bound complete prefix state. Exact identity, capability limits and qualification are in the [support reference](../reference/qwen4-next-support.md) |
 | `inkling2_loop` | Inkling 2 Mini | Native looped target (`Inkling2Model`, `Inkling2VLM`) on paged KV only, with a 48-slot cache, still-image input, Transformers-filter template, effort table, later system messages rendered in place as user turns when `DARKBLOOM_INKLING_LATER_SYSTEM_AS_USER=1` (`Inkling2PromptContract.normalizeSystemMessages`; off by default), its own output channels (`Inkling2OutputChannels`) and a separate DSpark drafter; see the [provider contract reference](../reference/inkling2-mini-support.md) |
 | `nemotron_h` | Nemotron 3.5 Lightning | Advertisement is limited to `EngineV2SupportedModels.isNemotron35ListingModelID`, not every checkpoint sharing this type. Native Mamba/MoE/attention target; `nemotron35LightningModelID` is target-only and `nemotron35LightningMTPModelID` retains the embedded head. Listing eligibility is not registry publication or performance qualification |

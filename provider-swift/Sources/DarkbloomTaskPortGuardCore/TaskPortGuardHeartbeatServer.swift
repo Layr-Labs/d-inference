@@ -13,23 +13,18 @@ public final class TaskPortGuardHeartbeatServer: @unchecked Sendable {
     private let listener: Int32
     private let interval: TimeInterval
     private let verifyPeer: PeerCheck
-    private let onProvider: @Sendable (Int32) -> Void
     private let heartbeat: @Sendable (UInt64) -> TaskPortGuardHeartbeat
     private let lock = NSLock()
     private var stopped = false
     private var connections = 0
     private let wake = DispatchSemaphore(value: 0)
 
-    /// `onProvider`: called with each verified connection before its first
-    /// heartbeat (the guard selects that provider's executables there).
     /// `heartbeat`: the heartbeat to send with this sequence number.
     public init(listener: Int32, interval: TimeInterval = TaskPortGuardHeartbeat.interval,
-                verifyPeer: @escaping PeerCheck, onProvider: @escaping @Sendable (Int32) -> Void = { _ in },
-                heartbeat: @escaping @Sendable (UInt64) -> TaskPortGuardHeartbeat) {
+                verifyPeer: @escaping PeerCheck, heartbeat: @escaping @Sendable (UInt64) -> TaskPortGuardHeartbeat) {
         self.listener = listener
         self.interval = interval
         self.verifyPeer = verifyPeer
-        self.onProvider = onProvider
         self.heartbeat = heartbeat
     }
 
@@ -81,7 +76,6 @@ public final class TaskPortGuardHeartbeatServer: @unchecked Sendable {
         guard verifyPeer(descriptor) else { return }
         // A peer that stops reading can't hold this thread past one interval per write.
         TaskPortGuardSocket.setTimeouts(descriptor, seconds: interval)
-        onProvider(descriptor)
         var sequence: UInt64 = 1
         while !isStopped {
             guard let line = try? TaskPortGuardHeartbeatCoding.encodeLine(heartbeat(sequence)),

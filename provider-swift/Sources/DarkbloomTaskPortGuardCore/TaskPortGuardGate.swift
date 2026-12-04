@@ -85,11 +85,11 @@ public enum TaskPortGuardGate {
         case .unreadable(let reason):
             missing = "the installed guard can't be read (\(reason))"
         case .entitled:
-            switch heartbeat?.endpointSecurity {
-            case .active?:
-                return .active(deniedControl: heartbeat?.deniedControl ?? 0, deniedRead: heartbeat?.deniedRead ?? 0)
-            case let state?:
-                missing = "the guard's Endpoint Security client is not running (\(state.rawValue))"
+            switch heartbeat {
+            case let heartbeat? where heartbeat.endpointSecurity == .active:
+                return .active(deniedControl: heartbeat.deniedControl, deniedRead: heartbeat.deniedRead)
+            case let heartbeat?:
+                missing = "the guard's Endpoint Security client is not running (\(heartbeat.endpointSecurity.rawValue))"
             case nil:
                 missing = "no heartbeat from the guard" + (failure.map { " (\($0))" } ?? "")
             }

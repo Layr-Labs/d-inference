@@ -73,7 +73,7 @@ public final class TaskPortGuardLink: @unchecked Sendable {
         while !isStopped {
             do {
                 try readOneConnection()
-                note(failure: "the guard closed the connection")
+                note(failure: Self.closedByGuard)
             } catch {
                 note(failure: "\(error)")
             }
@@ -89,26 +89,22 @@ public final class TaskPortGuardLink: @unchecked Sendable {
     }
 
     private func readOneConnection() throws {
-        let descriptor = try TaskPortGuardSocket.connect(to: socketPath)
-        defer { close(descriptor) }
-        guard verifyPeer(descriptor) else { throw TaskPortGuardChannelError.peerRefused }
         // Short reads, so a stop is seen within a second.
-        TaskPortGuardSocket.setTimeouts(descriptor, seconds: 1)
-        var buffer = TaskPortGuardLineBuffer()
-        var bytes = [UInt8](repeating: 0, count: TaskPortGuardHeartbeatCoding.maximumLineBytes)
+        var connection = try GuardConnection(socketPath: socketPath, verifyPeer: verifyPeer, readTimeout: 1)
+        defer { connection.close() }
         while !isStopped {
-            let count = read(descriptor, &bytes, bytes.count)
-            if count == 0 { return }
-            if count < 0 {
-                if errno == EAGAIN || errno == EINTR { continue }
-                throw TaskPortGuardChannelError.socket("read", errno)
-            }
-            for line in try buffer.append(Data(bytes[0..<count])) {
-                let heartbeat = try TaskPortGuardHeartbeatCoding.decodeLine(line)
-                let now = clock()
-                try lock.withLock {
-                    try record.accept(heartbeat, at: now)
-                    failure = nil
+            switch try connection.read() {
+            case .closed:
+                return
+            case .timedOut:
+                continue
+            case .heartbeats(let heartbeats):
+                for heartbeat in heartbeats {
+                    let now = clock()
+                    try lock.withLock {
+                        try record.accept(heartbeat, at: now)
+                        failure = nil
+                    }
                 }
             }
         }
@@ -120,18 +116,16 @@ public final class TaskPortGuardLink: @unchecked Sendable {
                              verifyPeer: PeerCheck = TaskPortGuardPeer.isGuard)
         -> (heartbeat: TaskPortGuardHeartbeat?, failure: String?) {
         do {
-            let descriptor = try TaskPortGuardSocket.connect(to: socketPath)
-            defer { close(descriptor) }
-            guard verifyPeer(descriptor) else { throw TaskPortGuardChannelError.peerRefused }
-            TaskPortGuardSocket.setTimeouts(descriptor, seconds: timeout)
-            var buffer = TaskPortGuardLineBuffer()
-            var bytes = [UInt8](repeating: 0, count: TaskPortGuardHeartbeatCoding.maximumLineBytes)
+            var connection = try GuardConnection(socketPath: socketPath, verifyPeer: verifyPeer, readTimeout: timeout)
+            defer { connection.close() }
             while true {
-                let count = read(descriptor, &bytes, bytes.count)
-                if count < 0, errno == EINTR { continue }
-                guard count > 0 else { return (nil, "no heartbeat within \(Int(timeout)) s") }
-                if let line = try buffer.append(Data(bytes[0..<count])).first {
-                    let heartbeat = try TaskPortGuardHeartbeatCoding.decodeLine(line)
+                switch try connection.read() {
+                case .closed:
+                    return (nil, closedByGuard)
+                case .timedOut:
+                    return (nil, "no heartbeat within \(Int(timeout)) s")
+                case .heartbeats(let heartbeats):
+                    guard let heartbeat = heartbeats.first else { continue }
                     guard heartbeat.sequence == 1 else {
                         throw TaskPortGuardChannelError.outOfSequence(expected: 1, received: heartbeat.sequence)
                     }
@@ -140,6 +134,52 @@ public final class TaskPortGuardLink: @unchecked Sendable {
             }
         } catch {
             return (nil, "\(error)")
+        }
+    }
+
+    private static let closedByGuard = "the guard closed the connection"
+}
+
+/// A connection to the guard's socket, kept only when its peer passes the
+/// check, so nothing is read from any other peer.
+private struct GuardConnection {
+    enum Read {
+        /// The heartbeats this read completed; none when it ended mid-line.
+        case heartbeats([TaskPortGuardHeartbeat])
+        case timedOut
+        case closed
+    }
+
+    private let descriptor: Int32
+    private var buffer = TaskPortGuardLineBuffer()
+    private var bytes = [UInt8](repeating: 0, count: TaskPortGuardHeartbeatCoding.maximumLineBytes)
+
+    /// Each read waits at most `readTimeout`.
+    init(socketPath: String, verifyPeer: TaskPortGuardLink.PeerCheck, readTimeout: TimeInterval) throws {
+        let descriptor = try TaskPortGuardSocket.connect(to: socketPath)
+        guard verifyPeer(descriptor) else {
+            Darwin.close(descriptor)
+            throw TaskPortGuardChannelError.peerRefused
+        }
+        TaskPortGuardSocket.setTimeouts(descriptor, seconds: readTimeout)
+        self.descriptor = descriptor
+    }
+
+    func close() {
+        Darwin.close(descriptor)
+    }
+
+    mutating func read() throws -> Read {
+        while true {
+            let count = Darwin.read(descriptor, &bytes, bytes.count)
+            if count == 0 { return .closed }
+            if count < 0 {
+                if errno == EINTR { continue }
+                if errno == EAGAIN { return .timedOut }
+                throw TaskPortGuardChannelError.socket("read", errno)
+            }
+            let lines = try buffer.append(Data(bytes[0..<count]))
+            return .heartbeats(try lines.map(TaskPortGuardHeartbeatCoding.decodeLine))
         }
     }
 }

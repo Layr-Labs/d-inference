@@ -90,6 +90,8 @@ struct TaskPortGuardChannelTests {
         defer { server.stop() }
         let probe = TaskPortGuardLink.probe(socketPath: directory.socket, timeout: 1, verifyPeer: { _ in true })
         #expect(probe.heartbeat == nil)
+        // Closed at once, not a timeout.
+        #expect(probe.failure == "the guard closed the connection")
     }
 
     @Test func aProbeReadsTheFirstHeartbeat() throws {

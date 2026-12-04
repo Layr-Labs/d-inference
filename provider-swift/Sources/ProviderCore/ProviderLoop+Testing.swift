@@ -144,7 +144,7 @@ extension ProviderLoop {
         try requireTaskPortGuardBeforeConnecting()
     }
 
-    /// Test seam: the step the guard's watch takes when the heartbeat stops.
+    /// Test seam: whether serving watches the guard's heartbeat.
     var taskPortGuardWatchIsRunning: Bool { taskPortGuardWatch != nil }
 
     /// Test seam: the request-signing keys blind requests are verified

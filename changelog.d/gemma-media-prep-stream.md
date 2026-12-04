@@ -1,4 +1,0 @@
-### Gemma 4 image preparation can run on its own GPU stream (opt-in)
-
-- With `DARKBLOOM_GEMMA_MEDIA_PREP_STREAM=1` (or `on`, `true`, `yes`), a Gemma 4 image or video request runs its processor, vision tower and projector on a GPU stream of its own, as Qwen 3.5, 3.6 and 3.8 do since 0.10.18. Before, its tower shared the stream the running requests' decode steps use, whose command buffers run in submission order: on a busy Mac, the tower queued behind their steps and their steps behind the tower.
-- The kernels and inputs are unchanged, so the embeddings are expected to be identical, and setting the variable leaves every model's prefix-cache checkpoints valid. Off by default until the identity and the effect on the first token are measured on M5 hardware. `DARKBLOOM_TTFT_MEDIA_PREP_STREAM=0` keeps Gemma 4 on the shared stream as well. The variable is forwarded to the launchd provider job.

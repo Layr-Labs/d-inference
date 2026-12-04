@@ -22,6 +22,8 @@ import Foundation
 /// `off`, `false` or `no` (trimmed, any letter case) streams every `auto` call
 /// and returns it as generated, as in 0.10.19. Read once per process.
 enum GemmaAutoCallCheck {
+    static let frameAtLimitKey = "DARKBLOOM_GEMMA_AUTO_TOOL_FRAME_AT_LIMIT"
+    static let frameAtLimitEnabled = InklingAutoCallRetry.isEnabled(ProcessInfo.processInfo.environment[frameAtLimitKey])
     static let environmentKey = "DARKBLOOM_GEMMA_AUTO_CALL_CHECK"
     static let enabled = InklingToolHeartbeatHold.isEnabled(ProcessInfo.processInfo.environment[environmentKey])
     private static let modelTypes: Set<String> = ["gemma4", "gemma4_text"]

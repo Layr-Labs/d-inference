@@ -43,9 +43,10 @@ struct StreamedToolCallTests {
     private static func router(
         _ request: OpenAIChatCompletionRequest, modelType: String = "gemma4",
         harmonyAutoToolGrammar: Bool = GPTOSSAutoToolGrammar.enabled, streamToolCalls: Bool = true,
-        strictCallsAsGenerated: Bool = false
+        strictCallsAsGenerated: Bool = false, settleAtLimit: Bool = false
     ) throws -> NativeToolStreamRouter {
         var prepared = try ToolChoicePromptPolicy.prepare(request, modelType: modelType)
+        prepared.settlesGemmaFrameAtLimit = settleAtLimit
         prepared.strictCallsAsGenerated = strictCallsAsGenerated
         let handler = try ToolStreamPreparation.makeHandler(
             request: request, prepared: prepared, modelType: modelType, streamToolCalls: streamToolCalls)
@@ -62,6 +63,96 @@ struct StreamedToolCallTests {
 
     private static func deltas(_ events: [MLXServerGenerationEvent]) -> [ServerToolCallDelta] {
         events.compactMap { if case .toolCallDelta(let delta) = $0 { delta } else { nil } }
+    }
+
+    @Test(arguments: [false, true])
+    func gemmaAutoPublishedCallsSurviveACut(streams: Bool) async throws {
+        let first = Self.gemmaCall("location:Paris")
+        let second = "<|tool_call>call:get_weather{location:Rome"
+        for (optedIn, suffix, parallel, reason, locations) in [
+            (true, second, true, "length", ["Paris"]), (true, second + "}", true, "tool_calls", ["Paris", "Rome"]),
+            (true, "", true, "tool_calls", ["Paris"]), (true, second, false, "tool_calls", ["Paris"]),
+            (false, second, true, "tool_calls", ["Paris"]),
+        ] {
+            let upstream = AsyncStream<GenerationEvent>.makeStream()
+            for piece in Self.characters("Answer: " + first + suffix) {
+                upstream.continuation.yield(.chunk(piece))
+            }
+            upstream.continuation.yield(.info(promptTokens: 9, completionTokens: 30,
+                tokensPerSecond: 0, finishReason: "length"))
+            upstream.continuation.finish()
+            let service = MLXOpenAIService(engine: RoutedEngine(upstream: upstream.stream, modelType: "gemma4", settleAtLimit: optedIn))
+            var request = try Self.request(parallel: parallel, deltas: streams)
+            request.stream = streams
+            if streams {
+                var chunks = [ProviderLoop.StreamChunkExtract]()
+                for try await frame in try await service.streamChatCompletionFrames(request: request) {
+                    if let chunk = ProviderLoop.parseStreamChunk(frame) { chunks.append(chunk) }
+                }
+                let content = chunks.compactMap(\.contentDelta).joined()
+                #expect(content.hasPrefix("Answer: "))
+                if optedIn { #expect(content == "Answer: ") }
+                #expect(chunks.compactMap(\.finishReason) == [reason])
+                let deltas = chunks.flatMap { $0.toolCallsDelta ?? [] }
+                for (index, city) in locations.enumerated() {
+                    let arguments = deltas.filter { $0.index == index }
+                        .compactMap { $0.function?.arguments }.joined()
+                    #expect(try JSONDecoder().decode([String: String].self, from: Data(arguments.utf8))
+                        == ["location": city])
+                }
+            } else {
+                let response = try await service.createChatCompletion(request: request)
+                let choice = try #require(response.choices.first)
+                #expect(choice.finishReason == reason)
+                if optedIn { #expect(choice.message.content == .text("Answer: ")) }
+                let calls = choice.message.toolCalls ?? []
+                #expect(try calls.map {
+                    try JSONDecoder().decode([String: String].self, from: Data($0.function.arguments.utf8))
+                } == locations.map { ["location": $0] })
+            }
+        }
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func completeGemmaAutoCallsUseTheOrdinaryValidationAtTheCap(streams: Bool, trailingFrame: Bool) throws {
+        let request = try Self.request()
+        var router = try Self.router(request, streamToolCalls: streams, settleAtLimit: true)
+        let text = "<|tool_call>call:get_weather{days:3}" + (trailingFrame ? "<|tool_call>call:get_weather{" : "")
+        for piece in Self.characters(text) { _ = try router.process(piece) }
+        _ = try router.finishText(cutAtLimit: true)
+        let calls: [ToolCall]
+        if streams {
+            _ = try router.finishToolCalls(truncated: true, cutAtLimit: true)
+            calls = router.completedToolCalls
+        } else {
+            calls = try router.finishCompleteCalls(truncated: true, cutAtLimit: true).calls
+            #expect(router.settledGemmaCallsAtLimit)
+        }
+        #expect(calls.map(\.function.arguments) == [["days": .int(3)]])
+        #expect(router.truncatedToolCall == trailingFrame)
+    }
+
+    @Test(arguments: [false, true], [false, true])
+    func gemmaCapRequiresBothOptInAndLengthPolicy(optedIn: Bool, endsAtLength: Bool) throws {
+        let request = try Self.request()
+        var prepared = try ToolChoicePromptPolicy.prepare(request, modelType: "gemma4")
+        prepared.cutAnswersEndAtLength = endsAtLength
+        let cut = prepared.cutAtLimit(finishReason: "length")
+        for streams in [false, true] {
+            var router = try Self.router(request, streamToolCalls: streams, settleAtLimit: optedIn)
+            for c in Self.characters(Self.gemmaCall("location:Paris") + "<|tool_call>call:get_weather{location:Rome") {
+                _ = try router.process(c)
+            }
+            _ = try router.finishText(cutAtLimit: cut)
+            // With length leniency killed the normal terminal may refuse the incomplete call.
+            if streams {
+                _ = try? router.finishToolCalls(truncated: true, cutAtLimit: cut)
+            } else {
+                _ = try router.finishCompleteCalls(truncated: true, cutAtLimit: cut)
+                #expect(router.settledGemmaCallsAtLimit == (optedIn && endsAtLength))
+            }
+            #expect(router.truncatedToolCall == (optedIn && endsAtLength))
+        }
     }
 
     // MARK: - Eligibility
@@ -640,6 +731,161 @@ struct StreamedToolCallTests {
             return (frames.compactMap(ProviderLoop.parseStreamChunk), error)
         }
         return (frames.compactMap(ProviderLoop.parseStreamChunk), nil)
+    }
+
+    /// Only model token events are scripted. The shipping parser, provider forwarder
+    /// and HTTP service's in-band error encoder produce the SSE frames.
+    private static func qwen36Frames(_ text: String, strict: Bool = true, asGenerated: Bool = false,
+                                     model: String = "qwen3.6-35b-a3b-vl-mtp-mxfp8",
+                                     modelType: String = "qwen3_5_moe", finish: String = "stop",
+                                     parallel: Bool? = nil, media: Bool = false, lengthPolicy: Bool = true) async throws -> [String] {
+        var request = try Self.request(parallel: parallel, strict: strict)
+        request.tools = try JSONDecoder().decode([OpenAITool].self, from: Data("""
+            [{"type":"function","function":{"name":"get_weather","strict":\(strict),
+              "parameters":{"type":"object","properties":{"location":{"type":"string"},
+              "unit":{"type":"string"},"days":{"type":"integer"}},"required":["location"],"additionalProperties":false}}}]
+            """.utf8))
+        request.model = model
+        if media { request.messages = [.init(role: .user, content: .parts([.imageURL("data:image/png;base64,AA==")]))] }
+        let upstream = AsyncStream<GenerationEvent>.makeStream()
+        for character in text { upstream.continuation.yield(.chunk(String(character))) }
+        upstream.continuation.yield(.info(promptTokens: 9, completionTokens: 30, tokensPerSecond: 0,
+                                          finishReason: finish))
+        upstream.continuation.finish()
+        let engine = RoutedEngine(upstream: upstream.stream, modelType: modelType, strictAsGenerated: asGenerated,
+                                  lengthPolicy: lengthPolicy)
+        var frames: [String] = []
+        for try await frame in try await MLXOpenAIService(engine: engine)
+            .streamChatCompletionFrames(request: request, frameGenerationErrors: true) { frames.append(frame) }
+        return frames
+    }
+
+    private static func weather(_ parameters: [(String, String)]) -> String {
+        "<tool_call>\n<function=get_weather>\n"
+            + parameters.map { "<parameter=\($0.0)>\n\($0.1)\n</parameter>\n" }.joined()
+            + "</function>\n</tool_call>"
+    }
+
+    @Test func strictQwenBufferingFollowsTheClientStreamAndAutoChoice() throws {
+        for choice in [OpenAIToolChoice.mode(.auto), .mode(.required), .function(name: "get_weather")] {
+            var request = try Self.request(choice, strict: true)
+            request.model = "qwen3.6-35b-a3b-vl-mtp-mxfp8"
+            // Coordinator transport streams even when the original caller does not.
+            request.stream = true
+            var policy = try ToolChoicePromptPolicy.prepare(request, modelType: "qwen3_5_moe")
+            for streams in [true, false] {
+                policy.configureClientStream(streams, request: request, modelType: "qwen3_5_moe",
+                                             returnsStrictAsGenerated: false)
+                #expect(policy.clientStreams == streams)
+                #expect(policy.buffersStrictQwen36Calls == (streams && policy.mode == .auto))
+            }
+        }
+    }
+
+    @Test func qwen36StrictRefusalWithholdsTheCallEvenAfterVisibleText() async throws {
+        for invalid in [Self.weather([("unit", "celsius"), ("extra", "wrong")]),
+                        Self.weather([("location", "Paris"), ("location", "Rome")]),
+                        "<tool_call>\n<function=get_weather>\n<parameter=location>\nParis"] {
+            let frames = try await Self.qwen36Frames("Checking.\n" + invalid)
+            let chunks = frames.compactMap(ProviderLoop.parseStreamChunk)
+            #expect(chunks.compactMap(\.contentDelta).joined() == "Checking.\n")
+            #expect(chunks.flatMap { $0.toolCallsDelta ?? [] }.isEmpty)
+            #expect(chunks.compactMap(\.finishReason) == ["error"])
+            #expect(frames.contains { $0.contains("\"error\":{") })
+            #expect(!frames.contains { $0.contains("[DONE]") })
+        }
+    }
+
+    @Test func qwen36StrictTypedCallLeavesWholeAndLaterInvalidCallIsRefused() async throws {
+        let valid = Self.weather([("location", "007"), ("days", "3")])
+        let invalid = Self.weather([("unit", "kelvin")])
+        for (suffix, parallel, finish) in [("", true, "tool_calls"), (invalid, true, "error"),
+                                           (invalid, false, "tool_calls")] {
+            let frames = try await Self.qwen36Frames(valid + suffix, parallel: parallel)
+            let chunks = frames.compactMap(ProviderLoop.parseStreamChunk)
+            let deltas = chunks.flatMap { $0.toolCallsDelta ?? [] }
+            #expect(deltas.count == 1)
+            let call = Self.streamedCall(chunks)
+            #expect(call.name == "get_weather")
+            let arguments = try JSONDecoder().decode([String: MLXLMCommon.JSONValue].self, from: Data(call.arguments.utf8))
+            #expect(arguments == ["location": .string("007"), "days": .int(3)])
+            #expect(chunks.compactMap(\.finishReason) == [finish])
+        }
+    }
+
+    @Test func qwen36StrictCutWithholdsPartialCallAndKeepsLength() async throws {
+        let frames = try await Self.qwen36Frames("<tool_call>\n<function=get_weather>\n<parameter=location>\nParis",
+                                                  finish: "length")
+        let chunks = frames.compactMap(ProviderLoop.parseStreamChunk)
+        #expect(chunks.flatMap { $0.toolCallsDelta ?? [] }.isEmpty)
+        #expect(chunks.compactMap(\.finishReason) == ["length"])
+    }
+
+    @Test func qwen36StrictUnrecognizedFramesNeverFallBackToVisibleArguments() async throws {
+        for frame in [
+            "<tool_call>\n<function=unknown>\n<parameter=value>private-fixture</parameter>\n</function>\n</tool_call>",
+            "<tool_call>\n<function>\n<parameter=value>private-fixture</parameter>\n</function>\n</tool_call>",
+            "<tool_call>\n<function=unknown>\n<parameter=value>private-fixture",
+        ] {
+            let frames = try await Self.qwen36Frames(frame)
+            let chunks = frames.compactMap(ProviderLoop.parseStreamChunk)
+            #expect(chunks.compactMap(\.contentDelta).joined().isEmpty)
+            #expect(chunks.flatMap { $0.toolCallsDelta ?? [] }.isEmpty)
+            #expect(chunks.compactMap(\.finishReason) == ["error"])
+        }
+    }
+
+    @Test(arguments: ["The literal marker is <tool_call>.", "The literal marker is <tool_call> <function-name>."])
+    func qwen36StrictLiteralOpeningMarkerRemainsOrdinaryText(text: String) async throws {
+        let chunks = try await Self.qwen36Frames(text).compactMap(ProviderLoop.parseStreamChunk)
+        #expect(chunks.compactMap(\.contentDelta).joined() == text)
+        #expect(chunks.compactMap(\.finishReason) == ["stop"])
+    }
+
+    @Test(arguments: [true, false])
+    func qwen36StrictLaterCutPreservesFinishAndFirstTypedCall(lengthPolicy: Bool) async throws {
+        let valid = Self.weather([("location", "007"), ("days", "3")])
+        let partial = "<tool_call>\n<function=get_weather>\n<parameter=location>\nParis"
+        for parallel in [true, false] {
+            let frames = try await Self.qwen36Frames(valid + partial, finish: "length", parallel: parallel,
+                                                      lengthPolicy: lengthPolicy)
+            let chunks = frames.compactMap(ProviderLoop.parseStreamChunk)
+            #expect(chunks.flatMap { $0.toolCallsDelta ?? [] }.count == 1)
+            #expect(chunks.compactMap(\.finishReason) == [parallel ? "length" : "tool_calls"])
+        }
+    }
+
+    @Test(arguments: [true, false])
+    func qwen36StrictLaterJSONFrameMissingItsClosePreservesLength(parallel: Bool) async throws {
+        let valid = Self.weather([("location", "007"), ("days", "3")])
+        let partial = #"<tool_call>{"function":{"name":"get_weather","arguments":{"location":"Paris"}}}"#
+        let frames = try await Self.qwen36Frames(valid + partial, finish: "length", parallel: parallel)
+        let chunks = frames.compactMap(ProviderLoop.parseStreamChunk)
+        #expect(chunks.flatMap { $0.toolCallsDelta ?? [] }.count == 1)
+        #expect(chunks.compactMap(\.finishReason) == [parallel ? "length" : "tool_calls"])
+    }
+
+    @Test func qwen36StrictMediaKeepsIncrementalPublication() async throws {
+        let frames = try await Self.qwen36Frames(Self.weather([("location", "007")]), media: true)
+        let chunks = frames.compactMap(ProviderLoop.parseStreamChunk)
+        #expect(chunks.flatMap { $0.toolCallsDelta ?? [] }.count > 1)
+        #expect(chunks.compactMap(\.finishReason) == ["tool_calls"])
+    }
+
+    @Test func qwen36StrictBufferingScopePreservesOtherStreams() async throws {
+        let valid = Self.weather([("location", "007"), ("days", "3")])
+        for (strict, asGenerated, model, type) in [
+            (true, true, "qwen3.6-35b-a3b-vl-mtp-mxfp8", "qwen3_5_moe"),
+            (false, false, "qwen3.6-35b-a3b-vl-mtp-mxfp8", "qwen3_5_moe"),
+            (true, false, "qwen3.5-35b-a3b", "qwen3_5_moe"),
+            (true, false, "qwen3.6-35b-a3b-vl-mtp-mxfp8", "qwen3_5")
+        ] {
+            let frames = try await Self.qwen36Frames(valid, strict: strict, asGenerated: asGenerated,
+                                                      model: model, modelType: type)
+            let chunks = frames.compactMap(ProviderLoop.parseStreamChunk)
+            #expect(chunks.flatMap { $0.toolCallsDelta ?? [] }.count > 1)
+            #expect(chunks.compactMap(\.finishReason) == ["tool_calls"])
+        }
     }
 
     /// A Qwen 3.5 XML call that fails after it started streaming: a repeated
@@ -1430,13 +1676,21 @@ private struct RoutedEngine: MLXServerEngine {
     /// The native reasoning split the text path would install, if any.
     var nativeReasoningPrefix: String? = nil
     var promotesTrailingReasoningCalls = false
+    var strictAsGenerated = false
+    var settleAtLimit = false
+    var lengthPolicy = TokenLimitCutPolicy.endsAtLength
 
     func availableModels() async throws -> [MLXServerModel] { [] }
 
     func streamChatCompletion(
         request: OpenAIChatCompletionRequest
     ) async throws -> AsyncThrowingStream<MLXServerGenerationEvent, Error> {
-        let prepared = try ToolChoicePromptPolicy.prepare(request, modelType: modelType)
+        var prepared = try ToolChoicePromptPolicy.prepare(request, modelType: modelType)
+            .withDeclaredTools(request.tools, modelType: modelType)
+        prepared.settlesGemmaFrameAtLimit = settleAtLimit
+        prepared.cutAnswersEndAtLength = lengthPolicy
+        prepared.configureClientStream(prepared.clientStreams, request: request, modelType: modelType,
+                                       returnsStrictAsGenerated: strictAsGenerated)
         let handler = try ToolStreamPreparation.makeHandler(
             request: request, prepared: prepared, modelType: modelType, streamToolCalls: true)
         return try MultiModelBatchSchedulerEngine(registryProvider: { [:] })._testMakeEventStream(

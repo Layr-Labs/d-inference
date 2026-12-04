@@ -73,6 +73,8 @@ struct NativeToolStreamRouter {
     /// the response started.
     private(set) var callsLeftOpenAtCut = 0
     private(set) var callsDroppedAtCut = 0
+    /// The output limit cut a call frame after any whole calls: the response
+    /// finishes `length` (`ServerGenerationInfo.truncatedToolCall`).
     private(set) var truncatedToolCall = false
     private(set) var settledGemmaCallsAtLimit = false
     private(set) var glmFramesDroppedAtCut = false
@@ -243,11 +245,15 @@ struct NativeToolStreamRouter {
         let gemma = settlesGemmaFrameAtLimit && cutAtLimit && autoToolChoice ? handler.finishGemmaFrameAtLimit() : nil
         var segments = gemma ?? glmCalls?.finish(cutAtLimit: cutAtLimit) ?? handler.finishSegments()
         try refuseUnparsedGLMFrames(since: unparsed, cutAtLimit: cutAtLimit)
-        if glmCalls?.droppedFrameAtCut == true { glmFramesDroppedAtCut = true }
+        if glmCalls?.droppedFrameAtCut == true {
+            glmFramesDroppedAtCut = true
+            if cutAtLimit { recordCutFrame(prepared) }
+        }
         if cutAtLimit, hasNativeToolFailure {
             // A native frame the cut left unparsed is never published as text,
             // as on the complete-call path.
             segments.removeAll { if case .text = $0 { true } else { false } }
+            recordCutFrame(prepared)
         } else {
             try refuseUnexposedNativeFailure(segments)
         }
@@ -260,18 +266,28 @@ struct NativeToolStreamRouter {
                 if (buffersCallDeltas || gemma != nil) && (allowsParallelCalls || completedToolCalls.isEmpty) {
                     truncatedToolCall = true
                 }
-                if cutAtLimit { recordCut(leftOpen: openCallIndex != nil) }
+                if cutAtLimit {
+                    recordCut(leftOpen: openCallIndex != nil)
+                    recordCutFrame(prepared)
+                }
                 openCallIndex = nil
             case .callCompleted where cutAtLimit && gemma == nil:
                 // Its remainder is the parse's closure, not generated text.
                 if buffersCallDeltas { truncatedToolCall = true }
                 recordCut(leftOpen: openCallIndex != nil)
+                recordCutFrame(prepared)
                 openCallIndex = nil
             case .callStarted where cutAtLimit && gemma == nil:
                 continue
             case .call where cutAtLimit && gemma == nil:
                 if buffersCallDeltas { truncatedToolCall = true }
                 recordCut(leftOpen: false)
+                recordCutFrame(prepared)
+            case .text(let text) where cutAtLimit && TokenLimitCutPolicy.cutFramesEndAtLength && opensFrame(text):
+                // A frame the cut left before any of it was exposed: dropped,
+                // never its markup as text.
+                recordCut(leftOpen: false)
+                recordCutFrame(prepared)
             default:
                 events += try routeToolSegment(segment, prepared: prepared, truncated: truncated && gemma == nil,
                     cutAtLimit: cutAtLimit && gemma == nil)
@@ -289,6 +305,48 @@ struct NativeToolStreamRouter {
 
     private mutating func recordCut(leftOpen: Bool) {
         if leftOpen { callsLeftOpenAtCut += 1 } else { callsDroppedAtCut += 1 }
+    }
+
+    /// The cut fell inside an unfinished call frame: the response finishes
+    /// `length` (`TokenLimitCutPolicy.cutFramesEndAtLength`). A later frame
+    /// `parallel_tool_calls: false` drops anyway is not the cut's.
+    private mutating func recordCutFrame(_ prepared: ToolChoicePromptPolicy.Prepared) {
+        guard TokenLimitCutPolicy.cutFramesEndAtLength,
+            prepared.allowsParallelCalls || completedToolCalls.isEmpty
+        else { return }
+        truncatedToolCall = true
+    }
+
+    /// Text the parser held at the end of generation that opens a call frame
+    /// (it starts with one of the format's start tags): the frame the end
+    /// left unfinished, not answer text. A partial start tag is not one. Only
+    /// the formats whose parser holds nothing but a frame there; GLM keeps its
+    /// own cut rules (a mention stays text, `GLM5ToolSuffix.textAtCut`).
+    func opensFrame(_ text: String) -> Bool {
+        guard let format = handler?.format, [.qwen35, .xmlFunction, .nemotron, .json].contains(format)
+        else { return false }
+        let parser = format.createParser()
+        let starts = ([parser.startTag].compactMap { $0 } + parser.alternateStartTags).filter { !$0.isEmpty }
+        let trimmed = text.drop(while: \.isWhitespace)
+        return starts.contains { trimmed.hasPrefix($0) }
+    }
+
+    /// The complete-call path at a cut (`finishCompleteCalls`): the residual
+    /// text and the calls the withheld check dropped. A residual that opens a
+    /// frame is the frame the cut left, dropped instead of shown, and the
+    /// response finishes `length`, as when the check dropped a cut call
+    /// (`TokenLimitCutPolicy.cutFramesEndAtLength`). Returns the residual to
+    /// show.
+    mutating func settleCompleteCallsAtCut(residual: String?, droppedCalls: Int, calls: Int,
+                                           prepared: ToolChoicePromptPolicy.Prepared) -> String? {
+        guard TokenLimitCutPolicy.cutFramesEndAtLength else { return residual }
+        let frame = residual.map(opensFrame) ?? false
+        if frame || droppedCalls > 0 || glmFramesDroppedAtCut || hasNativeToolFailure,
+            prepared.allowsParallelCalls || calls == 0
+        {
+            truncatedToolCall = true
+        }
+        return frame ? nil : residual
     }
 
     private func checkReasoningState() throws {

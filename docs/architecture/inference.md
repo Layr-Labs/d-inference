@@ -5395,9 +5395,22 @@ breaking a contract, and OpenRouter does not count a call cut by the caller's
   inside a frame, the whole suffix is dropped. A withheld `auto` frame of
   another family (Qwen without `stream`, or with
   `DARKBLOOM_TTFT_STREAM_TOOL_CALLS=0`) that the end-of-generation parse cannot
-  read stays text, as before (the parser fallback); the coordinator path
-  streams such calls and leaves a cut one open. Calls that pass still leave,
-  and the response then finishes `tool_calls`, as before.
+  read is dropped, not shown as text; the coordinator path streams such calls
+  and leaves a cut one open. Calls that pass still leave.
+- A cut inside a call frame that has not finished ends `length` even when
+  whole calls left before it (`ServerGenerationInfo.truncatedToolCall`):
+  whether the frame's fragments left (the call stays open with them) or not
+  (a streamed frame whose name was not yet fixed, a withheld frame the
+  end-of-generation check dropped or could not read, a native frame left
+  unparsed, the frames that end a cut GLM suffix). Before, a frame dropped
+  before any of it left finished the response `tool_calls`, so a client could
+  not tell a call was lost. `parallel_tool_calls: false` still keeps only the
+  first call, so a later frame it drops anyway is not the cut's and the
+  response finishes `tool_calls`. `DARKBLOOM_LENGTH_FINISH_FOR_CUT_CALLS=0`
+  (or `off`, `false`, `no`; read once per process, forwarded by the
+  LaunchAgent) restores the `tool_calls` finish and the withheld frame's text
+  (`TokenLimitCutPolicy.cutFramesEndAtLength`). Super's own output path keeps
+  its rules below.
 - The text the end of generation flushes leaves after the calls' checks, so a
   refusal with nothing else sent stays one the router can fail over on. This
   order does not depend on the switch: with it off, such a refusal also comes

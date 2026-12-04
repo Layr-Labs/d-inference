@@ -712,6 +712,7 @@ public enum LaunchAgent: Sendable {
         WorkFIFOPolicy.coldLoadReleaseEnvironmentKey,
         ModelCalibrationPolicy.shapeWarmupEnvironmentKey,
         TokenLimitCutPolicy.environmentKey,
+        TokenLimitCutPolicy.cutFramesEnvironmentKey,
         StrictToolCallPolicy.environmentKey,
         FailedStreamedCallPolicy.environmentKey,
         QwenCallEndGuard.environmentKey,

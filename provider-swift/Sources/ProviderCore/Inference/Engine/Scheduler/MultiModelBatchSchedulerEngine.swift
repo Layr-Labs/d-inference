@@ -2627,9 +2627,16 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                     return
                 }
                 for routed in flushed { emit(routed) }
+                // At a cut, a residual that opens a frame is the frame the cut
+                // left: dropped, and the response finishes `length`
+                // (`TokenLimitCutPolicy.cutFramesEndAtLength`).
+                let shownResidual = cutAtLimit
+                    ? router.settleCompleteCallsAtCut(residual: residual, droppedCalls: droppedCalls,
+                        calls: toolCalls.count, prepared: prepared)
+                    : residual
                 // A native frame the cut left unparsed is never published as text.
-                if prepared.mode == .auto, let residual, !residual.isEmpty, !router.hasNativeToolFailure {
-                    emit(router.visibleEvent(residual))
+                if prepared.mode == .auto, let shownResidual, !shownResidual.isEmpty, !router.hasNativeToolFailure {
+                    emit(router.visibleEvent(shownResidual))
                 }
                 if let recovered = callRecovery?.finish(stopReason: stopReason, cutAtLimit: cutAtLimit,
                     hasCalls: !toolCalls.isEmpty) {

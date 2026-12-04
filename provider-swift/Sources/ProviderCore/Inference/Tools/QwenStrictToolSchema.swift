@@ -180,7 +180,8 @@ struct QwenStrictToolSchema: Sendable {
     /// the root is held to that type (and `null` where the parser reads it),
     /// and a parameter the parser keeps as text stays free text. Nil when
     /// the schema has nothing of that type, or outgrows the grammar.
-    static func widened(_ schema: StrictJSON, definitions: [String: StrictJSON], conversion: ParserConversion,
+    static func widened(_ schema: MLXLMCommon.JSONValue, definitions: [String: MLXLMCommon.JSONValue],
+                        conversion: ParserConversion,
                         forbidding markers: [[UInt8]], family: String) -> Value? {
         typealias Shape = FlintJSONGrammar.Shape
         var widening = FlintJSONGrammar.Widening(definitions: definitions)

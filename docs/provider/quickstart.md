@@ -1,6 +1,6 @@
 # Provider quickstart
 
-> Last updated: 2026-11-18
+> Last updated: 2026-12-04
 
 From a fresh Apple Silicon Mac to OpenCode or Hermes on this Mac's own models;
 then, if you want, to earning on the Darkbloom network. For anyone setting up a
@@ -13,7 +13,7 @@ darkbloom --opencode                 # or --hermes
   your models (downloads offered) → memory when idle → serves Darkbloom and your local API
   Serving Darkbloom and your local API at http://127.0.0.1:8001/v1 (`darkbloom local` for local only).
   ⠙ Loading Gemma 4 26B before setting up OpenCode… 42s
-  ✓ OpenCode can use Darkbloom
+  ✓ OpenCode can use Darkbloom: 1 model.
 opencode                             # then /models → Darkbloom
 ```
 
@@ -158,9 +158,13 @@ Darkbloom, so skip to [Verify](#verify).
 
    `Login` (`provider-swift/Sources/darkbloom/LoginCommand.swift`) runs the RFC 8628
    device-code flow (`provider-swift/Sources/ProviderCore/Auth/DeviceAuth.swift`,
-   `performDeviceCodeLogin`): `POST /v1/device/code`, print the verification URL
-   and one-time code, open the browser, poll `POST /v1/device/token` until you
-   approve. The token is saved to `~/.darkbloom/auth_token`. This link is what
+   `performDeviceCodeLogin`) against the coordinator in `[coordinator] url`
+   (`login` takes `--config` only): `POST /v1/device/code`, print the
+   verification URL that coordinator returns (its console's `/link` page, where
+   you sign in) and the one-time code, open the browser, poll
+   `POST /v1/device/token` until you approve. The token is saved to
+   `~/.darkbloom/auth_token`; with one already saved, `login` refuses and names
+   `darkbloom logout`. This link is what
    makes the machine "yours" for [self-route](./self-route.md) and credits
    earnings to your account.
 
@@ -251,23 +255,27 @@ private_only = false         # true = serve only your own self-route traffic
 - `gemma_optimizations.prefill_layer18` — default ON, including when an older
   config omits the section or key. Set to `false` and restart to restore legacy
   one-final-submission Gemma prefill. The default and missing-key decode are in
-  `provider-swift/Sources/ProviderCore/Config/GemmaOptimizationSettings.swift:16-34`;
-  the missing-section fallback is in
-  `provider-swift/Sources/ProviderCore/Config/ProviderConfig.swift:397-400`.
+  `provider-swift/Sources/ProviderCore/Config/GemmaOptimizationSettings.swift`
+  (`init`, `init(from:)`); the missing-section fallback is in
+  `provider-swift/Sources/ProviderCore/Config/ProviderConfig.swift`
+  (`ProviderConfig.init(from:)`).
 - `gemma_optimizations.weighted_r1` — default ON, including when omitted. This
   is one atomic production control for weighted unsort and safe R1; the two
   paths cannot be configured independently
-  (`provider-swift/Sources/ProviderCore/Config/GemmaOptimizationSettings.swift:10-18`,
-  coupled projection at
-  `provider-swift/Sources/ProviderCore/Config/GemmaOptimizationEnvironment.swift:14-22`).
+  (`provider-swift/Sources/ProviderCore/Config/GemmaOptimizationSettings.swift`,
+  `weightedR1`; coupled projection in
+  `provider-swift/Sources/ProviderCore/Config/GemmaOptimizationEnvironment.swift`,
+  `projection(for:context:getenv:)`).
 - Provider TOML is authoritative for both controls. Changes take effect at
   process restart; after setting either key to `false`, run `darkbloom restart`
   to activate the rollback. The start path projects config before Metal access
-  (`provider-swift/Sources/darkbloom/Start/StartCommand.swift:84-91` and
-  `provider-swift/Sources/darkbloom/ServeRuntimePreparer.swift:24-35`), while
+  (`provider-swift/Sources/darkbloom/Start/StartCommand.swift`, `Start.run` →
+  `Start.prepareServeRuntime`, and
+  `provider-swift/Sources/darkbloom/ServeRuntimePreparer.swift`,
+  `ServeRuntimePreparer.prepareRuntime`), while
   `darkbloom beta` durably locks, reloads, and saves the selected value before
   printing the restart boundary
-  (`provider-swift/Sources/darkbloom/BetaCommand.swift:201-235`).
+  (`provider-swift/Sources/darkbloom/BetaCommand.swift`, `setBetaFeature`).
 - `backend.enabled_models` — if non-empty, only these models are advertised.
 - `backend.idle_timeout_mins` — the idle-memory policy: minutes without
   requests before a model is unloaded and its memory returned to the Mac
@@ -296,6 +304,15 @@ private_only = false         # true = serve only your own self-route traffic
   co-resident shrink/regrow and the unchanged memory admission gates.
 - `coordinator.private_only` — serve only your own self-route traffic; never
   join the public fleet.
+- `coordinator.url` — the coordinator WebSocket URL (default
+  `wss://api.darkbloom.dev/ws/provider`; the installer writes it when another
+  coordinator served `install.sh`). `darkbloom start` writes it into the
+  LaunchAgent as `--coordinator-url`; `start --coordinator-url <url>` overrides
+  it for the service alone and saves nothing. `restart`, `update` and the
+  watchdog keep the installed URL, so after changing the key run
+  `darkbloom start`, not `restart`. `login`, `status` and `doctor` read the key,
+  not the running service (`doctor`, `verify`, `models catalog`,
+  `models download` and `update` also take `--coordinator <url>`).
 
 The [Qwen-first rollout decision](https://github.com/Layr-Labs/d-inference/blob/4230fa03ddbc84e34e2de150c89431744d6f1c55/docs/design/qwen-first-paged-ssd-rollout.md)
 preserves historical qualification evidence, not current backend selection.

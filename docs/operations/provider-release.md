@@ -1,6 +1,6 @@
 # Release A Provider Version
 
-> Last updated: 2026-12-02
+> Last updated: 2026-12-04
 
 Build, sign, notarize and publish an explicitly authorized provider artifact.
 The pipeline registers its exact official identity through the external platform
@@ -575,14 +575,20 @@ gh workflow run release-swift.yml --ref master -f environment=staging
 ```
 
 A staging run uses only `STAGING_*` secrets (`STAGING_R2_*`,
-`STAGING_COORDINATOR_URL`, `STAGING_RELEASE_KEY`). These secrets and the staging
-coordinator infra do not exist yet (a separate `darkbloom-devnet-infra` effort,
-DBLM-771 infra PR 18). Until they do, leave `STAGING_ENABLED` unset (the default):
-the caller's `staging` job is skipped, so a master push builds and publishes
+`STAGING_COORDINATOR_URL`, `STAGING_RELEASE_KEY`). The staging coordinator now
+runs at `https://api.staging.darkbloom.dev`
+([darkbloom-platform deploy/gcp/staging](https://github.com/Layr-Labs/darkbloom-platform/tree/49a7798fd5cfa398804148ae4ab2bc90a4e5c209/deploy/gcp/staging)),
+but as of 2026-12-04 only `STAGING_RELEASE_KEY` exists: the `STAGING_R2_*`
+secrets and `STAGING_COORDINATOR_URL` do not, and the `staging` GitHub
+environment holds no secrets. That coordinator therefore has no active macOS
+release (`/v1/releases/latest?platform=macos-arm64` answers `not_found`). Until
+the missing secrets exist, leave `STAGING_ENABLED` unset (the default): the
+caller's `staging` job is skipped, so a master push builds and publishes
 nothing and never burns a macOS build + notarization that would hard-fail at
 staging publication for want of credentials. Turn staging publishing on by
-setting the `STAGING_ENABLED` repository variable to `true` once that infra PR is
-applied and the `STAGING_*` secrets exist. A push never selects prod:
+setting the `STAGING_ENABLED` repository variable to `true` once every
+`STAGING_*` secret exists. Testing against staging before then is covered in
+[Run a provider against staging or DevNet](../provider/staging-and-devnet.md). A push never selects prod:
 `scripts/resolve-provider-release.sh` refuses prod on any non-tag trigger, so the
 production signing identity stays tag-gated.
 

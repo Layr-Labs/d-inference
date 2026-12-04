@@ -1,6 +1,6 @@
 # Provider verification with App Attest
 
-> Last updated: 2026-11-18
+> Last updated: 2026-12-04
 
 How to check provider verification. Darkbloom verifies Macs with App Attest
 only, which needs macOS 27 or later; a `hardware` label is not required to
@@ -24,7 +24,11 @@ acceptance; use the current coordinator verdict when diagnosing expiry. See
 [provider connection control](../architecture/security/attestation.md#provider-connection-control).
 
 A signed version is registered as an official build
-by trusted release CI before publication. Its durable identity survives
+by trusted release CI before publication. Registration is per coordinator: a
+coordinator with no active release record for the running version, binary and
+metallib (its `GET /v1/releases/latest` may answer
+`no active release for platform macos-arm64`) grants that build no App Attest
+authorization, so the connection stays open but receives no work. Its durable identity survives
 coordinator restarts. No per-release hardware qualification or manual approval
 is required. Runtime serving still requires actual Apple enrollment/assertion
 verification matching the official code/runtime hashes; registration and
@@ -79,7 +83,7 @@ When the coordinator asks the provider to enroll a key that this Mac already enr
 
 `darkbloom doctor` shows the provider's local App Attest state in the `APP ATTEST` section: whether a key is stored and enrolled, any remaining local key-generation safeguard, whether the provider runs in the logged-in GUI session, and a stalled Apple call. The countdown is calculated by the provider; it is not an Apple-supplied deadline or the coordinator's retry time. The coordinator may retry later under its [configured recovery schedule](https://github.com/Layr-Labs/darkbloom-platform/blob/20b821646acfbf0968d1c30239cb583eeb0fa2bc/docs/reference/provider-authorization.md#controls), independently of this local safeguard. The daemon records local state on each coordinator App Attest exchange (`provider-swift/Sources/ProviderCore/Diagnostics/AppAttestLocalDiagnosis.swift`). If Apple reports App Attest as unsupported (`is_supported_false`) for a provider outside the GUI session, log in at the console and run `darkbloom restart` so the provider runs inside the GUI session. For a provider already in the GUI session a restart does not help: re-register the app with LaunchServices instead (see the self-update paragraph below). In both cases, confirm SIP is enabled and Startup Security Utility is set to Full Security.
 
-Before asking Apple to create an App Attest assertion, the provider checks that the decrypted coordinator challenge has the expected canonical nonce format. If that check fails, it rejects the malformed challenge without creating an Apple assertion. A well-formed challenge still has to pass the existing verification and authorization checks.
+Before asking Apple to create an App Attest attestation or assertion, the provider checks that the coordinator challenge (for an assertion, after decrypting it) is the canonical base64 text of 32 bytes. A malformed assertion challenge is answered `decryption_failed` and a malformed enrollment challenge `invalid_request`, without an Apple call; an APNs code-identity challenge of any other shape gets no answer (`provider-swift/Sources/ProviderCore/Security/SealedChallengeShape.swift`, `WorkerRequestValidation.canonical32`). A well-formed challenge still has to pass the existing verification and authorization checks.
 
 Local key/history observations refresh after every proof exchange, including repeated assertions without another `prepare`. `doctor` and `report` advance displayed ages between exchanges while retaining the original observation metadata.
 
@@ -235,7 +239,9 @@ identity cleanup. Options are in
 ## Keep App Attest authorization
 
 - **Stay online and awake.** Authorization belongs to the live connection and
-  renews on the coordinator's schedule; a reconnect needs a fresh proof.
+  renews on the coordinator's schedule; a reconnect needs a fresh proof unless
+  the coordinator enables the endpoint resumption described above (a
+  coordinator setting, off by default).
 - **Keep the console session.** Apple's App Attest answers inside a logged-in
   GUI session; `darkbloom doctor` reports `console session`, `automatic login`,
   `auto-logout on idle` and `sleep prevention`
@@ -266,8 +272,12 @@ identity cleanup. Options are in
   If the keychain path fails — for example a binary without the
   `keychain-access-groups` entitlement — `ProviderLoop.swift` falls back to an
   ephemeral key with a warning; reinstall a signed release build.
-- **Run a released build.** Binary, metallib and model-hash drift against
-  registration untrusts you; `darkbloom update` returns you to a build in the
+- **Run a released build.** App Attest authorization needs this build's
+  version, binary and metallib to be an active release on the connected
+  coordinator. A metallib outside its release record also excludes the
+  connection from routing (`Runtime integrity check FAILED` in
+  `darkbloom logs`), and served model weights that don't match the catalog hash
+  untrust you; `darkbloom update` returns you to a build in the
   release record ([`cli-reference.md`](./cli-reference.md#darkbloom-update)).
 
 ## Verify
@@ -275,7 +285,8 @@ identity cleanup. Options are in
 `darkbloom status` prints the coordinator's current decision as
 `Authorization: App Attest authorizes this connection.` when this connection is
 authorized (`StatusCommand.swift`). Without a current decision it prints the last
-`trust_status` as `Trust: <level> / <status>` with advice from
+`trust_status` as `Trust: <level> / <status>` (after a
+`Last reported authorization:` line for an older `none` or `legacy` decision) with advice from
 `provider-swift/Sources/ProviderCore/Diagnostics/TrustReasonCatalog.swift`. At
 registration the coordinator sends `SE attestation verified`: the Secure Enclave
 check passed, and serving waits for App Attest. The reason strings are listed in
@@ -283,7 +294,7 @@ check passed, and serving waits for App Attest. The reason strings are listed in
 
 `darkbloom doctor` shows the local side: App Attest state, SIP, the
 console-session checks above, an informational line if the retired Darkbloom
-profile is still installed, and (with `--support`) the coordinator URL ([`troubleshooting.md#doctor-checks`](./troubleshooting.md#doctor-checks)).
+profile is still installed, and (with `--support`) the coordinator's HTTP base, whether an auth token is saved and the PID-file path ([`troubleshooting.md#doctor-checks`](./troubleshooting.md#doctor-checks)).
 
 Anyone can read your public verdict, which includes `app_attest_authorized` and
 the verified posture fields but never your serial, UDID, APNs token or
@@ -313,11 +324,11 @@ format and failure policy are in [Layer 2](../architecture/security/attestation.
 |---|---|---|
 | No `Authorization: App Attest authorizes this connection.` line | App Attest pending, unqualified, or the Mac runs macOS 26 or earlier | On macOS 26 or earlier, update to macOS 27; otherwise follow `darkbloom doctor`'s `APP ATTEST` and traffic lines |
 | `trust_level: self_signed` | The legacy level; App Attest serving does not raise it | Informational; check the `Authorization:` line instead |
-| `mdm_verified: false`, `mda_verified: false` | Retired fields the coordinator still sends for older CLIs ([kept until](../operations/retired-mdm-remnants.md)) | Informational; routing does not use them |
-| `code_attested` never passes | No Aqua session / no APNs token / pushes throttled | Log in at the console, enable automatic login, disable auto-logout; check `darkbloom doctor`; a reconnect soon after a proof uses the resume path instead of a push ([Flag — APNs code identity](../architecture/security/attestation.md#flag--apns-code-identity)) |
+| `mdm_verified: false`, `mda_verified: false` | Retired always-false keys the coordinator still returns in `GET /v1/providers/attestation` for older readers ([kept until](../operations/retired-mdm-remnants.md)) | Informational; routing does not use them |
+| `code_attested` never passes | No Aqua session / no APNs token / pushes throttled | APNs code identity gates only the retired legacy path; App Attest serving does not need it. Otherwise log in at the console, enable automatic login, disable auto-logout; check `darkbloom doctor`; a reconnect soon after a proof uses the resume path instead of a push ([Flag — APNs code identity](../architecture/security/attestation.md#flag--apns-code-identity)) |
 | Derouted after missed challenges | Sleep or network blip | Recovers on the next passing challenge; prevent sleep |
 | `status signature verification failed` while the plain challenge signature passes | Invalid status signature or a mismatch between provider and coordinator canonical bytes | Run `darkbloom update` and `darkbloom restart`; if it persists, use the diagnostics below. The coordinator continues to reject mismatching signatures |
-| Binary hash drift warning | Running a build not in the coordinator's release record | `darkbloom update` |
+| `Runtime integrity check FAILED -- N mismatch(es)` in `darkbloom logs` (`template:mlx_metallib`), or App Attest stays pending on a released build | This version, binary or metallib is not an active release on the connected coordinator | `darkbloom update`; if that coordinator has no release for it (`no active release for platform macos-arm64`), nothing on the Mac changes that |
 | `darkbloom mdm profile: installed but no longer used` | The retired Darkbloom profile is still installed | [Remove it](#remove-the-retired-darkbloom-profile); it does nothing either way |
 | Every flag lost after an update or reinstall | The Secure Enclave key fell back to ephemeral (warning in `darkbloom logs`) | Reinstall a signed release build so the `keychain-access-groups` entitlement is present |
 

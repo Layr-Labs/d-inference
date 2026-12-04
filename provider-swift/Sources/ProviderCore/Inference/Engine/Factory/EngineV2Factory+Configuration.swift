@@ -402,7 +402,7 @@ extension EngineV2Factory {
             throw CBv2KVError.backendIneligible(reason: "calibrated Nemotron workspace cannot fit one token")
         }
         guard let target = model as? any CBv2Qwen4BatchCapabilityConfiguring else { return }
-        let enabled = environment[qwen4BatchedQSAEnvKey] == "1"
+        let enabled = qwen4BatchingRequested(target: target, environment: environment)
         do {
             try target.cbv2InstallQwen4BatchedAttention(enabled: enabled)
         } catch {
@@ -413,6 +413,17 @@ extension EngineV2Factory {
         }
     }
 
+    /// An explicit `DARKBLOOM_QWEN4_BATCHED_QSA` wins: exactly `1` batches,
+    /// any other value keeps one row. Unset, the target's own default
+    /// applies: exact multirow targets (35B-A3B) batch, Flash-Next keeps one
+    /// row. `DARKBLOOM_QWEN4_MULTIROW=0` turns the SDK default off.
+    static func qwen4BatchingRequested(
+        target: (any CBv2Qwen4BatchCapabilityConfiguring)?, environment: [String: String]
+    ) -> Bool {
+        if let raw = environment[qwen4BatchedQSAEnvKey] { return raw == "1" }
+        return target?.cbv2Qwen4BatchesByDefault ?? false
+    }
+
     static func nativeConcurrentRequestLimit(
         requested: Int,
         model: (any LanguageModel)?,
@@ -420,9 +431,10 @@ extension EngineV2Factory {
     ) -> Int {
         let qwen4 = model is Qwen4ExpModel || model is Qwen4ExpTextModel || model is MLXVLM.Qwen4Exp
         guard qwen4 else { return max(1, requested) }
-        let installedLimit = (model as? any CBv2Qwen4BatchCapabilityConfiguring)?
-            .cbv2Qwen4MaximumBatchRows ?? 1
-        return environment[qwen4BatchedQSAEnvKey] == "1" ? min(max(1, requested), installedLimit) : 1
+        let target = model as? any CBv2Qwen4BatchCapabilityConfiguring
+        let installedLimit = target?.cbv2Qwen4MaximumBatchRows ?? 1
+        return qwen4BatchingRequested(target: target, environment: environment)
+            ? min(max(1, requested), installedLimit) : 1
     }
 
     /// Qwen4 remains single-row unless the native batched-QSA candidate is

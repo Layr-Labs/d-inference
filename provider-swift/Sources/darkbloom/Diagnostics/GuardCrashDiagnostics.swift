@@ -7,7 +7,18 @@ import ProviderCore
 enum GuardCrashDiagnostics {
     static let checkName = "mach ipc guard crashes"
 
-    static func live(now: Date = Date()) -> (scan: GuardCrashReports.Scan, executables: [String]) {
+    static func liveDoctorCheck(now: Date = Date()) -> DoctorCheck {
+        let live = liveScan(now: now)
+        return doctorCheck(live.scan, executables: live.executables)
+    }
+
+    static func liveStatusLine(now: Date = Date()) -> String? {
+        let live = liveScan(now: now)
+        return statusLine(live.scan, executables: live.executables)
+    }
+
+    /// The scan and the executables it covered, so the tallies are over the same list.
+    private static func liveScan(now: Date) -> (scan: GuardCrashReports.Scan, executables: [String]) {
         let executables = GuardCrashReports.executables()
         let scan = GuardCrashReports.scan(
             executables: executables, since: now.addingTimeInterval(-GuardCrashReports.window))
@@ -40,7 +51,7 @@ enum GuardCrashDiagnostics {
         return "Update with `\(cli) update`; if it happens again, run `\(cli) report` so support gets the crash summary"
     }
 
-    /// "darkbloom: 2 EXC_GUARD crashes (2 Mach port), darkbloom-cluster-worker: 1 non-fatal EXC_GUARD report".
+    /// "darkbloom: 2 EXC_GUARD crashes (2 Mach port); darkbloom-cluster-worker: 1 non-fatal EXC_GUARD report".
     static func summary(_ tallies: [GuardCrashReports.Tally]) -> String {
         tallies.map { tally in
             var parts: [String] = []

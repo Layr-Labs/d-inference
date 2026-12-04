@@ -59,6 +59,8 @@ struct GuardCrashReportsTests {
         #expect(parse(guardReport(name: "darkbloom-cluster-worker")) == nil)
         #expect(parse(guardReport(), executable: "darkbloom-dev") == nil)
         #expect(parse(guardReport(exception: #""EXC_GUARD""#)) == nil)
+        // The read limit cut the exception object itself off.
+        #expect(parse(guardReport(exception: #"{"type":"EXC_GUARD","codes":"0x2000"#, afterException: "")) == nil)
         #expect(parse(#"{"name":"darkbloom"}"#) == nil)
         #expect(parse("{\"name\":\"darkbloom\"}\n{\"uptime\":1}") == nil)
         #expect(parse("not json\n{}") == nil)

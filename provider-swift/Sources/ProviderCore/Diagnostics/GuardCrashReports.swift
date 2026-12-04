@@ -28,7 +28,7 @@ import Foundation
 public enum GuardCrashReports {
 
     /// `GUARD_TYPE_*` in XNU `osfmk/kern/exc_guard.h`.
-    public enum GuardType: UInt64, Sendable, CaseIterable {
+    public enum GuardType: UInt64, Sendable {
         case noGuard = 0
         case machPort = 1
         case fileDescriptor = 2
@@ -40,7 +40,8 @@ public enum GuardCrashReports {
 
     public struct Report: Equatable, Sendable {
         public var executable: String
-        /// nil when the codes were missing or not a hex number.
+        /// nil when the codes were missing, not a hex number, or of a guard
+        /// type this enum does not know.
         public var guardType: GuardType?
         /// false for an `ExcUserFault_` report: macOS recorded the exception
         /// without ending the process.
@@ -203,10 +204,21 @@ public enum GuardCrashReports {
     /// value. nil when the member is absent, not an object, or cut off.
     static func topLevelObject(named key: String, in body: ArraySlice<UInt8>) -> ArraySlice<UInt8>? {
         let wanted = Array(key.utf8)
-        let quote = UInt8(ascii: "\""), backslash = UInt8(ascii: "\\")
+        let quote = UInt8(ascii: "\""), backslash = UInt8(ascii: "\\"), colon = UInt8(ascii: ":")
         let open = UInt8(ascii: "{"), close = UInt8(ascii: "}")
         let openArray = UInt8(ascii: "["), closeArray = UInt8(ascii: "]")
-        func isSpace(_ byte: UInt8) -> Bool { byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D }
+
+        /// The first index at or after `start` that is not JSON whitespace.
+        func skippingSpace(from start: Int) -> Int {
+            var index = start
+            while index < body.endIndex {
+                switch body[index] {
+                case 0x20, 0x09, 0x0A, 0x0D: index += 1
+                default: return index
+                }
+            }
+            return index
+        }
 
         /// The index after the string that starts at `start` (a quote), or nil if cut off.
         func endOfString(from start: Int) -> Int? {
@@ -221,23 +233,44 @@ public enum GuardCrashReports {
             return nil
         }
 
+        /// The object that starts at `start` (an opening brace), through its
+        /// closing brace, or nil if cut off.
+        func object(from start: Int) -> ArraySlice<UInt8>? {
+            var index = start
+            var depth = 0
+            while index < body.endIndex {
+                switch body[index] {
+                case quote:
+                    guard let end = endOfString(from: index) else { return nil }
+                    index = end
+                    continue
+                case open, openArray:
+                    depth += 1
+                case close, closeArray:
+                    depth -= 1
+                    if depth == 0 { return body[start...index] }
+                default:
+                    break
+                }
+                index += 1
+            }
+            return nil
+        }
+
         var index = body.startIndex
         var depth = 0
         while index < body.endIndex {
-            let byte = body[index]
-            switch byte {
+            switch body[index] {
             case quote:
                 guard let end = endOfString(from: index) else { return nil }
                 if depth == 1 {
-                    var next = end
-                    while next < body.endIndex, isSpace(body[next]) { next += 1 }
                     // A member name: compare it, then look at its value.
-                    if next < body.endIndex, body[next] == UInt8(ascii: ":"),
+                    let next = skippingSpace(from: end)
+                    if next < body.endIndex, body[next] == colon,
                        body[(index + 1)..<(end - 1)].elementsEqual(wanted) {
-                        var value = next + 1
-                        while value < body.endIndex, isSpace(body[value]) { value += 1 }
+                        let value = skippingSpace(from: next + 1)
                         guard value < body.endIndex, body[value] == open else { return nil }
-                        return objectSpan(from: value, in: body, endOfString: endOfString)
+                        return object(from: value)
                     }
                 }
                 index = end
@@ -251,29 +284,6 @@ public enum GuardCrashReports {
             default:
                 index += 1
             }
-        }
-        return nil
-    }
-
-    /// The object starting at `start` (an opening brace), through its closing brace.
-    private static func objectSpan(
-        from start: Int, in body: ArraySlice<UInt8>, endOfString: (Int) -> Int?
-    ) -> ArraySlice<UInt8>? {
-        var index = start
-        var depth = 0
-        while index < body.endIndex {
-            switch body[index] {
-            case UInt8(ascii: "\""):
-                guard let end = endOfString(index) else { return nil }
-                index = end
-                continue
-            case UInt8(ascii: "{"), UInt8(ascii: "["): depth += 1
-            case UInt8(ascii: "}"), UInt8(ascii: "]"):
-                depth -= 1
-                if depth == 0 { return body[start...index] }
-            default: break
-            }
-            index += 1
         }
         return nil
     }

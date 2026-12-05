@@ -174,11 +174,20 @@ struct ToolSchemaDraft7ConformanceTests {
     }
 
     /// `JSON.parse` keeps a lone surrogate escape; `JSONDecoder` refuses the
-    /// text, so a `json_schema` answer holding one is a 422. Flint's string
-    /// grammar admits any `\uXXXX`.
+    /// text (a Swift `String` cannot hold a lone surrogate), so a `json_schema`
+    /// answer holding one would be a 422. D7-S2, fixed where it was reachable
+    /// (`DARKBLOOM_FLINT_SURROGATE_PAIRS`): Flint's string grammar no longer
+    /// writes one, admitting `\uXXXX` exactly as `JSONDecoder` reads it
+    /// (`FlintJSONSurrogatePairsTests`). The decoder's own refusal stays, out of
+    /// reach under the grammar.
     @Test(arguments: loneSurrogates)
-    func aLoneSurrogateEscapeIsRefused(_ testCase: Case) {
-        withKnownIssue("D7-S2: JSONDecoder refuses a lone surrogate escape") {
+    func aLoneSurrogateEscapeIsNotWrittenByTheGrammar(_ testCase: Case) throws {
+        var grammar = try FlintJSONGrammar(schema: nil, forbidding: [], family: "test")
+        grammar.pairsSurrogates = true
+        var state = FlintJSONState(grammar: grammar)
+        let admitted = testCase.value.utf8.allSatisfy { state.consume($0, grammar: grammar) } && state.isComplete(grammar)
+        #expect(!admitted, "Flint does not write \(testCase.value)")
+        withKnownIssue("D7-S2 (out of reach under the grammar): JSONDecoder refuses a lone surrogate escape") {
             let verdict = try Self.broad(testCase)
             #expect(verdict == testCase.openRouter)
         }

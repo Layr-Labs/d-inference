@@ -7328,6 +7328,15 @@ generated. A schema outside the subset is a 400 before generation.
 the completed content again; a failure is a typed 422 rather than a successful
 completion, and an output budget that ends before the value completes ends the
 answer as `length` ([cut answers](#answers-cut-at-the-token-limit)).
+Its strings admit a `\uXXXX` escape exactly as `JSONDecoder` reads one:
+- a high surrogate (`\uD800`-`\uDBFF`) only with its low surrogate
+  (`\uDC00`-`\uDFFF`) right after it;
+- never a lone surrogate. `JSON.parse` keeps one, but `JSONDecoder` refuses
+  the text, so the 422 would follow from the grammar's own output.
+
+On 280,885 escape strings the grammar and `JSONDecoder` agreed on every one.
+`DARKBLOOM_FLINT_SURROGATE_PAIRS=0` (forwarded by the LaunchAgent) admits any
+four hex digits, as before.
 Tools plus a response format
 get only the response format, whatever `tool_choice` asked: the prompt renders
 as it would without the format, so the coordinator prompt sidecar needs no

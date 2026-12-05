@@ -895,6 +895,9 @@ public enum LaunchAgent: Sendable {
         // decisive fail refuses; `0` restores the two-valued verdicts
         // (`ToolConstraintValidation.schemaTriState`, TESTAUDIT D7-S1).
         ToolConstraintValidation.triStateEnvironmentKey,
+        // Flint's JSON strings admit `\uXXXX` exactly as JSONDecoder reads it;
+        // `0` admits any four hex digits (`FlintJSONSurrogatePairs`, D7-S2).
+        FlintJSONSurrogatePairs.environmentKey,
         GrammarOnlyToolParsing.environmentKey,
         GPTOSSForcedToolCalls.environmentKey,
         GPTOSSAutoToolGrammar.environmentKey,

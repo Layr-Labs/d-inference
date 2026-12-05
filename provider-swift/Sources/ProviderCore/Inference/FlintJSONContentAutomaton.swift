@@ -38,6 +38,26 @@ struct FlintJSONPropertySet: Hashable, Sendable {
 /// most once and in any order (additional keys are never generated, as in
 /// strict structured-output engines); objects without declared properties and
 /// `json_object` admit arbitrary JSON members.
+/// `DARKBLOOM_FLINT_SURROGATE_PAIRS`: Flint's JSON string grammar admits a
+/// `\uXXXX` escape exactly as `JSONDecoder` reads one. A high surrogate
+/// (`\uD800`-`\uDBFF`) must be followed at once by its low surrogate
+/// (`\uDC00`-`\uDFFF`), and a low surrogate alone is not admitted. Before, any
+/// four hex digits were, so a lone surrogate escape (which `JSON.parse`
+/// keeps) made `JSONDecoder` refuse the answer: a 422 on a `json_schema`
+/// answer the grammar itself produced (TESTAUDIT D7-S2). Off (`0`, `false`,
+/// `no`, `off`): any `\uXXXX`, as before. Read once per process; the
+/// LaunchAgent forwards it; each grammar keeps the setting it was built with
+/// (`FlintJSONGrammar.pairsSurrogates`).
+enum FlintJSONSurrogatePairs {
+    static let environmentKey = "DARKBLOOM_FLINT_SURROGATE_PAIRS"
+    static let enabled = isEnabled(ProcessInfo.processInfo.environment)
+
+    static func isEnabled(_ environment: [String: String]) -> Bool {
+        let raw = environment[environmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return !["0", "false", "no", "off"].contains(raw ?? "")
+    }
+}
+
 struct FlintJSONGrammar: Sendable {
     /// `.union`: one branch per first byte (`Shape`), chosen by the value's
     /// first byte; only node-by-node widening builds one.
@@ -90,6 +110,8 @@ struct FlintJSONGrammar: Sendable {
     /// Spellings the answer can never contain, and the family that owns them.
     private let forbiddenMarkup: [[UInt8]]
     private let family: String
+    /// `FlintJSONSurrogatePairs`, fixed when the grammar is built; tests set it.
+    var pairsSurrogates = FlintJSONSurrogatePairs.enabled
 
     /// `nil` is `json_object`: any JSON object. The family's protocol markup
     /// stays impossible in the answer, so enum values containing it are refused.
@@ -604,7 +626,17 @@ struct FlintJSONState: Hashable {
         var seen = FlintJSONPropertySet()
     }
 
-    enum StringEscape: Hashable { case none, backslash, hex(Int8) }
+    enum StringEscape: Hashable {
+        case none, backslash, hex(Int8)
+        /// `\uD` read (`FlintJSONSurrogatePairs`): the next digit decides:
+        /// 0-7 an ordinary escape, 8-B a high surrogate, C-F a lone low one.
+        case hexD
+        /// A high surrogate's last digits; its low surrogate follows.
+        case highHex(Int8)
+        /// The low surrogate a high one needs: `\`, `u`, `D`, then C-F, then
+        /// two hex digits.
+        case lowBackslash, lowU, lowD, lowDigit, lowHex(Int8)
+    }
     enum NumberPart: Hashable { case sign, zero, integer, dot, fraction, exponentMark, exponentSign, exponent }
 
     enum Lexer: Hashable {
@@ -667,7 +699,7 @@ struct FlintJSONState: Hashable {
             lexer = .afterValue
             return consume(byte, grammar: grammar)
         case .string(let key, let escape):
-            return consumeString(byte, key: key, escape: escape)
+            return consumeString(byte, key: key, escape: escape, pairs: grammar.pairsSurrogates)
         case .key(let prefix):
             return consumeKey(byte, prefix: prefix, grammar: grammar)
         case .number(let integer, let part, let digits):
@@ -845,7 +877,10 @@ struct FlintJSONState: Hashable {
         }
     }
 
-    private mutating func consumeString(_ byte: UInt8, key: Bool, escape: StringEscape) -> Bool {
+    private mutating func consumeString(_ byte: UInt8, key: Bool, escape: StringEscape, pairs: Bool) -> Bool {
+        func hex(_ byte: UInt8) -> Bool {
+            (48...57).contains(byte) || (65...70).contains(byte) || (97...102).contains(byte)
+        }
         switch escape {
         case .none:
             if byte == 34 {
@@ -862,8 +897,43 @@ struct FlintJSONState: Hashable {
             lexer = .string(key: key, escape: .none)
             return true
         case .hex(let remaining):
-            guard (48...57).contains(byte) || (65...70).contains(byte) || (97...102).contains(byte) else { return false }
+            guard hex(byte) else { return false }
+            if pairs, remaining == 4, byte == 68 || byte == 100 {
+                lexer = .string(key: key, escape: .hexD)
+                return true
+            }
             lexer = .string(key: key, escape: remaining == 1 ? .none : .hex(remaining - 1))
+            return true
+        case .hexD:
+            switch byte {
+            case 48...55: lexer = .string(key: key, escape: .hex(2))
+            case 56, 57, 65, 66, 97, 98: lexer = .string(key: key, escape: .highHex(2))
+            default: return false  // a low surrogate alone, or not a hex digit
+            }
+            return true
+        case .highHex(let remaining):
+            guard hex(byte) else { return false }
+            lexer = .string(key: key, escape: remaining == 1 ? .lowBackslash : .highHex(remaining - 1))
+            return true
+        case .lowBackslash:
+            guard byte == 92 else { return false }
+            lexer = .string(key: key, escape: .lowU)
+            return true
+        case .lowU:
+            guard byte == 117 else { return false }
+            lexer = .string(key: key, escape: .lowD)
+            return true
+        case .lowD:
+            guard byte == 68 || byte == 100 else { return false }
+            lexer = .string(key: key, escape: .lowDigit)
+            return true
+        case .lowDigit:
+            guard (67...70).contains(byte) || (99...102).contains(byte) else { return false }
+            lexer = .string(key: key, escape: .lowHex(2))
+            return true
+        case .lowHex(let remaining):
+            guard hex(byte) else { return false }
+            lexer = .string(key: key, escape: remaining == 1 ? .none : .lowHex(remaining - 1))
             return true
         }
     }

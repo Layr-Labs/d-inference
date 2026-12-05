@@ -158,10 +158,10 @@ struct ProviderScalarMarkersTests {
     @Test func theThinkStateReadsMarkersBesideAMark() {
         let text = "a<think>b\u{0600}</think>c"
         let on = ProviderScalarMarkers.$override.withValue(true) {
-            GenerationLoopExitThinking.endsInside(text, open: "<think>", close: "</think>")
+            GenerationLoopExitThinkingPolicy.endsInside(text, open: "<think>", close: "</think>")
         }
         let off = ProviderScalarMarkers.$override.withValue(false) {
-            GenerationLoopExitThinking.endsInside(text, open: "<think>", close: "</think>")
+            GenerationLoopExitThinkingPolicy.endsInside(text, open: "<think>", close: "</think>")
         }
         #expect(!on, "closed")
         #expect(off, "switched off, the close after a prepend mark was missed")

@@ -83,6 +83,23 @@ class DocsImpactCheckTests(unittest.TestCase):
                          {"public fixtures and qualification"})
         self.assertEqual(checker.violations(RULES, [source, "docs/developer/test.md"]), [])
 
+    def test_a_changed_current_doc_must_move_its_stamp(self):
+        old = "# Page\n\n> Last updated: 2026-11-01\n\nOld text.\n"
+        today = old.replace("2026-11-01", "2026-12-05")
+        texts = {
+            "docs/stale.md": (old, old.replace("Old", "New")),
+            "docs/moved.md": (old, today.replace("Old", "New")),
+            "docs/same-day.md": (today, today.replace("Old", "New")),
+            "docs/same.md": (old, old),
+            "docs/reports/frozen.md": (old, old.replace("Old", "New")),
+            "docs/new.md": (None, old),
+            "docs/deleted.md": (old, None),
+            "README.md": (old, old.replace("Old", "New")),
+        }
+        found = checker.unmoved_stamps(sorted(texts), lambda path: texts[path][0], lambda path: texts[path][1],
+                                       "2026-12-05")
+        self.assertEqual(found, ["docs/stale.md"])
+
     def test_cli_fails_closed_and_retains_explicit_maintainer_override(self):
         source = "provider-swift/Sources/ProviderCore/Protocol/Types.swift"
         command = ["python3", str(CHECK), "--changed-file", source]

@@ -21,7 +21,8 @@ extension EngineV2Bridge {
         terminalPrecedesPublication: Bool = false,
         httpResponse: DistributedHTTPResponse? = nil,
         prefillProgress: LocalPrefillProgress? = nil,
-        loopGuard: GenerationLoopGuard? = nil
+        loopGuard: GenerationLoopGuard? = nil,
+        reasoningSpan: ReasoningSpanCounter? = nil
     ) {
         let bridge = self
         let retirementReceipt = nativeRetirement == nil ? nil : active[id]?.prefillReceipt
@@ -42,7 +43,8 @@ extension EngineV2Bridge {
                 terminalPrecedesPublication: terminalPrecedesPublication,
                 httpResponse: httpResponse,
                 prefillProgress: prefillProgress,
-                loopGuard: loopGuard
+                loopGuard: loopGuard,
+                reasoningSpan: reasoningSpan
             )
             retirementReceipt?.endAfterRetirement()
             await bridge.clearPumpTask(id: id, releaseNativeIdentity: nativeRetirement != nil)
@@ -109,7 +111,8 @@ extension EngineV2Bridge {
         terminalPrecedesPublication: Bool = false,
         httpResponse: DistributedHTTPResponse? = nil,
         prefillProgress: LocalPrefillProgress? = nil,
-        loopGuard: GenerationLoopGuard? = nil
+        loopGuard: GenerationLoopGuard? = nil,
+        reasoningSpan: ReasoningSpanCounter? = nil
     ) async {
         // Resolve only after record(usage:) has delivered the lookup callback
         // or teardown has finalized its failure, and owned resources retire.
@@ -125,6 +128,8 @@ extension EngineV2Bridge {
         var sawFirstToken = false
         var sawTerminal = false
         var loopGuard = loopGuard
+        // The thought's generated tokens, by id (`ReasoningTokensFromIDs`).
+        var reasoningSpan = reasoningSpan
         // Set once the guard stopped this row: its cancel then ends as `length`.
         var loopStop: GenerationLoopDetector.Detection?
         // Replay is only needed when a caller consumes matched-stop metadata.
@@ -160,6 +165,10 @@ extension EngineV2Bridge {
                     prefillProgress?.end()
                 }
                 recordProgress(id: id, newTokens: tokens.count)
+                if reasoningSpan != nil, !tokens.isEmpty {
+                    reasoningSpan?.observe(tokens, stopTokenIds: stopTokenIds)
+                    if let count = reasoningSpan?.count { usageSignal?.record(reasoningSpanTokens: count) }
+                }
                 if trackStopTokens {
                     // EngineLoopV2 suppresses stop-token text before the
                     // stop-string holdback sees it. Exclude those raw tokens

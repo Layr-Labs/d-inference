@@ -1,0 +1,81 @@
+// Copyright © 2026 Eigen Labs.
+
+import Foundation
+import MLXLMCommon
+
+/// `DARKBLOOM_REASONING_TOKENS_FROM_IDS` (TESTAUDIT UD-1): on the coordinator
+/// relay, a Qwen4 response's `completion_tokens_details.reasoning_tokens` is
+/// the count of the generated token ids inside its thought (`<think>` …
+/// `</think>`, the markers excluded), visible or withheld, counted by the
+/// bridge (`ReasoningSpanCounter`). Before, the relay re-tokenized the
+/// reasoning text. That is exact for canonical generations but counts short
+/// when the model sampled a non-canonical split (`\n`,`\n` for `\n\n`, or
+/// `D`+`raft` for `Draft`: 12 tokens re-encoded as 10). Qwen4's streaming think
+/// parser does not trim, so the thought's tokens are exactly its reasoning.
+/// Other families keep the re-tokenization. Off (`0`, `false`, `no`, `off`):
+/// the re-tokenization for Qwen4 too. On by default; read once per process;
+/// the LaunchAgent forwards it.
+enum ReasoningTokensFromIDs {
+    static let environmentKey = "DARKBLOOM_REASONING_TOKENS_FROM_IDS"
+    static let enabledInProcess = isEnabled(ProcessInfo.processInfo.environment)
+
+    static func isEnabled(_ environment: [String: String]) -> Bool {
+        let raw = environment[environmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return !["0", "false", "no", "off"].contains(raw ?? "")
+    }
+
+    /// Tests only (nil: the process's setting).
+    @TaskLocal static var override: Bool?
+
+    static var enabled: Bool { override ?? enabledInProcess }
+
+    /// The model types whose reasoning is exactly the generated tokens inside
+    /// the thought: Qwen4's.
+    static let modelTypes: Set<String> = ["qwen4_moe", "qwen4_moe_text", "qwen4_exp"]
+
+    /// The count to report for `modelType`, or nil to re-tokenize.
+    static func count(modelType: String?, signal: EngineV2RequestUsageSignal?) -> Int? {
+        guard enabled, let modelType, modelTypes.contains(modelType) else { return nil }
+        return signal?.reasoningSpanTokens
+    }
+}
+
+/// Counts the generated tokens inside a thought: the ids after `<think>` (or
+/// from the start, when the prompt leaves a thought open) up to `</think>`,
+/// both markers excluded, and no stop token.
+struct ReasoningSpanCounter: Sendable, Equatable {
+    let open: Int
+    let close: Int
+    private(set) var inside: Bool
+    private(set) var count = 0
+
+    /// Nil when the vocabulary has no atomic `<think>` and `</think>`.
+    init?(tokenizer: any MLXLMCommon.Tokenizer, promptTokens: [Int]) {
+        guard let open = tokenizer.convertTokenToId("<think>"), let close = tokenizer.convertTokenToId("</think>"),
+              open != close else { return nil }
+        self.init(open: open, close: close, promptTokens: promptTokens)
+    }
+
+    /// The prompt's last thought marker decides whether generation starts
+    /// inside a thought (Qwen4's template ends a thinking prompt with `<think>`,
+    /// and a thinking-off prompt with an empty closed one).
+    init(open: Int, close: Int, promptTokens: [Int]) {
+        self.open = open
+        self.close = close
+        inside = promptTokens.last { $0 == open || $0 == close } == open
+    }
+
+    mutating func observe(_ tokens: [Int], stopTokenIds: Set<Int>) {
+        for token in tokens {
+            if inside {
+                if token == close {
+                    inside = false
+                } else if !stopTokenIds.contains(token) {
+                    count += 1
+                }
+            } else if token == open {
+                inside = true
+            }
+        }
+    }
+}

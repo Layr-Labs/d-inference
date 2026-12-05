@@ -1332,7 +1332,9 @@ extension EngineV2Bridge {
             terminalPrecedesPublication: engineRequest.terminalPrecedesCheckpointPublication,
             httpResponse: distributed == nil ? nil : httpResponse,
             prefillProgress: prefillProgress,
-            loopGuard: loopGuard
+            loopGuard: loopGuard,
+            reasoningSpan: usageSignal == nil ? nil
+                : ReasoningSpanCounter(tokenizer: tokenizer.inner, promptTokens: promptTokens)
         )
 
         let bridge = self

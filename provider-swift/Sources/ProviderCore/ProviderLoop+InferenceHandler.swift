@@ -1414,6 +1414,11 @@ extension ProviderLoop {
                 !reasoningText.isEmpty || v2UsageSignal.hasWithheldReasoning
             }
             func generatedReasoningTokenCount() -> Int {
+                // Qwen4: the thought's generated token ids, as the bridge
+                // counted them (`ReasoningTokensFromIDs`, TESTAUDIT UD-1).
+                if let counted = ReasoningTokensFromIDs.count(modelType: modelType, signal: v2UsageSignal) {
+                    return counted
+                }
                 let generated = ResponseTextBuffer()
                 generated.append(contentsOf: reasoningText)
                 v2UsageSignal.appendWithheldReasoning(to: generated)

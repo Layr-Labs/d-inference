@@ -7587,7 +7587,15 @@ Every chat-completions usage block, streamed or collected, carries
 (`ProviderLoop.injectReasoningTokens` on the coordinator relay,
 `LocalChatUploadResponder.decorating` and `decoratedJSON` on the local API).
 The count is the sent and withheld reasoning re-tokenized, clamped to
-`completion_tokens`. On the local API the request's own usage signal
+`completion_tokens`. On the coordinator relay a Qwen4 response (`qwen4_moe`,
+`qwen4_moe_text`, `qwen4_exp`) counts its thought's generated token ids instead
+(`ReasoningTokensFromIDs`, `DARKBLOOM_REASONING_TOKENS_FROM_IDS`, on by
+default; TESTAUDIT UD-1): the bridge counts every generated id after `<think>`
+(or from the start, when the prompt's last thought marker is an open one) up to
+`</think>`, the markers and stop tokens excluded (`ReasoningSpanCounter`).
+Re-tokenizing is exact for canonical generations but counts short when the
+model sampled a non-canonical split: `\n`,`\n` for `\n\n`, or `D`+`raft` for
+`Draft`, 10 ids re-encoded as 8. `0` restores the re-tokenization. On the local API the request's own usage signal
 (`EngineV2RequestUsageSignal.localRequest`) carries the withheld reasoning to
 the responder. A response whose reasoning cannot be counted (no tokenizer for
 its model) omits the field rather than reporting 0.

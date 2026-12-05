@@ -67,6 +67,17 @@ The 128-part n-gram table (12,800,286,720 bytes) is resident by default; SSD row
 
 KV cache and runtime buffers come on top of both. Under the default resident PLE mode (`DARKBLOOM_QWEN4_PLE_RESIDENCY` unset / `memory`), the 39.36 GiB quote targets a 64 GB unified-memory floor (coordinated with catalog `min_ram_gb = 64`, `max_output_length = 32768`, and target minimum provider release `0.10.23` in `darkbloom-platform`). `provider-swift/Tests/ProviderCoreTests/Qwen4MoEFootprintTests.swift` checks both quotes on a sparse stand-in with the published shard layout.
 
+What admission charges a request is more than K/V. Besides its 20,480 bytes per token of K/V, the engine's admission charges:
+- the QSA indexer's target auxiliary buffers (`Qwen4ExpAuxiliaryAllocation`): float32 raw keys, positions and pooled keys, 8 allocations in 8,192-token blocks with 8,192 tokens of padding, which is 53,120 bytes per token plus about 0.87 GB of block slack per request;
+- the MTP state;
+- the fixed GDN generations.
+
+The heartbeat's token budget (`active_token_budget_max`, `kv_bytes_per_token`) prices the auxiliary buffers too (`TruthfulAuxBudget`, `DARKBLOOM_TRUTHFUL_AUX_BUDGET`, on by default). The coordinator's budget gate then sees what admission admits:
+- the reported budget never exceeds the admit/refuse boundary;
+- it falls short of it by less than one allocation block (`TruthfulCapacityTests`).
+
+Before, a 64 GB Mac reported about 0.52M tokens and refused anything over about 0.21M. A request that still exceeds what the slot holds with nothing else running is refused as `request_exceeds_node` (`ExceedsNodeReason`, `DARKBLOOM_EXCEEDS_NODE_REASON`): a bigger Mac may serve it. A busy refusal stays `request_exceeds_node_budget`.
+
 ## Benchmarks
 
 `darkbloom benchmark` drives the model through the native Qwen4 path (`provider-swift/Sources/ProviderBenchmark/ModelBenchmarkNativeQwen4.swift`, `usesNativeGeneration`, keyed on the SDK's `Qwen4ExpPLEResidency.qwen4ExpModelTypes`), including `--scheduler-prefill`, `--sweep` and `--runtime-generation --runtime-mtp --kv-backend paged`.

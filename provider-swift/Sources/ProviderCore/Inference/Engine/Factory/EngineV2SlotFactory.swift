@@ -663,6 +663,10 @@ enum EngineV2SlotFactory {
             auxiliaryBytesPerToken: assistantStateBytesPerToken,
             auxiliaryTokenGranularity: assistantStateTokenGranularity,
             auxiliaryTokenAllocationPadding: assistantStateTokenAllocationPadding,
+            // Sequence-growing target state the engine's admission charges
+            // beside KV (Qwen4's QSA indexer envelope): the heartbeat prices it.
+            targetAuxiliaryAllocationSpecs:
+                (servingModel as? any CBv2TargetAuxiliaryAllocationProviding)?.cbv2TargetAuxiliaryAllocationSpecs ?? [],
             // Shared KV ledger: v2 submissions RESERVE their worst-case
             // KV here before engine admission (process-wide gate) and the
             // reservation is what the model-LOAD gate subtracts.

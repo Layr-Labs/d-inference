@@ -23,6 +23,7 @@
 //     never degrades silently onto a slower path.
 
 import Foundation
+import MLX
 import MLXLMCommon
 
 // MARK: - Retired selection surface
@@ -173,6 +174,7 @@ public enum EngineV2Factory {
         auxiliaryBytesPerToken: Int = 0,
         auxiliaryTokenGranularity: Int = 1,
         auxiliaryTokenAllocationPadding: Int = 0,
+        targetAuxiliaryAllocationSpecs: [CBv2AuxiliaryAllocationSpec] = [],
         kvBudget: GlobalKVCacheBudget? = nil,
         ssdPrefixCache: SSDPrefixCache? = nil,
         ssdHybridCheckpointStore: SSDHybridCheckpointStore? = nil,
@@ -234,6 +236,12 @@ public enum EngineV2Factory {
                 auxiliaryBytesPerToken: charges.auxiliaryBytesPerToken,
                 auxiliaryTokenGranularity: charges.auxiliaryTokenGranularity,
                 auxiliaryTokenAllocationPadding: charges.auxiliaryTokenAllocationPadding,
+                // The model's target auxiliary buffers as the engine charges
+                // them (`TruthfulAuxBudget`); unknown bounds keep today's price.
+                targetAuxiliaryCharge: TargetAuxiliaryCharge(
+                    specs: targetAuxiliaryAllocationSpecs,
+                    maximumExtraBytes: targetAuxiliaryAllocationSpecs.isEmpty
+                        ? 0 : Memory.allocationFootprintPolicy()?.maximumExtraBytes) ?? .zero,
                 kvBudget: kvBudget,
                 // SSD offload tier handle (v0.7.5): the bridge drives the
                 // pre-submit staging hook + release backstops + shutdown

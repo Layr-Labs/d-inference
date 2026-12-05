@@ -212,6 +212,10 @@ public actor EngineV2Bridge {
     let auxiliaryBytesPerToken: Int
     let auxiliaryTokenGranularity: Int
     let auxiliaryTokenAllocationPadding: Int
+    /// The model's target auxiliary buffers as the engine's admission charges
+    /// them (Qwen4's QSA indexer envelope); `.zero` for a model without any.
+    /// The heartbeat prices them with `TruthfulAuxBudget` on.
+    nonisolated let targetAuxiliaryCharge: TargetAuxiliaryCharge
     /// Process-wide KV reservation ledger shared by every EngineV2 slot.
     /// When set (production), each v2 submission must RESERVE its worst-case
     /// KV footprint here BEFORE it is handed to the engine — the reservation
@@ -504,6 +508,7 @@ public actor EngineV2Bridge {
         auxiliaryBytesPerToken: Int = 0,
         auxiliaryTokenGranularity: Int = 1,
         auxiliaryTokenAllocationPadding: Int = 0,
+        targetAuxiliaryCharge: TargetAuxiliaryCharge = .zero,
         kvBudget: GlobalKVCacheBudget? = nil,
         ssdPrefixCache: SSDPrefixCache? = nil,
         ssdHybridCheckpointStore: SSDHybridCheckpointStore? = nil,
@@ -608,6 +613,7 @@ public actor EngineV2Bridge {
         self.auxiliaryTokenGranularity = max(1, auxiliaryTokenGranularity)
         self.auxiliaryTokenAllocationPadding = max(
             0, auxiliaryTokenAllocationPadding)
+        self.targetAuxiliaryCharge = targetAuxiliaryCharge
         self.kvBudget = kvBudget
         self.ssdPrefixCache = ssdPrefixCache
         let completeStore: SSDHybridCheckpointStore?

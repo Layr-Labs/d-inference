@@ -672,6 +672,14 @@ public enum LaunchAgent: Sendable {
         // Qwen4's tool declarations from a coordinator-sorted body render in
         // their restored member order; `0` renders them sorted (`ToolOrderRestore`).
         ToolOrderRestore.environmentKey,
+        // The heartbeat's token budget prices the target auxiliary buffers the
+        // engine's admission charges; `0` prices the bridge's own rate
+        // (`TruthfulAuxBudget`).
+        TruthfulAuxBudget.environmentKey,
+        // A could-never-fit capacity refusal reaches the coordinator as
+        // `request_exceeds_node`; `0` keeps `request_exceeds_node_budget`
+        // (`ExceedsNodeReason`).
+        ExceedsNodeReason.environmentKey,
         EngineV2Factory.maxPartialPrefillsKey,
         EngineV2Factory.prefillChunkKey,
         EngineV2Factory.stepTokenBudgetKey,

@@ -57,6 +57,14 @@ extension EngineV2Bridge {
         emitStepWedgeTransitionIfNeeded(now: now)
         emitAnsweredUnretiredTransitionIfNeeded(now: now)
 
+        // The target auxiliary buffers the engine's admission charges beside
+        // the bridge's own price (`TruthfulAuxBudget`; `.zero` off or for a
+        // model without any): every token figure below is priced at both.
+        let auxiliary = heartbeatAuxiliaryCharge
+        let (pricedBytesPerToken, priceOverflow) = kvBytesPerToken.addingReportingOverflow(
+            kvBytesPerToken > 0 ? auxiliary.bytesPerToken : 0)
+        let tokenPrice = priceOverflow ? 0 : pricedBytesPerToken
+
         // Worst-case potential is bridge bookkeeping (the snapshot has no
         // per-request max-token view); active tokens are engine truth.
         var maxTokensPotential: Int64 = 0
@@ -73,7 +81,9 @@ extension EngineV2Bridge {
             let (nextPotential, potentialOverflow) = maxTokensPotential.addingReportingOverflow(
                 Int64(tokens))
             maxTokensPotential = potentialOverflow ? Int64.max : nextPotential
-            if let bytes = requestReservationBytes(tokenCount: tokens) {
+            if let reserved = requestReservationBytes(tokenCount: tokens),
+               let held = auxiliary.bytes(forTokens: tokens),
+               case let (bytes, false) = reserved.addingReportingOverflow(held) {
                 let (next, overflow) = committedBytes.addingReportingOverflow(bytes)
                 committedBytes = next
                 committedBytesOverflow = committedBytesOverflow || overflow
@@ -122,12 +132,12 @@ extension EngineV2Bridge {
             glm5NextHeldBytes: glm5NextNativeOwner == nil ? nil : glm5NextCommittedBytes())
         committedBytesOverflow = committedBytesOverflow || committedBytes == Int.max
         let budgetUsed: Int64
-        if kvBytesPerToken > 0 {
+        if tokenPrice > 0 {
             let (roundedBytes, roundingOverflow) = committedBytes.addingReportingOverflow(
-                kvBytesPerToken - 1)
+                tokenPrice - 1)
             budgetUsed = committedBytesOverflow || roundingOverflow
                 ? Int64.max
-                : Int64(roundedBytes / kvBytesPerToken)
+                : Int64(roundedBytes / tokenPrice)
         } else {
             budgetUsed = maxTokensPotential
         }
@@ -153,22 +163,16 @@ extension EngineV2Bridge {
         let servingConcurrency = grantBelowMinimumKV() ? 0 : memoryLimitedConcurrency(
             configured: effectiveServingConcurrency, capacityBytes: reportedKVBytesCapacity)
         let prospectiveRequests = max(0, servingConcurrency - active.count)
-        let prospectiveOverheadBytes: Int?
-        if let perRequestOverhead = maximumRequestOverheadBytes() {
-            let (bytes, overflow) = perRequestOverhead.multipliedReportingOverflow(
-                by: prospectiveRequests)
-            prospectiveOverheadBytes = overflow ? nil : bytes
-        } else {
-            prospectiveOverheadBytes = nil
+        // Each prospective request's fixed state and allocation slack, the
+        // target auxiliary buffers' included.
+        let requestOverheadBytes = maximumRequestOverheadBytes().flatMap { overhead -> Int? in
+            let (total, overflow) = overhead.addingReportingOverflow(auxiliary.slackBytes)
+            return overflow ? nil : total
         }
-        let budgetMax: Int64
-        if servingConcurrency > 0, kvBytesPerToken > 0, let prospectiveOverheadBytes {
-            budgetMax = Int64(
-                max(0, reportedKVBytesCapacity - prospectiveOverheadBytes)
-                    / kvBytesPerToken)
-        } else {
-            budgetMax = 0
-        }
+        let budgetMax = Self.heartbeatTokenBudgetMax(
+            capacityBytes: reportedKVBytesCapacity, prospectiveRequests: prospectiveRequests,
+            requestOverheadBytes: requestOverheadBytes, bytesPerToken: tokenPrice,
+            servingConcurrency: servingConcurrency)
 
         // Profiler slot telemetry (slice 2). ALWAYS attached: the object's
         // presence is the coordinator's "new provider" sentinel. Everything
@@ -246,7 +250,7 @@ extension EngineV2Bridge {
             activeTokenBudgetUsed: budgetUsed,
             activeTokenBudgetMax: budgetMax,
             queuedTokenBudget: 0,
-            kvBytesPerToken: Int64(kvBytesPerToken),
+            kvBytesPerToken: Int64(tokenPrice),
             // Slot-level bookkeeping (recorded by ensureModelLoaded on
             // load completion) — previously the legacy scheduler's field.
             modelLoadTimeMs: modelLoadTimeMs,

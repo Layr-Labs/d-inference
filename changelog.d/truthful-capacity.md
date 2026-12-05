@@ -1,0 +1,5 @@
+### Capacity
+
+- A Mac's reported token budget for Qwen4-35B-A3B now matches what it can admit. It counts the memory the sparse-attention index reserves beside the KV cache. Before, a 64 GB Mac reported about 520K tokens of room but refused anything over about 210K, so the coordinator kept routing it long requests it had to refuse. The reported budget never exceeds what is admitted, and models without such buffers report exactly what they did. `DARKBLOOM_TRUTHFUL_AUX_BUDGET=0` restores the old figure.
+- A request larger than a Mac can hold even with nothing else running is now refused as `request_exceeds_node`, so the coordinator can tell it apart from a Mac that is merely busy. It still fails over to another Mac. `DARKBLOOM_EXCEEDS_NODE_REASON=0` restores `request_exceeds_node_budget`.
+- The LaunchAgent forwards both switches.

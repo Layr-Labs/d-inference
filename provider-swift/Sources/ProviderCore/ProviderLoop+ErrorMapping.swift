@@ -104,6 +104,11 @@ extension ProviderLoop {
         if message.contains("context length") || message.contains("context window") {
             return .requestExceedsContext
         }
+        // Larger than this Mac's slot holds with nothing else running: this
+        // node can never serve it (`ExceedsNodeReason`).
+        if ExceedsNodeReason.enabled, OwnerMemoryRefusal(refusal: engineMessage) == .exceedsIdle {
+            return .requestExceedsNode
+        }
         if message.contains("active token budget")
             || message.contains("shared kv budget")
             || (message.contains("request requires") && message.contains("available"))

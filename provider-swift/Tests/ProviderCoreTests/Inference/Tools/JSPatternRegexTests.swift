@@ -157,13 +157,28 @@ struct JSPatternRegexTests {
         #expect(off, "switched off, an undecided pattern does not refuse")
     }
 
-    @Test func theSwitchIsOnUnlessSetOffAndIsForwarded() {
+    /// Opt-in, as `DARKBLOOM_TOOL_ARGUMENT_FORMATS` is, until QUAL measures it.
+    @Test func theSwitchIsOffUnlessSetOnAndIsForwarded() {
         let key = JSPatternRegex.environmentKey
         #expect(key == "DARKBLOOM_TOOL_PATTERN_REGEX")
-        #expect(JSPatternRegex.isEnabled([:]))
-        for off in ["0", "false", " OFF ", "no"] {
-            #expect(!JSPatternRegex.isEnabled([key: off]), "\(off)")
+        #expect(!JSPatternRegex.isEnabled([:]))
+        for on in ["1", "true", " ON ", "yes"] {
+            #expect(JSPatternRegex.isEnabled([key: on]), "\(on)")
+        }
+        for off in ["0", "false", "off", "no", "", "2"] {
+            #expect(!JSPatternRegex.isEnabled([key: off]), "\(off.debugDescription)")
         }
         #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key))
+    }
+
+    /// Unset, the check decides only literal patterns, as before L1.
+    @Test func byDefaultANonLiteralPatternIsUndecided() {
+        let schema: MLXLMCommon.JSONValue = .object(["type": .string("string"), "pattern": .string(#"^\d{3}$"#)])
+        let unset = JSPatternRegex.isEnabled([:])
+        #expect(!unset)
+        let off = JSPatternRegex.$override.withValue(unset) {
+            ToolConstraintValidation.satisfies(.string("12a"), jsonSchema: schema)
+        }
+        #expect(off)
     }
 }

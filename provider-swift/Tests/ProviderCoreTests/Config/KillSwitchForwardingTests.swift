@@ -16,7 +16,7 @@ struct KillSwitchForwardingTests {
         // Provider.
         "DARKBLOOM_LOGPROB_RAW_BYTES", "DARKBLOOM_LOGPROB_BYTE_FALLBACK", "DARKBLOOM_TOOL_SCHEMA_TRISTATE", "DARKBLOOM_FLINT_SURROGATE_PAIRS",
         "DARKBLOOM_CONTENDED_PREFILL_ADMISSION", "DARKBLOOM_PROVIDER_SCALAR_MARKERS",
-        "DARKBLOOM_SEED_ANY_INTEGER", "DARKBLOOM_MAX_COMPLETION_TOKENS", "DARKBLOOM_TOOL_PATTERN_REGEX",
+        "DARKBLOOM_SEED_ANY_INTEGER", "DARKBLOOM_MAX_COMPLETION_TOKENS",
         // SDK.
         "DARKBLOOM_STREAM_FAILURE_CLASS", "DARKBLOOM_COLLECTED_LOGPROBS_AS_STREAMED",
         "DARKBLOOM_RESPONSES_INCOMPLETE_ITEM", "DARKBLOOM_TOOL_ARGUMENT_ORDER", "DARKBLOOM_TOOL_PARSER_FIXES",
@@ -42,6 +42,17 @@ struct KillSwitchForwardingTests {
 
     static func forwarded(_ key: String, _ value: String) -> String? {
         LaunchAgent.passthroughEnvironment(from: [key: value], injected: [], qwen4ResidencyProjected: false)[key]
+    }
+
+    /// Off by default; `1` turns the new path on.
+    static let optIns = ["DARKBLOOM_TOOL_ARGUMENT_FORMATS", "DARKBLOOM_TOOL_PATTERN_REGEX"]
+
+    @Test func eachOptInIsForwardedOn() {
+        for key in Self.optIns {
+            #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key), "\(key)")
+            let forwarded = Self.forwarded(key, "1")
+            #expect(forwarded == "1", "\(key)")
+        }
     }
 
     @Test func eachAllowlistedSwitchIsForwardedOff() {

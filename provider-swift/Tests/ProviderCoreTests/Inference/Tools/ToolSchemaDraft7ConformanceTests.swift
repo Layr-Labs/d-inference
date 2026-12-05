@@ -225,10 +225,15 @@ struct ToolSchemaDraft7ConformanceTests {
 
     // MARK: - Looser: passes what OpenRouter counts as a mismatch
 
-    /// D7-L1, fixed: a non-literal pattern is decided as `new RegExp(pattern, "u").test(value)`
-    /// (`JSPatternRegex`). Switched off, only literal patterns are decided, so each of these passes.
+    /// D7-L1: with `DARKBLOOM_TOOL_PATTERN_REGEX` on, a non-literal pattern is decided as
+    /// `new RegExp(pattern, "u").test(value)` (`JSPatternRegex`). Off (the default, as for formats),
+    /// only literal patterns are decided, so each of these passes.
     @Test(arguments: looserPatterns)
-    func aNonLiteralPatternIsDecidedAsOpenRouterDecidesIt(_ testCase: Case) throws {
+    func aNonLiteralPatternIsDecidedAsOpenRouterWithTheSwitchOn(_ testCase: Case) throws {
+        withKnownIssue("D7-L1: pattern regex off by default") {
+            let verdict = try Self.broad(testCase)
+            #expect(verdict == testCase.openRouter)
+        }
         let on = try JSPatternRegex.$override.withValue(true) { try Self.broad(testCase) }
         #expect(on == testCase.openRouter)
         let off = try JSPatternRegex.$override.withValue(false) { try Self.broad(testCase) }

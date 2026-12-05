@@ -31,15 +31,19 @@ import Foundation
 /// finds a match at some start is whether the input has a substring in the
 /// pattern's regular language (its empty-iteration check prunes only
 /// iterations a match never needs), so the NFA's verdict is JavaScript's.
-/// Off (`0`, `false`, `no`, `off`): only literal patterns are decided, as
-/// before. On by default; read once per process; the LaunchAgent forwards it.
+///
+/// Opt-in, as `DARKBLOOM_TOOL_ARGUMENT_FORMATS` is: deciding a pattern turns
+/// a call that misses it from served into refused, so it stays off until
+/// QUAL measures it. On: `1`, `true`, `yes`, `on`. Unset or anything else:
+/// only literal patterns are decided, as before. Read once per process; the
+/// LaunchAgent forwards it.
 enum JSPatternRegex {
     static let environmentKey = "DARKBLOOM_TOOL_PATTERN_REGEX"
     static let enabledInProcess = isEnabled(ProcessInfo.processInfo.environment)
 
     static func isEnabled(_ environment: [String: String]) -> Bool {
         let raw = environment[environmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return !["0", "false", "no", "off"].contains(raw ?? "")
+        return ["1", "true", "yes", "on"].contains(raw ?? "")
     }
 
     /// Tests only (nil: the process's setting).

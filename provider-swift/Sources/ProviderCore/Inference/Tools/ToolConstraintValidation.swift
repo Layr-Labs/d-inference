@@ -863,9 +863,10 @@ enum ToolConstraintValidation {
     /// backtracking regex engine can spend unbounded CPU on user-controlled
     /// schemas. Literal contains/prefix/suffix/exact patterns are decided
     /// directly; any other pattern goes to `JSPatternRegex` (a backtracking-free
-    /// JavaScript `u`-mode subset, as OpenRouter's validator reads `pattern`;
-    /// `DARKBLOOM_TOOL_PATTERN_REGEX`). A pattern outside that subset, and any
-    /// oversized input, is undecided rather than failed.
+    /// JavaScript `u`-mode subset, as OpenRouter's validator reads `pattern`)
+    /// when `DARKBLOOM_TOOL_PATTERN_REGEX` is on (opt-in). A pattern outside that
+    /// subset, any non-literal pattern with the switch off, and any oversized
+    /// input is undecided rather than failed.
     ///
     /// Comparison is by Unicode scalar sequence: Swift `String` equality and
     /// prefix/suffix/contains use canonical equivalence, but JSON Schema regex

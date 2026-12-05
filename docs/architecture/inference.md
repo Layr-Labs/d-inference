@@ -5214,8 +5214,23 @@ answers outside the compiled subset) first inlines the schema's local `$ref`s
 (`QwenStrictToolSchema.inlineReferences`). A schema the inliner refuses (a
 cycle, a non-local pointer, a constrained reference) is checked as written.
 Each assertion is then pass, fail or undecided, and only a decisive fail
-refuses. Undecided covers:
-- a non-literal `pattern`;
+refuses. A `pattern` (and a `patternProperties` or `propertyNames` pattern) is
+decided as OpenRouter's validator decides it, `new RegExp(pattern,
+"u").test(value)` (`JSPatternRegex`, `DARKBLOOM_TOOL_PATTERN_REGEX`, on by
+default; TESTAUDIT D7-L1). A literal pattern is compared directly. Any other
+goes to a backtracking-free subset of JavaScript's `u` mode, compiled to a
+Thompson NFA and run over code points: escapes, `.`, classes, `\d \w \s` and
+their negations (ASCII digits and word characters, JavaScript's white space),
+`\b \B`, `^ $`, alternation, groups and counted repeats. Lookaround,
+backreferences, named groups, `\p{...}`, every pattern `u` mode refuses as a
+syntax error, and a pattern or check past its bounds (1,024 code points, 2,048
+instructions, 4 million steps) stay undecided. Like V8 and JavaScriptCore, it
+also tries a start between the two halves of an astral code point, where only
+zero-width steps can match. It agreed with JavaScriptCore on every one of 2.7
+million generated pattern and value pairs, and with V8 (node 24, cfworker's
+engine) on the 1.5 million of them checked there. `DARKBLOOM_TOOL_PATTERN_REGEX=0` (forwarded by the LaunchAgent)
+decides only literal patterns, as before. Undecided covers:
+- a `pattern` outside that subset (or any non-literal one, with the switch off);
 - a `format` it does not assert (`DARKBLOOM_TOOL_ARGUMENT_FORMATS` off, the
   default; on, every format of OpenRouter's validator except `regex` is checked
   exactly as its `format.ts`, in `CfworkerFormat`);

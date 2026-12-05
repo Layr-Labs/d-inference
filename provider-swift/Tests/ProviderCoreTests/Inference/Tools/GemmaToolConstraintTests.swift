@@ -992,10 +992,11 @@ struct GemmaToolConstraintTests {
             ], prepared: broadPrepared)
         }
 
-        // An unevaluatable regex must not reject. `auto` no longer pre-screens
-        // schemas, so `patternProperties` the validator cannot decide goes
-        // unenforced — and the `additionalProperties: false` fallback goes with
-        // it, because the property might have matched the undecided pattern.
+        // `patternProperties` the validator decides in linear time (`JSPatternRegex`):
+        // a name it matches is held to its schema, any other to the
+        // `additionalProperties: false` fallback. Switched off, an undecided pattern
+        // goes unenforced, and the fallback with it, because the property might
+        // have matched it.
         let unsafePatternSchema: MLXLMCommon.JSONValue = .object([
             "type": .string("object"),
             "patternProperties": .object([
@@ -1009,15 +1010,26 @@ struct GemmaToolConstraintTests {
                 tools: [tool(parameters: unsafePatternSchema)],
                 parallel: false))
         #expect(unsafePrepared.compiledTools == nil)
-        for name in ["aaa", "zzz"] {
-            try ToolConstraintValidation.validate([
-                .init(function: .init(
-                    name: "weather", arguments: [name: .string("ok")])),
-            ], prepared: unsafePrepared)
+        try ToolConstraintValidation.validate([
+            .init(function: .init(name: "weather", arguments: ["aaa": .string("ok")])),
+        ], prepared: unsafePrepared)
+        let additionalRefused = JSPatternRegex.$override.withValue(true) {
+            (try? ToolConstraintValidation.validate([
+                .init(function: .init(name: "weather", arguments: ["zzz": .string("ok")])),
+            ], prepared: unsafePrepared)) == nil
+        }
+        #expect(additionalRefused, "a name the pattern does not match is additional")
+        try JSPatternRegex.$override.withValue(false) {
+            for name in ["aaa", "zzz"] {
+                try ToolConstraintValidation.validate([
+                    .init(function: .init(
+                        name: "weather", arguments: [name: .string("ok")])),
+                ], prepared: unsafePrepared)
+            }
         }
     }
 
-    @Test("auto does not assert a regex the validator cannot evaluate")
+    @Test("auto asserts a regex the validator decides, and not one it cannot")
     func unevaluatableAutoRegexIsNotAsserted() throws {
         let parameters: MLXLMCommon.JSONValue = .object([
             "type": .string("object"),
@@ -1034,13 +1046,25 @@ struct GemmaToolConstraintTests {
                 choice: .mode(.auto),
                 tools: [tool(parameters: parameters)]))
         #expect(prepared.compiledTools == nil)
-        // The literal-pattern subset cannot decide a character class, and an
-        // undecided assertion is NOT asserted — never a failure.
-        for value in ["abc", "ABC-123"] {
-            try ToolConstraintValidation.validate([
-                .init(function: .init(
-                    name: "weather", arguments: ["code": .string(value)])),
-            ], prepared: prepared)
+        // A character class is decided (`JSPatternRegex`): a value outside it fails.
+        try ToolConstraintValidation.validate([
+            .init(function: .init(name: "weather", arguments: ["code": .string("abc")])),
+        ], prepared: prepared)
+        let classRefused = JSPatternRegex.$override.withValue(true) {
+            (try? ToolConstraintValidation.validate([
+                .init(function: .init(name: "weather", arguments: ["code": .string("ABC-123")])),
+            ], prepared: prepared)) == nil
+        }
+        #expect(classRefused)
+        // Switched off, the literal-pattern subset cannot decide a character class,
+        // and an undecided assertion is NOT asserted — never a failure.
+        try JSPatternRegex.$override.withValue(false) {
+            for value in ["abc", "ABC-123"] {
+                try ToolConstraintValidation.validate([
+                    .init(function: .init(
+                        name: "weather", arguments: ["code": .string(value)])),
+                ], prepared: prepared)
+            }
         }
         // Decidable assertions on the same node still bite.
         for invalid: MLXLMCommon.JSONValue in [.string("a"), .int(7)] {

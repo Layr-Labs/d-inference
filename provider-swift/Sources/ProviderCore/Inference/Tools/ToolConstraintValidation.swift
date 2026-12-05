@@ -861,9 +861,11 @@ enum ToolConstraintValidation {
     ///
     /// Linear-time subset for post-generation `auto` validation. Foundation's
     /// backtracking regex engine can spend unbounded CPU on user-controlled
-    /// schemas. Literal contains/prefix/suffix/exact patterns cover the common
-    /// JSON-Schema cases; anything else — and any oversized input — is
-    /// undecided rather than failed.
+    /// schemas. Literal contains/prefix/suffix/exact patterns are decided
+    /// directly; any other pattern goes to `JSPatternRegex` (a backtracking-free
+    /// JavaScript `u`-mode subset, as OpenRouter's validator reads `pattern`;
+    /// `DARKBLOOM_TOOL_PATTERN_REGEX`). A pattern outside that subset, and any
+    /// oversized input, is undecided rather than failed.
     ///
     /// Comparison is by Unicode scalar sequence: Swift `String` equality and
     /// prefix/suffix/contains use canonical equivalence, but JSON Schema regex
@@ -873,9 +875,10 @@ enum ToolConstraintValidation {
         _ value: String,
         pattern: String
     ) -> Bool? {
-        guard value.utf8.count <= maxSafePatternInputBytes,
-            let components = safePatternComponents(pattern)
-        else { return nil }
+        guard value.utf8.count <= maxSafePatternInputBytes else { return nil }
+        guard let components = safePatternComponents(pattern) else {
+            return JSPatternRegex.enabled ? JSPatternRegex.test(pattern, value) : nil
+        }
         let candidate = unicodeScalarIdentity(value)
         let literal = unicodeScalarIdentity(components.literal)
         switch (components.anchoredStart, components.anchoredEnd) {

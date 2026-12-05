@@ -86,11 +86,14 @@ struct ToolSchemaDraft7ConformanceTests {
     /// cannot decide (a non-literal `pattern`, a `$ref` it could not inline, a
     /// `format` it does not assert) is undecided, not satisfied, so `not`,
     /// `oneOf` and `if` no longer refuse a valid value; local `$ref`s are
-    /// inlined first. Switched off, the earlier verdict (a refusal) returns.
+    /// inlined first. Switched off, the earlier verdict (a refusal) returns; for a
+    /// pattern, only with `DARKBLOOM_TOOL_PATTERN_REGEX` off too, since D7-L1 decides it.
     @Test(arguments: stricterUnderCombinators)
     func anUndecidedAssertionUnderNotOneOfOrIfKeepsAValidValue(_ testCase: Case) throws {
         #expect(try Self.broad(testCase) == testCase.openRouter)
-        let off = try ToolConstraintValidation.$schemaTriState.withValue(false) { try Self.broad(testCase) }
+        let off = try ToolConstraintValidation.$schemaTriState.withValue(false) {
+            try JSPatternRegex.$override.withValue(false) { try Self.broad(testCase) }
+        }
         #expect(!off, "switched off, the earlier refusal")
     }
 
@@ -119,7 +122,16 @@ struct ToolSchemaDraft7ConformanceTests {
     @Test func theVerdictsAreTriState() throws {
         let blank = try #require(Self.json(#"{"type":"string","not":{"pattern":"^\\s*$"}}"#))
         let literal = try #require(Self.json(#"{"type":"string","not":{"pattern":"^abc$"}}"#))
-        #expect(ToolConstraintValidation.jsonSchemaVerdict(.string("hello"), jsonSchema: blank) == .undecided)
+        let lookahead = try #require(Self.json(#"{"type":"string","not":{"pattern":"^(?=\\s)"}}"#))
+        #expect(ToolConstraintValidation.jsonSchemaVerdict(.string("hello"), jsonSchema: lookahead) == .undecided)
+        let undecidedOff = JSPatternRegex.$override.withValue(false) {
+            ToolConstraintValidation.jsonSchemaVerdict(.string("hello"), jsonSchema: blank)
+        }
+        #expect(undecidedOff == .undecided)
+        let decided = JSPatternRegex.$override.withValue(true) {
+            ToolConstraintValidation.jsonSchemaVerdict(.string("hello"), jsonSchema: blank)
+        }
+        #expect(decided == .pass, "D7-L1 decides the class")
         #expect(ToolConstraintValidation.jsonSchemaVerdict(.string("abc"), jsonSchema: literal) == .fail)
         #expect(ToolConstraintValidation.jsonSchemaVerdict(.string("abd"), jsonSchema: literal) == .pass)
         #expect(ToolConstraintValidation.jsonSchemaVerdict(.int(1), jsonSchema: blank) == .fail, "type still decides")
@@ -163,10 +175,20 @@ struct ToolSchemaDraft7ConformanceTests {
         prepared.declaredTools = inbound.extensions.templateControls.declaredTools
         let valid = ToolCall(function: .init(name: "rename", arguments: ["name": .string("Ada")]))
         try ToolConstraintValidation.validate([valid], prepared: prepared, responseStarted: false)
+        // Both switches off (the pattern undecided, read as satisfied, so `not` refuses): the earlier refusal.
         let offRefuses = ToolConstraintValidation.$schemaTriState.withValue(false) {
-            (try? ToolConstraintValidation.validate([valid], prepared: prepared, responseStarted: false)) == nil
+            JSPatternRegex.$override.withValue(false) {
+                (try? ToolConstraintValidation.validate([valid], prepared: prepared, responseStarted: false)) == nil
+            }
         }
         #expect(offRefuses, "switched off, the earlier refusal")
+        // The two-valued check with the pattern decided returns the valid call too.
+        let decided = ToolConstraintValidation.$schemaTriState.withValue(false) {
+            JSPatternRegex.$override.withValue(true) {
+                (try? ToolConstraintValidation.validate([valid], prepared: prepared, responseStarted: false)) != nil
+            }
+        }
+        #expect(decided)
         let missing = ToolCall(function: .init(name: "rename", arguments: [:]))
         #expect(throws: (any Error).self, "a decisive failure still refuses") {
             try ToolConstraintValidation.validate([missing], prepared: prepared, responseStarted: false)
@@ -203,13 +225,14 @@ struct ToolSchemaDraft7ConformanceTests {
 
     // MARK: - Looser: passes what OpenRouter counts as a mismatch
 
-    /// Only literal patterns are decided (`patternAssertionSatisfied`).
+    /// D7-L1, fixed: a non-literal pattern is decided as `new RegExp(pattern, "u").test(value)`
+    /// (`JSPatternRegex`). Switched off, only literal patterns are decided, so each of these passes.
     @Test(arguments: looserPatterns)
-    func aNonLiteralPatternIsNotAsserted(_ testCase: Case) {
-        withKnownIssue("D7-L1: non-literal patterns are not asserted") {
-            let verdict = try Self.broad(testCase)
-            #expect(verdict == testCase.openRouter)
-        }
+    func aNonLiteralPatternIsDecidedAsOpenRouterDecidesIt(_ testCase: Case) throws {
+        let on = try JSPatternRegex.$override.withValue(true) { try Self.broad(testCase) }
+        #expect(on == testCase.openRouter)
+        let off = try JSPatternRegex.$override.withValue(false) { try Self.broad(testCase) }
+        #expect(off, "switched off, an undecided pattern does not refuse")
     }
 
     /// Schema-form `dependencies`, `type` beside `anyOf`/`enum`, and `$ref`

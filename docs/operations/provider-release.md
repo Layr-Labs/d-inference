@@ -965,7 +965,7 @@ Developer ID identity, then signs and notarizes the app as the workflow does.
 The release ships the isolated media decoder (`docs/threat-model.yaml` T-072)
 as `Darkbloom.app/Contents/Helpers/darkbloom-media-decoder`. The provider
 spawns one per HEIC/HEIF or AVIF image and per H.264, HEVC or AV1 video, and
-the helper decodes it in a pure-computation sandbox with bundled software
+the helper decodes it in a deny-everything sandbox with bundled software
 decoders (`libs/darkbloom-media-decoder`). The release lane builds it with the
 other products and the fixed stack
 (`.github/actions/provider-release-build/action.yml`), and

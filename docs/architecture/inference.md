@@ -5940,9 +5940,11 @@ requests 1 %), so `auto` requests, which return calls as generated, are left as 
   and `provider-swift/Sources/ProviderCore/Inference/Vision/IsolatedMedia/`).
   - The provider spawns one helper per image or video, with an empty
     environment and only a socket on descriptor 3, and checks its signature
-    before it runs (`MediaDecoderLauncher`). The helper enters the
-    pure-computation sandbox and refuses to serve unless it has no file,
-    network, process or decoder-service access. It decodes with libheif and
+    before it runs (`MediaDecoderLauncher`). The helper enters a sandbox
+    profile of its own that denies everything (`(deny default)`; macOS 27.2
+    kills a process entering Apple's named pure-computation profile) and
+    refuses to serve unless it has no file, network, process or
+    decoder-service access. It decodes with libheif and
     libde265, libavif and dav1d, and openh264, built from source. The provider
     kills a helper past its memory budget or reply deadline.
   - `MediaIngest.decodeImageData` sends HEIC/HEIF and AVIF there

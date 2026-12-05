@@ -38,11 +38,11 @@ public enum MediaDecoderProcess {
         }
     }
 
-    /// Enters the pure-computation sandbox and returns the policy it then
-    /// reports; nil when the sandbox could not be entered. Irreversible: the
-    /// process stays confined.
+    /// Enters the helper's sandbox (`(deny default)`) and returns the policy it
+    /// then reports; nil when the sandbox could not be entered. Irreversible:
+    /// the process stays confined.
     public static func confine() -> SandboxStatus? {
-        dmd_enter_pure_computation_sandbox() == 0 ? sandboxStatus() : nil
+        dmd_enter_sandbox() == 0 ? sandboxStatus() : nil
     }
 
     /// This process's sandbox policy, from `sandbox_check` queries alone.

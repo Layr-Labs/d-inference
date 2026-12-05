@@ -1,7 +1,6 @@
 // Copyright © 2026 Eigen Labs.
 @preconcurrency import AVFoundation
 import CoreImage
-import DarkbloomMediaDecoderProtocol
 import DarkbloomMediaDecoderService
 import Foundation
 @testable import ProviderCore
@@ -14,47 +13,20 @@ import Foundation
 // pid>`), one per line after `services:`. It reads only its own pid domain.
 // Exit 2 when a file does not decode or launchd's answer is unreadable.
 //
-// `--sandbox-status <variant>` instead enters a sandbox and writes each step
-// to standard error as it happens (unbuffered, so a process killed partway
-// still shows how far it got), then `<name> <true|false>` for each denial
-// the helper checks. `helper` is the helper's own `MediaDecoderProcess.confine`;
-// `pure-computation`, `deny-default` and `allow-default` enter that named
-// profile or a one-rule profile through `sandbox_init` directly.
+// `--sandbox-status` instead enters the helper's sandbox
+// (`MediaDecoderProcess.confine`), writing each step to standard error as it
+// happens (unbuffered, so a process killed partway still shows how far it
+// got), then `<name> <true|false>` for each denial the helper checks.
 
 func fail(_ message: String) -> Never {
     FileHandle.standardError.write(Data((message + "\n").utf8))
     exit(2)
 }
 
-if CommandLine.arguments.count == 3, CommandLine.arguments[1] == "--sandbox-status" {
+if Array(CommandLine.arguments.dropFirst()) == ["--sandbox-status"] {
     func say(_ line: String) { FileHandle.standardError.write(Data((line + "\n").utf8)) }
-    typealias SandboxInit = @convention(c) (
-        UnsafePointer<CChar>, UInt64, UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>
-    ) -> Int32
-    func enter(_ profile: UnsafePointer<CChar>?, flags: UInt64) -> Bool {
-        let defaultHandle = UnsafeMutableRawPointer(bitPattern: -2)  // RTLD_DEFAULT
-        guard let profile, let symbol = dlsym(defaultHandle, "sandbox_init") else { return false }
-        var error: UnsafeMutablePointer<CChar>?
-        let result = unsafeBitCast(symbol, to: SandboxInit.self)(profile, flags, &error)
-        say("sandbox_init \(result)\(error.map { " " + String(cString: $0) } ?? "")")
-        return result == 0
-    }
-    let variant = CommandLine.arguments[2]
-    say("entering \(variant)")
-    let status: SandboxStatus?
-    switch variant {
-    case "helper":
-        status = MediaDecoderProcess.confine()
-    case "pure-computation":
-        let name = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "kSBXProfilePureComputation")
-        status = enter(name?.assumingMemoryBound(to: CChar.self), flags: 1) ? MediaDecoderProcess.sandboxStatus() : nil
-    case "deny-default":
-        status = enter("(version 1)(deny default)", flags: 0) ? MediaDecoderProcess.sandboxStatus() : nil
-    case "allow-default":
-        status = enter("(version 1)(allow default)", flags: 0) ? MediaDecoderProcess.sandboxStatus() : nil
-    default:
-        fail("unknown sandbox variant \(variant)")
-    }
+    say("entering")
+    let status = MediaDecoderProcess.confine()
     say("entered \(status != nil)")
     if let status {
         say("sandboxed \(status.sandboxed)")

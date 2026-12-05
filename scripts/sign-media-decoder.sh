@@ -10,7 +10,7 @@
 # A helper signed this way is therefore never run from a shell.
 #
 # The helper decodes HEIC, AVIF and H.264/HEVC/AV1 video for the provider with
-# bundled software decoders in a pure-computation sandbox
+# bundled software decoders in a deny-everything sandbox
 # (docs/threat-model.yaml T-072).
 #
 # This is the OWNER step: it needs the Developer ID certificate in a keychain.

@@ -70,50 +70,29 @@ struct IsolatedMediaDecodeTests {
 
     /// The helper's sandbox entry and self-check, run in the fixture process,
     /// which reports each step as it happens: on a Mac whose sandbox the
-    /// helper refuses, or that ends a process entering it, this shows how far
-    /// it got. The other variants, reported alongside, tell Apple's named
-    /// profile from sandbox entry itself.
+    /// helper refuses, or that ends a process entering it, the failure shows
+    /// how far it got. (macOS 27.2 kills a process entering Apple's named
+    /// pure-computation profile, which the helper therefore does not use.)
     @Test func thisMacsSandboxDeniesWhatTheHelperRequires() throws {
-        let helper = try Self.sandboxReport("helper")
-        let required = ["entered", "sandboxed", "fileReadDenied", "fileWriteDenied", "networkDenied",
-                        "processExecDenied", "decoderServiceDenied"]
-        let reported = Dictionary(helper.lines.compactMap { line -> (String, Bool)? in
+        let process = Process()
+        process.executableURL = Self.products.appendingPathComponent("isolated-media-service-fixture")
+        process.arguments = ["--sandbox-status"]
+        let steps = Pipe()
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = steps
+        try process.run()
+        let lines = String(decoding: steps.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            .split(separator: "\n").map(String.init)
+        process.waitUntilExit()
+        let ending = "\(process.terminationReason == .exit ? "exit" : "signal") \(process.terminationStatus)"
+        let reported = Dictionary(lines.compactMap { line -> (String, Bool)? in
             let pair = line.split(separator: " ")
             return pair.count == 2 ? (String(pair[0]), pair[1] == "true") : nil
         }, uniquingKeysWith: { $1 })
-        let confined = helper.exitedCleanly && required.allSatisfy { reported[$0] == true }
-        guard !confined else { return }
-        let others = try ["pure-computation", "deny-default", "allow-default"].map { try Self.sandboxReport($0) }
-        Issue.record("""
-            the helper's sandbox failed on this Mac:
-            \(([helper] + others).map(\.summary).joined(separator: "\n"))
-            """)
-    }
-
-    private struct SandboxReport {
-        let variant: String
-        let ending: String
-        let exitedCleanly: Bool
-        let lines: [String]
-        var summary: String { "\(variant): \(ending): \(lines.joined(separator: " | "))" }
-    }
-
-    private static func sandboxReport(_ variant: String) throws -> SandboxReport {
-        let process = Process()
-        process.executableURL = products.appendingPathComponent("isolated-media-service-fixture")
-        process.arguments = ["--sandbox-status", variant]
-        let errors = Pipe()
-        process.standardOutput = FileHandle.nullDevice
-        process.standardError = errors
-        try process.run()
-        let text = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        process.waitUntilExit()
-        let exited = process.terminationReason == .exit
-        return SandboxReport(
-            variant: variant,
-            ending: "\(exited ? "exit" : "signal") \(process.terminationStatus)",
-            exitedCleanly: exited && process.terminationStatus == 0,
-            lines: text.split(separator: "\n").map(String.init))
+        let required = ["entered", "sandboxed", "fileReadDenied", "fileWriteDenied", "networkDenied",
+                        "processExecDenied", "decoderServiceDenied"]
+        #expect(ending == "exit 0" && required.allSatisfy { reported[$0] == true },
+                "\(ending): \(lines.joined(separator: " | "))")
     }
 
     private static func describe(waitStatus: Int32?) -> String {

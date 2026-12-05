@@ -2,10 +2,10 @@
 #ifndef C_MEDIA_DECODER_SANDBOX_H
 #define C_MEDIA_DECODER_SANDBOX_H
 
-/// Enters the system's "pure-computation" sandbox profile (sandbox_init with
-/// kSBXProfilePureComputation): no file, network, process or service access.
-/// 0 on success; -1 when it failed, -2 when libsystem lacks the calls.
-int dmd_enter_pure_computation_sandbox(void);
+/// Enters the helper's sandbox, a profile that denies every operation the
+/// sandbox governs (`(deny default)`): no file, network, process or service
+/// access. 0 on success; -1 when it failed, -2 when libsystem lacks the calls.
+int dmd_enter_sandbox(void);
 
 /// sandbox_check for this process, a policy query that performs no access:
 /// whether the process is sandboxed (operation NULL), or whether `operation`

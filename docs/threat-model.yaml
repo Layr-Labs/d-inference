@@ -2694,11 +2694,15 @@ threats:
     mitigations:
       - description: >
           Confinement: after its startup hardening and library setup the helper
-          enters the pure-computation sandbox (`kSBXProfilePureComputation`). It
+          enters a sandbox profile of its own that denies every operation the
+          sandbox governs (`(deny default)`). Apple's named pure-computation
+          profile is not used: macOS 27.2 kills a process entering it. The helper
           then asks the sandbox about its own policy and refuses to serve (exit 70)
           unless file reads and writes, outbound network, fork and exec, and the
-          decoder service's lookup are all denied. `IsolatedMediaDecodeTests` pins
-          those answers for the built helper.
+          decoder service's lookup are all denied. Each path query names a path
+          that exists, because the sandbox answers "denied" for any path that does
+          not. `IsolatedMediaDecodeTests` pins those answers for the built helper,
+          and that an unsandboxed process sees every check allowed.
         status: implemented
       - description: >
           Spawn: the provider spawns one helper per image and per video, suspended,

@@ -15,7 +15,7 @@ provider's side is
 | `DarkbloomMediaCodecs` | C glue over the decoders: one still to straight RGBA, with its orientation applied (`images.c`); a video track's coded samples to BGRA frames in presentation order (`video.c`); YCbCr to BGRA for the declared matrix and range (`yuv_to_bgra.c`). Every size, count and allocation is bounded. |
 | `CDav1d`, `CAvif`, `CDe265`, `CHeif`, `COpenH264` | The vendored decoders, compiled from the `vendor/` submodules through generated wrappers (`scripts/generate-wrappers.py`) with fixed configuration headers. |
 | `DarkbloomMediaDecoderProtocol` | Length-prefixed messages between the provider and the helper, strictly decoded on both sides, over the socket the helper inherits on descriptor 3. |
-| `DarkbloomMediaDecoderService` | The helper's serve loop (`MediaDecoderService`, `VideoDecodeSession`) and process setup (`MediaDecoderProcess`): it enters the pure-computation sandbox, checks the sandbox's answers, then serves one image or one video and exits. |
+| `DarkbloomMediaDecoderService` | The helper's serve loop (`MediaDecoderService`, `VideoDecodeSession`) and process setup (`MediaDecoderProcess`): it enters its deny-everything sandbox (`(deny default)`), checks the sandbox's answers, then serves one image or one video and exits. |
 | `CMediaDecoderSandbox` | Enters the sandbox and asks the sandbox about the process's own policy. |
 
 The helper runs one request's media: the provider spawns one per image and per

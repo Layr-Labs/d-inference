@@ -370,7 +370,6 @@ let package = Package(
             name: "isolated-media-service-fixture",
             dependencies: [
                 "ProviderCore",
-                .product(name: "DarkbloomMediaDecoderProtocol", package: "darkbloom-media-decoder"),
                 .product(name: "DarkbloomMediaDecoderService", package: "darkbloom-media-decoder"),
             ],
             path: "Tests/IsolatedMediaServiceFixture"

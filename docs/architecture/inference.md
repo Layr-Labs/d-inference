@@ -1007,17 +1007,22 @@ normalized with the image resize; an odd last frame repeats. Every read, and
 the reader's one cancellation, runs in order on the reader's own serial queue
 while the pulling thread waits for the sample, so the reader is never
 cancelled during a read. Waiting on the decoder is bounded by
-`NemotronSuperVideoDecode.decodeAllowance` (5 s, then 2 ms a frame and 4 ns a
-coded pixel, at most `maximumDecodeAllowance`, 120 s). The per-frame and
-per-pixel terms are 10 times what an idle M3 Ultra measured, but the 120 s cap
-lowers the margin for the largest movies: 18,000 frames of 1,920 x 1,088 need
-about 18.6 s on an idle M3 Ultra, so the cap is about 6.4 times that. When the
+`NemotronSuperVideoDecode.decodeAllowance` (5 s, then 2 ms a frame and 70 ns
+a coded pixel, at most `maximumDecodeAllowance`, 120 s). The per-pixel term is
+10 times the slowest admitted codec in the sandboxed media helper (OpenH264 on
+one thread, about 7 ns a coded pixel or 14 ms a 1080p frame on a lightly
+loaded M5 Max; HEVC needs a little less). The 120 s cap removes that margin
+for long movies: that Mac decodes about 8,400 frames of 1080p H.264 (four and
+a half minutes at 30 fps) or 10,700 of 1080p HEVC in 120 s, fewer than
+`maximumDecodedPixels` admits, so a longer movie spends the allowance on every
+provider. When the
 allowance is spent the
 wait ends and the video is refused with `decodeAllowanceSpent`. The allowance
 is wall time, so a loaded machine spends it faster than the decoder's work
 alone. A spent allowance stops the reader; it is not a reader failure and is
-not decoded again. Because the movie's work is already bounded by the plan's
-decoded pixels, a spent allowance is this provider's fault: it refuses as a
+not decoded again. The movie's work is already bounded by the plan's decoded
+pixels, so a spent allowance is treated as this provider's fault (except for
+the long movies above, which no provider decodes in time): it refuses as a
 retryable 503 (failure code `capacity`, error reason
 `media_memory_unavailable`), so the coordinator can send the request to
 another provider without a capacity strike or a budget clamp.
@@ -5923,18 +5928,49 @@ requests 1 %), so `auto` requests, which return calls as generated, are left as 
   GIF, BMP, TIFF and JPEG 2000 inside the provider process
   (`InProcessImageTypes` in
   `libs/darkbloom-cluster/Sources/DarkbloomClusterProtocol/InProcessImageTypes.swift`;
-  pinned by `InProcessImageDecodeTests`). HEIC and AVIF frames, and every
-  H.264 or HEVC video frame, decode in VideoToolbox's decoder service
-  (`com.apple.coremedia.videodecoder`, `VTDecoderXPCService`). That holds for
-  `AVAssetReader` and for `VTDecompressionSession` with software or hardware
-  decoding requested, and macOS has no public in-process video decoder.
-  Reading the type, an image header or a video container stays in process. A
+  pinned by `InProcessImageDecodeTests`). Through ImageIO or AVFoundation,
+  HEIC and AVIF frames and every H.264 or HEVC video frame decode in
+  VideoToolbox's decoder service (`com.apple.coremedia.videodecoder`,
+  `VTDecoderXPCService`), with software or hardware decoding requested; a
   process reaches that service by name through the bootstrap port its launcher
-  chose, so release builds still decode these types there. That is an accepted
-  residual (`docs/threat-model.yaml`, T-063). It depends on the bootstrap-port
-  residual (T-064), for which no Developer ID control exists today. Every
-  generic decode site asks `InProcessImageTypes.refusal(for:)` before decoding
-  any raster:
+  chose (`docs/threat-model.yaml`, T-063 and T-064). The provider therefore
+  decodes HEIC/HEIF, AVIF, H.264, HEVC and AV1 in the **isolated media
+  decoder** (T-072): `darkbloom-media-decoder`, its own sandboxed helper
+  (`Darkbloom.app/Contents/Helpers`, source in `libs/darkbloom-media-decoder`
+  and `provider-swift/Sources/ProviderCore/Inference/Vision/IsolatedMedia/`).
+  - The provider spawns one helper per image or video, with an empty
+    environment and only a socket on descriptor 3, and checks its signature
+    before it runs (`MediaDecoderLauncher`). The helper enters a sandbox
+    profile of its own that denies everything (`(deny default)`; macOS 27.2
+    kills a process entering Apple's named pure-computation profile) and
+    refuses to serve unless it has no file, network, process or
+    decoder-service access. It decodes with libheif and
+    libde265, libavif and dav1d, and openh264, built from source. The provider
+    kills a helper past its memory budget or reply deadline.
+  - `MediaIngest.decodeImageData` sends HEIC/HEIF and AVIF there
+    (`IsolatedStillDecode`) and receives straight RGBA.
+  - `MediaIngest.decodeVideo` and Nemotron Super's reader read an H.264, HEVC
+    or AV1 movie through `IsolatedVideoProxy`: a QuickTime movie built in
+    memory with the source's timing, edit list, transform, color tags and
+    sound tracks, whose video track is uncompressed BGRA frames the helper
+    decodes as AVFoundation reads them (two frames are cached). AVFoundation
+    reads uncompressed frames and copied sound without the decoder service,
+    so every SDK video reader (`MediaProcessing`, Qwen4Exp, GLM5Next,
+    EmbeddingGemma2, DiffusionGemma, MiMo V2.6) is served unchanged. Readers
+    that count frames by passthrough (Qwen4Exp, MiMo) decode the movie twice.
+  - AVFoundation fills an uncompressed frame it could not read with blank or
+    partial bytes and reports success. Once a proxy read has failed, the SDK's
+    `MemoryBackedVideoAsset` and the provider's `InMemoryVideoAsset` fail every
+    later use of the movie as a reader failure: `invalid_media`, or a retryable
+    refusal for a transient code.
+  - Still in the decoder service, an accepted residual: MiMo V2.6 images (its
+    native plan keeps the encoded bytes for the SDK's ImageIO), the media a
+    cluster member decodes, and video in other codecs (ProRes, MPEG-4 Part 2,
+    Motion JPEG and others). A fragmented movie with sound is refused as
+    `unsupported_media`.
+  Reading the type, an image header or a video container stays in process.
+  Every generic decode site asks `InProcessImageTypes.refusal(for:)` before
+  decoding any raster:
   `MediaIngest.decodeImageData`, the Qwen pair leader's and MiMo's
   encoded-media admission, and, in the cluster runtime,
   `QwenMediaDecoding.image` and `GLM5NextTensorParallelMedia.image`. Today it
@@ -5944,7 +5980,8 @@ requests 1 %), so `auto` requests, which return calls as generated, are left as 
   `unsupportedMedia` (`unsupported_media`) with fixed text. Video would need its
   own refusal. Nemotron Super's decoder already accepts only JPEG, PNG, WebP,
   GIF and BMP, and the GLM pair's still-image path accepts only PNG. Observed on
-  macOS 27 (26A428): the fixture and a scratch program read
+  macOS 27 (26A428): the fixtures (`image-decode-service-fixture`,
+  `isolated-media-service-fixture`) and a scratch program read
   `launchctl print pid/<own pid>` after decoding; no other process was
   inspected.
 - **Inline video formats.** `MediaIngest.decodeVideo` decides by the bytes,

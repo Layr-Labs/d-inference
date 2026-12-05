@@ -27,6 +27,10 @@ MAX_ARCHIVE_MEMBERS = 16_384
 CLUSTER_HELPER_EXECUTABLES = ("darkbloom-cluster-worker", "darkbloom-cluster-plan")
 CLUSTER_HELPER_RESOURCES = ("mlx.metallib", "pagedattention.metal")
 FAN_HELPER = "darkbloom-fan-helper"
+# The sandboxed decoder the provider spawns from Contents/Helpers for HEIC,
+# AVIF and video (docs/threat-model.yaml T-072); scripts/sign-media-decoder.sh
+# signs it.
+MEDIA_DECODER = "darkbloom-media-decoder"
 # The mode of every executable the app ships. The final release check and the
 # installer refuse a fan helper with any other mode.
 EXECUTABLE_MODE = 0o755
@@ -128,6 +132,7 @@ def stage(arguments):
     for product, name in executables(names):
         copy_executable(arguments.bin / product, binaries / name)
     copy_executable(arguments.bin / FAN_HELPER, helpers / FAN_HELPER)
+    copy_executable(arguments.bin / MEDIA_DECODER, helpers / MEDIA_DECODER)
     shutil.copy2(arguments.metallib, binaries / "mlx.metallib")
     stage_cluster_helpers(arguments.cluster_helpers, helpers)
     (resources / "fan-helper-v1").write_text("1\n")
@@ -221,13 +226,13 @@ def copy_executable(source, destination):
 
 
 def check_executable_modes(app, packaged):
-    """Fails unless the CLI, the enclave and fan helpers, both cluster helpers
-    and any other Mach-O file in the app are regular files with mode 0755
-    exactly. Unpack refuses a staged app that does not carry these modes, and
+    """Fails unless the CLI, the enclave and fan helpers, both cluster helpers,
+    the media decoder and any other Mach-O file in the app are regular files
+    with mode 0755 exactly. Unpack refuses a staged app that does not carry these modes, and
     the signing job checks them again after its own copy of the app."""
     contents = app / "Contents"
     expected = [contents / "MacOS" / name for _, name in executables(packaged)]
-    expected += [contents / "Helpers" / name for name in (FAN_HELPER, *CLUSTER_HELPER_EXECUTABLES)]
+    expected += [contents / "Helpers" / name for name in (FAN_HELPER, MEDIA_DECODER, *CLUSTER_HELPER_EXECUTABLES)]
     for path in sorted(set(expected) | set(macho_files(app))):
         name = path.relative_to(app.parent)
         if path.is_symlink() or not path.is_file():
@@ -433,8 +438,9 @@ def entitlement_problem(path):
 
 def bundle_entitlements(arguments):
     """Fails unless every executable in the signed app (the CLI, the enclave and
-    fan helpers, the cluster worker and plan, and any other Mach-O file, file
-    with an execute bit or file in Contents/MacOS or Contents/Helpers) is a thin
+    fan helpers, the cluster worker and plan, the media decoder, and any other
+    Mach-O file, file with an execute bit or file in Contents/MacOS or
+    Contents/Helpers) is a thin
     arm64 Mach-O file signed by the Developer ID with the hardened runtime,
     leaves get-task-allow absent or false, and carries no hardened-runtime
     exception entitlement. The reviewed data files are the only exception, and

@@ -336,8 +336,11 @@ runs:
         swift build -c release --product "$PRODUCT_CLI_NAME" "${stack[@]}"
         swift build -c release --product "$PRODUCT_ENCLAVE_NAME" "${stack[@]}"
         swift build -c release --product darkbloom-fan-helper "${stack[@]}"
+        # The isolated media decoder (docs/threat-model.yaml T-072), which the
+        # provider spawns from Contents/Helpers to decode HEIC, AVIF and video.
+        swift build -c release --product darkbloom-media-decoder "${stack[@]}"
         BIN_DIR=$(swift build -c release --show-bin-path)
-        for product in "$PRODUCT_CLI_NAME" "$PRODUCT_ENCLAVE_NAME" darkbloom-fan-helper; do
+        for product in "$PRODUCT_CLI_NAME" "$PRODUCT_ENCLAVE_NAME" darkbloom-fan-helper darkbloom-media-decoder; do
           test -x "$BIN_DIR/$product"
           ../scripts/check-fixed-stack.sh "$BIN_DIR/$product"
         done
@@ -377,6 +380,7 @@ runs:
         echo "Built with SDK $PROVIDER_SDK_VERSION"
         python3 scripts/check-provider-weak-imports.py \
           "$BIN_DIR/$PRODUCT_CLI_NAME" "$BIN_DIR/$PRODUCT_ENCLAVE_NAME" "$BIN_DIR/darkbloom-fan-helper" \
+          "$BIN_DIR/darkbloom-media-decoder" \
           "$CLUSTER_HELPERS/darkbloom-cluster-worker" "$CLUSTER_HELPERS/darkbloom-cluster-plan"
     - name: Retain SDK test diagnostics
       if: always() && inputs.lane == 'qualification'

@@ -116,6 +116,44 @@ struct ProviderScalarMarkersTests {
         #expect(missed.map(\.content).joined().isEmpty, "switched off, the split close is missed")
     }
 
+    /// GPT-OSS recovery at the end of generation: an `<|end|>` after a prepend
+    /// mark closes the analysis, so no call is read from it; a mark elsewhere
+    /// leaves the call readable.
+    @Test func gptOSSRecoverySeesAnEndBesideAMark() throws {
+        let prepared = try GPTOSSToolCallRecoveryTests.prepared([GPTOSSToolCallRecoveryTests.giftTool])
+        let call = " to=functions.set_order_gift_message<|channel|>commentary json<|message|>{\"gift_message\":null}"
+        let closed = "<|channel|>analysis<|message|>Need it\u{0600}<|end|>" + call
+        let open = "<|channel|>analysis<|message|>Need it\u{0301}" + call
+        let closedOn = ProviderScalarMarkers.$override.withValue(true) {
+            GPTOSSToolCallRecovery.analysisCall(closed, prepared: prepared)
+        }
+        let openOn = ProviderScalarMarkers.$override.withValue(true) {
+            GPTOSSToolCallRecovery.analysisCall(open, prepared: prepared)
+        }
+        let closedOff = ProviderScalarMarkers.$override.withValue(false) {
+            GPTOSSToolCallRecovery.analysisCall(closed, prepared: prepared)
+        }
+        #expect(closedOn == nil, "the analysis closed")
+        #expect(openOn?.function.name == "set_order_gift_message")
+        #expect(closedOff != nil, "switched off, the end after U+0600 was missed")
+    }
+
+    /// The router at a cut: held text that starts with `<tool_call>` and then
+    /// a combining mark still opens a frame, so the cut ends `length`.
+    @Test func theRouterReadsAStartTagBesideAMarkAtACut() throws {
+        let (request, prepared) = try StrictToolFixture.prepared(StrictToolFixture.body(tools: StrictToolFixture.order))
+        let handler = try #require(try ToolStreamPreparation.makeHandler(
+            request: request, prepared: prepared, modelType: "qwen3_5", streamToolCalls: true))
+        let router = NativeToolStreamRouter(handler: handler, requiresToolCall: false, nativePrefix: nil)
+        let held = "<tool_call>\u{0301}\n<function=place_order>"
+        let on = ProviderScalarMarkers.$override.withValue(true) { router.opensFrame(held) }
+        let plain = ProviderScalarMarkers.$override.withValue(true) { router.opensFrame("  <tool_call>\n<function=x>") }
+        let off = ProviderScalarMarkers.$override.withValue(false) { router.opensFrame(held) }
+        #expect(on)
+        #expect(plain)
+        #expect(!off, "switched off, the start tag beside the mark was missed")
+    }
+
     /// The loop guard's think state: a close next to a mark still closes.
     @Test func theThinkStateReadsMarkersBesideAMark() {
         let text = "a<think>b\u{0600}</think>c"

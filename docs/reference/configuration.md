@@ -903,6 +903,7 @@ them.
 | `DARKBLOOM_QWEN4_MTP_CB_OPS` | `0` | - |
 | `DARKBLOOM_QWEN4_MTP_DRAFT_VOCAB_CAP` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_MTP_GRAMMAR` | `0`, `false`, `no` or `off` | read by the provider (`SDKFeatureDefaults`), not the SDK: Qwen4-35B-A3B's constrained rows decode target-only; unset and `1` are both on for A3B and reach no other model |
+| `DARKBLOOM_QWEN4_MTP_GRAMMAR_ALONE` | `0`, `false`, `no` or `off` | read by SDK integrations with MTP's grammar cohort rule (ca7ba4f3): under grammar-aware MTP a grammar-verified row drafts only while it is the one decode row; `0` lets it draft in a cohort too |
 | `DARKBLOOM_CBV2_MTP_COLD_REFRESH` | `0`, `false`, `no` or `off` | every drafter's cold-outlier cost refresh |
 | `DARKBLOOM_QWEN4_MTP_CHAINED_BASELINE` | `0`, `false`, `no` or `off` | changes capacity: drops reviewed serving profiles |
 | `DARKBLOOM_CBV2_MTP_CHAINED_PROBE` | `0`, `false`, `no` or `off` | changes capacity: drops reviewed serving profiles |

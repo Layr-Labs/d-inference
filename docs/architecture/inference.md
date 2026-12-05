@@ -3267,8 +3267,22 @@ without traffic. Off nominal posture a short sample still cannot lower the
 estimate, so the first long prompt after a posture change is priced from the
 nominal estimate until it is measured.
 `DARKBLOOM_TTFT_NATIVE_PREFILL_EVIDENCE=0` restores the previous estimator, as
-does `DARKBLOOM_TTFT_ADMISSION_FIXES=0`. Other models, Diffusion Gemma's native
-block engine included, are unchanged.
+does `DARKBLOOM_TTFT_ADMISSION_FIXES=0`. Other native block engines, Diffusion
+Gemma's included, are unchanged.
+
+Ordinary (non-native-block) CBv2 engines without a reviewed deadline profile
+(such as Gemma 4 26B and Inkling 2 Mini) apply the narrower sub-calibration
+filter `ShortColdPrefillFilter` (`EngineV2Bridge.shortColdPrefillFilterApplies`):
+a slower cold prefill sample shorter than the 512-token calibration cell
+(`< 512` tokens, isolated or contended) stays in its prompt-size workload
+bucket only and never lowers an initialized published `isolated_prefill` or
+`observed_prefill_tps` estimate, nor refreshes the 120-second aggregate
+freshness window (so an idle Mac receiving only tiny pings ages cleanly into
+idle-evidence exploration rather than publishing a fresh poisoned rate); the
+smallest (`<= 1,024`-token) workload bucket also no longer tightens deadline
+admission. Prompts of 512 tokens or more move the estimate either way.
+`DARKBLOOM_TTFT_SHORT_PREFILL_FILTER=0` (or `DARKBLOOM_TTFT_ADMISSION_FIXES=0`)
+restores the previous estimator.
 
 A refusal admits nothing, so it measures nothing: those idle rules are the
 only way expired evidence that refuses is replaced, and with no anchor or off

@@ -410,6 +410,8 @@ public actor EngineV2Bridge {
     let refusalProbe: Bool
     /// `NativePrefillEvidence`, resolved once per bridge.
     let nativePrefillEvidence: Bool
+    /// `ShortColdPrefillFilter`, resolved once per bridge.
+    let shortColdPrefillFilter: Bool
     /// Whether the Mac draws from AC power now. The refusal streak's probe is
     /// optional work, so unlike the startup calibration it never runs on battery.
     let evidenceProbeOnACPower: @Sendable () -> Bool
@@ -529,6 +531,7 @@ public actor EngineV2Bridge {
         admissionFixes: Bool? = nil,
         refusalProbe: Bool? = nil,
         nativePrefillEvidence: Bool? = nil,
+        shortColdPrefillFilter: Bool? = nil,
         evidenceProbeOnACPower: (@Sendable () -> Bool)? = nil,
         terminalBeforeCheckpointPublication: Bool? = nil,
         glm5NextNativeOwner: GLM5NextNativeOperationOwner? = nil,
@@ -549,6 +552,7 @@ public actor EngineV2Bridge {
         self.admissionFixes = admissionFixes ?? DeadlineAdmissionFixes.enabled
         self.refusalProbe = refusalProbe ?? DeadlineRefusalProbe.enabled
         self.nativePrefillEvidence = nativePrefillEvidence ?? NativePrefillEvidence.enabled
+        self.shortColdPrefillFilter = shortColdPrefillFilter ?? ShortColdPrefillFilter.enabled
         self.evidenceProbeOnACPower = evidenceProbeOnACPower ?? { DeadlinePowerPolicyReader.activeSource() == "ac" }
         self.terminalBeforeCheckpointPublication =
             terminalBeforeCheckpointPublication ?? SSDPrefixCachePolicy.terminalBeforePublication()

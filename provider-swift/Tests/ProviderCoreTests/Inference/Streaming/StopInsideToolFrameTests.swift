@@ -142,6 +142,26 @@ struct StopInsideToolFrameTests {
             reasoningParser: .qwen3, reasoningPrefix: ReasoningPromptProbe.thinkOpen, parsesToolCalls: false))
     }
 
+    /// Diffusion Gemma (the native block engine) gets the request's scope with
+    /// `NativeBlockStopScope` on; off, none, as before. Other engines always do.
+    @Test func theNativeBlockEngineGetsTheScopeOnlyWithTheSwitchOn() {
+        let gemma = ReasoningStopScope.scope(reasoningParser: .gemma4, reasoningPrefix: nil, parsesToolCalls: true)
+        let on = NativeBlockStopScope.$override.withValue(true) {
+            EngineV2Bridge.engineStopScope(nativeBlock: true, requested: gemma, slotDefault: nil)
+        }
+        #expect(on == gemma)
+        let off = NativeBlockStopScope.$override.withValue(false) {
+            (EngineV2Bridge.engineStopScope(nativeBlock: true, requested: gemma, slotDefault: nil),
+             EngineV2Bridge.engineStopScope(nativeBlock: false, requested: gemma, slotDefault: nil),
+             EngineV2Bridge.engineStopScope(nativeBlock: false, requested: nil, slotDefault: Self.qwenScope))
+        }
+        #expect(off.0 == nil && off.1 == gemma && off.2 == Self.qwenScope)
+        let key = NativeBlockStopScope.environmentKey
+        #expect(key == "DARKBLOOM_NATIVE_BLOCK_STOP_SCOPE" && NativeBlockStopScope.isEnabled([:]))
+        #expect(!NativeBlockStopScope.isEnabled([key: "0"]))
+        #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key))
+    }
+
     @Test func theSwitchIsOnUnlessSetOffAndIsForwarded() {
         let key = SuperStopScope.environmentKey
         #expect(key == "DARKBLOOM_SUPER_STOP_SCOPE")

@@ -61,6 +61,30 @@ enum ReasoningStopScope {
     }
 }
 
+/// `DARKBLOOM_NATIVE_BLOCK_STOP_SCOPE` (stop strings inside tool frames, gap
+/// 2): the native block engine (diffusion Gemma) gets its request's stop scope
+/// (`ReasoningStopScope.scope`, `gemma4`: its thought and `<|tool_call>`
+/// frames excluded), which the SDK's `CBv2NativeBlockTextDecoder` honors from
+/// TESTAUDIT's d2c38fe9 on, so a client stop no longer cuts an open frame.
+/// An SDK before that ignores the scope (stops match the whole output) while
+/// the bridge's matched-stop replay reads it, so this needs that SDK. Off
+/// (`0`, `false`, `no`, `off`): no scope, as before. On by default; read once
+/// per process; the LaunchAgent forwards it.
+enum NativeBlockStopScope {
+    static let environmentKey = "DARKBLOOM_NATIVE_BLOCK_STOP_SCOPE"
+    static let enabledInProcess = isEnabled(ProcessInfo.processInfo.environment)
+
+    static func isEnabled(_ environment: [String: String]) -> Bool {
+        let raw = environment[environmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return !["0", "false", "no", "off"].contains(raw ?? "")
+    }
+
+    /// Tests only (nil: the process's setting).
+    @TaskLocal static var override: Bool?
+
+    static var enabled: Bool { override ?? enabledInProcess }
+}
+
 /// `DARKBLOOM_SUPER_STOP_SCOPE` (stop strings inside tool frames, parent's
 /// rule: a client stop inside an open tool frame never produces an error
 /// frame; stops do not apply inside frames). Nemotron Super's owner submits

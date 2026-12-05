@@ -925,6 +925,10 @@ public enum LaunchAgent: Sendable {
         // Nemotron Super's client stops skip its reasoning and tool-call
         // frames; `0` matches them everywhere (`SuperStopScope`).
         SuperStopScope.environmentKey,
+        // Diffusion Gemma's client stops skip its thought and tool-call frames
+        // (needs the SDK's scoped native block decoder); `0` matches them
+        // everywhere (`NativeBlockStopScope`).
+        NativeBlockStopScope.environmentKey,
         // SDK-read (`StreamFailureClass`, once per process): a streamed failure
         // reports the collected response's class (`tool_noncompliance` for
         // output that breaks the request's contract); `0` restores

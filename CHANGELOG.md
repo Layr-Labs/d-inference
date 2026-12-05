@@ -8,9 +8,64 @@ or console deployment, feature activation, model promotion or hardware
 qualification. Sections marked historical retain the original candidate's
 qualification, opt-in and deployment limits rather than claiming activation.
 
-## v0.10.21 — candidate (unpublished)
+## v0.10.22 — candidate (unpublished)
 
 Prepared on 2026-12-04; tagging and publication are separate steps.
+
+### Upgrade and rollout notes
+
+- Qwen 3.5 35B (`qwen3.5-35b-a3b`) tool calls read a parameter that admits only JSON null as null by default, as Qwen
+  3.6 35B's have since 0.10.21 (`DARKBLOOM_TOOL_ARGUMENT_NULLS`; `=0` turns it off for every model). With the switch
+  on, a parameter whose schema lists the string `"null"` as an `enum` or `const` value keeps the string `"null"`.
+- Gemma 4 auto tool calls can settle complete frames at an output limit with
+  `DARKBLOOM_GEMMA_AUTO_TOOL_FRAME_AT_LIMIT=1` (off by default).
+- Forced tool calls (`required`, named, `none`) can take a typeless parameter whose `enum` or `const` values include
+  null with `DARKBLOOM_TOOL_SCHEMA_TYPELESS_NULL=1` (off by default), where the provider's schema repair has not already
+  typed it (the local API, MiMo's original tool declarations, very large request bodies).
+- On an M5 Ultra, Gemma 4 26B QAT decodes with the checked M5 decode kernels (`DARKBLOOM_GEMMA4_FUSED_NORMS`) and
+  early layer submission (`DARKBLOOM_GEMMA_LAYER_SUBMIT`) by default (opt-in in 0.10.21), by the owner's decision
+  although its pre-stated check failed on one band: decode about 23% faster at one request and about 15% at two; while
+  another request is generating, the first token of a 4,096- to 16,383-token prompt 5.9% later and of a 1,024- to
+  4,095-token prompt 3.9% later. `=0` turns each off. Other chips are unchanged.
+- Required order unchanged from 0.10.21: the coordinator 0.10.22 providers connect to reads sealed terminal fields;
+  never roll a coordinator back below that.
+- `libs/mlx`, `libs/mlx-swift` and `libs/mlx-swift-lm` are unchanged from 0.10.21. 5 changelog fragments are rendered below.
+- Pairs: both Macs of a pair must run the same version; a pair on 0.10.21 updates itself. `darkbloom update
+  --rollback` puts back 0.10.21.
+
+### Gemma auto tool calls can settle complete frames at the output limit (opt-in)
+
+Gemma auto tools can settle complete generated frames at an output limit with `DARKBLOOM_GEMMA_AUTO_TOOL_FRAME_AT_LIMIT=1`. Default off. The existing length and validation policies still apply.
+
+### Faster Gemma 4 decoding on M5 Ultra Macs
+
+- On by default on M5 Ultra Macs, by the owner's decision: Gemma 4 26B QAT decodes with the checked M5 decode kernels (`DARKBLOOM_GEMMA4_FUSED_NORMS`) and early layer submission (`DARKBLOOM_GEMMA_LAYER_SUBMIT`). Measured on an M5 Ultra running the signed 0.10.21 build with both switches set and the speculative drafter attached, decoding was about 23% faster with one request and about 15% faster with two, and greedy output was identical on the 30 checked prompts. The default ships although that check's pre-stated bar failed on one band: while another request was generating, prompts of 4,096 to 16,383 tokens reached their first token 5.9% later (10 of 12 slower; p 0.019), and prompts of 1,024 to 4,095 tokens 3.9% later (12 of 12 slower); with nothing else running, time to first token was unchanged. Other chips are unchanged. `DARKBLOOM_GEMMA4_FUSED_NORMS=0` and `DARKBLOOM_GEMMA_LAYER_SUBMIT=0` turn each off; both are read when the provider starts.
+
+### Tool calls keep a "null" string the schema lists
+
+- With `DARKBLOOM_TOOL_ARGUMENT_NULLS` on (the default for Qwen 3.6 and Qwen 3.5 35B), a parameter whose schema lists the string `"null"` as an `enum` or `const` value keeps its declaration as before, so a Qwen XML call's `null` there stays the string `"null"` instead of becoming JSON null. Other parameters of the same tool, null-only ones included, still read `null` as null.
+- Where that listing is reached through a `$ref`, the whole tool keeps its declarations as before.
+- A null admitted by type (`type: ["string", "null"]`, `nullable: true`) reads `null` as null, with the switch on or off.
+
+### Tool calls read a null-only parameter as null on Qwen 3.5 35B
+
+- On by default for Qwen 3.5 35B (`qwen3.5-35b-a3b`) too, as for Qwen 3.6: its XML call parser reads a schema's JSON `null` (`enum: [null]`, `const: null`, an OpenAI `strict` nullable enum) as null instead of the text `"null"`.
+- Other models, Qwen 3.5 9B included, stay off by default.
+- `DARKBLOOM_TOOL_ARGUMENT_NULLS=0` (any value other than `1`, `true`, `yes` or `on`) turns it off for every model, Qwen 3.5 35B included.
+
+### Forced tool calls can take a typeless parameter whose values include null (opt-in)
+
+- With `DARKBLOOM_TOOL_SCHEMA_TYPELESS_NULL=1`, a tool parameter that declares no `type` but lists `null` among
+  its `enum` or `const` values compiles for `tool_choice` `required` or a named function as the type those
+  values share: `{"enum":["a",null]}` as a nullable string, `{"enum":[null]}` and `{"const":null}` as null.
+- Without it, such a request is refused wherever the provider's own schema repair has not typed the parameter
+  first: the local API, MiMo's original tool declarations, and request bodies too large for the repair.
+- Off by default. Parameters with a declared type, without null, or with values of several types compile as
+  before, and `auto` requests are unchanged.
+
+## v0.10.21
+
+Published 2026-12-04 ([release](https://github.com/Layr-Labs/d-inference/releases/tag/v0.10.21)).
 
 ### Upgrade and rollout notes
 

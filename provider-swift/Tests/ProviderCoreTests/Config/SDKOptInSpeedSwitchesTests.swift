@@ -3,8 +3,9 @@ import Testing
 
 /// The SDK's speed switches: the provider turns the measured ones on by
 /// default (top-k-first sampling, the finishing-prompt lane) and leaves the
-/// others off (Inkling 2 DSpark row blocks: no gain above noise). Every
-/// default-on key reaches an installed service, so its `0` kill switch does.
+/// others off, Inkling 2 DSpark row blocks included (no chip turns it on in
+/// this release). Every default-on key reaches an installed service, so its
+/// `0` kill switch does.
 @Suite("SDK speed switches")
 struct SDKOptInSpeedSwitchesTests {
     static let onKeys = ["DARKBLOOM_CBV2_TOPK_FIRST", "DARKBLOOM_CBV2_FINISHING_PROMPT_LANE"]

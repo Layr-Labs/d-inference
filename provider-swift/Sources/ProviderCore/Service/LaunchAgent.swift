@@ -669,6 +669,9 @@ public enum LaunchAgent: Sendable {
         Qwen35TemplateFix.forcedThinkingEnvironmentKey,
         HarmonyFinalHeaderFilter.commentaryEnvironmentKey,
         QwenStrayThinkClose.environmentKey,
+        // Qwen4's tool declarations from a coordinator-sorted body render in
+        // their restored member order; `0` renders them sorted (`ToolOrderRestore`).
+        ToolOrderRestore.environmentKey,
         EngineV2Factory.maxPartialPrefillsKey,
         EngineV2Factory.prefillChunkKey,
         EngineV2Factory.stepTokenBudgetKey,

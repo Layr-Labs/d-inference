@@ -72,6 +72,14 @@ enum TemplateJSONOrder {
         /// coordinator planned, whose plan renders them the same way. Nil
         /// when the path did not read the body or the parser refused it.
         var declarations: [Value]?
+        /// The body lists every member of its top level and of `tools` in key
+        /// order, as the coordinator's re-encoding does
+        /// (`ToolOrderRestore.isKeySorted`). Read with `declarations`.
+        var declarationsKeySorted = false
+        /// Qwen4 renders `declarations` in their restored order
+        /// (`ToolOrderRestore`): a key-sorted coordinator request the
+        /// coordinator did not plan (`ChatTemplateControls.servingCoordinatorRequest`).
+        var restoresDeclarationOrder = false
 
         /// On the local API the process environment can ask for every request.
         func askingLocally(environment: [String: String] = ProcessInfo.processInfo.environment) -> Evidence {
@@ -95,7 +103,10 @@ enum TemplateJSONOrder {
             let member: Value?
             do { member = try NemotronSuperOrderedJSON.member("tools", of: body) } catch { return self }
             var copy = self
-            if declaresTools, case .array(let tools)? = member { copy.declarations = tools }
+            if declaresTools, case .array(let tools)? = member {
+                copy.declarations = tools
+                copy.declarationsKeySorted = ToolOrderRestore.isKeySorted(tools: tools, body: body)
+            }
             guard asking else { return copy }
             switch member {
             case .some(.array(let tools)):
@@ -151,7 +162,8 @@ enum TemplateJSONOrder {
         if rendersCallerArguments(modelType: modelType) {
             let messages = orderingToolCalls(in: messages, request: request)
             guard let tools else { return (messages, tools, additionalContext) }
-            guard let declared = declaredTools(tools, evidence: evidence) else {
+            guard let declared = declaredTools(tools, evidence: ToolOrderRestore.restoring(evidence, modelType: modelType))
+            else {
                 // The body's declarations were not read: the tokenizer renders
                 // these dictionaries sorted by key.
                 logSortedDeclarations(tools.count, of: tools.count)

@@ -5850,6 +5850,28 @@ reference renders the request's order there. `Qwen4ToolDeclarationOrderTests`
 holds the served decode to the official render of a two-tool request and the
 prompt fixed across dictionary layouts.
 
+A coordinator that repairs a body re-encodes it sorted (today's coordinator;
+darkbloom-platform#919 keeps the caller's order), so Qwen4-35B-A3B's
+declarations "as sent" arrive in key order, and the model reads a schema's
+property order as the order of its arguments: on QUAL's fuzz v3 (F28, grammar
+off) sorted declarations targeted 57/60 against 60/60 as sent and added a
+spurious second call on `bh-required` and `bh-parallel`. For a coordinator
+request the coordinator did not plan (none of Qwen4's is planned:
+`PromptContractIdentity.qwen4MoEModelTypes`) whose body lists the members of
+its top level and of every object in `tools` in key order, the provider
+restores the order from what the sort leaves (`ToolOrderRestore`): a schema's
+`properties` list the keys its `required` array lists, in that array's order,
+then the others sorted, and the declaration and schema members take the
+conventional order (`type`, `function`; `name`, `description`, `parameters`,
+`strict`; `type`, `description`, `properties`, `required`, ...), the others
+after them sorted. Restored, the same run targeted 59/60 with no spurious
+second call; Exacto's differences were within prompt-order noise. The
+restore equals the Python arm QUAL ran on all 648 of its declarations, and
+126 of them come back exactly as sent. A body whose order its client set (the local
+API, a coordinator that forwards the caller's bytes; none of QUAL's 170 as-sent
+bodies) renders as sent. `DARKBLOOM_TOOL_ORDER_RESTORE=0` renders the sorted
+declarations, as before.
+
 ### Native reasoning token budgets
 
 Supported local Super and MiMo requests can opt into a thought-token ceiling

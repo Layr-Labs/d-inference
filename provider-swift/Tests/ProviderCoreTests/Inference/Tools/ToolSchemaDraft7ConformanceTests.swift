@@ -193,15 +193,12 @@ struct ToolSchemaDraft7ConformanceTests {
         }
     }
 
-    /// With `DARKBLOOM_TOOL_ARGUMENT_FORMATS` on, the format table refuses
-    /// values cfworker's `format.ts` accepts.
+    /// D7-S3, fixed: with `DARKBLOOM_TOOL_ARGUMENT_FORMATS` on, formats are
+    /// cfworker's `format.ts` (`CfworkerFormat`), so its valid values pass.
     @Test(arguments: formatsStricterOn)
-    func aFormatTheSwitchRefusesOpenRouterAccepts(_ testCase: Case) throws {
+    func aFormatOpenRouterAcceptsIsAcceptedWithTheSwitchOn(_ testCase: Case) throws {
         #expect(try Self.broad(testCase))
-        withKnownIssue("D7-S3: the format table is not cfworker's") {
-            let verdict = try Self.broad(testCase, formats: true)
-            #expect(verdict == testCase.openRouter)
-        }
+        #expect(try Self.broad(testCase, formats: true) == testCase.openRouter)
     }
 
     // MARK: - Looser: passes what OpenRouter counts as a mismatch
@@ -225,14 +222,15 @@ struct ToolSchemaDraft7ConformanceTests {
         }
     }
 
+    /// D7-L3: with the switch on, cfworker's verdict (`CfworkerFormat`); off
+    /// (the default) `format` is not asserted.
     @Test(arguments: formatsLooserEitherWay)
-    func aFormatCfworkerRefusesPassesEitherWay(_ testCase: Case) {
-        withKnownIssue("D7-L3: format off by default, and the table is looser than cfworker's") {
+    func aFormatCfworkerRefusesIsRefusedWithTheSwitchOn(_ testCase: Case) throws {
+        withKnownIssue("D7-L3: format off by default") {
             let verdict = try Self.broad(testCase)
             #expect(verdict == testCase.openRouter)
-            let verdict2 = try Self.broad(testCase, formats: true)
-            #expect(verdict2 == testCase.openRouter)
         }
+        #expect(try Self.broad(testCase, formats: true) == testCase.openRouter)
     }
 
     @Test(arguments: formatsLooserOff)

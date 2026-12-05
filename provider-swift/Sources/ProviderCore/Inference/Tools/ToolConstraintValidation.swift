@@ -843,29 +843,13 @@ enum ToolConstraintValidation {
         }
     }
 
-    /// Fixed, linear-time expressions for the string formats OpenRouter's
-    /// validator checks most often, each no stricter than its "fast" form
-    /// (ASCII digits, as JavaScript's `\d`). A format outside this table, or
-    /// an input over `maxFormatInputBytes`, is not asserted.
-    private static let formatExpressions: [String: NSRegularExpression] = {
-        let sources: [String: String] = [
-            "date-time": #"^[0-9]{4}-[01][0-9]-[0-3][0-9][Tt\s](?:[0-2][0-9]:[0-5][0-9]:[0-5][0-9]|23:59:60)(?:\.[0-9]+)?(?:[Zz]|[+-][0-9]{2}(?::?[0-9]{2})?)$"#,
-            "date": #"^[0-9]{4}-[01][0-9]-[0-3][0-9]$"#,
-            "time": #"^(?:[0-2][0-9]:[0-5][0-9]:[0-5][0-9]|23:59:60)(?:\.[0-9]+)?(?:[Zz]|[+-][0-9]{2}(?::?[0-9]{2})?)?$"#,
-            "email": #"^[A-Za-z0-9.!#$%&'*+/=?^_`{|}~-]+@[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*$"#,
-            "uuid": #"^(?:urn:uuid:)?[0-9A-Fa-f]{8}-(?:[0-9A-Fa-f]{4}-){3}[0-9A-Fa-f]{12}$"#,
-            "ipv4": #"^(?:(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])\.){3}(?:25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])$"#,
-            "uri": #"^[A-Za-z][A-Za-z0-9+.-]*:[^\s]*$"#,
-        ]
-        return sources.compactMapValues { try? NSRegularExpression(pattern: $0) }
-    }()
-
-    /// Tri-state format assertion, as `patternAssertionSatisfied`: `nil` (an
-    /// unknown format, an oversized value) is not asserted.
+    /// Tri-state format assertion, as `patternAssertionSatisfied`: the verdict
+    /// of OpenRouter's validator (`@cfworker/json-schema` `format.ts`, ported
+    /// exactly in `CfworkerFormat`); `nil` (not asserted) for a format outside
+    /// its table, `regex`, or a value over `maxFormatInputBytes`.
     static func formatAssertionSatisfied(_ value: String, format: String) -> Bool? {
-        guard value.utf8.count <= maxFormatInputBytes, let expression = formatExpressions[format] else { return nil }
-        let range = NSRange(value.startIndex..<value.endIndex, in: value)
-        return expression.firstMatch(in: value, options: [], range: range) != nil
+        guard value.utf8.count <= maxFormatInputBytes else { return nil }
+        return CfworkerFormat.satisfied(value, format: format)
     }
 
     /// Tri-state pattern assertion: `true` = the value matches, `false` = the

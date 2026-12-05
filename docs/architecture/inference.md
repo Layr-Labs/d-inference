@@ -5191,8 +5191,9 @@ cycle, a non-local pointer, a constrained reference) is checked as written.
 Each assertion is then pass, fail or undecided, and only a decisive fail
 refuses. Undecided covers:
 - a non-literal `pattern`;
-- a `format` it does not assert (unknown, or `DARKBLOOM_TOOL_ARGUMENT_FORMATS`
-  off);
+- a `format` it does not assert (`DARKBLOOM_TOOL_ARGUMENT_FORMATS` off, the
+  default; on, every format of OpenRouter's validator except `regex` is checked
+  exactly as its `format.ts`, in `CfworkerFormat`);
 - a `$ref` left uninlined;
 - `dependencies`, `unevaluatedItems` and `unevaluatedProperties`;
 - a schema past the depth bound.

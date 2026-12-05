@@ -1,6 +1,6 @@
 # Open historical source references
 
-> Last updated: 2026-10-09
+> Last updated: 2026-12-04
 
 Use this procedure to read the original source behind a frozen report when a
 file has moved or disappeared from the current tree. Reports keep their
@@ -72,6 +72,5 @@ still require current targets.
 
 ## Related
 
-- [Documentation rules](../AGENTS.md)
 - [Build](build.md)
 - [Test](test.md)

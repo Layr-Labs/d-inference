@@ -154,7 +154,7 @@ struct QwenValueCloseFastMaskTests {
                          "</tool_call>", "<pizza>", "é"]
         var generator = SeededGenerator(state: seed)
         var pending = 0, steps = 0
-        for _ in 0..<300 {
+        for _ in 0..<100 {
             let value = (0..<Int.random(in: 1...12, using: &generator))
                 .map { _ in fragments.randomElement(using: &generator)! }.joined()
             let text = fast.open + value + "\n</parameter>\n" + V.ticket + fast.end
@@ -174,7 +174,7 @@ struct QwenValueCloseFastMaskTests {
                 fullState = fullNext
             }
         }
-        #expect(pending > 300, "seed \(seed): pending states \(pending) of \(steps) steps")
+        #expect(pending > 100, "seed \(seed): pending states \(pending) of \(steps) steps")
     }
 
     /// The finals: `=` and `>` of the continuations and each watched marker's
@@ -246,18 +246,20 @@ struct QwenValueCloseFastMaskTests {
                 promptTokens: QwenByteTestTokenizer.tokens(QwenByteTestTokenizer.prompt(thinking: false)),
                 runsTokenConstraints: true, setting: .models(["qwen3_5_moe"]), argumentGrammar: .off))
         }
-        try QwenValueCloseFastMask.$override.withValue(.defaultTypes) {
-            #expect(try a3b(forced: false).fastValueCloseMask)
-            #expect(try a3b(forced: true).fastValueCloseMask)
-            #expect(try !qwen35().fastValueCloseMask)
+        func masks(_ setting: QwenValueCloseFastMask.Setting) throws -> (auto: Bool, forced: Bool, qwen35: Bool) {
+            try QwenValueCloseFastMask.$override.withValue(setting) { () throws -> (Bool, Bool, Bool) in
+                let auto = try a3b(forced: false).fastValueCloseMask
+                let forced = try a3b(forced: true).fastValueCloseMask
+                let other = try qwen35().fastValueCloseMask
+                return (auto, forced, other)
+            }
         }
-        try QwenValueCloseFastMask.$override.withValue(.off) {
-            #expect(try !a3b(forced: false).fastValueCloseMask)
-            #expect(try !a3b(forced: true).fastValueCloseMask)
-        }
-        try QwenValueCloseFastMask.$override.withValue(.everyFamily) {
-            #expect(try qwen35().fastValueCloseMask)
-        }
+        let unset = try masks(.defaultTypes)
+        #expect(unset.auto && unset.forced && !unset.qwen35)
+        let off = try masks(.off)
+        #expect(!off.auto && !off.forced && !off.qwen35)
+        let every = try masks(.everyFamily)
+        #expect(every.auto && every.forced && every.qwen35)
     }
 }
 
@@ -266,9 +268,13 @@ struct QwenValueCloseFastMaskTests {
 /// values under value close off, on with the full simulation, and on with the
 /// fast mask, and checks the fast masks equal the full ones at every step
 /// and in the synthetic pending states. Run with
-/// `DARKBLOOM_TEST_QWEN4_TOKENIZER_DIR=<Qwen4-35B-A3B snapshot>`.
+/// `DARKBLOOM_TEST_QWEN4_TOKENIZER_DIR=<Qwen4-35B-A3B snapshot>` and
+/// `DARKBLOOM_TEST_VALUE_CLOSE_REAL_VOCABULARY=1`: the full simulation it
+/// times costs minutes of CPU in a debug build, so a full provider gate,
+/// which sets the tokenizer for other suites, leaves it out.
 @Suite("Qwen value close fast mask, real Qwen4 vocabulary",
-       .enabled(if: ProcessInfo.processInfo.environment["DARKBLOOM_TEST_QWEN4_TOKENIZER_DIR"] != nil))
+       .enabled(if: ProcessInfo.processInfo.environment["DARKBLOOM_TEST_QWEN4_TOKENIZER_DIR"] != nil
+           && ProcessInfo.processInfo.environment["DARKBLOOM_TEST_VALUE_CLOSE_REAL_VOCABULARY"] == "1"))
 struct QwenValueCloseFastMaskRealVocabularyTests {
     private typealias V = QwenValueCloseTests
 

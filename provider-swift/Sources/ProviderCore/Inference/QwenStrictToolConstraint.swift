@@ -838,6 +838,11 @@ final class QwenStrictToolConstraint: CBv2FreeSpanTokenConstraint, @unchecked Se
         return finals
     }
 
+    /// `QwenValueCloseGrammar` and `QwenToolWhitespaceCap` as this constraint
+    /// was built (decided by the model type in `QwenStrictToolGrammar.build`).
+    var closesValuesInContext: Bool { markers.closesValuesInContext }
+    var capsWhitespace: Bool { markers.capsWhitespace }
+
     /// Whether `state` is a text value pending its close, the state
     /// `fastValueCloseMask` masks (tests).
     func isPendingValueClose(state: Int) -> Bool {

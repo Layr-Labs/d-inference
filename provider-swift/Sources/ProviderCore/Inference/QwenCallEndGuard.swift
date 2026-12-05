@@ -75,7 +75,7 @@ enum QwenCallEndGuard {
         }
         guard let constraint = try? QwenCallEndGuardConstraint(vocabulary: vocabulary, mode: prepared.mode,
             startsInReasoning: prefix == ReasoningPromptProbe.thinkOpen,
-            closesValuesInContext: QwenXMLValueClose.isEnabled,
+            closesValuesInContext: QwenValueCloseGrammar.covers(modelType: modelType),
             maxTokens: request.maxTokens ?? defaultMaxTokens) else {
             return declined("no positive output budget")
         }
@@ -95,7 +95,8 @@ enum QwenCallEndGuard {
 /// `</tool_call>`, separated by whitespace alone. Only the bytes of the
 /// marker being matched are kept: every marker starts with `<` and holds no
 /// other `<`, so a mismatch restarts at that byte. With
-/// `closesValuesInContext` (`QwenXMLValueClose`) a value's `</parameter>`
+/// `closesValuesInContext` (`QwenValueCloseGrammar`: Qwen4-35B-A3B unset, so off
+/// for the Qwen 3.5 family this guard serves, as in build 21) a value's `</parameter>`
 /// closes it only before ASCII whitespace and `<parameter=` or `</function>`,
 /// as the parser reads it (`QwenValueCloseWatch`); otherwise the value goes on.
 struct QwenCallEndBoundary: Hashable {
@@ -306,6 +307,11 @@ final class QwenCallEndGuardConstraint: CBv2FreeSpanTokenConstraint, @unchecked 
     private static let freeMaskKey = 0
     private static let heldMaskKey = 1
 
+    /// `QwenValueCloseGrammar`, decided by the model type where the guard is
+    /// built (`QwenCallEndGuard.constraint`): off, a value closes at its
+    /// first `</parameter>`, as in build 21.
+    let closesValuesInContext: Bool
+
     init(vocabulary: JSONAnswerVocabulary, mode: ToolConstraintMode, startsInReasoning: Bool,
          closesValuesInContext: Bool = QwenXMLValueClose.isEnabled, maxTokens: Int) throws {
         guard maxTokens > 0 else {
@@ -320,6 +326,7 @@ final class QwenCallEndGuardConstraint: CBv2FreeSpanTokenConstraint, @unchecked 
         }
         self.startsInReasoning = startsInReasoning
         self.maxTokens = maxTokens
+        self.closesValuesInContext = closesValuesInContext
         fallbackTokenID = vocabulary.fallbackTokenID
         let stops = vocabulary.stopTokenIDs.filter { vocabulary.pieces.indices.contains($0) }
         freeMask = (vocabulary.pieceTokenIDs + stops).sorted()

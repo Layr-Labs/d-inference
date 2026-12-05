@@ -879,13 +879,18 @@ public enum LaunchAgent: Sendable {
         // named types (`ToolArgumentGrammar`); unset holds Qwen4-35B-A3B's
         // only, and `0` restores it off there too.
         ToolArgumentGrammar.environmentKey,
-        // A held Qwen call frame caps each run of whitespace the parser skips
-        // at 64 bytes; `0` restores unbounded runs (`QwenToolWhitespaceCap`).
+        // A held Qwen4-35B-A3B call frame caps each run of whitespace the
+        // parser skips at 64 bytes; `1` every family, `0` unbounded runs
+        // everywhere (`QwenToolWhitespaceCap`).
         QwenToolWhitespaceCap.environmentKey,
         // A held Qwen4-35B-A3B text value pending its close simulates only the
         // pieces that can be refused there; `1` every family, `0` the full
         // simulation everywhere (same mask, slower; `QwenValueCloseFastMask`).
         QwenValueCloseFastMask.environmentKey,
+        // F31's grammar half (a held frame's and the Qwen 3.5 call end guard's
+        // value close) for Qwen4-35B-A3B unset; `1` every family, `0` off
+        // everywhere (`QwenValueCloseGrammar`).
+        QwenValueCloseGrammar.environmentKey,
         // Empty messages, an out-of-range temperature and an invalid
         // json_schema are refused with 400; `0` serves them (`RequestValidation`).
         RequestValidation.environmentKey,

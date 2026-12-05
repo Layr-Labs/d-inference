@@ -21,20 +21,39 @@ import Foundation
 /// is admitted and the `2` refused, and the forced call ran to `max_tokens`
 /// with no call. Text values and JSON strings are content, never capped.
 ///
-/// On by default; `0`, `off`, `false` or `no` (trimmed, any case) restores
-/// unbounded runs. Read once per process; the LaunchAgent forwards it; tests
-/// set `override`.
+/// The setting is `Qwen4FamilyDefault`'s, so other families sample as before:
+/// - unset: Qwen4-35B-A3B's held frames only (`qwen4_moe`, `qwen4_moe_text`);
+///   the strict `auto` calls of Qwen 3.5/3.6 MoE and Qwen3.8-27B and Nemotron
+///   3.5's held calls keep unbounded runs, as in build 21;
+/// - `1`: every family whose frame the grammar holds;
+/// - `0`, `off`, `false`, `no`, `none` or `disabled`: unbounded runs everywhere.
+///
+/// Read once per process; the LaunchAgent forwards it. Tests set `override`,
+/// which decides for every family.
 enum QwenToolWhitespaceCap {
     static let environmentKey = "DARKBLOOM_QWEN_TOOL_WHITESPACE_CAP"
-    static let enabledInProcess = isEnabled(ProcessInfo.processInfo.environment)
 
-    static func isEnabled(_ environment: [String: String]) -> Bool {
-        let raw = environment[environmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return !["0", "false", "no", "off"].contains(raw ?? "")
+    typealias Setting = Qwen4FamilyDefault
+
+    static let currentInProcess = setting(environment: ProcessInfo.processInfo.environment)
+
+    static func setting(environment: [String: String]) -> Setting {
+        .parse(environment[environmentKey])
     }
 
-    /// Tests only (nil: the process's setting).
+    /// Whether the cap is on for some family (it is, unless switched off).
+    static func isEnabled(_ environment: [String: String]) -> Bool {
+        setting(environment: environment) != .off
+    }
+
+    /// Tests only (nil: the process's setting): on or off for every family.
     @TaskLocal static var override: Bool?
 
-    static var enabled: Bool { override ?? enabledInProcess }
+    /// A constraint built without a model type (tests): the cap unless switched off.
+    static var enabled: Bool { override ?? (currentInProcess != .off) }
+
+    /// Whether a frame held for `modelType` caps its runs.
+    static func covers(modelType: String?, setting: Setting = currentInProcess) -> Bool {
+        override ?? setting.covers(modelType: modelType)
+    }
 }

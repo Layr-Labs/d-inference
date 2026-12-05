@@ -664,9 +664,12 @@ enum EngineV2SlotFactory {
             auxiliaryTokenGranularity: assistantStateTokenGranularity,
             auxiliaryTokenAllocationPadding: assistantStateTokenAllocationPadding,
             // Sequence-growing target state the engine's admission charges
-            // beside KV (Qwen4's QSA indexer envelope): the heartbeat prices it.
-            targetAuxiliaryAllocationSpecs:
-                (servingModel as? any CBv2TargetAuxiliaryAllocationProviding)?.cbv2TargetAuxiliaryAllocationSpecs ?? [],
+            // beside KV (Qwen4's QSA indexer envelope): the heartbeat prices it
+            // for Qwen4-35B-A3B only (`TruthfulAuxBudget.covers`); Flash-Next,
+            // which declares the same envelope, reports as in build 21.
+            targetAuxiliaryAllocationSpecs: TruthfulAuxBudget.covers(modelType: modelType)
+                ? (servingModel as? any CBv2TargetAuxiliaryAllocationProviding)?.cbv2TargetAuxiliaryAllocationSpecs ?? []
+                : [],
             drafterAllocationSpecs: assistantHandle?.drafter?.requestStateAllocationSpecs,
             // Shared KV ledger: v2 submissions RESERVE their worst-case
             // KV here before engine admission (process-wide gate) and the

@@ -323,6 +323,8 @@ enum QwenStrictToolGrammar {
             forbidding: family.forbiddenMarkers, startsInReasoning: prefix == ReasoningPromptProbe.thinkOpen,
             allowsParallelCalls: prepared.allowsParallelCalls, bareFunctionCalls: family.bareFunctionCalls,
             unmaskedOutsideCalls: family.unmaskedOutsideCalls, requiresCall: family.requiresCall,
+            closesValuesInContext: QwenValueCloseGrammar.covers(modelType: modelType),
+            capsWhitespace: QwenToolWhitespaceCap.covers(modelType: modelType),
             fastValueCloseMask: QwenValueCloseFastMask.covers(modelType: modelType),
             maxTokens: request.maxTokens ?? defaultMaxTokens) else {
             return declined("no positive output budget")

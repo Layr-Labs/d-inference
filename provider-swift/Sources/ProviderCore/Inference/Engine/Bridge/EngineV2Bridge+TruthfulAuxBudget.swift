@@ -21,7 +21,8 @@ import MLXLMCommon
 /// slot's reported budget does not exceed the admit/refuse boundary of one
 /// request, and falls short of it by one allocation block plus each other
 /// free row's fixed state. A model without target auxiliary
-/// buffers reports exactly what it did. Off (`0`, `false`, `no`, `off`): the
+/// buffers reports exactly what it did, and so does every model but
+/// Qwen4-35B-A3B (`covers`). Off (`0`, `false`, `no`, `off`): the
 /// bridge's own price, as before. On by default; read once per process; the
 /// LaunchAgent forwards it.
 enum TruthfulAuxBudget {
@@ -37,6 +38,18 @@ enum TruthfulAuxBudget {
     @TaskLocal static var override: Bool?
 
     static var enabled: Bool { override ?? enabledInProcess }
+
+    /// The model types whose heartbeat prices the target auxiliary buffers:
+    /// Qwen4-35B-A3B's (`ToolArgumentGrammar.defaultModelTypes`). Flash-Next
+    /// (`qwen4_exp`) declares the same QSA envelope (its 12 QSA layers) but
+    /// reports the bridge's own price, as in build 21.
+    static let modelTypes: Set<String> = ToolArgumentGrammar.defaultModelTypes
+
+    /// Whether a slot of `modelType` passes its target auxiliary specs to the heartbeat.
+    static func covers(modelType: String?) -> Bool {
+        guard let type = modelType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else { return false }
+        return modelTypes.contains(type)
+    }
 
     /// The serve log's copy of a slot's first token budget (stderr, as
     /// `SDKFeatureDefaults.slotLogger`): the slot factory's own info sink is

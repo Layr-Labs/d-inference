@@ -6087,7 +6087,10 @@ exposes a parameter as text only when the parser keeps its text
 `["integer","null"]` and `{"type":"null"}` parameters are constrained like any
 other converted value. A text value
 ends where the parser ends it (`QwenXMLValueClose`, `DARKBLOOM_QWEN_VALUE_CLOSE`,
-on by default; the SDK's scanner and the grammar read the same switch): at the
+on by default; the grammar reads it only for Qwen4-35B-A3B unless
+`DARKBLOOM_QWEN_VALUE_CLOSE_GRAMMAR` widens it, so other families' held frames
+and the Qwen 3.5 call end guard close a value at its first `</parameter>`, as in
+build 21): at the
 first `</parameter>` followed by ASCII whitespace (space, tab, LF, CR; any
 count, none included) and then `<parameter=` or `</function>`. Any other
 `</parameter>` is value text, so a string argument may hold the tag; the
@@ -6170,8 +6173,8 @@ automaton (`QwenStrictToolConstraint`, lenient schemas):
   admits one call. A request the grammar declines keeps the native framing or
   the guard. `none` is unchanged.
 - Whitespace the call parser skips is capped at 64 bytes per run
-  (`QwenToolWhitespaceCap`, `DARKBLOOM_QWEN_TOOL_WHITESPACE_CAP`, on; the
-  strict-call grammar's frames too). That covers:
+  (`QwenToolWhitespaceCap`, `DARKBLOOM_QWEN_TOOL_WHITESPACE_CAP`: Qwen4-35B-A3B
+  unset; `1` also the strict-call grammar's and Nemotron's frames). That covers:
   - the run between a typed value's JSON tokens, and after a complete value
     before its closing line break;
   - in forced mode, the run before `<tool_call>` and between it and
@@ -7642,8 +7645,8 @@ Every chat-completions usage block, streamed or collected, carries
 (`ProviderLoop.injectReasoningTokens` on the coordinator relay,
 `LocalChatUploadResponder.decorating` and `decoratedJSON` on the local API).
 The count is the sent and withheld reasoning re-tokenized, clamped to
-`completion_tokens`. On the coordinator relay a Qwen4 response (`qwen4_moe`,
-`qwen4_moe_text`, `qwen4_exp`) counts its thought's generated token ids instead
+`completion_tokens`. On the coordinator relay a Qwen4-35B-A3B response (`qwen4_moe`,
+`qwen4_moe_text`; Flash-Next re-tokenizes, as in build 21) counts its thought's generated token ids instead
 (`ReasoningTokensFromIDs`, `DARKBLOOM_REASONING_TOKENS_FROM_IDS`, on by
 default; TESTAUDIT UD-1): the bridge counts every generated id after `<think>`
 (or from the start, when the prompt's last thought marker is an open one) up to

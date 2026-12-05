@@ -163,15 +163,13 @@ extension EngineV2Bridge {
         let servingConcurrency = grantBelowMinimumKV() ? 0 : memoryLimitedConcurrency(
             configured: effectiveServingConcurrency, capacityBytes: reportedKVBytesCapacity)
         let prospectiveRequests = max(0, servingConcurrency - active.count)
-        // Each prospective request's fixed state and allocation slack, the
-        // target auxiliary buffers' included.
-        let requestOverheadBytes = maximumRequestOverheadBytes().flatMap { overhead -> Int? in
-            let (total, overflow) = overhead.addingReportingOverflow(auxiliary.slackBytes)
-            return overflow ? nil : total
-        }
+        // Each prospective request's fixed state and allocation slack, and
+        // the next request's target auxiliary slack (once: an accepted
+        // request's is in `budgetUsed`).
         let budgetMax = Self.heartbeatTokenBudgetMax(
             capacityBytes: reportedKVBytesCapacity, prospectiveRequests: prospectiveRequests,
-            requestOverheadBytes: requestOverheadBytes, bytesPerToken: tokenPrice,
+            requestOverheadBytes: maximumRequestOverheadBytes(),
+            nextRequestSlackBytes: auxiliary.slackBytes, bytesPerToken: tokenPrice,
             servingConcurrency: servingConcurrency)
 
         // Profiler slot telemetry (slice 2). ALWAYS attached: the object's

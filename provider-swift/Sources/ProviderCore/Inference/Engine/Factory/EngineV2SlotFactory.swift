@@ -667,6 +667,7 @@ enum EngineV2SlotFactory {
             // beside KV (Qwen4's QSA indexer envelope): the heartbeat prices it.
             targetAuxiliaryAllocationSpecs:
                 (servingModel as? any CBv2TargetAuxiliaryAllocationProviding)?.cbv2TargetAuxiliaryAllocationSpecs ?? [],
+            drafterAllocationSpecs: assistantHandle?.drafter?.requestStateAllocationSpecs,
             // Shared KV ledger: v2 submissions RESERVE their worst-case
             // KV here before engine admission (process-wide gate) and the
             // reservation is what the model-LOAD gate subtracts.
@@ -720,11 +721,11 @@ enum EngineV2SlotFactory {
             // The token budget the coordinator's gate first sees for a model
             // whose admission charges target auxiliary buffers
             // (`TruthfulAuxBudget`): figures only.
-            let slot = await bridge.backendSlotCapacity()
-            logInfo("engine_v2: \(modelId) token budget active_token_budget_max=\(slot.activeTokenBudgetMax) "
-                + "kv_bytes_per_token=\(slot.kvBytesPerToken) max_concurrency=\(slot.maxConcurrency) "
-                + "target_auxiliary_bytes_per_token=\(bridge.targetAuxiliaryCharge.bytesPerToken) "
-                + "priced=\(TruthfulAuxBudget.enabled)")
+            let line = TruthfulAuxBudget.slotLine(
+                modelId: modelId, slot: await bridge.backendSlotCapacity(),
+                auxiliaryBytesPerToken: bridge.targetAuxiliaryCharge.bytesPerToken)
+            logInfo(line)
+            TruthfulAuxBudget.slotLogger.info("\(line)")
         }
         await bridge.configureMTPStatus(mtpStatus,
             metricsInterval: startServingTelemetry ? .seconds(60) : .zero)

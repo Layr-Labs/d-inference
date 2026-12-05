@@ -177,7 +177,10 @@ extension EngineV2Bridge {
                             logprobs,
                             decodeToken: { [inner = tokenizer.inner] id in
                                 inner.decode(tokenIds: [id], skipSpecialTokens: false)
-                            }
+                            },
+                            rawPiece: LogprobRawBytes.enabled ? { [inner = tokenizer.inner] id in
+                                EngineV2Translation.byteLevelPiece(inner, id)
+                            } : nil
                         )
                     ))
                 }

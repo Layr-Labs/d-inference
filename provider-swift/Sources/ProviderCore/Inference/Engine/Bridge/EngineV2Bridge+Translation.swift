@@ -13,6 +13,25 @@ import MLXLMCommon
 import os
 #endif
 
+/// `DARKBLOOM_LOGPROB_RAW_BYTES` (TESTAUDIT LP-1): a token's logprob `bytes`
+/// (and its `top_logprobs` alternatives') are its own vocabulary bytes when it
+/// is a byte-level BPE piece (`EngineV2Translation.sseTokenLogprobs`'s
+/// `rawPiece`). Before, `bytes` came from the token's decoded text. A token
+/// that cuts a multi-byte character (CJK, emoji, accents) decodes to U+FFFD,
+/// so it reported U+FFFD's three bytes instead of its own, and a client
+/// rebuilding the answer from `bytes` (OpenAI's contract) got garbage. Off (`0`,
+/// `false`, `no`, `off`): the decoded text's bytes. On by default; read once
+/// per process; the LaunchAgent forwards it.
+enum LogprobRawBytes {
+    static let environmentKey = "DARKBLOOM_LOGPROB_RAW_BYTES"
+    static let enabled = isEnabled(ProcessInfo.processInfo.environment)
+
+    static func isEnabled(_ environment: [String: String]) -> Bool {
+        let raw = environment[environmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return !["0", "false", "no", "off"].contains(raw ?? "")
+    }
+}
+
 enum EngineV2Translation {
 
     #if canImport(os)
@@ -183,15 +202,32 @@ enum EngineV2Translation {
     /// shape (`choices[].logprobs.content[]`): token text via the caller's
     /// detokenizer, raw UTF-8 `bytes` (the OpenAI escape hatch for BPE
     /// intermediates whose text is not valid standalone UTF-8), and the
-    /// `top_logprobs` alternatives. Pure — the decode closure is the only
-    /// dependency, so this is unit-testable without an engine.
+    /// `top_logprobs` alternatives. Pure — the closures are the only
+    /// dependencies, so this is unit-testable without an engine.
+    ///
+    /// `rawPiece` (`LogprobRawBytes`): a token's own bytes from its vocabulary
+    /// piece, used when they decode to exactly the token's text. A byte-level
+    /// BPE token that cuts a multi-byte character decodes to U+FFFD, as its
+    /// own bytes do, so it reports its own bytes and a client rebuilds the
+    /// text from them. A piece that is not a byte-level spelling (a
+    /// SentencePiece piece, a `<0xNN>` byte fallback, an added token written
+    /// literally) does not decode to the token's text and keeps the text's
+    /// bytes, as without it. `token` stays the decoded text.
     static func sseTokenLogprobs(
         _ logprobs: [CBv2TokenLogprob],
-        decodeToken: (Int) -> String
+        decodeToken: (Int) -> String,
+        rawPiece: ((Int) -> [UInt8]?)? = nil
     ) -> [SSETokenLogprob] {
-        logprobs.map { entry in
+        func tokenBytes(_ id: Int, _ text: String) -> [Int] {
+            if let rawPiece, let raw = rawPiece(id),
+               Array(String(decoding: raw, as: UTF8.self).utf8) == Array(text.utf8) {
+                return raw.map(Int.init)
+            }
+            return text.utf8.map(Int.init)
+        }
+        return logprobs.map { entry in
             let token = decodeToken(entry.token)
-            let bytes = token.utf8.map(Int.init)
+            let bytes = tokenBytes(entry.token, token)
             return SSETokenLogprob(
                 token: token,
                 logprob: entry.logprob,
@@ -207,11 +243,16 @@ enum EngineV2Translation {
                     return SSETokenLogprob.Top(
                         token: altToken,
                         logprob: alt.logprob,
-                        bytes: altToken.utf8.map(Int.init)
+                        bytes: tokenBytes(alt.token, altToken)
                     )
                 }
             )
         }
+    }
+
+    /// A token's byte-level BPE piece (`ByteLevelBPE`), for `rawPiece`.
+    static func byteLevelPiece(_ tokenizer: any MLXLMCommon.Tokenizer, _ id: Int) -> [UInt8]? {
+        tokenizer.convertIdToToken(id).flatMap(ByteLevelBPE.bytes)
     }
 
     // MARK: - Stop resolution (buildStopTokenIds semantics)

@@ -285,8 +285,10 @@ final class MediaDecoderLauncher: @unchecked Sendable {
 
     /// Kills a spawned helper and reaps it; its wait status.
     static func killAndReap(_ pid: pid_t) -> Int32 {
-        Darwin.kill(pid, SIGKILL)
         var status: Int32 = 0
+        // A helper that already stopped keeps its own status, not this SIGKILL.
+        if waitpid(pid, &status, WNOHANG) == pid { return status }
+        Darwin.kill(pid, SIGKILL)
         while waitpid(pid, &status, 0) < 0 && errno == EINTR {}
         return status
     }

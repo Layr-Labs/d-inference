@@ -2,6 +2,7 @@
 @preconcurrency import AVFoundation
 import CoreImage
 import DarkbloomMediaDecoderProtocol
+import DarkbloomMediaDecoderService
 import Foundation
 import ImageIO
 import MLXLMCommon
@@ -57,27 +58,62 @@ struct IsolatedMediaDecodeTests {
         #expect(status.isConfined)
     }
 
+    /// `sandbox_check` answers "denied" for a path that does not exist, so a
+    /// self-check naming one would pass whatever the policy. This test process
+    /// is not sandboxed, so it must see every check allowed.
+    @Test func theSelfCheckSeesNothingDeniedOutsideASandbox() {
+        let status = MediaDecoderProcess.sandboxStatus()
+        #expect(!status.sandboxed)
+        #expect(!status.fileReadDenied && !status.fileWriteDenied && !status.networkDenied)
+        #expect(!status.processExecDenied && !status.decoderServiceDenied)
+    }
+
     /// The helper's sandbox entry and self-check, run in the fixture process,
-    /// which prints each denial: on a Mac whose sandbox the helper refuses,
-    /// this names the one it lacks.
+    /// which reports each step as it happens: on a Mac whose sandbox the
+    /// helper refuses, or that ends a process entering it, this shows how far
+    /// it got. The other variants, reported alongside, tell Apple's named
+    /// profile from sandbox entry itself.
     @Test func thisMacsSandboxDeniesWhatTheHelperRequires() throws {
-        let process = Process()
-        process.executableURL = Self.products.appendingPathComponent("isolated-media-service-fixture")
-        process.arguments = ["--sandbox-status"]
-        let output = Pipe()
-        process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
-        try process.run()
-        let text = String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-        process.waitUntilExit()
-        try #require(process.terminationReason == .exit && process.terminationStatus == 0, "\(text)")
-        let reported = Dictionary(uniqueKeysWithValues: text.split(separator: "\n").compactMap { line in
-            let pair = line.split(separator: " ")
-            return pair.count == 2 ? (String(pair[0]), pair[1] == "true") : nil
-        })
+        let helper = try Self.sandboxReport("helper")
         let required = ["entered", "sandboxed", "fileReadDenied", "fileWriteDenied", "networkDenied",
                         "processExecDenied", "decoderServiceDenied"]
-        #expect(required.allSatisfy { reported[$0] == true }, "the sandbox reported: \(text)")
+        let reported = Dictionary(helper.lines.compactMap { line -> (String, Bool)? in
+            let pair = line.split(separator: " ")
+            return pair.count == 2 ? (String(pair[0]), pair[1] == "true") : nil
+        }, uniquingKeysWith: { $1 })
+        let confined = helper.exitedCleanly && required.allSatisfy { reported[$0] == true }
+        guard !confined else { return }
+        let others = try ["pure-computation", "deny-default", "allow-default"].map { try Self.sandboxReport($0) }
+        Issue.record("""
+            the helper's sandbox failed on this Mac:
+            \(([helper] + others).map(\.summary).joined(separator: "\n"))
+            """)
+    }
+
+    private struct SandboxReport {
+        let variant: String
+        let ending: String
+        let exitedCleanly: Bool
+        let lines: [String]
+        var summary: String { "\(variant): \(ending): \(lines.joined(separator: " | "))" }
+    }
+
+    private static func sandboxReport(_ variant: String) throws -> SandboxReport {
+        let process = Process()
+        process.executableURL = products.appendingPathComponent("isolated-media-service-fixture")
+        process.arguments = ["--sandbox-status", variant]
+        let errors = Pipe()
+        process.standardOutput = FileHandle.nullDevice
+        process.standardError = errors
+        try process.run()
+        let text = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+        process.waitUntilExit()
+        let exited = process.terminationReason == .exit
+        return SandboxReport(
+            variant: variant,
+            ending: "\(exited ? "exit" : "signal") \(process.terminationStatus)",
+            exitedCleanly: exited && process.terminationStatus == 0,
+            lines: text.split(separator: "\n").map(String.init))
     }
 
     private static func describe(waitStatus: Int32?) -> String {

@@ -370,6 +370,7 @@ let package = Package(
             name: "isolated-media-service-fixture",
             dependencies: [
                 "ProviderCore",
+                .product(name: "DarkbloomMediaDecoderProtocol", package: "darkbloom-media-decoder"),
                 .product(name: "DarkbloomMediaDecoderService", package: "darkbloom-media-decoder"),
             ],
             path: "Tests/IsolatedMediaServiceFixture"
@@ -414,6 +415,8 @@ let package = Package(
                 "isolated-media-service-fixture",
                 // The isolated media decoder runs beside the test bundle.
                 "DarkbloomMediaDecoderHelper",
+                // Its sandbox self-check, run unsandboxed in the tests.
+                .product(name: "DarkbloomMediaDecoderService", package: "darkbloom-media-decoder"),
                 // Exercise the actual pure capability producer in image-policy tests.
                 // The normal provider target continues to exclude this runtime.
                 .product(name: "DarkbloomClusterRuntime", package: "darkbloom-cluster"),

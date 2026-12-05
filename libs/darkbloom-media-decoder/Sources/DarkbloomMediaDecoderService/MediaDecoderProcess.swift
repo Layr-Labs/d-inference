@@ -46,14 +46,18 @@ public enum MediaDecoderProcess {
     }
 
     /// This process's sandbox policy, from `sandbox_check` queries alone.
+    /// `sandbox_check` answers "denied" for a path that does not exist, even
+    /// unsandboxed, so each path query names one every Mac has: a sealed
+    /// system file that anyone may read, and the world-writable temporary
+    /// directory.
     public static func sandboxStatus() -> SandboxStatus {
         func denied(_ operation: String, _ filter: Int32 = 0, _ name: String? = nil) -> Bool {
             dmd_sandbox_check_self(operation, filter, name) == 1
         }
         return SandboxStatus(
             sandboxed: dmd_sandbox_check_self(nil, 0, nil) == 1,
-            fileReadDenied: denied("file-read-data", 1, "/usr/lib/libSystem.B.dylib"),
-            fileWriteDenied: denied("file-write-create", 1, "/private/tmp/darkbloom-media-decoder"),
+            fileReadDenied: denied("file-read-data", 1, "/System/Library/CoreServices/SystemVersion.plist"),
+            fileWriteDenied: denied("file-write-create", 1, "/private/tmp"),
             networkDenied: denied("network-outbound"),
             // `process-exec*` is the operation's name; plain `process-exec` is unknown.
             processExecDenied: denied("process-exec*", 1, "/bin/sh"),

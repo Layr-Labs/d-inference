@@ -3,12 +3,14 @@ import CoreFoundation
 import Darwin
 import MLXLLM
 
-/// Bytes of a qwen4_exp checkpoint excluded from the MLX weight allocation.
+/// Bytes of a native Qwen4 checkpoint excluded from the MLX weight allocation.
 /// Mapped file pages can still occupy the OS page cache.
 ///
-/// With PLE SSD offload on (the default), the Qwen4 loader drops the n-gram
+/// With PLE SSD offload on (the default for `qwen4_exp`, opt-in for
+/// `qwen4_moe`: `Qwen4NgramResidency`), the Qwen4 loader drops the n-gram
 /// embedding shards from the in-memory load (`Qwen4ExpWeightSanitizer`) and
-/// the PLE layer reads rows through file mappings instead. Admission excludes
+/// the PLE layer reads rows through file mappings instead. With the table
+/// resident nothing is excluded, so the scanner quotes every weight. Admission excludes
 /// only structurally validated payload bytes from the existing padded estimate;
 /// it does not change OS/process reserves or qualify a physical hardware tier.
 /// This reads only safetensors headers — never the tensors — and mirrors the
@@ -21,12 +23,13 @@ enum Qwen4ExpMmapFootprint {
     /// Bytes to subtract from the on-disk weight size before the resident
     /// estimate; 0 for non-qwen4 models, when offload is off, or on any parse
     /// problem (fail closed to the conservative on-disk estimate).
+    /// `offloadEnabled` nil is the residency the SDK loads `modelType` with.
     static func excludedBytes(
         snapshotDir: URL,
         modelType: String?,
-        offloadEnabled: Bool = Qwen4ExpPLEResidency.useMmap
+        offloadEnabled: Bool? = nil
     ) -> UInt64 {
-        guard offloadEnabled, let modelType,
+        guard offloadEnabled ?? Qwen4ExpPLEResidency.useMmap(forModelType: modelType), let modelType,
             Qwen4ExpPLEResidency.qwen4ExpModelTypes.contains(
                 modelType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) else { return 0 }
         let indexURL = snapshotDir.appendingPathComponent(indexFileName)

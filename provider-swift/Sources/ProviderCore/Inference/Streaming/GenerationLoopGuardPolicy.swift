@@ -27,7 +27,7 @@ enum GenerationLoopGuardPolicy {
 
     static let defaultModelTypes: Set<String> = [
         "gemma4", "gemma4_text",
-        "qwen3_5", "qwen3_5_moe", "qwen4_exp", "qwen4_exp_text",
+        "qwen3_5", "qwen3_5_moe", "qwen4_exp", "qwen4_exp_text", "qwen4_moe", "qwen4_moe_text",
         "gpt_oss",
         "nemotron_h", "nemotron_h_omni",
         "glm5_next",

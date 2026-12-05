@@ -23,9 +23,8 @@ import Testing
 /// fails.
 ///
 /// A divergence stays a known issue while it reproduces. A stricter one
-/// refuses a call or answer OpenRouter accepts: an error, or a failed started
-/// response. A looser one passes a value OpenRouter counts as a schema
-/// mismatch.
+/// refuses a call or answer OpenRouter accepts, which is an error. A looser
+/// one passes a value OpenRouter counts as a schema mismatch.
 @Suite("Tool schemas: Draft-7 verdicts as OpenRouter's validator")
 struct ToolSchemaDraft7ConformanceTests {
     struct Case: Sendable, CustomTestStringConvertible {
@@ -106,9 +105,12 @@ struct ToolSchemaDraft7ConformanceTests {
     }
 
     /// The Qwen route: a `strict` tool whose schema the strict-call grammar
-    /// declines (a `pattern` union) is served unconstrained and checked when
-    /// its frame closes (`QwenStrictToolGrammar`), so this refusal fails a
-    /// started response.
+    /// declines (a `pattern` union) is served unconstrained and its calls are
+    /// checked (`QwenStrictToolGrammar`). The refusal (`toolNoncompliance`) is
+    /// an error when the client does not stream or nothing has left yet. A
+    /// call in a started stream leaves as generated while
+    /// `DARKBLOOM_STRICT_CALLS_AS_GENERATED` is on (the default); with it off,
+    /// the refusal fails the started response.
     @Test func aStrictQwenAutoCallOpenRouterAcceptsIsRefused() throws {
         let body = #"{"model":"qwen4","messages":[{"role":"user","content":"Look it up."}],"#
             + #""tools":[{"type":"function","function":{"name":"lookup","strict":true,"parameters":{"#

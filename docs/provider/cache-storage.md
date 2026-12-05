@@ -1,6 +1,6 @@
 # Set provider cache writes and storage
 
-> Last updated: 2026-11-23
+> Last updated: 2026-12-03
 
 Set a persistent write limit and optionally store encrypted inference caches on
 a separate disk. These commands affect cache payloads; use
@@ -82,6 +82,11 @@ have a startup environment different from the current shell. Set an explicit
 `--daily-write-gb` value when you want the same limit across launches.
 Use [runtime cache observations](../reference/ssd-kv-cache.md#verification) to
 check caching activity. A valid disk does not imply every model supports caching.
+
+A single Mac serving the Darkbloom network (Darkbloom, or Both) encrypts its
+caches under a key its provider process creates in memory and never writes, so
+they are not reused after the provider restarts. Only me keeps the persistent
+Secure Enclave-rooted key and reuses its caches across restarts.
 
 On a Mac that is part of a [two-Mac cluster](two-mac-cluster.md), status also
 prints one line for the pair's prompt-cache tier. It uses the same daily

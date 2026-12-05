@@ -259,8 +259,10 @@ public actor AppAttestWorkerClient: AppAttestWorkerExchangeClient {
                                             secret: AppAttestWorkerHost.randomBytes(), parentAuditToken: try WorkerAuditIdentity.current().bytes,
                                             socketPath: listener.path, scope: scope, endpointPublicKey: endpoint,
                                             qualificationFaultsAllowed: qualificationFaultsAllowed)
+            // The child's code is checked while it is suspended, before its secret is written.
             let child = try processes.launch(executable: identity.executable, arguments: [AppAttestWorkerHost.argument],
-                                            bootstrap: WorkerFraming.encode(bootstrap, limit: 4092), epoch: epoch)
+                                            bootstrap: WorkerFraming.encode(bootstrap, limit: 4092), epoch: epoch,
+                                            verifyLaunched: identity.authenticateLaunched(pid:))
             let authenticationDeadline = WorkerDeadline(seconds: min(10, deadline.remaining))
             let socket = try listener.accept(deadline: authenticationDeadline)
             try processes.attach(socket, epoch: epoch)

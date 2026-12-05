@@ -1,6 +1,6 @@
 # Provider ↔ coordinator protocol messages
 
-> Last updated: 2026-12-01
+> Last updated: 2026-12-03
 
 Every JSON frame on the provider WebSocket (`GET /ws/provider`), with the Go
 type, the Swift type, and the presence rule for each field. Go is the canon in
@@ -1691,7 +1691,10 @@ A provider from before these fields ignores them, as it ignores any unknown key.
 ### `attestation_challenge`
 
 Go `AttestationChallengeMessage` · Swift `AttestationChallenge`. `nonce`
-(base64, 32 random bytes) and `timestamp` (ISO 8601), both required.
+(standard base64, 32 random bytes) and `timestamp` (UTC RFC 3339 to the second,
+Go `time.RFC3339`), both required. The provider answers only a challenge of
+exactly this shape whose timestamp is within five minutes of its own clock
+([Layer 2](../architecture/security/attestation.md#layer-2--periodic-challenge)).
 
 ### `code_attestation_resume_challenge`
 

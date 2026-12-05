@@ -4833,6 +4833,39 @@ Sources: `provider-swift/Sources/ProviderCore/Inference/Tools/JSONAnswerPolicy.s
 `provider-swift/Sources/ProviderCore/Inference/Engine/Scheduler/MultiModelBatchSchedulerEngine.swift` (`makeEventStream`),
 `libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/MTP/EngineLoopV2+MTPPlanning.swift`.
 
+### JSON answer coverage per served family
+
+Every served `model_type` has one entry in `JSONAnswerCoverage`, which says how
+it answers a JSON `response_format`:
+
+- `grammar`: a policy holds the answer, so a streamed answer is JSON by
+  construction. This covers Qwen 3.5, 3.6 and 3.8, Qwen4-35B-A3B, Bonsai 2,
+  Nemotron 3.5 Lightning, GLM-5.3-Flash, Gemma 4, GPT-OSS and Flint, on a
+  single Mac whose engine runs token constraints.
+- `withheld`: the answer is held until it validates. This covers Nemotron
+  Super.
+- `exempt`, with the reason. This covers Flash-Next unless
+  `DARKBLOOM_QWEN4_JSON_ANSWERS` admits it, Qwen3-VL MoE, MiMo, Inkling 2 and
+  Diffusion Gemma. Only the collected response is normalized and checked
+  (`OpenAIResponseFormatSupport.normalizedContent`). A stream returns the raw
+  text, which can be a fenced block or not JSON at all.
+
+A grammar family can still decline a request and serve it prompt-only, for
+example with a rendered tool, on a cluster pair, or when a thought opens on a
+profile that constrains only the answer (Bonsai 2 and Lightning).
+
+`JSONAnswerCoverageGuardTests` derives the served types from
+`EngineV2SupportedModels` and requires an entry for each. It checks every
+`grammar` entry against its policy's own admission
+(`JSONAnswerPolicy.profile`, `GemmaJSONAnswerPolicy.admits`,
+`GPTOSSJSONAnswers.isCandidate`, `FlintResponseFormat.resolve`), and requires
+every exemption to give a reason. So a newly served family with no
+JSON-answer path fails a test instead of streaming non-JSON answers (F34).
+
+Source:
+`provider-swift/Sources/ProviderCore/Inference/Tools/JSONAnswerCoverage.swift`,
+`provider-swift/Tests/ProviderCoreTests/Inference/Tools/JSONAnswerCoverageGuardTests.swift`.
+
 ### Request JSON limits before decoding
 
 A decrypted coordinator request that nests objects and arrays more than 64

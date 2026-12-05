@@ -3801,11 +3801,14 @@ Manage configurable beta features. Defaults are feature-specific: the selected
 Gemma optimizations default on, while reserved/opt-in features default off.
 Provider TOML is authoritative for every serve mode. The Gemma defaults and
 missing-key decode are defined in
-`provider-swift/Sources/ProviderCore/Config/GemmaOptimizationSettings.swift:16-34`,
+`provider-swift/Sources/ProviderCore/Config/GemmaOptimizationSettings.swift`
+(`GemmaOptimizationSettings`, `init(from:)`),
 with the missing-section fallback in
-`provider-swift/Sources/ProviderCore/Config/ProviderConfig.swift:397-400`.
+`provider-swift/Sources/ProviderCore/Config/ProviderConfig.swift`
+(`ProviderConfig.init(from:)`).
 The shared pre-Metal projection is
-`provider-swift/Sources/darkbloom/ServeRuntimePreparer.swift:24-35`.
+`provider-swift/Sources/darkbloom/ServeRuntimePreparer.swift`
+(`ServeRuntimePreparer.prepareRuntime`).
 
 ```bash
 darkbloom beta list                 # all features + on/off (default subcommand)
@@ -3823,7 +3826,8 @@ darkbloom beta disable <feature>    # turn off
 `enable`/`disable` read-modify-write the TOML config and report whether a restart
 is required. Restart is the activation boundary for process-wide optimization
 state. The durable locked write and restart instruction are implemented in
-`provider-swift/Sources/darkbloom/BetaCommand.swift:201-235`. See
+`provider-swift/Sources/darkbloom/BetaCommand.swift`
+(`setBetaFeature`). See
 [Beta Features](beta-features.md) for the full guide. `darkbloom beta list` also
 accepts `--json`. Under the default `auto` mode a served checkpoint that embeds its MTP head
 drafts without any beta toggle. Exact `gemma-4-26b-qat-4bit` also resolves its

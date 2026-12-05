@@ -1,6 +1,6 @@
 # Darkbloom Provider Documentation
 
-> Last updated: 2026-11-18
+> Last updated: 2026-12-04
 
 This repository documents the Swift provider, local native inference and
 landing. Backend, console and admin source, development and operating guides
@@ -13,6 +13,7 @@ belong to
 - [Use your Mac yourself, first](provider/local-first.md): Only me, Darkbloom network, or Both, me first; what each runs, costs and earns, and switching
 - [The local API](provider/direct-mode.md) for any OpenAI client, and [network self-route](provider/self-route.md)
 - [Installation](provider/installation.md): what the installer checks, updates, uninstall
+- [Run a provider against staging or DevNet](provider/staging-and-devnet.md): check the coordinator, point a Mac at it, link an account, verify, switch back
 - [Set up with an AI agent](provider/agent-setup.md): point your agent at this page to set up one Mac or a two-Mac cluster end to end
 - [CLI reference](provider/cli-reference.md) and [configuration](reference/configuration.md)
 - [Hardware requirements](provider/hardware-requirements.md)

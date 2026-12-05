@@ -716,6 +716,16 @@ enum EngineV2SlotFactory {
 
         if deadlineProfile != nil { await bridge.retainDeadlinePostureMonitoring() }
         if startServingTelemetry { await bridge.startSSDPrefixCacheStatsLogger() }
+        if bridge.targetAuxiliaryCharge != .zero {
+            // The token budget the coordinator's gate first sees for a model
+            // whose admission charges target auxiliary buffers
+            // (`TruthfulAuxBudget`): figures only.
+            let slot = await bridge.backendSlotCapacity()
+            logInfo("engine_v2: \(modelId) token budget active_token_budget_max=\(slot.activeTokenBudgetMax) "
+                + "kv_bytes_per_token=\(slot.kvBytesPerToken) max_concurrency=\(slot.maxConcurrency) "
+                + "target_auxiliary_bytes_per_token=\(bridge.targetAuxiliaryCharge.bytesPerToken) "
+                + "priced=\(TruthfulAuxBudget.enabled)")
+        }
         await bridge.configureMTPStatus(mtpStatus,
             metricsInterval: startServingTelemetry ? .seconds(60) : .zero)
         reportGemmaOptimizations(

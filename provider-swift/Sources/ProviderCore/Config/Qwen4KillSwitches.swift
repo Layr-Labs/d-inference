@@ -3,7 +3,8 @@ import Foundation
 
 /// The reviewed native Qwen4 kill switches an installed service carries.
 ///
-/// The SDK reads each of these once per process. Unset, the Qwen4-35B-A3B
+/// The SDK reads each of these once per process (one, `DARKBLOOM_QWEN4_MTP_GRAMMAR`,
+/// the provider reads when it builds an engine). Unset, the Qwen4-35B-A3B
 /// fast path runs; the listed value restores the earlier path (`0` for most;
 /// `1` for the few whose new behaviour is a removal, `Restore.onWord`). An installed
 /// service sees only what its plist forwards, so `LaunchAgent.passthroughEnvironment`
@@ -107,6 +108,10 @@ public enum Qwen4KillSwitches {
         Switch("DARKBLOOM_QWEN4_MTP_ORDINARY_HISTORY", .offWord),
         Switch("DARKBLOOM_QWEN4_MTP_CB_OPS", .zero),
         Switch("DARKBLOOM_QWEN4_MTP_DRAFT_VOCAB_CAP", .offWord),
+        // Read by the provider (`SDKFeatureDefaults.applyMTPDefaults`), not the
+        // SDK: Qwen4-35B-A3B's grammar-aware MTP. Unset and `1` are both on for
+        // A3B and reach no other model; `0` keeps its constrained rows target-only.
+        Switch(SDKFeatureDefaults.qwen4GrammarMTPKey, .offWord),
         // Every drafter's cold-outlier cost refresh (depth policy; tokens unchanged).
         Switch("DARKBLOOM_CBV2_MTP_COLD_REFRESH", .offWord),
         // Whether a cohort drafts: priced against chained plain steps.

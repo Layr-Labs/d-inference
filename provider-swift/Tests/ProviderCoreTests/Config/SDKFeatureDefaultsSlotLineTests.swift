@@ -19,15 +19,19 @@ struct SDKFeatureDefaultsSlotLineTests {
         return (on, config)
     }
 
-    @Test("the argument grammar turns constraint spans on for qwen4_moe, and the line names the type")
+    @Test("the argument grammar turns constraint spans and grammar MTP on for qwen4_moe, and the line names the type")
     func argumentGrammarTurnsSpansOnForQwen4() {
         let held = apply(grammar: .models(["qwen4_moe"]))
-        #expect(held.on == [SDKFeatureDefaults.constraintSpansKey])
+        #expect(held.on == [SDKFeatureDefaults.constraintSpansKey, SDKFeatureDefaults.grammarMTPKey])
         #expect(held.config.freeSpanSpeculation, "held rows draft outside call frames")
-        #expect(!held.config.constrainedSpeculation, "grammar MTP stays off: A3B is not in grammarMTPBuilds")
+        #expect(held.config.constrainedSpeculation, "and inside them under the grammar (qwen4GrammarMTPModelTypes)")
         #expect(SDKFeatureDefaults.slotLine(modelId: Self.a3b, modelType: "qwen4_moe", on: held.on)
             == "engine_v2: EigenLabs/Qwen4-35B-A3B-MLX-4bit-mtp SDK feature defaults on: "
-                + "DARKBLOOM_CONSTRAINT_SPANS (model type qwen4_moe)")
+                + "DARKBLOOM_CONSTRAINT_SPANS, DARKBLOOM_CBV2_MTP_GRAMMAR (model type qwen4_moe)")
+        // Its own switch at `0` leaves the frames target-only; the line names spans alone.
+        let killed = apply(grammar: .models(["qwen4_moe"]), environment: [SDKFeatureDefaults.qwen4GrammarMTPKey: "0"])
+        #expect(killed.on == [SDKFeatureDefaults.constraintSpansKey])
+        #expect(killed.config.freeSpanSpeculation && !killed.config.constrainedSpeculation)
     }
 
     @Test("without the grammar, or with the operator's value, nothing is turned on and no line is due")

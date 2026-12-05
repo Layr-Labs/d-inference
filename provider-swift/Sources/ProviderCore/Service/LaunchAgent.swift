@@ -676,6 +676,9 @@ public enum LaunchAgent: Sendable {
         PrefillDeadlineMode.environmentKey,
         DeadlineAdmissionFixes.environmentKey,
         DeadlineRefusalProbe.environmentKey,
+        // F27 (a): `0` admits a busy Mac's requests unprojected until its
+        // first isolated prefill rate (`ContendedPrefillAdmission`).
+        ContendedPrefillAdmission.environmentKey,
         NativePrefillEvidence.environmentKey,
         GlobalKVCacheBudget.idleCacheSweepEnvironmentKey,
         EngineV2Factory.segmentRetentionEnvironmentKey,

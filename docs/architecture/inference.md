@@ -2406,9 +2406,9 @@ probe is enough to complete the bootstrap. If no probe counts and no fresh
 serving rate exists, the bootstrap fails. Failure backs off for 120 seconds;
 interruption backs off for 30 seconds, except for an ordinary engine's first
 bootstrap. Until that bootstrap finishes, a slot without a reviewed deadline
-profile has no isolated prefill rate, so [deadline admission](#deadlines)
+profile has no isolated prefill rate, so on an idle Mac [deadline admission](#deadlines)
 admits coordinator requests unprojected and cannot refuse one as
-`deadline_unreachable`. When a request preempts it, the bootstrap retries on the
+`deadline_unreachable` (a busy Mac uses the contended rate, below). When a request preempts it, the bootstrap retries on the
 next capacity tick (every half heartbeat, 2 s by default) that finds the Mac
 idle for at least 0.5 seconds (`ModelCalibrationPolicy.fastRetryIdleGap`). That
 retry also needs the gap, so neither it nor a shape-warmup session starts
@@ -2417,6 +2417,23 @@ preempting is retried at each such gap, and each preemption costs the request
 that preempts it the probe step in flight. Evidence probes and native MiMo keep
 the 30-second backoff; `DARKBLOOM_CALIBRATION_FAST_RETRY=0` restores it for the
 bootstrap too.
+Until an ordinary engine has an isolated prefill rate, a request that arrives
+while the Mac is busy is priced at the slot's fresh contended prefill rate
+instead of being admitted unprojected (`ContendedPrefillAdmission`, in
+`EngineV2Bridge.firstTokenDeadlineAdmission`). Busy means another request is
+active or submitting, on this model or another. The contended rate is
+`contended_prefill`, at most 120 seconds old. This is the window of a slot
+loaded lazily by a request, or of a burst from load on: unprojected, such a
+request queued for as long as its absolute first-content deadline allowed.
+Now one that cannot make its deadline is refused at once as
+`deadline_unreachable`, and the coordinator routes it elsewhere. A contended
+rate is at most the isolated one, so the projection errs toward refusing.
+An idle Mac still admits unprojected: the request prefills alone and measures
+the isolated rate. Isolated evidence, once it exists, always decides. Engines
+with their own evidence recovery (GLM-5.3-Flash, native MiMo) and reviewed
+calibrations are unchanged. Such a refusal does not count toward the refusal
+streak below, which needs an idle Mac. `DARKBLOOM_CONTENDED_PREFILL_ADMISSION=0`
+(forwarded by the LaunchAgent) restores the unprojected admission.
 An unfinished bootstrap retries when that backoff expires even if its completed
 probes left fresh partial rates. Fresh serving samples from an early request do
 not suppress an unfinished first bootstrap either. Only completed native MiMo

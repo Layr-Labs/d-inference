@@ -408,6 +408,8 @@ public actor EngineV2Bridge {
     let admissionFixes: Bool
     /// `DeadlineRefusalProbe`, resolved once per bridge.
     let refusalProbe: Bool
+    /// `ContendedPrefillAdmission`, resolved once per bridge.
+    let contendedPrefillAdmission: Bool
     /// `NativePrefillEvidence`, resolved once per bridge.
     let nativePrefillEvidence: Bool
     /// Whether the Mac draws from AC power now. The refusal streak's probe is
@@ -528,6 +530,7 @@ public actor EngineV2Bridge {
         },
         admissionFixes: Bool? = nil,
         refusalProbe: Bool? = nil,
+        contendedPrefillAdmission: Bool? = nil,
         nativePrefillEvidence: Bool? = nil,
         evidenceProbeOnACPower: (@Sendable () -> Bool)? = nil,
         terminalBeforeCheckpointPublication: Bool? = nil,
@@ -548,6 +551,7 @@ public actor EngineV2Bridge {
         self.servingPosture = servingPosture
         self.admissionFixes = admissionFixes ?? DeadlineAdmissionFixes.enabled
         self.refusalProbe = refusalProbe ?? DeadlineRefusalProbe.enabled
+        self.contendedPrefillAdmission = contendedPrefillAdmission ?? ContendedPrefillAdmission.enabled
         self.nativePrefillEvidence = nativePrefillEvidence ?? NativePrefillEvidence.enabled
         self.evidenceProbeOnACPower = evidenceProbeOnACPower ?? { DeadlinePowerPolicyReader.activeSource() == "ac" }
         self.terminalBeforeCheckpointPublication =

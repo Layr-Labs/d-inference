@@ -48,6 +48,18 @@ enum Qwen4TruthfulListing {
     /// The serve log's copy of each decision (stderr).
     static let logger = Logging.Logger(label: "darkbloom.Qwen4TruthfulListing")
 
+    /// The serve log's copy of the startup preload's lines: a model it skipped
+    /// for memory ("needs X GB, Y GB free"), one it loaded, one whose load
+    /// failed. They otherwise go only to the unified log, where an info line is
+    /// private and not kept, so a serve log could not say why a model didn't
+    /// load. Same switch; the lines carry model IDs and memory figures only.
+    static let preloadLogger = Logging.Logger(label: "darkbloom.StartupPreload")
+
+    static func mirrorPreloadLine(_ line: String) {
+        guard enabled else { return }
+        preloadLogger.info("\(line)")
+    }
+
     struct Decision: Equatable, Sendable {
         let modelID: String
         let advertised: Bool

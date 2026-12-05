@@ -40,7 +40,10 @@ extension StandaloneServer {
             freeMemoryGb: { await owner.availableMemoryGb() },
             load: { id in try await owner.ensureModelLoaded(id, allowEviction: false) },
             shapeWarmup: { id in await owner.startupShapeWarmup(id) },
-            log: { line in standaloneLogger.info("\(line)") },
+            log: { line in
+                standaloneLogger.info("\(line)")
+                Qwen4TruthfulListing.mirrorPreloadLine(line)
+            },
             currentRequiredGb: { id in await owner.startupPreloadRequiredGb(for: id) },
             canLoadMore: { await owner.startupPreloadHasFreeSlot() },
             reclaimBeforeSkip: { await owner.releaseReclaimableMemoryForLoad() }

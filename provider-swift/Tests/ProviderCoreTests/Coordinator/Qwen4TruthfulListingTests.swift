@@ -114,6 +114,9 @@ struct Qwen4TruthfulListingTests {
     /// the unified log.
     @Test func theDecisionIsLoggedOnStderr() {
         #expect(Qwen4TruthfulListing.logger.label == "darkbloom.Qwen4TruthfulListing")
+        // The startup preload's lines (a skip for memory with its figures) reach it too.
+        #expect(Qwen4TruthfulListing.preloadLogger.label == "darkbloom.StartupPreload")
+        Qwen4TruthfulListing.$override.withValue(false) { Qwen4TruthfulListing.mirrorPreloadLine("x") }
         let key = Qwen4TruthfulListing.environmentKey
         #expect(key == "DARKBLOOM_QWEN4_TRUTHFUL_LISTING")
         #expect(Qwen4TruthfulListing.isEnabled([:]))

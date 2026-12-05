@@ -136,9 +136,9 @@ public enum SDKFeatureDefaults {
     /// process and it touches no other model. Measured on an M5 Ultra (live
     /// 0.10.20, drained): four rows with 32K-token prompts decode 1.16x per
     /// row (19.2 -> 22.2 tok/s; run-to-run noise 0.02); a lone long prompt
-    /// and four short ones are unchanged (1.02x, 1.00x). On by default on an
-    /// M5 Ultra only (`m5UltraOnly`): a block forward per row is not measured
-    /// on lower-bandwidth chips.
+    /// and four short ones are unchanged (1.02x, 1.00x). Not on by default on
+    /// any chip in this release (`m5UltraOnly` does not list it); an operator's
+    /// `1` still turns it on, through the LaunchAgent passthrough.
     static let inklingRowBlocks: [String] = ["DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS"]
 
     /// Gemma 4's checked M5 decode kernels (`DARKBLOOM_GEMMA4_FUSED_NORMS`, read
@@ -155,10 +155,10 @@ public enum SDKFeatureDefaults {
 
     /// Process-wide switches on by default only on an M5 Ultra, the chip they
     /// were measured on, as `MTPAutomaticVerificationPolicy` scopes Gemma 4's
-    /// draft depth by chip. In this release: Inkling 2 DSpark row blocks, and
-    /// Gemma 4's fused decode kernels with its layer submission. Any other
-    /// chip, and an operator's value on any chip, keep the SDK's own default.
-    static let m5UltraOnly: [String] = inklingRowBlocks + gemmaFusedDecode
+    /// draft depth by chip. In this release: Gemma 4's fused decode kernels
+    /// with its layer submission. Any other chip, and an operator's value on
+    /// any chip, keep the SDK's own default.
+    static let m5UltraOnly: [String] = gemmaFusedDecode
 
     /// `onByDefault` plus the chip-scoped switches for `chipName`
     /// (`parseChipIdentity`); `m5Ultra` is `m5UltraOnly` unless a test passes one.
@@ -188,6 +188,8 @@ public enum SDKFeatureDefaults {
     static let injectableKeys: Set<String> = Set([
         "DARKBLOOM_GEMMA_SCHEMA_COERCION", NativeReasoningBudget.environmentKey, "DARKBLOOM_GEMMA_REOPENED_THOUGHTS",
         "DARKBLOOM_CBV2_FINISHING_PROMPT_LANE", "DARKBLOOM_CBV2_TOPK_FIRST",
+        // Still recognized when a parent running a build with the M5 Ultra row-block default passes it marked.
+        "DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS",
     ]).union(m5UltraOnly)
 
     /// The keys a parent `darkbloom` injected: named in `environment`'s marker,

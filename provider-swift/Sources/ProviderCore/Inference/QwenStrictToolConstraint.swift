@@ -565,7 +565,8 @@ final class QwenStrictToolConstraint: CBv2FreeSpanTokenConstraint, @unchecked Se
     private var openingMasks: [Int: [Int]] = [:]
     private var releasedMask: [Int]?
     /// `QwenValueCloseFastMask`: a text value pending its close is masked by
-    /// simulating only `valueCloseCandidates`.
+    /// simulating only `valueCloseCandidates`. Decided by the model type where
+    /// the constraint is built (`QwenStrictToolGrammar.build`).
     let fastValueCloseMask: Bool
     /// Pieces holding a byte that can refuse one in a pending close
     /// (`valueCloseFinals`), ascending; built on first use. Caller holds `lock`.
@@ -580,7 +581,7 @@ final class QwenStrictToolConstraint: CBv2FreeSpanTokenConstraint, @unchecked Se
          unmaskedOutsideCalls: Bool = false, requiresCall: Bool = false,
          closesValuesInContext: Bool = QwenXMLValueClose.isEnabled,
          capsWhitespace: Bool = QwenToolWhitespaceCap.enabled,
-         fastValueCloseMask: Bool = QwenValueCloseFastMask.enabled, maxTokens: Int) throws {
+         fastValueCloseMask: Bool = QwenValueCloseFastMask.covers(modelType: nil), maxTokens: Int) throws {
         guard maxTokens > 0 else {
             throw ToolConstraintSchemaError.invalid("strict tool grammars require a positive output budget")
         }

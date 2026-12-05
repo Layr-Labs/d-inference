@@ -243,7 +243,7 @@ enum QwenStrictToolGrammar {
         guard !MediaIngest.hasMedia(request) else { return declined("media request") }
         return build(prepared: prepared, request: request, family: family, tokenizer: tokenizer,
                      defaultMaxTokens: defaultMaxTokens, stopTokenIDs: stopTokenIDs, promptTokens: promptTokens,
-                     runsTokenConstraints: runsTokenConstraints,
+                     runsTokenConstraints: runsTokenConstraints, modelType: modelType,
                      admitsParsedNullChoice: nullableChoice && parser == .qwen35 && modelType == "qwen3_5_moe"
                          && request.model == "qwen3.6-35b-a3b-vl-mtp-mxfp8")
     }
@@ -276,7 +276,7 @@ enum QwenStrictToolGrammar {
         prepared.argumentTools = prepared.argumentTools?.filter { prepared.allowedToolNames.contains($0.function.name) }
         return build(prepared: prepared, request: request, family: family.forcingCalls(), tokenizer: tokenizer,
                      defaultMaxTokens: defaultMaxTokens, stopTokenIDs: stopTokenIDs, promptTokens: promptTokens,
-                     runsTokenConstraints: true)
+                     runsTokenConstraints: true, modelType: modelType)
     }
 
     /// The constraint for a request its route already found eligible, text or
@@ -291,6 +291,7 @@ enum QwenStrictToolGrammar {
         stopTokenIDs: Set<Int>,
         promptTokens: [Int]?,
         runsTokenConstraints: Bool,
+        modelType: String?,
         admitsParsedNullChoice: Bool = false
     ) -> QwenStrictToolConstraint? {
         guard let rendered = prepared.tools else { return nil }
@@ -322,6 +323,7 @@ enum QwenStrictToolGrammar {
             forbidding: family.forbiddenMarkers, startsInReasoning: prefix == ReasoningPromptProbe.thinkOpen,
             allowsParallelCalls: prepared.allowsParallelCalls, bareFunctionCalls: family.bareFunctionCalls,
             unmaskedOutsideCalls: family.unmaskedOutsideCalls, requiresCall: family.requiresCall,
+            fastValueCloseMask: QwenValueCloseFastMask.covers(modelType: modelType),
             maxTokens: request.maxTokens ?? defaultMaxTokens) else {
             return declined("no positive output budget")
         }

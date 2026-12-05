@@ -14,25 +14,59 @@ import Foundation
 /// pending whitespace, and is admitted as before. So only the pieces holding
 /// one of those bytes are simulated; the rest are admitted without simulation,
 /// as in an opaque span. The mask is the same set; only its cost changes.
-/// Before, every piece of the vocabulary was simulated through all its bytes,
-/// about twice per text value (after its `</parameter>` and after the line
-/// break), on a state no earlier value shared: ~160 ms per text value on
-/// Qwen4-35B-A3B (QUAL's F32).
+/// The full simulation ran every piece of the vocabulary through all its
+/// bytes, about four times per text value, on a state no earlier value
+/// shared: ~160 ms per text value on Qwen4-35B-A3B (QUAL's F32).
 ///
-/// On by default; `0`, `off`, `false` or `no` (trimmed, any case) restores the
-/// full simulation. Read once per process; the LaunchAgent forwards it; tests
-/// set `override`.
+/// Unset (or empty, or any other value): Qwen4-35B-A3B's types only
+/// (`qwen4_moe`, `qwen4_moe_text`, as `ToolArgumentGrammar` holds them); every
+/// other family (Qwen 3.5-3.8, Nemotron 3.5, Flash-Next) keeps the full
+/// simulation, unchanged. `1`, `on`, `true` or `yes`: every family whose call
+/// frame the grammar holds (an operator opt-in; the masks are the same).
+/// `0`, `off`, `false` or `no`: the full simulation everywhere. Trimmed, any
+/// case. Read once per process; the LaunchAgent forwards it; tests set
+/// `override`.
 enum QwenValueCloseFastMask {
     static let environmentKey = "DARKBLOOM_QWEN_VALUE_CLOSE_FAST_MASK"
-    static let enabledInProcess = isEnabled(ProcessInfo.processInfo.environment)
+    /// The types it covers unset.
+    static let defaultModelTypes: Set<String> = ToolArgumentGrammar.defaultModelTypes
 
-    static func isEnabled(_ environment: [String: String]) -> Bool {
-        let raw = environment[environmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return !["0", "false", "no", "off"].contains(raw ?? "")
+    enum Setting: Sendable, Equatable {
+        /// The full simulation everywhere.
+        case off
+        /// `defaultModelTypes` only.
+        case defaultTypes
+        /// Every family.
+        case everyFamily
     }
 
-    /// Tests only (nil: the process's setting).
-    @TaskLocal static var override: Bool?
+    private static let offWords: Set<String> = ["0", "off", "false", "no"]
+    private static let onWords: Set<String> = ["1", "on", "true", "yes"]
 
-    static var enabled: Bool { override ?? enabledInProcess }
+    static let currentInProcess = setting(environment: ProcessInfo.processInfo.environment)
+
+    /// Tests only (nil: the process's setting).
+    @TaskLocal static var override: Setting?
+
+    static var current: Setting { override ?? currentInProcess }
+
+    static func setting(environment: [String: String]) -> Setting {
+        let raw = environment[environmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        if offWords.contains(raw) { return .off }
+        if onWords.contains(raw) { return .everyFamily }
+        return .defaultTypes
+    }
+
+    /// Whether a frame held for `modelType` takes the fast mask.
+    static func covers(modelType: String?, setting: Setting = current) -> Bool {
+        switch setting {
+        case .off: return false
+        case .everyFamily: return true
+        case .defaultTypes:
+            guard let type = modelType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else {
+                return false
+            }
+            return defaultModelTypes.contains(type)
+        }
+    }
 }

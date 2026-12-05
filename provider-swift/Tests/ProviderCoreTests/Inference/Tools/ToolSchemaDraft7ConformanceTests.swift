@@ -82,26 +82,47 @@ struct ToolSchemaDraft7ConformanceTests {
 
     // MARK: - Stricter: refuses what OpenRouter accepts
 
-    /// `not`, `oneOf` and `if` read an assertion the check cannot decide (a
-    /// non-literal `pattern`, an unresolved `$ref`, a `format` it does not
-    /// assert) as satisfied, so negating or counting it refuses a valid value.
-    /// `$ref`s reach the check unless the coordinator inlined them; patterns
-    /// always do.
+    /// D7-S1, fixed (`DARKBLOOM_TOOL_SCHEMA_TRISTATE`): an assertion the check
+    /// cannot decide (a non-literal `pattern`, a `$ref` it could not inline, a
+    /// `format` it does not assert) is undecided, not satisfied, so `not`,
+    /// `oneOf` and `if` no longer refuse a valid value; local `$ref`s are
+    /// inlined first. Switched off, the earlier verdict (a refusal) returns.
     @Test(arguments: stricterUnderCombinators)
-    func anUndecidedAssertionUnderNotOneOfOrIfRefusesAValidValue(_ testCase: Case) {
-        withKnownIssue("D7-S1: an undecided assertion counts as satisfied under not/oneOf/if") {
-            let verdict = try Self.broad(testCase)
-            #expect(verdict == testCase.openRouter)
-        }
+    func anUndecidedAssertionUnderNotOneOfOrIfKeepsAValidValue(_ testCase: Case) throws {
+        #expect(try Self.broad(testCase) == testCase.openRouter)
+        let off = try ToolConstraintValidation.$schemaTriState.withValue(false) { try Self.broad(testCase) }
+        #expect(!off, "switched off, the earlier refusal")
     }
 
     @Test(arguments: stricterUnderCombinatorsFormatsOff)
-    func anUnassertedFormatUnderNotOrOneOfRefusesAValidValue(_ testCase: Case) throws {
-        withKnownIssue("D7-S1: format off counts as satisfied under not/oneOf") {
-            let verdict = try Self.broad(testCase)
-            #expect(verdict == testCase.openRouter)
-        }
+    func anUnassertedFormatUnderNotOrOneOfKeepsAValidValue(_ testCase: Case) throws {
+        #expect(try Self.broad(testCase) == testCase.openRouter)
         #expect(try Self.broad(testCase, formats: true) == testCase.openRouter)
+        let off = try ToolConstraintValidation.$schemaTriState.withValue(false) { try Self.broad(testCase) }
+        #expect(!off, "switched off, the earlier refusal")
+    }
+
+    @Test("DARKBLOOM_TOOL_SCHEMA_TRISTATE: on unless 0/false/no/off, and forwarded")
+    func theTriStateSwitchParsesAndIsForwarded() {
+        let key = ToolConstraintValidation.triStateEnvironmentKey
+        #expect(key == "DARKBLOOM_TOOL_SCHEMA_TRISTATE")
+        #expect(ToolConstraintValidation.triStateEnabled([:]))
+        #expect(ToolConstraintValidation.triStateEnabled([key: "1"]))
+        for off in ["0", "false", " OFF ", "no\n"] {
+            #expect(!ToolConstraintValidation.triStateEnabled([key: off]), "\(off.debugDescription)")
+        }
+        #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key))
+    }
+
+    /// The verdicts behind the Bool: an undecided assertion stays undecided
+    /// through `not`, a decided one does not.
+    @Test func theVerdictsAreTriState() throws {
+        let blank = try #require(Self.json(#"{"type":"string","not":{"pattern":"^\\s*$"}}"#))
+        let literal = try #require(Self.json(#"{"type":"string","not":{"pattern":"^abc$"}}"#))
+        #expect(ToolConstraintValidation.jsonSchemaVerdict(.string("hello"), jsonSchema: blank) == .undecided)
+        #expect(ToolConstraintValidation.jsonSchemaVerdict(.string("abc"), jsonSchema: literal) == .fail)
+        #expect(ToolConstraintValidation.jsonSchemaVerdict(.string("abd"), jsonSchema: literal) == .pass)
+        #expect(ToolConstraintValidation.jsonSchemaVerdict(.int(1), jsonSchema: blank) == .fail, "type still decides")
     }
 
     /// The Qwen route: a `strict` tool whose schema the strict-call grammar
@@ -111,7 +132,7 @@ struct ToolSchemaDraft7ConformanceTests {
     /// call in a started stream leaves as generated while
     /// `DARKBLOOM_STRICT_CALLS_AS_GENERATED` is on (the default); with it off,
     /// the refusal fails the started response.
-    @Test func aStrictQwenAutoCallOpenRouterAcceptsIsRefused() throws {
+    @Test func aStrictQwenAutoCallOpenRouterAcceptsIsKept() throws {
         let body = #"{"model":"qwen4","messages":[{"role":"user","content":"Look it up."}],"#
             + #""tools":[{"type":"function","function":{"name":"lookup","strict":true,"parameters":{"#
             + #""type":"object","properties":{"id":{"oneOf":[{"type":"string","pattern":"^[0-9a-f]{8}$"},"#
@@ -120,11 +141,36 @@ struct ToolSchemaDraft7ConformanceTests {
         var prepared = try ToolChoicePromptPolicy.prepare(inbound.request, modelType: "qwen4_moe")
         prepared.declaredTools = inbound.extensions.templateControls.declaredTools
         let valid = ToolCall(function: .init(name: "lookup", arguments: ["id": .string("ABC-12")]))
-        withKnownIssue("D7-S1 on the strict auto path") {
-            try ToolConstraintValidation.validate([valid], prepared: prepared)
+        try ToolConstraintValidation.validate([valid], prepared: prepared)
+        let offRefuses = ToolConstraintValidation.$schemaTriState.withValue(false) {
+            (try? ToolConstraintValidation.validate([valid], prepared: prepared)) == nil
         }
+        #expect(offRefuses, "switched off, the earlier refusal")
         let wrongType = ToolCall(function: .init(name: "lookup", arguments: ["id": .int(12)]))
         #expect(throws: (any Error).self) { try ToolConstraintValidation.validate([wrongType], prepared: prepared) }
+    }
+
+    /// A client that does not stream: nothing leaves before the check, so a
+    /// refusal is an error the retry on another Mac repeats. A valid value
+    /// under `not` of a pattern the check cannot decide is returned.
+    @Test func aValidNonStreamedStrictCallUnderNotPatternIsReturned() throws {
+        let body = #"{"model":"qwen4","stream":false,"messages":[{"role":"user","content":"Name it."}],"#
+            + #""tools":[{"type":"function","function":{"name":"rename","strict":true,"parameters":{"#
+            + #""type":"object","properties":{"name":{"type":"string","not":{"pattern":"^\\s*$"}}},"#
+            + #""required":["name"]}}}]}"#
+        let inbound = try ProviderLoop.decodeInboundChatRequest(Data(body.utf8))
+        var prepared = try ToolChoicePromptPolicy.prepare(inbound.request, modelType: "qwen4_moe")
+        prepared.declaredTools = inbound.extensions.templateControls.declaredTools
+        let valid = ToolCall(function: .init(name: "rename", arguments: ["name": .string("Ada")]))
+        try ToolConstraintValidation.validate([valid], prepared: prepared, responseStarted: false)
+        let offRefuses = ToolConstraintValidation.$schemaTriState.withValue(false) {
+            (try? ToolConstraintValidation.validate([valid], prepared: prepared, responseStarted: false)) == nil
+        }
+        #expect(offRefuses, "switched off, the earlier refusal")
+        let missing = ToolCall(function: .init(name: "rename", arguments: [:]))
+        #expect(throws: (any Error).self, "a decisive failure still refuses") {
+            try ToolConstraintValidation.validate([missing], prepared: prepared, responseStarted: false)
+        }
     }
 
     /// `JSON.parse` keeps a lone surrogate escape; `JSONDecoder` refuses the
@@ -266,6 +312,9 @@ struct ToolSchemaDraft7ConformanceTests {
              #"{"s":"a\udc00b"}"#, openRouter: true), // lone low surrogate counts as one
     ]
     static let looserPatterns: [Case] = [
+        // Agreed by accident before D7-S1 (the undecided pattern read as satisfied, so `not` refused).
+        Case(#"N02"#, #"{"type": "string", "not": {"pattern": "^\\s*$"}}"#,
+             #""   ""#, openRouter: false), // blank
         Case(#"P01"#, #"{"type": "string", "pattern": "^\\d{3}$"}"#,
              #""12a""#, openRouter: false), // digits
         Case(#"P02"#, #"{"type": "string", "pattern": "^\\d+$"}"#,
@@ -292,8 +341,6 @@ struct ToolSchemaDraft7ConformanceTests {
              #"5"#, openRouter: false), // type is conjunctive with anyOf
         Case(#"N17"#, #"{"type": "string", "enum": ["1", 1]}"#,
              #"1"#, openRouter: false), // type is conjunctive with enum
-        Case(#"T12"#, "{\"definitions\": {\"A\": {\"type\": \"object\", \"properties\": {\"kind\": {\"const\": \"a\"}}, \"required\": [\"kind\"]}, \"B\": {\"type\": \"object\", \"properties\": {\"kind\": {\"const\": \"b\"}}, \"required\": [\"kind\"]}}, \"type\": \"object\", \"properties\": {\"x\": {\"$ref\": \"#/definitions/A\"}}}",
-             #"{"x": {"kind": "z"}}"#, openRouter: false), // ref target asserted
     ]
     static let formatsLooserEitherWay: [Case] = [
         Case(#"F01"#, #"{"type": "string", "format": "date"}"#,
@@ -372,6 +419,9 @@ struct ToolSchemaDraft7ConformanceTests {
              #""x""#, openRouter: false), // type names are case-sensitive
     ]
     static let agreeBroad: [Case] = [
+        // D7-S1 inlines local `$ref`s, so the target is asserted (was D7-L2).
+        Case(#"T12"#, "{\"definitions\": {\"A\": {\"type\": \"object\", \"properties\": {\"kind\": {\"const\": \"a\"}}, \"required\": [\"kind\"]}, \"B\": {\"type\": \"object\", \"properties\": {\"kind\": {\"const\": \"b\"}}, \"required\": [\"kind\"]}}, \"type\": \"object\", \"properties\": {\"x\": {\"$ref\": \"#/definitions/A\"}}}",
+             #"{"x": {"kind": "z"}}"#, openRouter: false), // ref target asserted
         Case(#"P03"#, #"{"type": "string", "pattern": "^[a-z]+$"}"#,
              #""abc""#, openRouter: true), // class
         Case(#"P04"#, #"{"type": "string", "pattern": "^abc$"}"#,
@@ -382,8 +432,6 @@ struct ToolSchemaDraft7ConformanceTests {
              "\"\u{1F600}\"", openRouter: true), // 'u': . is one code point
         Case(#"P10"#, #"{"type": "string", "pattern": "abc"}"#,
              #""xxabcxx""#, openRouter: true), // literal search
-        Case(#"N02"#, #"{"type": "string", "not": {"pattern": "^\\s*$"}}"#,
-             #""   ""#, openRouter: false), // blank
         Case(#"N11"#, #"{"type": "object", "patternProperties": {"^[0-9]+$": {"type": "integer"}}, "additionalProperties": false}"#,
              #"{"12": 1}"#, openRouter: true), // key matches patternProperties
         Case(#"N15"#, #"{"oneOf": [{"type": "integer"}, {"type": "number"}]}"#,

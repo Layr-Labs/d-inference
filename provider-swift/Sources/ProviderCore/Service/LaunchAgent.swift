@@ -891,6 +891,10 @@ public enum LaunchAgent: Sendable {
         ToolArgumentNulls.environmentKey,
         ToolConstraintValidation.formatsEnvironmentKey,
         TypelessNullToolSchemas.environmentKey,
+        // The broad schema check's verdicts are pass/fail/undecided and only a
+        // decisive fail refuses; `0` restores the two-valued verdicts
+        // (`ToolConstraintValidation.schemaTriState`, TESTAUDIT D7-S1).
+        ToolConstraintValidation.triStateEnvironmentKey,
         GrammarOnlyToolParsing.environmentKey,
         GPTOSSForcedToolCalls.environmentKey,
         GPTOSSAutoToolGrammar.environmentKey,

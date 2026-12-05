@@ -5183,6 +5183,36 @@ forwarding, so through it a strict request still refuses a non-string value
 there. Every refusal that remains names its check on the error frame
 ([`tool_check`](../reference/protocol-messages.md#inference_error)).
 
+This schema check (`ToolConstraintValidation.validateJSONSchema`; also forced
+calls served widened or uncompiled, GLM-5.3-Flash answers and `json_schema`
+answers outside the compiled subset) first inlines the schema's local `$ref`s
+(`QwenStrictToolSchema.inlineReferences`). A schema the inliner refuses (a
+cycle, a non-local pointer, a constrained reference) is checked as written.
+Each assertion is then pass, fail or undecided, and only a decisive fail
+refuses. Undecided covers:
+- a non-literal `pattern`;
+- a `format` it does not assert (unknown, or `DARKBLOOM_TOOL_ARGUMENT_FORMATS`
+  off);
+- a `$ref` left uninlined;
+- `dependencies`, `unevaluatedItems` and `unevaluatedProperties`;
+- a schema past the depth bound.
+
+Undecided propagates soundly:
+- `not` of it is undecided;
+- `oneOf` counts only decisive passes, and stays undecided while an undecided
+  branch could change the count;
+- an undecided `if` passes when `then` and `else` both pass and fails when
+  both fail;
+- `anyOf`, `contains` and `patternProperties`/`additionalProperties` likewise.
+
+Before, an undecided assertion read as satisfied, so `not`, `oneOf` and `if`
+refused values OpenRouter's validator accepts. A Pydantic `oneOf` of `$ref`s
+refused every value. Without references, the check never refuses more than
+before: a 20,000-case differential found none, and with the switch off it
+matched the earlier check on every case. `DARKBLOOM_TOOL_SCHEMA_TRISTATE=0`
+(forwarded by the LaunchAgent) restores the earlier verdicts, with no
+inlining.
+
 | Case | Behavior |
 |---|---|
 | Undeclared or unresolvable name | Never exposed early: completes in one piece, returned as generated (refused under `strict`), or the existing text fallback when it does not parse, subject to the [strict Qwen 3.6 exception](#strict-calls-after-the-response-started) |

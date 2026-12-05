@@ -406,6 +406,55 @@ enum ToolConstraintValidation {
         }
     }
 
+    /// `DARKBLOOM_TOOL_SCHEMA_TRISTATE`: the broad check (`validateJSONSchema`)
+    /// gives each assertion a verdict of pass, fail or undecided, and only a
+    /// decisive fail refuses. An assertion it cannot decide is undecided: a
+    /// non-literal `pattern`, a `format` it does not assert (unknown, or
+    /// `DARKBLOOM_TOOL_ARGUMENT_FORMATS` off), a `$ref` it could not inline, a
+    /// keyword it does not evaluate (`dependencies`, `unevaluatedItems`,
+    /// `unevaluatedProperties`), a schema past the depth bound. Undecided
+    /// propagates: `not` of it is undecided, `oneOf` counts only decisive
+    /// passes and is undecided while an undecided branch could change the
+    /// count, `if` that is undecided passes only when `then` and `else` both
+    /// pass and fails only when both fail, and `anyOf`, `contains` and
+    /// `patternProperties` likewise. Local `$ref`s are inlined first
+    /// (`QwenStrictToolSchema.inlineReferences`; a schema it refuses is checked
+    /// as written, its references undecided). Before, an undecided assertion
+    /// read as satisfied, so `not`, `oneOf` and `if` refused values OpenRouter's
+    /// validator accepts (TESTAUDIT D7-S1: a Pydantic `oneOf` of `$ref`s
+    /// refused every value). Off (`0`, `false`, `no`, `off`): today's verdicts,
+    /// with no inlining. On by default; read once per process; the LaunchAgent
+    /// forwards it; tests set `schemaTriState`.
+    static let triStateEnvironmentKey = "DARKBLOOM_TOOL_SCHEMA_TRISTATE"
+    @TaskLocal static var schemaTriState = triStateEnabled(ProcessInfo.processInfo.environment)
+
+    static func triStateEnabled(_ environment: [String: String]) -> Bool {
+        let raw = environment[triStateEnvironmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return !["0", "false", "no", "off"].contains(raw ?? "")
+    }
+
+    /// The broad check's verdict on a value: only `fail` refuses.
+    enum SchemaVerdict: Sendable, Equatable {
+        case pass, fail, undecided
+    }
+
+    /// The broad check's verdict (`schemaTriState` as set), local `$ref`s
+    /// inlined when on.
+    static func jsonSchemaVerdict(_ value: MLXLMCommon.JSONValue, jsonSchema: MLXLMCommon.JSONValue) -> SchemaVerdict {
+        let triState = schemaTriState
+        return evaluateJSONSchema(value, schema: triState ? inlinedForCheck(jsonSchema) : jsonSchema,
+            depth: 0, triState: triState)
+    }
+
+    /// `schema` with its local `$ref`s inlined; as written when the inliner
+    /// refuses it (a cycle, a non-local pointer, a constrained reference, its
+    /// bounds), so those references stay undecided. Unlike `inlined`, a type
+    /// beside a reference is never read as the reference's assertion.
+    private static func inlinedForCheck(_ schema: ToolArgumentJSONValue) -> ToolArgumentJSONValue {
+        var budget = QwenStrictToolSchema.maximumInlinedNodes
+        return (try? QwenStrictToolSchema.inlineReferences(schema, budget: &budget)) ?? schema
+    }
+
     /// Broader validation path for unconstrained `auto`. Required/named use
     /// the smaller grammar subset above; auto remains model-selected but its
     /// parsed call must still satisfy common JSON-Schema assertions.
@@ -414,9 +463,20 @@ enum ToolConstraintValidation {
         schema: ToolArgumentJSONValue,
         depth: Int
     ) -> Bool {
-        guard depth <= 32 else { return false }
-        if case .bool(let accepts) = schema { return accepts }
-        guard case .object(let object) = schema else { return false }
+        jsonSchemaVerdict(value, jsonSchema: schema) != .fail
+    }
+
+    /// `validateJSONSchema`'s evaluation. `triState` off: what this check
+    /// cannot decide reads as satisfied (the earlier two-valued verdicts).
+    private static func evaluateJSONSchema(
+        _ value: ToolArgumentJSONValue,
+        schema: ToolArgumentJSONValue,
+        depth: Int,
+        triState: Bool
+    ) -> SchemaVerdict {
+        guard depth <= 32 else { return triState ? .undecided : .fail }
+        if case .bool(let accepts) = schema { return accepts ? .pass : .fail }
+        guard case .object(let object) = schema else { return triState ? .undecided : .fail }
         if object["type"] == .string("string"),
             case .bool(let accepts)? =
                 object[ToolSchemaNormalization.originalBooleanSchemaKey],
@@ -426,11 +486,27 @@ enum ToolConstraintValidation {
                     || renderOnlyAnnotationKeys.contains($0)
             })
         {
-            return accepts
+            return accepts ? .pass : .fail
         }
 
+        // Set by an assertion this check cannot decide (tri-state only).
+        var undecided = false
+        func sub(_ child: ToolArgumentJSONValue, _ childSchema: ToolArgumentJSONValue) -> SchemaVerdict {
+            evaluateJSONSchema(child, schema: childSchema, depth: depth + 1, triState: triState)
+        }
+        /// False on a decisive fail; an undecided verdict is noted.
+        func holds(_ verdict: SchemaVerdict) -> Bool {
+            switch verdict {
+            case .pass: return true
+            case .undecided: undecided = true; return true
+            case .fail: return false
+            }
+        }
+        func finish() -> SchemaVerdict { undecided ? .undecided : .pass }
+
         // This validator does not resolve references, so the `$ref`/
-        // `$dynamicRef`/`$recursiveRef` assertion itself is not-asserted.
+        // `$dynamicRef`/`$recursiveRef` assertion itself is not-asserted
+        // (tri-state: undecided; local `$ref`s were inlined before).
         // Sibling assertions are conjunctive with the reference (draft
         // 2019-09+), so everything the AUTHOR wrote beside it — const, enum,
         // combinators, bounds, properties — is still enforced below; skipping
@@ -442,6 +518,11 @@ enum ToolConstraintValidation {
         // cannot be attributed to the author and is not enforced.
         let refBearing = object["$ref"] != nil || object["$dynamicRef"] != nil
             || object["$recursiveRef"] != nil
+        if triState, refBearing || object["dependencies"] != nil || object["unevaluatedItems"] != nil
+            || object["unevaluatedProperties"] != nil
+        {
+            undecided = true
+        }
 
         // Finite-value identity subsumes typing: a typeless `{"enum":["a",1]}`
         // gets render type "string" injected from its first member, yet 1 is
@@ -449,20 +530,16 @@ enum ToolConstraintValidation {
         // suppresses the sibling `type` assertion below.
         var finiteMatched = false
         if let constant = object["const"] {
-            guard jsonSchemaEqual(value, constant) else { return false }
+            guard jsonSchemaEqual(value, constant) else { return .fail }
             finiteMatched = true
         }
         if case .array(let values)? = object["enum"] {
             guard values.contains(where: { jsonSchemaEqual(value, $0) })
-            else { return false }
+            else { return .fail }
             finiteMatched = true
         }
-        if case .array(let variants)? = object["allOf"],
-            !variants.allSatisfy({
-                validateJSONSchema(value, schema: $0, depth: depth + 1)
-            })
-        {
-            return false
+        if case .array(let variants)? = object["allOf"] {
+            for variant in variants where !holds(sub(value, variant)) { return .fail }
         }
         // A satisfied non-empty `anyOf`/`oneOf` already enforced each
         // branch's own `type` assertion. The sibling `type` on such nodes is
@@ -473,39 +550,57 @@ enum ToolConstraintValidation {
         // branch one is implied by the conjunction anyway.
         var unionAsserted = false
         if case .array(let variants)? = object["anyOf"] {
-            guard variants.contains(where: {
-                validateJSONSchema(value, schema: $0, depth: depth + 1)
-            }) else { return false }
+            var passed = false
+            var open = false
+            for variant in variants {
+                let verdict = sub(value, variant)
+                if verdict == .pass { passed = true; break }
+                if verdict == .undecided { open = true }
+            }
+            guard passed || open else { return .fail }
+            if !passed { undecided = true }
             unionAsserted = true
         }
         if case .array(let variants)? = object["oneOf"] {
-            guard variants.filter({
-                validateJSONSchema(value, schema: $0, depth: depth + 1)
-            }).count == 1 else { return false }
+            // Only decisive passes count; undecided while an undecided branch
+            // could still make the count other than one.
+            var passes = 0
+            var open = 0
+            for variant in variants {
+                switch sub(value, variant) {
+                case .pass: passes += 1
+                case .undecided: open += 1
+                case .fail: break
+                }
+                if passes > 1 { return .fail }
+            }
+            if passes == 0 && open == 0 { return .fail }
+            if !(passes == 1 && open == 0) { undecided = true }
             unionAsserted = true
         }
-        if let negated = object["not"],
-            validateJSONSchema(value, schema: negated, depth: depth + 1)
-        {
-            return false
+        if let negated = object["not"] {
+            switch sub(value, negated) {
+            case .pass: return .fail
+            case .undecided: undecided = true
+            case .fail: break
+            }
         }
         // `if`/`then`/`else` are fully decidable from the instance alone, so
         // the auto path enforces them. `unevaluatedItems`/
         // `unevaluatedProperties`/`contentSchema` need annotation tracking
         // this validator does not do and stay not-asserted.
         if let condition = object["if"] {
-            if validateJSONSchema(value, schema: condition, depth: depth + 1) {
-                if let consequent = object["then"],
-                    !validateJSONSchema(
-                        value, schema: consequent, depth: depth + 1)
-                {
-                    return false
-                }
-            } else if let alternative = object["else"],
-                !validateJSONSchema(
-                    value, schema: alternative, depth: depth + 1)
-            {
-                return false
+            switch sub(value, condition) {
+            case .pass:
+                if let consequent = object["then"], !holds(sub(value, consequent)) { return .fail }
+            case .fail:
+                if let alternative = object["else"], !holds(sub(value, alternative)) { return .fail }
+            case .undecided:
+                // Either branch may apply: both fail refuses, both pass holds.
+                let consequent = object["then"].map { sub(value, $0) } ?? .pass
+                let alternative = object["else"].map { sub(value, $0) } ?? .pass
+                if consequent == .fail && alternative == .fail { return .fail }
+                if !(consequent == .pass && alternative == .pass) { undecided = true }
             }
         }
 
@@ -513,7 +608,7 @@ enum ToolConstraintValidation {
             object["nullable"] == .bool(true)
                 || schemaTypes(object["type"]).contains("null")
         {
-            return true
+            return finish()
         }
         // A render type the ingress repair wrote beside a mixed `enum`, a `not`
         // of that type or an `if`/`then`/`else` typed otherwise (and beside a
@@ -526,7 +621,7 @@ enum ToolConstraintValidation {
             if !types.isEmpty,
                 !types.contains(where: { matches(value, type: $0) })
             {
-                return false
+                return .fail
             }
         }
 
@@ -543,7 +638,7 @@ enum ToolConstraintValidation {
                     guard case .string(let name) = member,
                         presentKeys.contains(unicodeScalarIdentity(name))
                     else {
-                        return false
+                        return .fail
                     }
                 }
             }
@@ -560,7 +655,7 @@ enum ToolConstraintValidation {
                     for member in required {
                         guard case .string(let name) = member else { continue }
                         if !presentKeys.contains(unicodeScalarIdentity(name)) {
-                            return false
+                            return .fail
                         }
                     }
                 }
@@ -568,20 +663,11 @@ enum ToolConstraintValidation {
             if case .object(let dependents)? = object["dependentSchemas"] {
                 for (trigger, subschema) in dependents
                 where presentKeys.contains(unicodeScalarIdentity(trigger)) {
-                    if !validateJSONSchema(
-                        .object(values), schema: subschema, depth: depth + 1)
-                    {
-                        return false
-                    }
+                    if !holds(sub(.object(values), subschema)) { return .fail }
                 }
             }
             if let names = object["propertyNames"] {
-                for key in values.keys
-                where !validateJSONSchema(
-                    .string(key), schema: names, depth: depth + 1)
-                {
-                    return false
-                }
+                for key in values.keys where !holds(sub(.string(key), names)) { return .fail }
             }
             let properties: [String: ToolArgumentJSONValue]
             if case .object(let raw)? = object["properties"] {
@@ -604,50 +690,58 @@ enum ToolConstraintValidation {
             // `patternProperties` entry goes UNENFORCED — and so does the
             // `additionalProperties` fallback for that property, which would
             // otherwise reject a name that might have matched the pattern we
-            // could not decide.
+            // could not decide. Tri-state: either leaves the object undecided
+            // when it would refuse the property.
             let enforcePatterns = patterns.count <= maxSafePatternCount
+            if triState, !enforcePatterns, !patterns.isEmpty { undecided = true }
             for (name, child) in values {
                 let nameIdentity = unicodeScalarIdentity(name)
-                if let schema = declared[nameIdentity],
-                    !validateJSONSchema(child, schema: schema, depth: depth + 1)
-                {
-                    return false
+                if let schema = declared[nameIdentity], !holds(sub(child, schema)) {
+                    return .fail
                 }
                 var matching: [ToolArgumentJSONValue] = []
-                var undecided = !enforcePatterns
+                var possible: [ToolArgumentJSONValue] = []
+                var patternUnknown = !enforcePatterns
                 if enforcePatterns {
                     for (pattern, patternSchema) in patterns {
                         guard let matched = patternAssertionSatisfied(
                             name, pattern: pattern)
                         else {
-                            undecided = true
+                            patternUnknown = true
+                            possible.append(patternSchema)
                             continue
                         }
                         if matched { matching.append(patternSchema) }
                     }
                 }
-                if matching.contains(where: {
-                    !validateJSONSchema(child, schema: $0, depth: depth + 1)
-                }) {
-                    return false
+                for patternSchema in matching where !holds(sub(child, patternSchema)) {
+                    return .fail
                 }
-                if declared[nameIdentity] == nil, matching.isEmpty, !undecided,
-                    let additional = object["additionalProperties"],
-                    !validateJSONSchema(child, schema: additional, depth: depth + 1)
+                if triState {
+                    for patternSchema in possible where sub(child, patternSchema) != .pass {
+                        undecided = true
+                    }
+                }
+                if declared[nameIdentity] == nil, matching.isEmpty,
+                    let additional = object["additionalProperties"]
                 {
-                    return false
+                    if !patternUnknown {
+                        if !holds(sub(child, additional)) { return .fail }
+                    } else if triState, sub(child, additional) != .pass {
+                        undecided = true
+                    }
                 }
             }
             return countWithinBounds(
                 values.count, minimum: object["minProperties"],
-                maximum: object["maxProperties"])
+                maximum: object["maxProperties"]) ? finish() : .fail
 
         case .array(let values):
             if !countWithinBounds(
                 values.count, minimum: object["minItems"],
                 maximum: object["maxItems"])
             {
-                return false
+                return .fail
             }
             let prefix: [ToolArgumentJSONValue]
             if case .array(let schemas)? = object["prefixItems"] {
@@ -674,67 +768,78 @@ enum ToolConstraintValidation {
                 } else {
                     childSchema = nil
                 }
-                if let childSchema,
-                    !validateJSONSchema(
-                        child, schema: childSchema, depth: depth + 1)
-                {
-                    return false
+                if let childSchema, !holds(sub(child, childSchema)) {
+                    return .fail
                 }
             }
             if object["uniqueItems"] == .bool(true),
                 Set(values.map(jsonSchemaIdentity)).count != values.count
             {
-                return false
+                return .fail
             }
             if let contains = object["contains"] {
                 var minimum = 1
                 if let raw = object["minContains"] {
-                    guard let value = countBound(raw), value >= 0 else { return false }
+                    guard let value = countBound(raw), value >= 0 else { return .fail }
                     minimum = value
                 }
                 var maximum: Int?
                 if let raw = object["maxContains"] {
-                    guard let value = countBound(raw), value >= 0 else { return false }
+                    guard let value = countBound(raw), value >= 0 else { return .fail }
                     maximum = value
                 }
-                let matches = values.reduce(into: 0) { count, child in
-                    if validateJSONSchema(
-                        child, schema: contains, depth: depth + 1)
-                    {
-                        count += 1
+                // Decisive matches, and items that may match.
+                var matched = 0
+                var open = 0
+                for child in values {
+                    switch sub(child, contains) {
+                    case .pass: matched += 1
+                    case .undecided: open += 1
+                    case .fail: break
                     }
                 }
-                if matches < minimum || maximum.map({ matches > $0 }) == true {
-                    return false
+                if matched + open < minimum || maximum.map({ matched > $0 }) == true {
+                    return .fail
+                }
+                if matched < minimum || maximum.map({ matched + open > $0 }) == true {
+                    undecided = true
                 }
             }
-            return true
+            return finish()
 
         case .string(let string):
             if !countWithinBounds(
                 string.unicodeScalars.count, minimum: object["minLength"],
                 maximum: object["maxLength"])
             {
-                return false
+                return .fail
             }
-            if case .string(let pattern)? = object["pattern"],
-                patternAssertionSatisfied(string, pattern: pattern) == false
-            {
-                return false
+            if case .string(let pattern)? = object["pattern"] {
+                switch patternAssertionSatisfied(string, pattern: pattern) {
+                case false?: return .fail
+                case nil: if triState { undecided = true }
+                case true?: break
+                }
             }
-            if checksFormats, case .string(let format)? = object["format"],
-                formatAssertionSatisfied(string, format: format) == false
-            {
-                return false
+            if case .string(let format)? = object["format"] {
+                if checksFormats {
+                    switch formatAssertionSatisfied(string, format: format) {
+                    case false?: return .fail
+                    case nil: if triState { undecided = true }
+                    case true?: break
+                    }
+                } else if triState {
+                    undecided = true
+                }
             }
-            return true
+            return finish()
 
         case .int:
-            return validateNumber(value, object: object)
+            return validateNumber(value, object: object) ? finish() : .fail
         case .double(let number):
-            return number.isFinite && validateNumber(value, object: object)
+            return number.isFinite && validateNumber(value, object: object) ? finish() : .fail
         case .null, .bool:
-            return true
+            return finish()
         }
     }
 

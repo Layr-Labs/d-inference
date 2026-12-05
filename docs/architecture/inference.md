@@ -3097,6 +3097,15 @@ other value, restores a chunk in every step. Chunk geometry is unchanged, a
 step without decode rows is never held, and the [deadline projection](#deadlines)
 charges every held step.
 
+Qwen4-35B-A3B holds four (`EngineV2Factory.qwen4DefaultDecodeStepsBetweenChunks`,
+read from the text configuration's `model_type`, `qwen4_moe_text`, as the SDK's
+own Qwen4-35B-A3B defaults are): beside a 441K-token prompt, a short request
+decodes at 11.4 tokens/s instead of 2.4 (about 29 with MTP), and
+the long prompt's first token comes about 2.9 s later. Flash-Next keeps a chunk
+in every step. `DARKBLOOM_QWEN4_DECODE_STEPS_BETWEEN_CHUNKS` sets 0 to 64 for
+every Qwen4 type, Flash-Next included, and an on word gives every Qwen4 type
+the default; `0`, or any other value, restores a chunk in every step.
+
 `DARKBLOOM_CBV2_FINISHING_PROMPT_LANE` (on by default since 0.10.20: the
 provider sets it, `SDKFeatureDefaults`; `0` turns it off;
 `CBv2SchedulerConfig.finishingPromptsPassPartialCap`) admits a waiting text

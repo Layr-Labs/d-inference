@@ -5,6 +5,7 @@ import Foundation
 import MLX
 import MLXLLM
 import MLXLMCommon
+import MLXNN
 import MLXVLM
 
 extension EngineV2Factory {
@@ -198,6 +199,69 @@ extension EngineV2Factory {
         return steps
     }
 
+    /// Decode-only steps after each native Qwen4 prompt chunk while other
+    /// requests decode (`CBv2SchedulerConfig.decodeStepsBetweenPrefillChunks`).
+    /// Without them a short Qwen4-35B-A3B request decoding beside a long prompt
+    /// gets one token per chunk step: about 2.4 tokens/s beside a 441K-token
+    /// prompt, 11.4 with four held steps (about 29 with MTP), for about 2.9 s
+    /// more first-token time on the long prompt.
+    /// Chunk geometry is unchanged and a step without decode rows is never
+    /// held, so every request's tokens are unchanged and a request served
+    /// alone prefills as before. The first-token deadline projection charges
+    /// every held step.
+    public static let qwen4DecodeStepsKey = "DARKBLOOM_QWEN4_DECODE_STEPS_BETWEEN_CHUNKS"
+    static let qwen4DefaultDecodeStepsBetweenChunks = 4
+    static let qwen4MaximumDecodeStepsBetweenChunks = 64
+    /// The types that hold steps when the key is unset: Qwen4-35B-A3B's.
+    /// Flash-Next (`qwen4_exp`, `qwen4_exp_text`) keeps a chunk in every step.
+    static let qwen4DecodeStepsDefaultModelTypes: Set<String> = ["qwen4_moe", "qwen4_moe_text"]
+    private static let qwen4DecodeStepsOnWords: Set<String> = ["on", "true", "yes"]
+
+    /// The `model_type` of a loaded native Qwen4 target's text configuration
+    /// (`qwen4_moe_text` for Qwen4-35B-A3B, `qwen4_exp_text` for Flash-Next),
+    /// the type the SDK's own Qwen4-35B-A3B defaults read; nil for any other
+    /// model. The full text checkpoint keeps its text tower private, so its
+    /// type is read from that tower (`language_model`).
+    static func qwen4ModelType(_ model: (any LanguageModel)?) -> String? {
+        guard let model else { return nil }
+        switch model {
+        case let wrapper as MLXVLM.Qwen4Exp:
+            return wrapper.configuration.textConfig.modelType
+        case let text as Qwen4ExpTextModel:
+            return text.configuration.modelType
+        case let full as Qwen4ExpModel:
+            return (full.children()[unwrapping: "language_model"] as? Qwen4ExpTextModel)?
+                .configuration.modelType
+        default:
+            return nil
+        }
+    }
+
+    /// `qwen4DecodeStepsKey` for a native Qwen4 target of `modelType`:
+    /// - unset or blank: `qwen4DefaultDecodeStepsBetweenChunks` for
+    ///   `qwen4DecodeStepsDefaultModelTypes`, 0 for Flash-Next;
+    /// - `0`…`qwen4MaximumDecodeStepsBetweenChunks` (surrounding spaces
+    ///   ignored): that many for every Qwen4 type, so `0` is the rollback and
+    ///   a positive value extends the hold to Flash-Next;
+    /// - `on`, `true` or `yes` (any case): the default for every Qwen4 type;
+    /// - anything else, an off word, a negative number or more than the
+    ///   maximum included: 0, the rollback.
+    ///
+    /// Any other `modelType` (nil included) is 0, whatever the key says.
+    static func qwen4DecodeStepsBetweenChunks(modelType: String?, environment: [String: String]) -> Int {
+        guard Qwen4SupportPolicy.isQwen4ModelType(modelType) else { return 0 }
+        guard let raw = environment[qwen4DecodeStepsKey]?.trimmingCharacters(in: .whitespaces),
+            !raw.isEmpty
+        else {
+            let type = modelType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+            return qwen4DecodeStepsDefaultModelTypes.contains(type) ? qwen4DefaultDecodeStepsBetweenChunks : 0
+        }
+        if qwen4DecodeStepsOnWords.contains(raw.lowercased()) { return qwen4DefaultDecodeStepsBetweenChunks }
+        guard let steps = Int(raw), (0 ... qwen4MaximumDecodeStepsBetweenChunks).contains(steps)
+        else { return 0 }
+        return steps
+    }
+
     /// Inkling 2's plain chunk, and so its prefill grid. With MLX's own prefill
     /// products (the SDK default) its prefill bits depend on the chunk
     /// partition, so the engine keeps a fixed chunk grid of the scheduler's
@@ -283,6 +347,10 @@ extension EngineV2Factory {
             Self.maxConcurrentPartialPrefills(environment: environment)
         if isGemma4(model) {
             config.decodeStepsBetweenPrefillChunks = gemma4DecodeStepsBetweenChunks(environment: environment)
+        }
+        if let qwen4Type = qwen4ModelType(model) {
+            config.decodeStepsBetweenPrefillChunks = qwen4DecodeStepsBetweenChunks(
+                modelType: qwen4Type, environment: environment)
         }
         if let limit = calibratedPrefillTokenLimit(model: model) {
             // Calibrated W4A4/FP8 workspace is a hard execution bound, not a

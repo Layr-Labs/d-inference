@@ -482,10 +482,11 @@ public enum LaunchAgent: Sendable {
     /// accept, by default; an off word restores refusing inexact numbers,
     /// repeated keys and tool-call markers in arguments.
     /// `DARKBLOOM_GLM_DECODE_STEPS_BETWEEN_CHUNKS`,
-    /// `DARKBLOOM_NEMOTRON_SUPER_DECODE_STEPS_BETWEEN_CHUNKS` and
-    /// `DARKBLOOM_GEMMA4_DECODE_STEPS_BETWEEN_CHUNKS`: GLM, the Super owner and
-    /// Gemma 4 run decode-only steps between prompt chunks by default; `0` is
-    /// each rollback.
+    /// `DARKBLOOM_NEMOTRON_SUPER_DECODE_STEPS_BETWEEN_CHUNKS`,
+    /// `DARKBLOOM_GEMMA4_DECODE_STEPS_BETWEEN_CHUNKS` and
+    /// `DARKBLOOM_QWEN4_DECODE_STEPS_BETWEEN_CHUNKS`: GLM, the Super owner,
+    /// Gemma 4 and Qwen4-35B-A3B run decode-only steps between prompt chunks by
+    /// default; `0` is each rollback.
     /// `DARKBLOOM_NEMOTRON_SUPER_FIRST_CONTENT_REFUSAL`: Super refuses at once a
     /// coordinator request its measured pace cannot answer before the forwarded
     /// first-content deadline, by default; an off word starts every request.
@@ -749,6 +750,7 @@ public enum LaunchAgent: Sendable {
         EngineV2Factory.glm5NextDecodeStepsKey,
         NemotronSuperLocalPrefill.decodeStepsKey,
         EngineV2Factory.gemma4DecodeStepsKey,
+        EngineV2Factory.qwen4DecodeStepsKey,
         NemotronSuperLocalBridgeBuilder.concurrentImagesKey,
         NemotronSuperLocalBridgeBuilder.concurrentVideoKey,
         NemotronSuperLocalBridgeBuilder.firstContentRefusalKey,

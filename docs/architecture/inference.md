@@ -4593,8 +4593,8 @@ The SDK parser behind `DARKBLOOM_GEMMA_SCHEMA_COERCION` is adopted through the `
 
 ### Constrained Qwen JSON answers
 
-Qwen, Bonsai 2 27B, Nemotron 3.5 Lightning and GLM-5.3-Flash share this
-machinery.
+Qwen, Qwen4-35B-A3B, Bonsai 2 27B, Nemotron 3.5 Lightning and GLM-5.3-Flash
+share this machinery.
 The format instruction alone leaves some answers outside the requested schema:
 a near-miss key, a string for an integer, an invented key under
 `additionalProperties: false`, a raw newline inside a string, or prose. On the
@@ -4616,6 +4616,7 @@ keeps those prompt-only):
 | Family | Admission | Contract (`JSONAnswerProfile`) |
 |---|---|---|
 | Qwen 3.5, 3.6, 3.8 | `model_type` `qwen3_5` or `qwen3_5_moe` | `qwen35` |
+| Qwen4-35B-A3B | `qwen4_moe` or `qwen4_moe_text` (Flash-Next's `qwen4_exp` / `qwen4_exp_text` too with `DARKBLOOM_QWEN4_JSON_ANSWERS=1`), `DARKBLOOM_QWEN4_JSON_ANSWERS` not off, on a single Mac whose engine runs token constraints | `qwen35`: the same ids, think markers and terminators; the answer starts at its value (`JSONAnswerBoundary.startsAtValue`), so the plain response, which trims surrounding whitespace, and the stream return the same text |
 | PrismML Bonsai 2 27B, 9B | `prism_hadamard_qwen35` and a 27B listing id (`EngineV2SupportedModels.isBonsai2ListingModelID`), or the 9B's id with `DARKBLOOM_BONSAI9B_JSON_ANSWERS` on | `bonsai2`: Qwen 3.5's tokenizer and ids, its own name in messages, `<|im_end|>` its one terminator |
 | Nemotron 3.5 Lightning | `nemotron_h` and a Lightning listing id (`EngineV2SupportedModels.isNemotron35ListingModelID`; Nano shares the type) | `nemotron35` |
 | GLM-5.3-Flash | `glm5_next`, `DARKBLOOM_GLM_JSON_ANSWERS` not off, and an engine that runs token constraints (`EngineV2Bridge.acceptsTokenConstraints`) | `glm5Next` |

@@ -447,7 +447,11 @@ public enum LaunchAgent: Sendable {
     /// with 64 to 256 tokens left for the answer by default; its `0` rollback
     /// must reach the job. `DARKBLOOM_BONSAI9B_JSON_ANSWERS`: the Bonsai 2 9B's
     /// JSON answers are grammar-constrained by default; its `0` rollback must
-    /// reach the job.
+    /// reach the job. `DARKBLOOM_QWEN4_JSON_ANSWERS`: Qwen4-35B-A3B's JSON
+    /// answers are grammar-constrained by default (`1` adds Flash-Next); its `0`
+    /// rollback must reach the job. `DARKBLOOM_LOCAL_NONCOMPLIANCE_CODE`: the
+    /// local API's refusal of a broken answer or a second call carries code
+    /// `tool_noncompliance` by default; its `0` rollback must reach the job.
     /// `DARKBLOOM_TOOLSCHEMA_REF_RESOLVE_MODELS`: the local API's tool-schema
     /// `$ref` resolution per model; `off` keeps the repair's string typing.
     /// `DARKBLOOM_TTFT_SHAPE_WARMUP`: the load-time shape warmup is on by
@@ -766,6 +770,8 @@ public enum LaunchAgent: Sendable {
         JSONAnswerPolicy.qwenToolFreeChoicesEnvironmentKey,
         JSONAnswerPolicy.qwenAnswerReserveEnvironmentKey,
         JSONAnswerPolicy.bonsai9BEnvironmentKey,
+        JSONAnswerPolicy.qwen4EnvironmentKey,
+        LocalNoncomplianceRefusal.environmentKey,
         ReasoningPromptProbe.plainTailContentSeedEnvironmentKey,
         "DARKBLOOM_GEMMA4_NAX_ROW_MAP",
         "DARKBLOOM_GEMMA4_MTP_COMMAND_BUFFERS",

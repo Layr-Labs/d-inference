@@ -194,10 +194,16 @@ public struct CORSResponder<Inner: HTTPResponder>: HTTPResponder {
             // Keep the upstream service's generic message policy distinct from
             // provider engine/media failures, which have bounded public codes.
             // A response_format answer cut off by max_tokens says so: its text
-            // is fixed and names no request content.
+            // is fixed and names no request content. An answer or a call that
+            // broke the request's contract is the model's, said in fixed words
+            // with code tool_noncompliance (`LocalNoncomplianceRefusal`).
+            let status = HTTPResponse.Status(code: Int(ProviderLoop.mapInferenceErrorToStatus(error)))
+            if let refusal = LocalNoncomplianceRefusal.refusal(for: error) {
+                return Self.openAIErrorResponse(status: status, message: refusal.message, code: refusal.code,
+                    allowWildcardCORS: allowWildcardCORS)
+            }
             return Self.openAIErrorResponse(
-                status: HTTPResponse.Status(
-                    code: Int(ProviderLoop.mapInferenceErrorToStatus(error))),
+                status: status,
                 message: error == .responseFormatCutOffByMaxTokens
                     ? error.localizedDescription : InferenceFailureCode.internalFailure.message,
                 allowWildcardCORS: allowWildcardCORS)

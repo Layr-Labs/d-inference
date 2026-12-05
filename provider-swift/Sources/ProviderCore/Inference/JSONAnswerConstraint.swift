@@ -22,12 +22,26 @@ struct JSONAnswerBoundary: Hashable {
     /// Qwen answers (`JSONAnswerPolicy.qwenWhitespaceCap`): the whitespace run
     /// is capped and a closed value is followed by its terminator only.
     let capsWhitespace: Bool
+    /// Qwen4 answers (`JSONAnswerPolicy.qwen4EnvironmentKey`): on a capped
+    /// answer the value starts at the answer's first byte, so the answer is
+    /// exactly the value a client parses. The plain response trims surrounding
+    /// whitespace and a stream does not, so they return the same text. The run
+    /// starts full, so leading whitespace is refused through the cap itself.
+    let startsAtValue: Bool
 
-    init(phase: JSONAnswerPhase, grammar: FlintJSONGrammar, capsWhitespace: Bool = false) {
+    init(phase: JSONAnswerPhase, grammar: FlintJSONGrammar, capsWhitespace: Bool = false,
+         startsAtValue: Bool = false) {
         self.phase = phase
         self.capsWhitespace = capsWhitespace
-        if phase == .answer { json = FlintJSONState(grammar: grammar) }
+        self.startsAtValue = startsAtValue
+        if phase == .answer {
+            json = FlintJSONState(grammar: grammar)
+            whitespace = answerStartRun
+        }
     }
+
+    /// The whitespace run an answer starts with: full when it must start at its value.
+    private var answerStartRun: Int { capsWhitespace && startsAtValue ? Self.maximumWhitespaceRun : 0 }
 
     /// Free string bodies admit every piece without a sensitive byte.
     var inStringBody: Bool { json?.inStringBody == true }
@@ -64,7 +78,7 @@ struct JSONAnswerBoundary: Hashable {
             guard marker == profile.thinkClose else { return false }
             phase = .answer
             window = []
-            whitespace = 0
+            whitespace = answerStartRun
             json = FlintJSONState(grammar: grammar)
             return true
         case .answer:
@@ -126,6 +140,8 @@ class JSONAnswerConstraint: CBv2TokenConstraint, @unchecked Sendable {
     let initialPhase: JSONAnswerPhase
     /// The answer caps JSON whitespace (`JSONAnswerBoundary.capsWhitespace`).
     let capsWhitespace: Bool
+    /// A capped answer starts at its value (`JSONAnswerBoundary.startsAtValue`).
+    let startsAtValue: Bool
     /// Output kept back for the answer while the prompt-opened thought runs
     /// (the close marker plus `answerAllowance`), or nil: within it the
     /// thought must end, as GPT-OSS's analysis does
@@ -161,7 +177,7 @@ class JSONAnswerConstraint: CBv2TokenConstraint, @unchecked Sendable {
 
     init(format: JSONAnswerFormat, profile: JSONAnswerProfile, vocabulary: JSONAnswerVocabulary,
          initialPhase: JSONAnswerPhase, maxTokens: Int, capsWhitespace: Bool = false,
-         reservesAnswer: Bool = false) throws {
+         reservesAnswer: Bool = false, startsAtValue: Bool = false) throws {
         guard maxTokens > 0 else {
             throw ToolConstraintSchemaError.invalid("\(profile.family) JSON answers require a positive output budget")
         }
@@ -171,6 +187,7 @@ class JSONAnswerConstraint: CBv2TokenConstraint, @unchecked Sendable {
         self.initialPhase = initialPhase
         self.maxTokens = maxTokens
         self.capsWhitespace = capsWhitespace
+        self.startsAtValue = startsAtValue
         let close = profile.pieceTokens.first { Array($0.spelling.utf8) == profile.thinkClose }?.id
         let reserved = reservesAnswer && initialPhase == .reasoning && close != nil
         thinkCloseTokenID = reserved ? close : nil
@@ -178,7 +195,8 @@ class JSONAnswerConstraint: CBv2TokenConstraint, @unchecked Sendable {
         fallbackTokenID = vocabulary.fallbackTokenID
         let runs = vocabulary.leadingWhitespaceRuns
         leadingRuns = runs
-        let initial = JSONAnswerBoundary(phase: initialPhase, grammar: format.grammar, capsWhitespace: capsWhitespace)
+        let initial = JSONAnswerBoundary(phase: initialPhase, grammar: format.grammar, capsWhitespace: capsWhitespace,
+                                         startsAtValue: startsAtValue)
         states = [initial]
         stateIndex = [initial: 0]
         maskKeys = [0]

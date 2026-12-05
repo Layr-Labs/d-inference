@@ -185,13 +185,18 @@ struct Qwen4FamilyDefaultGateTests {
                 try QwenValueCloseGrammar.$override.withValue(.defaultTypes) { () throws -> (Bool, MLXLMCommon.JSONValue?) in
                     let constraint = try #require(try ToolArgumentGrammarTests.constraint(
                         F.body(tools: ToolArgumentGrammarTests.tools), modelType: "qwen4_moe"))
-                    // Off, the parser may read no call at all from QUAL's repro (the frame leaks as text).
-                    let parsed = try? QwenValueCloseTests.parsed(QwenValueCloseTests.repro)
-                    return (constraint.closesValuesInContext, parsed?.note)
+                    // Off, the parser reads no call from QUAL's repro (the frame leaks as text), so
+                    // parse it here: `QwenValueCloseTests.parsed` requires a call, and a failed
+                    // `#require` records an issue even under `try?` (slot 84).
+                    let (request, prepared) = try F.prepared(F.body(tools: QwenValueCloseTests.noteTool))
+                    let calls = try F.calls(QwenValueCloseTests.repro, request, prepared)
+                    return (constraint.closesValuesInContext, calls.first?.function.arguments["note"])
                 }
             }
             #expect(grammarHalf == on, "VALUE_CLOSE on: \(on)")
-            #expect((note == .string(QwenValueCloseTests.reproNote)) == on, "VALUE_CLOSE on: \(on)")
+            // On, the whole note; off, no call (the parser closed the value at its first tag).
+            let expected: MLXLMCommon.JSONValue? = on ? .string(QwenValueCloseTests.reproNote) : nil
+            #expect(note == expected, "VALUE_CLOSE on: \(on)")
         }
     }
 

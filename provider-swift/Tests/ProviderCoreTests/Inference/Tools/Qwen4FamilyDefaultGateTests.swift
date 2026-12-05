@@ -89,20 +89,34 @@ struct Qwen4FamilyDefaultGateTests {
                 promptTokens: QwenByteTestTokenizer.tokens(QwenByteTestTokenizer.prompt(thinking: false)),
                 runsTokenConstraints: true, setting: .models(["qwen3_5_moe"]), argumentGrammar: .off))
         }
-        typealias Flags = (valueClose: Bool, cap: Bool, fast: Bool)
-        func flags(_ constraint: QwenStrictToolConstraint) -> Flags {
-            (constraint.closesValuesInContext, constraint.capsWhitespace, constraint.fastValueCloseMask)
+        // Plain structs and Void closures: slot 82's compiler could not type
+        // the nested task-local closures returning tuples of labeled tuples.
+        struct Flags {
+            var valueClose: Bool
+            var cap: Bool
+            var fast: Bool
         }
-        func built(_ setting: Qwen4FamilyDefault) throws -> (auto: Flags, forced: Flags, qwen35: Flags) {
-            try QwenValueCloseGrammar.$override.withValue(setting) { () throws -> (Flags, Flags, Flags) in
-                try QwenValueCloseFastMask.$override.withValue(setting) { () throws -> (Flags, Flags, Flags) in
+        struct Built {
+            var auto: Flags
+            var forced: Flags
+            var qwen35: Flags
+        }
+        func flags(_ constraint: QwenStrictToolConstraint) -> Flags {
+            Flags(valueClose: constraint.closesValuesInContext, cap: constraint.capsWhitespace,
+                  fast: constraint.fastValueCloseMask)
+        }
+        func built(_ setting: Qwen4FamilyDefault) throws -> Built {
+            var result: Built?
+            try QwenValueCloseGrammar.$override.withValue(setting) { () throws -> Void in
+                try QwenValueCloseFastMask.$override.withValue(setting) { () throws -> Void in
                     // The cap's test override decides for every family, so compare by type here.
-                    let auto = flags(try a3b(forced: false))
-                    let forced = flags(try a3b(forced: true))
-                    let other = flags(try qwen35())
-                    return (auto, forced, other)
+                    let auto = try a3b(forced: false)
+                    let forced = try a3b(forced: true)
+                    let other = try qwen35()
+                    result = Built(auto: flags(auto), forced: flags(forced), qwen35: flags(other))
                 }
             }
+            return try #require(result)
         }
         let unset = try built(.defaultTypes)
         #expect(unset.auto.valueClose && unset.forced.valueClose && !unset.qwen35.valueClose)
@@ -126,7 +140,7 @@ struct Qwen4FamilyDefaultGateTests {
         """#
         let (request, prepared) = try F.prepared(F.body(tools: tools, choice: #""required""#))
         func make(_ setting: Qwen4FamilyDefault) throws -> QwenCallEndGuardConstraint {
-            try QwenValueCloseGrammar.$override.withValue(setting) {
+            try QwenValueCloseGrammar.$override.withValue(setting) { () throws -> QwenCallEndGuardConstraint in
                 try #require(QwenCallEndGuard.constraint(prepared: prepared, request: request, parser: .qwen35,
                     tokenizer: F.handle, modelType: "qwen3_5_moe", defaultMaxTokens: 512, stopTokenIDs: F.stops,
                     promptTokens: QwenByteTestTokenizer.tokens(QwenByteTestTokenizer.prompt(thinking: false)),

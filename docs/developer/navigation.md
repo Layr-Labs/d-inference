@@ -1,6 +1,6 @@
 # Repository Ownership And Navigation
 
-> Last updated: 2026-11-20
+> Last updated: 2026-12-04
 
 Use this map to find the provider/native owner before changing code. Centralized
 backend and web-application development belongs to a different repository.
@@ -14,6 +14,10 @@ Backend, Rust sidecar, console and admin code must never be uploaded here.
 For coordinator diagnosis or changes, fetch the platform's current default
 branch and read its `AGENTS.md` and relevant implementation. Old d-inference
 copies and immutable evidence links do not describe the latest coordinator.
+
+Agent instructions are the root `AGENTS.md` only, kept to what no check can
+enforce. The repository rules it used to state are checked by
+`scripts/check-contribution-rules.py` ([test guide](test.md#contribution-rules)).
 
 | Concern | Owner |
 |---|---|

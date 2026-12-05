@@ -114,15 +114,14 @@ separately, because it slows under sustained load.
 
 ## Resuming
 
-1. Read [AGENT-HANDOFF.md](../AGENT-HANDOFF.md) for the rules.
-2. Re-check the starting facts; they go stale: `git status`, the upstream
+1. Re-check the starting facts; they go stale: `git status`, the upstream
    tip, the link state on both Macs (runbook section 1), whether another heavy
    job or a provider is running.
-3. Rebuild before any `--skip-build` test run if sources changed since the
+2. Rebuild before any `--skip-build` test run if sources changed since the
    last build, and compare test counts with the ledger.
-4. Upstream master was merged twice (`eb4e650ec`, `14c12c041`). Check the
+3. Upstream master was merged twice (`eb4e650ec`, `14c12c041`). Check the
    tip again before the next push and before any pin change.
-5. `make provider-test` fails the same 75 tests on unmodified master on Mac A
+4. `make provider-test` fails the same 75 tests on unmodified master on Mac A
    (a missing test resource). Compare the failing set with the master
    baseline; do not expect a green local run.
 

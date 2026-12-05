@@ -904,6 +904,13 @@ public enum LaunchAgent: Sendable {
         // With it on, a SentencePiece `<0xNN>` piece's `bytes` are its byte;
         // `0` keeps the text's bytes for such pieces (Gemma's byte fallback).
         LogprobRawBytes.byteFallbackEnvironmentKey,
+        // A negative integer `seed` is its bit pattern; `0` refuses it with a
+        // 400 (`SeedAnyInteger`, TESTAUDIT PM-1).
+        SeedAnyInteger.environmentKey,
+        // `max_completion_tokens` is the output limit, the smaller with
+        // `max_tokens`; `0` restores each path's earlier reading
+        // (`MaxCompletionTokens`, TESTAUDIT PM-2).
+        MaxCompletionTokens.environmentKey,
         // SDK-read (`StreamFailureClass`, once per process): a streamed failure
         // reports the collected response's class (`tool_noncompliance` for
         // output that breaks the request's contract); `0` restores

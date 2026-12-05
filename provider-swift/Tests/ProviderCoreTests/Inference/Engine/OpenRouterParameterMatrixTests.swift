@@ -133,25 +133,57 @@ struct OpenRouterParameterMatrixTests {
         #expect(Self.decodeRefusal(fields) != nil)
     }
 
+    // MARK: - Fixed (PM-1, PM-2)
+
+    /// OpenAI's `seed` is any integer. A negative one (a common "random" spelling) failed the strict decode and
+    /// the repair, so the whole request was a 400 (PM-1). It is now its bit pattern (`SeedAnyInteger`): served,
+    /// and the same seed gives the same sampler seed.
+    @Test(arguments: [("-1", UInt64.max), ("-42", UInt64(bitPattern: -42)), ("7", 7)])
+    func aNegativeSeedIsServedAsItsBitPattern(seed: String, expected: UInt64) throws {
+        let refusal = SeedAnyInteger.$override.withValue(true) { Self.decodeRefusal(#""seed":\#(seed)"#) }
+        #expect(refusal == nil)
+        let served = try SeedAnyInteger.$override.withValue(true) { try Self.served(#""seed":\#(seed)"#) }
+        #expect(served.inbound.request.seed == expected)
+        #expect(served.inbound.extensions.samplingOverrides?.seed == expected)
+        #expect(served.sampling.seed == expected)
+    }
+
+    /// Switched off, a negative seed is a 400, as before; a seed outside `Int64` and `UInt64`, or one that is
+    /// not an integer, is a 400 either way.
+    @Test func aSeedTheSwitchCannotReadIsStillA400() {
+        let off = SeedAnyInteger.$override.withValue(false) { Self.decodeRefusal(#""seed":-1"#) }
+        #expect(off != nil)
+        for seed in ["-9223372036854775809", "18446744073709551616", "1.5"] {
+            let refusal = SeedAnyInteger.$override.withValue(true) { Self.decodeRefusal(#""seed":\#(seed)"#) }
+            #expect(refusal != nil, "seed \(seed)")
+        }
+    }
+
+    /// `max_completion_tokens` (OpenAI's newer spelling of `max_tokens`) was read only for blind bodies, so a
+    /// coordinator body carrying only it was served with the default output budget (PM-2). It is now the
+    /// limit, and with `max_tokens` the smaller wins (`MaxCompletionTokens`).
+    @Test(arguments: [
+        (#""max_completion_tokens":77"#, 77), (#""max_tokens":100,"max_completion_tokens":50"#, 50),
+        (#""max_tokens":50,"max_completion_tokens":100"#, 50), (#""max_completion_tokens":0"#, 512),
+    ])
+    func maxCompletionTokensIsTheLimit(fields: String, limit: Int) throws {
+        let s = try MaxCompletionTokens.$override.withValue(true) { try Self.served(fields) }
+        #expect(s.translated.max_tokens == limit)
+        #expect(s.inbound.request.maxTokens == (limit == 512 ? nil : limit))
+    }
+
+    /// Switched off, the coordinator path reads only `max_tokens`, as before.
+    @Test func switchedOffMaxCompletionTokensIsIgnored() throws {
+        let alone = try MaxCompletionTokens.$override.withValue(false) { try Self.served(#""max_completion_tokens":77"#) }
+        #expect(alone.inbound.extensions.maxCompletionTokens == 77)
+        #expect(alone.translated.max_tokens == 512)
+        let both = try MaxCompletionTokens.$override.withValue(false) {
+            try Self.served(#""max_tokens":100,"max_completion_tokens":50"#)
+        }
+        #expect(both.translated.max_tokens == 100)
+    }
+
     // MARK: - Known issues (PM-n)
-
-    /// OpenAI's `seed` is any integer; a negative one (a common "random" spelling) fails the strict decode and
-    /// the repair, so the whole request is a 400 instead of serving with or without a seed.
-    @Test func aNegativeSeedFailsTheRequest() {
-        withKnownIssue("PM-1: a negative seed fails the whole request (UInt64 decode)") {
-            #expect(Self.decodeRefusal(#""seed":-1"#) == nil)
-        }
-    }
-
-    /// `max_completion_tokens` (OpenAI's newer spelling of `max_tokens`) is read only for blind bodies; a
-    /// coordinator body carrying only it is served with the default output budget.
-    @Test func maxCompletionTokensAloneIsIgnored() throws {
-        let s = try Self.served(#""max_completion_tokens":77"#)
-        #expect(s.inbound.extensions.maxCompletionTokens == 77)
-        withKnownIssue("PM-2: max_completion_tokens is ignored outside blind bodies") {
-            #expect(s.translated.max_tokens == 77)
-        }
-    }
 
     /// `n` is not decoded: `n: 2` serves one choice instead of two or a 400.
     @Test func nAboveOneIsIgnored() {

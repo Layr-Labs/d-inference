@@ -7499,6 +7499,33 @@ A `max_tokens` beyond the model's window is not refused: the engine clamps it
 to what the window leaves after the prompt (`EngineV2Bridge.outputTokens`).
 `DARKBLOOM_STRICT_REQUEST_VALIDATION=0` serves all three as before.
 
+Two fields are read as OpenAI defines them, on the coordinator relay and both
+local APIs:
+- `seed` is any integer (`SeedAnyInteger`, `DARKBLOOM_SEED_ANY_INTEGER`, on by
+  default). The upstream request type reads it as `UInt64`, so a negative seed
+  (`-1` is a common spelling of "random") used to fail the whole request with
+  a 400. The shared repair retry (`InboundChatNormalization.normalize`) and the
+  coordinator body's sampling extension (`InboundChatExtensions`) now read a
+  negative seed that fits `Int64` as its two's-complement bit pattern
+  (`UInt64(bitPattern:)`), so the same seed still gives the same output. A
+  seed outside `Int64` and `UInt64`, or one that is not an integer, is still a
+  400. Off restores the 400 for a negative seed.
+- `max_completion_tokens` is an output limit (`MaxCompletionTokens`,
+  `DARKBLOOM_MAX_COMPLETION_TOKENS`, on by default): alone it is the limit,
+  and with `max_tokens` the smaller of the two is. The request's `max_tokens`
+  becomes that limit where the body is decoded (`AliasedChatRequest`), so the
+  engine's limit, `usage` and a `length` finish follow it. Before, the
+  coordinator relay read it only for blind bodies, and the local chat API only
+  without `max_tokens`. The coordinator copies a body's `max_completion_tokens`
+  into `max_tokens` only when `max_tokens` is absent, so a relayed body that
+  carries both keeps both. A value that is not a positive integer is ignored.
+  A blind body's bound check reads the effective limit and
+  `max_completion_tokens`, and its served limit is the smaller of the
+  effective limit and the signed bound. Off restores each path's earlier
+  reading.
+
+`n` is not read: a request for several choices is served one, not refused.
+
 ### Declined reasoning and reasoning-token usage
 
 A request that declines its reasoning (`reasoning.exclude: true` or

@@ -882,6 +882,10 @@ public enum LaunchAgent: Sendable {
         // A held Qwen call frame caps each run of whitespace the parser skips
         // at 64 bytes; `0` restores unbounded runs (`QwenToolWhitespaceCap`).
         QwenToolWhitespaceCap.environmentKey,
+        // A held Qwen text value pending its close simulates only the pieces
+        // that can be refused there; `0` restores the full simulation (same
+        // mask, slower; `QwenValueCloseFastMask`).
+        QwenValueCloseFastMask.environmentKey,
         // Empty messages, an out-of-range temperature and an invalid
         // json_schema are refused with 400; `0` serves them (`RequestValidation`).
         RequestValidation.environmentKey,

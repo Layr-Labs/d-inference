@@ -214,6 +214,14 @@ struct QwenStrictToolBoundary: Hashable {
         }
     }
 
+    /// A text value right after its `</parameter>` (and any whitespace and
+    /// continuation bytes since), while `QwenValueCloseWatch` decides whether
+    /// it closed the value (`QwenStrictToolConstraint.valueCloseFinals`).
+    func isPendingValueClose(_ markers: QwenStrictToolMarkers) -> Bool {
+        guard markers.closesValuesInContext, case .text = step else { return false }
+        return valueClose.isPending
+    }
+
     var inJSONStringBody: Bool {
         if case .json(let state) = step { return state.inStringBody }
         return false
@@ -556,6 +564,12 @@ final class QwenStrictToolConstraint: CBv2FreeSpanTokenConstraint, @unchecked Se
     /// of an opening state changes what it admits. At most ten entries.
     private var openingMasks: [Int: [Int]] = [:]
     private var releasedMask: [Int]?
+    /// `QwenValueCloseFastMask`: a text value pending its close is masked by
+    /// simulating only `valueCloseCandidates`.
+    let fastValueCloseMask: Bool
+    /// Pieces holding a byte that can refuse one in a pending close
+    /// (`valueCloseFinals`), ascending; built on first use. Caller holds `lock`.
+    private var valueCloseCandidateIDs: [Int]?
     static let maximumStates = 32_768
     private static let maximumMaskEntries = 8
     /// After resource exhaustion every later token is free (`releasedState`).
@@ -565,7 +579,8 @@ final class QwenStrictToolConstraint: CBv2FreeSpanTokenConstraint, @unchecked Se
          startsInReasoning: Bool, allowsParallelCalls: Bool = true, bareFunctionCalls: Bool = false,
          unmaskedOutsideCalls: Bool = false, requiresCall: Bool = false,
          closesValuesInContext: Bool = QwenXMLValueClose.isEnabled,
-         capsWhitespace: Bool = QwenToolWhitespaceCap.enabled, maxTokens: Int) throws {
+         capsWhitespace: Bool = QwenToolWhitespaceCap.enabled,
+         fastValueCloseMask: Bool = QwenValueCloseFastMask.enabled, maxTokens: Int) throws {
         guard maxTokens > 0 else {
             throw ToolConstraintSchemaError.invalid("strict tool grammars require a positive output budget")
         }
@@ -582,6 +597,7 @@ final class QwenStrictToolConstraint: CBv2FreeSpanTokenConstraint, @unchecked Se
                                              capsWhitespace: capsWhitespace)
         self.startsInReasoning = startsInReasoning
         self.maxTokens = maxTokens
+        self.fastValueCloseMask = fastValueCloseMask
         fallbackTokenID = vocabulary.fallbackTokenID
         freeStops = vocabulary.stopTokenIDs.filter { vocabulary.pieces.indices.contains($0) }.sorted()
         let initial = QwenStrictToolBoundary(reasoning: startsInReasoning)
@@ -628,6 +644,12 @@ final class QwenStrictToolConstraint: CBv2FreeSpanTokenConstraint, @unchecked Se
             // of the vocabulary is admitted without simulation. Outside calls
             // an answer may also end.
             allowed = broadAllowed(boundary, free: boundary.isFree)
+        } else if fastValueCloseMask, boundary.isPendingValueClose(markers) {
+            // A text value right after its `</parameter>`: only a piece holding
+            // a byte that ends something (`valueCloseFinals`) can be refused;
+            // every other piece keeps the value or the pending whitespace going.
+            // Inside a call, where no answer ends.
+            allowed = broadAllowed(boundary, free: false, candidates: valueCloseCandidates())
         } else {
             // Structural positions are inside calls, where no answer ends.
             allowed = vocabulary.acceptedTokens(from: boundary) {
@@ -640,9 +662,12 @@ final class QwenStrictToolConstraint: CBv2FreeSpanTokenConstraint, @unchecked Se
     }
 
     /// An opaque span's mask: every piece but the sensitive ones it refuses,
-    /// and the stops when the answer may end here. Caller holds `lock`.
-    private func broadAllowed(_ boundary: QwenStrictToolBoundary, free: Bool) -> [Int] {
-        let sensitive = broadCandidates(boundary) ?? []
+    /// and the stops when the answer may end here. `candidates` are the only
+    /// pieces that can be refused (default: the span's `broadCandidates`); the
+    /// mask depends only on which of them are and on `free`, so masks are
+    /// shared by that key. Caller holds `lock`.
+    private func broadAllowed(_ boundary: QwenStrictToolBoundary, free: Bool, candidates: [Int]? = nil) -> [Int] {
+        let sensitive = candidates ?? broadCandidates(boundary) ?? []
         let rejected = Set(sensitive.filter { transition(boundary, token: $0) == nil })
         if let index = broadMasks.firstIndex(where: { $0.rejected == rejected && $0.free == free }) {
             let mask = broadMasks.remove(at: index)
@@ -796,6 +821,36 @@ final class QwenStrictToolConstraint: CBv2FreeSpanTokenConstraint, @unchecked Se
             }
         }
         return result
+    }
+
+    /// The bytes that can refuse a piece while a text value's close is pending:
+    /// `=` of `<parameter=` (no key left open), `>` of `</function>` (a required
+    /// parameter missing), and the last byte of every marker a value is watched
+    /// for (`text`, and `bareText` inside a bare frame). A piece holding none of
+    /// them only extends the value, or the pending whitespace and continuation
+    /// (`QwenValueCloseWatch.consume` returns nil for it), and completes no
+    /// marker, so it is admitted.
+    var valueCloseFinals: Set<UInt8> {
+        var finals = Set((markers.text + markers.bareText).compactMap(\.last))
+        if let last = QwenValueCloseWatch.parameterOpen.last { finals.insert(last) }
+        if let last = QwenValueCloseWatch.functionClose.last { finals.insert(last) }
+        return finals
+    }
+
+    /// Whether `state` is a text value pending its close, the state
+    /// `fastValueCloseMask` masks (tests).
+    func isPendingValueClose(state: Int) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return states.indices.contains(state) && states[state].isPendingValueClose(markers)
+    }
+
+    /// Caller holds `lock`.
+    private func valueCloseCandidates() -> [Int] {
+        if let valueCloseCandidateIDs { return valueCloseCandidateIDs }
+        let finals = valueCloseFinals
+        let candidates = vocabulary.pieceTokenIDs.filter { vocabulary.pieces[$0].contains(where: finals.contains) }
+        valueCloseCandidateIDs = candidates
+        return candidates
     }
 
     /// Reasoning, text and text values are opaque until a marker; JSON string

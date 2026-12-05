@@ -6678,8 +6678,18 @@ provider context and physical-memory checks remain mandatory.
 leaves of the context and refuses a prompt that fills it
 (`promptExceedsContext`), with overflow-safe arithmetic, before cache probes or
 tickets. Both refusals (`promptExceedsContext`, and `advertisedContextExceeded`
-for an invalid reservation) stay client errors through both submission
-overloads and the shared HTTP mapper; cache hits cannot bypass them.
+for an invalid reservation) are 400s through both submission overloads and the
+shared HTTP mapper; cache hits cannot bypass them. On the coordinator relay a
+prompt that fills one Mac's window is sent as a cluster pair sends the same
+bound (`DistributedRequestRefusal.contextLengthExceeded`): failure code
+`capacity`, error reason `request_exceeds_context`, so the coordinator answers
+its uptime-neutral 429 `oversized_request` for both (`ContextRefusalAsPair`,
+`DARKBLOOM_CONTEXT_REFUSAL_AS_PAIR`, on by default; TESTAUDIT PE-1). Before, it
+was `invalid_request` / `client_error`, a generic 400. Like the pair's, the
+frame carries no refusal reason and no token counts. The local API keeps its
+400 `context_length_exceeded`. `advertisedContextExceeded`, which on one Mac
+only a negative output reaches, stays a client error. `0` restores
+`invalid_request` / `client_error`.
 The [candidate reference](../reference/qwen4-next-support.md) owns the
 identity, configuration and qualification boundary.
 
@@ -7211,7 +7221,7 @@ evidence, not a change to the normal final-row contract or the near-tie rule
 | `capacityExhausted(needed: …, available: …)` from the engine (503 `capacity`, `token_budget_exhausted`) | A request's paged pages could not be reserved when its step was built, for example a drafter's private pool; retryable capacity, never an untyped generation failure | `provider-swift/Sources/ProviderCore/Inference/Engine/Scheduler/MultiModelBatchSchedulerEngineError.swift` (`fromSchedulerMessage`) |
 | `PreContentDeadlineFailure.deadlineUnreachable` | First-content budget spent before submit or during prefill projection | `CoordinatorClientTypes.swift`, `EngineV2Bridge+Submission.swift`, `EngineV2Bridge+Admission.swift` |
 | Request cancelled by lease | No admission/prefill/decode progress within 120 s, or a step over 30 s. On this Mac's API a streamed request's head waits for its admission (`holdHeadUntilAdmitted`), so a queued request that waits out the admission lease gets the memory 503 before any SSE header, as does one a paged pool keeps full through its requeues; one that isn't streamed gets the same words | `EngineLoopV2.swift`; `EngineV2Bridge+Events.swift`; `EngineV2Bridge+HeadHold.swift` |
-| `promptExceedsContext` (400) | The prompt alone fills the slot's window (its advertised context, else its model's); a larger output is cut, never refused | `provider-swift/Sources/ProviderCore/Inference/Engine/Bridge/EngineV2Bridge+Submission.swift` (`submitTokenized`) |
+| `promptExceedsContext` (400; on the coordinator relay `capacity` / `request_exceeds_context`, as a pair's) | The prompt alone fills the slot's window (its advertised context, else its model's); a larger output is cut, never refused | `provider-swift/Sources/ProviderCore/Inference/Engine/Bridge/EngineV2Bridge+Submission.swift` (`submitTokenized`) |
 | `advertisedContextExceeded` (400) | Candidate output reservation is negative or overflows; with the output cut to the window, nothing larger reaches it on one Mac | `provider-swift/Sources/ProviderCore/Inference/Engine/Bridge/EngineV2Bridge+Submission.swift` (`submitTokenized`); `provider-swift/Sources/ProviderCore/ProviderLoop+ErrorMapping.swift` (`sanitizedInferenceFailure`) |
 | `unsupportedReasoningEffort` (400; on the local API `invalid_reasoning_effort`) | A model that reasons received an effort that is none of `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` ([reasoning effort](#reasoning-effort)) | `provider-swift/Sources/ProviderCore/Inference/Prompting/ReasoningEffort.swift` (`ReasoningEffortPolicy.validate`); `provider-swift/Sources/ProviderCore/Server/StandaloneServer+HTTP.swift` (`CORSResponder`) |
 | `conflictingReasoningEfforts` (400; on the local API `invalid_reasoning_effort`, `param` naming both fields) | Nemotron 3.5 Super received `reasoning_effort` and `reasoning.effort` that differ ([reasoning effort](#reasoning-effort)) | `provider-swift/Sources/ProviderCore/Inference/Prompting/NemotronSuperPromptContract.swift` (`controls(body:)`); `provider-swift/Sources/ProviderCore/Server/NemotronSuperLocalImageHTTP.swift` (`SuperHTTPErrors.map`); `provider-swift/Sources/ProviderCore/Server/StandaloneServer+HTTP.swift` (`CORSResponder`) |

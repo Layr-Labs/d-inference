@@ -915,6 +915,10 @@ public enum LaunchAgent: Sendable {
         // `max_tokens`; `0` restores each path's earlier reading
         // (`MaxCompletionTokens`, TESTAUDIT PM-2).
         MaxCompletionTokens.environmentKey,
+        // A prompt that fills one Mac's window reaches the coordinator as a
+        // pair's (`capacity` / `request_exceeds_context`); `0` restores
+        // `invalid_request` / `client_error` (`ContextRefusalAsPair`, PE-1).
+        ContextRefusalAsPair.environmentKey,
         // SDK-read (`StreamFailureClass`, once per process): a streamed failure
         // reports the collected response's class (`tool_noncompliance` for
         // output that breaks the request's contract); `0` restores

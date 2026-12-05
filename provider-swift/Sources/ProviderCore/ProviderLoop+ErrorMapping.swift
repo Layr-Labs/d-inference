@@ -68,8 +68,13 @@ extension ProviderLoop {
             return .modelLoad
         case .invalidRole, .invalidToolPayload, .missingUserQuery, .mediaRoleNotRendered, .unsupportedReasoningEffort,
             .conflictingReasoningEfforts, .mediaUnsupportedByModel, .multimodalRejected,
-            .advertisedContextExceeded, .promptExceedsContext, .unsupportedOutputControl:
+            .advertisedContextExceeded, .unsupportedOutputControl:
             return .clientError
+        case .promptExceedsContext:
+            // A prompt that fills this Mac's window: the pair's frame for the
+            // same bound (`ContextRefusalAsPair`, TESTAUDIT PE-1), so the
+            // failure code is `capacity`; off, a client error as before.
+            return ContextRefusalAsPair.enabled ? .requestExceedsContext : .clientError
         case .toolChoiceViolation:
             return .toolNoncompliance
         case .queueFull:

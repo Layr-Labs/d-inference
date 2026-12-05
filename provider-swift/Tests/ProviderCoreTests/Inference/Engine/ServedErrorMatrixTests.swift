@@ -81,11 +81,12 @@ struct ServedErrorMatrixTests {
         #expect(ProviderLoop.mapInferenceErrorToStatus(row.error) == row.localStatus)
     }
 
-    /// PE-1. One Mac refuses a prompt that fills its window
-    /// (`promptExceedsContext`). A cluster pair refuses the same bound
+    /// PE-1, fixed (`ContextRefusalAsPair`, `DARKBLOOM_CONTEXT_REFUSAL_AS_PAIR`).
+    /// One Mac refuses a prompt that fills its window (`promptExceedsContext`).
+    /// A cluster pair refuses the same bound
     /// (`DistributedRequestRefusal.contextLengthExceeded`, documented as one
     /// Mac's code and words) as capacity / request_exceeds_context. The one-Mac
-    /// frame is invalid_request / client_error, so the two reach OpenRouter
+    /// frame was invalid_request / client_error, so the two reached OpenRouter
     /// differently:
     /// - pair: the coordinator classifies it DeterministicUnservable and
     ///   answers one uptime-neutral 429 `oversized_request` with Retry-After;
@@ -100,13 +101,63 @@ struct ServedErrorMatrixTests {
         let oneMac = MultiModelBatchSchedulerEngineError.promptExceedsContext(
             DistributedRequestRefusal.contextLengthExceededMessage(contextTokens: 8192))
         let pair = MultiModelBatchSchedulerEngineError.distributedRequestRefused(.contextLengthExceeded, message: "x")
-        let mine = ProviderLoop.sanitizedInferenceFailure(from: oneMac, phase: .generation)
-        let theirs = ProviderLoop.sanitizedInferenceFailure(from: pair, phase: .generation)
-        withKnownIssue("PE-1: one Mac sends invalid_request / client_error for a prompt that fills its window") {
-            #expect(mine.code == theirs.code)
-            #expect(mine.errorReason == theirs.errorReason)
+        let mine = ContextRefusalAsPair.$override.withValue(true) {
+            ProviderLoop.sanitizedInferenceFailure(from: oneMac, phase: .generation)
         }
+        let theirs = ProviderLoop.sanitizedInferenceFailure(from: pair, phase: .generation)
+        #expect(mine.code == theirs.code && mine.code == .capacity)
+        #expect(mine.errorReason == theirs.errorReason && mine.errorReason == .requestExceedsContext)
+        #expect(mine.statusCode == theirs.statusCode, "the coordinator re-derives the status from the code")
+        #expect(mine.refusal == theirs.refusal)
+        #expect(mine.attemptUsage == theirs.attemptUsage, "no counts on either frame")
         // The local API keeps its 400.
         #expect(ProviderLoop.mapInferenceErrorToStatus(oneMac) == 400)
+    }
+
+    /// Switched off, today's frame: invalid_request / client_error, with the
+    /// refusal reason a client refusal carries.
+    @Test func switchedOffAPromptThatFillsOneMacsWindowIsAClientError() {
+        let oneMac = MultiModelBatchSchedulerEngineError.promptExceedsContext(
+            DistributedRequestRefusal.contextLengthExceededMessage(contextTokens: 8192))
+        let off = ContextRefusalAsPair.$override.withValue(false) {
+            ProviderLoop.sanitizedInferenceFailure(from: oneMac, phase: .generation)
+        }
+        #expect(off.code == .invalidRequest && off.errorReason == .clientError)
+        #expect(off.refusal == .requestExceedsContext)
+        #expect(ProviderLoop.mapInferenceErrorToStatus(oneMac) == 400)
+    }
+
+    /// The estimate-based refusal (a capacity rejection that names the context
+    /// window, `boundedCapacityReason`) and the exact count's refusal now send
+    /// the same frame; the advertised context's own guard, which on one Mac
+    /// only a negative output reaches, stays a client error either way.
+    @Test func theEstimatedAndTheExactRefusalAgree() {
+        let estimated = ProviderLoop.sanitizedInferenceFailure(
+            from: MultiModelBatchSchedulerEngineError.tokenBudgetExhausted(
+                "request exceeds the model context window"), phase: .generation)
+        let exact = ContextRefusalAsPair.$override.withValue(true) {
+            ProviderLoop.sanitizedInferenceFailure(
+                from: MultiModelBatchSchedulerEngineError.promptExceedsContext(
+                    DistributedRequestRefusal.contextLengthExceededMessage(contextTokens: 8192)),
+                phase: .generation)
+        }
+        #expect(estimated.code == exact.code && estimated.errorReason == exact.errorReason)
+        for enabled in [true, false] {
+            let advertised = ContextRefusalAsPair.$override.withValue(enabled) {
+                ProviderLoop.sanitizedInferenceFailure(
+                    from: MultiModelBatchSchedulerEngineError.advertisedContextExceeded, phase: .generation)
+            }
+            #expect(advertised.code == .invalidRequest && advertised.errorReason == .clientError, "\(enabled)")
+        }
+    }
+
+    @Test func theSwitchIsOnUnlessSetOffAndIsForwarded() {
+        let key = ContextRefusalAsPair.environmentKey
+        #expect(key == "DARKBLOOM_CONTEXT_REFUSAL_AS_PAIR")
+        #expect(ContextRefusalAsPair.isEnabled([:]))
+        for off in ["0", "false", " OFF ", "no"] {
+            #expect(!ContextRefusalAsPair.isEnabled([key: off]), "\(off)")
+        }
+        #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key))
     }
 }

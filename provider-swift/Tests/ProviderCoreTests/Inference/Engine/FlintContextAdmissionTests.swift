@@ -72,9 +72,18 @@ struct FlintContextAdmissionTests {
             Issue.record("context rejection must throw before the SSE stream is returned")
         } catch let error as MultiModelBatchSchedulerEngineError {
             #expect(error == windowRefusal(1))
-            let failure = ProviderLoop.sanitizedInferenceFailure(from: error, phase: .generation)
+            // The coordinator's frame: the pair's for the same bound (`ContextRefusalAsPair`, PE-1); switched
+            // off, a client error. The local API's status stays 400 either way.
+            let failure = ContextRefusalAsPair.$override.withValue(true) {
+                ProviderLoop.sanitizedInferenceFailure(from: error, phase: .generation)
+            }
             #expect(failure.statusCode == 400)
-            #expect(failure.code == .invalidRequest)
+            #expect(failure.code == .capacity && failure.errorReason == .requestExceedsContext)
+            let off = ContextRefusalAsPair.$override.withValue(false) {
+                ProviderLoop.sanitizedInferenceFailure(from: error, phase: .generation)
+            }
+            #expect(off.statusCode == 400)
+            #expect(off.code == .invalidRequest)
         }
         #expect(native.submittedOutputs.isEmpty)
         #expect(native.prefixProbes == 0)

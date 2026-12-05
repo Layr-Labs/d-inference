@@ -4159,15 +4159,32 @@ template controls while allowing parser selection before service creation
 markers. It emits unclosed-frame payload incrementally and retains only a
 possible closing-marker suffix; it does not buffer an entire unfinished tool
 call (`provider-swift/Sources/ProviderCore/Inference/Streaming/NativeChannelSplitter.swift`).
-It finds, holds and cuts its markers (`<think>`, `</think>`, `<tool_call>`,
-`<function=`, a frame's end tag) by Unicode scalar (`searchesByScalar`). A mark
-that joins a marker's first or last character into one Character, such as a
-prepend mark (U+0600) before `<` or a combining mark after `>`, neither hides
-the marker nor moves across it. The prepend mark stays with the text before,
-the combining mark with the text after. A Character search missed such a
-marker: a `</think>` after U+0600 kept the answer, and its calls, in the
-thought. `DARKBLOOM_NATIVE_SPLITTER_SCALAR=0` (forwarded by the LaunchAgent)
-restores the Character search.
+The provider's stream splitters and filters find, hold and cut their markers by
+Unicode scalar (`ProviderScalarMarkers`):
+- `NativeChannelSplitter`: `<think>`, `</think>`, `<tool_call>`, `<function=`,
+  frame end tags, and the trailing-call promotion;
+- `HarmonyFinalHeaderFilter` and `GPTOSSToolCallRecovery`: the Harmony
+  controls;
+- `DiffusionGemmaChannelSplitter`: `<channel|>` and the thought envelope;
+- `NemotronSuperReasoningChannel`: `</think>` held across chunks;
+- the router's checks of held frame text at a cut;
+- the loop guard's think state.
+
+A Swift Character joins a prepend scalar (U+0600–0605, U+06DD, U+070F,
+U+0890–0891, U+08E2, U+110BD, U+110CD) with the `<` after it, and an Extend
+scalar (a combining mark, ZWJ/ZWNJ, VS16, an emoji modifier) or a SpacingMark
+with the `>` before it. A Character search missed a marker next to one, with
+these effects:
+- a `</think>` after U+0600 kept the answer and its calls in the thought;
+- a GPT-OSS answer starting with a combining mark lost its header rewrite and
+  came back empty;
+- a Diffusion Gemma answer stayed in the reasoning.
+
+By scalar, the marker is read and the mark stays on its own side: a prepend
+mark with the text before, an Extend scalar with the text after.
+`DARKBLOOM_PROVIDER_SCALAR_MARKERS=0` (forwarded by the LaunchAgent) restores
+every Character search. The SDK's own reasoning and tool parsers are fixed
+separately, behind `DARKBLOOM_TOOL_PARSER_FIXES`.
 
 GPT-OSS can open its answer with Harmony header attributes, as in
 `<|channel|>final <|constrain|>json<|message|>`. The SDK's Harmony reasoning

@@ -41,51 +41,15 @@ struct NativeChannelSplitter {
     private(set) var reasoningNestingLimitExceeded = false
     static let maximumInnerReasoningDepth = 32
 
-    /// `DARKBLOOM_NATIVE_SPLITTER_SCALAR`: markers (`<think>`, `</think>`,
-    /// `<tool_call>`, `<function=`, a frame's end tag) are found, held at a
-    /// chunk's end and cut by Unicode scalar. A mark that joins a marker's
-    /// first or last character into one Character (a prepend mark before `<`,
-    /// a combining mark after `>`) then neither hides the marker nor moves
-    /// across it: the prepend mark stays with the text before, the combining
-    /// mark with the text after. Before, a Character search missed such a
-    /// marker (a `</think>` after U+0600 kept the answer and its calls in the
-    /// thought). `0`, `false`, `no` or `off` restores the Character search.
-    /// Read once per process; tests set `scalarOverride`.
-    static let scalarEnvironmentKey = "DARKBLOOM_NATIVE_SPLITTER_SCALAR"
-    static let scalarInProcess = scalarEnabled(in: ProcessInfo.processInfo.environment)
+    /// Markers found, held and cut by scalar (`ProviderScalarMarkers`): a
+    /// prepend mark (U+0600) before a marker's `<`, or a combining mark after
+    /// its `>`, neither hides the marker nor moves across it.
+    static var searchesByScalar: Bool { ProviderScalarMarkers.isEnabled }
 
-    static func scalarEnabled(in environment: [String: String]) -> Bool {
-        let raw = environment[scalarEnvironmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return !["0", "false", "no", "off"].contains(raw ?? "")
-    }
-
-    /// Tests only (nil: the process's setting).
-    @TaskLocal static var scalarOverride: Bool?
-
-    static var searchesByScalar: Bool { scalarOverride ?? scalarInProcess }
-
-    /// The first occurrence of `marker` in `text` at or after `start`,
-    /// compared scalar by scalar; its bounds are scalar positions.
     static func scalarRange(of marker: String, in text: String, from start: String.Index? = nil)
         -> Range<String.Index>?
     {
-        let needle = Array(marker.unicodeScalars)
-        guard let first = needle.first else { return nil }
-        let view = text.unicodeScalars
-        var index = start ?? view.startIndex
-        while index < view.endIndex {
-            if view[index] == first {
-                var probe = index
-                var matched = 0
-                while matched < needle.count, probe < view.endIndex, view[probe] == needle[matched] {
-                    probe = view.index(after: probe)
-                    matched += 1
-                }
-                if matched == needle.count { return index..<probe }
-            }
-            index = view.index(after: index)
-        }
-        return nil
+        ProviderScalarMarkers.range(of: marker, in: text, from: start)
     }
 
     /// The buffer before `index`, cut on the scalar view when searching by scalar.
@@ -178,14 +142,16 @@ struct NativeChannelSplitter {
     /// thought's length; past that bound nothing is promoted.
     static func trailingCalls(in thought: String, tools: [[String: any Sendable]]? = nil) -> String? {
         let scalars = thought.unicodeScalars
+        let byScalar = searchesByScalar
         let parser = Qwen35ToolCallParser(startTag: "<tool_call>", endTag: "</tool_call>")
         var budget = 16 * scalars.count + 4_096
         var frames: [Range<String.Index>] = []
         var from = thought.startIndex
-        while let open = searchesByScalar ? scalarRange(of: "<tool_call>", in: thought, from: from)
+        while let open = byScalar ? scalarRange(of: "<tool_call>", in: thought, from: from)
             : thought.range(of: "<tool_call>", range: from..<thought.endIndex) {
             from = open.upperBound
-            guard opensCall(thought[open.upperBound...]) else { continue }
+            guard opensCall(byScalar ? Substring(scalars[open.upperBound...]) : thought[open.upperBound...])
+            else { continue }
             var scanner = Qwen35ToolFrameScanner(endTag: "</tool_call>")
             var index = open.upperBound
             var frameEnd: String.Index?
@@ -196,7 +162,7 @@ struct NativeChannelSplitter {
                 index = next
             }
             guard budget > 0, let close = frameEnd else { break }
-            let frame = String(thought[open.lowerBound..<close])
+            let frame = byScalar ? String(scalars[open.lowerBound..<close]) : String(thought[open.lowerBound..<close])
             budget -= 2 * frame.unicodeScalars.count
             if parser.parse(content: frame, tools: tools) != nil {
                 frames.append(open.lowerBound..<close)
@@ -207,14 +173,22 @@ struct NativeChannelSplitter {
         var start: String.Index?
         var end = thought.endIndex
         for frame in frames.reversed() {
-            while end > thought.startIndex, thought[thought.index(before: end)].isWhitespace {
-                end = thought.index(before: end)
+            if byScalar {
+                // From a scalar position: step back by scalar, so a mark between
+                // two frames is not trimmed as part of a whitespace Character.
+                while end > thought.startIndex, scalars[scalars.index(before: end)].properties.isWhitespace {
+                    end = scalars.index(before: end)
+                }
+            } else {
+                while end > thought.startIndex, thought[thought.index(before: end)].isWhitespace {
+                    end = thought.index(before: end)
+                }
             }
             guard frame.upperBound == end else { break }
             start = frame.lowerBound
             end = frame.lowerBound
         }
-        return start.map { String(thought[$0...]) }
+        return start.map { byScalar ? String(thought.unicodeScalars[$0...]) : String(thought[$0...]) }
     }
 
     /// Whether a `<tool_call>`'s payload starts a call as the Qwen parser

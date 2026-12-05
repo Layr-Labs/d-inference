@@ -862,9 +862,9 @@ public enum LaunchAgent: Sendable {
         // Declined reasoning is withheld on every covered family; `0` keeps
         // it to Flint, GLM-5.3 and Inkling 2 (`ProviderPromptContractPipeline`).
         ProviderPromptContractPipeline.declinedReasoningEnvironmentKey,
-        // Native channel markers found and cut by scalar; `0` restores the
-        // Character search (`NativeChannelSplitter.searchesByScalar`).
-        NativeChannelSplitter.scalarEnvironmentKey,
+        // The provider's splitters and filters find, hold and cut markers by
+        // scalar; `0` restores every Character search (`ProviderScalarMarkers`).
+        ProviderScalarMarkers.environmentKey,
         GenerationLoopGuardPolicy.environmentKey,
         GenerationLoopExitThinkingPolicy.environmentKey,
         GenerationLoopExitThinkingPolicy.finalExitEnvironmentKey,

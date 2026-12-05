@@ -167,7 +167,7 @@ struct NativeChannelSplitterTests {
         #expect(splitter.bufferedCharacterCount == 0)
     }
 
-    // MARK: - Markers by scalar (`DARKBLOOM_NATIVE_SPLITTER_SCALAR`)
+    // MARK: - Markers by scalar (`DARKBLOOM_PROVIDER_SCALAR_MARKERS`)
 
     /// Every native-split configuration: plain think splitting, Qwen 3.x/4 and
     /// MiMo structured frames, Flint, GLM, Nemotron (stray-close absorption,
@@ -186,7 +186,7 @@ struct NativeChannelSplitterTests {
     /// `text` split whole or one scalar per chunk, under the scalar switch `byScalar`.
     static func split(_ text: String, prefix: String, perScalar: Bool, byScalar: Bool = true,
                       make: (String) -> NativeChannelSplitter) -> (content: String, reasoning: String) {
-        var splitter = NativeChannelSplitter.$scalarOverride.withValue(byScalar) { make(prefix) }
+        var splitter = ProviderScalarMarkers.$override.withValue(byScalar) { make(prefix) }
         var pieces: [ParsedReasoning] = []
         if perScalar {
             for scalar in text.unicodeScalars { pieces += splitter.parse(String(scalar)) }
@@ -242,12 +242,6 @@ struct NativeChannelSplitterTests {
             make: Self.families[0].make)
         #expect(out.content.isEmpty)
         #expect(out.reasoning.unicodeScalars.contains("A"))
-        let key = NativeChannelSplitter.scalarEnvironmentKey
-        #expect(key == "DARKBLOOM_NATIVE_SPLITTER_SCALAR")
-        #expect(NativeChannelSplitter.scalarEnabled(in: [:]))
-        for off in ["0", "false", " OFF ", "no"] {
-            #expect(!NativeChannelSplitter.scalarEnabled(in: [key: off]), "\(off)")
-        }
-        #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key))
+        #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(ProviderScalarMarkers.environmentKey))
     }
 }

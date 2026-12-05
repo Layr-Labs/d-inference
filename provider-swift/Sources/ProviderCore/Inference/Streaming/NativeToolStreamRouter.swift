@@ -352,6 +352,11 @@ struct NativeToolStreamRouter {
         else { return false }
         let parser = format.createParser()
         let starts = ([parser.startTag].compactMap { $0 } + parser.alternateStartTags).filter { !$0.isEmpty }
+        if ProviderScalarMarkers.isEnabled {
+            // By scalar: a start tag followed by a combining mark still opens a frame.
+            let trimmed = String(text.unicodeScalars.drop { $0.properties.isWhitespace })
+            return starts.contains { ProviderScalarMarkers.hasPrefix(trimmed, $0) }
+        }
         let trimmed = text.drop(while: \.isWhitespace)
         return starts.contains { trimmed.hasPrefix($0) }
     }
@@ -764,6 +769,14 @@ struct NativeToolStreamRouter {
     /// An unfinished wrapper by itself can be a literal in ordinary answer text.
     private static func isQwenFrameFallback(_ text: String) -> Bool {
         let opening = "<tool_call>"
+        if ProviderScalarMarkers.isEnabled {
+            // By scalar: a mark next to the wrapper's tags does not hide them.
+            guard ProviderScalarMarkers.hasPrefix(text, opening) else { return false }
+            let payload = String(text.unicodeScalars.dropFirst(opening.unicodeScalars.count)
+                .drop { $0.properties.isWhitespace })
+            return ProviderScalarMarkers.hasSuffix(text, "</tool_call>")
+                || ProviderScalarMarkers.hasPrefix(payload, "<function=") || ProviderScalarMarkers.hasPrefix(payload, "{")
+        }
         guard text.hasPrefix(opening) else { return false }
         let payload = text.dropFirst(opening.count).drop(while: \.isWhitespace)
         return text.hasSuffix("</tool_call>") || payload.hasPrefix("<function=") || payload.hasPrefix("{")

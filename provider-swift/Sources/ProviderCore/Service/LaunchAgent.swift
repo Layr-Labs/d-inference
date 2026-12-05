@@ -876,6 +876,9 @@ public enum LaunchAgent: Sendable {
         // named types (`ToolArgumentGrammar`); unset holds Qwen4-35B-A3B's
         // only, and `0` restores it off there too.
         ToolArgumentGrammar.environmentKey,
+        // A held Qwen call frame caps each run of whitespace the parser skips
+        // at 64 bytes; `0` restores unbounded runs (`QwenToolWhitespaceCap`).
+        QwenToolWhitespaceCap.environmentKey,
         // Empty messages, an out-of-range temperature and an invalid
         // json_schema are refused with 400; `0` serves them (`RequestValidation`).
         RequestValidation.environmentKey,

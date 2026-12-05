@@ -975,7 +975,9 @@ Provider-read Qwen4 defaults, forwarded by the LaunchAgent at any value
 
 | Switch | Restoring value | What it restores |
 |---|---|---|
+| `DARKBLOOM_QWEN_TOOL_WHITESPACE_CAP` | `0`, `false`, `no`, `off` disable (trimmed, case-insensitive) | on | `provider-swift/Sources/ProviderCore/Inference/Tools/QwenToolWhitespaceCap.swift`; `provider-swift/Sources/ProviderCore/Inference/QwenStrictToolConstraint.swift` (`QwenStrictToolBoundary.countWhitespace`) | A held Qwen call frame (the argument grammar and the strict-call grammar, `auto` and forced) caps each run of whitespace the call parser skips at 64 bytes: between a typed value's JSON tokens, after a complete value, and in forced mode before `<tool_call>` and before `<function=`. JSON strings and text values are never capped, and the cap is per run. Whitespace never changes the arguments, so no call is refused; a model reaching for a refused byte can no longer fill `max_tokens` with blanks instead of closing the frame. Off: unbounded runs, as before. Read once per process; the LaunchAgent forwards it. |
 | `DARKBLOOM_TOOL_ARGUMENT_GRAMMAR` | `0`, `off`, `false`, `no`, `none` or `disabled` | Qwen4-35B-A3B's `auto` and forced call frames decode as generated, with no argument grammar, and its rows no longer take the grammar's constraint-spans MTP default; every other model was already off |
+| `DARKBLOOM_QWEN_TOOL_WHITESPACE_CAP` | `0`, `false`, `no` or `off` | unbounded runs of skipped whitespace in a held Qwen call frame |
 
 ### Native Flash-Next candidate
 

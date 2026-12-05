@@ -97,7 +97,7 @@ struct JSONAnswerBoundary: Hashable {
     }
 }
 
-private extension FlintJSONState {
+extension FlintJSONState {
     /// Inside a string, a declared key, or a string `enum` / `const` value
     /// (compiled to a literal spelling that starts with its quote), where
     /// whitespace is content and never counts toward the cap. A complete

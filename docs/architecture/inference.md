@@ -6169,6 +6169,23 @@ automaton (`QwenStrictToolConstraint`, lenient schemas):
   answer ends only after a call closed, and `parallel_tool_calls: false`
   admits one call. A request the grammar declines keeps the native framing or
   the guard. `none` is unchanged.
+- Whitespace the call parser skips is capped at 64 bytes per run
+  (`QwenToolWhitespaceCap`, `DARKBLOOM_QWEN_TOOL_WHITESPACE_CAP`, on; the
+  strict-call grammar's frames too). That covers:
+  - the run between a typed value's JSON tokens, and after a complete value
+    before its closing line break;
+  - in forced mode, the run before `<tool_call>` and between it and
+    `<function=`.
+
+  A JSON string or a text value is content and never counts, and the cap is
+  per run, never per value. JSON whitespace never changes the arguments, so
+  no call is refused.
+  
+  Without the cap, a model reaching for a refused byte could fill its budget
+  with blanks instead of closing the frame. QUAL's fz-038 did this: a number
+  its description calls tab-separated was written "100.5\t200.75" unheld;
+  held, the tab after `100.5` was admitted and the `2` refused, and the forced
+  call ran to `max_tokens` with no call.
 - A request the grammar declines (a tool without declared properties, a
   parameter name the frame cannot carry, an unverified tokenizer or prompt
   boundary, an engine without token constraints) is served unconstrained.

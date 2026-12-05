@@ -68,13 +68,20 @@ struct QwenStrictToolMarkers: Sendable {
     /// (`QwenValueCloseWatch`); anywhere else it is value text. Off, its first
     /// `</parameter>` closes it, as before.
     let closesValuesInContext: Bool
+    /// `QwenToolWhitespaceCap` (`DARKBLOOM_QWEN_TOOL_WHITESPACE_CAP`): a run of
+    /// whitespace the parser skips (between JSON tokens of a held value, after
+    /// a complete one, before a forced call, between `<tool_call>` and
+    /// `<function=`) holds at most `QwenStrictToolBoundary.maximumWhitespaceRun`
+    /// bytes. Off, as before, any number.
+    let capsWhitespace: Bool
 
     init(forbidding markers: [[UInt8]], singleCall: Bool = false, bareFunctionCalls: Bool = false,
-         requiresCall: Bool = false, closesValuesInContext: Bool = false) {
+         requiresCall: Bool = false, closesValuesInContext: Bool = false, capsWhitespace: Bool = false) {
         let closedByTag = markers + [QwenStrictToolBoundary.parameterClose]
         text = closesValuesInContext ? markers : closedByTag
         value = closedByTag + QwenStrictToolBoundary.surrogateEscapes
         self.closesValuesInContext = closesValuesInContext
+        self.capsWhitespace = capsWhitespace
         self.singleCall = singleCall
         self.requiresCall = requiresCall
         content = bareFunctionCalls ? [QwenStrictToolBoundary.callOpen, QwenStrictToolBoundary.functionOpen]
@@ -145,6 +152,28 @@ struct QwenStrictToolBoundary: Hashable {
     private(set) var bare = false
     /// A text value's close in context (`QwenStrictToolMarkers.closesValuesInContext`).
     private(set) var valueClose = QwenValueCloseWatch()
+    /// The run of skipped whitespace just written (`QwenStrictToolMarkers.capsWhitespace`);
+    /// always 0 uncapped.
+    private(set) var whitespace: Int8 = 0
+
+    /// Consecutive whitespace bytes a capped run holds, as a capped JSON
+    /// answer's (`JSONAnswerBoundary.maximumWhitespaceRun`): room for any
+    /// indentation, while a model reaching for a refused byte (text after a
+    /// number) cannot fill its budget with blanks instead of closing the value.
+    static let maximumWhitespaceRun = JSONAnswerBoundary.maximumWhitespaceRun
+
+    /// Counts `byte` into the capped run when `skipped` (whitespace the parser
+    /// skips), else ends the run; false once a run would pass the cap.
+    private mutating func countWhitespace(_ skipped: Bool, markers: QwenStrictToolMarkers) -> Bool {
+        guard markers.capsWhitespace else { return true }
+        guard skipped else {
+            whitespace = 0
+            return true
+        }
+        guard Int(whitespace) < Self.maximumWhitespaceRun else { return false }
+        whitespace += 1
+        return true
+    }
 
     init(reasoning: Bool) { step = reasoning ? .reasoning : .content }
 
@@ -201,7 +230,9 @@ struct QwenStrictToolBoundary: Hashable {
         case .content:
             if markers.requiresCall {
                 // Only framing whitespace and a call marker, byte by byte.
-                if window.isEmpty, Self.isOpeningWhitespace(byte) { return true }
+                let skipped = window.isEmpty && Self.isOpeningWhitespace(byte)
+                guard countWhitespace(skipped, markers: markers) else { return false }
+                if skipped { return true }
                 window.append(byte)
                 guard markers.content.contains(where: { $0.starts(with: window) }) else { return false }
                 guard let marker = markers.content.first(where: { $0 == window }) else { return true }
@@ -227,7 +258,11 @@ struct QwenStrictToolBoundary: Hashable {
             }
             return true
         case .opening(let matched):
-            if matched == 0, Self.isOpeningWhitespace(byte) { return true }
+            let skipped = matched == 0 && Self.isOpeningWhitespace(byte)
+            // Forced, only whitespace or `<function=` may follow, so the run is
+            // capped; otherwise any other byte is text again, as unheld.
+            if markers.requiresCall, !countWhitespace(skipped, markers: markers) { return false }
+            if skipped { return true }
             if byte == Self.functionOpen[Int(matched)] {
                 step = Int(matched) + 1 == Self.functionOpen.count ? .name([]) : .opening(matched + 1)
                 return true
@@ -346,12 +381,15 @@ struct QwenStrictToolBoundary: Hashable {
             }
             if byte == 10, state.isComplete(grammar) {
                 window = []
+                whitespace = 0
                 step = .fixed(.valueClose, 1)
                 return true
             }
             // A value may never spell a marker, the tag that ends it, or a
-            // surrogate escape.
+            // surrogate escape; its skipped whitespace runs are capped.
             guard Self.advance(&window, with: byte, markers: bare ? markers.bareValue : markers.value) == nil,
+                  countWhitespace(FlintJSONState.whitespace(byte) && !state.isInStringContent(grammar),
+                                  markers: markers),
                   state.consume(byte, grammar: grammar) else { return false }
             step = .json(state)
             return true
@@ -526,7 +564,8 @@ final class QwenStrictToolConstraint: CBv2FreeSpanTokenConstraint, @unchecked Se
     init(schema: QwenStrictToolSchema, vocabulary: JSONAnswerVocabulary, forbidding markers: [[UInt8]],
          startsInReasoning: Bool, allowsParallelCalls: Bool = true, bareFunctionCalls: Bool = false,
          unmaskedOutsideCalls: Bool = false, requiresCall: Bool = false,
-         closesValuesInContext: Bool = QwenXMLValueClose.isEnabled, maxTokens: Int) throws {
+         closesValuesInContext: Bool = QwenXMLValueClose.isEnabled,
+         capsWhitespace: Bool = QwenToolWhitespaceCap.enabled, maxTokens: Int) throws {
         guard maxTokens > 0 else {
             throw ToolConstraintSchemaError.invalid("strict tool grammars require a positive output budget")
         }
@@ -539,7 +578,8 @@ final class QwenStrictToolConstraint: CBv2FreeSpanTokenConstraint, @unchecked Se
                                              singleCall: !allowsParallelCalls && !unmaskedOutsideCalls,
                                              bareFunctionCalls: bareFunctionCalls,
                                              requiresCall: requiresCall && !unmaskedOutsideCalls,
-                                             closesValuesInContext: closesValuesInContext)
+                                             closesValuesInContext: closesValuesInContext,
+                                             capsWhitespace: capsWhitespace)
         self.startsInReasoning = startsInReasoning
         self.maxTokens = maxTokens
         fallbackTokenID = vocabulary.fallbackTokenID

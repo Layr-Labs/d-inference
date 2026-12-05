@@ -2333,8 +2333,8 @@ service and KV reservations, staging and the ready receipt are released at
 retirement, after that write settles (`EngineV2Bridge+Submission.swift`). Seeded
 requests, every request on a native-tracked engine (GLM-5.3-Flash, MiMo V2.6),
 whose loop ignores the flag (`EngineLoopV2.finishRequest`), every Nemotron
-Super request, and every request without the variable keep the
-terminal after publication. Seeded sampling reuses a stable engine ID; Super's
+Super request, and, when the variable is not affirmative, every request keep
+the terminal after publication. Seeded sampling reuses a stable engine ID; Super's
 binding answers only after the request's cleanup, so its bridge never sets the
 flag (`NemotronSuperLocalBridgeBuilder`, `NemotronSuperLocalBinding`). The pump times each request that carries the
 flag from its terminal to its retirement; one that retires at least
@@ -3687,8 +3687,7 @@ Gemma 4's step drafter takes the same coupled proposals through the SDK's
 `CBv2MTPCoupledStepDrafter` when `DARKBLOOM_GEMMA4_MTP_COUPLED=1` (off by
 default; `Gemma4MTPCoupledPolicy` in
 `provider-swift/Sources/ProviderCore/Inference/MTP/Gemma4MTPCoupledPolicy.swift`).
-`DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS` (on by default on an M5 Ultra since 0.10.21, off on other chips;
-`0` restores the padded block) runs
+`DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS=1` (off by default on every chip) runs
 each row's draft block over its own context in a DSpark round of several rows,
 instead of padding every row's context to the longest
 (`Inkling2DSparkDrafter.rowBlocksEnabled`); drafts can differ across bf16

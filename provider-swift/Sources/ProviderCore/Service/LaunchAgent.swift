@@ -922,6 +922,9 @@ public enum LaunchAgent: Sendable {
         // Qwen4's reasoning_tokens counts the thought's generated token ids;
         // `0` re-tokenizes the reasoning text (`ReasoningTokensFromIDs`, UD-1).
         ReasoningTokensFromIDs.environmentKey,
+        // Nemotron Super's client stops skip its reasoning and tool-call
+        // frames; `0` matches them everywhere (`SuperStopScope`).
+        SuperStopScope.environmentKey,
         // SDK-read (`StreamFailureClass`, once per process): a streamed failure
         // reports the collected response's class (`tool_noncompliance` for
         // output that breaks the request's contract); `0` restores

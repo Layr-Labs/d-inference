@@ -161,22 +161,23 @@ struct OpenRouterParameterMatrixTests {
 
     /// `max_completion_tokens` (OpenAI's newer spelling of `max_tokens`) was read only for blind bodies, so a
     /// coordinator body carrying only it was served with the default output budget (PM-2). It is now the
-    /// limit, and with `max_tokens` the smaller wins (`MaxCompletionTokens`).
+    /// limit, and with `max_tokens` the smaller wins (`MaxCompletionTokens`). A body with no limit translates
+    /// to none (`translate` keeps `max_tokens` as it is; the bridge applies the default later).
     @Test(arguments: [
         (#""max_completion_tokens":77"#, 77), (#""max_tokens":100,"max_completion_tokens":50"#, 50),
-        (#""max_tokens":50,"max_completion_tokens":100"#, 50), (#""max_completion_tokens":0"#, 512),
-    ])
-    func maxCompletionTokensIsTheLimit(fields: String, limit: Int) throws {
+        (#""max_tokens":50,"max_completion_tokens":100"#, 50), (#""max_completion_tokens":0"#, nil),
+    ] as [(String, Int?)])
+    func maxCompletionTokensIsTheLimit(fields: String, limit: Int?) throws {
         let s = try MaxCompletionTokens.$override.withValue(true) { try Self.served(fields) }
         #expect(s.translated.max_tokens == limit)
-        #expect(s.inbound.request.maxTokens == (limit == 512 ? nil : limit))
+        #expect(s.inbound.request.maxTokens == limit)
     }
 
     /// Switched off, the coordinator path reads only `max_tokens`, as before.
     @Test func switchedOffMaxCompletionTokensIsIgnored() throws {
         let alone = try MaxCompletionTokens.$override.withValue(false) { try Self.served(#""max_completion_tokens":77"#) }
         #expect(alone.inbound.extensions.maxCompletionTokens == 77)
-        #expect(alone.translated.max_tokens == 512)
+        #expect(alone.translated.max_tokens == nil)
         let both = try MaxCompletionTokens.$override.withValue(false) {
             try Self.served(#""max_tokens":100,"max_completion_tokens":50"#)
         }

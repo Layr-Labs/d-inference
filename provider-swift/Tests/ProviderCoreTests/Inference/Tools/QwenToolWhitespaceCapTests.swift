@@ -111,6 +111,85 @@ struct QwenToolWhitespaceCapTests {
         #expect(F.walk(lines + lines + "<tool_call>" + Self.blanks(200) + "<function=get_item_limit>", uncapped) != nil)
     }
 
+    // MARK: - Multi-byte pieces at the cap (TESTAUDIT)
+
+    /// Whitespace pieces as a real Qwen vocabulary has them: runs of spaces
+    /// and tabs, and blanks ending in a line break.
+    static let whitespacePieces = ["  ", "    ", "        ", "\t\t", "\t\t\t\t", " \t",
+                                   " \n", "\t\n", "  \n", "\r\n", "\n\n"]
+    static let firstWhitespacePiece = 400
+
+    static func whitespaceVocabulary() throws -> JSONAnswerVocabulary {
+        let profile = QwenStrictToolGrammar.profile
+        var pieces = [[UInt8]](repeating: [], count: profile.vocabularySize)
+        for byte in 0 ..< 256 { pieces[byte] = [UInt8(byte)] }
+        for (offset, text) in whitespacePieces.enumerated() { pieces[firstWhitespacePiece + offset] = Array(text.utf8) }
+        for token in profile.pieceTokens + profile.answerEOS { pieces[token.id] = Array(token.spelling.utf8) }
+        return try JSONAnswerVocabulary(pieces: pieces, profile: profile, stopTokenIDs: F.stops)
+    }
+
+    static func piece(_ text: String) -> Int { firstWhitespacePiece + whitespacePieces.firstIndex(of: text)! }
+
+    static func held(_ vocabulary: JSONAnswerVocabulary, requiresCall: Bool) throws -> QwenStrictToolConstraint {
+        let (_, prepared) = try F.prepared(F.body(tools: F.order))
+        let schema = try QwenStrictToolSchema(declared: try #require(prepared.declaredTools),
+            rendered: try #require(prepared.tools), forbidding: QwenStrictToolGrammar.forbiddenMarkers,
+            family: QwenStrictToolGrammar.profile.family)
+        return try QwenStrictToolConstraint(schema: schema, vocabulary: vocabulary,
+            forbidding: QwenStrictToolGrammar.forbiddenMarkers, startsInReasoning: false,
+            requiresCall: requiresCall, capsWhitespace: true, maxTokens: 4096)
+    }
+
+    static func state(_ constraint: QwenStrictToolConstraint, _ text: String) throws -> Int {
+        var state = constraint.initialState
+        for byte in text.utf8 {
+            state = try #require(constraint.nextState(state: state, tokenID: Int(byte)), "\(text.debugDescription)")
+        }
+        return state
+    }
+
+    /// At runs of 60-64, over the real mask path with multi-byte whitespace
+    /// pieces: every mask is exactly what `nextState` accepts; a piece whose
+    /// blanks would cross 64 is absent, and one that only finishes the run,
+    /// or ends in the line break that closes a complete value, is present.
+    @Test(arguments: 60 ... 64)
+    func multiBytePiecesMatchTheRunAtTheCap(_ run: Int) throws {
+        let vocabulary = try Self.whitespaceVocabulary()
+        let auto = try Self.held(vocabulary, requiresCall: false)
+        let forced = try Self.held(vocabulary, requiresCall: true)
+        let blanks = String(repeating: " ", count: run)
+        let number = try Self.state(auto, "<tool_call>\n<function=place_order>\n<parameter=weight>\n100.5" + blanks)
+        let nested = try Self.state(auto,
+            "<tool_call>\n<function=place_order>\n<parameter=customer>\n{\"name\": \"Ada\"," + blanks)
+        let beforeCall = try Self.state(forced, String(repeating: "\n", count: run))
+        let afterOpen = try Self.state(forced, "<tool_call>" + blanks)
+        let positions = [("number", auto, number), ("nested", auto, nested),
+                         ("before <tool_call>", forced, beforeCall), ("after <tool_call>", forced, afterOpen)]
+        let room = Self.cap - run
+        for (name, constraint, at) in positions {
+            #expect(QwenStrictToolWholeAnswerTests.maskMatchesSimulation(constraint, vocabulary, state: at),
+                    "\(name) at \(run)")
+            let mask = constraint.allowedTokenIDs(state: at, remainingTokens: 100)
+            // Blanks only (each a skipped byte everywhere here but after the
+            // number, where a line break closes the value instead).
+            for text in ["  ", "    ", "        ", "\t\t", "\t\t\t\t", " \t"] {
+                #expect(mask.maskContains(Self.piece(text)) == (text.utf8.count <= room),
+                        "\(name): \(text.debugDescription) at \(run)")
+            }
+            for text in [" \n", "\t\n", "  \n", "\r\n"] {
+                // After the complete number the line break closes the value; elsewhere it is one more blank.
+                let blanksIn = name == "number" ? text.utf8.count - 1 : text.utf8.count
+                #expect(mask.maskContains(Self.piece(text)) == (blanksIn <= room),
+                        "\(name): \(text.debugDescription) at \(run)")
+            }
+        }
+        let afterNumber = auto.allowedTokenIDs(state: number, remainingTokens: 100)
+        #expect(afterNumber.maskContains(10), "the closing line break at \(run)")
+        #expect(!afterNumber.maskContains(Self.piece("\n\n")), "the close is \\n</parameter>")
+        #expect(forced.allowedTokenIDs(state: beforeCall, remainingTokens: 100).maskContains(Self.piece("\n\n"))
+                == (2 <= room))
+    }
+
     @Test func theSwitchIsOnUnlessSetOffAndIsForwarded() {
         let key = QwenToolWhitespaceCap.environmentKey
         #expect(key == "DARKBLOOM_QWEN_TOOL_WHITESPACE_CAP")

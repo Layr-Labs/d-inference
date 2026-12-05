@@ -91,14 +91,19 @@ stays that decoded text, which is lossy for a partial character, as OpenAI's
 is. A byte-level BPE token that cuts a multi-byte character (CJK, emoji,
 accents) decodes to U+FFFD, as its own bytes do, so it reports its own bytes;
 before, it reported U+FFFD's three, and "日本語" cut into one token per byte
-gave 27 bytes of U+FFFD instead of its 9. A piece that is not a byte-level
-spelling of its text keeps the text's bytes: a SentencePiece piece, an added
-token written literally, and a `<0xNN>` byte fallback, so a SentencePiece
-model's byte-fallback token still reports U+FFFD's bytes. `top_logprobs`
-alternatives follow the same rule. `0`, `false`, `no` or `off` restores the
-text's bytes for every token; the LaunchAgent forwards it. Sources:
+gave 27 bytes of U+FFFD instead of its 9. A SentencePiece byte-fallback piece
+(`<0xNN>`, exactly two hex digits: Gemma's spelling of a byte its vocabulary
+has no piece for, as swift-transformers' `ByteFallbackDecoder` reads it) is
+that byte (`DARKBLOOM_LOGPROB_BYTE_FALLBACK`, on by default): such a token
+also decodes to U+FFFD on its own, and before, it too reported U+FFFD's bytes.
+Any other piece that is not a byte-level spelling of its text keeps the text's
+bytes: a SentencePiece word piece (`▁` for a space) and an added token written
+literally, `<0xNN>` included. `top_logprobs` alternatives follow the same
+rule. `DARKBLOOM_LOGPROB_RAW_BYTES` `0`, `false`, `no` or `off` restores the
+text's bytes for every token; `DARKBLOOM_LOGPROB_BYTE_FALLBACK` off restores
+them for byte-fallback pieces only. The LaunchAgent forwards both. Sources:
 `provider-swift/Sources/ProviderCore/Inference/Engine/Bridge/EngineV2Bridge+Translation.swift`
-(`EngineV2Translation.sseTokenLogprobs`, `byteLevelPiece`) and
+(`EngineV2Translation.sseTokenLogprobs`, `vocabularyPiece`, `pieceBytes`) and
 `EngineV2Bridge+Events.swift`.
 
 Cluster logprob admission follows the selected resident runtime. Both installed

@@ -179,7 +179,8 @@ extension EngineV2Bridge {
                                 inner.decode(tokenIds: [id], skipSpecialTokens: false)
                             },
                             rawPiece: LogprobRawBytes.enabled ? { [inner = tokenizer.inner] id in
-                                EngineV2Translation.byteLevelPiece(inner, id)
+                                EngineV2Translation.vocabularyPiece(
+                                    inner, id, byteFallback: LogprobRawBytes.byteFallbackEnabled)
                             } : nil
                         )
                     ))

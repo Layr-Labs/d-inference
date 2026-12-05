@@ -73,11 +73,20 @@ struct TokenLogprobBytesTests {
             #expect(!LogprobRawBytes.isEnabled([key: off]), "\(off.debugDescription)")
         }
         #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key))
+        let fallback = LogprobRawBytes.byteFallbackEnvironmentKey
+        #expect(fallback == "DARKBLOOM_LOGPROB_BYTE_FALLBACK")
+        #expect(LogprobRawBytes.byteFallbackIsEnabled([:]))
+        #expect(LogprobRawBytes.byteFallbackIsEnabled([key: "0"]))
+        for off in ["0", "false", " OFF ", "no\n"] {
+            #expect(!LogprobRawBytes.byteFallbackIsEnabled([fallback: off]), "\(off.debugDescription)")
+        }
+        #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(fallback))
     }
 
     /// A piece that is not a byte-level spelling of the token's text keeps
     /// the text's bytes: an added token written literally, a SentencePiece
-    /// byte fallback, a SentencePiece word piece.
+    /// byte fallback read without `DARKBLOOM_LOGPROB_BYTE_FALLBACK`, a
+    /// SentencePiece word piece.
     @Test func aPieceThatIsNotTheTokensSpellingKeepsTheTextsBytes() {
         let spellings = ["caf\u{E9}", "<0xE4>", "\u{2581}hello", "\u{120}world"]
         let texts = ["caf\u{E9}", "\u{FFFD}", " hello", " world"]
@@ -86,9 +95,51 @@ struct TokenLogprobBytesTests {
                 CBv2TokenLogprob(token: $0, logprob: -1, topLogprobs: [(token: ($0 + 1) % spellings.count, logprob: -2)])
             },
             decodeToken: { texts[$0] },
-            rawPiece: { ByteLevelBPE.bytes(spellings[$0]) })
+            rawPiece: { EngineV2Translation.pieceBytes(spellings[$0], byteFallback: false) })
         #expect(entries.map(\.bytes) == texts.map { $0.utf8.map(Int.init) })
         #expect(entries.map { $0.topLogprobs.first?.bytes } == texts.indices.map { texts[($0 + 1) % texts.count].utf8.map(Int.init) })
+    }
+
+    /// Gemma's vocabulary: SentencePiece word pieces (`▁` for a space) and a
+    /// `<0xNN>` byte-fallback piece for each byte it has no piece for. A
+    /// byte-fallback token decodes to U+FFFD on its own and reports its byte.
+    @Test(arguments: [true, false])
+    func aByteFallbackPieceReportsItsByte(byteFallback: Bool) {
+        let spellings = ["\u{2581}caf", "<0xC3>", "<0xA9>", "\u{2581}ok", "<0x0A>", "<0xF0>", "<0x9F>", "<0xAB>", "<0xA8>"]
+        let texts = [" caf", "\u{FFFD}", "\u{FFFD}", " ok", "\n", "\u{FFFD}", "\u{FFFD}", "\u{FFFD}", "\u{FFFD}"]
+        let entries = EngineV2Translation.sseTokenLogprobs(
+            spellings.indices.map {
+                CBv2TokenLogprob(token: $0, logprob: -1, topLogprobs: [(token: $0, logprob: -1), (token: 1, logprob: -3)])
+            },
+            decodeToken: { texts[$0] },
+            rawPiece: { EngineV2Translation.pieceBytes(spellings[$0], byteFallback: byteFallback) })
+        let rebuilt = Self.rebuilt(entries)
+        if byteFallback {
+            #expect(rebuilt == Array(" caf\u{E9} ok\n\u{1FAE8}".utf8))
+            #expect(entries.allSatisfy { $0.topLogprobs.first?.bytes == $0.bytes })
+            #expect(entries.allSatisfy { $0.topLogprobs.last?.bytes == [0xC3] })
+        } else {
+            #expect(entries[1].bytes == [0xEF, 0xBF, 0xBD])
+            #expect(rebuilt != Array(" caf\u{E9} ok\n\u{1FAE8}".utf8))
+        }
+        // `token` is the decoded text either way.
+        #expect(entries.map(\.token) == texts)
+    }
+
+    /// Only an exact `<0xNN>` (two hex digits) is a byte; a literal added
+    /// token spelled that way keeps its text's bytes.
+    @Test func onlyAnExactByteFallbackSpellingIsAByte() {
+        #expect(EngineV2Translation.byteFallbackByte("<0xE4>") == 0xE4)
+        #expect(EngineV2Translation.byteFallbackByte("<0xe4>") == 0xE4)
+        #expect(EngineV2Translation.byteFallbackByte("<0x0A>") == 0x0A)
+        for spelling in ["<0x+E>", "<0xE>", "<0xE45>", "<0xZZ>", "0xE4", "<0XE4>", "<0x E>", "\u{2581}<0xE4>"] {
+            #expect(EngineV2Translation.byteFallbackByte(spelling) == nil, "\(spelling)")
+        }
+        let entries = EngineV2Translation.sseTokenLogprobs(
+            [CBv2TokenLogprob(token: 0, logprob: -1)],
+            decodeToken: { _ in "<0xE4>" },
+            rawPiece: { _ in EngineV2Translation.pieceBytes("<0xE4>", byteFallback: true) })
+        #expect(entries.first?.bytes == Array("<0xE4>".utf8).map(Int.init))
     }
 }
 
@@ -110,7 +161,36 @@ struct TokenLogprobBytesRealTokenizerTests {
         let entries = EngineV2Translation.sseTokenLogprobs(
             ids.map { CBv2TokenLogprob(token: $0, logprob: -0.5) },
             decodeToken: { tokenizer.decode(tokenIds: [$0], skipSpecialTokens: false) },
-            rawPiece: { EngineV2Translation.byteLevelPiece(tokenizer, $0) })
+            rawPiece: { EngineV2Translation.vocabularyPiece(tokenizer, $0, byteFallback: true) })
         #expect(entries.flatMap { ($0.bytes ?? []).map(UInt8.init) } == Array(text.utf8))
+    }
+}
+
+/// The same with Gemma 4's vocabulary, whose rare characters take byte-fallback
+/// pieces: `DARKBLOOM_TEST_GEMMA_TOKENIZER_DIR=<snapshot>` (tokenizer files only).
+@Suite("Token logprob bytes: real Gemma tokenizer",
+       .enabled(if: ProcessInfo.processInfo.environment["DARKBLOOM_TEST_GEMMA_TOKENIZER_DIR"] != nil))
+struct TokenLogprobBytesGemmaTokenizerTests {
+    @Test func byteFallbackTokensReportTheirBytes() async throws {
+        let directory = URL(fileURLWithPath: try #require(
+            ProcessInfo.processInfo.environment["DARKBLOOM_TEST_GEMMA_TOKENIZER_DIR"]))
+        let tokenizer = try await LocalTokenizerLoader(environment: [:]).load(from: directory)
+        let text = "\u{10FFFF} \u{20000}\u{20001} \u{A66E} \u{13000} \u{1FAE8} caf\u{E9} \u{65E5}\u{672C}\u{8A9E} plain"
+        let ids = tokenizer.encode(text: text, addSpecialTokens: false)
+        let byteFallbackTokens = ids.filter {
+            tokenizer.convertIdToToken($0).flatMap(EngineV2Translation.byteFallbackByte) != nil
+        }
+        #expect(!byteFallbackTokens.isEmpty, "the text takes byte-fallback pieces")
+        func rebuilt(byteFallback: Bool) -> [UInt8] {
+            EngineV2Translation.sseTokenLogprobs(
+                ids.map { CBv2TokenLogprob(token: $0, logprob: -0.5) },
+                decodeToken: { tokenizer.decode(tokenIds: [$0], skipSpecialTokens: false) },
+                rawPiece: { EngineV2Translation.vocabularyPiece(tokenizer, $0, byteFallback: byteFallback) }
+            ).flatMap { ($0.bytes ?? []).map(UInt8.init) }
+        }
+        let on = rebuilt(byteFallback: true)
+        let off = rebuilt(byteFallback: false)
+        #expect(on == Array(text.utf8))
+        #expect(off != Array(text.utf8))
     }
 }

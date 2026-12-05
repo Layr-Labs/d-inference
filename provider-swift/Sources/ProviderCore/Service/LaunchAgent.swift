@@ -901,6 +901,9 @@ public enum LaunchAgent: Sendable {
         // A token's logprob `bytes` are its own vocabulary bytes; `0` restores
         // the decoded text's bytes (`LogprobRawBytes`, TESTAUDIT LP-1).
         LogprobRawBytes.environmentKey,
+        // With it on, a SentencePiece `<0xNN>` piece's `bytes` are its byte;
+        // `0` keeps the text's bytes for such pieces (Gemma's byte fallback).
+        LogprobRawBytes.byteFallbackEnvironmentKey,
         // SDK-read (`StreamFailureClass`, once per process): a streamed failure
         // reports the collected response's class (`tool_noncompliance` for
         // output that breaks the request's contract); `0` restores

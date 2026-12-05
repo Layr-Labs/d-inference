@@ -263,6 +263,11 @@ struct QwenValueCloseTests {
         for content in [Self.repro, Self.frame(note: "line\n</parameter>"), Self.frame(note: "</parameter>")] {
             #expect(try Self.guardEndsTurn(content, valueClose: true), "\(content.debugDescription)")
         }
+        // `</parameter>`, whitespace, `</tool_call>`: the SDK's frame scanner ends
+        // the value and the frame there (`QwenXMLValueClose.Lookahead(frameEnd:)`),
+        // and the guard releases, as at any `</tool_call>` in a value.
+        #expect(try Self.guardEndsTurn(Self.noteOpen + "x\n</parameter>\n</tool_call>", valueClose: true))
+        #expect(try Self.guardEndsTurn(Self.noteOpen + "x</parameter></tool_call>", valueClose: true))
         // Off, as before: text after a value's `</parameter>` releases the guard.
         #expect(try Self.guardEndsTurn(Self.noteOpen + "use </parameter> to", valueClose: false))
         #expect(try !Self.guardEndsTurn(Self.noteOpen + "use </parameter>\n<", valueClose: false))

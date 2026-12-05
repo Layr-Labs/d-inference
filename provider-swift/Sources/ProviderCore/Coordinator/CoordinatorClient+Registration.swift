@@ -21,12 +21,13 @@ extension CoordinatorClient {
         )
         // Read the live advertised list (startup ∪ prefetched builds) rather
         // than the immutable `config.models`, so a re-registration after a
-        // verified prefetch carries the updated set.
+        // verified prefetch carries the updated set; a Qwen4 build this Mac
+        // can't load now is left out (`Qwen4TruthfulListing`).
         let prefixCache = state.prefixCacheV2Advertisement()
         let autopilot = state.modelAutopilotRegistration
         let registration = CoordinatorClientCodec.registrationMessage(
             from: config,
-            models: advertisedModelStore.models,
+            models: registrationModels(),
             privacyCapabilities: privacyCapabilities,
             apnsDeviceTokenOverride: apnsTokenOverride,
             modelWeightHashOverrides: modelWeightHashOverrides,

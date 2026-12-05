@@ -79,6 +79,8 @@ The heartbeat's token budget (`active_token_budget_max`, `kv_bytes_per_token`) p
 
 Before, a 64 GB Mac reported about 0.52M tokens while admission refused anything over about 131K. A request that still exceeds what the slot holds with nothing else running is refused as `request_exceeds_node` (`ExceedsNodeReason`, `DARKBLOOM_EXCEEDS_NODE_REASON`): a bigger Mac may serve it. A busy refusal stays `request_exceeds_node_budget`.
 
+A Mac advertises Qwen4 to the coordinator only when it can load it (`Qwen4TruthfulListing`, `DARKBLOOM_QWEN4_TRUTHFUL_LISTING`, on by default). At each registration the model must be loaded already, or its quote must fit the free-for-load the heartbeat reports. The load gate needs the quote (39.36 GiB with the n-gram table resident, every weight × 1.2) plus the activation reserve and 1 GiB of minimum KV under the cap, net of what the system already uses. A 64 GB Mac with apps open falls short of that, and the scanner's own filter (quote against available memory) would still have listed the model. Such a Mac now does not list Qwen4 rather than refusing every Qwen4 request routed to it. Each decision is logged on stderr with its figures.
+
 ## Benchmarks
 
 `darkbloom benchmark` drives the model through the native Qwen4 path (`provider-swift/Sources/ProviderBenchmark/ModelBenchmarkNativeQwen4.swift`, `usesNativeGeneration`, keyed on the SDK's `Qwen4ExpPLEResidency.qwen4ExpModelTypes`), including `--scheduler-prefill`, `--sweep` and `--runtime-generation --runtime-mtp --kv-backend paged`.

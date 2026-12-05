@@ -680,6 +680,9 @@ public enum LaunchAgent: Sendable {
         // `request_exceeds_node`; `0` keeps `request_exceeds_node_budget`
         // (`ExceedsNodeReason`).
         ExceedsNodeReason.environmentKey,
+        // Qwen4-35B-A3B is advertised only where it can load now; `0` lists it
+        // as before (`Qwen4TruthfulListing`).
+        Qwen4TruthfulListing.environmentKey,
         EngineV2Factory.maxPartialPrefillsKey,
         EngineV2Factory.prefillChunkKey,
         EngineV2Factory.stepTokenBudgetKey,

@@ -901,6 +901,19 @@ public enum LaunchAgent: Sendable {
         // A token's logprob `bytes` are its own vocabulary bytes; `0` restores
         // the decoded text's bytes (`LogprobRawBytes`, TESTAUDIT LP-1).
         LogprobRawBytes.environmentKey,
+        // SDK-read (`StreamFailureClass`, once per process): a streamed failure
+        // reports the collected response's class (`tool_noncompliance` for
+        // output that breaks the request's contract); `0` restores
+        // `server_error` frames. The local API's framed errors only.
+        "DARKBLOOM_STREAM_FAILURE_CLASS",
+        // SDK-read (`CollectedLogprobs`, once per process): a collected chat
+        // completion keeps the logprob entries its stream would; `0` keeps
+        // every captured entry.
+        "DARKBLOOM_COLLECTED_LOGPROBS_AS_STREAMED",
+        // SDK-read (`ResponsesIncompleteItem`, once per process): a Responses
+        // item cut by `length` or `content_filter` ends `incomplete`; `0`
+        // keeps it `completed`. The local API only.
+        "DARKBLOOM_RESPONSES_INCOMPLETE_ITEM",
         GrammarOnlyToolParsing.environmentKey,
         GPTOSSForcedToolCalls.environmentKey,
         GPTOSSAutoToolGrammar.environmentKey,

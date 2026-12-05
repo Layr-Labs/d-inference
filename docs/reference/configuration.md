@@ -842,7 +842,8 @@ setting into it before it scans models, so the memory each model is quoted
 
 The SDK reads each native Qwen4 kill switch once per process; unset, the fast
 path runs, and the listed value restores the earlier path (`1` for the three
-whose new behaviour removed a rule). An installed service
+whose new behaviour removed a rule; exactly `1` or `16` for the two the SDK
+compares to one value). An installed service
 sees only what its plist carries, so `LaunchAgent.passthroughEnvironment`
 forwards these reviewed switches, and only at a restoring value
 (`provider-swift/Sources/ProviderCore/Config/Qwen4KillSwitches.swift`,
@@ -850,7 +851,8 @@ forwards these reviewed switches, and only at a restoring value
 (`DARKBLOOM_QWEN4_MTP_ROUND_LOG`, which writes token IDs, and the profilers),
 the non-exact or experimental opt-ins (`DARKBLOOM_QWEN4_QSA_NAX`,
 `DARKBLOOM_QWEN4_GDN_PIPELINED`, `DARKBLOOM_QWEN4_QSA_INDEXER_NAX`,
-`DARKBLOOM_QWEN4_QMV_MULTI_TOKEN`), tuning knobs and test-only keys are never
+`DARKBLOOM_QWEN4_QMV_MULTI_TOKEN`, `DARKBLOOM_QWEN4_GDN_DEFER_Y`,
+`DARKBLOOM_QWEN4_MTP_EARLY_DRAFTS`), tuning knobs and test-only keys are never
 forwarded; set them in a foreground process.
 
 Any other `DARKBLOOM_QWEN4_*` or `DARKBLOOM_CBV2_*` key drops reviewed serving
@@ -877,11 +879,20 @@ them.
 | `DARKBLOOM_QWEN4_MULTIROW_QSA_FOLDS` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_MULTIROW_QMV_GROUPED` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_INDEX_ROW_BATCH` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_MULTIROW_ROUTER_GEMV` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_MULTIROW_MOE_ROUTER_LAUNCH` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_MULTIROW_MOE_ROWS_ADJACENT` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_MULTIROW_QMV_MULTI_TOKEN` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_HEAD_MULTIROW` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_GDN_ROW_STATES` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_CBV2_PAGED_ROWS_SDPA` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_MTP_COHORTS` | `0`, `false`, `no` or `off` | changes capacity: drops reviewed serving profiles |
 | `DARKBLOOM_QWEN4_MTP_ROW_WIDTHS` | `0`, `false`, `no` or `off` | changes capacity: drops reviewed serving profiles |
 | `DARKBLOOM_QWEN4_MTP_COHORT_DRAFTS` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_MTP_ORDINARY_HISTORY` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_MTP_CB_OPS` | `0` | - |
+| `DARKBLOOM_QWEN4_MTP_DRAFT_VOCAB_CAP` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_CBV2_MTP_COLD_REFRESH` | `0`, `false`, `no` or `off` | every drafter's cold-outlier cost refresh |
 | `DARKBLOOM_QWEN4_MTP_CHAINED_BASELINE` | `0`, `false`, `no` or `off` | changes capacity: drops reviewed serving profiles |
 | `DARKBLOOM_CBV2_MTP_CHAINED_PROBE` | `0`, `false`, `no` or `off` | changes capacity: drops reviewed serving profiles |
 | `DARKBLOOM_QWEN4_MTP_D3_BUMP` | `1`, `true`, `yes` or `on` | restores a rule the new path removed, for every target |
@@ -891,6 +902,7 @@ them.
 | `DARKBLOOM_QWEN4_MTP_PRIME_TOKENS` | `0` | per-model MTP default: `0` gives every Qwen4 target the earlier path |
 | `DARKBLOOM_QWEN4_MTP_DRAFT_VOCAB` | `0`, `false`, `no` or `off` | per-model MTP default: `0` gives every Qwen4 target the earlier path |
 | `DARKBLOOM_QWEN4_MTP_DRAFT_VOCAB_ALL` | `0` | per-model MTP default: `0` gives every Qwen4 target the earlier path |
+| `DARKBLOOM_QWEN4_MTP_PREFOLD` | `0`, `false`, `no` or `off` | per-model MTP default: `0` gives every Qwen4 target the earlier path |
 | `DARKBLOOM_QWEN4_DECODE_CB_OPS` | `0` | - |
 | `DARKBLOOM_QWEN4_ROW_OWNED_ROUTER` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_FUSED_ROUTER` | `0`, `false`, `no` or `off` | - |
@@ -925,12 +937,25 @@ them.
 | `DARKBLOOM_QWEN4_HC_TOKEN_GROUPED` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_HC_FUSE_RESIDUAL` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_HC_WIDE_SPLIT` | `0` | - |
+| `DARKBLOOM_QWEN4_HC_SPLIT` | `16` | `32` (every call at 32) is an opt-in and is not forwarded |
+| `DARKBLOOM_QWEN4_EXACT_SHARED_GATE` | `0` | - |
+| `DARKBLOOM_QWEN4_QMV_MULTI_GROUPED` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_QMV_SPLIT_WINDOW` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_MOE_TAIL_LANE_COMBINE` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_MOE_FRONT_EARLY_RANKS` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN_GDN_FROZEN_TREE_WALK` | `1`, `true`, `yes` or `on` | restores a rule the new path removed, for every target |
 | `DARKBLOOM_QWEN4_HC_PREFILL` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_HC_PREFILL_NAX` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_QSA_PREFILL_STRIDED_KV` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_PREFILL_MIRROR` | `0` | - |
 | `DARKBLOOM_QWEN4_GDN_PACKED` | `0`, `false`, `no` or `off` | read by the SDK prefill lane, not yet integrated |
+| `DARKBLOOM_QWEN4_A3B_PREFILL_TILES` | `1` | inverted polarity: exactly `1` brings back A3B's expert tiles |
+| `DARKBLOOM_QWEN4_MOE_PREFILL` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_GDN_PREFILL_FOLD` | `0`, `false`, `no` or `off` | read by the SDK prefill lane, not yet integrated |
+| `DARKBLOOM_QWEN4_QSA_ONE_WARP` | `0`, `false`, `no` or `off` | read by the SDK prefill lane, not yet integrated |
+| `DARKBLOOM_QWEN4_QSA_KEY_MAJOR` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_QSA_POOLED_INCREMENTAL_PREFILL` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_PREFILL_MIRROR_GROW` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_WIDE_PREFILL` | `0`, `false`, `no` or `off` | changes capacity: drops reviewed serving profiles; read by the SDK prefill lane, not yet integrated |
 | `DARKBLOOM_QWEN4_PLE_GPU_GATHER` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_PLE_MADVISE` | `0`, `false`, `no` or `off` | - |
@@ -1038,6 +1063,9 @@ uploads, catalog changes, signing or production promotion.
 | `DARKBLOOM_STRICT_REQUEST_VALIDATION` | `0`, `false`, `no`, `off` = off | on | `provider-swift/Sources/ProviderCore/Inference/Prompting/RequestValidation.swift` (`RequestValidation`) | Empty `messages`, a `temperature` outside `[0, 2]` and a `json_schema` response format whose schema is not a JSON Schema are refused with 400 before acceptance, on the coordinator relay and the local API ([request validation](../architecture/inference.md#request-validation)); off serves them as before. Read once per process; the LaunchAgent forwards it. |
 | `DARKBLOOM_DECLINED_REASONING_WITHHOLD` | `0`, `false`, `no`, `off` = off | on | `provider-swift/Sources/ProviderCore/Inference/Prompting/ProviderPromptContractPipeline.swift` (`declinesReasoning`) | `reasoning.exclude: true` / `include_reasoning: false` withhold the reasoning on Qwen 3.5–3.8, Qwen4, MiMo, Nemotron and Diffusion Gemma; it is still counted in `reasoning_tokens` ([declined reasoning](../architecture/inference.md#declined-reasoning-and-reasoning-token-usage)). GPT-OSS and Gemma 4 return it either way. Off restores the earlier rule: only Flint, GLM-5.3 and Inkling 2 withhold it. Read once per process; the LaunchAgent forwards it. |
 | `DARKBLOOM_FORCED_TOOL_WIDEN` | `0`, `false`, `no`, `off` = off | on | `provider-swift/Sources/ProviderCore/Inference/Tools/ForcedToolWiden.swift` (`ForcedToolWiden`) | A forced call whose schema falls outside the compiled subset is served on Qwen 3.5–3.8, Qwen4, Nemotron and MiMo, and held to a widened grammar on Gemma 4, Inkling 2 and GPT-OSS ([forced tool choice](../architecture/inference.md#forced-tool-choice-outside-the-compiled-subset)); off refuses it (400 `unsupported_forced_tool_choice`). Read once per process; the LaunchAgent forwards it. |
+| `DARKBLOOM_STREAM_FAILURE_CLASS` | `0`, `false`, `no`, `off` = off | on | `libs/mlx-swift-lm/Libraries/MLXLMServer/Runtime/StreamFailureClass.swift` (`StreamFailureClass`; SDK integrations newer than 30f1eca7) | A streamed failure on the local API reports the class the collected response reports: output that breaks the request's own contract (a `response_format` answer that is not the requested JSON, a second call under `parallel_tool_calls: false`) is `invalid_request_error` / `tool_noncompliance`, not `server_error`. The coordinator relay is unaffected: it reports such failures as a 422 `tool_noncompliance`. Off restores `server_error` frames. Read once per process; the LaunchAgent forwards it. |
+| `DARKBLOOM_COLLECTED_LOGPROBS_AS_STREAMED` | `0`, `false`, `no`, `off` = off | on | `libs/mlx-swift-lm/Libraries/MLXLMServer/Runtime/CollectedLogprobs.swift` (`CollectedLogprobs`; SDK integrations newer than 30f1eca7) | A collected chat completion on the local API keeps the logprob entries its stream would: none for tokens no visible content follows (the final end token, reasoning that ends the output). Off keeps every captured entry. Read once per process; the LaunchAgent forwards it. |
+| `DARKBLOOM_RESPONSES_INCOMPLETE_ITEM` | `0`, `false`, `no`, `off` = off | on | `ResponsesIncompleteItem` in the SDK (TESTAUDIT's `orconf-mf`, not yet integrated) | A `/v1/responses` response that ends `incomplete` (`length`, `content_filter`) on the local API marks the item it cut `incomplete`, streamed and collected; earlier items and whole calls stay `completed`. Off keeps every item `completed`. Read once per process; the LaunchAgent forwards it. |
 | `DARKBLOOM_TOOL_ARGUMENT_ORDER` | `0`, `false`, `no`, `off` = off | on | `libs/mlx-swift-lm/Libraries/MLXLMCommon/Tool/ToolArgumentOrder.swift` (`ToolArgumentOrder`) | Qwen XML tool calls (Qwen 3.5–3.8, Qwen4, Nemotron) return their arguments in generation order, streamed and complete ([argument order](../architecture/inference.md#tool-call-argument-order)); off returns them key-sorted, as before. Read once per process; the LaunchAgent forwards it. |
 | `DARKBLOOM_QWEN_VIDEO_MAX_FRAMES`, `DARKBLOOM_QWEN_VIDEO_MAX_TOKENS` | integers, `1`–`64` and `256`–`16384` | `32`, `4096` | `provider-swift/Sources/ProviderCore/Inference/Vision/MediaIngest+VideoBudget.swift` | The four Qwen builds' and Qwen4-35B-A3B's frames sampled per clip and visual tokens shared by a request's clips ([Qwen video](../architecture/inference.md#vision-constraints)). Out-of-range values are ignored; `8` and `1024` give the earlier size. Forwarded to the launchd provider job. |
 

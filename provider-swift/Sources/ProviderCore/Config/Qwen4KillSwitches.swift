@@ -28,6 +28,9 @@ public enum Qwen4KillSwitches {
         /// `1`, `true`, `yes` or `on`, trimmed and in any case: the switch
         /// brings back what the new path removed.
         case onWord
+        /// Exactly this string, as the SDK compares it (`1` for an
+        /// inverted-polarity switch, `16` for a width).
+        case exactly(String)
     }
 
     public struct Switch: Sendable, Equatable {
@@ -48,10 +51,20 @@ public enum Qwen4KillSwitches {
             self.onByDefault = onByDefault
         }
 
+        /// The value that restores the earlier path, as tests and docs spell it.
+        public var restoringValue: String {
+            switch restore {
+            case .zero, .offWord: "0"
+            case .onWord: "1"
+            case .exactly(let value): value
+            }
+        }
+
         /// Whether `value` restores the earlier path.
         public func restores(_ value: String) -> Bool {
             switch restore {
             case .zero: value == "0"
+            case .exactly(let restoring): value == restoring
             case .offWord:
                 ["0", "false", "no", "off"].contains(value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
             case .onWord:
@@ -80,12 +93,22 @@ public enum Qwen4KillSwitches {
         Switch("DARKBLOOM_QWEN4_MULTIROW_QSA_FOLDS", .offWord),
         Switch("DARKBLOOM_QWEN4_MULTIROW_QMV_GROUPED", .offWord),
         Switch("DARKBLOOM_QWEN4_INDEX_ROW_BATCH", .offWord),
+        Switch("DARKBLOOM_QWEN4_MULTIROW_ROUTER_GEMV", .offWord),
+        Switch("DARKBLOOM_QWEN4_MULTIROW_MOE_ROUTER_LAUNCH", .offWord),
+        Switch("DARKBLOOM_QWEN4_MULTIROW_MOE_ROWS_ADJACENT", .offWord),
+        Switch("DARKBLOOM_QWEN4_MULTIROW_QMV_MULTI_TOKEN", .offWord),
+        Switch("DARKBLOOM_QWEN4_HEAD_MULTIROW", .offWord),
+        Switch("DARKBLOOM_QWEN4_GDN_ROW_STATES", .offWord),
+        Switch("DARKBLOOM_CBV2_PAGED_ROWS_SDPA", .offWord),
         // MTP.
         Switch("DARKBLOOM_QWEN4_MTP_COHORTS", .offWord, capacity: true),
         Switch("DARKBLOOM_QWEN4_MTP_ROW_WIDTHS", .offWord, capacity: true),
         Switch("DARKBLOOM_QWEN4_MTP_COHORT_DRAFTS", .offWord),
         Switch("DARKBLOOM_QWEN4_MTP_ORDINARY_HISTORY", .offWord),
         Switch("DARKBLOOM_QWEN4_MTP_CB_OPS", .zero),
+        Switch("DARKBLOOM_QWEN4_MTP_DRAFT_VOCAB_CAP", .offWord),
+        // Every drafter's cold-outlier cost refresh (depth policy; tokens unchanged).
+        Switch("DARKBLOOM_CBV2_MTP_COLD_REFRESH", .offWord),
         // Whether a cohort drafts: priced against chained plain steps.
         Switch("DARKBLOOM_QWEN4_MTP_CHAINED_BASELINE", .offWord, capacity: true),
         Switch("DARKBLOOM_CBV2_MTP_CHAINED_PROBE", .offWord, capacity: true),
@@ -98,6 +121,7 @@ public enum Qwen4KillSwitches {
         Switch("DARKBLOOM_QWEN4_MTP_PRIME_TOKENS", .zero, onByDefault: false),
         Switch("DARKBLOOM_QWEN4_MTP_DRAFT_VOCAB", .offWord, onByDefault: false),
         Switch("DARKBLOOM_QWEN4_MTP_DRAFT_VOCAB_ALL", .zero, onByDefault: false),
+        Switch("DARKBLOOM_QWEN4_MTP_PREFOLD", .offWord, onByDefault: false),
         // Decode and verify kernels.
         Switch("DARKBLOOM_QWEN4_DECODE_CB_OPS", .zero),
         Switch("DARKBLOOM_QWEN4_ROW_OWNED_ROUTER", .offWord),
@@ -133,6 +157,13 @@ public enum Qwen4KillSwitches {
         Switch("DARKBLOOM_QWEN4_HC_TOKEN_GROUPED", .offWord),
         Switch("DARKBLOOM_QWEN4_HC_FUSE_RESIDUAL", .offWord),
         Switch("DARKBLOOM_QWEN4_HC_WIDE_SPLIT", .zero),
+        // `16` restores the 16-way split for every call; `32` is an opt-in.
+        Switch("DARKBLOOM_QWEN4_HC_SPLIT", .exactly("16"), onByDefault: false),
+        Switch("DARKBLOOM_QWEN4_EXACT_SHARED_GATE", .zero),
+        Switch("DARKBLOOM_QWEN4_QMV_MULTI_GROUPED", .offWord),
+        Switch("DARKBLOOM_QWEN4_QMV_SPLIT_WINDOW", .offWord),
+        Switch("DARKBLOOM_QWEN4_MOE_TAIL_LANE_COMBINE", .offWord),
+        Switch("DARKBLOOM_QWEN4_MOE_FRONT_EARLY_RANKS", .offWord),
         // Shared Qwen 3.5 GDN code: `1` gives Qwen4 the parameter-tree walk again.
         Switch("DARKBLOOM_QWEN_GDN_FROZEN_TREE_WALK", .onWord, onByDefault: false),
         // Prefill.
@@ -141,6 +172,14 @@ public enum Qwen4KillSwitches {
         Switch("DARKBLOOM_QWEN4_QSA_PREFILL_STRIDED_KV", .offWord),
         Switch("DARKBLOOM_QWEN4_PREFILL_MIRROR", .zero, onByDefault: false),
         Switch("DARKBLOOM_QWEN4_GDN_PACKED", .offWord),
+        // Inverted polarity: exactly `1` brings back A3B's expert tiles.
+        Switch("DARKBLOOM_QWEN4_A3B_PREFILL_TILES", .exactly("1"), onByDefault: false),
+        Switch("DARKBLOOM_QWEN4_MOE_PREFILL", .offWord),
+        Switch("DARKBLOOM_QWEN4_GDN_PREFILL_FOLD", .offWord),
+        Switch("DARKBLOOM_QWEN4_QSA_ONE_WARP", .offWord),
+        Switch("DARKBLOOM_QWEN4_QSA_KEY_MAJOR", .offWord),
+        Switch("DARKBLOOM_QWEN4_QSA_POOLED_INCREMENTAL_PREFILL", .offWord),
+        Switch("DARKBLOOM_QWEN4_PREFILL_MIRROR_GROW", .offWord),
         // The serving scheduler widens Qwen4 prompt steps only while it is on.
         Switch("DARKBLOOM_QWEN4_WIDE_PREFILL", .offWord, capacity: true),
         // N-gram table and logits.

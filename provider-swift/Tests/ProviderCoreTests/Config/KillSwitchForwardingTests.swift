@@ -1,0 +1,70 @@
+// Copyright © 2026 Eigen Labs.
+import Foundation
+import Testing
+
+@testable import ProviderCore
+
+/// Every kill switch can be thrown on an installed Mac: the LaunchAgent writes
+/// it into the service plist. Provider-read and SDK-read switches ride
+/// `LaunchAgent.inferencePassthroughEnvKeys` at any value; the native Qwen4
+/// kills ride `Qwen4KillSwitches`, at their restoring value only. Pinned here:
+/// the switches that landed on 2026-12-04.
+@Suite("Kill switches reach the installed service")
+struct KillSwitchForwardingTests {
+    /// On by default; `0`, `false`, `no` or `off` restores the earlier path.
+    static let allowlisted = [
+        // Provider.
+        "DARKBLOOM_LOGPROB_RAW_BYTES", "DARKBLOOM_TOOL_SCHEMA_TRISTATE", "DARKBLOOM_FLINT_SURROGATE_PAIRS",
+        "DARKBLOOM_CONTENDED_PREFILL_ADMISSION", "DARKBLOOM_PROVIDER_SCALAR_MARKERS",
+        // SDK.
+        "DARKBLOOM_STREAM_FAILURE_CLASS", "DARKBLOOM_COLLECTED_LOGPROBS_AS_STREAMED",
+        "DARKBLOOM_RESPONSES_INCOMPLETE_ITEM", "DARKBLOOM_TOOL_ARGUMENT_ORDER", "DARKBLOOM_TOOL_PARSER_FIXES",
+    ]
+
+    /// The SDK's Qwen4 kills of 2026-12-04, at their restoring values: the
+    /// three docs/qwen4-kill-switches.md lists that were missing, then those
+    /// the SDK read before its page listed them.
+    static let qwen4Kills: [String: String] = [
+        "DARKBLOOM_QWEN4_A3B_PREFILL_TILES": "1", "DARKBLOOM_QWEN4_GDN_PREFILL_FOLD": "0",
+        "DARKBLOOM_QWEN4_QSA_ONE_WARP": "0",
+        "DARKBLOOM_QWEN4_EXACT_SHARED_GATE": "0", "DARKBLOOM_QWEN4_HC_SPLIT": "16",
+        "DARKBLOOM_QWEN4_MULTIROW_ROUTER_GEMV": "0", "DARKBLOOM_QWEN4_MULTIROW_MOE_ROUTER_LAUNCH": "0",
+        "DARKBLOOM_QWEN4_MULTIROW_MOE_ROWS_ADJACENT": "0", "DARKBLOOM_QWEN4_MULTIROW_QMV_MULTI_TOKEN": "0",
+        "DARKBLOOM_QWEN4_HEAD_MULTIROW": "0", "DARKBLOOM_QWEN4_GDN_ROW_STATES": "0",
+        "DARKBLOOM_CBV2_PAGED_ROWS_SDPA": "0", "DARKBLOOM_QWEN4_MTP_DRAFT_VOCAB_CAP": "0",
+        "DARKBLOOM_CBV2_MTP_COLD_REFRESH": "0", "DARKBLOOM_QWEN4_MTP_PREFOLD": "0",
+        "DARKBLOOM_QWEN4_QMV_MULTI_GROUPED": "0", "DARKBLOOM_QWEN4_QMV_SPLIT_WINDOW": "0",
+        "DARKBLOOM_QWEN4_MOE_TAIL_LANE_COMBINE": "0", "DARKBLOOM_QWEN4_MOE_FRONT_EARLY_RANKS": "0",
+        "DARKBLOOM_QWEN4_MOE_PREFILL": "0", "DARKBLOOM_QWEN4_QSA_KEY_MAJOR": "0",
+        "DARKBLOOM_QWEN4_QSA_POOLED_INCREMENTAL_PREFILL": "0", "DARKBLOOM_QWEN4_PREFILL_MIRROR_GROW": "0",
+    ]
+
+    static func forwarded(_ key: String, _ value: String) -> String? {
+        LaunchAgent.passthroughEnvironment(from: [key: value], injected: [], qwen4ResidencyProjected: false)[key]
+    }
+
+    @Test func eachAllowlistedSwitchIsForwardedOff() {
+        #expect(Set(Self.allowlisted).count == Self.allowlisted.count)
+        for key in Self.allowlisted {
+            #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key), "\(key)")
+            for value in ["0", "off"] {
+                let forwarded = Self.forwarded(key, value)
+                #expect(forwarded == value, "\(key)=\(value)")
+            }
+        }
+    }
+
+    @Test func eachQwen4KillIsForwardedAtItsRestoringValueOnly() {
+        #expect(Self.qwen4Kills.count == 23)
+        for (key, value) in Self.qwen4Kills {
+            let entry = Qwen4KillSwitches.byKey[key]
+            #expect(entry?.restoringValue == value, "\(key)")
+            #expect(entry?.changesCapacity == false, "\(key)")
+            let forwarded = Self.forwarded(key, value)
+            #expect(forwarded == value, "\(key)=\(value)")
+            let other = value == "1" ? "0" : "1"
+            let notForwarded = Self.forwarded(key, other)
+            #expect(notForwarded == nil, "\(key)=\(other)")
+        }
+    }
+}

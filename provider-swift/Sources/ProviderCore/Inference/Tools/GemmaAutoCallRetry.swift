@@ -28,11 +28,11 @@ import MLXLMServer
 /// check on, no `logprobs`, no media, no JSON `response_format`, on one Mac's
 /// engine. Never once anything of the response has left.
 ///
-/// `DARKBLOOM_GEMMA_AUTO_CALL_RETRY`: off unless `1`, `on`, `true` or `yes`
-/// (trimmed, any letter case); `0` keeps it off. Read once per process.
+/// `DARKBLOOM_GEMMA_AUTO_CALL_RETRY`: on unless `0`, `off`, `false` or `no`
+/// (trimmed, any letter case), which turn it off. Read once per process.
 enum GemmaAutoCallRetry {
     static let environmentKey = "DARKBLOOM_GEMMA_AUTO_CALL_RETRY"
-    static let enabled = InklingAutoCallRetry.isEnabled(ProcessInfo.processInfo.environment[environmentKey])
+    static let enabled = InklingToolHeartbeatHold.isEnabled(ProcessInfo.processInfo.environment[environmentKey])
     private static let modelTypes: Set<String> = ["gemma4", "gemma4_text"]
 
     /// Whether this model's refused `auto` calls may be retried this way.

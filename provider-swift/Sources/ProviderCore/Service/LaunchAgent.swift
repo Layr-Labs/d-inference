@@ -593,7 +593,7 @@ public enum LaunchAgent: Sendable {
     /// `DARKBLOOM_INKLING_AUTO_CALL_RETRY`: off by default; an on word serves an
     /// Inkling 2 `auto` request whose call was refused before anything left once
     /// more on the same Mac, its call framed (`InklingAutoCallRetry`).
-    /// `DARKBLOOM_GEMMA_AUTO_CALL_RETRY`: off by default; an on word serves a
+    /// `DARKBLOOM_GEMMA_AUTO_CALL_RETRY`: on by default (`0` turns it off); it serves a
     /// Gemma 4 `auto` request whose call was refused before anything left once
     /// more on the same Mac, its call held to its schema by Gemma's tool
     /// grammar (`GemmaAutoCallRetry`).

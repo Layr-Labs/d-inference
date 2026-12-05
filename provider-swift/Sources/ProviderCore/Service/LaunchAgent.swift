@@ -872,8 +872,9 @@ public enum LaunchAgent: Sendable {
         // A forced call outside the compiled schema subset is served on the
         // families without a schema grammar; `0` refuses it (`ForcedToolWiden`).
         ForcedToolWiden.environmentKey,
-        // Every `auto` call frame held to its declaration on the named builds
-        // (`ToolArgumentGrammar`); unset is off.
+        // Every `auto` and forced call frame held to its declaration on the
+        // named types (`ToolArgumentGrammar`); unset holds Qwen4-35B-A3B's
+        // only, and `0` restores it off there too.
         ToolArgumentGrammar.environmentKey,
         // Empty messages, an out-of-range temperature and an invalid
         // json_schema are refused with 400; `0` serves them (`RequestValidation`).

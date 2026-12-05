@@ -16,11 +16,15 @@ import Foundation
 /// Forced choices (`required`, named) are held the same way, with a call
 /// required (`QwenStrictToolGrammar.forcedConstraint`).
 ///
-/// `DARKBLOOM_TOOL_ARGUMENT_GRAMMAR`: unset or an off word (`off`, `0`,
-/// `false`, `no`, `none`, `disabled`): off. An on word (`on`, `1`, `true`,
-/// `yes`): every supported type (native Qwen4, Qwen 3.5–3.8, Nemotron 3.5
-/// Lightning's listing builds). Any other value is a comma-separated list of
-/// those `model_type`s. Read once per process; tests set `override`.
+/// `DARKBLOOM_TOOL_ARGUMENT_GRAMMAR`: unset (or empty), Qwen4-35B-A3B only
+/// (`defaultModelTypes`: `qwen4_moe` and its text config), the one model whose
+/// served tool-call quality and cost were measured with it; every other type
+/// is off, as before. An off word (`off`, `0`, `false`, `no`, `none`,
+/// `disabled`): off for every type, Qwen4 included, as before this default.
+/// An on word (`on`, `1`, `true`, `yes`): every supported type (native Qwen4,
+/// Qwen 3.5–3.8, Nemotron 3.5 Lightning's listing builds). Any other value is
+/// a comma-separated list of those `model_type`s. Read once per process; tests
+/// set `override`.
 enum ToolArgumentGrammar {
     static let environmentKey = "DARKBLOOM_TOOL_ARGUMENT_GRAMMAR"
 
@@ -32,6 +36,10 @@ enum ToolArgumentGrammar {
     static let nemotronModelType = "nemotron_h"
     /// The types this setting can name: every one writes the Qwen XML call frame.
     static let supportedModelTypes = qwen4ModelTypes.union(qwen35ModelTypes).union([nemotronModelType])
+    /// Held when the setting is unset: Qwen4-35B-A3B (`qwen4_moe`, and
+    /// `qwen4_moe_text` for its text config). Flash-Next (`qwen4_exp`) and
+    /// every other type stay off unless named.
+    static let defaultModelTypes: Set<String> = ["qwen4_moe", "qwen4_moe_text"]
 
     enum Setting: Sendable, Equatable {
         case off
@@ -50,7 +58,8 @@ enum ToolArgumentGrammar {
 
     static func setting(environment: [String: String]) -> Setting {
         guard let raw = environment[environmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-              !raw.isEmpty, !offWords.contains(raw) else { return .off }
+              !raw.isEmpty else { return .models(defaultModelTypes) }
+        if offWords.contains(raw) { return .off }
         if onWords.contains(raw) { return .models(supportedModelTypes) }
         let entries = Set(raw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) })
             .intersection(supportedModelTypes)

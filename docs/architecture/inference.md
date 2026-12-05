@@ -6119,7 +6119,9 @@ the 9B takes the grammar only when a Mac opts in.
 
 ### Tool-call argument grammar
 
-`DARKBLOOM_TOOL_ARGUMENT_GRAMMAR` (unset or an off word: off; `on`: every
+`DARKBLOOM_TOOL_ARGUMENT_GRAMMAR` (unset: Qwen4-35B-A3B only, `qwen4_moe` and
+`qwen4_moe_text`, every other type off; an off word: off for every type,
+Qwen4 included; `on`: every
 supported type, which is native Qwen4 (`qwen4_exp`, `qwen4_exp_text`,
 `qwen4_moe`, `qwen4_moe_text`), the Qwen 3.5 template family (`qwen3_5`,
 `qwen3_5_moe`: Qwen 3.5, 3.6 and 3.8) and `nemotron_h` (Nemotron 3.5

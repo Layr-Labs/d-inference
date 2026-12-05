@@ -17,6 +17,67 @@ struct RuntimeConcurrencyBenchmarkTests {
         }
     }
 
+    @Test func aPromptListIsAJSONArrayOfOneToSixtyFourNonEmptyStrings() throws {
+        func parse(_ text: String) throws -> [String] {
+            try RuntimeConcurrencyBenchmark.promptList(parsing: Data(text.utf8))
+        }
+        #expect(try parse(#"["Summarize the log.", "Translate: bonjour"]"#)
+            == ["Summarize the log.", "Translate: bonjour"])
+        #expect(try parse(#"[" kept as is\n"]"#) == [" kept as is\n"])
+        let sixtyFour = "[" + (1 ... 64).map { "\"p\($0)\"" }.joined(separator: ",") + "]"
+        #expect(try parse(sixtyFour).count == 64)
+        let sixtyFive = "[" + (1 ... 65).map { "\"p\($0)\"" }.joined(separator: ",") + "]"
+        for bad in ["[]", sixtyFive, #"["a", ""]"#, #"["a", 1]"#, #"[["a"]]"#, #"{"a": "b"}"#,
+            #""a""#, "", "not json"]
+        {
+            #expect(throws: RuntimeGenerationBenchmark.Failure.invalidArguments, "\(bad.prefix(40))") {
+                try parse(bad)
+            }
+        }
+        #expect(throws: RuntimeGenerationBenchmark.Failure.invalidArguments) {
+            try RuntimeConcurrencyBenchmark.promptList(parsing: Data([0x5B, 0x22, 0xFF, 0x22, 0x5D]))
+        }
+        // 4 MiB exactly is accepted; one byte more is refused before decoding.
+        let atLimit = "[\"" + String(repeating: "x", count: (4 << 20) - 4) + "\"]"
+        #expect(try parse(atLimit).first?.utf8.count == (4 << 20) - 4)
+        #expect(throws: RuntimeGenerationBenchmark.Failure.invalidArguments) {
+            try parse("[\"" + String(repeating: "x", count: (4 << 20) - 3) + "\"]")
+        }
+    }
+
+    @Test func listedRowsTakeTheirEntryVerbatimInOrderAndWrap() {
+        let rows = RuntimeConcurrencyBenchmark.rowPrompts(
+            prompt: "unused", list: ["alpha", " beta\n", "gamma"], widest: 7,
+            longRows: ["Record 1: sensor 1 reported value 37.\n\n"])
+        #expect(rows == ["alpha", " beta\n", "gamma", "alpha", " beta\n", "gamma", "alpha"])
+        #expect(!rows.contains { $0.contains("Request") || $0.contains("Record") })
+        #expect(RuntimeConcurrencyBenchmark.rowPrompts(prompt: "x", list: ["only"], widest: 3)
+            == ["only", "only", "only"])
+        #expect(RuntimeConcurrencyBenchmark.rowPrompts(prompt: "x", list: ["a", "b"], widest: 1)
+            == ["a"])
+    }
+
+    @Test func withoutAListRowsKeepTheRequestPrefix() {
+        #expect(RuntimeConcurrencyBenchmark.rowPrompts(
+            prompt: "Count to ten.", list: nil, widest: 3)
+            == ["Request 1. Count to ten.", "Request 2. Count to ten.", "Request 3. Count to ten."])
+        #expect(RuntimeConcurrencyBenchmark.rowPrompts(
+            prompt: "Count to ten.", list: nil, widest: 2, longRows: ["L\n"])
+            == ["L\nRequest 1. Count to ten.", "Request 2. Count to ten."])
+    }
+
+    @Test func aMalformedPromptListIsRefusedBeforeFilesystemOrGPUExecution() async {
+        for list in [[String](), ["a", ""], Array(repeating: "p", count: 65)] {
+            await #expect(throws: RuntimeGenerationBenchmark.Failure.invalidArguments) {
+                try await RuntimeConcurrencyBenchmark.run(
+                    modelID: "qwen3.5-9b", modelDirectory: URL(fileURLWithPath: "/missing-target"),
+                    prompt: "Public fixture", batchSizes: [1, 2], maxTokens: 8,
+                    backend: "paged", mtpEnabled: false, renderDate: "2026-10-09",
+                    promptList: list)
+            }
+        }
+    }
+
     @Test func rowSamplingFieldsAndLimits() {
         let greedy = RuntimeConcurrencyBenchmark.RowSampling()
         #expect(greedy.isValid)
@@ -185,6 +246,14 @@ struct RuntimeConcurrencyBenchmarkTests {
             == RuntimeGenerationBenchmark.sha256Hex(Data("[1,2]".utf8)))
         let refused = try #require(json["refusedCells"] as? [[String: Any]])
         #expect(refused.first?["effectiveMaxConcurrentRequests"] as? Int == 1)
+        // Without --runtime-prompt-list the report has no list field.
+        #expect(json["promptListEntries"] == nil)
+        var listed = report
+        listed.promptListEntries = 3
+        let listedJSON = try #require(
+            try JSONSerialization.jsonObject(with: JSONEncoder().encode(listed))
+                as? [String: Any])
+        #expect(listedJSON["promptListEntries"] as? Int == 3)
     }
 
     @Test func eachRowIsDrainedWhileLaterRowsAreStillSubmitting() async throws {

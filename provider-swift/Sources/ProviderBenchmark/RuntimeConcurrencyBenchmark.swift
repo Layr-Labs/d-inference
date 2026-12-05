@@ -25,6 +25,28 @@ public enum RuntimeConcurrencyBenchmark {
         }
     }
 
+    /// `--runtime-prompt-list`: a UTF-8 JSON array of 1 to 64 non-empty
+    /// strings, at most 4 MiB. Anything else refuses the run.
+    public static func promptList(parsing data: Data) throws -> [String] {
+        guard data.count <= 4 << 20,
+            let list = try? JSONDecoder().decode([String].self, from: data),
+            batchSizeRange.contains(list.count), list.allSatisfy({ !$0.isEmpty })
+        else { throw RuntimeGenerationBenchmark.Failure.invalidArguments }
+        return list
+    }
+
+    /// Each row's prompt text. With a list, row r is entry r (wrapping)
+    /// verbatim: no "Request i." prefix and no long-row records. Without one,
+    /// row r is its long-row prefix, if any, then "Request r+1. <prompt>".
+    static func rowPrompts(
+        prompt: String, list: [String]?, widest: Int, longRows: [String] = []
+    ) -> [String] {
+        (0 ..< max(0, widest)).map { row in
+            if let list, !list.isEmpty { return list[row % list.count] }
+            return (row < longRows.count ? longRows[row] : "") + "Request \(row + 1). \(prompt)"
+        }
+    }
+
     /// Output quota per row. Staggered row i of B stops after
     /// maxTokens * (B - i) / B tokens; maxTokens >= 3B keeps the quotas
     /// distinct and at least three tokens, so the decode cohort shrinks one
@@ -94,13 +116,18 @@ public enum RuntimeConcurrencyBenchmark {
         modelID: String, modelDirectory: URL, prompt: String, batchSizes: [Int],
         maxTokens: Int, staggered: Bool = false, warmupMaxTokens: Int = 32, backend: String,
         mtpEnabled: Bool, assistantDirectory: URL? = nil, renderDate: String,
-        checkpointQuantizationConfig: String = "balanced", sampling: RowSampling = RowSampling()
+        checkpointQuantizationConfig: String = "balanced", sampling: RowSampling = RowSampling(),
+        promptList: [String]? = nil
     ) async throws -> (json: String, succeeded: Bool) {
         guard maxTokens > 2, maxTokens <= 131_072, prompt.utf8.count <= 4 << 20,
             let widest = batchSizes.max(), batchSizes.allSatisfy(batchSizeRange.contains),
             let date = PromptRenderDate(renderDate),
             ["auto", "paged", "contiguous"].contains(backend),
-            assistantDirectory == nil || mtpEnabled, sampling.isValid
+            assistantDirectory == nil || mtpEnabled, sampling.isValid,
+            promptList.map({ list in
+                batchSizeRange.contains(list.count) && list.allSatisfy { !$0.isEmpty }
+                    && list.reduce(0) { $0 + $1.utf8.count } <= 4 << 20
+            }) ?? true
         else { throw RuntimeGenerationBenchmark.Failure.invalidArguments }
         let cellQuotas = try batchSizes.map { batchSize in
             guard let quotas = rowMaxTokens(
@@ -114,13 +141,16 @@ public enum RuntimeConcurrencyBenchmark {
         var retirementUnproven = false
         do {
             // Distinct public prompts per row; greedy or seeded, so each row is reproducible.
-            let longRows = longRowPrefixes()
-            let prompts = try (0 ..< widest).map { row in
+            let texts = rowPrompts(
+                prompt: prompt, list: promptList, widest: widest, longRows: longRowPrefixes())
+            let prompts = try texts.enumerated().map { row, text in
                 try RuntimeGenerationBenchmark.preparedPrompt(
-                    (row < longRows.count ? longRows[row] : "") + "Request \(row + 1). \(prompt)",
-                    modelID: modelID, maxTokens: maxTokens,
+                    text, modelID: modelID, maxTokens: maxTokens,
                     target: target, date: date, sampling: sampling.bodyFields(row: row))
             }
+            let promptSHA256 = try promptList.map {
+                RuntimeGenerationBenchmark.sha256Hex(try JSONEncoder().encode($0))
+            } ?? RuntimeGenerationBenchmark.sha256Hex(Data(prompt.utf8))
             let environment = RuntimeGenerationBenchmark.prefixCacheDisabledEnvironment()
             var cells: [Cell] = []
             var refusedCells: [RefusedCell] = []
@@ -179,10 +209,11 @@ public enum RuntimeConcurrencyBenchmark {
             let report = Report(
                 modelID: modelID, verifiedModelAggregateSHA256: target.weightHash,
                 runtimeIdentity: EngineV2Factory.benchmarkRuntimeIdentity(),
-                promptSHA256: RuntimeGenerationBenchmark.sha256Hex(Data(prompt.utf8)),
+                promptSHA256: promptSHA256,
                 renderDate: prompts[0].renderDate, mtpRequested: mtpEnabled,
                 maxTokens: maxTokens, staggered: staggered, warmupMaxTokens: warmupMaxTokens,
-                cells: cells, refusedCells: refusedCells, sampling: sampling)
+                cells: cells, refusedCells: refusedCells, sampling: sampling,
+                promptListEntries: promptList?.count)
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             let json = String(decoding: try encoder.encode(report), as: UTF8.self)

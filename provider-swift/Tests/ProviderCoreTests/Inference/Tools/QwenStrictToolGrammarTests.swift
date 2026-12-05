@@ -713,7 +713,11 @@ struct QwenStrictToolGrammarTests {
         let body = F.body(tools: ["book": F.refs, "f": F.unions][function] ?? F.order)
         let constraint = try #require(try F.constraint(body))
         let (request, prepared) = try F.prepared(body)
-        let closers = ["\n</parameter>\n", "\"", "]", "}", "</function>\n</tool_call>"]
+        // The call's close first, then the next parameter, then a value's own close: with
+        // `QwenXMLValueClose` a bare `\n</parameter>\n` in a text value is still value text, so a
+        // walk that only ever wrote it would never close its call.
+        let closers = ["</function>\n</tool_call>", "\n</parameter>\n</function>\n</tool_call>",
+                       "\n</parameter>\n<parameter=", "\n</parameter>\n", "\"", "]", "}"]
         var random = StrictGrammarRandom(seed: UInt64(function.utf8.count))
         for _ in 0..<60 {
             var text = "<tool_call>\n<function=\(function)>\n"
@@ -937,7 +941,9 @@ struct QwenStrictToolWholeAnswerTests {
         let (request, prepared) = try F.prepared(body)
         let parser = Qwen35ToolCallParser(startTag: "<tool_call>", endTag: "</tool_call>")
         let specs = try #require(prepared.tools).map { $0.toolSpec() }
-        let markers = QwenStrictToolMarkers(forbidding: QwenStrictToolGrammar.forbiddenMarkers, singleCall: !parallel)
+        // The replay reads values as the constraint does (`QwenXMLValueClose`).
+        let markers = QwenStrictToolMarkers(forbidding: QwenStrictToolGrammar.forbiddenMarkers, singleCall: !parallel,
+                                            closesValuesInContext: QwenXMLValueClose.isEnabled)
         let ascii = Set(Array(32...126) + [10])
         let multiBytePieces = Set(Self.firstMultiBytePiece..<(Self.firstMultiBytePiece + Self.multiBytePieces.count))
         var random = StrictGrammarRandom(seed: seed)

@@ -853,6 +853,11 @@ public enum LaunchAgent: Sendable {
         // SDK-read (`ToolParserFixes.enabledInProcess`, once per process):
         // `0` restores the earlier tool-call parser behaviour.
         "DARKBLOOM_TOOL_PARSER_FIXES",
+        // SDK-read (`QwenXMLValueClose`, once per process), and by the
+        // provider's Qwen call grammar and call end guard when they are built:
+        // a Qwen XML value's `</parameter>` closes it only before whitespace and
+        // `<parameter=` or `</function>`; `0` closes it at the first one.
+        "DARKBLOOM_QWEN_VALUE_CLOSE",
         // A forced call outside the compiled schema subset is served on the
         // families without a schema grammar; `0` refuses it (`ForcedToolWiden`).
         ForcedToolWiden.environmentKey,

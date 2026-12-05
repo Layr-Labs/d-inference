@@ -21,7 +21,9 @@ private typealias StrictJSON = MLXLMCommon.JSONValue
 
 struct QwenStrictToolSchema: Sendable {
     enum Value: Sendable {
-        /// Free text up to `</parameter>`; the parser keeps it as a string.
+        /// Free text up to its close (`</parameter>`, or with
+        /// `QwenXMLValueClose` one before `<parameter=` or `</function>`:
+        /// `QwenValueCloseWatch`); the parser keeps it as a string.
         case text
         /// One of these texts, each followed by the value's closing framing
         /// (`QwenStrictToolSchema.valueClose`).

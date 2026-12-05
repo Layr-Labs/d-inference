@@ -75,6 +75,7 @@ enum QwenCallEndGuard {
         }
         guard let constraint = try? QwenCallEndGuardConstraint(vocabulary: vocabulary, mode: prepared.mode,
             startsInReasoning: prefix == ReasoningPromptProbe.thinkOpen,
+            closesValuesInContext: QwenXMLValueClose.isEnabled,
             maxTokens: request.maxTokens ?? defaultMaxTokens) else {
             return declined("no positive output budget")
         }
@@ -93,7 +94,10 @@ enum QwenCallEndGuard {
 /// `<parameter=KEY>VALUE</parameter>` entries and `</function>`,
 /// `</tool_call>`, separated by whitespace alone. Only the bytes of the
 /// marker being matched are kept: every marker starts with `<` and holds no
-/// other `<`, so a mismatch restarts at that byte.
+/// other `<`, so a mismatch restarts at that byte. With
+/// `closesValuesInContext` (`QwenXMLValueClose`) a value's `</parameter>`
+/// closes it only before ASCII whitespace and `<parameter=` or `</function>`,
+/// as the parser reads it (`QwenValueCloseWatch`); otherwise the value goes on.
 struct QwenCallEndBoundary: Hashable {
     enum Step: Int8, Hashable {
         /// Prompt-opened reasoning, until `</think>`.
@@ -136,8 +140,16 @@ struct QwenCallEndBoundary: Hashable {
     /// undecided. In a value: bytes of `</tool_call>` matched.
     private(set) var tag: Int8 = 0
     private(set) var nameLength: Int16 = 0
+    /// `QwenXMLValueClose`, fixed for the answer.
+    let closesValuesInContext: Bool
+    /// `between` right after a value's `</parameter>`: a continuation that
+    /// breaks off is value text again (`closesValuesInContext`).
+    private(set) var afterValue = false
 
-    init(reasoning: Bool) { step = reasoning ? .reasoning : .content }
+    init(reasoning: Bool, closesValuesInContext: Bool = false) {
+        step = reasoning ? .reasoning : .content
+        self.closesValuesInContext = closesValuesInContext
+    }
 
     /// Inside a frame whose function is named: no end of turn here.
     var holdsTurn: Bool {
@@ -186,21 +198,24 @@ struct QwenCallEndBoundary: Hashable {
                 nameLength += 1
             }
         case .between:
-            if matched == 0, Self.isWhitespace(byte) { return }
+            if matched == 0, afterValue ? QwenValueCloseWatch.isWhitespace(byte) : Self.isWhitespace(byte) { return }
             if matched == 0 {
-                guard byte == UInt8(ascii: "<") else { return release() }
+                guard byte == UInt8(ascii: "<") else { return afterValue ? reopenValue([byte]) : release() }
                 matched = 1
                 return
             }
             if tag == 0 { tag = byte == UInt8(ascii: "p") ? 1 : byte == UInt8(ascii: "/") ? 2 : -1 }
             let marker = tag == 1 ? Self.parameterOpen : Self.functionClose
-            guard tag > 0, marker[Int(matched)] == byte else { return release() }
+            guard tag > 0, marker[Int(matched)] == byte else {
+                return afterValue ? reopenValue(Array(marker.prefix(Int(matched))) + [byte]) : release()
+            }
             matched += 1
             if Int(matched) == marker.count {
                 matched = 0
                 nameLength = 0
                 step = tag == 1 ? .key : .closing
                 tag = 0
+                afterValue = false
             }
         case .value:
             // `</tool_call>` before `</parameter>` is read as the model closing
@@ -210,7 +225,11 @@ struct QwenCallEndBoundary: Hashable {
             // value, so a value that legitimately contains it (a document about
             // tool calls) is served as without the guard.
             if watchCallClose(byte) { return release() }
-            if watch(byte, Self.parameterClose) { tag = 0; step = .between }
+            if watch(byte, Self.parameterClose) {
+                tag = 0
+                afterValue = closesValuesInContext
+                step = .between
+            }
         case .closing:
             if matched == 0, Self.isWhitespace(byte) { return }
             guard Self.callClose[Int(matched)] == byte else { return release() }
@@ -248,6 +267,17 @@ struct QwenCallEndBoundary: Hashable {
         matched = 0
         tag = 0
         nameLength = 0
+        afterValue = false
+    }
+
+    /// A `</parameter>` the parser does not read as a close: it and `text`,
+    /// the bytes after it, are the value's (`closesValuesInContext`).
+    private mutating func reopenValue(_ text: [UInt8]) {
+        step = .value
+        matched = 0
+        tag = 0
+        afterValue = false
+        for byte in text { consume(byte) }
     }
 
     private static func isWhitespace(_ byte: UInt8) -> Bool { (9...13).contains(byte) || byte == 32 }
@@ -276,7 +306,8 @@ final class QwenCallEndGuardConstraint: CBv2FreeSpanTokenConstraint, @unchecked 
     private static let freeMaskKey = 0
     private static let heldMaskKey = 1
 
-    init(vocabulary: JSONAnswerVocabulary, mode: ToolConstraintMode, startsInReasoning: Bool, maxTokens: Int) throws {
+    init(vocabulary: JSONAnswerVocabulary, mode: ToolConstraintMode, startsInReasoning: Bool,
+         closesValuesInContext: Bool = QwenXMLValueClose.isEnabled, maxTokens: Int) throws {
         guard maxTokens > 0 else {
             throw ToolConstraintSchemaError.invalid("the Qwen call end guard requires a positive output budget")
         }
@@ -292,7 +323,7 @@ final class QwenCallEndGuardConstraint: CBv2FreeSpanTokenConstraint, @unchecked 
         fallbackTokenID = vocabulary.fallbackTokenID
         let stops = vocabulary.stopTokenIDs.filter { vocabulary.pieces.indices.contains($0) }
         freeMask = (vocabulary.pieceTokenIDs + stops).sorted()
-        let initial = QwenCallEndBoundary(reasoning: startsInReasoning)
+        let initial = QwenCallEndBoundary(reasoning: startsInReasoning, closesValuesInContext: closesValuesInContext)
         states = [initial]
         stateIndex = [initial: 0]
     }

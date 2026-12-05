@@ -6063,9 +6063,20 @@ reference to anything but a string stays unconstrained too). A streamed call
 exposes a parameter as text only when the parser keeps its text
 ([streamed auto tool calls](#streamed-auto-tool-calls)), so type lists such as
 `["integer","null"]` and `{"type":"null"}` parameters are constrained like any
-other converted value. No value
-can spell `</parameter>` or a turn, reasoning or call marker, and a JSON value
-never writes a surrogate escape (`\uD800`…`\uDFFF`; the parser's
+other converted value. A text value
+ends where the parser ends it (`QwenXMLValueClose`, `DARKBLOOM_QWEN_VALUE_CLOSE`,
+on by default; the SDK's scanner and the grammar read the same switch): at the
+first `</parameter>` followed by ASCII whitespace (space, tab, LF, CR; any
+count, none included) and then `<parameter=` or `</function>`. Any other
+`</parameter>` is value text, so a string argument may hold the tag; the
+grammar then holds the key (a declared parameter not yet given) and
+`</function>` (only once the required ones are in), and a value cannot hold that
+sequence. Before, and with `0`, a text value's first `</parameter>` closed it,
+so a string argument holding the tag came back cut (`use </parameter> to close
+a parameter` returned `use `, valid but wrong); without the grammar the parser
+read no call at all, leaking the frame as text, and a forced call failed with
+HTTP 422. No JSON or enum value can spell `</parameter>`, no value a turn,
+reasoning or call marker, and a JSON value never writes a surrogate escape (`\uD800`…`\uDFFF`; the parser's
 JSONSerialization refuses a lone one and the value would stay a string; an
 escaped backslash followed by such text is refused too). The validator still
 checks every call.
@@ -6111,8 +6122,9 @@ automaton (`QwenStrictToolConstraint`, lenient schemas):
   is `T` or `null`, and a node nothing describes is any JSON value. Objects
   generate only their declared keys, as everywhere in this grammar. Only a
   parameter the parser keeps as text (a union with a string, a type-less
-  schema) stays free text up to `</parameter>`. No value may contain
-  `</parameter>`, a call or turn marker, or a think tag. Validation after the
+  schema) stays free text up to its close (`</parameter>` before `<parameter=`
+  or `</function>`, above). No JSON value may contain `</parameter>`, and no
+  value a call or turn marker or a think tag. Validation after the
   call is unchanged.
 - Reasoning and text outside calls, with or without a partial marker in them,
   are sampled with no mask at all (`CBv2TokenConstraint.leavesUnmasked`):
@@ -6162,7 +6174,9 @@ special tokens are not, as under the strict grammar); text, reasoning and the ar
 frame the parser would not read as XML (the JSON dialect, text between the tags) is not held, for the rest of the
 answer. Nor is a value that writes `</tool_call>` before its `</parameter>`: that is read as the model closing the call
 with the parameter left open, where holding would most likely run the row to the token limit (a deliberate trade-off; a value
-that legitimately contains the text is served as without the guard). The token limit still ends the answer as `length`.
+that legitimately contains the text is served as without the guard). A value's `</parameter>` ends it only before
+whitespace and `<parameter=` or `</function>`, as the parser reads it (`QwenXMLValueClose`); other text after it is
+still the value's, and the turn stays held. The token limit still ends the answer as `length`.
 `QwenCallEndBoundary` keeps only the step and the bytes of the markers being matched, so the constraint has two masks
 (the vocabulary with and without the stops); with `DARKBLOOM_CONSTRAINT_SPANS` on, plain text outside frames and inside
 values is a free span for drafting (`CBv2FreeSpanTokenConstraint`).

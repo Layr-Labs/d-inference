@@ -22,6 +22,7 @@ struct KillSwitchForwardingTests {
         // SDK.
         "DARKBLOOM_STREAM_FAILURE_CLASS", "DARKBLOOM_COLLECTED_LOGPROBS_AS_STREAMED",
         "DARKBLOOM_RESPONSES_INCOMPLETE_ITEM", "DARKBLOOM_TOOL_ARGUMENT_ORDER", "DARKBLOOM_TOOL_PARSER_FIXES",
+        "DARKBLOOM_QWEN_VALUE_CLOSE",
     ]
 
     /// The SDK's Qwen4 kills of 2026-12-04, at their restoring values: the

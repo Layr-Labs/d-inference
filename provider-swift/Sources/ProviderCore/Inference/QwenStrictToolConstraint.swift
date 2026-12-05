@@ -8,7 +8,8 @@ import MLXLMCommon
 /// `</function>\n</tool_call>`. Nemotron 3.5 renders the same frame, and its
 /// parser also reads a bare `<function=NAME>…</function>` frame.
 enum QwenStrictToolFraming: Int8, Hashable, Sendable {
-    /// After the function name's `>`, and after a text value's `</parameter>`.
+    /// After the function name's `>`, and after a text value's `</parameter>`
+    /// (when `QwenStrictToolMarkers.closesValuesInContext` is off).
     case lineBreak
     /// `<parameter=`, entered after its first two bytes.
     case parameterOpen
@@ -40,9 +41,11 @@ enum QwenStrictToolFraming: Int8, Hashable, Sendable {
 /// The spellings each span of a call watches, built once per constraint,
 /// and whether a second call may follow the first.
 struct QwenStrictToolMarkers: Sendable {
-    /// A text value: its closing tag ends it; any other is refused.
+    /// A text value: its closing tag ends it; any other is refused. With
+    /// `closesValuesInContext`, only the others: `QwenValueCloseWatch` decides
+    /// where the value ends.
     let text: [[UInt8]]
-    /// A JSON value: every one is refused.
+    /// A JSON value: every one is refused, `</parameter>` included.
     let value: [[UInt8]]
     /// `parallel_tool_calls: false`: no call opens after one closed.
     let singleCall: Bool
@@ -59,11 +62,19 @@ struct QwenStrictToolMarkers: Sendable {
     /// A forced choice (`required` or named): outside reasoning only framing
     /// whitespace and call frames, and the answer ends only after a call.
     let requiresCall: Bool
+    /// `QwenXMLValueClose` (`DARKBLOOM_QWEN_VALUE_CLOSE`), as the call parser
+    /// reads a value: a text value's `</parameter>` closes it only before
+    /// optional whitespace and `<parameter=` or `</function>`
+    /// (`QwenValueCloseWatch`); anywhere else it is value text. Off, its first
+    /// `</parameter>` closes it, as before.
+    let closesValuesInContext: Bool
 
     init(forbidding markers: [[UInt8]], singleCall: Bool = false, bareFunctionCalls: Bool = false,
-         requiresCall: Bool = false) {
-        text = markers + [QwenStrictToolBoundary.parameterClose]
-        value = text + QwenStrictToolBoundary.surrogateEscapes
+         requiresCall: Bool = false, closesValuesInContext: Bool = false) {
+        let closedByTag = markers + [QwenStrictToolBoundary.parameterClose]
+        text = closesValuesInContext ? markers : closedByTag
+        value = closedByTag + QwenStrictToolBoundary.surrogateEscapes
+        self.closesValuesInContext = closesValuesInContext
         self.singleCall = singleCall
         self.requiresCall = requiresCall
         content = bareFunctionCalls ? [QwenStrictToolBoundary.callOpen, QwenStrictToolBoundary.functionOpen]
@@ -98,7 +109,7 @@ struct QwenStrictToolBoundary: Hashable {
         case between(Bool)
         /// The parameter name typed so far.
         case key([UInt8])
-        /// A text value, until `</parameter>`.
+        /// A text value, until `</parameter>` (in context, `valueClose`).
         case text
         /// A choice value and its closing framing, typed so far.
         case choice([UInt8])
@@ -132,6 +143,8 @@ struct QwenStrictToolBoundary: Hashable {
     private(set) var closedCall = false
     /// The open call is a bare `<function=` frame, closed by `</function>` alone.
     private(set) var bare = false
+    /// A text value's close in context (`QwenStrictToolMarkers.closesValuesInContext`).
+    private(set) var valueClose = QwenValueCloseWatch()
 
     init(reasoning: Bool) { step = reasoning ? .reasoning : .content }
 
@@ -161,10 +174,13 @@ struct QwenStrictToolBoundary: Hashable {
     }
 
     /// Free spans whose bytes can only be refused by completing a marker:
-    /// reasoning, text, text values (every marker ends in `>`).
+    /// reasoning, text, text values (every marker ends in `>`). Not a text
+    /// value right after its `</parameter>`: `<parameter=` (ending in `=`) may
+    /// close it there, and the key after it is held.
     var isOpaqueSpan: Bool {
         switch step {
-        case .reasoning, .content, .text: true
+        case .reasoning, .content: true
+        case .text: !valueClose.isPending
         default: false
         }
     }
@@ -277,6 +293,31 @@ struct QwenStrictToolBoundary: Hashable {
             else { return false }
             step = .key(extended)
             return true
+        case .text where markers.closesValuesInContext:
+            switch valueClose.consume(byte) {
+            case .parameter:
+                // `</parameter>`, whitespace, `<parameter=`: the parser reads a
+                // close and the next key, so the key must be one still open.
+                guard schema.tools[Int(tool)].parameters.indices.contains(where: { !seen.contains($0) }) else {
+                    return false
+                }
+                closeTextValue()
+                step = .key([])
+                return true
+            case .function:
+                // `</parameter>`, whitespace, `</function>`: the call's close.
+                guard seen.isSuperset(of: schema.tools[Int(tool)].required) else { return false }
+                closeTextValue()
+                if bare {
+                    complete(.bareCallClose, schema: schema)
+                } else {
+                    step = .fixed(.callClose, Int16(Self.functionClose.count))
+                }
+                return true
+            case nil:
+                // Value text, `</parameter>` too: only the other markers are refused.
+                return Self.advance(&window, with: byte, markers: bare ? markers.bareText : markers.text) == nil
+            }
         case .text:
             guard let marker = Self.advance(&window, with: byte, markers: bare ? markers.bareText : markers.text) else {
                 return true
@@ -317,6 +358,12 @@ struct QwenStrictToolBoundary: Hashable {
         }
     }
 
+    private mutating func closeTextValue() {
+        window = []
+        valueClose = QwenValueCloseWatch()
+        parameter = -1
+    }
+
     private mutating func complete(_ framing: QwenStrictToolFraming, schema: QwenStrictToolSchema) {
         switch framing {
         case .lineBreak:
@@ -349,6 +396,88 @@ struct QwenStrictToolBoundary: Hashable {
             window.removeFirst()
         }
         return markers.first { window.count >= $0.count && window.suffix($0.count).elementsEqual($0) }
+    }
+}
+
+/// Where a text value stands against its close as the call parser reads it
+/// (`QwenXMLValueClose`, `DARKBLOOM_QWEN_VALUE_CLOSE`): the first
+/// `</parameter>` followed by ASCII whitespace (space, tab, LF, CR; any
+/// count, none included) and then `<parameter=` or `</function>`. Any other
+/// byte after a `</parameter>` (VT, FF and every non-ASCII byte too) leaves it
+/// value text, watched again from there, so a value may hold `</parameter>`
+/// anywhere but before such a continuation. The template always writes
+/// `\n</parameter>\n` and then one of the two.
+struct QwenValueCloseWatch: Hashable, Sendable {
+    enum Close: Equatable { case parameter, function }
+
+    static let parameterClose = Array("</parameter>".utf8)
+    static let parameterOpen = Array("<parameter=".utf8)
+    static let functionClose = Array("</function>".utf8)
+
+    /// Bytes of `</parameter>` matched; its length once complete.
+    private(set) var closeMatched: Int8 = 0
+    /// After `</parameter>` and its whitespace: bytes of the continuation
+    /// matched, its shared `<` included.
+    private(set) var continuation: Int8 = 0
+    /// The continuation, once its second byte decides it: 1 `<parameter=`,
+    /// 2 `</function>`; 0 before.
+    private(set) var branch: Int8 = 0
+
+    static func isWhitespace(_ byte: UInt8) -> Bool { byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D }
+
+    /// Right after a `</parameter>`: the next bytes decide whether it closed the value.
+    var isPending: Bool { Int(closeMatched) == Self.parameterClose.count }
+
+    /// The close `byte` completes, if any; the watch then starts over.
+    mutating func consume(_ byte: UInt8) -> Close? {
+        guard isPending else {
+            advanceClose(byte)
+            return nil
+        }
+        if continuation == 0 {
+            if Self.isWhitespace(byte) { return nil }
+            guard byte == Self.parameterOpen[0] else {
+                self = Self()
+                return nil
+            }
+            continuation = 1
+            return nil
+        }
+        if branch == 0 {
+            if byte == Self.parameterOpen[1] {
+                branch = 1
+            } else if byte == Self.functionClose[1] {
+                branch = 2
+            } else {
+                return diverge(byte)
+            }
+        }
+        let target = branch == 1 ? Self.parameterOpen : Self.functionClose
+        guard target[Int(continuation)] == byte else { return diverge(byte) }
+        continuation += 1
+        guard Int(continuation) == target.count else { return nil }
+        let close: Close = branch == 1 ? .parameter : .function
+        self = Self()
+        return close
+    }
+
+    /// The continuation broke off: its bytes and `byte` are value text, where
+    /// another `</parameter>` may already have begun (`</p`).
+    private mutating func diverge(_ byte: UInt8) -> Close? {
+        let target = branch == 1 ? Self.parameterOpen : Self.functionClose
+        let text = Array(target.prefix(Int(continuation))) + [byte]
+        self = Self()
+        for byte in text { advanceClose(byte) }
+        return nil
+    }
+
+    /// `</parameter>` holds one `<`, its first byte: a mismatch restarts there.
+    private mutating func advanceClose(_ byte: UInt8) {
+        if Self.parameterClose[Int(closeMatched)] == byte {
+            closeMatched += 1
+        } else {
+            closeMatched = byte == Self.parameterClose[0] ? 1 : 0
+        }
     }
 }
 
@@ -396,7 +525,8 @@ final class QwenStrictToolConstraint: CBv2FreeSpanTokenConstraint, @unchecked Se
 
     init(schema: QwenStrictToolSchema, vocabulary: JSONAnswerVocabulary, forbidding markers: [[UInt8]],
          startsInReasoning: Bool, allowsParallelCalls: Bool = true, bareFunctionCalls: Bool = false,
-         unmaskedOutsideCalls: Bool = false, requiresCall: Bool = false, maxTokens: Int) throws {
+         unmaskedOutsideCalls: Bool = false, requiresCall: Bool = false,
+         closesValuesInContext: Bool = QwenXMLValueClose.isEnabled, maxTokens: Int) throws {
         guard maxTokens > 0 else {
             throw ToolConstraintSchemaError.invalid("strict tool grammars require a positive output budget")
         }
@@ -408,7 +538,8 @@ final class QwenStrictToolConstraint: CBv2FreeSpanTokenConstraint, @unchecked Se
         self.markers = QwenStrictToolMarkers(forbidding: markers,
                                              singleCall: !allowsParallelCalls && !unmaskedOutsideCalls,
                                              bareFunctionCalls: bareFunctionCalls,
-                                             requiresCall: requiresCall && !unmaskedOutsideCalls)
+                                             requiresCall: requiresCall && !unmaskedOutsideCalls,
+                                             closesValuesInContext: closesValuesInContext)
         self.startsInReasoning = startsInReasoning
         self.maxTokens = maxTokens
         fallbackTokenID = vocabulary.fallbackTokenID

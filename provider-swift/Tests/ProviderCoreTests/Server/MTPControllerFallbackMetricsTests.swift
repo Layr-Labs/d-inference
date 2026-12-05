@@ -1,0 +1,51 @@
+import MLXLMCommon
+import Testing
+@testable import ProviderCore
+
+/// `mtp_controller_fallbacks_total{model,reason}` on the local `/metrics`: the
+/// SDK's per-reason plan counts (`CBv2MTPMetrics.controllerFallbacks`), so the
+/// share of decode steps a non-drafting row kept plain (`ineligible`, e.g. a
+/// row inside a held call frame) is measurable in production.
+@Suite("/metrics: MTP controller fallbacks by reason")
+struct MTPControllerFallbackMetricsTests {
+    private func snapshot(_ fallbacks: [String: Int]) -> ProviderMTPStatusSnapshot {
+        var metrics = CBv2MTPMetrics()
+        metrics.active = true
+        metrics.rounds = 10
+        metrics.draftedTokens = 30
+        metrics.acceptedTokens = 20
+        metrics.controllerFallbacks = fallbacks
+        let status = MTPActivationStatus(
+            configured: true, active: true, reason: nil, source: .inline,
+            revision: "inline-test", artifactBytes: 1024, assistantBytes: 512)
+        return ProviderMTPStatusSnapshot(status: status, metrics: metrics)
+    }
+
+    @Test("one counter line per reason, sorted, under one TYPE header, every slot labelled")
+    func reasonsAreExported() {
+        let text = MTPPrometheusRenderer.render([
+            .init(model: "qwen4-a3b", snapshot: snapshot(["ineligible": 7, "cohort_rows": 2, "hysteresis": 40])),
+            .init(model: "other\"model", snapshot: snapshot(["ineligible": 1])),
+        ])
+        let lines = text.split(separator: "\n").map(String.init)
+        #expect(lines.filter { $0 == "# TYPE mtp_controller_fallbacks_total counter" }.count == 1)
+        let samples = lines.filter { $0.hasPrefix("mtp_controller_fallbacks_total{") }
+        #expect(samples == [
+            "mtp_controller_fallbacks_total{model=\"qwen4-a3b\",reason=\"cohort_rows\"} 2",
+            "mtp_controller_fallbacks_total{model=\"qwen4-a3b\",reason=\"hysteresis\"} 40",
+            "mtp_controller_fallbacks_total{model=\"qwen4-a3b\",reason=\"ineligible\"} 7",
+            "mtp_controller_fallbacks_total{model=\"other\\\"model\",reason=\"ineligible\"} 1",
+        ])
+        // The family sits beside the other MTP counters.
+        let header = lines.firstIndex(of: "# TYPE mtp_controller_fallbacks_total counter")
+        let accepted = lines.firstIndex(of: "# TYPE mtp_tokens_accepted_total counter")
+        #expect(header != nil && accepted != nil && header! > accepted!)
+    }
+
+    @Test("no reasons yet: no family, and the other lines are unchanged")
+    func emptyReasonsOmitTheFamily() {
+        let text = MTPPrometheusRenderer.render([.init(model: "m", snapshot: snapshot([:]))])
+        #expect(!text.contains("mtp_controller_fallbacks_total"))
+        #expect(text.contains("mtp_rounds_total{model=\"m\"} 10"))
+    }
+}

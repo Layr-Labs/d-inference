@@ -352,7 +352,9 @@ enum EngineV2SlotFactory {
         let sdkDefaults = SDKFeatureDefaults.applyMTPDefaults(
             to: &mtpConfig, modelId: modelId, environment: environment, modelType: modelType)
         if !sdkDefaults.isEmpty, mtpConfig.enabled {
-            logInfo("engine_v2: \(modelId) SDK feature defaults on: \(sdkDefaults.joined(separator: ", "))")
+            let line = SDKFeatureDefaults.slotLine(modelId: modelId, modelType: modelType, on: sdkDefaults)
+            logInfo(line)
+            SDKFeatureDefaults.logSlotLine(line)
         }
         if mtpConfig.logprobSpeculation, mtpConfig.enabled {
             // As the round driver runs it: the drafter's required mode replaces

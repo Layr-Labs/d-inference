@@ -1,4 +1,5 @@
 import Foundation
+import Logging
 import MLXLMCommon
 import ProviderCoreFoundation
 #if canImport(Darwin)
@@ -176,6 +177,24 @@ public enum SDKFeatureDefaults {
     }
 
     static let constraintSpansKey = "DARKBLOOM_CONSTRAINT_SPANS"
+
+    /// The load line for the switches `applyMTPDefaults` turned on for one
+    /// slot, with the slot's model type: a type-covered default (constraint
+    /// spans for the argument grammar's types, `qwen4_moe` among them) names
+    /// no build, so the process-wide banner (`summary`) cannot show it.
+    static func slotLine(modelId: String, modelType: String?, on: [String]) -> String {
+        "engine_v2: \(modelId) SDK feature defaults on: \(on.joined(separator: ", "))"
+            + (modelType.map { " (model type \($0))" } ?? "")
+    }
+
+    /// The serve log's copy of `slotLine` (stderr, as the layer-submission line).
+    /// The slot factory's own info sink is the unified log on the local server,
+    /// where an info line is not kept and its text is private.
+    static let slotLogger = Logging.Logger(label: "darkbloom.SDKFeatureDefaults")
+
+    static func logSlotLine(_ line: String) {
+        slotLogger.info("\(line)")
+    }
     static let grammarMTPKey = "DARKBLOOM_CBV2_MTP_GRAMMAR"
 
     /// Inherited by child processes and never forwarded to a plist: the keys a

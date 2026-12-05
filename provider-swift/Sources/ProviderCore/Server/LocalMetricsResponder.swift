@@ -84,6 +84,21 @@ enum MTPPrometheusRenderer {
         family("mtp_tokens_accepted_total", "counter") {
             "mtp_tokens_accepted_total{\(label($0))} \($0.snapshot.acceptedDraftTokens)"
         }
+        // The depth controller's reasons as the SDK counts them
+        // (`CBv2MTPMetrics.controllerFallbacks`): every planned round with
+        // decode rows under its decision reason, plus skipped rows and
+        // recorded fallbacks. `ineligible`: a row of the step could not draft
+        // (one inside a held call frame stops its whole decode step on targets
+        // without the row-exact fallback); `cohort_rows`: the cap on
+        // speculating rows. `ineligible` over all plans is the share of steps a
+        // non-drafting row kept plain.
+        family("mtp_controller_fallbacks_total", "counter") { sample in
+            let reasons = sample.snapshot.controllerFallbacks.sorted { $0.key < $1.key }
+            guard !reasons.isEmpty else { return nil }
+            return reasons.map {
+                "mtp_controller_fallbacks_total{\(label(sample)),reason=\"\(escapeLabel($0.key))\"} \($0.value)"
+            }.joined(separator: "\n")
+        }
         // Present whenever MTP is not PRODUCTIVELY running — the same
         // omitted-when-healthy contract as the telemetry field, and the line
         // that makes a silently-disabled drafter (`inline_artifact_invalid`,

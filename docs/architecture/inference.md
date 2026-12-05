@@ -6063,8 +6063,12 @@ automaton (`QwenStrictToolConstraint`, lenient schemas):
   parameter name the frame cannot carry, an unverified tokenizer or prompt
   boundary, an engine without token constraints) is served unconstrained.
   This depends only on the request, never on time.
-- MTP: a named build's engine turns constraint spans on (`SDKFeatureDefaults`),
-  so reasoning and text draft (Lightning does not draft under `auto`); a call
+- MTP: the engine of every model type the grammar holds turns constraint spans
+  on (`SDKFeatureDefaults.applyMTPDefaults`; its load line,
+  `engine_v2: <model> SDK feature defaults on: DARKBLOOM_CONSTRAINT_SPANS (model type …)`,
+  also reaches the serve log), so reasoning and text draft (Lightning does not
+  draft under `auto`). `mtp_controller_fallbacks_total{reason="ineligible"}` on
+  `/metrics` counts the steps a non-drafting row kept plain. A call
   frame decodes target-only unless the build already runs grammar MTP
   (Qwen3.8-27B), and on Qwen4
   every row of that step then decodes without drafting until the frame closes.

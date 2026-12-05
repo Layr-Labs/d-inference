@@ -1,6 +1,6 @@
 # Test Provider And Native Contracts
 
-> Last updated: 2026-12-04
+> Last updated: 2026-12-05
 
 Run isolated Swift, native-resource, public-fixture and landing tests here.
 Backend integration and cross-implementation qualification are platform-owned.
@@ -2758,7 +2758,12 @@ release workflows on literal Blacksmith runners. No check contacts the real
 plane.
 
 Docs-impact tests retain provider, protocol, privacy, native capacity, cache,
-release/model publication and fixture mappings. Historical links need exact
+release/model publication and fixture mappings. The docs-impact check also
+warns about a changed current doc (outside the frozen `reports/`, `releases/`
+and `design/` records) whose `> Last updated:` date kept the base's value and
+is older than the head commit's UTC date; `scripts/docs-stamp.sh FILE` moves it.
+`--strict-stamps` (or `DOCS_IMPACT_STRICT_STAMPS=1`) makes that a failure; CI
+does not set it. Historical links need exact
 provenance. Final full-tree lint needs intended additions/removals
 staged because it enumerates tracked files; explicit paths can be checked earlier
 without the orphan pass. Neither replaces final staged full-tree validation.

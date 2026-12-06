@@ -1,6 +1,6 @@
 # Qwen4-35B-A3B native support reference
 
-> Last updated: 2026-12-04
+> Last updated: 2026-12-05
 
 Reference for serving Qwen4-35B-A3B (`qwen4_moe`) on one Mac through the native Qwen4 stack that also serves [Flash-Next](qwen4-next-support.md). These source defaults do not publish a model, approve a catalog entry or qualify a hardware tier.
 
@@ -64,7 +64,7 @@ The 128-part n-gram table (12,800,286,720 bytes) is resident by default; SSD row
 | Memory (default) | 35,215,477,491 bytes | every weight with the ordinary 1.2 allowance (39.36 GiB) | no `ssd_offloaded_weight_bytes`, no `native_load_transient_bytes` | `provider-swift/Sources/ProviderCore/Models/Qwen4ExpMmapFootprint.swift` (`excludedBytes`) |
 | SSD | 22,415,190,771 bytes | resident weights plus the native load transient (largest shard + 1 GiB = 6,207,584,304 bytes): 26.66 GiB | `ssd_offloaded_weight_bytes` 12,800,286,720; `native_load_transient_bytes` 6,207,584,304 | `provider-swift/Sources/ProviderCore/Models/Qwen4ExpLoadFootprint.swift` (`estimate`) |
 
-KV cache and runtime buffers come on top of both. `provider-swift/Tests/ProviderCoreTests/Qwen4MoEFootprintTests.swift` checks both quotes on a sparse stand-in with the published shard layout.
+KV cache and runtime buffers come on top of both. Under the default resident PLE mode (`DARKBLOOM_QWEN4_PLE_RESIDENCY` unset / `memory`), the 39.36 GiB quote targets a 64 GB unified-memory floor (coordinated with catalog `min_ram_gb = 64`, `max_output_length = 32768`, and target minimum provider release `0.10.23` in `darkbloom-platform`). `provider-swift/Tests/ProviderCoreTests/Qwen4MoEFootprintTests.swift` checks both quotes on a sparse stand-in with the published shard layout.
 
 ## Benchmarks
 

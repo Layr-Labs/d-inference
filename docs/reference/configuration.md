@@ -1,6 +1,6 @@
 # Configuration reference
 
-> Last updated: 2026-12-04
+> Last updated: 2026-12-05
 
 Provider CLI and native-runtime environment variables, compiled defaults and reading symbols. Secrets are named, never valued. Unless specified otherwise, values are read at process start.
 
@@ -866,20 +866,20 @@ them.
 | `DARKBLOOM_QWEN4_QMV_INTERLEAVE` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_GDN_ROW_BATCH` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_CBV2_PAGED_SHARED_ROW_TRANSFERS` | `0`, `false`, `no` or `off` | - |
-| `DARKBLOOM_QWEN4_MULTIROW_GDN_STEP` | `0`, `false`, `no` or `off` | read by SDK integrations newer than aa6e3672 |
-| `DARKBLOOM_QWEN4_MULTIROW_MOE_FOLDS` | `0`, `false`, `no` or `off` | read by SDK integrations newer than aa6e3672 |
-| `DARKBLOOM_QWEN4_MULTIROW_QSA_FOLDS` | `0`, `false`, `no` or `off` | read by SDK integrations newer than aa6e3672 |
-| `DARKBLOOM_QWEN4_MULTIROW_QMV_GROUPED` | `0`, `false`, `no` or `off` | read by SDK integrations newer than aa6e3672 |
-| `DARKBLOOM_QWEN4_INDEX_ROW_BATCH` | `0`, `false`, `no` or `off` | read by SDK integrations newer than aa6e3672 |
+| `DARKBLOOM_QWEN4_MULTIROW_GDN_STEP` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_MULTIROW_MOE_FOLDS` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_MULTIROW_QSA_FOLDS` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_MULTIROW_QMV_GROUPED` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_INDEX_ROW_BATCH` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_MTP_COHORTS` | `0`, `false`, `no` or `off` | changes capacity: drops reviewed serving profiles |
 | `DARKBLOOM_QWEN4_MTP_ROW_WIDTHS` | `0`, `false`, `no` or `off` | changes capacity: drops reviewed serving profiles |
 | `DARKBLOOM_QWEN4_MTP_COHORT_DRAFTS` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_MTP_ORDINARY_HISTORY` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_MTP_CB_OPS` | `0` | - |
-| `DARKBLOOM_QWEN4_MTP_CHAINED_BASELINE` | `0`, `false`, `no` or `off` | changes capacity: drops reviewed serving profiles; read by SDK integrations newer than aa6e3672 |
-| `DARKBLOOM_CBV2_MTP_CHAINED_PROBE` | `0`, `false`, `no` or `off` | changes capacity: drops reviewed serving profiles; read by SDK integrations newer than aa6e3672 |
-| `DARKBLOOM_QWEN4_MTP_D3_BUMP` | `1`, `true`, `yes` or `on` | restores a rule the new path removed, for every target; read by SDK integrations newer than aa6e3672 |
-| `DARKBLOOM_QWEN4_MTP_COPY_ROUNDS_AS_SAMPLES` | `1`, `true`, `yes` or `on` | restores a rule the new path removed, for every target; read by SDK integrations newer than aa6e3672 |
+| `DARKBLOOM_QWEN4_MTP_CHAINED_BASELINE` | `0`, `false`, `no` or `off` | changes capacity: drops reviewed serving profiles |
+| `DARKBLOOM_CBV2_MTP_CHAINED_PROBE` | `0`, `false`, `no` or `off` | changes capacity: drops reviewed serving profiles |
+| `DARKBLOOM_QWEN4_MTP_D3_BUMP` | `1`, `true`, `yes` or `on` | restores a rule the new path removed, for every target |
+| `DARKBLOOM_QWEN4_MTP_COPY_ROUNDS_AS_SAMPLES` | `1`, `true`, `yes` or `on` | restores a rule the new path removed, for every target |
 | `DARKBLOOM_QWEN4_MTP_CONTEXT_COPY` | `0` | per-model MTP default: `0` gives every Qwen4 target the earlier path |
 | `DARKBLOOM_QWEN4_MTP_COST_REFRESH` | `0` | per-model MTP default: `0` gives every Qwen4 target the earlier path |
 | `DARKBLOOM_QWEN4_MTP_PRIME_TOKENS` | `0` | per-model MTP default: `0` gives every Qwen4 target the earlier path |
@@ -918,8 +918,8 @@ them.
 | `DARKBLOOM_QWEN4_HC_TWO_LAUNCH` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_HC_TOKEN_GROUPED` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_HC_FUSE_RESIDUAL` | `0`, `false`, `no` or `off` | - |
-| `DARKBLOOM_QWEN4_HC_WIDE_SPLIT` | `0` | read by SDK integrations newer than aa6e3672 |
-| `DARKBLOOM_QWEN_GDN_FROZEN_TREE_WALK` | `1`, `true`, `yes` or `on` | restores a rule the new path removed, for every target; read by SDK integrations newer than aa6e3672 |
+| `DARKBLOOM_QWEN4_HC_WIDE_SPLIT` | `0` | - |
+| `DARKBLOOM_QWEN_GDN_FROZEN_TREE_WALK` | `1`, `true`, `yes` or `on` | restores a rule the new path removed, for every target |
 | `DARKBLOOM_QWEN4_HC_PREFILL` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_HC_PREFILL_NAX` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_QSA_PREFILL_STRIDED_KV` | `0`, `false`, `no` or `off` | - |

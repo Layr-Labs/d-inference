@@ -721,7 +721,9 @@ enum EngineV2SlotFactory {
             modelType: modelType, budget: kvBudget, environment: environment)
         {
             let phase = await bridge.adoptQwen4WiredResidency(residency)
-            logInfo("engine_v2: \(modelId) wired residency \(phase)")
+            let line = "engine_v2: \(modelId) wired residency \(phase)"
+            logInfo(line)
+            Qwen4WiredResidency.slotLogger.info("\(line)")
         }
 
         if deadlineProfile != nil { await bridge.retainDeadlinePostureMonitoring() }

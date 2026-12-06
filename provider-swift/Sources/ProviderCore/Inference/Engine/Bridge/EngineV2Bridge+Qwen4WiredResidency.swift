@@ -1,6 +1,7 @@
 // Standing wired residency for a Qwen4-35B-A3B slot.
 
 import Foundation
+import Logging
 
 /// Opt-in standing residency for a Qwen4-35B-A3B slot: acceleration only,
 /// never a model-memory permit or an admission input.
@@ -24,6 +25,11 @@ enum Qwen4WiredResidency {
     /// configuration's. Flash-Next (`qwen4_exp`) is unchanged.
     static let modelTypes: Set<String> = ["qwen4_moe", "qwen4_moe_text"]
     private static let onWords: Set<String> = ["1", "on", "true", "yes"]
+
+    /// The serve log's copy of the slot's residency line (stderr, as
+    /// `SDKFeatureDefaults.slotLogger`): the slot factory's own info sink is
+    /// the unified log on the local server.
+    static let slotLogger = Logging.Logger(label: "darkbloom.Qwen4WiredResidency")
 
     static func isEnabled(modelType: String?, environment: [String: String]) -> Bool {
         guard let type = modelType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),

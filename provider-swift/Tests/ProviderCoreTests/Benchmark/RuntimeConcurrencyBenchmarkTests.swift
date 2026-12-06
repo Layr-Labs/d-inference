@@ -92,10 +92,15 @@ struct RuntimeConcurrencyBenchmarkTests {
         #expect(sampled.bodyFields(row: 3)["top_p"] as? Double == 0.95)
         #expect(sampled.bodyFields(row: 1)["logit_bias"] as? [String: Int] == ["0": 0])
         #expect(sampled.bodyFields(row: 2)["logit_bias"] == nil)
+        #expect(sampled.bodyFields(row: 0)["top_k"] == nil, "no top_k unless asked")
+        let topK = RuntimeConcurrencyBenchmark.RowSampling(temperature: 1, topP: 0.95, topK: 20)
+        #expect(topK.isValid)
+        #expect(topK.bodyFields(row: 5)["top_k"] as? Int == 20)
         for bad in [
             RuntimeConcurrencyBenchmark.RowSampling(temperature: -1),
             .init(temperature: .nan), .init(temperature: 3), .init(topP: 0), .init(topP: 1.5),
-            .init(biasRows: -1), .init(biasRows: 65),
+            .init(biasRows: -1), .init(biasRows: 65), .init(topK: 0), .init(topK: -1),
+            .init(topK: (1 << 20) + 1),
         ] {
             #expect(!bad.isValid, "\(bad)")
         }

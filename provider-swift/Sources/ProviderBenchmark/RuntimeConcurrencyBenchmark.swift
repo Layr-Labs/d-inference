@@ -61,26 +61,35 @@ public enum RuntimeConcurrencyBenchmark {
     /// Sampled rows are seeded by row, so paired runs draw the same tokens.
     /// The first `biasRows` rows carry a zero `logit_bias` on token 0: no token
     /// changes, but such a row drafts only under the logit-bias row opt-in.
+    /// `topK` is sent as the request's `top_k`, so the sampler gets it as a
+    /// served request's does (the artifact's default is not applied here); nil
+    /// sends none.
     public struct RowSampling: Codable, Equatable, Sendable {
         public var temperature: Double
         public var topP: Double
+        public var topK: Int?
         public var biasRows: Int
 
-        public init(temperature: Double = 0, topP: Double = 1, biasRows: Int = 0) {
+        public init(temperature: Double = 0, topP: Double = 1, topK: Int? = nil, biasRows: Int = 0) {
             self.temperature = temperature
             self.topP = topP
+            self.topK = topK
             self.biasRows = biasRows
         }
+
+        static let topKRange = 1 ... (1 << 20)
 
         var isValid: Bool {
             temperature.isFinite && temperature >= 0 && temperature <= 2 && topP.isFinite
                 && topP > 0 && topP <= 1 && biasRows >= 0 && biasRows <= batchSizeRange.upperBound
+                && topK.map(Self.topKRange.contains) ?? true
         }
 
         /// The OpenAI body fields of row `row`, beside the prompt's own.
         func bodyFields(row: Int) -> [String: Any] {
             var fields: [String: Any] = ["temperature": temperature, "seed": row + 1]
             if topP < 1 { fields["top_p"] = topP }
+            if let topK { fields["top_k"] = topK }
             if row < biasRows { fields["logit_bias"] = ["0": 0] }
             return fields
         }

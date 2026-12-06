@@ -141,6 +141,9 @@ struct Benchmark: AsyncParsableCommand {
     @Option(name: .long, help: "Runtime concurrency: top_p for sampled rows (default 1, off).")
     var runtimeTopP: Double = 1
 
+    @Option(name: .long, help: "Runtime concurrency: top_k for sampled rows, 1 to 1048576, sent as the request's top_k (default none, off). Production's Qwen 3.5-family and Qwen4 default is 20 (generation_config.json).")
+    var runtimeTopK: Int?
+
     @Option(name: .long, help: "Runtime concurrency: the first N rows of each batch carry a zero logit_bias on token 0. It changes no token but, without the logit-bias row opt-in, keeps the row from drafting.")
     var runtimeBiasRows = 0
 
@@ -369,7 +372,8 @@ struct Benchmark: AsyncParsableCommand {
                     renderDate: runtimePromptDate,
                     checkpointQuantizationConfig: checkpointPrecision.rawValue,
                     sampling: .init(
-                        temperature: runtimeTemperature, topP: runtimeTopP, biasRows: runtimeBiasRows),
+                        temperature: runtimeTemperature, topP: runtimeTopP, topK: runtimeTopK,
+                        biasRows: runtimeBiasRows),
                     promptList: promptList)
                 print(result.json)
                 if !result.succeeded { throw ExitCode(2) }

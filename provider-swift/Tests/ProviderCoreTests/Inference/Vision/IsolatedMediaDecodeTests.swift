@@ -246,11 +246,14 @@ struct IsolatedMediaDecodeTests {
     }
 
     /// A movie AVFoundation writes here: H.264 with frame reordering, rotated
-    /// by its track transform, and AAC sound.
-    private static func writtenMovie(width: Int = 160, height: Int = 96, frames: Int = 30) async throws -> Data {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("isolated-\(UUID().uuidString).mov")
+    /// by its track transform, and one second of AAC sound.
+    private static func writtenMovie(
+        width: Int = 160, height: Int = 96, frames: Int = 30, fileType: AVFileType = .mov
+    ) async throws -> Data {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "isolated-\(UUID().uuidString).\(fileType == .mov ? "mov" : "mp4")")
         defer { try? FileManager.default.removeItem(at: url) }
-        let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        let writer = try AVAssetWriter(outputURL: url, fileType: fileType)
         let video = AVAssetWriterInput(mediaType: .video, outputSettings: [
             AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: width, AVVideoHeightKey: height,
             AVVideoCompressionPropertiesKey: [AVVideoAllowFrameReorderingKey: true, AVVideoMaxKeyFrameIntervalKey: 10],
@@ -357,6 +360,46 @@ struct IsolatedMediaDecodeTests {
         #expect(a.3 == 1 && b.3 == 1, "one sound track")
         #expect(a.4 == b.4, "sound time range")
         #expect(a.5 == kAudioFormatMPEG4AAC && b.5 == kAudioFormatMPEG4AAC, "AAC")
+    }
+
+    /// The sound decodes through the proxy exactly as through its source in
+    /// either container. AVFoundation reads an MP4's AAC entry, and so finds
+    /// its magic cookie, only when the movie's brands are not QuickTime's.
+    @Test(arguments: [AVFileType.mov, .mp4])
+    func soundDecodesThroughTheProxyAsThroughItsSource(_ fileType: AVFileType) async throws {
+        let data = try await Self.writtenMovie(frames: 6, fileType: fileType)
+        let proxy = try #require(try await IsolatedVideoProxy.make(data))
+        #expect(proxy.contentType == fileType)
+        let source = try await Self.decodedSound(try InMemoryVideoAsset(videoData: data))
+        let proxied = try await Self.decodedSound(try InMemoryVideoAsset(proxy: proxy))
+        #expect(source.count >= 44_100, "\(fileType.rawValue) source samples")
+        #expect(proxied == source, "\(fileType.rawValue) samples")
+    }
+
+    /// The movie's sound decoded to 32-bit float samples.
+    private static func decodedSound(_ asset: InMemoryVideoAsset) async throws -> [Float] {
+        try await asset.withAsset { movie in
+            let track = try #require(try await movie.loadTracks(withMediaType: .audio).first)
+            let reader = try AVAssetReader(asset: movie)
+            let output = AVAssetReaderTrackOutput(track: track, outputSettings: [
+                AVFormatIDKey: kAudioFormatLinearPCM, AVLinearPCMIsFloatKey: true, AVLinearPCMBitDepthKey: 32,
+                AVLinearPCMIsNonInterleaved: false, AVLinearPCMIsBigEndianKey: false,
+            ])
+            reader.add(output)
+            #expect(reader.startReading())
+            var samples: [Float] = []
+            while let buffer = output.copyNextSampleBuffer() {
+                guard let block = CMSampleBufferGetDataBuffer(buffer) else { continue }
+                let length = CMBlockBufferGetDataLength(block)
+                var chunk = [Float](repeating: 0, count: length / 4)
+                chunk.withUnsafeMutableBytes {
+                    _ = CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: length, destination: $0.baseAddress!)
+                }
+                samples += chunk
+            }
+            #expect(reader.status == .completed, "\(String(describing: reader.error))")
+            return samples
+        }
     }
 
     @Test func decodeVideoServesHelperCodecsThroughTheProxy() async throws {

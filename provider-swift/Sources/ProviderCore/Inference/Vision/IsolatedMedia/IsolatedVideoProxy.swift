@@ -4,23 +4,27 @@ import DarkbloomMediaDecoderProtocol
 import Foundation
 import MLXLMCommon
 
-/// An H.264, HEVC or AV1 movie re-presented as an uncompressed BGRA QuickTime
-/// movie whose frames the sandboxed helper decodes when AVFoundation reads
-/// them. AVFoundation reads uncompressed frames without VideoToolbox's
+/// An H.264, HEVC or AV1 movie re-presented as an uncompressed BGRA movie
+/// whose frames the sandboxed helper decodes when AVFoundation reads them. AVFoundation reads uncompressed frames without VideoToolbox's
 /// decoder service (T-063, T-072), and every model reader keeps working
 /// unchanged: the proxy keeps the source's frame times, edit list, transform,
 /// natural size and color tags, and carries its sound tracks verbatim.
 ///
-/// Layout: `ftyp`, `moov` (the video track, then the sound tracks), and one
-/// `mdat` holding the source's bytes (only when sound tracks point into them)
-/// followed by one frame-sized sample per frame in presentation order. Each
+/// Layout: the source's `ftyp`, `moov` (the video track, then the sound
+/// tracks), and one `mdat` holding the source's bytes (only when sound tracks
+/// point into them) followed by one frame-sized sample per frame in
+/// presentation order. AVFoundation parses sample descriptions the QuickTime
+/// way when `qt  ` is among a movie's brands and the ISO way otherwise, so
+/// the source's brands keep its sound tracks reading as they do there (an
+/// MP4's AAC entry keeps its `esds` magic cookie only the ISO way). Each
 /// frame row is padded to 32 bytes (`rowBytes`): AVFoundation reads a `BGRA`
 /// sample with rows of that alignment and refuses a width that is not a
 /// multiple of 8 pixels packed tight.
 final class IsolatedVideoProxy: MemoryVideoSource, @unchecked Sendable {
     let byteCount: Int
     let encodedByteCount: Int
-    let contentType = AVFileType.mov
+    /// The source's type, which the source's `ftyp` gives the proxy too.
+    let contentType: AVFileType
     let frameCount: Int
     let frameBytes: Int
     /// One proxy frame row: the frame's width in BGRA, padded to 32 bytes.
@@ -52,10 +56,13 @@ final class IsolatedVideoProxy: MemoryVideoSource, @unchecked Sendable {
         }
         let demux: IsolatedVideoDemux
         let layout: Layout
+        let contentType: AVFileType
         do {
+            contentType = try InMemoryVideoAsset.contentType(of: data)
             demux = try await IsolatedVideoDemux.read(
                 data, movieTimescale: try QuickTimeBoxes.movieTimescale(in: moov))
-            layout = try Self.layout(demux, moov: moov, sourceLength: data.count)
+            layout = try Self.layout(
+                demux, moov: moov, fileType: QuickTimeBoxes.child("ftyp", of: data[...]), sourceLength: data.count)
         } catch IsolatedVideoDemux.Failure.notHelperCodec {
             return nil
         } catch is CancellationError {
@@ -83,7 +90,7 @@ final class IsolatedVideoProxy: MemoryVideoSource, @unchecked Sendable {
         } catch {
             throw MediaIngest.MediaError.malformedDataURI("inline video could not be decoded")
         }
-        let proxy = IsolatedVideoProxy(layout: layout, source: data, helper: helper)
+        let proxy = IsolatedVideoProxy(layout: layout, source: data, contentType: contentType, helper: helper)
         do {
             _ = try proxy.frame(0)
         } catch {
@@ -92,9 +99,10 @@ final class IsolatedVideoProxy: MemoryVideoSource, @unchecked Sendable {
         return proxy
     }
 
-    private init(layout: Layout, source: Data, helper: MediaDecoderHelper) {
+    private init(layout: Layout, source: Data, contentType: AVFileType, helper: MediaDecoderHelper) {
         header = layout.header
         self.source = layout.carriesSource ? source : Data()
+        self.contentType = contentType
         encodedByteCount = source.count
         framesStart = layout.framesStart
         frameBytes = layout.frameBytes
@@ -196,8 +204,12 @@ final class IsolatedVideoProxy: MemoryVideoSource, @unchecked Sendable {
 
     /// The proxy's header boxes and where its frames start. Built twice: the
     /// first pass measures `moov`, whose size fixes where the media starts.
-    static func layout(_ demux: IsolatedVideoDemux, moov: QuickTimeBoxes.Box, sourceLength: Int) throws -> Layout {
-        let ftyp = QuickTimeBoxes.box("ftyp", Data("qt  ".utf8) + QuickTimeBoxes.be32(0x200) + Data("qt  ".utf8))
+    /// `fileType` is the source's `ftyp`; a legacy movie without one is QuickTime.
+    static func layout(
+        _ demux: IsolatedVideoDemux, moov: QuickTimeBoxes.Box, fileType: QuickTimeBoxes.Box?, sourceLength: Int
+    ) throws -> Layout {
+        let ftyp = fileType.map { Data($0.whole) }
+            ?? QuickTimeBoxes.box("ftyp", Data("qt  ".utf8) + QuickTimeBoxes.be32(0x200) + Data("qt  ".utf8))
         let mdatHeaderBytes = 16
         let width = Int(demux.track.width), height = Int(demux.track.height)
         let rowBytes = rowBytes(width: width)

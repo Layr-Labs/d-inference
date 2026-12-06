@@ -5950,10 +5950,13 @@ requests 1 %), so `auto` requests, which return calls as generated, are left as 
   - `MediaIngest.decodeImageData` sends HEIC/HEIF and AVIF there
     (`IsolatedStillDecode`) and receives straight RGBA.
   - `MediaIngest.decodeVideo` and Nemotron Super's reader read an H.264, HEVC
-    or AV1 movie through `IsolatedVideoProxy`: a QuickTime movie built in
-    memory with the source's timing, edit list, transform, color tags and
-    sound tracks, whose video track is uncompressed BGRA frames the helper
+    or AV1 movie through `IsolatedVideoProxy`: a movie built in memory with
+    the source's file type (`ftyp`), timing, edit list, transform, color tags
+    and sound tracks, whose video track is uncompressed BGRA frames the helper
     decodes as AVFoundation reads them (two frames are cached). AVFoundation
+    reads sample descriptions the QuickTime way whenever `qt  ` is among a
+    movie's brands, so the source's brands keep its sound decodable: an MP4's
+    AAC entry keeps its `esds` magic cookie only the ISO way. AVFoundation
     reads uncompressed frames and copied sound without the decoder service,
     so every SDK video reader (`MediaProcessing`, Qwen4Exp, GLM5Next,
     EmbeddingGemma2, DiffusionGemma, MiMo V2.6) is served unchanged. Readers

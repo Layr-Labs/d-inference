@@ -25,7 +25,7 @@ struct KillSwitchForwardingTests {
         "DARKBLOOM_TOOL_ARGUMENT_GRAMMAR", "DARKBLOOM_QWEN_TOOL_WHITESPACE_CAP",
         "DARKBLOOM_QWEN_VALUE_CLOSE_FAST_MASK", "DARKBLOOM_QWEN_VALUE_CLOSE_GRAMMAR",
         "DARKBLOOM_QWEN4_JSON_ANSWERS",
-        // Four decode-only steps between prompt chunks for Qwen4-35B-A3B; `0` holds none.
+        // Two decode-only steps between prompt chunks for Qwen4-35B-A3B; `0` holds none.
         "DARKBLOOM_QWEN4_DECODE_STEPS_BETWEEN_CHUNKS",
         // SDK.
         "DARKBLOOM_STREAM_FAILURE_CLASS", "DARKBLOOM_COLLECTED_LOGPROBS_AS_STREAMED",

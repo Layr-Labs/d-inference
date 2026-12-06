@@ -202,15 +202,18 @@ extension EngineV2Factory {
     /// Decode-only steps after each native Qwen4 prompt chunk while other
     /// requests decode (`CBv2SchedulerConfig.decodeStepsBetweenPrefillChunks`).
     /// Without them a short Qwen4-35B-A3B request decoding beside a long prompt
-    /// gets one token per chunk step: about 2.4 tokens/s beside a 441K-token
-    /// prompt, 11.4 with four held steps (about 29 with MTP), for about 2.9 s
-    /// more first-token time on the long prompt.
+    /// gets one token per chunk step: about 3 tokens/s beside a 441K-token
+    /// prompt. With two held steps it gets 20.5 with MTP (8.7 plain), for 8.0 %
+    /// more first-token time on the long prompt (5.7 % plain); measured with
+    /// the SDK keeping a prefilling row's prompt mirror across decode steps
+    /// (`DARKBLOOM_QWEN4_PREFILL_MIRROR_KEEP`, its default). A held step costs
+    /// about 10.9 ms with MTP and 6.5-7.0 ms plain.
     /// Chunk geometry is unchanged and a step without decode rows is never
     /// held, so every request's tokens are unchanged and a request served
     /// alone prefills as before. The first-token deadline projection charges
     /// every held step.
     public static let qwen4DecodeStepsKey = "DARKBLOOM_QWEN4_DECODE_STEPS_BETWEEN_CHUNKS"
-    static let qwen4DefaultDecodeStepsBetweenChunks = 4
+    static let qwen4DefaultDecodeStepsBetweenChunks = 2
     static let qwen4MaximumDecodeStepsBetweenChunks = 64
     /// The types that hold steps when the key is unset: Qwen4-35B-A3B's.
     /// Flash-Next (`qwen4_exp`, `qwen4_exp_text`) keeps a chunk in every step.

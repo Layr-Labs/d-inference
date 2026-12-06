@@ -48,12 +48,30 @@ enum ToolSchemaNormalization {
     /// small fraction of it.
     static let maxNormalizedNodes = 100_000
 
+    /// `DARKBLOOM_TOOL_SCHEMA_PASSTHROUGH`: with it on, a body whose tool
+    /// schemas the repair leaves as they were (already typed, the common case)
+    /// is returned as the caller's own bytes instead of re-encoded, so the
+    /// decode that follows reads the same JSON without a second serialization
+    /// of the whole body. A body the repair changes is re-encoded as before.
+    /// Off unless exactly `1`. Read once per process.
+    static let passthroughEnvironmentKey = "DARKBLOOM_TOOL_SCHEMA_PASSTHROUGH"
+    static let passthroughEnabled = isPassthroughEnabled(
+        ProcessInfo.processInfo.environment[passthroughEnvironmentKey])
+
+    /// One task's passthrough setting in tests; nil reads `passthroughEnabled`.
+    @TaskLocal static var passthroughOverride: Bool?
+
+    static func isPassthroughEnabled(_ value: String?) -> Bool { value == "1" }
+
     private struct NodeBudgetExceeded: Error {}
 
     /// Return `data` with default `type`s injected into tool parameter schemas.
     /// Fast-paths out (returns the input unchanged) when the body carries no
     /// `tools`, when it isn't a JSON object we can repair, or when it is past
     /// ``maxNormalizationBytes`` or its schemas past ``maxNormalizedNodes``.
+    /// With ``passthroughEnabled`` (or a task's ``passthroughOverride``), a body
+    /// whose tools the repair leaves the same JSON (``sameJSON(_:_:)``) is also
+    /// returned unchanged.
     static func ensureParameterTypes(in data: Data) -> Data {
         // Bound the work: skip the round-trip for oversized bodies (see the constant).
         guard data.count <= maxNormalizationBytes else { return data }
@@ -79,9 +97,39 @@ enum ToolSchemaNormalization {
         } catch {
             return data
         }
+        if passthroughOverride ?? passthroughEnabled, sameJSON(tools, normalizedTools) {
+            return data
+        }
         root["tools"] = normalizedTools
         guard let out = try? JSONSerialization.data(withJSONObject: root) else { return data }
         return out
+    }
+
+    /// Whether two JSONSerialization trees are the same JSON: objects with the
+    /// same keys and the same values, arrays the same in order, equal strings,
+    /// null, and booleans equal only to booleans and numbers only to numbers
+    /// (`NSNumber.isEqual` alone would take `1` for `true`).
+    static func sameJSON(_ lhs: Any, _ rhs: Any) -> Bool {
+        if let left = lhs as? [String: Any] {
+            guard let right = rhs as? [String: Any], left.count == right.count else { return false }
+            return left.allSatisfy { key, value in right[key].map { sameJSON(value, $0) } ?? false }
+        }
+        if let left = lhs as? [Any] {
+            guard let right = rhs as? [Any], left.count == right.count else { return false }
+            return zip(left, right).allSatisfy { sameJSON($0, $1) }
+        }
+        let leftBoolean = isJSONBoolean(lhs), rightBoolean = isJSONBoolean(rhs)
+        if leftBoolean || rightBoolean {
+            guard leftBoolean, rightBoolean, let left = lhs as? Bool, let right = rhs as? Bool else { return false }
+            return left == right
+        }
+        if let left = lhs as? String {
+            guard let right = rhs as? String else { return false }
+            return left == right
+        }
+        if lhs is NSNull { return rhs is NSNull }
+        guard let left = lhs as? NSNumber, let right = rhs as? NSNumber else { return false }
+        return left == right
     }
 
     /// Recursively default-fill `type` on JSON-Schema nodes, starting from a

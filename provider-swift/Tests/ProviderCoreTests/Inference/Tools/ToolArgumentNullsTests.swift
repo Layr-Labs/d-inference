@@ -33,9 +33,9 @@ struct ToolArgumentNullsTests {
         ]
     }
 
-    private static func body(_ parameters: [String: Any], strict: Bool) throws -> Data {
+    private static func body(_ parameters: [String: Any], strict: Bool, model: String? = nil) throws -> Data {
         try JSONSerialization.data(withJSONObject: [
-            "model": modelID,
+            "model": model ?? modelID,
             "messages": [["role": "user", "content": "Clear it."]],
             "tools": [["type": "function", "function": [
                 "name": "clear", "strict": strict, "parameters": parameters,
@@ -69,18 +69,22 @@ struct ToolArgumentNullsTests {
         return (arguments, valid)
     }
 
-    @Test func theSwitchIsOnForTheMeasuredQwenModelsUnlessSetAndIsForwarded() {
+    @Test func theSwitchIsOnForTheDefaultQwenModelsUnlessSetAndIsForwarded() {
         #expect(ToolArgumentNulls.environmentKey == "DARKBLOOM_TOOL_ARGUMENT_NULLS")
         #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(ToolArgumentNulls.environmentKey))
         #expect(ToolArgumentNulls.configured
             == ToolArgumentNulls.setting(ProcessInfo.processInfo.environment[ToolArgumentNulls.environmentKey]))
         #expect(ToolArgumentNulls.enabled == (ToolArgumentNulls.configured ?? false))
-        let measured: [String?] = [Self.modelID, "qwen3.6-35b-a3b-vl-mtp-mxfp8", "Qwen3.6-35B-A3B",
-                                   "qwen3.5-35b-a3b", "Qwen3.5-35B-A3B"]
-        let others: [String?] = ["Qwen3.5-9B", "glm-5", "gpt-oss-120b", "gemma-4-26b-qat-4bit", nil]
-        for model in measured { #expect(ToolArgumentNulls.isOn(forModel: model, configured: nil)) }
+        // Qwen 3.5 9B registers as 'Qwen3.5-9B'; the list holds it lowercase.
+        let defaultOn: [String?] = [Self.modelID, "qwen3.6-35b-a3b-vl-mtp-mxfp8", "Qwen3.6-35B-A3B",
+                                    "qwen3.5-35b-a3b", "Qwen3.5-35B-A3B", "Qwen3.5-9B", "qwen3.5-9b"]
+        // Unchanged: Qwen 3.8, gpt-oss and MiMo stay off, and only the exact 9B id counts.
+        let others: [String?] = ["EigenLabs/Qwen3.8-27B-4bit", "EigenLabs/Qwen3.8-27B-4bit-mtp", "gpt-oss-20b",
+                                 "mimo-v2.6-flash-mopd", "EigenLabs/Qwen3.5-9B-MLX-4bit-mtp", "glm-5", "gpt-oss-120b",
+                                 "gemma-4-26b-qat-4bit", nil]
+        for model in defaultOn { #expect(ToolArgumentNulls.isOn(forModel: model, configured: nil)) }
         for model in others { #expect(!ToolArgumentNulls.isOn(forModel: model, configured: nil)) }
-        for model in measured + others {
+        for model in defaultOn + others {
             #expect(ToolArgumentNulls.isOn(forModel: model, configured: true))
             #expect(!ToolArgumentNulls.isOn(forModel: model, configured: false))
         }
@@ -101,6 +105,23 @@ struct ToolArgumentNullsTests {
             .withDeclaredTools(declared, modelType: Self.modelType)
         let handler = try #require(try ToolStreamPreparation.makeHandler(
             request: request, prepared: prepared, modelType: Self.modelType, streamToolCalls: false))
+        _ = handler.processChunk("<tool_call>\n<function=clear>\n<parameter=p>\nnull\n</parameter>\n</function>\n</tool_call>")
+        #expect(handler.finish().first?.function.arguments["p"] == .null)
+    }
+
+    /// The same serving path for Qwen 3.5 9B, as it registers ('Qwen3.5-9B',
+    /// `model_type` `qwen3_5`): with the switch unset, its call reads the null
+    /// as null too.
+    @Test func unsetTheServingHandlerReadsNullOnQwen35NineB() throws {
+        guard ToolArgumentNulls.configured == nil else { return }
+        let modelType = "qwen3_5"
+        let data = try Self.body(Self.shapes[0].parameters, strict: false, model: "Qwen3.5-9B")
+        let request = try ProviderLoop.decodeOpenAIRequest(data, modelType: modelType)
+        let declared = try JSONDecoder().decode(OpenAIChatCompletionRequest.self, from: data).tools
+        let prepared = try ToolChoicePromptPolicy.prepare(request, modelType: modelType)
+            .withDeclaredTools(declared, modelType: modelType)
+        let handler = try #require(try ToolStreamPreparation.makeHandler(
+            request: request, prepared: prepared, modelType: modelType, streamToolCalls: false))
         _ = handler.processChunk("<tool_call>\n<function=clear>\n<parameter=p>\nnull\n</parameter>\n</function>\n</tool_call>")
         #expect(handler.finish().first?.function.arguments["p"] == .null)
     }

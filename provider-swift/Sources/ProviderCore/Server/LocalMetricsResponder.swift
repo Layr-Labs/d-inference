@@ -99,6 +99,14 @@ enum MTPPrometheusRenderer {
                 "mtp_controller_fallbacks_total{\(label(sample)),reason=\"\(escapeLabel($0.key))\"} \($0.value)"
             }.joined(separator: "\n")
         }
+        // Verify windows folded into the drafter's head ahead of their round
+        // (`CBv2MTPMetrics.prefoldWindows`, Qwen4 A3B): the fast path, so its
+        // own counter rather than a controller reason. Omitted until the first
+        // folded window, so other targets' bodies are unchanged.
+        family("mtp_prefold_windows_total", "counter") { sample in
+            guard sample.snapshot.prefoldWindows > 0 else { return nil }
+            return "mtp_prefold_windows_total{\(label(sample))} \(sample.snapshot.prefoldWindows)"
+        }
         // Present whenever MTP is not PRODUCTIVELY running — the same
         // omitted-when-healthy contract as the telemetry field, and the line
         // that makes a silently-disabled drafter (`inline_artifact_invalid`,

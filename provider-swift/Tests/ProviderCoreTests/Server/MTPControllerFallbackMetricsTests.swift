@@ -8,13 +8,16 @@ import Testing
 /// row inside a held call frame) is measurable in production.
 @Suite("/metrics: MTP controller fallbacks by reason")
 struct MTPControllerFallbackMetricsTests {
-    private func snapshot(_ fallbacks: [String: Int]) -> ProviderMTPStatusSnapshot {
+    private func snapshot(
+        _ fallbacks: [String: Int], prefoldWindows: Int = 0
+    ) -> ProviderMTPStatusSnapshot {
         var metrics = CBv2MTPMetrics()
         metrics.active = true
         metrics.rounds = 10
         metrics.draftedTokens = 30
         metrics.acceptedTokens = 20
         metrics.controllerFallbacks = fallbacks
+        metrics.prefoldWindows = prefoldWindows
         let status = MTPActivationStatus(
             configured: true, active: true, reason: nil, source: .inline,
             revision: "inline-test", artifactBytes: 1024, assistantBytes: 512)
@@ -40,6 +43,23 @@ struct MTPControllerFallbackMetricsTests {
         let header = lines.firstIndex(of: "# TYPE mtp_controller_fallbacks_total counter")
         let accepted = lines.firstIndex(of: "# TYPE mtp_tokens_accepted_total counter")
         #expect(header != nil && accepted != nil && header! > accepted!)
+    }
+
+    @Test("prefold windows: their own counter, never a controller reason")
+    func prefoldWindowsAreTheirOwnCounter() {
+        let text = MTPPrometheusRenderer.render([
+            .init(model: "qwen4-a3b", snapshot: snapshot(["marginal_policy": 9], prefoldWindows: 10)),
+            .init(model: "qwen3.6", snapshot: snapshot(["marginal_policy": 4])),
+        ])
+        let lines = text.split(separator: "\n").map(String.init)
+        #expect(lines.filter { $0 == "# TYPE mtp_prefold_windows_total counter" }.count == 1)
+        #expect(
+            lines.filter { $0.hasPrefix("mtp_prefold_windows_total{") }
+                == ["mtp_prefold_windows_total{model=\"qwen4-a3b\"} 10"])
+        #expect(!text.contains("reason=\"prefold\""))
+        // No folded window on any slot: no family at all.
+        let none = MTPPrometheusRenderer.render([.init(model: "m", snapshot: snapshot([:]))])
+        #expect(!none.contains("mtp_prefold_windows_total"))
     }
 
     @Test("no reasons yet: no family, and the other lines are unchanged")

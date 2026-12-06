@@ -263,6 +263,10 @@ public actor EngineV2Bridge {
     /// see `configureMTPStatus`. Cancelled by `shutdown()`.
     var slotPostureTask: Task<Void, Never>?
     var slotPostureClosed = false
+    /// A Qwen4-35B-A3B slot's standing wired residency
+    /// (`DARKBLOOM_QWEN4_WIRED_RESIDENCY`), held from publication until
+    /// `shutdown()`; nil when off. Acceleration only.
+    var qwen4WiredResidency: GLM5NextWiredResidency?
     var mtpActivationStatus = MTPActivationStatus.disabled(
         .configDisabled, configured: false)
     /// Injectable telemetry sink (tests); nil ⇒ `TelemetryClient.shared`.

@@ -717,6 +717,12 @@ enum EngineV2SlotFactory {
             GLM5NextLoadFaultState.retain([bridge])
             throw GLM5NextManagedLoadError.retirementUnproven
         }
+        if let residency = Qwen4WiredResidency.prepare(
+            modelType: modelType, budget: kvBudget, environment: environment)
+        {
+            let phase = await bridge.adoptQwen4WiredResidency(residency)
+            logInfo("engine_v2: \(modelId) wired residency \(phase)")
+        }
 
         if deadlineProfile != nil { await bridge.retainDeadlinePostureMonitoring() }
         if startServingTelemetry { await bridge.startSSDPrefixCacheStatsLogger() }

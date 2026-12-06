@@ -391,6 +391,8 @@ public enum LaunchAgent: Sendable {
     /// rollback, which must reach the launchd provider job to take effect.
     /// `DARKBLOOM_GLM_PERSISTENT_WIRED_RESIDENCY`: the same default-on standing
     /// residency for a published GLM engine, with the same rollback values.
+    /// `DARKBLOOM_QWEN4_WIRED_RESIDENCY`: off by default; an on word gives a
+    /// Qwen4-35B-A3B slot the same standing residency, and must reach the job.
     /// `DARKBLOOM_MIMO_COMPLETE_PREFIX`: model-scoped SSD prefix caching is
     /// on by default for the supported MiMo identities; preserve its opt-out
     /// in the provider job independently of the global cache kill switch.
@@ -707,6 +709,7 @@ public enum LaunchAgent: Sendable {
         SystemMemory.availabilityEnvironmentKey,
         MiMoV26WiredResidency.environmentFlag,
         GLM5NextWiredResidency.environmentFlag,
+        Qwen4WiredResidency.environmentKey,
         PrefixCachePolicy.mimoCompletePrefixEnvironmentFlag,
         SSDPrefixCachePolicy.incrementalCheckpointsFlag,
         SSDPrefixCachePolicy.parallelStageFlag,

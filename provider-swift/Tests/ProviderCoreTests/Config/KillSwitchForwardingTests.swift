@@ -56,7 +56,11 @@ struct KillSwitchForwardingTests {
     }
 
     /// Off by default; `1` turns the new path on.
-    static let optIns = ["DARKBLOOM_TOOL_ARGUMENT_FORMATS", "DARKBLOOM_TOOL_PATTERN_REGEX"]
+    static let optIns = [
+        "DARKBLOOM_TOOL_ARGUMENT_FORMATS", "DARKBLOOM_TOOL_PATTERN_REGEX",
+        // Standing wired residency for Qwen4-35B-A3B.
+        "DARKBLOOM_QWEN4_WIRED_RESIDENCY",
+    ]
 
     @Test func eachOptInIsForwardedOn() {
         for key in Self.optIns {

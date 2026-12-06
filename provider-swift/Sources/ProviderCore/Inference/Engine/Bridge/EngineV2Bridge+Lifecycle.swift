@@ -237,6 +237,8 @@ extension EngineV2Bridge {
         // The bridge may remain in a local teardown variable; explicitly drop
         // the concrete engine so target and assistant ownership does not.
         ownedEngine = nil
+        // The engine is drained: lower the wired limit it was raised for.
+        await endQwen4WiredResidency()
         prefixCacheEvidenceSequencer?.shutdown()
         residentPrefixCacheEvidenceSequencer?.shutdown()
         residentPrefixCacheEvidence?.close()

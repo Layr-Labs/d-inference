@@ -120,11 +120,19 @@ public enum GuardCrashReports {
          ClusterBundledHelpers.workerName, "darkbloom-cluster-plan"]
     }
 
+    /// The user's and the system's DiagnosticReports and their `Retired`
+    /// folders; in a debug build, `DARKBLOOM_DIAGNOSTIC_REPORTS_DIR` alone
+    /// (`LocationOverride`), so tests don't count this Mac's own reports.
+    public static func reportDirectories(override: String? = LocationOverride.diagnosticReports.value()) -> [URL] {
+        guard let override else { return OOMDetector.defaultDiagnosticReportsDirs() }
+        return [URL(fileURLWithPath: override, isDirectory: true)]
+    }
+
     /// Reports in `dirs` modified at or after `since`, deduplicated by file name
     /// across dirs. A missing directory is skipped; one that exists but can't be
     /// listed, and a report that can't be opened, are recorded as not counted.
     public static func scan(
-        dirs: [URL] = OOMDetector.defaultDiagnosticReportsDirs(),
+        dirs: [URL] = reportDirectories(),
         executables: [String] = executables(),
         since: Date,
         fileManager: FileManager = .default

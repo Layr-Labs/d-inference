@@ -199,6 +199,12 @@ struct GuardCrashReportsTests {
         try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: other.path)
     }
 
+    @Test("the scanned folders: the user's and the system's DiagnosticReports, or the override alone")
+    func reportDirectories() {
+        #expect(GuardCrashReports.reportDirectories(override: nil) == OOMDetector.defaultDiagnosticReportsDirs())
+        #expect(GuardCrashReports.reportDirectories(override: "/tmp/reports").map(\.path) == ["/tmp/reports"])
+    }
+
     @Test("the install's executables follow the build's names")
     func installExecutables() {
         #expect(GuardCrashReports.executables(.prod) == [

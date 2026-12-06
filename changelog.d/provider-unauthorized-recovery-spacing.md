@@ -1,4 +1,4 @@
-### Fewer, more spread re-registrations when the coordinator keeps refusing a connection
+### Re-registration after a refused connection: the first try sooner, then at most once an hour
 
 - A provider whose connection the coordinator keeps refusing to route (the blocked readiness verdict `status` and `doctor`
   show) first re-registers 11 minutes plus a random 0 to 10 minutes after the refusal began, past the coordinator's own

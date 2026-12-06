@@ -609,6 +609,9 @@ public enum LaunchAgent: Sendable {
     /// `DARKBLOOM_TOOL_SCHEMA_TYPELESS_NULL`: off unless exactly `1`; then a
     /// typeless `enum` / `const` holding null compiles for a forced tool
     /// choice as the type its values share (`TypelessNullToolSchemas`).
+    /// `DARKBLOOM_TOOL_SCHEMA_PASSTHROUGH`: off unless exactly `1`; then a body
+    /// whose tool schemas the ingress repair leaves the same JSON keeps the
+    /// caller's bytes instead of a re-encode (`ToolSchemaNormalization`).
     /// `DARKBLOOM_GEMMA_TOOL_REASONING_HOLD`: off by default; an on word makes a
     /// Gemma 4 `auto` request with tools hold its thought until the first byte
     /// past it (`InklingToolReasoningHold.Mode.gemmaThoughtText`).
@@ -843,6 +846,7 @@ public enum LaunchAgent: Sendable {
         ToolArgumentNulls.environmentKey,
         ToolConstraintValidation.formatsEnvironmentKey,
         TypelessNullToolSchemas.environmentKey,
+        ToolSchemaNormalization.passthroughEnvironmentKey,
         GrammarOnlyToolParsing.environmentKey,
         GPTOSSForcedToolCalls.environmentKey,
         GPTOSSAutoToolGrammar.environmentKey,

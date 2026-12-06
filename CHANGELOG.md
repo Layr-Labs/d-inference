@@ -8,9 +8,53 @@ or console deployment, feature activation, model promotion or hardware
 qualification. Sections marked historical retain the original candidate's
 qualification, opt-in and deployment limits rather than claiming activation.
 
-## v0.10.22 — candidate (unpublished)
+## v0.10.23 — candidate (unpublished)
 
-Prepared on 2026-12-04; tagging and publication are separate steps.
+Prepared on 2026-12-06; tagging and publication are separate steps.
+
+### Upgrade and rollout notes
+
+- Qwen 3.5 9B (`qwen3.5-9b`) tool calls read a parameter that admits only JSON null as null by default, as Qwen 3.6
+  35B's and Qwen 3.5 35B's do (`DARKBLOOM_TOOL_ARGUMENT_NULLS`; `=0` turns it off for every model).
+- Known limit, as in 0.10.22 and now including Qwen 3.5 9B: with `DARKBLOOM_TOOL_ARGUMENT_NULLS` on, a parameter that
+  combines a free string with a null listed as an `enum` or `const` value can receive JSON null where the model meant
+  the string `"null"`.
+- A provider whose connection the coordinator keeps refusing re-registers first 11 minutes plus a random 0 to 10
+  minutes after the refusal began, then at most once an hour (`DARKBLOOM_UNAUTHORIZED_RECOVERY=legacy` restores the
+  0.10.22 timing). The cost: the second attempt comes an hour after the first (0.10.22: 30 minutes), and a Mac whose cause persists keeps
+  re-registering once an hour, where 0.10.22 slowed to once every 4 hours.
+- `DARKBLOOM_TOOL_SCHEMA_PASSTHROUGH=1` (off by default) passes a request body whose tool schemas the ingress repair
+  leaves unchanged on as the caller's own bytes.
+- Required order unchanged from 0.10.22: the coordinator 0.10.23 providers connect to reads sealed terminal fields;
+  never roll a coordinator back below that.
+- `libs/mlx`, `libs/mlx-swift` and `libs/mlx-swift-lm` are unchanged from 0.10.22. 3 changelog fragments are rendered below.
+- Pairs: both Macs of a pair must run the same version; a pair on 0.10.22 updates itself. `darkbloom update
+  --rollback` puts back 0.10.22.
+
+### Re-registration after a refused connection: the first try sooner, then at most once an hour
+
+- A provider whose connection the coordinator keeps refusing to route (the blocked readiness verdict `status` and `doctor`
+  show) first re-registers 11 minutes plus a random 0 to 10 minutes after the refusal began, past the coordinator's own
+  1-, 5- and 10-minute verification retries. Later attempts are at least an hour apart, so a Mac whose cause persists
+  re-registers at most once per hour.
+- A re-registration still cannot fix a cause outside the connection (an old macOS, a locked keychain, a rejected device
+  login); attempts still wait until the provider is idle.
+- `DARKBLOOM_UNAUTHORIZED_RECOVERY=legacy` (or `0`, `off`, `false`, `no`) restores the 0.10.22 timing: 15 minutes plus a
+  random 0 to 15 minutes, then 30 minutes doubling to 4 hours. The LaunchAgent passes the switch through.
+
+### Tool calls read a null-only parameter as null on Qwen 3.5 9B
+
+- On by default for Qwen 3.5 9B (`Qwen3.5-9B`) too, as for Qwen 3.6 and Qwen 3.5 35B: its XML call parser reads a schema's JSON `null` (`enum: [null]`, `const: null`, an OpenAI `strict` nullable enum) as null instead of the text `"null"`.
+- Other models stay off by default.
+- `DARKBLOOM_TOOL_ARGUMENT_NULLS=0` (any value other than `1`, `true`, `yes` or `on`) turns it off for every model, Qwen 3.5 9B included.
+
+### Tool schema passthrough
+
+- `DARKBLOOM_TOOL_SCHEMA_PASSTHROUGH=1` (off by default) passes a request body whose tool schemas the provider's ingress repair leaves the same JSON (`ToolSchemaNormalization.sameJSON`, which keeps booleans and numbers apart) on as the caller's own bytes, instead of re-encoding the whole body after the repair's parse. A body the repair changes is re-encoded as before.
+
+## v0.10.22
+
+Published 2026-12-05 ([release](https://github.com/Layr-Labs/d-inference/releases/tag/v0.10.22)).
 
 ### Upgrade and rollout notes
 

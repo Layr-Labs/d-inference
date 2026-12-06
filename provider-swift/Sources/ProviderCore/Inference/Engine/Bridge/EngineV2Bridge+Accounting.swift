@@ -107,6 +107,8 @@ extension EngineV2Bridge {
                     tokensAfterCancelHook = f.onTokensAfterCancel
                 }
                 f.engine = EngineProfile(timing: usage.timing, finishReason: finishReason)
+                let backlog = usage.timing.enqueueBacklogNanos
+                f.engineEnqueueBacklogNs = backlog == 0 ? nil : Int64(clamping: backlog)
             }
             // Cumulative heartbeat counter, bumped HERE (outside the lock):
             // the handler task's defer may already have run when a cancelled

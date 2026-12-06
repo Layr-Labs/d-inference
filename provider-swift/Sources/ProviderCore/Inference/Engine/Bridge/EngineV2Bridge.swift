@@ -267,6 +267,9 @@ public actor EngineV2Bridge {
     /// (`DARKBLOOM_QWEN4_WIRED_RESIDENCY`), held from publication until
     /// `shutdown()`; nil when off. Acceleration only.
     var qwen4WiredResidency: GLM5NextWiredResidency?
+    /// The engine's idle residency heartbeat while `qwen4WiredResidency` is
+    /// held (`DARKBLOOM_QWEN4_WIRED_HEARTBEAT_MS`); nil when none runs.
+    var qwen4ResidencyHeartbeat: Duration?
     var mtpActivationStatus = MTPActivationStatus.disabled(
         .configDisabled, configured: false)
     /// Injectable telemetry sink (tests); nil ⇒ `TelemetryClient.shared`.

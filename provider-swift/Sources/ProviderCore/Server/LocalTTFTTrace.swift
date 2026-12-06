@@ -12,8 +12,10 @@ import Logging
 /// - the local API's own: the held head's release (`EngineV2Bridge.holdHeadUntilAdmitted`), the first SSE frame handed
 ///   to the response body, and the first and last body writes returning;
 /// - the engine's request timing (`CBv2RequestTiming`, as `EngineProfile` carries it to the coordinator), in ms from
-///   the engine's enqueue: admitted (the first step that planned the row), first prefill launch, prompt computed, first
-///   token confirmed, its detokenization delay, the slowest step.
+///   the scheduler taking the request: admitted (the first step that planned the row), first prefill launch, prompt computed, first
+///   token confirmed, its detokenization delay, the slowest step;
+/// - the engine queue's backlog from the engine's enqueue call to its scheduler taking the request (local only, not in
+///   the coordinator's profile).
 ///
 /// Diagnostic only: integers and fixed names, no request content. The trace's profile is handed to the request's
 /// engine view and bridge only while this is on (`current`), where the coordinator's profile is handed today; their
@@ -103,6 +105,7 @@ final class LocalTTFTTrace: @unchecked Sendable {
         fields["writes"] = .stringConvertible(writes)
         if let prompt = wire.promptTokens { fields["prompt_tokens"] = .stringConvertible(prompt) }
         if let engine = wire.engine {
+            msFromNs("engine_enqueue_backlog_ms", ns: profile.engineEnqueueBacklogNs)
             msFromNs("engine_admitted_ms", ns: engine.admittedNs)
             msFromNs("engine_prefill_launch_ms", ns: engine.prefillFirstLaunchNs)
             msFromNs("engine_prompt_computed_ms", ns: engine.promptComputedNs)

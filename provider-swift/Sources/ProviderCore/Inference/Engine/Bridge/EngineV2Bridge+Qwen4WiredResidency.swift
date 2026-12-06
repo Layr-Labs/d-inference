@@ -2,6 +2,7 @@
 
 import Foundation
 import Logging
+import MLXLMCommon
 
 /// Opt-in standing residency for a Qwen4-35B-A3B slot: acceleration only,
 /// never a model-memory permit or an admission input.
@@ -39,6 +40,28 @@ enum Qwen4WiredResidency {
         return onWords.contains(raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
     }
 
+    /// `DARKBLOOM_QWEN4_WIRED_HEARTBEAT_MS`: while the ticket is held, the
+    /// engine submits one tiny command buffer after this long without GPU
+    /// work (`EngineV2.setIdleResidencyHeartbeat`). The driver drops an idle
+    /// process's residency sets after about 1.8-2.5 s without GPU work,
+    /// residency sets or not (sd2), and the next request re-wires the whole
+    /// slot (~+280 ms); a command buffer every 1 s held a 16 GiB set wired
+    /// through 10 s of idle. Default 1000; `0` is off; other values are
+    /// clamped to 100...1200 (only 1 s was measured; the earliest drop seen
+    /// was at 1.8 s). Unparsable values keep the default.
+    static let heartbeatEnvironmentKey = "DARKBLOOM_QWEN4_WIRED_HEARTBEAT_MS"
+    static let defaultHeartbeatMilliseconds = 1000
+    static let heartbeatMillisecondsRange = 100 ... 1200
+
+    static func heartbeatInterval(environment: [String: String]) -> Duration? {
+        guard let raw = environment[heartbeatEnvironmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines),
+            let value = Int(raw)
+        else { return .milliseconds(defaultHeartbeatMilliseconds) }
+        if value == 0 { return nil }
+        return .milliseconds(
+            min(max(value, heartbeatMillisecondsRange.lowerBound), heartbeatMillisecondsRange.upperBound))
+    }
+
     /// Nil when off, without a KV budget, or when the host offers no positive
     /// safe ceiling (`GLM5NextWiredResidency.prepare`).
     static func prepare(
@@ -52,15 +75,29 @@ enum Qwen4WiredResidency {
 extension EngineV2Bridge {
     /// Starts `residency` and keeps it until `shutdown()`. A start fault keeps
     /// the handle owned (`retainedFault`) and the slot serves as it does with
-    /// the switch off. Returns the settled phase for the load log.
-    func adoptQwen4WiredResidency(_ residency: GLM5NextWiredResidency) async
+    /// the switch off. Once it is held, the engine's idle residency heartbeat
+    /// runs at `heartbeat` (nil: none). Returns the settled phase for the load
+    /// log.
+    func adoptQwen4WiredResidency(_ residency: GLM5NextWiredResidency, heartbeat: Duration? = nil) async
         -> GLM5NextWiredResidency.Phase
     {
         guard qwen4WiredResidency == nil else { return residency.currentPhase }
         qwen4WiredResidency = residency
         await residency.start()
         await residency.waitForSettlement()
-        return residency.currentPhase
+        let phase = residency.currentPhase
+        if phase == .held, let heartbeat, let engine = ownedEngine as? EngineV2 {
+            engine.setIdleResidencyHeartbeat(interval: heartbeat)
+            qwen4ResidencyHeartbeat = heartbeat
+        }
+        return phase
+    }
+
+    /// Stops the engine's idle residency heartbeat, before the engine shuts down.
+    func stopQwen4ResidencyHeartbeat() {
+        guard qwen4ResidencyHeartbeat != nil else { return }
+        (ownedEngine as? EngineV2)?.setIdleResidencyHeartbeat(interval: nil)
+        qwen4ResidencyHeartbeat = nil
     }
 
     /// Ends the residency once the engine has drained. A ticket whose end

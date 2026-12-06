@@ -720,8 +720,12 @@ enum EngineV2SlotFactory {
         if let residency = Qwen4WiredResidency.prepare(
             modelType: modelType, budget: kvBudget, environment: environment)
         {
-            let phase = await bridge.adoptQwen4WiredResidency(residency)
-            let line = "engine_v2: \(modelId) wired residency \(phase)"
+            let phase = await bridge.adoptQwen4WiredResidency(
+                residency, heartbeat: Qwen4WiredResidency.heartbeatInterval(environment: environment))
+            // What runs, not what was asked: none unless the ticket is held.
+            let heartbeat = await bridge.qwen4ResidencyHeartbeat
+            let heartbeatMs = heartbeat.map { String(Int($0 / .milliseconds(1))) } ?? "off"
+            let line = "engine_v2: \(modelId) wired residency \(phase) heartbeat_ms=\(heartbeatMs)"
             logInfo(line)
             Qwen4WiredResidency.slotLogger.info("\(line)")
         }

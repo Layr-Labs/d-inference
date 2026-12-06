@@ -1,6 +1,10 @@
 // Copyright © 2026 Eigen Labs.
-// Switch and bridge-lifetime tests; no model, no GPU, no wired memory.
+// Switch and bridge-lifetime tests; no model graph, no wired memory. The
+// heartbeat tests use a host-only engine with a heartbeat far longer than the
+// test, so no GPU work is submitted.
 import Foundation
+import MLX
+@testable import MLXLMCommon
 import Testing
 @testable import ProviderCore
 
@@ -37,6 +41,24 @@ struct Qwen4WiredResidencyTests {
         #expect(Qwen4WiredResidency.isEnabled(modelType: "qwen4_moe",
             environment: [key: "1", GLM5NextWiredResidency.environmentFlag: "0",
                 MiMoV26WiredResidency.environmentFlag: "0"]))
+        #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key))
+    }
+
+    @Test("the heartbeat defaults to 1 s, 0 is off, and other values are clamped to 100...1200 ms")
+    func heartbeatIntervalParsing() {
+        let key = Qwen4WiredResidency.heartbeatEnvironmentKey
+        #expect(key == "DARKBLOOM_QWEN4_WIRED_HEARTBEAT_MS")
+        #expect(Qwen4WiredResidency.heartbeatInterval(environment: [:]) == .milliseconds(1000))
+        #expect(Qwen4WiredResidency.heartbeatInterval(environment: [key: "0"]) == nil)
+        #expect(Qwen4WiredResidency.heartbeatInterval(environment: [key: " 0 "]) == nil)
+        #expect(Qwen4WiredResidency.heartbeatInterval(environment: [key: "750"]) == .milliseconds(750))
+        #expect(Qwen4WiredResidency.heartbeatInterval(environment: [key: "50"]) == .milliseconds(100))
+        #expect(Qwen4WiredResidency.heartbeatInterval(environment: [key: "1500"]) == .milliseconds(1200))
+        #expect(Qwen4WiredResidency.heartbeatInterval(environment: [key: "-5"]) == .milliseconds(100))
+        for garbage in ["", "off", "1s", "1.5"] {
+            #expect(Qwen4WiredResidency.heartbeatInterval(environment: [key: garbage]) == .milliseconds(1000),
+                "\(garbage.debugDescription)")
+        }
         #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key))
     }
 
@@ -131,5 +153,66 @@ struct Qwen4WiredResidencyTests {
         #expect(endFaultTicket.ends == 1)
         #expect(await endFault.qwen4WiredResidency?.currentPhase == .retainedFault)
         #expect(policy.registeredCount == 2)
+    }
+
+    /// The engine's idle heartbeat interval, read on its queue (after any
+    /// queued `setIdleResidencyHeartbeat`).
+    private func engineHeartbeatNanos(_ engine: EngineV2) -> UInt64 {
+        let loop = engine.loopForTesting
+        return loop.onEngineQueueSync { loop.idleHeartbeatNanos }
+    }
+
+    private func makeEngineBridge() -> (EngineV2Bridge, EngineV2) {
+        let kinds = [CBv2LayerKind(attention: .full, headDim: 64, valueHeadDim: 32, kvHeads: 1, queryHeads: 1)]
+        let engine = EngineV2(model: HeartbeatNeverForwardModel(), layerKinds: kinds,
+            backend: CBv2ContiguousKVBackend(config: .init(bytesCapacity: 1 << 20, kvDType: .float32)),
+            cacheProvider: CBv2LayerCacheBank(layerKinds: kinds))
+        let bridge = EngineV2Bridge(engine: engine, modelId: "qwen4-a3b-wired",
+            tokenizer: TokenizerHandle(PrefillStubTokenizer()), eosTokenIds: [],
+            prefillDeadlineMode: .enforce, calibrationPosturePermitsWork: { true })
+        return (bridge, engine)
+    }
+
+    @Test("a held ticket starts the engine's idle heartbeat, and shutdown stops it first")
+    func heartbeatFollowsTheHeldTicket() async {
+        let policy = MiMoV26WiredResidency.Policy()
+        let ticket = Ticket()
+        let (bridge, engine) = makeEngineBridge()
+        #expect(engineHeartbeatNanos(engine) == 0)
+        let phase = await bridge.adoptQwen4WiredResidency(
+            makeResidency(policy: policy, ticket: ticket), heartbeat: .milliseconds(1000))
+        #expect(phase == .held)
+        #expect(await bridge.qwen4ResidencyHeartbeat == .milliseconds(1000))
+        #expect(engineHeartbeatNanos(engine) == 1_000_000_000)
+
+        await bridge.shutdown()
+        #expect(await bridge.qwen4ResidencyHeartbeat == nil)
+        #expect(engineHeartbeatNanos(engine) == 0)
+        #expect(ticket.ends == 1)
+    }
+
+    @Test("no heartbeat when it is off or the ticket is not held")
+    func noHeartbeatWithoutHeldTicket() async {
+        let policy = MiMoV26WiredResidency.Policy()
+        let (off, offEngine) = makeEngineBridge()
+        #expect(await off.adoptQwen4WiredResidency(
+            makeResidency(policy: policy, ticket: Ticket()), heartbeat: nil) == .held)
+        #expect(await off.qwen4ResidencyHeartbeat == nil)
+        #expect(engineHeartbeatNanos(offEngine) == 0)
+        await off.shutdown()
+
+        let (refused, refusedEngine) = makeEngineBridge()
+        #expect(await refused.adoptQwen4WiredResidency(
+            makeResidency(policy: policy, ticket: Ticket(), startSucceeds: false),
+            heartbeat: .milliseconds(1000)) == .retainedFault)
+        #expect(await refused.qwen4ResidencyHeartbeat == nil)
+        #expect(engineHeartbeatNanos(refusedEngine) == 0)
+        await refused.shutdown()
+    }
+}
+
+private final class HeartbeatNeverForwardModel: CBv2SteppableModel {
+    func forward(tokens: MLXArray, caches: [CBv2AttendingLayerCache]) -> MLXArray {
+        preconditionFailure("an idle engine never builds a model graph")
     }
 }

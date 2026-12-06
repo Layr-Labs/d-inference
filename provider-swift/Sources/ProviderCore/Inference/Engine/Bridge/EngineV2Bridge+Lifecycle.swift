@@ -225,6 +225,8 @@ extension EngineV2Bridge {
         for task in live.values { task.cancel() }
         // Cancel queued disk transfers without waiting on engine callbacks.
         ssdHybridCheckpointStore?.close()
+        // No idle residency heartbeat on an engine that is shutting down.
+        stopQwen4ResidencyHeartbeat()
         if let engine = ownedEngine {
             await engine.shutdown()
         }

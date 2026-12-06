@@ -104,7 +104,10 @@ struct LocalHeadHoldWakeTests {
         var engine = EngineProfile()
         engine.admittedNs = 1_500_000
         engine.firstTokenNs = 45_250_000
-        trace.profile.update { fields, _ in fields.engine = engine }
+        trace.profile.update { fields, _ in
+            fields.engine = engine
+            fields.engineEnqueueBacklogNs = 12_900_000
+        }
         let line = trace.metadata()
         for name in ["arrival_wall_ms", "submit_ms", "head_released_ms", "first_frame_handed_ms", "first_write_ms",
                      "last_write_ms"] {
@@ -113,6 +116,7 @@ struct LocalHeadHoldWakeTests {
         #expect(line["writes"] == .stringConvertible(Int64(2)))
         #expect(line["engine_admitted_ms"] == .string("1.50"))
         #expect(line["engine_first_token_ms"] == .string("45.25"))
+        #expect(line["engine_enqueue_backlog_ms"] == .string("12.90"))
         #expect(line["engine_prompt_computed_ms"] == nil, "an engine field left at 0 or nil is left out")
     }
 }

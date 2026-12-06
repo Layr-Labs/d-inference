@@ -27,6 +27,8 @@ struct KillSwitchForwardingTests {
         "DARKBLOOM_QWEN4_JSON_ANSWERS",
         // Two decode-only steps between prompt chunks for Qwen4-35B-A3B; `0` holds none.
         "DARKBLOOM_QWEN4_DECODE_STEPS_BETWEEN_CHUNKS",
+        // The Qwen4 wired residency's idle heartbeat; `0` holds none.
+        "DARKBLOOM_QWEN4_WIRED_HEARTBEAT_MS",
         // SDK.
         "DARKBLOOM_STREAM_FAILURE_CLASS", "DARKBLOOM_COLLECTED_LOGPROBS_AS_STREAMED",
         "DARKBLOOM_RESPONSES_INCOMPLETE_ITEM", "DARKBLOOM_TOOL_ARGUMENT_ORDER", "DARKBLOOM_TOOL_PARSER_FIXES",

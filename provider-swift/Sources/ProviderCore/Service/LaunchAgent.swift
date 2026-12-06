@@ -688,6 +688,8 @@ public enum LaunchAgent: Sendable {
         PromptTokenCachePolicy.capacityEnvironmentKey,
         PromptTokenCachePolicy.verifyEnvironmentKey,
         PromptTokenCachePolicy.ttlEnvironmentKey,
+        // The re-registration timing's rollback (`UnauthorizedConnectionRecovery`).
+        UnauthorizedConnectionRecovery.environmentKey,
         QwenStrictToolGrammar.environmentKey,
         QwenStrictToolGrammar.allToolsEnvironmentKey,
         QwenStrictToolGrammar.nullableChoiceEnvironmentKey,

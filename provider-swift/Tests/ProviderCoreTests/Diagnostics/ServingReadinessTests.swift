@@ -281,26 +281,30 @@ import Testing
 @Suite struct UnauthorizedConnectionRecoveryTests {
     private typealias Policy = UnauthorizedConnectionRecovery
 
+    /// The `legacy` timing (`DARKBLOOM_UNAUTHORIZED_RECOVERY=legacy`): 15 min,
+    /// then 30 min doubling to 4 h. The standard timing has its own suite
+    /// (`UnauthorizedConnectionRecoveryTimingTests`).
     @Test func reconnectsOnlyAfterTheThresholdWhileIdleWithBackoff() {
         let now = 100_000.0
+        let legacy = Policy.Timing.legacy
         func due(since: Double?, last: Double? = nil, attempts: Int = 0, busy: Bool = false, jitter: Double = 0) -> Bool {
             Policy.shouldReconnect(unauthorizedSince: since, lastReconnectAt: last, attempts: attempts,
-                                   busy: busy, jitter: jitter, now: now)
+                                   busy: busy, jitter: jitter, now: now, timing: legacy)
         }
         #expect(!due(since: nil))
-        #expect(!due(since: now - Policy.unauthorizedThreshold + 1))
-        #expect(due(since: now - Policy.unauthorizedThreshold))
-        #expect(!due(since: now - Policy.unauthorizedThreshold, busy: true))
+        #expect(!due(since: now - legacy.unauthorizedThreshold + 1))
+        #expect(due(since: now - legacy.unauthorizedThreshold))
+        #expect(!due(since: now - legacy.unauthorizedThreshold, busy: true))
         // The per-process jitter only delays the first attempt.
-        #expect(!due(since: now - Policy.unauthorizedThreshold, jitter: 60))
-        #expect(due(since: now - Policy.unauthorizedThreshold - 60, jitter: 60))
+        #expect(!due(since: now - legacy.unauthorizedThreshold, jitter: 60))
+        #expect(due(since: now - legacy.unauthorizedThreshold - 60, jitter: 60))
         // Later attempts wait 30 min, then 1 h, 2 h, capped at 4 h.
-        #expect(!due(since: now - 7_200, last: now - Policy.firstRetryInterval + 1, attempts: 1))
-        #expect(due(since: now - 7_200, last: now - Policy.firstRetryInterval, attempts: 1))
+        #expect(!due(since: now - 7_200, last: now - legacy.firstRetryInterval + 1, attempts: 1))
+        #expect(due(since: now - 7_200, last: now - legacy.firstRetryInterval, attempts: 1))
         #expect(!due(since: now - 7_200, last: now - 3_599, attempts: 2))
         #expect(due(since: now - 7_200, last: now - 3_600, attempts: 2))
-        #expect(Policy.retryInterval(afterAttempts: 3) == 7_200)
-        #expect(Policy.retryInterval(afterAttempts: 10) == Policy.maximumRetryInterval)
+        #expect(Policy.retryInterval(afterAttempts: 3, timing: legacy) == 7_200)
+        #expect(Policy.retryInterval(afterAttempts: 10, timing: legacy) == legacy.maximumRetryInterval)
     }
 
     /// Re-registration counts only the blocked `ServingReadiness` verdict

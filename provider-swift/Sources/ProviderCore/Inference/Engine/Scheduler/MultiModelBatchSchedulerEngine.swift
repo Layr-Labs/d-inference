@@ -163,7 +163,11 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
     /// Profiler accumulator for the coordinator request this engine view
     /// serves (prompt-prep / tool-constraint / vision-prep stamps; handed on
     /// to the bridge). Nil for local HTTP and tests.
-    private let profile: RequestProfileBuilder?
+    private let coordinatorProfile: RequestProfileBuilder?
+    /// The profile this request's stamps go to: the coordinator's, or a local
+    /// request's TTFT trace while `DARKBLOOM_TTFT_TRACE` is on
+    /// (`LocalTTFTTrace.current`); nil otherwise. Stamps only.
+    private var profile: RequestProfileBuilder? { coordinatorProfile ?? LocalTTFTTrace.current?.profile }
     /// The local API's owner requests: how long one may wait for the memory
     /// requests already running hold (`OwnerMemoryWait`); the local API sets it.
     /// Nil for coordinator requests, which are refused at once so routing
@@ -204,7 +208,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         measurementPurpose: EngineMeasurementPurpose = .serving
     ) {
         self.measurementPurpose = measurementPurpose
-        self.profile = profile
+        self.coordinatorProfile = profile
         self.registryProvider = registryProvider
         self.ensureLoaded = ensureLoaded
         self.reserveModel = reserveModel
@@ -297,7 +301,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         self.promptWork = nil
         self.serviceReservationID = nil
         self.serviceReservation = nil
-        self.profile = nil
+        self.coordinatorProfile = nil
     }
 
     // MARK: - MLXServerEngine

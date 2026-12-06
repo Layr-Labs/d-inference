@@ -60,6 +60,8 @@ struct KillSwitchForwardingTests {
         "DARKBLOOM_TOOL_ARGUMENT_FORMATS", "DARKBLOOM_TOOL_PATTERN_REGEX",
         // Standing wired residency for Qwen4-35B-A3B.
         "DARKBLOOM_QWEN4_WIRED_RESIDENCY",
+        // The local API's TTFT trace (diagnostic) and its held head's first-token wake.
+        "DARKBLOOM_TTFT_TRACE", "DARKBLOOM_LOCAL_HEAD_HOLD_WAKE",
     ]
 
     @Test func eachOptInIsForwardedOn() {

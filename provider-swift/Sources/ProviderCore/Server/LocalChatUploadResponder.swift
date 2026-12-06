@@ -223,6 +223,9 @@ where Inner.Context == BasicRequestContext {
         guard isBatch || Self.isChatCompletionsPath(path) || isResponses else {
             return try await inner.respond(to: request, context: context)
         }
+        // `DARKBLOOM_TTFT_TRACE`: a streamed chat completion's first-token path, anchored at its arrival here and
+        // logged when its body ends. Nil when off.
+        let trace = isBatch || isResponses ? nil : LocalTTFTTrace.begin()
 
         var request = request
         // Responses previously used BasicRequestContext's 2 MiB ceiling.
@@ -349,6 +352,7 @@ where Inner.Context == BasicRequestContext {
         guard !JSONNestingLimit.refusesToolCallArguments(in: item.request.messages) else {
             return Self.toolCallArgumentsRefusal()
         }
+        trace?.profile.mark(.parsed)
         if let refusal = RequestValidation.refusal(for: item.request) {
             return Self.validationRefusal(refusal)
         }
@@ -421,11 +425,13 @@ where Inner.Context == BasicRequestContext {
             }
             // A raw-body owner's side-channel logprobs are spliced as the stream is read, so its head doesn't wait
             // for engine admission (`LocalHeadHold`).
-            let frames = try await LocalHeadHold.$enabled.withValue(logprobs == nil) {
-                try await LocalPrefillProgress.$current.withValue(prefillProgress) {
-                    try await EngineV2RequestUsageSignal.$localRequest.withValue(usage) {
-                        try await requestService.streamChatCompletionFrames(
-                            request: item.request, frameGenerationErrors: true)
+            let frames = try await LocalTTFTTrace.$current.withValue(trace) {
+                try await LocalHeadHold.$enabled.withValue(logprobs == nil) {
+                    try await LocalPrefillProgress.$current.withValue(prefillProgress) {
+                        try await EngineV2RequestUsageSignal.$localRequest.withValue(usage) {
+                            try await requestService.streamChatCompletionFrames(
+                                request: item.request, frameGenerationErrors: true)
+                        }
                     }
                 }
             }
@@ -433,10 +439,11 @@ where Inner.Context == BasicRequestContext {
             // splices them; every other response takes the usage decoration,
             // as the collected path below does.
             if let logprobs {
-                return Self.sseResponse(Self.splicingLogprobs(frames, from: logprobs), prefillProgress: prefillProgress)
+                return Self.sseResponse(Self.splicingLogprobs(frames, from: logprobs), prefillProgress: prefillProgress,
+                                        trace: trace)
             }
             return Self.sseResponse(Self.decorating(frames, countTokens: countTokens, usage: usage),
-                                    prefillProgress: prefillProgress)
+                                    prefillProgress: prefillProgress, trace: trace)
         }
         let completion = try await EngineV2RequestUsageSignal.$localRequest.withValue(usage) {
             try await requestService.createChatCompletion(request: item.request)
@@ -637,13 +644,17 @@ where Inner.Context == BasicRequestContext {
     /// stream on the way out. A write that throws (a cancelled task the writer checks, or a closed channel) leaves
     /// the loop without another `next()`, so the stream's own cancellation handler would not run while the
     /// `Response` is still held.
+    ///
+    /// `trace` (`DARKBLOOM_TTFT_TRACE`): the first frame's hand-off and each write's return are stamped, the buffers
+    /// written one by one, and the trace's line logged when the body's write ends. Nil writes as before.
     static func sseResponse(_ frames: AsyncThrowingStream<String, Error>,
-                            prefillProgress: LocalPrefillProgress?) -> Response {
+                            prefillProgress: LocalPrefillProgress?, trace: LocalTTFTTrace? = nil) -> Response {
         let (body, continuation) = AsyncThrowingStream<ByteBuffer, Error>.makeStream()
         let task = Task {
             do {
                 var iterator = frames.makeAsyncIterator()
                 if let first = try await iterator.next() {
+                    trace?.markFirstFrameHanded()
                     continuation.yield(ByteBuffer(string: first))
                     prefillProgress?.startComments { continuation.yield(ByteBuffer(string: $0)) }
                 }
@@ -667,7 +678,15 @@ where Inner.Context == BasicRequestContext {
             ],
             body: .init { writer in
                 defer { continuation.finish() }
-                try await writer.write(body)
+                if let trace {
+                    defer { trace.finish() }
+                    for try await buffer in body {
+                        try await writer.write(buffer)
+                        trace.markWrite()
+                    }
+                } else {
+                    try await writer.write(body)
+                }
                 try await writer.finish(nil)
             }
         )

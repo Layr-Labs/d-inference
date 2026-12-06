@@ -373,6 +373,11 @@ public actor EngineV2Bridge {
     /// Local requests (streamed ones, and the owner's) whose response head waits for the engine to admit them, each
     /// still waiting or refused for this Mac's memory (`EngineV2Bridge+HeadHold.swift`).
     var heldHeads: [String: HeldHead] = [:]
+    /// `DARKBLOOM_LOCAL_HEAD_HOLD_WAKE` (`LocalHeadHoldWake`): a held head's wait between looks also ends at the
+    /// request's first token or its end. Read at construction.
+    var headHoldWakes = LocalHeadHoldWake.isEnabled()
+    /// The held heads waiting between looks, woken by `wakeHeadHold` when `headHoldWakes` is on.
+    var headHoldWakers: [String: CheckedContinuation<Void, Never>] = [:]
     /// The owner's requests waiting for the memory requests already running hold (`EngineV2Bridge+OwnerMemoryWait.swift`).
     var ownerMemoryWaiters = OwnerMemoryQueue()
 

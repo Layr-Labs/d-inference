@@ -1355,6 +1355,7 @@ extension EngineV2Bridge {
                 continuation.onTermination = nil
                 throw error
             }
+            LocalTTFTTrace.current?.markHeadReleased()
             // The engine has admitted the prompt: it says so until its first token.
             prefillProgress?.accept(promptTokens: promptTokens.count)
         }

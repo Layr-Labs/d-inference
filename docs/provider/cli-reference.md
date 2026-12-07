@@ -1109,10 +1109,12 @@ The check names are listed in [troubleshooting](./troubleshooting.md#doctor-chec
 `sip` fails unless SIP is at Apple's default configuration and names each
 protection a custom configuration turns off, with the exact value (for example
 `not at the default configuration (0x24); off: Debugging Restrictions, DTrace
-Restrictions`); `secure boot` fails for `Reduced Security` or `Permissive Security`
-and warns when the report can't be read, naming why (no answer in time, an
-error exit, no `ibridge_secure_boot` value, …); `authenticated root` fails when `csrutil
-authenticated-root status` says it is disabled and warns when it can't be read;
+Restrictions`); `secure boot` fails for `Reduced Security` or `Permissive Security`;
+when the report can't be read it names why (no answer in time, an
+error exit, no `ibridge_secure_boot` value, …) and fails in a release build,
+warning in a debug build; `authenticated root` fails when the kernel's SIP value
+or `csrutil authenticated-root status` says it is disabled; when neither can be
+read it fails in a release build and warns in a debug build;
 `process sandbox` fails when the doctor process itself runs inside a macOS
 sandbox Darkbloom didn't set up, where it can't verify the boot settings. On a
 Mac set to Only me they are warnings (unless `--coordinator` is given). Each
@@ -1121,7 +1123,10 @@ its refusal keeps that process from serving Darkbloom, and a sandboxed `doctor`
 run says nothing about a clean service. A running service that holds Darkbloom
 serving off reports the reasons from its own checks
 (`DaemonState.bootSecurityHold`): `doctor` shows them as `service boot security`
-with the remedy, and `status` names them.
+with the remedy, and `status` names them. A release service that couldn't read
+Secure Boot or authenticated root holds for `Secure Boot (unread)` or
+`Authenticated root (unread)`; the remedy is to run `darkbloom doctor` until it
+reads the setting, then `darkbloom restart`.
 
 Every Darkbloom executable (`darkbloom`, `darkbloom-enclave`, the fan helper,
 the cluster worker and planner) applies start-up hardening first, before any

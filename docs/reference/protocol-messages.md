@@ -1,6 +1,6 @@
 # Provider ↔ coordinator protocol messages
 
-> Last updated: 2026-12-03
+> Last updated: 2026-12-04
 
 Every JSON frame on the provider WebSocket (`GET /ws/provider`), with the Go
 type, the Swift type, and the presence rule for each field. Go is the canon in
@@ -448,10 +448,12 @@ Secure Boot report could not be read; only `full` is at Apple's default),
 were attempted, a read whose `system_profiler` couldn't start included, as
 `int`) and
 `authenticated_root` (`bool`, whether the signed system volume check is
-enabled; omitted when it could not be read). The provider reads an unread
+enabled: from the kernel's SIP value, which `csrutil` can only turn to
+`false`; omitted when neither could be read,
+`BootSecuritySnapshot.authenticatedRoot(kernel:command:)`). The provider reads an unread
 Secure Boot report again for up to a minute at startup
-(`SecureBootPolicy.readRetrying`) and, on a Mac that serves alone, once more
-before each connection while it stays unread
+(`SecureBootPolicy.readRetrying`) and, in a debug build on a Mac that serves
+alone, once more before each connection while it stays unread
 (`ProviderLoop.privacyCapabilitiesBeforeConnecting`). Coordinators that predate
 the two read fields ignore them. A provider does not connect when
 the kernel value is not 0, or, if it can't be read, `csrutil status` is not
@@ -459,8 +461,10 @@ the kernel value is not 0, or, if it can't be read, `csrutil status` is not
 root is disabled, or when it runs inside a macOS sandbox it didn't set up
 (`BootSecuritySnapshot.servingRefusals`); a `reduced` or `permissive` policy
 found before a connection keeps it from registering (`RegistrationRefused`):
-serving ends as at a stop and the service holds as at startup. On the Mac an unreadable Secure Boot
-or authenticated root report only warns. The coordinator decides what a
+serving ends as at a stop and the service holds as at startup. A release build
+also does not connect when the Secure Boot report or authenticated root can't be
+read (`BootSecuritySnapshot.refusesUnread`), so it never registers `unknown` or
+omits `authenticated_root`; a debug build only warns. The coordinator decides what a
 reported value means for routing. Only me is unaffected. The optional
 `serving_volume` (Swift only so far; an older coordinator ignores it) reports
 where the provider runs from: `internal`, `network`, `disk_image`, `removable`,

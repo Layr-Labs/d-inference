@@ -1823,26 +1823,35 @@ runs it plainly and inside a minimal allow-everything sandbox and expects 0 and
 The `boot-settings-collector-fixture` executable target
 (`provider-swift/Tests/BootSettingsCollectorFixture/`) runs the serve loop's
 startup collector (`collectSecurityPosture`) with the boot-settings command
-results a scenario names (`enabled`, `disabled`, `unread`) and a default kernel
-SIP value, then the loop's own gate (`ProviderLoop.bootSecurityHold`) and
-registration report (`ProviderLoop.registrationPrivacyCapabilities`), and
-prints them as JSON. `BootSettingsCollectorFixtureTests` checks the hold
-reasons and the encoded report fields: disabled gives an `authenticated_root`
-hold, enabled reports `authenticated_root: true`, and unread leaves the field
-out. Its own process takes the collector's side effects. `BootSecurityServeLoopTests`
-runs the same three results through the real serve loop against the mock
+results a scenario names (`enabled`, `disabled`, `unread`, where `csrutil`
+doesn't answer and the default kernel SIP value decides, and `root-unread`, where
+the kernel's value can't be read either), then the loop's own gate
+(`ProviderLoop.bootSecurityHold`) and registration report
+(`ProviderLoop.registrationPrivacyCapabilities`), and prints them as JSON with
+the gate a release build applies to the same reading (`release_hold`,
+`BootSecuritySnapshot.refusesUnread`; the fixture is a debug build).
+`BootSettingsCollectorFixtureTests` checks the hold reasons and the encoded
+report fields: disabled gives an `authenticated_root` hold, enabled and unread
+report `authenticated_root: true`, and root-unread leaves the field out in a
+debug build and holds for `authenticated_root_unread` in a release build. Its
+own process takes the collector's side effects. `BootSecurityServeLoopTests`
+runs these results through the real serve loop against the mock
 coordinator (`ProviderLoop.setBootSettingsReadingForTesting`, a seam that exists
 only in debug builds and skips the process-wide hardening steps, so the shared
 test process stays as it was): disabled holds with no connection or
-registration, and the other two register.
+registration, and the others register. Given postures that a release build
+judges (`refusesUnread`), an unread Secure Boot policy or authenticated root
+holds with no connection or registration and publishes `secure_boot_unread` or
+`authenticated_root_unread`.
 
 The same fixture has three Secure Boot scenarios, on a short schedule for
 reading it again: `secure-boot-retry` (`system_profiler` fails twice, then
 reads `Full Security`) reports `secure_boot: full` with no read fields,
 `secure-boot-unread` (it always fails) reports `unknown` with
 `secure_boot_read_failure: exit_status` and `secure_boot_read_attempts` equal to
-the reads it answered (at least two), and `secure-boot-downgrade` (a failure,
-then `Permissive Security`) holds for `secure_boot`. `SecureBootReadingTests`
+the reads it answered (at least two) in a debug build and holds for
+`secure_boot_unread` in a release build, and `secure-boot-downgrade` (a failure,
+then `Permissive Security`) holds for `secure_boot` in both. `SecureBootReadingTests`
 covers the reader itself: each failure reason from `system_profiler`'s exit,
 output or report; report entries read one by one (a downgrade decides, and an
 entry without a value never lets `Full Security` through); the log detail (no
@@ -1864,9 +1873,10 @@ the collection with no later probe (debug builds); the `doctor`/`status`
 summary and the registration fields. `BootSecurityServeLoopTests` runs scripted
 `system_profiler` answers through the serve loop
 (`ProviderLoop.setSecureBootReadRetryForTesting` makes startup read exactly
-twice), one test at a time: a failure then `Full Security` registers `full`; an
-unread startup is read once more before connecting, and registers `unknown`
-with the reason and three reads, or `full` when that read works; after a
+twice), one test at a time: a failure then `Full Security` registers `full`; in
+a debug build an unread startup is read once more before connecting, and
+registers `unknown` with the reason and three reads, or `full` when that read
+works; after a
 dropped connection the reconnect reads it again; a downgrade found before
 connecting closes local admission and the quote and heartbeat mirrors at once
 and for good (no drain's resume reopens them), opens no connection, ends serving as a stop does and holds with

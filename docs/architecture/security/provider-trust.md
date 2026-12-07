@@ -153,6 +153,38 @@ are not loaded images, so they can stay on an external disk
 (`provider-swift/Sources/ProviderCore/Diagnostics/ServingReadiness.swift`). An older
 provider records no reading, and the advice names the rule alone.
 
+### Boot settings a release build must read
+
+The provider serves the network only with SIP at Apple's default configuration,
+a Secure Boot policy that is not Reduced or Permissive, and authenticated root
+(the signed system volume check) not off
+(`provider-swift/Sources/ProviderCore/Security/BootSecurity.swift`,
+`BootSecuritySnapshot.servingRefusals`). A release build also refuses when the
+Secure Boot policy or authenticated root can't be read, for any reason
+(`BootSecuritySnapshot.refusesUnread`, set from
+`ServiceLaunchCheck.enforcedInThisBuild`); a debug build only warns. The service
+then holds without connecting, as for a setting that is off, and publishes
+`secure_boot_unread` or `authenticated_root_unread` in its state
+(`DaemonState.bootSecurityHold`); `status` and `doctor` name it, and the remedy is
+to run `darkbloom doctor` until it reads the setting, then `darkbloom restart`.
+The hold does not read again.
+
+| Setting | Reading | When it can't be read |
+|---|---|---|
+| Secure Boot policy | `system_profiler -json SPiBridgeDataType`, a child process (`SecureBootPolicy.read`); the service reads again for up to a minute at startup (`SecureBootPolicy.readRetrying`) | Release: hold `secure_boot_unread`. Debug: warn, register `secure_boot: unknown` |
+| Authenticated root | The kernel's SIP value, in process (`csr_get_active_config`, `CSR_ALLOW_UNAUTHENTICATED_ROOT`); `csrutil authenticated-root status` and `diskutil info /` cross-check it and can only turn it off (`BootSecuritySnapshot.authenticatedRoot(kernel:command:)`, `authenticatedRootPolicy`) | Only when neither the kernel's value nor the commands answer. Release: hold `authenticated_root_unread`. Debug: warn, leave `authenticated_root` out |
+
+No public macOS interface reports the Secure Boot policy inside a process, so it
+keeps its child-process reading. A Mac whose reads fail for an ordinary reason
+stops serving. The coordinator counts registrations that report `secure_boot:
+unknown` (`providers.secure_boot_unknown`, `provider_secure_boot_unknown_total`
+in [coordinator/api/provider/self_reported_values.go](https://github.com/Layr-Labs/darkbloom-platform/blob/edaee9dbf8390bbf6f0984b43abf99833010b61c/coordinator/api/provider/self_reported_values.go#L28-L50)
+(`observeSecureBootUnknown`)), which estimates how many. Its own switch,
+`EIGENINFERENCE_SECURE_BOOT_UNKNOWN_ENFORCED` in
+[coordinator/app/boot_security_eligibility.go](https://github.com/Layr-Labs/darkbloom-platform/blob/edaee9dbf8390bbf6f0984b43abf99833010b61c/coordinator/app/boot_security_eligibility.go#L36-L63)
+(`configureSecureBootUnknown`), makes such a registration ineligible and is
+off (observe-only) by default at that revision.
+
 ## Failure modes and limits
 
 | Failure or adversarial action | Consequence / residual risk | Threat-model entries |
@@ -164,6 +196,7 @@ provider records no reading, and the advice names the rule alone.
 | Compromise the running provider or substitute computation | Process memory/GPU remain the inference endpoint; neither path supplies a computation proof | `T-056` |
 | Lose Apple/receipt availability | App Attest may become pending; there is no fallback and no automatic relaxation of authorization | `T-023`, `T-057` |
 | Answer the provider's service lookups from something other than launchd | libxpc refuses replies not sent by launchd for this process; a release build refuses to serve where that check is off. Which job launchd resolves a name to is not checked | `T-071` |
+| Leave Secure Boot or authenticated root unreadable on a Mac with a lowered setting | A release build holds as for a setting that is off; a debug build only warns. Secure Boot keeps a child-process reading, and the hold does not read again | `T-076` |
 
 Platform security, signed-artifact qualification and physical SIP/boot transitions need adversarial evidence on supported hardware. Synthetic tests establish code behavior, not resistance to every host compromise. The [encryption explanation](encryption.md) owns the plaintext and key-lifetime model; attestation does not alter it.
 
@@ -187,7 +220,8 @@ same thresholds. The release build refuses a binary that imports either symbol
 | Proof and bounded authorization | [coordinator/appattest/verify.go](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/appattest/verify.go), `authorization.go`, `service/authorization_identity.go`, `service/authorizer.go` |
 | Binding and final socket handoff | [coordinator/registry/inference_authorization.go](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/registry/inference_authorization.go); [coordinator/internal/inference/providerwire/provider_frame_handoff.go](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/internal/inference/providerwire/provider_frame_handoff.go) (`WriteDeferred`) |
 | Provider endpoint custody and transcript | `provider-swift/Sources/ProviderCore/ProviderLoop+AppAttestShadow.swift`; `provider-swift/Sources/ProviderAppAttest/ShadowProtocol.swift` |
-| Canonical risk register | [Threat model](../../threat-model.yaml), especially `TB-002`, `TB-009`, `TB-011` and `T-052`–`T-058` |
+| Boot settings serving gate | `provider-swift/Sources/ProviderCore/Security/BootSecurity.swift` (`BootSecuritySnapshot.servingRefusals`); `provider-swift/Sources/ProviderCore/ProviderLoop+BootSecurityHold.swift` (`holdWithoutDarkbloomServing`) |
+| Canonical risk register | [Threat model](../../threat-model.yaml), especially `TB-002`, `TB-009`, `TB-011`, `T-052`–`T-058` and `T-076` |
 
 ## Related
 

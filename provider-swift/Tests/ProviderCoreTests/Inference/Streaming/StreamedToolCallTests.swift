@@ -157,8 +157,37 @@ struct StreamedToolCallTests {
         #expect(router.truncatedToolCall == trailingFrame)
     }
 
+    /// The Gemma opt-in alone, with the cut-frame rule off (`TokenLimitCutPolicy.cutFramesOverride`): with
+    /// the rule on (the default), a streamed frame the cut left unfinished finishes `length` with or without
+    /// the opt-in (`aStreamedGemmaFrameTheCutLeftEndsAtLengthWithoutTheOptIn`).
     @Test(arguments: [false, true], [false, true])
     func gemmaCapRequiresBothOptInAndLengthPolicy(optedIn: Bool, endsAtLength: Bool) throws {
+        try TokenLimitCutPolicy.$cutFramesOverride.withValue(false) {
+            try gemmaCapCase(optedIn: optedIn, endsAtLength: endsAtLength)
+        }
+    }
+
+    /// With the cut-frame rule on (`DARKBLOOM_LENGTH_FINISH_FOR_CUT_CALLS`, the default) and the Gemma opt-in
+    /// off, a streamed Gemma frame the cut left unfinished finishes `length`, as every format's does; the
+    /// complete-call path keeps the opt-in's rule.
+    @Test(arguments: [false, true])
+    func aStreamedGemmaFrameTheCutLeftEndsAtLengthWithoutTheOptIn(endsAtLength: Bool) throws {
+        let request = try Self.request()
+        var prepared = try ToolChoicePromptPolicy.prepare(request, modelType: "gemma4")
+        prepared.cutAnswersEndAtLength = endsAtLength
+        let cut = prepared.cutAtLimit(finishReason: "length")
+        try TokenLimitCutPolicy.$cutFramesOverride.withValue(true) {
+            var router = try Self.router(request, streamToolCalls: true, settleAtLimit: false)
+            for c in Self.characters(Self.gemmaCall("location:Paris") + "<|tool_call>call:get_weather{location:Rome") {
+                _ = try router.process(c)
+            }
+            _ = try router.finishText(cutAtLimit: cut)
+            _ = try? router.finishToolCalls(truncated: true, cutAtLimit: cut)
+            #expect(router.truncatedToolCall == endsAtLength)
+        }
+    }
+
+    private func gemmaCapCase(optedIn: Bool, endsAtLength: Bool) throws {
         let request = try Self.request()
         var prepared = try ToolChoicePromptPolicy.prepare(request, modelType: "gemma4")
         prepared.cutAnswersEndAtLength = endsAtLength

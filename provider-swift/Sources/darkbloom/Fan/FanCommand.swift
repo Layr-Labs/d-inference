@@ -47,9 +47,13 @@ struct Fan: AsyncParsableCommand {
         scoped root helper; manual fan targets are applied only while a signed
         Darkbloom provider is active and a validated GPU sensor is hot enough.
         """,
-        subcommands: commandTypes,
-        defaultSubcommand: Status.self
+        subcommands: commandTypes
     )
+
+    mutating func run() async throws {
+        var status = Status()
+        try await status.run()
+    }
 }
 
 extension Fan {

@@ -1353,7 +1353,9 @@ out, `scripts/provider-release-resume.py verify-validation-source` requires a
 dispatch on `master` and a `source_sha` that GitHub verifies and that is on
 `master`'s ancestry (`verify_validation_source`,
 `scripts/provider_release_resume/api.py`); a commit that is only on another
-branch is refused. The build checks the version, and a separate runner downloads
+branch is refused. The build selects Xcode 27.2 and installs its Metal toolchain
+(`scripts/prepare-metal-toolchain.py`, as the release build does) before it
+compiles the Metal kernels. It checks the version, and a separate runner downloads
 the unsigned artifact by its artifact id and digest and verifies it before
 signing (`scripts/provider-signing-validation.py`).
 

@@ -103,6 +103,14 @@ class SigningValidationTests(unittest.TestCase):
         self.assertLess(build_job.index("- name: Require a reviewed master source"),
                         build_job.index("- name: Checkout candidate"))
         self.assertNotIn("commit.verification.verified", workflow)
+        # The build compiles Metal kernels, so it installs the Metal toolchain
+        # after selecting Xcode and before building, as the release build does.
+        self.assertIn("run: python3 tooling/scripts/prepare-metal-toolchain.py",
+                      step(build_job, "Ensure matching Metal compiler is available"))
+        self.assertLess(build_job.index("- name: Select the Xcode 27.2 release toolchain"),
+                        build_job.index("- name: Ensure matching Metal compiler is available"))
+        self.assertLess(build_job.index("- name: Ensure matching Metal compiler is available"),
+                        build_job.index("- name: Build exact source and stage unsigned app"))
         # The signing job takes the build job's artifact by id and digest.
         self.assertIn("        id: unsigned_retention\n", step(build_job, "Retain unsigned input for the separate signing job"))
         for output in ("id", "digest"):

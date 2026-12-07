@@ -22,6 +22,9 @@ public struct BootSecurityIssue: Sendable, Equatable {
         /// `BootSecuritySnapshot.refusesUnread`).
         case authenticatedRootUnread = "authenticated_root_unread"
         case macOS = "macos"
+        /// The running app bundle failed `codesign --verify` (release builds;
+        /// `SecurityPosture.servingRefusals`).
+        case bundleSignature = "bundle_signature"
 
         public var displayName: String {
             switch self {
@@ -32,6 +35,7 @@ public struct BootSecurityIssue: Sendable, Equatable {
             case .secureBootUnread: return "Secure Boot (unread)"
             case .authenticatedRootUnread: return "Authenticated root (unread)"
             case .macOS: return "macOS"
+            case .bundleSignature: return "App bundle signature"
             }
         }
 
@@ -48,6 +52,8 @@ public struct BootSecurityIssue: Sendable, Equatable {
             case .secureBootUnread: return Self.readAgainFix("Secure Boot", cli: cli)
             case .authenticatedRootUnread: return Self.readAgainFix("authenticated root", cli: cli)
             case .macOS: return "Update in System Settings > General > Software Update."
+            case .bundleSignature:
+                return "Reinstall Darkbloom with install.sh so the app matches its signature, then run `\(cli) start`."
             }
         }
 

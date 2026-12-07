@@ -684,11 +684,15 @@ extension ProviderLoop {
         Self.registrationPrivacyCapabilities(securityPosture)
     }
 
-    /// The gate before any preload or coordinator connection: the boot-settings
-    /// refusals this posture holds for (empty: serve). Shared with the collector
-    /// fixture, so its test exercises the loop's own decision.
-    public static func bootSecurityHold(_ posture: SecurityPosture?) -> [BootSecurityIssue] {
-        posture?.bootSecurity.servingRefusals ?? []
+    /// The gate before any preload or coordinator connection: the refusals this
+    /// posture holds for (empty: serve), its boot settings' and, in a release
+    /// build, a failed app bundle signature (`SecurityPosture.servingRefusals`).
+    /// Shared with the collector fixture, so its test exercises the loop's own
+    /// decision.
+    public static func bootSecurityHold(
+        _ posture: SecurityPosture?, enforced: Bool = ServiceLaunchCheck.enforcedInThisBuild
+    ) -> [BootSecurityIssue] {
+        posture?.servingRefusals(enforced: enforced) ?? []
     }
 
     /// The registration's `privacy_capabilities` for this posture. Shared with the

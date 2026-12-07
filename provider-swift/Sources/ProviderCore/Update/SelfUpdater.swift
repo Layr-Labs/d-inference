@@ -718,6 +718,9 @@ public struct SelfUpdater: Sendable {
         installDir: URL,
         verification: ArtifactVerificationPolicy
     ) -> Result<StagedBundle, UpdateError> {
+        if let refusal = Self.versionFloorRefusal(release.version, runningVersion: currentVersion) {
+            return .failure(.replaceFailed(refusal))
+        }
         let fm = FileManager.default
         let stagingRoot = installDir.appendingPathComponent(
             "\(Self.stagingDirPrefix)\(UUID().uuidString)", isDirectory: true)
@@ -851,6 +854,9 @@ public struct SelfUpdater: Sendable {
     ) -> Result<Void, UpdateError> {
         guard staged.installDir.standardizedFileURL == session.store.installRoot else {
             return .failure(.replaceFailed("staged bundle belongs to a different install root"))
+        }
+        if let refusal = Self.versionFloorRefusal(staged.release.version, runningVersion: currentVersion) {
+            return .failure(.replaceFailed(refusal))
         }
         do {
             let currentTreeHash = try UpdateAtomicFilesystem.treeHash(
@@ -1304,6 +1310,22 @@ public struct SelfUpdater: Sendable {
 
     private func isNewer(latest: String, current: String) -> Bool {
         Self.isNewer(latest: latest, current: current)
+    }
+
+    /// The local version floor: why `version` may not be staged or installed
+    /// by a process running `runningVersion`, or nil when it may. The updater
+    /// never stages or commits a release older than the running one, whatever
+    /// the release check answered, and refuses a version either side of which
+    /// can't be compared. Rolling back to the retained predecessor
+    /// (`SelfUpdater+Rollback`, the watchdog's journaled rollback) restores an
+    /// earlier install record instead and does not pass through here.
+    internal static func versionFloorRefusal(_ version: String, runningVersion: String) -> String? {
+        guard let candidate = SemanticVersion(version), let floor = SemanticVersion(runningVersion) else {
+            return "release version \(version) can't be compared with the running version \(runningVersion)"
+        }
+        return candidate < floor
+            ? "release \(version) is older than the running version \(runningVersion); refusing to install it"
+            : nil
     }
 
     private func requiredBundleFile(names: [String], root: URL) throws -> URL {

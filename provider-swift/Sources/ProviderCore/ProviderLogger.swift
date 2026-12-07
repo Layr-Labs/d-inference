@@ -5,7 +5,10 @@ import os
 
 /// Unified provider logger.
 ///
-/// Free-form `String` messages are private by default. The public overloads
+/// Free-form `String` messages are private in debug builds. A release build
+/// never hands them to unified logging: an administrator can turn on the
+/// recording of private log data, so it logs a fixed line naming only the
+/// category and call site instead (`unifiedLogRecord`). The public overloads
 /// accept only `ProviderOperationalMessage`, whose fixed cases are the complete
 /// public vocabulary. This prevents request-derived text, URLs, model names,
 /// identifiers, or error descriptions from becoming public unified-log data.
@@ -49,16 +52,28 @@ struct ProviderLogger: Sendable {
         publicLog(.error, message)
     }
 
-    func info(_ message: String) {
-        privateLog(.info, message)
+    func info(_ message: String, fileID: StaticString = #fileID, line: UInt = #line) {
+        privateLog(.info, message, site: ProviderLogSite(fileID: fileID, line: line))
     }
 
-    func warning(_ message: String) {
-        privateLog(.warning, message)
+    func warning(_ message: String, fileID: StaticString = #fileID, line: UInt = #line) {
+        privateLog(.warning, message, site: ProviderLogSite(fileID: fileID, line: line))
     }
 
-    func error(_ message: String) {
-        privateLog(.error, message)
+    func error(_ message: String, fileID: StaticString = #fileID, line: UInt = #line) {
+        privateLog(.error, message, site: ProviderLogSite(fileID: fileID, line: line))
+    }
+
+    /// What unified logging receives for a free-form line. A release build
+    /// logs a fixed public line in its place, naming only this logger's
+    /// category and the call site: free-form text can carry request-derived
+    /// data, and the Mac's administrator can turn on the recording of private
+    /// log data. Debug builds keep the text, marked private.
+    static func unifiedLogRecord(
+        _ message: String, category: String, site: ProviderLogSite, release: Bool
+    ) -> (text: String, visibility: ProviderLogVisibility) {
+        guard release else { return (message, .private) }
+        return ("\(category): detail withheld (\(site.fileID):\(site.line))", .public)
     }
 
     private func publicLog(_ level: ProviderLogLevel, _ message: ProviderOperationalMessage) {
@@ -67,36 +82,48 @@ struct ProviderLogger: Sendable {
             return
         }
         #if canImport(os)
-        switch level {
-        case .info:
-            osLogger.info("\(message.text, privacy: .public)")
-        case .notice:
-            osLogger.notice("\(message.text, privacy: .public)")
-        case .warning:
-            osLogger.warning("\(message.text, privacy: .public)")
-        case .error:
-            osLogger.error("\(message.text, privacy: .public)")
-        }
+        osLogPublic(level, message.text)
         #else
         print("[\(category)] \(level.label): \(message.text)")
         #endif
     }
 
-    private func privateLog(_ level: ProviderLogLevel, _ message: String) {
+    #if canImport(os)
+    private func osLogPublic(_ level: ProviderLogLevel, _ text: String) {
+        switch level {
+        case .info:
+            osLogger.info("\(text, privacy: .public)")
+        case .notice:
+            osLogger.notice("\(text, privacy: .public)")
+        case .warning:
+            osLogger.warning("\(text, privacy: .public)")
+        case .error:
+            osLogger.error("\(text, privacy: .public)")
+        }
+    }
+    #endif
+
+    private func privateLog(_ level: ProviderLogLevel, _ message: String, site: ProviderLogSite) {
         if let sink {
             sink(level, .private, message)
             return
         }
         #if canImport(os)
+        let record = Self.unifiedLogRecord(
+            message, category: category, site: site, release: ServiceLaunchCheck.enforcedInThisBuild)
+        guard record.visibility == .private else {
+            osLogPublic(level, record.text)
+            return
+        }
         switch level {
         case .info:
-            osLogger.info("\(message, privacy: .private)")
+            osLogger.info("\(record.text, privacy: .private)")
         case .notice:
-            osLogger.notice("\(message, privacy: .private)")
+            osLogger.notice("\(record.text, privacy: .private)")
         case .warning:
-            osLogger.warning("\(message, privacy: .private)")
+            osLogger.warning("\(record.text, privacy: .private)")
         case .error:
-            osLogger.error("\(message, privacy: .private)")
+            osLogger.error("\(record.text, privacy: .private)")
         }
         #else
         // Match unified-log redaction instead of exposing private text on
@@ -125,6 +152,18 @@ enum ProviderLogLevel: Sendable, Equatable {
 enum ProviderLogVisibility: Sendable, Equatable {
     case `public`
     case `private`
+}
+
+/// Where a free-form line was logged (`#fileID`, `#line`): the fixed code a
+/// release build logs in its place (`ProviderLogger.unifiedLogRecord`).
+struct ProviderLogSite: Sendable, Equatable {
+    let fileID: String
+    let line: UInt
+
+    init(fileID: StaticString, line: UInt) {
+        self.fileID = "\(fileID)"
+        self.line = line
+    }
 }
 
 /// Fixed, bounded text that may be exposed by `darkbloom logs`.

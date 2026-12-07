@@ -241,10 +241,15 @@ func checkHardenedRuntimeEnabled(runner: SecurityCommandRunner) -> Bool {
 /// bundle's code signature is valid. A modified bundle (any file changed)
 /// will fail this check.
 ///
-/// Returns nil if the signature is valid or we're not in a bundle.
-/// Returns an error message string if the signature is invalid.
+/// Returns if the signature is valid or we're not in a bundle; throws
+/// `bundleSignatureInvalid` if it is invalid or `codesign` could not check it.
 public func verifyBundleSignature() throws {
-    guard let exePath = executablePath() else { return }
+    try verifyBundleSignature(executable: executablePath(), codesign: "/usr/bin/codesign")
+}
+
+/// `verifyBundleSignature()` with the executable and `codesign` injected (tests).
+func verifyBundleSignature(executable: String?, codesign: String) throws {
+    guard let exePath = executable else { return }
 
     // Walk up to find the .app bundle
     var url = URL(fileURLWithPath: exePath)
@@ -266,7 +271,7 @@ public func verifyBundleSignature() throws {
     logger.info("Verifying app bundle signature: \(bundlePath, privacy: .public)")
 
     let process = Process()
-    process.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+    process.executableURL = URL(fileURLWithPath: codesign)
     process.arguments = ["--verify", "--verbose=0", bundlePath]
 
     let errPipe = Pipe()
@@ -277,8 +282,9 @@ public func verifyBundleSignature() throws {
     do {
         try childExit.run(process)
     } catch {
-        logger.warning("Could not verify bundle signature: \(error)")
-        return // Don't fail if codesign isn't available
+        // An unchecked bundle is not a valid one: a release build refuses to
+        // serve on it (SecurityPosture.servingRefusals); a debug build logs it.
+        throw SecurityError.bundleSignatureInvalid("codesign could not run: \(error)")
     }
     // Drain the captured stream before waiting; stdout is deliberately discarded.
     let data = errPipe.fileHandleForReading.readDataToEndOfFile()
@@ -334,6 +340,20 @@ public struct SecurityPosture: Sendable {
     /// The boot security serving depends on: the exact SIP configuration and
     /// the Secure Boot policy, reported to the coordinator.
     public let bootSecurity: BootSecuritySnapshot
+
+    /// Why Darkbloom must not serve with this posture: the boot-security
+    /// refusals, then, in a release build (`enforced`), an app bundle that
+    /// failed its signature verification. Debug builds only log that failure.
+    public func servingRefusals(enforced: Bool = ServiceLaunchCheck.enforcedInThisBuild) -> [BootSecurityIssue] {
+        var refusals = bootSecurity.servingRefusals
+        if enforced, !bundleSignatureValid {
+            refusals.append(BootSecurityIssue(
+                kind: .bundleSignature,
+                detail: "the app bundle does not match its code signature (`codesign --verify`)",
+                fix: BootSecurityIssue.Kind.bundleSignature.fix))
+        }
+        return refusals
+    }
 
     /// This posture with a later Secure Boot reading (`BootSecuritySnapshot.rereadingSecureBoot`).
     public func rereadingSecureBoot(_ reading: SecureBootReading) -> SecurityPosture {

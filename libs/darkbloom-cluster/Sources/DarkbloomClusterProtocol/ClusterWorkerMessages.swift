@@ -182,15 +182,14 @@ public struct ClusterWorkerDataPlaneTrust: Equatable, Sendable {
     public static let argument = "encrypted_v1"
 }
 
-/// The key of one worker's prompt-prefix SSD tier: 32 bytes its owner derived
-/// for this Mac (from the product's Secure Enclave-rooted key, or its owner-only
-/// key file), bound to the worker's epoch and rank. The owner writes it once, as
-/// a line of the worker's control pipe right after the data-plane credential
-/// (first when there is none) and before any other line; the worker announced
-/// by `--prefix-ssd-key` with `argument` reads it there. Like the credential it
-/// never appears on a command line, in the environment or in a log: an
-/// environment is readable by every process of the same user for the
-/// process's whole life. Its descriptions redact the key.
+/// The key of one worker's prompt-prefix SSD tier: 32 bytes its owner process
+/// generated and holds only in memory, bound to the worker's epoch and rank.
+/// The owner writes it once, as a line of the worker's control pipe right
+/// after the data-plane credential (first when there is none) and before any
+/// other line; the worker announced by `--prefix-ssd-key` with `argument`
+/// reads it there. Like the credential it never appears on a command line, in
+/// the environment or in a log: an environment is readable by every process of
+/// the same user for the process's whole life. Its descriptions redact the key.
 public struct ClusterWorkerPrefixSSDKey: Equatable, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
     public let membershipEpoch: UUID
     public let rank: Int

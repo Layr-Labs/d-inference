@@ -9808,10 +9808,15 @@ Each rank of a pair keeps its prompt prefixes on its Mac's encrypted SSD tier
 single-Mac product's checkpoint precision for the pair's public model
 (`engine_v2_kv_checkpoint_quantization`, default `balanced`), through the row
 codec main's complete checkpoints use; live KV stays native. `native` keeps
-records byte-exact. Records are sealed with the owner's key, derived from the
-Mac's Secure Enclave-rooted KEK; without that KEK the owner uses a key of its
-own process that is never written (a key file an earlier build wrote is deleted), so its records last one session
-(`DistributedInstalledPrefixSSD.ownerKey`). The record format is in the
+records byte-exact. Records are sealed with the owner's key: a random key of
+that Mac's `cluster worker-owner` process, held only in memory and never
+written, so its records last one pair session and the pair's caches start cold
+each time it starts (`DistributedInstalledPrefixSSD.ownerKey`). The pair may
+serve other people's prompts, so no owner opens or derives from the persistent
+Secure Enclave-rooted KEK, whose storage and unwrapping depend on system
+services outside the process. Each rank seals only its own Mac's records, so
+the two owners' keys need not agree and no key crosses the link. A key file an
+earlier build wrote is deleted. The record format is in the
 [SSD reference](../reference/ssd-kv-cache.md#cluster-prompt-prefix-records).
 
 ```mermaid

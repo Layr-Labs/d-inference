@@ -1161,6 +1161,12 @@ rank with the resolved name while the prefix cache is on. Older rows of a
 `balanced`, `k8v4` or `k8v8` record restore approximate; `native` restores them
 byte-exact.
 
+No setting selects the records' key: `cluster worker-owner` seals them under a
+random key held only in its own memory for one pair session, never the
+persistent Secure Enclave-rooted key, so the pair's records start cold after
+each pair start
+([SSD reference](ssd-kv-cache.md#cluster-prompt-prefix-records)).
+
 | Setting | Installed behavior | Source |
 |---|---|---|
 | `[backend] engine_v2_kv_checkpoint_quantization`, `engine_v2_kv_checkpoint_quantization_by_model` | Read once by `cluster worker-owner` from the saved provider configuration on each Mac; the same values select the single-Mac checkpoint encoding. Both ranks bind the resolved precision into their load agreement, so Macs that resolved different precisions refuse to load; there is no leader sync | `DistributedInstalledKVQuantization` (`installProduct`, `recordsEnvironment`) in `provider-swift/Sources/ProviderCore/Inference/Distributed/` |

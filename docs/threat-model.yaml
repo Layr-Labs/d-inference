@@ -453,7 +453,11 @@ trust_boundaries:
       same key decrypts the wrapped per-provider KEK that protects on-disk KV
       (PersistentEnclaveKey+ECIES.swift, SecureEnclaveKeyWrappingService.swift). This
       grants entitled same-team binaries a decryption capability on this key, not only
-      signing — the keychain item to audit is the v2 label in the epoch's group. ProviderLoop tries
+      signing — the keychain item to audit is the v2 label in the epoch's group. Two-Mac cluster
+      owner processes never open or derive from that KEK: each owner encrypts its
+      rank's prefix records under a random key held only in its own memory for one
+      pair session (DistributedInstalledPrefixSSD.swift), in every serving mode, so
+      pair records do not survive a pair restart. ProviderLoop tries
       the persistent key first and falls back to an ephemeral CryptoKit key with a
       warning if the persistent path fails (e.g. errSecMissingEntitlement=-34018, which
       fires when a patched or unsigned binary lacks the keychain-access-groups

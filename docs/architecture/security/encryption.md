@@ -434,11 +434,14 @@ across the Thunderbolt cable:
   build's qualification records pin the manifest's aggregate digest, verifies
   every file as it arrives, has its own worker check the staged files before
   the folder is renamed into place, and refuses hard links and unexpected files.
-- **Cluster prompt cache at rest.** AES-GCM under a key derived from the
-  Secure Enclave-rooted KEK (`provider-swift/Sources/ProviderCore/KVCacheSSD/ClusterPrefixSSDKeyMaterial.swift`),
-  passed to ranks on an input pipe (never in an environment), scoped to model,
-  plan, rank and Mac. Without that KEK the owner uses a key of its own process,
-  never written; a key file an earlier build wrote is deleted.
+- **Cluster prompt cache at rest.** AES-GCM under a random key of each Mac's
+  cluster owner process, held only in memory and never written, in every
+  serving mode
+  (`provider-swift/Sources/ProviderCore/Inference/Distributed/Installed/DistributedInstalledPrefixSSD.swift`).
+  It is passed to ranks on an input pipe (never in an environment) and scoped to
+  model, plan, rank and Mac. The persistent Secure Enclave-rooted KEK is never
+  opened for the pair, so records do not outlive the pair session; a key file
+  an earlier build wrote is deleted.
 - **Cluster prompt cache partitions.** Both ranks keep and look up every
   prompt prefix, in memory and in their SSD tiers, only under the request's own
   partition, as one Mac does with the request's cache scope: a coordinator

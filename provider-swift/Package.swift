@@ -340,6 +340,14 @@ let package = Package(
             path: "Tests/ProcessSandboxCheckFixture"
         ),
 
+        // Test-only: decodes images through ImageIO and prints the XPC services launchd
+        // started for its own process (`InProcessImageDecodeTests`). Not a product, so
+        // no release build ships it.
+        .executableTarget(
+            name: "image-decode-service-fixture",
+            path: "Tests/ImageDecodeServiceFixture"
+        ),
+
         // Test-only: runs the serve loop's startup collector with boot-settings command
         // results a scenario names, then the loop's own gate and registration report
         // (`BootSettingsCollectorFixtureTests`). Not a product, so no release build
@@ -375,6 +383,7 @@ let package = Package(
                 "boot-settings-collector-fixture",
                 "cluster-member-fixture-child",
                 "process-sandbox-check-fixture",
+                "image-decode-service-fixture",
                 // Exercise the actual pure capability producer in image-policy tests.
                 // The normal provider target continues to exclude this runtime.
                 .product(name: "DarkbloomClusterRuntime", package: "darkbloom-cluster"),

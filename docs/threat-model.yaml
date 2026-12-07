@@ -2610,6 +2610,94 @@ threats:
       the installed plist holds exactly Label, ProgramArguments, RunAtLoad,
       StandardOutPath and StandardErrorPath.
 
+  - id: T-063
+    trust_boundary: TB-003
+    stride: Information_Disclosure
+    title: System services the provider reaches by name handle request media or GPU code
+    description: >
+      A process reaches a framework's XPC service by name through its bootstrap port,
+      and the program that launched it chose that port. The operator controls what
+      launches the provider, so a service looked up this way may not be the system's.
+      macOS 27 (26A428) was observed with `launchctl print pid/<pid>` on a debug build
+      of a scratch program, and on the `image-decode-service-fixture` test fixture,
+      each reading only its own pid domain; neither the provider nor any other process
+      was inspected. ImageIO decoded JPEG, PNG, GIF, WebP, BMP, TIFF and JPEG 2000 in
+      process, and started no service for them. HEIC and AVIF frames went to
+      VideoToolbox's decoder service (`com.apple.coremedia.videodecoder`,
+      `VTDecoderXPCService`). So did every H.264 and HEVC video decode, through
+      `AVAssetReader` and through `VTDecompressionSession` with software or hardware
+      decoders requested; reading the container stayed in process. Metal builds GPU
+      code in `com.apple.MTLCompilerService`. That covers every library built from
+      source: MLX core operations (indexing, slicing, Hadamard), `compile` fusion and
+      `MLXFast.metalKernel`. It also covers the first pipeline built from a
+      precompiled metallib (`mlx.metallib`) whose GPU binary is not yet in Metal's
+      per-user shader cache, and Core Image rendering on the GPU (`MediaProcessing`).
+    adversaries: [ADV-001]
+    affected_assets: [A-001]
+    affected_files:
+      - libs/darkbloom-cluster/Sources/DarkbloomClusterProtocol/InProcessImageTypes.swift
+      - provider-swift/Sources/ProviderCore/Inference/Vision/MediaIngest.swift
+      - provider-swift/Sources/ProviderCore/Inference/Vision/MiMo/MiMoV26EncodedMediaIngress.swift
+      - provider-swift/Sources/ProviderCore/Inference/Distributed/Requests/DistributedQwenMediaIngress+Preparation.swift
+      - libs/darkbloom-cluster/Sources/DarkbloomClusterRuntime/Models/Qwen/Media/QwenMediaDecoding.swift
+      - libs/darkbloom-cluster/Sources/DarkbloomClusterRuntime/Models/GLM5Next/TensorParallel/GLM5NextTensorParallelMedia.swift
+      - provider-swift/Sources/ProviderCore/Inference/Vision/NemotronSuperVideoDecode.swift
+      - libs/mlx-swift/Source/Cmlx/mlx/mlx/backend/metal/device.cpp
+    mitigations:
+      - description: >
+          JPEG, PNG, WebP, GIF, BMP, TIFF and JPEG 2000 decode in process.
+          `InProcessImageDecodeTests` pins this: a fresh fixture process decodes each
+          type and launchd started no service for it, while HEIC and AVIF start the
+          decoder service. Nemotron Super's decoder accepts only JPEG, PNG, WebP, GIF
+          and BMP, and the GLM pair still-image path only PNG.
+        status: implemented
+      - description: >
+          Accepted residual, a maintainer decision on 2026-12-03, re-confirmed on
+          2026-12-04 knowing it depends on the bootstrap-port residual (T-064), for
+          which no Developer ID control exists today: release builds keep decoding
+          video (H.264, HEVC), HEIC and AVIF in VideoToolbox's decoder service,
+          because refusing them would break common requests. HEIC is the default
+          iPhone photo format. A substituted service could read those frames. A
+          ready refusal path exists for images: every generic decode site asks
+          `InProcessImageTypes.refusal(for:)` first, and setting
+          `refusesOtherTypesInReleaseBuilds` makes release builds refuse other image
+          types. Video would need its own refusal; macOS has no public in-process
+          video decoder.
+        status: accepted
+      - description: >
+          Open: Metal compilation. MLX builds libraries from source at runtime
+          (`Device::build_library_`, `newLibraryWithSource:` in
+          `libs/mlx-swift/Source/Cmlx/mlx/mlx/backend/metal/device.cpp`; core
+          operations, `compile` fusion and roughly a hundred `MLXFast.metalKernel`
+          sources in the SDK). Every pipeline that misses Metal's shader cache needs
+          the compiler service. That cache lives in the operator's per-user cache
+          directory, outside the bundle signature. The evaluated fix: ship every
+          kernel precompiled, with GPU binaries in `MTLBinaryArchive`s in the signed
+          bundle for each supported GPU family and macOS compiler, and build pipelines
+          with `MTLPipelineOptionFailOnBinaryArchiveMiss` in release builds. That
+          requires enumerating `compile`-generated and parameterised kernels
+          (shape- and dtype-specific today) or disabling them in release builds. It
+          also requires rebuilding archives for each macOS update, since Metal treats
+          archives from an older compiler as misses, so serving would stop until a
+          matching release shipped. Neither is done. The compiler service lookup
+          also depends on the bootstrap-port residual (T-064); the shader cache is
+          owner-writable either way.
+        status: open
+      - description: >
+          The in-process image list is an observation of one macOS build. A later
+          macOS could move a decoder into a service; `InProcessImageDecodeTests`
+          would then fail on that macOS, but nothing re-checks it in the release lane
+          or at runtime.
+        status: accepted
+    open_findings: []
+    severity: medium
+    detection_hint: >
+      Any new ImageIO, Core Image or AVFoundation decode of request bytes must ask
+      `InProcessImageTypes.refusal(for:)` first or carry a documented residual.
+      Adding a type to `InProcessImageTypes.identifiers` needs the fixture's
+      observation that it starts no service. New `metalKernel`, `compile` or
+      `newLibraryWithSource:` paths widen the Metal residual.
+
   - id: T-064
     trust_boundary: TB-003
     stride: Spoofing

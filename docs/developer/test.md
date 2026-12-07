@@ -1831,6 +1831,15 @@ the provider's sandbox probe (`provider_sandbox_check_self`, the C target
 runs it plainly and inside a minimal allow-everything sandbox and expects 0 and
 1, each from a normal exit.
 
+The `image-decode-service-fixture` executable target
+(`provider-swift/Tests/ImageDecodeServiceFixture/`) decodes the image files it
+is given through ImageIO, as `MediaIngest.decodeImageData` does. It then
+prints the XPC services launchd started for its own process
+(`launchctl print pid/<own pid>`). `InProcessImageDecodeTests` expects none
+after decoding one image of every `InProcessImageTypes` type, and expects
+`com.apple.coremedia.videodecoder` after HEIC or AVIF where the Mac encodes
+them (`docs/threat-model.yaml`, T-063). It reads only its own pid domain.
+
 The `boot-settings-collector-fixture` executable target
 (`provider-swift/Tests/BootSettingsCollectorFixture/`) runs the serve loop's
 startup collector (`collectSecurityPosture`) with the boot-settings command

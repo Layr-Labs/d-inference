@@ -73,7 +73,7 @@ struct ProviderLogger: Sendable {
         _ message: String, category: String, site: ProviderLogSite, release: Bool
     ) -> (text: String, visibility: ProviderLogVisibility) {
         guard release else { return (message, .private) }
-        return ("\(category): detail withheld (\(site.fileID):\(site.line))", .public)
+        return (ProviderLogRedaction.withheldLine(label: category, fileID: site.fileID, line: site.line), .public)
     }
 
     private func publicLog(_ level: ProviderLogLevel, _ message: ProviderOperationalMessage) {

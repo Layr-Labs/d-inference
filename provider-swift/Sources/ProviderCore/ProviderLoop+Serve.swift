@@ -703,7 +703,7 @@ extension ProviderLoop {
         // textBackendInprocess + textProxyDisabled: always true on the Swift
         //   provider -- inference runs in-process via mlx-swift-lm, no HTTP
         //   proxy is involved.
-        let capabilities = PrivacyCapabilities(
+        var capabilities = PrivacyCapabilities(
             textBackendInprocess: true,
             textProxyDisabled: true,
             sipEnabled: posture?.sipEnabled ?? SecurityChecks.isSIPEnabled(),
@@ -712,6 +712,7 @@ extension ProviderLoop {
             envScrubbed: posture?.envScrubbed ?? false,
             servingVolume: servingVolume.reportedClass
         )
+        capabilities.bundleSignature = posture?.bundleSignatureValid
         guard let bootSecurity = posture?.bootSecurity else { return capabilities }
         return capabilities.reportingBootSecurity(bootSecurity)
     }

@@ -471,7 +471,11 @@ reported value means for routing. Only me is unaffected. The optional
 where the provider runs from: `internal`, `network`, `disk_image`, `removable`,
 `external` or `unknown` (`ServingVolumeCheck`; `unknown` when the volume could not be
 read or described). `internal` grants nothing; another class can only narrow where
-the provider is eligible.
+the provider is eligible. The optional `bundle_signature` (`bool`, Swift only so
+far; an older coordinator ignores it) reports whether the running app bundle
+matched its code signature (`SecurityPosture.bundleSignatureValid`; false when
+`codesign` could not check it). A release build does not serve when it is false,
+so a registering release provider reports `true`; it is omitted when unread.
 
 #### Prefix-cache objects
 

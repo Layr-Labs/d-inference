@@ -2704,6 +2704,72 @@ threats:
       strings, a large field before the exception and other apps' names; run
       doctor after a test executable ends with EXC_GUARD on a test Mac.
 
+  - id: T-067
+    trust_boundary: TB-003
+    stride: Information_Disclosure
+    title: Local logs and state files carry request-derived text, identifiers or counts the Mac's owner can read
+    description: >
+      The provider writes to several local sinks besides its typed unified-log
+      vocabulary: swift-log lines on stderr (~/.darkbloom/provider.log under
+      launchd), MLX's own unified-log lines, direct os.Logger calls, the daemon
+      state file and journals. Free-form text in them can carry request IDs, exact
+      token counts, error descriptions or names a request supplied, which a host
+      owner could join with other records. Another local user could also read a
+      log file left group- or world-readable.
+    adversaries: [ADV-001]
+    affected_assets: [A-001]
+    affected_files:
+      - provider-swift/Sources/ProviderCore/ProviderLogRedaction.swift
+      - provider-swift/Sources/ProviderCore/ProviderLogger.swift
+      - provider-swift/Sources/darkbloom/Darkbloom.swift
+      - provider-swift/Sources/darkbloom/main.swift
+      - provider-swift/Sources/ProviderCore/Service/ProviderLogFile.swift
+      - provider-swift/Sources/ProviderCore/Service/DaemonRunningRequests.swift
+      - provider-swift/Sources/ProviderCore/Service/ProviderUsageHistory.swift
+      - provider-swift/Sources/ProviderCore/Inference/Engine/Bridge/EngineV2Bridge+LoopGuard.swift
+    mitigations:
+      - description: >
+          A release build writes a fixed line (label and call site) in place of
+          free-form text: ProviderLogger's free-form overloads, every swift-log label
+          outside a short list of request-independent loggers (release checks, model
+          discovery, weight hashing, downloads, drafter selection, startup load and
+          warm-up), and every MLXLogger line. Withheld lines carry no metadata or
+          attached error. The loop guard's public line names no request and no token
+          count in a release build. Debug builds keep the text.
+        status: implemented
+      - description: >
+          provider.log is owner-only (0600): the install creates it so, and each
+          start makes the file behind its own stdout and stderr owner-only, which
+          also fixes a file an earlier version left readable. darkbloom doctor reads
+          the mode back (provider log).
+        status: implemented
+      - description: >
+          Request IDs at rest are keyed digests: the usage history under its
+          per-install key, the daemon state's running-request reference under a
+          random in-memory key per process.
+        status: implemented
+      - description: >
+          The Mac's owner can still read what the process holds in memory and any
+          sink outside this policy: linked libraries' own os.Logger lines (shapes,
+          counts and setup facts), cluster-worker logs, pair telemetry (a local
+          generation ID and token counts), the daemon state's per-request token
+          counts and rates that status shows, the usage history's token counts the
+          desktop app reads, and the desktop app's copy of the account's settled
+          records. Owner-only modes keep other users out, not the owner. These fixed
+          lines are defence in depth, not a confidentiality boundary against the
+          host owner.
+        status: accepted
+    open_findings: []
+    severity: medium
+    detection_hint: >
+      In a release build, check that LoggingSystem is bootstrapped with
+      WithheldLogLineHandler before any subcommand logs and that main.swift sets
+      MLXLogger.factory to WithheldMLXLogHandler before any command or early branch
+      runs MLX code, that a new swift-log label is absent from
+      ProviderLogRedaction.freeFormLabels unless it runs apart from requests, and
+      that no os.Logger call marks a request ID, prompt-derived text or a
+      per-request token count .public.
+
   - id: T-071
     trust_boundary: TB-003
     stride: Spoofing

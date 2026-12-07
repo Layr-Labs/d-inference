@@ -9,6 +9,8 @@ import DarkbloomClusterSecurity
 /// observations to compare with the coordinator's approval, never authority to
 /// start on their own. Nothing here publishes model readiness or capacity.
 public struct NativePairMemberInstallation: Sendable {
+    /// The largest installed owner, native executable, metallib or resource library hashed.
+    static let maximumInstalledFileBytes = 256 * 1024 * 1024
     let policy: NativePairMemberPolicy
     let rank: Int
     let clusterID: String
@@ -145,13 +147,26 @@ public struct NativePairMemberInstallation: Sendable {
     /// pin and the digests it took when it built its registration.
     func verifyInstalledFiles(deadline: UInt64) throws -> [DistributedInstalledFiles.Identity] {
         var files = [try DistributedInstalledFiles.verify(localOwner.installedDarkbloom,
-            expectedSHA256: ownerSHA256, maximumBytes: 256 * 1024 * 1024, executable: true, deadline: deadline)]
+            expectedSHA256: ownerSHA256, maximumBytes: Self.maximumInstalledFileBytes, executable: true, deadline: deadline)]
         for (i, digest) in [runtime.nativeRuntime, runtime.metallib, runtime.resourceLibrary].enumerated() {
             files.append(try DistributedInstalledFiles.verify(artifacts[i], expectedSHA256: NativePairMemberPolicy.hex(digest),
-                maximumBytes: 256 * 1024 * 1024, executable: i == 0, deadline: deadline))
+                maximumBytes: Self.maximumInstalledFileBytes, executable: i == 0, deadline: deadline))
         }
         for file in files { try file.requireUnchanged() }
         return files
+    }
+    /// Before launch, the files `verifyInstalledFiles` returned, in its order:
+    /// the owner and native executable by their metadata, as each runs under a
+    /// launch verifier that binds its running image to verified bytes (this
+    /// member's for the owner, the owner's for its native worker); then the
+    /// metallib and resource library, which the native worker maps itself,
+    /// hashed again.
+    func requireUnchanged(_ files: [DistributedInstalledFiles.Identity], deadline: UInt64) throws {
+        let executables = files.prefix(2), mappedInputs = files.dropFirst(2)
+        for file in executables { try file.requireUnchanged() }
+        for file in mappedInputs {
+            try file.requireSameBytes(maximumBytes: Self.maximumInstalledFileBytes, deadline: deadline)
+        }
     }
     /// `owner` is the owner's identity from `prepare`: the endpoint writes
     /// nothing to a started owner whose running image is not those bytes.

@@ -129,7 +129,7 @@ public enum CoordinatorEvent: Sendable {
     )
     /// `reason` is nil from a coordinator that sends none.
     case cancel(requestId: String, reason: CoordinatorCancelReason? = nil)
-    case attestationChallenge(nonce: String, timestamp: String)
+    case attestationChallenge(nonce: String, timestamp: String, signingProtocol: Int?)
     case codeAttestationResumeChallenge(EncryptedPayload)
     case appAttestShadow(AppAttestShadowPayload, reply: AppAttestShadowReply)
     case runtimeOutdated(mismatches: [RuntimeMismatch])

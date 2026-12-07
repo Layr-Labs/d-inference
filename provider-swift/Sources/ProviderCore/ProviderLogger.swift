@@ -171,6 +171,7 @@ enum ProviderOperationalMessage: String, CaseIterable, Sendable {
     case attestationIdentityUnavailable = "Attestation identity unavailable"
     case attestationResponseSent = "Attestation challenge response sent"
     case attestationSigningFailed = "Attestation challenge signing failed"
+    case attestationSigningProtocolRefused = "Attestation challenge asked for an unknown signing protocol; not answered"
     case codeAttestationSignerUnavailable = "Code-attestation signer unavailable"
     case codeAttestationResponseSent = "Code-attestation challenge response sent"
     case codeAttestationSigningFailed = "Code-attestation challenge signing failed"

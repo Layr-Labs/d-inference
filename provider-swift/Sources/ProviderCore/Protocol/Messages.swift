@@ -274,6 +274,9 @@ public enum ProviderMessage: Sendable, Equatable {
         /// The coordinator request-signing keys this build pins; omitted when
         /// it pins none.
         public var requestSigning: ProviderRequestSigning?
+        /// The purpose-labelled attestation signing this provider offers
+        /// (`AttestationSigningProtocol.advertised`); older providers omit it.
+        public var attestationSigningProtocol: Int?
 
         public init(
             hardware: HardwareInfo,
@@ -312,8 +315,10 @@ public enum ProviderMessage: Sendable, Equatable {
             gemmaPromptContract: Int? = nil,
             terminalFieldsSealed: Int? = nil,
             blindProtocol: Int? = nil,
-            requestSigning: ProviderRequestSigning? = nil
+            requestSigning: ProviderRequestSigning? = nil,
+            attestationSigningProtocol: Int? = nil
         ) {
+            self.attestationSigningProtocol = attestationSigningProtocol
             self.gemmaPromptContract = gemmaPromptContract
             self.terminalFieldsSealed = terminalFieldsSealed
             self.blindProtocol = blindProtocol
@@ -1028,6 +1033,7 @@ extension ProviderMessage: Codable {
         case gemmaPromptContract = "gemma_prompt_contract"
         case terminalFieldsSealed = "terminal_fields_sealed"
         case blindProtocol = "blind_protocol"
+        case attestationSigningProtocol = "attestation_signing_protocol"
         case requestSigning = "request_signing"
         case modelAutopilot = "model_autopilot"
         case autopilotInventory = "autopilot_inventory"
@@ -1180,6 +1186,7 @@ extension ProviderMessage: Codable {
             }
             try container.encodeIfPresent(r.terminalFieldsSealed, forKey: .terminalFieldsSealed)
             try container.encodeIfPresent(r.blindProtocol, forKey: .blindProtocol)
+            try container.encodeIfPresent(r.attestationSigningProtocol, forKey: .attestationSigningProtocol)
             try container.encodeIfPresent(r.requestSigning, forKey: .requestSigning)
             try Self.encodeBusy(r.busy, into: &container)
 
@@ -1472,7 +1479,9 @@ extension ProviderMessage: Codable {
                 gemmaPromptContract: try container.decodeIfPresent(Int.self, forKey: .gemmaPromptContract),
                 terminalFieldsSealed: try container.decodeIfPresent(Int.self, forKey: .terminalFieldsSealed),
                 blindProtocol: try container.decodeIfPresent(Int.self, forKey: .blindProtocol),
-                requestSigning: try container.decodeIfPresent(ProviderRequestSigning.self, forKey: .requestSigning)
+                requestSigning: try container.decodeIfPresent(ProviderRequestSigning.self, forKey: .requestSigning),
+                attestationSigningProtocol: try container.decodeIfPresent(
+                    Int.self, forKey: .attestationSigningProtocol)
             ))
 
         case .heartbeat:
@@ -1897,9 +1906,14 @@ public enum CoordinatorMessage: Sendable, Equatable {
     public struct AttestationChallenge: Sendable, Equatable {
         public var nonce: String
         public var timestamp: String
-        public init(nonce: String, timestamp: String) {
+        /// The attestation signing protocol the coordinator verifies for this
+        /// challenge (`AttestationSigningProtocol`); absent from older
+        /// coordinators, which verify unlabelled signatures.
+        public var signingProtocol: Int?
+        public init(nonce: String, timestamp: String, signingProtocol: Int? = nil) {
             self.nonce = nonce
             self.timestamp = timestamp
+            self.signingProtocol = signingProtocol
         }
     }
 
@@ -2043,6 +2057,7 @@ extension CoordinatorMessage: Codable {
         case blind
         case signedRequest = "signed_request"
         case nonce, timestamp
+        case signingProtocol = "signing_protocol"
         case codeChallenge = "code_challenge"
         case payload
         case verified, mismatches
@@ -2120,6 +2135,7 @@ extension CoordinatorMessage: Codable {
             try container.encode(TypeValue.attestationChallenge, forKey: .type)
             try container.encode(a.nonce, forKey: .nonce)
             try container.encode(a.timestamp, forKey: .timestamp)
+            try container.encodeIfPresent(a.signingProtocol, forKey: .signingProtocol)
 
         case .appAttestShadow(let p):
             try container.encode(TypeValue.appAttestShadow, forKey: .type)
@@ -2280,7 +2296,8 @@ extension CoordinatorMessage: Codable {
         case .attestationChallenge:
             self = .attestationChallenge(AttestationChallenge(
                 nonce: try container.decode(String.self, forKey: .nonce),
-                timestamp: try container.decode(String.self, forKey: .timestamp)
+                timestamp: try container.decode(String.self, forKey: .timestamp),
+                signingProtocol: try container.decodeIfPresent(Int.self, forKey: .signingProtocol)
             ))
 
         case .appAttestShadow:

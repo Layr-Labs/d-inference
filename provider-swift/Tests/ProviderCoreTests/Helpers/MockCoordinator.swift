@@ -392,9 +392,11 @@ public final class MockCoordinator: @unchecked Sendable {
 
     public func pushAttestationChallenge(
         nonce: String,
-        timestamp: String
+        timestamp: String,
+        signingProtocol: Int? = nil
     ) async throws {
-        let msg = CoordinatorMessage.attestationChallenge(.init(nonce: nonce, timestamp: timestamp))
+        let msg = CoordinatorMessage.attestationChallenge(
+            .init(nonce: nonce, timestamp: timestamp, signingProtocol: signingProtocol))
         try await sendCoordinatorMessage(msg)
     }
 

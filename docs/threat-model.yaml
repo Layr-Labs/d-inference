@@ -638,7 +638,14 @@ trust_boundaries:
       Challenge-response: every 5 minutes the coordinator generates a 32-byte random
       nonce (base64), stores it in a one-time-use map keyed by nonce string, and sends
       it with a UTC RFC3339 timestamp. The provider signs (nonce + timestamp) with the
-      SE key — raw string concatenation with no delimiter. The coordinator verifies the
+      SE key — raw string concatenation with no delimiter — and only for a challenge
+      of the coordinator's shape with a current timestamp (SealedChallengeShape).
+      When the challenge carries signing_protocol 1, which a coordinator sends to a
+      provider that registered attestation_signing_protocol 1, the provider signs the
+      challenge and the canonical status each behind its own purpose label
+      (darkbloom-attestation-challenge-v1 / darkbloom-attestation-status-v1, then
+      NUL; AttestationSigningProtocol), so the one SE key's challenge, status and
+      registration signatures cannot stand for one another. The coordinator verifies the
       ECDSA signature, checks nonce matches, and checks that SIPEnabled is not nil and
       not false. SIP=false (and other security failures: bad signature, hash mismatch,
       impersonation) trigger immediate, non-recoverable MarkUntrusted(). 3 consecutive
@@ -671,6 +678,13 @@ trust_boundaries:
         string could theoretically produce the same signed bytes as a different
         (nonce, timestamp) pair, though in practice base64 nonces (44 chars) and RFC3339
         timestamps are statistically non-overlapping."
+      - "Purpose labels are negotiated, not yet required: a challenge without
+        signing_protocol (an older coordinator) still gets unlabelled challenge
+        and status signatures, and a coordinator accepts unlabelled signatures
+        from a provider that did not offer labels. Full separation needs the
+        coordinator's code default to require labels and a provider version floor
+        that drops the unlabelled form. The APNs code-identity reply signs the
+        bare nonce, distinct in shape from every labelled form."
       - "A self_signed label is not public authorization; a current App Attest
         lease must qualify. Earlier analysis is in the history linked at the top."
       - "ARV (Authenticated Root Volume) status is parsed from the SE attestation but

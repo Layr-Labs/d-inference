@@ -23,9 +23,13 @@ private final class RecordingSigner: AttestationSigner, @unchecked Sendable {
     }
 
     func verifies(_ signatureBase64: String, over text: String) -> Bool {
+        verifies(signatureBase64, over: Data(text.utf8))
+    }
+
+    func verifies(_ signatureBase64: String, over bytes: Data) -> Bool {
         guard let der = Data(base64Encoded: signatureBase64),
               let signature = try? P256.Signing.ECDSASignature(derRepresentation: der) else { return false }
-        return key.publicKey.isValidSignature(signature, for: Data(text.utf8))
+        return key.publicKey.isValidSignature(signature, for: bytes)
     }
 }
 
@@ -96,7 +100,8 @@ struct AttestationChallengeShapeTests {
         let signer = RecordingSigner()
         let builder = AttestationBuilder(identity: signer)
         let nonce = coordinatorNonce(), timestamp = coordinatorTimestamp(-10)
-        let signature = try builder.signChallenge(nonce: nonce, timestamp: timestamp, now: now)
+        let signature = try builder.signChallenge(
+            nonce: nonce, timestamp: timestamp, signingProtocol: .unlabelled, now: now)
         #expect(signer.verifies(signature, over: nonce + timestamp))
         #expect(signer.signed == [Data((nonce + timestamp).utf8)])
 
@@ -106,15 +111,65 @@ struct AttestationChallengeShapeTests {
             (coordinatorNonce(), coordinatorTimestamp(SealedChallengeShape.attestationChallengeWindow + 1)),
         ]
         for (nonce, timestamp) in refused {
-            #expect(throws: AttestationChallengeRefused()) {
-                _ = try builder.signChallenge(nonce: nonce, timestamp: timestamp, now: now)
-            }
-            // The full response signs nothing either, its status included.
-            #expect(throws: AttestationChallengeRefused()) {
-                _ = try builder.buildChallengeResponse(
-                    nonce: nonce, timestamp: timestamp, providerPublicKey: signer.publicKeyBase64, now: now)
+            for signingProtocol in [AttestationSigningProtocol.unlabelled, .purposeLabelled] {
+                #expect(throws: AttestationChallengeRefused()) {
+                    _ = try builder.signChallenge(
+                        nonce: nonce, timestamp: timestamp, signingProtocol: signingProtocol, now: now)
+                }
+                // The full response signs nothing either, its status included.
+                #expect(throws: AttestationChallengeRefused()) {
+                    _ = try builder.buildChallengeResponse(
+                        nonce: nonce, timestamp: timestamp, signingProtocol: signingProtocol,
+                        providerPublicKey: signer.publicKeyBase64, now: now)
+                }
             }
         }
         #expect(signer.signed.count == 1)
+    }
+}
+
+@Suite("Attestation signing protocol")
+struct AttestationSigningProtocolTests {
+    @Test func challengeRequestsMapToKnownProtocolsOnly() {
+        #expect(AttestationSigningProtocol(requested: nil) == .unlabelled)
+        #expect(AttestationSigningProtocol(requested: 0) == .unlabelled)
+        #expect(AttestationSigningProtocol(requested: 1) == .purposeLabelled)
+        for unknown in [-1, 2, 3, Int.max] {
+            #expect(AttestationSigningProtocol(requested: unknown) == nil, "\(unknown)")
+        }
+        #expect(AttestationSigningProtocol.advertised == .purposeLabelled)
+    }
+
+    // The coordinator verifies these exact bytes (attestation.SigningProtocol in
+    // darkbloom-platform); keep both sides on the same fixed vectors.
+    @Test func labelledBytesAreTheFixedVectors() {
+        let labelled = AttestationSigningProtocol.purposeLabelled
+        #expect(labelled.challengeBytes(nonce: "n", timestamp: "t")
+            == Data("darkbloom-attestation-challenge-v1\u{0}nt".utf8))
+        #expect(labelled.statusBytes(Data(#"{"nonce":"n","timestamp":"t"}"#.utf8))
+            == Data("darkbloom-attestation-status-v1\u{0}{\"nonce\":\"n\",\"timestamp\":\"t\"}".utf8))
+        #expect(AttestationSigningProtocol.unlabelled.challengeBytes(nonce: "n", timestamp: "t") == Data("nt".utf8))
+        #expect(AttestationSigningProtocol.unlabelled.statusBytes(Data("{}".utf8)) == Data("{}".utf8))
+    }
+
+    @Test func labelledChallengeAndStatusSignaturesStayInTheirDomain() throws {
+        let signer = RecordingSigner()
+        let builder = AttestationBuilder(identity: signer)
+        let nonce = coordinatorNonce(), timestamp = coordinatorTimestamp()
+        let response = try builder.buildChallengeResponse(
+            nonce: nonce, timestamp: timestamp, signingProtocol: .purposeLabelled,
+            providerPublicKey: signer.publicKeyBase64, now: now)
+
+        let challenge = Data((nonce + timestamp).utf8)
+        #expect(signer.verifies(response.signature, over: Data(AttestationSigningProtocol.challengeLabel.utf8) + challenge))
+        #expect(!signer.verifies(response.signature, over: challenge))
+
+        let status = try #require(signer.signed.last)
+        #expect(status.starts(with: Data(AttestationSigningProtocol.statusLabel.utf8)))
+        let statusSignature = try #require(response.statusSignature)
+        #expect(signer.verifies(statusSignature, over: status))
+        #expect(!signer.verifies(statusSignature, over: Data(status.dropFirst(AttestationSigningProtocol.statusLabel.utf8.count))))
+        #expect(!signer.verifies(response.signature, over: status))
+        #expect(signer.signed.count == 2)
     }
 }

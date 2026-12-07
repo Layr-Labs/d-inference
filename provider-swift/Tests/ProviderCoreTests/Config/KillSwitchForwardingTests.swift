@@ -64,6 +64,8 @@ struct KillSwitchForwardingTests {
         "DARKBLOOM_QWEN4_WIRED_RESIDENCY",
         // The local API's TTFT trace (diagnostic) and its held head's first-token wake.
         "DARKBLOOM_TTFT_TRACE", "DARKBLOOM_LOCAL_HEAD_HOLD_WAKE",
+        // Only me's lifecycle loop writes its state files on change.
+        "DARKBLOOM_LIFECYCLE_WRITE_ON_CHANGE",
     ]
 
     @Test func eachOptInIsForwardedOn() {

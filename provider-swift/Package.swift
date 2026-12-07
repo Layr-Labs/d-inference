@@ -208,6 +208,7 @@ let package = Package(
                 "ProviderCoreFoundation",
                 "ProviderMetallibControl",
                 "ProviderSandboxCheck",
+                .product(name: "DarkbloomProcessHardening", package: "darkbloom-process-hardening"),
                 .product(name: "DarkbloomClusterProtocol", package: "darkbloom-cluster"),
                 .product(name: "DarkbloomClusterProcess", package: "darkbloom-cluster"),
                 .product(name: "DarkbloomClusterSecurity", package: "darkbloom-cluster"),

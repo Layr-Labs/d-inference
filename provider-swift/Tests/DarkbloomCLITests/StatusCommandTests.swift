@@ -1,4 +1,5 @@
 import ArgumentParser
+import DarkbloomProcessHardening
 import ProviderCore
 import Testing
 @testable import darkbloom
@@ -82,6 +83,28 @@ func bootSecurityStatusLineUnread() throws {
     #expect(status.bootSecurityStatusLine(posture(.full, nil, refusesUnread: false)).contains("[WARN]"))
     #expect(Status.bootSecurityHoldLine(["secure_boot_unread", "authenticated_root_unread"])?
         .contains("(Secure Boot (unread), Authenticated root (unread))") == true)
+}
+
+@Test("status names what the serving-hardening check found: advisory in a local build, a refusal in a release build")
+func bootSecurityStatusLineHardening() throws {
+    let status = try Status.parse([])
+    let integrity = ProcessIntegrity.Reading(developerMode: true, traced: false, translated: false,
+                                             codeSigningStatus: 0x2201_1311, slide: 0x40_0000, externalModifications: 0)
+    func posture(_ policy: UInt32?, enforced: Bool) -> BootSecuritySnapshot {
+        BootSecuritySnapshot(macOSMajorVersion: 27, sip: .enabled, sipConfiguration: SIPConfiguration(rawValue: 0),
+                             secureBoot: .full, authenticatedRoot: true,
+                             hardening: ServingHardening(ipcPolicy: policy, inheritedExposingHandler: false,
+                                                         integrity: integrity),
+                             hardeningEnforced: enforced)
+    }
+    let local = status.bootSecurityStatusLine(posture(0x103, enforced: false))
+    #expect(local.contains("[WARN]"))
+    #expect(local.contains("; Apple platform restrictions: off (policy 0x103)"))
+    let release = status.bootSecurityStatusLine(posture(0x103, enforced: true))
+    #expect(release.contains("[FAIL]"))
+    let hardened = status.bootSecurityStatusLine(posture(0x303, enforced: true))
+    #expect(hardened.contains("[PASS]"))
+    #expect(!hardened.contains("platform restrictions"))
 }
 
 @Test("status names the boot-security refusals a running service holds for, as its own checks found them")

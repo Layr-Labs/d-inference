@@ -1229,6 +1229,45 @@ threats:
           provider's provisioning profile. Previews are never released. The provider
           markers recognise builds from this repository, not code built to evade them.
         status: accepted
+      - description: >
+          Every shipped executable opts in to Apple's platform restrictions
+          (com.apple.security.hardened-process, enhanced-security-version-string
+          and platform-restrictions-string "2", guard objects off). On macOS
+          26.4 and later the kernel runs them under its enhanced Mach IPC policy
+          at level V2 (ipc_policy 0x303; observed on macOS 27 for ad hoc copies).
+          From level V1, while SIP is enabled, the kernel refuses any exception
+          handler for the process that would be sent its task port, including
+          one set at spawn, and makes misuse of Mach messages fatal. The release
+          checks that the kernel applied them to the final bytes on its runner
+          (scripts/check-platform-restrictions.sh). A handler the launcher holds
+          on itself is still inherited at exec; start-up hardening removes it
+          first in main.
+        status: implemented
+      - description: >
+          Release builds serve the network only from a process the kernel
+          reports as hardened (ServingHardening): platform restrictions apply
+          (macOS 26.4 or later, not relaxed; SIP is required separately), no
+          exception handler it was started with is other than identity-protected,
+          it is not traced or translated, its signature is valid hardened runtime
+          without get-task-allow and never debugged, it is slid, and no other
+          process has taken its task port, created a thread in it or set a
+          thread's state (TASK_EXTMOD_INFO). Unread facts refuse. While serving,
+          a request is opened only while that count stays zero and no debugger
+          traces it; otherwise the process stops. The registration reports
+          ipc_policy, platform_restrictions, process_integrity and
+          developer_mode; local and test builds report the same facts as advisory
+          and claim no equal protection.
+        status: implemented
+      - description: >
+          Coordinator admission on process_integrity is not yet on; a provider
+          older than the release that reports it still registers.
+        status: open
+      - description: >
+          Outside what the provider can enforce: task rights granted under
+          Apple's own platform policy, and Apple-entitled tooling. The
+          external-modification count is a tripwire, not proof that no other
+          process has read the provider's memory.
+        status: open
       - description: SE P-256 key is non-exportable and never present in regular process memory.
         status: implemented
       - description: Memory wiping applied to inference buffers after each request.

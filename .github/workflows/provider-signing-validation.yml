@@ -203,6 +203,7 @@ jobs:
           app="$RUNNER_TEMP/signing-stage/$APP_NAME"
           keychain="$RUNNER_TEMP/signing-validation.keychain-db"
           codesign --force --options runtime --timestamp --identifier io.darkbloom.fan-helper \
+            --entitlements tooling/provider-swift/entitlements-fan-helper.plist \
             --keychain "$keychain" --sign "$DEVELOPER_ID" "$app/Contents/Helpers/darkbloom-fan-helper"
           codesign --verify --strict -R="anchor apple generic and identifier \"io.darkbloom.fan-helper\" and certificate leaf[subject.OU] = \"$APPLE_TEAM_ID\" and $SIGNING_CERTIFICATE_REQUIREMENT" \
             "$app/Contents/Helpers/darkbloom-fan-helper"
@@ -255,6 +256,8 @@ jobs:
           codesign --verify --deep --strict --verbose=2 "$app"
           python3 tooling/scripts/provider-signing-validation.py cluster-helpers --app "$app"
           bash tooling/scripts/sign-cluster-helpers.sh --verify "$app" "$APPLE_TEAM_ID"
+          # The kernel runs every executable under Apple's platform restrictions.
+          bash tooling/scripts/check-platform-restrictions.sh "$app" "$CLI_NAME" "$ENCLAVE_NAME" darkbloom-fan-helper
           python3 tooling/scripts/provider-signing-validation.py receipt \
             --output "$RUNNER_TEMP/signing-stage" --notary "$RUNNER_TEMP/notary-result.json"
           tar czf "$RUNNER_TEMP/signed-validation.tar.gz" -C "$RUNNER_TEMP/signing-stage" .

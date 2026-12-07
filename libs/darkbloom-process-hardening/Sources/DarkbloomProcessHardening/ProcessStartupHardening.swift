@@ -14,12 +14,16 @@ public enum ProcessStartupHardening {
         /// The handlers present after the removal; nil when they could not be read.
         public let remaining: InheritedExceptionPorts.Handlers?
         public let removalAccepted: Bool
+        /// The Mach IPC policy the kernel started this process under
+        /// (`MachIPCPolicy`); nil when the kernel does not report it.
+        public let ipcPolicy: UInt32?
 
         public init(inherited: InheritedExceptionPorts.Handlers?, remaining: InheritedExceptionPorts.Handlers?,
-                    removalAccepted: Bool) {
+                    removalAccepted: Bool, ipcPolicy: UInt32? = nil) {
             self.inherited = inherited
             self.remaining = remaining
             self.removalAccepted = removalAccepted
+            self.ipcPolicy = ipcPolicy
         }
 
         /// Removed and confirmed: no handler this process did not choose is left.
@@ -52,7 +56,7 @@ public enum ProcessStartupHardening {
         let inherited = InheritedExceptionPorts.current()
         let accepted = InheritedExceptionPorts.removeAll()
         let outcome = Outcome(inherited: inherited, remaining: InheritedExceptionPorts.current(),
-                              removalAccepted: accepted)
+                              removalAccepted: accepted, ipcPolicy: MachIPCPolicy.current())
         recorded = outcome
         return outcome
     }
@@ -108,20 +112,34 @@ public enum ProcessStartupHardening {
     }
 
     /// One JSON line: whether the removal ran, whether it left the process
-    /// clean, the masks found at launch and now, and the launch constraints of
-    /// the image the kernel validated for this process (`LaunchConstraints`,
-    /// omitted when unreadable). Keys are sorted; `abort-after-startup.c` and
-    /// the worker's `run.sh` match on that order.
+    /// clean, the masks found at launch and now, the kernel's Mach IPC
+    /// policy: `ipc_policy` (the raw bits), `ipc_policy_relaxed`,
+    /// `ipc_policy_version` (the enhanced level, 0 to 3, absent when the
+    /// policy is not enhanced) and `platform_restrictions` (level 1 or later,
+    /// not relaxed), and the launch constraints of the image the kernel
+    /// validated for this process (`LaunchConstraints`, omitted when
+    /// unreadable). No `ipc_policy` key: this macOS does not report it.
+    /// Keys are sorted; `abort-after-startup.c`, the worker's `run.sh` and
+    /// `scripts/check-platform-restrictions.sh` match on that order.
     public static func report() -> String {
         let recorded = outcome
         let now = recorded?.remaining ?? InheritedExceptionPorts.current()
+        let policy = recorded?.ipcPolicy ?? MachIPCPolicy.current()
         var fields: [String: Any] = [
             "applied": recorded != nil,
             "clean": recorded?.isClean ?? false,
+            "platform_restrictions": MachIPCPolicy.isPlatformRestricted(policy),
         ]
+        if let policy {
+            fields["ipc_policy"] = Int(policy)
+            fields["ipc_policy_relaxed"] = MachIPCPolicy.isRelaxed(policy)
+            if let version = MachIPCPolicy.enhancedVersion(policy) { fields["ipc_policy_version"] = version }
+        }
         if let inherited = recorded?.inherited {
             fields["inherited_task"] = Int(inherited.task)
             fields["inherited_thread"] = Int(inherited.thread)
+            fields["inherited_exposing_task"] = Int(inherited.exposingTask)
+            fields["inherited_exposing_thread"] = Int(inherited.exposingThread)
         }
         if let now {
             fields["remaining_task"] = Int(now.task)

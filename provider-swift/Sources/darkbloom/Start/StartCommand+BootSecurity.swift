@@ -4,13 +4,15 @@ import ProviderCore
 extension Start {
     /// In the Darkbloom serving modes (`coordinatorEnforced`) a boot security
     /// refusal is printed as one; every other issue, and every issue of Only
-    /// me, is a warning the start continues past.
+    /// me, is a warning the start continues past. `refusals` narrows what
+    /// counts as one (a service install: `serviceInstallRefusals`).
     func warnBootSecurity(
         snapshot: BootSecuritySnapshot = .live(),
         coordinatorEnforced: Bool,
+        refusals narrowed: [BootSecurityIssue]? = nil,
         emit: (String) -> Void = { printError($0) }
     ) {
-        let refusals = coordinatorEnforced ? snapshot.servingRefusals : []
+        let refusals = coordinatorEnforced ? (narrowed ?? snapshot.servingRefusals) : []
         if !refusals.isEmpty {
             emit(Self.servingOffBanner(refusals))
             emitBootSecurityIssues(refusals, emit: emit)
@@ -29,14 +31,17 @@ extension Start {
         emitBootSecurityIssues(warnings, emit: emit)
     }
 
-    /// `start`'s preflight for the Darkbloom serving modes: refuse before any
-    /// prompt or download when this Mac could not serve.
+    /// `start`'s preflight before it installs the Darkbloom service: refuse
+    /// before any prompt or download when the service could not serve. This
+    /// command's own process integrity only warns: the service is a different
+    /// process and checks its own before it serves.
     func refuseUnservableBootSecurity(
         snapshot: BootSecuritySnapshot = .live(),
         emit: (String) -> Void = { printError($0) }
     ) throws {
-        warnBootSecurity(snapshot: snapshot, coordinatorEnforced: true, emit: emit)
-        guard snapshot.servingRefusals.isEmpty else { throw ExitCode.failure }
+        let refusals = snapshot.serviceInstallRefusals
+        warnBootSecurity(snapshot: snapshot, coordinatorEnforced: true, refusals: refusals, emit: emit)
+        guard refusals.isEmpty else { throw ExitCode.failure }
     }
 
     private func emitBootSecurityIssues(_ issues: [BootSecurityIssue], emit: (String) -> Void) {
@@ -51,7 +56,7 @@ extension Start {
     /// a Mac that can't serve. A service's child holds instead (the serve
     /// loop), and Only me only warns.
     static func refusesBeforeSetup(_ path: SingleMacServing, bootSecurity: BootSecuritySnapshot) -> Bool {
-        path == .service && !bootSecurity.servingRefusals.isEmpty
+        path == .service && !bootSecurity.serviceInstallRefusals.isEmpty
     }
 
     /// A sandbox Darkbloom didn't set up, or a setting that couldn't be read,

@@ -476,6 +476,15 @@ far; an older coordinator ignores it) reports whether the running app bundle
 matched its code signature (`SecurityPosture.bundleSignatureValid`; false when
 `codesign` could not check it). A release build does not serve when it is false,
 so a registering release provider reports `true`; it is omitted when unread.
+Four more optional fields report the serving process's own hardening
+(`ServingHardening`; an older coordinator ignores them, and they are absent when
+unread): `ipc_policy` (`uint32`, the Mach IPC policy the kernel reports for the
+process, e.g. 771 = 0x303, enhanced level V2; absent before macOS 26.4),
+`platform_restrictions` (`bool`, Apple's platform restrictions apply: enhanced
+level V1 or later and not relaxed), `process_integrity` (`bool`, every
+`ServingHardening` condition holds; a release build does not serve when it is
+false) and `developer_mode` (`bool`, AMFI Developer Mode; reported only). Like
+`serving_volume`, they are self-reports.
 
 #### Prefix-cache objects
 

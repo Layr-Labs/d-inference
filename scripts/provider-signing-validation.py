@@ -31,7 +31,8 @@ FAN_HELPER = "darkbloom-fan-helper"
 # The mode of every executable the app ships. The final release check and the
 # installer refuse a fan helper with any other mode.
 EXECUTABLE_MODE = 0o755
-SIGNING_ENTITLEMENTS = ("entitlements.plist", "entitlements-enclave.plist", "entitlements-cluster-worker.plist")
+SIGNING_ENTITLEMENTS = ("entitlements.plist", "entitlements-enclave.plist", "entitlements-cluster-worker.plist",
+                        "entitlements-fan-helper.plist")
 # The first four bytes of a thin (either byte order) or universal (32- or
 # 64-bit, either byte order) Mach-O file.
 MACHO_MAGICS = {bytes.fromhex(magic) for magic in ("cffaedfe", "cefaedfe", "feedfacf", "feedface",
@@ -50,6 +51,20 @@ DEBUG_TASK_ENTITLEMENTS = ("get-task-allow", "com.apple.security.get-task-allow"
 # disable-library-validation, disable-executable-page-protection, debugger and
 # any later one) all share this prefix. No shipped executable may carry one.
 RUNTIME_EXCEPTION_PREFIX = "com.apple.security.cs."
+# Apple's platform restrictions (Enhanced Security), in the form Xcode writes
+# for macOS 26.4 and later, at Apple's only documented level "2": with these keys
+# the kernel sets the executable's platform-restrictions version to 2 and reports
+# its Mach IPC policy at level V2 (0x303 on macOS 27 for an ad hoc test copy).
+# From V1, while SIP is on, no one may give it an exception handler that is sent
+# its task port. Kernels before macOS 26.4 do not read these keys. Every shipped
+# executable must carry exactly this configuration, guard objects off
+# (scripts/check-platform-restrictions.sh checks the running result).
+HARDENED_PROCESS_ENTITLEMENT = "com.apple.security.hardened-process"
+ENHANCED_SECURITY_VERSION_ENTITLEMENT = "com.apple.security.hardened-process.enhanced-security-version-string"
+PLATFORM_RESTRICTIONS_ENTITLEMENT = "com.apple.security.hardened-process.platform-restrictions-string"
+NO_GUARD_OBJECTS_ENTITLEMENT = "com.apple.security.hardened-process.no-guard-objects"
+ENHANCED_SECURITY_VERSION = "2"
+PLATFORM_RESTRICTIONS_LEVEL = "2"
 # The hardened runtime's CodeDirectory flag (CS_RUNTIME).
 HARDENED_RUNTIME_FLAG = 0x10000
 # The Developer ID team every shipped executable is signed by (dev, staging and production).
@@ -328,6 +343,8 @@ def cli_entitlements(arguments):
         raise ValueError("Signed CLI enables or malforms get-task-allow")
     if runtime_exceptions(value):
         raise ValueError("Signed CLI carries a hardened-runtime exception: " + ", ".join(runtime_exceptions(value)))
+    if not platform_restricted(value):
+        raise ValueError("Signed CLI does not opt in to platform restrictions")
 
 
 def keychain_groups_problem(groups):
@@ -354,6 +371,20 @@ def keychain_groups_problem(groups):
 def debug_task_allowed(entitlements):
     """True unless every get-task-allow spelling is absent or false."""
     return any(entitlements.get(key, False) is not False for key in DEBUG_TASK_ENTITLEMENTS)
+
+
+def platform_restricted(entitlements):
+    """True when the entitlements are exactly the qualified opt-in to Apple's
+    platform restrictions: the hardened-process key true, the Enhanced Security
+    version string "2", the restrictions level string "2", and guard objects
+    off. The kernel refuses to launch an executable whose version or level is
+    not a base-10 number (or whose level is outside 2 to 7), and level "3" or
+    later is a different kernel level (V3) that was never qualified; any other
+    value needs its own qualification first."""
+    return (entitlements.get(HARDENED_PROCESS_ENTITLEMENT) is True
+            and entitlements.get(ENHANCED_SECURITY_VERSION_ENTITLEMENT) == ENHANCED_SECURITY_VERSION
+            and entitlements.get(PLATFORM_RESTRICTIONS_ENTITLEMENT) == PLATFORM_RESTRICTIONS_LEVEL
+            and entitlements.get(NO_GUARD_OBJECTS_ENTITLEMENT) is True)
 
 
 def runtime_exceptions(entitlements):
@@ -464,8 +495,8 @@ def developer_id_problem(path, team=RELEASE_TEAM_IDENTIFIER):
 
 
 def entitlement_problem(path):
-    """None when `path`'s signature leaves get-task-allow absent or false and
-    carries no hardened-runtime exception."""
+    """None when `path`'s signature leaves get-task-allow absent or false,
+    carries no hardened-runtime exception and opts in to platform restrictions."""
     result = subprocess.run(["codesign", "-d", "--entitlements", "-", "--xml", str(path)], capture_output=True)
     if result.returncode != 0:
         return "is not signed"
@@ -475,6 +506,8 @@ def entitlement_problem(path):
     exceptions = runtime_exceptions(value)
     if exceptions:
         return "carries a hardened-runtime exception: " + ", ".join(exceptions)
+    if not platform_restricted(value):
+        return "does not opt in to platform restrictions"
     return None
 
 
@@ -613,9 +646,9 @@ def bundle_entitlements(arguments):
     fan helpers, the cluster worker and plan, and any other Mach-O file, file
     with an execute bit or file in Contents/MacOS or Contents/Helpers) is a thin
     arm64 Mach-O file signed by the Developer ID with the hardened runtime,
-    leaves get-task-allow absent or false, and carries no hardened-runtime
-    exception entitlement. The reviewed data files are the only exception, and
-    they must not be executable."""
+    leaves get-task-allow absent or false, carries no hardened-runtime
+    exception entitlement, and opts in to platform restrictions. The reviewed
+    data files are the only exception, and they must not be executable."""
     app = arguments.app
     with (app / "Contents/Info.plist").open("rb") as source:
         main = app / "Contents/MacOS" / plistlib.load(source)["CFBundleExecutable"]
@@ -638,7 +671,7 @@ def bundle_entitlements(arguments):
             refused.append(f"{name} {problem}")
             continue
         print(f"{name}: signed by the Developer ID with the hardened runtime, get-task-allow absent, "
-              "no runtime exception")
+              "no runtime exception, platform restrictions")
     if refused:
         raise ValueError("; ".join(refused))
 

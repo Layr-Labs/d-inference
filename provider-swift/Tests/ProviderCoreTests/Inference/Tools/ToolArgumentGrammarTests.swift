@@ -231,13 +231,19 @@ struct ToolArgumentGrammarTests {
 
     // MARK: - MTP
 
-    /// A held tool request's reasoning and text draft (constraint spans); its
-    /// frames decode target-only (no grammar MTP).
+    /// A held tool request's reasoning and text draft (constraint spans), and
+    /// on Qwen4-35B-A3B its frames draft too under grammar-aware MTP by default
+    /// (`DARKBLOOM_QWEN4_MTP_GRAMMAR`); `0` keeps the frames target-only.
     @Test func heldQwen4BuildsDraftThroughTheirSpans() {
         var config = CBv2MTPConfig(enabled: true)
         SDKFeatureDefaults.applyMTPDefaults(to: &config, modelId: "eigenlabs/qwen4-35b-a3b-mlx-4bit-mtp",
             environment: [:], processEnvironment: [:], modelType: "qwen4_moe", argumentGrammar: Self.on)
-        #expect(config.freeSpanSpeculation && !config.constrainedSpeculation)
+        #expect(config.freeSpanSpeculation && config.constrainedSpeculation)
+        var targetOnly = CBv2MTPConfig(enabled: true)
+        SDKFeatureDefaults.applyMTPDefaults(to: &targetOnly, modelId: "eigenlabs/qwen4-35b-a3b-mlx-4bit-mtp",
+            environment: [SDKFeatureDefaults.qwen4GrammarMTPKey: "0"], processEnvironment: [:],
+            modelType: "qwen4_moe", argumentGrammar: Self.on)
+        #expect(targetOnly.freeSpanSpeculation && !targetOnly.constrainedSpeculation)
         var off = CBv2MTPConfig(enabled: true)
         SDKFeatureDefaults.applyMTPDefaults(to: &off, modelId: "eigenlabs/qwen4-35b-a3b-mlx-4bit-mtp",
             environment: [:], processEnvironment: [:], modelType: "qwen4_moe", argumentGrammar: .off)

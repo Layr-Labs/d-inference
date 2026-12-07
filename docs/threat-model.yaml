@@ -2582,6 +2582,55 @@ threats:
       the installed plist holds exactly Label, ProgramArguments, RunAtLoad,
       StandardOutPath and StandardErrorPath.
 
+  - id: T-065
+    trust_boundary: TB-002
+    stride: Spoofing
+    title: A substituted coordinator certificate puts a relay between the provider and its coordinator
+    description: >
+      The Mac's owner, or software they run, could add a root certificate to the
+      system's trust settings, run a TLS-inspecting proxy, substitute the system's
+      trust service, or point the provider at another host, so that the provider's
+      WebSocket and HTTP API traffic (device login, model catalog and manifests,
+      release check) terminates somewhere other than the build's coordinator.
+    adversaries: [ADV-001, ADV-003]
+    affected_assets: [A-001, A-008]
+    affected_files:
+      - provider-swift/Sources/ProviderCore/Coordinator/CoordinatorServerPin.swift
+      - provider-swift/Sources/ProviderCore/Coordinator/CoordinatorCertificatePath.swift
+      - provider-swift/Sources/ProviderCore/Coordinator/CoordinatorPinnedAuthorities.swift
+      - provider-swift/Sources/ProviderCore/Coordinator/CoordinatorURLSession.swift
+      - provider-swift/Sources/ProviderCore/Coordinator/CoordinatorClient+Connection.swift
+    mitigations:
+      - description: >
+          Every coordinator TLS handshake (the WebSocket's verify block and the HTTP
+          sessions' server-trust challenge) requires the system's evaluation, the
+          build's coordinator host, and a path from the leaf carrying the handshake's
+          key, through certificate-authority issuers within their validity, to one of
+          eight pinned root keys (four ISRG, current; four Sectigo/USERTrust, backup).
+          Signatures, names, validity and basicConstraints are read in the provider's
+          own process, and a critical extension it does not read stops the path, so
+          neither an added root nor another answer from trustd (which performs every
+          SecTrust evaluation, anchors-only included) satisfies it. Release builds
+          refuse a difference; debug builds log it. The refusal reason is kept in the
+          daemon state and shown by status and doctor.
+        status: implemented
+      - description: >
+          The check covers only the coordinator host: the release archive and model
+          weights come from other hosts and are checked against hashes the pinned
+          release check and catalog return. An HTTP call to an overridden coordinator
+          host keeps the system's evaluation; the WebSocket refuses such a host in a
+          release build. Certificates are not checked for revocation in the
+          provider's own process. Rotating a pinned root needs a provider release.
+        status: accepted
+    open_findings: []
+    severity: high
+    detection_hint: >
+      Check that every coordinator HTTP call uses CoordinatorURLSession, that the
+      WebSocket's TLS options come from CoordinatorServerPin.tlsOptions outside a
+      debug build's local test pin, that CoordinatorPinnedAuthorities still holds
+      the issuer the live coordinators chain to plus a backup, and that a debug
+      build's coordinator_connection_check reports matches.
+
   - id: T-066
     trust_boundary: TB-003
     stride: Denial_of_Service

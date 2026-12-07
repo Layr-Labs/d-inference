@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import base64
 from datetime import datetime, timezone
 import hashlib
 import json
@@ -53,6 +54,11 @@ RUNTIME_EXCEPTION_PREFIX = "com.apple.security.cs."
 HARDENED_RUNTIME_FLAG = 0x10000
 # The Developer ID team every shipped executable is signed by (dev, staging and production).
 RELEASE_TEAM_IDENTIFIER = "SLDQ2GJ6TL"
+# The certificate authority keys a release accepts for its coordinator connections
+# (docs/architecture/security/encryption.md, Coordinator connection).
+PINNED_AUTHORITIES_SOURCE = (Path(__file__).resolve().parent.parent
+                             / "provider-swift/Sources/ProviderCore/Coordinator/CoordinatorPinnedAuthorities.swift")
+PIN_ENTRY = re.compile(r'\(\s*"([^"]+)",\s*"([A-Za-z0-9+/]{43}=)",\s*((?:"[A-Za-z0-9+/=]+"\s*\+?\s*)+),\s*(true|false)\s*\)')
 
 
 PACKAGED_KEYS = ["cliName", "enclaveName", "appBundleName", "appDisplayName"]
@@ -466,6 +472,39 @@ def bundle_entitlements(arguments):
         raise ValueError("; ".join(refused))
 
 
+def pinned_authorities(source):
+    """(name, digest, key literal pieces, is backup) for each pinned coordinator authority in the
+    Swift source. Fails unless every digest is the SHA-256 of its key and the set holds both an
+    authority that issues the coordinators' certificates and a backup."""
+    entries = []
+    for name, digest, literal, backup in PIN_ENTRY.findall(source.read_text()):
+        pieces = re.findall(r'"([A-Za-z0-9+/=]+)"', literal)
+        key = base64.b64decode("".join(pieces), validate=True)
+        if base64.b64encode(hashlib.sha256(key).digest()).decode() != digest:
+            raise ValueError(f"{name}: the pinned digest is not the SHA-256 of its key")
+        entries.append((name, digest, pieces, backup == "true"))
+    if not any(not backup for *_, backup in entries) or not any(backup for *_, backup in entries):
+        raise ValueError("the coordinator pin needs a current and a backup certificate authority")
+    return entries
+
+
+def coordinator_pin(arguments):
+    """Fails unless the signed CLI carries every pinned coordinator authority key and digest the
+    source names, so the bytes that ship enforce the reviewed pin."""
+    app = arguments.app
+    with (app / "Contents/Info.plist").open("rb") as source:
+        main = app / "Contents/MacOS" / plistlib.load(source)["CFBundleExecutable"]
+    binary = main.read_bytes()
+    entries = pinned_authorities(arguments.source)
+    missing = [name for name, digest, pieces, _ in entries
+               if any(text.encode() not in binary for text in [digest, *pieces])]
+    if missing:
+        raise ValueError(f"{main.relative_to(app)} lacks the pinned coordinator authorities: {', '.join(missing)}")
+    backups = sum(backup for *_, backup in entries)
+    print(f"{main.relative_to(app)}: carries {len(entries)} pinned coordinator authorities "
+          f"({len(entries) - backups} current, {backups} backup)")
+
+
 def profile(arguments):
     with arguments.profile.open("rb") as source:
         value = plistlib.load(source)
@@ -543,6 +582,9 @@ def main():
     modes_parser.add_argument("--version", required=True)
     bundle_parser = commands.add_parser("bundle-entitlements")
     bundle_parser.add_argument("--app", type=Path, required=True)
+    pin_parser = commands.add_parser("coordinator-pin")
+    pin_parser.add_argument("--app", type=Path, required=True)
+    pin_parser.add_argument("--source", type=Path, default=PINNED_AUTHORITIES_SOURCE)
     receipt_parser = commands.add_parser("receipt")
     for name in ["output", "notary"]:
         receipt_parser.add_argument("--" + name, type=Path, required=True)
@@ -550,7 +592,8 @@ def main():
     {"stage": stage, "unpack": unpack, "profile": profile,
      "cli-entitlements": cli_entitlements, "cluster-helpers": cluster_helpers,
      "executable-modes": executable_modes,
-     "bundle-entitlements": bundle_entitlements, "receipt": receipt}[arguments.command](arguments)
+     "bundle-entitlements": bundle_entitlements, "coordinator-pin": coordinator_pin,
+     "receipt": receipt}[arguments.command](arguments)
 
 
 if __name__ == "__main__":

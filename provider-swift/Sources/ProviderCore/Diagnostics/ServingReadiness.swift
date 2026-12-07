@@ -49,6 +49,9 @@ public enum ServingReadiness {
         macOSMajorVersion: Int = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
     ) -> Verdict? {
         guard let connection = state.coordinatorConnection else { return nil }
+        if !connection.connected, let refusal = connection.certificateRefusal {
+            return .blocked(certificateRefusalAdvice(refusal))
+        }
         guard connection.connected else {
             return .blocked(DiagnosticAdvice(
                 message: "not connected to the coordinator (disconnected \(age(since: connection.since, now: now)) ago\(registrations(connection))); the provider reconnects on its own",
@@ -59,6 +62,22 @@ public enum ServingReadiness {
         if state.addonHold?.holds.isEmpty == false { return nil }
         return verdict(connection: connection, trust: state.trust, appAttest: state.appAttest,
                        servingVolumeRefusal: state.servingVolumeRefusal, now: now, macOSMajorVersion: macOSMajorVersion)
+    }
+
+    /// Why the provider refused its coordinator's TLS certificate
+    /// (`CoordinatorServerPin.Evaluation.refusalReason`), and what to do.
+    public static func certificateRefusalAdvice(_ reason: String,
+                                                environment: BuildEnvironment = .current) -> DiagnosticAdvice {
+        let cli = environment.cliName
+        let coordinator = CoordinatorServerPin.pin(for: environment).host
+        if reason == CoordinatorServerPin.hostNotPinned {
+            return DiagnosticAdvice(
+                message: "not connected: the configured coordinator is not this build's coordinator (\(coordinator)), so the provider refuses the connection",
+                fix: "remove `coordinator.url` from the config (or pass --coordinator-url \(environment.coordinatorWebSocketURL)), then run `\(cli) restart`")
+        }
+        return DiagnosticAdvice(
+            message: "not connected: the coordinator's TLS certificate failed this build's check (\(reason)), so the provider refuses the connection",
+            fix: "something between this Mac and \(coordinator) is replacing its certificate (a TLS-inspecting proxy, VPN or security tool, or an added root certificate); exclude \(coordinator) from it. If nothing is, run `\(cli) update`, then `\(cli) report`")
     }
 
     /// The verdict for a live connection. The provider re-registers a

@@ -874,6 +874,36 @@ sys.stdout.write(signed[path])
             (app / "Contents/Resources/Current").symlink_to("mlx-swift-lm_MLXLMCommon.bundle")
             self.check_bundle_with_stub(app, clean)
 
+    def test_the_coordinator_pin_source_holds_current_and_backup_authorities(self):
+        entries = VALIDATION.pinned_authorities(VALIDATION.PINNED_AUTHORITIES_SOURCE)
+        self.assertEqual(len(entries), 8)
+        self.assertEqual([name for name, *_, backup in entries if not backup],
+                         ["ISRG Root X1", "ISRG Root X2", "ISRG Root YE", "ISRG Root YR"])
+        self.assertEqual(sum(backup for *_, backup in entries), 4)
+
+    def test_coordinator_pin_requires_every_key_in_the_signed_cli(self):
+        source = VALIDATION.PINNED_AUTHORITIES_SOURCE
+        entries = VALIDATION.pinned_authorities(source)
+        with tempfile.TemporaryDirectory() as directory:
+            app = Path(directory) / "Darkbloom.app"
+            (app / "Contents/MacOS").mkdir(parents=True)
+            with (app / "Contents/Info.plist").open("wb") as info:
+                plistlib.dump({"CFBundleExecutable": "darkbloom"}, info)
+            texts = [text for _, digest, pieces, _ in entries for text in [digest, *pieces]]
+            (app / "Contents/MacOS/darkbloom").write_bytes(MACHO_ARM64 + "\0".join(texts).encode())
+            VALIDATION.coordinator_pin(argparse.Namespace(app=app, source=source))
+            (app / "Contents/MacOS/darkbloom").write_bytes(MACHO_ARM64 + "\0".join(texts[1:]).encode())
+            with self.assertRaisesRegex(ValueError, "ISRG Root X1"):
+                VALIDATION.coordinator_pin(argparse.Namespace(app=app, source=source))
+            changed = Path(directory) / "pins.swift"
+            changed.write_text(source.read_text().replace(entries[0][1], entries[1][1]))
+            with self.assertRaisesRegex(ValueError, "not the SHA-256 of its key"):
+                VALIDATION.pinned_authorities(changed)
+            backups_only = Path(directory) / "backups.swift"
+            backups_only.write_text(source.read_text().replace("false),", "true),"))
+            with self.assertRaisesRegex(ValueError, "current and a backup"):
+                VALIDATION.pinned_authorities(backups_only)
+
     def test_code_directory_flags_read_the_runtime_bit(self):
         cases = {"CodeDirectory v=20500 size=1 flags=0x10000(runtime) hashes=1+7 location=embedded": 0x10000,
                  "CodeDirectory v=20500 size=1 flags=0x10200(kill,runtime) hashes=1+7 location=embedded": 0x10200,

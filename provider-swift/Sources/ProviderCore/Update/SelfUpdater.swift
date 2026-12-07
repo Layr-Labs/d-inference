@@ -113,7 +113,7 @@ public struct SelfUpdater: Sendable {
 
     /// Production initializer: signature verification is ALWAYS on. There is no
     /// public way to construct a `SelfUpdater` that skips signature checks.
-    public init(coordinatorBaseURL: String, urlSession: URLSession = .shared) {
+    public init(coordinatorBaseURL: String, urlSession: URLSession = CoordinatorURLSession.shared) {
         self.init(
             coordinatorBaseURL: coordinatorBaseURL,
             installRoot: nil,
@@ -153,7 +153,7 @@ public struct SelfUpdater: Sendable {
         configuration.timeoutIntervalForRequest = watchdogRequestTimeoutSeconds
         configuration.timeoutIntervalForResource = watchdogResourceTimeoutSeconds
         configuration.waitsForConnectivity = false
-        return URLSession(configuration: configuration)
+        return CoordinatorURLSession.make(configuration)
     }
 
     /// Test-only seam. Passing `verifyCodeSignatures: false` disables the
@@ -166,7 +166,7 @@ public struct SelfUpdater: Sendable {
         installRoot: URL?,
         verifyCodeSignatures: Bool,
         currentVersion: String,
-        urlSession: URLSession = .shared,
+        urlSession: URLSession = CoordinatorURLSession.shared,
         now: @escaping @Sendable () -> Double = {
             Date().timeIntervalSince1970
         },

@@ -29,48 +29,58 @@ struct LifecycleStateWriteGateTests {
             inferenceActive: active, runningRequests: [], lifecycle: lifecycle)
     }
 
+    // `#expect` can't call a mutating method, so each answer is taken first.
+
     @Test("off: every pass writes both files")
     func offWritesEveryPass() {
         var gate = LifecycleStateWriteGate(enabled: false)
+        var written: [Bool] = []
         for pass in 0..<4 {
             let now = 2_000 + Double(pass) * 0.25
-            #expect(gate.shouldWrite(ProviderDrainStatus(), now: now))
-            #expect(gate.shouldWrite(state(at: now)))
+            written.append(gate.shouldWrite(ProviderDrainStatus(), now: now))
+            written.append(gate.shouldWrite(state(at: now)))
         }
+        #expect(written == Array(repeating: true, count: 8))
     }
 
     @Test("on: the state is written on change or after 2 s, never for writtenAt alone")
     func stateOnChangeOrRefresh() {
         var gate = LifecycleStateWriteGate(enabled: true)
-        #expect(gate.shouldWrite(state(at: 2_000)))
-        #expect(!gate.shouldWrite(state(at: 2_000.25)))
-        #expect(!gate.shouldWrite(state(at: 2_001.75)))
-        #expect(gate.shouldWrite(state(at: 2_002)), "the refresh")
-        #expect(!gate.shouldWrite(state(at: 2_002.25)))
-        #expect(gate.shouldWrite(state(at: 2_002.5, active: true)), "a change goes out at once")
-        #expect(!gate.shouldWrite(state(at: 2_002.75, active: true)))
-        #expect(gate.shouldWrite(state(at: 2_003, active: true,
-            lifecycle: ProviderDrainStatus(requestID: "r", outcome: .draining, remaining: 1))))
-        #expect(gate.shouldWrite(state(at: 2_002.9, active: true,
-            lifecycle: ProviderDrainStatus(requestID: "r", outcome: .draining, remaining: 1))),
-            "a clock that went back writes")
+        func pass(_ next: DaemonState, writes expected: Bool, _ label: String) {
+            let wrote = gate.shouldWrite(next)
+            #expect(wrote == expected, "\(label) at \(next.writtenAt)")
+        }
+        let draining = ProviderDrainStatus(requestID: "r", outcome: .draining, remaining: 1)
+        pass(state(at: 2_000), writes: true, "the first pass")
+        pass(state(at: 2_000.25), writes: false, "writtenAt alone")
+        pass(state(at: 2_001.75), writes: false, "writtenAt alone")
+        pass(state(at: 2_002), writes: true, "the refresh")
+        pass(state(at: 2_002.25), writes: false, "writtenAt alone")
+        pass(state(at: 2_002.5, active: true), writes: true, "a change goes out at once")
+        pass(state(at: 2_002.75, active: true), writes: false, "writtenAt alone")
+        pass(state(at: 2_003, active: true, lifecycle: draining), writes: true, "a lifecycle change")
+        pass(state(at: 2_002.9, active: true, lifecycle: draining), writes: true, "a clock that went back")
     }
 
     @Test("on: the status is written on change or after 2 s, and again after a failed write")
     func statusOnChangeOrRefresh() {
         var gate = LifecycleStateWriteGate(enabled: true)
+        func pass(_ status: ProviderDrainStatus, at now: Double, writes expected: Bool, _ label: String) {
+            let wrote = gate.shouldWrite(status, now: now)
+            #expect(wrote == expected, "\(label) at \(now)")
+        }
         let serving = ProviderDrainStatus()
         let draining = ProviderDrainStatus(requestID: "r", outcome: .draining, remaining: 2)
-        #expect(gate.shouldWrite(serving, now: 2_000))
-        #expect(!gate.shouldWrite(serving, now: 2_000.25))
-        #expect(gate.shouldWrite(serving, now: 2_002), "the refresh")
-        #expect(gate.shouldWrite(draining, now: 2_002.25), "a change goes out at once")
-        #expect(!gate.shouldWrite(draining, now: 2_002.5))
-        gate.statusWriteFailed()
-        #expect(gate.shouldWrite(draining, now: 2_002.75))
         var fewer = draining
         fewer.remaining = 1
-        #expect(gate.shouldWrite(fewer, now: 2_003))
+        pass(serving, at: 2_000, writes: true, "the first pass")
+        pass(serving, at: 2_000.25, writes: false, "unchanged")
+        pass(serving, at: 2_002, writes: true, "the refresh")
+        pass(draining, at: 2_002.25, writes: true, "a change goes out at once")
+        pass(draining, at: 2_002.5, writes: false, "unchanged")
+        gate.statusWriteFailed()
+        pass(draining, at: 2_002.75, writes: true, "after a failed write")
+        pass(fewer, at: 2_003, writes: true, "a change goes out at once")
     }
 
     private func lifecycleRoot() throws -> (root: URL, lifecycle: URL) {

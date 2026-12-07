@@ -139,7 +139,9 @@ for local development; keep production credentials out of builds and tests.
 
 `provider-swift/Package.swift` depends on the local package `libs/darkbloom-cluster`
 (protocol, process, security, remote and placement products linked into
-`ProviderCore`) and declares the test-only `cluster-member-fixture-child`
+`ProviderCore`) and on `libs/darkbloom-process-hardening`, whose
+`LaunchConstraints` reader `ProviderCore` uses to check the worker it launches.
+It declares the test-only `cluster-member-fixture-child`
 executable target. The cluster worker is its own package,
 `libs/darkbloom-cluster-worker`, built natively for macOS 26.2 with the real
 JACCL backend by `libs/darkbloom-cluster-worker/build-native-worker.sh`, or for

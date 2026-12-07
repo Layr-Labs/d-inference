@@ -966,13 +966,32 @@ library as the provider and checks the copy is byte-identical;
 into the unsigned app and refuses an artifact without them. Signing runs
 `scripts/sign-cluster-helpers.sh` before the app itself is signed: Developer ID,
 hardened runtime, timestamp, their own identifiers and the network-only
-entitlements of `provider-swift/entitlements-cluster-worker.plist`. After
-notarization, `provider-signing-validation.py cluster-helpers --app` and
-`sign-cluster-helpers.sh --verify` check the final archived bytes, and the
+entitlements of `provider-swift/entitlements-cluster-worker.plist`. The worker
+also gets a parent launch constraint (`codesign --launch-constraint-parent`,
+written by `provider-signing-validation.py parent-constraint-plist`): its
+parent must be signed by team `SLDQ2GJ6TL` as `io.darkbloom.provider` with a
+Developer ID signature (validation category 6). AMFI evaluates it when the
+kernel executes the worker, against the process that started it, so the
+worker runs only under a Darkbloom provider and inherits that process's
+bootstrap port and exception handlers ([provider trust](../architecture/security/provider-trust.md#cluster-workers-start-only-under-the-provider)).
+The planner, which an SSH session runs, and every other executable carry no
+constraint. After notarization, `provider-signing-validation.py cluster-helpers
+--app` and `sign-cluster-helpers.sh --verify` check the final archived bytes, and the
 cluster worker from those bytes must start and print its clock
 (`--uptime-nanoseconds`), on every lane: its load, start-up hardening and
 runtime start run under its final signature and entitlements, where a Mach IPC
-guard crash (`EXC_GUARD`) would stop it. The app's
+guard crash (`EXC_GUARD`) would stop it;
+`--verify` decodes every executable's launch constraints
+(`provider-signing-validation.py launch-constraints`) and starts the final
+worker from its shell. It first starts an ad hoc control carrying the same
+parent constraint. Where the kernel refuses the control (exit 137), it must
+refuse the worker the same way before the worker prints anything. A virtual
+machine with System Integrity Protection disabled does not enforce launch
+constraints, so it runs the control. On such a runner, the worker's startup
+record must report `"launch_constraints":["parent"]` from the kernel's copy of
+its signature, and the step warns that the refusal itself was not observed
+there. A release-signed worker is therefore never run by hand or by a
+qualification script; those use unsigned builds. The app's
 `Info.plist` carries `NSLocalNetworkUsageDescription`, so macOS asks for Local
 Network once for the signed identity and keeps the approval across updates and
 reboots ([always on](../provider/cluster-always-on.md)). The

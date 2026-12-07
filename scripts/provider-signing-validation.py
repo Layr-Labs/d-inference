@@ -59,6 +59,26 @@ RELEASE_TEAM_IDENTIFIER = "SLDQ2GJ6TL"
 PINNED_AUTHORITIES_SOURCE = (Path(__file__).resolve().parent.parent
                              / "provider-swift/Sources/ProviderCore/Coordinator/CoordinatorPinnedAuthorities.swift")
 PIN_ENTRY = re.compile(r'\(\s*"([^"]+)",\s*"([A-Za-z0-9+/]{43}=)",\s*((?:"[A-Za-z0-9+/=]+"\s*\+?\s*)+),\s*(true|false)\s*\)')
+# Launch constraints (xnu osfmk/kern/cs_blobs.h CSSLOT_LAUNCH_CONSTRAINT_SELF,
+# _PARENT, _RESPONSIBLE and CSSLOT_LIBRARY_CONSTRAINT): AMFI evaluates them
+# when the kernel executes the image (xnu security/mac_process.c
+# mac_proc_check_launch_constraints), the parent one against the process that
+# started it. The cluster worker carries only a parent constraint: the kernel
+# starts it only from the provider's own Developer ID executable, which every
+# environment signs as io.darkbloom.provider. No other shipped executable
+# carries any (the CLI runs from terminals, the planner over SSH, the enclave
+# helper from the installer, the fan helper under sudo).
+LAUNCH_CONSTRAINT_SLOTS = {8: "self", 9: "parent", 10: "responsible", 11: "library"}
+LAUNCH_CONSTRAINT_MAGIC = 0xFADE8181
+DEVELOPER_ID_VALIDATION_CATEGORY = 6
+CONSTRAINED_EXECUTABLES = {"Contents/Helpers/darkbloom-cluster-worker": "parent"}
+
+
+def worker_parent_constraint(team):
+    """The facts the cluster worker's parent must satisfy (Apple, "Defining
+    launch environment and library constraints")."""
+    return {"team-identifier": team, "signing-identifier": APP_ID,
+            "validation-category": DEVELOPER_ID_VALIDATION_CATEGORY}
 
 
 PACKAGED_KEYS = ["cliName", "enclaveName", "appBundleName", "appDisplayName"]
@@ -458,6 +478,136 @@ def entitlement_problem(path):
     return None
 
 
+def signature_slots(path):
+    """{slot: blob} of the embedded signature of a thin 64-bit Mach-O file
+    (every shipped executable is one), or None when it has none."""
+    data = path.read_bytes()
+    if data[:4] != bytes.fromhex("cffaedfe") or len(data) < 32:
+        return None
+    count, offset = int.from_bytes(data[16:20], "little"), 32
+    for _ in range(count):
+        command, size = int.from_bytes(data[offset:offset + 4], "little"), int.from_bytes(data[offset + 4:offset + 8], "little")
+        if size < 8:
+            return None
+        if command == 0x1D:  # LC_CODE_SIGNATURE
+            start, length = int.from_bytes(data[offset + 8:offset + 12], "little"), int.from_bytes(data[offset + 12:offset + 16], "little")
+            blob = data[start:start + length]
+            if len(blob) != length or blob[:4] != bytes.fromhex("fade0cc0"):
+                return None
+            slots = {}
+            for index in range(int.from_bytes(blob[8:12], "big")):
+                slot = int.from_bytes(blob[12 + 8 * index:16 + 8 * index], "big")
+                at = int.from_bytes(blob[16 + 8 * index:20 + 8 * index], "big")
+                slots[slot] = blob[at:at + int.from_bytes(blob[at + 4:at + 8], "big")]
+            return slots
+        offset += size
+    return None
+
+
+def der(data):
+    """Decodes the DER Apple's code signing uses for launch constraints (and DER
+    entitlements): integers, booleans, strings, data, sequences and the
+    application [16] wrapper as lists, and context [16] dictionaries of
+    key-value sequences as dicts."""
+    def read(at):
+        tag, length, at = data[at], data[at + 1], at + 2
+        if length & 0x80:
+            width = length & 0x7F
+            length, at = int.from_bytes(data[at:at + width], "big"), at + width
+        body, end = data[at:at + length], at + length
+        if len(body) != length:
+            raise ValueError("truncated DER")
+        if tag == 0x01:
+            return body != b"\0", end
+        if tag == 0x02:
+            return int.from_bytes(body, "big", signed=True), end
+        if tag == 0x04:
+            return bytes(body), end
+        if tag == 0x0C:
+            return body.decode(), end
+        if tag in (0x30, 0x70, 0xB0):
+            items, inner = [], at
+            while inner < end:
+                item, inner = read(inner)
+                items.append(item)
+            if tag == 0xB0:
+                if not all(isinstance(item, list) and len(item) == 2 and isinstance(item[0], str) for item in items):
+                    raise ValueError("malformed DER dictionary")
+                return dict(items), end
+            return items, end
+        raise ValueError(f"unsupported DER tag {tag:#x}")
+    value, end = read(0)
+    if end != len(data):
+        raise ValueError("trailing DER")
+    return value
+
+
+def launch_constraints(path):
+    """{name: requirement dict} of the launch constraints in `path`'s signature."""
+    slots = signature_slots(path)
+    if slots is None:
+        raise ValueError("has no readable code signature")
+    found = {}
+    for slot, name in LAUNCH_CONSTRAINT_SLOTS.items():
+        blob = slots.get(slot)
+        if blob is None:
+            continue
+        if int.from_bytes(blob[:4], "big") != LAUNCH_CONSTRAINT_MAGIC:
+            raise ValueError(f"has a malformed {name} launch constraint")
+        try:
+            decoded = der(blob[8:])
+        except (IndexError, UnicodeDecodeError):
+            raise ValueError(f"has a malformed {name} launch constraint") from None
+        # [version, {ccat, comp, reqs, vers}]
+        if not (isinstance(decoded, list) and len(decoded) == 2 and isinstance(decoded[1], dict)
+                and isinstance(decoded[1].get("reqs"), dict)):
+            raise ValueError(f"has a malformed {name} launch constraint")
+        found[name] = decoded[1]["reqs"]
+    return found
+
+
+def launch_constraint_problem(name, path, team):
+    """None when `path` carries exactly the launch constraints its role takes:
+    the worker's parent constraint, and none on any other executable."""
+    try:
+        found = launch_constraints(path)
+    except ValueError as error:
+        return str(error)
+    expected = {CONSTRAINED_EXECUTABLES[name]: worker_parent_constraint(team)} if name in CONSTRAINED_EXECUTABLES else {}
+    if found != expected:
+        return f"carries launch constraints {found}, expected {expected}"
+    return None
+
+
+def check_launch_constraints(app, team, only=None):
+    """Every Mach-O file in the app, or only the `only` paths within it. Each
+    path asked for (by default, each constrained executable) must exist."""
+    executables = macho_files(app)
+    if only:
+        executables = [path for path in executables if str(path.relative_to(app)) in only]
+    required = only or list(CONSTRAINED_EXECUTABLES)
+    refused = [f"{name} is missing" for name in required if app / name not in executables]
+    for path in executables:
+        name = str(path.relative_to(app))
+        problem = launch_constraint_problem(name, path, team)
+        if problem:
+            refused.append(f"{name} {problem}")
+        else:
+            print(f"{name}: launch constraints as reviewed")
+    if refused:
+        raise ValueError("; ".join(refused))
+
+
+def launch_constraints_command(arguments):
+    check_launch_constraints(arguments.app, arguments.team, arguments.path)
+
+
+def parent_constraint_plist(arguments):
+    """Writes the worker's parent constraint for `codesign --launch-constraint-parent`."""
+    with arguments.output.open("xb") as output:
+        plistlib.dump(worker_parent_constraint(arguments.team), output)
+
+
 def bundle_entitlements(arguments):
     """Fails unless every executable in the signed app (the CLI, the enclave and
     fan helpers, the cluster worker and plan, and any other Mach-O file, file
@@ -609,6 +759,14 @@ def main():
     pin_parser = commands.add_parser("coordinator-pin")
     pin_parser.add_argument("--app", type=Path, required=True)
     pin_parser.add_argument("--source", type=Path, default=PINNED_AUTHORITIES_SOURCE)
+    constraints_parser = commands.add_parser("launch-constraints")
+    constraints_parser.add_argument("--app", type=Path, required=True)
+    constraints_parser.add_argument("--team", default=RELEASE_TEAM_IDENTIFIER)
+    constraints_parser.add_argument("--path", action="append",
+                                    help="Check only this app-relative executable (repeatable); default: every one")
+    constraint_plist_parser = commands.add_parser("parent-constraint-plist")
+    constraint_plist_parser.add_argument("--team", default=RELEASE_TEAM_IDENTIFIER)
+    constraint_plist_parser.add_argument("--output", type=Path, required=True)
     receipt_parser = commands.add_parser("receipt")
     for name in ["output", "notary"]:
         receipt_parser.add_argument("--" + name, type=Path, required=True)
@@ -617,6 +775,7 @@ def main():
      "cli-entitlements": cli_entitlements, "cluster-helpers": cluster_helpers,
      "executable-modes": executable_modes,
      "bundle-entitlements": bundle_entitlements, "coordinator-pin": coordinator_pin,
+     "launch-constraints": launch_constraints_command, "parent-constraint-plist": parent_constraint_plist,
      "receipt": receipt}[arguments.command](arguments)
 
 

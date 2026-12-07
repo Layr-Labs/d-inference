@@ -62,7 +62,7 @@ public struct BootSecurityIssue: Sendable, Equatable {
         public var isUnverified: Bool {
             switch self {
             case .processSandbox, .secureBootUnread, .authenticatedRootUnread: return true
-            case .sip, .secureBoot, .authenticatedRoot, .macOS: return false
+            case .sip, .secureBoot, .authenticatedRoot, .macOS, .bundleSignature: return false
             }
         }
 

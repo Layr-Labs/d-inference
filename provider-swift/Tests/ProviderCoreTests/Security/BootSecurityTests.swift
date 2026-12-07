@@ -113,9 +113,9 @@ struct BootSecurityTests {
         #expect(BootSecurityIssue.Kind.secureBootUnread.rawValue == "secure_boot_unread")
         #expect(BootSecurityIssue.Kind.authenticatedRootUnread.rawValue == "authenticated_root_unread")
         let unverified: [BootSecurityIssue.Kind] = [.processSandbox, .secureBootUnread, .authenticatedRootUnread]
-        let off: [BootSecurityIssue.Kind] = [.sip, .secureBoot, .authenticatedRoot, .macOS]
+        let off: [BootSecurityIssue.Kind] = [.sip, .secureBoot, .authenticatedRoot, .macOS, .bundleSignature]
         #expect(unverified.map(\.isUnverified) == [true, true, true])
-        #expect(off.map(\.isUnverified) == [false, false, false, false])
+        #expect(off.map(\.isUnverified) == [false, false, false, false, false])
     }
 
     private static func posture(_ bootSecurity: BootSecuritySnapshot, bundleSignatureValid: Bool) -> SecurityPosture {

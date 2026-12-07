@@ -159,7 +159,10 @@ gate). In the worker package, `WorkerServingGateTests` and two `WorkerTests`
 cover the cluster worker's release gate and its per-request tripwire.
 `PlatformRestrictionsCheckTests` in `scripts/test-provider-signing-validation.py`
 checks `scripts/check-platform-restrictions.sh` against fixed records, with and
-without `--signed`;
+without `--signed`, and its loop on fixture apps: it reads back a sixth
+executable outside the five shipped today, and refuses, before it runs any, an
+app with no executable or one whose executables differ from the
+`bundle-entitlements --record` list;
 `libs/darkbloom-cluster-worker/Tests/StartupChecks/run.sh` asks a built worker
 for its record; it runs on unsigned builds, because the kernel refuses a
 release-signed worker that a shell starts. The record's `launch_constraints`

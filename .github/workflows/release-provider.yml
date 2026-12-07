@@ -756,9 +756,11 @@ jobs:
           fi
           echo "APNs code-identity entitlements verified: aps-environment=production, get-task-allow absent"
           # Every executable in the app (the CLI, the enclave and fan helpers,
-          # the cluster worker and plan) must be signed by the Developer ID with
-          # get-task-allow absent.
-          python3 scripts/provider-signing-validation.py bundle-entitlements --app "$APP"
+          # the cluster worker and plan, and any other) must be signed by the
+          # Developer ID with get-task-allow absent. The record of the ones it
+          # checked is what the final bytes' read-back must match.
+          python3 scripts/provider-signing-validation.py bundle-entitlements --app "$APP" \
+            --record "$RUNNER_TEMP/darkbloom-checked-executables.txt"
           # The signed CLI carries the reviewed coordinator certificate pin.
           python3 scripts/provider-signing-validation.py coordinator-pin --app "$APP"
           if [ "${{ steps.profile.outputs.profile_available }}" = "true" ]; then
@@ -988,12 +990,13 @@ jobs:
               exit 1
             fi
           fi
-          # Every executable in the FINAL archived bytes, started as a launchd
-          # job, runs under Apple's platform restrictions (the kernel applied
-          # what the entitlements ask) and meets the release serving gate: no
-          # exposing inherited handler, no process integrity problem.
-          ./scripts/check-platform-restrictions.sh --signed "$SMOKE_ROOT/$APP_NAME" "$CLI_NAME" "$ENCLAVE_NAME" \
-            "$FAN_HELPER_NAME"
+          # Every executable in the FINAL archived bytes, exactly the ones the
+          # static check recorded, started as a launchd job, runs under Apple's
+          # platform restrictions (the kernel applied what the entitlements
+          # ask) and meets the release serving gate: no exposing inherited
+          # handler, no process integrity problem.
+          ./scripts/check-platform-restrictions.sh --signed "$SMOKE_ROOT/$APP_NAME" \
+            "$RUNNER_TEMP/darkbloom-checked-executables.txt"
           REPORTED=$("$SMOKE_ROOT/$APP_NAME/Contents/MacOS/$CLI_NAME" --version)
           ./scripts/check-release-version.sh "$VERSION" "$REPORTED"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' \

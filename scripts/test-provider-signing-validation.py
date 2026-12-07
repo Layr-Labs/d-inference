@@ -786,7 +786,7 @@ sys.stdout.write(signed[path])
         (app / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleExecutable": "darkbloom"}))
         return app
 
-    def check_bundle_with_stub(self, app, entitlements, signatures=None):
+    def check_bundle_with_stub(self, app, entitlements, signatures=None, record=None):
         directory = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, directory)
         stub = directory / "codesign"
@@ -800,7 +800,7 @@ sys.stdout.write(signed[path])
                        "STUB_ENTITLEMENTS": str(directory / "signed.json"),
                        "STUB_SIGNATURES": str(directory / "signatures.json")}
         with mock.patch.dict(os.environ, environment), mock.patch("sys.stdout", new=io.StringIO()):
-            VALIDATION.bundle_entitlements(argparse.Namespace(app=app))
+            VALIDATION.bundle_entitlements(argparse.Namespace(app=app, record=record))
 
     def test_bundle_entitlements_cover_every_executable_in_the_app(self):
         network = plistlib.dumps({"com.apple.security.network.client": True, **PLATFORM_RESTRICTIONS}).decode()
@@ -971,6 +971,86 @@ sys.stdout.write(signed[path])
             with self.assertRaisesRegex(ValueError, "current and a backup"):
                 VALIDATION.pinned_authorities(backups_only)
 
+    def test_the_read_back_set_is_the_set_bundle_entitlements_checks(self):
+        # One rule for both: every file bundle_files finds, less the reviewed data files.
+        with tempfile.TemporaryDirectory() as temporary:
+            app = self.write_signed_app(Path(temporary))
+            self.assertEqual(VALIDATION.bundle_executables(app), [
+                "Contents/Helpers/darkbloom-cluster-plan", "Contents/Helpers/darkbloom-cluster-worker",
+                "Contents/Helpers/darkbloom-fan-helper", "Contents/MacOS/darkbloom", "Contents/MacOS/darkbloom-enclave"])
+            # A sixth executable, wherever it is and whatever it is, joins the set.
+            for name, data, mode in [("Helpers/darkbloom-sixth", MACHO_ARM64, 0o755),
+                                     ("Resources/extra.bundle/tool", b"#!/bin/sh\n", 0o755),
+                                     ("Resources/plugin.dylib", MACHO_ARM64, 0o644)]:
+                path = app / "Contents" / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(data)
+                path.chmod(mode)
+                self.assertIn("Contents/" + name, VALIDATION.bundle_executables(app))
+            self.assertEqual(len(VALIDATION.bundle_executables(app)), 8)
+            self.assertNotIn("Contents/MacOS/mlx.metallib", VALIDATION.bundle_executables(app))
+
+    def test_bundle_entitlements_records_exactly_the_executables_it_checked(self):
+        network = plistlib.dumps({"com.apple.security.network.client": True, **PLATFORM_RESTRICTIONS}).decode()
+        five = ["MacOS/darkbloom", "MacOS/darkbloom-enclave", "Helpers/darkbloom-fan-helper",
+                "Helpers/darkbloom-cluster-worker", "Helpers/darkbloom-cluster-plan"]
+        with tempfile.TemporaryDirectory() as temporary:
+            app = self.write_signed_app(Path(temporary))
+            record = Path(temporary) / "checked.txt"
+            self.check_bundle_with_stub(app, {name: network for name in five}, record=record)
+            self.assertEqual(record.read_text().splitlines(), VALIDATION.bundle_executables(app))
+            self.assertEqual(len(record.read_text().splitlines()), 5)
+            # A signed sixth executable is checked and recorded.
+            sixth = app / "Contents/Helpers/darkbloom-sixth"
+            sixth.write_bytes(MACHO_ARM64)
+            sixth.chmod(0o755)
+            self.check_bundle_with_stub(app, {name: network for name in five + ["Helpers/darkbloom-sixth"]},
+                                        record=record)
+            self.assertIn("Contents/Helpers/darkbloom-sixth", record.read_text().splitlines())
+            self.assertEqual(len(record.read_text().splitlines()), 6)
+            # A refused app leaves no record.
+            record.unlink()
+            with self.assertRaisesRegex(ValueError, "Contents/Helpers/darkbloom-sixth is not signed"):
+                self.check_bundle_with_stub(app, {name: network for name in five}, record=record)
+            self.assertFalse(record.exists())
+
+    def test_the_read_back_refuses_an_app_without_executables_or_unlike_the_record(self):
+        def listing(app, expect=None):
+            output = io.StringIO()
+            with mock.patch("sys.stdout", new=output):
+                VALIDATION.executables_to_read_back(argparse.Namespace(app=app, expect=expect))
+            return output.getvalue().splitlines()
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            app = self.write_signed_app(root)
+            record = root / "checked.txt"
+            record.write_text("".join(name + "\n" for name in VALIDATION.bundle_executables(app)))
+            self.assertEqual(listing(app), VALIDATION.bundle_executables(app))
+            self.assertEqual(listing(app, record), VALIDATION.bundle_executables(app))
+            # An executable the static check never saw.
+            sixth = app / "Contents/Helpers/darkbloom-sixth"
+            sixth.write_bytes(MACHO_ARM64)
+            sixth.chmod(0o755)
+            with self.assertRaisesRegex(ValueError, "Contents/Helpers/darkbloom-sixth is in the app but "
+                                                    "bundle-entitlements did not check it"):
+                listing(app, record)
+            # One the static check saw that is gone.
+            sixth.unlink()
+            (app / "Contents/Helpers/darkbloom-cluster-plan").unlink()
+            with self.assertRaisesRegex(ValueError, "Contents/Helpers/darkbloom-cluster-plan was checked by "
+                                                    "bundle-entitlements but is not in the app"):
+                listing(app, record)
+            # No executable at all, with or without a record.
+            empty = root / "Empty.app"
+            (empty / "Contents/Resources").mkdir(parents=True)
+            (empty / "Contents/Info.plist").write_bytes(plistlib.dumps({}))
+            (empty / "Contents/Resources/notes.txt").write_text("text")
+            nothing = root / "nothing.txt"
+            nothing.touch()
+            for expect in (None, record, nothing):
+                with self.subTest(expect=expect), self.assertRaisesRegex(ValueError, "has no executable to read back"):
+                    listing(empty, expect)
+
     def test_code_directory_flags_read_the_runtime_bit(self):
         cases = {"CodeDirectory v=20500 size=1 flags=0x10000(runtime) hashes=1+7 location=embedded": 0x10000,
                  "CodeDirectory v=20500 size=1 flags=0x10200(kill,runtime) hashes=1+7 location=embedded": 0x10200,
@@ -1034,7 +1114,7 @@ sys.stdout.write(signed[path])
             self.assertEqual(VALIDATION.entitlement_problem(worker), "enables or malforms get-task-allow")
             with self.assertRaisesRegex(ValueError, "Contents/Helpers/darkbloom-fan-helper is not signed by the Developer ID"), \
                     mock.patch("sys.stdout", new=io.StringIO()):
-                VALIDATION.bundle_entitlements(argparse.Namespace(app=app))
+                VALIDATION.bundle_entitlements(argparse.Namespace(app=app, record=None))
 
     # The parent constraint `codesign --launch-constraint-parent` embedded for
     # {"signing-identifier": "io.test.parent"} (slot 9 blob payload, after its
@@ -1183,6 +1263,31 @@ sys.stdout.write(signed[path])
             self.assertEqual(text.count("check-platform-restrictions.sh"), text.count("check-platform-restrictions.sh --signed")
                              + text.count('check-platform-restrictions.sh" --signed'))
 
+    def test_every_lane_reads_back_exactly_what_the_static_check_recorded(self):
+        # The read-back takes no fixed names: it runs the executables of the
+        # final bytes, which must be the ones bundle-entitlements recorded.
+        lanes = {
+            ".github/workflows/release-provider.yml":
+                ('bundle-entitlements --app "$APP" --record "$RUNNER_TEMP/darkbloom-checked-executables.txt"',
+                 'check-platform-restrictions.sh --signed "$SMOKE_ROOT/$APP_NAME" '
+                 '"$RUNNER_TEMP/darkbloom-checked-executables.txt"'),
+            ".github/workflows/provider-signing-validation.yml":
+                ('bundle-entitlements --app "$app" --record "$RUNNER_TEMP/checked-executables.txt"',
+                 'check-platform-restrictions.sh --signed "$app" "$RUNNER_TEMP/checked-executables.txt"'),
+            "scripts/nativequalification/stage-signed-app.sh":
+                ('bundle-entitlements --app "$app" --record "$output/checked-executables.txt"',
+                 'check-platform-restrictions.sh" --signed "$app" "$output/checked-executables.txt"'),
+        }
+        for path, (static, read_back) in lanes.items():
+            with self.subTest(file=path):
+                lines = re.sub(r"[ \t]*\\\n[ \t]*", " ", (ROOT / path).read_text()).splitlines()
+                static_line = [i for i, line in enumerate(lines) if line.endswith(static)]
+                read_back_line = [i for i, line in enumerate(lines) if line.endswith(read_back)]
+                self.assertEqual(len(static_line), 1)
+                self.assertEqual(len(read_back_line), 1)
+                self.assertLess(static_line[0], read_back_line[0])
+                self.assertEqual(sum("check-platform-restrictions.sh" in line for line in lines), 1)
+
     @unittest.skipUnless(sys.platform == "darwin" and shutil.which("codesign") and shutil.which("clang"),
                          "needs macOS codesign and clang")
     def test_kernel_applies_platform_restrictions_from_the_shipped_entitlements(self):
@@ -1294,31 +1399,108 @@ class PlatformRestrictionsCheckTests(unittest.TestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn("does not run under Apple's platform restrictions", result.stderr)
 
+    FIVE = ["Helpers/darkbloom-cluster-plan", "Helpers/darkbloom-cluster-worker", "Helpers/darkbloom-fan-helper",
+            "MacOS/darkbloom", "MacOS/darkbloom-enclave"]
+
+    def write_app(self, root, names, record=GOOD_RECORD):
+        """A fake app whose executables print RECORD when asked for their
+        startup hardening, and leave a mark in RAN when anything runs them."""
+        app = root / "Fake.app"
+        (app / "Contents/MacOS").mkdir(parents=True)
+        for name in names:
+            self.write_executable(app, name, record)
+        (app / "Contents/MacOS/mlx.metallib").write_bytes(b"MTLB metal kernels")
+        (app / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleExecutable": "darkbloom"}))
+        return app
+
+    def write_executable(self, app, name, record):
+        path = app / "Contents" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('#!/bin/sh\necho "$0" >> "$RAN"\n[ "$*" = --report-startup-hardening ] || exit 3\n'
+                        "printf '%s\\n' '" + record + "'\n")
+        path.chmod(0o755)
+
+    def run_check(self, root, *arguments):
+        environment = {**os.environ, "RAN": str(root / "ran.txt")}
+        return subprocess.run(["bash", str(self.SCRIPT), *map(str, arguments)], capture_output=True, text=True,
+                              env=environment)
+
+    def checked(self, root, names):
+        """A record of NAMES, as bundle-entitlements --record writes it."""
+        path = root / "checked.txt"
+        path.write_text("".join("Contents/" + name + "\n" for name in sorted(names)))
+        return path
+
     def test_the_unsigned_loop_runs_each_shipped_executable(self):
-        names = ["MacOS/cli", "MacOS/enclave", "Helpers/fan", "Helpers/darkbloom-cluster-worker",
-                 "Helpers/darkbloom-cluster-plan"]
         with tempfile.TemporaryDirectory() as temporary:
-            app = Path(temporary) / "Fake.app"
-            def write(name, record):
-                path = app / "Contents" / name
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_text('#!/bin/sh\n[ "$*" = --report-startup-hardening ] || exit 3\nprintf "%s\\n" \'' + record + "'\n")
-                path.chmod(0o755)
-            for name in names:
-                write(name, GOOD_RECORD)
-            run = lambda: subprocess.run(["bash", str(self.SCRIPT), str(app), "cli", "enclave", "fan"],
-                                         capture_output=True, text=True)
-            result = run()
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual([line.split(":")[0] for line in result.stdout.splitlines()], ["Contents/" + n for n in names])
-            write("Helpers/darkbloom-cluster-plan", GOOD_RECORD.replace('"platform_restrictions":true',
-                                                                       '"platform_restrictions":false'))
-            result = run()
+            root = Path(temporary)
+            app = self.write_app(root, self.FIVE)
+            for arguments in ([app], [app, self.checked(root, self.FIVE)]):
+                with self.subTest(arguments=len(arguments)):
+                    result = self.run_check(root, *arguments)
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual([line.split(": ")[0] for line in result.stdout.splitlines()],
+                                     ["Contents/" + name for name in self.FIVE])
+            self.write_executable(app, "Helpers/darkbloom-cluster-plan",
+                                  GOOD_RECORD.replace('"platform_restrictions":true', '"platform_restrictions":false'))
+            result = self.run_check(root, app)
             self.assertEqual(result.returncode, 1)
             self.assertIn("::error::Contents/Helpers/darkbloom-cluster-plan does not run", result.stderr)
 
+    def test_a_sixth_executable_is_read_back(self):
+        # Not one of the five, and not where they are: each is still run and checked.
+        added = ["Helpers/darkbloom-sixth", "Resources/extra.bundle/tool"]
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            app = self.write_app(root, self.FIVE + added)
+            result = self.run_check(root, app, self.checked(root, self.FIVE + added))
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual([line.split(": ")[0] for line in result.stdout.splitlines()],
+                             ["Contents/" + name for name in sorted(self.FIVE + added)])
+            self.write_executable(app, "Resources/extra.bundle/tool",
+                                  GOOD_RECORD.replace('"platform_restrictions":true', '"platform_restrictions":false'))
+            result = self.run_check(root, app)
+            self.assertEqual(result.returncode, 1)
+            self.assertIn("::error::Contents/Resources/extra.bundle/tool does not run under Apple's platform "
+                          "restrictions", result.stderr)
+
+    def test_executables_unlike_the_static_checks_record_are_refused_before_any_runs(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            app = self.write_app(root, self.FIVE + ["Helpers/darkbloom-sixth"])
+            cases = {"one the static check did not check": (
+                         self.FIVE, "Contents/Helpers/darkbloom-sixth is in the app but bundle-entitlements did not check it"),
+                     "one the static check checked that is gone": (
+                         self.FIVE + ["Helpers/darkbloom-sixth", "Helpers/darkbloom-seventh"],
+                         "Contents/Helpers/darkbloom-seventh was checked by bundle-entitlements but is not in the app")}
+            for label, (recorded, expected) in cases.items():
+                for signed in ([], ["--signed"]):
+                    with self.subTest(case=label, signed=bool(signed)):
+                        result = self.run_check(root, *signed, app, self.checked(root, recorded))
+                        self.assertEqual(result.returncode, 1)
+                        self.assertIn(expected, result.stderr)
+                        self.assertIn("::error::", result.stderr)
+                        self.assertEqual(result.stdout, "")
+                        self.assertFalse((root / "ran.txt").exists())
+
+    def test_an_app_without_executables_is_refused(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            app = self.write_app(root, [])
+            (app / "Contents/Resources").mkdir()
+            (app / "Contents/Resources/notes.txt").write_text("text")
+            for arguments in ([app], [app, self.checked(root, [])], ["--signed", app, self.checked(root, [])]):
+                with self.subTest(arguments=[str(argument) for argument in arguments]):
+                    result = self.run_check(root, *arguments)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertIn("has no executable to read back", result.stderr)
+                    self.assertEqual(result.stdout, "")
+
     def test_usage(self):
-        for arguments in ([], ["--signed"], ["--check-record"], ["--check-record", "--signed", "X"]):
+        # --signed needs the static check's record; no form takes the old fixed names.
+        for arguments in ([], ["--signed"], ["--signed", "A.app"], ["A.app", "checked.txt", "extra"],
+                          ["A.app", "cli", "enclave", "fan"], ["--signed", "A.app", "cli", "enclave", "fan"],
+                          ["--check-record"], ["--check-record", "--signed", "X"]):
             with self.subTest(arguments=arguments):
                 self.assertEqual(subprocess.run(["bash", str(self.SCRIPT)] + arguments, capture_output=True).returncode, 2)
 

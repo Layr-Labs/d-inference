@@ -398,6 +398,17 @@ public final class MockCoordinator: @unchecked Sendable {
         try await sendCoordinatorMessage(msg)
     }
 
+    /// A nonce of the coordinator's shape (standard base64 of 32 bytes), which
+    /// `ProviderLoop` signs only with a current `challengeTimestamp()`.
+    public static func challengeNonce(_ fill: UInt8) -> String {
+        Data(repeating: fill, count: 32).base64EncodedString()
+    }
+
+    /// The coordinator's challenge timestamp (UTC RFC 3339, to the second).
+    public static func challengeTimestamp(_ date: Date = Date()) -> String {
+        date.formatted(.iso8601)
+    }
+
     /// Encrypt `chatRequestJSON` to `providerPublicKeyBase64` using a fresh
     /// ephemeral keypair, then push a synthetic `inference_request` over the
     /// active WebSocket.

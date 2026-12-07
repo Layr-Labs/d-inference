@@ -1,6 +1,6 @@
 # Identity binding
 
-> Last updated: 2026-11-18
+> Last updated: 2026-12-03
 
 How the coordinator binds a provider's process encryption key, account and
 verification credentials. Legacy SE/APNs evidence and App Attest credentials
@@ -155,6 +155,12 @@ The security boundary is enforced by these provider-owned components:
    running code; a peer-supplied PID/path or same team alone is insufficient.
    Subsequent exchanges recheck the captured audit/code identity
    (`provider-swift/Sources/ProviderAppAttest/Worker/WorkerPeerIdentity.swift`).
+   Before that, the parent spawns the worker suspended and applies the same
+   requirement and full measurement to it, found by its unreaped PID
+   (`WorkerCodeIdentity.authenticateLaunched`). The child must then still be
+   stopped, with no user time and no child of its own, before it is resumed
+   and its bootstrap is written; otherwise it is killed and reaped
+   (`WorkerProcess.resume(afterVerifying:)` in `WorkerProcess.swift`).
 2. **Parent-only endpoint custody.** The bootstrap pipe carries a one-use
    secret, generation, parent audit token, scope and public endpoint, never the
    endpoint private key or account bearer token. The worker seals a fresh

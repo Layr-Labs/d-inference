@@ -1,6 +1,6 @@
 # Set provider cache writes and storage
 
-> Last updated: 2026-11-23
+> Last updated: 2026-12-03
 
 Set a persistent write limit and optionally store encrypted inference caches on
 a separate disk. These commands affect cache payloads; use
@@ -87,6 +87,11 @@ The cache key belongs to the [key epoch](../operations/provider-release.md#key-e
 it lives in a keychain group that builds of earlier epochs cannot open. After an
 update that raises the epoch the cache starts empty once, and records under the
 earlier key are replaced as they are written again.
+
+A single Mac serving the Darkbloom network (Darkbloom, or Both) encrypts its
+caches under a key its provider process creates in memory and never writes, so
+they are not reused after the provider restarts. Only me keeps the persistent
+Secure Enclave-rooted key and reuses its caches across restarts.
 
 On a Mac that is part of a [two-Mac cluster](two-mac-cluster.md), status also
 prints one line for the pair's prompt-cache tier. It uses the same daily

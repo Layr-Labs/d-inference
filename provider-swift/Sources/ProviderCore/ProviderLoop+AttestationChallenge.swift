@@ -17,7 +17,8 @@ extension ProviderLoop {
     /// Synchronous on this actor, so the connection reader answers a challenge
     /// as it reads it (`ProviderLoop+Serve.swift`): the coordinator allows 30 s,
     /// and work queued ahead of it may wait on a pair's rank reservation that
-    /// long.
+    /// long. A challenge that is not the coordinator's shape, or not current,
+    /// is refused unsigned (`AttestationBuilder.signChallenge`) and gets no reply.
     internal func handleAttestationChallenge(
         nonce: String,
         timestamp: String,

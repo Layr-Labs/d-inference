@@ -44,6 +44,9 @@ struct CLICommandSandbox {
         setenv(KVBackendGuardStore.pathEnvKey, sandbox.guardFile.path, 1)
         setenv("DARKBLOOM_WATCHDOG_STATE", sandbox.watchdogStateFile.path, 1)
         setenv(SandboxAddon.rootOverrideVariable, sandbox.sandboxAddonRoot.path, 1)
+        // An empty folder: status and doctor never count this Mac's own crash reports.
+        setenv(LocationOverride.diagnosticReports.environmentKey,
+               sandbox.root.appendingPathComponent("DiagnosticReports").path, 1)
         setenv("DARKBLOOM_NO_UPDATE_CHECK", "1", 1)
         setenv("NO_COLOR", "1", 1)
         unsetenv("SUDO_USER")

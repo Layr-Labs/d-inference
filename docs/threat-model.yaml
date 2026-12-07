@@ -66,6 +66,9 @@ methodology: STRIDE
 # unprivileged (scripts/test-provider-profiles-unprivileged.py) to point at the
 # inert old Darkbloom enrollment profile, which the user removes. ADV-003, A-010,
 # TB-009, TB-011, T-036, T-037 and T-057 describe that system; IDs are unchanged.
+# Mach IPC guard crashes reviewed 2026-12-03: T-066 records the doctor and
+# status count of EXC_GUARD reports, the release's cluster worker start check
+# and what CI does not exercise under the platform restrictions.
 # Earlier analysis:
 # https://github.com/Layr-Labs/d-inference/blob/63a82b502c/docs/threat-model.yaml
 # Desktop release provider-code refusal reviewed 2026-12-03: T-014 records that
@@ -2578,6 +2581,61 @@ threats:
       or a backslash, that other chips and sizes exit 2 before any prompt, and that
       the installed plist holds exactly Label, ProgramArguments, RunAtLoad,
       StandardOutPath and StandardErrorPath.
+
+  - id: T-066
+    trust_boundary: TB-003
+    stride: Denial_of_Service
+    title: A Mach IPC misuse in our code or a dependency ends a provider process
+    description: >
+      Under Apple's platform restrictions the kernel ends a process that misuses
+      Mach ports or messages with EXC_GUARD. Such a misuse in MLX, Metal, JACCL,
+      a Swift package or our own code would stop the provider, the enclave
+      helper or a cluster worker on Macs where the restrictions apply, and
+      nothing outside the Mac would see why.
+    adversaries: [ADV-003]
+    affected_assets: [A-018]
+    affected_files:
+      - provider-swift/Sources/ProviderCore/Diagnostics/GuardCrashReports.swift
+      - provider-swift/Sources/darkbloom/Diagnostics/GuardCrashDiagnostics.swift
+      - .github/workflows/release-provider.yml
+    mitigations:
+      - description: >
+          darkbloom doctor and darkbloom status count the last 7 days' EXC_GUARD
+          reports of this install's executables in the user's and the system's
+          DiagnosticReports, by executable, with the Mach-port guard type and a
+          remedy. Only files named as those executables' reports are opened, at
+          most 64 KiB of each; only the header line and the type and codes of the
+          body's top-level exception are decoded, never threads, registers,
+          memory or the exception message. No count leaves the Mac. When
+          /Library/Logs/DiagnosticReports (root, _analyticsusers and
+          administrators only) can't be read, as on a non-administrator
+          account, or a report can't be opened, doctor and status say the
+          crashes can't be counted on this account instead of showing none.
+        status: implemented
+      - description: >
+          The release runs the CLI's runtime-smoke (MLX and Metal) and starts the
+          cluster worker from the final signed bytes; a self-update runs the
+          candidate's runtime-smoke before it replaces the installed app. Raw
+          Mach IPC was audited in our code and the pinned MLX, MLX-Swift,
+          MLX-Swift-LM and Swift packages: no hand-built Mach messages, reply
+          ports, port guards or thread-state calls; only MIG-generated kernel
+          calls, releases of rights the process holds, and start-up hardening
+          clearing exception ports.
+        status: implemented
+      - description: >
+          Not exercised in CI: App Attest's DeviceCheck calls (a physical Mac and
+          Apple's service; the App Attest qualification covers them), JACCL's
+          RDMA collectives (two Macs on Thunderbolt), launchd starts and the
+          restart after an update. Runners may not run with SIP on, where the
+          restrictions apply. The count is local only; no telemetry or
+          heartbeat field carries it.
+        status: open
+    open_findings: []
+    severity: medium
+    detection_hint: >
+      Feed synthetic .ips files with a nested or cut-off exception, braces in
+      strings, a large field before the exception and other apps' names; run
+      doctor after a test executable ends with EXC_GUARD on a test Mac.
 
   - id: T-071
     trust_boundary: TB-003

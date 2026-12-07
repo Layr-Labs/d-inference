@@ -25,6 +25,16 @@
 # names there (none added, none gone), none is started. It is required with
 # --signed; a local unsigned build has no static check to compare.
 #
+# An executable whose signature carries a launch constraint (the release
+# cluster worker, which only the provider may start: provider-signing-validation.py
+# launch-constrained) is refused by a kernel that enforces launch constraints
+# whenever this script starts it. So first an ad hoc control carrying the same
+# parent constraint is run from this shell. Where the kernel refuses the control
+# (exit 137), the constrained executable must be refused the same way (exit 137,
+# no output) and is not read back here; where the control runs, this host does
+# not enforce launch constraints and the executable is read back like the others.
+# Any other control result fails. The script prints which it did.
+#
 # --check-record checks one record given on the command line, as the loop does
 # (the tests use it with fixed records).
 #
@@ -88,6 +98,34 @@ launchd_record() {
   return "$status"
 }
 
+# Prints 1 when the kernel refuses an ad hoc control carrying the release
+# worker's parent constraint (this host enforces launch constraints), 0 when the
+# control runs; fails on anything else.
+launch_constraints_enforced() {
+  local directory status
+  directory="$(mktemp -d "${TMPDIR:-/tmp}/check-platform-restrictions.XXXXXXXX")"
+  if ! python3 "$scripts/provider-signing-validation.py" parent-constraint-plist --output "$directory/parent.plist" >/dev/null \
+    || ! lipo /bin/echo -thin "$(uname -m | sed 's/^arm64$/arm64e/')" -output "$directory/control" \
+    || ! codesign --force --sign - --identifier io.darkbloom.launch-constraint-control \
+      --launch-constraint-parent "$directory/parent.plist" "$directory/control" >/dev/null 2>&1; then
+    rm -rf "$directory"
+    echo "::error::Could not build the launch-constraint control" >&2
+    return 1
+  fi
+  set +e
+  "$directory/control" control >/dev/null 2>&1
+  status=$?
+  set -e
+  rm -rf "$directory"
+  case "$status" in
+    137) echo 1 ;;
+    0) echo 0 ;;
+    *) echo "::error::The launch-constraint control exited $status; a launch-constrained executable's refusal cannot be judged" >&2
+       return 1 ;;
+  esac
+}
+
+scripts="$(dirname "${BASH_SOURCE[0]}")"
 check_only=0 signed=0
 if [[ "${1:-}" == --check-record ]]; then check_only=1; shift; fi
 if [[ "${1:-}" == --signed ]]; then signed=1; shift; fi
@@ -107,8 +145,26 @@ if ! listing="$("${enumerate[@]}")"; then
 fi
 executables=()
 while IFS= read -r name; do executables+=("$name"); done <<<"$listing"
+constrained="$(python3 "$scripts/provider-signing-validation.py" launch-constrained --app "$app")"
+enforced=""
 for name in "${executables[@]}"; do
   path="$app/$name"
+  if grep -Fqx -- "$name" <<<"$constrained"; then
+    [[ -n "$enforced" ]] || enforced="$(launch_constraints_enforced)"
+    if [[ "$enforced" == 1 ]]; then
+      set +e
+      started="$("$path" --report-startup-hardening 2>/dev/null)"
+      status=$?
+      set -e
+      if [[ "$status" != 137 || -n "$started" ]]; then
+        echo "::error::$name carries a launch constraint, but this host, which enforces them, let this script start it (exit $status)" >&2
+        exit 1
+      fi
+      echo "$name: refused when started outside Darkbloom, as its launch constraint requires on this host; not read back here"
+      continue
+    fi
+    echo "$name: this host does not enforce launch constraints (an ad hoc control was not refused); read back like the others"
+  fi
   if [[ "$signed" == 1 ]]; then
     if ! record=$(launchd_record "$path"); then
       echo "::error::$name could not report its startup hardening as a launchd job" >&2

@@ -1167,9 +1167,12 @@ sys.stdout.write(signed[path])
             # Without the worker's constraint the app is refused; with it, accepted.
             with self.assertRaisesRegex(ValueError, "darkbloom-cluster-worker carries launch constraints \\{\\}"):
                 check()
+            self.assertEqual(VALIDATION.launch_constrained(app), [])
             sign(worker, constraint)
             self.assertEqual(VALIDATION.launch_constraints(worker), {"parent": VALIDATION.worker_parent_constraint("SLDQ2GJ6TL")})
             check()
+            # The runtime read-back treats exactly the constrained worker apart.
+            self.assertEqual(VALIDATION.launch_constrained(app), ["Contents/Helpers/darkbloom-cluster-worker"])
             check(only=["Contents/Helpers/darkbloom-cluster-worker", "Contents/Helpers/darkbloom-cluster-plan"])
             # Another team's provider as the parent is refused.
             with self.assertRaisesRegex(ValueError, "darkbloom-cluster-worker carries launch constraints"), \
@@ -1180,6 +1183,8 @@ sys.stdout.write(signed[path])
             with self.assertRaisesRegex(ValueError, "MacOS/darkbloom carries launch constraints \\{'self'"):
                 check()
             check(only=["Contents/Helpers/darkbloom-cluster-worker"])
+            # A constraint on another executable is no reason to spare it from the read-back.
+            self.assertEqual(VALIDATION.launch_constrained(app), ["Contents/Helpers/darkbloom-cluster-worker"])
             # A missing worker is named when it is asked for.
             worker.unlink()
             with self.assertRaisesRegex(ValueError, "darkbloom-cluster-worker is missing"):

@@ -711,6 +711,31 @@ def executables_to_read_back(arguments):
     print("\n".join(found))
 
 
+def launch_constrained(app):
+    """The app's executables (bundle_executables) that CONSTRAINED_EXECUTABLES
+    names and whose own signature carries exactly that launch constraint, as
+    launch-constraints requires of a release app. Where the kernel enforces
+    launch constraints, the runtime read-back can't start these as it starts
+    the others. A constraint anywhere else is not listed, so the read-back
+    starts that executable as usual and fails where it is refused."""
+    found = []
+    for name in bundle_executables(app):
+        if name not in CONSTRAINED_EXECUTABLES:
+            continue
+        try:
+            constraints = launch_constraints(app / name)
+        except ValueError:
+            continue
+        if list(constraints) == [CONSTRAINED_EXECUTABLES[name]]:
+            found.append(name)
+    return found
+
+
+def launch_constrained_command(arguments):
+    for name in launch_constrained(arguments.app):
+        print(name)
+
+
 def pinned_authorities(source):
     """(name, digest, key literal pieces, is backup) for each pinned coordinator authority in the
     Swift source. Fails unless every digest is the SHA-256 of its key and the set holds both an
@@ -841,6 +866,8 @@ def main():
     read_back_parser.add_argument("--app", type=Path, required=True)
     read_back_parser.add_argument("--expect", type=Path,
                                   help="The record bundle-entitlements --record wrote; the app must match it")
+    constrained_parser = commands.add_parser("launch-constrained")
+    constrained_parser.add_argument("--app", type=Path, required=True)
     receipt_parser = commands.add_parser("receipt")
     for name in ["output", "notary"]:
         receipt_parser.add_argument("--" + name, type=Path, required=True)
@@ -849,6 +876,7 @@ def main():
      "cli-entitlements": cli_entitlements, "cluster-helpers": cluster_helpers,
      "executable-modes": executable_modes,
      "bundle-entitlements": bundle_entitlements, "bundle-executables": executables_to_read_back,
+     "launch-constrained": launch_constrained_command,
      "coordinator-pin": coordinator_pin, "launch-constraints": launch_constraints_command,
      "parent-constraint-plist": parent_constraint_plist, "receipt": receipt}[arguments.command](arguments)
 

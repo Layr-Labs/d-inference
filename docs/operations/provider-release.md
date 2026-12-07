@@ -400,6 +400,13 @@ worker and planner), enumerated the same way
 later is read back too. `bundle-entitlements --record` writes the executables it
 checked; before starting any of them, the read-back fails when the final app
 has none or does not hold exactly those (none added, none gone).
+The cluster worker, whose parent launch constraint lets only the provider
+start it (`provider-signing-validation.py launch-constrained`), is the one
+exception. The script first runs an ad hoc control carrying the same
+constraint. Where the kernel refuses the control, the worker must be refused
+the same way (exit 137, no output) and is not read back; where the control
+runs (launch constraints are not enforced there), the worker is read back like
+the others. The script prints which it did.
 It then fails unless each one's
 record says `"platform_restrictions":true`: the kernel runs it under Apple's
 platform restrictions (Mach IPC policy level V1 or later, not relaxed), not only

@@ -136,11 +136,27 @@ public enum ProcessIntegrity {
 
     private typealias CodeSigningOperation = @convention(c) (pid_t, UInt32, UnsafeMutableRawPointer?, Int) -> Int32
 
+    private static var csops: CodeSigningOperation? {
+        dlsym(UnsafeMutableRawPointer(bitPattern: -2) /* RTLD_DEFAULT */, "csops")
+            .map { unsafeBitCast($0, to: CodeSigningOperation.self) }
+    }
+
     private static func codeSigningStatus() -> UInt32? {
-        guard let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2) /* RTLD_DEFAULT */, "csops") else { return nil }
-        let csops = unsafeBitCast(symbol, to: CodeSigningOperation.self)
+        guard let csops else { return nil }
         var status: UInt32 = 0
         guard csops(getpid(), 0 /* CS_OPS_STATUS */, &status, MemoryLayout<UInt32>.size) == 0 else { return nil }
         return status
+    }
+
+    /// The team identifier of the code signature the kernel holds this
+    /// process to (`csops(CS_OPS_TEAMID)`); nil for an ad hoc or linker
+    /// signature, or when unreadable.
+    public static func teamIdentifier() -> String? {
+        guard let csops else { return nil }
+        // An 8-byte blob header, then the NUL-terminated identifier.
+        var buffer = [UInt8](repeating: 0, count: 1032)
+        guard csops(getpid(), 14 /* CS_OPS_TEAMID */, &buffer, buffer.count) == 0,
+              let end = buffer[8...].firstIndex(of: 0), end > 8 else { return nil }
+        return String(decoding: buffer[8 ..< end], as: UTF8.self)
     }
 }

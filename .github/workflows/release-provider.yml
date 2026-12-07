@@ -988,9 +988,11 @@ jobs:
               exit 1
             fi
           fi
-          # Every executable in the FINAL archived bytes runs under Apple's
-          # platform restrictions: the kernel applied what the entitlements ask.
-          ./scripts/check-platform-restrictions.sh "$SMOKE_ROOT/$APP_NAME" "$CLI_NAME" "$ENCLAVE_NAME" \
+          # Every executable in the FINAL archived bytes, started as a launchd
+          # job, runs under Apple's platform restrictions (the kernel applied
+          # what the entitlements ask) and meets the release serving gate: no
+          # exposing inherited handler, no process integrity problem.
+          ./scripts/check-platform-restrictions.sh --signed "$SMOKE_ROOT/$APP_NAME" "$CLI_NAME" "$ENCLAVE_NAME" \
             "$FAN_HELPER_NAME"
           REPORTED=$("$SMOKE_ROOT/$APP_NAME/Contents/MacOS/$CLI_NAME" --version)
           ./scripts/check-release-version.sh "$VERSION" "$REPORTED"

@@ -124,6 +124,7 @@ private final class Harness {
     private var sequence: UInt64 = 0
     private var renewals: UInt64 = 0
     init(rank: Int = 0, leaseNanoseconds: UInt64 = 5_000_000_000, idleRelease: WorkerIdleRelease = .never,
+         beforeBatch: @escaping @Sendable () throws -> Void = {},
          readyPublished: @escaping @Sendable (ClusterWorkerReady) -> Void = { _ in }) throws {
         runtime = FakeRuntime(rank: rank)
         exits.runtime = runtime
@@ -138,7 +139,7 @@ private final class Harness {
                 let io = try WorkerPipes(input: childInput, output: childOutput,
                     deadline: DispatchTime.now().uptimeNanoseconds + leaseNanoseconds)
                 let coordinator = try WorkerCoordinator(runtime: runtime, pipes: io, exitHooks: hooks,
-                    idleRelease: idleRelease, readyPublished: readyPublished)
+                    beforeBatch: beforeBatch, idleRelease: idleRelease, readyPublished: readyPublished)
                 box.set(coordinator)
                 try coordinator.run()
             } catch { result.save(error) }
@@ -785,6 +786,38 @@ final class WorkerTests: XCTestCase {
         XCTAssertEqual(h.done.wait(timeout: .now() + 2), .success)
         XCTAssertNotNil(h.result.error); XCTAssertTrue(h.runtime.didClose)
         XCTAssertEqual(h.runtime.startCount, 0)
+    }
+
+    /// The serving gate's tripwire runs before a request starts: a throw
+    /// fails the admitted request, releases the model and ends the worker
+    /// before the runtime sees the request.
+    func testServingTripwireFailsTheRequestBeforeNativeStart() throws {
+        let tripwire = WorkerServingGate(enforced: true)
+        let h = try Harness(beforeBatch: { try tripwire.requireBeforeBatch(externalModifications: { 1 }, traced: { false }) })
+        let id = UUID()
+        try h.start(id)
+        XCTAssertEqual(try h.event().event, .failed(.runtimeError))
+        XCTAssertEqual(h.done.wait(timeout: .now() + 2), .success)
+        let message = h.result.error.map { "\($0)" } ?? ""
+        XCTAssertTrue(message.contains("stopped serving: this process is modified by another process"), message)
+        XCTAssertTrue(h.runtime.didClose)
+        XCTAssertEqual(h.runtime.startCount, 0)
+        XCTAssertTrue(h.exits.reasons.contains("worker-failure"), "\(h.exits.reasons)")
+    }
+
+    /// A worker that does not enforce (a local build) serves past the same facts.
+    func testUnenforcedTripwireServes() throws {
+        let tripwire = WorkerServingGate(enforced: false)
+        let h = try Harness(beforeBatch: { try tripwire.requireBeforeBatch(externalModifications: { 1 }, traced: { true }) })
+        let id = UUID()
+        try h.start(id)
+        XCTAssertEqual(try h.event().event, .committedToken(ordinal: 0, tokenID: 7, committedTokens: 3))
+        try h.send(.tokenDecision(ordinal: 0, decision: .cleanStop), id: id)
+        XCTAssertEqual(try h.event().event, .finished(.clientStop))
+        XCTAssertEqual(try h.event().event, .retired(.clean))
+        try h.send(.shutdown); XCTAssertEqual(try h.event().event, .shutdownComplete)
+        XCTAssertEqual(h.done.wait(timeout: .now() + 2), .success); XCTAssertNil(h.result.error)
+        XCTAssertEqual(h.runtime.startCount, 1)
     }
 
     func testFailedShutdownPublicationDoesNotReleaseTwice() throws {

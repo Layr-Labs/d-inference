@@ -151,6 +151,15 @@ gate and the `startup hardening` doctor line; `ServingHardeningTests` and
 from fixed readings, and the status line that names them (the `darkbloom` CLI
 tests link `DarkbloomProcessHardening` for those readings), and
 `StartupHardeningGateTests` also decodes Mach IPC policy values;
+`StartupRecordTests` builds the startup record from fixed readings (key order,
+`process_integrity_problems`, unread handlers), `ProcessServingGateTests` the
+shared handler and integrity gate, and `EnclaveHelperKeysTests` pins that the
+enclave helper creates only ephemeral Secure Enclave keys (why it takes no
+gate). In the worker package, `WorkerServingGateTests` and two `WorkerTests`
+cover the cluster worker's release gate and its per-request tripwire.
+`PlatformRestrictionsCheckTests` in `scripts/test-provider-signing-validation.py`
+checks `scripts/check-platform-restrictions.sh` against fixed records, with and
+without `--signed`;
 `libs/darkbloom-cluster-worker/Tests/StartupChecks/run.sh` asks a built worker
 for its record; it runs on unsigned builds, because the kernel refuses a
 release-signed worker that a shell starts. The record's `launch_constraints`
@@ -166,7 +175,7 @@ swift test --skip-build --filter DistributedInstalledLaunchConstraintTests
 ```
 
 ```bash
-swift test --skip-build --filter 'StartupHardening|DoctorChecks'
+swift test --skip-build --filter 'StartupHardening|DoctorChecks|StartupRecord|ProcessServingGate|EnclaveHelperKeys|ServingHardening'
 ```
 
 ## Provider And SDK

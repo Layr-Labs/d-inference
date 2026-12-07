@@ -944,7 +944,8 @@ jobs:
           # installed provider looks, matched to the app's Metal library, and
           # signed under their own Developer ID identifiers.
           python3 scripts/provider-signing-validation.py cluster-helpers --app "$SMOKE_ROOT/$APP_NAME"
-          ./scripts/sign-cluster-helpers.sh --verify "$SMOKE_ROOT/$APP_NAME" "$APPLE_TEAM_ID"
+          CLUSTER_HELPERS_VERIFY=$(./scripts/sign-cluster-helpers.sh --verify "$SMOKE_ROOT/$APP_NAME" "$APPLE_TEAM_ID")
+          printf '%s\n' "$CLUSTER_HELPERS_VERIFY"
           # The provider self-updater accepts only this designated requirement
           # (DarkbloomCodeSignature.designatedRequirement, policy
           # .darkbloomProduction), for every environment.
@@ -969,12 +970,23 @@ jobs:
           # (the cluster runtime facts step below may only warn): its load,
           # runtime start and start-up hardening run under the signature and
           # entitlements an installed worker gets. A Mach IPC guard crash
-          # (EXC_GUARD) there ends it before it prints its clock.
-          FINAL_WORKER_UPTIME=$(env -i PATH=/usr/bin:/bin \
-            "$SMOKE_ROOT/$APP_NAME/Contents/Helpers/darkbloom-cluster-worker" --uptime-nanoseconds)
-          if [[ ! "$FINAL_WORKER_UPTIME" =~ ^[0-9]+$ ]]; then
-            echo "::error::The final signed cluster worker did not start and print its clock"
-            exit 1
+          # (EXC_GUARD) there ends it before it prints its clock. Its parent
+          # launch constraint lets it start only under the provider: where
+          # sign-cluster-helpers.sh --verify above saw the kernel refuse its
+          # ad hoc control and then the worker itself (exit 137, no output),
+          # that observed refusal is this runner's check and no clock is read.
+          # Anywhere else the worker must start and print its clock.
+          if grep -Fqx 'darkbloom-cluster-worker: refused by the kernel when started outside Darkbloom' \
+            <<<"$CLUSTER_HELPERS_VERIFY"; then
+            echo "::notice::This runner enforces launch constraints: --verify observed the final cluster worker refused when started from a shell, so its clock check is skipped"
+          else
+            echo "This runner does not enforce launch constraints (--verify's control was not refused): the final cluster worker must start and print its clock"
+            FINAL_WORKER_UPTIME=$(env -i PATH=/usr/bin:/bin \
+              "$SMOKE_ROOT/$APP_NAME/Contents/Helpers/darkbloom-cluster-worker" --uptime-nanoseconds)
+            if [[ ! "$FINAL_WORKER_UPTIME" =~ ^[0-9]+$ ]]; then
+              echo "::error::The final signed cluster worker did not start and print its clock"
+              exit 1
+            fi
           fi
           # Every executable in the FINAL archived bytes runs under Apple's
           # platform restrictions: the kernel applied what the entitlements ask.

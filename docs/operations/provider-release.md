@@ -998,21 +998,22 @@ worker runs only under a Darkbloom provider and inherits that process's
 bootstrap port and exception handlers ([provider trust](../architecture/security/provider-trust.md#cluster-workers-start-only-under-the-provider)).
 The planner, which an SSH session runs, and every other executable carry no
 constraint. After notarization, `provider-signing-validation.py cluster-helpers
---app` and `sign-cluster-helpers.sh --verify` check the final archived bytes, and the
-cluster worker from those bytes must start and print its clock
-(`--uptime-nanoseconds`), on every lane: its load, start-up hardening and
-runtime start run under its final signature and entitlements, where a Mach IPC
-guard crash (`EXC_GUARD`) would stop it;
+--app` and `sign-cluster-helpers.sh --verify` check the final archived bytes;
 `--verify` decodes every executable's launch constraints
 (`provider-signing-validation.py launch-constraints`) and starts the final
 worker from its shell. It first starts an ad hoc control carrying the same
 parent constraint. Where the kernel refuses the control (exit 137), it must
-refuse the worker the same way before the worker prints anything. A virtual
-machine with System Integrity Protection disabled does not enforce launch
-constraints, so it runs the control. On such a runner, the worker's startup
-record must report `"launch_constraints":["parent"]` from the kernel's copy of
-its signature, and the step warns that the refusal itself was not observed
-there. A release-signed worker is therefore never run by hand or by a
+refuse the worker the same way before the worker prints anything, and that
+observed refusal is the release step's check of the final worker on that
+runner. A virtual machine with System Integrity Protection disabled does not
+enforce launch constraints, so it runs the control. On such a runner, the
+worker's startup record must report `"launch_constraints":["parent"]` from the
+kernel's copy of its signature, the step warns that the refusal itself was not
+observed there, and the worker from those bytes must also start and print its
+clock (`--uptime-nanoseconds`): its load, start-up hardening and runtime start
+run under its final signature and entitlements, where a Mach IPC guard crash
+(`EXC_GUARD`) would stop it. The step prints which of the two checks it ran.
+Outside that step a release-signed worker is never run by hand or by a
 qualification script; those use unsigned builds. The app's
 `Info.plist` carries `NSLocalNetworkUsageDescription`, so macOS asks for Local
 Network once for the signed identity and keeps the approval across updates and

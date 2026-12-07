@@ -17,7 +17,8 @@ import Testing
 /// Off Mac A, 15,000 such answers were also judged by OpenRouter's validator
 /// (QUAL's `exacto_validator`). Every answer both checks accept conforms, except
 /// a `nullable: true` null, which is kept by decision. Lone surrogate escapes
-/// are the only answers the grammar admits and the check refuses (D7-S2).
+/// were the only answers the grammar admitted and the check refused (D7-S2);
+/// with `DARKBLOOM_FLINT_SURROGATE_PAIRS` the grammar admits none.
 @Suite("Qwen JSON answers: what the grammar admits passes the check")
 struct QwenJSONAnswerGrammarValidationFuzzTests {
     private typealias F = QwenAnswerFixture
@@ -286,20 +287,21 @@ struct QwenJSONAnswerGrammarValidationFuzzTests {
 
     @Test func whateverTheGrammarAdmitsPassesTheCheck() throws {
         var admitted = 0
+        var lone = 0
         for seed in Self.seeds {
-            guard let answer = try Self.answer(seed), Self.admits(answer.text, answer.format) else { continue }
+            guard let answer = try Self.answer(seed) else { continue }
+            if answer.lone { lone += 1 }
+            guard Self.admits(answer.text, answer.format) else { continue }
             admitted += 1
-            if answer.lone {
-                withKnownIssue("D7-S2: Flint admits a lone surrogate escape that JSONDecoder refuses (422)") {
-                    try answer.format.validate(content: answer.text, finishReason: "stop")
-                }
-            } else {
-                #expect(throws: Never.self, "seed \(seed): \(answer.text.debugDescription)") {
-                    try answer.format.validate(content: answer.text, finishReason: "stop")
-                }
+            // D7-S2, fixed (`DARKBLOOM_FLINT_SURROGATE_PAIRS`): the grammar admits no
+            // lone surrogate escape, the only answers it admitted and the check refused.
+            #expect(!answer.lone, "seed \(seed): a lone surrogate escape admitted: \(answer.text.debugDescription)")
+            #expect(throws: Never.self, "seed \(seed): \(answer.text.debugDescription)") {
+                try answer.format.validate(content: answer.text, finishReason: "stop")
             }
         }
         #expect(admitted > 300, "the fuzz reaches the check (\(admitted) admitted)")
+        #expect(lone > 0, "the fuzz writes lone surrogate escapes (\(lone))")
     }
 
     /// Every unmutated value has a spelling the grammar admits: the plainest one.

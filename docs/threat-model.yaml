@@ -2578,3 +2578,82 @@ threats:
       or a backslash, that other chips and sizes exit 2 before any prompt, and that
       the installed plist holds exactly Label, ProgramArguments, RunAtLoad,
       StandardOutPath and StandardErrorPath.
+
+  - id: T-071
+    trust_boundary: TB-003
+    stride: Spoofing
+    title: Something other than launchd answers a service lookup on the network-serving path
+    description: >
+      Everything a serving provider asks of macOS by service name goes through its
+      bootstrap port, and a service that answered in launchd's place could read what
+      the provider sends it or change what the provider receives. A local debug
+      provider, started with a loopback stand-in coordinator and serving text and
+      image (PNG and JPEG) requests, looked up these names. At startup: logd and
+      diagnosticd (os_log), notifyd, opendirectoryd (user records), cfprefsd,
+      distributed notifications, the services of its AppKit host (pasteboard, tccd,
+      WindowServer, LaunchServices, analyticsd, coreservicesd, CARenderServer,
+      RunningBoard, Dock, linkd, Apple Events), ctkd (Secure Enclave keys), AppSSO,
+      Spotlight metadata, cache_delete (volume free space), PowerManagement, Disk
+      Arbitration (ServingVolumeCheck) and the fan helper (io.darkbloom.fan). While
+      serving: securityd (the SSD cache key's keychain item), MTLCompilerService,
+      cache_delete and the fan helper. A release build also reaches trust evaluation,
+      DNS and SystemConfiguration for the coordinator connection, and its App Attest
+      worker reaches DeviceCheck.
+    adversaries: [ADV-001]
+    affected_assets: [A-001, A-002, A-003, A-010, A-016]
+    affected_files:
+      - provider-swift/Sources/ProviderCore/Service/BootstrapLookupCheck.swift
+      - provider-swift/Sources/darkbloom/Start/StartCommand+ServiceLaunch.swift
+    mitigations:
+      - description: >
+          libxpc checks every lookup reply against the kernel's audit trailer: the
+          sender must be pid 1 running as root, and the reply must carry launchd's
+          record of the requesting process's own pid and pid version, so a bootstrap
+          port that another program serves fails every lookup, and that program
+          cannot relay a lookup to launchd for the provider (macOS 27.0 26A428,
+          read from libxpc's code with dyld_info -disassemble; undocumented). The
+          check covers name lookups for Mach services, XPC services and xpc pipes.
+          Only this process can change its bootstrap port afterwards.
+        status: implemented
+      - description: >
+          libxpc skips that check in libsystem_kernel's build-chroot mode, which the
+          starting environment (XBS_IS_CHROOTED=1) or a root-created file
+          (/AppleInternal/XBS/.isChrooted) selects at process start. A release build
+          reads libsystem_kernel's record of the mode (_os_xbs_chrooted, or the same
+          two inputs where it exports none) and refuses to serve the network in it,
+          for the provider, the always-on member supervisor and cluster parts, after
+          the launch check and before anything else runs (BootstrapLookupCheck,
+          Start.requireServiceLaunch). The mode exists for Apple's build environment
+          and Darkbloom never selects it.
+        status: implemented
+      - description: >
+          The fan helper is the one service the provider's own code connects to by
+          name, and that connection requires the helper's code signature. App Attest
+          attestations and assertions are signed by Apple and checked by the
+          coordinator, so a service answering for DeviceCheck could not forge them.
+        status: implemented
+      - description: >
+          A genuine service still does what the owner configures: logd and
+          diagnosticd receive whatever the provider writes to os_log, and the owner
+          can read it; cfprefsd and opendirectoryd return the owner's own settings.
+          MTLCompilerService builds the code the GPU runs while serving, so it can
+          change results; this entry does not change that. The check proves that
+          launchd answered, not which job it named: it was not
+          tested whether a job in the owner's own launchd domain can publish a name
+          that this provider's lookup resolves before the system's service. A
+          startup self-check could tell a port that is not launchd's from the same
+          audit trailers, but libxpc's per-lookup check already does that whenever
+          the mode above is off, and it cannot see which job launchd resolves a name
+          to. The libxpc behaviour is undocumented and could change in a macOS
+          update, so the lookup inventory should be repeated on each major release.
+          Accepting this residual is a maintainer decision that has not been made.
+        status: open
+    open_findings: []
+    severity: high
+    detection_hint: >
+      Check that Start.requireServiceLaunch refuses, without asking launchd, when
+      BootstrapLookupCheck.live() is refuseUncheckedLookups, for all three
+      network-serving roles; that BootstrapLookupCheck reads _os_xbs_chrooted and
+      falls back to exactly "1" or the marker file; and repeat the lookup inventory
+      on a dev build of each new macOS major (an interposer in the provider's own
+      process, or launchctl print pid/<own pid>).

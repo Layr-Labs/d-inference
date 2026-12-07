@@ -1,6 +1,6 @@
 # Configuration reference
 
-> Last updated: 2026-12-05
+> Last updated: 2026-12-07
 
 Provider CLI and native-runtime environment variables, compiled defaults and reading symbols. Secrets are named, never valued. Unless specified otherwise, values are read at process start.
 
@@ -855,8 +855,8 @@ setting into it before it scans models, so the memory each model is quoted
 
 The SDK reads each native Qwen4 kill switch once per process; unset, the fast
 path runs, and the listed value restores the earlier path (`1` for the three
-whose new behaviour removed a rule; exactly `1` or `16` for the two the SDK
-compares to one value). An installed service
+whose new behaviour removed a rule; exactly `1`, `16` or `5` for the three the
+SDK compares to one value). An installed service
 sees only what its plist carries, so `LaunchAgent.passthroughEnvironment`
 forwards these reviewed switches, and only at a restoring value
 (`provider-swift/Sources/ProviderCore/Config/Qwen4KillSwitches.swift`,
@@ -864,9 +864,14 @@ forwards these reviewed switches, and only at a restoring value
 (`DARKBLOOM_QWEN4_MTP_ROUND_LOG`, which writes token IDs, and the profilers),
 the non-exact or experimental opt-ins (`DARKBLOOM_QWEN4_QSA_NAX`,
 `DARKBLOOM_QWEN4_GDN_PIPELINED`, `DARKBLOOM_QWEN4_QSA_INDEXER_NAX`,
-`DARKBLOOM_QWEN4_QMV_MULTI_TOKEN`, `DARKBLOOM_QWEN4_GDN_DEFER_Y`,
-`DARKBLOOM_QWEN4_MTP_EARLY_DRAFTS`), tuning knobs and test-only keys are never
-forwarded; set them in a foreground process.
+`DARKBLOOM_QWEN4_QMV_MULTI_TOKEN`, `DARKBLOOM_QWEN4_GDN_DEFER_Y`), tuning
+knobs and test-only keys are never forwarded; set them in a foreground process.
+The list follows the SDK's kill-switch page
+(`libs/mlx-swift-lm/docs/qwen4-kill-switches.md`, last synced with
+integration `2ea7c1f7`). Four of its opt-ins (`DARKBLOOM_QWEN4_HC_RPT8`,
+`DARKBLOOM_QWEN4_SPARSE_SELECT_WIDE`, `DARKBLOOM_QWEN4_MTP_COHORT_MAX_DEPTH`,
+`DARKBLOOM_QWEN4_CPU_PRERAMP`) are listed at their off value only, so a later
+default-on keeps a rollback.
 
 Any other `DARKBLOOM_QWEN4_*` or `DARKBLOOM_CBV2_*` key drops reviewed serving
 profiles (`ServingPerformanceProfiles.runtimeOverridesAreAbsent`). A listed
@@ -966,8 +971,8 @@ them.
 | `DARKBLOOM_QWEN4_GDN_PACKED` | `0`, `false`, `no` or `off` | read by the SDK prefill lane, not yet integrated |
 | `DARKBLOOM_QWEN4_A3B_PREFILL_TILES` | `1` | inverted polarity: exactly `1` brings back A3B's expert tiles |
 | `DARKBLOOM_QWEN4_MOE_PREFILL` | `0`, `false`, `no` or `off` | - |
-| `DARKBLOOM_QWEN4_GDN_PREFILL_FOLD` | `0`, `false`, `no` or `off` | read by the SDK prefill lane, not yet integrated |
-| `DARKBLOOM_QWEN4_QSA_ONE_WARP` | `0`, `false`, `no` or `off` | read by the SDK prefill lane, not yet integrated |
+| `DARKBLOOM_QWEN4_GDN_PREFILL_FOLD` | `0`, `false`, `no` or `off` | inert: not in the SDK (dropped before its merge) |
+| `DARKBLOOM_QWEN4_QSA_ONE_WARP` | `0`, `false`, `no` or `off` | inert: not in the SDK (dropped before its merge) |
 | `DARKBLOOM_QWEN4_QSA_KEY_MAJOR` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_QSA_POOLED_INCREMENTAL_PREFILL` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_PREFILL_MIRROR_GROW` | `0`, `false`, `no` or `off` | - |
@@ -976,6 +981,95 @@ them.
 | `DARKBLOOM_QWEN4_PLE_MADVISE` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_RESERVED_TOKEN_MASK` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_RESPONSES_TEXT_FORMAT` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_MULTIROW_QMV_SPLIT_WINDOW` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_QSA_PAGED_SELECTED` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_PAGED_SELECTED_GATHER_BOUND` | `0` | on unless exactly `1` (or an on word for the selected-page read): `0` restores |
+| `DARKBLOOM_QWEN4_QSA_PARALLEL_SCORES` | `0` | on unless exactly `1` (or an on word for the selected-page read): `0` restores |
+| `DARKBLOOM_QWEN4_QSA_PARALLEL_FULL_KV` | `0` | on unless exactly `1` (or an on word for the selected-page read): `0` restores |
+| `DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS` | `5` | changes capacity: drops reviewed serving profiles; `5` restores the earlier A3B cohort cap |
+| `DARKBLOOM_QWEN4_AFFINE_QMM` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_AFFINE_INJECT_PAD` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_AFFINE_QMV` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_GATHER_QMM` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_BF16_HIDDEN` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_FUSE_ELEMENTWISE` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_GDN_BLOCKED` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_GDN_STACKED_VERIFY` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_HC_COMPILE` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_HC_HYBRID` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_NATIVE_QSA` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_QSA_INDEXER` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_QSA_TOPK` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_QSA_STEEL` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_QSA_INDEX_CAPACITY` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_QSA_VERIFY_GATHER` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_PLE_DEFERRED` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_PLE_GATHER` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_WEIGHTED_UNSORT` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_EXACT_HEAD` | `0` | - |
+| `DARKBLOOM_QWEN4_LAYER_ASYNC` | `0` | on unless exactly `1`: `0` restores |
+| `DARKBLOOM_QWEN4_GDN_VEC_STATE` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_QSA_POOLED_INCREMENTAL` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_MTP_EARLY_DRAFTS` | `0` | - |
+| `DARKBLOOM_QWEN4_HC_RPT8` | `0`, `false`, `no` or `off` | opt-in today (off); forwarded at its off value only |
+| `DARKBLOOM_QWEN4_SPARSE_SELECT_WIDE` | `0`, `false`, `no` or `off` | opt-in today (off); forwarded at its off value only |
+| `DARKBLOOM_QWEN4_MTP_COHORT_MAX_DEPTH` | `0` | opt-in today (off); forwarded at its off value only |
+| `DARKBLOOM_QWEN4_CPU_PRERAMP` | `0` | opt-in today (off); forwarded at its off value only |
+| `DARKBLOOM_QWEN4_QSA_DECODE_SELECTOR` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_QSA_FUSED_GATHER` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_QSA_DECODE_CORE` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_QSA_DECODE_QK` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_QMV_TILE` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_HEAD_TILE` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_QSA_TILE` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_QSA_COMPACT_VERIFY` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_MOE_WINDOW_ROWS_ADJACENT` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_RMSNORM_SG` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_PLE_ID_KERNEL` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_GREEDY_PICK` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_MTP_HISTORY_COMPACT` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_MIXED_DENSE_ROWS` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_HC_ACT_ONCE` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_GATHER_CAPACITY` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_PREFILL_MIRROR_KEEP` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_MOE_NAX_GATEUP` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_MOE_NAX_ROWMAP` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_MOE_NAX_SWIGLU` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_MOE_NAX_DOWN` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_QSA_INDEXER_STAGED` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_QSA_TOPK_COMPACT` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_GDN_PREFILL_MODULE` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_QSA_SPARSE_SPLIT` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_GDN_PREFILL_PREWORK` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_MTP_GRAMMAR_PAIR` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_MTP_STEP_COMPACT` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_MTP_STEP_HISTORY_STORAGE` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_SAMPLER_FUSED` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_TOPK_FIRST_DRAW` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_PREFILL_MIRROR_RELEASE` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_HC_FOLD` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_QMV_NARROW_TILE` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_SPARSE_ROWS_BATCH` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_SPARSE_ROWS_SELECT_BATCH` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_DENSE_DECODE_READ` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_DENSE_ROWS_READ` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_ASYNC_INDEXER_RELEASE` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_PREFILL_LAYER_SUBMIT` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_IDLE_WAKE` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_IDLE_WAKE_LONG_BACKOFF` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_IDLE_WAKE_COALESCE` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_QSA_SCORE_TILE` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_PREFILL_GATHER_SCRATCH` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_PREFILL_GATHER_VIEWS` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_PREFILL_STATE_TIE` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_MTP_STATE_SPECS` | `0`, `false`, `no` or `off` | changes capacity (admission pricing): drops reviewed serving profiles |
+| `DARKBLOOM_QWEN4_MTP_DECLARE_NATIVE` | `0`, `false`, `no` or `off` | changes capacity (admission pricing): drops reviewed serving profiles |
+| `DARKBLOOM_QWEN4_MTP_BACKLOG_MIRROR_COUPLED` | `0`, `false`, `no` or `off` | changes capacity (admission pricing): drops reviewed serving profiles |
+| `DARKBLOOM_QWEN4_QSA_DECLARE_NATIVE` | `0`, `false`, `no` or `off` | changes capacity (admission pricing): drops reviewed serving profiles |
+| `DARKBLOOM_QWEN4_QSA_DECLARE_TIGHT` | `0`, `false`, `no` or `off` | changes capacity (admission pricing): drops reviewed serving profiles |
+| `DARKBLOOM_QWEN4_PREFILL_MIRROR_CHARGED` | `0`, `false`, `no` or `off` | changes capacity (admission pricing): drops reviewed serving profiles |
+| `DARKBLOOM_QWEN4_PREFILL_MIRROR_NEEDS_ADMISSION` | `0`, `false`, `no` or `off` | changes capacity (admission pricing): drops reviewed serving profiles |
+| `DARKBLOOM_QWEN4_MTP_BACKLOG_TIGHT` | `0`, `false`, `no` or `off` | changes capacity (admission pricing): drops reviewed serving profiles |
 
 Provider-read Qwen4 defaults, forwarded by the LaunchAgent at any value
 (`LaunchAgent.inferencePassthroughEnvKeys`, `KillSwitchForwardingTests`):

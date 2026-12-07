@@ -13,6 +13,12 @@ struct Qwen4KillSwitchesTests {
         "DARKBLOOM_QWEN4_BATCHED_QSA", "DARKBLOOM_QWEN4_MULTIROW", "DARKBLOOM_QWEN4_COMPANY_INVARIANT_PREFILL",
         "DARKBLOOM_QWEN4_MTP_COHORTS", "DARKBLOOM_QWEN4_MTP_ROW_WIDTHS", "DARKBLOOM_QWEN4_MTP_CHAINED_BASELINE",
         "DARKBLOOM_CBV2_MTP_CHAINED_PROBE", "DARKBLOOM_QWEN4_WIDE_PREFILL",
+        // Added on 2026-12-07: the cohort cap, and what admission charges a row.
+        "DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS", "DARKBLOOM_QWEN4_MTP_STATE_SPECS",
+        "DARKBLOOM_QWEN4_MTP_DECLARE_NATIVE", "DARKBLOOM_QWEN4_MTP_BACKLOG_MIRROR_COUPLED",
+        "DARKBLOOM_QWEN4_QSA_DECLARE_NATIVE", "DARKBLOOM_QWEN4_QSA_DECLARE_TIGHT",
+        "DARKBLOOM_QWEN4_PREFILL_MIRROR_CHARGED", "DARKBLOOM_QWEN4_PREFILL_MIRROR_NEEDS_ADMISSION",
+        "DARKBLOOM_QWEN4_MTP_BACKLOG_TIGHT",
     ]
     /// Switches whose new behaviour removed something: `1` brings it back.
     static let restoreWithOne: Set<String> = [
@@ -23,6 +29,27 @@ struct Qwen4KillSwitchesTests {
     /// `1` and a width.
     static let restoreWithExactValue: [String: String] = [
         "DARKBLOOM_QWEN4_A3B_PREFILL_TILES": "1", "DARKBLOOM_QWEN4_HC_SPLIT": "16",
+        // The earlier A3B cohort cap (added on 2026-12-07).
+        "DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS": "5",
+    ]
+    /// Added on 2026-12-07 and not on by default for every target: on for
+    /// Qwen4-35B-A3B only (an on word reaches every Qwen4 target), the
+    /// per-model defaults, the cohort cap and today's opt-ins.
+    static let addedNotOnForEveryTarget: Set<String> = [
+        "DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS", "DARKBLOOM_QWEN4_GDN_VEC_STATE",
+        "DARKBLOOM_QWEN4_QSA_POOLED_INCREMENTAL", "DARKBLOOM_QWEN4_MTP_EARLY_DRAFTS", "DARKBLOOM_QWEN4_HC_RPT8",
+        "DARKBLOOM_QWEN4_SPARSE_SELECT_WIDE", "DARKBLOOM_QWEN4_MTP_COHORT_MAX_DEPTH", "DARKBLOOM_QWEN4_CPU_PRERAMP",
+        "DARKBLOOM_QWEN4_SAMPLER_FUSED", "DARKBLOOM_QWEN4_TOPK_FIRST_DRAW", "DARKBLOOM_QWEN4_PREFILL_MIRROR_RELEASE",
+        "DARKBLOOM_QWEN4_HC_FOLD", "DARKBLOOM_QWEN4_QMV_NARROW_TILE", "DARKBLOOM_QWEN4_SPARSE_ROWS_BATCH",
+        "DARKBLOOM_QWEN4_SPARSE_ROWS_SELECT_BATCH", "DARKBLOOM_QWEN4_DENSE_DECODE_READ",
+        "DARKBLOOM_QWEN4_DENSE_ROWS_READ", "DARKBLOOM_QWEN4_ASYNC_INDEXER_RELEASE",
+        "DARKBLOOM_QWEN4_PREFILL_LAYER_SUBMIT", "DARKBLOOM_QWEN4_IDLE_WAKE",
+        "DARKBLOOM_QWEN4_IDLE_WAKE_LONG_BACKOFF", "DARKBLOOM_QWEN4_IDLE_WAKE_COALESCE",
+        "DARKBLOOM_QWEN4_QSA_SCORE_TILE", "DARKBLOOM_QWEN4_PREFILL_GATHER_SCRATCH",
+        "DARKBLOOM_QWEN4_PREFILL_GATHER_VIEWS", "DARKBLOOM_QWEN4_PREFILL_STATE_TIE",
+        "DARKBLOOM_QWEN4_QSA_DECLARE_NATIVE", "DARKBLOOM_QWEN4_QSA_DECLARE_TIGHT",
+        "DARKBLOOM_QWEN4_PREFILL_MIRROR_CHARGED", "DARKBLOOM_QWEN4_PREFILL_MIRROR_NEEDS_ADMISSION",
+        "DARKBLOOM_QWEN4_MTP_BACKLOG_TIGHT",
     ]
     static let perModelMTPDefaults: Set<String> = [
         "DARKBLOOM_QWEN4_MTP_CONTEXT_COPY", "DARKBLOOM_QWEN4_MTP_COST_REFRESH", "DARKBLOOM_QWEN4_MTP_PRIME_TOKENS",
@@ -40,18 +67,26 @@ struct Qwen4KillSwitchesTests {
         // Opt-ins, tuning and diagnostics the SDK added on 2026-12-04.
         "DARKBLOOM_QWEN4_GDN_DEFER_Y", "DARKBLOOM_QWEN4_HC_WARM", "DARKBLOOM_QWEN4_HC_TOKEN_MINOR",
         "DARKBLOOM_QWEN4_MOE_FRONT_PAIRED", "DARKBLOOM_QWEN4_MULTIROW_MOE_EXPERT_ORDER",
-        "DARKBLOOM_QWEN4_MTP_EARLY_DRAFTS", "DARKBLOOM_QWEN4_MTP_DRAFT_HEAD_BITS", "DARKBLOOM_QWEN4_GDN_STEP_ROWS",
-        "DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS", "DARKBLOOM_QWEN4_STAGE_DIAG", "DARKBLOOM_CBV2_MTP_COST_TRACE",
+        "DARKBLOOM_QWEN4_MTP_DRAFT_HEAD_BITS", "DARKBLOOM_QWEN4_GDN_STEP_ROWS",
+        "DARKBLOOM_QWEN4_STAGE_DIAG", "DARKBLOOM_CBV2_MTP_COST_TRACE",
+        // Tuning numbers, lab arms and diagnostics on the SDK's page of 2026-12-07.
+        "DARKBLOOM_QWEN_MTP_MAX_DRAFT", "DARKBLOOM_QWEN4_MTP_SKIP_PROMPT_REPLAY",
+        "DARKBLOOM_QWEN4_MTP_SKIP_COLD_PROMPT_REPLAY", "DARKBLOOM_QWEN4_QSA_STRIDED_KV", "DARKBLOOM_QWEN4_QSA_INDEXER_STEEL",
+        "DARKBLOOM_QWEN4_QSA_STEEL_BK128", "DARKBLOOM_QWEN4_QSA_LAYER_SYNC", "DARKBLOOM_QWEN4_QSA_SPARSE_SPLIT_K",
+        "DARKBLOOM_QWEN4_QSA_QUERY_TILE", "DARKBLOOM_QWEN4_AFFINE_Q8_BM", "DARKBLOOM_QWEN4_PLE_ROW_BUFFER_MB",
+        "DARKBLOOM_QWEN4_EXACT_ROUTER", "DARKBLOOM_QWEN4_NAX_DEVICE_TESTS", "DARKBLOOM_QWEN4_QMV_LOG_SHAPES",
+        "DARKBLOOM_QWEN4_DECODE_COARSE_PROFILE", "DARKBLOOM_QWEN4_QSA_DECODE_OUTPUT_PARTITIONS",
     ]
 
     @Test func theListIsReviewed() {
         let keys = Qwen4KillSwitches.all.map(\.key)
-        #expect(keys.count == 99)
+        #expect(keys.count == 188)
         #expect(Set(keys).count == keys.count)
         #expect(Set(Qwen4KillSwitches.all.filter(\.changesCapacity).map(\.key)) == Self.capacity)
         #expect(Set(Qwen4KillSwitches.all.filter { !$0.onByDefault }.map(\.key))
             == Self.perModelMTPDefaults.union(Self.restoreWithOne).union(Self.restoreWithExactValue.keys)
-                .union(["DARKBLOOM_QWEN4_BATCHED_QSA", "DARKBLOOM_QWEN4_PREFILL_MIRROR"]))
+                .union(["DARKBLOOM_QWEN4_BATCHED_QSA", "DARKBLOOM_QWEN4_PREFILL_MIRROR"])
+                .union(Self.addedNotOnForEveryTarget))
         #expect(Set(Qwen4KillSwitches.all.filter { $0.restore == .onWord }.map(\.key)) == Self.restoreWithOne)
         for (key, value) in Self.restoreWithExactValue {
             #expect(Qwen4KillSwitches.byKey[key]?.restore == .exactly(value), "\(key)")

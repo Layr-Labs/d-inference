@@ -140,6 +140,8 @@ jobs:
       CLI_NAME: ${{ needs.build.outputs.cli_name }}
       ENCLAVE_NAME: ${{ needs.build.outputs.enclave_name }}
       DARKBLOOM_RELEASE_ENVIRONMENT: ${{ needs.build.outputs.release_environment }}
+      # The version the CLI was built with names its environment's key group.
+      RELEASE_VERSION: ${{ inputs.version }}
     steps:
       - name: Checkout reviewed signing tooling only
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -187,7 +189,7 @@ jobs:
           python3 tooling/scripts/provider-signing-validation.py profile --profile "$RUNNER_TEMP/profile.plist"
           python3 tooling/scripts/prepare-app-attest-entitlements.py \
             --base tooling/provider-swift/entitlements.plist --profile "$RUNNER_TEMP/profile.plist" \
-            --output "$RUNNER_TEMP/provider-signing-entitlements.plist"
+            --version "$RELEASE_VERSION" --output "$RUNNER_TEMP/provider-signing-entitlements.plist"
       # The signing key exists from here to the step 'Remove the signing
       # keychain', for the codesign calls alone.
       - name: Import Developer ID certificate
@@ -226,7 +228,8 @@ jobs:
           python3 tooling/scripts/provider-signing-validation.py bundle-entitlements --app "$app"
           python3 tooling/scripts/prepare-app-attest-entitlements.py \
             --base tooling/provider-swift/entitlements.plist --profile "$RUNNER_TEMP/profile.plist" \
-            --output "$RUNNER_TEMP/provider-signing-entitlements.plist" --verify "$RUNNER_TEMP/cli-entitlements.plist"
+            --version "$RELEASE_VERSION" --output "$RUNNER_TEMP/provider-signing-entitlements.plist" \
+            --verify "$RUNNER_TEMP/cli-entitlements.plist"
           ditto -c -k --keepParent "$app" "$RUNNER_TEMP/notarization-input.zip"
       - name: Remove the signing keychain
         run: bash tooling/scripts/remove-signing-keychain.sh "$RUNNER_TEMP/signing-validation.keychain-db" "$DEVELOPER_ID"

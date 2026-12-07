@@ -83,6 +83,11 @@ have a startup environment different from the current shell. Set an explicit
 Use [runtime cache observations](../reference/ssd-kv-cache.md#verification) to
 check caching activity. A valid disk does not imply every model supports caching.
 
+The cache key belongs to the [key epoch](../operations/provider-release.md#key-epoch):
+it lives in a keychain group that builds of earlier epochs cannot open. After an
+update that raises the epoch the cache starts empty once, and records under the
+earlier key are replaced as they are written again.
+
 On a Mac that is part of a [two-Mac cluster](two-mac-cluster.md), status also
 prints one line for the pair's prompt-cache tier. It uses the same daily
 allowance and cache volume settings with a folder of its own, and its records

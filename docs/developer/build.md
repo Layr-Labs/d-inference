@@ -1228,8 +1228,10 @@ signature checks refuse it; see
 
 <!-- END provider identity -->
 
-The code-signing identifier `io.darkbloom.provider` and the keychain access
-group `SLDQ2GJ6TL.io.darkbloom.provider` are the same for both builds. The
+The code-signing identifier `io.darkbloom.provider` and the shared keychain
+access group `SLDQ2GJ6TL.io.darkbloom.provider` are the same for both builds.
+The keys live in the key epoch's group, which names the environment for a dev
+or staging build (`SLDQ2GJ6TL.io.darkbloom.provider.dev.keys.e<epoch>`). The
 Developer ID signature and the provisioning profile bind them, and notarization
 and App Attest check them. Do not make them depend on the environment. The full
 list is in

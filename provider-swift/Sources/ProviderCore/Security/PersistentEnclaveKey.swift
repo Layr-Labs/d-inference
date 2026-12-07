@@ -2,10 +2,11 @@
 /// backed by the macOS data protection keychain.
 ///
 /// Unlike `SecureEnclaveIdentity` (ephemeral, CryptoKit), this key persists
-/// across launches and is bound to the signing team's keychain access group.
-/// Only binaries signed by the same Developer ID team can access it --
-/// enforced by securityd at the kernel level. A patched binary re-signed
-/// with `codesign -s -` gets `errSecMissingEntitlement`.
+/// across launches and updates within one key epoch, in that epoch's keychain
+/// access group (`KeychainAccessGroup.currentKeys`). securityd opens it only for
+/// a process whose signature grants that group. A build of an earlier epoch, or
+/// a patched binary re-signed with `codesign -s -`, gets
+/// `errSecMissingEntitlement`. Each key epoch therefore creates its own key.
 
 import CryptoKit
 import Foundation
@@ -73,10 +74,11 @@ public final class PersistentEnclaveKey: @unchecked Sendable {
     internal let privateKey: SecKey
     private let _publicKeyRaw: Data
 
-    /// Default access group (`KeychainAccessGroup`). The team ID prefix is
-    /// hardcoded because codesign does NOT expand $(AppIdentifierPrefix) --
-    /// that's Xcode-only.
-    public static let defaultAccessGroup = KeychainAccessGroup.signedApp
+    /// Default access group: this build's key epoch's
+    /// (`KeychainAccessGroup.currentKeys`). The team ID prefix is hardcoded
+    /// because codesign does NOT expand $(AppIdentifierPrefix) -- that's
+    /// Xcode-only.
+    public static let defaultAccessGroup = KeychainAccessGroup.currentKeys
 
     /// Current (v2) label. Keys here use
     /// `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, so background
@@ -119,7 +121,7 @@ public final class PersistentEnclaveKey: @unchecked Sendable {
     /// Reuse a paired identity without creating, deleting or repairing keys.
     /// A missing or unusable key must leave the existing pairing untouched.
     static func loadExisting(accessGroup: String? = nil, label: String? = nil) throws -> PersistentEnclaveKey {
-        try findExisting(accessGroup: KeychainAccessGroup.resolved(override: accessGroup), label: label ?? defaultLabel)
+        try findExisting(accessGroup: KeychainAccessGroup.ownKeys(override: accessGroup), label: label ?? defaultLabel)
     }
 
     /// Load an existing persistent key from the keychain, or create one if not
@@ -129,7 +131,7 @@ public final class PersistentEnclaveKey: @unchecked Sendable {
         accessGroup: String? = nil,
         label: String? = nil
     ) throws -> PersistentEnclaveKey {
-        let group = KeychainAccessGroup.resolved(override: accessGroup)
+        let group = KeychainAccessGroup.ownKeys(override: accessGroup)
         let keyLabel = label ?? defaultLabel
 
         // Only fall through to creation on errSecItemNotFound. Auth failures,
@@ -187,7 +189,7 @@ public final class PersistentEnclaveKey: @unchecked Sendable {
         }
         logger.warning("Persistent SE key failed self-test sign (OSStatus \(status)) — attempting auto-repair (delete + re-mint)")
 
-        let group = KeychainAccessGroup.resolved(override: accessGroup)
+        let group = KeychainAccessGroup.ownKeys(override: accessGroup)
         let keyLabel = label ?? defaultLabel
         // Best-effort delete; if the keychain is locked this also fails and the
         // re-mint below surfaces the same error to the caller's ephemeral
@@ -392,7 +394,7 @@ public final class PersistentEnclaveKey: @unchecked Sendable {
         accessGroup: String? = nil,
         label: String? = nil
     ) throws {
-        let group = KeychainAccessGroup.resolved(override: accessGroup)
+        let group = KeychainAccessGroup.ownKeys(override: accessGroup)
         let keyLabel = label ?? defaultLabel
 
         let query: [String: Any] = [

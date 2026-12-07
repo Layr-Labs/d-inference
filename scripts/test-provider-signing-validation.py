@@ -617,12 +617,29 @@ class SigningValidationTests(unittest.TestCase):
                         source_sha="unused", version="unused"))
 
     def test_signed_cli_entitlements_require_group_push_and_no_debug_task(self):
-        for scenario in ["valid", "missing-group", "wrong-aps", "debug", "legacy-debug", "malformed-debug",
+        shared = VALIDATION.TEAM + "." + VALIDATION.APP_ID
+        epoch_group = shared + ".keys.e2"
+        valid = {"valid-dev": [shared, shared + ".dev.keys.e2"], "valid-staging": [shared, shared + ".staging.keys.e2"],
+                 "valid-epoch-3": [shared, shared + ".keys.e3", shared + ".keys.e2"],
+                 "valid-dev-epoch-3": [shared, shared + ".dev.keys.e3", shared + ".dev.keys.e2"]}
+        groups = {"shared-only": [shared], "epoch-group-only": [epoch_group], "reversed": [epoch_group, shared],
+                  "wildcard": [shared, shared + ".keys.*"], "team-wildcard": [shared, VALIDATION.TEAM + ".*"],
+                  "other-group": [shared, shared + ".other"], "extra": [shared, epoch_group, epoch_group + ".1"],
+                  "epoch-1": [shared, shared + ".keys.e1"], "epoch-0-prefixed": [shared, shared + ".keys.e02"],
+                  "version-named": [shared, shared + ".keys.0.10.22"], "other-environment": [shared, shared + ".qa.keys.e2"],
+                  "epoch-2-with-retired": [shared, epoch_group, shared],
+                  "epoch-3-without-retired": [shared, shared + ".keys.e3"],
+                  "epoch-3-wrong-retired": [shared, shared + ".keys.e3", shared + ".keys.e1"],
+                  "epoch-3-other-environment-retired": [shared, shared + ".keys.e3", shared + ".dev.keys.e2"],
+                  "not-names": [shared, 7]}
+        for scenario in ["valid", *valid, "missing-group", *groups, "wrong-aps", "debug", "legacy-debug", "malformed-debug",
                          *RUNTIME_EXCEPTIONS]:
             with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as temporary:
-                value = {"keychain-access-groups": [VALIDATION.TEAM + "." + VALIDATION.APP_ID],
+                value = {"keychain-access-groups": [shared, epoch_group],
                          "com.apple.developer.aps-environment": "production"}
                 if scenario == "missing-group": value.pop("keychain-access-groups")
+                if scenario in groups: value["keychain-access-groups"] = groups[scenario]
+                if scenario in valid: value["keychain-access-groups"] = valid[scenario]
                 if scenario == "wrong-aps": value["com.apple.developer.aps-environment"] = "development"
                 if scenario == "debug": value["com.apple.security.get-task-allow"] = True
                 if scenario == "legacy-debug": value["get-task-allow"] = True
@@ -632,7 +649,7 @@ class SigningValidationTests(unittest.TestCase):
                 path = Path(temporary) / "entitlements.plist"
                 with path.open("wb") as output:
                     plistlib.dump(value, output)
-                if scenario == "valid":
+                if scenario == "valid" or scenario in valid:
                     VALIDATION.cli_entitlements(argparse.Namespace(plist=path))
                 elif scenario in RUNTIME_EXCEPTIONS:
                     with self.assertRaisesRegex(ValueError, "hardened-runtime exception: " + re.escape(scenario)):
@@ -642,13 +659,16 @@ class SigningValidationTests(unittest.TestCase):
                         VALIDATION.cli_entitlements(argparse.Namespace(plist=path))
 
     def test_profile_requires_team_access_group_push_and_expiry(self):
-        for scenario in ["valid", "team", "group", "push", "expiry"]:
+        for scenario in ["valid", "team", "group", "shared-group-only", "push", "expiry"]:
             with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as temporary:
                 value = {"TeamIdentifier": [VALIDATION.TEAM],
                     "ExpirationDate": datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(days=60),
-                    "Entitlements": {"keychain-access-groups": [VALIDATION.TEAM + "." + VALIDATION.APP_ID], "aps-environment": "production"}}
+                    "Entitlements": {"keychain-access-groups": [VALIDATION.TEAM + ".*"], "aps-environment": "production"}}
                 if scenario == "team": value["TeamIdentifier"] = ["OTHER"]
                 if scenario == "group": value["Entitlements"]["keychain-access-groups"] = []
+                # Only the team wildcard authorizes a key epoch's keychain group.
+                if scenario == "shared-group-only":
+                    value["Entitlements"]["keychain-access-groups"] = [VALIDATION.TEAM + "." + VALIDATION.APP_ID]
                 if scenario == "push": value["Entitlements"].pop("aps-environment")
                 if scenario == "expiry": value["ExpirationDate"] = datetime.now(timezone.utc).replace(tzinfo=None)
                 path = Path(temporary) / "profile.plist"
@@ -681,7 +701,7 @@ class SigningValidationTests(unittest.TestCase):
             with self.subTest(app_ids=app_ids), tempfile.TemporaryDirectory() as temporary:
                 value = {"TeamIdentifier": [VALIDATION.TEAM],
                     "ExpirationDate": datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(days=60),
-                    "Entitlements": {"keychain-access-groups": [expected],
+                    "Entitlements": {"keychain-access-groups": [VALIDATION.TEAM + ".*"],
                         "com.apple.developer.aps-environment": "production", **app_ids}}
                 path = Path(temporary) / "profile.plist"
                 path.write_bytes(plistlib.dumps(value))

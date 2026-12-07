@@ -507,7 +507,9 @@ of the same identity can still be updated or repaired.
 These values are the same for both builds:
 
 - The bundle identifier and code-signing identifier `io.darkbloom.provider`,
-  and the keychain access group `SLDQ2GJ6TL.io.darkbloom.provider`. The
+  and the shared keychain access group `SLDQ2GJ6TL.io.darkbloom.provider`. The
+  keys are in the [key epoch](#key-epoch)'s group for the environment, so a
+  dev build never shares production's keys. The
   Developer ID signature, the provisioning profile, notarization and App Attest
   check them. A different dev value does not match the signed bundle.
 - The old Darkbloom enrollment profile check. Each install counts as its own only a
@@ -1288,6 +1290,53 @@ OPENSSL=/opt/homebrew/opt/openssl@3/bin/openssl \
   python3 scripts/provider-release-build-list.py verify --list provider-builds.jws
 ```
 
+## Key epoch
+
+The provider keeps its Secure Enclave identity key, SSD cache key and two-Mac
+link keys in the keychain group of its key epoch,
+`SLDQ2GJ6TL.io.darkbloom.provider.keys.e<epoch>` (DevNet and staging add
+`.dev` or `.staging` after `provider`). The epoch is
+`KeychainAccessGroup.keyEpoch` in
+`provider-swift/Sources/ProviderBuildEnvironment/KeychainAccessGroup.swift`;
+`scripts/prepare-app-attest-entitlements.py` reads it there and signs the CLI
+with `keychain-access-groups` exactly the shared group, the epoch's group and,
+from epoch 3 on, the previous epoch's group, only so that its keys can be
+deleted. The provisioning profile grants `SLDQ2GJ6TL.*`, so a new group needs
+no Apple change; the release lanes refuse a profile without that grant.
+
+securityd hands a key only to a process whose signed entitlements name its
+group, and a build's signature never changes, so no build of an earlier epoch
+can open a later epoch's keys (threat T-073). Epoch 1 was the shared group,
+which every Darkbloom-signed build holds.
+
+**Raise the epoch** (one line, and the tests that pin it) in the release that
+closes a way for the provider's operator to run code in, or read the keychain or
+memory of, a Darkbloom-signed provider. In the same rollout, raise the
+coordinator's minimum provider version to that release and revoke the affected
+builds in the [signed provider build list](#signed-provider-build-list). Do not
+raise it otherwise: each raise costs every Mac its keys once.
+
+What a raise does on each Mac at the first start of the new release:
+
+- It creates a new Secure Enclave key, SSD cache key and (after pairing) link
+  keys in the new group. Keys are never moved: one that an earlier build could
+  open, or copy, would stay usable by it.
+- It deletes the earlier epoch's items for its environment (the Secure Enclave
+  keys, both SSD cache key generations, the install's link keys) at every
+  start, without reading them.
+- The SSD cache starts empty; records under the earlier key are replaced as
+  they are written again.
+- The coordinator sees a new self-signed Secure Enclave key, as for a new
+  install. A Mac that presents the same App Attest key on the same account
+  keeps its machine history; one without App Attest starts as a new machine.
+- A two-Mac pair must [pair again](../provider/two-mac-cluster.md#pairing-again):
+  the roster names the keys the Macs paired with.
+
+Going back to a release of an earlier epoch finds none of its keys and creates
+new ones, as a new install does; going forward again deletes them. An earlier
+epoch's group that a release no longer names keeps whatever was left there,
+usable only by builds of that epoch.
+
 ## Signing Certificates
 
 Darkbloom code is accepted only when a listed Developer ID Application
@@ -1425,11 +1474,12 @@ signing (`scripts/provider-signing-validation.py`).
 Unpacking caps compressed and declared total member bytes at 2 GiB, individual
 members at 512 MiB and count at 16,384. Unsafe links/paths, duplicate normalized
 paths including case aliases, mismatched bundle/executable/version identity and
-incorrect entitlements are refused. Profile validation checks team, access group,
-production APNs, expiry and any declared application identifiers; either identifier
+incorrect entitlements are refused. Profile validation checks team, the `SLDQ2GJ6TL.*`
+keychain group grant, production APNs, expiry and any declared application identifiers; either identifier
 key, when present, must cover the provider. Conflicting/malformed declarations fail.
 
-The signer uses the existing Apple secrets, checks the signed CLI's keychain group,
+The signer uses the existing Apple secrets, checks the signed CLI's keychain groups
+(exactly the shared group, then the [key epoch](#key-epoch)'s for its environment),
 APNs and disabled debug-task entitlement, checks that every executable in the app
 is signed by the Developer ID with the hardened runtime, that entitlement off and
 no hardened-runtime exception entitlement

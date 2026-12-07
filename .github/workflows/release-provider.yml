@@ -484,14 +484,10 @@ jobs:
 
           ents = p.get('Entitlements', {})
           groups = ents.get('keychain-access-groups', [])
-          # Accept exact match or wildcard (SLDQ2GJ6TL.*) which covers
-          # SLDQ2GJ6TL.io.darkbloom.provider at runtime.
-          has_group = any(
-              g == 'SLDQ2GJ6TL.io.darkbloom.provider' or g == 'SLDQ2GJ6TL.*'
-              for g in groups
-          )
-          if not has_group:
-              errors.append(f"keychain-access-groups missing SLDQ2GJ6TL.io.darkbloom.provider or wildcard: {groups}")
+          # Only the team wildcard (SLDQ2GJ6TL.*) authorizes the key epoch's
+          # keychain group, which no single-group profile names.
+          if 'SLDQ2GJ6TL.*' not in groups:
+              errors.append(f"keychain-access-groups lacks the team wildcard SLDQ2GJ6TL.*: {groups}")
 
           app_id = ents.get('application-identifier', '')
           # Developer ID profiles may omit application-identifier entirely;
@@ -673,9 +669,10 @@ jobs:
             --keychain "$KEYCHAIN_PATH" \
             --sign "$DEVELOPER_ID" "$APP/Contents/MacOS/$ENCLAVE_NAME"
           # Add App Attest beside APNs only with a matching profile grant.
+          # The CLI's keychain groups: the shared one and the key epoch's.
           python3 scripts/prepare-app-attest-entitlements.py \
             --base provider-swift/entitlements.plist --profile /tmp/profile.plist \
-            --output /tmp/provider-signing-entitlements.plist
+            --version "$VERSION" --output /tmp/provider-signing-entitlements.plist
           codesign --force --options runtime --timestamp \
             --entitlements /tmp/provider-signing-entitlements.plist \
             --keychain "$KEYCHAIN_PATH" \
@@ -712,11 +709,10 @@ jobs:
             | grep -F -- '--scheduler-prefill-decision'
 
           # Persistent Secure Enclave key requires keychain-access-groups
-          # bound to the team-scoped access group. If the entitlement is
-          # missing, providers fall back to ephemeral SE keys and PR #146
-          # silently no-ops. Fail the build instead of shipping a broken
-          # attestation.
-          EXPECTED_ACCESS_GROUP="SLDQ2GJ6TL.io.darkbloom.provider"
+          # with the key epoch's group. If the entitlement is missing,
+          # providers fall back to ephemeral SE keys and PR #146 silently
+          # no-ops. Fail the build instead of shipping a broken attestation.
+          EXPECTED_ACCESS_GROUP=$(python3 scripts/prepare-app-attest-entitlements.py --key-group --version "$VERSION")
           ENTITLEMENTS=$(codesign -d --entitlements - --xml "$APP/Contents/MacOS/$CLI_NAME" 2>&1 || true)
           if ! echo "$ENTITLEMENTS" | grep -q "keychain-access-groups"; then
             echo "::error::Signed CLI is missing keychain-access-groups entitlement"
@@ -745,7 +741,7 @@ jobs:
           fi
           python3 scripts/prepare-app-attest-entitlements.py \
             --base provider-swift/entitlements.plist --profile /tmp/profile.plist \
-            --output /tmp/provider-signing-entitlements.plist --verify /tmp/cli-ents.plist
+            --version "$VERSION" --output /tmp/provider-signing-entitlements.plist --verify /tmp/cli-ents.plist
           APS_ENV=$(/usr/libexec/PlistBuddy -c 'Print :com.apple.developer.aps-environment' /tmp/cli-ents.plist 2>/dev/null || echo "")
           if [ "$APS_ENV" != "production" ]; then
             echo "::error::Signed CLI aps-environment must be 'production' (got '${APS_ENV:-<absent>}'). Regenerate the push provisioning profile + entitlements (v0.6.0 APNs code-identity)."

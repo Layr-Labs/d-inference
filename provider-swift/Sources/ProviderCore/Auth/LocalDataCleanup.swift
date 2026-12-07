@@ -35,9 +35,11 @@ public enum LocalDataCleanup: Sendable {
         }
         if secureEnclaveKey {
             // Remove the persistent Secure Enclave attestation signing key so a
-            // bad/derouted key can be regenerated on provider startup. Best-effort:
-            // missing entitlements or an absent key are not errors.
+            // bad/derouted key can be regenerated on provider startup, and the
+            // keys earlier key epochs left. Best-effort: missing entitlements or
+            // an absent key are not errors.
             try? PersistentEnclaveKey.delete()
+            EarlierKeyRetirement.run()
         }
     }
 }

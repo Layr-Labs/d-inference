@@ -293,8 +293,12 @@ extension ProviderLoop {
         var heldBody: Data?
         defer { withExtendedLifetime(heldBody) {} }
         var receiptTransferredToTask = false
+        // Qwen4's network ceiling: the ticket taken at admission below, released
+        // synchronously on EVERY exit (here before the task, else in its defer).
+        var qwen4Ticket: Qwen4NetworkPolicy.Ticket?
         defer {
             if !receiptTransferredToTask {
+                qwen4Ticket?.release()
                 acceptedLifecycleRequests.remove(requestId)
                 coordinatorCancelledAt.removeValue(forKey: requestId)
                 serviceReservation?.finishPipeline()
@@ -623,6 +627,38 @@ extension ProviderLoop {
         }
         if rejectIfDrainingForMTP(modelId: modelId, requestId: requestId, send: send,
             lookupReceiptFinalizer: lookupReceiptFinalizer) { return }
+        // Qwen4-35B-A3B on the network (`Qwen4NetworkPolicy`), by the provider-authored model type:
+        // a Mac that does not qualify refuses it; past the ceiling, the request is refused at this
+        // Mac's coordinator edge, before any load or forwarding. Local use never reaches here.
+        if Qwen4NetworkPolicy.governs(modelType: modelSlots[modelId]?.modelType ?? advertisedModels[modelId]?.modelType) {
+            guard Qwen4NetworkPolicy.qualifiesHere, let ceiling = Qwen4NetworkPolicy.ceilingHere else {
+                logger.warning("[\(requestId)] Pre-accept reject: Qwen4 is not served to the network on this Mac")
+                lookupReceiptFinalizer.sendTerminal(
+                    .inferenceError(
+                        requestId: requestId,
+                        failure: CapacityRejectionEnrichment.enrich(
+                            InferenceFailure(code: .capacity, statusCode: 503), modelId: modelId,
+                            published: state.publishedCapacity, fallbackReason: .capability),
+                        profile: profile),
+                    fallbackFailure: .capacity, send: send)
+                return
+            }
+            if ceiling.counterOn {
+                guard let ticket = Qwen4NetworkPolicy.edgeHere.tryAcquire(model: modelId, limit: ceiling.limit) else {
+                    logger.warning("[\(requestId)] Pre-accept reject: Qwen4 network ceiling reached")
+                    lookupReceiptFinalizer.sendTerminal(
+                        .inferenceError(
+                            requestId: requestId,
+                            failure: CapacityRejectionEnrichment.enrich(
+                                InferenceFailure(code: .capacity, statusCode: 503), modelId: modelId,
+                                published: state.publishedCapacity, fallbackReason: .slotState),
+                            profile: profile),
+                        fallbackFailure: .capacity, send: send)
+                    return
+                }
+                qwen4Ticket = ticket
+            }
+        }
         // Warm/cold classification for the TTFT tracker, captured BEFORE the
         // load step: a cold sample includes model-load latency and must never
         // calibrate warm quotes.
@@ -980,12 +1016,16 @@ extension ProviderLoop {
         let blindBounds = blindTerms.map(BlindRequestBounds.init)
         receiptTransferredToTask = true
         profile.mark(.taskSpawned)
+        let taskQwen4Ticket = qwen4Ticket
         let task = Task.detached {
             // Runs last: the decrypted body is released, and its zeroing
             // queued, only after this request's response (every chunk and the
             // terminal message) has gone to `send`.
             defer { withExtendedLifetime(decryptedData) {} }
             defer {
+                // Every end of the request (completion, cancellation, a gone
+                // client, an error, a timeout) releases its Qwen4 network ticket.
+                taskQwen4Ticket?.release()
                 // Stream construction awaited bridge admission before returning;
                 // remaining inner tasks consume events and cannot acquire anew.
                 serviceReservation?.finishPipeline()

@@ -1083,6 +1083,9 @@ public enum LaunchAgent: Sendable {
         // The reviewed native Qwen4 kill switches, only at a restoring value:
         // never a diagnostic, an opt-in or a value that turns a path on.
         out.merge(Qwen4KillSwitches.passthrough(from: environment)) { _, killSwitch in killSwitch }
+        // Qwen4's network policy switches only tighten (`Qwen4NetworkPolicy`): each is forwarded only at a
+        // value its own parser accepts, never a rejected one.
+        out.merge(Qwen4NetworkPolicy.passthrough(from: environment)) { _, policy in policy }
         // Explicit empty disables this SDK route; dropping it would restore
         // the unset default. Preserve every supplied value without parsing it.
         let rowMapKey = "DARKBLOOM_GEMMA4_NAX_ROW_MAP"

@@ -238,7 +238,10 @@ extension EngineV2Bridge {
             numWaiting: UInt32(clamping: max(0, snapshot.waitingRequests)),
             activeTokens: Int64(snapshot.activeTokens),
             maxTokensPotential: maxTokensPotential,
-            maxConcurrency: UInt32(clamping: servingConcurrency),
+            // Qwen4's network ceiling caps what the coordinator is told; local use is never capped (`Qwen4NetworkPolicy`).
+            maxConcurrency: UInt32(clamping: qwen4NetworkCeiling.map {
+                Qwen4NetworkPolicy.qwen4MaxConcurrency(servingConcurrency, modelId: modelId, ceiling: $0)
+            } ?? servingConcurrency),
             observedDecodeTps: observedDecodeTps,
             observedDecodeTpsAgeMs: DecodeRateIdleAge.publishedAgeMilliseconds(
                 rate: observedDecodeTps, movedAt: publishedDecodeAt, now: now),

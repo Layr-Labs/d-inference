@@ -270,6 +270,14 @@ public actor EngineV2Bridge {
     /// The engine's idle residency heartbeat while `qwen4WiredResidency` is
     /// held (`DARKBLOOM_QWEN4_WIRED_HEARTBEAT_MS`); nil when none runs.
     var qwen4ResidencyHeartbeat: Duration?
+    /// A Qwen4-35B-A3B slot's network ceiling (`Qwen4NetworkPolicy`): the
+    /// heartbeat's `max_concurrency` never exceeds it. Nil for every other
+    /// model type and on a Mac that does not qualify.
+    var qwen4NetworkCeiling: Qwen4NetworkPolicy.Ceiling?
+
+    func adoptQwen4NetworkCeiling(_ ceiling: Qwen4NetworkPolicy.Ceiling?) {
+        qwen4NetworkCeiling = ceiling
+    }
     var mtpActivationStatus = MTPActivationStatus.disabled(
         .configDisabled, configured: false)
     /// Injectable telemetry sink (tests); nil ⇒ `TelemetryClient.shared`.

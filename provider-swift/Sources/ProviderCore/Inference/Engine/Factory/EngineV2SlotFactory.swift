@@ -729,6 +729,10 @@ enum EngineV2SlotFactory {
             logInfo(line)
             Qwen4WiredResidency.slotLogger.info("\(line)")
         }
+        if Qwen4NetworkPolicy.governs(modelType: modelType), let ceiling = Qwen4NetworkPolicy.processCeiling {
+            await bridge.adoptQwen4NetworkCeiling(ceiling)
+            Qwen4NetworkPolicy.logger.info("qwen4 network ceiling: \(modelId) at most \(ceiling.limit) network requests at once (counter \(ceiling.counterOn ? "on" : "off")); local use is not limited")
+        }
 
         if deadlineProfile != nil { await bridge.retainDeadlinePostureMonitoring() }
         if startServingTelemetry { await bridge.startSSDPrefixCacheStatsLogger() }

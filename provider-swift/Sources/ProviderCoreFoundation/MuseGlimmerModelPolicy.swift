@@ -21,6 +21,15 @@ public enum MuseGlimmerModelPolicy {
     /// The pinned NVIDIA NVFP4 download as a local Hugging Face cache names it.
     public static let localModelID = "nvidia/Muse-Glimmer-30B-NVFP4"
 
+    /// The Eigen Labs Hugging Face mirror carrying the adapted chat template.
+    public static let eigenLabsModelID = "EigenLabs/Muse-Glimmer-30B-NVFP4"
+
+    public static let allModelIDs: Set<String> = [
+        catalogModelID,
+        localModelID,
+        eigenLabsModelID,
+    ]
+
     public static let modelType = "muse_glimmer"
 
     /// The checkpoint's trained context (`max_position_embeddings`).
@@ -50,11 +59,18 @@ public enum MuseGlimmerModelPolicy {
     public static let servedNumericsProfile = "muse-glimmer-exact-windows-v4"
 
     public static func matchesModelID(_ id: String?) -> Bool {
-        id == catalogModelID || id == localModelID
+        id.map(allModelIDs.contains) ?? false
     }
 
     public static func isModelType(_ modelType: String?) -> Bool {
         modelType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == Self.modelType
+    }
+
+    /// Muse Glimmer 30B runs in local-only mode (`--local` / Desktop Studio)
+    /// and is never advertised to the Darkbloom coordinator pool or enrolled
+    /// in Autopilot.
+    public static func isLocalOnlyModel(modelID: String?, modelType: String? = nil) -> Bool {
+        matchesModelID(modelID) || isModelType(modelType)
     }
 
     public static func matches(modelId: String?, modelType: String?) -> Bool {

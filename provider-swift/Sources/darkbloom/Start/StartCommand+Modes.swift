@@ -224,7 +224,8 @@ extension Start {
             config: config,
             modelOverrides: usePinnedSelection ? [] : model,
             includeDisabled: usePinnedSelection ? false : all,
-            runtimeCapabilities: runtimeCapabilities)
+            runtimeCapabilities: runtimeCapabilities,
+            networkOnly: true)
 
         guard !selectedModels.isEmpty else {
             printError("No models selected.")
@@ -252,7 +253,7 @@ extension Start {
         let inventory = autopilot.hasConsent
             ? snapshot.models.filter {
                 autopilot.allows($0.id)
-                    && ModelRuntimeRequirements.isEligible(
+                    && ModelRuntimeRequirements.isNetworkEligible(
                         modelID: $0.id, modelType: $0.modelType, available: runtimeCapabilities)
             } : []
         let combined = selectedModels + inventory.filter { !selectedIDs.contains($0.id) }

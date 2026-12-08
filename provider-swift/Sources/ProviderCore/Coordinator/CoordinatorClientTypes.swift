@@ -445,8 +445,9 @@ public enum CoordinatorError: LocalizedError, CustomStringConvertible {
 extension CoordinatorClientConfig {
     /// Whether a registration carries a model: the same rule as
     /// `ProviderLoopConfig.admitsModel` (`ProviderExecutionRole.admitsModel`).
-    func admitsModel(_ modelID: String) -> Bool {
-        executionRole.admitsModel(modelID, pairServingGrantedModelIDs: pairServingGrantedModelIDs,
+    func admitsModel(_ modelID: String, modelType: String? = nil) -> Bool {
+        executionRole.admitsModel(modelID, modelType: modelType,
+            pairServingGrantedModelIDs: pairServingGrantedModelIDs,
             runtimeCapabilities: runtimeCapabilities)
     }
 }

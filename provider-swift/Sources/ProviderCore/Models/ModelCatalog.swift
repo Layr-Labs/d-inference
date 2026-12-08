@@ -127,6 +127,14 @@ public struct CatalogModel: Codable, Sendable, Equatable {
         self.metadata = metadata
         self.requiredProviderCapabilities = requiredProviderCapabilities
     }
+
+    /// True when the catalog marks this entry for local-only serving
+    /// (`metadata["local_only"] == true`): downloadable and runnable locally
+    /// (`--local` / Desktop Studio), never offered for network serving or
+    /// enrolled in Autopilot.
+    public var isLocalOnly: Bool {
+        metadata?["local_only"] == .bool(true)
+    }
 }
 
 public struct CatalogAlias: Codable, Sendable, Equatable {

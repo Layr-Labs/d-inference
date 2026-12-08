@@ -189,12 +189,19 @@ extension Start {
     static func evaluateEligiblePickerCatalog(
         models: [CatalogModel],
         aliases: [CatalogAlias],
-        runtimeCapabilities: Set<ProviderRuntimeCapability>
+        runtimeCapabilities: Set<ProviderRuntimeCapability>,
+        includeLocalOnly: Bool = false
     ) -> EligiblePickerCatalog {
         let eligibleModels = models.filter {
-            ModelRuntimeRequirements.isEligible(
+            if includeLocalOnly {
+                return ModelRuntimeRequirements.isEligible(
+                    modelID: $0.id,
+                    catalogRequirements: $0.requiredProviderCapabilities,
+                    available: runtimeCapabilities)
+            }
+            return ModelRuntimeRequirements.isNetworkEligible(
                 modelID: $0.id,
-                catalogRequirements: $0.requiredProviderCapabilities,
+                catalogEntry: $0,
                 available: runtimeCapabilities)
         }
         let eligibleConcreteIDs = Set(eligibleModels.map(\.id))
@@ -226,12 +233,15 @@ extension Start {
             sourceHasAliases: !aliases.isEmpty)
     }
 
-    static func pickerCatalogRows(catalog: EligiblePickerCatalog) -> [PickerCatalogRow] {
+    static func pickerCatalogRows(
+        catalog: EligiblePickerCatalog,
+        includeLocalOnly: Bool = false
+    ) -> [PickerCatalogRow] {
         if !catalog.sourceHasAliases {
             let gemmaQATAvailable = catalog.models.contains { $0.id == Self.gemmaQATID }
             return catalog.models.compactMap { model in
                 if shouldHideGemmaRolloutModel(model, qatAvailable: gemmaQATAvailable)
-                    || isHiddenPickerModel(model)
+                    || isHiddenPickerModel(model, includeLocalOnly: includeLocalOnly)
                 {
                     return nil
                 }
@@ -243,17 +253,25 @@ extension Start {
 
         let aliasDisplayByBuild = catalog.aliasDisplayByBuildID
         return catalog.models.compactMap { model in
+            if !includeLocalOnly, ModelRuntimeRequirements.isLocalOnly(modelID: model.id, catalogEntry: model) {
+                return nil
+            }
             if let displayName = aliasDisplayByBuild[model.id] {
                 return PickerCatalogRow(model: model, displayName: displayName)
             }
-            if catalog.hiddenBuildIDs.contains(model.id) || isHiddenPickerModel(model) {
+            if catalog.hiddenBuildIDs.contains(model.id)
+                || isHiddenPickerModel(model, includeLocalOnly: includeLocalOnly)
+            {
                 return nil
             }
             return PickerCatalogRow(model: model, displayName: model.displayName)
         }
     }
 
-    private static func isHiddenPickerModel(_ model: CatalogModel) -> Bool {
+    private static func isHiddenPickerModel(_ model: CatalogModel, includeLocalOnly: Bool) -> Bool {
+        if !includeLocalOnly, ModelRuntimeRequirements.isLocalOnly(modelID: model.id, catalogEntry: model) {
+            return true
+        }
         if let metadata = model.metadata {
             if metadata["hidden_from_picker"] == .bool(true) { return true }
             if metadata["hide_standalone"] == .bool(true) { return true }
@@ -284,6 +302,7 @@ extension Start {
         coordinatorURL: String,
         runtimeCapabilities: Set<ProviderRuntimeCapability>,
         reserveMode: PickerReserveMode = .selectedModels,
+        includeLocalOnly: Bool = false,
         whenCatalogUnreachable: (() -> [String])? = nil,
         urlSession: URLSession = .shared,
         isInteractive: Bool? = nil,
@@ -307,8 +326,9 @@ extension Start {
         let eligibleCatalog = Self.evaluateEligiblePickerCatalog(
             models: catalogSnapshot.models,
             aliases: catalogSnapshot.aliases,
-            runtimeCapabilities: runtimeCapabilities)
-        let catalog = Self.pickerCatalogRows(catalog: eligibleCatalog)
+            runtimeCapabilities: runtimeCapabilities,
+            includeLocalOnly: includeLocalOnly)
+        let catalog = Self.pickerCatalogRows(catalog: eligibleCatalog, includeLocalOnly: includeLocalOnly)
 
         guard !catalog.isEmpty else {
             printError("No models in the coordinator catalog.")

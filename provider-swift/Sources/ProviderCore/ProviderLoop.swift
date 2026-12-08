@@ -1125,7 +1125,7 @@ public actor ProviderLoop {
         self.savedEnabledModels = enabledModels
         self.autopilotInventoryModels = Dictionary(config.autopilotInventory.filter {
             $0.weightHash?.isEmpty == false && EngineV2SupportedModels.isSupported(model: $0)
-                && ModelRuntimeRequirements.isEligible(
+                && ModelRuntimeRequirements.isNetworkEligible(
                     modelID: $0.id, modelType: $0.modelType, available: config.runtimeCapabilities)
         }.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         self.nativeMiMoRegistry = nativeMiMoRegistryForTesting ?? .shared
@@ -1145,7 +1145,7 @@ public actor ProviderLoop {
         var unsupportedModelIds: [String] = []
         var ineligibleModelIds: [String] = []
         for model in config.models where advertised[model.id] == nil {
-            guard config.admitsModel(model.id)
+            guard config.admitsModel(model.id, modelType: model.modelType)
             else {
                 ineligibleModelIds.append(model.id)
                 continue

@@ -215,10 +215,14 @@ extension ProviderLoop {
                 && autopilotCommand?.loadModelId == modelId)
         else { throw InferenceError.modelLoadFailed("model_not_selected") }
         try checkAutopilotLoadOwnership(autopilotCommandId)
+        let modelType = (advertisedModels[modelId] ?? autopilotInventoryModels[modelId])?.modelType
         try ModelRuntimeRequirements.requireEligible(
             modelID: modelId,
-            modelType: (advertisedModels[modelId] ?? autopilotInventoryModels[modelId])?.modelType,
+            modelType: modelType,
             available: loopConfig.runtimeCapabilities)
+        guard !ModelRuntimeRequirements.isLocalOnly(modelID: modelId, modelType: modelType) else {
+            throw InferenceError.modelLoadFailed("model_local_only")
+        }
         if isShuttingDown {
             throw CancellationError()
         }

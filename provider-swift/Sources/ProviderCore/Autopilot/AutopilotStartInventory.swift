@@ -37,7 +37,9 @@ public struct AutopilotStartInventory: Sendable {
     /// Whether a local build is worth hashing for the set.
     public func isCandidate(_ model: ModelInfo) -> Bool {
         guard settings.hasConsent,
-              ModelRuntimeRequirements.isEligible(modelID: model.id, available: runtimeCapabilities) else { return false }
+              ModelRuntimeRequirements.isNetworkEligible(
+                  modelID: model.id, modelType: model.modelType,
+                  catalogEntry: catalog?[model.id], available: runtimeCapabilities) else { return false }
         if settings.allows(model.id) { return true }
         guard AutopilotModelSet.isReportableID(model.id) else { return false }
         if let catalog {

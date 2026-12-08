@@ -69,9 +69,10 @@ extension DesktopBackend {
         "serving": .bool(selected.contains(id)), "loaded": .bool(resident.contains(id)),
         "registration": Self.modelRegistration(id, registered: registered),
         "eligible": .bool(reason == nil), "reason": reason.map(DV.string) ?? .null,
-        // Only catalog models can be advertised or enrolled in Autopilot; a
-        // model found only on disk is eligible for local-only serving.
-        "network": .bool(entry != nil),
+        // Only non-local-only catalog models can be advertised or enrolled in
+        // Autopilot; a model found only on disk or marked `metadata.local_only`
+        // runs in Local only.
+        "network": .bool(Self.isNetworkCatalogModel(entry, id: id, modelType: local?.modelType)),
         "description": entry?.description.map(DV.string) ?? .null,
         "context_length": .number(entry?.maxContextLength.map(Double.init)),
         "family": entry?.family.map(DV.string) ?? .null,
@@ -178,6 +179,17 @@ extension DesktopBackend {
     guard pair.paired else { return .null }
     return .dict(["model": pair.model.map(DV.string) ?? .null, "state": .string(pair.appState.rawValue),
                   "leads": pair.role.map { .bool($0 == .leader) } ?? .null])
+  }
+
+  /// Whether a model may be advertised to the Darkbloom network or enrolled in
+  /// Autopilot. Disk-only models and catalog entries marked `metadata.local_only`
+  /// (plus embedded local-only models) run in Local only.
+  static func isNetworkCatalogModel(
+    _ entry: CatalogModel?, id: String, modelType: String? = nil
+  ) -> Bool {
+    guard let entry else { return false }
+    return !ModelRuntimeRequirements.isLocalOnly(
+      modelID: id, modelType: modelType, catalogEntry: entry)
   }
 
   /// What the live coordinator registration carries for a model: `routable`

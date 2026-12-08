@@ -94,22 +94,29 @@ public struct ProviderLoopConfig: Sendable {
     }
 
     /// Whether this configuration admits a model (`ProviderExecutionRole.admitsModel`).
-    func admitsModel(_ modelID: String) -> Bool {
-        executionRole.admitsModel(modelID, pairServingGrantedModelIDs: pairServingGrantedModelIDs,
+    func admitsModel(_ modelID: String, modelType: String? = nil) -> Bool {
+        executionRole.admitsModel(modelID, modelType: modelType,
+            pairServingGrantedModelIDs: pairServingGrantedModelIDs,
             runtimeCapabilities: runtimeCapabilities)
     }
 }
 
 extension ProviderExecutionRole {
-    /// Whether a provider in this role admits a model: by the single-Mac
+    /// Whether a provider in this role admits a model: local-only models are
+    /// never admitted to coordinator serving; otherwise by the single-Mac
     /// requirements, or, for a cluster member only, by the pair-serving grant
     /// its rank passed for that model. A member's capabilities are its
     /// hardware's and `cache_policy_v1`
     /// (`DistributedServingEligibility.memberRegistrationCapabilities`), so its
     /// grant, not the single-Mac requirements, admits its pair model.
-    func admitsModel(_ modelID: String, pairServingGrantedModelIDs: Set<String>,
+    func admitsModel(_ modelID: String, modelType: String? = nil,
+                     pairServingGrantedModelIDs: Set<String>,
                      runtimeCapabilities: Set<ProviderRuntimeCapability>) -> Bool {
-        (self == .clusterMember && pairServingGrantedModelIDs.contains(modelID))
-            || ModelRuntimeRequirements.isEligible(modelID: modelID, available: runtimeCapabilities)
+        guard !ModelRuntimeRequirements.isLocalOnly(modelID: modelID, modelType: modelType) else {
+            return false
+        }
+        return (self == .clusterMember && pairServingGrantedModelIDs.contains(modelID))
+            || ModelRuntimeRequirements.isEligible(
+                modelID: modelID, modelType: modelType, available: runtimeCapabilities)
     }
 }

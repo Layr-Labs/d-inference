@@ -37,6 +37,13 @@ extension ProviderLoop {
                 error: "model_autopilot_requires_explicit_command"))
             return
         }
+        guard !ModelRuntimeRequirements.isLocalOnly(modelID: modelId) else {
+            preloadTasks.removeValue(forKey: modelId)?.cancel()
+            preloadTaskIds.removeValue(forKey: modelId)
+            preloadStatusSubscribers.removeValue(forKey: modelId)
+            send.send(.loadModelStatus(modelId: modelId, status: .failed, error: "model_local_only"))
+            return
+        }
         let eligibility = ModelRuntimeRequirements.evaluate(
             modelID: modelId, available: loopConfig.runtimeCapabilities)
         guard eligibility.isEligible else {

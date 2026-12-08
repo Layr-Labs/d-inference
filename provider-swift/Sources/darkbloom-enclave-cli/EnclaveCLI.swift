@@ -30,7 +30,16 @@ struct DarkbloomEnclave: ParsableCommand {
     )
 
     /// Applies start-up hardening before any Secure Enclave key exists, and
-    /// refuses to run without it.
+    /// refuses to run without it. It does not take the release serving gate
+    /// (`ProcessServingGate`): every key it uses is created for this run and
+    /// its private half never leaves the Secure Enclave, and it receives no
+    /// prompt, answer or serving key, so another process controlling it gains
+    /// nothing it could not do with a Secure Enclave key of its own. It runs
+    /// on every Mac during install.sh, where those facts would refuse for no
+    /// gain. Its startup record still reports them, and the release lane
+    /// checks them on its signed bytes (`check-platform-restrictions.sh
+    /// --signed`). A persistent key here would need the gate
+    /// (`EnclaveHelperKeysTests`).
     static func main() {
         ProcessStartupHardening.applyAtLaunch()
         ProcessStartupHardening.reportIfRequested()

@@ -37,7 +37,7 @@ public struct CatalogModelPrefetcher: ModelPrefetcher {
 
     public init(
         coordinatorURL: String,
-        urlSession: URLSession = .shared,
+        urlSession: URLSession = CoordinatorURLSession.shared,
         runtimeCapabilities: Set<ProviderRuntimeCapability> = []
     ) {
         let client = ModelCatalogClient(coordinatorURL: coordinatorURL, urlSession: urlSession)

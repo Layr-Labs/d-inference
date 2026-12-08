@@ -2586,7 +2586,12 @@ sequenceDiagram
     S-->>C: SSE chunks / final response
 ```
 
-For coordinator requests, `ProviderLoop+InferenceHandler.swift` encrypts each
+Before it decrypts a coordinator request, a release build checks that no
+other process has modified the serving process since it started and that
+nothing traces it (`ServingTripwire.check`,
+`provider-swift/Sources/ProviderCore/Security/ServingHardening.swift`); if
+either fails, the process stops rather than open the request. Local and test
+builds skip the check. For coordinator requests, `ProviderLoop+InferenceHandler.swift` encrypts each
 SSE frame and sends it through `SendHandle.sendChunk`. The serial queue in
 `provider-swift/Sources/ProviderCore/Coordinator/ChunkBatcher.swift` coalesces
 frames for `ChunkFrameWriter`, while `SendHandle.send` flushes queued frames
@@ -4052,8 +4057,10 @@ stops such a row early.
   cancel bookkeeping (`EngineV2Bridge.stopRepeatingRow`), and turns the
   engine's cancelled terminal into a `length` finish with the engine's usage:
   `finish_reason: "length"`, the tokens produced, no error frame, paid like
-  any completion. It logs one line (category `engine_v2_loop_guard`: model,
-  `model_type`, period, span, tokens, and whether the stop ended a thought)
+  any completion. It logs one public line (category `engine_v2_loop_guard`:
+  model, `model_type`, period, span and whether the stop ended a thought; a
+  debug build adds the request ID and the tokens so far, a release build names
+  neither, `EngineV2Bridge.loopGuardLine`)
   and emits an `engine_v2_loop_guard` engine-health event with the same fields
   (`ends_thought`). To the coordinator it is a `length` finish below the
   request's bound.
@@ -6347,6 +6354,34 @@ requests 1 %), so `auto` requests, which return calls as generated, are left as 
   the image as sent (a side above 4,096 px is scaled down), so the 384 Mpx
   request cap bounds its 64 images to about 240K visual tokens.
   The pixel caps still count source pixels.
+- **Media decoded outside the process.** ImageIO decodes JPEG, PNG, WebP,
+  GIF, BMP, TIFF and JPEG 2000 inside the provider process
+  (`InProcessImageTypes` in
+  `libs/darkbloom-cluster/Sources/DarkbloomClusterProtocol/InProcessImageTypes.swift`;
+  pinned by `InProcessImageDecodeTests`). HEIC and AVIF frames, and every
+  H.264 or HEVC video frame, decode in VideoToolbox's decoder service
+  (`com.apple.coremedia.videodecoder`, `VTDecoderXPCService`). That holds for
+  `AVAssetReader` and for `VTDecompressionSession` with software or hardware
+  decoding requested, and macOS has no public in-process video decoder.
+  Reading the type, an image header or a video container stays in process. A
+  process reaches that service by name through the bootstrap port its launcher
+  chose, so release builds still decode these types there. That is an accepted
+  residual (`docs/threat-model.yaml`, T-063). It depends on the bootstrap-port
+  residual (T-064), for which no Developer ID control exists today. Every
+  generic decode site asks `InProcessImageTypes.refusal(for:)` before decoding
+  any raster:
+  `MediaIngest.decodeImageData`, the Qwen pair leader's and MiMo's
+  encoded-media admission, and, in the cluster runtime,
+  `QwenMediaDecoding.image` and `GLM5NextTensorParallelMedia.image`. Today it
+  refuses nothing in any build (`refusesOtherTypesInReleaseBuilds` is off).
+  Turned on, a release build would refuse an image ImageIO recognises no type
+  in as `imageDecodeFailed` (`invalid_media`), and any other type as
+  `unsupportedMedia` (`unsupported_media`) with fixed text. Video would need its
+  own refusal. Nemotron Super's decoder already accepts only JPEG, PNG, WebP,
+  GIF and BMP, and the GLM pair's still-image path accepts only PNG. Observed on
+  macOS 27 (26A428): the fixture and a scratch program read
+  `launchctl print pid/<own pid>` after decoding; no other process was
+  inspected.
 - **Inline video formats.** `MediaIngest.decodeVideo` decides by the bytes,
   not the `data:` media type: MP4 or QuickTime bytes are opened under any
   label (`video/mov`, `video/x-m4v`, `application/octet-stream`, a `codecs`
@@ -6885,7 +6920,29 @@ authenticated data plane (JACCL over RDMA). Before it reads its data-plane or
 prefix-SSD key, a request or a weight, the worker applies start-up hardening and
 exits 1 if it cannot (`WorkerMain`, `libs/darkbloom-process-hardening/`); its
 native build links a fixed 8 MiB main-thread stack, independent of the limit it
-is started with (`build-native-worker.sh`, `scripts/check-fixed-stack.sh`). The
+is started with (`build-native-worker.sh`, `scripts/check-fixed-stack.sh`). A
+release-signed worker then applies the release serving gate the serving CLI
+shares (`WorkerServingGate`, `ProcessServingGate`): before it reads its
+data-plane credential, any other key or a request (a rank, and the GLM
+calibration and quotation commands), it exits 1 if it was started with an exception
+handler that could be sent its task port or rewrite its registers (or cannot
+say), or if `ProcessIntegrity` reports a problem (traced, translated, not held
+to a hardened-runtime signature, debuggable, not slid, or modified by another
+process); unread facts refuse. Before each request starts, and before each step
+of a continuous batch, it checks again that no other process has modified it
+(`TASK_EXTMOD_INFO`) and that nothing traces it; if either changed, the
+coordinator fails the active requests, releases the model and the worker exits.
+The worker is always compiled with the release configuration, so "release" is
+the signature the kernel holds it to: team `SLDQ2GJ6TL`
+(`ProcessIntegrity.teamIdentifier`, `csops(CS_OPS_TEAMID)`). A signed provider
+starts only a worker with its own leaf certificate (see
+[launched cluster children](#launched-cluster-children-run-the-verified-executable)),
+so every worker of a release provider enforces; an ad hoc local build only
+reports the facts in its startup record. Apple's platform restrictions are not
+part of the worker's gate: the provider that owns it requires them before it
+serves, and the release lane checks the signed worker reports them. The `--describe-runtime` and
+`--uptime-nanoseconds` commands read no key and are not gated; the per-request
+check runs only for a rank. The
 stage runtimes reuse the CBv2
 engine: `libs/darkbloom-cluster/Sources/DarkbloomClusterRuntime/` hosts each
 stage's KV pool (`CBv2StageKVHost`, at the single-Mac live precision, see
@@ -8190,9 +8247,10 @@ Sources: `provider-swift/Sources/ProviderCore/Inference/Distributed/Onboarding/C
 ## The pairing's link key in the Keychain
 
 A pairing's edge secret (the 32 bytes both Macs key their link control channel with) is a generic password in
-the data-protection Keychain (`ClusterKeychainEdgeSecretVault`): `kSecUseDataProtectionKeychain`, the signed app's
-access group (`SLDQ2GJ6TL.io.darkbloom.provider`, the Secure Enclave key's; in debug builds
-`DARKBLOOM_KEYCHAIN_ACCESS_GROUP` overrides both), `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, not
+the data-protection Keychain (`ClusterKeychainEdgeSecretVault`): `kSecUseDataProtectionKeychain`, the key epoch's
+access group (`SLDQ2GJ6TL.io.darkbloom.provider.keys.e<epoch>`, DevNet's `….provider.dev.keys.e<epoch>`, the Secure
+Enclave key's, `KeychainAccessGroup.currentKeys`; in debug builds `DARKBLOOM_KEYCHAIN_ACCESS_GROUP` overrides both),
+`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, not
 synchronisable, no access control, so the signed CLI and its LaunchAgents read it without a prompt once the Mac was
 unlocked since it started. One item per other Mac: service `<install's keychain prefix>.cluster-pairing.edge-secret.<store>` (production `io.darkbloom.…`,
 DevNet `io.darkbloom.dev.…`; `<store>` is 12 hex digits of SHA-256 of the store's real path, `storeTag`: the deepest existing
@@ -8204,6 +8262,12 @@ store without one, or a process that holds no keychain access group at all (ad-h
 Keychain answers `errSecMissingEntitlement`), keeps 0.10.12's `edge-<pin>.secret` (one hex line, 0600); a signed build
 that gets that status fails closed instead. `pairings.json` keeps each record's `link.secretFile` path, so 0.10.12
 still reads the store, and that path stays the name a setup's `linkControl` gives the pairing's secret.
+
+No build reads link keys of another key epoch (threat T-073): a build of an earlier epoch does not name a later epoch's
+group, and the items earlier epochs left (the shared group `SLDQ2GJ6TL.io.darkbloom.provider`, and from epoch 3 on the
+previous epoch's) are deleted at each start (`EarlierKeyRetirement`). So after an update that raises the key epoch
+each Mac has a new Secure Enclave key and no link key, the roster names the keys the Macs paired with, and the Macs
+pair again. Updates within an epoch keep both.
 
 Each pairing's record is kept beside its link key too, so `pairings.json` is not trusted from the file alone: a
 second item of the same service, account `record-<pin>`, holds the SHA-256 of the record's canonical encoding (sorted
@@ -10348,10 +10412,15 @@ Each rank of a pair keeps its prompt prefixes on its Mac's encrypted SSD tier
 single-Mac product's checkpoint precision for the pair's public model
 (`engine_v2_kv_checkpoint_quantization`, default `balanced`), through the row
 codec main's complete checkpoints use; live KV stays native. `native` keeps
-records byte-exact. Records are sealed with the owner's key, derived from the
-Mac's Secure Enclave-rooted KEK; without that KEK the owner uses a key of its
-own process that is never written (a key file an earlier build wrote is deleted), so its records last one session
-(`DistributedInstalledPrefixSSD.ownerKey`). The record format is in the
+records byte-exact. Records are sealed with the owner's key: a random key of
+that Mac's `cluster worker-owner` process, held only in memory and never
+written, so its records last one pair session and the pair's caches start cold
+each time it starts (`DistributedInstalledPrefixSSD.ownerKey`). The pair may
+serve other people's prompts, so no owner opens or derives from the persistent
+Secure Enclave-rooted KEK, whose storage and unwrapping depend on system
+services outside the process. Each rank seals only its own Mac's records, so
+the two owners' keys need not agree and no key crosses the link. A key file an
+earlier build wrote is deleted. The record format is in the
 [SSD reference](../reference/ssd-kv-cache.md#cluster-prompt-prefix-records).
 
 ```mermaid
@@ -10748,8 +10817,12 @@ The product's download keeps only a re-encoded receipt
 (`.darkbloom-manifest.json`, `ModelDownloader.writeRevisionReceipt`). When a
 model is cloned into the cluster store, `ClusterProductModelStore.catalogManifest`
 in `provider-swift/Sources/ProviderCore/Inference/Distributed/Onboarding/ClusterModelProvisioningStore.swift`
-fetches the CDN's file first and writes the first encoding this Mac's worker
-describes as `manifest.json`. A copy over the cable sends those same bytes, and
+fetches the CDN's file first, then the coordinator's answer through
+`CoordinatorURLSession` (the coordinator certificate pin,
+[encryption → Coordinator connection](security/encryption.md#coordinator-connection)),
+and writes the first encoding this Mac's worker describes as `manifest.json`.
+The cluster approval read (`ClusterApprovalFetch`) checks the same pin through
+its session delegate (`ClusterNoRedirect`). A copy over the cable sends those same bytes, and
 the receiving Mac's worker checks them before the folder is renamed into place.
 
 A folder whose manifest this Mac's worker refuses, for example a folder that
@@ -12148,7 +12221,10 @@ types them ([fields](../reference/configuration.md#cluster-runtime-facts),
 1. The file digests (worker, metallib, paged-attention source, placement tool)
    come from `DistributedInstalledFiles.digest`. `DistributedInstalledFiles.verify`,
    which a member's `NativePairMemberInstallation.verifyInstalledFiles` calls,
-   hashes with the same function and compares the result.
+   hashes with the same function and compares the result. Before the committed
+   launch the member hashes the metallib and resource library again
+   (`DistributedInstalledFiles.Identity.requireSameBytes`): the native worker
+   maps them itself, so no launch verifier binds them to the verified bytes.
 2. The capability digest is the SHA-256 of the exact `--describe-runtime` output
    of the build's own worker, pinned to the worker hash just computed. A member's
    setup saves the same digest (`DistributedCapabilityProbe.verify` compares it).
@@ -12238,7 +12314,14 @@ the GLM calibration and quotation workers.
    would come too late. `DistributedInstalledLaunchImage.require` needs Code
    Signing Services to find the code valid, and both the kernel's cdhash of
    the image (`CS_OPS_CDHASH`) and the reported one to be expected; the
-   reported one alone is read from the file on disk.
+   reported one alone is read from the file on disk. For the worker, a
+   signed provider also needs the parent launch constraint a release signs
+   into it (`DistributedInstalledHelper.launchConstraints`): on the file
+   before the spawn, and in the signature the kernel validated for the
+   suspended child (`LaunchConstraints.running`, `CS_OPS_BLOB`). The kernel
+   has already enforced that constraint when it executed the child, so a
+   worker any other program starts never runs
+   ([cluster helpers](../operations/provider-release.md#cluster-helpers)).
 4. Suspension does not stop another process of the same user from resuming
    the child during the check, and a child that ran could have changed what
    the check saw. So after the check accepts the child, and before resuming

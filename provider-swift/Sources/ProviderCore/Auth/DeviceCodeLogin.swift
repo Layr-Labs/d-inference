@@ -6,7 +6,7 @@ struct DeviceLoginClient {
     /// Persists a provider token with the coordinator URL that issued it.
     let saveProviderToken: @Sendable (String, String) throws -> Void
 
-    init(session: URLSession = .shared,
+    init(session: URLSession = CoordinatorURLSession.shared,
          openBrowser: @escaping @Sendable (String) -> Void = Self.openSystemBrowser,
          saveProviderToken: @escaping @Sendable (String, String) throws -> Void = { token, issuer in
              try AuthTokenStore.save(token, coordinatorURL: issuer)

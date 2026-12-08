@@ -1410,7 +1410,10 @@ public actor ProviderLoop {
             return (key, true)
         }
         #endif
-        if PersistentEnclaveKey.isAvailable, let key = try? PersistentEnclaveKey.loadOrCreateVerified() { return (key, true) }
+        if PersistentEnclaveKey.isAvailable {
+            EarlierKeyRetirement.run()
+            if let key = try? PersistentEnclaveKey.loadOrCreateVerified() { return (key, true) }
+        }
         if let key = try? SecureEnclaveIdentity.createEphemeral() { return (key, false) }
         return nil
     }
@@ -1426,6 +1429,9 @@ public actor ProviderLoop {
         #endif
 
         if PersistentEnclaveKey.isAvailable {
+            // The key lives in the key epoch's keychain group; the keys earlier
+            // epochs kept go first, never read.
+            EarlierKeyRetirement.run()
             do {
                 // loadOrCreateVerified proves the key can actually sign (and
                 // auto-repairs a poisoned/locked key once) before we commit to

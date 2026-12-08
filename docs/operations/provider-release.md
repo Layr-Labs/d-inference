@@ -390,6 +390,54 @@ production release key keep a dev build out of production. The installer
 (`scripts/install.sh`, `DARKBLOOM_DESIGNATED_REQUIREMENT`) holds every version,
 dev and staging included, to the same requirement.
 
+It also starts every executable in the final archived app as a launchd job
+(`launchctl submit`) with `--report-startup-hardening`
+(`scripts/check-platform-restrictions.sh --signed`). The executables are not a
+fixed list: they are every file `bundle-entitlements` holds to the executable
+rules (today `darkbloom`, `darkbloom-enclave`, the fan helper, the cluster
+worker and planner), enumerated the same way
+(`scripts/provider-signing-validation.py bundle-executables`), so one added
+later is read back too. `bundle-entitlements --record` writes the executables it
+checked; before starting any of them, the read-back fails when the final app
+has none or does not hold exactly those (none added, none gone).
+The cluster worker, whose parent launch constraint lets only the provider
+start it (`provider-signing-validation.py launch-constrained`), is the one
+exception. The script first runs an ad hoc control carrying the same
+constraint. Where the kernel refuses the control, the worker must be refused
+the same way (exit 137, no output) and is not read back; where the control
+runs (launch constraints are not enforced there), the worker is read back like
+the others. The script prints which it did.
+It then fails unless each one's
+record says `"platform_restrictions":true`: the kernel runs it under Apple's
+platform restrictions (Mach IPC policy level V1 or later, not relaxed), not only
+its signature asking for them. Each record must also show the release serving
+gate's facts: `"inherited_exposing_task":0,"inherited_exposing_thread":0`
+(present; absent means the handlers were not read) and
+`"process_integrity_problems":[]`: started as the provider's service is, the
+signed bytes have no exposing inherited handler, a valid hardened-runtime
+signature without `get-task-allow`, a slid image, and are neither traced,
+translated nor modified by another process. The job is removed as soon as its
+first line is written. The record also carries the raw `ipc_policy`,
+`ipc_policy_version` and `ipc_policy_relaxed`; the shipped entitlements give
+level V2 (`ipc_policy` 0x303) on macOS 26.4 and later. The manual signing
+validation and the local native qualification
+(`scripts/nativequalification/stage-signed-app.sh`) run the same check after
+signing, each against its own `bundle-entitlements` record. Without `--signed`
+(a local unsigned build, with no static check) the script runs each executable
+directly and checks the platform restrictions only; the record is optional
+there. The check runs
+on the release runner (macOS 27): it proves the bytes, not every provider Mac. A Mac before macOS 26.4 does not read these entitlements,
+and the task-port exception rule is enforced only while SIP is on. On each Mac,
+a release build therefore serves the network only when its own process reads as
+hardened (`ServingHardening`: platform restrictions applied, no launcher
+exception handler other than an identity-protected one, not traced or
+translated, a hardened-runtime signature without get-task-allow, never debugged,
+slid, and no external modification in `TASK_EXTMOD_INFO`), together with the
+SIP and boot-security holds; it reports `ipc_policy`, `platform_restrictions`,
+`process_integrity` and `developer_mode` in the registration's
+`privacy_capabilities`. Coordinator admission on `process_integrity` is a
+separate, coordinator-side switch.
+
 `version_override`, if supplied, must equal the source. Production without a
 source-matching tag is refused, except the validated retained-build recovery
 path below. A dev lane reads the shared Apple signing secrets and only the
@@ -507,7 +555,9 @@ of the same identity can still be updated or repaired.
 These values are the same for both builds:
 
 - The bundle identifier and code-signing identifier `io.darkbloom.provider`,
-  and the keychain access group `SLDQ2GJ6TL.io.darkbloom.provider`. The
+  and the shared keychain access group `SLDQ2GJ6TL.io.darkbloom.provider`. The
+  keys are in the [key epoch](#key-epoch)'s group for the environment, so a
+  dev build never shares production's keys. The
   Developer ID signature, the provisioning profile, notarization and App Attest
   check them. A different dev value does not match the signed bundle.
 - The old Darkbloom enrollment profile check. Each install counts as its own only a
@@ -739,8 +789,8 @@ run is a tooling failure, not a model or notarization failure.
 | 1 | Verify source version and selected SDK; download the unsigned artifact by its artifact id and digest and check its inventory/source/version |
 | 2 | Validate the embedded profile, stage the app with its SwiftPM resources and run the runtime smoke on the unsigned app |
 | 3 | Import the Developer ID certificate, sign the canonical app with hardened runtime, then delete the keychain ([signing key lifetime](#signing-key-lifetime)) |
-| 4 | Check the signed entitlements and the evaluator command; `scripts/provider-signing-validation.py bundle-entitlements` checks every file in the app that could run (any Mach-O file by its header, any file with an execute bit, and every file in `Contents/MacOS` and `Contents/Helpers`; the only exceptions are `mlx.metallib` in both, which must be present and carry the Metal library header, and `Helpers/pagedattention.metal`, which must be UTF-8 text with no NUL byte; none of the three may be executable or carry a Mach-O header). It refuses any symbolic link in `Contents/MacOS` or `Contents/Helpers`, and any elsewhere that resolves outside the app. It refuses one (the CLI, the enclave and fan helpers, the cluster worker and plan, or any other) that is not signed by the Developer ID (ad hoc or only linker-signed included), that is signed without the hardened runtime, that is not a thin arm64 Mach-O file (only thin arm64 executables ship, and a signature check reads one slice of a universal file), or that carries `get-task-allow` or any hardened-runtime exception entitlement (`com.apple.security.cs.*`, such as `allow-jit`, `allow-unsigned-executable-memory`, `allow-dyld-environment-variables` or `disable-library-validation`), whatever its value; copy `darkbloom`, `darkbloom-enclave` and `mlx.metallib` into regular files under `bin/`; these verification copies support current and older updaters, not flat installation |
-| 5 | Notarize; then staple, rebuild/extract the final archive, run packaged smoke and compute final binary/archive/metallib and full CodeDirectory SHA-256 hashes |
+| 4 | Check the signed entitlements and the evaluator command; `scripts/provider-signing-validation.py bundle-entitlements` checks every file in the app that could run (any Mach-O file by its header, any file with an execute bit, and every file in `Contents/MacOS` and `Contents/Helpers`; the only exceptions are `mlx.metallib` in both, which must be present and carry the Metal library header, and `Helpers/pagedattention.metal`, which must be UTF-8 text with no NUL byte; none of the three may be executable or carry a Mach-O header). It refuses any symbolic link in `Contents/MacOS` or `Contents/Helpers`, and any elsewhere that resolves outside the app. It refuses one (the CLI, the enclave and fan helpers, the cluster worker and plan, or any other) that is not signed by the Developer ID (ad hoc or only linker-signed included), that is signed without the hardened runtime, that is not a thin arm64 Mach-O file (only thin arm64 executables ship, and a signature check reads one slice of a universal file), or that carries `get-task-allow` or any hardened-runtime exception entitlement (`com.apple.security.cs.*`, such as `allow-jit`, `allow-unsigned-executable-memory`, `allow-dyld-environment-variables` or `disable-library-validation`), whatever its value, or that does not carry exactly the qualified opt-in to Apple's platform restrictions (`com.apple.security.hardened-process` true, `com.apple.security.hardened-process.enhanced-security-version-string` "2", `com.apple.security.hardened-process.platform-restrictions-string` "2", Apple's only documented level, and `com.apple.security.hardened-process.no-guard-objects` true; the form Xcode writes for macOS 26.4 and later; the kernel refuses to launch an executable whose version or level string is not a number, or whose level is outside 2 to 7, and level "3" is a different, unqualified kernel level; the deprecated integer `platform-restrictions` key alone is refused; the fan helper's only entitlements are these, from `provider-swift/entitlements-fan-helper.plist`). `scripts/provider-signing-validation.py coordinator-pin` then refuses a signed CLI that lacks any pinned coordinator certificate authority key or digest in `CoordinatorPinnedAuthorities.swift`, a source digest that is not the SHA-256 of its key, or a pin set without both a current and a backup authority ([encryption → Coordinator connection](../architecture/security/encryption.md#coordinator-connection)); with `--record` it writes the executables it checked, which step 5's runtime read-back must find exactly in the final archived app; copy `darkbloom`, `darkbloom-enclave` and `mlx.metallib` into regular files under `bin/`; these verification copies support current and older updaters, not flat installation |
+| 5 | Notarize; then staple, rebuild/extract the final archive, run packaged smoke and the runtime read-back (`scripts/check-platform-restrictions.sh --signed`) of exactly the executables step 4 recorded, and compute final binary/archive/metallib and full CodeDirectory SHA-256 hashes |
 | 6 | Compute the [cluster runtime facts](#cluster-runtime-facts) from the final archive, show them in the job summary and retain them as a run artifact |
 | 7 | Run `scripts/provider-release-publication.py prepare` to retain exact registration payload, original annotated-tag notes without the signature suffix, and source/run provenance |
 | 8 | Retain `provider-publication-<SOURCE_SHA>-<SIGNING_ATTEMPT>` for 30 days |
@@ -964,9 +1014,33 @@ library as the provider and checks the copy is byte-identical;
 into the unsigned app and refuses an artifact without them. Signing runs
 `scripts/sign-cluster-helpers.sh` before the app itself is signed: Developer ID,
 hardened runtime, timestamp, their own identifiers and the network-only
-entitlements of `provider-swift/entitlements-cluster-worker.plist`. After
-notarization, `provider-signing-validation.py cluster-helpers --app` and
-`sign-cluster-helpers.sh --verify` check the final archived bytes. The app's
+entitlements of `provider-swift/entitlements-cluster-worker.plist`. The worker
+also gets a parent launch constraint (`codesign --launch-constraint-parent`,
+written by `provider-signing-validation.py parent-constraint-plist`): its
+parent must be signed by team `SLDQ2GJ6TL` as `io.darkbloom.provider` with a
+Developer ID signature (validation category 6). AMFI evaluates it when the
+kernel executes the worker, against the process that started it, so the
+worker runs only under a Darkbloom provider and inherits that process's
+bootstrap port and exception handlers ([provider trust](../architecture/security/provider-trust.md#cluster-workers-start-only-under-the-provider)).
+The planner, which an SSH session runs, and every other executable carry no
+constraint. After notarization, `provider-signing-validation.py cluster-helpers
+--app` and `sign-cluster-helpers.sh --verify` check the final archived bytes;
+`--verify` decodes every executable's launch constraints
+(`provider-signing-validation.py launch-constraints`) and starts the final
+worker from its shell. It first starts an ad hoc control carrying the same
+parent constraint. Where the kernel refuses the control (exit 137), it must
+refuse the worker the same way before the worker prints anything, and that
+observed refusal is the release step's check of the final worker on that
+runner. A virtual machine with System Integrity Protection disabled does not
+enforce launch constraints, so it runs the control. On such a runner, the
+worker's startup record must report `"launch_constraints":["parent"]` from the
+kernel's copy of its signature, the step warns that the refusal itself was not
+observed there, and the worker from those bytes must also start and print its
+clock (`--uptime-nanoseconds`): its load, start-up hardening and runtime start
+run under its final signature and entitlements, where a Mach IPC guard crash
+(`EXC_GUARD`) would stop it. The step prints which of the two checks it ran.
+Outside that step a release-signed worker is never run by hand or by a
+qualification script; those use unsigned builds. The app's
 `Info.plist` carries `NSLocalNetworkUsageDescription`, so macOS asks for Local
 Network once for the signed identity and keeps the approval across updates and
 reboots ([always on](../provider/cluster-always-on.md)). The
@@ -1217,7 +1291,8 @@ Every list change has three steps:
    device, or at least a separate non-administrator macOS user with FileVault,
    that runs no automation. Use the tool from a verified checkout (a pinned
    commit whose signature you check), the shortest cloud session and no cached
-   credentials, and end the session after signing.
+   credentials, and end the session after signing. The signer is a Cloud KMS
+   Ed25519 key version ([signing with Cloud KMS](#signing-with-cloud-kms)).
 3. `publish` accepts only a list that a pinned key verifies, never the test key.
    Its document must have the prepared SHA-256 and follow the newest published
    list. It uploads `provider-builds-<seq>.jws` without replacing an existing
@@ -1240,9 +1315,40 @@ Dry run, until a signing key is configured:
 - the workflow's scheduled check waits for the repository variable
   `PROVIDER_BUILD_LIST_PUBLISHING`; a dispatched change starts from
   `scripts/provider-release-build-list-dry-run.json`, signed with the test key;
-- `sign --dry-run --signer test` and `publish --dry-run` check everything, show
-  the publication plan and upload nothing. The workflow's `prepare` and
-  `publish` jobs refuse a ref other than the default branch.
+- `sign --dry-run --signer test` (or `--signer kms`, off CI) and
+  `publish --dry-run` check everything, show the publication plan and upload
+  nothing. The workflow's `prepare` and `publish` jobs refuse a ref other than
+  the default branch.
+
+### Signing with Cloud KMS
+
+`sign --signer kms --kms-key-version <name>` signs with a Cloud KMS key version
+whose algorithm is `EC_SIGN_ED25519`, through `gcloud` (`GCLOUD`, else `gcloud`
+on PATH) and the account signed in to it, which needs the
+`cloudkms.cryptoKeyVersions` permissions `get`, `viewPublicKey` and `useToSign`
+on that key. `<name>` is the full name,
+`projects/<project>/locations/<location>/keyRings/<ring>/cryptoKeys/<key>/cryptoKeyVersions/<n>`.
+The tool refuses a key version that is not enabled or not Ed25519. It sends the
+whole signing input as data (`gcloud kms asymmetric-sign` without
+`--digest-algorithm`; pure Ed25519 hashes it inside), and verifies every
+signature with OpenSSL against the key version's public key before it uses it.
+The summary it prints names the key ID, the key version and its protection
+level, and says when the key is not pinned.
+
+`key --kms-key-version <name>` prints the key version's entry for
+`scripts/provider-release-build-list-keys.json`. Until that entry is pinned,
+`publish` refuses every list the key signs. A dry run checks one against the
+key named by hand, and uploads nothing:
+
+```bash
+python3 scripts/provider-release-build-list.py key --kms-key-version "$KEY_VERSION" > kms-key.json
+python3 scripts/provider-release-build-list.py sign republish --prepared prepared \
+  --document-sha256 "$DOCUMENT_SHA256" --dry-run --signer kms --kms-key-version "$KEY_VERSION" --output signed
+python3 scripts/provider-release-build-list.py publish republish --prepared prepared \
+  --document-sha256 "$DOCUMENT_SHA256" --dry-run --keys kms-key.json --list-dir signed
+```
+
+The workflows still sign with the test key only and hold no cloud credential.
 
 Check a list by hand (OpenSSL 3 is required; set `OPENSSL` on macOS, whose
 `/usr/bin/openssl` is LibreSSL):
@@ -1251,6 +1357,53 @@ Check a list by hand (OpenSSL 3 is required; set `OPENSSL` on macOS, whose
 OPENSSL=/opt/homebrew/opt/openssl@3/bin/openssl \
   python3 scripts/provider-release-build-list.py verify --list provider-builds.jws
 ```
+
+## Key epoch
+
+The provider keeps its Secure Enclave identity key, SSD cache key and two-Mac
+link keys in the keychain group of its key epoch,
+`SLDQ2GJ6TL.io.darkbloom.provider.keys.e<epoch>` (DevNet and staging add
+`.dev` or `.staging` after `provider`). The epoch is
+`KeychainAccessGroup.keyEpoch` in
+`provider-swift/Sources/ProviderBuildEnvironment/KeychainAccessGroup.swift`;
+`scripts/prepare-app-attest-entitlements.py` reads it there and signs the CLI
+with `keychain-access-groups` exactly the shared group, the epoch's group and,
+from epoch 3 on, the previous epoch's group, only so that its keys can be
+deleted. The provisioning profile grants `SLDQ2GJ6TL.*`, so a new group needs
+no Apple change; the release lanes refuse a profile without that grant.
+
+securityd hands a key only to a process whose signed entitlements name its
+group, and a build's signature never changes, so no build of an earlier epoch
+can open a later epoch's keys (threat T-073). Epoch 1 was the shared group,
+which every Darkbloom-signed build holds.
+
+**Raise the epoch** (one line, and the tests that pin it) in the release that
+closes a way for the provider's operator to run code in, or read the keychain or
+memory of, a Darkbloom-signed provider. In the same rollout, raise the
+coordinator's minimum provider version to that release and revoke the affected
+builds in the [signed provider build list](#signed-provider-build-list). Do not
+raise it otherwise: each raise costs every Mac its keys once.
+
+What a raise does on each Mac at the first start of the new release:
+
+- It creates a new Secure Enclave key, SSD cache key and (after pairing) link
+  keys in the new group. Keys are never moved: one that an earlier build could
+  open, or copy, would stay usable by it.
+- It deletes the earlier epoch's items for its environment (the Secure Enclave
+  keys, both SSD cache key generations, the install's link keys) at every
+  start, without reading them.
+- The SSD cache starts empty; records under the earlier key are replaced as
+  they are written again.
+- The coordinator sees a new self-signed Secure Enclave key, as for a new
+  install. A Mac that presents the same App Attest key on the same account
+  keeps its machine history; one without App Attest starts as a new machine.
+- A two-Mac pair must [pair again](../provider/two-mac-cluster.md#pairing-again):
+  the roster names the keys the Macs paired with.
+
+Going back to a release of an earlier epoch finds none of its keys and creates
+new ones, as a new install does; going forward again deletes them. An earlier
+epoch's group that a release no longer names keeps whatever was left there,
+usable only by builds of that epoch.
 
 ## Signing Certificates
 
@@ -1300,6 +1453,33 @@ Replace a certificate in this order:
    rollback material. Do not revoke it: Apple
    [stops a revoked certificate's apps from launching](https://developer.apple.com/support/developer-id/),
    while an expired certificate's timestamped signatures stay valid.
+
+## Coordinator Certificate Pin
+
+A release refuses every coordinator connection whose certificate does not chain
+to a key in `CoordinatorPinnedAuthorities.swift`
+([encryption → Coordinator connection](../architecture/security/encryption.md#coordinator-connection)).
+A mis-pinned release stops every provider that installs it from serving. Before
+tagging, read each coordinator's chain (read-only, in an empty directory) and
+confirm an issuing certificate's key digest is in the pinned list (on
+2026-12-03 each chain carried Root YE, `sCkq5UWX…`, and ISRG Root X2,
+`diGVwiVY…`):
+
+```bash
+for host in api.darkbloom.dev api.dev.darkbloom.dev api.staging.darkbloom.dev; do
+  echo | openssl s_client -connect "$host:443" -servername "$host" -showcerts 2>/dev/null \
+    | awk -v p="$host" '/BEGIN CERT/{n++} /BEGIN CERT/,/END CERT/{print > (p "-" n ".pem")}'
+  for pem in "$host"-*.pem; do
+    openssl x509 -in "$pem" -noout -subject
+    openssl x509 -in "$pem" -pubkey -noout | openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | base64
+  done
+done
+```
+
+When a chain carries no pinned key itself (a short chain ending at an
+intermediate), its top certificate's issuer must be a pinned root. Do not move
+the coordinators to an issuer whose root is not pinned until the fleet runs a
+release that pins it; the rotation plan is in the encryption document.
 
 ## Recovery
 
@@ -1353,18 +1533,21 @@ out, `scripts/provider-release-resume.py verify-validation-source` requires a
 dispatch on `master` and a `source_sha` that GitHub verifies and that is on
 `master`'s ancestry (`verify_validation_source`,
 `scripts/provider_release_resume/api.py`); a commit that is only on another
-branch is refused. The build checks the version, and a separate runner downloads
+branch is refused. The build selects Xcode 27.2 and installs its Metal toolchain
+(`scripts/prepare-metal-toolchain.py`, as the release build does) before it
+compiles the Metal kernels. It checks the version, and a separate runner downloads
 the unsigned artifact by its artifact id and digest and verifies it before
 signing (`scripts/provider-signing-validation.py`).
 
 Unpacking caps compressed and declared total member bytes at 2 GiB, individual
 members at 512 MiB and count at 16,384. Unsafe links/paths, duplicate normalized
 paths including case aliases, mismatched bundle/executable/version identity and
-incorrect entitlements are refused. Profile validation checks team, access group,
-production APNs, expiry and any declared application identifiers; either identifier
+incorrect entitlements are refused. Profile validation checks team, the `SLDQ2GJ6TL.*`
+keychain group grant, production APNs, expiry and any declared application identifiers; either identifier
 key, when present, must cover the provider. Conflicting/malformed declarations fail.
 
-The signer uses the existing Apple secrets, checks the signed CLI's keychain group,
+The signer uses the existing Apple secrets, checks the signed CLI's keychain groups
+(exactly the shared group, then the [key epoch](#key-epoch)'s for its environment),
 APNs and disabled debug-task entitlement, checks that every executable in the app
 is signed by the Developer ID with the hardened runtime, that entitlement off and
 no hardened-runtime exception entitlement

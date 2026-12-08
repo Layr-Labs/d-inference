@@ -2,8 +2,12 @@
 """Sign the unsigned desktop app with codesign alone, then verify it.
 
 release-desktop.yml builds the app in a job that holds no key, and signs it
-here in a job that runs nothing from npm: this script and codesign are the only
-code that runs while the signing keychain exists.
+here in a job that runs nothing from npm: this script, desktop_app_code.py and
+codesign are the only code that runs while the signing keychain exists.
+
+Before it signs anything it refuses an app that carries provider code
+(desktop_app_code.py): every Mach-O file here gets Electron's runtime
+exceptions, which no provider executable may run with.
 
 The app is signed inside out: every Mach-O file and every nested .app and
 .framework under Contents, deepest first, then the app itself, each with the
@@ -20,15 +24,9 @@ import os
 import subprocess
 import sys
 
-# Thin and universal Mach-O files, in either byte order.
-MACHO_MAGICS = {bytes.fromhex(magic) for magic in (
-    "feedface", "cefaedfe", "feedfacf", "cffaedfe", "cafebabe", "bebafeca", "cafebabf", "bfbafeca")}
+from desktop_app_code import is_macho, refuse_provider_code
+
 NESTED_BUNDLES = (".app", ".framework")
-
-
-def is_macho(path):
-    with path.open("rb") as stream:
-        return stream.read(4) in MACHO_MAGICS
 
 
 def signing_order(app):
@@ -52,6 +50,7 @@ def signing_order(app):
 def sign(app, identity, keychain, entitlements):
     if not entitlements.is_file() or entitlements.is_symlink():
         raise ValueError(f"Missing entitlements: {entitlements}")
+    refuse_provider_code(app)
     for path in signing_order(app):
         subprocess.run(["codesign", "--sign", identity, "--force", "--keychain", str(keychain),
                         "--timestamp", "--options", "runtime", "--entitlements", str(entitlements),

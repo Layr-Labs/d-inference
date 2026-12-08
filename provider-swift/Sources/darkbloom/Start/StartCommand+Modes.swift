@@ -240,6 +240,9 @@ extension Start {
         // Only the lock holder is the serving process: record its start
         // (previous_exit / start_reason) before any in-place update exec.
         ProviderProcessRun.begin()
+        // This process serves the network: before any slot is built, its SSD
+        // caches take a key held only in memory, never the persistent one.
+        SSDCacheKeyScope.useProcessKeyForNetworkServing()
         ProviderProcessRun.logAppAttestEntitlementEvidence(context: "startup")
         // Before this process writes its own daemon state, including the
         // writes of a schedule wait.

@@ -14,6 +14,8 @@ enum DistributedInstalledFiles {
         /// verified bytes (`DistributedInstalledCodeDirectory`); empty when
         /// it has no usable code signature, and for any other file.
         let codeDirectoryHashes: Set<Data>
+        /// The SHA-256 (hex) of the bytes verified.
+        let sha256: String
 
         /// The check a launcher runs on the `helper` it spawned from this
         /// file, before that child runs: its image must be these bytes and,
@@ -34,6 +36,18 @@ enum DistributedInstalledFiles {
                 throw ClusterConfigurationError.invalid("Verified installed input changed")
             }
             try parent.check()
+        }
+
+        /// `requireUnchanged`, then the bytes read and hashed again. For an
+        /// input a launch does not bind to its verified bytes, such as the
+        /// metallib a native worker maps itself: an executable's launch
+        /// verifier checks the running image, nothing checks the shader's.
+        func requireSameBytes(maximumBytes: Int, deadline: UInt64) throws {
+            try requireUnchanged()
+            let again = try DistributedInstalledFiles.digest(url, maximumBytes: maximumBytes, deadline: deadline)
+            guard again.sha256 == sha256, DistributedInstalledFiles.same(information, again.identity.information) else {
+                throw ClusterConfigurationError.invalid("Verified installed input changed")
+            }
         }
     }
 
@@ -91,8 +105,9 @@ enum DistributedInstalledFiles {
             throw ClusterConfigurationError.invalid("Installed input identity or SHA-256 differs")
         }
         try parent.check()
-        return (.init(url: url, information: after, codeDirectoryHashes: codeDirectory?.finish() ?? []),
-                hasher.finalize().map({ String(format: "%02x", $0) }).joined())
+        let sha256 = hasher.finalize().map({ String(format: "%02x", $0) }).joined()
+        return (.init(url: url, information: after, codeDirectoryHashes: codeDirectory?.finish() ?? [], sha256: sha256),
+                sha256)
     }
 
     /// The first condition an installed input fails, worded for the operator (nil when it is safe). A file with

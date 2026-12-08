@@ -43,16 +43,35 @@ struct DesktopAccountCloudTests {
     #expect(DesktopBackend.localizeInsights(source, providerID: nil) == source)
   }
   @Test func localHistoryJoinsSettledMoneyByJobIDOnly() throws {
-    let local = ProviderUsageRecord(id: "request", sessionStartedAt: 10, completedAt: 20, model: "model", inputTokens: 100, outputTokens: 20, cachedInputTokens: nil, reasoningTokens: nil, exact: true)
+    // The journal stores the request ID's digest; the join digests the settlement's job ID the same way.
+    let digest: (String) -> String = { "digest-of-" + $0 }
+    let local = ProviderUsageRecord(id: digest("request"), sessionStartedAt: 10, completedAt: 20, model: "model", inputTokens: 100, outputTokens: 20, cachedInputTokens: nil, reasoningTokens: nil, exact: true)
     var settlement = DesktopUsageArchive.Settlement(id: "ledger-row", providerKey: "key", completedAt: 30, input: 100, output: 20, earnings: 40)
     settlement.jobID = "request"
-    let joined = try DesktopBackend.localRequestHistory([local], settlements: [settlement]).field("records").values[0]
+    let joined = try DesktopBackend.localRequestHistory([local], settlements: [settlement], requestDigest: digest).field("records").values[0]
     #expect(joined.field("earnings_micro_usd").text == "40")
     #expect(joined.field("completed_at").number == 20)
     #expect(joined.field("input_tokens").number == 100)
+    #expect(try DesktopBackend.localRequestHistory([local], settlements: [settlement], requestDigest: nil)
+      .field("records").values[0].field("earnings_micro_usd") == .null, "no key, no join")
     settlement.jobID = "another-request"
-    let pending = try DesktopBackend.localRequestHistory([local], settlements: [settlement]).field("records").values[0]
+    let pending = try DesktopBackend.localRequestHistory([local], settlements: [settlement], requestDigest: digest).field("records").values[0]
     #expect(pending.field("earnings_micro_usd") == .null)
+  }
+
+  @Test func localHistoryJoinsTheJournalsOwnDigest() throws {
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: directory) }
+    let url = directory.appendingPathComponent("usage.json")
+    let record = ProviderUsageRecord(id: "request", sessionStartedAt: 10, completedAt: 20, model: "model", inputTokens: 100, outputTokens: 20, cachedInputTokens: nil, reasoningTokens: nil, exact: true)
+    #expect(try ProviderUsageHistory(url: url).record(record))
+    var settlement = DesktopUsageArchive.Settlement(id: "ledger-row", providerKey: "key", completedAt: 30, input: 100, output: 20, earnings: 40)
+    settlement.jobID = "request"
+    let joined = try DesktopBackend.localRequestHistory(
+      ProviderUsageHistory.read(url: url), settlements: [settlement],
+      requestDigest: ProviderUsageHistory.requestDigester(historyURL: url)).field("records").values[0]
+    #expect(joined.field("earnings_micro_usd").text == "40")
+    #expect(joined.field("id").text != "request")
   }
 
 }

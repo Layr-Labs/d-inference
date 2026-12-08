@@ -962,6 +962,9 @@ public enum LaunchAgent: Sendable {
         // With it on, a SentencePiece `<0xNN>` piece's `bytes` are its byte;
         // `0` keeps the text's bytes for such pieces (Gemma's byte fallback).
         LogprobRawBytes.byteFallbackEnvironmentKey,
+        // A non-finite logprob is written as -9999.0; `0` passes it unchanged
+        // (`LogprobFiniteClamp`).
+        LogprobFiniteClamp.environmentKey,
         // A negative integer `seed` is its bit pattern; `0` refuses it with a
         // 400 (`SeedAnyInteger`, TESTAUDIT PM-1).
         SeedAnyInteger.environmentKey,

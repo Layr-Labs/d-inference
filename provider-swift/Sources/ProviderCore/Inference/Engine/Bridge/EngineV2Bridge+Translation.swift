@@ -245,21 +245,22 @@ enum EngineV2Translation {
         return logprobs.map { entry in
             let token = decodeToken(entry.token)
             let bytes = tokenBytes(entry.token, token)
+            // A non-finite value can't be serialized (`LogprobFiniteClamp`).
             return SSETokenLogprob(
                 token: token,
-                logprob: entry.logprob,
+                logprob: LogprobFiniteClamp.finite(entry.logprob),
                 bytes: bytes,
                 topLogprobs: entry.topLogprobs.map { alt in
                     // The chosen token commonly also appears in top_logprobs.
                     // Its text and bytes are identical; decode it only once.
                     if alt.token == entry.token {
                         return SSETokenLogprob.Top(
-                            token: token, logprob: alt.logprob, bytes: bytes)
+                            token: token, logprob: LogprobFiniteClamp.finite(alt.logprob), bytes: bytes)
                     }
                     let altToken = decodeToken(alt.token)
                     return SSETokenLogprob.Top(
                         token: altToken,
-                        logprob: alt.logprob,
+                        logprob: LogprobFiniteClamp.finite(alt.logprob),
                         bytes: tokenBytes(alt.token, altToken)
                     )
                 }

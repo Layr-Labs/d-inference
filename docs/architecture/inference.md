@@ -57,6 +57,9 @@ The request-local pending buffer retains at most 4096 entries, dropping the olde
 on overflow. This does not classify parser source spans: reasoning/tool entries
 still attach to the next visible content, and trailing entries without visible
 content are discarded on stream termination. No token metadata enters telemetry.
+A logprob that is not a finite number is written as -9999.0 where entries are
+built (`LogprobFiniteClamp`, `DARKBLOOM_LOGPROB_FINITE_CLAMP`), so every
+response stays valid JSON.
 The scheduler limits entries to the requested alternatives and drops those of
 withheld reasoning (`WithheldReasoningLogprobsFilter` for `<think>` spans)
 before either encoder sees them. Inkling 2 keeps only its answer's and calls'

@@ -31,8 +31,9 @@ struct InboundChatRequestDecodeTests {
         #"["model"]"#,
         #"{"model":"m"}"#,
         #"{"model":"m","messages":[{"role":"wizard","content":"x"}]}"#,
-        // The upstream request types `seed` and `logit_bias` itself.
-        #"{"model":"m","messages":[{"role":"user","content":"x"}],"seed":-1}"#,
+        // The upstream request types `seed` and `logit_bias` itself: a seed that
+        // is not an integer is still refused (`SeedAnyInteger`).
+        #"{"model":"m","messages":[{"role":"user","content":"x"}],"seed":1.5}"#,
         #"{"model":"m","messages":[{"role":"user","content":"x"}],"logit_bias":"x"}"#,
     ]
 
@@ -49,6 +50,22 @@ struct InboundChatRequestDecodeTests {
         let body = Data(json.utf8)
         #expect(throws: (any Error).self) { try ProviderLoop.decodeOpenAIRequest(body) }
         #expect(throws: (any Error).self) { try ProviderLoop.decodeInboundChatRequest(body) }
+    }
+
+    /// Any integer seed (`SeedAnyInteger`): a negative one decodes the same on
+    /// both paths, to its bit pattern; switched off, both still refuse it.
+    @Test func aNegativeSeedDecodesTheSameOnBothPaths() throws {
+        let body = Data(#"{"model":"m","messages":[{"role":"user","content":"x"}],"seed":-1}"#.utf8)
+        try SeedAnyInteger.$override.withValue(true) {
+            #expect(try PromptPreparationProbe.bodyDecodesAgree(body))
+            let inbound = try ProviderLoop.decodeInboundChatRequest(body)
+            #expect(inbound.request == (try ProviderLoop.decodeOpenAIRequest(body)))
+            #expect(inbound.extensions.samplingOverrides?.seed == UInt64(bitPattern: -1))
+        }
+        SeedAnyInteger.$override.withValue(false) {
+            #expect(throws: (any Error).self) { try ProviderLoop.decodeOpenAIRequest(body) }
+            #expect(throws: (any Error).self) { try ProviderLoop.decodeInboundChatRequest(body) }
+        }
     }
 
     @Test("extensions decode independently")

@@ -70,7 +70,8 @@ extension ProviderLoop {
     private static func inferenceFailure(
         for failure: PreContentDeadlineFailure
     ) -> InferenceFailure {
-        sanitizedInferenceFailure(from: failure, phase: .streamStart)
+        // A deadline refusal is never a capacity one (`.deadlineUnreachable`).
+        sanitizedInferenceFailure(from: failure, phase: .streamStart, qwen4MoE: false)
     }
 
     /// Reject before `inference_accepted` while the request still owns only its
@@ -555,7 +556,9 @@ extension ProviderLoop {
             try MediaIngest.rejectUnsupportedAudio(chatRequest,
                 modelType: localModelTypeForAudioAdmission(chatRequest.model))
         } catch {
-            reject(Self.sanitizedInferenceFailure(from: error, phase: .request), refusal: .unsupportedAudio)
+            reject(Self.sanitizedInferenceFailure(from: error, phase: .request,
+                qwen4MoE: ExceedsNodeReason.applies(toModelType: localModelTypeForAudioAdmission(chatRequest.model))),
+                refusal: .unsupportedAudio)
             return
         }
 
@@ -1352,7 +1355,8 @@ extension ProviderLoop {
                 let failure = Self.sanitizedInferenceFailure(
                     from: error,
                     phase: .streamStart,
-                    errorReason: reason)
+                    errorReason: reason,
+                    qwen4MoE: ExceedsNodeReason.applies(toModelType: modelType))
                 InferenceFailureLogger(logger: log).record(requestId: requestId, failure: failure)
                 GLM5NextWiredLimitNotice.report(error, modelID: modelId)
                 // Classify HERE, where the real `Error` (and its rich
@@ -1733,7 +1737,8 @@ extension ProviderLoop {
                 } else {
                     let failure = Self.sanitizedInferenceFailure(
                         from: error,
-                        phase: .generation)
+                        phase: .generation,
+                        qwen4MoE: ExceedsNodeReason.applies(toModelType: modelType))
                     InferenceFailureLogger(logger: log).record(requestId: requestId, failure: failure)
                     GLM5NextWiredLimitNotice.report(error, modelID: modelId)
                     if Self.hasVisibleStreamOutput(

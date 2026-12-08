@@ -231,13 +231,36 @@ extension ServedErrorMatrixTests {
         for (error, before) in [(neverFits, InferenceErrorReason.requestExceedsNodeBudget),
                                 (exceedsIdle, InferenceErrorReason.tokenBudgetExhausted)] {
             let failure = ExceedsNodeReason.$override.withValue(enabled) {
-                ProviderLoop.sanitizedInferenceFailure(from: error, phase: .generation)
+                ProviderLoop.sanitizedInferenceFailure(from: error, phase: .generation, qwen4MoE: true)
             }
             #expect(failure.code == .capacity)
             #expect(failure.errorReason == (enabled ? .requestExceedsNode : before), "\(error)")
             #expect(failure.errorReason.flatMap(CapacityRejectionReason.init(errorReason:))
                     == (enabled || before != .tokenBudgetExhausted ? .kvHeadroom : .tokenBudget))
             #expect(ProviderLoop.mapInferenceErrorToStatus(error) == 503)
+        }
+    }
+
+    /// F-b is Qwen4-35B-A3B's only (`ExceedsNodeReason.applies`): on any other
+    /// model the same could-never-fit refusal keeps the reason it had before.
+    @Test func theCouldNeverFitReasonIsQwen4Only() {
+        #expect(ExceedsNodeReason.applies(toModelType: "qwen4_moe"))
+        #expect(ExceedsNodeReason.applies(toModelType: " Qwen4_MoE_Text "))
+        for other in [nil, "qwen4_exp", "glm5_next", "nemotron_h", "gemma4", "qwen3_5_moe", "gpt_oss"] {
+            #expect(!ExceedsNodeReason.applies(toModelType: other), "\(other ?? "nil")")
+        }
+        let neverFits = MultiModelBatchSchedulerEngineError.tokenBudgetExhausted(
+            "token_budget_exhausted: request requires 28454158336 tokens but only 20508148940 available")
+        let exceedsIdle = MultiModelBatchSchedulerEngineError.tokenBudgetExhausted(OwnerMemoryWait.exceedsIdleRefusal)
+        for (error, before) in [(neverFits, InferenceErrorReason.requestExceedsNodeBudget),
+                                (exceedsIdle, InferenceErrorReason.tokenBudgetExhausted)] {
+            let (qwen4, other) = ExceedsNodeReason.$override.withValue(true) {
+                (ProviderLoop.sanitizedInferenceFailure(from: error, phase: .generation, qwen4MoE: true),
+                 ProviderLoop.sanitizedInferenceFailure(from: error, phase: .generation, qwen4MoE: false))
+            }
+            #expect(qwen4.errorReason == .requestExceedsNode, "\(error)")
+            #expect(other.errorReason == before, "\(error)")
+            #expect(qwen4.code == .capacity && other.code == .capacity, "\(error)")
         }
     }
 
@@ -252,7 +275,8 @@ extension ServedErrorMatrixTests {
         ] {
             let failure = ExceedsNodeReason.$override.withValue(true) {
                 ProviderLoop.sanitizedInferenceFailure(
-                    from: MultiModelBatchSchedulerEngineError.tokenBudgetExhausted(message), phase: .generation)
+                    from: MultiModelBatchSchedulerEngineError.tokenBudgetExhausted(message), phase: .generation,
+                    qwen4MoE: true)
             }
             #expect(failure.code == .capacity && failure.errorReason == reason, "\(message)")
         }

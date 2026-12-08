@@ -15,10 +15,12 @@ import Foundation
 /// can tell apart. A busy refusal, a pair's refusal and the shared KV
 /// budget's no-headroom refusal keep `request_exceeds_node_budget`.
 ///
-/// The coordinator path only (`ProviderLoop.sanitizedInferenceFailure`): the
-/// local API keeps its 503 with the exceeds-idle words. Off (`0`, `false`,
-/// `no`, `off`): `request_exceeds_node_budget`, as before. On by default;
-/// read once per process; the LaunchAgent forwards it.
+/// The coordinator path only (`ProviderLoop.sanitizedInferenceFailure`), and
+/// Qwen4-35B-A3B only (`qwen4_moe`, `qwen4_moe_text`; `applies(toModelType:)`):
+/// every other model keeps the reason it had before. The local API keeps its
+/// 503 with the exceeds-idle words. Off (`0`, `false`, `no`, `off`):
+/// `request_exceeds_node_budget`, as before. On by default; read once per
+/// process; the LaunchAgent forwards it.
 enum ExceedsNodeReason {
     static let environmentKey = "DARKBLOOM_EXCEEDS_NODE_REASON"
     static let enabledInProcess = isEnabled(ProcessInfo.processInfo.environment)
@@ -32,4 +34,13 @@ enum ExceedsNodeReason {
     @TaskLocal static var override: Bool?
 
     static var enabled: Bool { override ?? enabledInProcess }
+
+    /// The model types whose could-never-fit refusal reads `request_exceeds_node`:
+    /// Qwen4-35B-A3B's (`EngineV2Factory.qwen4DecodeStepsDefaultModelTypes`).
+    static let modelTypes = EngineV2Factory.qwen4DecodeStepsDefaultModelTypes
+
+    static func applies(toModelType modelType: String?) -> Bool {
+        guard let type = modelType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else { return false }
+        return modelTypes.contains(type)
+    }
 }

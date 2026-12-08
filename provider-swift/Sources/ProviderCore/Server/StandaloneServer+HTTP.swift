@@ -211,7 +211,7 @@ public struct CORSResponder<Inner: HTTPResponder>: HTTPResponder {
             // A distributed first-token budget that is already spent refuses
             // before any SSE header or content, with the existing mapping.
             let failure = ProviderLoop.sanitizedInferenceFailure(
-                from: error, phase: .generation)
+                from: error, phase: .generation, qwen4MoE: false)
             return Self.openAIErrorResponse(
                 status: HTTPResponse.Status(code: Int(failure.statusCode)),
                 message: failure.message,
@@ -244,8 +244,10 @@ public struct CORSResponder<Inner: HTTPResponder>: HTTPResponder {
         } catch let error where error is MultiModelBatchSchedulerEngineError
             || error is MediaIngest.MediaError
         {
+            // The local API never reads `request_exceeds_node` (`ExceedsNodeReason`:
+            // the coordinator path only).
             let failure = ProviderLoop.sanitizedInferenceFailure(
-                from: error, phase: .generation)
+                from: error, phase: .generation, qwen4MoE: false)
             // The closed vocabulary only (the error's case name and bounded reason, never its text), so a failing
             // local request leaves a line in this Mac's log (a cluster's 500 left nothing to read, 2026-10-16).
             // The engine's own error enum names its case; anything else only its type (no description text).

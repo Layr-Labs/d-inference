@@ -12,15 +12,19 @@ extension ProviderLoop {
     /// Convert any thrown error into the closed provider/coordinator contract.
     /// Raw descriptions are used only by the existing in-process classifier;
     /// neither the returned value nor any downstream sink can carry them.
+    /// `qwen4MoE`: a coordinator request to Qwen4-35B-A3B (by its model type,
+    /// `ExceedsNodeReason.applies`), the only one whose could-never-fit refusal
+    /// reads `request_exceeds_node`. Every provider call site passes it.
     static func sanitizedInferenceFailure(
         from error: Error,
         phase: InferenceFailurePhase,
-        errorReason: InferenceErrorReason? = nil
+        errorReason: InferenceErrorReason? = nil,
+        qwen4MoE: Bool = false
     ) -> InferenceFailure {
         let statusCode = mapInferenceErrorToStatus(error)
         let terminal = inferenceTerminalMetadata(from: error)
         let reason = errorReason ?? boundedInferenceErrorReason(
-            from: error, terminalCause: terminal.cause)
+            from: error, terminalCause: terminal.cause, qwen4MoE: qwen4MoE)
         let code = inferenceFailureCode(
             from: error,
             statusCode: statusCode,
@@ -44,7 +48,8 @@ extension ProviderLoop {
     /// markers; no source string is returned, logged, or serialized.
     private static func boundedInferenceErrorReason(
         from error: Error,
-        terminalCause: InferenceTerminalCause?
+        terminalCause: InferenceTerminalCause?,
+        qwen4MoE: Bool
     ) -> InferenceErrorReason? {
         if error is CancellationError { return .cancelled }
         if error is PreContentDeadlineFailure { return .deadlineUnreachable }
@@ -80,7 +85,7 @@ extension ProviderLoop {
         case .queueFull:
             return .queueFull
         case .tokenBudgetExhausted(let message):
-            return boundedCapacityReason(from: message, fallback: .tokenBudgetExhausted)
+            return boundedCapacityReason(from: message, fallback: .tokenBudgetExhausted, qwen4MoE: qwen4MoE)
         case .mediaMemoryUnavailable:
             return .mediaMemoryUnavailable
         case .requestRejected(let message):
@@ -88,7 +93,7 @@ extension ProviderLoop {
             if lower.contains("duplicate request id") {
                 return .clientError
             }
-            return boundedCapacityReason(from: message, fallback: .capacityBusy)
+            return boundedCapacityReason(from: message, fallback: .capacityBusy, qwen4MoE: qwen4MoE)
         case .generationFailed, .platformTerminal:
             return nil
         case .distributedRequestRefused(let refusal, _):
@@ -98,15 +103,16 @@ extension ProviderLoop {
 
     private static func boundedCapacityReason(
         from engineMessage: String,
-        fallback: InferenceErrorReason
+        fallback: InferenceErrorReason,
+        qwen4MoE: Bool
     ) -> InferenceErrorReason {
         let message = engineMessage.lowercased()
         if message.contains("context length") || message.contains("context window") {
             return .requestExceedsContext
         }
         // Larger than this Mac's slot holds with nothing else running: this
-        // node can never serve it (`ExceedsNodeReason`).
-        if ExceedsNodeReason.enabled, OwnerMemoryRefusal(refusal: engineMessage) == .exceedsIdle {
+        // node can never serve it (`ExceedsNodeReason`; Qwen4-35B-A3B only).
+        if qwen4MoE, ExceedsNodeReason.enabled, OwnerMemoryRefusal(refusal: engineMessage) == .exceedsIdle {
             return .requestExceedsNode
         }
         if message.contains("active token budget")

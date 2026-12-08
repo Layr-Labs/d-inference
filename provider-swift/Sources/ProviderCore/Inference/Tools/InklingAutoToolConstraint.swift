@@ -33,8 +33,9 @@ import MLXLMServer
 /// thoughts and answers draft too: the slot factory turns constraint spans on
 /// for the served Inkling 2 builds (`SDKFeatureDefaults.inklingGrammarSpansBuilds`).
 ///
-/// `DARKBLOOM_INKLING_AUTO_TOOL_GRAMMAR`: off unless `1`, `on`, `true` or `yes`
-/// (trimmed, any letter case). Read once per process.
+/// `DARKBLOOM_INKLING_AUTO_TOOL_GRAMMAR`: on by default (unset or any other
+/// value); `0`, `off`, `false` or `no` (trimmed, any letter case) samples
+/// `auto` calls freely, as 0.10.22 did. Read once per process.
 enum InklingAutoToolGrammar {
     static let environmentKey = "DARKBLOOM_INKLING_AUTO_TOOL_GRAMMAR"
     static let enabled = isEnabled(ProcessInfo.processInfo.environment[environmentKey])
@@ -43,8 +44,8 @@ enum InklingAutoToolGrammar {
         subsystem: BuildEnvironment.current.serviceLogSubsystem, category: "inkling-auto-tool-grammar")
 
     static func isEnabled(_ value: String?) -> Bool {
-        guard let word = value?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else { return false }
-        return ["1", "on", "true", "yes"].contains(word)
+        guard let word = value?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else { return true }
+        return !["0", "off", "false", "no"].contains(word)
     }
 
     /// Cheap pre-check before the engine is asked whether it runs constraints:

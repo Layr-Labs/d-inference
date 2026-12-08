@@ -45,6 +45,10 @@ enum ToolChoicePromptPolicy {
         /// An answer the engine cut at the token limit ends as a normal
         /// `length` finish, as generated (`TokenLimitCutPolicy`).
         var cutAnswersEndAtLength = TokenLimitCutPolicy.endsAtLength
+        /// A response the token limit ended finishes `length` even after whole
+        /// calls (`LengthFinishWithCallsPolicy`). The forwarder sets it for an
+        /// Inkling 2 `auto` request with declared tools (`keepingLength`).
+        var lengthFinishWithCalls = LengthFinishWithCallsPolicy.keepsLength(inklingAutoTools: false)
         /// The client streams and the switch is on: a `strict` call that fails
         /// its check once the response has started leaves as generated
         /// (`StrictToolCallPolicy`). Set by the serving path, which knows the
@@ -80,6 +84,16 @@ enum ToolChoicePromptPolicy {
         /// The engine cut the answer at the token limit (`finishReason`
         /// `length`) and it ends as a normal `length` finish.
         func cutAtLimit(finishReason: String) -> Bool { cutAnswersEndAtLength && finishReason == "length" }
+
+        /// This request with `lengthFinishWithCalls` set by whether it is an
+        /// Inkling 2 `auto` request with declared tools
+        /// (`LengthFinishWithCallsPolicy.appliesByDefault`, `.keepsLength`).
+        func keepingLength(inklingAutoTools: Bool, setting: Bool? = LengthFinishWithCallsPolicy.processSetting) -> Self {
+            var copy = self
+            copy.lengthFinishWithCalls = LengthFinishWithCallsPolicy.keepsLength(
+                inklingAutoTools: inklingAutoTools, setting: setting)
+            return copy
+        }
 
         var requiresToolCall: Bool {
             switch mode {

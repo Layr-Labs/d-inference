@@ -5641,6 +5641,19 @@ breaking a contract, and OpenRouter does not count a call cut by the caller's
   still read as cut until the SDK drops a partial end tag at the end of output.
   `DARKBLOOM_LENGTH_FINISH_FOR_CUT_CALLS=0` restores reading a flush-completed
   call as cut.
+- An Inkling 2 request with declared tools and `tool_choice` `auto` finishes
+  `length` whenever the limit ended it, its whole calls included
+  (`LengthFinishWithCallsPolicy.appliesByDefault`), whether or not the `auto`
+  tool grammar (off by default) holds its calls: the cut rule's `tool_calls`
+  cases above, calls that all closed at the limit, text after them, and a
+  later frame `parallel_tool_calls: false` drops. A client told `tool_calls`
+  would take a list the limit cut short for the model's whole turn. The calls leave and are checked as before; the
+  forwarder marks the terminal info as cut
+  (`ServerGenerationInfo.truncatedToolCall`), so Chat streams, collected Chat
+  and Responses (`incomplete`, `max_output_tokens`) all keep `length`. Every
+  other request keeps the cut rule. `DARKBLOOM_LENGTH_FINISH_WITH_CALLS=1` (or
+  `on`, `true`, `yes`) applies it to every request and `0` (or `off`, `false`,
+  `no`) to none; read once per process, forwarded by the LaunchAgent.
 - The text the end of generation flushes leaves after the calls' checks, so a
   refusal with nothing else sent stays one the router can fail over on. This
   order does not depend on the switch: with it off, such a refusal also comes

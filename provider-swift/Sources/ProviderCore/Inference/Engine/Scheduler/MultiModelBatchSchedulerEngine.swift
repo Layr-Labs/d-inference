@@ -1680,7 +1680,11 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
             upstream: events,
             cancelUpstream: cancelEvents,
             toolHandler: toolHandler,
-            prepared: prepared,
+            // By default an Inkling 2 `auto` request with declared tools keeps
+            // `length` after whole calls, whether or not the tool grammar held
+            // them (`LengthFinishWithCallsPolicy`).
+            prepared: prepared.keepingLength(inklingAutoTools: LengthFinishWithCallsPolicy.appliesByDefault(
+                prepared: prepared, modelType: modelType)),
             releaseBox: releaseBox,
             usageSignal: requestUsage,
             reasoningPrefix: reasoningPrefix,
@@ -2650,6 +2654,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                         firstTokenAt: firstTokenAt, lastTokenAt: lastTokenAt,
                         stopReason: stopReason, matchedAnswerStop: answerStops?.matchedSequence,
                         truncatedToolCall: router.truncatedToolCall,
+                        lengthFinishWithCalls: prepared.lengthFinishWithCalls,
                         usageSignal: usageSignal)
                     await releaseBox.fire()
                     continuation.finish()
@@ -2732,7 +2737,8 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                     completionTokens: completionTokens, startedAt: startedAt,
                     firstTokenAt: firstTokenAt, lastTokenAt: lastTokenAt,
                     stopReason: stopReason, matchedAnswerStop: answerStops?.matchedSequence,
-                    truncatedToolCall: router.truncatedToolCall, usageSignal: usageSignal)
+                    truncatedToolCall: router.truncatedToolCall,
+                    lengthFinishWithCalls: prepared.lengthFinishWithCalls, usageSignal: usageSignal)
                 await releaseBox.fire()
                 continuation.finish()
         }
@@ -2773,7 +2779,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         _ continuation: AsyncThrowingStream<MLXServerGenerationEvent, Error>.Continuation,
         promptTokenCount: Int, completionTokens: Int, startedAt: Date, firstTokenAt: Date?,
         lastTokenAt: Date?, stopReason: String, matchedAnswerStop: String?, truncatedToolCall: Bool,
-        usageSignal: EngineV2RequestUsageSignal
+        lengthFinishWithCalls: Bool, usageSignal: EngineV2RequestUsageSignal
     ) {
         var stopReason = stopReason
         if let matchedAnswerStop {
@@ -2793,7 +2799,10 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
             generationTime: max(0, generateTime),
             stopReason: stopReason,
             cachedPromptTokens: usageSignal.prefixCacheHitTokens)
-        info.truncatedToolCall = truncatedToolCall
+        // The SDK keeps the engine's reason over `tool_calls` for a cut call;
+        // a response the limit ended keeps `length` after whole calls too
+        // (`LengthFinishWithCallsPolicy`). A matched stop sequence is `stop`.
+        info.truncatedToolCall = truncatedToolCall || (lengthFinishWithCalls && stopReason == "length")
         continuation.yield(.info(info))
     }
 

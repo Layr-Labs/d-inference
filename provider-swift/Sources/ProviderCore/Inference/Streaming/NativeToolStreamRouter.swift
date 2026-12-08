@@ -60,11 +60,22 @@ struct NativeToolStreamRouter {
     /// `InklingRepeatCallGuard`: end the response at an Inkling 2 call
     /// identical to the one before it (this process's switch; tests set it).
     var repeatCallGuard = InklingRepeatCallGuard.enabled
-    /// Set at such a call: the response ended there, and every later piece is
-    /// ignored (never routed or flushed). The scheduler stops the row.
+    /// Set at such a call, or at one a same-tool rule stops
+    /// (`InklingSameToolGuard`): the response ended there, and every later
+    /// piece is ignored (never routed or flushed). The scheduler stops the row.
     private(set) var stoppedAtRepeat = false
     /// The last Inkling 2 call this response kept, for `repeatCallGuard`.
     private var lastInklingCall: ToolCall?
+    /// `InklingSameToolGuard`: end the response at an Inkling 2 call a
+    /// same-tool rule stops (this process's switches; tests set them).
+    var sameToolGrounding = InklingSameToolGuard.groundingEnabled
+    var sameToolCap = InklingSameToolGuard.capEnabled
+    /// The function of the run of calls this response kept, and its length.
+    private var sameToolRun: (name: String, length: Int)?
+    /// The request's messages, read as the conversation's text at the first
+    /// grounding check, which is kept (`InklingSameToolGuard.conversationText`).
+    private var groundingMessages: [OpenAIChatMessage] = []
+    private var groundingText: String?
     /// Every call exposed so far whose frame parsed, each already accepted by
     /// `ToolConstraintValidation` (which returns `auto` calls as generated
     /// unless the request is `strict`).
@@ -141,6 +152,7 @@ struct NativeToolStreamRouter {
         harmonyAutoChoice = harmonyAutoToolGrammar && handler?.format == .harmony && streamedCalls?.mode == .auto
             ? streamedCalls : nil
         if nativeInklingChannels {
+            groundingMessages = streamedCalls?.messages ?? []
             // An `auto` request that declares no tools renders no
             // `tool_declare`, so no call can be valid: a frame is answer text,
             // never a refusal (422 `undeclared_name`, or 422 `native_output`
@@ -602,6 +614,14 @@ struct NativeToolStreamRouter {
                     stoppedAtRepeat = true
                     return events
                 }
+                // A same-tool rule ends it the same way (`InklingSameToolGuard`).
+                let run = sameToolRun?.name == call.function.name ? (sameToolRun?.length ?? 0) + 1 : 1
+                if let stop = sameToolStop(call, run: run) {
+                    InklingSameToolGuard.recordStop(stop)
+                    stoppedAtRepeat = true
+                    return events
+                }
+                sameToolRun = (call.function.name, run)
                 lastInklingCall = call
                 if let prepared = streamedCallPolicy {
                     events += try routeToolSegment(.call(call), prepared: prepared)
@@ -611,6 +631,17 @@ struct NativeToolStreamRouter {
             }
         }
         return events
+    }
+
+    /// The same-tool rule that ends the response at `call`, `run` its place in
+    /// its run; the conversation's text is read once, at the first grounding check.
+    private mutating func sameToolStop(_ call: ToolCall, run: Int) -> InklingSameToolGuard.Stop? {
+        guard sameToolCap || sameToolGrounding else { return nil }
+        if sameToolGrounding, run > InklingSameToolGuard.groundedRun, groundingText == nil {
+            groundingText = InklingSameToolGuard.conversationText(groundingMessages)
+        }
+        return InklingSameToolGuard.stop(call, run: run, text: groundingText ?? "",
+            grounding: sameToolGrounding, capping: sameToolCap)
     }
 
     private mutating func route(_ pieces: [ParsedReasoning], cutAtLimit: Bool = false) throws

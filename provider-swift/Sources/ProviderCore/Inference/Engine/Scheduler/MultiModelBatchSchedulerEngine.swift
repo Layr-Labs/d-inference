@@ -2414,8 +2414,9 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                                     nativeInklingChannels: nativeInklingChannels)
                                 for routed in events { emit(routed) }
                                 if router.stoppedAtRepeat, !usageSignal.stoppedAtRepeat {
-                                    // An identical repeat ended the response
-                                    // (`InklingRepeatCallGuard`): stop the row now. The
+                                    // A guard ended the response at a call (an identical
+                                    // repeat, `InklingRepeatCallGuard`, or a same-tool rule,
+                                    // `InklingSameToolGuard`): stop the row now. The
                                     // bridge ends it as a normal `stop`, never a cancel the
                                     // client or the coordinator sees, and this loop drains
                                     // to its terminal usage; later chunks route nothing.

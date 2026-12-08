@@ -258,6 +258,10 @@ enum ProviderOperationalMessage: String, CaseIterable, Sendable {
     // The Inkling 2 repeat-call guard ended a response at a repeated call
     // (`InklingRepeatCallGuard`): one line per stop, nothing of the call.
     case inklingRepeatCallStopped = "Inkling 2 repeat-call guard: ended the response at an identical consecutive call"
+    // An Inkling 2 same-tool rule ended a response at a call (`InklingSameToolGuard`):
+    // one line per stop with its reason word, nothing of the call.
+    case inklingSameToolUngroundedStopped = "Inkling 2 same-tool guard: ended the response at a call (ungrounded)"
+    case inklingSameToolCapStopped = "Inkling 2 same-tool guard: ended the response at a call (cap)"
 
     // Closed reasons for client refusals before the inference task or while
     // the prompt is prepared (`InferenceRefusalReason`).

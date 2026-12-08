@@ -1,6 +1,6 @@
 # Release A Provider Version
 
-> Last updated: 2026-12-04
+> Last updated: 2026-12-08
 
 Build, sign, notarize and publish an explicitly authorized provider artifact.
 The pipeline registers its exact official identity through the external platform
@@ -28,57 +28,77 @@ runs the SDK qualification with no secrets first; then the reusable
 staging and publication chain for one environment. To find the newest dev release, read
 `https://api.dev.darkbloom.dev/v1/releases/latest`.
 
-`ProviderCore.version` is prepared as `0.10.22` over `v0.10.21`, with the `dev` pull requests merged since
-`v0.10.21` (#2899, #2912, #2925, #2926, #2927, #2928, #2929, #2933), listed in the
-[`v0.10.22` changelog entry](../../CHANGELOG.md) (#2899's default is held).
+`ProviderCore.version` is prepared as `0.10.23` over `v0.10.22`, with the changes reviewed for this release and listed in
+the [`v0.10.23` changelog entry](../../CHANGELOG.md): Qwen 3.5 9B reads a null-only tool parameter as null by default, a
+provider re-registers sooner after a refused connection, then once an hour, an opt-in tool schema passthrough, and the
+provider-hardening set and Qwen4 35B A3B support merged to `dev`: platform restrictions on every shipped executable, release-build serving checks
+(macOS 26.4 or later with System Integrity Protection on, readable boot settings, the service-lookup check, the app
+bundle signature, the coordinator certificate pin in process), identity and cache keys in a key-epoch keychain group,
+cache keys kept in memory, the cluster worker's launch constraint and start checks, and release-lane read-backs.
 
-Before tagging `v0.10.22`:
+Before tagging `v0.10.23`:
 
-- Required order: unchanged from `v0.10.21`. The production coordinator (api.darkbloom.dev) reads sealed terminal
-  fields (darkbloom-platform #2299; on production its hotfix #2361); never roll a coordinator back below that.
-- Full CI green on the release PR's final head (every required job, SDK 27
-  qualification, Release Integrity, Docs Lint with its contribution-rules check); no run is waived. The release
-  branch is `master` (`v0.10.21`) plus one commit per `dev` pull request merged since `v0.10.21`, picked in `dev`
-  merge order (of #2927 only its fragment heading applies: the 17 fragments it removes on `dev` are already absent
-  on `master`), one docs commit (the row-blocks default dated `v0.10.22` in `docs/reference/configuration.md` and
-  `docs/architecture/inference.md`, and the early-answer wording in `docs/architecture/inference.md` that `v0.10.21`
-  listed as a limit), a commit that states the Gemma 4 M5 Ultra defaults' measured gain and first-token cost in their changelog entry, `dev`'s merge of #2933 picked after the Gemma commit, and this Prepare, then a docs-only commit that keeps the `v0.10.15` release notes linked, then a commit that keeps `v0.10.21`'s default for Inkling 2 DSpark row blocks and takes it out of these notes (its twin on `dev`). After the seven picks the branch equals `dev`
-  (`3a97d498`) on every path except the six kept from `master`: `CHANGELOG.md`, `docs/releases/provider-v0.10.21.md`,
-  `docs/operations/provider-release.md`, `ProviderCore.version`, and the plain-build `prod` default in
-  `provider-swift/Package.swift` with its test. So the branch has no default commit and no merge; `dev` takes
-  `master`'s release files, and the docs commit's lines, in a sync pull request after publish.
-- Chip-scoped defaults: on an M5 Ultra, `DARKBLOOM_GEMMA4_FUSED_NORMS` and `DARKBLOOM_GEMMA_LAYER_SUBMIT` are on by default (#2925) by the owner's decision, although the pre-stated Gemma 4 M5 Ultra check (signed `v0.10.21`, both switches set, drafter attached, prefix cache off) failed on one band: decode 1.233x at one request (90 % CI 1.217-1.251) and 1.155x at two (1.150-1.158); greedy output identical on the check's 30 cases; with one background stream, time to first token for 4K-16K-token prompts 1.059x (median 1,348 against 1,273 ms; 10 of 12 slower, p 0.019), over the 1.05 bar, and for 1K-4K-token prompts 1.039x (12 of 12 slower, within the bar). `=0` turns each off (read at provider start); a revert commit is prepared for a `0.10.22.x`; `DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS` keeps `v0.10.21`'s default, off: its M5 Ultra check was not passed before the cut.
-- Qwen 3.5 35B's `DARKBLOOM_TOOL_ARGUMENT_NULLS` default (#2926) is on as merged on `dev`. Basis: an A/B on the signed
-  `v0.10.21` build (one M5 Ultra, the 341 tool-call schema cases of the Qwen 3.6 A/B behind #2903): 8 schema
-  violations with it off, 0 with it on; 8 gains, 0 losses, no rejected, 5xx or transport errors. The readback after
-  publish checks it on the installed service.
-- Toolchain unchanged: `mise.toml` `swift = "6.4.2"`, `release-provider.yml`
-  sets `DARKBLOOM_PROVIDER_TOOLCHAIN: release` and asserts
-  `build_sdk_version == '27.2'`; the release build runs
-  `scripts/check-provider-weak-imports.py`.
+- Required order: unchanged from `v0.10.22`. The production coordinator (api.darkbloom.dev) reads sealed terminal
+  fields; never roll a coordinator back below that. No
+  coordinator change is required by this release.
+- Full CI green on the release PR's final head (every required job, the full provider suite of the release
+  preparation run, SDK 27 qualification, Release Integrity, Docs Lint with its contribution-rules check); no run is
+  waived. The release branch is `master` (`v0.10.22`) plus the three changes' commits, their fragments and the merges
+  that join them (as reviewed, to `e0a100f610d6b1fd5bbf0a2392494d70cee2e3c2`), TWO signed commits `d4b53e91ddd1db199ca03a5b03de6f25b8ee12f2` and
+  `a71289aecc4ded752742799252e42e03a32babdb` that pick, in `dev` merge order, the hardening set's integration merge `82f141b5e4c2e08c3cc7b0df2e183b8ed6074272` and the Qwen4 provider
+  merge `0ad276ec1157897db84ca0dd6561e95fff5381ad` (`cherry-pick -x -m 1` each), and this Prepare. No other `dev` change is picked.
+- Defaults that change: Qwen 3.5 9B's `DARKBLOOM_TOOL_ARGUMENT_NULLS` is on, as for Qwen 3.6 35B and Qwen 3.5 35B
+  (`=0` turns it off for every model); re-registration after a refused connection waits 11 minutes plus a random 0 to
+  10 minutes, then at least an hour between attempts (`DARKBLOOM_UNAUTHORIZED_RECOVERY=legacy` restores the `v0.10.22`
+  timing; the LaunchAgent passes it through). `DARKBLOOM_TOOL_SCHEMA_PASSTHROUGH` is off by default.
+- Release-build serving checks, no switch: a release build serves the network only on macOS 26.4 or later with System
+  Integrity Protection on (Apple's platform restrictions applied by the kernel), only when it can read Secure Boot and the
+  authenticated-root setting (else it stops until `darkbloom restart`), only with the service-lookup check on, and only
+  when its app bundle's signature verifies. Macs that fail a check stop serving after the update.
+- Coordinator certificate pin: release builds check the coordinator's certificate chain against the pinned authorities
+  in process. Before tagging, confirm the pins cover the production and staging coordinators' chains and the backup
+  issuer; a wrong pin stops every provider.
+- Key epoch 2: the first start creates a new Secure Enclave key and new cache and link keys in the epoch's keychain
+  group and deletes the old ones unread. Each Mac registers a new key once (the same machine where its App Attest key
+  continues), its SSD cache starts empty once, and pairs pair again. The provisioning profile must grant the team's
+  keychain groups; the release and signing-validation lanes check it.
+- Toolchain: `mise.toml` `swift = "6.4.2"`, `release-provider.yml` sets `DARKBLOOM_PROVIDER_TOOLCHAIN: release` and
+  asserts `build_sdk_version == '27.2'`; the release build runs `scripts/check-provider-weak-imports.py`. The release
+  workflows change in this release (the read-back of every executable and the launch-constraint checks).
 - Pins: `libs/mlx` `72dffa2dbbdce95601fd84f5e8b6d7b4ec97a11b`, `libs/mlx-swift` `b1c94d29c5ddff16838fdc25b83fbe8fde48b3e8`
-  and `libs/mlx-swift-lm` `70183a70286fcb1e7e03f0bae4bd70205391e6b2`, all unchanged from `v0.10.21`
-  (check `git rev-parse v0.10.22:libs/mlx-swift-lm`). Compare the packaged Metal library and
+  unchanged from `v0.10.22`, and `libs/mlx-swift-lm` `0abe55cab0bcc5227510dc30e73a344fd617296e`, the fork's `main` at its merge of the Qwen4 integration
+  (check `git rev-parse v0.10.23:libs/mlx-swift-lm`). Compare the packaged Metal library and
   application inventory with the manifests for this exact build.
 - Cluster runtime facts: run the release's facts step read-only on the exact tag
   tree; compare the model, grant and qualification counts with the verified facts for this tree.
-- Catalog room: v0.10.22 adds two approvals per model, and the oldest version's
-  approvals are left out; pairs still on that version stop serving through Darkbloom
-  until they update.
+- Catalog room: read the cluster approval counts before publication. A release is left out past 64 approvals, 64
+  pair grants, 256 parity qualifications or 90 days, and pairs still on a release that is left out stop serving
+  through Darkbloom until they update.
 - The release is signed by a listed certificate (`DarkbloomSigningIdentity.certificateSHA1s`;
   the workflow fails closed otherwise). The listed certificate can't sign after 2027-02-01: a
   release listing its replacement is due by mid-January 2027 ("Signing Certificates" below).
-- The tag's run builds, signs, stages and publishes by itself: the `prod` environment has no approval step, so the
-  only hold before publication is cancelling the run before its publish job.
+- Publication gate: before the tag, the `prod` environment must require the approval of one of its two required reviewers; the tag's run then
+  builds, signs, notarizes and stages, and waits before its publish job.
+- Before the tag also: a smoke test of the signed candidate on a test Mac and the signing run with the real
+  provisioning profile, each recorded.
+- Rollback: no rollback release is staged in advance. If `v0.10.23` must be rolled back, a `v0.10.24` that carries
+  `v0.10.22`'s code is built from the revert runbook and published only on the approval of one of the `prod` environment's required reviewers. The updater of
+  `v0.10.23` refuses any release older than itself, so a rollback goes forward by version (`v0.10.24`); `darkbloom update
+  --rollback` is exempt. A rollback to `v0.10.22`'s code (key epoch 1) gives each Mac new keys and an empty cache once
+  more, and pairs pair again.
 - The tagged commit is on `master` and verified, holds `ProviderCore.version`
-  `0.10.22`, keeps the plain-build default `prod`, holds the GitHub release
-  notes ([`docs/releases/provider-v0.10.22.md`](../releases/provider-v0.10.22.md)),
+  `0.10.23`, keeps the plain-build default `prod`, holds the GitHub release
+  notes ([`docs/releases/provider-v0.10.23.md`](../releases/provider-v0.10.23.md)),
   and its `changelog.d/` holds only `README.md`.
 
 After publish: the coordinator snapshot PR (pin + `LatestProviderVersion`
-0.10.22) rides the next coordinator update, and the `master` -> `dev` sync pull request follows. Set the GitHub
-release body from those notes only if the release run did not.
+0.10.23) rides the next coordinator update. `dev` takes this release's changes from the `v0.10.23` commit in a sync
+pull request. Set the GitHub release body
+from those notes only if the release run did not.
 
+`v0.10.22` was [published on 2026-12-05](https://github.com/Layr-Labs/d-inference/releases/tag/v0.10.22)
+from `848b9ee2234560e707449b558c4fbc09a078aabd` (notes:
+[`docs/releases/provider-v0.10.22.md`](../releases/provider-v0.10.22.md)),
 `v0.10.21` was [published on 2026-12-04](https://github.com/Layr-Labs/d-inference/releases/tag/v0.10.21)
 from `ef7902215ab4e6701944266eb972104f8d238b2e` (notes:
 [`docs/releases/provider-v0.10.21.md`](../releases/provider-v0.10.21.md)),
@@ -96,10 +116,7 @@ from `568ed5b75cd557c0cf2e2bba0aa5028b23246a0c` (notes:
 [`docs/releases/provider-v0.10.17.md`](../releases/provider-v0.10.17.md)),
 `v0.10.16` was [published on 2026-11-19](https://github.com/Layr-Labs/d-inference/releases/tag/v0.10.16)
 from `e13592e9034479d0f62802e0e917a5a41c73e077` (notes:
-[`docs/releases/provider-v0.10.16.md`](../releases/provider-v0.10.16.md)),
-`v0.10.15` was [published on 2026-11-18](https://github.com/Layr-Labs/d-inference/releases/tag/v0.10.15)
-from `a19fe108158259a7077ca20bbfa62400028a2952` (notes:
-[`docs/releases/provider-v0.10.15.md`](../releases/provider-v0.10.15.md)). Publication does not
+[`docs/releases/provider-v0.10.16.md`](../releases/provider-v0.10.16.md)). Publication does not
 establish that every optional feature or environment has been activated.
 
 ## Prerequisites

@@ -215,16 +215,23 @@ struct NemotronSuperMediaControlsHTTPTests {
             (NemotronSuperImagePreprocessing.Failure.invalidPixels, .invalidMedia),
             (MediaIngest.MediaError.base64DecodeFailed, .invalidMedia),
             (Binding.Failure.placeholderText, .invalidRequest),
-            (Binding.Failure.contextExceeded, .invalidRequest),
+            // A prompt whose media fills the window: the pair's frame for that bound (`ContextRefusalAsPair`, PE-1).
+            (Binding.Failure.contextExceeded, .capacity),
             (Binding.Failure.unsupportedCapability, .invalidRequest),
             (Binding.Failure.wrongModel, .invalidRequest),
             (NemotronSuperRequestPlan.Failure.unsupportedControl, .invalidRequest),
             (NemotronSuperPromptContract.Failure.toolDeclarationMismatch, .invalidRequest),
         ]
         for (error, code) in cases {
-            let failure = ProviderLoop.sanitizedInferenceFailure(
-                from: SuperHTTPErrors.map(error, media: true), phase: .request)
+            let failure = ContextRefusalAsPair.$override.withValue(true) {
+                ProviderLoop.sanitizedInferenceFailure(from: SuperHTTPErrors.map(error, media: true), phase: .request)
+            }
             #expect(failure.code == code && failure.statusCode == 400, "\(error): \(failure)")
         }
+        let off = ContextRefusalAsPair.$override.withValue(false) {
+            ProviderLoop.sanitizedInferenceFailure(
+                from: SuperHTTPErrors.map(Binding.Failure.contextExceeded, media: true), phase: .request)
+        }
+        #expect(off.code == .invalidRequest, "switched off, a client error as before")
     }
 }

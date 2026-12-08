@@ -1,6 +1,6 @@
 # Provider hardware requirements
 
-> Last updated: 2026-11-18
+> Last updated: 2026-12-04
 
 Reference for what a Mac needs to run the `darkbloom` provider: the minimum
 requirements, the chip families the provider distinguishes, which catalog
@@ -302,6 +302,11 @@ hardware serviceability or full-context operation.
 
 The [Flash-Next candidate](../reference/qwen4-next-support.md)
 keeps learned PLE tables SSD-backed even when request prefix caching is off.
+[Qwen4-35B-A3B](../reference/qwen4-35b-a3b-support.md#n-gram-table-residency-and-memory)
+keeps its 12,800,286,720-byte n-gram table resident by default (35,215,477,491
+bytes of weights, quoted with the ordinary allowance) and takes SSD rows as an
+option (22,415,190,771 bytes resident plus the native loading allowance); see
+[n-gram residency](../reference/configuration.md#native-qwen4-n-gram-residency).
 `Qwen4ExpMmapFootprint.excludedBytes` validates safetensor payload ranges before
 subtracting offloaded bytes from the scanner's native-weight loading estimate
 (`provider-swift/Sources/ProviderCore/Models/Qwen4ExpMmapFootprint.swift`).

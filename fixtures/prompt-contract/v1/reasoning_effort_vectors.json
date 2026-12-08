@@ -20,6 +20,8 @@
   "prism_hadamard_qwen35",
   "qwen4_exp",
   "qwen4_exp_text",
+  "qwen4_moe",
+  "qwen4_moe_text",
   "gemma4",
   "gemma4_text",
   "gemma4_vision",
@@ -38,6 +40,10 @@
   "qwen3_5",
   "qwen3_5_moe",
   "prism_hadamard_qwen35"
+ ],
+ "qwen4_moe_template_model_types": [
+  "qwen4_moe",
+  "qwen4_moe_text"
  ],
  "thinking_switch_model_types": [
   "gemma4",
@@ -1520,6 +1526,374 @@
    "context": {
     "enable_thinking": null,
     "reasoning_effort": "xhigh"
+   }
+  },
+  {
+   "name": "qwen4_moe/reasoning_effort=none",
+   "model": "qwen4-35b-a3b",
+   "model_type": "qwen4_moe",
+   "controls": {
+    "reasoning_effort": "none"
+   },
+   "context": {
+    "enable_thinking": false,
+    "reasoning_effort": "off"
+   }
+  },
+  {
+   "name": "qwen4_moe/reasoning.effort=none",
+   "model": "qwen4-35b-a3b",
+   "model_type": "qwen4_moe",
+   "controls": {
+    "reasoning": {
+     "effort": "none"
+    }
+   },
+   "context": {
+    "enable_thinking": false,
+    "reasoning_effort": "off"
+   }
+  },
+  {
+   "name": "qwen4_moe/reasoning_effort=minimal",
+   "model": "qwen4-35b-a3b",
+   "model_type": "qwen4_moe",
+   "controls": {
+    "reasoning_effort": "minimal"
+   },
+   "context": {
+    "enable_thinking": null,
+    "reasoning_effort": "low"
+   }
+  },
+  {
+   "name": "qwen4_moe/reasoning.effort=minimal",
+   "model": "qwen4-35b-a3b",
+   "model_type": "qwen4_moe",
+   "controls": {
+    "reasoning": {
+     "effort": "minimal"
+    }
+   },
+   "context": {
+    "enable_thinking": null,
+    "reasoning_effort": "low"
+   }
+  },
+  {
+   "name": "qwen4_moe/reasoning_effort=low",
+   "model": "qwen4-35b-a3b",
+   "model_type": "qwen4_moe",
+   "controls": {
+    "reasoning_effort": "low"
+   },
+   "context": {
+    "enable_thinking": null,
+    "reasoning_effort": "low"
+   }
+  },
+  {
+   "name": "qwen4_moe/reasoning.effort=low",
+   "model": "qwen4-35b-a3b",
+   "model_type": "qwen4_moe",
+   "controls": {
+    "reasoning": {
+     "effort": "low"
+    }
+   },
+   "context": {
+    "enable_thinking": null,
+    "reasoning_effort": "low"
+   }
+  },
+  {
+   "name": "qwen4_moe/reasoning_effort=medium",
+   "model": "qwen4-35b-a3b",
+   "model_type": "qwen4_moe",
+   "controls": {
+    "reasoning_effort": "medium"
+   },
+   "context": {
+    "enable_thinking": null,
+    "reasoning_effort": "high"
+   }
+  },
+  {
+   "name": "qwen4_moe/reasoning.effort=medium",
+   "model": "qwen4-35b-a3b",
+   "model_type": "qwen4_moe",
+   "controls": {
+    "reasoning": {
+     "effort": "medium"
+    }
+   },
+   "context": {
+    "enable_thinking": null,
+    "reasoning_effort": "high"
+   }
+  },
+  {
+   "name": "qwen4_moe/reasoning_effort=high",
+   "model": "qwen4-35b-a3b",
+   "model_type": "qwen4_moe",
+   "controls": {
+    "reasoning_effort": "high"
+   },
+   "context": {
+    "enable_thinking": null,
+    "reasoning_effort": "high"
+   }
+  },
+  {
+   "name": "qwen4_moe/reasoning.effort=high",
+   "model": "qwen4-35b-a3b",
+   "model_type": "qwen4_moe",
+   "controls": {
+    "reasoning": {
+     "effort": "high"
+    }
+   },
+   "context": {
+    "enable_thinking": null,
+    "reasoning_effort": "high"
+   }
+  },
+  {
+   "name": "qwen4_moe/reasoning_effort=xhigh",
+   "model": "qwen4-35b-a3b",
+   "model_type": "qwen4_moe",
+   "controls": {
+    "reasoning_effort": "xhigh"
+   },
+   "context": {
+    "enable_thinking": null,
+    "reasoning_effort": "xhigh"
+   }
+  },
+  {
+   "name": "qwen4_moe/reasoning.effort=xhigh",
+   "model": "qwen4-35b-a3b",
+   "model_type": "qwen4_moe",
+   "controls": {
+    "reasoning": {
+     "effort": "xhigh"
+    }
+   },
+   "context": {
+    "enable_thinking": null,
+    "reasoning_effort": "xhigh"
+   }
+  },
+  {
+   "name": "qwen4_moe/reasoning_effort=max",
+   "model": "qwen4-35b-a3b",
+   "model_type": "qwen4_moe",
+   "controls": {
+    "reasoning_effort": "max"
+   },
+   "context": {
+    "enable_thinking": null,
+    "reasoning_effort": "xhigh"
+   }
+  },
+  {
+   "name": "qwen4_moe/reasoning.effort=max",
+   "model": "qwen4-35b-a3b",
+   "model_type": "qwen4_moe",
+   "controls": {
+    "reasoning": {
+     "effort": "max"
+    }
+   },
+   "context": {
+    "enable_thinking": null,
+    "reasoning_effort": "xhigh"
+   }
+  },
+  {
+   "name": "qwen4_moe/reasoning_effort=High",
+   "model": "qwen4-35b-a3b",
+   "model_type": "qwen4_moe",
+   "controls": {
+    "reasoning_effort": " High "
+   },
+   "context": {
+    "enable_thinking": null,
+    "reasoning_effort": "high"
+   }
+  },
+  {
+   "name": "qwen4_moe/reasoning.effort=High",
+   "model": "qwen4-35b-a3b",
+   "model_type": "qwen4_moe",
+   "controls": {
+    "reasoning": {
+     "effort": " High "
+    }
+   },
+   "context": {
+    "enable_thinking": null,
+    "reasoning_effort": "high"
+   }
+  },
+  {
+   "name": "qwen4_moe/reasoning_effort=OFF",
+   "model": "qwen4-35b-a3b",
+   "model_type": "qwen4_moe",
+   "controls": {
+    "reasoning_effort": "OFF"
+   },
+   "context": {
+    "enable_thinking": false,
+    "reasoning_effort": "off"
+   }
+  },
+  {
+   "name": "qwen4_moe/reasoning.effort=OFF",
+   "model": "qwen4-35b-a3b",
+   "model_type": "qwen4_moe",
+   "controls": {
+    "reasoning": {
+     "effort": "OFF"
+    }
+   },
+   "context": {
+    "enable_thinking": false,
+    "reasoning_effort": "off"
+   }
+  },
+  {
+   "name": "qwen4_moe/reasoning_effort=0",
+   "model": "qwen4-35b-a3b",
+   "model_type": "qwen4_moe",
+   "controls": {
+    "reasoning_effort": "0"
+   },
+   "context": {
+    "enable_thinking": false,
+    "reasoning_effort": "off"
+   }
+  },
+  {
+   "name": "qwen4_moe/reasoning.effort=0",
+   "model": "qwen4-35b-a3b",
+   "model_type": "qwen4_moe",
+   "controls": {
+    "reasoning": {
+     "effort": "0"
+    }
+   },
+   "context": {
+    "enable_thinking": false,
+    "reasoning_effort": "off"
+   }
+  },
+  {
+   "name": "qwen4_moe/reasoning_effort=off",
+   "model": "qwen4-35b-a3b",
+   "model_type": "qwen4_moe",
+   "controls": {
+    "reasoning_effort": "off"
+   },
+   "context": {
+    "enable_thinking": false,
+    "reasoning_effort": "off"
+   }
+  },
+  {
+   "name": "qwen4_moe/reasoning.effort=off",
+   "model": "qwen4-35b-a3b",
+   "model_type": "qwen4_moe",
+   "controls": {
+    "reasoning": {
+     "effort": "off"
+    }
+   },
+   "context": {
+    "enable_thinking": false,
+    "reasoning_effort": "off"
+   }
+  },
+  {
+   "name": "qwen4_moe/reasoning_effort=HİGH",
+   "model": "qwen4-35b-a3b",
+   "model_type": "qwen4_moe",
+   "controls": {
+    "reasoning_effort": "HİGH"
+   },
+   "refused": "reasoning_effort"
+  },
+  {
+   "name": "qwen4_moe/reasoning.effort=HİGH",
+   "model": "qwen4-35b-a3b",
+   "model_type": "qwen4_moe",
+   "controls": {
+    "reasoning": {
+     "effort": "HİGH"
+    }
+   },
+   "refused": "reasoning.effort"
+  },
+  {
+   "name": "qwen4_moe/reasoning_effort=turbo",
+   "model": "qwen4-35b-a3b",
+   "model_type": "qwen4_moe",
+   "controls": {
+    "reasoning_effort": "turbo"
+   },
+   "refused": "reasoning_effort"
+  },
+  {
+   "name": "qwen4_moe/reasoning.effort=turbo",
+   "model": "qwen4-35b-a3b",
+   "model_type": "qwen4_moe",
+   "controls": {
+    "reasoning": {
+     "effort": "turbo"
+    }
+   },
+   "refused": "reasoning.effort"
+  },
+  {
+   "name": "qwen4_moe/reasoning_effort=turbo+reasoning.effort=low",
+   "model": "qwen4-35b-a3b",
+   "model_type": "qwen4_moe",
+   "controls": {
+    "reasoning_effort": "turbo",
+    "reasoning": {
+     "effort": "low"
+    }
+   },
+   "context": {
+    "enable_thinking": null,
+    "reasoning_effort": "low"
+   }
+  },
+  {
+   "name": "qwen4_moe/reasoning_effort=low+reasoning.effort=turbo",
+   "model": "qwen4-35b-a3b",
+   "model_type": "qwen4_moe",
+   "controls": {
+    "reasoning_effort": "low",
+    "reasoning": {
+     "effort": "turbo"
+    }
+   },
+   "refused": "reasoning.effort"
+  },
+  {
+   "name": "qwen4_moe/reasoning_effort=high+reasoning.effort=HIGH",
+   "model": "qwen4-35b-a3b",
+   "model_type": "qwen4_moe",
+   "controls": {
+    "reasoning_effort": "high",
+    "reasoning": {
+     "effort": "HIGH"
+    }
+   },
+   "context": {
+    "enable_thinking": null,
+    "reasoning_effort": "high"
    }
   },
   {
@@ -5265,6 +5639,150 @@
    "name": "qwen4_exp_text/reasoning.effort=turbo",
    "model": "DarkBloom/Qwen3.8-Flash-Next-Q4-mtp",
    "model_type": "qwen4_exp_text",
+   "controls": {
+    "reasoning": {
+     "effort": "turbo"
+    }
+   },
+   "refused": "reasoning.effort"
+  },
+  {
+   "name": "qwen4_moe_text/reasoning_effort=none",
+   "model": "qwen4-35b-a3b",
+   "model_type": "qwen4_moe_text",
+   "controls": {
+    "reasoning_effort": "none"
+   },
+   "context": {
+    "enable_thinking": false,
+    "reasoning_effort": "off"
+   }
+  },
+  {
+   "name": "qwen4_moe_text/reasoning.effort=none",
+   "model": "qwen4-35b-a3b",
+   "model_type": "qwen4_moe_text",
+   "controls": {
+    "reasoning": {
+     "effort": "none"
+    }
+   },
+   "context": {
+    "enable_thinking": false,
+    "reasoning_effort": "off"
+   }
+  },
+  {
+   "name": "qwen4_moe_text/reasoning_effort=max",
+   "model": "qwen4-35b-a3b",
+   "model_type": "qwen4_moe_text",
+   "controls": {
+    "reasoning_effort": "max"
+   },
+   "context": {
+    "enable_thinking": null,
+    "reasoning_effort": "xhigh"
+   }
+  },
+  {
+   "name": "qwen4_moe_text/reasoning.effort=max",
+   "model": "qwen4-35b-a3b",
+   "model_type": "qwen4_moe_text",
+   "controls": {
+    "reasoning": {
+     "effort": "max"
+    }
+   },
+   "context": {
+    "enable_thinking": null,
+    "reasoning_effort": "xhigh"
+   }
+  },
+  {
+   "name": "qwen4_moe_text/reasoning_effort=High",
+   "model": "qwen4-35b-a3b",
+   "model_type": "qwen4_moe_text",
+   "controls": {
+    "reasoning_effort": " High "
+   },
+   "context": {
+    "enable_thinking": null,
+    "reasoning_effort": "high"
+   }
+  },
+  {
+   "name": "qwen4_moe_text/reasoning.effort=High",
+   "model": "qwen4-35b-a3b",
+   "model_type": "qwen4_moe_text",
+   "controls": {
+    "reasoning": {
+     "effort": " High "
+    }
+   },
+   "context": {
+    "enable_thinking": null,
+    "reasoning_effort": "high"
+   }
+  },
+  {
+   "name": "qwen4_moe_text/reasoning_effort=OFF",
+   "model": "qwen4-35b-a3b",
+   "model_type": "qwen4_moe_text",
+   "controls": {
+    "reasoning_effort": "OFF"
+   },
+   "context": {
+    "enable_thinking": false,
+    "reasoning_effort": "off"
+   }
+  },
+  {
+   "name": "qwen4_moe_text/reasoning.effort=OFF",
+   "model": "qwen4-35b-a3b",
+   "model_type": "qwen4_moe_text",
+   "controls": {
+    "reasoning": {
+     "effort": "OFF"
+    }
+   },
+   "context": {
+    "enable_thinking": false,
+    "reasoning_effort": "off"
+   }
+  },
+  {
+   "name": "qwen4_moe_text/reasoning_effort=HİGH",
+   "model": "qwen4-35b-a3b",
+   "model_type": "qwen4_moe_text",
+   "controls": {
+    "reasoning_effort": "HİGH"
+   },
+   "refused": "reasoning_effort"
+  },
+  {
+   "name": "qwen4_moe_text/reasoning.effort=HİGH",
+   "model": "qwen4-35b-a3b",
+   "model_type": "qwen4_moe_text",
+   "controls": {
+    "reasoning": {
+     "effort": "HİGH"
+    }
+   },
+   "refused": "reasoning.effort"
+  },
+  {
+   "name": "qwen4_moe_text/reasoning_effort=turbo",
+   "model": "qwen4-35b-a3b",
+   "model_type": "qwen4_moe_text",
+   "controls": {
+    "reasoning_effort": "turbo"
+   },
+   "refused": "reasoning_effort"
+  },
+  {
+   "name": "qwen4_moe_text/reasoning.effort=turbo",
+   "model": "qwen4-35b-a3b",
+   "model_type": "qwen4_moe_text",
    "controls": {
     "reasoning": {
      "effort": "turbo"

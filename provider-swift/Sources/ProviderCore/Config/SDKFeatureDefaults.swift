@@ -1,4 +1,5 @@
 import Foundation
+import Logging
 import MLXLMCommon
 import ProviderCoreFoundation
 #if canImport(Darwin)
@@ -18,7 +19,8 @@ import Darwin
 /// - Per build: the slot factory turns `constraintSpansBuilds`,
 ///   `grammarMTPBuilds`, `nativeGrammarMTPBuilds`, `penaltyRowBuilds`, `repetitionPenaltyRowBuilds` and
 ///   `stopStringRowBuilds` on in that engine's
-///   `CBv2MTPConfig` (`applyMTPDefaults`); `NativeReasoningBudget.isEnabled(for:)` admits
+///   `CBv2MTPConfig` (`applyMTPDefaults`), and by model type Qwen4-35B-A3B's
+///   grammar MTP (`qwen4GrammarMTPModelTypes`); `NativeReasoningBudget.isEnabled(for:)` admits
 ///   budgets for `reasoningBudgetFamilies` only.
 /// - Process-wide (`onByDefault`, for what the SDK reads with no per-model
 ///   hook): set in every `darkbloom` process at the `main.swift` entry, before
@@ -45,6 +47,55 @@ public enum SDKFeatureDefaults {
     /// SDK #409: grammar-aware MTP verification of constrained rows, on a
     /// listed build only where constraint spans are on (measured together).
     static let grammarMTPBuilds: Set<String> = ["eigenlabs/qwen3.8-27b-4bit-mtp"]
+
+    /// Grammar-aware MTP for Qwen4-35B-A3B, by model type (`qwen4_moe`,
+    /// `qwen4_moe_text`; Flash-Next's `qwen4_exp` is not among them), where
+    /// constraint spans are on (the argument grammar turns them on for these
+    /// types): its constrained rows (held tool-call frames, constrained
+    /// answers) draft, and each verified position is sampled under the row's
+    /// grammar. Its own switch (`qwen4GrammarMTPKey`, in `Qwen4KillSwitches`)
+    /// beside the shared `DARKBLOOM_CBV2_MTP_GRAMMAR`: off wins. It is on only
+    /// while neither is `0`, and the shared switch's `1` never overrides this
+    /// one's `0`. Unset and `1` are the same here (on for these types) and
+    /// reach no other model.
+    static let qwen4GrammarMTPModelTypes: Set<String> = ToolArgumentGrammar.defaultModelTypes
+    static let qwen4GrammarMTPKey = "DARKBLOOM_QWEN4_MTP_GRAMMAR"
+
+    /// Whether the Qwen4 grammar-MTP switch is thrown (`0`, `false`, `no`,
+    /// `off`, trimmed, any case: `Qwen4KillSwitches`' spelling) in the slot's
+    /// environment or the process's. Either one thrown turns it off.
+    static func qwen4GrammarMTPKilled(environment: [String: String],
+                                      processEnvironment: [String: String]) -> Bool {
+        guard let entry = Qwen4KillSwitches.byKey[qwen4GrammarMTPKey] else { return false }
+        return [environment, processEnvironment].contains { $0[qwen4GrammarMTPKey].map(entry.restores) ?? false }
+    }
+
+    /// Stop-string MTP rows for Qwen4-35B-A3B, by model type (`qwen4_moe`,
+    /// `qwen4_moe_text`; Flash-Next's `qwen4_exp` is not among them): rows with
+    /// `stop` strings draft, and the round's finalize confirms committed tokens
+    /// one at a time through the row's detokenizer, ending the row at the first
+    /// match as ordinary decode does (the SDK's `stopStringSpeculation`). Its
+    /// own switch (`qwen4StopStringMTPKey`, in `Qwen4KillSwitches`): `0` keeps
+    /// these rows target-only for Qwen4 alone. The process-wide
+    /// `DARKBLOOM_MTP_STOP_STRING_ROWS=0` still wins inside the SDK. Unset and
+    /// `1` are the same here (on for these types) and reach no other model.
+    static let qwen4StopStringMTPModelTypes: Set<String> = ["qwen4_moe", "qwen4_moe_text"]
+    static let qwen4StopStringMTPKey = "DARKBLOOM_QWEN4_MTP_STOP_STRINGS"
+
+    /// Whether the Qwen4 stop-string MTP switch is thrown (`0`, `false`, `no`,
+    /// `off`, trimmed, any case) in the slot's environment or the process's.
+    static func qwen4StopStringMTPKilled(environment: [String: String],
+                                         processEnvironment: [String: String]) -> Bool {
+        guard let entry = Qwen4KillSwitches.byKey[qwen4StopStringMTPKey] else { return false }
+        return [environment, processEnvironment].contains { $0[qwen4StopStringMTPKey].map(entry.restores) ?? false }
+    }
+
+    static func qwen4StopStringMTPOn(modelType: String?, environment: [String: String],
+                                     processEnvironment: [String: String]) -> Bool {
+        guard let type = modelType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              qwen4StopStringMTPModelTypes.contains(type) else { return false }
+        return !qwen4StopStringMTPKilled(environment: environment, processEnvironment: processEnvironment)
+    }
 
     /// SDK #409 on a native page bank, which has no constraint spans:
     /// GLM-5.3-Flash, measured without them, under both of its ids (the
@@ -176,6 +227,24 @@ public enum SDKFeatureDefaults {
     }
 
     static let constraintSpansKey = "DARKBLOOM_CONSTRAINT_SPANS"
+
+    /// The load line for the switches `applyMTPDefaults` turned on for one
+    /// slot, with the slot's model type: a type-covered default (constraint
+    /// spans for the argument grammar's types, `qwen4_moe` among them) names
+    /// no build, so the process-wide banner (`summary`) cannot show it.
+    static func slotLine(modelId: String, modelType: String?, on: [String]) -> String {
+        "engine_v2: \(modelId) SDK feature defaults on: \(on.joined(separator: ", "))"
+            + (modelType.map { " (model type \($0))" } ?? "")
+    }
+
+    /// The serve log's copy of `slotLine` (stderr, as the layer-submission line).
+    /// The slot factory's own info sink is the unified log on the local server,
+    /// where an info line is not kept and its text is private.
+    static let slotLogger = Logging.Logger(label: "darkbloom.SDKFeatureDefaults")
+
+    static func logSlotLine(_ line: String) {
+        slotLogger.info("\(line)")
+    }
     static let grammarMTPKey = "DARKBLOOM_CBV2_MTP_GRAMMAR"
 
     /// Inherited by child processes and never forwarded to a plist: the keys a
@@ -227,7 +296,10 @@ public enum SDKFeatureDefaults {
     /// where constraint spans are on (measured together) except on the native
     /// builds, which have none. Constraint spans also turn on for the served
     /// Inkling 2 builds while `inklingGrammarSpans` (its `auto` tool grammar's
-    /// switch). Returns the switches it turned on, for the load log.
+    /// switch). Grammar MTP also turns on, by model type, for Qwen4-35B-A3B
+    /// (`qwen4GrammarMTPModelTypes`) where constraint spans are on, unless
+    /// its own switch is thrown, which also clears an operator's shared `1`
+    /// for those types. Returns the switches it turned on, for the load log.
     @discardableResult
     static func applyMTPDefaults(
         to config: inout CBv2MTPConfig, modelId: String, environment: [String: String],
@@ -239,7 +311,9 @@ public enum SDKFeatureDefaults {
         stopStringBuilds: Set<String> = stopStringRowBuilds,
         logprobBuilds: Set<String> = logprobRowBuilds,
         logitBiasBuilds: Set<String> = logitBiasRowBuilds,
-        inklingGrammarSpans: Bool = InklingAutoToolGrammar.enabled
+        inklingGrammarSpans: Bool = InklingAutoToolGrammar.enabled,
+        modelType: String? = nil,
+        argumentGrammar: ToolArgumentGrammar.Setting = ToolArgumentGrammar.current
     ) -> [String] {
         func unset(_ key: String) -> Bool {
             followsDefault(key, in: environment, injected: [])
@@ -248,16 +322,25 @@ public enum SDKFeatureDefaults {
         var on: [String] = []
         if unset(constraintSpansKey),
            matches(spansBuilds, modelId: modelId)
-               || (inklingGrammarSpans && inklingGrammarSpansBuilds.contains(modelId)) {
+               || (inklingGrammarSpans && inklingGrammarSpansBuilds.contains(modelId))
+               // A held tool request's reasoning and text draft; its call frames decode target-only.
+               || ToolArgumentGrammar.covers(modelType: modelType, setting: argumentGrammar) {
             config.freeSpanSpeculation = true
             on.append(constraintSpansKey)
         }
-        if unset(grammarMTPKey),
-           (config.freeSpanSpeculation && matches(grammarBuilds, modelId: modelId))
+        // Qwen4-35B-A3B by model type; its own switch at `0` wins over the
+        // shared switch, whose value the SDK already read into `config`.
+        let qwen4Grammar = ToolArgumentGrammar.covers(
+            modelType: modelType, setting: .models(qwen4GrammarMTPModelTypes))
+        let qwen4GrammarKilled = qwen4Grammar
+            && qwen4GrammarMTPKilled(environment: environment, processEnvironment: processEnvironment)
+        if unset(grammarMTPKey), !qwen4GrammarKilled,
+           (config.freeSpanSpeculation && (matches(grammarBuilds, modelId: modelId) || qwen4Grammar))
                || matches(nativeGrammarBuilds, modelId: modelId) {
             config.constrainedSpeculation = true
             on.append(grammarMTPKey)
         }
+        if qwen4GrammarKilled { config.constrainedSpeculation = false }
         // Unlike its neighbours this default ignores the operator's value: the
         // SDK reads `DARKBLOOM_MTP_PENALTY_ROWS` itself as a kill switch only
         // (`CBv2MTPConfig.effectivePenaltySpeculation`); it cannot widen the builds.
@@ -273,7 +356,9 @@ public enum SDKFeatureDefaults {
             }
         }
         // Same kill-switch-only shape (`CBv2MTPConfig.effectiveStopStringSpeculation`).
-        if stopStringBuilds.contains(modelId) {
+        // Qwen4-35B-A3B by model type, under its own switch (`qwen4StopStringMTPKey`).
+        if stopStringBuilds.contains(modelId)
+            || qwen4StopStringMTPOn(modelType: modelType, environment: environment, processEnvironment: processEnvironment) {
             config.stopStringSpeculation = true
             if CBv2MTPConfig.envStopStringSpeculation {
                 on.append(MTPStopStringRows.environmentKey)

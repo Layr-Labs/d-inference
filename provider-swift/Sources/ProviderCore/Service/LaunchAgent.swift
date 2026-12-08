@@ -391,6 +391,10 @@ public enum LaunchAgent: Sendable {
     /// rollback, which must reach the launchd provider job to take effect.
     /// `DARKBLOOM_GLM_PERSISTENT_WIRED_RESIDENCY`: the same default-on standing
     /// residency for a published GLM engine, with the same rollback values.
+    /// `DARKBLOOM_QWEN4_WIRED_RESIDENCY`: off by default; an on word gives a
+    /// Qwen4-35B-A3B slot the same standing residency, and must reach the job.
+    /// `DARKBLOOM_QWEN4_WIRED_HEARTBEAT_MS`: that residency's idle heartbeat,
+    /// 1000 ms by default; `0` is its rollback.
     /// `DARKBLOOM_MIMO_COMPLETE_PREFIX`: model-scoped SSD prefix caching is
     /// on by default for the supported MiMo identities; preserve its opt-out
     /// in the provider job independently of the global cache kill switch.
@@ -447,11 +451,18 @@ public enum LaunchAgent: Sendable {
     /// with 64 to 256 tokens left for the answer by default; its `0` rollback
     /// must reach the job. `DARKBLOOM_BONSAI9B_JSON_ANSWERS`: the Bonsai 2 9B's
     /// JSON answers are grammar-constrained by default; its `0` rollback must
-    /// reach the job.
+    /// reach the job. `DARKBLOOM_QWEN4_JSON_ANSWERS`: Qwen4-35B-A3B's JSON
+    /// answers are grammar-constrained by default (`1` adds Flash-Next); its `0`
+    /// rollback must reach the job. `DARKBLOOM_LOCAL_NONCOMPLIANCE_CODE`: the
+    /// local API's refusal of a broken answer or a second call carries code
+    /// `tool_noncompliance` by default; its `0` rollback must reach the job.
     /// `DARKBLOOM_TOOLSCHEMA_REF_RESOLVE_MODELS`: the local API's tool-schema
     /// `$ref` resolution per model; `off` keeps the repair's string typing.
     /// `DARKBLOOM_TTFT_SHAPE_WARMUP`: the load-time shape warmup is on by
     /// default; its `0` rollback must reach the job too.
+    /// `DARKBLOOM_CALIBRATION_FAST_RETRY`: an interrupted first calibration
+    /// bootstrap retries at the next idle gap by default; its `0` rollback
+    /// must reach the job.
     /// `DARKBLOOM_GLM_RECTANGULAR_VERIFY`: rectangular adaptive MTP verification
     /// is the GLM default; its serial-target rollback must reach the job.
     /// `DARKBLOOM_GLM_JSON_ANSWERS`: GLM JSON `response_format` answers are
@@ -475,10 +486,16 @@ public enum LaunchAgent: Sendable {
     /// accept, by default; an off word restores refusing inexact numbers,
     /// repeated keys and tool-call markers in arguments.
     /// `DARKBLOOM_GLM_DECODE_STEPS_BETWEEN_CHUNKS`,
-    /// `DARKBLOOM_NEMOTRON_SUPER_DECODE_STEPS_BETWEEN_CHUNKS` and
-    /// `DARKBLOOM_GEMMA4_DECODE_STEPS_BETWEEN_CHUNKS`: GLM, the Super owner and
-    /// Gemma 4 run decode-only steps between prompt chunks by default; `0` is
-    /// each rollback.
+    /// `DARKBLOOM_NEMOTRON_SUPER_DECODE_STEPS_BETWEEN_CHUNKS`,
+    /// `DARKBLOOM_GEMMA4_DECODE_STEPS_BETWEEN_CHUNKS` and
+    /// `DARKBLOOM_QWEN4_DECODE_STEPS_BETWEEN_CHUNKS`: GLM, the Super owner,
+    /// Gemma 4 and Qwen4-35B-A3B run decode-only steps between prompt chunks by
+    /// default; `0` is each rollback.
+    /// `DARKBLOOM_TTFT_TRACE` (diagnostic) and `DARKBLOOM_LOCAL_HEAD_HOLD_WAKE`:
+    /// off by default; an on word logs each streamed local request's first-token
+    /// path, and releases a held local response head at its first token.
+    /// `DARKBLOOM_LIFECYCLE_WRITE_ON_CHANGE`: off by default; an on word has Only
+    /// me's lifecycle loop write its state files only on change or every 2 s.
     /// `DARKBLOOM_NEMOTRON_SUPER_FIRST_CONTENT_REFUSAL`: Super refuses at once a
     /// coordinator request its measured pace cannot answer before the forwarded
     /// first-content deadline, by default; an off word starts every request.
@@ -640,6 +657,16 @@ public enum LaunchAgent: Sendable {
     /// `false`, `no` or `off` restores the refusal.
     /// `DARKBLOOM_QWEN_VIDEO_MAX_FRAMES` / `_MAX_TOKENS`: the Qwen builds'
     /// video frame cap and visual-token budget (`8` / `1024` is the earlier size).
+    /// `DARKBLOOM_QWEN4_VIDEO_BUDGET`: Qwen4-35B-A3B's clips take those caps by
+    /// default; `0` keeps the checkpoint's own sampling (up to 768 frames).
+    /// `DARKBLOOM_QWEN4_NATIVE_ENCODER`: Qwen4-35B-A3B prompts come from the
+    /// SDK's native encoder by default; `0` restores the compat template.
+    /// `DARKBLOOM_QWEN4_ENCODER_TOKEN_CACHE`: that encoder reuses a scope's
+    /// earlier long segments' token IDs by default; `0` tokenizes every segment.
+    /// `DARKBLOOM_QWEN4_IMAGE_GEOMETRY_RESERVATION`: a native Qwen4 image's KV
+    /// reservation is its own visual tokens by default; `0` restores the flat 1,024.
+    /// The SDK's native Qwen4 kill switches (`Qwen4KillSwitches.all`) are
+    /// forwarded by `passthroughEnvironment` only at a restoring value.
     /// `DARKBLOOM_LOCAL_MEMORY_WAIT_SECONDS`: a bound on how long the owner's
     /// local request waits for memory running requests hold (`OwnerMemoryWait`;
     /// none by default); `0` refuses it at once.
@@ -656,6 +683,20 @@ public enum LaunchAgent: Sendable {
         Qwen35TemplateFix.forcedThinkingEnvironmentKey,
         HarmonyFinalHeaderFilter.commentaryEnvironmentKey,
         QwenStrayThinkClose.environmentKey,
+        // Qwen4's tool declarations from a coordinator-sorted body render in
+        // their restored member order; `0` renders them sorted (`ToolOrderRestore`).
+        ToolOrderRestore.environmentKey,
+        // The heartbeat's token budget prices the target auxiliary buffers the
+        // engine's admission charges; `0` prices the bridge's own rate
+        // (`TruthfulAuxBudget`).
+        TruthfulAuxBudget.environmentKey,
+        // A could-never-fit capacity refusal reaches the coordinator as
+        // `request_exceeds_node`; `0` keeps `request_exceeds_node_budget`
+        // (`ExceedsNodeReason`).
+        ExceedsNodeReason.environmentKey,
+        // Qwen4-35B-A3B is advertised only where it can load now; `0` lists it
+        // as before (`Qwen4TruthfulListing`).
+        Qwen4TruthfulListing.environmentKey,
         EngineV2Factory.maxPartialPrefillsKey,
         EngineV2Factory.prefillChunkKey,
         EngineV2Factory.stepTokenBudgetKey,
@@ -663,6 +704,9 @@ public enum LaunchAgent: Sendable {
         PrefillDeadlineMode.environmentKey,
         DeadlineAdmissionFixes.environmentKey,
         DeadlineRefusalProbe.environmentKey,
+        // F27 (a): `0` admits a busy Mac's requests unprojected until its
+        // first isolated prefill rate (`ContendedPrefillAdmission`).
+        ContendedPrefillAdmission.environmentKey,
         NativePrefillEvidence.environmentKey,
         GlobalKVCacheBudget.idleCacheSweepEnvironmentKey,
         EngineV2Factory.segmentRetentionEnvironmentKey,
@@ -672,6 +716,8 @@ public enum LaunchAgent: Sendable {
         SystemMemory.availabilityEnvironmentKey,
         MiMoV26WiredResidency.environmentFlag,
         GLM5NextWiredResidency.environmentFlag,
+        Qwen4WiredResidency.environmentKey,
+        Qwen4WiredResidency.heartbeatEnvironmentKey,
         PrefixCachePolicy.mimoCompletePrefixEnvironmentFlag,
         SSDPrefixCachePolicy.incrementalCheckpointsFlag,
         SSDPrefixCachePolicy.parallelStageFlag,
@@ -701,7 +747,11 @@ public enum LaunchAgent: Sendable {
         "DARKBLOOM_GEMMA_REOPENED_THOUGHTS",
         WorkFIFOPolicy.coldLoadReleaseEnvironmentKey,
         ModelCalibrationPolicy.shapeWarmupEnvironmentKey,
+        // An interrupted first bootstrap retries at the next 0.5 s idle gap;
+        // `0` restores the 30 s backoff (`ModelCalibrationPolicy.fastRetry`).
+        ModelCalibrationPolicy.fastRetryEnvironmentKey,
         TokenLimitCutPolicy.environmentKey,
+        TokenLimitCutPolicy.cutFramesEnvironmentKey,
         StrictToolCallPolicy.environmentKey,
         FailedStreamedCallPolicy.environmentKey,
         QwenCallEndGuard.environmentKey,
@@ -711,6 +761,10 @@ public enum LaunchAgent: Sendable {
         EngineV2Factory.glm5NextDecodeStepsKey,
         NemotronSuperLocalPrefill.decodeStepsKey,
         EngineV2Factory.gemma4DecodeStepsKey,
+        EngineV2Factory.qwen4DecodeStepsKey,
+        LocalTTFTTrace.environmentKey,
+        LocalHeadHoldWake.environmentKey,
+        LifecycleStateWriteGate.environmentKey,
         NemotronSuperLocalBridgeBuilder.concurrentImagesKey,
         NemotronSuperLocalBridgeBuilder.concurrentVideoKey,
         NemotronSuperLocalBridgeBuilder.firstContentRefusalKey,
@@ -732,6 +786,8 @@ public enum LaunchAgent: Sendable {
         JSONAnswerPolicy.qwenToolFreeChoicesEnvironmentKey,
         JSONAnswerPolicy.qwenAnswerReserveEnvironmentKey,
         JSONAnswerPolicy.bonsai9BEnvironmentKey,
+        JSONAnswerPolicy.qwen4EnvironmentKey,
+        LocalNoncomplianceRefusal.environmentKey,
         ReasoningPromptProbe.plainTailContentSeedEnvironmentKey,
         "DARKBLOOM_GEMMA4_NAX_ROW_MAP",
         "DARKBLOOM_GEMMA4_MTP_COMMAND_BUFFERS",
@@ -795,6 +851,14 @@ public enum LaunchAgent: Sendable {
         // sampled row whose top-k is at most 1,024 sorts only its top-k
         // candidates; on by default (`SDKFeatureDefaults`), `0` turns it off.
         "DARKBLOOM_CBV2_TOPK_FIRST",
+        // SDK-read (`Qwen4ExpPLEResidency.useMmap(forModelType:)`, at each native
+        // Qwen4 load): `1` reads n-gram rows from SSD, `0` keeps them resident,
+        // for every Qwen4 model; unset keeps each type's default
+        // (`Qwen4NgramResidency`). A value `provider.toml` projected is not forwarded.
+        Qwen4NgramResidency.environmentKey,
+        // SDK-read (`Qwen4ExpPLEResidency.resolvedMode(forModelType:)`): `memory`
+        // or `ssd` for every Qwen4 model, winning over the switch above.
+        Qwen4NgramResidency.residencyEnvironmentKey,
         // SDK-read (`CBv2SchedulerConfig.envFinishingPromptsPassPartialCap`, once
         // per process): a waiting text prompt that finishes in one step is
         // admitted beside a partial prefill; on by default, `0` turns it off.
@@ -818,6 +882,46 @@ public enum LaunchAgent: Sendable {
         // SDK-read (`GemmaFunctionParser.schemaCoercionEnabled`): quoted Gemma
         // numbers typed by the tool's schema at frame close; `0` keeps strings.
         "DARKBLOOM_GEMMA_SCHEMA_COERCION",
+        // SDK-read (`ToolArgumentOrder.enabledInProcess`, once per process):
+        // Qwen XML tool calls keep their arguments in generation order; `0`
+        // returns them key-sorted.
+        "DARKBLOOM_TOOL_ARGUMENT_ORDER",
+        // SDK-read (`ToolParserFixes.enabledInProcess`, once per process):
+        // `0` restores the earlier tool-call parser behaviour.
+        "DARKBLOOM_TOOL_PARSER_FIXES",
+        // SDK-read (`QwenXMLValueClose`, once per process), and by the
+        // provider's Qwen call grammar and call end guard when they are built:
+        // a Qwen XML value's `</parameter>` closes it only before whitespace and
+        // `<parameter=` or `</function>`; `0` closes it at the first one.
+        "DARKBLOOM_QWEN_VALUE_CLOSE",
+        // A forced call outside the compiled schema subset is served on the
+        // families without a schema grammar; `0` refuses it (`ForcedToolWiden`).
+        ForcedToolWiden.environmentKey,
+        // Every `auto` and forced call frame held to its declaration on the
+        // named types (`ToolArgumentGrammar`); unset holds Qwen4-35B-A3B's
+        // only, and `0` restores it off there too.
+        ToolArgumentGrammar.environmentKey,
+        // A held Qwen4-35B-A3B call frame caps each run of whitespace the
+        // parser skips at 64 bytes; `1` every family, `0` unbounded runs
+        // everywhere (`QwenToolWhitespaceCap`).
+        QwenToolWhitespaceCap.environmentKey,
+        // A held Qwen4-35B-A3B text value pending its close simulates only the
+        // pieces that can be refused there; `1` every family, `0` the full
+        // simulation everywhere (same mask, slower; `QwenValueCloseFastMask`).
+        QwenValueCloseFastMask.environmentKey,
+        // F31's grammar half (a held frame's and the Qwen 3.5 call end guard's
+        // value close) for Qwen4-35B-A3B unset; `1` every family, `0` off
+        // everywhere (`QwenValueCloseGrammar`).
+        QwenValueCloseGrammar.environmentKey,
+        // Empty messages, an out-of-range temperature and an invalid
+        // json_schema are refused with 400; `0` serves them (`RequestValidation`).
+        RequestValidation.environmentKey,
+        // Declined reasoning is withheld on every covered family; `0` keeps
+        // it to Flint, GLM-5.3 and Inkling 2 (`ProviderPromptContractPipeline`).
+        ProviderPromptContractPipeline.declinedReasoningEnvironmentKey,
+        // The provider's splitters and filters find, hold and cut markers by
+        // scalar; `0` restores every Character search (`ProviderScalarMarkers`).
+        ProviderScalarMarkers.environmentKey,
         GenerationLoopGuardPolicy.environmentKey,
         GenerationLoopExitThinkingPolicy.environmentKey,
         GenerationLoopExitThinkingPolicy.finalExitEnvironmentKey,
@@ -841,6 +945,63 @@ public enum LaunchAgent: Sendable {
         ToolArgumentNulls.environmentKey,
         ToolConstraintValidation.formatsEnvironmentKey,
         TypelessNullToolSchemas.environmentKey,
+        // The broad schema check's verdicts are pass/fail/undecided and only a
+        // decisive fail refuses; `0` restores the two-valued verdicts
+        // (`ToolConstraintValidation.schemaTriState`, TESTAUDIT D7-S1).
+        ToolConstraintValidation.triStateEnvironmentKey,
+        // Opt-in (`1`): a non-literal `pattern` is decided by a JavaScript
+        // `u`-mode subset; unset decides only literal patterns (`JSPatternRegex`,
+        // TESTAUDIT D7-L1).
+        JSPatternRegex.environmentKey,
+        // Flint's JSON strings admit `\uXXXX` exactly as JSONDecoder reads it;
+        // `0` admits any four hex digits (`FlintJSONSurrogatePairs`, D7-S2).
+        FlintJSONSurrogatePairs.environmentKey,
+        // A token's logprob `bytes` are its own vocabulary bytes; `0` restores
+        // the decoded text's bytes (`LogprobRawBytes`, TESTAUDIT LP-1).
+        LogprobRawBytes.environmentKey,
+        // With it on, a SentencePiece `<0xNN>` piece's `bytes` are its byte;
+        // `0` keeps the text's bytes for such pieces (Gemma's byte fallback).
+        LogprobRawBytes.byteFallbackEnvironmentKey,
+        // A non-finite logprob is written as -9999.0; `0` passes it unchanged
+        // (`LogprobFiniteClamp`).
+        LogprobFiniteClamp.environmentKey,
+        // A returned `<think>` thought's tokens leave `logprobs.content`; `0`
+        // returns them as before (`ReturnedThoughtLogprobs`).
+        ReturnedThoughtLogprobs.environmentKey,
+        // A negative integer `seed` is its bit pattern; `0` refuses it with a
+        // 400 (`SeedAnyInteger`, TESTAUDIT PM-1).
+        SeedAnyInteger.environmentKey,
+        // `max_completion_tokens` is the output limit, the smaller with
+        // `max_tokens`; `0` restores each path's earlier reading
+        // (`MaxCompletionTokens`, TESTAUDIT PM-2).
+        MaxCompletionTokens.environmentKey,
+        // A prompt that fills one Mac's window reaches the coordinator as a
+        // pair's (`capacity` / `request_exceeds_context`); `0` restores
+        // `invalid_request` / `client_error` (`ContextRefusalAsPair`, PE-1).
+        ContextRefusalAsPair.environmentKey,
+        // Qwen4's reasoning_tokens counts the thought's generated token ids;
+        // `0` re-tokenizes the reasoning text (`ReasoningTokensFromIDs`, UD-1).
+        ReasoningTokensFromIDs.environmentKey,
+        // Nemotron Super's client stops skip its reasoning and tool-call
+        // frames; `0` matches them everywhere (`SuperStopScope`).
+        SuperStopScope.environmentKey,
+        // Diffusion Gemma's client stops skip its thought and tool-call frames
+        // (needs the SDK's scoped native block decoder); `0` matches them
+        // everywhere (`NativeBlockStopScope`).
+        NativeBlockStopScope.environmentKey,
+        // SDK-read (`StreamFailureClass`, once per process): a streamed failure
+        // reports the collected response's class (`tool_noncompliance` for
+        // output that breaks the request's contract); `0` restores
+        // `server_error` frames. The local API's framed errors only.
+        "DARKBLOOM_STREAM_FAILURE_CLASS",
+        // SDK-read (`CollectedLogprobs`, once per process): a collected chat
+        // completion keeps the logprob entries its stream would; `0` keeps
+        // every captured entry.
+        "DARKBLOOM_COLLECTED_LOGPROBS_AS_STREAMED",
+        // SDK-read (`ResponsesIncompleteItem`, once per process): a Responses
+        // item cut by `length` or `content_filter` ends `incomplete`; `0`
+        // keeps it `completed`. The local API only.
+        "DARKBLOOM_RESPONSES_INCOMPLETE_ITEM",
         GrammarOnlyToolParsing.environmentKey,
         GPTOSSForcedToolCalls.environmentKey,
         GPTOSSAutoToolGrammar.environmentKey,
@@ -851,6 +1012,10 @@ public enum LaunchAgent: Sendable {
         GLM5NextVisionBudget.longVideoSamplingEnvironmentKey,
         MediaIngest.qwenVideoFramesEnvironmentKey,
         MediaIngest.qwenVideoTokensEnvironmentKey,
+        MediaIngest.qwen4MoEVideoBudgetEnvironmentKey,
+        Qwen4NativeChatEncoding.environmentKey,
+        Qwen4SegmentTokenCache.environmentKey,
+        Qwen4ImageReservation.environmentKey,
         OwnerMemoryWait.environmentName,
         OwnerMemoryWait.firstTokenWaitEnvironmentName,
         OwnerMemoryWait.sharedGrantWaitEnvironmentName,
@@ -897,10 +1062,13 @@ public enum LaunchAgent: Sendable {
     /// whether the route runs, and `trust` is the default whenever it does.
     /// Keys `SDKFeatureDefaults` injected into this process are not the
     /// operator's: they are left out, so the installed service applies the
-    /// running release's own defaults (`injected`).
+    /// running release's own defaults (`injected`). Nor is a Qwen4 n-gram
+    /// residency `provider.toml` projected (`Qwen4NgramResidency.isInjected`):
+    /// the service projects its own configuration.
     static func passthroughEnvironment(
         from environment: [String: String],
-        injected: Set<String> = SDKFeatureDefaults.injectedKeys
+        injected: Set<String> = SDKFeatureDefaults.injectedKeys,
+        qwen4ResidencyProjected: Bool = Qwen4NgramResidency.projectedHere
     ) -> [String: String] {
         var out = GemmaOptimizationEnvironment.daemonDrainPassthrough(
             from: environment)
@@ -909,6 +1077,15 @@ public enum LaunchAgent: Sendable {
                 out[key] = value
             }
         }
+        if Qwen4NgramResidency.isInjected(in: environment, projectedHere: qwen4ResidencyProjected) {
+            out[Qwen4NgramResidency.environmentKey] = nil
+        }
+        // The reviewed native Qwen4 kill switches, only at a restoring value:
+        // never a diagnostic, an opt-in or a value that turns a path on.
+        out.merge(Qwen4KillSwitches.passthrough(from: environment)) { _, killSwitch in killSwitch }
+        // Qwen4's network policy switches only tighten (`Qwen4NetworkPolicy`): each is forwarded only at a
+        // value its own parser accepts, never a rejected one.
+        out.merge(Qwen4NetworkPolicy.passthrough(from: environment)) { _, policy in policy }
         // Explicit empty disables this SDK route; dropping it would restore
         // the unset default. Preserve every supplied value without parsing it.
         let rowMapKey = "DARKBLOOM_GEMMA4_NAX_ROW_MAP"

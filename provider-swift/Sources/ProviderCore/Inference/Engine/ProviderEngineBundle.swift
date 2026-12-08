@@ -28,6 +28,9 @@ public struct ProviderMTPStatusSnapshot: Sendable, Equatable {
     public let acceptanceByPosition: [Int]
     public let skippedRows: [String: Int]
     public let controllerFallbacks: [String: Int]
+    /// Verify windows folded into the drafter's head ahead of their round
+    /// (`CBv2MTPMetrics.prefoldWindows`): the fast path, not a fallback.
+    public let prefoldWindows: Int
 
     init(status: MTPActivationStatus, metrics: CBv2MTPMetrics?) {
         let engineActive = metrics?.active == true
@@ -80,6 +83,7 @@ public struct ProviderMTPStatusSnapshot: Sendable, Equatable {
         self.acceptanceByPosition = metrics?.perPositionAccepted ?? []
         self.skippedRows = metrics?.skippedRows ?? [:]
         self.controllerFallbacks = metrics?.controllerFallbacks ?? [:]
+        self.prefoldWindows = metrics?.prefoldWindows ?? 0
     }
 }
 

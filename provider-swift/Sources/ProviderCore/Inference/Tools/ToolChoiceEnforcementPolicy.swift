@@ -155,7 +155,9 @@ enum ToolChoiceEnforcementPolicy {
     static func nativeStructuredTarget(_ context: ChatTemplateFixContext) -> Bool {
         let type = context.modelType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if type == "flint" { return context.modelType == "flint" }
-        if type == "qwen4_exp" || type == "qwen4_exp_text" { return true }
+        if type == "qwen4_exp" || type == "qwen4_exp_text" || type == "qwen4_moe"
+            || type == "qwen4_moe_text"
+        { return true }
         // Native block diffusion retains its trained sampler. Required/named
         // calls use prompt selection plus withheld schema/cardinality validation,
         // never an AR automaton advanced on provisional canvas tokens.
@@ -195,7 +197,7 @@ enum ToolChoiceEnforcementPolicy {
     /// Admission is family-specific; this is a wire policy, not an architecture
     /// alias, and must not change legacy Nemotron or other model behavior.
     static func preservesInnerReasoningSpans(_ context: ChatTemplateFixContext) -> Bool {
-        if Qwen4ModelIdentity.isQualified(context.modelId), context.modelType == "qwen4_exp" {
+        if Qwen4ModelIdentity.isQualified(context.modelId, nativeModelType: context.modelType) {
             return true
         }
         return context.modelType == "prism_hadamard_qwen35"
@@ -253,6 +255,7 @@ enum ToolChoiceEnforcementPolicy {
                 return
             }
             let nativeQwen = type == "qwen4_exp" || type == "qwen4_exp_text"
+                || type == "qwen4_moe" || type == "qwen4_moe_text"
                 || type == "prism_hadamard_qwen35" || type?.hasPrefix("qwen3_5") == true
             let framedFormat: ToolCallFormat = nativeQwen ? .qwen35 : .nemotron
             guard format == .xmlFunction || format == framedFormat else {

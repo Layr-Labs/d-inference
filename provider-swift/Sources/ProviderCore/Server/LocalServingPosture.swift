@@ -75,6 +75,7 @@ extension ProviderMTPStatusSnapshot {
         acceptanceByPosition = []
         skippedRows = [:]
         controllerFallbacks = [:]
+        prefoldWindows = 0
     }
 }
 

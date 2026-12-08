@@ -31,12 +31,15 @@ struct ToolArgumentFormatTests {
         if ProcessInfo.processInfo.environment[key] == nil { #expect(!ToolConstraintValidation.checksFormats) }
     }
 
-    @Test func eachFormatAcceptsItsFastFormAndRefusesProse() {
+    /// As format.ts judges each value (`CfworkerFormat`, `CfworkerFormatTests`):
+    /// an offset needs its colon, and `time` needs a zone.
+    @Test func eachFormatIsJudgedAsOpenRouterJudgesIt() {
         let cases: [(String, String, Bool)] = [
             ("2026-12-03T17:10:13Z", "date-time", true), ("2026-12-03t17:10:13.123+05:30", "date-time", true),
-            ("2026-12-03 17:10:13+0530", "date-time", true), ("2026-12-03", "date-time", false),
+            ("2026-12-03 17:10:13+05:30", "date-time", true), ("2026-12-03 17:10:13+0530", "date-time", false),
+            ("2026-12-03", "date-time", false),
             ("tomorrow at 5", "date-time", false), ("2026-12-03", "date", true), ("12/03/2026", "date", false),
-            ("17:10:13Z", "time", true), ("17:10:13", "time", true), ("5pm", "time", false),
+            ("17:10:13Z", "time", true), ("17:10:13", "time", false), ("5pm", "time", false),
             ("a.b+c@example.co.uk", "email", true), ("bob at example", "email", false),
             ("123e4567-e89b-12d3-a456-426614174000", "uuid", true), ("123e4567", "uuid", false),
             ("192.168.0.1", "ipv4", true), ("256.1.1.1", "ipv4", false),

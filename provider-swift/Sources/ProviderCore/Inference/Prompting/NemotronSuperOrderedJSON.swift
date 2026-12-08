@@ -46,6 +46,20 @@ enum NemotronSuperOrderedJSON {
         }
     }
 
+    /// The member names of a top-level object, in the order the document
+    /// lists them (a repeated name each time). Values are only scanned for
+    /// their extent, as ``member(_:of:)`` scans the members it skips.
+    static func memberNames(of data: Data) throws -> [String] {
+        try data.withUnsafeBytes { bytes in
+            var parser = Parser(bytes: bytes)
+            parser.skipWhitespace()
+            let names = try parser.memberNames()
+            parser.skipWhitespace()
+            guard parser.index == parser.bytes.count else { throw Failure.invalid }
+            return names
+        }
+    }
+
     /// Reads bytes it does not own: it lives only inside `withUnsafeBytes`,
     /// and every value it returns copies what it keeps.
     private struct Parser {
@@ -82,6 +96,25 @@ enum NemotronSuperOrderedJSON {
                 case .object(let members) = try object(depth: 0, parsing: { $0 == key })
             else { throw Failure.invalid }
             return members[key]
+        }
+
+        mutating func memberNames() throws -> [String] {
+            guard consume(UInt8(ascii: "{")) else { throw Failure.invalid }
+            var names: [String] = []
+            skipWhitespace()
+            if consume(UInt8(ascii: "}")) { return names }
+            while true {
+                skipWhitespace()
+                guard index < bytes.count, bytes[index] == UInt8(ascii: "\"") else { throw Failure.invalid }
+                names.append(try string())
+                skipWhitespace()
+                guard consume(UInt8(ascii: ":")) else { throw Failure.invalid }
+                try skipValue()
+                skipWhitespace()
+                if consume(UInt8(ascii: ",")) { continue }
+                guard consume(UInt8(ascii: "}")) else { throw Failure.invalid }
+                return names
+            }
         }
 
         /// `parsing` selects the members to decode; the others are skipped.

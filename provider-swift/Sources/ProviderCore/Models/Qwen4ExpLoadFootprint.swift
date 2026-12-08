@@ -20,12 +20,15 @@ enum Qwen4ExpLoadFootprint {
     /// copy, even though only their transformed tensors need duplicate backing.
     /// FP16 is deliberately ineligible: its configurable conversion chunk can
     /// change this bound. All weights, including MTP and vision, remain counted.
+    /// `offloadEnabled` nil is the residency the SDK loads `modelType` with; a
+    /// resident n-gram table keeps the scanner's ordinary estimate (nil).
     static func estimate(
         snapshotDir: URL, modelType: String?, sizeBytes: UInt64,
         offloadedBytes: UInt64,
-        offloadEnabled: Bool = Qwen4ExpPLEResidency.useMmap
+        offloadEnabled: Bool? = nil
     ) -> Estimate? {
-        guard getpagesize() == 16_384, offloadEnabled, let modelType,
+        guard getpagesize() == 16_384,
+            offloadEnabled ?? Qwen4ExpPLEResidency.useMmap(forModelType: modelType), let modelType,
             Qwen4ExpPLEResidency.qwen4ExpModelTypes.contains(
                 modelType.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()),
             offloadedBytes > 0, offloadedBytes < sizeBytes,

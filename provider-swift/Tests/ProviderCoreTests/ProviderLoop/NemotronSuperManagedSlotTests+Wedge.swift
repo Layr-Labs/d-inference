@@ -9,11 +9,16 @@ import Testing
 /// the engine thread inside the first token's detokenization (the request
 /// carries a stop string, so the engine detokenizes on its own thread): the
 /// admitted request never shows a token and the engine never steps again.
+/// Only the engine's decodes wait: the request path's own run in a task and
+/// pass (Super's stop scope reads the prompt's tail before submission,
+/// `ReasoningStopScope.nemotronSuper`), or the request would never reach the
+/// engine and no wedge could be confirmed.
 /// The liveness pass returns at once with the slot out of serving; the slot
 /// retires within its bound, or as a retained fault past it, and reloads
 /// wait out the recovery cooldown.
 extension NemotronSuperManagedSlotTests {
-    /// Holds every detokenization while closed.
+    /// Holds the engine's detokenizations while closed. The engine decodes on
+    /// its own queue, outside Swift concurrency; a decode in a task passes.
     final class DecodeGate: @unchecked Sendable {
         private let condition = NSCondition()
         private var closed = false
@@ -30,6 +35,7 @@ extension NemotronSuperManagedSlotTests {
         var holding: Bool { condition.withLock { held > 0 } }
 
         func pass() {
+            guard withUnsafeCurrentTask(body: { $0 == nil }) else { return }
             condition.withLock {
                 while closed {
                     held += 1

@@ -21,6 +21,8 @@
 //                       exact type spelling, paged KV only.
 //   * `qwen4_exp`, `qwen4_exp_text` — native Flash-Next target architecture;
 //                       automatic paging/cache policy is separately scoped
+//   * `qwen4_moe`, `qwen4_moe_text` — Qwen4-35B-A3B on the same native Qwen4
+//                       stack; automatic policy follows `Qwen4ModelIdentity`
 //
 //   * `mimo_v2`      — strict native MiMo root bundle and owned media load;
 //                       artifact/sidecar validity and per-request bounds remain
@@ -75,7 +77,8 @@ public enum EngineV2SupportedModels {
         }
     }
 
-    /// Exact owned private candidate ID, not a family-name or substring grant.
+    /// Exact qualified native Qwen4 IDs (`Qwen4ModelIdentity.build(for:)`:
+    /// Flash-Next and Qwen4-35B-A3B), not a family-name or substring grant.
     /// Loaded artifact/capability checks still apply to paging and prefix reuse.
     public static func isQwen4ExpListingModelID(_ modelID: String?) -> Bool {
         Qwen4SupportPolicy.isOwnedModelID(modelID)
@@ -120,7 +123,9 @@ public enum EngineV2SupportedModels {
         if raw == "diffusion_gemma" { return true }
         if raw == "qwen3_5" || raw == "qwen3_5_moe" || raw == "prism_hadamard_qwen35" { return true }
         if raw == "qwen3_vl_moe" { return true }
-        if raw == "qwen4_exp" || raw == "qwen4_exp_text" { return true }
+        if raw == "qwen4_exp" || raw == "qwen4_exp_text" || raw == "qwen4_moe"
+            || raw == "qwen4_moe_text"
+        { return true }
         return gemma4TargetTypes.contains(raw)
     }
 

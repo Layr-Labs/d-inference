@@ -38,10 +38,14 @@ public enum HFTemplateFilters {
 
     /// Families whose own template passes `tojson` the arguments only
     /// Transformers' filter takes (`sort_keys`, `separators`), which
-    /// swift-jinja's refuses: Inkling 2. Every render of theirs, the scan-time
-    /// check included, uses Transformers' filters; the kill switch does not
-    /// apply, since swift-jinja's filter cannot render them at all.
-    static let transformersOnlyModelTypes: Set<String> = [Inkling2ModelIdentity.modelType]
+    /// swift-jinja's refuses: Inkling 2; and Qwen4-35B-A3B, whose trained
+    /// encoder writes every tool declaration and argument as `json.dumps`
+    /// does (Qwen's compat template renders it only with Transformers'
+    /// filter). Every render of theirs, the scan-time check included, uses
+    /// Transformers' filters; the kill switch does not apply.
+    static let transformersOnlyModelTypes: Set<String> = [
+        Inkling2ModelIdentity.modelType, "qwen4_moe", "qwen4_moe_text",
+    ]
 
     /// Every render of the family uses Transformers' filters (`transformersOnlyModelTypes`).
     public static func rendersOnlyWithTransformersFilters(modelType: String?) -> Bool {

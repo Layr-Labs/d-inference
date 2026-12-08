@@ -132,9 +132,17 @@ public struct ChatTemplateControls: Sendable, Equatable {
     /// coordinator that forwards it.
     /// The declarations as sent stay: a family that renders them
     /// (`TemplateJSONOrder.callerArgumentModelTypes`) does so on every
-    /// request, and its plan renders them the same way.
-    func servingCoordinatorRequest(planned: Bool) -> Self {
-        guard planned, templateJSON != .init() else { return self }
+    /// request, and its plan renders them the same way. An unplanned request
+    /// whose body the coordinator key-sorted renders Qwen4's declarations in
+    /// their restored order (`ToolOrderRestore`).
+    func servingCoordinatorRequest(planned: Bool, restoresToolOrder: Bool = ToolOrderRestore.enabled) -> Self {
+        guard planned else {
+            guard restoresToolOrder, templateJSON.declarationsKeySorted else { return self }
+            var copy = self
+            copy.templateJSON.restoresDeclarationOrder = true
+            return copy
+        }
+        guard templateJSON != .init() else { return self }
         var copy = self
         copy.templateJSON = .init(declarations: templateJSON.declarations)
         return copy

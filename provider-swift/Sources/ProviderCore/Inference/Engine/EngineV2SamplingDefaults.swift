@@ -21,7 +21,8 @@
 //   `ToolChoiceEnforcementPolicy.nativeStructuredTarget`: the admitted Nemotron
 //   and owned Bonsai 9B listings, native Flint and the exact GLM-5.3-Flash
 //   identities (catalog `glm-5.3-flash` and the local qualification download)
-//   honor their artifact defaults.
+//   and the qualified Qwen4-35B-A3B identities (`qwen4_moe`; its card's
+//   thinking-mode values, presence penalty 0) honor their artifact defaults.
 //   The catalog Qwen 3.5/3.6 builds take their model cards' thinking-mode
 //   values instead of the greedy decoding that looped to `max_tokens`,
 //   including the cards' presence penalty 1.5 (`qwen35CardDefaults`).
@@ -134,6 +135,9 @@ public struct EngineV2SamplingDefaults: Sendable, Equatable {
     static func honorsArtifactDefaults(modelId: String, modelType: String?) -> Bool {
         if Bonsai9BModelPolicy.matches(modelId: modelId, modelType: modelType) || modelType == "flint" {
             return true
+        }
+        if Qwen4ModelIdentity.build(for: modelId) == .qwen4MoE35BA3B {
+            return Qwen4ModelIdentity.isQualified(modelId, nativeModelType: modelType)
         }
         switch modelType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "nemotron_h": return EngineV2SupportedModels.isNemotron35ListingModelID(modelId)

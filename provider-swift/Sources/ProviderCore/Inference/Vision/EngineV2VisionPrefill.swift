@@ -455,7 +455,9 @@ public enum EngineV2VisionPrefill {
         // Bind native tool/history templating to the actual loaded wrapper,
         // not a caller-supplied model label. Other VLMs retain their path.
         let nativeToolModelType: String? = await container.perform { ctx in
-            if ctx.model is MLXVLM.Qwen4Exp { return "qwen4_exp" }
+            // The wrapper's own declaration: `qwen4_exp` (Flash-Next) or
+            // `qwen4_moe` (Qwen4-35B-A3B), whose templates take different efforts.
+            if let qwen4 = ctx.model as? MLXVLM.Qwen4Exp { return qwen4.vlmConfiguration.modelType }
             if ctx.model is MLXVLM.PrismHadamardQwen35 { return "prism_hadamard_qwen35" }
             // Inkling 2 renders content parts in message order (text before
             // images where the caller put it there), as its reference does.

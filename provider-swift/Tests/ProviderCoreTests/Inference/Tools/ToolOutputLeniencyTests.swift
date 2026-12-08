@@ -16,11 +16,13 @@ struct ToolOutputLeniencyTests {
     // MARK: - Switches
 
     @Test(arguments: [TokenLimitCutPolicy.environmentKey, StrictToolCallPolicy.environmentKey,
-                      FailedStreamedCallPolicy.environmentKey])
+                      FailedStreamedCallPolicy.environmentKey, TokenLimitCutPolicy.cutFramesEnvironmentKey])
     func eachSwitchIsOnUnlessTurnedOffAndReachesTheProviderJob(key: String) {
         func enabled(_ environment: [String: String]) -> Bool {
             switch key {
             case TokenLimitCutPolicy.environmentKey: TokenLimitCutPolicy.enabled(environment: environment)
+            case TokenLimitCutPolicy.cutFramesEnvironmentKey:
+                TokenLimitCutPolicy.cutFramesEnabled(environment: environment)
             case StrictToolCallPolicy.environmentKey: StrictToolCallPolicy.enabled(environment: environment)
             default: FailedStreamedCallPolicy.enabled(environment: environment)
             }
@@ -35,6 +37,7 @@ struct ToolOutputLeniencyTests {
         #expect(TokenLimitCutPolicy.environmentKey == "DARKBLOOM_LENGTH_FINISH_AT_LIMIT")
         #expect(StrictToolCallPolicy.environmentKey == "DARKBLOOM_STRICT_CALLS_AS_GENERATED")
         #expect(FailedStreamedCallPolicy.environmentKey == "DARKBLOOM_REFUSE_FAILED_STREAMED_CALLS")
+        #expect(TokenLimitCutPolicy.cutFramesEnvironmentKey == "DARKBLOOM_LENGTH_FINISH_FOR_CUT_CALLS")
     }
 
     /// The coordinator path serves every request as a stream, so whether the
@@ -201,11 +204,12 @@ struct ToolOutputLeniencyTests {
         #expect(served.chunks.contains { $0.finishReason == "tool_calls" })
     }
 
-    /// The budget ended the call: its fragments as generated, the call left
-    /// open, and the stream ends `length` with usage, as an OpenAI stream does.
+    /// The budget ended the call inside its arguments (before `</function>`):
+    /// its fragments as generated, the call left open, and the stream ends
+    /// `length` with usage, as an OpenAI stream does.
     @Test(arguments: [true, false])
     func aCallCutAtTheLimitEndsAsLength(strict: Bool) async throws {
-        let served = try await Self.serveQwen(Self.thought + Self.pathOnlyUnclosed, finish: "length",
+        let served = try await Self.serveQwen(Self.thought + Self.pathOnly, finish: "length",
             strict: strict)
         #expect(served.error == nil, "\(String(describing: served.error))")
         let call = Self.streamedCall(served.chunks)
@@ -286,19 +290,108 @@ struct ToolOutputLeniencyTests {
 
     /// Withheld calls at a cut (a client that does not stream) are checked one
     /// by one: the whole ones leave, and only the one the limit cut is
-    /// dropped. Streamed, the whole ones already left, each checked when its
-    /// frame closed, and the one the limit cut stays open, so the response
-    /// ends `length` as an `auto` stream does.
+    /// dropped, so the response ends `length`
+    /// (`TokenLimitCutPolicy.cutFramesEndAtLength`; off, `tool_calls`).
+    /// Streamed, the whole ones already left, each checked when its frame
+    /// closed, and the one the limit cut stays open, so the response ends
+    /// `length` as an `auto` stream does.
     @Test(arguments: [false, true])
     func wholeWithheldCallsLeaveBesideOneTheLimitCut(clientStreams: Bool) async throws {
         let whole = "<tool_call>\n<function=write_file>\n<parameter=path>\na.py\n</parameter>\n"
             + "<parameter=content>\nx\n</parameter>\n</function>\n</tool_call>\n"
-        let served = try await Self.serveQwen(whole + whole + Self.pathOnlyUnclosed, finish: "length",
-            choice: .mode(.required), reasoning: false, clientStreams: clientStreams)
+        for framesEnd in [true, false] {
+            let served = try await TokenLimitCutPolicy.$cutFramesOverride.withValue(framesEnd) {
+                try await Self.serveQwen(whole + whole + Self.pathOnlyUnclosed, finish: "length",
+                    choice: .mode(.required), reasoning: false, clientStreams: clientStreams)
+            }
+            #expect(served.error == nil, "\(String(describing: served.error))")
+            #expect(served.chunks.flatMap { $0.toolCallsDelta ?? [] }.compactMap { $0.function?.name }
+                == Array(repeating: "write_file", count: clientStreams ? 3 : 2))
+            #expect(served.chunks.compactMap(\.finishReason)
+                == [clientStreams || framesEnd ? "length" : "tool_calls"], "\(framesEnd)")
+        }
+    }
+
+    /// A frame the limit cut before any of it left, after a whole `auto`
+    /// call, streamed (its name not yet fixed) or withheld: the frame is
+    /// dropped, never its markup as text, and the response ends `length`,
+    /// not `tool_calls`. A frame whose fragments left stays open with them
+    /// and ends `length` either way. Off, the frame text and `tool_calls`
+    /// return.
+    @Test(arguments: [true, false])
+    func aFrameCutBeforeItLeftEndsAsLength(streamsCalls: Bool) async throws {
+        let whole = "<tool_call>\n<function=write_file>\n<parameter=path>\na.py\n</parameter>\n"
+            + "<parameter=content>\nx\n</parameter>\n</function>\n</tool_call>\n"
+        let cuts = [("<tool_call>\n<funct", false),
+                    ("<tool_call>\n<function=write_file>\n<parameter=path>\nfib", true)]
+        for (cut, nameFixed) in cuts {
+            for framesEnd in [true, false] {
+                let served = try await TokenLimitCutPolicy.$cutFramesOverride.withValue(framesEnd) {
+                    try await Self.serveQwen(whole + cut, finish: "length", strict: false, reasoning: false) {
+                        $0.streamToolCalls = streamsCalls
+                    }
+                }
+                let label = "streamed \(streamsCalls), \(cut), on \(framesEnd)"
+                #expect(served.error == nil, "\(label): \(String(describing: served.error))")
+                let exposedOpen = streamsCalls && nameFixed
+                let indexes = Set(served.chunks.flatMap { $0.toolCallsDelta ?? [] }.compactMap(\.index))
+                #expect(indexes.count == (exposedOpen ? 2 : 1), "\(label)")
+                let content = served.chunks.compactMap(\.contentDelta).joined()
+                #expect(content.contains("<tool_call>") == (!framesEnd && !exposedOpen), "\(label): \(content)")
+                #expect(served.chunks.compactMap(\.finishReason)
+                    == [framesEnd || exposedOpen ? "length" : "tool_calls"], "\(label)")
+            }
+        }
+    }
+
+    /// The cut rule (`TokenLimitCutPolicy`): a start tag the cut left partial
+    /// after a whole call opens no call. The response finishes `tool_calls`
+    /// with that call, the text before the tag stays, and the tag's text is
+    /// dropped; off, it is shown as before.
+    @Test(arguments: [false, true])
+    func aPartialStartTagAtTheCutIsDropped(clientStreams: Bool) async throws {
+        let whole = "<tool_call>\n<function=write_file>\n<parameter=path>\na.py\n</parameter>\n"
+            + "<parameter=content>\nx\n</parameter>\n</function>\n</tool_call>\n"
+        for framesEnd in [true, false] {
+            let served = try await TokenLimitCutPolicy.$cutFramesOverride.withValue(framesEnd) {
+                try await Self.serveQwen(whole + "Done. <tool_", finish: "length", strict: false, reasoning: false,
+                    clientStreams: clientStreams)
+            }
+            let label = "streams \(clientStreams), on \(framesEnd)"
+            #expect(served.error == nil, "\(label): \(String(describing: served.error))")
+            let content = served.chunks.compactMap(\.contentDelta).joined()
+            #expect(content.contains("Done."), "\(label): \(content)")
+            #expect(content.contains("<tool_") == !framesEnd, "\(label): \(content)")
+            let indexes = Set(served.chunks.flatMap { $0.toolCallsDelta ?? [] }.compactMap(\.index))
+            #expect(indexes.count == 1, "\(label)")
+            #expect(served.chunks.compactMap(\.finishReason) == ["tool_calls"], "\(label)")
+        }
+    }
+
+    /// The cut rule's second case: a cut after a call's `</function>`, before
+    /// `</tool_call>`, leaves a complete call, returned with finish
+    /// `tool_calls`, streamed or withheld. The flush completes a call only
+    /// when its payload closed (`NativeToolStreamRouter.flushCompletesWholeCalls`).
+    @Test(arguments: [false, true])
+    func aCutAfterTheFunctionCloseReturnsTheCall(clientStreams: Bool) async throws {
+        let whole = "<tool_call>\n<function=write_file>\n<parameter=path>\na.py\n</parameter>\n"
+            + "<parameter=content>\nx\n</parameter>\n</function>\n</tool_call>\n"
+        let closed = "<tool_call>\n<function=write_file>\n<parameter=path>\nb.py\n</parameter>\n"
+            + "<parameter=content>\ny\n</parameter>\n</function>\n"
+        let served = try await Self.serveQwen(whole + closed, finish: "length", strict: false, reasoning: false,
+            clientStreams: clientStreams)
         #expect(served.error == nil, "\(String(describing: served.error))")
-        #expect(served.chunks.flatMap { $0.toolCallsDelta ?? [] }.compactMap { $0.function?.name }
-            == Array(repeating: "write_file", count: clientStreams ? 3 : 2))
-        #expect(served.chunks.compactMap(\.finishReason) == [clientStreams ? "length" : "tool_calls"])
+        let calls = served.chunks.flatMap { $0.toolCallsDelta ?? [] }
+        #expect(calls.compactMap { $0.function?.name } == ["write_file", "write_file"], "streams \(clientStreams)")
+        #expect(Set(calls.compactMap(\.index)).count == 2, "streams \(clientStreams)")
+        #expect(served.chunks.compactMap(\.finishReason) == ["tool_calls"], "streams \(clientStreams)")
+        // Cut inside the second call's arguments instead: still `length`.
+        let inside = "<tool_call>\n<function=write_file>\n<parameter=path>\nb.py\n</parameter>\n"
+            + "<parameter=content>\ny"
+        let cut = try await Self.serveQwen(whole + inside, finish: "length", strict: false, reasoning: false,
+            clientStreams: clientStreams)
+        #expect(cut.error == nil, "\(String(describing: cut.error))")
+        #expect(cut.chunks.compactMap(\.finishReason) == ["length"], "streams \(clientStreams)")
     }
 
     /// Nothing left during generation: a withheld strict call that fails its

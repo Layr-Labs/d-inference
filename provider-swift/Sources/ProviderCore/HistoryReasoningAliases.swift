@@ -68,6 +68,13 @@ struct AliasedChatRequest: Decodable {
     init(from decoder: any Decoder) throws {
         var request = try OpenAIChatCompletionRequest(from: decoder)
         HistoryReasoningAliases(decoder: decoder).apply(to: &request.messages)
+        // `max_completion_tokens` is an output limit too; the smaller of the
+        // two wins (`MaxCompletionTokens`, TESTAUDIT PM-2).
+        if MaxCompletionTokens.enabled {
+            request.maxTokens = MaxCompletionTokens.effectiveLimit(
+                maxTokens: request.maxTokens,
+                maxCompletionTokens: (try? MaxCompletionTokens.Probe(from: decoder))?.max_completion_tokens)
+        }
         self.request = request
     }
 }

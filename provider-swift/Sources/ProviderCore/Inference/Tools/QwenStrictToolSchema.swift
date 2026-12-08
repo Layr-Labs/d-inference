@@ -21,7 +21,9 @@ private typealias StrictJSON = MLXLMCommon.JSONValue
 
 struct QwenStrictToolSchema: Sendable {
     enum Value: Sendable {
-        /// Free text up to `</parameter>`; the parser keeps it as a string.
+        /// Free text up to its close (`</parameter>`, or with
+        /// `QwenXMLValueClose` one before `<parameter=` or `</function>`:
+        /// `QwenValueCloseWatch`); the parser keeps it as a string.
         case text
         /// One of these texts, each followed by the value's closing framing
         /// (`QwenStrictToolSchema.valueClose`).
@@ -122,8 +124,10 @@ struct QwenStrictToolSchema: Sendable {
 
     /// A tool's parameters one at a time (`lenient`): each declared name, its
     /// schema where that parameter compiles alone beside the root's `$defs`
-    /// (as written, else `relaxed`), else free text; the root's `required` names. Names the call framing
-    /// cannot carry, or a root that is not an object schema, still decline.
+    /// (as written, else `relaxed`), else widened node by node where the
+    /// parser reads it as JSON (`widened`), else free text; the root's
+    /// `required` names. Names the call framing cannot carry, or a root that
+    /// is not an object schema, still decline.
     private static func lenientParameters(
         _ raw: StrictJSON?, parsed: [String: StrictJSON], forbidding markers: [[UInt8]], family: String,
         budget: inout Int
@@ -141,6 +145,7 @@ struct QwenStrictToolSchema: Sendable {
         }
         var parameters: [Parameter] = []
         var required = FlintJSONPropertySet()
+        let definitions = FlintJSONGrammar.Widening.definitions(of: root)
         for (name, schema) in properties.sorted(by: { $0.key < $1.key }) {
             guard !name.isEmpty, !name.utf8.contains(62), !name.utf8.contains(10) else {
                 throw ToolConstraintSchemaError.unsupported("a parameter name the call framing cannot carry")
@@ -159,10 +164,65 @@ struct QwenStrictToolSchema: Sendable {
                     break
                 }
             }
+            if case .text = value, let held = widened(schema, definitions: definitions,
+                                                      conversion: parserConversion(parsed[name]),
+                                                      forbidding: markers, family: family) {
+                value = held
+            }
             if requiredNames.contains(name) { required.insert(parameters.count) }
             parameters.append(Parameter(name: Array(name.utf8), value: value))
         }
         return (parameters, required)
+    }
+
+    /// A parameter the subset cannot hold even relaxed, widened node by node
+    /// (`FlintJSONGrammar.Shape`): only the nodes it cannot spell admit more,
+    /// the rest keeps its type, keys, required keys and enums. Only where the
+    /// parser reads the parameter as JSON of one type (`parserConversion`):
+    /// the root is held to that type (and `null` where the parser reads it),
+    /// and a parameter the parser keeps as text stays free text. Nil when
+    /// the schema has nothing of that type, or outgrows the grammar.
+    static func widened(_ schema: MLXLMCommon.JSONValue, definitions: [String: MLXLMCommon.JSONValue],
+                        conversion: ParserConversion,
+                        forbidding markers: [[UInt8]], family: String) -> Value? {
+        typealias Shape = FlintJSONGrammar.Shape
+        var widening = FlintJSONGrammar.Widening(definitions: definitions)
+        let shape = widening.shape(schema)
+        let members: [Shape]
+        if case .union(let union) = shape { members = union } else { members = [shape] }
+        let any = shape.isAny
+        let held: Shape?
+        switch conversion.kind {
+        case .text:
+            return nil
+        case .object:
+            held = any ? .openObject : members.first {
+                if case .object = $0 { return true }
+                if case .openObject = $0 { return true }
+                return false
+            }
+        case .array:
+            held = any ? .array(items: .any, minItems: 0, maxItems: nil)
+                : members.first { if case .array = $0 { true } else { false } }
+        case .integer:
+            held = any || members.contains { if case .integer = $0 { true } else if case .number = $0 { true } else { false } }
+                ? .integer : nil
+        case .number:
+            held = any ? .number : members.first {
+                if case .integer = $0 { return true }
+                if case .number = $0 { return true }
+                return false
+            }
+        case .boolean:
+            held = any ? .booleans([false, true]) : members.first { if case .booleans = $0 { true } else { false } }
+        case .null:
+            held = .null
+        }
+        guard let held else { return nil }
+        let nullable = conversion.acceptsNull && (any || members.contains(where: \.isNull))
+        let root = nullable ? FlintJSONGrammar.union([held, .null]) : held
+        guard let grammar = try? FlintJSONGrammar(shape: root, forbidding: markers, family: family) else { return nil }
+        return .json(grammar)
     }
 
     /// A root that declares no `properties` and does not close itself

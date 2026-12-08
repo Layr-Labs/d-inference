@@ -7,8 +7,9 @@ extension ProviderLoop {
     /// How often the hold looks for a stop, update or other service change.
     internal static let bootSecurityHoldPollInterval: Duration = .seconds(2)
 
-    /// Darkbloom serving needs Apple's default boot security (see
-    /// `BootSecuritySnapshot.servingRefusals`). Without it this process stays
+    /// Darkbloom serving needs Apple's default boot security and, in a release
+    /// build, a valid app bundle signature (see `SecurityPosture.servingRefusals`,
+    /// which `bootSecurityHold` returns). Without them this process stays
     /// up with no coordinator connection until a stop, update or other service
     /// change begins, keeping the daemon-state stamp fresh: an exit would read
     /// to the crash-recovery watchdog as a crash loop and roll the update back.
@@ -86,10 +87,12 @@ extension ProviderLoop {
     /// Asked by the coordinator client before each connection attempt, the
     /// first included, when startup couldn't read Secure Boot on a Mac that
     /// serves alone: the privacy capabilities that connection registers with
-    /// (nil without a startup posture: the client keeps its own). While the
-    /// policy is unread it is read once more (off this actor), so a
-    /// registration never reports `unknown` from the startup reading alone. A
-    /// policy once read is kept: it changes only in recoveryOS, with a restart.
+    /// (nil without a startup posture: the client keeps its own). A release
+    /// build never asks: it holds at startup while the policy is unread
+    /// (`BootSecuritySnapshot.refusesUnread`). While the policy is unread it is
+    /// read once more (off this actor), so a registration never reports
+    /// `unknown` from the startup reading alone. A policy once read is kept: it
+    /// changes only in recoveryOS, with a restart.
     /// A refusal (a downgrade that read found) is published like the startup
     /// hold's (`bootSecurityHoldKinds`), kept in `refusalsBeforeConnecting`
     /// and thrown as `RegistrationRefused`: no connection registers, the client

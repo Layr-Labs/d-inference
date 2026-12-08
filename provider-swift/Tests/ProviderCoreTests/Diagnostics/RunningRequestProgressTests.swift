@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Testing
 
@@ -59,6 +60,9 @@ struct RunningRequestProgressTests {
         #expect(ref.count == 8 && ref.allSatisfy(\.isHexDigit))
         #expect(!id.contains(ref) && ref == RunningRequestProgressTracker.ref(id))
         #expect(ref != RunningRequestProgressTracker.ref(id + "x"))
+        // Keyed: neither the request id's plain SHA-256 nor the same under another key.
+        let unkeyed = SHA256.hash(data: Data(id.utf8)).prefix(4).map { String(format: "%02x", $0) }.joined()
+        #expect(ref != unkeyed && ref != RunningRequestProgressTracker.ref(id, key: SymmetricKey(size: .bits256)))
         var tracker = RunningRequestProgressTracker()
         let running = tracker.update([Self.sample(id, admitted: 1, firstToken: nil, tokens: 0)], now: 1)
         let encoded = String(decoding: try JSONEncoder().encode(running), as: UTF8.self)

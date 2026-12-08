@@ -124,10 +124,32 @@ import Testing
         #expect(Self.verdict([], requireOriginalParent: true) == .refuse(.unknown))
     }
 
-    @Test func thisBuildDoesNotRequireTheOriginalParent() {
-        #expect(!ServiceLaunchCheck.requiresOriginalParentInThisBuild)
+    @Test func thisBuildRequiresTheOriginalParent() {
+        #expect(ServiceLaunchCheck.requiresOriginalParentInThisBuild)
+        // A kernel before macOS 15.4 refuses even the provider's own job; one that reports the parent serves it.
         #expect(Self.verdict([Self.process(100, parent: 1, version: 50, original: nil)],
+                             requireOriginalParent: ServiceLaunchCheck.requiresOriginalParentInThisBuild)
+                == .refuse(.originalParentUnreported))
+        #expect(Self.verdict([Self.process(100, parent: 1, version: 50, original: Self.launchdVersion)],
                              requireOriginalParent: ServiceLaunchCheck.requiresOriginalParentInThisBuild) == .serve)
+    }
+
+    /// The job's label is the launcher's `XPC_SERVICE_NAME`, not a kernel fact: it only tells the provider's job apart
+    /// from launchd's other jobs, and only for launchd's direct child.
+    @Test func theLabelComesFromTheEnvironmentAndOnlyDecidesForLaunchdsChild() {
+        let job = [Self.process(100, parent: 1, version: 50, original: Self.launchdVersion)]
+        #expect(Self.verdict(job, serviceName: LaunchAgent.label) == .serve)
+        #expect(Self.verdict(job, serviceName: "com.example.other") == .refuse(.notTheProviderJob))
+        #expect(Self.verdict(job, serviceName: nil) == .refuse(.notTheProviderJob))
+        // A part under the service: the label is not read, the kernel's chain decides.
+        let part = [Self.process(100, parent: 90, version: 50, original: 41),
+                    Self.process(90, parent: 1, version: 41, original: Self.launchdVersion)]
+        #expect(Self.verdict(part, serviceName: "com.example.other") == .serve)
+        // Another program's child that sets the provider's label is still refused.
+        let started = [Self.process(100, parent: 90, version: 50, original: 41),
+                       Self.process(90, parent: 1, version: 41, original: Self.launchdVersion, signer: Self.launcher)]
+        #expect(Self.verdict(started, serviceName: LaunchAgent.label) == .refuse(.startedByAnotherProgram))
+        #expect(ServiceLaunchCheck.live(environment: ["XPC_SERVICE_NAME": LaunchAgent.label]) != .serve)
     }
 
     @Test func theProvidersJobLabels() {

@@ -114,14 +114,20 @@ file (`registered_models`), not from configuration. It has no setting. See
 ## Runtime metallib snapshots
 
 The provider creates an anonymous snapshot before binding the runtime metallib.
-It copies and hashes the metallib in 1 MiB chunks and releases each chunk
-before the next read.
+It copies the metallib in 1 MiB chunks, releasing each chunk before the next
+read, then hashes the written snapshot through its open descriptor, the bytes
+MLX loads; a snapshot whose read-back bytes differ from the copied bytes is
+refused. A release build ignores `TMPDIR`: it creates the snapshot in an
+owner-only (0700) `darkbloom-mlx-metallib` directory under the per-user
+temporary directory the system reports (`confstr(_CS_DARWIN_USER_TEMP_DIR)`),
+opened without following symbolic links. The variable below applies to debug
+builds only.
 
 | Variable | Default / accepted values | Consumer |
 |---|---|---|
-| `TMPDIR` | When absent, Foundation's temporary directory. When present, an absolute path without NUL bytes to an existing writable directory; invalid or inaccessible values fail snapshot creation without fallback. Read when creating the snapshot. | `provider-swift/Sources/ProviderCore/Security/BinaryHasher.swift` (`makeRuntimeMetallibSnapshot`) |
+| `TMPDIR` | Debug builds only. When absent, Foundation's temporary directory. When present, an absolute path without NUL bytes to an existing writable directory; invalid or inaccessible values fail snapshot creation without fallback. Read when creating the snapshot. | `provider-swift/Sources/ProviderCore/Security/BinaryHasher.swift` (`makeRuntimeMetallibSnapshot`) |
 
-Set `TMPDIR` in the environment of the process that serves inference. A shell
+In a debug build, set `TMPDIR` in the environment of the process that serves inference. A shell
 export applies to `darkbloom start --local --here` (and, in a debug build, `darkbloom start --foreground`).
 For background `darkbloom start`, it applies to the invoking CLI's startup
 snapshot, but is not copied into the installed provider's launchd environment:
@@ -573,6 +579,7 @@ keeps its state in its run directory, and `sudo darkbloom report` reads the invo
 | `DARKBLOOM_CLUSTER_JOURNAL_AUTO_RECOVER` | on, or an off word (`0`, `off`, `false`, `no`, `none`, `disabled`) | on | `provider-swift/Sources/ProviderCore/Service/ClusterSupervision/ClusterJournalAutoRecover.swift`; read by the cluster service at its start (`ClusterService.journalAutoRecover`, `recoverRefusedJournal`) and by each save of the setup (`ClusterApprovalJournalRecovery.live`); on the LaunchAgent allow-list, so `darkbloom start` and `darkbloom cluster` pass it to the cluster service | A part whose start this Mac's device journal refuses ("Unresolved native ownership journal"): the cluster service runs `darkbloom cluster recover`'s recovery once per run of refused starts (cleared only when no owner, worker or epoch of the recorded session is alive; nothing signalled), removes unbound bootstrap directories, and starts the part again. A save of the setup the journal refused (the cluster approval's, right after its stop) runs the same recovery once and saves again (`ClusterApprovalJournalRecovery`); a part recovery that clears the journal after such a refused save asks the approval check again at once and replaces the status's `cluster recover` advice (`ClusterJournalAutoRecover.clearedSaveNote`). Off: every later start ends the same way until `darkbloom cluster recover` ([cluster always on](../provider/cluster-always-on.md)). |
 | `DARKBLOOM_AUTH_TOKEN_PATH` | file path | `~/.darkbloom/auth_token` | `provider-swift/Sources/ProviderCore/Auth/DeviceAuth.swift` | Debug builds only: a nonempty explicit path replaces the token path. Without it, the token is read only from `~/.darkbloom/auth_token` (for `sudo darkbloom report`, the invoking user's, read-only through `AuthTokenStore.loadReadOnly`); there is no legacy-path fallback. |
 | `DARKBLOOM_LOCAL_DIR` | directory | `~/.darkbloom` | `provider-swift/Sources/ProviderCore/Server/LocalEndpoint.swift` | Debug builds only: directory for `local_token` and `local.json` (the local API). |
+| `DARKBLOOM_DIAGNOSTIC_REPORTS_DIR` | directory | `~/Library/Logs/DiagnosticReports` and `/Library/Logs/DiagnosticReports` (and their `Retired` folders) | `provider-swift/Sources/ProviderCore/Diagnostics/GuardCrashReports.swift` | Debug builds only: the one folder the `doctor` and `status` Mach IPC guard-crash count scans instead, so tests don't count the Mac's own crash reports. |
 | `DARKBLOOM_STATE_FILE` | file path | `~/.darkbloom/daemon-state.json` | `provider-swift/Sources/ProviderCore/Service/DaemonStateFile.swift` | Debug builds only: daemon state snapshot read by `status`, `doctor` and the watchdog. |
 | `DARKBLOOM_LOADED_MODELS_FILE` | file path | `~/.darkbloom/loaded-models.json` | `provider-swift/Sources/ProviderCore/Service/LoadedModelsStore.swift` | Debug builds only: warm-model journal. |
 | `DARKBLOOM_VERIFIED_WEIGHTS_FILE` | file path | `~/.darkbloom/verified-weights.json` | `provider-swift/Sources/ProviderCore/Service/VerifiedWeightHashStore.swift` | Debug builds only: owner-only records of fully verified managed-load weight hashes, each bound to every file's device, inode, size and modification and status-change times; startup registration reuses a matching record instead of re-hashing. |
@@ -580,7 +587,7 @@ keeps its state in its run directory, and `sudo darkbloom report` reads the invo
 | `DARKBLOOM_WATCHDOG_STATE` | file path | `~/.darkbloom/watchdog-state.json` | `provider-swift/Sources/ProviderCore/Service/WatchdogState.swift` | Debug builds only: watchdog arm/disarm state. |
 | `DARKBLOOM_KV_BACKEND_GUARD` | absolute file path | `~/.darkbloom/kv-backend-guard.json` | `provider-swift/Sources/ProviderCore/Service/KVBackendGuard.swift` | Debug builds only: crash-loop guard record; on the LaunchAgent allow-list so the watchdog and daemon share one file. |
 | `DARKBLOOM_R2_CDN_URL` | URL | build default `BuildEnvironment.current.modelCDNURL`: `https://models.darkbloom.ai` for prod and dev builds | `provider-swift/Sources/ProviderCore/Models/ModelDownloader.swift` (`resolveCDNURL`) | Debug builds only: mirror model weights are downloaded from. On the LaunchAgent allow-list, so a debug daemon downloads from the same mirror. A release build downloads from its build's CDN; `models download --r2-cdn` still picks a mirror explicitly, and every download is checked against the catalog's hashes. |
-| `DARKBLOOM_KEYCHAIN_ACCESS_GROUP` | access group | `SLDQ2GJ6TL.io.darkbloom.provider` | `provider-swift/Sources/ProviderBuildEnvironment/KeychainAccessGroup.swift` | Debug builds only: keychain access group for the Secure Enclave key items and the pairing's link keys. Release builds always use the signed app's group and ignore it. |
+| `DARKBLOOM_KEYCHAIN_ACCESS_GROUP` | access group | the key epoch's group, `SLDQ2GJ6TL.io.darkbloom.provider.keys.e<epoch>` | `provider-swift/Sources/ProviderBuildEnvironment/KeychainAccessGroup.swift` | Debug builds only: keychain access group for the Secure Enclave key items, the SSD cache key and the pairing's link keys. Release builds always use their key epoch's group and ignore it. |
 | `DARKBLOOM_MLX_RESOURCE_DEBUG` | `0` quiets | unset (telemetry on) | forwarded only, `provider-swift/Sources/ProviderCore/Service/LaunchAgent.swift` | MLX resource telemetry switch consumed by `mlx-swift-lm`. |
 
 ### Engine and scheduler
@@ -1160,6 +1167,12 @@ rank with the resolved name while the prefix cache is on. Older rows of a
 `balanced`, `k8v4` or `k8v8` record restore approximate; `native` restores them
 byte-exact.
 
+No setting selects the records' key: `cluster worker-owner` seals them under a
+random key held only in its own memory for one pair session, never the
+persistent Secure Enclave-rooted key, so the pair's records start cold after
+each pair start
+([SSD reference](ssd-kv-cache.md#cluster-prompt-prefix-records)).
+
 | Setting | Installed behavior | Source |
 |---|---|---|
 | `[backend] engine_v2_kv_checkpoint_quantization`, `engine_v2_kv_checkpoint_quantization_by_model` | Read once by `cluster worker-owner` from the saved provider configuration on each Mac; the same values select the single-Mac checkpoint encoding. Both ranks bind the resolved precision into their load agreement, so Macs that resolved different precisions refuse to load; there is no leader sync | `DistributedInstalledKVQuantization` (`installProduct`, `recordsEnvironment`) in `provider-swift/Sources/ProviderCore/Inference/Distributed/` |
@@ -1515,7 +1528,7 @@ in its development deployment (DevNet); see the coordinator's documentation in
 | Canonical bytes | Domain `darkbloom/coordinator-cluster-model-approval/v1` and a zero byte, then the cluster approval's layout without the placement digest and the six runtime digests: `id`, `model`, `generation`, `artifact_sha256`, bytes `1, 1, schedule`, frame, plaintext, records, cumulative, `not_after` (nanoseconds), member bounds, usable bytes, grant lease terms, numerics classes. Their SHA-256 is the `policy_sha256` the member registers. Two golden vectors are pinned in `ClusterModelApprovalTests` and in the coordinator's tests | `ClusterRuntimeApproval.canonicalPolicy`; `provider-swift/Sources/ProviderCore/Coordinator/NativePairMemberPolicy.swift` (`modelDomain`) |
 | Plan runtime block | The member's plan for a model approval carries `runtime`: `native_runtime_sha256` (the saved setup's `capability.runtimeBinarySHA256`), `capability_sha256` (the setup's `capabilitySHA256`), `resource_policy_sha256` (`DistributedInstalledNativeStart.resourcePolicySHA256` of the capability) and `profile_sha256` (`capability.profileFingerprint`). A plan for a build-pinned entry has none. The block is part of the plan, so both members must register the same one | `DistributedInstalledNativeStart.runtimeBlock`; `provider-swift/Sources/ProviderCore/Protocol/ClusterRosterRegistration.swift` (`ClusterPlan.runtime`) |
 | Metallib and resource library | Hashed once when the member builds its registration. The metallib digest also gives the device profile's numerics class. A model approval that lists numerics classes is in effect pinned to one metallib, because each class contains the first 8 hex characters of the metallib digest (`ClusterMemberDeviceProfile.numericsClass`); an empty list admits any class | `ClusterMemberPreparation.nativeMemberInstallation` |
-| Start | The start's worker, capability, resource-policy and profile digests must equal the member's own block; the artifact, schedule and limits must equal the entry's. At prepare, the worker hashes to the setup's pin and the metallib and resource library to the digests taken at registration. The owner admits the start against the same block from its own setup | `NativePairMemberPolicy.require`, `NativePairMemberInstallation` (`requireStart`, `verifyInstalledFiles`), `DistributedInstalledOwner.memberAuthorizer` |
+| Start | The start's worker, capability, resource-policy and profile digests must equal the member's own block; the artifact, schedule and limits must equal the entry's. At prepare, the worker hashes to the setup's pin and the metallib and resource library to the digests taken at registration; before the committed launch, the metallib and resource library are hashed again. The owner admits the start against the same block from its own setup | `NativePairMemberPolicy.require`, `NativePairMemberInstallation` (`requireStart`, `verifyInstalledFiles`), `DistributedInstalledOwner.memberAuthorizer` |
 
 ### Guided link setup
 

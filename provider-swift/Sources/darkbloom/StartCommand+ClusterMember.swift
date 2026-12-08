@@ -200,7 +200,7 @@ extension Start {
         Task.detached {
             let configuration = URLSessionConfiguration.ephemeral
             configuration.timeoutIntervalForRequest = 20
-            let client = ModelCatalogClient(coordinatorURL: coordinatorURL, urlSession: URLSession(configuration: configuration))
+            let client = ModelCatalogClient(coordinatorURL: coordinatorURL, urlSession: CoordinatorURLSession.make(configuration))
             guard let catalog = try? await client.fetchCatalog(),
                   let refusal = ClusterLocalServing.catalogRefusal(modelID: modelID, catalogIDs: Set(catalog.map(\.id)))
             else { return }

@@ -75,6 +75,11 @@ jobs:
             python3 tooling/scripts/provider_release_identity.py --source candidate "$EXPECTED_VERSION"
             echo "DARKBLOOM_RELEASE_ENVIRONMENT=$(python3 tooling/scripts/provider_release_identity.py --environment --source candidate "$EXPECTED_VERSION")"
           } | tee -a "$GITHUB_ENV" >> "$GITHUB_OUTPUT"
+      # The runner image does not carry the Metal toolchain for Xcode 27.2;
+      # the release build installs it the same way (provider-release-build).
+      - name: Ensure matching Metal compiler is available
+        timeout-minutes: 20
+        run: python3 tooling/scripts/prepare-metal-toolchain.py
       - name: Install pinned CMake for Metal build
         run: bash tooling/scripts/install-release-cmake.sh
       - name: Build exact source and stage unsigned app
@@ -135,6 +140,8 @@ jobs:
       CLI_NAME: ${{ needs.build.outputs.cli_name }}
       ENCLAVE_NAME: ${{ needs.build.outputs.enclave_name }}
       DARKBLOOM_RELEASE_ENVIRONMENT: ${{ needs.build.outputs.release_environment }}
+      # The version the CLI was built with names its environment's key group.
+      RELEASE_VERSION: ${{ inputs.version }}
     steps:
       - name: Checkout reviewed signing tooling only
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
@@ -182,7 +189,7 @@ jobs:
           python3 tooling/scripts/provider-signing-validation.py profile --profile "$RUNNER_TEMP/profile.plist"
           python3 tooling/scripts/prepare-app-attest-entitlements.py \
             --base tooling/provider-swift/entitlements.plist --profile "$RUNNER_TEMP/profile.plist" \
-            --output "$RUNNER_TEMP/provider-signing-entitlements.plist"
+            --version "$RELEASE_VERSION" --output "$RUNNER_TEMP/provider-signing-entitlements.plist"
       # The signing key exists from here to the step 'Remove the signing
       # keychain', for the codesign calls alone.
       - name: Import Developer ID certificate
@@ -196,6 +203,7 @@ jobs:
           app="$RUNNER_TEMP/signing-stage/$APP_NAME"
           keychain="$RUNNER_TEMP/signing-validation.keychain-db"
           codesign --force --options runtime --timestamp --identifier io.darkbloom.fan-helper \
+            --entitlements tooling/provider-swift/entitlements-fan-helper.plist \
             --keychain "$keychain" --sign "$DEVELOPER_ID" "$app/Contents/Helpers/darkbloom-fan-helper"
           codesign --verify --strict -R="anchor apple generic and identifier \"io.darkbloom.fan-helper\" and certificate leaf[subject.OU] = \"$APPLE_TEAM_ID\" and $SIGNING_CERTIFICATE_REQUIREMENT" \
             "$app/Contents/Helpers/darkbloom-fan-helper"
@@ -216,12 +224,14 @@ jobs:
           codesign -d --entitlements - --xml "$app/Contents/MacOS/$CLI_NAME" > "$RUNNER_TEMP/cli-entitlements.plist"
           python3 tooling/scripts/provider-signing-validation.py cli-entitlements --plist "$RUNNER_TEMP/cli-entitlements.plist"
           # Every executable in the app (the CLI, the enclave and fan helpers,
-          # the cluster worker and plan) must be signed by the Developer ID with
-          # get-task-allow absent, as in the release workflow.
-          python3 tooling/scripts/provider-signing-validation.py bundle-entitlements --app "$app"
+          # the cluster worker and plan, and any other) must be signed by the
+          # Developer ID with get-task-allow absent, as in the release workflow.
+          python3 tooling/scripts/provider-signing-validation.py bundle-entitlements --app "$app" \
+            --record "$RUNNER_TEMP/checked-executables.txt"
           python3 tooling/scripts/prepare-app-attest-entitlements.py \
             --base tooling/provider-swift/entitlements.plist --profile "$RUNNER_TEMP/profile.plist" \
-            --output "$RUNNER_TEMP/provider-signing-entitlements.plist" --verify "$RUNNER_TEMP/cli-entitlements.plist"
+            --version "$RELEASE_VERSION" --output "$RUNNER_TEMP/provider-signing-entitlements.plist" \
+            --verify "$RUNNER_TEMP/cli-entitlements.plist"
           ditto -c -k --keepParent "$app" "$RUNNER_TEMP/notarization-input.zip"
       - name: Remove the signing keychain
         run: bash tooling/scripts/remove-signing-keychain.sh "$RUNNER_TEMP/signing-validation.keychain-db" "$DEVELOPER_ID"
@@ -247,6 +257,10 @@ jobs:
           codesign --verify --deep --strict --verbose=2 "$app"
           python3 tooling/scripts/provider-signing-validation.py cluster-helpers --app "$app"
           bash tooling/scripts/sign-cluster-helpers.sh --verify "$app" "$APPLE_TEAM_ID"
+          # Each executable the static check recorded, started as a launchd
+          # job: the kernel runs it under Apple's platform restrictions, and it
+          # meets the release serving gate.
+          bash tooling/scripts/check-platform-restrictions.sh --signed "$app" "$RUNNER_TEMP/checked-executables.txt"
           python3 tooling/scripts/provider-signing-validation.py receipt \
             --output "$RUNNER_TEMP/signing-stage" --notary "$RUNNER_TEMP/notary-result.json"
           tar czf "$RUNNER_TEMP/signed-validation.tar.gz" -C "$RUNNER_TEMP/signing-stage" .

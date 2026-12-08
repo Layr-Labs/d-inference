@@ -224,7 +224,8 @@ enum SSDPrefixCacheFactory {
         }
         // KEK: SE-wrapped + Keychain-persisted (files must survive restart
         // — restart warmth is the feature). Same construction + escape
-        // hatch as the legacy tier.
+        // hatch as the legacy tier. Network serving uses a process-only key
+        // instead (`SSDCacheKeyScope`) and has no restart warmth.
         let material: SSDCacheKeyMaterial
         let forceEphemeral = isolatedTestRoot(environment: environment) != nil
         do {
@@ -248,6 +249,9 @@ enum SSDPrefixCacheFactory {
             if forceEphemeral {
                 logger.warning(
                     "ssd prefix cache (\(modelId, privacy: .public)): isolated TEST root with ephemeral in-memory KEK — files do not survive process exit")
+            } else if SSDCacheKeyScope.networkServing {
+                logger.info(
+                    "ssd prefix cache (\(modelId, privacy: .public)): network serving uses a key held only by this process — files do not survive restart")
             } else {
                 logger.warning(
                     "ssd prefix cache (\(modelId, privacy: .public)): EPHEMERAL in-memory KEK (DARKBLOOM_PREFIX_CACHE_ALLOW_EPHEMERAL) — files do not survive restart; TEST/STRESS ONLY")

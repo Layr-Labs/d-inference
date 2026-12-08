@@ -63,7 +63,7 @@ extension DesktopBackend {
     guard let endpoint = url.url else { throw URLError(.badURL) }
     var request = URLRequest(url: endpoint); request.timeoutInterval = 15
     if let token { request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
-    let (data, response) = try await URLSession.shared.data(for: request)
+    let (data, response) = try await CoordinatorURLSession.shared.data(for: request)
     if let status = (response as? HTTPURLResponse)?.statusCode, [401, 403].contains(status), token?.hasPrefix("darkbloom-at-") == true { throw URLError(.userAuthenticationRequired) }
     guard (response as? HTTPURLResponse)?.statusCode == 200, data.count <= 4_000_000 else { throw URLError(.badServerResponse) }
     return try JSONDecoder().decode(JSONValue.self, from: data)

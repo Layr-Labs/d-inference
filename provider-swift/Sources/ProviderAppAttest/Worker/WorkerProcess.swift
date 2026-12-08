@@ -11,6 +11,8 @@ final class WorkerProcess: @unchecked Sendable {
 
     private init(pid: pid_t) { self.pid = pid }
 
+    /// The child starts suspended, before its first instruction; it runs only
+    /// once `resume(afterVerifying:)` accepts it.
     static func spawn(executable: URL, arguments: [String]) throws -> (WorkerProcess, WorkerDescriptor) {
         var pipeFDs: [Int32] = [-1, -1]
         guard pipe(&pipeFDs) == 0 else { throw AppAttestWorkerError.systemFailure }
@@ -34,7 +36,8 @@ final class WorkerProcess: @unchecked Sendable {
         var defaults = sigset_t()
         sigemptyset(&mask); sigemptyset(&defaults)
         for signal in [SIGTERM, SIGINT, SIGHUP, SIGPIPE] { sigaddset(&defaults, signal) }
-        guard posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF)) == 0,
+        let flags = POSIX_SPAWN_START_SUSPENDED | POSIX_SPAWN_CLOEXEC_DEFAULT | POSIX_SPAWN_SETSIGMASK | POSIX_SPAWN_SETSIGDEF
+        guard posix_spawnattr_setflags(&attributes, Int16(flags)) == 0,
               posix_spawnattr_setsigmask(&attributes, &mask) == 0,
               posix_spawnattr_setsigdefault(&attributes, &defaults) == 0,
               posix_spawn_file_actions_adddup2(&actions, input.fd, 3) == 0,
@@ -56,6 +59,33 @@ final class WorkerProcess: @unchecked Sendable {
             throw AppAttestWorkerError.systemFailure
         }
         return (Self(pid: pid), output)
+    }
+
+    /// Runs `verify` on the suspended child, which cannot be reaped meanwhile,
+    /// so its PID names no other process. Suspension is not a lock: another
+    /// process of this user could resume the child during the check, and code
+    /// that ran could change what the check saw. So the child must then still
+    /// be stopped, with no user time and no child of its own (as
+    /// `ClusterChildProcess` requires), before it is resumed.
+    func resume(afterVerifying verify: (pid_t) throws -> Void) throws {
+        try lock.withLock {
+            guard !observeExitLocked() else { throw AppAttestWorkerError.connectionClosed }
+            try verify(pid)
+            try requireNeverRanLocked()
+            guard kill(pid, SIGCONT) == 0 else { throw AppAttestWorkerError.connectionClosed }
+        }
+    }
+
+    private func requireNeverRanLocked() throws {
+        var usage = rusage_info_v4()
+        var children = [pid_t](repeating: 0, count: 16)
+        let read = withUnsafeMutablePointer(to: &usage) {
+            $0.withMemoryRebound(to: rusage_info_t?.self, capacity: 1) { proc_pid_rusage(pid, RUSAGE_INFO_V4, $0) }
+        }
+        guard !observeExitLocked(), (try? statusLocked()) == UInt32(SSTOP), read == 0, usage.ri_user_time == 0,
+              proc_listchildpids(pid, &children, Int32(children.count * MemoryLayout<pid_t>.size)) == 0 else {
+            throw AppAttestWorkerError.unauthenticatedPeer
+        }
     }
 
     func requireAlive() throws {
@@ -145,14 +175,26 @@ final class WorkerProcessSlot: @unchecked Sendable {
         }
     }
 
-    func launch(executable: URL, arguments: [String], bootstrap: Data, epoch expected: UInt64) throws -> WorkerProcess {
+    /// `verifyLaunched` checks the suspended child's code before it runs and
+    /// before `bootstrap` (which carries its secret) is written; a refused
+    /// child is killed and reaped without having run.
+    func launch(executable: URL, arguments: [String], bootstrap: Data, epoch expected: UInt64,
+                verifyLaunched: (pid_t) throws -> Void) throws -> WorkerProcess {
         try lock.withLock {
             guard !stopped, epoch == expected, process == nil else { throw AppAttestWorkerError.staleExchange }
             guard bootstrap.count <= 4096 else { throw AppAttestWorkerError.frameTooLarge }
             let (child, input) = try WorkerProcess.spawn(executable: executable, arguments: arguments)
             // Record ownership before the first fallible post-spawn operation.
-            // A failed bootstrap AND failed kill must quarantine this child too.
+            // A refused check or failed bootstrap AND a failed kill must
+            // quarantine this child too.
             process = child
+            do { try child.resume(afterVerifying: verifyLaunched) }
+            catch {
+                // A refused child is given no grace period.
+                try child.terminateAndReap(graceSeconds: 0)
+                process = nil
+                throw error
+            }
             do { try input.write(bootstrap, deadline: WorkerDeadline(seconds: 5)) }
             catch {
                 try child.terminateAndReap()

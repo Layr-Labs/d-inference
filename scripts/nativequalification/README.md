@@ -60,9 +60,16 @@ SDKROOT="$(xcrun --sdk macosx --show-sdk-path)" xcrun swift build \
 From the provider repository root, supply the verified paths and current source
 version. `OUTPUT` must be a new directory under this checkout's
 `provider-swift/.build`. The helper checks/rebuilds source-matched kernels,
-requires the supplied metallib to match, stages the normal resource bundles,
-validates the profile, and signs and verifies the complete app. The profile's
-decoded intermediate stays private under `OUTPUT`; never publish that directory.
+requires the supplied metallib to match, builds the cluster worker and planner
+(`scripts/build-cluster-helpers.sh`, into `OUTPUT.cluster-helpers`), stages the
+normal resource bundles, validates the profile, signs every executable as the
+release does (the cluster helpers with `entitlements-cluster-worker.plist`), and
+verifies the complete app: `bundle-entitlements` (Developer ID, hardened runtime,
+no `get-task-allow` or runtime exception, the qualified platform restrictions)
+and `scripts/check-platform-restrictions.sh` (each executable's own kernel
+read-back, for exactly the executables `bundle-entitlements` recorded). The
+profile's decoded intermediate stays private under `OUTPUT`; never publish that
+directory.
 
 ```bash
 DARKBLOOM_NATIVE_APP_ATTEST_QUALIFICATION=1 \

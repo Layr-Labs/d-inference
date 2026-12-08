@@ -1,6 +1,6 @@
 # Provider ↔ coordinator protocol messages
 
-> Last updated: 2026-12-01
+> Last updated: 2026-12-04
 
 Every JSON frame on the provider WebSocket (`GET /ws/provider`), with the Go
 type, the Swift type, and the presence rule for each field. Go is the canon in
@@ -349,6 +349,7 @@ connection, first.
 | `tool_constraint_models` | `[]string` | `[String]?` | opt | concrete model IDs the provider enforces |
 | `gemma_prompt_contract` | `int` | `Int?` | opt | highest [Gemma 4 prompt contract](../architecture/inference.md#gemma-4-prompt-contracts) the provider renders when an `inference_request` asks for it: `2` (the template's text parts, vLLM's prompt for system and user content). Provider-wide: it says which contract the provider can render for the Gemma 4 model types it honours (`gemma4`, `gemma4_text`), not which models it serves. Swift omits nil and 1 (contract 1 only); `DARKBLOOM_GEMMA_PROMPT_CONTRACT_V2=off` omits it. Older coordinators ignore it |
 | `terminal_fields_sealed` | `int` | `Int?` | opt | `1`: the provider sends a response's terminal fields only inside `encrypted_usage`, on every connection, and never their clear copies on `inference_complete` ([`inference_complete`](#inference_complete); `SealedTerminalFields`, `provider-swift/Sources/ProviderCore/Crypto/ResponseFrameSealer.swift`). A claim only: it proves nothing about the build that sent it. Older providers omit it; older coordinators ignore it |
+| `attestation_signing_protocol` | `int` | `Int?` | opt | `1` (`AttestationSigningProtocol.advertised`): the provider signs its [`attestation_response`](#attestation_response) signatures behind purpose labels when a challenge asks for them (`signing_protocol`). Fixed for the connection. Older providers omit it; older coordinators ignore it |
 | `blind_protocol` | `int` | `Int?` | opt | `1`: the provider serves [blind requests](#blind-requests). Sent only when the build pins a coordinator request-signing key for blind requests that has not expired, the Mac has its Secure Enclave signer, serves alone (never as a cluster member) and its posture holds SIP on, Secure Boot full, debugger attachment denied and core dumps off (`ProviderLoop.blindRequestRegistration`, `provider-swift/Sources/ProviderCore/ProviderLoop+BlindRequest.swift`). Omitted otherwise, and by older providers |
 | `request_signing` | `ProviderRequestSigning` | `ProviderRequestSigning?` | opt | `{"keys":[{"kid":…,"expires_at_ms":…}]}`: the coordinator request-signing keys the build pins for blind requests that have not expired by the Mac's clock (`kid` is the RFC 7638 thumbprint, unpadded base64url). Sent beside `blind_protocol` only. A hint: a peer that changes it can only cause refusals (`provider-swift/Sources/ProviderCore/Protocol/ProviderRequestSigning.swift`) |
 | `apns_device_token` | `string` | `String?` | opt | hex APNs token for the `E_K(nonce)` code-identity push |
@@ -448,10 +449,12 @@ Secure Boot report could not be read; only `full` is at Apple's default),
 were attempted, a read whose `system_profiler` couldn't start included, as
 `int`) and
 `authenticated_root` (`bool`, whether the signed system volume check is
-enabled; omitted when it could not be read). The provider reads an unread
+enabled: from the kernel's SIP value, which `csrutil` can only turn to
+`false`; omitted when neither could be read,
+`BootSecuritySnapshot.authenticatedRoot(kernel:command:)`). The provider reads an unread
 Secure Boot report again for up to a minute at startup
-(`SecureBootPolicy.readRetrying`) and, on a Mac that serves alone, once more
-before each connection while it stays unread
+(`SecureBootPolicy.readRetrying`) and, in a debug build on a Mac that serves
+alone, once more before each connection while it stays unread
 (`ProviderLoop.privacyCapabilitiesBeforeConnecting`). Coordinators that predate
 the two read fields ignore them. A provider does not connect when
 the kernel value is not 0, or, if it can't be read, `csrutil status` is not
@@ -459,14 +462,29 @@ the kernel value is not 0, or, if it can't be read, `csrutil status` is not
 root is disabled, or when it runs inside a macOS sandbox it didn't set up
 (`BootSecuritySnapshot.servingRefusals`); a `reduced` or `permissive` policy
 found before a connection keeps it from registering (`RegistrationRefused`):
-serving ends as at a stop and the service holds as at startup. On the Mac an unreadable Secure Boot
-or authenticated root report only warns. The coordinator decides what a
+serving ends as at a stop and the service holds as at startup. A release build
+also does not connect when the Secure Boot report or authenticated root can't be
+read (`BootSecuritySnapshot.refusesUnread`), so it never registers `unknown` or
+omits `authenticated_root`; a debug build only warns. The coordinator decides what a
 reported value means for routing. Only me is unaffected. The optional
 `serving_volume` (Swift only so far; an older coordinator ignores it) reports
 where the provider runs from: `internal`, `network`, `disk_image`, `removable`,
 `external` or `unknown` (`ServingVolumeCheck`; `unknown` when the volume could not be
 read or described). `internal` grants nothing; another class can only narrow where
-the provider is eligible.
+the provider is eligible. The optional `bundle_signature` (`bool`, Swift only so
+far; an older coordinator ignores it) reports whether the running app bundle
+matched its code signature (`SecurityPosture.bundleSignatureValid`; false when
+`codesign` could not check it). A release build does not serve when it is false,
+so a registering release provider reports `true`; it is omitted when unread.
+Four more optional fields report the serving process's own hardening
+(`ServingHardening`; an older coordinator ignores them, and they are absent when
+unread): `ipc_policy` (`uint32`, the Mach IPC policy the kernel reports for the
+process, e.g. 771 = 0x303, enhanced level V2; absent before macOS 26.4),
+`platform_restrictions` (`bool`, Apple's platform restrictions apply: enhanced
+level V1 or later and not relaxed), `process_integrity` (`bool`, every
+`ServingHardening` condition holds; a release build does not serve when it is
+false) and `developer_mode` (`bool`, AMFI Developer Mode; reported only). Like
+`serving_volume`, they are self-reports.
 
 #### Prefix-cache objects
 
@@ -504,7 +522,7 @@ the sinks of each field are in [telemetry-inventory.md](https://github.com/Layr-
 | `prefix_cache_statuses`, `prefix_cache_donation_outcomes` | `*[]…` | `[…]?` | ptr | same pointer rule |
 | `apns_device_token`, `apns_environment` | `string` | `String?` | opt | late or rotated APNs token so the coordinator can re-arm a code challenge without a reconnect; the token alone never grants `CodeAttested` |
 | `busy_reason`, `busy_since_ms`, `busy_addon` | — | `ProviderBusy?` | opt | Only beside `status: draining` while an add-on holds the provider or the owner pause is on; [add-on hold busy fields](#add-on-hold-busy-fields) |
-| `coordinator_connection_check` | `string` | `String?` | opt | How this connection compares with the build's coordinator host and certificate authorities: `matches`, `host_differs`, `certificate_differs` or `host_and_certificate_differ` (`CoordinatorServerPin.Report`, [encryption.md → Coordinator connection](../architecture/security/encryption.md#coordinator-connection)). Omitted until the comparison of this connection ends, and for a connection without TLS. Informational: nothing is refused on it |
+| `coordinator_connection_check` | `string` | `String?` | opt | How this connection compares with the build's coordinator host and certificate authorities: `matches`, `host_differs`, `certificate_differs` or `host_and_certificate_differ` (`CoordinatorServerPin.Report`, [encryption.md → Coordinator connection](../architecture/security/encryption.md#coordinator-connection)). Recorded during the TLS handshake; omitted for a connection without TLS or one a debug build pins to a local test certificate. A release build refuses a connection that differs, so its heartbeats carry only `matches`; a debug build continues and reports the difference |
 
 #### `stats`
 
@@ -1048,8 +1066,8 @@ Go `AttestationResponseMessage` · Swift `AttestationResponse`. Reply to
 | JSON key | Go | Swift | Presence | Notes |
 |---|---|---|---|---|
 | `nonce` | `string` | `String` | req | echoed |
-| `signature` | `string` | `String` | req | base64 SE signature over nonce + timestamp (liveness) |
-| `status_signature` | `string` | `String?` | opt | signature over the canonical JSON of nonce + timestamp + all status fields (`attestation.BuildStatusCanonical`, [coordinator/attestation/](https://github.com/Layr-Labs/darkbloom-platform/tree/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/attestation)). Swift always sends it; for a provider with an attested SE key an absent or empty value fails the challenge |
+| `signature` | `string` | `String` | req | base64 SE signature over nonce + timestamp (liveness); when the challenge's `signing_protocol` is `1`, over `darkbloom-attestation-challenge-v1`, a NUL byte, then nonce + timestamp (`AttestationSigningProtocol.challengeBytes`) |
+| `status_signature` | `string` | `String?` | opt | signature over the canonical JSON of nonce + timestamp + all status fields, behind `darkbloom-attestation-status-v1` and a NUL byte when the challenge's `signing_protocol` is `1` (`AttestationSigningProtocol.statusBytes`); (`attestation.BuildStatusCanonical`, [coordinator/attestation/](https://github.com/Layr-Labs/darkbloom-platform/tree/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/attestation)). Swift always sends it; for a provider with an attested SE key an absent or empty value fails the challenge |
 | `public_key` | `string` | `String` | req | base64 |
 | `rdma_disabled`, `sip_enabled`, `secure_boot_enabled` | `*bool` | `Bool?` | opt | fresh posture at challenge time; Swift always sends all three, and an omitted value fails the challenge |
 | `binary_hash`, `active_model_hash` | `string` | `String?` | opt | SHA-256 |
@@ -1691,7 +1709,15 @@ A provider from before these fields ignores them, as it ignores any unknown key.
 ### `attestation_challenge`
 
 Go `AttestationChallengeMessage` · Swift `AttestationChallenge`. `nonce`
-(base64, 32 random bytes) and `timestamp` (ISO 8601), both required.
+(standard base64, 32 random bytes) and `timestamp` (UTC RFC 3339 to the second,
+Go `time.RFC3339`), both required. The provider answers only a challenge of
+exactly this shape whose timestamp is within five minutes of its own clock
+([Layer 2](../architecture/security/attestation.md#layer-2--periodic-challenge)).
+`signing_protocol` (`int`, opt): `1` from a coordinator that verifies
+purpose-labelled signatures for this connection (the provider registered
+`attestation_signing_protocol: 1`); absent from an older coordinator, which
+gets unlabelled signatures, as does an explicit `0`. The provider answers no
+challenge that names any other value.
 
 ### `code_attestation_resume_challenge`
 

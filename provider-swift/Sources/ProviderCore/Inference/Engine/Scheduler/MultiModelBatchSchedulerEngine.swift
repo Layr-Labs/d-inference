@@ -1706,7 +1706,12 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
             gemmaThoughtText: InklingToolReasoningHold.writesGemmaThoughtText(modelType: modelType),
             harmonyCallRecovery: GPTOSSToolCallRecovery.make(modelType: modelType, format: toolHandler?.format,
                 prepared: prepared, loopExit: loopGuard == nil ? nil : exitThinking?.record,
-                enabled: GPTOSSToolCallRecovery.enabled)
+                enabled: GPTOSSToolCallRecovery.enabled),
+            // A returned `<think>` thought leaves logprobs only on this text route
+            // (`ReturnedThoughtLogprobs`); other routes keep today's entries.
+            thinkSpanReasoning: WithheldReasoningLogprobs.thinkSpanReasoning(
+                parser: request.reasoningParser, nativeGemmaChannels: modelType == "diffusion_gemma",
+                nativeMiMoChannels: modelType == "mimo_v2")
         )
     }
 
@@ -2097,7 +2102,8 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         inklingStreamsCalls: Bool = false,
         inklingStartsInAnswer: Bool = false,
         gemmaThoughtText: Bool = false,
-        harmonyCallRecovery: GPTOSSToolCallRecovery? = nil
+        harmonyCallRecovery: GPTOSSToolCallRecovery? = nil,
+        thinkSpanReasoning: Bool = false
     ) async throws -> AsyncThrowingStream<MLXServerGenerationEvent, Error> {
         do {
             try checkFirstContentDeadline()
@@ -2133,7 +2139,8 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                 inklingStreamsCalls: inklingStreamsCalls,
                 inklingStartsInAnswer: inklingStartsInAnswer,
                 gemmaThoughtText: gemmaThoughtText,
-                harmonyCallRecovery: harmonyCallRecovery)
+                harmonyCallRecovery: harmonyCallRecovery,
+                thinkSpanReasoning: thinkSpanReasoning)
             try checkFirstContentDeadline()
             return stream
         } catch {
@@ -2179,7 +2186,8 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         inklingStartsInAnswer: Bool = false,
         gemmaThoughtText: Bool = false,
         gemmaHoldEnabled: Bool = InklingToolReasoningHold.gemmaEnabled,
-        harmonyCallRecovery: GPTOSSToolCallRecovery? = nil
+        harmonyCallRecovery: GPTOSSToolCallRecovery? = nil,
+        thinkSpanReasoning: Bool = false
     ) throws -> AsyncThrowingStream<MLXServerGenerationEvent, Error> {
         // A declined thought on the raw-text route, where the downstream
         // `<think>` parser (seeded with `reasoningPrefix`, set only for the
@@ -2251,10 +2259,16 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                 // seeds the native channel with an open block) starts inside it.
                 // Inkling 2 frames its thoughts as messages, not `<think>` spans,
                 // and returns only its answer's entries even when it returns the thought.
+                // A returned `<think>` thought is dropped too (`ReturnedThoughtLogprobs`),
+                // except where the entries ride the reasoning frames (a relay channel).
                 var reasoningLogprobs = WithheldReasoningLogprobs.forRequest(
                     withholdsReasoning: withholdReasoning, logprobs: engineV2Logprobs != nil,
                     inklingChannels: nativeInklingChannels,
-                    startsInThought: nativeReasoningPrefix == ReasoningPromptProbe.thinkOpen)
+                    startsInThought: WithheldReasoningLogprobs.startsInThought(
+                        nativePrefix: nativeReasoningPrefix, parserSeed: reasoningPrefix,
+                        withholdsReasoning: withholdReasoning),
+                    thinkSpanReasoning: thinkSpanReasoning,
+                    coversReasoning: engineV2Logprobs?.relay != nil)
                 // Raw output passes this holdback before channel/tool parsing,
                 // so a matched answer stop and its tail are never parsed.
                 var answerStops = answerStopFilter

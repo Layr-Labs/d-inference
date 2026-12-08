@@ -965,6 +965,9 @@ public enum LaunchAgent: Sendable {
         // A non-finite logprob is written as -9999.0; `0` passes it unchanged
         // (`LogprobFiniteClamp`).
         LogprobFiniteClamp.environmentKey,
+        // A returned `<think>` thought's tokens leave `logprobs.content`; `0`
+        // returns them as before (`ReturnedThoughtLogprobs`).
+        ReturnedThoughtLogprobs.environmentKey,
         // A negative integer `seed` is its bit pattern; `0` refuses it with a
         // 400 (`SeedAnyInteger`, TESTAUDIT PM-1).
         SeedAnyInteger.environmentKey,

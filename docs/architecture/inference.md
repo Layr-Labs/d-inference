@@ -64,7 +64,7 @@ The scheduler limits entries to the requested alternatives and drops those of
 withheld reasoning (`WithheldReasoningLogprobsFilter` for `<think>` spans)
 before either encoder sees them; with `DARKBLOOM_LOGPROBS_RETURNED_THOUGHT_FILTER` on
 (the default) it drops a RETURNED `<think>` thought's entries too, on the text route
-of the `<think>`-parser families (`ReturnedThoughtLogprobs`). Inkling 2 keeps only its answer's and calls'
+of Qwen4-35B-A3B (`ReturnedThoughtLogprobs.modelTypes`). Inkling 2 keeps only its answer's and calls'
 entries on every request with logprobs, whether its reasoning is returned or
 withheld (`InklingWithheldReasoningLogprobsFilter`, which classifies each entry
 by the message its token lands in, as `Inkling2OutputChannels` reads the

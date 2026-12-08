@@ -158,10 +158,9 @@ extension FlintReasoningVisibilityTests {
         }
     }
 
-    /// Logprobs cover every sampled token. Neither visible nor withheld
-    /// reasoning returns as entry tokens (visible: `ReturnedThoughtLogprobs`,
-    /// on by default; off restores the thought's entries on the first content
-    /// frame).
+    /// Logprobs cover every sampled token. Visible reasoning keeps today's
+    /// attachment to the first content frame; withheld reasoning never
+    /// returns as entry tokens.
     @Test func coordinatorRelayLogprobsOmitWithheldReasoning() async throws {
         let ids = [150006, 5, 5, 150007, 5]
         for control in Self.declining + [nil] as [String?] {
@@ -177,7 +176,8 @@ extension FlintReasoningVisibilityTests {
                 continuation.finish()
             }
             #expect(run.errors.isEmpty && run.content == "Answer.", "\(label)")
-            #expect(run.logprobTokens == ["x"], "\(label): \(run.logprobTokens)")
+            #expect(run.logprobTokens == (control == nil ? ["<think>", "x", "x", "</think>", "x"] : ["x"]),
+                "\(label): \(run.logprobTokens)")
         }
     }
 

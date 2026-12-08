@@ -1707,11 +1707,11 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
             harmonyCallRecovery: GPTOSSToolCallRecovery.make(modelType: modelType, format: toolHandler?.format,
                 prepared: prepared, loopExit: loopGuard == nil ? nil : exitThinking?.record,
                 enabled: GPTOSSToolCallRecovery.enabled),
-            // A returned `<think>` thought leaves logprobs only on this text route
-            // (`ReturnedThoughtLogprobs`); other routes keep today's entries.
-            thinkSpanReasoning: WithheldReasoningLogprobs.thinkSpanReasoning(
-                parser: request.reasoningParser, nativeGemmaChannels: modelType == "diffusion_gemma",
-                nativeMiMoChannels: modelType == "mimo_v2")
+            // A returned `<think>` thought leaves logprobs only on this text route,
+            // and only for Qwen4-35B-A3B (`returnedThoughtSpanReasoning`); other
+            // routes and families keep today's entries.
+            thinkSpanReasoning: Self.returnedThoughtSpanReasoning(
+                modelType: modelType, parser: request.reasoningParser)
         )
     }
 
@@ -2937,5 +2937,20 @@ extension MultiModelBatchSchedulerEngine {
         } else {
             usageSignal.recordWithheldReasoning(text)
         }
+    }
+}
+
+extension MultiModelBatchSchedulerEngine {
+    /// Whether a request that RETURNS its reasoning drops the thought's entries
+    /// from its logprobs (`ReturnedThoughtLogprobs`): Qwen4-35B-A3B's model types
+    /// only (`ReturnedThoughtLogprobs.applies`), and only where the reasoning is a
+    /// `<think>` span. Every other family returns its thought's entries as
+    /// before. A request that WITHHOLDS its reasoning is filtered whatever this
+    /// says (`WithheldReasoningLogprobs.forRequest`'s first term).
+    static func returnedThoughtSpanReasoning(modelType: String?, parser: ReasoningParserFormat?) -> Bool {
+        ReturnedThoughtLogprobs.applies(toModelType: modelType)
+            && WithheldReasoningLogprobs.thinkSpanReasoning(
+                parser: parser, nativeGemmaChannels: modelType == "diffusion_gemma",
+                nativeMiMoChannels: modelType == "mimo_v2")
     }
 }

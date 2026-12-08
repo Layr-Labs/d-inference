@@ -146,4 +146,55 @@ struct ReturnedThoughtLogprobsTests {
         #expect(ReturnedThoughtLogprobs.environmentKey == "DARKBLOOM_LOGPROBS_RETURNED_THOUGHT_FILTER")
         #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(ReturnedThoughtLogprobs.environmentKey))
     }
+
+    /// The returned-thought filter is Qwen4-35B-A3B's only, by model type
+    /// (`ReturnedThoughtLogprobs.modelTypes`): every other `<think>` family, and
+    /// Inkling 2, Flash-Next and the native-channel families, are out.
+    @Test func onlyQwen4A3BDropsAReturnedThought() {
+        #expect(ReturnedThoughtLogprobs.modelTypes == ["qwen4_moe", "qwen4_moe_text"])
+        for type in ["qwen4_moe", "qwen4_moe_text", " Qwen4_MoE_Text "] {
+            #expect(ReturnedThoughtLogprobs.applies(toModelType: type), "\(type)")
+            #expect(MultiModelBatchSchedulerEngine.returnedThoughtSpanReasoning(modelType: type, parser: .qwen3), "\(type)")
+        }
+        let others: [String?] = [
+            nil, "qwen3_5", "qwen3_5_moe", "prism_hadamard_qwen35", "nemotron_h", "gpt_oss", "gemma4",
+            "diffusion_gemma", "mimo_v2", "glm5_next", "qwen4_exp", Inkling2ModelIdentity.modelType,
+            Inkling2ModelIdentity.textModelType, Inkling2ModelIdentity.visionModelType,
+        ]
+        for type in others {
+            #expect(!ReturnedThoughtLogprobs.applies(toModelType: type), "\(type ?? "nil")")
+            #expect(!MultiModelBatchSchedulerEngine.returnedThoughtSpanReasoning(modelType: type, parser: .qwen3),
+                "\(type ?? "nil")")
+        }
+        // Qwen4 whose reasoning is not a `<think>` span: none either.
+        #expect(!MultiModelBatchSchedulerEngine.returnedThoughtSpanReasoning(modelType: "qwen4_moe", parser: nil))
+    }
+
+    /// A Qwen 3.5 family that RETURNS its thought keeps the thought's entries
+    /// with the switch on: no filter is built, as before the filter existed.
+    @Test func aQwen3FamilyReturningItsThoughtKeepsItsEntries() {
+        for type in ["qwen3_5", "qwen3_5_moe", "prism_hadamard_qwen35", "nemotron_h"] {
+            let span = MultiModelBatchSchedulerEngine.returnedThoughtSpanReasoning(modelType: type, parser: .qwen3)
+            for startsInThought in [true, false] {
+                #expect(
+                    WithheldReasoningLogprobs.forRequest(
+                        withholdsReasoning: false, logprobs: true, inklingChannels: false,
+                        startsInThought: startsInThought, thinkSpanReasoning: span, filtersReturnedThought: true)
+                        == nil, "\(type)")
+            }
+        }
+    }
+
+    /// A Qwen 3.5 request that WITHHOLDS its reasoning (`reasoning.exclude`) is
+    /// still filtered: the withheld term, not the returned-thought one, builds it.
+    @Test func aWithholdingQwen3RequestIsStillFiltered() throws {
+        let span = MultiModelBatchSchedulerEngine.returnedThoughtSpanReasoning(modelType: "qwen3_5_moe", parser: .qwen3)
+        #expect(!span)
+        var filter = try #require(
+            WithheldReasoningLogprobs.forRequest(
+                withholdsReasoning: true, logprobs: true, inklingChannels: false, startsInThought: false,
+                thinkSpanReasoning: span, filtersReturnedThought: true))
+        let out = filter.visible(Self.entries(["<think>", "x", "y", "</think>", "Hi", " there"]))
+        #expect(out.map(\.token) == ["Hi", " there"])
+    }
 }

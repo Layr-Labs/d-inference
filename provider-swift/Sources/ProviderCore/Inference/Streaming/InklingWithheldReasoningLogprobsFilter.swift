@@ -36,19 +36,29 @@ struct InklingWithheldReasoningLogprobsFilter {
     }
 }
 
-/// `DARKBLOOM_LOGPROBS_RETURNED_THOUGHT_FILTER`: on (the default), a request
-/// that RETURNS its reasoning drops its `<think>` span's tokens from
-/// `logprobs.content`, as a withholding request already does, so
-/// `logprobs.content` holds the answer's tokens only and joins to `content`
-/// (OpenAI's contract). Before, a `<think>` family's thought entries reached
+/// `DARKBLOOM_LOGPROBS_RETURNED_THOUGHT_FILTER`: on (the default), a
+/// Qwen4-35B-A3B request (`modelTypes`) that RETURNS its reasoning drops its
+/// `<think>` span's tokens from `logprobs.content`, as a withholding request
+/// already does, so `logprobs.content` holds the answer's tokens only and
+/// joins to `content` (OpenAI's contract). Before, its thought entries reached
 /// the client on its first content chunk. Off (`0`, `false`, `no`, `off`,
-/// trimmed, any case): those entries return as before. Families whose entries
-/// ride the reasoning frames (GLM5-Next, Nemotron Super) and Inkling 2 (its own
-/// filter) are unchanged either way. Read once per process; the LaunchAgent
-/// forwards it.
+/// trimmed, any case): those entries return as before. Every other model,
+/// Inkling 2 (its own filter) included, is unchanged either way, and withheld
+/// reasoning is filtered for every family whatever this switch
+/// (`WithheldReasoningLogprobs.forRequest`). Read once per process; the
+/// LaunchAgent forwards it.
 enum ReturnedThoughtLogprobs {
     static let environmentKey = "DARKBLOOM_LOGPROBS_RETURNED_THOUGHT_FILTER"
     static let enabled = isEnabled(ProcessInfo.processInfo.environment[environmentKey])
+    /// The model types whose returned thought is filtered: Qwen4-35B-A3B's.
+    /// The scheduler passes `thinkSpanReasoning` only for these.
+    static let modelTypes = EngineV2Factory.qwen4DecodeStepsDefaultModelTypes
+
+    /// Whether `modelType` (trimmed, any case) is one of `modelTypes`.
+    static func applies(toModelType modelType: String?) -> Bool {
+        guard let type = modelType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else { return false }
+        return modelTypes.contains(type)
+    }
 
     static func isEnabled(_ value: String?) -> Bool {
         let raw = value?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -67,7 +77,8 @@ enum WithheldReasoningLogprobs {
     /// tokens, even when the thought is returned as reasoning. Other families
     /// get the `<think>` span filter when they withhold reasoning, and, with
     /// `ReturnedThoughtLogprobs` on, when they return it too, but only where
-    /// the reasoning IS a `<think>` span (`thinkSpanReasoning`) and the entries
+    /// the reasoning IS a `<think>` span (`thinkSpanReasoning`; the scheduler
+    /// passes it only for `ReturnedThoughtLogprobs.modelTypes`) and the entries
     /// don't ride the reasoning frames (`coversReasoning`: GLM5-Next and
     /// Nemotron Super, `ProviderLoop.logprobsCoverReasoning`). Every other
     /// request builds no filter, as before.
@@ -83,11 +94,6 @@ enum WithheldReasoningLogprobs {
         return .think(WithheldReasoningLogprobsFilter(startsInThought: startsInThought))
     }
 
-    /// Whether the filter starts inside the thought: the native channel's seed
-    /// opens it, or, for a request that RETURNS its reasoning on the raw-text
-    /// route (no native seed), the think parser's own seed does: a prompt that
-    /// ends with `<think>` (a Qwen template with thinking on). A withholding
-    /// request keeps the native seed alone, as before.
     /// Whether a request's reasoning is a `<think>` span: the `<think>` parser
     /// (`qwen3`, `deepseek_r1`) splits it, and no native channel does (Gemma's
     /// `diffusion_gemma`, MiMo's). Gemma 4 (`gemma4` parser), GPT-OSS
@@ -98,6 +104,11 @@ enum WithheldReasoningLogprobs {
         (parser == .qwen3 || parser == .deepseekR1) && !nativeGemmaChannels && !nativeMiMoChannels
     }
 
+    /// Whether the filter starts inside the thought: the native channel's seed
+    /// opens it, or, for a request that RETURNS its reasoning on the raw-text
+    /// route (no native seed), the think parser's own seed does: a prompt that
+    /// ends with `<think>` (a Qwen template with thinking on). A withholding
+    /// request keeps the native seed alone, as before.
     static func startsInThought(nativePrefix: String?, parserSeed: String?, withholdsReasoning: Bool) -> Bool {
         if nativePrefix == ReasoningPromptProbe.thinkOpen { return true }
         return !withholdsReasoning && nativePrefix == nil && parserSeed == ReasoningPromptProbe.thinkOpen

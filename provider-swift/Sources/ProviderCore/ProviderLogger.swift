@@ -255,6 +255,9 @@ enum ProviderOperationalMessage: String, CaseIterable, Sendable {
     // A request whose functions outside the compiled subset keep only their
     // declared names (`InklingAutoToolFreeArguments`).
     case inklingAutoGrammarFreeArguments = "Inkling auto tool calls held to declared names only (free arguments)"
+    // A request whose functions' bounded integer ranges are held as choices
+    // (`InklingAutoToolBounds`).
+    case inklingAutoGrammarBounded = "Inkling auto tool calls held to integer ranges (bounds)"
     // The Inkling 2 repeat-call guard ended a response at a repeated call
     // (`InklingRepeatCallGuard`): one line per stop, nothing of the call.
     case inklingRepeatCallStopped = "Inkling 2 repeat-call guard: ended the response at an identical consecutive call"

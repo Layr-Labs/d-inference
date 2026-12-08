@@ -91,6 +91,12 @@ enum ToolConstraintSchemaCompiler {
     static let maxDepth = 16
     static let maxArrayItems = 16
     static let maxGrammarComplexity = 50_000
+    /// The most values an `enum` may list. Inkling 2's bounded integer ranges
+    /// (`InklingAutoToolBounds`), held as choices, compile under a larger
+    /// limit set only while that path compiles; the grammar's own complexity
+    /// limit still bounds the whole list.
+    static let maxEnumValues = 128
+    @TaskLocal static var enumValuesLimit = maxEnumValues
 
     static func compile(
         tools: [OpenAITool]?,
@@ -554,9 +560,9 @@ enum ToolConstraintSchemaCompiler {
             return [constant]
         }
         guard let raw = object["enum"] else { return nil }
-        guard case .array(let values) = raw, !values.isEmpty, values.count <= 128 else {
+        guard case .array(let values) = raw, !values.isEmpty, values.count <= enumValuesLimit else {
             throw ToolConstraintSchemaError.invalid(
-                "\(path).enum must contain 1...128 values")
+                "\(path).enum must contain 1...\(enumValuesLimit) values")
         }
         return values
     }

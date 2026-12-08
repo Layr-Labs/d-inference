@@ -69,7 +69,8 @@ enum InklingAutoToolGrammar {
         runsTokenConstraints: Bool,
         thoughtBudget: Bool = InklingThoughtBudget.current != nil,
         freeArguments: Bool = InklingAutoToolFreeArguments.enabled,
-        widens: Bool = InklingAutoToolWiden.enabled
+        widens: Bool = InklingAutoToolWiden.enabled,
+        bounds: Bool = InklingAutoToolBounds.enabled
     ) -> InklingAutoToolConstraint? {
         guard runsTokenConstraints else { return declined(.engine) }
         guard !MediaIngest.hasMedia(request) else { return nil }
@@ -85,15 +86,16 @@ enum InklingAutoToolGrammar {
         // may be widened into the subset (`InklingAutoToolWiden`) or keep only
         // its declared name (`InklingAutoToolFreeArguments`).
         let tools: [CompiledToolSchema]
-        var freed = false, widened = false
+        var freed = false, widened = false, bounded = false
         if let compiled = prepared.compiledTools, !compiled.isEmpty {
             tools = compiled
-        } else if freeArguments || widens,
+        } else if freeArguments || widens || bounds,
                   let split = InklingAutoToolFreeArguments.split(prepared.tools, widens: widens,
-                                                                 freesArguments: freeArguments) {
+                                                                 freesArguments: freeArguments, bounds: bounds) {
             tools = split.compiled + InklingAutoToolFreeArguments.namesOnly(split.free)
             freed = !split.free.isEmpty
             widened = split.widened > 0
+            bounded = split.bounded > 0
         } else {
             return declined(.schema)
         }
@@ -114,9 +116,21 @@ enum InklingAutoToolGrammar {
             requestStopTokenIDs: stopTokenIDs, maxTokens: maxTokens, start: start) else {
             return declined(.framing)
         }
+        if bounded { servedBounded() }
         if widened { servedWidened() }
         if freed { servedNamesOnly() }
         return constraint
+    }
+
+    /// Logs one notice line per request whose functions' integer ranges are
+    /// held as choices (`InklingAutoToolBounds`): never which functions,
+    /// schemas or arguments.
+    static func servedBounded() {
+        servedBounded(to: logger)
+    }
+
+    static func servedBounded(to logger: ProviderLogger) {
+        logger.notice(.inklingAutoGrammarBounded)
     }
 
     /// Logs one notice line per request whose functions outside the subset are
@@ -194,25 +208,41 @@ enum InklingAutoToolFreeArguments {
     }
 
     /// A tool list that does not compile as a whole, split per function: one
-    /// that compiles as written; else, with `widens`, its widened declaration
-    /// (`InklingAutoToolWiden`); else, with `freesArguments`, its name alone.
+    /// that compiles as written; else, with `bounds`, its declaration with each
+    /// bounded integer range held as an `enum` (`InklingAutoToolBounds`), if
+    /// that compiles exactly; else, with `widens`, the bounds-held declaration
+    /// widened (`InklingAutoToolWiden`; counted both bounded and widened), else
+    /// the declaration as written widened; else, with `freesArguments`, its
+    /// name alone. Should the held ranges keep the list from compiling
+    /// together, it is split again without `bounds`.
     /// The compiled and widened ones compile together, so the list's own bounds
     /// still hold. Nil when no single function is the cause (the list's bounds,
     /// an invalid or repeated name) or one can be neither widened nor freed:
     /// the request still declines.
-    static func split(_ tools: [OpenAITool]?, widens: Bool = false, freesArguments: Bool = true)
-        -> (compiled: [CompiledToolSchema], free: [String], widened: Int)? {
+    static func split(_ tools: [OpenAITool]?, widens: Bool = false, freesArguments: Bool = true,
+                      bounds: Bool = false)
+        -> (compiled: [CompiledToolSchema], free: [String], widened: Int, bounded: Int)? {
         guard let tools, !tools.isEmpty, tools.count <= ToolConstraintSchemaCompiler.maxTools else { return nil }
         var names = Set<String>()
         var kept: [OpenAITool] = []
         var free: [String] = []
-        var widened = 0
+        var widened = 0, bounded = 0
         for tool in tools {
             let name = tool.function.name
             guard tool.type == "function", ToolChoicePromptPolicy.isValidFunctionName(name),
                   names.insert(name).inserted else { return nil }
+            let held = bounds ? InklingAutoToolBounds.rewritten(tool) : nil
             if (try? ToolConstraintSchemaCompiler.compile(tools: [tool], mode: .auto)) != nil {
                 kept.append(tool)
+            } else if let held, (try? InklingAutoToolBounds.compiling { try ToolConstraintSchemaCompiler.compile(
+                          tools: [held], mode: .auto) }) != nil {
+                kept.append(held)
+                bounded += 1
+            } else if widens, let held,
+                      let rewritten = InklingAutoToolBounds.compiling({ InklingAutoToolWiden.widened(held) }) {
+                kept.append(rewritten)
+                widened += 1
+                bounded += 1
             } else if widens, let rewritten = InklingAutoToolWiden.widened(tool) {
                 kept.append(rewritten)
                 widened += 1
@@ -222,15 +252,183 @@ enum InklingAutoToolFreeArguments {
                 return nil
             }
         }
-        guard !free.isEmpty || widened > 0 else { return nil }
-        guard !kept.isEmpty else { return ([], free, widened) }
-        guard let compiled = try? ToolConstraintSchemaCompiler.compile(tools: kept, mode: .auto) else { return nil }
-        return (compiled, free, widened)
+        guard !free.isEmpty || widened > 0 || bounded > 0 else { return nil }
+        guard !kept.isEmpty else { return ([], free, widened, bounded) }
+        let compiled: [CompiledToolSchema]?
+        if bounded > 0 {
+            compiled = try? InklingAutoToolBounds.compiling {
+                try ToolConstraintSchemaCompiler.compile(tools: kept, mode: .auto)
+            }
+        } else {
+            compiled = try? ToolConstraintSchemaCompiler.compile(tools: kept, mode: .auto)
+        }
+        guard let compiled else {
+            // Held ranges can take the whole list past the grammar's limits:
+            // it is then split as with the switch off.
+            return bounded > 0 ? split(tools, widens: widens, freesArguments: freesArguments) : nil
+        }
+        return (compiled, free, widened, bounded)
     }
 
     /// The freed functions, each with any JSON object as its arguments.
     static func namesOnly(_ names: [String]) -> [CompiledToolSchema] {
         names.map { CompiledToolSchema(name: $0, parameters: anyObjectArguments) }
+    }
+}
+
+/// Inkling 2 `auto` calls to a function whose integer arguments declare a
+/// bounded range are held to that range in the grammar: each `integer` schema
+/// with a finite lower AND upper bound (`minimum` / `exclusiveMinimum`,
+/// `maximum` / `exclusiveMaximum`; numeric or draft-4 boolean exclusives;
+/// fractional bounds round inward) is compiled as an `enum` of the range's
+/// integers, which the subset spells exactly, so a value out of the range can
+/// never be sampled and every value in it can. Schemas are read where they
+/// hold schemas (`schemaKeywords`, `schemaListKeywords`, `schemaMapKeywords`),
+/// never inside `enum`, `const`, `default` or `examples`. Only the declaration
+/// the grammar is compiled from changes: the prompt shows the tool as declared,
+/// and no argument is ever rewritten. Left as declared: a range of more than
+/// `maxChoices` integers, a one-sided bound, a bound on a `number`, an
+/// `integer` with `multipleOf`, `enum` or `const`, an empty range, and every
+/// function that already lists an `enum` longer than the compiler's own limit
+/// (so the larger limit these compiles run under admits only the ranges this
+/// rule wrote). The widen path (`InklingAutoToolWiden`) may still drop those
+/// bounds; such a call is checked against the declaration as sent only until
+/// the response starts (`InklingAutoCallCheck`) and leaves as generated after.
+/// Should the held ranges take the whole list past the grammar's limits, the
+/// list is split again as with this switch off.
+///
+/// `DARKBLOOM_INKLING_AUTO_TOOL_BOUNDS`: off unless `1`, `on`, `true` or `yes`
+/// (trimmed, any letter case). Read once per process.
+enum InklingAutoToolBounds {
+    static let environmentKey = "DARKBLOOM_INKLING_AUTO_TOOL_BOUNDS"
+    static let enabled = InklingAutoToolWiden.isEnabled(ProcessInfo.processInfo.environment[environmentKey])
+
+    /// The widest range held as choices, and the enum limit its compiles run
+    /// under (`ToolConstraintSchemaCompiler.enumValuesLimit`).
+    static let maxChoices = 1024
+
+    /// The keywords whose value is one schema (or, for `items`, a list of them),
+    /// a list of schemas, or a map of names to schemas.
+    static let schemaKeywords: Set<String> = ["items", "additionalProperties", "not", "if", "then", "else", "contains"]
+    static let schemaListKeywords: Set<String> = ["anyOf", "oneOf", "allOf", "prefixItems"]
+    static let schemaMapKeywords: Set<String> = ["properties", "patternProperties", "$defs", "definitions"]
+
+    /// `body`, compiling with this rule's enum limit. Every other compile keeps
+    /// the compiler's own (`ToolConstraintSchemaCompiler.maxEnumValues`).
+    static func compiling<T>(_ body: () throws -> T) rethrows -> T {
+        try ToolConstraintSchemaCompiler.$enumValuesLimit.withValue(maxChoices, operation: body)
+    }
+
+    /// The declaration with each bounded integer range as an `enum`, or nil
+    /// when it declares none or already lists a longer `enum` than the
+    /// compiler's own limit.
+    static func rewritten(_ tool: OpenAITool) -> OpenAITool? {
+        guard let parameters = tool.function.parameters, !listsLongEnum(parameters) else { return nil }
+        var changed = false
+        let held = rewritten(parameters, changed: &changed)
+        guard changed else { return nil }
+        var candidate = tool
+        candidate.function.parameters = held
+        return candidate
+    }
+
+    /// The SDK's JSON value (`OpenAITool.function.parameters`), named in full:
+    /// in this module a bare `JSONValue` is ProviderCore's own wire type.
+    static func rewritten(_ schema: MLXLMCommon.JSONValue, changed: inout Bool) -> MLXLMCommon.JSONValue {
+        guard case .object(var fields) = schema else { return schema }
+        for (key, child) in fields {
+            if schemaKeywords.contains(key) || schemaListKeywords.contains(key) {
+                if case .array(let items) = child {
+                    fields[key] = .array(items.map { rewritten($0, changed: &changed) })
+                } else {
+                    fields[key] = rewritten(child, changed: &changed)
+                }
+            } else if schemaMapKeywords.contains(key), case .object(var members) = child {
+                for (name, member) in members { members[name] = rewritten(member, changed: &changed) }
+                fields[key] = .object(members)
+            }
+        }
+        if let values = choices(fields) {
+            for key in ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"] { fields[key] = nil }
+            fields["enum"] = .array(values)
+            changed = true
+        }
+        return .object(fields)
+    }
+
+    /// Whether an `enum` anywhere in `value` lists more values than the
+    /// compiler's own limit.
+    static func listsLongEnum(_ value: MLXLMCommon.JSONValue) -> Bool {
+        switch value {
+        case .object(let fields):
+            if case .array(let values)? = fields["enum"], values.count > ToolConstraintSchemaCompiler.maxEnumValues {
+                return true
+            }
+            return fields.values.contains { listsLongEnum($0) }
+        case .array(let items):
+            return items.contains { listsLongEnum($0) }
+        default:
+            return false
+        }
+    }
+
+    /// The range's integers (and `null` when the type allows it), or nil when
+    /// the node is not a bounded integer this rule holds.
+    static func choices(_ fields: [String: MLXLMCommon.JSONValue]) -> [MLXLMCommon.JSONValue]? {
+        var nullable = false
+        switch fields["type"] {
+        case .string("integer")?:
+            break
+        case .array(let types)? where types.contains(.string("integer"))
+            && types.allSatisfy({ $0 == .string("integer") || $0 == .string("null") }):
+            nullable = types.contains(.string("null"))
+        default:
+            return nil
+        }
+        guard fields["enum"] == nil, fields["const"] == nil, fields["multipleOf"] == nil,
+              let low = lowerBound(fields), let high = upperBound(fields),
+              low <= high, high - low < maxChoices else { return nil }
+        return (low ... high).map { MLXLMCommon.JSONValue.int($0) } + (nullable ? [.null] : [])
+    }
+
+    private static let limit = 9_007_199_254_740_991.0
+
+    private static func number(_ value: MLXLMCommon.JSONValue?) -> Double? {
+        switch value {
+        case .int(let integer)?: Double(integer)
+        case .double(let double)? where double.isFinite: double
+        default: nil
+        }
+    }
+
+    /// The least integer the bounds admit: `x >= m` gives ceil(m), `x > e` gives floor(e) + 1.
+    static func lowerBound(_ fields: [String: MLXLMCommon.JSONValue]) -> Int? {
+        var low: Double?
+        if let minimum = number(fields["minimum"]) {
+            if case .bool(true)? = fields["exclusiveMinimum"] { low = minimum.rounded(.down) + 1 }
+            else { low = minimum.rounded(.up) }
+        }
+        if let exclusive = number(fields["exclusiveMinimum"]) {
+            let bound = exclusive.rounded(.down) + 1
+            low = max(low ?? bound, bound)
+        }
+        guard let low, abs(low) <= limit else { return nil }
+        return Int(low)
+    }
+
+    /// The greatest integer the bounds admit: `x <= m` gives floor(m), `x < e` gives ceil(e) - 1.
+    static func upperBound(_ fields: [String: MLXLMCommon.JSONValue]) -> Int? {
+        var high: Double?
+        if let maximum = number(fields["maximum"]) {
+            if case .bool(true)? = fields["exclusiveMaximum"] { high = maximum.rounded(.up) - 1 }
+            else { high = maximum.rounded(.down) }
+        }
+        if let exclusive = number(fields["exclusiveMaximum"]) {
+            let bound = exclusive.rounded(.up) - 1
+            high = min(high ?? bound, bound)
+        }
+        guard let high, abs(high) <= limit else { return nil }
+        return Int(high)
     }
 }
 

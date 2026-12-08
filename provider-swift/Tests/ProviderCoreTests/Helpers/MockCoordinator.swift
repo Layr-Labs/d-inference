@@ -392,10 +392,23 @@ public final class MockCoordinator: @unchecked Sendable {
 
     public func pushAttestationChallenge(
         nonce: String,
-        timestamp: String
+        timestamp: String,
+        signingProtocol: Int? = nil
     ) async throws {
-        let msg = CoordinatorMessage.attestationChallenge(.init(nonce: nonce, timestamp: timestamp))
+        let msg = CoordinatorMessage.attestationChallenge(
+            .init(nonce: nonce, timestamp: timestamp, signingProtocol: signingProtocol))
         try await sendCoordinatorMessage(msg)
+    }
+
+    /// A nonce of the coordinator's shape (standard base64 of 32 bytes), which
+    /// `ProviderLoop` signs only with a current `challengeTimestamp()`.
+    public static func challengeNonce(_ fill: UInt8) -> String {
+        Data(repeating: fill, count: 32).base64EncodedString()
+    }
+
+    /// The coordinator's challenge timestamp (UTC RFC 3339, to the second).
+    public static func challengeTimestamp(_ date: Date = Date()) -> String {
+        date.formatted(.iso8601)
     }
 
     /// Encrypt `chatRequestJSON` to `providerPublicKeyBase64` using a fresh
@@ -410,7 +423,8 @@ public final class MockCoordinator: @unchecked Sendable {
         cacheScope: String? = nil,
         consumerKeyPair: NodeKeyPair? = nil,
         serviceReservationID: String? = nil,
-        gemmaPromptContract: Int? = nil
+        gemmaPromptContract: Int? = nil,
+        responsePadding: Int? = nil
     ) async throws {
         guard let providerPubKeyData = Data(base64Encoded: providerPublicKeyBase64),
               providerPubKeyData.count == 32
@@ -429,7 +443,8 @@ public final class MockCoordinator: @unchecked Sendable {
             cacheReceiptNonce: cacheReceiptNonce,
             cacheScope: cacheScope,
             serviceReservationID: serviceReservationID,
-            gemmaPromptContract: gemmaPromptContract
+            gemmaPromptContract: gemmaPromptContract,
+            responsePadding: responsePadding
         ))
         try await sendCoordinatorMessage(msg)
     }

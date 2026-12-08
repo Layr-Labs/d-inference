@@ -33,6 +33,29 @@ struct BenchmarkRuntimeGenerationOptionsTests {
         #expect(staggered.benchmarkModeConflict() == nil)
     }
 
+    @Test func aPromptListNeedsAConcurrentRunAndExcludesThePromptFile() throws {
+        let listed = try Benchmark.parse([
+            "--runtime-generation", "--runtime-concurrency", "1,4",
+            "--runtime-prompt-list", "/tmp/public-rows.json",
+        ])
+        #expect(listed.runtimePromptList == "/tmp/public-rows.json")
+        #expect(listed.runtimePromptFile == nil)
+        #expect(listed.benchmarkModeConflict() == nil)
+        #expect(try Benchmark.parse([]).runtimePromptList == nil)
+        for arguments in [
+            ["--runtime-prompt-list", "/tmp/public-rows.json"],
+            ["--runtime-concurrency", "4", "--runtime-prompt-list", "/tmp/public-rows.json"],
+            ["--runtime-generation", "--runtime-prompt-list", "/tmp/public-rows.json"],
+            [
+                "--runtime-generation", "--runtime-concurrency", "4",
+                "--runtime-prompt-list", "/tmp/public-rows.json",
+                "--runtime-prompt-file", "/tmp/public-prompt.txt",
+            ],
+        ] {
+            #expect(try Benchmark.parse(arguments).benchmarkModeConflict() != nil, "\(arguments)")
+        }
+    }
+
     @Test func incompatibleModesAndUnscopedRuntimeOptionsAreRefused() throws {
         for mode in ["--sweep", "--parity", "--scheduler-prefill", "--arrival-invariance"] {
             #expect(

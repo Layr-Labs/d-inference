@@ -12,6 +12,7 @@ import MLXLMCommon
 public final class EngineV2RequestUsageSignal: @unchecked Sendable {
     private let lock = NSLock()
     private var _matchedStopSequence: String?
+    private var _stoppedAtRepeat = false
     private var _answerFinished = false
     private var _prefixCacheHitTokens: Int?
     private var _resolvedPrefixCacheHitTokens: Int?
@@ -24,6 +25,7 @@ public final class EngineV2RequestUsageSignal: @unchecked Sendable {
     /// the cold fallback as memory rather than inventing an SSD miss.
     private var _residentCandidateSeen = false
     private var _withheldReasoning = ResponseTextBuffer()
+    private var _reasoningSpanTokens: Int?
     private var _toolCalls: ToolCallTally?
     private var _firstWithheldOutputAt: ContinuousClock.Instant?
     private var didEmitLookup = false
@@ -35,6 +37,24 @@ public final class EngineV2RequestUsageSignal: @unchecked Sendable {
     private var residentProof: ResidentPrefixCachePromptProof?
     private let onLookupResolved: (@Sendable (PrefixCacheLookupResult) -> Void)?
     let onCacheReady: (@Sendable (PrefixCacheReadyResult) -> Void)?
+
+    /// The scheduler ended this response at an identical repeated call
+    /// (`InklingRepeatCallGuard`): the row's cancelled terminal is then a
+    /// normal `stop` (`EngineV2Bridge.reportedFinish`), never a cancel.
+    var stoppedAtRepeat: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return _stoppedAtRepeat
+    }
+
+    func markStoppedAtRepeat() {
+        lock.lock(); defer { lock.unlock() }
+        _stoppedAtRepeat = true
+    }
+
+    /// A local API request's own signal (`LocalChatUploadResponder`): the
+    /// scheduler serving it records into this one when no slot-level signal
+    /// is set, so the responder can count the reasoning it withheld.
+    @TaskLocal static var localRequest: EngineV2RequestUsageSignal?
 
     public init(
         onLookupResolved: (@Sendable (PrefixCacheLookupResult) -> Void)? = nil,
@@ -327,6 +347,16 @@ public final class EngineV2RequestUsageSignal: @unchecked Sendable {
     /// Tests only: a `String` copy of the withheld reasoning.
     var withheldReasoning: String {
         lock.withLock { _withheldReasoning.withText { $0 } }
+    }
+
+    /// The generated tokens inside the thought so far, as the bridge counted
+    /// their ids (`ReasoningSpanCounter`); nil when it did not count them.
+    func record(reasoningSpanTokens: Int) {
+        lock.withLock { _reasoningSpanTokens = reasoningSpanTokens }
+    }
+
+    var reasoningSpanTokens: Int? {
+        lock.withLock { _reasoningSpanTokens }
     }
 
     var hasWithheldReasoning: Bool {

@@ -107,15 +107,19 @@ enum GPTOSSAutoFixture {
     }
 
     static func constraint(tools: [[String: Any]] = [F.weather, F.time], tokenizer: T = T(),
-                           maxTokens: Int = 4_096, widens: Bool = true) throws -> GPTOSSAutoToolConstraint {
+                           maxTokens: Int = 4_096, widens: Bool = true,
+                           logger: ProviderLogger = GPTOSSAutoToolGrammar.logger) throws -> GPTOSSAutoToolConstraint {
         let prepared = try prepared(tools: tools)
         let rendered = try #require(prepared.tools)
         return try GPTOSSAutoToolConstraint(names: rendered.map(\.function.name),
             arguments: GPTOSSAutoToolGrammar.compiledArguments(declared: declared(tools), rendered: rendered,
                                                                widens: widens),
             framing: GPTOSSHarmonyFraming(tokenizer: tokenizer, names: [], firstAddedTokenID: 199998),
-            vocabulary: F.vocabulary(), maxTokens: maxTokens)
+            vocabulary: F.vocabulary(), maxTokens: maxTokens, logger: logger)
     }
+
+    static let released = GPTOSSAutoToolConstraint.releasedState
+    static func byte(_ character: Character) -> Int { Int(character.asciiValue!) }
 
     /// Each tool's compiled arguments, from the body's declarations and the
     /// prompt's rendering.
@@ -201,20 +205,22 @@ struct GPTOSSAutoToolCallTests {
         for token in [Int(UInt8(ascii: "_")), Int(UInt8(ascii: " ")), T.constrain, T.message, T.channel] {
             #expect(allowed.contains(token), "\(token)")
         }
-        #expect(!allowed.contains(Int(UInt8(ascii: "s"))))
+        // A byte that no declared name continues is the model's own name: it releases.
+        #expect(allowed.contains(Int(UInt8(ascii: "s"))))
+        #expect(constraint.nextState(state: named, tokenID: Int(UInt8(ascii: "s"))) == A.released)
         #expect(!allowed.contains(T.call) && !allowed.contains(T.returnToken) && !allowed.contains(T.end))
         for (name, arguments) in [("get", #"{"q":"a"}"#), ("get_weather", #"{"q":"b"}"#)] {
             let state = try #require(A.walk(F.analysis("x") + F.call(name, arguments), constraint), "\(name)")
             #expect(constraint.nextState(state: state, tokenID: T.call) == -1, "\(name)")
         }
-        #expect(A.walk(F.analysis("x") + F.call("get_", "{}"), constraint) == nil)
-        #expect(A.walk(F.analysis("x") + F.call("gets", "{}"), constraint) == nil)
+        #expect(A.walk(F.analysis("x") + F.call("get_", "{}"), constraint) == A.released)
+        #expect(A.walk(F.analysis("x") + F.call("gets", "{}"), constraint) == A.released)
         // After `<|channel|>` the parser reads a name only before `commentary`.
         #expect(A.walk(" to=functions.get<|channel|>analysis<|message|>{}", constraint) == nil)
     }
 
-    @Test("an undeclared function cannot be named")
-    func undeclaredNameIsImpossible() throws {
+    @Test("an undeclared function is never steered into a declared one: the rest of the answer is released")
+    func undeclaredNameReleases() throws {
         let constraint = try A.constraint()
         for output in [
             F.analysis("x") + F.call("delete_everything", #"{"path":"/"}"#),
@@ -222,10 +228,16 @@ struct GPTOSSAutoToolCallTests {
             F.analysis("x") + F.call("get_weathers", "{}"),
             F.analysis("x") + F.call("", "{}"),
         ] {
-            #expect(A.walk(output, constraint) == nil, "\(output)")
+            let state = try #require(A.walk(output, constraint), "\(output)")
+            #expect(state == A.released, "\(output)")
+            #expect(constraint.nextState(state: state, tokenID: T.call) == -1, "\(output)")
         }
+        // Right after ` to=functions.` every id is admitted: a declared name's
+        // first byte goes on, any other byte or id releases.
         let open = try #require(A.walk(" to=functions.", constraint))
-        #expect(constraint.allowedTokenIDs(state: open, remainingTokens: 100) == [Int(UInt8(ascii: "g"))])
+        #expect(constraint.allowedTokenIDs(state: open, remainingTokens: 100).count == A.vocabularySize)
+        #expect(constraint.nextState(state: open, tokenID: A.byte("g")).map { $0 >= 0 && $0 != A.released } == true)
+        #expect(constraint.nextState(state: open, tokenID: A.byte("d")) == A.released)
     }
 
     @Test("arguments outside the schema cannot be generated, and <|call|> waits for a complete object")
@@ -253,7 +265,7 @@ struct GPTOSSAutoToolCallTests {
         #expect(!constraint.allowedTokenIDs(state: spelled, remainingTokens: 100).contains(Int(UInt8(ascii: ">"))))
     }
 
-    @Test("a function whose schema is outside the subset keeps free arguments; its name is still constrained")
+    @Test("a function whose schema is outside the subset keeps free arguments; its name is still read against the declared names")
     func schemaOutsideTheSubsetFailsOpenPerTool() throws {
         let constraint = try A.constraint(tools: [F.weather, A.search])
         #expect(constraint.constrainsArguments(of: "get_weather"))
@@ -265,7 +277,7 @@ struct GPTOSSAutoToolCallTests {
         // The other function keeps its schema in the same request.
         let weather = try #require(A.walk(F.analysis("x") + F.call("get_weather", ""), constraint))
         #expect(A.walk(#"{"city":1"#, constraint, from: weather) == nil)
-        #expect(A.walk(F.analysis("x") + F.call("searching", "{}"), constraint) == nil)
+        #expect(A.walk(F.analysis("x") + F.call("searching", "{}"), constraint) == A.released)
     }
 
     @Test("reasoning, preambles, answers and other recipients are free: every id is admitted")
@@ -323,7 +335,8 @@ struct GPTOSSAutoToolCallTests {
         _ = constraint.allowedTokenIDs(state: 0, remainingTokens: 10)
         #expect(constraint.allowedTokenIDs(state: header, remainingTokens: 9) == first)
         #expect(constraint.cachedStateCount == before)
-        #expect(first == [Int(UInt8(ascii: "e"))])
+        // `e` goes on to get_weather; every other id releases.
+        #expect(first.count == A.vocabularySize)
     }
 
     @Test("the loop guard's exit sequence returns the grammar to a new assistant header")
@@ -338,7 +351,7 @@ struct GPTOSSAutoToolCallTests {
         #expect(continuation.maxTokens == 321 && continuation.names == constraint.names)
         let called = try #require(A.walk(A.callFirst("get_weather", #"{"city":"Lyon"}"#), continuation))
         #expect(continuation.nextState(state: called, tokenID: T.call) == -1)
-        #expect(A.walk(A.callFirst("get_stock", "{}"), continuation) == nil)
+        #expect(A.walk(A.callFirst("get_stock", "{}"), continuation) == A.released)
     }
 
     @Test("a tool whose prompt shows the referenced objects has its arguments held to them")
@@ -359,7 +372,7 @@ struct GPTOSSAutoToolCallTests {
         #expect(arguments.count == 1 && arguments[0] != nil)
     }
 
-    @Test("a tool whose prompt still shows a $ref keeps free arguments; its name is still constrained")
+    @Test("a tool whose prompt still shows a $ref keeps free arguments; its name is still read against the declared names")
     func renderedRefsKeepFreeArguments() throws {
         // The legacy repair renders a `$ref` item as a string (`string[]` in
         // the prompt). Holding the arguments to the referenced object would
@@ -369,8 +382,8 @@ struct GPTOSSAutoToolCallTests {
         let header = try #require(A.walk(A.callFirst("book", ""), constraint))
         #expect(A.walk(#"{"passengers":["Ada"]}"#, constraint, from: header) != nil)
         #expect(constraint.maskCacheKey(state: header, remainingTokens: 100) == GPTOSSAutoToolConstraint.freeMaskKey)
-        #expect(A.walk(A.callFirst("delete_everything", ""), constraint) == nil)
-        // A cycle stays a `$ref`, outside the subset: free arguments, the name still constrained.
+        #expect(A.walk(A.callFirst("delete_everything", ""), constraint) == A.released)
+        // A cycle stays a `$ref`, outside the subset: free arguments, the name still read against the declared names.
         let cyclic = A.tool("tree", ["type": "object", "$defs": ["Node": ["type": "object", "properties": [
             "child": ["$ref": "#/$defs/Node"]]] as [String: Any]], "properties": ["root": ["$ref": "#/$defs/Node"]]])
         #expect(!(try A.constraint(tools: [cyclic]).constrainsArguments(of: "tree")))
@@ -473,6 +486,109 @@ struct GPTOSSAutoToolCallTests {
             #expect(throws: ToolConstraintSchemaError.self) {
                 try GPTOSSAutoToolConstraint(names: names, arguments: names.map { _ in nil }, framing: framing,
                     vocabulary: F.vocabulary(), maxTokens: budget)
+            }
+        }
+    }
+
+    // MARK: - Undeclared names release
+
+    @Test("a name off every declared name releases at its first such byte, never earlier")
+    func mismatchedNameReleasesAtItsFirstByte() throws {
+        let constraint = try A.constraint()
+        let open = try #require(A.walk(F.analysis("x") + "<|start|>assistant<|channel|>commentary to=functions.",
+            constraint))
+        #expect(constraint.nextState(state: open, tokenID: A.byte("l")) == A.released)
+        // The rest is free: the name, its header and its arguments as the model writes them.
+        let rest = " <|constrain|>json<|message|>{\"anything\": [1, \"<|end|>\"]}"
+        #expect(A.walk("ookup" + rest, constraint, from: A.released) == A.released)
+        #expect(constraint.nextState(state: A.released, tokenID: T.call) == -1)
+        #expect(constraint.allowedTokenIDs(state: A.released, remainingTokens: 1).count == A.vocabularySize)
+    }
+
+    @Test("a shared prefix stays on the declared name; the first byte off it releases")
+    func sharedPrefixReleasesOnlyWhereItLeaves() throws {
+        let constraint = try A.constraint()
+        let shared = try #require(A.walk(" to=functions.get_", constraint))
+        #expect(shared != A.released)
+        #expect(constraint.nextState(state: shared, tokenID: A.byte("x")) == A.released)
+        // The declared name goes on, and its arguments keep their schema.
+        let header = try #require(A.walk("weather<|channel|>commentary json<|message|>", constraint, from: shared))
+        #expect(header != A.released)
+        #expect(A.walk(#"{"city":7"#, constraint, from: header) == nil)
+        let call = try #require(A.walk(#"{"city":"Paris"}"#, constraint, from: header))
+        #expect(constraint.nextState(state: call, tokenID: T.call) == -1)
+    }
+
+    @Test("a header end before a declared name is complete releases; it never completes another name")
+    func incompleteNameAtAHeaderEndReleases() throws {
+        let any = ["type": "object", "properties": ["q": ["type": "string"]]] as [String: Any]
+        // Only get_weather: `get` then a header end is the model's own `get`.
+        let weatherOnly = try A.constraint(tools: [A.tool("get_weather", any)])
+        for end in [" ", "<|message|>", "<|constrain|>", "<|channel|>"] {
+            #expect(A.walk(" to=functions.get" + end, weatherOnly) == A.released, "\(end)")
+        }
+        // The empty name: a header control right after the recipient.
+        for end in ["<|message|>", "<|constrain|>", "<|channel|>", " "] {
+            #expect(A.walk(" to=functions." + end, weatherOnly) == A.released, "\(end)")
+        }
+        // With `get` declared too, `get` then a header end is `get`, held to its schema.
+        let both = try A.constraint(tools: [A.tool("get", any), A.tool("get_weather", any)])
+        let get = try #require(A.walk(" to=functions.get<|message|>", both))
+        #expect(get != A.released)
+        #expect(A.walk(#"{"q":1"#, both, from: get) == nil)
+    }
+
+    @Test("the built-in recipients stay free; the same names under functions. release")
+    func builtInRecipients() throws {
+        let constraint = try A.constraint()
+        // Never armed: the recipient is not ` to=functions.`.
+        for output in ["<|channel|>analysis to=browser.search<|message|>{\"query\":\"x\"}<|call|>",
+                       " to=python<|channel|>commentary<|message|>print(1)<|call|>"] {
+            #expect(A.walk(output, constraint) == -1, "\(output)")
+        }
+        // Named as functions the request did not declare: released.
+        for name in ["browser.search", "python"] {
+            #expect(A.walk(A.callFirst(name, #"{"query":"x"}"#), constraint) == A.released, "\(name)")
+        }
+    }
+
+    @Test("a declared call after a released name has no argument grammar: the whole rest is free")
+    func declaredCallAfterAReleaseIsFree() throws {
+        let constraint = try A.constraint()
+        let output = A.callFirst("lookup", "{}") + "<|end|><|start|>assistant"
+            + A.callFirst("get_weather", #"{"city":7}"#)
+        #expect(A.walk(output, constraint) == A.released)
+        // Before any release the same declared call is held to its schema.
+        #expect(A.walk(A.callFirst("get_weather", #"{"city":7}"#), constraint) == nil)
+    }
+
+    @Test("a stop inside an incomplete name ends the answer; after a complete declared name it is refused as before")
+    func stopsInsideNames() throws {
+        let constraint = try A.constraint()
+        let partial = try #require(A.walk(" to=functions.get_w", constraint))
+        let complete = try #require(A.walk(" to=functions.get_time", constraint))
+        for stop in [T.call, T.returnToken, T.endOfText] {
+            #expect(constraint.allowedTokenIDs(state: partial, remainingTokens: 10).contains(stop))
+            #expect(constraint.nextState(state: partial, tokenID: stop) == -1)
+            #expect(!constraint.allowedTokenIDs(state: complete, remainingTokens: 10).contains(stop))
+            #expect(constraint.nextState(state: complete, tokenID: stop) == nil)
+        }
+    }
+
+    @Test("in every name state the mask admits exactly the ids that advance, control and special ids included")
+    func nameMasksMatchTheirTransitions() throws {
+        let any = ["type": "object", "properties": ["q": ["type": "string"]]] as [String: Any]
+        let samples = Array(0..<256) + T.controls.map(\.1) + [256, 100_000, 199_997, A.vocabularySize - 1]
+        for (tools, prefixes) in [([F.weather, F.time], ["", "get_w", "get_time"]),
+                                  ([A.tool("get", any), A.tool("get_weather", any)], ["get"])] {
+            let constraint = try A.constraint(tools: tools)
+            for prefix in prefixes {
+                let state = try #require(A.walk(" to=functions." + prefix, constraint), "\(prefix)")
+                let allowed = Set(constraint.allowedTokenIDs(state: state, remainingTokens: 10))
+                for id in samples {
+                    #expect(allowed.contains(id) == (constraint.nextState(state: state, tokenID: id) != nil),
+                            "\(prefix) \(id)")
+                }
             }
         }
     }

@@ -243,7 +243,10 @@ extension ProviderLoop {
             selfTestFailClosed: failClosed,
             retire: { modelId in await me.retireModelAfterFailedSelfTest(modelId: modelId) },
             onSelfTestFailed: onSelfTestFailed,
-            log: { line in log.info("\(line)") },
+            log: { line in
+                log.info("\(line)")
+                Qwen4TruthfulListing.mirrorPreloadLine(line)
+            },
             currentRequiredGb: { modelId in await me.livePreloadRequiredGb(modelId) },
             canLoadMore: { await me.startupPreloadCanLoadMore() },
             onCandidateStarted: { modelId in await me.markStartupPreloadReached(modelId) },

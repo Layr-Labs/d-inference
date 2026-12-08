@@ -67,44 +67,409 @@ enum InklingAutoToolGrammar {
         promptTokens: [Int]?,
         logprobs: Bool,
         runsTokenConstraints: Bool,
-        thoughtBudget: Bool = InklingThoughtBudget.current != nil
+        thoughtBudget: Bool = InklingThoughtBudget.current != nil,
+        freeArguments: Bool = InklingAutoToolFreeArguments.enabled,
+        widens: Bool = InklingAutoToolWiden.enabled,
+        bounds: Bool = InklingAutoToolBounds.enabled
     ) -> InklingAutoToolConstraint? {
-        guard runsTokenConstraints else { return declined("the engine does not run token constraints") }
-        guard !MediaIngest.hasMedia(request) else { return declined("media request") }
+        guard runsTokenConstraints else { return declined(.engine) }
+        guard !MediaIngest.hasMedia(request) else { return nil }
         // Constrained positions would leave masked logprobs; such a row keeps today's output.
-        guard !logprobs else { return declined("logprobs") }
+        guard !logprobs else { return nil }
         guard prepared.responseFormat == nil, request.responseFormat?.requiresJSONOutput != true else {
-            return declined("a JSON response_format")
+            return nil
         }
         // The budget ends a thought through the loop exit, which a constrained
         // row does not take (`GenerationLoopGuardPolicy`).
-        guard !thoughtBudget else { return declined("this Mac sets a thought budget") }
-        guard let tools = prepared.compiledTools, !tools.isEmpty else {
-            return declined("a schema outside the constrained subset")
+        guard !thoughtBudget else { return nil }
+        // One function outside the subset declines the whole list unless it
+        // may be widened into the subset (`InklingAutoToolWiden`) or keep only
+        // its declared name (`InklingAutoToolFreeArguments`).
+        let tools: [CompiledToolSchema]
+        var freed = false, widened = false, bounded = false
+        if let compiled = prepared.compiledTools, !compiled.isEmpty {
+            tools = compiled
+        } else if freeArguments || widens || bounds,
+                  let split = InklingAutoToolFreeArguments.split(prepared.tools, widens: widens,
+                                                                 freesArguments: freeArguments, bounds: bounds) {
+            tools = split.compiled + InklingAutoToolFreeArguments.namesOnly(split.free)
+            freed = !split.free.isEmpty
+            widened = split.widened > 0
+            bounded = split.bounded > 0
+        } else {
+            return declined(.schema)
         }
         guard let promptTokens, !promptTokens.isEmpty,
               let start = InklingAutoToolConstraint.Start(promptTail: tokenizer.inner.decode(
                   tokenIds: Array(promptTokens.suffix(8)), skipSpecialTokens: false)) else {
-            return declined("unrecognized prompt boundary")
+            return declined(.promptBoundary)
         }
         // As forced calls: the call body ends at `<|end_message|>`, which never
         // ends the request; only the body's delegate reads it as its terminator.
         let profile = JSONAnswerProfile.inkling2Arguments
         guard let vocabulary = try? JSONAnswerVocabulary.cached(for: tokenizer, profile: profile,
             stopTokenIDs: stopTokenIDs.union(profile.answerEOS.map(\.id))) else {
-            return declined("tokenizer does not match the pinned vocabulary")
+            return declined(.vocabulary)
         }
         guard let constraint = try? InklingAutoToolConstraint(tools: tools,
             allowsParallel: prepared.allowsParallelCalls, tokenizer: tokenizer.inner, vocabulary: vocabulary,
             requestStopTokenIDs: stopTokenIDs, maxTokens: maxTokens, start: start) else {
-            return declined("the declared tools or message tokens do not frame")
+            return declined(.framing)
         }
+        if bounded { servedBounded() }
+        if widened { servedWidened() }
+        if freed { servedNamesOnly() }
         return constraint
     }
 
-    /// Fixed reasons only: never names, schemas, prompt content or token IDs.
-    static func declined(_ reason: StaticString) -> InklingAutoToolConstraint? {
-        logger.info("Inkling auto tool calls served unconstrained: \(reason)")
+    /// Logs one notice line per request whose functions' integer ranges are
+    /// held as choices (`InklingAutoToolBounds`): never which functions,
+    /// schemas or arguments.
+    static func servedBounded() {
+        servedBounded(to: logger)
+    }
+
+    static func servedBounded(to logger: ProviderLogger) {
+        logger.notice(.inklingAutoGrammarBounded)
+    }
+
+    /// Logs one notice line per request whose functions outside the subset are
+    /// held to a widened schema: never which functions, schemas or arguments.
+    static func servedWidened() {
+        servedWidened(to: logger)
+    }
+
+    static func servedWidened(to logger: ProviderLogger) {
+        logger.notice(.inklingAutoGrammarWidened)
+    }
+
+    /// Logs one notice line per request whose functions outside the subset keep
+    /// only their declared names: never which functions, schemas or arguments.
+    static func servedNamesOnly() {
+        servedNamesOnly(to: logger)
+    }
+
+    static func servedNamesOnly(to logger: ProviderLogger) {
+        logger.notice(.inklingAutoGrammarFreeArguments)
+    }
+
+    /// Why a candidate request is served unconstrained, for the grammar's own
+    /// gaps. Each reason has its own fixed public line
+    /// (`ProviderOperationalMessage`): never names, schemas, prompt content or
+    /// token IDs. A request's own options (media, `logprobs`, a JSON
+    /// `response_format`) and this Mac's thought budget decline without a line.
+    enum Decline: CaseIterable, Sendable {
+        case engine, schema, promptBoundary, vocabulary, framing
+
+        var message: ProviderOperationalMessage {
+            switch self {
+            case .engine: .inklingAutoGrammarDeclinedEngine
+            case .schema: .inklingAutoGrammarDeclinedSchema
+            case .promptBoundary: .inklingAutoGrammarDeclinedPromptBoundary
+            case .vocabulary: .inklingAutoGrammarDeclinedVocabulary
+            case .framing: .inklingAutoGrammarDeclinedFraming
+            }
+        }
+    }
+
+    /// Logs one notice line per declined request, which unified logging keeps
+    /// on disk, so declines can be counted after the fact.
+    static func declined(_ reason: Decline) -> InklingAutoToolConstraint? {
+        declined(reason, to: logger)
+    }
+
+    static func declined(_ reason: Decline, to logger: ProviderLogger) -> InklingAutoToolConstraint? {
+        logger.notice(reason.message)
+        return nil
+    }
+}
+
+/// Inkling 2 `auto` calls to a function whose schema is outside the compiled
+/// subset, held to its declared name only: its body is the same
+/// `{"name": NAME, "args": ...}` as every call's, with `args` any JSON object
+/// (an open object: any keys, any values), so the call always parses and its
+/// arguments are checked as without the grammar (`InklingAutoCallCheck` before
+/// the response starts, as generated after). The other functions keep their
+/// schema grammar. Without it, one such function declines the whole request
+/// (`InklingAutoToolGrammar.Decline.schema`), every name included.
+///
+/// `DARKBLOOM_INKLING_AUTO_TOOL_FREE_ARGUMENTS`: off unless `1`, `on`, `true`
+/// or `yes` (trimmed, any letter case). Read once per process.
+enum InklingAutoToolFreeArguments {
+    static let environmentKey = "DARKBLOOM_INKLING_AUTO_TOOL_FREE_ARGUMENTS"
+    static let enabled = isEnabled(ProcessInfo.processInfo.environment[environmentKey])
+
+    /// Any JSON object: the grammar's open object (`FlintJSONGrammar`).
+    static let anyObjectArguments = ToolValueSchema.object(properties: [], allowsAdditional: true, nullable: false)
+
+    static func isEnabled(_ value: String?) -> Bool {
+        guard let word = value?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else { return false }
+        return ["1", "on", "true", "yes"].contains(word)
+    }
+
+    /// A tool list that does not compile as a whole, split per function: one
+    /// that compiles as written; else, with `bounds`, its declaration with each
+    /// bounded integer range held as an `enum` (`InklingAutoToolBounds`), if
+    /// that compiles exactly; else, with `widens`, the bounds-held declaration
+    /// widened (`InklingAutoToolWiden`; counted both bounded and widened), else
+    /// the declaration as written widened; else, with `freesArguments`, its
+    /// name alone. Should the held ranges keep the list from compiling
+    /// together, it is split again without `bounds`.
+    /// The compiled and widened ones compile together, so the list's own bounds
+    /// still hold. Nil when no single function is the cause (the list's bounds,
+    /// an invalid or repeated name) or one can be neither widened nor freed:
+    /// the request still declines.
+    static func split(_ tools: [OpenAITool]?, widens: Bool = false, freesArguments: Bool = true,
+                      bounds: Bool = false)
+        -> (compiled: [CompiledToolSchema], free: [String], widened: Int, bounded: Int)? {
+        guard let tools, !tools.isEmpty, tools.count <= ToolConstraintSchemaCompiler.maxTools else { return nil }
+        var names = Set<String>()
+        var kept: [OpenAITool] = []
+        var free: [String] = []
+        var widened = 0, bounded = 0
+        for tool in tools {
+            let name = tool.function.name
+            guard tool.type == "function", ToolChoicePromptPolicy.isValidFunctionName(name),
+                  names.insert(name).inserted else { return nil }
+            let held = bounds ? InklingAutoToolBounds.rewritten(tool) : nil
+            if (try? ToolConstraintSchemaCompiler.compile(tools: [tool], mode: .auto)) != nil {
+                kept.append(tool)
+            } else if let held, (try? InklingAutoToolBounds.compiling { try ToolConstraintSchemaCompiler.compile(
+                          tools: [held], mode: .auto) }) != nil {
+                kept.append(held)
+                bounded += 1
+            } else if widens, let held,
+                      let rewritten = InklingAutoToolBounds.compiling({ InklingAutoToolWiden.widened(held) }) {
+                kept.append(rewritten)
+                widened += 1
+                bounded += 1
+            } else if widens, let rewritten = InklingAutoToolWiden.widened(tool) {
+                kept.append(rewritten)
+                widened += 1
+            } else if freesArguments {
+                free.append(name)
+            } else {
+                return nil
+            }
+        }
+        guard !free.isEmpty || widened > 0 || bounded > 0 else { return nil }
+        guard !kept.isEmpty else { return ([], free, widened, bounded) }
+        let compiled: [CompiledToolSchema]?
+        if bounded > 0 {
+            compiled = try? InklingAutoToolBounds.compiling {
+                try ToolConstraintSchemaCompiler.compile(tools: kept, mode: .auto)
+            }
+        } else {
+            compiled = try? ToolConstraintSchemaCompiler.compile(tools: kept, mode: .auto)
+        }
+        guard let compiled else {
+            // Held ranges can take the whole list past the grammar's limits:
+            // it is then split as with the switch off.
+            return bounded > 0 ? split(tools, widens: widens, freesArguments: freesArguments) : nil
+        }
+        return (compiled, free, widened, bounded)
+    }
+
+    /// The freed functions, each with any JSON object as its arguments.
+    static func namesOnly(_ names: [String]) -> [CompiledToolSchema] {
+        names.map { CompiledToolSchema(name: $0, parameters: anyObjectArguments) }
+    }
+}
+
+/// Inkling 2 `auto` calls to a function whose integer arguments declare a
+/// bounded range are held to that range in the grammar: each `integer` schema
+/// with a finite lower AND upper bound (`minimum` / `exclusiveMinimum`,
+/// `maximum` / `exclusiveMaximum`; numeric or draft-4 boolean exclusives;
+/// fractional bounds round inward) is compiled as an `enum` of the range's
+/// integers, which the subset spells exactly, so a value out of the range can
+/// never be sampled and every value in it can. Schemas are read where they
+/// hold schemas (`schemaKeywords`, `schemaListKeywords`, `schemaMapKeywords`),
+/// never inside `enum`, `const`, `default` or `examples`. Only the declaration
+/// the grammar is compiled from changes: the prompt shows the tool as declared,
+/// and no argument is ever rewritten. Left as declared: a range of more than
+/// `maxChoices` integers, a one-sided bound, a bound on a `number`, an
+/// `integer` with `multipleOf`, `enum` or `const`, an empty range, and every
+/// function that already lists an `enum` longer than the compiler's own limit
+/// (so the larger limit these compiles run under admits only the ranges this
+/// rule wrote). The widen path (`InklingAutoToolWiden`) may still drop those
+/// bounds; such a call is checked against the declaration as sent only until
+/// the response starts (`InklingAutoCallCheck`) and leaves as generated after.
+/// Should the held ranges take the whole list past the grammar's limits, the
+/// list is split again as with this switch off.
+///
+/// `DARKBLOOM_INKLING_AUTO_TOOL_BOUNDS`: off unless `1`, `on`, `true` or `yes`
+/// (trimmed, any letter case). Read once per process.
+enum InklingAutoToolBounds {
+    static let environmentKey = "DARKBLOOM_INKLING_AUTO_TOOL_BOUNDS"
+    static let enabled = InklingAutoToolWiden.isEnabled(ProcessInfo.processInfo.environment[environmentKey])
+
+    /// The widest range held as choices, and the enum limit its compiles run
+    /// under (`ToolConstraintSchemaCompiler.enumValuesLimit`).
+    static let maxChoices = 1024
+
+    /// The keywords whose value is one schema (or, for `items`, a list of them),
+    /// a list of schemas, or a map of names to schemas.
+    static let schemaKeywords: Set<String> = ["items", "additionalProperties", "not", "if", "then", "else", "contains"]
+    static let schemaListKeywords: Set<String> = ["anyOf", "oneOf", "allOf", "prefixItems"]
+    static let schemaMapKeywords: Set<String> = ["properties", "patternProperties", "$defs", "definitions"]
+
+    /// `body`, compiling with this rule's enum limit. Every other compile keeps
+    /// the compiler's own (`ToolConstraintSchemaCompiler.maxEnumValues`).
+    static func compiling<T>(_ body: () throws -> T) rethrows -> T {
+        try ToolConstraintSchemaCompiler.$enumValuesLimit.withValue(maxChoices, operation: body)
+    }
+
+    /// The declaration with each bounded integer range as an `enum`, or nil
+    /// when it declares none or already lists a longer `enum` than the
+    /// compiler's own limit.
+    static func rewritten(_ tool: OpenAITool) -> OpenAITool? {
+        guard let parameters = tool.function.parameters, !listsLongEnum(parameters) else { return nil }
+        var changed = false
+        let held = rewritten(parameters, changed: &changed)
+        guard changed else { return nil }
+        var candidate = tool
+        candidate.function.parameters = held
+        return candidate
+    }
+
+    /// The SDK's JSON value (`OpenAITool.function.parameters`), named in full:
+    /// in this module a bare `JSONValue` is ProviderCore's own wire type.
+    static func rewritten(_ schema: MLXLMCommon.JSONValue, changed: inout Bool) -> MLXLMCommon.JSONValue {
+        guard case .object(var fields) = schema else { return schema }
+        for (key, child) in fields {
+            if schemaKeywords.contains(key) || schemaListKeywords.contains(key) {
+                if case .array(let items) = child {
+                    fields[key] = .array(items.map { rewritten($0, changed: &changed) })
+                } else {
+                    fields[key] = rewritten(child, changed: &changed)
+                }
+            } else if schemaMapKeywords.contains(key), case .object(var members) = child {
+                for (name, member) in members { members[name] = rewritten(member, changed: &changed) }
+                fields[key] = .object(members)
+            }
+        }
+        if let values = choices(fields) {
+            for key in ["minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"] { fields[key] = nil }
+            fields["enum"] = .array(values)
+            changed = true
+        }
+        return .object(fields)
+    }
+
+    /// Whether an `enum` anywhere in `value` lists more values than the
+    /// compiler's own limit.
+    static func listsLongEnum(_ value: MLXLMCommon.JSONValue) -> Bool {
+        switch value {
+        case .object(let fields):
+            if case .array(let values)? = fields["enum"], values.count > ToolConstraintSchemaCompiler.maxEnumValues {
+                return true
+            }
+            return fields.values.contains { listsLongEnum($0) }
+        case .array(let items):
+            return items.contains { listsLongEnum($0) }
+        default:
+            return false
+        }
+    }
+
+    /// The range's integers (and `null` when the type allows it), or nil when
+    /// the node is not a bounded integer this rule holds.
+    static func choices(_ fields: [String: MLXLMCommon.JSONValue]) -> [MLXLMCommon.JSONValue]? {
+        var nullable = false
+        switch fields["type"] {
+        case .string("integer")?:
+            break
+        case .array(let types)? where types.contains(.string("integer"))
+            && types.allSatisfy({ $0 == .string("integer") || $0 == .string("null") }):
+            nullable = types.contains(.string("null"))
+        default:
+            return nil
+        }
+        guard fields["enum"] == nil, fields["const"] == nil, fields["multipleOf"] == nil,
+              let low = lowerBound(fields), let high = upperBound(fields),
+              low <= high, high - low < maxChoices else { return nil }
+        return (low ... high).map { MLXLMCommon.JSONValue.int($0) } + (nullable ? [.null] : [])
+    }
+
+    private static let limit = 9_007_199_254_740_991.0
+
+    private static func number(_ value: MLXLMCommon.JSONValue?) -> Double? {
+        switch value {
+        case .int(let integer)?: Double(integer)
+        case .double(let double)? where double.isFinite: double
+        default: nil
+        }
+    }
+
+    /// The least integer the bounds admit: `x >= m` gives ceil(m), `x > e` gives floor(e) + 1.
+    static func lowerBound(_ fields: [String: MLXLMCommon.JSONValue]) -> Int? {
+        var low: Double?
+        if let minimum = number(fields["minimum"]) {
+            if case .bool(true)? = fields["exclusiveMinimum"] { low = minimum.rounded(.down) + 1 }
+            else { low = minimum.rounded(.up) }
+        }
+        if let exclusive = number(fields["exclusiveMinimum"]) {
+            let bound = exclusive.rounded(.down) + 1
+            low = max(low ?? bound, bound)
+        }
+        guard let low, abs(low) <= limit else { return nil }
+        return Int(low)
+    }
+
+    /// The greatest integer the bounds admit: `x <= m` gives floor(m), `x < e` gives ceil(e) - 1.
+    static func upperBound(_ fields: [String: MLXLMCommon.JSONValue]) -> Int? {
+        var high: Double?
+        if let maximum = number(fields["maximum"]) {
+            if case .bool(true)? = fields["exclusiveMaximum"] { high = maximum.rounded(.up) - 1 }
+            else { high = maximum.rounded(.down) }
+        }
+        if let exclusive = number(fields["exclusiveMaximum"]) {
+            let bound = exclusive.rounded(.up) - 1
+            high = min(high ?? bound, bound)
+        }
+        guard let high, abs(high) <= limit else { return nil }
+        return Int(high)
+    }
+}
+
+/// Inkling 2 `auto` calls to a function whose schema is outside the compiled
+/// subset, held to that schema widened into the subset (`ResponseSchemaRewrite`):
+/// exactly where the rewrite can, else without the value assertions the subset
+/// cannot spell (`pattern`, `format`, string lengths, numeric bounds,
+/// `uniqueItems`, …), so its structure, types, enums and required keys are
+/// still held and its name too. A dropped assertion is left to the model and
+/// checked as without the grammar (`InklingAutoCallCheck`, against the
+/// declaration as sent). The rewrite is GPT-OSS's `auto` one
+/// (`GPTOSSAutoToolGrammar.widenedArguments`), kept as a declaration so the
+/// list compiles together. A function it cannot widen (a wider `anyOf`, an
+/// allow-all `{}`, …) keeps only its name with `InklingAutoToolFreeArguments`,
+/// else declines the whole request as before.
+///
+/// `DARKBLOOM_INKLING_AUTO_TOOL_WIDEN`: off unless `1`, `on`, `true` or `yes`
+/// (trimmed, any letter case). Read once per process.
+enum InklingAutoToolWiden {
+    static let environmentKey = "DARKBLOOM_INKLING_AUTO_TOOL_WIDEN"
+    static let enabled = isEnabled(ProcessInfo.processInfo.environment[environmentKey])
+
+    static func isEnabled(_ value: String?) -> Bool {
+        guard let word = value?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else { return false }
+        return ["1", "on", "true", "yes"].contains(word)
+    }
+
+    /// The declaration with its parameters widened into the subset, or nil
+    /// when the rewrite, the explicit-type check or the compiler refuses.
+    static func widened(_ tool: OpenAITool) -> OpenAITool? {
+        guard let parameters = tool.function.parameters else { return nil }
+        let unrepaired = GPTOSSAutoToolGrammar.withoutUnionRepair(parameters, depth: 0, unwraps: 0)
+        for relaxing in [false, true] {
+            guard let rewritten = ResponseSchemaRewrite.subset(unrepaired, relaxingAssertions: relaxing) else { continue }
+            var candidate = tool
+            candidate.function.parameters = rewritten
+            if (try? ToolConstraintSchemaCompiler.compile(tools: [candidate], mode: .auto)) != nil,
+               (try? ToolConstraintSchemaCompiler.requireExplicitResponseTypes(rewritten, path: "parameters")) != nil {
+                return candidate
+            }
+        }
         return nil
     }
 }
@@ -115,7 +480,9 @@ enum InklingAutoToolGrammar {
 /// or answer), an answer (`<|content_text|>`), or a declared function's name
 /// and `<|content_invoke_tool_json|>`, whose body is delegated to a
 /// `JSONAnswerConstraint` of `{"name": NAME, "args": <the function's compiled
-/// schema>}` that admits `<|end_message|>` only once the object is complete.
+/// schema>}` that admits `<|end_message|>` only once the object is complete
+/// (a function freed by `InklingAutoToolFreeArguments` has any JSON object as
+/// its schema).
 /// Thoughts and answers are free text that ends at `<|end_message|>` or a stop
 /// token and never spells a message token as text. An answer that opens with
 /// a declared name may turn into that call with `<|content_invoke_tool_json|>`

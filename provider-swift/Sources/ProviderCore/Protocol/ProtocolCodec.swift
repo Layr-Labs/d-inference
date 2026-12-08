@@ -234,7 +234,10 @@ public enum ProviderProtocolCodec {
             try fields.append(("gemma_prompt_contract", encodeValue(version)))
         }
         try appendIfPresent(register.terminalFieldsSealed, key: "terminal_fields_sealed", to: &fields)
+        try appendIfPresent(register.responsePadding, key: "response_padding", to: &fields)
+        try appendIfPresent(register.sealedCacheScope, key: "sealed_cache_scope", to: &fields)
         try appendIfPresent(register.blindProtocol, key: "blind_protocol", to: &fields)
+        try appendIfPresent(register.attestationSigningProtocol, key: "attestation_signing_protocol", to: &fields)
         try appendIfPresent(register.requestSigning, key: "request_signing", to: &fields)
         if let busy = register.busy {
             try fields.append(("busy_reason", encodeValue(busy.reason)))

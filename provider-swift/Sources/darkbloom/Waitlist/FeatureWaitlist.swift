@@ -1,4 +1,5 @@
 import Foundation
+import ProviderCore
 
 /// A waitlist of the coordinator's catalog and the account's place on it, as
 /// `GET /v1/waitlists/{feature}` answers it. Darkbloom opens a feature to the
@@ -207,7 +208,7 @@ struct FeatureWaitlistClient: Sendable {
 
     /// Reads at most one byte past `maximumAnswerBytes`.
     private static func read(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        let (bytes, received) = try await URLSession.shared.bytes(for: request, delegate: NoRedirects())
+        let (bytes, received) = try await CoordinatorURLSession.shared.bytes(for: request, delegate: NoRedirects())
         guard let response = received as? HTTPURLResponse else { throw URLError(.badServerResponse) }
         guard response.expectedContentLength <= Int64(maximumAnswerBytes) else { throw URLError(.dataLengthExceedsMaximum) }
         var data = Data()

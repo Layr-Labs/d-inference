@@ -484,14 +484,10 @@ jobs:
 
           ents = p.get('Entitlements', {})
           groups = ents.get('keychain-access-groups', [])
-          # Accept exact match or wildcard (SLDQ2GJ6TL.*) which covers
-          # SLDQ2GJ6TL.io.darkbloom.provider at runtime.
-          has_group = any(
-              g == 'SLDQ2GJ6TL.io.darkbloom.provider' or g == 'SLDQ2GJ6TL.*'
-              for g in groups
-          )
-          if not has_group:
-              errors.append(f"keychain-access-groups missing SLDQ2GJ6TL.io.darkbloom.provider or wildcard: {groups}")
+          # Only the team wildcard (SLDQ2GJ6TL.*) authorizes the key epoch's
+          # keychain group, which no single-group profile names.
+          if 'SLDQ2GJ6TL.*' not in groups:
+              errors.append(f"keychain-access-groups lacks the team wildcard SLDQ2GJ6TL.*: {groups}")
 
           app_id = ents.get('application-identifier', '')
           # Developer ID profiles may omit application-identifier entirely;
@@ -642,8 +638,11 @@ jobs:
           # The fan helper runs as root only after a separate, explicit sudo
           # command. Give it its own identity and no provider APNs/keychain
           # entitlements; ordinary installation leaves it sealed and dormant.
+          # Its only entitlements are Apple's platform restrictions, as for
+          # every shipped executable.
           codesign --force --options runtime --timestamp \
             --identifier "$FAN_HELPER_ID" \
+            --entitlements provider-swift/entitlements-fan-helper.plist \
             --keychain "$KEYCHAIN_PATH" \
             --sign "$DEVELOPER_ID" "$APP/Contents/Helpers/$FAN_HELPER_NAME"
           FAN_HELPER_REQUIREMENT="anchor apple generic and identifier \"$FAN_HELPER_ID\" and certificate leaf[subject.OU] = \"$APPLE_TEAM_ID\" and $SIGNING_CERTIFICATE_REQUIREMENT"
@@ -673,9 +672,10 @@ jobs:
             --keychain "$KEYCHAIN_PATH" \
             --sign "$DEVELOPER_ID" "$APP/Contents/MacOS/$ENCLAVE_NAME"
           # Add App Attest beside APNs only with a matching profile grant.
+          # The CLI's keychain groups: the shared one and the key epoch's.
           python3 scripts/prepare-app-attest-entitlements.py \
             --base provider-swift/entitlements.plist --profile /tmp/profile.plist \
-            --output /tmp/provider-signing-entitlements.plist
+            --version "$VERSION" --output /tmp/provider-signing-entitlements.plist
           codesign --force --options runtime --timestamp \
             --entitlements /tmp/provider-signing-entitlements.plist \
             --keychain "$KEYCHAIN_PATH" \
@@ -712,11 +712,10 @@ jobs:
             | grep -F -- '--scheduler-prefill-decision'
 
           # Persistent Secure Enclave key requires keychain-access-groups
-          # bound to the team-scoped access group. If the entitlement is
-          # missing, providers fall back to ephemeral SE keys and PR #146
-          # silently no-ops. Fail the build instead of shipping a broken
-          # attestation.
-          EXPECTED_ACCESS_GROUP="SLDQ2GJ6TL.io.darkbloom.provider"
+          # with the key epoch's group. If the entitlement is missing,
+          # providers fall back to ephemeral SE keys and PR #146 silently
+          # no-ops. Fail the build instead of shipping a broken attestation.
+          EXPECTED_ACCESS_GROUP=$(python3 scripts/prepare-app-attest-entitlements.py --key-group --version "$VERSION")
           ENTITLEMENTS=$(codesign -d --entitlements - --xml "$APP/Contents/MacOS/$CLI_NAME" 2>&1 || true)
           if ! echo "$ENTITLEMENTS" | grep -q "keychain-access-groups"; then
             echo "::error::Signed CLI is missing keychain-access-groups entitlement"
@@ -745,7 +744,7 @@ jobs:
           fi
           python3 scripts/prepare-app-attest-entitlements.py \
             --base provider-swift/entitlements.plist --profile /tmp/profile.plist \
-            --output /tmp/provider-signing-entitlements.plist --verify /tmp/cli-ents.plist
+            --version "$VERSION" --output /tmp/provider-signing-entitlements.plist --verify /tmp/cli-ents.plist
           APS_ENV=$(/usr/libexec/PlistBuddy -c 'Print :com.apple.developer.aps-environment' /tmp/cli-ents.plist 2>/dev/null || echo "")
           if [ "$APS_ENV" != "production" ]; then
             echo "::error::Signed CLI aps-environment must be 'production' (got '${APS_ENV:-<absent>}'). Regenerate the push provisioning profile + entitlements (v0.6.0 APNs code-identity)."
@@ -757,9 +756,13 @@ jobs:
           fi
           echo "APNs code-identity entitlements verified: aps-environment=production, get-task-allow absent"
           # Every executable in the app (the CLI, the enclave and fan helpers,
-          # the cluster worker and plan) must be signed by the Developer ID with
-          # get-task-allow absent.
-          python3 scripts/provider-signing-validation.py bundle-entitlements --app "$APP"
+          # the cluster worker and plan, and any other) must be signed by the
+          # Developer ID with get-task-allow absent. The record of the ones it
+          # checked is what the final bytes' read-back must match.
+          python3 scripts/provider-signing-validation.py bundle-entitlements --app "$APP" \
+            --record "$RUNNER_TEMP/darkbloom-checked-executables.txt"
+          # The signed CLI carries the reviewed coordinator certificate pin.
+          python3 scripts/provider-signing-validation.py coordinator-pin --app "$APP"
           if [ "${{ steps.profile.outputs.profile_available }}" = "true" ]; then
             if [ ! -f "$APP/Contents/embedded.provisionprofile" ]; then
               echo "::error::Provisioning profile secret set but not embedded in app bundle"
@@ -943,7 +946,8 @@ jobs:
           # installed provider looks, matched to the app's Metal library, and
           # signed under their own Developer ID identifiers.
           python3 scripts/provider-signing-validation.py cluster-helpers --app "$SMOKE_ROOT/$APP_NAME"
-          ./scripts/sign-cluster-helpers.sh --verify "$SMOKE_ROOT/$APP_NAME" "$APPLE_TEAM_ID"
+          CLUSTER_HELPERS_VERIFY=$(./scripts/sign-cluster-helpers.sh --verify "$SMOKE_ROOT/$APP_NAME" "$APPLE_TEAM_ID")
+          printf '%s\n' "$CLUSTER_HELPERS_VERIFY"
           # The provider self-updater accepts only this designated requirement
           # (DarkbloomCodeSignature.designatedRequirement, policy
           # .darkbloomProduction), for every environment.
@@ -964,6 +968,35 @@ jobs:
             | grep -Fqx 'qwen4-metal-resources-runtime-smoke: ok'
           printf '%s\n' "$FINAL_SMOKE_OUTPUT" \
             | grep -Eq "^build-environment-runtime-smoke: ${ENV_PREFIX} cli=${CLI_NAME} "
+          # The cluster worker's own start in the final bytes, on every lane
+          # (the cluster runtime facts step below may only warn): its load,
+          # runtime start and start-up hardening run under the signature and
+          # entitlements an installed worker gets. A Mach IPC guard crash
+          # (EXC_GUARD) there ends it before it prints its clock. Its parent
+          # launch constraint lets it start only under the provider: where
+          # sign-cluster-helpers.sh --verify above saw the kernel refuse its
+          # ad hoc control and then the worker itself (exit 137, no output),
+          # that observed refusal is this runner's check and no clock is read.
+          # Anywhere else the worker must start and print its clock.
+          if grep -Fqx 'darkbloom-cluster-worker: refused by the kernel when started outside Darkbloom' \
+            <<<"$CLUSTER_HELPERS_VERIFY"; then
+            echo "::notice::This runner enforces launch constraints: --verify observed the final cluster worker refused when started from a shell, so its clock check is skipped"
+          else
+            echo "This runner does not enforce launch constraints (--verify's control was not refused): the final cluster worker must start and print its clock"
+            FINAL_WORKER_UPTIME=$(env -i PATH=/usr/bin:/bin \
+              "$SMOKE_ROOT/$APP_NAME/Contents/Helpers/darkbloom-cluster-worker" --uptime-nanoseconds)
+            if [[ ! "$FINAL_WORKER_UPTIME" =~ ^[0-9]+$ ]]; then
+              echo "::error::The final signed cluster worker did not start and print its clock"
+              exit 1
+            fi
+          fi
+          # Every executable in the FINAL archived bytes, exactly the ones the
+          # static check recorded, started as a launchd job, runs under Apple's
+          # platform restrictions (the kernel applied what the entitlements
+          # ask) and meets the release serving gate: no exposing inherited
+          # handler, no process integrity problem.
+          ./scripts/check-platform-restrictions.sh --signed "$SMOKE_ROOT/$APP_NAME" \
+            "$RUNNER_TEMP/darkbloom-checked-executables.txt"
           REPORTED=$("$SMOKE_ROOT/$APP_NAME/Contents/MacOS/$CLI_NAME" --version)
           ./scripts/check-release-version.sh "$VERSION" "$REPORTED"
           test "$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' \

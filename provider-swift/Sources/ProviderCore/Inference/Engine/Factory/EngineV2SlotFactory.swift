@@ -350,9 +350,11 @@ enum EngineV2SlotFactory {
         // Per-build SDK switches this release turns on where they were measured;
         // the operator's value (read above by the SDK) wins.
         let sdkDefaults = SDKFeatureDefaults.applyMTPDefaults(
-            to: &mtpConfig, modelId: modelId, environment: environment)
+            to: &mtpConfig, modelId: modelId, environment: environment, modelType: modelType)
         if !sdkDefaults.isEmpty, mtpConfig.enabled {
-            logInfo("engine_v2: \(modelId) SDK feature defaults on: \(sdkDefaults.joined(separator: ", "))")
+            let line = SDKFeatureDefaults.slotLine(modelId: modelId, modelType: modelType, on: sdkDefaults)
+            logInfo(line)
+            SDKFeatureDefaults.logSlotLine(line)
         }
         if mtpConfig.logprobSpeculation, mtpConfig.enabled {
             // As the round driver runs it: the drafter's required mode replaces
@@ -661,6 +663,14 @@ enum EngineV2SlotFactory {
             auxiliaryBytesPerToken: assistantStateBytesPerToken,
             auxiliaryTokenGranularity: assistantStateTokenGranularity,
             auxiliaryTokenAllocationPadding: assistantStateTokenAllocationPadding,
+            // Sequence-growing target state the engine's admission charges
+            // beside KV (Qwen4's QSA indexer envelope): the heartbeat prices it
+            // for Qwen4-35B-A3B only (`TruthfulAuxBudget.covers`); Flash-Next,
+            // which declares the same envelope, reports as in build 21.
+            targetAuxiliaryAllocationSpecs: TruthfulAuxBudget.covers(modelType: modelType)
+                ? (servingModel as? any CBv2TargetAuxiliaryAllocationProviding)?.cbv2TargetAuxiliaryAllocationSpecs ?? []
+                : [],
+            drafterAllocationSpecs: assistantHandle?.drafter?.requestStateAllocationSpecs,
             // Shared KV ledger: v2 submissions RESERVE their worst-case
             // KV here before engine admission (process-wide gate) and the
             // reservation is what the model-LOAD gate subtracts.
@@ -707,9 +717,35 @@ enum EngineV2SlotFactory {
             GLM5NextLoadFaultState.retain([bridge])
             throw GLM5NextManagedLoadError.retirementUnproven
         }
+        if let residency = Qwen4WiredResidency.prepare(
+            modelType: modelType, budget: kvBudget, environment: environment)
+        {
+            let phase = await bridge.adoptQwen4WiredResidency(
+                residency, heartbeat: Qwen4WiredResidency.heartbeatInterval(environment: environment))
+            // What runs, not what was asked: none unless the ticket is held.
+            let heartbeat = await bridge.qwen4ResidencyHeartbeat
+            let heartbeatMs = heartbeat.map { String(Int($0 / .milliseconds(1))) } ?? "off"
+            let line = "engine_v2: \(modelId) wired residency \(phase) heartbeat_ms=\(heartbeatMs)"
+            logInfo(line)
+            Qwen4WiredResidency.slotLogger.info("\(line)")
+        }
+        if Qwen4NetworkPolicy.governs(modelType: modelType), let ceiling = Qwen4NetworkPolicy.processCeiling {
+            await bridge.adoptQwen4NetworkCeiling(ceiling)
+            Qwen4NetworkPolicy.logger.info("qwen4 network ceiling: \(modelId) at most \(ceiling.limit) network requests at once (counter \(ceiling.counterOn ? "on" : "off")); local use is not limited")
+        }
 
         if deadlineProfile != nil { await bridge.retainDeadlinePostureMonitoring() }
         if startServingTelemetry { await bridge.startSSDPrefixCacheStatsLogger() }
+        if bridge.targetAuxiliaryCharge != .zero {
+            // The token budget the coordinator's gate first sees for a model
+            // whose admission charges target auxiliary buffers
+            // (`TruthfulAuxBudget`): figures only.
+            let line = TruthfulAuxBudget.slotLine(
+                modelId: modelId, slot: await bridge.backendSlotCapacity(),
+                auxiliaryBytesPerToken: bridge.targetAuxiliaryCharge.bytesPerToken)
+            logInfo(line)
+            TruthfulAuxBudget.slotLogger.info("\(line)")
+        }
         await bridge.configureMTPStatus(mtpStatus,
             metricsInterval: startServingTelemetry ? .seconds(60) : .zero)
         reportGemmaOptimizations(

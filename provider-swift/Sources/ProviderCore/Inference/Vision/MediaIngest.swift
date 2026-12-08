@@ -19,6 +19,7 @@
 import AVFoundation
 import CoreGraphics
 import CoreImage
+import DarkbloomClusterProtocol
 import Foundation
 import ImageIO
 import Jinja
@@ -278,10 +279,14 @@ public enum MediaIngest {
     /// many input tokens. Output tokens are added on top (the generation extends
     /// past the prompt up to `maxOutputTokens`), mirroring the batched path's
     /// `promptTokenCount + maxTokens`. Saturating; never traps.
+    /// `imageTokens`, when given, is the request's whole image charge in place of
+    /// `projectedImageTokens` (a model that prices each image's geometry:
+    /// `Qwen4ImageReservation`).
     static func projectedKVTokens(
         _ request: OpenAIChatCompletionRequest,
         defaultMaxTokens: Int,
-        contextLength: Int
+        contextLength: Int,
+        imageTokens: Int? = nil
     ) -> Int {
         var promptTokens = 0
         var images = 0
@@ -309,7 +314,7 @@ public enum MediaIngest {
                 continue
             }
         }
-        add(projectedImageTokens(images, model: request.model))
+        add(imageTokens ?? projectedImageTokens(images, model: request.model))
         // The KV cache can't hold more input tokens than the context window.
         if contextLength > 0 { promptTokens = min(promptTokens, contextLength) }
         let maxOutput = max(0, resolveMaxOutputTokens(for: request, defaultMaxTokens: defaultMaxTokens))
@@ -936,6 +941,7 @@ public enum MediaIngest {
     static func decodeImageData(
         _ data: Data, maxImagePixels: Int = Self.maxImagePixels
     ) throws -> UserInput.Image {
+        try requireInProcessImageType(data)
         if let pixels = imagePixelCount(data), pixels > maxImagePixels {
             throw MediaError.mediaTooLarge(
                 "image is \(pixels) px; per-image cap is \(maxImagePixels) px")
@@ -972,6 +978,21 @@ public enum MediaIngest {
                 "image extent is \(extentPixels) px; per-image cap is \(maxImagePixels) px")
         }
         return .ciImage(image)
+    }
+
+    /// Where the in-process type policy is on (`InProcessImageTypes`; off in
+    /// every build today), admits only an image type that ImageIO decodes in
+    /// this process. Bytes ImageIO recognizes no type in fail as undecodable; a
+    /// recognized type outside the set is unsupported media. Called before any
+    /// raster is decoded, wherever encoded image bytes are admitted for decoding.
+    static func requireInProcessImageType(
+        _ data: Data, enforced: Bool = InProcessImageTypes.enforcedInThisBuild
+    ) throws {
+        switch InProcessImageTypes.refusal(for: data, enforced: enforced) {
+        case nil: return
+        case .unrecognized: throw MediaError.imageDecodeFailed
+        case .notDecodedInProcess: throw MediaError.unsupportedMedia(InProcessImageTypes.refusalDetail)
+        }
     }
 
     /// `oriented()` (and some ImageIO decodes) can leave a non-zero origin.

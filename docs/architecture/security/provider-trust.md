@@ -1,6 +1,6 @@
 # Provider trust with App Attest
 
-> Last updated: 2026-11-20
+> Last updated: 2026-12-04
 
 Qualified App Attest is the only provider authorization path. This explanation separates App Attest authorization from the shared dispatch checks, from the legacy evidence fields that remain, and from claims App Attest does not prove. The [authorization reference](../../reference/provider-authorization.md) owns configuration, deadlines and migration procedures.
 
@@ -94,13 +94,110 @@ A release build serves the network only from Darkbloom's background service:
 the provider's launchd job, or a part that the service runs (the always-on
 member under its supervisor, a pair's member under the cluster service). The
 check reads facts from macOS, not from any service the starting program could
-answer. Any other start says so, asks launchd to start the service and exits
+answer, except the job's label, which is the `XPC_SERVICE_NAME` environment
+variable the launcher sets. Any other start says so, asks launchd to start the service and exits
 (`provider-swift/Sources/ProviderCore/Service/ServiceLaunchCheck.swift`,
-`Start.requireServiceLaunch`). The check is stronger on macOS 15.4 and later, where
+`Start.requireServiceLaunch`). The check relies on macOS 15.4 and later, where
 macOS reports each process's original parent. A build switch
-(`ServiceLaunchCheck.requiresOriginalParentInThisBuild`, off in current builds)
+(`ServiceLaunchCheck.requiresOriginalParentInThisBuild`, on in current builds)
 makes the check require that fact: before macOS 15.4, a network-serving start is
-then refused and says to update macOS. Debug builds do not enforce it.
+refused and says to update macOS. Debug builds do not enforce it.
+
+### Service lookups answered by launchd
+
+Everything a serving provider asks of macOS by service name (logging,
+preferences, keychain and Secure Enclave keys, trust evaluation, Metal
+compilation, Disk Arbitration, the fan helper) goes through the bootstrap port
+the starting program gave it. libxpc checks each lookup reply against the
+kernel's audit trailer: launchd (pid 1, root) must have sent it, for this
+process's own pid and pid version. So a bootstrap port another program serves
+fails every lookup rather than answering it. libxpc skips that check in
+libsystem_kernel's build-chroot mode, which the starting environment
+(`XBS_IS_CHROOTED=1`) or a root-created `/AppleInternal/XBS/.isChrooted`
+selects at process start. A release build refuses to serve the network in that
+mode, after the launch check and without asking launchd to start it again
+(`provider-swift/Sources/ProviderCore/Service/BootstrapLookupCheck.swift`,
+`Start.requireServiceLaunch`). The libxpc check is undocumented (read from its
+code on macOS 27.0), and it proves that launchd answered, not which job a name
+resolves to: T-071 in the [threat model](../../threat-model.yaml) lists the
+services the serving path looks up and the residual.
+
+### What the launch check cannot see: the bootstrap port
+
+Every Mach and XPC service a process looks up (the keychain, trust evaluation,
+helpers) is answered through its bootstrap port, and the program that starts a
+process chooses it. XNU copies it from the parent at fork and spawn
+(`ipc_task_init`, `osfmk/kern/ipc_tt.c`), lets a spawner set it for the child
+(`exec_handle_port_actions`, `bsd/kern/kern_exec.c`) and keeps it across exec:
+`ipc_task_reset`, which the setuid exec path runs, resets the task's control
+and exception ports but not the bootstrap port. The launch check above keeps
+terminals and other programs from starting a serving provider, but a launchd
+job is the Mac owner's to write: its program can set a bootstrap port and then
+execute `darkbloom` in the same process, which launchd started, under the
+provider's label. Nothing a Developer ID process can read tells those apart.
+Apple's launch constraints do not either: the kernel evaluates a parent
+constraint against the original parent (`mac_proc_check_launch_constraints`,
+`security/mac_process.c`, which passes `proc_original_ppid`), and that is
+launchd in both cases. The `launch-type` fact does not separate them for a
+LaunchAgent either. XNU sets it only from the spawn attributes
+(`psa_launch_type`, default `CS_LAUNCH_TYPE_NONE`), and launchd starts a
+third-party LaunchAgent with type 0, the same as a shell. This was tested on
+macOS 27.0 (26A428) with ad hoc executables run as LaunchAgents in the user's
+GUI domain:
+
+| Executable's constraint | Started by | Result |
+|---|---|---|
+| self `launch-type` 0 | launchd (agent) | runs |
+| self `launch-type` 1, 2 or 3 | launchd (agent) | refused (`OS_REASON_CODESIGNING`) |
+| parent `is-init-proc` | launchd (agent) | runs |
+| parent `is-init-proc` | an agent's program that executes it in place | runs |
+| self `launch-type` 1 | a program that sets type 1 itself (`posix_spawnattr_set_launch_type_np` with `POSIX_SPAWN_SETEXEC`), from a shell or an agent | refused |
+
+AMFI refuses a launch type that a third-party spawner claims for itself. A
+separate serving executable constrained to type 1 and to launchd as its parent
+therefore cannot run as Darkbloom's LaunchAgent at all. Whether launchd gives
+a LaunchDaemon type 1 was not tested: that needs root, and a daemon would run
+the provider as root rather than as the Mac's user. Checking a lookup from inside the process proves nothing
+either, since whoever answers the port can answer one lookup truthfully and
+the next falsely. The provider therefore does not treat its bootstrap
+namespace as trusted: each service the serving path relies on has to be
+checked by itself, and coordinator attestation decides whether it serves. A
+constraint on the main executable is also ruled out because the same
+executable runs `doctor`, `status` and `start` from terminals; moving serving
+into a separate constrained executable would not close the case above.
+
+This is an open residual, not an accepted one (`T-064`). It covers both the
+main process's bootstrap port and a launchd job that is only a wrapper around
+`darkbloom`, which the launch check cannot tell apart from launchd starting
+it directly. Accepting either is a maintainer risk decision that has not been
+made. Until then, the mitigation is the per-service checks and coordinator
+attestation described above.
+
+### Cluster workers start only under the provider
+
+The worker is the one helper that receives prompts, so a release signs it with
+a parent launch constraint: its parent must be signed by team `SLDQ2GJ6TL` as
+`io.darkbloom.provider`, with a Developer ID signature (validation category 6)
+(`scripts/sign-cluster-helpers.sh`). The kernel has AMFI evaluate it when it
+executes the worker; an unsatisfied constraint kills the worker before its
+first instruction. A worker therefore always inherits a Darkbloom provider
+process's bootstrap port and exception handlers, which that process's own
+checks cover, and never those of another program that starts it directly. A
+signed provider launches only a worker whose file and kernel-validated image
+carry the constraint (`DistributedInstalledLaunchImage.require`), and the
+release lane decodes it and sees the final worker refused when its shell starts
+it, on a runner that enforces launch constraints
+([cluster helpers](../../operations/provider-release.md#cluster-helpers)).
+Each executable's `--report-startup-hardening` record lists the constraints of
+the image the kernel validated for it (`launch_constraints`, read with
+`CS_OPS_BLOB`). The placement tool, which runs over SSH and holds no prompt,
+the enclave helper, which the installer runs, and the fan helper, which runs
+under `sudo`, carry none. Limits: the kernel hands AMFI the original parent's
+process ID, so a parent that exits while its child waits to execute the worker leaves
+that ID free for reuse; the constraint does not cover the provider's own
+launch (above); and the release's own test run cannot start the signed worker
+through a signed provider without a model, so that path is exercised by
+cluster serving itself.
 
 ### Where serving processes run from
 
@@ -134,20 +231,56 @@ are not loaded images, so they can stay on an external disk
 (`provider-swift/Sources/ProviderCore/Diagnostics/ServingReadiness.swift`). An older
 provider records no reading, and the advice names the rule alone.
 
+### Boot settings a release build must read
+
+The provider serves the network only with SIP at Apple's default configuration,
+a Secure Boot policy that is not Reduced or Permissive, and authenticated root
+(the signed system volume check) not off
+(`provider-swift/Sources/ProviderCore/Security/BootSecurity.swift`,
+`BootSecuritySnapshot.servingRefusals`). A release build also refuses when the
+Secure Boot policy or authenticated root can't be read, for any reason
+(`BootSecuritySnapshot.refusesUnread`, set from
+`ServiceLaunchCheck.enforcedInThisBuild`); a debug build only warns. The service
+then holds without connecting, as for a setting that is off, and publishes
+`secure_boot_unread` or `authenticated_root_unread` in its state
+(`DaemonState.bootSecurityHold`); `status` and `doctor` name it, and the remedy is
+to run `darkbloom doctor` until it reads the setting, then `darkbloom restart`.
+The hold does not read again.
+
+| Setting | Reading | When it can't be read |
+|---|---|---|
+| Secure Boot policy | `system_profiler -json SPiBridgeDataType`, a child process (`SecureBootPolicy.read`); the service reads again for up to a minute at startup (`SecureBootPolicy.readRetrying`) | Release: hold `secure_boot_unread`. Debug: warn, register `secure_boot: unknown` |
+| Authenticated root | The kernel's SIP value, in process (`csr_get_active_config`, `CSR_ALLOW_UNAUTHENTICATED_ROOT`); `csrutil authenticated-root status` and `diskutil info /` cross-check it and can only turn it off (`BootSecuritySnapshot.authenticatedRoot(kernel:command:)`, `authenticatedRootPolicy`) | Only when neither the kernel's value nor the commands answer. Release: hold `authenticated_root_unread`. Debug: warn, leave `authenticated_root` out |
+
+No public macOS interface reports the Secure Boot policy inside a process, so it
+keeps its child-process reading. A Mac whose reads fail for an ordinary reason
+stops serving. The coordinator counts registrations that report `secure_boot:
+unknown` (`providers.secure_boot_unknown`, `provider_secure_boot_unknown_total`
+in [coordinator/api/provider/self_reported_values.go](https://github.com/Layr-Labs/darkbloom-platform/blob/edaee9dbf8390bbf6f0984b43abf99833010b61c/coordinator/api/provider/self_reported_values.go#L28-L50)
+(`observeSecureBootUnknown`)), which estimates how many. Its own switch,
+`EIGENINFERENCE_SECURE_BOOT_UNKNOWN_ENFORCED` in
+[coordinator/app/boot_security_eligibility.go](https://github.com/Layr-Labs/darkbloom-platform/blob/edaee9dbf8390bbf6f0984b43abf99833010b61c/coordinator/app/boot_security_eligibility.go#L36-L63)
+(`configureSecureBootUnknown`), makes such a registration ineligible and is
+off (observe-only) by default at that revision.
+
 ## Failure modes and limits
 
 | Failure or adversarial action | Consequence / residual risk | Threat-model entries |
 |---|---|---|
+| Start the provider under a launchd job whose program sets the bootstrap port, then executes `darkbloom` | The launch check and launch constraints both see launchd; every service lookup is answered by the owner's port, so each service the serving path uses must be checked by itself | `T-064` |
+| Start the cluster worker from another program | The kernel kills it before its first instruction (parent launch constraint); a signed provider refuses a worker without the constraint | `T-064` |
 | Reuse shadow output, enrollment success or a stale badge as authorization | Must remain observation; public and owner policy must remain distinct | `T-052`, `T-058` |
 | Expire/revoke/replace a provider between selection and write | Final handoff rejects stale authorization; committed frames remain in flight | `T-053` |
 | Revoke a qualified build or collide a truncated measurement | Fresh durable policy must reject stale/ambiguous approval | `T-054` |
 | Reinstall, rotate credentials or inflate hardware claims | Known associations deduplicate rewards; they do not prove unique physical hardware or certified capacity | `T-055` |
 | Compromise the running provider or substitute computation | Process memory/GPU remain the inference endpoint; neither path supplies a computation proof | `T-056` |
 | Lose Apple/receipt availability | App Attest may become pending; there is no fallback and no automatic relaxation of authorization | `T-023`, `T-057` |
+| Answer the provider's service lookups from something other than launchd | libxpc refuses replies not sent by launchd for this process; a release build refuses to serve where that check is off. Which job launchd resolves a name to is not checked | `T-071` |
+| Leave Secure Boot or authenticated root unreadable on a Mac with a lowered setting | A release build holds as for a setting that is off; a debug build only warns. Secure Boot keeps a child-process reading, and the hold does not read again | `T-076` |
 
 Platform security, signed-artifact qualification and physical SIP/boot transitions need adversarial evidence on supported hardware. Synthetic tests establish code behavior, not resistance to every host compromise. The [encryption explanation](encryption.md) owns the plaintext and key-lifetime model; attestation does not alter it.
 
-`verifyBundleSignature` (`SecurityHardening.swift`) waits for `codesign` with no time limit, so a stuck child holds up that check. The exit comes from `ProcessExitObserver`, which does not run the calling thread's run loop. `checkMDMEnrollment` reads `profiles status` through `SecurityCommandRunner.live`, also without a time limit.
+In a release build, an app bundle that fails `verifyBundleSignature` (`SecurityHardening.swift`) keeps Darkbloom serving off like a boot-security refusal (`SecurityPosture.servingRefusals`, hold kind `bundle_signature`, shown by `status` and `doctor`), and the registration's `privacy_capabilities` reports the result as `bundle_signature`; a debug build only logs the failure. `verifyBundleSignature` waits for `codesign` with no time limit, so a stuck child holds up that check. The exit comes from `ProcessExitObserver`, which does not run the calling thread's run loop. `checkMDMEnrollment` reads `profiles status` through `SecurityCommandRunner.live`, also without a time limit.
 
 A build made with SDK 27.2 must not compare Dates with `>=` or `<=`. SDK 27.2
 back-deploys those two operators as weak imports, and pre-release macOS 27.2
@@ -167,7 +300,8 @@ same thresholds. The release build refuses a binary that imports either symbol
 | Proof and bounded authorization | [coordinator/appattest/verify.go](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/appattest/verify.go), `authorization.go`, `service/authorization_identity.go`, `service/authorizer.go` |
 | Binding and final socket handoff | [coordinator/registry/inference_authorization.go](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/registry/inference_authorization.go); [coordinator/internal/inference/providerwire/provider_frame_handoff.go](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/internal/inference/providerwire/provider_frame_handoff.go) (`WriteDeferred`) |
 | Provider endpoint custody and transcript | `provider-swift/Sources/ProviderCore/ProviderLoop+AppAttestShadow.swift`; `provider-swift/Sources/ProviderAppAttest/ShadowProtocol.swift` |
-| Canonical risk register | [Threat model](../../threat-model.yaml), especially `TB-002`, `TB-009`, `TB-011` and `T-052`–`T-058` |
+| Boot settings serving gate | `provider-swift/Sources/ProviderCore/Security/BootSecurity.swift` (`BootSecuritySnapshot.servingRefusals`); `provider-swift/Sources/ProviderCore/ProviderLoop+BootSecurityHold.swift` (`holdWithoutDarkbloomServing`) |
+| Canonical risk register | [Threat model](../../threat-model.yaml), especially `TB-002`, `TB-009`, `TB-011`, `T-052`–`T-058` and `T-076` |
 
 ## Related
 

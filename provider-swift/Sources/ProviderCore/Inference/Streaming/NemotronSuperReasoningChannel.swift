@@ -29,6 +29,10 @@ struct NemotronSuperReasoningChannel {
     private let forceNonemptyContent: Bool
     private var inReasoning: Bool
     private var held = ""
+    /// Markers held back and cut by scalar (`ProviderScalarMarkers`): a
+    /// `</think>` split after a prepend mark (`"x\u{0600}<"`, `"/think>"`) is
+    /// still found.
+    private let byScalar = ProviderScalarMarkers.isEnabled
 
     init(controls: NemotronSuperPromptContract.Controls) {
         thinking = controls.enableThinking
@@ -43,17 +47,25 @@ struct NemotronSuperReasoningChannel {
         var pieces: [ParsedReasoning] = []
         while inReasoning, !held.isEmpty {
             let earliest = [Self.open, Self.close].compactMap { marker in
-                held.range(of: marker, options: .literal).map { (marker, $0) }
+                (byScalar ? ProviderScalarMarkers.range(of: marker, in: held) : held.range(of: marker, options: .literal))
+                    .map { (marker, $0) }
             }.min { $0.1.lowerBound < $1.1.lowerBound }
             guard let (marker, range) = earliest else {
+                if byScalar {
+                    let keep = ProviderScalarMarkers.heldSuffixLength(of: held, markers: [Self.open, Self.close])
+                    append(ProviderScalarMarkers.droppingLast(held, scalars: keep), reasoning: true, to: &pieces)
+                    held = ProviderScalarMarkers.last(held, scalars: keep)
+                    return pieces
+                }
                 let keep = Self.partialMarkerSuffix(held)
                 let split = held.index(held.endIndex, offsetBy: -keep)
                 append(String(held[..<split]), reasoning: true, to: &pieces)
                 held = String(held[split...])
                 return pieces
             }
-            append(String(held[..<range.lowerBound]), reasoning: true, to: &pieces)
-            held = String(held[range.upperBound...])
+            append(byScalar ? ProviderScalarMarkers.prefix(held, upTo: range.lowerBound) : String(held[..<range.lowerBound]),
+                reasoning: true, to: &pieces)
+            held = byScalar ? ProviderScalarMarkers.suffix(held, from: range.upperBound) : String(held[range.upperBound...])
             if marker == Self.close { inReasoning = false }
         }
         if !inReasoning {
@@ -81,6 +93,7 @@ struct NemotronSuperReasoningChannel {
     /// answer is the limit's.
     func complete(_ output: String, promoting: Bool = true) -> Split {
         guard thinking else { return Split(reasoning: nil, content: output.isEmpty ? nil : output) }
+        if byScalar { return completeByScalar(output, promoting: promoting) }
         var body = Substring(output)
         let opened = output.range(of: Self.open, options: .literal)
         if let opened { body = output[opened.upperBound...] }
@@ -94,6 +107,28 @@ struct NemotronSuperReasoningChannel {
         }
         if opened != nil, let reasoning = split.reasoning, reasoning.hasPrefix("\n") {
             split.reasoning = String(reasoning.dropFirst())
+        }
+        if split.content == nil, forceNonemptyContent, promoting {
+            split = Split(reasoning: nil, content: split.reasoning)
+        }
+        return split
+    }
+
+    /// `complete`, searching and cutting by scalar.
+    private func completeByScalar(_ output: String, promoting: Bool) -> Split {
+        var body = output
+        let opened = ProviderScalarMarkers.range(of: Self.open, in: output)
+        if let opened { body = ProviderScalarMarkers.suffix(output, from: opened.upperBound) }
+        var split: Split
+        if let closed = ProviderScalarMarkers.range(of: Self.close, in: body) {
+            let content = ProviderScalarMarkers.suffix(body, from: closed.upperBound)
+            split = Split(reasoning: ProviderScalarMarkers.prefix(body, upTo: closed.lowerBound),
+                          content: content.isEmpty ? nil : content)
+        } else {
+            split = Split(reasoning: body, content: nil)
+        }
+        if opened != nil, let reasoning = split.reasoning, reasoning.unicodeScalars.first == "\n" {
+            split.reasoning = String(reasoning.unicodeScalars.dropFirst())
         }
         if split.content == nil, forceNonemptyContent, promoting {
             split = Split(reasoning: nil, content: split.reasoning)

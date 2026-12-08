@@ -47,6 +47,35 @@ private final class ProviderLogRecorder: @unchecked Sendable {
     ])
 }
 
+/// A release build hands unified logging a fixed line for each free-form message, never the message: an
+/// administrator can turn on the recording of private log data.
+@Test func releaseFormatterNeverEmitsTheFreeFormText() {
+    let site = ProviderLogSite(fileID: "ProviderCore/Example.swift", line: 42)
+    let secrets = [
+        "request=req-secret url=https://private.invalid model=user/model error=raw",
+        "[req-1234] prompt: tell me a secret",
+        "loop: detail withheld (ProviderCore/Other.swift:7)",
+        "",
+    ]
+    for secret in secrets {
+        let release = ProviderLogger.unifiedLogRecord(secret, category: "loop", site: site, release: true)
+        #expect(release.visibility == .public)
+        #expect(release.text == "loop: detail withheld (ProviderCore/Example.swift:42)")
+        #expect(secret.isEmpty || !release.text.contains(secret))
+        #expect(!release.text.contains("secret"))
+
+        let debug = ProviderLogger.unifiedLogRecord(secret, category: "loop", site: site, release: false)
+        #expect(debug.visibility == .private)
+        #expect(debug.text == secret)
+    }
+}
+
+@Test func freeFormLinesRecordTheirCallSite() {
+    let site = ProviderLogSite(fileID: #fileID, line: #line)
+    #expect(site.fileID == "ProviderCoreTests/ProviderLoggerPrivacyTests.swift")
+    #expect(site.line > 0)
+}
+
 @Test func inferenceFailurePublishesOnlyItsClosedCategory() {
     let recorder = ProviderLogRecorder()
     let logger = ProviderLogger(
@@ -154,4 +183,35 @@ private final class ProviderLogRecorder: @unchecked Sendable {
     #expect(Set(entries.map(\.message)).count == entries.count, "each step has its own line")
     #expect(entries.allSatisfy { $0.message.hasPrefix("Auto-update") })
     #expect(ProviderLoop.autoUpdateNotice(.restarting).text == "Auto-update: new release installed; restarting into it")
+}
+
+/// A GPT-OSS `auto` call that names a function the request did not declare writes one public fixed line, at the
+/// request's first release: never the name, its arguments or the prompt. Not again for a second name in the same
+/// answer, for a replay of the request's committed tokens on the same instance (the sampler's row rebuild), or for
+/// the loop guard's continuation of the same request.
+@Test func gptOSSUndeclaredNameReleaseWritesOnePublicLinePerRequest() throws {
+    typealias A = GPTOSSAutoFixture
+    let recorder = ProviderLogRecorder()
+    let logger = ProviderLogger(subsystem: "test", category: "harmony-auto-tool-grammar", sink: { level, visibility, message in
+        recorder.append(level: level, visibility: visibility, message: message)
+    })
+    let constraint = try A.constraint(logger: logger)
+    let answer = A.callFirst("lookup_secret", #"{"q":"private"}"#) + "<|end|><|start|>assistant"
+        + A.callFirst("other_secret", "{}")
+    #expect(A.walk(answer, constraint) == GPTOSSAutoToolConstraint.releasedState)
+    // The row rebuild replays the committed tokens from the initial state on the same instance.
+    #expect(A.walk(answer, constraint) == GPTOSSAutoToolConstraint.releasedState)
+    let continuation = try constraint.withMaxTokens(100)
+    #expect(A.walk(A.callFirst("third_secret", "{}"), continuation) == GPTOSSAutoToolConstraint.releasedState)
+    let message = ProviderOperationalMessage.gptOSSAutoToolUndeclaredName
+    // A notice, the level unified logging keeps on disk, so the lines can be counted after the fact.
+    let line = ProviderLogRecorder.Entry(level: .notice, visibility: .public, message: message.text)
+    #expect(recorder.snapshot() == [line])
+    for secret in ["secret", "lookup", "other", "third", "private", "{"] {
+        #expect(!message.text.contains(secret), "\(secret)")
+    }
+    // Another request writes its own line.
+    let next = try A.constraint(logger: logger)
+    #expect(A.walk(A.callFirst("lookup_secret", "{}"), next) == GPTOSSAutoToolConstraint.releasedState)
+    #expect(recorder.snapshot() == [line, line])
 }

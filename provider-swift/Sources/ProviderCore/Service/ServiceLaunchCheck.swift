@@ -7,9 +7,13 @@ import Foundation
 /// under the always-on supervisor or the cluster service). Anything else, for
 /// example a copy another program started, does not serve the network.
 ///
-/// The facts come from the kernel only (`proc_pidinfo`, `csops`, `uname`);
+/// The process facts come from the kernel (`proc_pidinfo`, `csops`, `uname`);
 /// nothing here asks a Mach service, which the program that started a process
-/// could answer for it.
+/// could answer for it. The job's label is the exception: it is not a kernel
+/// fact but the `XPC_SERVICE_NAME` environment variable, which the launcher
+/// sets (launchd sets it to the job's label). It is read only for launchd's
+/// direct child, whose start by launchd the kernel facts establish, and only
+/// tells the provider's job apart from launchd's other jobs.
 public enum ServiceLaunchCheck {
     /// Release builds enforce it; debug builds (tests, development) serve from
     /// a terminal as before.
@@ -22,9 +26,10 @@ public enum ServiceLaunchCheck {
     }
 
     /// Whether network serving also needs the kernel to report a process's
-    /// original parent, which it does from macOS 15.4. Off in this build: on
-    /// an earlier macOS, launchd's child is taken to be one launchd started.
-    public static let requiresOriginalParentInThisBuild = false
+    /// original parent, which it does from macOS 15.4. On in this build: on an
+    /// earlier macOS, where a process launchd adopted is indistinguishable from
+    /// one it started, a network-serving start is refused.
+    public static let requiresOriginalParentInThisBuild = true
 
     /// A process as the kernel reports it.
     public struct LaunchedProcess: Equatable, Sendable {

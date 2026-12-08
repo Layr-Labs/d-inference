@@ -1,6 +1,6 @@
 # Provider CLI reference
 
-> Last updated: 2026-12-03
+> Last updated: 2026-12-04
 
 Reference for the `darkbloom` command-line tool: every subcommand and flag, the
 files and identifiers it creates, the `provider.toml` keys it reads with their
@@ -87,7 +87,10 @@ into launchd. When no daily choice is saved, the environment/default rules in
 [configuration](../reference/configuration.md#ssd-prefix-cache) still apply.
 Invalid, missing or changed selected storage disables SSD caching; inference can
 continue cold. See [selecting cache storage](cache-storage.md) for disk preparation,
-limits and verification. These checks do not certify disk firmware.
+limits and verification. These checks do not certify disk firmware. A provider serving the
+Darkbloom network (`start --foreground` for Darkbloom or Both) keeps its cache
+key only in memory, so its caches start cold after each restart; Only me keeps
+the persistent key ([cache keys](../reference/ssd-kv-cache.md)).
 
 ## Desktop frontend control
 
@@ -153,7 +156,14 @@ Before most subcommands run, `runUpdateBannerIfEnabled`
 (`provider-swift/Sources/darkbloom/Darkbloom.swift`) checks for a newer release
 with a 2 s hard timeout and prints a one-line banner; `DARKBLOOM_NO_UPDATE_CHECK`
 set to any value skips it. Logging goes to stderr so launchd captures it in
-`~/.darkbloom/provider.log`. The local server's own two shutdown lines when its
+`~/.darkbloom/provider.log`, which is owner-only (0600): the install creates it
+so, and every `start` makes the file behind its own stdout and stderr
+owner-only (`ProviderLogFile`). In a release build, a line from any logger
+outside a short list of request-independent ones (release checks, model
+discovery, weight hashing, downloads, drafter selection, startup load and
+warm-up) is written as a fixed line naming the logger and call site, without
+its metadata, and MLX's own unified-log lines likewise
+(`ProviderLogRedaction`). The local server's own two shutdown lines when its
 owner ends it (`[HummingbirdCore] Server shutdown error: Already closed` and
 `Waiting on child channel: CancellationError()`, at Ctrl-C) are left out
 (`QuietShutdownLogHandler`); every other line is written as before.
@@ -228,14 +238,14 @@ Subcommands declared by `Darkbloom.configuration.subcommands`:
 
 | Flag | Type | Default | Effect |
 |---|---|---|---|
-| `--coordinator-url <url>` | `String?` | `coordinator.url` (`wss://api.darkbloom.dev/ws/provider`) | Override the coordinator WebSocket URL. A release build serves only over TLS: a `wss://` or `https://` URL; any other (`ws://`, `http://`, no scheme) is refused before a start that would register reaches the network or replaces the running provider (`CoordinatorTransportPolicy`). Development and staging builds also accept `ws://`, so a local test coordinator needs one of them. Once a `wss://` or `https://` connection is ready, the provider compares it with the build's coordinator host and certificate authority keys and logs a difference (`CoordinatorServerPin`); the connection continues |
+| `--coordinator-url <url>` | `String?` | `coordinator.url` (`wss://api.darkbloom.dev/ws/provider`) | Override the coordinator WebSocket URL. A release build serves only over TLS: a `wss://` or `https://` URL; any other (`ws://`, `http://`, no scheme) is refused before a start that would register reaches the network or replaces the running provider (`CoordinatorTransportPolicy`). Development and staging builds also accept `ws://`, so a local test coordinator needs one of them. During the TLS handshake the provider checks the build's coordinator host and pinned certificate authority keys (`CoordinatorServerPin`); a release build refuses a URL on another host or a certificate that does not chain to a pinned key, and a debug build logs the difference and continues |
 | `--model <id>` | `[String]`, repeatable | `[]` | Select these startup models and skip the picker; compatible with Autopilot enrollment |
 | `--all` | flag | `false` | Ordinary serving of every runtime-supported local model; skips the picker. Compatible with `--autopilot`, where only verified eligible downloaded network builds enroll |
 | `--idle-timeout <mins>` | `UInt64?` | `backend.idle_timeout_mins` (`60`) | Override the idle unload timeout for this run |
 | `--schedule` | flag | `false` | Open the interactive availability/loading wizard before background startup; rejects `--foreground` and Only me (`--local`) (`Start.run`, `StartCommand.swift`) |
 | `--autopilot` | flag | `false` | Keep the normal startup selector, verify cached network inventory and save experimental enrollment; verification adds no downloads and the default rollout is shadow |
 | `--no-autopilot` | flag | `false` | Save opt-out and retain ordinary idle-policy mode |
-| `--foreground` / `--no-foreground` | flag, **hidden** | `false` | Serve in this process instead of installing the LaunchAgent; launchd passes it. A release build serves the network this way only in a process Darkbloom's launchd service started: the provider's job itself, or a part that a darkbloom launchd started runs (the always-on member's supervisor, a pair's cluster service). Any other start (`--foreground`, `--cluster-member`, `--supervise`), for example one typed into a terminal, says so, asks launchd to start the service when it is the refused kind (`launchctl kickstart`, which leaves a running one alone and a stopped one stopped; never for a pair's member, which its service starts) and exits 1; `start --local --here` is unchanged (`Start.requireServiceLaunch`, `ServiceLaunchCheck`). When refusing off the internal disk is on (`DARKBLOOM_SERVING_VOLUME_CHECK=refuse`; off by default), a copy on a network volume, removable media, an external disk or a mounted disk image says so and exits 1 (`ServingVolumeCheck`). A pair's cluster service kept only for the setup window's session (no login agent) does not serve Darkbloom traffic. A build that also requires macOS to report each process's original parent (`ServiceLaunchCheck.requiresOriginalParentInThisBuild`, off in current builds) refuses every network-serving start before macOS 15.4, says to update macOS, and asks launchd for nothing. Debug builds serve from a terminal as before |
+| `--foreground` / `--no-foreground` | flag, **hidden** | `false` | Serve in this process instead of installing the LaunchAgent; launchd passes it. A release build serves the network this way only in a process Darkbloom's launchd service started: the provider's job itself, or a part that a darkbloom launchd started runs (the always-on member's supervisor, a pair's cluster service). Any other start (`--foreground`, `--cluster-member`, `--supervise`), for example one typed into a terminal, says so, asks launchd to start the service when it is the refused kind (`launchctl kickstart`, which leaves a running one alone and a stopped one stopped; never for a pair's member, which its service starts) and exits 1; `start --local --here` is unchanged (`Start.requireServiceLaunch`, `ServiceLaunchCheck`). A network-serving start in which macOS does not check who answers its service lookups (libsystem_kernel's build-chroot mode, selected by `XBS_IS_CHROOTED=1` in its environment or by `/AppleInternal/XBS/.isChrooted`) says so and exits 1 without asking launchd (`BootstrapLookupCheck`). When refusing off the internal disk is on (`DARKBLOOM_SERVING_VOLUME_CHECK=refuse`; off by default), a copy on a network volume, removable media, an external disk or a mounted disk image says so and exits 1 (`ServingVolumeCheck`). A pair's cluster service kept only for the setup window's session (no login agent) does not serve Darkbloom traffic. A release build also requires macOS to report each process's original parent (`ServiceLaunchCheck.requiresOriginalParentInThisBuild`, on in current builds): it refuses every network-serving start before macOS 15.4, says to update macOS, and asks launchd for nothing. Debug builds serve from a terminal as before |
 | `--local` | flag | `false` | Only me: [the local API](./direct-mode.md) with no coordinator, in the background (the provider LaunchAgent: at login, with the watchdog and updates); saved in `[local] mode` |
 | `--here` | flag | `false` | With `--local`: serve Only me in this terminal for this session (Ctrl-C, or closing it, stops it) instead of the background service; saves no mode |
 | `--network` | flag | `false` | Darkbloom network: no local API (a plain `start` without a terminal or a saved choice before 0.10.12); saved in `[local] mode` |
@@ -1109,10 +1119,12 @@ The check names are listed in [troubleshooting](./troubleshooting.md#doctor-chec
 `sip` fails unless SIP is at Apple's default configuration and names each
 protection a custom configuration turns off, with the exact value (for example
 `not at the default configuration (0x24); off: Debugging Restrictions, DTrace
-Restrictions`); `secure boot` fails for `Reduced Security` or `Permissive Security`
-and warns when the report can't be read, naming why (no answer in time, an
-error exit, no `ibridge_secure_boot` value, …); `authenticated root` fails when `csrutil
-authenticated-root status` says it is disabled and warns when it can't be read;
+Restrictions`); `secure boot` fails for `Reduced Security` or `Permissive Security`;
+when the report can't be read it names why (no answer in time, an
+error exit, no `ibridge_secure_boot` value, …) and fails in a release build,
+warning in a debug build; `authenticated root` fails when the kernel's SIP value
+or `csrutil authenticated-root status` says it is disabled; when neither can be
+read it fails in a release build and warns in a debug build;
 `process sandbox` fails when the doctor process itself runs inside a macOS
 sandbox Darkbloom didn't set up, where it can't verify the boot settings. On a
 Mac set to Only me they are warnings (unless `--coordinator` is given). Each
@@ -1121,7 +1133,10 @@ its refusal keeps that process from serving Darkbloom, and a sandboxed `doctor`
 run says nothing about a clean service. A running service that holds Darkbloom
 serving off reports the reasons from its own checks
 (`DaemonState.bootSecurityHold`): `doctor` shows them as `service boot security`
-with the remedy, and `status` names them.
+with the remedy, and `status` names them. A release service that couldn't read
+Secure Boot or authenticated root holds for `Secure Boot (unread)` or
+`Authenticated root (unread)`; the remedy is to run `darkbloom doctor` until it
+reads the setting, then `darkbloom restart`.
 
 Every Darkbloom executable (`darkbloom`, `darkbloom-enclave`, the fan helper,
 the cluster worker and planner) applies start-up hardening first, before any
@@ -1129,12 +1144,73 @@ key, request or model exists in the process. The release build links each with
 a fixed 8 MiB main-thread stack, independent of the limit it is started with
 (`-Xlinker -stack_size`, checked by `scripts/check-fixed-stack.sh`). The
 `startup hardening` check
-reports it for the `doctor` process itself. If it cannot be applied, `darkbloom`
+reports it for the `doctor` process itself. The `provider log` check warns when
+`~/.darkbloom/provider.log` is readable by other users; the service makes it
+owner-only at its next start (`providerLogCheck`). If it cannot be applied, `darkbloom`
 runs only `doctor`, `verify`, `status`, `logs`, help and `--version`, and every
 other command (serving included) exits 1 saying so; the enclave helper and the
 cluster worker exit 1 too
 (`provider-swift/Sources/darkbloom/StartupHardeningGate.swift`,
-`libs/darkbloom-process-hardening/`).
+`libs/darkbloom-process-hardening/`). The line also names the Mach IPC policy
+the kernel reported: platform restrictions on (with its level and raw policy),
+relaxed, off (the copy is not signed with them, or the macOS does not apply
+them), or not reported (before macOS 26.4).
+
+`<executable> --report-startup-hardening` (that argument alone) makes any of
+them print its startup record as one JSON line with sorted keys and exit 0
+before it does anything else: `applied`, `clean`, the exception masks found at
+launch (`inherited_task`, `inherited_thread`) and the identity-exposing ones
+among them (`inherited_exposing_task`, `inherited_exposing_thread`; absent when
+the handlers were not read), the masks left (`remaining_task`,
+`remaining_thread`), the Mach IPC policy (`ipc_policy`, `ipc_policy_relaxed`,
+`ipc_policy_version`, `platform_restrictions`) and `process_integrity_problems`,
+the `ProcessIntegrity` problems by raw value (`traced`, `translated`,
+`not_hardened`, `debuggable`, `no_aslr`, `externally_modified`; `[]` when there
+are none). A local ad hoc build always lists `not_hardened`.
+
+A release build serves the network only when its serving process is hardened
+(`ServingHardening`, `provider-swift/Sources/ProviderCore/Security/ServingHardening.swift`):
+platform restrictions on, no exception handler from its launcher that is not
+identity-protected, not traced or translated, a valid hardened-runtime
+signature without `get-task-allow`, a slid main image, and no modification
+by another process since it started. `doctor`, `verify` and `status` name each
+condition that does not hold as `Apple platform restrictions` or
+`process integrity`, with a fix; a local or test build reports them as
+warnings. A `start` that installs the service refuses for platform
+restrictions, which come from the executable and macOS, but only warns about
+its own process integrity: the service is a different process and checks its
+own before it serves (`BootSecuritySnapshot.serviceInstallRefusals`). An
+inherited handler counts when it would be sent the task port, or when its reply
+would set the registers of a thread (every exception type but a corpse
+notification); launchd's own identity-protected corpse-notification handler
+does not. While serving, a release build checks the last two again before it
+opens each request and, if either changed, stops (`ServingTripwire`); a fresh
+process is checked again before it serves. A release-signed cluster worker
+applies the same handler and integrity facts before it holds a rank's keys, and
+the same two checks before each request or batch (`WorkerServingGate`). The
+enclave helper does not: each key it uses is a fresh Secure Enclave key whose
+private half never leaves the Secure Enclave, it receives no prompt, answer or
+serving key, and it runs on every Mac during `install.sh`; its startup record
+still reports the facts.
+
+`mach ipc guard crashes` counts the last 7 days' crash reports of this
+install's executables that ended with `EXC_GUARD`, the kernel's response to a
+misuse of Mach ports or messages (fatal under Apple's platform restrictions,
+whether in our code, MLX, Metal or another dependency). It names each
+executable and its count, warns, and gives the remedy; `status` prints the same
+counts only when there are any. `/Library/Logs/DiagnosticReports`, where a
+provider's crash reports land once start-up hardening has cleared its inherited
+exception handlers, can be read only by root, `_analyticsusers` and
+administrators. When it can't be read, or a report named for an install
+executable can't be opened, `doctor` (INFO) and `status` say the crashes can't
+be counted on this account rather than showing none, and point to `doctor` from
+an administrator account. It opens only files named as those executables'
+reports, reads at most 64 KiB of each and decodes only the header line and the
+type and codes of the body's top-level `exception`, never threads, registers,
+memory or the exception message; no count leaves the Mac
+(`provider-swift/Sources/ProviderCore/Diagnostics/GuardCrashReports.swift`,
+`provider-swift/Sources/darkbloom/Diagnostics/GuardCrashDiagnostics.swift`).
+`verify` leaves it out, so an old crash can't fail it.
 
 ### `darkbloom verify`
 
@@ -1719,7 +1795,7 @@ shutdown (`provider-swift/Sources/ProviderBenchmark/ThroughputSweep.swift`,
 |---|---|
 | Throughput | `--model <id>` (`String?`), `--prompt <text>` (`ModelBenchmark.defaultPrompt`), `--iterations <n>` (`ModelBenchmark.defaultIterations`), `--max-tokens <n>` (`ModelBenchmark.defaultMaxTokens`) |
 | Ordinary token scores | `--teacher-forced-input <json>` (`String?`, unset), explicit `--model <id>` and `--kv-backend contiguous\|paged` (`BenchmarkCommand.swift`, `teacherForcedOptionError`) |
-| Runtime generation | `--runtime-generation`, optional `--runtime-prompt-file <utf8>`, `--runtime-prompt-date YYYY-MM-DD`, `--runtime-mtp`, `--runtime-assistant-directory <path>`, `--runtime-concurrency <sizes>`, `--runtime-stagger`; production slot output and memory as JSON, prefix cache off (`RuntimeGenerationBenchmark`; `provider-swift/Sources/ProviderBenchmark/RuntimeConcurrencyBenchmark.swift`, `RuntimeConcurrencyBenchmark`) |
+| Runtime generation | `--runtime-generation`, optional `--runtime-prompt-file <utf8>`, `--runtime-prompt-date YYYY-MM-DD`, `--runtime-mtp`, `--runtime-assistant-directory <path>`, `--runtime-concurrency <sizes>`, `--runtime-prompt-list <path>`, `--runtime-stagger`; production slot output and memory as JSON, prefix cache off (`RuntimeGenerationBenchmark`; `provider-swift/Sources/ProviderBenchmark/RuntimeConcurrencyBenchmark.swift`, `RuntimeConcurrencyBenchmark`) |
 | Live KV precision | `--kv-quantization balanced\|k8v4\|k8v8\|native`; overrides live config/environment for production benchmark engines; default resolves to native. Use `--runtime-generation`, teacher forcing, sweep or scheduler modes to exercise serving KV. Ordinary scalar `MLX.generate` benchmarks do not measure this representation. MiMo stays native. |
 | Checkpoint KV precision | `--kv-checkpoint-quantization balanced\|k8v4\|k8v8\|native`; independently overrides checkpoint config/environment; default requests balanced (native for Nemotron 3.5 Lightning). Applies only to eligible complete stores and never forces the live backend. Cache-disabled modes do not measure checkpoint writes or restores. |
 | Scheduler prefill decision | `--scheduler-prefill-decision`, `--expected-model-aggregate-sha256`, `--expected-registered-binary-sha256`, `--expected-version`, `--source-sha`, `--decision-iterations` (`SchedulerPrefillDecisionReport.minimumLiveIterations`), `--output <path>` (`BenchmarkCommand+SchedulerPrefillDecision.swift`) |
@@ -3639,9 +3715,11 @@ darkbloom benchmark [--model <id>] [--prompt <text>] [--iterations <n>] [--max-t
 | `--runtime-generation` | Generate through the production CBv2 slot and emit tokens/text, resolved precision/backend, model/runtime identity, timings and memory as JSON |
 | `--runtime-assistant-directory <path>` | Offline local Gemma assistant for `--runtime-generation --runtime-mtp`; normal artifact and target checks apply, with assistant hashes in the report |
 | `--runtime-concurrency <sizes>` | Comma-separated batch sizes from 1 to 64 (for example `1,2,4,8`) for `--runtime-generation`; an empty, non-numeric or out-of-range entry refuses the whole list (`RuntimeConcurrencyBenchmark.batchSizes`). One production slot per size, warmed by one identical batch, then distinct greedy rows; a slot whose model policy lowers its width below the size is listed in `refusedCells` instead of measured. JSON carries the verified model hash, prompt hash, render date and per-row prompt-token hashes; per cell, the resolved backend, KV precisions, MTP state and assistant identity; per-row tokens, arrival times of the first, third and first eight tokens, decode rates, chained steps (measured batch) and MTP metrics (warmup included). Exit status 2 when a cell is refused or a row does not end with `length` at its quota or a configured stop token within it (`provider-swift/Sources/ProviderBenchmark/RuntimeConcurrencyBenchmarkReport.swift`, `RuntimeConcurrencyBenchmark.rowFailure`) |
+| `--runtime-prompt-list <path>` | With `--runtime-concurrency`: a UTF-8 JSON array of 1 to 64 non-empty prompts, at most 4 MiB (`RuntimeConcurrencyBenchmark.promptList`). Row r of every batch, and its solo reference, gets entry r (wrapping) verbatim: no "Request i." prefix and no `DARKBLOOM_BENCH_LONG_ROW_RECORDS` records (`RuntimeConcurrencyBenchmark.rowPrompts`), so rows can be as different as real users' requests. The report's `promptSHA256` is then the SHA-256 of the list's JSON encoding and `promptListEntries` its length; rows keep their `promptTokensSHA256`. Excludes `--runtime-prompt-file`; without it each row is "Request i. <prompt>" as before |
 | `--runtime-stagger` | With `--runtime-concurrency`: row i of a B-row batch stops after `max-tokens*(B-i)/B` tokens, so the decode cohort shrinks to one row (speculation resuming as concurrency drops). `--max-tokens` must be at least 3×B for every size, keeping the quotas distinct and at least 3 (`RuntimeConcurrencyBenchmark.rowMaxTokens`); a row that stops before its quota fails the cell |
 | `--runtime-temperature <t>` | With `--runtime-concurrency`: the sampling temperature of every row, from 0 to 2 (default 0, greedy). Rows above 0 are seeded per row, so paired runs draw the same tokens |
 | `--runtime-top-p <p>` | With `--runtime-concurrency`: `top_p` for every row, above 0 and at most 1 (default 1, off) |
+| `--runtime-top-k <n>` | With `--runtime-concurrency`: `top_k` for every row, 1 to 1,048,576, sent as the request's `top_k` so the sampler gets it as a served request's does (default none, off; the served Qwen 3.5-family and Qwen4 default is 20, which this bench doesn't apply on its own) |
 | `--runtime-bias-rows <n>` | With `--runtime-concurrency`: the first `n` rows of each batch carry a zero `logit_bias` on token 0, which changes no token. Without the logit-bias row opt-in (`DARKBLOOM_MTP_LOGIT_BIAS_ROWS`) such a row stays target-only. From 0 to 64 (default 0) |
 | `--kv-quantization <precision>` | Live `balanced`, `k8v4`, `k8v8` or `native`; overrides config/environment, otherwise the provider default is native |
 | `--kv-checkpoint-quantization <precision>` | Independent complete-checkpoint request with the same values; overrides config/environment, otherwise defaults to balanced (native for Nemotron 3.5 Lightning); does not enable a cache or change the live backend |
@@ -4056,7 +4134,7 @@ reason, keep the bare category, such as `Inference failure: invalid request`
 | `Inference failure: invalid request (native delimiter in history)` | With `DARKBLOOM_GLM_REFERENCE_TOOL_HISTORY=0` only: a history argument name or string value contains GLM tool-call delimiter text | `GLM5NextPromptPolicy.normalizedTextInput` |
 | `Inference failure: invalid request (non-text content)` | Image, video or other non-text content on GLM-5.3-Flash's text path | same |
 | `Inference failure: invalid request (unsupported forced tool choice)` | A required or named `tool_choice` the model cannot enforce: a schema outside the enforceable subset, or GLM-5.3-Flash image or video input | `ToolChoicePromptPolicy`; `MultiModelBatchSchedulerEngine` |
-| `Inference failure: invalid request (request exceeds context)` | The prompt alone fills the model's context window on one Mac (a larger `max_tokens` is cut to fit, not refused), or an output reservation is invalid | `EngineV2Bridge` (`promptExceedsContext`, `advertisedContextExceeded`) |
+| `Inference failure: invalid request (request exceeds context)` | An output reservation is invalid; with `DARKBLOOM_CONTEXT_REFUSAL_AS_PAIR=0`, also a prompt that alone fills the model's context window on one Mac (on by default, that prompt logs as `Inference failure: capacity`, as a pair's does) | `EngineV2Bridge` (`advertisedContextExceeded`, `promptExceedsContext`) |
 | `Inference failure: invalid request (unsupported output control)` | An output control the model's engine cannot honor, such as logprobs on an engine without them | `EngineV2Bridge.nativeOutputControlRefusal` |
 | `Inference failure: invalid request (missing user query)` | No user turn is more than a `<tool_response>` wrapper, such as a system-only conversation, on Qwen 3.5, 3.6 and 3.8 and Ternary Bonsai 2, whose templates raise "No user query found in messages." | `Qwen35TemplateFix.validateUserQuery` |
 | `Inference failure: invalid request (media role not rendered)` | An image or video in a system, assistant or tool message that the model's chat template refuses (Qwen 3.5–3.8 raise on a system-message image) or leaves without a placeholder (Gemma 4 renders only the text of its first system message and of tool results), so the model could not see it. vLLM refuses the same request | `EngineV2VisionPrefill.prepare` (`isUnrenderedMedia`) |
@@ -4312,11 +4390,11 @@ development); a release build keeps every file in its install directory
 | App Attest verified marker | `app-attest-verified.json` beside the daemon state file, `0600`; time of the last coordinator App Attest authorization, rewritten at most once per hour. When it is missing at serve start, it is seeded once from the previous daemon state (the last Apple success of an attested key, or an App Attest grant left by an unclean exit), with evidence from the last 7 days. It only allows the `is_supported_false` restart; it never authorizes serving | `provider-swift/Sources/ProviderAppAttest/AppAttestStallRestart.swift` (`AppAttestVerifiedMarker`) |
 | Provider run marker | `provider-run.json` beside the daemon state file, `0600`. Set to `running` when a serve process starts and to `clean` (with cause) after its drain or before an update/stall relaunch. Explicit update/stall relaunch causes survive later generic termination callbacks; a failed hand-off restores running state and clears the cause. The next process derives `previous_exit` and `start_reason` from it, and keeps the previous process's clean-stop cause in its own record (`previous_exit_cause`). The watchdog reads it to time a pending release's startup window ([`darkbloom update`](#darkbloom-update)), and to tell a confirmed unexpected exit (still `running` with no live process) from a clean stop when it sizes the restart grace ([`darkbloom watchdog`](#darkbloom-watchdog)) | `provider-swift/Sources/ProviderCore/Service/ProviderRunMarker.swift`, `ProviderProcessRun.swift` |
 | APNs push history | `apns-push-history.json` beside the daemon state file, `0600`. The last 50 code-identity push receipt times and reply times, plus whether a device token was present. No token, nonce or payload | `provider-swift/Sources/ProviderCore/Apns/APNsPushHistory.swift` |
-| Provider LaunchAgent | label `io.darkbloom.provider`; `~/Library/LaunchAgents/io.darkbloom.provider.plist`; `RunAtLoad = true`, `KeepAlive = false`; stdout/stderr → `~/.darkbloom/provider.log` | `provider-swift/Sources/ProviderCore/Service/LaunchAgent.swift` (`label`, `plistPath`, `logPath`) |
+| Provider LaunchAgent | label `io.darkbloom.provider`; `~/Library/LaunchAgents/io.darkbloom.provider.plist`; `RunAtLoad = true`, `KeepAlive = false`; stdout/stderr → `~/.darkbloom/provider.log` (owner-only, `ProviderLogFile`) | `provider-swift/Sources/ProviderCore/Service/LaunchAgent.swift` (`label`, `plistPath`, `logPath`) |
 | Watchdog LaunchAgent | label `io.darkbloom.watchdog`; `~/Library/LaunchAgents/io.darkbloom.watchdog.plist`; log `~/.darkbloom/watchdog.log` | `provider-swift/Sources/ProviderCore/Service/WatchdogAgent.swift` |
 | Unified-log subsystem | `dev.darkbloom.provider` | `provider-swift/Sources/darkbloom/LogsCommand.swift` (`Logs.subsystem`) |
 | Model cache | Hugging Face hub layout under the [resolved model cache](../reference/configuration.md#model-cache-location) | `provider-swift/Sources/ProviderCoreFoundation/ModelScanner+CacheDirectory.swift` (`ModelScanner.resolveCache`) |
-| Keychain KEK item | service `io.darkbloom.kv.kek.v2` (the earlier `…kv.kek.v1` is never read and is deleted at every load of the cache key); the signed app's default access group (`SLDQ2GJ6TL.io.darkbloom.provider`) | `provider-swift/Sources/ProviderCore/KVCache/WrappedKEKStorage.swift` (`defaultService`); `provider-swift/Sources/ProviderCore/Security/PersistentEnclaveKey.swift` (`defaultAccessGroup`) |
+| Keychain KEK item | service `io.darkbloom.kv.kek.v2` in the key epoch's access group (`SLDQ2GJ6TL.io.darkbloom.provider.keys.e<epoch>`); the items earlier epochs left (the shared group `SLDQ2GJ6TL.io.darkbloom.provider`: `…kv.kek.v1` and `…kv.kek.v2`) are never read and are deleted at every load of the cache key | `provider-swift/Sources/ProviderCore/KVCache/WrappedKEKStorage.swift` (`defaultService`, `retiredEntries`); `provider-swift/Sources/ProviderBuildEnvironment/KeychainAccessGroup.swift` (`currentKeys`) |
 | Secure Enclave key label | `io.darkbloom.provider.attestation-signing.v2`; a leftover retired `…v1` item is never read | `provider-swift/Sources/ProviderCore/Security/PersistentEnclaveKey.swift` (`defaultLabel`) |
 | Apple Team ID | `SLDQ2GJ6TL` (pinned in installer requirements and fan IPC) | `scripts/install.sh`; `provider-swift/Sources/DarkbloomSigningIdentity/DarkbloomSigningIdentity.swift` (`teamID`); `provider-swift/Sources/DarkbloomFanProtocol/FanIPC.swift` (`teamID`) |
 | Signing certificates | SHA-1 `95b67556e04653f56ba5411d20d33dd263ef6e2a` (Developer ID Application: Eigen Labs, Inc., serial `08B5180DB23D4C0B`). The installer, the self-updater and its rollback, `fan enable`, the fan helper and the desktop app accept Darkbloom code only when a listed certificate signed it; see [signing certificates](../operations/provider-release.md#signing-certificates) | `provider-swift/Sources/DarkbloomSigningIdentity/DarkbloomSigningIdentity.swift` (`certificateSHA1s`, `requirement`); `scripts/install.sh` |
@@ -4351,6 +4429,7 @@ override `provider.toml` for one process, are in
 | `[backend] engine_v2_kv_checkpoint_quantization_by_model."nvidia-nemotron-3.5-super"` | absent: `native` | Nemotron Super's managed slot gives its own entry a built-in `native` default, so a cache hit restores exactly what a cold prefill computes; the global `engine_v2_kv_checkpoint_quantization` does not apply to Super. An explicit entry or `DARKBLOOM_CBV2_CHECKPOINT_QUANTIZATION` selects a profile ([Super's durable checkpoints](../reference/ssd-kv-cache.md#complete-checkpoint-payload)). |
 | `[backend] mtp_mode` | `auto` | Written by `darkbloom beta enable|disable mtp` |
 | `[backend] mtp_acceptance` | unset (resolves to `exact` for every model since 0.10.18) | `exact` / `typical` draft acceptance for eligible sampled target-prefix requests. `typical` keeps a draft when the target's filtered probability for it is above `min(1, 0.2 * exp(-H))` (`H` = the target row's entropy in nats); sampled output is approximate, not distribution-exact. Greedy requests never change. Native MiMo remains exact and does not apply this preference. This setting does not enable disabled MTP or widen eligibility. Parsing ignores case and surrounding whitespace; unknown values warn and resolve to `exact` (`provider-swift/Sources/ProviderCore/Inference/MTP/MTPAcceptancePolicy.swift`, `resolve`) |
+| `[backend] qwen4_ngram_residency_by_model` | `{}` (written only when set) | Qualified native Qwen4 model ID to `memory` or `ssd`: where its n-gram table lives. Projected into `DARKBLOOM_QWEN4_PLE_SSD_OFFLOAD` before models are scanned, so quotes and loads agree; an operator's value of that variable wins, and a map one value cannot honour keeps every default (`provider-swift/Sources/ProviderCore/Config/Qwen4NgramResidency.swift`, `projection`; [configuration](../reference/configuration.md#native-qwen4-n-gram-residency)) |
 | `[backend] mtp_acceptance_by_model` | `{}` | Exact model ID to acceptance string; overrides `mtp_acceptance` for that model. An unknown override resolves to `exact`, not the global value. Same eligibility and native MiMo exclusion as above (`MTPAcceptancePolicy.resolve`) |
 | `[backend.model_autopilot] enabled` | `false` | Experimental cached-inventory enrollment/consent, not activation; nonempty verified inventory is required, and only a live lease enables residency control (`provider-swift/Sources/ProviderCore/Autopilot/ModelAutopilotSettings.swift`) |
 | `[backend.model_autopilot] min_dwell_seconds` | `1800` | Minimum residence before Autopilot replacement; runtime clamps to `60...86400` (`ModelAutopilotSettings.effectiveMinDwellSeconds`) |

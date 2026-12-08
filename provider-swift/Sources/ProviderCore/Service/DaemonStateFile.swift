@@ -220,7 +220,10 @@ public struct DaemonState: Codable, Sendable, Equatable {
         /// The same for a GPT-OSS tool declaration rendered as written. Nil on
         /// older runtimes.
         public var promptCacheSkippedToolRawSchema: UInt64?
-        public init(requestsServed: UInt64 = 0, tokensGenerated: UInt64 = 0, usageGaps: UInt64 = 0, promptTokensProcessed: UInt64? = nil, cachedInputTokens: UInt64? = nil, reasoningTokens: UInt64? = nil, cancellationsPartialComplete: UInt64? = nil, endedEarly: EndedEarlyCounts? = nil, promptCacheSkippedToolCallNull: UInt64? = nil, promptCacheSkippedToolUnionType: UInt64? = nil, promptCacheSkippedToolRawSchema: UInt64? = nil) {
+        /// The same for a release build's request whose cache scope arrived
+        /// only in the clear frame, not sealed. Nil on older runtimes.
+        public var promptCacheSkippedUnsealedScope: UInt64?
+        public init(requestsServed: UInt64 = 0, tokensGenerated: UInt64 = 0, usageGaps: UInt64 = 0, promptTokensProcessed: UInt64? = nil, cachedInputTokens: UInt64? = nil, reasoningTokens: UInt64? = nil, cancellationsPartialComplete: UInt64? = nil, endedEarly: EndedEarlyCounts? = nil, promptCacheSkippedToolCallNull: UInt64? = nil, promptCacheSkippedToolUnionType: UInt64? = nil, promptCacheSkippedToolRawSchema: UInt64? = nil, promptCacheSkippedUnsealedScope: UInt64? = nil) {
             self.requestsServed = requestsServed
             self.tokensGenerated = tokensGenerated
             self.usageGaps = usageGaps
@@ -232,6 +235,7 @@ public struct DaemonState: Codable, Sendable, Equatable {
             self.promptCacheSkippedToolCallNull = promptCacheSkippedToolCallNull
             self.promptCacheSkippedToolUnionType = promptCacheSkippedToolUnionType
             self.promptCacheSkippedToolRawSchema = promptCacheSkippedToolRawSchema
+            self.promptCacheSkippedUnsealedScope = promptCacheSkippedUnsealedScope
         }
     }
 
@@ -435,11 +439,17 @@ public struct DaemonState: Codable, Sendable, Equatable {
         /// Epoch seconds when the coordinator last sent this connection an
         /// inference request; nil before the first.
         public var lastRequestAt: Double?
-        public init(connected: Bool, since: Double, connections: Int, lastRequestAt: Double? = nil) {
+        /// While disconnected: why the last coordinator TLS handshake was
+        /// refused (`CoordinatorServerPin.Evaluation.refusalReason`), nil when
+        /// it was not. `status` and `doctor` explain it (`ServingReadiness`).
+        public var certificateRefusal: String?
+        public init(connected: Bool, since: Double, connections: Int, lastRequestAt: Double? = nil,
+                    certificateRefusal: String? = nil) {
             self.connected = connected
             self.since = since
             self.connections = connections
             self.lastRequestAt = lastRequestAt
+            self.certificateRefusal = certificateRefusal
         }
     }
 

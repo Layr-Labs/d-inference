@@ -100,6 +100,23 @@ import Testing
         #expect(loop.message.contains("(disconnected 5s ago; registration 57 since the provider started)"))
     }
 
+    /// A refused coordinator certificate says why, instead of a plain
+    /// disconnect the provider would recover from on its own.
+    @Test func aRefusedCertificateSaysWhyAndWhatToDo() throws {
+        var refused = state(connected: false, since: now - 120)
+        refused.coordinatorConnection?.certificateRefusal = "unpinned_authority"
+        let advice = try #require(blocked(ServingReadiness.verdict(refused, now: now)))
+        #expect(advice.message.contains("TLS certificate failed this build's check (unpinned_authority)"))
+        #expect(advice.fix?.contains("added root certificate") == true)
+        refused.coordinatorConnection?.certificateRefusal = "host_not_pinned"
+        let host = try #require(blocked(ServingReadiness.verdict(refused, now: now)))
+        #expect(host.message.contains("not this build's coordinator"))
+        #expect(host.fix?.contains("coordinator.url") == true)
+        // A live connection is judged on its own; a stale refusal is not kept for it.
+        refused.coordinatorConnection?.connected = true
+        #expect(blocked(ServingReadiness.verdict(refused, now: now))?.message.contains("TLS") != true)
+    }
+
     /// Mark's line: connected, no coordinator status. Brief after connecting
     /// that is normal; minutes later the coordinator never confirmed it.
     @Test func missingCoordinatorStatusIsPendingThenBlocked() throws {
@@ -269,11 +286,13 @@ import Testing
         defer { try? FileManager.default.removeItem(at: url) }
         var written = state(trust: trust(path: "none", reason: "app_attest_keychain_error"))
         written.coordinatorConnection?.lastRequestAt = now - 5
+        written.coordinatorConnection?.certificateRefusal = "name_mismatch"
         DaemonStateFile.write(written, to: url)
         let read = try #require(DaemonStateFile.read(from: url))
         #expect(read.coordinatorConnection == written.coordinatorConnection)
         #expect(read.trust?.authorization?.reason == "app_attest_keychain_error")
         #expect(try String(contentsOf: url, encoding: .utf8).contains("\"last_request_at\""))
+        #expect(try String(contentsOf: url, encoding: .utf8).contains("\"certificate_refusal\""))
     }
 }
 
@@ -281,26 +300,30 @@ import Testing
 @Suite struct UnauthorizedConnectionRecoveryTests {
     private typealias Policy = UnauthorizedConnectionRecovery
 
+    /// The `legacy` timing (`DARKBLOOM_UNAUTHORIZED_RECOVERY=legacy`): 15 min,
+    /// then 30 min doubling to 4 h. The standard timing has its own suite
+    /// (`UnauthorizedConnectionRecoveryTimingTests`).
     @Test func reconnectsOnlyAfterTheThresholdWhileIdleWithBackoff() {
         let now = 100_000.0
+        let legacy = Policy.Timing.legacy
         func due(since: Double?, last: Double? = nil, attempts: Int = 0, busy: Bool = false, jitter: Double = 0) -> Bool {
             Policy.shouldReconnect(unauthorizedSince: since, lastReconnectAt: last, attempts: attempts,
-                                   busy: busy, jitter: jitter, now: now)
+                                   busy: busy, jitter: jitter, now: now, timing: legacy)
         }
         #expect(!due(since: nil))
-        #expect(!due(since: now - Policy.unauthorizedThreshold + 1))
-        #expect(due(since: now - Policy.unauthorizedThreshold))
-        #expect(!due(since: now - Policy.unauthorizedThreshold, busy: true))
+        #expect(!due(since: now - legacy.unauthorizedThreshold + 1))
+        #expect(due(since: now - legacy.unauthorizedThreshold))
+        #expect(!due(since: now - legacy.unauthorizedThreshold, busy: true))
         // The per-process jitter only delays the first attempt.
-        #expect(!due(since: now - Policy.unauthorizedThreshold, jitter: 60))
-        #expect(due(since: now - Policy.unauthorizedThreshold - 60, jitter: 60))
+        #expect(!due(since: now - legacy.unauthorizedThreshold, jitter: 60))
+        #expect(due(since: now - legacy.unauthorizedThreshold - 60, jitter: 60))
         // Later attempts wait 30 min, then 1 h, 2 h, capped at 4 h.
-        #expect(!due(since: now - 7_200, last: now - Policy.firstRetryInterval + 1, attempts: 1))
-        #expect(due(since: now - 7_200, last: now - Policy.firstRetryInterval, attempts: 1))
+        #expect(!due(since: now - 7_200, last: now - legacy.firstRetryInterval + 1, attempts: 1))
+        #expect(due(since: now - 7_200, last: now - legacy.firstRetryInterval, attempts: 1))
         #expect(!due(since: now - 7_200, last: now - 3_599, attempts: 2))
         #expect(due(since: now - 7_200, last: now - 3_600, attempts: 2))
-        #expect(Policy.retryInterval(afterAttempts: 3) == 7_200)
-        #expect(Policy.retryInterval(afterAttempts: 10) == Policy.maximumRetryInterval)
+        #expect(Policy.retryInterval(afterAttempts: 3, timing: legacy) == 7_200)
+        #expect(Policy.retryInterval(afterAttempts: 10, timing: legacy) == legacy.maximumRetryInterval)
     }
 
     /// Re-registration counts only the blocked `ServingReadiness` verdict

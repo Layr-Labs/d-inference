@@ -21,7 +21,8 @@ extension EngineV2Bridge {
         terminalPrecedesPublication: Bool = false,
         httpResponse: DistributedHTTPResponse? = nil,
         prefillProgress: LocalPrefillProgress? = nil,
-        loopGuard: GenerationLoopGuard? = nil
+        loopGuard: GenerationLoopGuard? = nil,
+        reasoningSpan: ReasoningSpanCounter? = nil
     ) {
         let bridge = self
         let retirementReceipt = nativeRetirement == nil ? nil : active[id]?.prefillReceipt
@@ -42,7 +43,8 @@ extension EngineV2Bridge {
                 terminalPrecedesPublication: terminalPrecedesPublication,
                 httpResponse: httpResponse,
                 prefillProgress: prefillProgress,
-                loopGuard: loopGuard
+                loopGuard: loopGuard,
+                reasoningSpan: reasoningSpan
             )
             retirementReceipt?.endAfterRetirement()
             await bridge.clearPumpTask(id: id, releaseNativeIdentity: nativeRetirement != nil)
@@ -109,7 +111,8 @@ extension EngineV2Bridge {
         terminalPrecedesPublication: Bool = false,
         httpResponse: DistributedHTTPResponse? = nil,
         prefillProgress: LocalPrefillProgress? = nil,
-        loopGuard: GenerationLoopGuard? = nil
+        loopGuard: GenerationLoopGuard? = nil,
+        reasoningSpan: ReasoningSpanCounter? = nil
     ) async {
         // Resolve only after record(usage:) has delivered the lookup callback
         // or teardown has finalized its failure, and owned resources retire.
@@ -125,6 +128,8 @@ extension EngineV2Bridge {
         var sawFirstToken = false
         var sawTerminal = false
         var loopGuard = loopGuard
+        // The thought's generated tokens, by id (`ReasoningTokensFromIDs`).
+        var reasoningSpan = reasoningSpan
         // Set once the guard stopped this row: its cancel then ends as `length`.
         var loopStop: GenerationLoopDetector.Detection?
         // Replay is only needed when a caller consumes matched-stop metadata.
@@ -160,6 +165,10 @@ extension EngineV2Bridge {
                     prefillProgress?.end()
                 }
                 recordProgress(id: id, newTokens: tokens.count)
+                if reasoningSpan != nil, !tokens.isEmpty {
+                    reasoningSpan?.observe(tokens, stopTokenIds: stopTokenIds)
+                    if let count = reasoningSpan?.count { usageSignal?.record(reasoningSpanTokens: count) }
+                }
                 if trackStopTokens {
                     // EngineLoopV2 suppresses stop-token text before the
                     // stop-string holdback sees it. Exclude those raw tokens
@@ -177,7 +186,11 @@ extension EngineV2Bridge {
                             logprobs,
                             decodeToken: { [inner = tokenizer.inner] id in
                                 inner.decode(tokenIds: [id], skipSpecialTokens: false)
-                            }
+                            },
+                            rawPiece: LogprobRawBytes.enabled ? { [inner = tokenizer.inner] id in
+                                EngineV2Translation.vocabularyPiece(
+                                    inner, id, byteFallback: LogprobRawBytes.byteFallbackEnabled)
+                            } : nil
                         )
                     ))
                 }
@@ -193,10 +206,11 @@ extension EngineV2Bridge {
                         endsThought: loopGuard?.endsThought == true)
                 }
             case .finished(let engineReason, let usage):
-                // The guard's own stop is a complete answer cut at its length,
+                // The loop guard's own stop is a complete answer cut at its
+                // length, and the repeat-call guard's a complete answer, each
                 // paid as one; any other terminal keeps its reason.
-                let reason: CBv2FinishReason =
-                    loopStop != nil && engineReason == .cancelled ? .length : engineReason
+                let reason = Self.reportedFinish(engineReason, loopStopped: loopStop != nil,
+                                                 stoppedAtRepeat: usageSignal?.stoppedAtRepeat == true)
                 // Only hold the pre-submit identity after active work ends:
                 // marking it pending during decode would divert ordinary cancel
                 // into the pre-admission cancellation path instead of the engine.
@@ -302,6 +316,21 @@ extension EngineV2Bridge {
             ssdHybridCheckpointStore?.markReadyReceiptTerminal(requestID: prefixCacheReceiptID)
         }
         continuation.finish()
+    }
+
+    /// The finish a row reports. The engine ends a stopped row as cancelled;
+    /// a stop this bridge's loop guard made is a `length` finish, and one the
+    /// scheduler's repeat-call guard asked for (`EngineV2RequestUsageSignal
+    /// .stoppedAtRepeat`) a `stop`, so neither reaches the client, the
+    /// coordinator or the profile as a cancel. Any other terminal keeps the
+    /// engine's reason.
+    static func reportedFinish(
+        _ engineReason: CBv2FinishReason, loopStopped: Bool, stoppedAtRepeat: Bool
+    ) -> CBv2FinishReason {
+        guard engineReason == .cancelled else { return engineReason }
+        if loopStopped { return .length }
+        if stoppedAtRepeat { return .stop }
+        return .cancelled
     }
 
     /// Preserve finish reasons, billable usage on cancellation, and typed errors.

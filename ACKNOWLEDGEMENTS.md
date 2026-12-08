@@ -1,6 +1,6 @@
 # Third-party acknowledgements
 
-> Last updated: 2026-11-18
+> Last updated: 2026-12-05
 
 Darkbloom builds on the work of third-party library authors, maintainers, and
 contributors. Thank you for the software that makes this project possible.
@@ -101,3 +101,10 @@ We acknowledge [oMLX](https://github.com/jundot/omlx) and its contributors for
 the persistent-residency policy intent adapted in our MiMo provider code. The
 source attribution is retained in
 [MiMoV26WiredResidency.swift](provider-swift/Sources/ProviderCore/Inference/Engine/Factory/MiMo/MiMoV26WiredResidency.swift).
+
+We acknowledge [@cfworker/json-schema](https://github.com/cfworker/cfworker)
+(MIT) and [Ajv](https://github.com/ajv-validator/ajv) (MIT), from which its
+format checks derive, for the JSON Schema `format` checks ported to Swift in
+[CfworkerFormat.swift](provider-swift/Sources/ProviderCore/Inference/Tools/CfworkerFormat.swift),
+so tool-call arguments are judged as OpenRouter's validator judges them. The
+source attribution is retained in that file.

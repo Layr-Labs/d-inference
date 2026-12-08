@@ -1584,6 +1584,16 @@ happens by itself; `darkbloom cluster` says which applies to each Mac.
 plain `darkbloom start` before 0.10.8 (which meant single-Mac serving), run
 `darkbloom stop --solo` on that Mac first.
 
+**Pair again after an update that raises the key epoch.** A release that closes a
+security gap can raise the [key epoch](../operations/provider-release.md#key-epoch):
+its release notes say so. Each epoch keeps the Secure Enclave key and the
+pairing's link keys in a keychain group that no earlier release can open, so that
+update gives each Mac a new key and no link key. Once both Macs run it, run
+`darkbloom cluster` on either Mac and choose **Pair again**
+([pairing again](#pairing-again)). Until then the pair does not serve through
+Darkbloom; each Mac can serve alone with `darkbloom start --solo`. Other updates
+keep the pairing.
+
 The Macs of a pair update themselves together, as a single Mac does, while
 `auto_update` is on (the default) and `DARKBLOOM_NO_UPDATE_CHECK` is not set on
 either Mac. Nothing needs to be run. Every 30 minutes, at the pair's update slot
@@ -2081,9 +2091,11 @@ The models, single-Mac serving and the cable port setup stay on both Macs
 
 ## Pairing again
 
-Pair the Macs again after the official installer reinstalls Darkbloom ("Secure
-Enclave ✓ (P-256 key generated)"), after either Mac moves between a local build
-and the signed release, or when one Mac was reset or replaced. The DevNet app
+Pair the Macs again after an update that raises the key epoch (each epoch has
+its own Secure Enclave key and link keys), after the official installer
+reinstalls Darkbloom ("Secure Enclave ✓ (P-256 key generated)"), after either
+Mac moves between a local build and the signed release, or when one Mac was
+reset or replaced. The DevNet app
 keeps a pairing of its own: pairing it never changes the production app's, and
 it is paired once on its own. Each app keeps its own
 Secure Enclave key, and the pair's roster names the keys the Macs paired with,

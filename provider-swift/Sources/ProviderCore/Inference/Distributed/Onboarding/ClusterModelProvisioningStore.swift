@@ -98,7 +98,7 @@ enum ClusterProductModelStore {
         request.timeoutInterval = min(seconds, limit)
         let box = ClusterOnboardingMailbox<Data>()
         let done = DispatchSemaphore(value: 0)
-        URLSession.shared.dataTask(with: request) { data, response, _ in
+        CoordinatorURLSession.shared.dataTask(with: request) { data, response, _ in
             if let data, (response as? HTTPURLResponse)?.statusCode == 200, data.count <= ClusterCatalogArtifact.maximumManifestBytes { box.post(data) }
             done.signal()
         }.resume()

@@ -26,8 +26,14 @@ public struct LocalTokenizerLoader: TokenizerLoader, Sendable {
     }
 
     public func load(from directory: URL) async throws -> any MLXLMCommon.Tokenizer {
+        let modelType = ModelScanner.parseConfigJSON(
+            at: directory.appendingPathComponent("config.json")).modelType
+        // A Qwen4 MoE snapshot without its compat tokenizer and template
+        // fails here, before a remote-code class name reaches the tokenizer.
+        try Qwen4CompatTokenizer.requireFiles(in: directory, modelType: modelType)
         let upstream: any Tokenizers.Tokenizer
         var configurations: PromptTokenCache.Configurations?
+        var qwen4Segments: Qwen4DualSegmentTokenizer?
         if let inputs = try DiffusionGemmaTokenizerConfiguration.load(from: directory) {
             upstream = try PreTrainedTokenizer(
                 tokenizerConfig: .init(inputs.configurationDictionary()),
@@ -39,15 +45,18 @@ public struct LocalTokenizerLoader: TokenizerLoader, Sendable {
             guard let published = try await hub.tokenizerConfig else {
                 throw Tokenizers.TokenizerError.missingConfig
             }
-            let tokenizerConfig = Self.resolvingDecodeCleanup(published)
+            let tokenizerConfig = Qwen4CompatTokenizer.resolvingTokenizerClass(
+                Self.resolvingDecodeCleanup(published), modelType: modelType)
             let tokenizerData = try await hub.tokenizerData
             upstream = try PreTrainedTokenizer(tokenizerConfig: tokenizerConfig, tokenizerData: tokenizerData)
+            if Qwen4NativeChatEncoding.applies(modelType: modelType) {
+                qwen4Segments = try Qwen4NativeChatEncoding.segmentTokenizer(
+                    structure: upstream, tokenizerConfig: tokenizerConfig, tokenizerData: tokenizerData)
+            }
             if PromptTokenCachePolicy.isEnabled(environment: environment) {
                 configurations = .init(tokenizerConfig: tokenizerConfig, tokenizerData: tokenizerData)
             }
         }
-        let modelType = ModelScanner.parseConfigJSON(
-            at: directory.appendingPathComponent("config.json")).modelType
         let templateURL = directory.appendingPathComponent("chat_template.jinja")
         let chatTemplate: String?
         if FileManager.default.fileExists(atPath: templateURL.path) {
@@ -57,7 +66,8 @@ public struct LocalTokenizerLoader: TokenizerLoader, Sendable {
         }
         return LocalTokenizerBridge(
             upstream, chatTemplate: chatTemplate, modelType: modelType,
-            promptCacheConfigurations: configurations, environment: environment)
+            promptCacheConfigurations: qwen4Segments == nil ? configurations : nil, environment: environment,
+            qwen4Segments: qwen4Segments)
     }
 
     /// swift-transformers reads an absent `clean_up_tokenization_spaces` as true; Python
@@ -90,12 +100,21 @@ private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer,
     let promptTokenCache: PromptTokenCache?
     /// Byte values by token ID, when the decoder holds `<0xHH>` tokens back.
     private let heldBackBytes: [Int: UInt8]
+    /// Qwen4-35B-A3B's native encoder's tokenizers (`Qwen4NativeChatEncoding`),
+    /// when it renders this model's prompts instead of the template.
+    private let qwen4Segments: Qwen4DualSegmentTokenizer?
+    /// Its long segments' IDs within a prompt-cache scope (`Qwen4SegmentTokenCache`).
+    private let qwen4SegmentCache: Qwen4SegmentTokenCache?
 
     init(
         _ upstream: any Tokenizers.Tokenizer, chatTemplate: String?, modelType: String?,
-        promptCacheConfigurations: PromptTokenCache.Configurations?, environment: [String: String]
+        promptCacheConfigurations: PromptTokenCache.Configurations?, environment: [String: String],
+        qwen4Segments: Qwen4DualSegmentTokenizer? = nil
     ) {
         self.upstream = upstream
+        self.qwen4Segments = qwen4Segments
+        self.qwen4SegmentCache = qwen4Segments != nil && Qwen4SegmentTokenCache.enabledInProcess
+            ? Qwen4SegmentTokenCache() : nil
         heldBackBytes = Self.byteTokens(heldBackBy: upstream)
         self.chatTemplate = chatTemplate.map {
             HFTemplateFilters.bindingFilters(
@@ -189,6 +208,11 @@ private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer,
         tools: [[String: any Sendable]]?,
         additionalContext: [String: any Sendable]?
     ) throws -> [Int] {
+        if let qwen4Segments {
+            // The template context's controls, without the template's filter bindings.
+            return try Qwen4NativeChatEncoding.tokens(
+                messages: messages, tools: tools, additionalContext: additionalContext, tokenizer: qwen4Segments)
+        }
         let effectiveContext = effectiveContext(additionalContext)
         do {
             if let chatTemplate {
@@ -221,6 +245,12 @@ private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer,
         promptCacheScope: String
     ) throws -> [Int] {
         try TemplateRenderStack.run {
+            if let qwen4Segments, let qwen4SegmentCache {
+                // The native encoder, reusing this scope's earlier long segments.
+                return try Qwen4NativeChatEncoding.tokens(
+                    messages: messages, tools: tools, additionalContext: additionalContext,
+                    tokenizer: qwen4SegmentCache.scoped(qwen4Segments, scope: promptCacheScope))
+            }
             if let promptTokenCache, let tokens = promptTokenCache.applyChatTemplate(
                 messages: messages, tools: tools,
                 additionalContext: effectiveContext(additionalContext), scope: promptCacheScope)

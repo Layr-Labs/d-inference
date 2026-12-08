@@ -102,6 +102,11 @@ enum QwenMediaDecoding {
         return count.partialValue
     }
     static func image(_ data: Data, expectedPixels: Int) throws -> (image: CIImage, pixels: Int) {
+        // Where the in-process type policy is on, this member checks for itself
+        // whatever its leader admitted.
+        guard InProcessImageTypes.refusal(for: data) == nil else {
+            throw ProbeError("Qwen image type is not one decoded in process")
+        }
         guard let source = CGImageSourceCreateWithData(data as CFData, nil),
             let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
             let width = properties[kCGImagePropertyPixelWidth] as? Int,

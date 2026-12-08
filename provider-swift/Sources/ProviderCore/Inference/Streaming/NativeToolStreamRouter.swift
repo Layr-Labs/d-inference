@@ -43,6 +43,11 @@ struct NativeToolStreamRouter {
     /// GPT-OSS `auto` while its grammar is on: the choice whose calls to
     /// undeclared functions are refused (`refuseUndeclaredHarmonyCall`).
     private let harmonyAutoChoice: ToolChoicePromptPolicy.Prepared?
+    /// For `harmonyAutoChoice`: each Harmony header's recipient, read from
+    /// the raw output (`refuseUndeclaredHarmonyHeader`), and how many call
+    /// headers have closed so far.
+    private var harmonyRecipients = HarmonyRecipientWatch()
+    private var harmonyCallHeaders = 0
     /// Validation contract for calls exposed while generated; nil keeps the
     /// complete-call path (calls flushed at the engine terminal).
     private let streamedCallPolicy: ToolChoicePromptPolicy.Prepared?
@@ -57,6 +62,25 @@ struct NativeToolStreamRouter {
     private var openCallName: String?
     /// `parallel_tool_calls: false`: the frames of calls after the first.
     private var laterCalls = ParallelToolCallPolicy.LaterCallFilter()
+    /// `InklingRepeatCallGuard`: end the response at an Inkling 2 call
+    /// identical to the one before it (this process's switch; tests set it).
+    var repeatCallGuard = InklingRepeatCallGuard.enabled
+    /// Set at such a call, or at one a same-tool rule stops
+    /// (`InklingSameToolGuard`): the response ended there, and every later
+    /// piece is ignored (never routed or flushed). The scheduler stops the row.
+    private(set) var stoppedAtRepeat = false
+    /// The last Inkling 2 call this response kept, for `repeatCallGuard`.
+    private var lastInklingCall: ToolCall?
+    /// `InklingSameToolGuard`: end the response at an Inkling 2 call a
+    /// same-tool rule stops (this process's switches; tests set them).
+    var sameToolGrounding = InklingSameToolGuard.groundingEnabled
+    var sameToolCap = InklingSameToolGuard.capEnabled
+    /// The function of the run of calls this response kept, and its length.
+    private var sameToolRun: (name: String, length: Int)?
+    /// The request's messages, read as the conversation's text at the first
+    /// grounding check, which is kept (`InklingSameToolGuard.conversationText`).
+    private var groundingMessages: [OpenAIChatMessage] = []
+    private var groundingText: String?
     /// Every call exposed so far whose frame parsed, each already accepted by
     /// `ToolConstraintValidation` (which returns `auto` calls as generated
     /// unless the request is `strict`).
@@ -73,6 +97,8 @@ struct NativeToolStreamRouter {
     /// the response started.
     private(set) var callsLeftOpenAtCut = 0
     private(set) var callsDroppedAtCut = 0
+    /// The output limit cut a call frame after any whole calls: the response
+    /// finishes `length` (`ServerGenerationInfo.truncatedToolCall`).
     private(set) var truncatedToolCall = false
     private(set) var settledGemmaCallsAtLimit = false
     private(set) var glmFramesDroppedAtCut = false
@@ -131,6 +157,7 @@ struct NativeToolStreamRouter {
         harmonyAutoChoice = harmonyAutoToolGrammar && handler?.format == .harmony && streamedCalls?.mode == .auto
             ? streamedCalls : nil
         if nativeInklingChannels {
+            groundingMessages = streamedCalls?.messages ?? []
             // An `auto` request that declares no tools renders no
             // `tool_declare`, so no call can be valid: a frame is answer text,
             // never a refusal (422 `undeclared_name`, or 422 `native_output`
@@ -183,7 +210,9 @@ struct NativeToolStreamRouter {
     }
 
     mutating func process(_ text: String) throws -> [MLXServerGenerationEvent] {
+        try refuseUndeclaredHarmonyHeader(text)
         if inklingParser != nil {
+            guard !stoppedAtRepeat else { return [] }
             let pieces = inklingParser!.parse(text)
             try checkNativeToolFailure()
             return try routeInkling(pieces, cutAtLimit: false)
@@ -202,6 +231,9 @@ struct NativeToolStreamRouter {
     /// that no longer parses is not refused (the caller drops its text).
     mutating func finishText(cutAtLimit: Bool = false) throws -> [MLXServerGenerationEvent] {
         if inklingParser != nil {
+            // After a repeat-call guard's stop the parser's held bytes are
+            // output after the response ended: never flushed.
+            guard !stoppedAtRepeat else { return [] }
             let pieces = inklingParser!.finish()
             let events = try routeInkling(pieces, cutAtLimit: cutAtLimit)
             if !cutAtLimit { try checkNativeToolFailure() }
@@ -227,10 +259,12 @@ struct NativeToolStreamRouter {
     /// output-token limit stays truncated, as in OpenAI streams, even when a
     /// lenient EOS parse reads its partial arguments as a different call;
     /// any other unfinished exposed call is model noncompliance. When the cut
-    /// ends as `length` (`cutAtLimit`, `TokenLimitCutPolicy`), the flush
-    /// completes no call: an exposed one stays open with the fragments it sent,
-    /// unclosed, so the stream finishes `length` and no client can parse it,
-    /// and one never exposed is not exposed.
+    /// ends as `length` (`cutAtLimit`, `TokenLimitCutPolicy`), a call whose
+    /// arguments the cut left incomplete stays open with the fragments it
+    /// sent, unclosed, so the stream finishes `length` and no client can parse
+    /// it, and one never exposed is not exposed. A call the flush completed
+    /// on a format whose flush completes only closed payloads
+    /// (`flushCompletesWholeCalls`) is complete and leaves as at a normal close.
     mutating func finishToolCalls(truncated: Bool, cutAtLimit: Bool = false) throws
         -> [MLXServerGenerationEvent]
     {
@@ -243,11 +277,15 @@ struct NativeToolStreamRouter {
         let gemma = settlesGemmaFrameAtLimit && cutAtLimit && autoToolChoice ? handler.finishGemmaFrameAtLimit() : nil
         var segments = gemma ?? glmCalls?.finish(cutAtLimit: cutAtLimit) ?? handler.finishSegments()
         try refuseUnparsedGLMFrames(since: unparsed, cutAtLimit: cutAtLimit)
-        if glmCalls?.droppedFrameAtCut == true { glmFramesDroppedAtCut = true }
+        if glmCalls?.droppedFrameAtCut == true {
+            glmFramesDroppedAtCut = true
+            if cutAtLimit { recordCutFrame(prepared) }
+        }
         if cutAtLimit, hasNativeToolFailure {
             // A native frame the cut left unparsed is never published as text,
             // as on the complete-call path.
             segments.removeAll { if case .text = $0 { true } else { false } }
+            recordCutFrame(prepared)
         } else {
             try refuseUnexposedNativeFailure(segments)
         }
@@ -260,18 +298,51 @@ struct NativeToolStreamRouter {
                 if (buffersCallDeltas || gemma != nil) && (allowsParallelCalls || completedToolCalls.isEmpty) {
                     truncatedToolCall = true
                 }
-                if cutAtLimit { recordCut(leftOpen: openCallIndex != nil) }
+                if cutAtLimit {
+                    recordCut(leftOpen: openCallIndex != nil)
+                    recordCutFrame(prepared)
+                }
                 openCallIndex = nil
+            case .callCompleted(let call, _) where cutAtLimit && gemma == nil && flushCompletesWholeCalls
+                && passesAtClose(call, prepared: prepared):
+                // The flush completed this call, which on these formats it
+                // does only when the payload closed (`</function>`, or the
+                // JSON call object): complete and usable, routed as at a
+                // normal close, and the response finishes `tool_calls`. One
+                // whose start was never exposed leaves whole. A call that
+                // fails the check a normal close applies stays the cut's
+                // (below): at a cut nothing is refused.
+                events += try routeToolSegment(buffersCallDeltas || openCallIndex != nil ? segment : .call(call),
+                    prepared: prepared)
+            case .call(let call) where cutAtLimit && gemma == nil && flushCompletesWholeCalls
+                && passesAtClose(call, prepared: prepared):
+                events += try routeToolSegment(segment, prepared: prepared)
             case .callCompleted where cutAtLimit && gemma == nil:
                 // Its remainder is the parse's closure, not generated text.
                 if buffersCallDeltas { truncatedToolCall = true }
                 recordCut(leftOpen: openCallIndex != nil)
+                recordCutFrame(prepared)
                 openCallIndex = nil
             case .callStarted where cutAtLimit && gemma == nil:
                 continue
             case .call where cutAtLimit && gemma == nil:
                 if buffersCallDeltas { truncatedToolCall = true }
                 recordCut(leftOpen: false)
+                recordCutFrame(prepared)
+            case .text(let text) where cutAtLimit && TokenLimitCutPolicy.cutFramesEndAtLength && opensFrame(text):
+                // A frame the cut left before any of it was exposed: dropped,
+                // never its markup as text.
+                recordCut(leftOpen: false)
+                recordCutFrame(prepared)
+            case .text(let text) where cutAtLimit && TokenLimitCutPolicy.cutFramesEndAtLength
+                && droppingPartialStartTag(text).unicodeScalars.count < text.unicodeScalars.count:
+                // A start tag the cut left partial (`<tool_`) opens no call:
+                // its text is dropped; the text before it stays.
+                let kept = droppingPartialStartTag(text)
+                if !kept.isEmpty {
+                    events += try routeToolSegment(.text(kept), prepared: prepared, truncated: truncated,
+                        cutAtLimit: cutAtLimit)
+                }
             default:
                 events += try routeToolSegment(segment, prepared: prepared, truncated: truncated && gemma == nil,
                     cutAtLimit: cutAtLimit && gemma == nil)
@@ -289,6 +360,101 @@ struct NativeToolStreamRouter {
 
     private mutating func recordCut(leftOpen: Bool) {
         if leftOpen { callsLeftOpenAtCut += 1 } else { callsDroppedAtCut += 1 }
+    }
+
+    /// The cut fell inside an unfinished call frame: the response finishes
+    /// `length` (`TokenLimitCutPolicy.cutFramesEndAtLength`). A later frame
+    /// `parallel_tool_calls: false` drops anyway is not the cut's.
+    private mutating func recordCutFrame(_ prepared: ToolChoicePromptPolicy.Prepared) {
+        guard TokenLimitCutPolicy.cutFramesEndAtLength,
+            prepared.allowsParallelCalls || completedToolCalls.isEmpty
+        else { return }
+        truncatedToolCall = true
+    }
+
+    /// Text the parser held at the end of generation that opens a call frame
+    /// (it starts with one of the format's start tags): the frame the end
+    /// left unfinished, not answer text. A partial start tag is not one. Only
+    /// the formats whose parser holds nothing but a frame there; GLM keeps its
+    /// own cut rules (a mention stays text, `GLM5ToolSuffix.textAtCut`).
+    func opensFrame(_ text: String) -> Bool {
+        guard let format = handler?.format, [.qwen35, .xmlFunction, .nemotron, .json].contains(format)
+        else { return false }
+        let parser = format.createParser()
+        let starts = ([parser.startTag].compactMap { $0 } + parser.alternateStartTags).filter { !$0.isEmpty }
+        if ProviderScalarMarkers.isEnabled {
+            // By scalar: a start tag followed by a combining mark still opens a frame.
+            let trimmed = String(text.unicodeScalars.drop { $0.properties.isWhitespace })
+            return starts.contains { ProviderScalarMarkers.hasPrefix(trimmed, $0) }
+        }
+        let trimmed = text.drop(while: \.isWhitespace)
+        return starts.contains { trimmed.hasPrefix($0) }
+    }
+
+    /// The cut rule's second case (`TokenLimitCutPolicy`): on `.qwen35`,
+    /// `.nemotron` and `.json` the end-of-generation flush completes a call
+    /// only when its payload closed (`</function>`, or the JSON call object);
+    /// a cut before that gives `.callFailed(.unterminated)` or the frame as
+    /// text. So a call the flush completes at a cut is complete. GLM, Gemma,
+    /// Harmony and MiMo keep their own rules.
+    var flushCompletesWholeCalls: Bool {
+        guard TokenLimitCutPolicy.cutFramesEndAtLength, let format = handler?.format else { return false }
+        return [.qwen35, .nemotron, .json].contains(format)
+    }
+
+    /// Whether `call` passes the check a normal close would apply to it
+    /// (`ToolConstraintValidation.validate`, without side effects). A flush-
+    /// completed call that fails it at a cut (a forced call missing a required
+    /// argument) is read as cut, `length`, as before: never refused there.
+    func passesAtClose(_ call: ToolCall, prepared: ToolChoicePromptPolicy.Prepared) -> Bool {
+        (try? ToolConstraintValidation.validate([call], prepared: prepared, responseStarted: responseStarted)) != nil
+    }
+
+    /// `text` without a trailing partial start tag (a proper prefix of one of
+    /// the format's start tags, compared by scalar): at a cut it opens no call
+    /// and is dropped (`TokenLimitCutPolicy`). Same formats as `opensFrame`.
+    func droppingPartialStartTag(_ text: String) -> String {
+        guard let format = handler?.format, [.qwen35, .xmlFunction, .nemotron, .json].contains(format)
+        else { return text }
+        let parser = format.createParser()
+        let starts = ([parser.startTag].compactMap { $0 } + parser.alternateStartTags).filter { !$0.isEmpty }
+        let scalars = Array(text.unicodeScalars)
+        var drop = 0
+        for tag in starts {
+            let tagScalars = Array(tag.unicodeScalars)
+            var length = min(tagScalars.count - 1, scalars.count)
+            while length > drop {
+                if scalars.suffix(length).elementsEqual(tagScalars.prefix(length)) {
+                    drop = length
+                    break
+                }
+                length -= 1
+            }
+        }
+        guard drop > 0 else { return text }
+        var kept = String.UnicodeScalarView()
+        kept.append(contentsOf: scalars.dropLast(drop))
+        return String(kept)
+    }
+
+    /// The complete-call path at a cut (`finishCompleteCalls`): the residual
+    /// text and the calls the withheld check dropped. A residual that opens a
+    /// frame is the frame the cut left, dropped instead of shown, and the
+    /// response finishes `length`, as when the check dropped a cut call
+    /// (`TokenLimitCutPolicy.cutFramesEndAtLength`). Returns the residual to
+    /// show.
+    mutating func settleCompleteCallsAtCut(residual: String?, droppedCalls: Int, calls: Int,
+                                           prepared: ToolChoicePromptPolicy.Prepared) -> String? {
+        guard TokenLimitCutPolicy.cutFramesEndAtLength else { return residual }
+        let frame = residual.map(opensFrame) ?? false
+        if frame || droppedCalls > 0 || glmFramesDroppedAtCut || hasNativeToolFailure,
+            prepared.allowsParallelCalls || calls == 0
+        {
+            truncatedToolCall = true
+        }
+        // A partial start tag the cut left opens no call: dropped.
+        guard !frame, let residual else { return nil }
+        return droppingPartialStartTag(residual)
     }
 
     private func checkReasoningState() throws {
@@ -446,6 +612,23 @@ struct NativeToolStreamRouter {
                 }
                 events.append(visibleEvent(text))
             case .toolCall(let call):
+                // An identical repeat of the call before it is consumed, never
+                // exposed, validated or held, and ends the response: nothing
+                // after it is routed (`InklingRepeatCallGuard`).
+                if repeatCallGuard, InklingRepeatCallGuard.isRepeat(call, of: lastInklingCall) {
+                    InklingRepeatCallGuard.recordStop()
+                    stoppedAtRepeat = true
+                    return events
+                }
+                // A same-tool rule ends it the same way (`InklingSameToolGuard`).
+                let run = sameToolRun?.name == call.function.name ? (sameToolRun?.length ?? 0) + 1 : 1
+                if let stop = sameToolStop(call, run: run) {
+                    InklingSameToolGuard.recordStop(stop)
+                    stoppedAtRepeat = true
+                    return events
+                }
+                sameToolRun = (call.function.name, run)
+                lastInklingCall = call
                 if let prepared = streamedCallPolicy {
                     events += try routeToolSegment(.call(call), prepared: prepared)
                 } else {
@@ -454,6 +637,17 @@ struct NativeToolStreamRouter {
             }
         }
         return events
+    }
+
+    /// The same-tool rule that ends the response at `call`, `run` its place in
+    /// its run; the conversation's text is read once, at the first grounding check.
+    private mutating func sameToolStop(_ call: ToolCall, run: Int) -> InklingSameToolGuard.Stop? {
+        guard sameToolCap || sameToolGrounding else { return nil }
+        if sameToolGrounding, run > InklingSameToolGuard.groundedRun, groundingText == nil {
+            groundingText = InklingSameToolGuard.conversationText(groundingMessages)
+        }
+        return InklingSameToolGuard.stop(call, run: run, text: groundingText ?? "",
+            grounding: sameToolGrounding, capping: sameToolCap)
     }
 
     private mutating func route(_ pieces: [ParsedReasoning], cutAtLimit: Bool = false) throws
@@ -633,6 +827,14 @@ struct NativeToolStreamRouter {
     /// An unfinished wrapper by itself can be a literal in ordinary answer text.
     private static func isQwenFrameFallback(_ text: String) -> Bool {
         let opening = "<tool_call>"
+        if ProviderScalarMarkers.isEnabled {
+            // By scalar: a mark next to the wrapper's tags does not hide them.
+            guard ProviderScalarMarkers.hasPrefix(text, opening) else { return false }
+            let payload = String(text.unicodeScalars.dropFirst(opening.unicodeScalars.count)
+                .drop { $0.properties.isWhitespace })
+            return ProviderScalarMarkers.hasSuffix(text, "</tool_call>")
+                || ProviderScalarMarkers.hasPrefix(payload, "<function=") || ProviderScalarMarkers.hasPrefix(payload, "{")
+        }
         guard text.hasPrefix(opening) else { return false }
         let payload = text.dropFirst(opening.count).drop(while: \.isWhitespace)
         return text.hasSuffix("</tool_call>") || payload.hasPrefix("<function=") || payload.hasPrefix("{")
@@ -643,7 +845,9 @@ struct NativeToolStreamRouter {
         try validate(call, prepared: prepared, truncated: truncated)
         let index = try admitCall(prepared)
         completedToolCalls.append(call)
-        let arguments = String(decoding: try JSONEncoder.openAIServer.encode(call.function.arguments), as: UTF8.self)
+        // The call's own JSON: members in generation order when its parser kept
+        // them (`ToolArgumentOrder`), as the non-stream response writes them.
+        let arguments = String(decoding: try call.function.encodedArguments(using: .openAIServer), as: UTF8.self)
         return [.toolCallDelta(.init(index: index, name: call.function.name, arguments: arguments, completed: call))]
     }
 
@@ -668,12 +872,33 @@ struct NativeToolStreamRouter {
     /// refused as a `strict` request refuses it (`undeclared_name`, 422 model
     /// noncompliance), with or without `strict` and before or after the
     /// response started: no declared function can stand in for it, and its
-    /// frame is not an answer. Reached only where the grammar did not prevent
-    /// it (a cluster pair, a native-tracked engine, a declined request). With
-    /// `DARKBLOOM_HARMONY_AUTO_TOOL_GRAMMAR` off, calls leave as generated.
+    /// frame is not an answer. Reached where the grammar released the name (a
+    /// name no declared function continues, `GPTOSSAutoToolConstraint`) or did
+    /// not run (a cluster pair, a native-tracked engine, a declined request).
+    /// With `DARKBLOOM_HARMONY_AUTO_TOOL_GRAMMAR` off, calls leave as generated.
     private func refuseUndeclaredHarmonyCall(_ call: ToolCall) throws {
         guard let prepared = harmonyAutoChoice, !prepared.allowedToolNames.contains(call.function.name) else { return }
         throw MultiModelBatchSchedulerEngineError.toolChoiceViolation(ToolNoncomplianceCheck.undeclaredNameViolation)
+    }
+
+    /// The same refusal, when the header that names an undeclared function
+    /// closes (`<|message|>`), read from the raw output before any parser:
+    /// the call is refused whatever the Harmony parsers make of its frame
+    /// after that. A frame they return as no call and no text (one whose
+    /// arguments spell another call header) is never dropped silently, and
+    /// never served or recovered as a declared call. It covers every call
+    /// that would be served: each call when parallel calls are on, the first
+    /// call header under `parallel_tool_calls: false`. A call past that
+    /// one-call limit is dropped unvalidated, as before
+    /// (`ParallelToolCallPolicy.LaterCallFilter`).
+    private mutating func refuseUndeclaredHarmonyHeader(_ text: String) throws {
+        guard let prepared = harmonyAutoChoice else { return }
+        for name in harmonyRecipients.recipients(closedBy: text) {
+            harmonyCallHeaders += 1
+            if !prepared.allowsParallelCalls, harmonyCallHeaders > 1 { continue }
+            guard !prepared.allowedToolNames.contains(name) else { continue }
+            throw MultiModelBatchSchedulerEngineError.toolChoiceViolation(ToolNoncomplianceCheck.undeclaredNameViolation)
+        }
     }
 
     private mutating func admitCall(_ prepared: ToolChoicePromptPolicy.Prepared) throws -> Int {
@@ -683,5 +908,55 @@ struct NativeToolStreamRouter {
         }
         defer { exposedCallCount += 1 }
         return exposedCallCount
+    }
+}
+
+/// The function each Harmony header names, read from GPT-OSS's raw output as
+/// it streams. A header runs from the end of the last message (or from the
+/// start of the output, which follows the prompt's `<|start|>assistant`) to
+/// `<|message|>`; its recipient is `to=functions.<name>`. Text inside a
+/// message, up to `<|end|>`, `<|call|>` or `<|return|>`, is never a header:
+/// a recipient spelled in an analysis or in a call's arguments is not one.
+struct HarmonyRecipientWatch: Sendable {
+    private static let messageOpener = "<|message|>"
+    private static let messageEnds = ["<|end|>", "<|call|>", "<|return|>"]
+    private static let recipient = "to=functions."
+    /// The most open-header text kept (UTF-8 bytes).
+    private static let headerLimit = 4_096
+    /// Kept from an open message: longer than any end marker.
+    private static let markerTail = 16
+    private var inMessage = false
+    /// The open header so far, or the tail of the open message.
+    private var pending = ""
+
+    /// The function names of the headers `text` closes, in order.
+    mutating func recipients(closedBy text: String) -> [String] {
+        pending += text
+        var names: [String] = []
+        while true {
+            if inMessage {
+                let ends = Self.messageEnds.compactMap { pending.range(of: $0, options: .literal) }
+                guard let end = ends.min(by: { $0.lowerBound < $1.lowerBound }) else {
+                    pending = String(pending.suffix(Self.markerTail))
+                    return names
+                }
+                pending = String(pending[end.upperBound...])
+                inMessage = false
+            } else {
+                guard let opener = pending.range(of: Self.messageOpener, options: .literal) else {
+                    if pending.utf8.count > Self.headerLimit { pending = String(pending.suffix(Self.headerLimit)) }
+                    return names
+                }
+                let header = pending[..<opener.lowerBound]
+                if let start = header.range(of: Self.recipient, options: [.backwards, .literal]) {
+                    let name = String(header[start.upperBound...].prefix {
+                        $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" || $0 == "."
+                    })
+                    if !name.isEmpty { names.append(name) }
+                }
+                pending = String(pending[opener.upperBound...])
+                inMessage = true
+            }
+        }
     }
 }

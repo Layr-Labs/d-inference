@@ -1,12 +1,17 @@
 // Copyright © 2026 Eigen Labs.
 //
 // GPT-OSS (Harmony) calls under `tool_choice` "auto": once a message header's
-// recipient reaches ` to=functions.`, the sampler admits only a declared
-// function's name, then the rest of that header, then one JSON object of the
-// function's compiled schema and `<|call|>`. Reasoning, commentary
-// preambles, final answers and every other header are sampled as without the
-// grammar (their masks admit every id), so the model still decides whether
-// to call. The stream's parser and validator read the call as before.
+// recipient reaches ` to=functions.`, the sampler follows the declared
+// functions' names. A declared name goes on to the rest of that header, then
+// one JSON object of the function's compiled schema and `<|call|>`. At the
+// first byte no declared name continues, the rest of the answer is released
+// to free sampling: the name the model chose reaches the stream's parser as
+// written, and the stream refuses a call to an undeclared function
+// (`undeclared_name`) instead of a declared function standing in for it.
+// Reasoning, commentary preambles, final answers and every other header are
+// sampled as without the grammar (their masks admit every id), so the model
+// still decides whether to call. The stream's parser and validator read the
+// call as before.
 
 import Foundation
 import MLXLMCommon
@@ -28,7 +33,7 @@ enum GPTOSSAutoToolGrammar {
     static let widenEnvironmentKey = "DARKBLOOM_HARMONY_AUTO_TOOL_WIDEN"
     static let widens = isEnabled(ProcessInfo.processInfo.environment[widenEnvironmentKey])
 
-    private static let logger = ProviderLogger(
+    static let logger = ProviderLogger(
         subsystem: BuildEnvironment.current.serviceLogSubsystem, category: "harmony-auto-tool-grammar")
 
     static func isEnabled(_ value: String?) -> Bool {
@@ -281,10 +286,25 @@ enum GPTOSSAutoToolGrammar {
 /// `JSONAnswerConstraint` of the function's schema, which admits `<|call|>`
 /// only once the object is complete. A function whose schema did not compile
 /// keeps free arguments. Never forces a call, closes one, or repairs one the
-/// budget cut. Should the header, name and call-header states run out, the
-/// rest of the answer is released to free sampling, as without the grammar;
-/// should a call's argument grammar run out of states (its own bound), the
-/// request fails as an impossible state, as a forced call's does.
+/// budget cut.
+///
+/// The trie never steers a name: at the first byte no declared name
+/// continues (a byte off every name, a space or a header control before a
+/// name is complete, or a byte after a complete name that is neither a space
+/// nor a longer name's next byte), and at a stop inside an incomplete name,
+/// the rest of the answer is released to free sampling (`releasedState`),
+/// and the call reaches the parser under the name the model wrote. A
+/// declared name, complete, keeps today's rules: only a space, `<|channel|>`,
+/// `<|constrain|>`, `<|message|>` or a longer declared name's next byte
+/// follows it. The release is for the whole rest of the answer, so a
+/// declared call after it has no argument grammar; a continuation the loop
+/// guard submits (`withMaxTokens`) starts the grammar afresh at its new
+/// header, as it does today, and shares the request's one log line.
+///
+/// Should the header, name and call-header states run out, the rest of the
+/// answer is released the same way, as without the grammar; should a call's
+/// argument grammar run out of states (its own bound), the request fails as
+/// an impossible state, as a forced call's does.
 final class GPTOSSAutoToolConstraint: CBv2TokenConstraint, @unchecked Sendable {
     enum Phase: Hashable {
         /// A message header (the prompt opens the first one): the suffix of
@@ -299,6 +319,27 @@ final class GPTOSSAutoToolConstraint: CBv2TokenConstraint, @unchecked Sendable {
         /// The rest of a call header, until `<|message|>`.
         case rest(tool: Int, window: [UInt8])
         case arguments(tool: Int, state: Int)
+        /// A name no declared function continues: never interned;
+        /// `nextState` answers `releasedState`.
+        case released
+    }
+
+    /// Whether a request has written its one release line, shared with the
+    /// continuations `withMaxTokens` makes for it, and kept across a replay of
+    /// its committed tokens.
+    final class ReleaseNote: @unchecked Sendable {
+        private let lock = NSLock()
+        private var written = false
+
+        init() {}
+
+        /// True once: for the request's first release.
+        func first() -> Bool {
+            lock.withLock {
+                defer { written = true }
+                return !written
+            }
+        }
     }
 
     /// The recipient as both call headers spell it, after the role or the
@@ -333,6 +374,8 @@ final class GPTOSSAutoToolConstraint: CBv2TokenConstraint, @unchecked Sendable {
     /// Pieces holding `.`, the recipient's last byte: the only ones a header
     /// state can refuse.
     private let recipientSensitive: [Int]
+    private let logger: ProviderLogger
+    private let releaseNote: ReleaseNote
     private let lock = NSLock()
     private var phases: [Phase] = [.header(window: [])]
     private var phaseIndex: [Phase: Int] = [.header(window: []): 0]
@@ -343,7 +386,8 @@ final class GPTOSSAutoToolConstraint: CBv2TokenConstraint, @unchecked Sendable {
     private var headerRejections: [Int: Set<Int>] = [:]
 
     init(names: [String], arguments: [CompiledToolSchema?], framing: GPTOSSHarmonyFraming,
-         vocabulary: JSONAnswerVocabulary, maxTokens: Int) throws {
+         vocabulary: JSONAnswerVocabulary, maxTokens: Int,
+         logger: ProviderLogger = GPTOSSAutoToolGrammar.logger, releaseNote: ReleaseNote = ReleaseNote()) throws {
         guard maxTokens > 0 else {
             throw ToolConstraintSchemaError.invalid("GPT-OSS auto tool calls require a positive output budget")
         }
@@ -371,6 +415,8 @@ final class GPTOSSAutoToolConstraint: CBv2TokenConstraint, @unchecked Sendable {
         allTokenIDs = masks.allTokenIDs
         callHeaderControls = [framing.channel, framing.constrain, framing.message].sorted()
         recipientSensitive = masks.recipientSensitive
+        self.logger = logger
+        self.releaseNote = releaseNote
     }
 
     /// The work that depends only on the vocabulary, done once per
@@ -419,7 +465,8 @@ final class GPTOSSAutoToolConstraint: CBv2TokenConstraint, @unchecked Sendable {
     /// assistant message as the request's own prompt does.
     func withMaxTokens(_ budget: Int) throws -> GPTOSSAutoToolConstraint {
         try GPTOSSAutoToolConstraint(names: names.map { String(decoding: $0, as: UTF8.self) },
-            arguments: argumentSchemas, framing: framing, vocabulary: vocabulary, maxTokens: budget)
+            arguments: argumentSchemas, framing: framing, vocabulary: vocabulary, maxTokens: budget,
+            logger: logger, releaseNote: releaseNote)
     }
 
     /// Whether a declared function's arguments are constrained.
@@ -447,8 +494,22 @@ final class GPTOSSAutoToolConstraint: CBv2TokenConstraint, @unchecked Sendable {
             // The delegate caches its own masks.
             return argumentConstraints[tool]?.allowedTokenIDs(state: inner, remainingTokens: remainingTokens) ?? []
         case .name(let prefix):
-            let pieces = vocabulary.acceptedTokens(from: phases[state]) { consume(&$0, $1) }
-            allowed = names.contains(prefix) ? pieces + callHeaderControls : pieces
+            // Every byte either follows a declared name or releases, so only
+            // a piece that completes a declared name and then spells a Harmony
+            // marker in its header is refused (as in `.rest`). A complete
+            // name also refuses every stop and every control but the three
+            // that go on with its header; an incomplete one admits them all
+            // (a stop ends the answer, a control releases it).
+            let rejected = Set(vocabulary.reasoningSensitive.filter { transition(phases[state], token: $0) == nil })
+            if names.contains(prefix) {
+                let pieces = rejected.isEmpty ? vocabulary.pieceTokenIDs
+                    : vocabulary.pieceTokenIDs.filter { !rejected.contains($0) }
+                allowed = pieces + callHeaderControls
+            } else {
+                allowed = rejected.isEmpty ? allTokenIDs : allTokenIDs.filter { !rejected.contains($0) }
+            }
+        case .released:
+            return allTokenIDs
         case .channel:
             allowed = vocabulary.acceptedTokens(from: phases[state]) { consume(&$0, $1) }
         case .rest:
@@ -500,10 +561,19 @@ final class GPTOSSAutoToolConstraint: CBv2TokenConstraint, @unchecked Sendable {
         } else if vocabulary.stopTokenIDs.contains(tokenID) {
             switch phases[state] {
             case .header, .body: return -1
+            // A stop inside a name no declared function completes ends the
+            // answer, as free sampling ends it.
+            case .name(let prefix) where !names.contains(prefix):
+                noteRelease()
+                return -1
             default: return nil
             }
         } else {
             guard let advanced = transition(phases[state], token: tokenID) else { return nil }
+            if advanced == .released {
+                noteRelease()
+                return Self.releasedState
+            }
             next = advanced
         }
         if let known = phaseIndex[next] { return known }
@@ -533,7 +603,9 @@ final class GPTOSSAutoToolConstraint: CBv2TokenConstraint, @unchecked Sendable {
             if token == framing.message || token == framing.end { return .body }
             return .header(window: [])
         case .name(let prefix):
-            guard let tool = names.firstIndex(of: prefix) else { return nil }
+            // A control before any declared name is complete (the empty name
+            // included): the model ended a name it did not declare.
+            guard let tool = names.firstIndex(of: prefix) else { return .released }
             if token == framing.channel { return .channel(tool: tool, matched: 0) }
             if token == framing.constrain { return .rest(tool: tool, window: []) }
             return token == framing.message ? arguments(tool) : nil
@@ -544,7 +616,19 @@ final class GPTOSSAutoToolConstraint: CBv2TokenConstraint, @unchecked Sendable {
             return token == framing.message ? arguments(tool) : nil
         case .arguments:
             return nil
+        case .released:
+            return .released
         }
+    }
+
+    /// The request's one public release line
+    /// (`ProviderOperationalMessage.gptOSSAutoToolUndeclaredName`, fixed text,
+    /// never the name), at its first release only. `nextState` runs for
+    /// committed tokens only, but the sampler's row rebuild replays them on
+    /// the same instance, and a continuation is a new instance: the shared
+    /// `ReleaseNote` keeps it to one line per request either way.
+    private func noteRelease() {
+        if releaseNote.first() { logger.notice(.gptOSSAutoToolUndeclaredName) }
     }
 
     private func arguments(_ tool: Int) -> Phase {
@@ -567,8 +651,13 @@ final class GPTOSSAutoToolConstraint: CBv2TokenConstraint, @unchecked Sendable {
                 phase = .name(extended)
                 return true
             }
-            guard byte == 0x20, let tool = names.firstIndex(of: prefix) else { return false }
-            phase = .rest(tool: tool, window: [])
+            if byte == 0x20, let tool = names.firstIndex(of: prefix) {
+                phase = .rest(tool: tool, window: [])
+                return true
+            }
+            // The first byte no declared name continues: the model names a
+            // function it was not given, and the rest of the answer is free.
+            phase = .released
             return true
         case .channel(let tool, let matched):
             guard Self.commentary[matched] == byte else { return false }
@@ -585,6 +674,8 @@ final class GPTOSSAutoToolConstraint: CBv2TokenConstraint, @unchecked Sendable {
             return true
         case .arguments:
             return false
+        case .released:
+            return true
         }
     }
 

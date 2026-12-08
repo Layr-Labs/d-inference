@@ -70,37 +70,52 @@ public enum WrappedKEKStorageError: Error, CustomStringConvertible, Sendable {
 // MARK: - Keychain implementation (production)
 
 /// Stores the wrapped KEK in the macOS data-protection Keychain under
-/// the configured service/account. Requires the
-/// `keychain-access-groups` entitlement; an unsigned debug build will
-/// see `errSecMissingEntitlement` (-34018) on every operation. Use
+/// the configured service/account, in one access group (by default the group
+/// this process keeps its keys in, `KeychainAccessGroup.ownKeys()`: the key
+/// epoch's in a release build). Requires the
+/// `keychain-access-groups` entitlement for that group; an unsigned debug
+/// build will see `errSecMissingEntitlement` (-34018) on every operation. Use
 /// `InMemoryWrappedKEKStorage` in those builds.
 public struct KeychainWrappedKEKStorage: WrappedKEKStorage {
 
     public static let defaultService = BuildEnvironment.current.keychainServicePrefix + ".kv.kek.v2"
     public static let defaultAccount = "default"
 
-    /// Earlier generations of the KEK entry. This release never reads them,
-    /// and deletes them each time it loads the current one
-    /// (`retireEarlierGenerations`), so no key an earlier release held
-    /// protects what this release writes; caches written under them no longer
-    /// authenticate and are rebuilt once (`SSDCacheEpochStore` binds every
-    /// cache to its key).
-    public static let retiredServices = [BuildEnvironment.current.keychainServicePrefix + ".kv.kek.v1"]
+    /// An entry by its access group and service.
+    public struct Entry: Equatable, Sendable {
+        public let accessGroup: String
+        public let service: String
+    }
 
-    /// Deletes every retired generation; `delete` is injectable for tests.
+    /// The entries earlier key epochs kept, both generations, in their groups
+    /// (`KeychainAccessGroup.retired(environment:)`: the shared group, which
+    /// every Darkbloom-signed build can open however old it is, and from epoch
+    /// 3 on the previous epoch's). This build never reads them, and deletes
+    /// them each time it loads its own (`retireEarlierGenerations`), so no key
+    /// a build of an earlier epoch held protects what this one writes; caches
+    /// written under them no longer authenticate and are rebuilt once
+    /// (`SSDCacheEpochStore` binds every cache to its key).
+    public static let retiredEntries = KeychainAccessGroup.retired(environment: .current).flatMap { group in
+        [BuildEnvironment.current.keychainServicePrefix + ".kv.kek.v1", defaultService]
+            .map { Entry(accessGroup: group, service: $0) }
+    }
+
+    /// Deletes every retired entry; `delete` is injectable for tests.
     /// It runs at every load of the production key, so an entry an earlier
     /// release still running on this Mac creates again is removed by the next
     /// load. An entry that is already gone is not an error; a failure is
     /// logged, does not stop loading, and is retried at the next load.
-    /// Returns the services that could not be deleted.
+    /// Returns the entries that could not be deleted.
     @discardableResult
     public static func retireEarlierGenerations(
-        delete: (String) throws -> Void = { try KeychainWrappedKEKStorage(service: $0).delete() }
-    ) -> [String] {
-        var failed: [String] = []
-        for service in retiredServices {
-            do { try delete(service) } catch {
-                failed.append(service)
+        delete: (Entry) throws -> Void = {
+            try KeychainWrappedKEKStorage(service: $0.service, accessGroup: $0.accessGroup).delete()
+        }
+    ) -> [Entry] {
+        var failed: [Entry] = []
+        for entry in retiredEntries {
+            do { try delete(entry) } catch {
+                failed.append(entry)
                 // A build without the Keychain access group (debug, qualification) cannot have such an entry.
                 if case WrappedKEKStorageError.missingEntitlement = error { continue }
                 logger.warning("an earlier SSD cache key entry could not be removed yet (\(String(describing: error), privacy: .public)); retried at the next load")
@@ -111,23 +126,29 @@ public struct KeychainWrappedKEKStorage: WrappedKEKStorage {
 
     private let service: String
     private let account: String
+    public let accessGroup: String
     public let identifier: String
 
     public init(
         service: String = KeychainWrappedKEKStorage.defaultService,
-        account: String = KeychainWrappedKEKStorage.defaultAccount
+        account: String = KeychainWrappedKEKStorage.defaultAccount,
+        accessGroup: String = KeychainAccessGroup.ownKeys()
     ) {
         self.service = service
         self.account = account
+        self.accessGroup = accessGroup
         self.identifier = "keychain(\(service)/\(account))"
     }
 
-    /// Every operation must address the same non-synchronizing Keychain slot.
+    /// Every operation must address the same non-synchronizing Keychain slot,
+    /// in its own access group: without the group a query matches the slot in
+    /// every group this process holds, the shared one included.
     private var identityQuery: [String: Any] {
         [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account,
+            kSecAttrAccessGroup as String: accessGroup,
             kSecUseDataProtectionKeychain as String: true,
         ]
     }

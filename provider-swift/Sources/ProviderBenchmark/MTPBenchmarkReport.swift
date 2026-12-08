@@ -350,6 +350,9 @@ public struct MTPBenchmarkMetrics: Codable, Sendable {
     public let skippedRows: [String: Int]
     public let depthSelections: [String: Int]
     public let controllerFallbacks: [String: Int]
+    /// Verify windows folded into the drafter's head ahead of their round
+    /// (`CBv2MTPMetrics.prefoldWindows`); nil when there were none.
+    public let prefoldWindows: Int?
     public let costInputs: [CostInput]
     public let totalRoundWallTimeNanos: UInt64?
     public let assistantTimeNanos: UInt64?
@@ -374,6 +377,7 @@ public struct MTPBenchmarkMetrics: Codable, Sendable {
         skippedRows: [String: Int] = [:],
         depthSelections: [String: Int] = [:],
         controllerFallbacks: [String: Int] = [:],
+        prefoldWindows: Int? = nil,
         costInputs: [CostInput] = [],
         totalRoundWallTimeNanos: UInt64? = nil,
         assistantTimeNanos: UInt64? = nil,
@@ -397,6 +401,7 @@ public struct MTPBenchmarkMetrics: Codable, Sendable {
         self.skippedRows = skippedRows
         self.depthSelections = depthSelections
         self.controllerFallbacks = controllerFallbacks
+        self.prefoldWindows = prefoldWindows
         self.costInputs = costInputs
         self.totalRoundWallTimeNanos = totalRoundWallTimeNanos
         self.assistantTimeNanos = assistantTimeNanos
@@ -425,6 +430,7 @@ public struct MTPBenchmarkMetrics: Codable, Sendable {
             skippedRows: skippedRows,
             depthSelections: depthSelections,
             controllerFallbacks: controllerFallbacks,
+            prefoldWindows: prefoldWindows,
             costInputs: costInputs.map { $0.withoutPerformanceMeasurements() })
     }
 }

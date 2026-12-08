@@ -242,6 +242,7 @@ extension CoordinatorClient {
                 serviceReservationID: request.serviceReservationID,
                 promptWork: request.promptWork,
                 gemmaPromptContract: request.gemmaPromptContract,
+                responsePadding: request.responsePadding,
                 frameCachePolicy: request.frameCachePolicy,
                 answerPrefill: request.answerPrefill,
                 blind: request.blind
@@ -289,7 +290,8 @@ extension CoordinatorClient {
             logger.info(.attestationChallengeReceived)
             eventContinuation?.yield(.attestationChallenge(
                 nonce: challenge.nonce,
-                timestamp: challenge.timestamp
+                timestamp: challenge.timestamp,
+                signingProtocol: challenge.signingProtocol
             ))
 
         case .appAttestShadow(let payload):

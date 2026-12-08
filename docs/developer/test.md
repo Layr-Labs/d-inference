@@ -146,12 +146,39 @@ built `darkbloom` (daemon, Only me and worker-owner entry points),
 startup, and from source that the hardening is the first statement of all five
 shipped entry points (with the cluster worker and planner).
 `StartupHardeningGateTests` and `DoctorChecksTests` cover the diagnostics-only
-gate and the `startup hardening` doctor line;
+gate and the `startup hardening` doctor line; `ServingHardeningTests` and
+`StatusCommandTests` cover the release serving gate and the request tripwire
+from fixed readings, and the status line that names them (the `darkbloom` CLI
+tests link `DarkbloomProcessHardening` for those readings), and
+`StartupHardeningGateTests` also decodes Mach IPC policy values;
+`StartupRecordTests` builds the startup record from fixed readings (key order,
+`process_integrity_problems`, unread handlers), `ProcessServingGateTests` the
+shared handler and integrity gate, and `EnclaveHelperKeysTests` pins that the
+enclave helper creates only ephemeral Secure Enclave keys (why it takes no
+gate). In the worker package, `WorkerServingGateTests` and two `WorkerTests`
+cover the cluster worker's release gate and its per-request tripwire.
+`PlatformRestrictionsCheckTests` in `scripts/test-provider-signing-validation.py`
+checks `scripts/check-platform-restrictions.sh` against fixed records, with and
+without `--signed`, and its loop on fixture apps: it reads back a sixth
+executable outside the five shipped today, and refuses, before it runs any, an
+app with no executable or one whose executables differ from the
+`bundle-entitlements --record` list;
 `libs/darkbloom-cluster-worker/Tests/StartupChecks/run.sh` asks a built worker
-for its record. No model, GPU or network is used.
+for its record; it runs on unsigned builds, because the kernel refuses a
+release-signed worker that a shell starts. The record's `launch_constraints`
+lists the constraints of the image the kernel validated.
+`DistributedInstalledLaunchConstraintTests` reads them from a fixed signature,
+from ad hoc copies of `/bin/echo` and from their suspended children, and sees
+the kernel kill a copy whose parent constraint this process does not meet;
+`scripts/test-provider-signing-validation.py` decodes real ad hoc constraints.
+No model, GPU or network is used.
 
 ```bash
-swift test --skip-build --filter 'StartupHardening|DoctorChecks'
+swift test --skip-build --filter DistributedInstalledLaunchConstraintTests
+```
+
+```bash
+swift test --skip-build --filter 'StartupHardening|DoctorChecks|StartupRecord|ProcessServingGate|EnclaveHelperKeys|ServingHardening'
 ```
 
 ## Provider And SDK
@@ -696,6 +723,19 @@ The SDK's reference-math policy disables TF32 on M5 for float32 comparisons
 of an ordinary serving default or of full-model performance.
 
 ### Inkling 2 Mini contract tests
+
+Qwen4-35B-A3B's template checks (`Qwen4MoETemplateParityTests`,
+`Qwen4CompatTokenizerTests`, `Qwen4MoEFootprintTests`) need no weights or GPU.
+They read the served compat template pinned in
+`provider-swift/Tests/ProviderCoreTests/Fixtures/Qwen4MoE/` (provenance and
+hashes in its README) and its `template_parity_vectors.json`, which
+`scripts/generate-qwen4-moe-template-vectors.py` writes from Qwen's reference
+encoder (`--encoding`, pinned by hash) and, with `--template`, checks against
+Jinja2:
+
+```bash
+swift test --skip-build --filter 'Qwen4MoE|Qwen4CompatTokenizer|Qwen4NgramResidency'
+```
 
 `Inkling2PromptContractTests`, `Inkling2OutputChannelsTests`,
 `Inkling2ToolStreamRouterTests` and `Inkling2DSparkArtifactTests` need no weights
@@ -1710,12 +1750,13 @@ Super's refusal of two efforts that differ through `SuperHTTPErrors` and
 an unknown `reasoning.effort`, through the real application (it needs Metal,
 so it runs in CI).
 
-`fixtures/prompt-contract/v1/reasoning_effort_vectors.json` (446 cases) is
+`fixtures/prompt-contract/v1/reasoning_effort_vectors.json` (516 cases) is
 also this repository's, and it is the contract with the coordinator: every
 family's reading of every effort, in both fields and other spellings (a
 non-ASCII `HİGH` among them), with the field an unknown effort is refused in,
 and cases for every type that reasons. It also lists the sets the table keeps:
-the types that reason, the Qwen 3.5 template family's, the types whose effort
+the types that reason, the Qwen 3.5 template family's, Qwen4-35B-A3B's
+template types, the types whose effort
 sets a thinking switch, and the concrete Qwen 3.8 builds. It is generated,
 never edited by hand: `scripts/generate-reasoning-effort-vectors.py` restates
 the tables in `ReasoningEffort.swift` and writes it, and running the script
@@ -1820,29 +1861,47 @@ the provider's sandbox probe (`provider_sandbox_check_self`, the C target
 runs it plainly and inside a minimal allow-everything sandbox and expects 0 and
 1, each from a normal exit.
 
+The `image-decode-service-fixture` executable target
+(`provider-swift/Tests/ImageDecodeServiceFixture/`) decodes the image files it
+is given through ImageIO, as `MediaIngest.decodeImageData` does. It then
+prints the XPC services launchd started for its own process
+(`launchctl print pid/<own pid>`). `InProcessImageDecodeTests` expects none
+after decoding one image of every `InProcessImageTypes` type, and expects
+`com.apple.coremedia.videodecoder` after HEIC or AVIF where the Mac encodes
+them (`docs/threat-model.yaml`, T-063). It reads only its own pid domain.
+
 The `boot-settings-collector-fixture` executable target
 (`provider-swift/Tests/BootSettingsCollectorFixture/`) runs the serve loop's
 startup collector (`collectSecurityPosture`) with the boot-settings command
-results a scenario names (`enabled`, `disabled`, `unread`) and a default kernel
-SIP value, then the loop's own gate (`ProviderLoop.bootSecurityHold`) and
-registration report (`ProviderLoop.registrationPrivacyCapabilities`), and
-prints them as JSON. `BootSettingsCollectorFixtureTests` checks the hold
-reasons and the encoded report fields: disabled gives an `authenticated_root`
-hold, enabled reports `authenticated_root: true`, and unread leaves the field
-out. Its own process takes the collector's side effects. `BootSecurityServeLoopTests`
-runs the same three results through the real serve loop against the mock
+results a scenario names (`enabled`, `disabled`, `unread`, where `csrutil`
+doesn't answer and the default kernel SIP value decides, and `root-unread`, where
+the kernel's value can't be read either), then the loop's own gate
+(`ProviderLoop.bootSecurityHold`) and registration report
+(`ProviderLoop.registrationPrivacyCapabilities`), and prints them as JSON with
+the gate a release build applies to the same reading (`release_hold`,
+`BootSecuritySnapshot.refusesUnread`; the fixture is a debug build).
+`BootSettingsCollectorFixtureTests` checks the hold reasons and the encoded
+report fields: disabled gives an `authenticated_root` hold, enabled and unread
+report `authenticated_root: true`, and root-unread leaves the field out in a
+debug build and holds for `authenticated_root_unread` in a release build. Its
+own process takes the collector's side effects. `BootSecurityServeLoopTests`
+runs these results through the real serve loop against the mock
 coordinator (`ProviderLoop.setBootSettingsReadingForTesting`, a seam that exists
 only in debug builds and skips the process-wide hardening steps, so the shared
 test process stays as it was): disabled holds with no connection or
-registration, and the other two register.
+registration, and the others register. Given postures that a release build
+judges (`refusesUnread`), an unread Secure Boot policy or authenticated root
+holds with no connection or registration and publishes `secure_boot_unread` or
+`authenticated_root_unread`.
 
 The same fixture has three Secure Boot scenarios, on a short schedule for
 reading it again: `secure-boot-retry` (`system_profiler` fails twice, then
 reads `Full Security`) reports `secure_boot: full` with no read fields,
 `secure-boot-unread` (it always fails) reports `unknown` with
 `secure_boot_read_failure: exit_status` and `secure_boot_read_attempts` equal to
-the reads it answered (at least two), and `secure-boot-downgrade` (a failure,
-then `Permissive Security`) holds for `secure_boot`. `SecureBootReadingTests`
+the reads it answered (at least two) in a debug build and holds for
+`secure_boot_unread` in a release build, and `secure-boot-downgrade` (a failure,
+then `Permissive Security`) holds for `secure_boot` in both. `SecureBootReadingTests`
 covers the reader itself: each failure reason from `system_profiler`'s exit,
 output or report; report entries read one by one (a downgrade decides, and an
 entry without a value never lets `Full Security` through); the log detail (no
@@ -1864,9 +1923,10 @@ the collection with no later probe (debug builds); the `doctor`/`status`
 summary and the registration fields. `BootSecurityServeLoopTests` runs scripted
 `system_profiler` answers through the serve loop
 (`ProviderLoop.setSecureBootReadRetryForTesting` makes startup read exactly
-twice), one test at a time: a failure then `Full Security` registers `full`; an
-unread startup is read once more before connecting, and registers `unknown`
-with the reason and three reads, or `full` when that read works; after a
+twice), one test at a time: a failure then `Full Security` registers `full`; in
+a debug build an unread startup is read once more before connecting, and
+registers `unknown` with the reason and three reads, or `full` when that read
+works; after a
 dropped connection the reconnect reads it again; a downgrade found before
 connecting closes local admission and the quote and heartbeat mirrors at once
 and for good (no drain's resume reopens them), opens no connection, ends serving as a stop does and holds with
@@ -2650,6 +2710,12 @@ header, key and signature. It applies each change rule (release, republish,
 revoke, floor) and refuses every other successor. It runs the commands end to
 end with `gh` faked, including the publication order (the numbered list first,
 without replacing an asset) and the refusal of a list no pinned key verifies.
+It runs the Cloud KMS signer against a fake `gcloud` backed by a local key. It
+checks the exact commands (the whole signing input sent as data, no digest) and
+refuses anything but an enabled `EC_SIGN_ED25519` key version named in full, and
+any signature its public key does not verify. A KMS dry run's list passes
+`publish --dry-run` only against a key named with `--keys`; the pinned keys
+refuse it.
 It also pins the workflow: no secret, no write permission to the repository,
 only the test signer, dry-run sign and publish, and a schedule gated on its
 variable.
@@ -2731,12 +2797,16 @@ ancestry publishes, a dispatch on `master`'s head is a dry run, and a
 lightweight, unsigned or differently named tag is refused.
 `scripts/test-sign-desktop-app.py` runs the release signer on a synthetic app
 with a stand-in for `codesign`: every Mach-O file and nested bundle, deepest
-first, the app last, no link followed, one set of options. With
+first, the app last, no link followed, one set of options. It also requires
+that `scripts/desktop_app_code.py` refuses a preview runtime, Mach-O code
+outside the bundle executable and `Contents/Frameworks`, and a provider
+executable anywhere, and that the signer refuses such an app before it calls
+`codesign`. With
 `DARKBLOOM_DESKTOP_UNSIGNED_APP` set to a built unsigned app on a Mac with
 `desktop-app/node_modules`, it also signs one copy with the signer and one with
 `@electron/osx-sign` under electron-builder's options, both ad hoc, and
-requires the same code signature on every signed path; the release's `build`
-job runs it that way. `scripts/check-desktop-packages.sh` has no offline test:
+requires the same code signature on every signed path and no provider code in
+any of the three apps; the release's `build` job runs it that way. `scripts/check-desktop-packages.sh` has no offline test:
 it needs `codesign`, `hdiutil` and a notarized app.
 
 `scripts/test-darkbloom-route.py` runs the actual

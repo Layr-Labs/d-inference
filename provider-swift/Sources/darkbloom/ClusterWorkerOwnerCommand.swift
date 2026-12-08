@@ -18,12 +18,11 @@ extension Cluster {
             // template, lease path, config override or capacity from its caller.
             let reference = try ClusterConfigurationStore.installedReference(
                 providerConfiguration: ConfigManager.defaultConfigPath())
-            // The rank's prefix-cache SSD key, from the product's key hierarchy
-            // when this build holds it (records then survive every restart),
-            // and the product's cache settings (the same saved settings and
-            // switches the single-Mac tier reads) for the rank's root and budgets.
             DistributedInstalledOwner.installWorkerDiagnosticsLog()
-            ClusterPrefixSSDKeyMaterial.installAsOwnerKeySource()
+            // The product's cache settings (the same saved settings and
+            // switches the single-Mac tier reads) for the rank's root and
+            // budgets. The rank's prefix-cache SSD key is this owner process's
+            // own, held only in memory (`DistributedInstalledPrefixSSD`).
             ClusterPrefixCacheSettings.installProduct(
                 providerConfiguration: try ConfigManager.defaultConfigPath())
             // The pair's live KV precision, resolved from the same saved

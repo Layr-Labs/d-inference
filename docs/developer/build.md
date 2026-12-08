@@ -139,7 +139,9 @@ for local development; keep production credentials out of builds and tests.
 
 `provider-swift/Package.swift` depends on the local package `libs/darkbloom-cluster`
 (protocol, process, security, remote and placement products linked into
-`ProviderCore`) and declares the test-only `cluster-member-fixture-child`
+`ProviderCore`) and on `libs/darkbloom-process-hardening`, whose
+`LaunchConstraints` reader `ProviderCore` uses to check the worker it launches.
+It declares the test-only `cluster-member-fixture-child`
 executable target. The cluster worker is its own package,
 `libs/darkbloom-cluster-worker`, built natively for macOS 26.2 with the real
 JACCL backend by `libs/darkbloom-cluster-worker/build-native-worker.sh`, or for
@@ -177,7 +179,9 @@ component boundary, and signed release qualification.
 For a Developer ID signed desktop DMG with a bundled review API, follow the
 [signed local preview procedure](desktop-app.md#signed-local-preview).
 `desktop-app/scripts/package-preview.mjs` keeps this build separate from the
-regular release app and verifies the bundled API's signing team.
+regular release app and verifies the bundled API's signing team, and that
+electron-builder left it without entitlements. The desktop release refuses any
+provider executable in the app (`scripts/desktop_app_code.py`).
 
 `make desktop-api-test` exercises the real Swift control API against isolated
 local fixtures (`scripts/test-desktop-api.py`). The fixture never starts a
@@ -1226,8 +1230,10 @@ signature checks refuse it; see
 
 <!-- END provider identity -->
 
-The code-signing identifier `io.darkbloom.provider` and the keychain access
-group `SLDQ2GJ6TL.io.darkbloom.provider` are the same for both builds. The
+The code-signing identifier `io.darkbloom.provider` and the shared keychain
+access group `SLDQ2GJ6TL.io.darkbloom.provider` are the same for both builds.
+The keys live in the key epoch's group, which names the environment for a dev
+or staging build (`SLDQ2GJ6TL.io.darkbloom.provider.dev.keys.e<epoch>`). The
 Developer ID signature and the provisioning profile bind them, and notarization
 and App Attest check them. Do not make them depend on the environment. The full
 list is in

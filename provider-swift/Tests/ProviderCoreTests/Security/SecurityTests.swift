@@ -234,3 +234,26 @@ private func authenticatedRootRunner(
         }
     }
 }
+
+/// A bundle `codesign` could not check is not a valid one: the release serving
+/// refusal (`SecurityPosture.servingRefusals`) must see it as invalid.
+@Test func bundleSignatureUncheckedIsInvalid() throws {
+    let root = FileManager.default.temporaryDirectory
+        .appendingPathComponent("bundle-signature-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let macOS = root.appendingPathComponent("Fake.app/Contents/MacOS")
+    try FileManager.default.createDirectory(at: macOS, withIntermediateDirectories: true)
+    let executable = macOS.appendingPathComponent("fake").path
+    #expect(FileManager.default.createFile(atPath: executable, contents: Data()))
+
+    let missing = root.appendingPathComponent("no-codesign").path
+    #expect(throws: SecurityError.self) {
+        try verifyBundleSignature(executable: executable, codesign: missing)
+    }
+    // An unsigned bundle fails the real check too.
+    #expect(throws: SecurityError.self) {
+        try verifyBundleSignature(executable: executable, codesign: "/usr/bin/codesign")
+    }
+    // Outside an app bundle there is nothing to check.
+    try verifyBundleSignature(executable: root.appendingPathComponent("loose").path, codesign: missing)
+}

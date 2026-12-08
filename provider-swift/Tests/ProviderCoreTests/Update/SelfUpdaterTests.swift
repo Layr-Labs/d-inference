@@ -381,6 +381,14 @@ struct SelfUpdaterTests {
         try LiveInferenceFixtures.buildProduct(name)
     }
 
+    /// A signature-verifying updater, as production makes it, running a version
+    /// no newer than the signed fixtures' (`makeSignedRuntimeFixture`), so the
+    /// local version floor lets them through to the checks under test.
+    private func signedFixtureUpdater() -> SelfUpdater {
+        SelfUpdater(coordinatorBaseURL: "https://api.example.test", installRoot: nil,
+                    verifyCodeSignatures: true, currentVersion: "0.10.13-dev.branch.7")
+    }
+
     @Test("runtime fixtures use only products beside the running test bundle", arguments: ["debug", "release"])
     func buildProductsFollowActiveTestBundle(configuration: String) throws {
         let root = FileManager.default.temporaryDirectory
@@ -529,7 +537,7 @@ struct SelfUpdaterTests {
                 "self-updater-signed-test-\(UUID().uuidString)",
                 isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
-        let updater = SelfUpdater(coordinatorBaseURL: "https://api.example.test")
+        let updater = signedFixtureUpdater()
 
         let (validTar, validRelease, install) = try makeSignedRuntimeFixture(
             root: root.appendingPathComponent("valid", isDirectory: true),
@@ -570,7 +578,7 @@ struct SelfUpdaterTests {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("self-updater-signed-version-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: root) }
-        let updater = SelfUpdater(coordinatorBaseURL: "https://api.example.test")
+        let updater = signedFixtureUpdater()
 
         // An older signed build offered under a newer label: every hash and
         // the signature verify, only the sealed version tells them apart.
@@ -608,7 +616,7 @@ struct SelfUpdaterTests {
                 isDirectory: true
             )
         defer { try? FileManager.default.removeItem(at: root) }
-        let updater = SelfUpdater(coordinatorBaseURL: "https://api.example.test")
+        let updater = signedFixtureUpdater()
         let (tarball, release, install) = try makeSignedRuntimeFixture(
             root: root,
             includeResource: true,
@@ -796,6 +804,58 @@ struct SelfUpdaterTests {
 
         staged.discard()
         #expect(!FileManager.default.fileExists(atPath: staged.stagingRoot.path))
+    }
+
+    @Test("the version floor refuses a release older than the running version, or one it can't compare")
+    func versionFloor() {
+        #expect(SelfUpdater.versionFloorRefusal("2.0.0", runningVersion: "1.9.9") == nil)
+        #expect(SelfUpdater.versionFloorRefusal("1.9.9", runningVersion: "1.9.9") == nil)
+        #expect(SelfUpdater.versionFloorRefusal("v1.10.0", runningVersion: "1.9.9") == nil)
+        #expect(SelfUpdater.versionFloorRefusal("2.0.0+build.7", runningVersion: "2.0.0") == nil)
+        #expect(SelfUpdater.versionFloorRefusal("1.9.8", runningVersion: "1.9.9")
+            == "release 1.9.8 is older than the running version 1.9.9; refusing to install it")
+        #expect(SelfUpdater.versionFloorRefusal("2.0.0-rc.1", runningVersion: "2.0.0") != nil)
+        #expect(SelfUpdater.versionFloorRefusal("latest", runningVersion: "1.0.0") != nil)
+        #expect(SelfUpdater.versionFloorRefusal("1.0.0", runningVersion: "dev") != nil)
+    }
+
+    @Test("staging and committing refuse a release older than the running version")
+    func stagingAndCommitRefuseADowngrade() throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("self-updater-floor-test-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let (tarball, release, install) = try makeAppBundleFixture(root: root)
+        func updater(running version: String) -> SelfUpdater {
+            SelfUpdater(coordinatorBaseURL: "https://api.example.test", installRoot: nil,
+                        verifyCodeSignatures: false, currentVersion: version)
+        }
+        let newer = updater(running: "2.0.1")
+        guard case .failure(.replaceFailed(let reason)) = newer.stageBundleForTesting(
+            from: tarball, release: release, installDir: install)
+        else {
+            Issue.record("a release older than the running version was staged")
+            return
+        }
+        #expect(reason == "release 2.0.0 is older than the running version 2.0.1; refusing to install it")
+        let leftovers = try FileManager.default.contentsOfDirectory(atPath: install.path)
+            .filter { $0.hasPrefix(".update-staging-") }
+        #expect(leftovers.isEmpty, "nothing is extracted")
+
+        // A bundle an older process staged is not committed by a newer one.
+        guard case .success(let staged) = updater(running: "1.0.0").stageBundleForTesting(
+            from: tarball, release: release, installDir: install)
+        else {
+            Issue.record("staging at the floor failed")
+            return
+        }
+        defer { staged.discard() }
+        guard case .failure(.replaceFailed(let commitReason)) = newer.commitStagedBundleForTesting(staged) else {
+            Issue.record("a release older than the running version was installed")
+            return
+        }
+        #expect(commitReason.contains("older than the running version 2.0.1"))
+        let liveMacOS = install.appendingPathComponent("Darkbloom.app/Contents/MacOS")
+        #expect((try String(contentsOf: liveMacOS.appendingPathComponent("darkbloom"), encoding: .utf8)) == "old darkbloom")
     }
 
     @Test("commit swaps the staged bundle into the live layout and cleans up")

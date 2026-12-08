@@ -66,8 +66,14 @@ methodology: STRIDE
 # unprivileged (scripts/test-provider-profiles-unprivileged.py) to point at the
 # inert old Darkbloom enrollment profile, which the user removes. ADV-003, A-010,
 # TB-009, TB-011, T-036, T-037 and T-057 describe that system; IDs are unchanged.
+# Mach IPC guard crashes reviewed 2026-12-03: T-066 records the doctor and
+# status count of EXC_GUARD reports, the release's cluster worker start check
+# and what CI does not exercise under the platform restrictions.
 # Earlier analysis:
 # https://github.com/Layr-Labs/d-inference/blob/63a82b502c/docs/threat-model.yaml
+# Desktop release provider-code refusal reviewed 2026-12-03: T-014 records that
+# the desktop release refuses an app carrying a provider executable, which its
+# signer would give Electron's runtime exceptions (scripts/desktop_app_code.py).
 description: >
   Provider and native-runtime threat model, including the external trust
   contracts the provider consumes. The provider and coordinator remain plaintext
@@ -421,6 +427,13 @@ trust_boundaries:
       with a fixed 8 MiB main-thread stack, independent of the limit it is started
       with (scripts/check-fixed-stack.sh).
 
+      A release signs the cluster worker with a parent launch constraint: the
+      kernel starts it only from the provider's own Developer ID executable, so it
+      inherits a Darkbloom process's bootstrap port and exception handlers rather
+      than those of any program that starts it directly (T-064). Each
+      executable's startup record lists the launch constraints of the image the
+      kernel validated for it (launch_constraints).
+
       SIP is checked once at startup by spawning /usr/bin/csrutil status and parsing for
       "enabled" (SecurityHardening.swift). If disabled the process aborts. The
       check is not repeated after startup; it is sound because disabling SIP requires a
@@ -432,13 +445,13 @@ trust_boundaries:
       blessed hashes. The hash is computed once at startup and not re-verified at runtime.
 
       The SE P-256 key is now persistent and stored in the macOS keychain via
-      the Security framework (PersistentEnclaveKey.swift). On first launch the key is
-      created with kSecAttrIsPermanent=true, bound to the keychain access group
-      SLDQ2GJ6TL.io.darkbloom.provider (team-scoped), and labeled
-      io.darkbloom.provider.attestation-signing.v2 (the current defaultLabel). A
-      legacy v1 keychain item is never read: releases after v0.9.10 dropped the
-      v1-to-v2 migration, so a host that holds only a v1 key creates a fresh v2
-      key, and with it a new SE identity. Subsequent launches load the existing
+      the Security framework (PersistentEnclaveKey.swift). On first launch in a key
+      epoch the key is created with kSecAttrIsPermanent=true, bound to the epoch's
+      keychain access group SLDQ2GJ6TL.io.darkbloom.provider.keys.e<epoch> (T-073),
+      and labeled io.darkbloom.provider.attestation-signing.v2 (the current
+      defaultLabel). Items earlier epochs left in the shared group
+      SLDQ2GJ6TL.io.darkbloom.provider (both labels) are deleted at each start and
+      never read. Subsequent launches and updates within the epoch load the existing
       key by access group and label query. The private key
       never leaves the SE silicon. Two operations are performed with it: (1) ECDSA
       signing of attestation blobs, and (2) ECIES unwrap/decryption — when the
@@ -447,7 +460,11 @@ trust_boundaries:
       same key decrypts the wrapped per-provider KEK that protects on-disk KV
       (PersistentEnclaveKey+ECIES.swift, SecureEnclaveKeyWrappingService.swift). This
       grants entitled same-team binaries a decryption capability on this key, not only
-      signing — the keychain item to audit is the v2 label above. ProviderLoop tries
+      signing — the keychain item to audit is the v2 label in the epoch's group. Two-Mac cluster
+      owner processes never open or derive from that KEK: each owner encrypts its
+      rank's prefix records under a random key held only in its own memory for one
+      pair session (DistributedInstalledPrefixSSD.swift), in every serving mode, so
+      pair records do not survive a pair restart. ProviderLoop tries
       the persistent key first and falls back to an ephemeral CryptoKit key with a
       warning if the persistent path fails (e.g. errSecMissingEntitlement=-34018, which
       fires when a patched or unsigned binary lacks the keychain-access-groups
@@ -496,16 +513,18 @@ trust_boundaries:
       - "PT_DENY_ATTACH is applied early in startup, but a narrow race window exists on
         very fast process restart where a debugger could attach before the syscall fires
         (AntiDebug.swift)."
+      - "Whoever starts the provider chooses its bootstrap port, through which every
+        Mach and XPC service lookup goes, and the launch check cannot tell a launchd job
+        whose program then executes darkbloom from one that runs it directly (T-064)."
       - "The operator can read and replace model weight files at
         ~/.cache/huggingface. The coordinator's weight hash check is currently fail-open
         (SEC-007), so a substituted model may be served without detection."
       - "The persistent SE key (PersistentEnclaveKey.swift) is accessible to any binary
-        presenting the same keychain access group (SLDQ2GJ6TL.io.darkbloom.provider) and
-        label query. A legitimately code-signed binary from the same Developer ID team
-        that includes the keychain-access-groups entitlement could load and sign with the
-        established identity. The entitlement is team-scoped, so this does NOT apply to
-        third-party binaries; it is limited to Apple-Developer-ID-signed code from team
-        SLDQ2GJ6TL."
+        whose signature grants its key epoch's keychain access group: every Darkbloom
+        release of that epoch and environment, and any later Developer-ID-signed build
+        that names it. Builds of an earlier epoch cannot (T-073). This does NOT apply
+        to third-party binaries; it is limited to Apple-Developer-ID-signed code from
+        team SLDQ2GJ6TL."
       - "errSecMissingEntitlement (-34018) fallback to an ephemeral key means a patched
         binary silently continues to operate rather than refusing to start. The ephemeral
         fallback key will differ from the registered public key, causing coordinator
@@ -629,7 +648,14 @@ trust_boundaries:
       Challenge-response: every 5 minutes the coordinator generates a 32-byte random
       nonce (base64), stores it in a one-time-use map keyed by nonce string, and sends
       it with a UTC RFC3339 timestamp. The provider signs (nonce + timestamp) with the
-      SE key — raw string concatenation with no delimiter. The coordinator verifies the
+      SE key — raw string concatenation with no delimiter — and only for a challenge
+      of the coordinator's shape with a current timestamp (SealedChallengeShape).
+      When the challenge carries signing_protocol 1, which a coordinator sends to a
+      provider that registered attestation_signing_protocol 1, the provider signs the
+      challenge and the canonical status each behind its own purpose label
+      (darkbloom-attestation-challenge-v1 / darkbloom-attestation-status-v1, then
+      NUL; AttestationSigningProtocol), so the one SE key's challenge, status and
+      registration signatures cannot stand for one another. The coordinator verifies the
       ECDSA signature, checks nonce matches, and checks that SIPEnabled is not nil and
       not false. SIP=false (and other security failures: bad signature, hash mismatch,
       impersonation) trigger immediate, non-recoverable MarkUntrusted(). 3 consecutive
@@ -662,6 +688,13 @@ trust_boundaries:
         string could theoretically produce the same signed bytes as a different
         (nonce, timestamp) pair, though in practice base64 nonces (44 chars) and RFC3339
         timestamps are statistically non-overlapping."
+      - "Purpose labels are negotiated, not yet required: a challenge without
+        signing_protocol (an older coordinator) still gets unlabelled challenge
+        and status signatures, and a coordinator accepts unlabelled signatures
+        from a provider that did not offer labels. Full separation needs the
+        coordinator's code default to require labels and a provider version floor
+        that drops the unlabelled form. The APNs code-identity reply signs the
+        bare nonce, distinct in shape from every labelled form."
       - "A self_signed label is not public authorization; a current App Attest
         lease must qualify. Earlier analysis is in the history linked at the top."
       - "ARV (Authenticated Root Volume) status is parsed from the SE attestation but
@@ -989,12 +1022,30 @@ threats:
     affected_assets: [A-001]
     affected_files:
       - provider-swift/Sources/ProviderCore/ProviderLoop+InferenceHandler.swift
+      - provider-swift/Sources/ProviderCore/Crypto/ResponseFrameSealer.swift
+      - provider-swift/Sources/ProviderCore/Crypto/ResponseFramePadding.swift
       - https://github.com/Layr-Labs/d-inference/blob/48d2be458b3ce511a2a9006238b923295c9c6718/coordinator/api/provider.go
     mitigations:
       - description: Coordinator rejects plaintext inference chunks and marks provider untrusted.
         status: implemented
       - description: Provider fails closed with inference_error on key setup or chunk-encryption failure.
         status: implemented
+      - description: >
+          A sealed chunk's length shows its bucket, not the length of the delta
+          in it: for a coordinator that asks (inference_request.response_padding,
+          sent only to a provider that registered the same version), the provider
+          pads each response frame's plaintext before sealing it
+          (ResponseFramePadding: a 0x80 marker, then zeros to a multiple of 256
+          bytes, Padmé past 8 KiB), and the coordinator strips it
+          (responsepad.Strip), refusing malformed padding like a chunk that does
+          not open. Blind requests, whose frames the client opens, are never padded.
+        status: implemented
+      - description: >
+          Padding hides lengths within a bucket only: the number and timing of
+          chunks still show the stream's pace, a delta that crosses a bucket
+          boundary shows one bit, the sealed usage and inference_complete are not
+          padded, and an older coordinator or provider keeps unpadded frames.
+        status: accepted
     open_findings: []
     severity: medium
     detection_hint: >
@@ -1141,8 +1192,9 @@ threats:
       - description: Coordinator maintains registry of blessed binary hashes; unregistered hashes rejected.
         status: implemented
       - description: >
-          Persistent SE key access group (SLDQ2GJ6TL.io.darkbloom.provider) enforces that
-          only binaries with the matching keychain-access-groups entitlement can load the
+          Persistent SE key access group (the key epoch's,
+          SLDQ2GJ6TL.io.darkbloom.provider.keys.e<epoch>, T-073) enforces that only
+          binaries with the matching keychain-access-groups entitlement can load the
           established identity. A patched binary lacking the entitlement receives
           errSecMissingEntitlement (-34018) and falls back to an ephemeral key, which the
           coordinator will reject as the public key no longer matches the registered
@@ -1168,6 +1220,9 @@ threats:
     affected_files:
       - provider-swift/Sources/ProviderCore/Security/AntiDebug.swift
       - provider-swift/Sources/ProviderCore/Security/SecurityHardening.swift
+      - scripts/desktop_app_code.py
+      - scripts/sign-desktop-app.py
+      - desktop-app/scripts/package-preview.mjs
     mitigations:
       - description: PT_DENY_ATTACH applied at startup; kernel denies task_for_pid.
         status: implemented
@@ -1175,6 +1230,86 @@ threats:
         status: implemented
       - description: Hardened Runtime (no get-task-allow) blocks debugger attachment and task_for_pid from other processes while SIP is enabled.
         status: implemented
+      - description: >
+          No provider executable ships signed with the desktop app's Electron runtime
+          exceptions (JIT, unsigned executable memory, no library validation). The
+          desktop release refuses an app with the local preview runtime, Mach-O code
+          outside the bundle executable and Contents/Frameworks, or a Mach-O file
+          embedding the provider's module name or application identifier; the check
+          runs on the unsigned app, in the release signer before any codesign call,
+          and on the released app (scripts/desktop_app_code.py, release-desktop.yml).
+        status: implemented
+      - description: >
+          A signed local preview bundles a developer-signed provider build for desktop
+          review. electron-builder leaves it unsigned by the app (signIgnore) and
+          package-preview.mjs refuses it if it carries any entitlement, but it has
+          none of the provider release's entitlements either, which need the
+          provider's provisioning profile. Previews are never released. The provider
+          markers recognise builds from this repository, not code built to evade them.
+        status: accepted
+      - description: >
+          Every shipped executable opts in to Apple's platform restrictions
+          (com.apple.security.hardened-process, enhanced-security-version-string
+          and platform-restrictions-string "2", guard objects off). On macOS
+          26.4 and later the kernel runs them under its enhanced Mach IPC policy
+          at level V2 (ipc_policy 0x303; observed on macOS 27 for ad hoc copies).
+          From level V1, while SIP is enabled, the kernel refuses any exception
+          handler for the process that would be sent its task port, including
+          one set at spawn, and makes misuse of Mach messages fatal. The release
+          checks that the kernel applied them to the final bytes on its runner
+          (scripts/check-platform-restrictions.sh). A handler the launcher holds
+          on itself is still inherited at exec; start-up hardening removes it
+          first in main.
+        status: implemented
+      - description: >
+          The release, signing-validation and local qualification lanes start
+          each signed executable as a launchd job and require its startup
+          record to show platform restrictions, no exposing inherited handler
+          (read, not absent) and no process integrity problem
+          (scripts/check-platform-restrictions.sh --signed). The executables
+          are every one the static signature check covers, enumerated by the
+          same rule rather than named, and must be exactly the ones that check
+          recorded; an app with none fails. This proves the signed bytes on the
+          release runner, not every provider Mac.
+        status: implemented
+      - description: >
+          A release-signed cluster worker (kernel-reported team SLDQ2GJ6TL; a
+          signed provider starts only a worker with its own leaf certificate)
+          refuses before it reads its data-plane credential, a key or a request
+          unless it has no exposing inherited handler and no ProcessIntegrity
+          problem, and checks TASK_EXTMOD_INFO and P_TRACED again before each
+          request and batch step, failing the active requests and exiting if
+          either changed (WorkerServingGate, ProcessServingGate). Platform
+          restrictions are required by the provider that owns it, not by the
+          worker itself. The enclave helper does not take the gate: its keys are
+          fresh Secure Enclave keys whose private halves never leave the Secure
+          Enclave, and it receives no prompt, answer or serving key.
+        status: implemented
+      - description: >
+          Release builds serve the network only from a process the kernel
+          reports as hardened (ServingHardening): platform restrictions apply
+          (macOS 26.4 or later, not relaxed; SIP is required separately), no
+          exception handler it was started with is other than identity-protected,
+          it is not traced or translated, its signature is valid hardened runtime
+          without get-task-allow and never debugged, it is slid, and no other
+          process has taken its task port, created a thread in it or set a
+          thread's state (TASK_EXTMOD_INFO). Unread facts refuse. While serving,
+          a request is opened only while that count stays zero and no debugger
+          traces it; otherwise the process stops. The registration reports
+          ipc_policy, platform_restrictions, process_integrity and
+          developer_mode; local and test builds report the same facts as advisory
+          and claim no equal protection.
+        status: implemented
+      - description: >
+          Coordinator admission on process_integrity is not yet on; a provider
+          older than the release that reports it still registers.
+        status: open
+      - description: >
+          Outside what the provider can enforce: task rights granted under
+          Apple's own platform policy, and Apple-entitled tooling. The
+          external-modification count is a tripwire, not proof that no other
+          process has read the provider's memory.
+        status: open
       - description: SE P-256 key is non-exportable and never present in regular process memory.
         status: implemented
       - description: Memory wiping applied to inference buffers after each request.
@@ -1448,6 +1583,7 @@ threats:
       - provider-swift/Sources/ProviderCore/KVCacheSSD/CacheVolume.swift
       - provider-swift/Sources/ProviderCore/KVCacheSSD/SSDNoFollowIO.swift
       - provider-swift/Sources/ProviderCore/Inference/PrefixCache/PrefixCachePolicy.swift
+      - provider-swift/Sources/ProviderCore/Inference/PrefixCache/SealedPrefixCacheMetadata.swift
       - provider-swift/Sources/ProviderCore/Inference/Engine/Factory/EngineV2SlotFactory.swift
       - provider-swift/Sources/ProviderCore/Inference/Engine/Factory/EngineV2Factory+Production.swift
       - provider-swift/Sources/ProviderCore/Inference/Engine/Bridge/EngineV2Bridge.swift
@@ -1540,6 +1676,17 @@ threats:
           peripheral firmware or defeat UUID cloning, ciphertext retention,
           denial of service or every replay of still-valid ciphertext; operators
           must source trusted hardware. See encryption.md, Provider cache storage.
+        status: implemented
+      - description: >
+          A release build serves a coordinator request's prefix cache only under
+          a scope that reached it sealed: the attempt's _darkbloom_cache copy in
+          the encrypted body (bound by its receipt nonce), or a blind request's
+          signed scope narrowed by the client's sealed salt. A scope that arrived
+          only in the clear cache_scope serves the request cold
+          (SealedCacheScopeRequirement; promptCacheSkippedUnsealedScope in the
+          daemon state). The provider registers sealed_cache_scope, and the
+          coordinator sends such a provider the sealed copy alone, leaving
+          cache_scope out of the frame. Local and test builds keep the clear scope.
         status: implemented
     open_findings: [SEC-035]
     severity: medium
@@ -2555,3 +2702,565 @@ threats:
       or a backslash, that other chips and sizes exit 2 before any prompt, and that
       the installed plist holds exactly Label, ProgramArguments, RunAtLoad,
       StandardOutPath and StandardErrorPath.
+
+  - id: T-063
+    trust_boundary: TB-003
+    stride: Information_Disclosure
+    title: System services the provider reaches by name handle request media or GPU code
+    description: >
+      A process reaches a framework's XPC service by name through its bootstrap port,
+      and the program that launched it chose that port. The operator controls what
+      launches the provider, so a service looked up this way may not be the system's.
+      macOS 27 (26A428) was observed with `launchctl print pid/<pid>` on a debug build
+      of a scratch program, and on the `image-decode-service-fixture` test fixture,
+      each reading only its own pid domain; neither the provider nor any other process
+      was inspected. ImageIO decoded JPEG, PNG, GIF, WebP, BMP, TIFF and JPEG 2000 in
+      process, and started no service for them. HEIC and AVIF frames went to
+      VideoToolbox's decoder service (`com.apple.coremedia.videodecoder`,
+      `VTDecoderXPCService`). So did every H.264 and HEVC video decode, through
+      `AVAssetReader` and through `VTDecompressionSession` with software or hardware
+      decoders requested; reading the container stayed in process. Metal builds GPU
+      code in `com.apple.MTLCompilerService`. That covers every library built from
+      source: MLX core operations (indexing, slicing, Hadamard), `compile` fusion and
+      `MLXFast.metalKernel`. It also covers the first pipeline built from a
+      precompiled metallib (`mlx.metallib`) whose GPU binary is not yet in Metal's
+      per-user shader cache, and Core Image rendering on the GPU (`MediaProcessing`).
+    adversaries: [ADV-001]
+    affected_assets: [A-001]
+    affected_files:
+      - libs/darkbloom-cluster/Sources/DarkbloomClusterProtocol/InProcessImageTypes.swift
+      - provider-swift/Sources/ProviderCore/Inference/Vision/MediaIngest.swift
+      - provider-swift/Sources/ProviderCore/Inference/Vision/MiMo/MiMoV26EncodedMediaIngress.swift
+      - provider-swift/Sources/ProviderCore/Inference/Distributed/Requests/DistributedQwenMediaIngress+Preparation.swift
+      - libs/darkbloom-cluster/Sources/DarkbloomClusterRuntime/Models/Qwen/Media/QwenMediaDecoding.swift
+      - libs/darkbloom-cluster/Sources/DarkbloomClusterRuntime/Models/GLM5Next/TensorParallel/GLM5NextTensorParallelMedia.swift
+      - provider-swift/Sources/ProviderCore/Inference/Vision/NemotronSuperVideoDecode.swift
+      - libs/mlx-swift/Source/Cmlx/mlx/mlx/backend/metal/device.cpp
+    mitigations:
+      - description: >
+          JPEG, PNG, WebP, GIF, BMP, TIFF and JPEG 2000 decode in process.
+          `InProcessImageDecodeTests` pins this: a fresh fixture process decodes each
+          type and launchd started no service for it, while HEIC and AVIF start the
+          decoder service. Nemotron Super's decoder accepts only JPEG, PNG, WebP, GIF
+          and BMP, and the GLM pair still-image path only PNG.
+        status: implemented
+      - description: >
+          Accepted residual, a maintainer decision on 2026-12-03, re-confirmed on
+          2026-12-04 knowing it depends on the bootstrap-port residual (T-064), for
+          which no Developer ID control exists today: release builds keep decoding
+          video (H.264, HEVC), HEIC and AVIF in VideoToolbox's decoder service,
+          because refusing them would break common requests. HEIC is the default
+          iPhone photo format. A substituted service could read those frames. A
+          ready refusal path exists for images: every generic decode site asks
+          `InProcessImageTypes.refusal(for:)` first, and setting
+          `refusesOtherTypesInReleaseBuilds` makes release builds refuse other image
+          types. Video would need its own refusal; macOS has no public in-process
+          video decoder.
+        status: accepted
+      - description: >
+          Open: Metal compilation. MLX builds libraries from source at runtime
+          (`Device::build_library_`, `newLibraryWithSource:` in
+          `libs/mlx-swift/Source/Cmlx/mlx/mlx/backend/metal/device.cpp`; core
+          operations, `compile` fusion and roughly a hundred `MLXFast.metalKernel`
+          sources in the SDK). Every pipeline that misses Metal's shader cache needs
+          the compiler service. That cache lives in the operator's per-user cache
+          directory, outside the bundle signature. The evaluated fix: ship every
+          kernel precompiled, with GPU binaries in `MTLBinaryArchive`s in the signed
+          bundle for each supported GPU family and macOS compiler, and build pipelines
+          with `MTLPipelineOptionFailOnBinaryArchiveMiss` in release builds. That
+          requires enumerating `compile`-generated and parameterised kernels
+          (shape- and dtype-specific today) or disabling them in release builds. It
+          also requires rebuilding archives for each macOS update, since Metal treats
+          archives from an older compiler as misses, so serving would stop until a
+          matching release shipped. Neither is done. The compiler service lookup
+          also depends on the bootstrap-port residual (T-064); the shader cache is
+          owner-writable either way.
+        status: open
+      - description: >
+          The in-process image list is an observation of one macOS build. A later
+          macOS could move a decoder into a service; `InProcessImageDecodeTests`
+          would then fail on that macOS, but nothing re-checks it in the release lane
+          or at runtime.
+        status: accepted
+    open_findings: []
+    severity: medium
+    detection_hint: >
+      Any new ImageIO, Core Image or AVFoundation decode of request bytes must ask
+      `InProcessImageTypes.refusal(for:)` first or carry a documented residual.
+      Adding a type to `InProcessImageTypes.identifiers` needs the fixture's
+      observation that it starts no service. New `metalKernel`, `compile` or
+      `newLibraryWithSource:` paths widen the Metal residual.
+
+  - id: T-064
+    trust_boundary: TB-003
+    stride: Spoofing
+    title: The program that starts a provider process answers its system-service lookups
+    description: >
+      macOS gives a process the bootstrap port of the program that started it, and
+      every Mach and XPC service lookup (keychain, trust evaluation, helpers) goes
+      through that port. A process inherits it at fork and spawn and keeps it across
+      exec (xnu osfmk/kern/ipc_tt.c ipc_task_init and task_set_special_port_internal;
+      ipc_task_reset, the setuid exec path, leaves it in place), and a spawner can set
+      it for the child (bsd/kern/kern_exec.c exec_handle_port_actions). The Mac owner
+      can start the provider, or a helper, under a bootstrap port of their own, or
+      register a launchd job whose program sets one and then executes darkbloom in
+      the same process.
+    adversaries: [ADV-001]
+    affected_assets: [A-001, A-002, A-003]
+    affected_files:
+      - provider-swift/Sources/ProviderCore/Service/ServiceLaunchCheck.swift
+      - provider-swift/Sources/ProviderCore/Inference/Distributed/Installed/DistributedInstalledHelperSignature.swift
+      - provider-swift/Sources/ProviderCore/Inference/Distributed/Installed/DistributedInstalledLaunchImage.swift
+      - libs/darkbloom-process-hardening/Sources/DarkbloomProcessHardening/LaunchConstraints.swift
+      - scripts/sign-cluster-helpers.sh
+      - scripts/provider-signing-validation.py
+    mitigations:
+      - description: >
+          A release build serves the network only from Darkbloom's launchd job or a
+          part it runs, by the kernel's process facts and the original parent
+          (ServiceLaunchCheck), so a terminal or another program cannot start a
+          serving provider under its own bootstrap port.
+        status: implemented
+      - description: >
+          The cluster worker carries a parent launch constraint (team SLDQ2GJ6TL,
+          signing identifier io.darkbloom.provider, Developer ID validation category
+          6). AMFI evaluates it when the kernel executes the worker
+          (security/mac_process.c mac_proc_check_launch_constraints, against the
+          original parent), so it runs only under a Darkbloom provider process and
+          inherits that process's bootstrap port and exception handlers. A signed
+          provider launches a worker only if its file and the image the kernel
+          validated for the suspended child carry the constraint
+          (DistributedInstalledLaunchImage.require); the release lane checks its
+          content, and that the final worker is refused when a shell starts it on
+          a runner whose ad hoc control is refused (elsewhere, that the worker's
+          kernel-validated image reports the constraint).
+        status: implemented
+      - description: >
+          No control available to a Developer ID process proves that launchd started
+          the provider's own executable directly, or authenticates the bootstrap
+          port. A launch constraint names the original parent, which is launchd for
+          a job whose program executes darkbloom in place, and launchd starts a
+          third-party LaunchAgent with launch type 0, as a shell does (tested on
+          macOS 27.0; a self-claimed type is refused, so a type-1 constraint
+          cannot run as the provider's LaunchAgent); a lookup answered
+          correctly once says nothing about the next. Confidentiality and integrity
+          therefore have to rest on checking each service the serving path relies
+          on by itself, and on coordinator attestation, not on the bootstrap
+          namespace. This residual, and the launchd job that is only a wrapper
+          around darkbloom (which the launch check cannot tell from launchd
+          starting it directly, for the same reason), stay open: accepting them is
+          a maintainer risk decision that has not been made.
+        status: open
+    open_findings: []
+    severity: high
+    detection_hint: >
+      Check that sign-cluster-helpers.sh signs only the worker with
+      --launch-constraint-parent from provider-signing-validation.py
+      parent-constraint-plist, that --verify runs launch-constraints on the whole
+      final app and, where its control is refused, sees the worker killed (137)
+      when started from the shell, and
+      that DistributedInstalledHelper.worker.launchConstraints is .parent.
+
+  - id: T-065
+    trust_boundary: TB-002
+    stride: Spoofing
+    title: A substituted coordinator certificate puts a relay between the provider and its coordinator
+    description: >
+      The Mac's owner, or software they run, could add a root certificate to the
+      system's trust settings, run a TLS-inspecting proxy, substitute the system's
+      trust service, or point the provider at another host, so that the provider's
+      WebSocket and HTTP API traffic (device login, model catalog and manifests,
+      release check) terminates somewhere other than the build's coordinator.
+    adversaries: [ADV-001, ADV-003]
+    affected_assets: [A-001, A-008]
+    affected_files:
+      - provider-swift/Sources/ProviderCore/Coordinator/CoordinatorServerPin.swift
+      - provider-swift/Sources/ProviderCore/Coordinator/CoordinatorCertificatePath.swift
+      - provider-swift/Sources/ProviderCore/Coordinator/CoordinatorPinnedAuthorities.swift
+      - provider-swift/Sources/ProviderCore/Coordinator/CoordinatorURLSession.swift
+      - provider-swift/Sources/ProviderCore/Coordinator/CoordinatorClient+Connection.swift
+    mitigations:
+      - description: >
+          Every coordinator TLS handshake (the WebSocket's verify block and the HTTP
+          sessions' server-trust challenge) requires the system's evaluation, the
+          build's coordinator host, and a path from the leaf carrying the handshake's
+          key, through certificate-authority issuers within their validity, to one of
+          eight pinned root keys (four ISRG, current; four Sectigo/USERTrust, backup).
+          Signatures, names, validity and basicConstraints are read in the provider's
+          own process, and a critical extension it does not read stops the path, so
+          neither an added root nor another answer from trustd (which performs every
+          SecTrust evaluation, anchors-only included) satisfies it. Release builds
+          refuse a difference; debug builds log it. The refusal reason is kept in the
+          daemon state and shown by status and doctor.
+        status: implemented
+      - description: >
+          The check covers only the coordinator host: the release archive and model
+          weights come from other hosts and are checked against hashes the pinned
+          release check and catalog return. An HTTP call to an overridden coordinator
+          host keeps the system's evaluation; the WebSocket refuses such a host in a
+          release build. Certificates are not checked for revocation in the
+          provider's own process. Rotating a pinned root needs a provider release.
+        status: accepted
+    open_findings: []
+    severity: high
+    detection_hint: >
+      Check that every coordinator HTTP call uses CoordinatorURLSession, that the
+      WebSocket's TLS options come from CoordinatorServerPin.tlsOptions outside a
+      debug build's local test pin, that CoordinatorPinnedAuthorities still holds
+      the issuer the live coordinators chain to plus a backup, and that a debug
+      build's coordinator_connection_check reports matches.
+
+  - id: T-066
+    trust_boundary: TB-003
+    stride: Denial_of_Service
+    title: A Mach IPC misuse in our code or a dependency ends a provider process
+    description: >
+      Under Apple's platform restrictions the kernel ends a process that misuses
+      Mach ports or messages with EXC_GUARD. Such a misuse in MLX, Metal, JACCL,
+      a Swift package or our own code would stop the provider, the enclave
+      helper or a cluster worker on Macs where the restrictions apply, and
+      nothing outside the Mac would see why.
+    adversaries: [ADV-003]
+    affected_assets: [A-018]
+    affected_files:
+      - provider-swift/Sources/ProviderCore/Diagnostics/GuardCrashReports.swift
+      - provider-swift/Sources/darkbloom/Diagnostics/GuardCrashDiagnostics.swift
+      - .github/workflows/release-provider.yml
+    mitigations:
+      - description: >
+          darkbloom doctor and darkbloom status count the last 7 days' EXC_GUARD
+          reports of this install's executables in the user's and the system's
+          DiagnosticReports, by executable, with the Mach-port guard type and a
+          remedy. Only files named as those executables' reports are opened, at
+          most 64 KiB of each; only the header line and the type and codes of the
+          body's top-level exception are decoded, never threads, registers,
+          memory or the exception message. No count leaves the Mac. When
+          /Library/Logs/DiagnosticReports (root, _analyticsusers and
+          administrators only) can't be read, as on a non-administrator
+          account, or a report can't be opened, doctor and status say the
+          crashes can't be counted on this account instead of showing none.
+        status: implemented
+      - description: >
+          The release runs the CLI's runtime-smoke (MLX and Metal) and starts the
+          cluster worker from the final signed bytes; a self-update runs the
+          candidate's runtime-smoke before it replaces the installed app. Raw
+          Mach IPC was audited in our code and the pinned MLX, MLX-Swift,
+          MLX-Swift-LM and Swift packages: no hand-built Mach messages, reply
+          ports, port guards or thread-state calls; only MIG-generated kernel
+          calls, releases of rights the process holds, and start-up hardening
+          clearing exception ports.
+        status: implemented
+      - description: >
+          Not exercised in CI: App Attest's DeviceCheck calls (a physical Mac and
+          Apple's service; the App Attest qualification covers them), JACCL's
+          RDMA collectives (two Macs on Thunderbolt), launchd starts and the
+          restart after an update. Runners may not run with SIP on, where the
+          restrictions apply. The count is local only; no telemetry or
+          heartbeat field carries it.
+        status: open
+    open_findings: []
+    severity: medium
+    detection_hint: >
+      Feed synthetic .ips files with a nested or cut-off exception, braces in
+      strings, a large field before the exception and other apps' names; run
+      doctor after a test executable ends with EXC_GUARD on a test Mac.
+
+  - id: T-067
+    trust_boundary: TB-003
+    stride: Information_Disclosure
+    title: Local logs and state files carry request-derived text, identifiers or counts the Mac's owner can read
+    description: >
+      The provider writes to several local sinks besides its typed unified-log
+      vocabulary: swift-log lines on stderr (~/.darkbloom/provider.log under
+      launchd), MLX's own unified-log lines, direct os.Logger calls, the daemon
+      state file and journals. Free-form text in them can carry request IDs, exact
+      token counts, error descriptions or names a request supplied, which a host
+      owner could join with other records. Another local user could also read a
+      log file left group- or world-readable.
+    adversaries: [ADV-001]
+    affected_assets: [A-001]
+    affected_files:
+      - provider-swift/Sources/ProviderCore/ProviderLogRedaction.swift
+      - provider-swift/Sources/ProviderCore/ProviderLogger.swift
+      - provider-swift/Sources/darkbloom/Darkbloom.swift
+      - provider-swift/Sources/darkbloom/main.swift
+      - provider-swift/Sources/ProviderCore/Service/ProviderLogFile.swift
+      - provider-swift/Sources/ProviderCore/Service/DaemonRunningRequests.swift
+      - provider-swift/Sources/ProviderCore/Service/ProviderUsageHistory.swift
+      - provider-swift/Sources/ProviderCore/Inference/Engine/Bridge/EngineV2Bridge+LoopGuard.swift
+    mitigations:
+      - description: >
+          A release build writes a fixed line (label and call site) in place of
+          free-form text: ProviderLogger's free-form overloads, every swift-log label
+          outside a short list of request-independent loggers (release checks, model
+          discovery, weight hashing, downloads, drafter selection, startup load and
+          warm-up), and every MLXLogger line. Withheld lines carry no metadata or
+          attached error. The loop guard's public line names no request and no token
+          count in a release build. Debug builds keep the text.
+        status: implemented
+      - description: >
+          provider.log is owner-only (0600): the install creates it so, and each
+          start makes the file behind its own stdout and stderr owner-only, which
+          also fixes a file an earlier version left readable. darkbloom doctor reads
+          the mode back (provider log).
+        status: implemented
+      - description: >
+          Request IDs at rest are keyed digests: the usage history under its
+          per-install key, the daemon state's running-request reference under a
+          random in-memory key per process.
+        status: implemented
+      - description: >
+          The Mac's owner can still read what the process holds in memory and any
+          sink outside this policy: linked libraries' own os.Logger lines (shapes,
+          counts and setup facts), cluster-worker logs, pair telemetry (a local
+          generation ID and token counts), the daemon state's per-request token
+          counts and rates that status shows, the usage history's token counts the
+          desktop app reads, and the desktop app's copy of the account's settled
+          records. Owner-only modes keep other users out, not the owner. These fixed
+          lines are defence in depth, not a confidentiality boundary against the
+          host owner.
+        status: accepted
+    open_findings: []
+    severity: medium
+    detection_hint: >
+      In a release build, check that LoggingSystem is bootstrapped with
+      WithheldLogLineHandler before any subcommand logs and that main.swift sets
+      MLXLogger.factory to WithheldMLXLogHandler before any command or early branch
+      runs MLX code, that a new swift-log label is absent from
+      ProviderLogRedaction.freeFormLabels unless it runs apart from requests, and
+      that no os.Logger call marks a request ID, prompt-derived text or a
+      per-request token count .public.
+
+  - id: T-071
+    trust_boundary: TB-003
+    stride: Spoofing
+    title: Something other than launchd answers a service lookup on the network-serving path
+    description: >
+      Everything a serving provider asks of macOS by service name goes through its
+      bootstrap port, and a service that answered in launchd's place could read what
+      the provider sends it or change what the provider receives. A local debug
+      provider, started with a loopback stand-in coordinator and serving text and
+      image (PNG and JPEG) requests, looked up these names. At startup: logd and
+      diagnosticd (os_log), notifyd, opendirectoryd (user records), cfprefsd,
+      distributed notifications, the services of its AppKit host (pasteboard, tccd,
+      WindowServer, LaunchServices, analyticsd, coreservicesd, CARenderServer,
+      RunningBoard, Dock, linkd, Apple Events), ctkd (Secure Enclave keys), AppSSO,
+      Spotlight metadata, cache_delete (volume free space), PowerManagement, Disk
+      Arbitration (ServingVolumeCheck) and the fan helper (io.darkbloom.fan). While
+      serving: securityd (the SSD cache key's keychain item), MTLCompilerService,
+      cache_delete and the fan helper. A release build also reaches trust evaluation,
+      DNS and SystemConfiguration for the coordinator connection, and its App Attest
+      worker reaches DeviceCheck.
+    adversaries: [ADV-001]
+    affected_assets: [A-001, A-002, A-003, A-010, A-016]
+    affected_files:
+      - provider-swift/Sources/ProviderCore/Service/BootstrapLookupCheck.swift
+      - provider-swift/Sources/darkbloom/Start/StartCommand+ServiceLaunch.swift
+    mitigations:
+      - description: >
+          libxpc checks every lookup reply against the kernel's audit trailer: the
+          sender must be pid 1 running as root, and the reply must carry launchd's
+          record of the requesting process's own pid and pid version, so a bootstrap
+          port that another program serves fails every lookup, and that program
+          cannot relay a lookup to launchd for the provider (macOS 27.0 26A428,
+          read from libxpc's code with dyld_info -disassemble; undocumented). The
+          check covers name lookups for Mach services, XPC services and xpc pipes.
+          Only this process can change its bootstrap port afterwards.
+        status: implemented
+      - description: >
+          libxpc skips that check in libsystem_kernel's build-chroot mode, which the
+          starting environment (XBS_IS_CHROOTED=1) or a root-created file
+          (/AppleInternal/XBS/.isChrooted) selects at process start. A release build
+          reads libsystem_kernel's record of the mode (_os_xbs_chrooted, or the same
+          two inputs where it exports none) and refuses to serve the network in it,
+          for the provider, the always-on member supervisor and cluster parts, after
+          the launch check and before anything else runs (BootstrapLookupCheck,
+          Start.requireServiceLaunch). The mode exists for Apple's build environment
+          and Darkbloom never selects it.
+        status: implemented
+      - description: >
+          The fan helper is the one service the provider's own code connects to by
+          name, and that connection requires the helper's code signature. App Attest
+          attestations and assertions are signed by Apple and checked by the
+          coordinator, so a service answering for DeviceCheck could not forge them.
+        status: implemented
+      - description: >
+          A genuine service still does what the owner configures: logd and
+          diagnosticd receive whatever the provider writes to os_log, and the owner
+          can read it; cfprefsd and opendirectoryd return the owner's own settings.
+          MTLCompilerService builds the code the GPU runs while serving, so it can
+          change results; this entry does not change that. The check proves that
+          launchd answered, not which job it named: it was not
+          tested whether a job in the owner's own launchd domain can publish a name
+          that this provider's lookup resolves before the system's service. A
+          startup self-check could tell a port that is not launchd's from the same
+          audit trailers, but libxpc's per-lookup check already does that whenever
+          the mode above is off, and it cannot see which job launchd resolves a name
+          to. The libxpc behaviour is undocumented and could change in a macOS
+          update, so the lookup inventory should be repeated on each major release.
+          Accepting this residual is a maintainer decision that has not been made.
+        status: open
+    open_findings: []
+    severity: high
+    detection_hint: >
+      Check that Start.requireServiceLaunch refuses, without asking launchd, when
+      BootstrapLookupCheck.live() is refuseUncheckedLookups, for all three
+      network-serving roles; that BootstrapLookupCheck reads _os_xbs_chrooted and
+      falls back to exactly "1" or the marker file; and repeat the lookup inventory
+      on a dev build of each new macOS major (an interposer in the provider's own
+      process, or launchctl print pid/<own pid>).
+
+  - id: T-073
+    trust_boundary: TB-003
+    stride: Elevation_of_Privilege
+    title: An earlier Darkbloom release opens the current release's identity, cache or link keys
+    description: >
+      The operator runs an older Darkbloom-signed release, one with a known gap that
+      lets the operator drive it or read its memory, beside or instead of the current
+      one. While every release held the one team keychain group
+      SLDQ2GJ6TL.io.darkbloom.provider, securityd gave that older process the current
+      release's Secure Enclave identity key (sign challenges and registrations as the
+      current release, unwrap the SSD cache key), the wrapped SSD cache key (decrypt
+      cached KV state of earlier requests) and the pairing's link keys (join the
+      two-Mac link as this Mac). Securityd decides by the process's signed entitlements
+      alone, so a correct signature on old code was enough. A dev build signed from any
+      branch held the same group as production.
+    adversaries: [ADV-001]
+    affected_assets: [A-002, A-001]
+    affected_files:
+      - provider-swift/Sources/ProviderBuildEnvironment/KeychainAccessGroup.swift
+      - provider-swift/Sources/ProviderCore/Security/EarlierKeyRetirement.swift
+      - provider-swift/Sources/ProviderCore/Security/PersistentEnclaveKey.swift
+      - provider-swift/Sources/ProviderCore/KVCache/WrappedKEKStorage.swift
+      - provider-swift/Sources/ProviderCore/Inference/Distributed/LinkControl/DistributedInstalledLinkSecret.swift
+      - provider-swift/entitlements.plist
+      - scripts/prepare-app-attest-entitlements.py
+      - scripts/provider-signing-validation.py
+    mitigations:
+      - description: >
+          The keys live in the keychain group of a key epoch,
+          SLDQ2GJ6TL.io.darkbloom.provider.keys.e<epoch> (dev and staging add their
+          environment, so no dev build holds production's keys). The signing step
+          writes it beside the shared group from KeychainAccessGroup.keyEpoch
+          (prepare-app-attest-entitlements.py), the Developer ID profile's
+          SLDQ2GJ6TL.* grant authorizes it, and the release lanes refuse a profile
+          without that wildcard and a signed CLI whose groups are not exactly the
+          shared group, the epoch's and (from epoch 3) the previous epoch's. A
+          build's signature never changes, so no build of an earlier epoch can name a
+          later epoch's group, and securityd refuses it every key there. Every
+          keychain query for these keys names the group. Epoch 2 excludes every
+          release before it.
+        status: implemented
+      - description: >
+          Keys are not carried into a new epoch: a build of the new epoch creates a
+          new Secure Enclave key, a new SSD cache key and (after pairing again) new
+          link keys. Moving a key would keep material an earlier build could already
+          use, and the cache key is a symmetric key an earlier build could have
+          copied. At each start the build deletes this environment's items earlier
+          epochs left (both Secure Enclave labels, both cache key generations, the
+          install's link keys), so after a rollback and upgrade they go again. Caches
+          under the old key no longer authenticate and are rebuilt once.
+        status: implemented
+      - description: >
+          The epoch is raised by hand, in the release that closes a way for the
+          operator to drive a signed provider or read its keychain or memory, together
+          with the coordinator's minimum provider version and the build list's
+          revocations (provider-release.md, Key epoch). A gap not yet known reaches
+          the keys of every later release of its epoch until that raise.
+        status: accepted
+      - description: >
+          Rollback: a release of an earlier epoch finds none of its keys and creates
+          new ones, as a new install does. The coordinator accepts the new
+          self-signed key as a new registration with no key comparison; machine
+          history continues when the Mac presents the same App Attest key on the same
+          account (its record stays in the shared group). Two-Mac pairs pair again
+          after an epoch change, because the roster pins each member's Secure Enclave
+          key. The coordinator does not yet record which key replaced which, so it
+          cannot refuse a retired key that an owner restores from a keychain backup.
+        status: accepted
+      - description: >
+          An earlier build can still use what the shared group holds: the App Attest
+          key record and the local router's account key. App Attest assertions carry
+          the asserting build's CodeDirectory hash, which the coordinator matches
+          against qualified builds and the signed provider build list.
+        status: accepted
+      - description: >
+          The group decides which builds the keychain hands a key to. It does not
+          bind a key's use to the process: a Secure Enclave key's wrapped handle or a
+          symmetric key read out of a running provider's memory works in another
+          process on the same Mac, and cache files and a keychain an owner copied
+          before an epoch change stay readable with each other on that Mac. Reading
+          the provider's memory is covered by the process-integrity threats.
+        status: accepted
+    open_findings: []
+    severity: high
+    detection_hint: >
+      Check that no keychain query for the Secure Enclave key, the wrapped cache key
+      or the link keys omits kSecAttrAccessGroup, that their default group is
+      KeychainAccessGroup.currentKeys, that the release lanes pass --version to
+      prepare-app-attest-entitlements.py, that the signed CLI's keychain-access-groups
+      are exactly the shared group then its epoch's group for its environment, and
+      that a release fixing an operator-reachable gap raises keyEpoch.
+
+  - id: T-076
+    trust_boundary: TB-003
+    stride: Tampering
+    title: A Secure Boot policy or authenticated root the provider can't read hides a lowered setting
+    description: >
+      The provider serves the network only when Secure Boot is not Reduced or
+      Permissive and authenticated root (the signed system volume check) is not off.
+      It reads the Secure Boot policy with system_profiler, in a child process, and
+      authenticated root from the kernel's SIP value and csrutil. A provider that only
+      warned when either setting couldn't be read would serve on a Mac whose Secure
+      Boot is lowered or whose authenticated root is off whenever those reads failed,
+      for any reason.
+    adversaries: [ADV-001]
+    affected_assets: [A-001, A-010]
+    affected_files:
+      - provider-swift/Sources/ProviderCore/Security/BootSecurity.swift
+      - provider-swift/Sources/ProviderCore/Security/SecureBootPolicy.swift
+      - provider-swift/Sources/ProviderCore/Security/SecurityHardening.swift
+      - provider-swift/Sources/ProviderCore/ProviderLoop+BootSecurityHold.swift
+    mitigations:
+      - description: >
+          A release build refuses to serve the network when the Secure Boot policy or
+          authenticated root can't be read, for any reason, as it does for a setting
+          that is off (BootSecuritySnapshot.refusesUnread, servingRefusals). The
+          service holds without connecting and publishes secure_boot_unread or
+          authenticated_root_unread (DaemonState.bootSecurityHold), which status and
+          doctor name; a start that would install the service stops before its setup.
+          The service reads Secure Boot again for up to a minute at startup before it
+          holds. Debug builds only warn.
+        status: implemented
+      - description: >
+          Authenticated root comes from the kernel's SIP value, read in this process
+          (csr_get_active_config, CSR_ALLOW_UNAUTHENTICATED_ROOT), with no child
+          process. csrutil authenticated-root status and diskutil info / remain a
+          cross-check that can only turn it off, and decide alone only when the
+          kernel's value can't be read (BootSecuritySnapshot.authenticatedRoot).
+        status: implemented
+      - description: >
+          No public macOS interface reports the Secure Boot policy inside a process.
+          The device tree carries LocalPolicy values, but their meaning is
+          undocumented and could not be checked against a Mac in Reduced or
+          Permissive Security, so system_profiler stays the only reading. The
+          coordinator can make a registration that reports secure_boot unknown
+          ineligible (EIGENINFERENCE_SECURE_BOOT_UNKNOWN_ENFORCED, off by default:
+          https://github.com/Layr-Labs/darkbloom-platform/blob/edaee9dbf8390bbf6f0984b43abf99833010b61c/coordinator/app/boot_security_eligibility.go#L36-L63).
+        status: accepted
+      - description: >
+          A Mac where either read fails for an ordinary reason stops serving until the
+          read works and the service restarts (darkbloom restart): the hold does not
+          read again. The coordinator counts registrations that report secure_boot
+          unknown (providers.secure_boot_unknown,
+          https://github.com/Layr-Labs/darkbloom-platform/blob/edaee9dbf8390bbf6f0984b43abf99833010b61c/coordinator/api/provider/self_reported_values.go#L28-L50),
+          which estimates how many Macs this stops.
+        status: accepted
+    open_findings: []
+    severity: high
+    detection_hint: >
+      Check that a release build reaches network serving only through
+      BootSecuritySnapshot.servingRefusals with refusesUnread set, that only debug
+      builds (ServiceLaunchCheck.enforcedInThisBuild) leave it unset, and that the
+      authenticated root reading never turns a kernel value with
+      CSR_ALLOW_UNAUTHENTICATED_ROOT set into enabled.

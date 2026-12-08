@@ -1,6 +1,6 @@
 # Provider ↔ coordinator protocol messages
 
-> Last updated: 2026-12-01
+> Last updated: 2026-12-04
 
 Every JSON frame on the provider WebSocket (`GET /ws/provider`), with the Go
 type, the Swift type, and the presence rule for each field. Go is the canon in
@@ -349,6 +349,9 @@ connection, first.
 | `tool_constraint_models` | `[]string` | `[String]?` | opt | concrete model IDs the provider enforces |
 | `gemma_prompt_contract` | `int` | `Int?` | opt | highest [Gemma 4 prompt contract](../architecture/inference.md#gemma-4-prompt-contracts) the provider renders when an `inference_request` asks for it: `2` (the template's text parts, vLLM's prompt for system and user content). Provider-wide: it says which contract the provider can render for the Gemma 4 model types it honours (`gemma4`, `gemma4_text`), not which models it serves. Swift omits nil and 1 (contract 1 only); `DARKBLOOM_GEMMA_PROMPT_CONTRACT_V2=off` omits it. Older coordinators ignore it |
 | `terminal_fields_sealed` | `int` | `Int?` | opt | `1`: the provider sends a response's terminal fields only inside `encrypted_usage`, on every connection, and never their clear copies on `inference_complete` ([`inference_complete`](#inference_complete); `SealedTerminalFields`, `provider-swift/Sources/ProviderCore/Crypto/ResponseFrameSealer.swift`). A claim only: it proves nothing about the build that sent it. Older providers omit it; older coordinators ignore it |
+| `response_padding` | `int` | `Int?` | opt | `1`: the provider pads the response chunks of an `inference_request` that carries `response_padding: 1` ([response padding](#response-chunk-padding); `ResponseFramePadding`, `provider-swift/Sources/ProviderCore/Crypto/ResponseFramePadding.swift`). Older providers omit it; older coordinators ignore it |
+| `sealed_cache_scope` | `int` | `Int?` | opt | `1`: the provider reads the attempt's cache scope from the sealed `_darkbloom_cache` copy, and a release build serves the prefix cache only from it ([below](#sealed-cache-scope)). A coordinator sends such a provider the copy alone. Older providers omit it; older coordinators ignore it |
+| `attestation_signing_protocol` | `int` | `Int?` | opt | `1` (`AttestationSigningProtocol.advertised`): the provider signs its [`attestation_response`](#attestation_response) signatures behind purpose labels when a challenge asks for them (`signing_protocol`). Fixed for the connection. Older providers omit it; older coordinators ignore it |
 | `blind_protocol` | `int` | `Int?` | opt | `1`: the provider serves [blind requests](#blind-requests). Sent only when the build pins a coordinator request-signing key for blind requests that has not expired, the Mac has its Secure Enclave signer, serves alone (never as a cluster member) and its posture holds SIP on, Secure Boot full, debugger attachment denied and core dumps off (`ProviderLoop.blindRequestRegistration`, `provider-swift/Sources/ProviderCore/ProviderLoop+BlindRequest.swift`). Omitted otherwise, and by older providers |
 | `request_signing` | `ProviderRequestSigning` | `ProviderRequestSigning?` | opt | `{"keys":[{"kid":…,"expires_at_ms":…}]}`: the coordinator request-signing keys the build pins for blind requests that have not expired by the Mac's clock (`kid` is the RFC 7638 thumbprint, unpadded base64url). Sent beside `blind_protocol` only. A hint: a peer that changes it can only cause refusals (`provider-swift/Sources/ProviderCore/Protocol/ProviderRequestSigning.swift`) |
 | `apns_device_token` | `string` | `String?` | opt | hex APNs token for the `E_K(nonce)` code-identity push |
@@ -448,10 +451,12 @@ Secure Boot report could not be read; only `full` is at Apple's default),
 were attempted, a read whose `system_profiler` couldn't start included, as
 `int`) and
 `authenticated_root` (`bool`, whether the signed system volume check is
-enabled; omitted when it could not be read). The provider reads an unread
+enabled: from the kernel's SIP value, which `csrutil` can only turn to
+`false`; omitted when neither could be read,
+`BootSecuritySnapshot.authenticatedRoot(kernel:command:)`). The provider reads an unread
 Secure Boot report again for up to a minute at startup
-(`SecureBootPolicy.readRetrying`) and, on a Mac that serves alone, once more
-before each connection while it stays unread
+(`SecureBootPolicy.readRetrying`) and, in a debug build on a Mac that serves
+alone, once more before each connection while it stays unread
 (`ProviderLoop.privacyCapabilitiesBeforeConnecting`). Coordinators that predate
 the two read fields ignore them. A provider does not connect when
 the kernel value is not 0, or, if it can't be read, `csrutil status` is not
@@ -459,14 +464,29 @@ the kernel value is not 0, or, if it can't be read, `csrutil status` is not
 root is disabled, or when it runs inside a macOS sandbox it didn't set up
 (`BootSecuritySnapshot.servingRefusals`); a `reduced` or `permissive` policy
 found before a connection keeps it from registering (`RegistrationRefused`):
-serving ends as at a stop and the service holds as at startup. On the Mac an unreadable Secure Boot
-or authenticated root report only warns. The coordinator decides what a
+serving ends as at a stop and the service holds as at startup. A release build
+also does not connect when the Secure Boot report or authenticated root can't be
+read (`BootSecuritySnapshot.refusesUnread`), so it never registers `unknown` or
+omits `authenticated_root`; a debug build only warns. The coordinator decides what a
 reported value means for routing. Only me is unaffected. The optional
 `serving_volume` (Swift only so far; an older coordinator ignores it) reports
 where the provider runs from: `internal`, `network`, `disk_image`, `removable`,
 `external` or `unknown` (`ServingVolumeCheck`; `unknown` when the volume could not be
 read or described). `internal` grants nothing; another class can only narrow where
-the provider is eligible.
+the provider is eligible. The optional `bundle_signature` (`bool`, Swift only so
+far; an older coordinator ignores it) reports whether the running app bundle
+matched its code signature (`SecurityPosture.bundleSignatureValid`; false when
+`codesign` could not check it). A release build does not serve when it is false,
+so a registering release provider reports `true`; it is omitted when unread.
+Four more optional fields report the serving process's own hardening
+(`ServingHardening`; an older coordinator ignores them, and they are absent when
+unread): `ipc_policy` (`uint32`, the Mach IPC policy the kernel reports for the
+process, e.g. 771 = 0x303, enhanced level V2; absent before macOS 26.4),
+`platform_restrictions` (`bool`, Apple's platform restrictions apply: enhanced
+level V1 or later and not relaxed), `process_integrity` (`bool`, every
+`ServingHardening` condition holds; a release build does not serve when it is
+false) and `developer_mode` (`bool`, AMFI Developer Mode; reported only). Like
+`serving_volume`, they are self-reports.
 
 #### Prefix-cache objects
 
@@ -504,7 +524,7 @@ the sinks of each field are in [telemetry-inventory.md](https://github.com/Layr-
 | `prefix_cache_statuses`, `prefix_cache_donation_outcomes` | `*[]…` | `[…]?` | ptr | same pointer rule |
 | `apns_device_token`, `apns_environment` | `string` | `String?` | opt | late or rotated APNs token so the coordinator can re-arm a code challenge without a reconnect; the token alone never grants `CodeAttested` |
 | `busy_reason`, `busy_since_ms`, `busy_addon` | — | `ProviderBusy?` | opt | Only beside `status: draining` while an add-on holds the provider or the owner pause is on; [add-on hold busy fields](#add-on-hold-busy-fields) |
-| `coordinator_connection_check` | `string` | `String?` | opt | How this connection compares with the build's coordinator host and certificate authorities: `matches`, `host_differs`, `certificate_differs` or `host_and_certificate_differ` (`CoordinatorServerPin.Report`, [encryption.md → Coordinator connection](../architecture/security/encryption.md#coordinator-connection)). Omitted until the comparison of this connection ends, and for a connection without TLS. Informational: nothing is refused on it |
+| `coordinator_connection_check` | `string` | `String?` | opt | How this connection compares with the build's coordinator host and certificate authorities: `matches`, `host_differs`, `certificate_differs` or `host_and_certificate_differ` (`CoordinatorServerPin.Report`, [encryption.md → Coordinator connection](../architecture/security/encryption.md#coordinator-connection)). Recorded during the TLS handshake; omitted for a connection without TLS or one a debug build pins to a local test certificate. A release build refuses a connection that differs, so its heartbeats carry only `matches`; a debug build continues and reports the difference |
 
 #### `stats`
 
@@ -947,7 +967,24 @@ Go `InferenceResponseChunkMessage` · Swift `InferenceResponseChunk`.
 |---|---|---|---|---|
 | `request_id` | `string` | `String` | req | |
 | `data` | `string` | `String` | opt | SSE chunk text; empty when E2E encryption is active |
-| `encrypted_data` | `*EncryptedPayload` | `EncryptedPayload?` | opt | [`EncryptedPayload`](#encryptedpayload) |
+| `encrypted_data` | `*EncryptedPayload` | `EncryptedPayload?` | opt | [`EncryptedPayload`](#encryptedpayload); padded when the request asked ([below](#response-chunk-padding)) |
+
+#### Response chunk padding
+
+For an `inference_request` with `response_padding: 1` (never a blind one), the
+provider pads each chunk's plaintext before sealing it, so a sealed chunk's
+length shows its bucket rather than the length of the delta in it. The padded
+plaintext is the SSE chunk, one `0x80` byte, then zero bytes up to a padded
+length `P(n)` for an `n`-byte chunk: `n + 1` rounded up to a multiple of 256
+bytes, or, past 8 KiB, to Padmé's step `2^(E − ⌊log2 E⌋ − 1)` for
+`E = ⌊log2(n + 1)⌋`, at most 6.25% over
+(`ResponseFramePadding`, `provider-swift/Sources/ProviderCore/Crypto/ResponseFramePadding.swift`).
+The reader strips everything from the last non-zero byte on; a plaintext whose
+last non-zero byte is not `0x80`, or whose length is not `P` of the chunk
+inside it, is refused like a chunk that does not open. The frame number of the
+nonce and the sealed usage (`encrypted_usage`, never padded) are unchanged.
+Shared bytes: frame 2 of the response vector sealed padded
+(`provider-swift/Tests/ProviderCoreTests/Crypto/ResponseFramePaddingTests.swift`).
 
 A [streamed `auto` tool call](../architecture/inference.md#streamed-auto-tool-calls)
 spans several chunks whose `choices[].delta.tool_calls` entries share one
@@ -1048,8 +1085,8 @@ Go `AttestationResponseMessage` · Swift `AttestationResponse`. Reply to
 | JSON key | Go | Swift | Presence | Notes |
 |---|---|---|---|---|
 | `nonce` | `string` | `String` | req | echoed |
-| `signature` | `string` | `String` | req | base64 SE signature over nonce + timestamp (liveness) |
-| `status_signature` | `string` | `String?` | opt | signature over the canonical JSON of nonce + timestamp + all status fields (`attestation.BuildStatusCanonical`, [coordinator/attestation/](https://github.com/Layr-Labs/darkbloom-platform/tree/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/attestation)). Swift always sends it; for a provider with an attested SE key an absent or empty value fails the challenge |
+| `signature` | `string` | `String` | req | base64 SE signature over nonce + timestamp (liveness); when the challenge's `signing_protocol` is `1`, over `darkbloom-attestation-challenge-v1`, a NUL byte, then nonce + timestamp (`AttestationSigningProtocol.challengeBytes`) |
+| `status_signature` | `string` | `String?` | opt | signature over the canonical JSON of nonce + timestamp + all status fields, behind `darkbloom-attestation-status-v1` and a NUL byte when the challenge's `signing_protocol` is `1` (`AttestationSigningProtocol.statusBytes`); (`attestation.BuildStatusCanonical`, [coordinator/attestation/](https://github.com/Layr-Labs/darkbloom-platform/tree/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/attestation)). Swift always sends it; for a provider with an attested SE key an absent or empty value fails the challenge |
 | `public_key` | `string` | `String` | req | base64 |
 | `rdma_disabled`, `sip_enabled`, `secure_boot_enabled` | `*bool` | `Bool?` | opt | fresh posture at challenge time; Swift always sends all three, and an omitted value fails the challenge |
 | `binary_hash`, `active_model_hash` | `string` | `String?` | opt | SHA-256 |
@@ -1371,12 +1408,13 @@ Go `InferenceRequestMessage` · Swift `CoordinatorMessage.InferenceRequest`.
 | `first_content_budget_ms` | `int64` | `Int64?` | opt | positive time left for this attempt to produce its first content chunk; 0 omitted. The coordinator omits this for accounts outside `EIGENINFERENCE_FIRST_CONTENT_SLA_ACCOUNTS`; missing means no coordinator first-content SLA, preserving existing Swift decoding. A Nemotron Super Mac refuses at once, as `inference_error` with error reason `deadline_unreachable`, an attempt whose first content its own measured pace cannot deliver within it ([first-content refusal](../architecture/inference.md#managed-nemotron-super-slot)); a request without it is never refused that way |
 | `prompt_work` | `*PromptWork` | `PromptWork?` | opt | Numeric artifact/template-bound count provenance; older peers may omit it. Validated after provider tokenization; never changes billing usage or the inherited deadline |
 | `cache_receipt_nonce` | `string` | `String?` | opt | binds the prefix-cache receipts to this attempt |
-| `cache_scope` | `string` | `String?` | opt | Used only when the sealed body carries no `_darkbloom_cache` copy for this attempt (below) |
+| `cache_scope` | `string` | `String?` | opt | Used only when the sealed body carries no `_darkbloom_cache` copy for this attempt, and then only by a local or test build: a release build serves such a request without the prefix cache ([sealed cache scope](#sealed-cache-scope)) |
 | `prefix_cache_protocol` | `int` | `Int?` | opt | |
 | `cache_receipt_boundary_mode` | `string` | `String?` | opt | `checkpoint` echoes support for the selected SSD capability. A provider emits checkpoint-mode receipts only with this echo; an older coordinator omits it and remains cold for this format. Copied from the prepared attempt and cleared on retry/fallback; [coordinator/internal/inference/providerwire/provider_wire.go](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/internal/inference/providerwire/provider_wire.go), `snapshotProviderInferenceFrame` / `wireMessage`; [coordinator/registry/cache_receipts.go](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/registry/cache_receipts.go), `ForgetCacheAttempt` |
 | `cache_repeated_prefix_tokens` | `*int` | `Int?` | ptr | Coordinator-observed fleet-wide repeat demand: the deepest boundary another plan shared within the routing TTL among those a plan observes (multiples of 1,024 tokens, the final boundary, and a power-of-two ladder for very long prompts), 0 when none. Sent only with a granted scope; absent from older coordinators (providers then write every checkpoint) and cleared on retry/fallback (`CacheAttemptSnapshot.ApplyTo`, [coordinator/registry/cache_attempt_ownership.go](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/registry/cache_attempt_ownership.go)). Integer count only, never a key, hash or boundary. Providers gate complete-checkpoint donations on it (`skipped_novel`; `SSDCheckpointDemand.admitsWrite`, `provider-swift/Sources/ProviderCore/KVCacheSSD/SSDCheckpointDemand.swift`). Swift clamps a negative value to 0. The e2e wire relay projects it for `inference_request` (`copyFields`, [e2e/testbed/provider_wire_relay.go](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/e2e/testbed/provider_wire_relay.go)) |
 | `tool_schema_metadata_protocol` | `int` | `Int?` | opt | `1` = the coordinator rejected client-forged reserved keys before normalisation |
 | `gemma_prompt_contract` | `int` | `Int?` | opt | the [Gemma 4 prompt contract](../architecture/inference.md#gemma-4-prompt-contracts) the coordinator planned and counted this request with. `2` asks a provider that registered `gemma_prompt_contract: 2` for the text-parts render; absent (older coordinators, or a model the coordinator has not switched on) renders contract 1. A provider renders `2` only while it advertises it, only for the model types `gemma4` and `gemma4_text` (not `gemma4_vision` or `diffusion_gemma`) and only for text requests (no image, video or audio parts); any other value, or a malformed one, renders contract 1 and never refuses the frame. **Coordinator preconditions** (anything else serves a prompt other than the one planned, which fails the cache receipt and fences the provider): send `2` only to a provider that registered it, only for a text request, with contract 2's cache plan and prompt work (or none); choose again for every attempt, so a retry or handoff to another provider recomputes or clears it as it does the cache fields. For other model types both contracts plan the same prompt, so the ask changes nothing |
+| `response_padding` | `int` | `Int?` | opt | `1`: the coordinator strips the padding of this attempt's response chunks ([response padding](#response-chunk-padding)). Sent only to a provider that registered `response_padding: 1`; absent, another value or a malformed one asks for none and never refuses the frame. In the `signed_request` payload, as every outer field the provider acts on (`SignedInferenceRequest.responsePadding`); not covered by `coordinator_signature` (version 1), where dropping it only leaves the chunks unpadded. A blind request's chunks are never padded |
 | `answer_prefill` | `bool` | `Bool` | opt | The coordinator's request that the provider answer this request at once. A 0.10.20 provider answers every eligible Inkling 2 Mini request at once by default, so this key has no effect on it; an older provider ignores it. Eligible means thinking off, no images, no `logprobs`, and either no tools in its prompt or tools with `tool_choice` `auto` (a forced call never answers at once). The prompt then ends with an open answer message, so the reply starts with the answer instead of a withheld thought (`Inkling2AnswerPrefill`). On a Mac, `DARKBLOOM_INKLING_THINKING_OFF_ANSWER_PREFILL` off turns both cases off and `DARKBLOOM_INKLING_THINKING_OFF_TOOLS_ANSWER_PREFILL` off turns off the tools case only. The profile reports `answer_prefill_applied: true` when the request answered at once, and `answer_prefill_tools_applied: true` as well when it had tools. Omitted when false. Not covered by `coordinator_signature` (version 1): it changes only how an eligible reply's answer opens, never routing, billing, the cache scope or what the client receives beside the answer |
 | `cache_policy` | — | `RequestCachePolicy` | — | Never sent: the policy is sealed in `_darkbloom_cache` ([below](#sealed-cache-policy)). No signature covers the frame's key, so one that a frame carries anyway can only narrow the sealed policy: any value but the string `default`, a malformed one included, makes the request `memory_only` (`CoordinatorMessage.InferenceRequest.frameCachePolicy`) |
 | `coordinator_signature` | `*CoordinatorRequestSignature` | `CoordinatorRequestSignature?` | opt | The coordinator's Ed25519 signature over this request: `version` (1), `key_id` (first 16 hex characters of SHA-256 of the public key), `issued_at_ms` (coordinator Unix time at dispatch), `model` (the build the sealed body asks for) and `signature` (base64, 64 bytes). Version 1 signs, each as a 4-byte big-endian length and its bytes: the domain `darkbloom-coordinator-inference-request-v1`, `key_id`, `issued_at_ms`, `request_id`, `service_reservation_id`, the provider's own X25519 public key, `model`, SHA-256 of the raw `ephemeral_public_key` followed by the raw `ciphertext`, `cache_scope`, `cache_receipt_nonce`, `prefix_cache_protocol`, `cache_receipt_boundary_mode`, `cache_repeated_prefix_tokens`, `tool_schema_metadata_protocol` and `gemma_prompt_contract` (an absent value is empty; an integer is decimal). A provider build checks it only against the keys it pins (`CoordinatorRequestSigningKeys`, `provider-swift/Sources/ProviderCore/Coordinator/CoordinatorRequestSigningKeys.swift`): production builds pin the production coordinator's key (`key_id` `e7d53f46617e9494`), dev builds DevNet's (`7c638fff1a85dd4a`), staging builds none, and no build requires a signature yet. With a pinned key, a signed request is served only if it verifies for this provider's key and its `issued_at_ms` is within 300 s of the Mac's clock; a build that also sets `requireSignature` refuses a request without one. A refused request gets `inference_error` `encryption_failure` (502) and releases its reservation; the provider log names the reason (`coordinator signature unknown_key`, `stale`, …). The same signed request is served once: a second copy within its 300 s gets no answer, so the first copy keeps its reservation (`CoordinatorRequestVerifier.check`, `CoordinatorServedRequests`, `provider-swift/Sources/ProviderCore/Coordinator/CoordinatorRequestSignature.swift`). A value that does not decode as this object reads as absent; one that decodes but fails a check is refused. Without a pinned key it is ignored, as older providers ignore it |
@@ -1397,6 +1435,26 @@ frame without a nonce, or a member that is malformed or has a blank `nonce` or
 `scope` leaves the frame's fields in force, so a coordinator that writes no
 copy is served as before, and a copy without the attempt's receipt nonce never
 selects a scope.
+
+#### Sealed cache scope
+
+A release build (`ServiceLaunchCheck.enforcedInThisBuild`) serves a request's
+prefix cache only under a scope that reached it sealed: this attempt's
+`_darkbloom_cache` copy, or a [blind request](#blind-requests)'s signed scope
+narrowed by the client's sealed `cache_salt`. A request whose scope arrived only
+in the clear `cache_scope` (or a blind request without a salt) is served without
+the cache, its receipts settled cold, as a tool-call history with a null
+argument is (`SealedCacheScopeRequirement`,
+`provider-swift/Sources/ProviderCore/Inference/PrefixCache/SealedPrefixCacheMetadata.swift`).
+The daemon state counts these requests as `promptCacheSkippedUnsealedScope`, and
+the log line is `Prompt cache skipped: the cache scope was not sealed; served
+cold`. The prompt is still rendered as the coordinator planned it. Local and
+test builds keep the clear scope. Such a provider registers
+`sealed_cache_scope: 1`; a coordinator that reads it sends that provider the
+copy alone, with no `cache_scope` or `cache_repeated_prefix_tokens` in the frame.
+A coordinator that does not read it, or whose copy would take the body over its
+size limit, sends the frame's scope only, and a release provider then serves
+cold.
 
 #### Sealed cache policy
 
@@ -1691,7 +1749,15 @@ A provider from before these fields ignores them, as it ignores any unknown key.
 ### `attestation_challenge`
 
 Go `AttestationChallengeMessage` · Swift `AttestationChallenge`. `nonce`
-(base64, 32 random bytes) and `timestamp` (ISO 8601), both required.
+(standard base64, 32 random bytes) and `timestamp` (UTC RFC 3339 to the second,
+Go `time.RFC3339`), both required. The provider answers only a challenge of
+exactly this shape whose timestamp is within five minutes of its own clock
+([Layer 2](../architecture/security/attestation.md#layer-2--periodic-challenge)).
+`signing_protocol` (`int`, opt): `1` from a coordinator that verifies
+purpose-labelled signatures for this connection (the provider registered
+`attestation_signing_protocol: 1`); absent from an older coordinator, which
+gets unlabelled signatures, as does an explicit `0`. The provider answers no
+challenge that names any other value.
 
 ### `code_attestation_resume_challenge`
 

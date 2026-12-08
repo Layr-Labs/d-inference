@@ -6,6 +6,11 @@ import Foundation
 /// carries the same `cache_receipt_nonce`: a copy without that nonce (another
 /// attempt's, or one the caller wrote) never selects a cache scope.
 struct SealedPrefixCacheMetadata: Sendable, Equatable {
+    /// `register.sealed_cache_scope`: this provider reads the sealed copy, and a
+    /// release build serves the prefix cache only from it
+    /// (`SealedCacheScopeRequirement`).
+    static let protocolVersion = 1
+
     let receiptNonce: String
     let scope: String
     /// Coordinator-observed repeat demand, as `cache_repeated_prefix_tokens`.
@@ -83,10 +88,38 @@ extension RemotePrefixCacheContext {
     /// carries this attempt's receipt nonce. Otherwise the frame's values
     /// stand, as from a coordinator that writes no sealed copy.
     func applying(sealed: SealedPrefixCacheMetadata?) -> RemotePrefixCacheContext {
-        guard let sealed, let receiptNonce, sealed.receiptNonce == receiptNonce else { return self }
+        guard let sealed, takesScope(from: sealed) else { return self }
         return RemotePrefixCacheContext(
             cacheScope: sealed.scope,
             cacheReceiptNonce: receiptNonce,
             repeatedPrefixTokens: sealed.repeatedPrefixTokens ?? repeatedPrefixTokens)
+    }
+
+    /// Whether `sealed` is this attempt's sealed copy: it carries this
+    /// attempt's receipt nonce, so `applying(sealed:)` takes its scope.
+    func takesScope(from sealed: SealedPrefixCacheMetadata?) -> Bool {
+        guard let sealed, let receiptNonce else { return false }
+        return sealed.receiptNonce == receiptNonce
+    }
+}
+
+/// A release build serves a coordinator request's prefix cache only under a
+/// scope that reached it sealed: the attempt's `_darkbloom_cache` copy, or a
+/// blind request's signed scope narrowed by the client's sealed salt. A scope
+/// that arrived only in the clear frame (`cache_scope`) serves the request
+/// without the cache, as `ToolCallHistoryNullCache` serves its requests, so
+/// the clear scope never selects cached state. Local and test builds keep the
+/// frame's scope (`ServiceLaunchCheck.enforcedInThisBuild`).
+enum SealedCacheScopeRequirement {
+    /// The cache context the request is served with: `context`, or one without
+    /// a scope or receipt nonce when the build requires a sealed scope,
+    /// `context` has a scope and it did not arrive sealed. `servedCold`
+    /// reports that case.
+    static func servingContext(
+        _ context: RemotePrefixCacheContext, scopeSealed: Bool,
+        enforced: Bool = ServiceLaunchCheck.enforcedInThisBuild
+    ) -> (context: RemotePrefixCacheContext, servedCold: Bool) {
+        guard enforced, !scopeSealed, context.scope != nil else { return (context, false) }
+        return (RemotePrefixCacheContext(cacheScope: nil, cacheReceiptNonce: nil), true)
     }
 }

@@ -23,7 +23,7 @@ actor SpecDecCatalogLookup: SpecDecCatalogLooking {
     private let client: ModelCatalogClient
     private var cached: [String: CatalogModel]?
 
-    init(coordinatorURL: String, urlSession: URLSession = .shared) {
+    init(coordinatorURL: String, urlSession: URLSession = CoordinatorURLSession.shared) {
         self.client = ModelCatalogClient(coordinatorURL: coordinatorURL, urlSession: urlSession)
     }
 
@@ -384,6 +384,7 @@ actor SpecDecArtifactFunnel {
             .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         else { return false }
         return modelType == "qwen4_exp" || modelType == "qwen4_exp_text"
+            || modelType == "qwen4_moe" || modelType == "qwen4_moe_text"
     }
 
     static func isInlineTarget(modelType: String?) -> Bool {

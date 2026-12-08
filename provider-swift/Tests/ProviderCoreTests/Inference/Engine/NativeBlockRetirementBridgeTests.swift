@@ -89,10 +89,13 @@ struct NativeBlockRetirementBridgeTests {
         try #require(await predicate())
     }
 
-    /// The native block decoder matches stops over the whole output, so a
-    /// request's reasoning scope is not sent there and the reported stop is
-    /// the one that matched.
-    @Test func nativeBlockRequestsCarryNoStopScope() async throws {
+    /// Diffusion Gemma's native block decoder honors the request's stop scope
+    /// (`NativeBlockStopScope`, the SDK's scoped `CBv2NativeBlockTextDecoder`):
+    /// a stop inside the thought does not apply, one in the answer does, and
+    /// the reported stop is the one that matched. Off, the engine gets no
+    /// scope and matches stops over the whole output, as before.
+    @Test(arguments: [true, false])
+    func nativeBlockRequestsCarryTheirStopScopeWithTheSwitchOn(_ scoped: Bool) async throws {
         let tokenizer = Tokens()
         let output = Array("<|channel>thought\nIt is A.<channel|>Yes!".utf8).map(Int.init)
         let engine = try CBv2NativeBlockEngine(tokenizer: tokenizer, kvBytesCapacity: 300,
@@ -108,11 +111,16 @@ struct NativeBlockRetirementBridgeTests {
         let request = ChatCompletionRequest(model: "native-fixture", messages: [], temperature: 1, max_tokens: 64,
             stop: .multiple([".", "!"]))
         let signal = EngineV2RequestUsageSignal()
-        let result = await collect(await bridge.submitTokenized(promptTokens: [1], request: request,
-            requestId: "scoped", cacheEnabled: false, usageSignal: signal,
-            stopStringScope: ReasoningStopScope.scope(reasoningParser: .gemma4, reasoningPrefix: nil, parsesToolCalls: true)))
-        #expect(result.text == "<|channel>thought\nIt is A" && result.error.isEmpty)
-        #expect(signal.matchedStopSequence == ".")
+        let stream = await NativeBlockStopScope.$override.withValue(scoped) {
+            await bridge.submitTokenized(promptTokens: [1], request: request,
+                requestId: "scoped", cacheEnabled: false, usageSignal: signal,
+                stopStringScope: ReasoningStopScope.scope(reasoningParser: .gemma4, reasoningPrefix: nil,
+                                                          parsesToolCalls: true))
+        }
+        let result = await collect(stream)
+        let expected = scoped ? ("<|channel>thought\nIt is A.<channel|>Yes", "!") : ("<|channel>thought\nIt is A", ".")
+        #expect(result.text == expected.0 && result.error.isEmpty)
+        #expect(signal.matchedStopSequence == expected.1)
         await bridge.shutdown()
     }
 

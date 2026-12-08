@@ -100,6 +100,28 @@ private func measuredProfileFixture() -> ServingPerformanceProfile {
     #expect(!ServingPerformanceProfiles.requiresArtifactHash(modelID: profile.modelId, profiles: []))
 }
 
+@Test func qwen4KernelKillSwitchesKeepTheReviewedProfile() {
+    let profile = measuredProfileFixture()
+    let hardware = HardwareInfo(machineModel: "test", chipName: profile.chipName,
+        chipFamily: .m5, chipTier: .ultra, memoryGb: 192, memoryAvailableGb: 160,
+        cpuCores: .init(total: 32, performance: 24, efficiency: 8), gpuCores: 80,
+        memoryBandwidthGbs: 0)
+    func resolved(_ environment: [String: String]) -> ServingPerformanceProfile? {
+        ServingPerformanceProfiles.resolve(modelID: profile.modelId, artifactSHA256: profile.artifactSha256,
+            kvBackend: "paged", contextTokens: 32768, hardware: hardware, environment: environment,
+            providerVersion: "test", profiles: [profile])
+    }
+    #expect(resolved(["DARKBLOOM_QWEN4_GDN_FUSED_STEP": "0"])?.maxConcurrency == 16)
+    #expect(resolved(["DARKBLOOM_QWEN4_HC_FUSED": "1", "DARKBLOOM_CBV2_PAGED_SHARED_ROW_TRANSFERS": "0"]) == profile)
+    #expect(resolved(["DARKBLOOM_QWEN4_MULTIROW": "0"]) == nil)
+    #expect(resolved(["DARKBLOOM_QWEN4_MTP_COHORTS": "0"]) == nil)
+    #expect(resolved(["DARKBLOOM_QWEN4_BATCHED_QSA": "1"]) == nil)
+    #expect(resolved(["DARKBLOOM_QWEN4_QSA_NAX": "1"]) == nil)
+    #expect(resolved(["DARKBLOOM_QWEN4_MULTIROW_MOE_FOLDS": "0", "DARKBLOOM_QWEN4_MTP_D3_BUMP": "1"]) == profile)
+    #expect(resolved(["DARKBLOOM_QWEN4_WIDE_PREFILL": "0"]) == nil)
+    #expect(resolved(["DARKBLOOM_CBV2_MTP_CHAINED_PROBE": "0"]) == nil)
+}
+
 @Test func servingPerformanceDefaultsPreserveOperatorIntentAcrossSerialization() throws {
     let missing = try JSONDecoder().decode(BackendSettings.self, from: Data("{}".utf8))
     #expect(!missing.engineV2MaxConcurrentIsExplicit)

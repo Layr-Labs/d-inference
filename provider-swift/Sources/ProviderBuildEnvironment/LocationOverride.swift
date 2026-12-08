@@ -21,6 +21,9 @@ public enum LocationOverride: String, CaseIterable, Sendable {
     case kvBackendGuard = "DARKBLOOM_KV_BACKEND_GUARD"
     case authTokenPath = "DARKBLOOM_AUTH_TOKEN_PATH"
     case localDirectory = "DARKBLOOM_LOCAL_DIR"
+    /// The one folder the doctor and status guard-crash count scans, in place of
+    /// the user's and the system's DiagnosticReports (`GuardCrashReports`).
+    case diagnosticReports = "DARKBLOOM_DIAGNOSTIC_REPORTS_DIR"
     case modelCDN = "DARKBLOOM_R2_CDN_URL"
 
     public var environmentKey: String { rawValue }

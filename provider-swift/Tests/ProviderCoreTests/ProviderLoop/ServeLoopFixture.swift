@@ -137,7 +137,8 @@ struct ServeLoopFixture: Sendable {
     func pushChatRequest(
         requestId: String,
         consumer: NodeKeyPair = NodeKeyPair.generate(),
-        body: Data? = nil
+        body: Data? = nil,
+        responsePadding: Int? = nil
     ) async throws {
         let providerKey = await loop.keyPair.publicKeyBase64
         let request = try body ?? JSONSerialization.data(withJSONObject: [
@@ -147,7 +148,7 @@ struct ServeLoopFixture: Sendable {
         ])
         try await mock.pushInferenceRequest(
             requestId: requestId, providerPublicKeyBase64: providerKey,
-            chatRequestJSON: request, consumerKeyPair: consumer)
+            chatRequestJSON: request, consumerKeyPair: consumer, responsePadding: responsePadding)
     }
 
     /// Waits until the engine has `count` submitted streams.

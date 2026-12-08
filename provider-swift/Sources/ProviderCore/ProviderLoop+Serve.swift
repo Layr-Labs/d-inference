@@ -251,7 +251,8 @@ extension ProviderLoop {
         // only after TLS readiness and its nonce-bound acceptance (inside the
         // client); an ordinary WebSocket acknowledgment never activates it.
         if let nativePairMemberControl { try await coordinator.installNativePairMember(nativePairMemberControl) }
-        // While startup couldn't read Secure Boot, every connection, the first
+        // While startup couldn't read Secure Boot (a debug build only: a
+        // release build holds at step 1 instead), every connection, the first
         // included, reads it again just before it connects and registers with
         // the result; a downgrade that read finds keeps this Mac from
         // registering. A policy startup read is final, so then connecting asks
@@ -384,7 +385,8 @@ extension ProviderLoop {
                     let toolSchemaMetadataProtocol, let firstContentDeadline,
                     let receivedAt,
                     let profile, let serviceReservationID, let promptWork,
-                    let gemmaPromptContract, let frameCachePolicy, let answerPrefill, let blind
+                    let gemmaPromptContract, let responsePadding, let frameCachePolicy, let answerPrefill,
+                    let blind
                 ):
                     await admitInWorkFIFO(requestId: requestId, queuedBytes: ciphertext.count) { gate in
                         await self.handleInferenceRequest(
@@ -403,6 +405,7 @@ extension ProviderLoop {
                             serviceReservationID: serviceReservationID,
                             promptWork: promptWork,
                             gemmaPromptContract: gemmaPromptContract,
+                            responsePadding: responsePadding,
                             frameCachePolicy: frameCachePolicy,
                             answerPrefill: answerPrefill,
                             blind: blind,
@@ -468,8 +471,9 @@ extension ProviderLoop {
                     handleTrustStatus(trustLevel: level, status: status, reason: reason,
                                       authorization: authorization)
                     continue
-                case .attestationChallenge(let nonce, let timestamp):
-                    handleAttestationChallenge(nonce: nonce, timestamp: timestamp, send: send)
+                case .attestationChallenge(let nonce, let timestamp, let signingProtocol):
+                    handleAttestationChallenge(
+                        nonce: nonce, timestamp: timestamp, signingProtocol: signingProtocol, send: send)
                     continue
                 case .codeAttestationResumeChallenge(let challenge):
                     handleCodeChallenge(challenge, send: send)
@@ -482,7 +486,7 @@ extension ProviderLoop {
                     clearConnectionAuthorization()
                     cancelAppAttestShadow()
                 case .inferenceRequest(
-                    let requestId, let ciphertext, _, _, _, _, _, _, _, _, _, let profile, let serviceReservationID, _, _, _, _, _
+                    let requestId, let ciphertext, _, _, _, _, _, _, _, _, _, let profile, let serviceReservationID, _, _, _, _, _, _
                 ):
                     // Here, not in the work reader: on arrival, in order with
                     // the trust statuses `ServingReadiness` compares it to.
@@ -682,11 +686,15 @@ extension ProviderLoop {
         Self.registrationPrivacyCapabilities(securityPosture)
     }
 
-    /// The gate before any preload or coordinator connection: the boot-settings
-    /// refusals this posture holds for (empty: serve). Shared with the collector
-    /// fixture, so its test exercises the loop's own decision.
-    public static func bootSecurityHold(_ posture: SecurityPosture?) -> [BootSecurityIssue] {
-        posture?.bootSecurity.servingRefusals ?? []
+    /// The gate before any preload or coordinator connection: the refusals this
+    /// posture holds for (empty: serve), its boot settings' and, in a release
+    /// build, a failed app bundle signature (`SecurityPosture.servingRefusals`).
+    /// Shared with the collector fixture, so its test exercises the loop's own
+    /// decision.
+    public static func bootSecurityHold(
+        _ posture: SecurityPosture?, enforced: Bool = ServiceLaunchCheck.enforcedInThisBuild
+    ) -> [BootSecurityIssue] {
+        posture?.servingRefusals(enforced: enforced) ?? []
     }
 
     /// The registration's `privacy_capabilities` for this posture. Shared with the
@@ -697,7 +705,7 @@ extension ProviderLoop {
         // textBackendInprocess + textProxyDisabled: always true on the Swift
         //   provider -- inference runs in-process via mlx-swift-lm, no HTTP
         //   proxy is involved.
-        let capabilities = PrivacyCapabilities(
+        var capabilities = PrivacyCapabilities(
             textBackendInprocess: true,
             textProxyDisabled: true,
             sipEnabled: posture?.sipEnabled ?? SecurityChecks.isSIPEnabled(),
@@ -706,6 +714,7 @@ extension ProviderLoop {
             envScrubbed: posture?.envScrubbed ?? false,
             servingVolume: servingVolume.reportedClass
         )
+        capabilities.bundleSignature = posture?.bundleSignatureValid
         guard let bootSecurity = posture?.bootSecurity else { return capabilities }
         return capabilities.reportingBootSecurity(bootSecurity)
     }

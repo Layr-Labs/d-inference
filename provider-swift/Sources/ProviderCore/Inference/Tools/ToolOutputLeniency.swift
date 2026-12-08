@@ -22,7 +22,7 @@ import Foundation
 /// (`parallel_tool_calls: false` already keeps only the first call,
 /// `ParallelToolCallPolicy`). A response with
 /// calls that were complete before the cut still finishes `tool_calls`, as it
-/// does today.
+/// does today (`length` where `LengthFinishWithCallsPolicy` applies).
 ///
 /// `DARKBLOOM_LENGTH_FINISH_AT_LIMIT`: unset or any other value keeps it on;
 /// `0`, `off`, `false` or `no` restores the refusal. Read once per process.
@@ -33,6 +33,98 @@ enum TokenLimitCutPolicy {
 
     static func enabled(environment: [String: String]) -> Bool {
         !ToolOutputLeniencySwitch.isOff(environment[environmentKey])
+    }
+
+    /// The cut rule, as OpenRouter's Exacto reads a cut response:
+    /// - a cut that leaves a call whose arguments are incomplete (inside a
+    ///   parameter or value, or before `</function>`) finishes `length`;
+    /// - a cut after a call's `</function>` but before `</tool_call>` leaves a
+    ///   complete, usable call: it is returned and the response finishes
+    ///   `tool_calls` (the flush completes a call only when its payload closed,
+    ///   `NativeToolStreamRouter.flushCompletesWholeCalls`);
+    /// - a start tag the cut left partial (`<tool_`) after complete calls opens
+    ///   no call: its text is dropped and the response finishes `tool_calls`
+    ///   with the complete calls (`NativeToolStreamRouter.droppingPartialStartTag`).
+    ///
+    /// A cut inside a call frame that has not finished ends `length` even when
+    /// whole calls left before it, whether the frame's fragments left (the
+    /// call stays open with them, as above) or not (the frame is dropped,
+    /// never shown as text). Before, a frame the cut dropped before any of it
+    /// left finished the response `tool_calls`, so a client could not tell a
+    /// call was lost. `parallel_tool_calls: false` still keeps only the first
+    /// call: a later frame it would drop anyway is not the cut's.
+    ///
+    /// `DARKBLOOM_LENGTH_FINISH_FOR_CUT_CALLS`: unset or any other value
+    /// keeps it on; `0`, `off`, `false` or `no` restores the `tool_calls`
+    /// finish and the frame text, a partial start tag's included. Read once
+    /// per process; tests set `cutFramesOverride`.
+    static let cutFramesEnvironmentKey = "DARKBLOOM_LENGTH_FINISH_FOR_CUT_CALLS"
+
+    static let cutFramesEndAtLengthInProcess = cutFramesEnabled(environment: ProcessInfo.processInfo.environment)
+
+    static func cutFramesEnabled(environment: [String: String]) -> Bool {
+        !ToolOutputLeniencySwitch.isOff(environment[cutFramesEnvironmentKey])
+    }
+
+    @TaskLocal static var cutFramesOverride: Bool?
+
+    static var cutFramesEndAtLength: Bool { cutFramesOverride ?? cutFramesEndAtLengthInProcess }
+}
+
+/// A response the engine ended at its token limit (finish `length`) finishes
+/// `length` even when it holds calls that were complete before the limit,
+/// instead of `tool_calls`: the limit ended the turn, not the model. A client
+/// told `tool_calls` takes the calls for the model's whole turn and may act
+/// on a list the limit cut short; `length` tells it the turn was cut. Beyond
+/// `cutFramesEndAtLength` (a cut inside an unfinished frame), this ends
+/// `length` what the cut rule returns as `tool_calls`, as OpenRouter's Exacto
+/// reads a cut response (a cut after a call's `</function>`; a partial start
+/// tag after whole calls), and calls that all closed at the limit, text after
+/// them, and a later frame `parallel_tool_calls: false` drops. The calls
+/// leave, each checked, as before; a response the limit did not end is
+/// unchanged, byte for byte, and a matched stop sequence still finishes
+/// `stop`. A loop the guard stops, which the engine also ends `length`,
+/// counts the same. The forwarder marks such a response's terminal info as
+/// cut (`ServerGenerationInfo.truncatedToolCall`, the SDK's one hook), which
+/// keeps the engine's `length` on Chat streams, collected Chat and Responses
+/// (then `incomplete`, `max_output_tokens`).
+///
+/// By default it applies to every Inkling 2 request with declared tools and
+/// `tool_choice` `auto` (`appliesByDefault`), whether or not the `auto` tool
+/// grammar (`InklingAutoToolGrammar`) holds its calls: with or without it, a
+/// client told `tool_calls` may act on a list the limit cut short. Every other
+/// request keeps the cut rule's `tool_calls`.
+/// `DARKBLOOM_LENGTH_FINISH_WITH_CALLS`: `1`, `on`, `true` or `yes` turns it on
+/// for every request, and `0`, `off`, `false` or `no` off for every request
+/// (trimmed, any letter case); unset or any other value keeps the default.
+/// Read once per process. Not `DARKBLOOM_LENGTH_FINISH_AT_LIMIT`, which keeps a
+/// cut answer from becoming a refusal, nor `DARKBLOOM_LENGTH_FINISH_FOR_CUT_CALLS`.
+enum LengthFinishWithCallsPolicy {
+    static let environmentKey = "DARKBLOOM_LENGTH_FINISH_WITH_CALLS"
+
+    /// This process's explicit value: true for an on word, false for an off
+    /// word, nil when unset or anything else.
+    static let processSetting = setting(environment: ProcessInfo.processInfo.environment)
+
+    static func setting(environment: [String: String]) -> Bool? {
+        guard let word = environment[environmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        else { return nil }
+        if ["1", "on", "true", "yes"].contains(word) { return true }
+        if ["0", "off", "false", "no"].contains(word) { return false }
+        return nil
+    }
+
+    /// Whether the default applies: an Inkling 2 request with declared tools
+    /// and `tool_choice` `auto`, whatever `DARKBLOOM_INKLING_AUTO_TOOL_GRAMMAR` says.
+    static func appliesByDefault(prepared: ToolChoicePromptPolicy.Prepared, modelType: String?) -> Bool {
+        Inkling2PromptContract.applies(modelType: modelType) && prepared.mode == .auto
+            && prepared.tools?.isEmpty == false
+    }
+
+    /// Whether a response the limit ended after whole calls keeps `length`:
+    /// the explicit value, else whether the default applies to the request.
+    static func keepsLength(inklingAutoTools: Bool, setting: Bool? = processSetting) -> Bool {
+        setting ?? inklingAutoTools
     }
 }
 

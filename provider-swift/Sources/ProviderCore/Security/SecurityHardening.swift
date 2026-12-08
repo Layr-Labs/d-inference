@@ -169,14 +169,15 @@ public func authenticatedRootStatus(runner: SecurityCommandRunner = .live) -> Bo
     return nil
 }
 
-/// The serving posture's reading. Only `csrutil authenticated-root status`'s
-/// exact answer decides: a zero exit, an empty stderr, and stdout that is
-/// exactly `Authenticated Root status: enabled` or `... disabled` (an optional
-/// final period, then at most one newline); output that doesn't decode is empty. Any other answer is unread from
-/// csrutil; then `diskutil info /` can only confirm a seal (`Sealed: Yes`),
-/// since macOS can say "Broken" for a healthy one. Unread is nil, so a Mac
-/// whose reading is unclear is never refused, only warned. The older signed
-/// readings (`authenticatedRootStatus`) keep their own contract.
+/// The serving posture's command reading, the cross-check on the kernel's SIP
+/// value (`BootSecuritySnapshot.authenticatedRoot(kernel:command:)`). Only
+/// `csrutil authenticated-root status`'s exact answer decides: a zero exit, an
+/// empty stderr, and stdout that is exactly `Authenticated Root status: enabled`
+/// or `... disabled` (an optional final period, then at most one newline); output
+/// that doesn't decode is empty. Any other answer is unread from csrutil; then
+/// `diskutil info /` can only confirm a seal (`Sealed: Yes`), since macOS can say
+/// "Broken" for a healthy one. Unread is nil. The older signed readings
+/// (`authenticatedRootStatus`) keep their own contract.
 public func authenticatedRootPolicy(runner: SecurityCommandRunner = BootSecuritySnapshot.liveRunner) -> Bool? {
     if let result = try? runner.run("/usr/bin/csrutil", ["authenticated-root", "status"]),
        result.terminationStatus == 0, !result.wroteToStderr {
@@ -240,10 +241,15 @@ func checkHardenedRuntimeEnabled(runner: SecurityCommandRunner) -> Bool {
 /// bundle's code signature is valid. A modified bundle (any file changed)
 /// will fail this check.
 ///
-/// Returns nil if the signature is valid or we're not in a bundle.
-/// Returns an error message string if the signature is invalid.
+/// Returns if the signature is valid or we're not in a bundle; throws
+/// `bundleSignatureInvalid` if it is invalid or `codesign` could not check it.
 public func verifyBundleSignature() throws {
-    guard let exePath = executablePath() else { return }
+    try verifyBundleSignature(executable: executablePath(), codesign: "/usr/bin/codesign")
+}
+
+/// `verifyBundleSignature()` with the executable and `codesign` injected (tests).
+func verifyBundleSignature(executable: String?, codesign: String) throws {
+    guard let exePath = executable else { return }
 
     // Walk up to find the .app bundle
     var url = URL(fileURLWithPath: exePath)
@@ -265,7 +271,7 @@ public func verifyBundleSignature() throws {
     logger.info("Verifying app bundle signature: \(bundlePath, privacy: .public)")
 
     let process = Process()
-    process.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+    process.executableURL = URL(fileURLWithPath: codesign)
     process.arguments = ["--verify", "--verbose=0", bundlePath]
 
     let errPipe = Pipe()
@@ -276,8 +282,9 @@ public func verifyBundleSignature() throws {
     do {
         try childExit.run(process)
     } catch {
-        logger.warning("Could not verify bundle signature: \(error)")
-        return // Don't fail if codesign isn't available
+        // An unchecked bundle is not a valid one: a release build refuses to
+        // serve on it (SecurityPosture.servingRefusals); a debug build logs it.
+        throw SecurityError.bundleSignatureInvalid("codesign could not run: \(error)")
     }
     // Drain the captured stream before waiting; stdout is deliberately discarded.
     let data = errPipe.fileHandleForReading.readDataToEndOfFile()
@@ -333,6 +340,20 @@ public struct SecurityPosture: Sendable {
     /// The boot security serving depends on: the exact SIP configuration and
     /// the Secure Boot policy, reported to the coordinator.
     public let bootSecurity: BootSecuritySnapshot
+
+    /// Why Darkbloom must not serve with this posture: the boot-security
+    /// refusals, then, in a release build (`enforced`), an app bundle that
+    /// failed its signature verification. Debug builds only log that failure.
+    public func servingRefusals(enforced: Bool = ServiceLaunchCheck.enforcedInThisBuild) -> [BootSecurityIssue] {
+        var refusals = bootSecurity.servingRefusals
+        if enforced, !bundleSignatureValid {
+            refusals.append(BootSecurityIssue(
+                kind: .bundleSignature,
+                detail: "the app bundle does not match its code signature (`codesign --verify`)",
+                fix: BootSecurityIssue.Kind.bundleSignature.fix))
+        }
+        return refusals
+    }
 
     /// This posture with a later Secure Boot reading (`BootSecuritySnapshot.rereadingSecureBoot`).
     public func rereadingSecureBoot(_ reading: SecureBootReading) -> SecurityPosture {

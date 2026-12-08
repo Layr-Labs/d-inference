@@ -55,7 +55,7 @@ public enum ProviderLogout {
         configuration.urlCache = nil
         configuration.httpCookieStorage = nil
         configuration.urlCredentialStorage = nil
-        let client = session ?? URLSession(configuration: configuration)
+        let client = session ?? CoordinatorURLSession.make(configuration)
         defer { if session == nil { client.invalidateAndCancel() } }
         var request = URLRequest(url: endpoint, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 10)
         request.httpMethod = "POST"

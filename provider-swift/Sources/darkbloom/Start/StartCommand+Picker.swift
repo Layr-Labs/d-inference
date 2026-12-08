@@ -285,7 +285,7 @@ extension Start {
         runtimeCapabilities: Set<ProviderRuntimeCapability>,
         reserveMode: PickerReserveMode = .selectedModels,
         whenCatalogUnreachable: (() -> [String])? = nil,
-        urlSession: URLSession = .shared,
+        urlSession: URLSession = CoordinatorURLSession.shared,
         isInteractive: Bool? = nil,
         readInput: () -> String? = { readLine() }
     ) async throws -> [String] {

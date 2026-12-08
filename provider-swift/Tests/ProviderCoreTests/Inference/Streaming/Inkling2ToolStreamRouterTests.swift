@@ -247,14 +247,18 @@ struct Inkling2ToolStreamRouterTests {
     /// `parallel_tool_calls: false` returns the first call; later ones are
     /// dropped (`ParallelToolCallPolicy`), streamed or held to the end.
     @Test func disabledParallelismKeepsTheFirstCall() throws {
+        // The same call twice: the repeat guard, on by default, would drop the
+        // second as a repeat; off here, so this checks the parallel policy alone.
         let (_, streamed) = try Self.prepared(parallel: false)
         var router = Self.router(streamed, streams: true)
+        router.repeatCallGuard = false
         #expect(Routed(try router.process(Self.call)).deltas.count == 1)
         #expect(Routed(try router.process(Self.call)).deltas.isEmpty)
         #expect(router.completedToolCalls.count == 1)
 
         let (_, held) = try Self.prepared(parallel: false, clientStreams: false)
         var holding = Self.router(held, streams: false)
+        holding.repeatCallGuard = false
         _ = try Self.feed(&holding, Self.call + Self.call, width: 9)
         let calls = try holding.finishCompleteCalls(truncated: false).calls
         #expect(ParallelToolCallPolicy.admitted(calls, prepared: held).count == 1)

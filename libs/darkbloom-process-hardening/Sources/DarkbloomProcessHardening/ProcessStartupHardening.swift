@@ -6,7 +6,8 @@ import Foundation
 /// keys, prompts or answers calls `requireClean()` (or `exitUnlessClean(as:)`):
 /// `darkbloom` (serving and every other non-diagnostic command), the enclave
 /// helper and the cluster worker refuse; the planner and the root fan helper,
-/// which hold neither, only record.
+/// which hold neither, only record. A release build's serving CLI and cluster
+/// worker also require `ProcessServingGate` before they hold prompts.
 public enum ProcessStartupHardening {
     public struct Outcome: Equatable, Sendable {
         /// The handlers present at launch; nil when they could not be read.
@@ -14,12 +15,16 @@ public enum ProcessStartupHardening {
         /// The handlers present after the removal; nil when they could not be read.
         public let remaining: InheritedExceptionPorts.Handlers?
         public let removalAccepted: Bool
+        /// The Mach IPC policy the kernel started this process under
+        /// (`MachIPCPolicy`); nil when the kernel does not report it.
+        public let ipcPolicy: UInt32?
 
         public init(inherited: InheritedExceptionPorts.Handlers?, remaining: InheritedExceptionPorts.Handlers?,
-                    removalAccepted: Bool) {
+                    removalAccepted: Bool, ipcPolicy: UInt32? = nil) {
             self.inherited = inherited
             self.remaining = remaining
             self.removalAccepted = removalAccepted
+            self.ipcPolicy = ipcPolicy
         }
 
         /// Removed and confirmed: no handler this process did not choose is left.
@@ -52,7 +57,7 @@ public enum ProcessStartupHardening {
         let inherited = InheritedExceptionPorts.current()
         let accepted = InheritedExceptionPorts.removeAll()
         let outcome = Outcome(inherited: inherited, remaining: InheritedExceptionPorts.current(),
-                              removalAccepted: accepted)
+                              removalAccepted: accepted, ipcPolicy: MachIPCPolicy.current())
         recorded = outcome
         return outcome
     }
@@ -108,22 +113,54 @@ public enum ProcessStartupHardening {
     }
 
     /// One JSON line: whether the removal ran, whether it left the process
-    /// clean, and the masks found at launch and now. Keys are sorted;
-    /// `abort-after-startup.c` and the worker's `run.sh` match on that order.
+    /// clean, the masks found at launch and now, the kernel's Mach IPC
+    /// policy: `ipc_policy` (the raw bits), `ipc_policy_relaxed`,
+    /// `ipc_policy_version` (the enhanced level, 0 to 3, absent when the
+    /// policy is not enhanced) and `platform_restrictions` (level 1 or later,
+    /// not relaxed), `process_integrity_problems`, the raw values of
+    /// `ProcessIntegrity.Reading.problems` now (empty when there are none),
+    /// and the launch constraints of the image the kernel validated for this
+    /// process (`LaunchConstraints`, omitted when unreadable). No
+    /// `ipc_policy` key: this macOS does not report it. No
+    /// `inherited_exposing_*` keys: the handlers at launch were not read.
+    /// Keys are sorted; `abort-after-startup.c`, the worker's `run.sh` and
+    /// `scripts/check-platform-restrictions.sh` match on that order.
     public static func report() -> String {
         let recorded = outcome
-        let now = recorded?.remaining ?? InheritedExceptionPorts.current()
+        return record(outcome: recorded, now: recorded?.remaining ?? InheritedExceptionPorts.current(),
+                      ipcPolicy: recorded?.ipcPolicy ?? MachIPCPolicy.current(), integrity: ProcessIntegrity.current(),
+                      launchConstraints: LaunchConstraints.current)
+    }
+
+    /// `report()` from given readings: the outcome of `applyAtLaunch()` (nil
+    /// when it did not run), the handlers now, the policy, the integrity facts
+    /// and the launch constraints (nil when unread).
+    public static func record(outcome recorded: Outcome?, now: InheritedExceptionPorts.Handlers?, ipcPolicy policy: UInt32?,
+                              integrity: ProcessIntegrity.Reading,
+                              launchConstraints constraints: LaunchConstraints? = nil) -> String {
         var fields: [String: Any] = [
             "applied": recorded != nil,
             "clean": recorded?.isClean ?? false,
+            "platform_restrictions": MachIPCPolicy.isPlatformRestricted(policy),
+            "process_integrity_problems": integrity.problems.map(\.rawValue),
         ]
+        if let policy {
+            fields["ipc_policy"] = Int(policy)
+            fields["ipc_policy_relaxed"] = MachIPCPolicy.isRelaxed(policy)
+            if let version = MachIPCPolicy.enhancedVersion(policy) { fields["ipc_policy_version"] = version }
+        }
         if let inherited = recorded?.inherited {
             fields["inherited_task"] = Int(inherited.task)
             fields["inherited_thread"] = Int(inherited.thread)
+            fields["inherited_exposing_task"] = Int(inherited.exposingTask)
+            fields["inherited_exposing_thread"] = Int(inherited.exposingThread)
         }
         if let now {
             fields["remaining_task"] = Int(now.task)
             fields["remaining_thread"] = Int(now.thread)
+        }
+        if let constraints {
+            fields["launch_constraints"] = constraints.names
         }
         guard let data = try? JSONSerialization.data(withJSONObject: fields, options: [.sortedKeys]) else { return "{}" }
         return String(decoding: data, as: UTF8.self)

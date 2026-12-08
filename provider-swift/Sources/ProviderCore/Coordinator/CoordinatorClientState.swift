@@ -49,6 +49,9 @@ public final class AtomicProviderStats: Sendable {
     // The same for a GPT-OSS tool declaration rendered as written
     // (`GPTOSSToolSchemaCache`).
     private let _promptCacheSkippedToolRawSchema = ManagedAtomic<UInt64>(0)
+    // The same for a release build's request whose cache scope arrived only
+    // in the clear frame (`SealedCacheScopeRequirement`).
+    private let _promptCacheSkippedUnsealedScope = ManagedAtomic<UInt64>(0)
 
     public init() {}
 
@@ -191,6 +194,12 @@ public final class AtomicProviderStats: Sendable {
 
     public func incrementPromptCacheSkippedToolRawSchema() {
         _promptCacheSkippedToolRawSchema.add(1)
+    }
+
+    public var promptCacheSkippedUnsealedScope: UInt64 { _promptCacheSkippedUnsealedScope.load() }
+
+    public func incrementPromptCacheSkippedUnsealedScope() {
+        _promptCacheSkippedUnsealedScope.add(1)
     }
 
     public func incrementGenerationErrorsAfterOutput() {

@@ -70,7 +70,8 @@ extension ProviderLoop {
     private static func inferenceFailure(
         for failure: PreContentDeadlineFailure
     ) -> InferenceFailure {
-        sanitizedInferenceFailure(from: failure, phase: .streamStart)
+        // A deadline refusal is never a capacity one (`.deadlineUnreachable`).
+        sanitizedInferenceFailure(from: failure, phase: .streamStart, qwen4MoE: false)
     }
 
     /// Reject before `inference_accepted` while the request still owns only its
@@ -204,6 +205,7 @@ extension ProviderLoop {
         serviceReservationID: String? = nil,
         promptWork: PromptWork? = nil,
         gemmaPromptContract: Int? = nil,
+        responsePadding: Int? = nil,
         frameCachePolicy: RequestCachePolicy = .default,
         answerPrefill: Bool = false,
         blind: BlindFrame? = nil,
@@ -293,8 +295,12 @@ extension ProviderLoop {
         var heldBody: Data?
         defer { withExtendedLifetime(heldBody) {} }
         var receiptTransferredToTask = false
+        // Qwen4's network ceiling: the ticket taken at admission below, released
+        // synchronously on EVERY exit (here before the task, else in its defer).
+        var qwen4Ticket: Qwen4NetworkPolicy.Ticket?
         defer {
             if !receiptTransferredToTask {
+                qwen4Ticket?.release()
                 acceptedLifecycleRequests.remove(requestId)
                 coordinatorCancelledAt.removeValue(forKey: requestId)
                 serviceReservation?.finishPipeline()
@@ -395,6 +401,13 @@ extension ProviderLoop {
             } else {
                 rejectInvalidRequest(refusal)
             }
+        }
+
+        // A release build opens no request once another process has modified
+        // this one or a debugger traces it, and stops serving.
+        if let problem = ServingTripwire.check() {
+            rejectInvalidBody(.undecryptableRequest, blind: .sealUnopenable)
+            ServingTripwire.stopServing(problem)
         }
 
         let decryptedData: Data
@@ -528,6 +541,14 @@ extension ProviderLoop {
             return
         }
 
+        // A temperature outside [0, 2] or a json_schema that is not a JSON
+        // Schema is refused before acceptance (F26). The coordinator refuses
+        // an empty conversation itself.
+        if let refusal = RequestValidation.refusal(for: chatRequest, requiresMessages: false) {
+            rejectInvalidRequest(refusal)
+            return
+        }
+
         // Reject unknown/non-native audio before acceptance or cold loading.
         // Only provider-owned architecture metadata selects MiMo dispatch;
         // actual loaded slot/profile validation remains mandatory below.
@@ -536,7 +557,9 @@ extension ProviderLoop {
             try MediaIngest.rejectUnsupportedAudio(chatRequest,
                 modelType: localModelTypeForAudioAdmission(chatRequest.model))
         } catch {
-            reject(Self.sanitizedInferenceFailure(from: error, phase: .request), refusal: .unsupportedAudio)
+            reject(Self.sanitizedInferenceFailure(from: error, phase: .request,
+                qwen4MoE: ExceedsNodeReason.applies(toModelType: localModelTypeForAudioAdmission(chatRequest.model))),
+                refusal: .unsupportedAudio)
             return
         }
 
@@ -608,6 +631,38 @@ extension ProviderLoop {
         }
         if rejectIfDrainingForMTP(modelId: modelId, requestId: requestId, send: send,
             lookupReceiptFinalizer: lookupReceiptFinalizer) { return }
+        // Qwen4-35B-A3B on the network (`Qwen4NetworkPolicy`), by the provider-authored model type:
+        // a Mac that does not qualify refuses it; past the ceiling, the request is refused at this
+        // Mac's coordinator edge, before any load or forwarding. Local use never reaches here.
+        if Qwen4NetworkPolicy.governs(modelType: modelSlots[modelId]?.modelType ?? advertisedModels[modelId]?.modelType) {
+            guard Qwen4NetworkPolicy.qualifiesHere, let ceiling = Qwen4NetworkPolicy.ceilingHere else {
+                logger.warning("[\(requestId)] Pre-accept reject: Qwen4 is not served to the network on this Mac")
+                lookupReceiptFinalizer.sendTerminal(
+                    .inferenceError(
+                        requestId: requestId,
+                        failure: CapacityRejectionEnrichment.enrich(
+                            InferenceFailure(code: .capacity, statusCode: 503), modelId: modelId,
+                            published: state.publishedCapacity, fallbackReason: .capability),
+                        profile: profile),
+                    fallbackFailure: .capacity, send: send)
+                return
+            }
+            if ceiling.counterOn {
+                guard let ticket = Qwen4NetworkPolicy.edgeHere.tryAcquire(model: modelId, limit: ceiling.limit) else {
+                    logger.warning("[\(requestId)] Pre-accept reject: Qwen4 network ceiling reached")
+                    lookupReceiptFinalizer.sendTerminal(
+                        .inferenceError(
+                            requestId: requestId,
+                            failure: CapacityRejectionEnrichment.enrich(
+                                InferenceFailure(code: .capacity, statusCode: 503), modelId: modelId,
+                                published: state.publishedCapacity, fallbackReason: .slotState),
+                            profile: profile),
+                        fallbackFailure: .capacity, send: send)
+                    return
+                }
+                qwen4Ticket = ticket
+            }
+        }
         // Warm/cold classification for the TTFT tracker, captured BEFORE the
         // load step: a cold sample includes model-load latency and must never
         // calibrate warm quotes.
@@ -857,16 +912,28 @@ extension ProviderLoop {
             stats.incrementPromptCacheSkippedToolUnionType()
             logger.info(.promptCacheSkippedToolUnionType)
         }
-        let (remoteCache, rawToolSchemaServedCold) = GPTOSSToolSchemaCache.servingContext(
+        let (rawToolSchemaContext, rawToolSchemaServedCold) = GPTOSSToolSchemaCache.servingContext(
             unionTypeContext, for: chatRequest, declared: templateControls.declaredTools, modelType: modelType)
         if rawToolSchemaServedCold {
             stats.incrementPromptCacheSkippedToolRawSchema()
             logger.info(.promptCacheSkippedToolRawSchema)
         }
+        // A blind request's scope is sealed when the client's sealed salt
+        // narrows it; any other request's when the sealed copy set it.
+        let (remoteCache, unsealedScopeServedCold) = SealedCacheScopeRequirement.servingContext(
+            rawToolSchemaContext,
+            scopeSealed: blindFrame == nil
+                ? frameCache.takesScope(from: inbound.extensions.sealedPrefixCache)
+                : blindTerms?.cacheSalt != nil)
+        if unsealedScopeServedCold {
+            stats.incrementPromptCacheSkippedUnsealedScope()
+            logger.info(.promptCacheSkippedUnsealedScope)
+        }
         // Cache identity is coordinator-authored: the sealed copy bound to this
-        // attempt's receipt nonce, else the frame's scope. Never trust
-        // caller-controlled prompt_cache_key/user for remote cache partitioning.
-        // Without a scope, requests still serve, but with caching disabled.
+        // attempt's receipt nonce, else (in local and test builds only) the
+        // frame's scope. Never trust caller-controlled prompt_cache_key/user
+        // for remote cache partitioning. Without a scope, requests still
+        // serve, but with caching disabled.
         let cacheScope = remoteCache.scope ?? ""
         // `DARKBLOOM_PREFIX_CACHE_FOLLOW_UP_WRITES` (off by default): a
         // fleet-novel prompt that declares tools or continues a conversation
@@ -965,12 +1032,16 @@ extension ProviderLoop {
         let blindBounds = blindTerms.map(BlindRequestBounds.init)
         receiptTransferredToTask = true
         profile.mark(.taskSpawned)
+        let taskQwen4Ticket = qwen4Ticket
         let task = Task.detached {
             // Runs last: the decrypted body is released, and its zeroing
             // queued, only after this request's response (every chunk and the
             // terminal message) has gone to `send`.
             defer { withExtendedLifetime(decryptedData) {} }
             defer {
+                // Every end of the request (completion, cancellation, a gone
+                // client, an error, a timeout) releases its Qwen4 network ticket.
+                taskQwen4Ticket?.release()
                 // Stream construction awaited bridge admission before returning;
                 // remaining inner tasks consume events and cannot acquire anew.
                 serviceReservation?.finishPipeline()
@@ -1074,8 +1145,12 @@ extension ProviderLoop {
                 return
             }
             if rejectExpiredDeadline() { return }
+            // Frames are padded only for a coordinator that asked to strip
+            // the padding, and never for a blind request, whose frames the
+            // client opens (`ResponseFramePadding`).
             let responseSealer = ResponseFrameSealer(
-                keyPair: kp, sharedKey: sharedKey, digestsFrames: blindFrame != nil)
+                keyPair: kp, sharedKey: sharedKey, digestsFrames: blindFrame != nil,
+                padsFrames: blindFrame == nil && responsePadding == ResponseFramePadding.protocolVersion)
 
             /// Encrypts and emits an SSE frame string. Returns `false` if
             /// encryption failed — callers must abort the inference task
@@ -1297,7 +1372,8 @@ extension ProviderLoop {
                 let failure = Self.sanitizedInferenceFailure(
                     from: error,
                     phase: .streamStart,
-                    errorReason: reason)
+                    errorReason: reason,
+                    qwen4MoE: ExceedsNodeReason.applies(toModelType: modelType))
                 InferenceFailureLogger(logger: log).record(requestId: requestId, failure: failure)
                 GLM5NextWiredLimitNotice.report(error, modelID: modelId)
                 // Classify HERE, where the real `Error` (and its rich
@@ -1406,6 +1482,11 @@ extension ProviderLoop {
                 !reasoningText.isEmpty || v2UsageSignal.hasWithheldReasoning
             }
             func generatedReasoningTokenCount() -> Int {
+                // Qwen4: the thought's generated token ids, as the bridge
+                // counted them (`ReasoningTokensFromIDs`, TESTAUDIT UD-1).
+                if let counted = ReasoningTokensFromIDs.count(modelType: modelType, signal: v2UsageSignal) {
+                    return counted
+                }
                 let generated = ResponseTextBuffer()
                 generated.append(contentsOf: reasoningText)
                 v2UsageSignal.appendWithheldReasoning(to: generated)
@@ -1601,10 +1682,11 @@ extension ProviderLoop {
                                 // clamp to the engine's completion count — a
                                 // reasoning subset can never exceed the total.
                                 reasoningTokens = min(generatedReasoningTokenCount(), max(0, completionTokens))
-                                frameToEmit = Self.injectReasoningTokens(
-                                    into: frame, reasoningTokens: reasoningTokens
-                                )
                             }
+                            // Present even when no reasoning was generated (0, F23).
+                            frameToEmit = Self.injectReasoningTokens(
+                                into: frame, reasoningTokens: reasoningTokens
+                            )
                             // v2 prefix cache (T-041): splice OpenAI-standard
                             // `prompt_tokens_details.cached_tokens` into the
                             // trailing usage chunk. The bridge pump recorded
@@ -1672,7 +1754,8 @@ extension ProviderLoop {
                 } else {
                     let failure = Self.sanitizedInferenceFailure(
                         from: error,
-                        phase: .generation)
+                        phase: .generation,
+                        qwen4MoE: ExceedsNodeReason.applies(toModelType: modelType))
                     InferenceFailureLogger(logger: log).record(requestId: requestId, failure: failure)
                     GLM5NextWiredLimitNotice.report(error, modelID: modelId)
                     if Self.hasVisibleStreamOutput(

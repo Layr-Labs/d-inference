@@ -212,6 +212,11 @@ public actor EngineV2Bridge {
     let auxiliaryBytesPerToken: Int
     let auxiliaryTokenGranularity: Int
     let auxiliaryTokenAllocationPadding: Int
+    /// What the engine's admission charges beyond `kvBytesPerToken` for a
+    /// model with target auxiliary buffers (Qwen4's QSA indexer envelope and
+    /// its MTP state's partitioned envelope); `.zero` for a model without any.
+    /// The heartbeat prices it with `TruthfulAuxBudget` on.
+    nonisolated let targetAuxiliaryCharge: TargetAuxiliaryCharge
     /// Process-wide KV reservation ledger shared by every EngineV2 slot.
     /// When set (production), each v2 submission must RESERVE its worst-case
     /// KV footprint here BEFORE it is handed to the engine — the reservation
@@ -258,6 +263,21 @@ public actor EngineV2Bridge {
     /// see `configureMTPStatus`. Cancelled by `shutdown()`.
     var slotPostureTask: Task<Void, Never>?
     var slotPostureClosed = false
+    /// A Qwen4-35B-A3B slot's standing wired residency
+    /// (`DARKBLOOM_QWEN4_WIRED_RESIDENCY`), held from publication until
+    /// `shutdown()`; nil when off. Acceleration only.
+    var qwen4WiredResidency: GLM5NextWiredResidency?
+    /// The engine's idle residency heartbeat while `qwen4WiredResidency` is
+    /// held (`DARKBLOOM_QWEN4_WIRED_HEARTBEAT_MS`); nil when none runs.
+    var qwen4ResidencyHeartbeat: Duration?
+    /// A Qwen4-35B-A3B slot's network ceiling (`Qwen4NetworkPolicy`): the
+    /// heartbeat's `max_concurrency` never exceeds it. Nil for every other
+    /// model type and on a Mac that does not qualify.
+    var qwen4NetworkCeiling: Qwen4NetworkPolicy.Ceiling?
+
+    func adoptQwen4NetworkCeiling(_ ceiling: Qwen4NetworkPolicy.Ceiling?) {
+        qwen4NetworkCeiling = ceiling
+    }
     var mtpActivationStatus = MTPActivationStatus.disabled(
         .configDisabled, configured: false)
     /// Injectable telemetry sink (tests); nil ⇒ `TelemetryClient.shared`.
@@ -364,6 +384,11 @@ public actor EngineV2Bridge {
     /// Local requests (streamed ones, and the owner's) whose response head waits for the engine to admit them, each
     /// still waiting or refused for this Mac's memory (`EngineV2Bridge+HeadHold.swift`).
     var heldHeads: [String: HeldHead] = [:]
+    /// `DARKBLOOM_LOCAL_HEAD_HOLD_WAKE` (`LocalHeadHoldWake`): a held head's wait between looks also ends at the
+    /// request's first token or its end. Read at construction.
+    var headHoldWakes = LocalHeadHoldWake.isEnabled()
+    /// The held heads waiting between looks, woken by `wakeHeadHold` when `headHoldWakes` is on.
+    var headHoldWakers: [String: CheckedContinuation<Void, Never>] = [:]
     /// The owner's requests waiting for the memory requests already running hold (`EngineV2Bridge+OwnerMemoryWait.swift`).
     var ownerMemoryWaiters = OwnerMemoryQueue()
 
@@ -408,6 +433,8 @@ public actor EngineV2Bridge {
     let admissionFixes: Bool
     /// `DeadlineRefusalProbe`, resolved once per bridge.
     let refusalProbe: Bool
+    /// `ContendedPrefillAdmission`, resolved once per bridge.
+    let contendedPrefillAdmission: Bool
     /// `NativePrefillEvidence`, resolved once per bridge.
     let nativePrefillEvidence: Bool
     /// Whether the Mac draws from AC power now. The refusal streak's probe is
@@ -502,6 +529,7 @@ public actor EngineV2Bridge {
         auxiliaryBytesPerToken: Int = 0,
         auxiliaryTokenGranularity: Int = 1,
         auxiliaryTokenAllocationPadding: Int = 0,
+        targetAuxiliaryCharge: TargetAuxiliaryCharge = .zero,
         kvBudget: GlobalKVCacheBudget? = nil,
         ssdPrefixCache: SSDPrefixCache? = nil,
         ssdHybridCheckpointStore: SSDHybridCheckpointStore? = nil,
@@ -528,6 +556,7 @@ public actor EngineV2Bridge {
         },
         admissionFixes: Bool? = nil,
         refusalProbe: Bool? = nil,
+        contendedPrefillAdmission: Bool? = nil,
         nativePrefillEvidence: Bool? = nil,
         evidenceProbeOnACPower: (@Sendable () -> Bool)? = nil,
         terminalBeforeCheckpointPublication: Bool? = nil,
@@ -548,6 +577,7 @@ public actor EngineV2Bridge {
         self.servingPosture = servingPosture
         self.admissionFixes = admissionFixes ?? DeadlineAdmissionFixes.enabled
         self.refusalProbe = refusalProbe ?? DeadlineRefusalProbe.enabled
+        self.contendedPrefillAdmission = contendedPrefillAdmission ?? ContendedPrefillAdmission.enabled
         self.nativePrefillEvidence = nativePrefillEvidence ?? NativePrefillEvidence.enabled
         self.evidenceProbeOnACPower = evidenceProbeOnACPower ?? { DeadlinePowerPolicyReader.activeSource() == "ac" }
         self.terminalBeforeCheckpointPublication =
@@ -604,6 +634,7 @@ public actor EngineV2Bridge {
         self.auxiliaryTokenGranularity = max(1, auxiliaryTokenGranularity)
         self.auxiliaryTokenAllocationPadding = max(
             0, auxiliaryTokenAllocationPadding)
+        self.targetAuxiliaryCharge = targetAuxiliaryCharge
         self.kvBudget = kvBudget
         self.ssdPrefixCache = ssdPrefixCache
         let completeStore: SSDHybridCheckpointStore?

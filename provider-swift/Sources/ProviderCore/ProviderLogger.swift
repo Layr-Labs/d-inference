@@ -317,6 +317,13 @@ enum ProviderOperationalMessage: String, CaseIterable, Sendable {
     case superVideoChargesHeldPastDrainWait =
         "Super video frame read outlasted its drain wait; its memory charge returns when the read ends"
 
+    // Tool calls.
+    /// A GPT-OSS `auto` call named a function the request did not declare, so
+    /// the tool-call grammar released the rest of the answer
+    /// (`GPTOSSAutoToolConstraint`) and the stream refuses the call
+    /// (`undeclared_name`). Once per request; never the name.
+    case gptOSSAutoToolUndeclaredName = "GPT-OSS auto tool call named an undeclared function (grammar released)"
+
     // A single Mac's background update (`AutoUpdateController.Step`, `ProviderLoop.autoUpdateNotice`).
     case autoUpdateAvailable = "Auto-update: a newer release is available; staging it while serving"
     case autoUpdateInstalledNotRunning = "Auto-update: a newer release is installed; draining requests before the restart"

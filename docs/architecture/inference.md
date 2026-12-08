@@ -5398,7 +5398,17 @@ the call is constrained:
 
 - NAME follows a byte trie over the declared names and ends where
   `HarmonyToolCallParser` ends it: a space, `<|constrain|>`, `<|message|>`, or
-  `<|channel|>` followed by `commentary`. An undeclared name cannot be sampled.
+  `<|channel|>` followed by `commentary`. The trie never steers a name: at the
+  first byte no declared name continues (a byte off every name; a space, a
+  header control or a stop before a name is complete, the empty name
+  included; a byte after a complete name that is neither a space nor a longer
+  declared name's next byte), the rest of the answer is released to free
+  sampling, and the call reaches the parser under the name the model wrote,
+  where it is refused (below). A complete declared name keeps the rules that
+  follow. Until 0.10.23 an undeclared name could not be sampled: the mask
+  admitted only declared names' bytes, so a model reaching for another
+  function (GPT-OSS's built-in `browser` or `python`, say) was silently
+  turned into a call to a declared one.
 - The rest of the header spells no Harmony marker and cannot stop the answer.
 - After `<|message|>` the arguments are one JSON object of that function's
   compiled schema (`JSONAnswerConstraint` on the `JSONAnswerProfile.gptOSS`
@@ -5431,7 +5441,7 @@ the call is constrained:
   their arguments are still checked against the declaration after
   generation. `DARKBLOOM_HARMONY_AUTO_TOOL_WIDEN` (an off word, as below)
   keeps such functions' arguments as generated.
-- A function keeps free arguments, while its name is still constrained, when
+- A function keeps free arguments, while its name is still followed, when
   its schema falls outside the compiled subset even once widened (a wider
   `anyOf`, a nullable `oneOf`, an allow-all `{}` such as `Optional[Any]`, an
   untyped node, cyclic `$ref`, …) or when its rendered schema
@@ -5454,8 +5464,18 @@ continuation under the same grammar with the continuation's budget
 header, where the grammar starts. Should the header, name and call-header
 states run out, the rest of the answer is released to free sampling; should a
 call's argument grammar run out of states (`JSONAnswerConstraint`'s own bound),
-the request fails as an impossible state, as a forced call's does. Forced
-choice keeps `GPTOSSForcedToolConstraint`.
+the request fails as an impossible state, as a forced call's does. A release,
+for an undeclared name or for states that ran out, frees the whole rest of
+the answer: a declared call after it has no argument grammar. A continuation
+the loop guard submits starts the grammar afresh at its new header. A request
+writes one public fixed notice line (kept on disk, so it can be counted later),
+once per REQUEST, at its first release for
+an undeclared name (`ProviderOperationalMessage.gptOSSAutoToolUndeclaredName`:
+"GPT-OSS auto tool call named an undeclared function (grammar released)";
+never the name, the arguments or the prompt). The line is shared with the
+request's loop-guard continuations and is not repeated when the sampler
+replays the request's committed tokens. Forced choice keeps
+`GPTOSSForcedToolConstraint`, unchanged.
 
 The grammar is not built, and the request is served as before, for a cluster
 pair or a native-tracked engine (no constrained decoding), a prompt that does
@@ -5467,9 +5487,10 @@ narrower logits row would refuse it. Each is logged with a fixed reason. The
 vocabulary-only masks (every id, the pieces holding `.`) are built once per
 vocabulary.
 
-A GPT-OSS `auto` call to an undeclared function that the grammar did not
-prevent (a cluster pair, a native-tracked engine, a declined request) is
-refused, with or without `strict` and before or after the response started:
+A GPT-OSS `auto` call to an undeclared function, whether the grammar released
+it (above) or did not run (a cluster pair, a native-tracked engine, a declined
+request), is refused, with or without `strict` and before or after the
+response started:
 `NativeToolStreamRouter` throws the typed `undeclared_name` violation that a
 `strict` request gets, on the streamed and the complete-call path: before the
 response started a 422 model noncompliance with bounded failover; after it

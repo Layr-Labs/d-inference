@@ -1374,9 +1374,11 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                 promptTokens: promptTokens, runsTokenConstraints: !pair && !native)
             profile?.markDuration(.toolConstraint, start: start)
         }
-        // GPT-OSS `auto` calls: a header that names a function is held to a
-        // declared name and that function's schema; everything else stays
-        // free. A request the grammar declines is served as before.
+        // GPT-OSS `auto` calls: a header that names a declared function is
+        // held to that function's schema; a name no declared function
+        // continues releases the rest of the answer, and the stream refuses
+        // the call (`undeclared_name`). Everything else stays free. A request
+        // the grammar declines is served as before.
         if tokenConstraint == nil, let bridge = engineV2Bridge,
            GPTOSSAutoToolGrammar.isCandidate(prepared: prepared, modelType: modelType) {
             let start = SuspendingClock.now

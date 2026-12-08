@@ -110,6 +110,7 @@ struct GPTOSSAutoToolServingTests {
 
     private func serve(_ engine: AutoScriptedEngine, choice: Any? = "auto", maxTokens: Int = 400,
                        stream: Bool = false, parallel: Bool? = nil,
+                       tools: [[String: Any]] = [GPTOSSForcedFixture.weather, GPTOSSForcedFixture.time],
                        tokenizer: TokenizerHandle = Self.tokenizer,
                        logitsWidth: Int? = GPTOSSAutoFixture.vocabularySize) async throws -> AutoOutcome {
         let bridge = EngineV2Bridge(engine: engine, modelId: "gpt-oss-20b", tokenizer: tokenizer,
@@ -117,7 +118,7 @@ struct GPTOSSAutoToolServingTests {
         let scheduler = MultiModelBatchSchedulerEngine(registryProvider: {
             ["gpt-oss-20b": .init(tokenizer: tokenizer, modelType: "gpt_oss", engineV2Bridge: bridge)]
         })
-        var request = try F.request(choice: choice, maxTokens: maxTokens)
+        var request = try F.request(choice: choice, tools: tools, maxTokens: maxTokens)
         if stream {
             request.stream = true
             request.streamToolCallDeltas = true
@@ -170,8 +171,8 @@ struct GPTOSSAutoToolServingTests {
         #expect(outcome.content == #"Hello! {"city": 1}"#)
     }
 
-    @Test("an undeclared function or off-schema arguments are steered by the grammar, never served")
-    func grammarSteersTheCall() async throws {
+    @Test("off-schema arguments of a declared function are steered by the grammar, never served")
+    func grammarSteersTheArguments() async throws {
         let engine = AutoScriptedEngine(script: F.analysis("Delete.")
             + F.call("get_weather", #"{"city":7}"#) + "<|call|>")
         let outcome = try await serve(engine)
@@ -180,10 +181,51 @@ struct GPTOSSAutoToolServingTests {
         // The scripted `7` was refused; whatever followed is the schema's.
         #expect(!text.contains(#""city":7"#))
         #expect(outcome.calls.allSatisfy { $0.function.name == "get_weather" })
-        let undeclared = AutoScriptedEngine(script: F.analysis("x") + F.call("delete_everything", "{}") + "<|call|>")
-        _ = try await serve(undeclared)
-        let steered = T().decode(tokenIds: try #require(undeclared.produced.first), skipSpecialTokens: false)
-        #expect(!steered.contains("to=functions.d"))
+    }
+
+    /// `get_weather` as a `strict` function.
+    private static let strictWeather: [String: Any] = ["type": "function", "function": [
+        "name": "get_weather", "strict": true,
+        "parameters": ["type": "object", "properties": ["city": ["type": "string"]], "required": ["city"],
+                       "additionalProperties": false] as [String: Any],
+    ] as [String: Any]]
+
+    @Test("an undeclared function is written as the model chose it, then refused: streamed or not, strict or not")
+    func undeclaredCallIsReleasedThenRefused() async throws {
+        for tools in [[F.weather, F.time], [Self.strictWeather]] {
+            for stream in [false, true] {
+                let engine = AutoScriptedEngine(script: F.analysis("Deleting.")
+                    + F.call("delete_everything", #"{"path":"/"}"#) + "<|call|>")
+                let outcome = try await serve(engine, stream: stream, tools: tools)
+                let label = "stream \(stream) strict \(tools.count == 1)"
+                #expect(engine.submitted.first?.tokenConstraint is GPTOSSAutoToolConstraint, "\(label)")
+                // Released, not steered: the model's own name was sampled.
+                let produced = T().decode(tokenIds: try #require(engine.produced.first), skipSpecialTokens: false)
+                #expect(produced.contains("to=functions.delete_everything"), "\(label)")
+                // Today's refusal path: no call, no streamed name or arguments, 422 `undeclared_name`.
+                #expect(outcome.calls.isEmpty && outcome.streamedNames.isEmpty && outcome.streamedArguments.isEmpty,
+                        "\(label)")
+                let refusal = try #require(outcome.error, "\(label)")
+                guard case .toolChoiceViolation? = refusal as? MultiModelBatchSchedulerEngineError else {
+                    Issue.record("expected a tool_choice violation, got \(refusal)"); continue
+                }
+                #expect(classifyToolNoncomplianceCheck(refusal) == .undeclaredName, "\(label)")
+                #expect(ProviderLoop.mapInferenceErrorToStatus(refusal) == 422, "\(label)")
+            }
+        }
+    }
+
+    @Test("a released name whose arguments spell a declared call is judged as written: refused, never recovered")
+    func releasedNameIsNeverRecoveredAsADeclaredCall() async throws {
+        let spelled = #"{"note":"to=functions.get_weather {\"city\":\"Paris\"}"}"#
+        for stream in [false, true] {
+            let engine = AutoScriptedEngine(script: F.analysis("x") + F.call("lookup", spelled) + "<|call|>")
+            let outcome = try await serve(engine, stream: stream)
+            #expect(!outcome.calls.contains { $0.function.name == "get_weather" }, "stream \(stream)")
+            #expect(!outcome.streamedNames.contains("get_weather"), "stream \(stream)")
+            let refusal = try #require(outcome.error, "stream \(stream)")
+            #expect(classifyToolNoncomplianceCheck(refusal) == .undeclaredName, "stream \(stream)")
+        }
     }
 
     @Test("forced choice keeps the forced Harmony constraint")

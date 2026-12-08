@@ -58,9 +58,10 @@ struct GPTOSSAutoToolRealTokenizerTests {
             #expect(constraint.nextState(state: state, tokenID: Self.call) == -1)
         }
         print("gptoss-auto-states: \(constraint.cachedStateCount)")
-        for output in [F.analysis("x") + F.call("delete_everything", "{}"), F.analysis("x") + F.call("get_weather", #"{"city":5}"#)] {
-            #expect(walk(output, constraint, tokenizer) == nil, "\(output)")
-        }
+        #expect(walk(F.analysis("x") + F.call("get_weather", #"{"city":5}"#), constraint, tokenizer) == nil)
+        // An undeclared name is released, not steered: the rest of the answer is the model's.
+        #expect(walk(F.analysis("x") + F.call("delete_everything", "{}"), constraint, tokenizer)
+            == GPTOSSAutoToolConstraint.releasedState)
     }
 
     @Test func realAnswersWithoutACallAreFree() async throws {

@@ -866,9 +866,10 @@ struct NativeToolStreamRouter {
     /// refused as a `strict` request refuses it (`undeclared_name`, 422 model
     /// noncompliance), with or without `strict` and before or after the
     /// response started: no declared function can stand in for it, and its
-    /// frame is not an answer. Reached only where the grammar did not prevent
-    /// it (a cluster pair, a native-tracked engine, a declined request). With
-    /// `DARKBLOOM_HARMONY_AUTO_TOOL_GRAMMAR` off, calls leave as generated.
+    /// frame is not an answer. Reached where the grammar released the name (a
+    /// name no declared function continues, `GPTOSSAutoToolConstraint`) or did
+    /// not run (a cluster pair, a native-tracked engine, a declined request).
+    /// With `DARKBLOOM_HARMONY_AUTO_TOOL_GRAMMAR` off, calls leave as generated.
     private func refuseUndeclaredHarmonyCall(_ call: ToolCall) throws {
         guard let prepared = harmonyAutoChoice, !prepared.allowedToolNames.contains(call.function.name) else { return }
         throw MultiModelBatchSchedulerEngineError.toolChoiceViolation(ToolNoncomplianceCheck.undeclaredNameViolation)

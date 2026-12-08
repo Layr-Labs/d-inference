@@ -1,5 +1,6 @@
 // Copyright © 2026 Eigen Labs.
 
+import Foundation
 import MLXLMServer
 
 /// Relay logprobs for every Inkling 2 request that asks for them, whether its

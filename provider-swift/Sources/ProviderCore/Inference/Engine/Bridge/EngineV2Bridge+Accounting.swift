@@ -16,6 +16,8 @@ extension EngineV2Bridge {
             state.firstTokenAt = now
             state.firstEmissionTokens = max(1, emissionTokens)
             active[id] = state
+            // A held head looks again at once (`LocalHeadHoldWake`); no-op otherwise.
+            wakeHeadHold(id: id)
             if promptReportedAtFinish { state.prefillReceipt?.freezeAtFirstToken() }
             // Profiler `first_delta_us`: the same instant the pump stored as
             // its last-delta, so a one-token response keeps first ≤ last.
@@ -105,6 +107,8 @@ extension EngineV2Bridge {
                     tokensAfterCancelHook = f.onTokensAfterCancel
                 }
                 f.engine = EngineProfile(timing: usage.timing, finishReason: finishReason)
+                let backlog = usage.timing.enqueueBacklogNanos
+                f.engineEnqueueBacklogNs = backlog == 0 ? nil : Int64(clamping: backlog)
             }
             // Cumulative heartbeat counter, bumped HERE (outside the lock):
             // the handler task's defer may already have run when a cancelled

@@ -869,7 +869,12 @@ actor NemotronSuperLocalImageBinding {
                 request: request, requestId: requestID, cacheScope: cacheScope ?? "",
                 cacheEnabled: identity != nil, cachePolicy: cachePolicy, usageSignal: usage,
                 multimodal: prepared.multimodalInput(), hybridPrefixIdentity: identity,
-                mediaKind: prepared.mediaKind, tokenConstraint: tokenConstraint, loopGuard: loopGuard)
+                mediaKind: prepared.mediaKind, tokenConstraint: tokenConstraint,
+                // Client stops skip the reasoning and the tool-call frames (`SuperStopScope`).
+                stopStringScope: ReasoningStopScope.nemotronSuper(
+                    promptTokens: prepared.promptTokens, declaresTools: request.tools?.isEmpty == false,
+                    tokenizer: bridge.tokenizer.inner),
+                loopGuard: loopGuard)
             for await event in stream {
                 if Task.isCancelled { break }
                 // The bridge yields a delta's entries just before its text;

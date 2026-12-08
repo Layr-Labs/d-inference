@@ -129,6 +129,9 @@ struct Benchmark: AsyncParsableCommand {
     @Option(name: .long, help: "Runtime generation: comma-separated concurrent batch sizes from 1 to 64 (e.g. 1,2,4,8). One production slot per size, warmed by one identical batch; greedy rows with distinct prompts; per-token arrival timing as JSON.")
     var runtimeConcurrency: String?
 
+    @Option(name: .long, help: "Runtime concurrency: a UTF-8 JSON array of 1 to 64 non-empty prompts (at most 4 MiB). Row r of every batch gets entry r (wrapping) verbatim, with no \"Request i.\" prefix; excludes --runtime-prompt-file.")
+    var runtimePromptList: String?
+
     @Flag(name: .long, help: "Runtime concurrency: row i of a B-row batch stops after max-tokens*(B-i)/B tokens (max-tokens must be at least 3*B), so the decode cohort shrinks to one row.")
     var runtimeStagger = false
 
@@ -137,6 +140,9 @@ struct Benchmark: AsyncParsableCommand {
 
     @Option(name: .long, help: "Runtime concurrency: top_p for sampled rows (default 1, off).")
     var runtimeTopP: Double = 1
+
+    @Option(name: .long, help: "Runtime concurrency: top_k for sampled rows, 1 to 1048576, sent as the request's top_k (default none, off). Production's Qwen 3.5-family and Qwen4 default is 20 (generation_config.json).")
+    var runtimeTopK: Int?
 
     @Option(name: .long, help: "Runtime concurrency: the first N rows of each batch carry a zero logit_bias on token 0. It changes no token but, without the logit-bias row opt-in, keeps the row from drafting.")
     var runtimeBiasRows = 0
@@ -349,6 +355,13 @@ struct Benchmark: AsyncParsableCommand {
                 input = text
             } else { input = prompt }
             if let runtimeConcurrency {
+                // At most 4 MiB + 1 byte is read, so a larger list is refused.
+                let promptList = try runtimePromptList.map { path in
+                    let handle = try FileHandle(forReadingFrom: URL(fileURLWithPath: path))
+                    defer { try? handle.close() }
+                    return try RuntimeConcurrencyBenchmark.promptList(
+                        parsing: try handle.read(upToCount: (4 << 20) + 1) ?? Data())
+                }
                 let result = try await RuntimeConcurrencyBenchmark.run(
                     modelID: selectedModel.id, modelDirectory: modelPath, prompt: input,
                     batchSizes: try RuntimeConcurrencyBenchmark.batchSizes(
@@ -359,7 +372,9 @@ struct Benchmark: AsyncParsableCommand {
                     renderDate: runtimePromptDate,
                     checkpointQuantizationConfig: checkpointPrecision.rawValue,
                     sampling: .init(
-                        temperature: runtimeTemperature, topP: runtimeTopP, biasRows: runtimeBiasRows))
+                        temperature: runtimeTemperature, topP: runtimeTopP, topK: runtimeTopK,
+                        biasRows: runtimeBiasRows),
+                    promptList: promptList)
                 print(result.json)
                 if !result.succeeded { throw ExitCode(2) }
                 return
@@ -459,12 +474,18 @@ struct Benchmark: AsyncParsableCommand {
     func benchmarkModeConflict() -> String? {
         if !runtimeGeneration
             && (runtimeMtp || runtimePromptFile != nil || runtimeAssistantDirectory != nil
-                || runtimeConcurrency != nil)
+                || runtimeConcurrency != nil || runtimePromptList != nil)
         {
             return "Runtime options require --runtime-generation"
         }
         if runtimeStagger && runtimeConcurrency == nil {
             return "--runtime-stagger requires --runtime-concurrency"
+        }
+        if runtimePromptList != nil && runtimeConcurrency == nil {
+            return "--runtime-prompt-list requires --runtime-concurrency"
+        }
+        if runtimePromptList != nil && runtimePromptFile != nil {
+            return "--runtime-prompt-list and --runtime-prompt-file are mutually exclusive"
         }
         if let runtimeConcurrency,
             (try? RuntimeConcurrencyBenchmark.batchSizes(parsing: runtimeConcurrency)) == nil

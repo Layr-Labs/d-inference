@@ -206,6 +206,41 @@ enum DeadlineRefusalProbe {
     }
 }
 
+/// F27 (a): before an ordinary engine has any isolated prefill rate, a
+/// request that arrives while the Mac is busy is projected with the slot's
+/// fresh contended prefill rate (`contended_prefill`, at most
+/// `EnginePerformanceMeasurements.freshness` old) instead of being admitted
+/// unprojected.
+///
+/// The window opens when a request loads a slot lazily, or a burst keeps the
+/// Mac busy from load on: the calibration bootstrap needs an idle gap, and a
+/// request seeds the isolated rate only when it prefills alone. Unprojected, a
+/// request then queues for as long as its absolute first-content deadline
+/// allows. Projected, one that cannot make its deadline is refused at once
+/// (`deadline_unreachable`) and the coordinator routes it elsewhere. A
+/// contended rate is at most the isolated one, so the projection errs toward
+/// refusing. An idle Mac still admits unprojected: the request prefills alone
+/// and measures the isolated rate. Engines with their own evidence recovery
+/// (GLM-5.3-Flash, native MiMo) and reviewed calibrations are unchanged.
+///
+/// On by default; `DARKBLOOM_CONTENDED_PREFILL_ADMISSION=0` restores the
+/// unprojected admission. Read once per bridge; the LaunchAgent forwards it.
+enum ContendedPrefillAdmission {
+    static let environmentKey = "DARKBLOOM_CONTENDED_PREFILL_ADMISSION"
+    static let enabled = resolve()
+
+    static func resolve(environment: [String: String] = ProcessInfo.processInfo.environment) -> Bool {
+        DeadlineAdmissionFixes.isOn(environmentKey, environment: environment)
+    }
+
+    /// The prefill rate to project with when there is no isolated one: the
+    /// fresh `contended` rate while the Mac is busy, else nil (unprojected).
+    static func rate(contended: Double?, macIdle: Bool) -> Double? {
+        guard !macIdle, let contended, contended.isFinite, contended > 0 else { return nil }
+        return contended
+    }
+}
+
 /// Consecutive `deadline_unreachable` refusals that stale isolated prefill
 /// evidence explains on an idle Mac, with nothing admitted in between. A
 /// refusal measures nothing, so expired evidence that refuses is never

@@ -297,8 +297,10 @@ enum GenerationLoopExitThinkingPolicy {
 
     /// Whether `text` leaves the channel open: its last marker opens it.
     static func endsInside(_ text: String, open: String, close: String) -> Bool {
-        guard let opened = text.range(of: open, options: .backwards) else { return false }
-        guard let closed = text.range(of: close, options: .backwards) else { return true }
+        // `.literal` by scalar (`ProviderScalarMarkers`): a mark next to a marker does not hide it.
+        let options: String.CompareOptions = ProviderScalarMarkers.isEnabled ? [.backwards, .literal] : .backwards
+        guard let opened = text.range(of: open, options: options) else { return false }
+        guard let closed = text.range(of: close, options: options) else { return true }
         return opened.lowerBound > closed.lowerBound
     }
 }

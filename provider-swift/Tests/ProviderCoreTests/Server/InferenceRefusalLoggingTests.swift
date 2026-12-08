@@ -338,6 +338,9 @@ struct InferenceRefusalLoggingTests {
         .unsupportedOutputControl: "Inference failure: invalid request (unsupported output control)",
         .missingUserQuery: "Inference failure: invalid request (missing user query)",
         .mediaRoleNotRendered: "Inference failure: invalid request (media role not rendered)",
+        .emptyMessages: "Inference failure: invalid request (empty messages)",
+        .samplingOutOfRange: "Inference failure: invalid request (sampling out of range)",
+        .invalidResponseSchema: "Inference failure: invalid request (invalid response schema)",
     ]
 
     @Test func everyReasonHasItsOwnPublicLine() {

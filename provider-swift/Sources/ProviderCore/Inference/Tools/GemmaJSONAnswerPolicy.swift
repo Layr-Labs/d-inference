@@ -23,6 +23,13 @@ enum GemmaJSONAnswerPolicy {
     private static let logger = ProviderLogger(
         subsystem: BuildEnvironment.current.serviceLogSubsystem, category: "json-answer")
 
+    /// Whether a Gemma 4 target of `modelType` takes the grammar (the type
+    /// check `constraint` makes; `JSONAnswerCoverage`).
+    static func admits(modelType: String?) -> Bool {
+        guard let modelType else { return false }
+        return modelTypes.contains(modelType)
+    }
+
     static func isEnabled(_ value: String?) -> Bool {
         guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
               !value.isEmpty else { return true }
@@ -47,7 +54,7 @@ enum GemmaJSONAnswerPolicy {
         enabled: Bool = enabled,
         allowsMedia: Bool = false
     ) -> GemmaJSONAnswerConstraint? {
-        guard enabled, let modelType, modelTypes.contains(modelType),
+        guard enabled, let modelType, admits(modelType: modelType),
               let format = request.responseFormat, format.requiresJSONOutput,
               request.tools?.isEmpty ?? true, request.toolChoice == nil || request.toolChoice == .mode(.auto),
               request.stop?.isEmpty ?? true, request.reasoningParser == .gemma4,

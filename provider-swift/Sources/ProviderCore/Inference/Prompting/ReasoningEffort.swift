@@ -91,6 +91,19 @@ extension ReasoningEffort {
         }
     }
 
+    /// Qwen4-35B-A3B's template (`qwen4_moe`) renders `low`, `high` (its
+    /// default) and `xhigh`, and `off` with thinking off; it raises for any
+    /// other effort, for `off` with thinking on, and for any effort but `off`
+    /// with thinking off (`ReasoningEffortPolicy.templateEffort`). `none` gets
+    /// a level only when a switch keeps thinking on.
+    var qwen4MoELevel: ReasoningEffort {
+        switch self {
+        case .none, .minimal, .low: .low
+        case .medium, .high: .high
+        case .xhigh, .max: .xhigh
+        }
+    }
+
     /// GLM-5.3-Flash's template renders `low`, `high` and `max` (its default);
     /// nil switches thinking off. The coordinator's pool and prompt sidecar
     /// map the same way.
@@ -170,7 +183,7 @@ enum ReasoningEffortPolicy {
     /// is refused for them. Any other model ignores the effort.
     /// `qwen3_vl_moe` is left out: it holds instruct-only Qwen3-VL builds.
     static let reasoningModelTypes: Set<String> = [
-        "qwen3_5", "qwen3_5_moe", "prism_hadamard_qwen35", "qwen4_exp", "qwen4_exp_text",
+        "qwen3_5", "qwen3_5_moe", "prism_hadamard_qwen35", "qwen4_exp", "qwen4_exp_text", "qwen4_moe", "qwen4_moe_text",
         "gemma4", "gemma4_text", "gemma4_vision", "diffusion_gemma", "gpt_oss",
         "nemotron_h", "nemotron_h_omni", "mimo_v2", "glm5_next", "glm5_next_text", "glm5_next_mtp", "flint",
         "inkling2_loop",
@@ -178,6 +191,15 @@ enum ReasoningEffortPolicy {
 
     /// The Qwen 3.5 template family's model types.
     static let qwen35TemplateTypes: Set<String> = ["qwen3_5", "qwen3_5_moe", "prism_hadamard_qwen35"]
+
+    /// Qwen4-35B-A3B's model types, whose template takes
+    /// `ReasoningEffort.qwen4MoELevel` while thinking and `off` otherwise.
+    static let qwen4MoETemplateTypes: Set<String> = ["qwen4_moe", "qwen4_moe_text"]
+
+    /// Whether a model's template takes Qwen4-35B-A3B's levels.
+    static func takesQwen4MoELevels(modelType: String?) -> Bool {
+        normalized(modelType).map(qwen4MoETemplateTypes.contains) == true
+    }
 
     /// Model types whose template has a thinking switch and no effort level,
     /// so an effort sets the switch (`ReasoningEffort.oneDepthThinking`): Gemma
@@ -224,6 +246,7 @@ enum ReasoningEffortPolicy {
 
     /// The `reasoning_effort` a template receives for `effort`: while
     /// thinking, Qwen 3.8's level for it where the model takes those levels;
+    /// Qwen4-35B-A3B's level while thinking and `off` with thinking off;
     /// GPT-OSS's Harmony level, thinking or not; Inkling 2's own name for it,
     /// `none` with thinking off (`Inkling2PromptContract`); otherwise the
     /// effort as sent (a Qwen template ignores it with thinking off). A value
@@ -236,6 +259,9 @@ enum ReasoningEffortPolicy {
         if Inkling2PromptContract.applies(modelType: modelType) {
             return Inkling2PromptContract.templateEffort(named.rawValue, thinking: thinking) ?? effort
         }
+        if takesQwen4MoELevels(modelType: modelType) {
+            return thinking == false ? qwen4MoEThinkingOff : named.qwen4MoELevel.rawValue
+        }
         if thinking != false, takesQwen38Levels(modelID: modelID, modelType: modelType) {
             return named.qwen38Level.rawValue
         }
@@ -244,6 +270,10 @@ enum ReasoningEffortPolicy {
         }
         return effort
     }
+
+    /// The effort Qwen4-35B-A3B's template takes with thinking off; any other
+    /// value raises there.
+    static let qwen4MoEThinkingOff = "off"
 
     private static func normalized(_ modelType: String?) -> String? {
         modelType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()

@@ -57,3 +57,23 @@ extension ChatTemplateControls: Decodable {
         clientStreams = (try? values.decode(Bool.self, forKey: .stream)) == true
     }
 }
+
+extension ChatTemplateControls {
+    /// The decline as a chat body spells it: `reasoning.exclude: true` or
+    /// `include_reasoning: false` (only JSON booleans).
+    static func bodyDeclinesReasoning(_ decoder: any Decoder) -> Bool {
+        guard let values = try? decoder.container(keyedBy: CodingKeys.self) else { return false }
+        let reasoning = try? values.nestedContainer(keyedBy: ReasoningKeys.self, forKey: .reasoning)
+        return (try? reasoning?.decode(Bool.self, forKey: .exclude)) == true
+            || (try? values.decode(Bool.self, forKey: .includeReasoning)) == false
+    }
+
+    /// The controls with a Responses body's decline (`LocalResponseRequest`),
+    /// read as from a chat body, so `ProviderPromptContractPipeline.declinesReasoning`
+    /// sees it on `/v1/responses` too.
+    func withDeclinedReasoning(from decoder: any Decoder) -> Self {
+        var copy = self
+        copy.declinesReasoning = Self.bodyDeclinesReasoning(decoder)
+        return copy
+    }
+}

@@ -479,11 +479,14 @@ extension EngineV2Bridge {
             // The same coordinator hint that gates the write also tells the
             // engine which fork boundary is worth staging.
             prefixCheckpointTargetTokens: donationDemand?.repeatedPrefixTokens,
-            // The native block engine's decoder matches stops over the whole
-            // output, so its requests carry no scope and the reported stop
-            // agrees with the one that matched.
-            stopStringScope: ownedEngine is CBv2NativeBlockEngine
-                ? nil : stopStringScope ?? self.stopStringScope
+            // The native block engine (diffusion Gemma) honors the request's
+            // scope too (`NativeBlockStopScope`): client stops skip its thought
+            // and tool-call frames. Switched off it matches stops over the whole
+            // output, with no scope, so the reported stop agrees with the one
+            // that matched.
+            stopStringScope: Self.engineStopScope(
+                nativeBlock: ownedEngine is CBv2NativeBlockEngine,
+                requested: stopStringScope, slotDefault: self.stopStringScope)
         )
         // The engine is asked for the output resolved above, which the service
         // allowance was sized for, not the translation's `max_tokens ?? default`.
@@ -1332,7 +1335,9 @@ extension EngineV2Bridge {
             terminalPrecedesPublication: engineRequest.terminalPrecedesCheckpointPublication,
             httpResponse: distributed == nil ? nil : httpResponse,
             prefillProgress: prefillProgress,
-            loopGuard: loopGuard
+            loopGuard: loopGuard,
+            reasoningSpan: usageSignal == nil ? nil
+                : ReasoningSpanCounter(tokenizer: tokenizer.inner, promptTokens: promptTokens)
         )
 
         let bridge = self
@@ -1350,6 +1355,7 @@ extension EngineV2Bridge {
                 continuation.onTermination = nil
                 throw error
             }
+            LocalTTFTTrace.current?.markHeadReleased()
             // The engine has admitted the prompt: it says so until its first token.
             prefillProgress?.accept(promptTokens: promptTokens.count)
         }

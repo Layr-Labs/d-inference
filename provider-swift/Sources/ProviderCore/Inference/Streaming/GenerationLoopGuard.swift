@@ -37,6 +37,9 @@ public struct GenerationLoopGuard: Sendable {
     private(set) var insideThinking: Bool
     /// The end of the previous delta's text for the channel markers.
     private var channelCarry = ""
+    /// Markers searched and carried by scalar (`ProviderScalarMarkers`): a
+    /// mark next to `<think>`, `</think>` or a call marker does not hide it.
+    private let byScalar = ProviderScalarMarkers.isEnabled
     /// Set when the guard's stop ended the thought rather than the answer.
     private(set) var endsThought = false
     /// A tool-call frame turned the guard off: there is no thought to end.
@@ -103,12 +106,15 @@ public struct GenerationLoopGuard: Sendable {
             let scanned = carry + text
             let bytes = markerBytes
             if bytes.isEmpty || scanned.utf8.contains(where: { bytes.contains($0) }),
-               toolCallMarkers.contains(where: { scanned.contains($0) }) {
+               toolCallMarkers.contains(where: {
+                   byScalar ? scanned.range(of: $0, options: .literal) != nil : scanned.contains($0)
+               }) {
                 disarmed = true
                 sawToolCall = true
                 return nil
             }
-            carry = String(scanned.suffix(carryLength))
+            carry = byScalar ? ProviderScalarMarkers.last(scanned, scalars: carryLength)
+                : String(scanned.suffix(carryLength))
         }
         if let exitThinking, !text.isEmpty {
             let wasInside = insideThinking
@@ -157,14 +163,20 @@ public struct GenerationLoopGuard: Sendable {
     private mutating func followChannel(_ text: String, markers: GenerationLoopExitThinking) {
         let scanned = channelCarry + text
         if scanned.utf8.contains(UInt8(ascii: "<")) {
-            let opened = scanned.range(of: markers.openMarker, options: .backwards)
-            let closed = scanned.range(of: markers.closeMarker, options: .backwards)
+            let options: String.CompareOptions = byScalar ? [.backwards, .literal] : .backwards
+            let opened = scanned.range(of: markers.openMarker, options: options)
+            let closed = scanned.range(of: markers.closeMarker, options: options)
             switch (opened, closed) {
             case (nil, nil): break
             case (.some, nil): insideThinking = true
             case (nil, .some): insideThinking = false
             case (.some(let open), .some(let close)): insideThinking = open.lowerBound > close.lowerBound
             }
+        }
+        if byScalar {
+            let keep = max(markers.openMarker.unicodeScalars.count, markers.closeMarker.unicodeScalars.count) - 1
+            channelCarry = ProviderScalarMarkers.last(scanned, scalars: max(0, keep))
+            return
         }
         let keep = max(markers.openMarker.count, markers.closeMarker.count) - 1
         channelCarry = String(scanned.suffix(max(0, keep)))

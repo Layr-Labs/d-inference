@@ -204,10 +204,15 @@ actor NemotronSuperLocalBinding {
         let cancel = RowCancel { await bridge.cancel(requestId: requestID) }
         await withTaskCancellationHandler {
             var spliceFinished: (@Sendable () async -> Void)?
+            // Client stops skip the reasoning and the tool-call frames (`SuperStopScope`).
+            let declaresTools = request.tools?.isEmpty == false
             var stream = await bridge.submitTokenized(
                 promptTokens: tokens, request: request, requestId: requestID,
                 cacheScope: cacheScope ?? "", cacheEnabled: cacheScope != nil, cachePolicy: cachePolicy,
-                usageSignal: usage, tokenConstraint: tokenConstraint, donationDemand: donationDemand,
+                usageSignal: usage, tokenConstraint: tokenConstraint,
+                stopStringScope: ReasoningStopScope.nemotronSuper(
+                    promptTokens: tokens, declaresTools: declaresTools, tokenizer: bridge.tokenizer.inner),
+                donationDemand: donationDemand,
                 loopGuard: loopGuard)
             // A constrained row has no exit (`GenerationLoopGuardPolicy`): its
             // continuation would be submitted without the grammar.
@@ -239,7 +244,11 @@ actor NemotronSuperLocalBinding {
                                     requestId: continuationID,
                                     cacheScope: cacheScope ?? "", cacheEnabled: cacheScope != nil,
                                     cachePolicy: cachePolicy,
-                                    usageSignal: continuationUsage, donationDemand: donationDemand,
+                                    usageSignal: continuationUsage,
+                                    stopStringScope: ReasoningStopScope.nemotronSuper(
+                                        promptTokens: continuationPrompt, declaresTools: declaresTools,
+                                        tokenizer: bridge.tokenizer.inner),
+                                    donationDemand: donationDemand,
                                     loopGuard: loopGuard.withoutExit())
                             }
                         }

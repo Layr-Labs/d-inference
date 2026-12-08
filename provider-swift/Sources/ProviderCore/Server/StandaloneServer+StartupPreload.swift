@@ -40,12 +40,33 @@ extension StandaloneServer {
             freeMemoryGb: { await owner.availableMemoryGb() },
             load: { id in try await owner.ensureModelLoaded(id, allowEviction: false) },
             shapeWarmup: { id in await owner.startupShapeWarmup(id) },
-            log: { line in standaloneLogger.info("\(line)") },
+            log: { line in
+                standaloneLogger.info("\(line)")
+                Qwen4TruthfulListing.mirrorPreloadLine(line)
+            },
             currentRequiredGb: { id in await owner.startupPreloadRequiredGb(for: id) },
             canLoadMore: { await owner.startupPreloadHasFreeSlot() },
             reclaimBeforeSkip: { await owner.releaseReclaimableMemoryForLoad() }
         ))
-        return await preloader.run(candidates: plan)
+        let summary = await preloader.run(candidates: plan)
+        logQwen4ListingDecisions()
+        return summary
+    }
+
+    /// What a coordinator connection from this Mac would advertise of Qwen4
+    /// (`Qwen4TruthfulListing`), decided as a registration decides it and
+    /// logged on stderr after the startup preload, so the serve log carries
+    /// the decision and its figures.
+    func logQwen4ListingDecisions() {
+        let headroomGb = Double(UnifiedMemoryCap.loadHeadroomBytes(
+            activationReserveBytes: resolvedActivationReserveBytes)) / (1024.0 * 1024.0 * 1024.0)
+        let free = kvBudget.bestCaseFreeForLoadGb(headroomGb: headroomGb)
+        for model in models {
+            guard let decision = Qwen4TruthfulListing.decide(
+                model, loaded: slots[model.id] != nil, freeForLoadGb: free, loadHeadroomGb: headroomGb)
+            else { continue }
+            Qwen4TruthfulListing.logger.info("\(decision.line)")
+        }
     }
 
     /// Before the listener opens nothing preempts the excluded shape warmup,

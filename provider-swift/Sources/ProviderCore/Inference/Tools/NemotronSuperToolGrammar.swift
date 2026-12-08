@@ -75,6 +75,7 @@ enum NemotronSuperToolGrammar {
         request.maxTokens = maxTokens
         return QwenStrictToolGrammar.build(prepared: prepared, request: request, family: family,
             tokenizer: tokenizer, defaultMaxTokens: maxTokens, stopTokenIDs: stopTokenIDs,
-            promptTokens: promptTokens, runsTokenConstraints: runsTokenConstraints)
+            promptTokens: promptTokens, runsTokenConstraints: runsTokenConstraints,
+            modelType: QwenStrictToolGrammar.nemotronModelType)
     }
 }

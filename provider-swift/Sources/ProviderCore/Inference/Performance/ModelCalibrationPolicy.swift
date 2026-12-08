@@ -8,6 +8,24 @@ enum ModelCalibrationPolicy {
     static let interruptionBackoff: Duration = .seconds(30)
     static let maximumGroupSeconds = 15.0
 
+    /// An ordinary engine's interrupted first bootstrap retries once the Mac
+    /// has been idle this long (on the next capacity tick that finds it so)
+    /// instead of after `interruptionBackoff`. Until that bootstrap finishes,
+    /// a slot without a reviewed deadline profile has no isolated prefill rate,
+    /// and deadline admission admits coordinator requests unprojected.
+    static let fastRetryIdleGap: Duration = .milliseconds(500)
+    /// `0` / `false` / `no` / `off` restores `interruptionBackoff` for it.
+    static let fastRetryEnvironmentKey = "DARKBLOOM_CALIBRATION_FAST_RETRY"
+    /// Read once per process.
+    static let fastRetry = fastRetryEnabled()
+
+    static func fastRetryEnabled(
+        environment: [String: String] = ProcessInfo.processInfo.environment) -> Bool {
+        guard let raw = environment[fastRetryEnvironmentKey]?
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else { return true }
+        return !["0", "false", "no", "off"].contains(raw)
+    }
+
     struct Cell: Sendable, Equatable {
         let promptTokens: Int
         let outputTokens: Int
@@ -211,6 +229,11 @@ struct ModelCalibrationState {
     var inkling2DepthWarmup: Inkling2DepthWarmup.Runner?
     var inkling2DepthWarmupFinished = false
     var nextAttempt: ContinuousClock.Instant?
+    /// The next attempt is a fast retry: it starts only once the Mac has been
+    /// idle for `fastRetryIdleGap`, not between two requests of a burst.
+    var retryNeedsIdleGap = false
+    /// Tests pin the fast retry; production reads `ModelCalibrationPolicy.fastRetry`.
+    var fastRetryOverride: Bool?
     var interrupted = false
     var closed = false
 }

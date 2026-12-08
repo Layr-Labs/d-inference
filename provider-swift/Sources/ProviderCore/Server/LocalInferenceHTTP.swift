@@ -369,7 +369,13 @@ func makeLocalInferenceApplication(
                 MLXOpenAIService(engine: $0, responseStore: responseStore, metrics: metrics)
             }
         },
-        toolSchemaRefModeFor: toolSchemaRefModeFor)
+        toolSchemaRefModeFor: toolSchemaRefModeFor,
+        // SDK-L1 (`CollectedLogprobs`) for Qwen4-35B-A3B only (`CollectedLogprobsScope`):
+        // Flash-Next, Qwen 3.x, GLM, Gemma, GPT-OSS, Nemotron and every other
+        // model keep every captured entry.
+        collectedLogprobsAsStreamedFor: { model in
+            CollectedLogprobsScope.applies(toModelType: await modelTypeProvider?(model))
+        })
     // GET /metrics is served by the metrics responder: the upstream
     // ServerMetrics body plus the provider-owned MTP posture lines (see
     // LocalMetricsResponder for why the upstream route cannot be extended).

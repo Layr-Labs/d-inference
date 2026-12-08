@@ -118,10 +118,12 @@ struct CachePromptParityTests {
         }
         let reasoningTypes = try #require(vectors["reasoning_model_types"] as? [String])
         let qwenTemplateTypes = try #require(vectors["qwen35_template_model_types"] as? [String])
+        let qwen4MoETemplateTypes = try #require(vectors["qwen4_moe_template_model_types"] as? [String])
         let switchTypes = try #require(vectors["thinking_switch_model_types"] as? [String])
         let qwen38IDs = try #require(vectors["qwen38_model_ids"] as? [String])
         #expect(Set(reasoningTypes) == ReasoningEffortPolicy.reasoningModelTypes)
         #expect(Set(qwenTemplateTypes) == ReasoningEffortPolicy.qwen35TemplateTypes)
+        #expect(Set(qwen4MoETemplateTypes) == ReasoningEffortPolicy.qwen4MoETemplateTypes)
         #expect(Set(switchTypes) == ReasoningEffortPolicy.effortSwitchTypes)
         #expect(Set(qwen38IDs) == ModelRuntimeRequirements.qwen38ConcreteModelIDs)
         for type in reasoningTypes {
@@ -131,7 +133,7 @@ struct CachePromptParityTests {
             #expect(!ReasoningEffortPolicy.reasons(modelID: "any/model", modelType: type), "\(type)")
         }
         let cases = try #require(vectors["cases"] as? [[String: Any]])
-        #expect(cases.count == 475)
+        #expect(cases.count == 516)
         let asked = Set(cases.compactMap { $0["model_type"] as? String })
         #expect(ReasoningEffortPolicy.reasoningModelTypes.isSubset(of: asked),
                 "types that reason without cases: \(ReasoningEffortPolicy.reasoningModelTypes.subtracting(asked))")

@@ -34,6 +34,41 @@ enum TokenLimitCutPolicy {
     static func enabled(environment: [String: String]) -> Bool {
         !ToolOutputLeniencySwitch.isOff(environment[environmentKey])
     }
+
+    /// The cut rule, as OpenRouter's Exacto reads a cut response:
+    /// - a cut that leaves a call whose arguments are incomplete (inside a
+    ///   parameter or value, or before `</function>`) finishes `length`;
+    /// - a cut after a call's `</function>` but before `</tool_call>` leaves a
+    ///   complete, usable call: it is returned and the response finishes
+    ///   `tool_calls` (the flush completes a call only when its payload closed,
+    ///   `NativeToolStreamRouter.flushCompletesWholeCalls`);
+    /// - a start tag the cut left partial (`<tool_`) after complete calls opens
+    ///   no call: its text is dropped and the response finishes `tool_calls`
+    ///   with the complete calls (`NativeToolStreamRouter.droppingPartialStartTag`).
+    ///
+    /// A cut inside a call frame that has not finished ends `length` even when
+    /// whole calls left before it, whether the frame's fragments left (the
+    /// call stays open with them, as above) or not (the frame is dropped,
+    /// never shown as text). Before, a frame the cut dropped before any of it
+    /// left finished the response `tool_calls`, so a client could not tell a
+    /// call was lost. `parallel_tool_calls: false` still keeps only the first
+    /// call: a later frame it would drop anyway is not the cut's.
+    ///
+    /// `DARKBLOOM_LENGTH_FINISH_FOR_CUT_CALLS`: unset or any other value
+    /// keeps it on; `0`, `off`, `false` or `no` restores the `tool_calls`
+    /// finish and the frame text, a partial start tag's included. Read once
+    /// per process; tests set `cutFramesOverride`.
+    static let cutFramesEnvironmentKey = "DARKBLOOM_LENGTH_FINISH_FOR_CUT_CALLS"
+
+    static let cutFramesEndAtLengthInProcess = cutFramesEnabled(environment: ProcessInfo.processInfo.environment)
+
+    static func cutFramesEnabled(environment: [String: String]) -> Bool {
+        !ToolOutputLeniencySwitch.isOff(environment[cutFramesEnvironmentKey])
+    }
+
+    @TaskLocal static var cutFramesOverride: Bool?
+
+    static var cutFramesEndAtLength: Bool { cutFramesOverride ?? cutFramesEndAtLengthInProcess }
 }
 
 /// A call to a `strict` function of an `auto` request whose client streams

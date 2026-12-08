@@ -59,6 +59,7 @@ struct ReasoningEffortValuesTests {
             let effort = try #require(ReasoningEffort(rawValue: name))
             let thinks = name != "none"
             #expect(effort.qwen38Level.rawValue == rule(name, ["low", "medium", "xhigh"]), "Qwen 3.8, \(name)")
+            #expect(effort.qwen4MoELevel.rawValue == rule(name, ["low", "high", "xhigh"]), "Qwen4-35B-A3B, \(name)")
             #expect(effort.glmLevel?.rawValue == (thinks ? rule(name, ["low", "high", "max"]) : nil), "GLM, \(name)")
             // Super's depths: `medium_effort`, then its default, ranked as `high`.
             #expect(effort.nemotronSuperMediumEffort == (thinks ? rule(name, ["medium", "high"]) == "medium" : nil),
@@ -93,6 +94,67 @@ struct ReasoningEffortValuesTests {
                 #expect(context["enable_thinking"] as? Bool != false, "\(type) \(effort) \(spelling)")
             }
         }
+    }
+
+    /// Qwen4-35B-A3B's template takes `low`, `high` and `xhigh` while
+    /// thinking and only `off` with thinking off; it raises for anything else.
+    /// Every effort renders one of them, by model type, whatever the ID.
+    @Test(arguments: [
+        ("qwen4-35b-a3b", "qwen4_moe"), ("qwen4-35b-a3b", "qwen4_moe_text"),
+        ("mlx-community/Qwen4-35B-A3B-oQ4e-mtp", "qwen4_moe"), ("opaque-alias", "qwen4_moe"),
+    ])
+    func qwen4MoERendersItsNearestLevelAndOffWithThinkingOff(model: String, type: String) throws {
+        let levels = ["minimal": "low", "low": "low", "medium": "high", "high": "high", "xhigh": "xhigh",
+                      "max": "xhigh"]
+        for spelling in Spelling.allCases {
+            for off in ["none", "off", "0", "OFF"] {
+                let context = try Self.context(model: model, type: type, effort: off, spelling)
+                #expect(context["enable_thinking"] as? Bool == false, "\(type) \(off) \(spelling)")
+                #expect(context["reasoning_effort"] as? String == "off", "\(type) \(off) \(spelling)")
+            }
+            for (effort, level) in levels {
+                let context = try Self.context(model: model, type: type, effort: effort, spelling)
+                #expect(context["reasoning_effort"] as? String == level, "\(type) \(effort) \(spelling)")
+                #expect(context["enable_thinking"] == nil, "\(type) \(effort) \(spelling)")
+            }
+        }
+        // A thinking switch the caller sets decides: off renders `off` whatever
+        // the effort, on renders a level, `none` its lowest.
+        let message = OpenAIChatMessage(role: .user, content: .text("hi"))
+        for effort in Self.efforts {
+            let request = OpenAIChatCompletionRequest(model: model, messages: [message],
+                reasoning: .init(effort: effort))
+            let off = try #require(MultiModelBatchSchedulerEngine.templateAdditionalContext(
+                for: request, controls: .init(enableThinking: false), modelType: type))
+            #expect(off["enable_thinking"] as? Bool == false, "\(type) off \(effort)")
+            #expect(off["reasoning_effort"] as? String == "off", "\(type) off \(effort)")
+            let on = try #require(MultiModelBatchSchedulerEngine.templateAdditionalContext(
+                for: request, controls: .init(enableThinking: true), modelType: type))
+            #expect(on["enable_thinking"] as? Bool == true, "\(type) on \(effort)")
+            #expect(on["reasoning_effort"] as? String == ReasoningEffort(rawValue: effort)?.qwen4MoELevel.rawValue,
+                    "\(type) on \(effort)")
+        }
+        // Without an effort the template's own default (`high`) applies.
+        let plain = MultiModelBatchSchedulerEngine.templateAdditionalContext(
+            for: OpenAIChatCompletionRequest(model: model, messages: [message]), controls: .init(),
+            modelType: type)
+        #expect(plain?["reasoning_effort"] == nil)
+    }
+
+    /// The A3B template is not Flash-Next's: Qwen 3.8's levels stay with
+    /// Flash-Next, and the A3B's levels follow its model types.
+    @Test(arguments: [Qwen4ModelIdentity.qwen4MoERegistryModelID, Qwen4ModelIdentity.qwen4MoEArtifactModelID,
+                      Qwen4ModelIdentity.qwen4MoEUpstreamModelID])
+    func effortTemplateBelongsToTheModelType(id: String) {
+        for type in ["qwen4_moe", "qwen4_moe_text"] {
+            #expect(!Qwen4SupportPolicy.ownsEffortTemplate(modelID: id, modelType: type))
+            #expect(!ReasoningEffortPolicy.takesQwen38Levels(modelID: id, modelType: type))
+            #expect(ReasoningEffortPolicy.takesQwen4MoELevels(modelType: type))
+            #expect(ReasoningEffortPolicy.reasons(modelID: id, modelType: type))
+        }
+        #expect(Qwen4SupportPolicy.ownsEffortTemplate(
+            modelID: Qwen4SupportPolicy.registryModelID, modelType: "qwen4_exp"))
+        #expect(!ReasoningEffortPolicy.takesQwen4MoELevels(modelType: "qwen4_exp"))
     }
 
     /// Every effort is taken, and only `none` sets `enable_thinking` false:

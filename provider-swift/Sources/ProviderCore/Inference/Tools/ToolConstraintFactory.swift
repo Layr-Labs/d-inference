@@ -95,13 +95,21 @@ enum ToolConstraintFactory {
                         maxTokens: request.maxTokens ?? defaultMaxTokens, stopTokenIDs: stopTokenIDs,
                         promptTokens: nativePromptTokens)
                 }
-                if Qwen4ModelIdentity.isQualified(modelContext.modelId),
-                   modelContext.modelType == "qwen4_exp" {
+                if Qwen4ModelIdentity.isQualified(modelContext.modelId,
+                                                  nativeModelType: modelContext.modelType) {
                     guard let nativePromptTokens, !nativePromptTokens.isEmpty,
                           let prefix = ReasoningPromptProbe.streamingPrefix(forPromptTail:
                             tokenizer.inner.decode(tokenIds: Array(nativePromptTokens.suffix(ReasoningPromptProbe.tailTokenCount)),
                                 skipSpecialTokens: false)) else {
                         throw ToolConstraintSchemaError.invalid("Native Qwen4 tool framing requires the rendered prompt boundary")
+                    }
+                    // `ToolArgumentGrammar`: the frame and its arguments held
+                    // to the declaration; a declined request keeps the native
+                    // framing below.
+                    if let held = QwenStrictToolGrammar.forcedConstraint(prepared: prepared, request: request,
+                        tokenizer: tokenizer, modelType: modelContext.modelType, defaultMaxTokens: defaultMaxTokens,
+                        stopTokenIDs: stopTokenIDs, promptTokens: nativePromptTokens) {
+                        return held
                     }
                     return try Qwen4NativeToolConstraint(mode: prepared.mode,
                         maxTokens: request.maxTokens ?? defaultMaxTokens,

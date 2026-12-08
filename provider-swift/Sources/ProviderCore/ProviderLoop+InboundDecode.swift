@@ -250,7 +250,8 @@ struct InboundChatExtensions {
         let top_logprobs: Int?
     }
     private struct BiasProbe: Decodable { let logit_bias: [String: Float]? }
-    private struct SeedProbe: Decodable { let seed: UInt64? }
+    /// A negative integer seed is its bit pattern (`SeedAnyInteger`).
+    private struct SeedProbe: Decodable { let seed: SeedAnyInteger.Value? }
     private struct CompletionTokensProbe: Decodable { let max_completion_tokens: Int? }
 
     private(set) var templateControls = ChatTemplateControls()
@@ -290,7 +291,7 @@ struct InboundChatExtensions {
         }
         let rawBias = (try? BiasProbe(from: decoder))?.logit_bias
         let bias = (rawBias?.isEmpty == false) ? rawBias : nil
-        let seed = (try? SeedProbe(from: decoder))?.seed
+        let seed = (try? SeedProbe(from: decoder))?.seed?.seed
         if bias != nil || seed != nil {
             samplingOverrides = EngineV2SamplingOverrides(logitBias: bias, seed: seed)
         }

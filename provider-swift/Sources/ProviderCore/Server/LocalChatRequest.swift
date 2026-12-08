@@ -11,8 +11,9 @@ struct LocalChatRequest: Decodable {
     init(from decoder: any Decoder) throws {
         request = try AliasedChatRequest(from: decoder).request
         templateControls = try ChatTemplateControls(from: decoder).withPromptDate(.capture())
-        // Newer OpenAI clients send the output limit as `max_completion_tokens`, which the coordinator also reads;
-        // the request type knows only `max_tokens`, which wins when both are sent.
+        // Newer OpenAI clients send the output limit as `max_completion_tokens`. With `MaxCompletionTokens` on,
+        // `AliasedChatRequest` has already made the smaller of the two the limit; off, `max_tokens` wins when
+        // both are sent, as before.
         if request.maxTokens == nil {
             request.maxTokens = (try? CompletionTokensAlias(from: decoder))?.maxCompletionTokens
         }

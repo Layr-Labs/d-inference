@@ -6,6 +6,7 @@
 import Foundation
 import MLXLMCommon
 import MLXLMServer
+import ProviderCoreFoundation
 
 extension MediaIngest {
 
@@ -42,6 +43,24 @@ extension MediaIngest {
         "qwen3.6-35b-a3b-vl-mtp-mxfp8": qwenVideoBudget,
     ]
 
+    /// Qwen4-35B-A3B (every ID of `Qwen4ModelIdentity.Build.qwen4MoE35BA3B`)
+    /// takes the same caps: its processor reads them (the SDK's
+    /// `Qwen4ExpProcessor.videoCaps`; an SDK without that ignores them).
+    /// Without them a clip keeps the checkpoint's sampling: 2 fps, up to 768
+    /// frames and 25,165,824 clip pixels (12,288 visual tokens) per clip.
+    /// `DARKBLOOM_QWEN4_VIDEO_BUDGET=0` keeps the checkpoint's sampling.
+    static let qwen4MoEVideoBudgetEnvironmentKey = "DARKBLOOM_QWEN4_VIDEO_BUDGET"
+
+    /// The caps table entry for `model`: `modelVideoBudget`, else the
+    /// Qwen4-35B-A3B caps unless `qwen4MoEVideoBudgetEnvironmentKey` is `0`.
+    static func baseVideoBudget(forModel model: String, environment: [String: String]) -> VideoBudget? {
+        if let budget = modelVideoBudget[model] { return budget }
+        guard Qwen4ModelIdentity.build(for: model) == .qwen4MoE35BA3B,
+            environment[qwen4MoEVideoBudgetEnvironmentKey]?.trimmingCharacters(in: .whitespaces) != "0"
+        else { return nil }
+        return qwenVideoBudget
+    }
+
     static let qwenVideoFramesEnvironmentKey = "DARKBLOOM_QWEN_VIDEO_MAX_FRAMES"
     static let qwenVideoTokensEnvironmentKey = "DARKBLOOM_QWEN_VIDEO_MAX_TOKENS"
 
@@ -51,13 +70,15 @@ extension MediaIngest {
     static let qwenVideoFramesOverrideRange = 1 ... 64
     static let qwenVideoTokensOverrideRange = 256 ... 16_384
 
-    /// The video caps of `model`'s requests, if it has any. A valid
+    /// The video caps of `model`'s requests, if it has any (`baseVideoBudget`). A valid
     /// `DARKBLOOM_QWEN_VIDEO_MAX_FRAMES` / `_MAX_TOKENS` replaces that cap.
     static func videoBudget(
         forModel model: String?,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> VideoBudget? {
-        guard let budget = model.flatMap({ modelVideoBudget[$0] }) else { return nil }
+        guard let budget = model.flatMap({ baseVideoBudget(forModel: $0, environment: environment) }) else {
+            return nil
+        }
         func override(_ key: String, in range: ClosedRange<Int>) -> Int? {
             environment[key].flatMap { Int($0) }.flatMap { range.contains($0) ? $0 : nil }
         }

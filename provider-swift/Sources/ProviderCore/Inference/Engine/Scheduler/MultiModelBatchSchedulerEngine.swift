@@ -163,7 +163,11 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
     /// Profiler accumulator for the coordinator request this engine view
     /// serves (prompt-prep / tool-constraint / vision-prep stamps; handed on
     /// to the bridge). Nil for local HTTP and tests.
-    private let profile: RequestProfileBuilder?
+    private let coordinatorProfile: RequestProfileBuilder?
+    /// The profile this request's stamps go to: the coordinator's, or a local
+    /// request's TTFT trace while `DARKBLOOM_TTFT_TRACE` is on
+    /// (`LocalTTFTTrace.current`); nil otherwise. Stamps only.
+    private var profile: RequestProfileBuilder? { coordinatorProfile ?? LocalTTFTTrace.current?.profile }
     /// The local API's owner requests: how long one may wait for the memory
     /// requests already running hold (`OwnerMemoryWait`); the local API sets it.
     /// Nil for coordinator requests, which are refused at once so routing
@@ -204,7 +208,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         measurementPurpose: EngineMeasurementPurpose = .serving
     ) {
         self.measurementPurpose = measurementPurpose
-        self.profile = profile
+        self.coordinatorProfile = profile
         self.registryProvider = registryProvider
         self.ensureLoaded = ensureLoaded
         self.reserveModel = reserveModel
@@ -297,7 +301,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         self.promptWork = nil
         self.serviceReservationID = nil
         self.serviceReservation = nil
-        self.profile = nil
+        self.coordinatorProfile = nil
     }
 
     // MARK: - MLXServerEngine
@@ -333,7 +337,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
     ) async throws -> AsyncThrowingStream<MLXServerGenerationEvent, Error> {
         // A local HTTP engine may be shared by concurrent Chat/Responses calls.
         // The fallback usage channel belongs to this request, never to the engine.
-        let requestUsage = engineV2Usage ?? EngineV2RequestUsageSignal()
+        let requestUsage = engineV2Usage ?? EngineV2RequestUsageSignal.localRequest ?? EngineV2RequestUsageSignal()
         guard InklingAutoCallRetry.enabled || GemmaAutoCallRetry.enabled else {
             return try await streamChatCompletionAttempt(request: request, requestUsage: requestUsage)
         }
@@ -790,6 +794,12 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
             var kvTokens = MediaIngest.projectedKVTokens(
                 visionRequest, defaultMaxTokens: defaultMaxTokens,
                 contextLength: mediaGate.contextLength)
+            if !glmMedia, let container, Qwen4SupportPolicy.isQwen4ModelType(modelType) {
+                // A native Qwen4 image is charged its own visual tokens, not a flat 1,024.
+                kvTokens = await Qwen4ImageReservation.kvTokens(
+                    container: container, request: visionRequest, defaultMaxTokens: defaultMaxTokens,
+                    contextLength: mediaGate.contextLength, generic: kvTokens)
+            }
             if glmMedia, let container {
                 // GLM's tower runs inside this reservation, priced from each
                 // image's and video's own geometry (or its processor's caps).
@@ -1322,7 +1332,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         // cannot run it, is served as before.
         if tokenConstraint == nil, let bridge = engineV2Bridge,
            QwenStrictToolGrammar.isEnabled(modelId: request.model, modelType: modelType),
-           QwenStrictToolGrammar.isCandidate(prepared: prepared, parser: toolHandler?.format) {
+           QwenStrictToolGrammar.isCandidate(prepared: prepared, parser: toolHandler?.format, modelType: modelType) {
             let start = SuspendingClock.now
             let pair = await bridge.servesDistributedPair
             let native = await bridge.tracksNativeShutdown
@@ -1331,6 +1341,23 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                 modelType: modelType, defaultMaxTokens: bridge.defaultMaxTokens, stopTokenIDs: bridge.stopTokenIds,
                 promptTokens: promptTokens, runsTokenConstraints: !pair && !native)
             // The first such request per tokenizer builds its vocabulary.
+            profile?.markDuration(.toolConstraint, start: start)
+        }
+        // `ToolArgumentGrammar`: a forced Qwen 3.5–3.8 or Nemotron 3.5 call held
+        // to its declaration (Qwen4's is built with its native framing above).
+        // A request the grammar declines keeps the guard below.
+        if tokenConstraint == nil, let bridge = engineV2Bridge, prepared.mode.requiresInferenceConstraint,
+           ToolArgumentGrammar.covers(modelType: modelType),
+           let parser = toolHandler?.format, parser == .qwen35 || parser == .nemotron {
+            let start = SuspendingClock.now
+            let pair = await bridge.servesDistributedPair
+            let native = await bridge.tracksNativeShutdown
+            if !pair && !native {
+                tokenConstraint = QwenStrictToolGrammar.forcedConstraint(
+                    prepared: prepared, request: request, parser: parser, tokenizer: tokenizer,
+                    modelType: modelType, defaultMaxTokens: bridge.defaultMaxTokens,
+                    stopTokenIDs: bridge.stopTokenIds, promptTokens: promptTokens)
+            }
             profile?.markDuration(.toolConstraint, start: start)
         }
         // Qwen 3.5–3.8 forced calls (`required` or named): no end of turn while
@@ -1679,7 +1706,12 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
             gemmaThoughtText: InklingToolReasoningHold.writesGemmaThoughtText(modelType: modelType),
             harmonyCallRecovery: GPTOSSToolCallRecovery.make(modelType: modelType, format: toolHandler?.format,
                 prepared: prepared, loopExit: loopGuard == nil ? nil : exitThinking?.record,
-                enabled: GPTOSSToolCallRecovery.enabled)
+                enabled: GPTOSSToolCallRecovery.enabled),
+            // A returned `<think>` thought leaves logprobs only on this text route,
+            // and only for Qwen4-35B-A3B (`returnedThoughtSpanReasoning`); other
+            // routes and families keep today's entries.
+            thinkSpanReasoning: Self.returnedThoughtSpanReasoning(
+                modelType: modelType, parser: request.reasoningParser)
         )
     }
 
@@ -1911,7 +1943,9 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                 nativeReasoningPrefix: QwenStrayThinkClose.nativePrefix(promptReasoningPrefix,
                     context: modelContext),
                 preserveInnerReasoningSpans: ToolChoiceEnforcementPolicy.preservesInnerReasoningSpans(modelContext),
-                absorbStrayThinkClose: QwenStrayThinkClose.applies(modelContext))
+                absorbStrayThinkClose: QwenStrayThinkClose.applies(modelContext),
+                withholdReasoning: ProviderPromptContractPipeline.withholdsReasoning(
+                    visionRequest, controls: templateControls, modelType: acquired.modelType))
         } catch { await bridge.cancel(requestId: id); throw error }
     }
 
@@ -2068,7 +2102,8 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         inklingStreamsCalls: Bool = false,
         inklingStartsInAnswer: Bool = false,
         gemmaThoughtText: Bool = false,
-        harmonyCallRecovery: GPTOSSToolCallRecovery? = nil
+        harmonyCallRecovery: GPTOSSToolCallRecovery? = nil,
+        thinkSpanReasoning: Bool = false
     ) async throws -> AsyncThrowingStream<MLXServerGenerationEvent, Error> {
         do {
             try checkFirstContentDeadline()
@@ -2104,7 +2139,8 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                 inklingStreamsCalls: inklingStreamsCalls,
                 inklingStartsInAnswer: inklingStartsInAnswer,
                 gemmaThoughtText: gemmaThoughtText,
-                harmonyCallRecovery: harmonyCallRecovery)
+                harmonyCallRecovery: harmonyCallRecovery,
+                thinkSpanReasoning: thinkSpanReasoning)
             try checkFirstContentDeadline()
             return stream
         } catch {
@@ -2150,8 +2186,16 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         inklingStartsInAnswer: Bool = false,
         gemmaThoughtText: Bool = false,
         gemmaHoldEnabled: Bool = InklingToolReasoningHold.gemmaEnabled,
-        harmonyCallRecovery: GPTOSSToolCallRecovery? = nil
+        harmonyCallRecovery: GPTOSSToolCallRecovery? = nil,
+        thinkSpanReasoning: Bool = false
     ) throws -> AsyncThrowingStream<MLXServerGenerationEvent, Error> {
+        // A declined thought on the raw-text route, where the downstream
+        // `<think>` parser (seeded with `reasoningPrefix`, set only for the
+        // `qwen3` / `deepseek_r1` formats) would split and send it, is split
+        // on the native channel from the same seed instead, so the router
+        // withholds it (`ProviderPromptContractPipeline.declinesReasoning`).
+        let nativeReasoningPrefix = nativeReasoningPrefix
+            ?? (withholdReasoning ? Self.declinedThoughtSeed(reasoningPrefix) : nil)
         // Read where the stream starts, inside the coordinator path's scope.
         let withheldReasoningHeartbeat = InklingWithheldReasoningHeartbeat.enabled
         // The serving path holds this request's heartbeat until its first call
@@ -2215,10 +2259,16 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                 // seeds the native channel with an open block) starts inside it.
                 // Inkling 2 frames its thoughts as messages, not `<think>` spans,
                 // and returns only its answer's entries even when it returns the thought.
+                // A returned `<think>` thought is dropped too (`ReturnedThoughtLogprobs`),
+                // except where the entries ride the reasoning frames (a relay channel).
                 var reasoningLogprobs = WithheldReasoningLogprobs.forRequest(
                     withholdsReasoning: withholdReasoning, logprobs: engineV2Logprobs != nil,
                     inklingChannels: nativeInklingChannels,
-                    startsInThought: nativeReasoningPrefix == ReasoningPromptProbe.thinkOpen)
+                    startsInThought: WithheldReasoningLogprobs.startsInThought(
+                        nativePrefix: nativeReasoningPrefix, parserSeed: reasoningPrefix,
+                        withholdsReasoning: withholdReasoning),
+                    thinkSpanReasoning: thinkSpanReasoning,
+                    coversReasoning: engineV2Logprobs?.relay != nil)
                 // Raw output passes this holdback before channel/tool parsing,
                 // so a matched answer stop and its tail are never parsed.
                 var answerStops = answerStopFilter
@@ -2621,9 +2671,16 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                     return
                 }
                 for routed in flushed { emit(routed) }
+                // At a cut, a residual that opens a frame is the frame the cut
+                // left: dropped, and the response finishes `length`
+                // (`TokenLimitCutPolicy.cutFramesEndAtLength`).
+                let shownResidual = cutAtLimit
+                    ? router.settleCompleteCallsAtCut(residual: residual, droppedCalls: droppedCalls,
+                        calls: toolCalls.count, prepared: prepared)
+                    : residual
                 // A native frame the cut left unparsed is never published as text.
-                if prepared.mode == .auto, let residual, !residual.isEmpty, !router.hasNativeToolFailure {
-                    emit(router.visibleEvent(residual))
+                if prepared.mode == .auto, let shownResidual, !shownResidual.isEmpty, !router.hasNativeToolFailure {
+                    emit(router.visibleEvent(shownResidual))
                 }
                 if let recovered = callRecovery?.finish(stopReason: stopReason, cutAtLimit: cutAtLimit,
                     hasCalls: !toolCalls.isEmpty) {
@@ -2725,6 +2782,14 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
             cachedPromptTokens: usageSignal.prefixCacheHitTokens)
         info.truncatedToolCall = truncatedToolCall
         continuation.yield(.info(info))
+    }
+
+    /// The native channel's start for a declined thought on the raw-text
+    /// route: the downstream parser's own `<think>` seed, when it is one.
+    static func declinedThoughtSeed(_ reasoningPrefix: String?) -> String? {
+        let open = ReasoningPromptProbe.thinkOpen
+        guard reasoningPrefix == open || reasoningPrefix == open + ReasoningPromptProbe.thinkClose else { return nil }
+        return reasoningPrefix
     }
 
     #if DEBUG
@@ -2872,5 +2937,20 @@ extension MultiModelBatchSchedulerEngine {
         } else {
             usageSignal.recordWithheldReasoning(text)
         }
+    }
+}
+
+extension MultiModelBatchSchedulerEngine {
+    /// Whether a request that RETURNS its reasoning drops the thought's entries
+    /// from its logprobs (`ReturnedThoughtLogprobs`): Qwen4-35B-A3B's model types
+    /// only (`ReturnedThoughtLogprobs.applies`), and only where the reasoning is a
+    /// `<think>` span. Every other family returns its thought's entries as
+    /// before. A request that WITHHOLDS its reasoning is filtered whatever this
+    /// says (`WithheldReasoningLogprobs.forRequest`'s first term).
+    static func returnedThoughtSpanReasoning(modelType: String?, parser: ReasoningParserFormat?) -> Bool {
+        ReturnedThoughtLogprobs.applies(toModelType: modelType)
+            && WithheldReasoningLogprobs.thinkSpanReasoning(
+                parser: parser, nativeGemmaChannels: modelType == "diffusion_gemma",
+                nativeMiMoChannels: modelType == "mimo_v2")
     }
 }

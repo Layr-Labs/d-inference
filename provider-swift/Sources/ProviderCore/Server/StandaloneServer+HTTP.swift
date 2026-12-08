@@ -194,10 +194,16 @@ public struct CORSResponder<Inner: HTTPResponder>: HTTPResponder {
             // Keep the upstream service's generic message policy distinct from
             // provider engine/media failures, which have bounded public codes.
             // A response_format answer cut off by max_tokens says so: its text
-            // is fixed and names no request content.
+            // is fixed and names no request content. An answer or a call that
+            // broke the request's contract is the model's, said in fixed words
+            // with code tool_noncompliance (`LocalNoncomplianceRefusal`).
+            let status = HTTPResponse.Status(code: Int(ProviderLoop.mapInferenceErrorToStatus(error)))
+            if let refusal = LocalNoncomplianceRefusal.refusal(for: error) {
+                return Self.openAIErrorResponse(status: status, message: refusal.message, code: refusal.code,
+                    allowWildcardCORS: allowWildcardCORS)
+            }
             return Self.openAIErrorResponse(
-                status: HTTPResponse.Status(
-                    code: Int(ProviderLoop.mapInferenceErrorToStatus(error))),
+                status: status,
                 message: error == .responseFormatCutOffByMaxTokens
                     ? error.localizedDescription : InferenceFailureCode.internalFailure.message,
                 allowWildcardCORS: allowWildcardCORS)
@@ -205,7 +211,7 @@ public struct CORSResponder<Inner: HTTPResponder>: HTTPResponder {
             // A distributed first-token budget that is already spent refuses
             // before any SSE header or content, with the existing mapping.
             let failure = ProviderLoop.sanitizedInferenceFailure(
-                from: error, phase: .generation)
+                from: error, phase: .generation, qwen4MoE: false)
             return Self.openAIErrorResponse(
                 status: HTTPResponse.Status(code: Int(failure.statusCode)),
                 message: failure.message,
@@ -238,8 +244,10 @@ public struct CORSResponder<Inner: HTTPResponder>: HTTPResponder {
         } catch let error where error is MultiModelBatchSchedulerEngineError
             || error is MediaIngest.MediaError
         {
+            // The local API never reads `request_exceeds_node` (`ExceedsNodeReason`:
+            // the coordinator path only).
             let failure = ProviderLoop.sanitizedInferenceFailure(
-                from: error, phase: .generation)
+                from: error, phase: .generation, qwen4MoE: false)
             // The closed vocabulary only (the error's case name and bounded reason, never its text), so a failing
             // local request leaves a line in this Mac's log (a cluster's 500 left nothing to read, 2026-10-16).
             // The engine's own error enum names its case; anything else only its type (no description text).

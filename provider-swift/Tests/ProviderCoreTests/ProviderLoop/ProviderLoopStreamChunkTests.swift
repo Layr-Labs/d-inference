@@ -347,13 +347,23 @@ func injectReasoningTokensAddsDetails() throws {
     #expect((details["reasoning_tokens"] as? Int) == 12)
 }
 
-@Test("injectReasoningTokens is a no-op for zero reasoning tokens")
-func injectReasoningTokensZeroIsNoop() throws {
+/// F23: `reasoning_tokens` is on every usage block, 0 included.
+@Test("injectReasoningTokens writes zero reasoning tokens")
+func injectReasoningTokensWritesZero() throws {
     let frame = try encodeChunk(
         finishReason: "stop",
         usage: OpenAIUsage(promptTokens: 5, completionTokens: 5)
     )
-    #expect(ProviderLoop.injectReasoningTokens(into: frame, reasoningTokens: 0) == frame)
+    let rewritten = ProviderLoop.injectReasoningTokens(into: frame, reasoningTokens: 0)
+    let parsed = try #require(ProviderLoop.parseStreamChunk(rewritten))
+    #expect(parsed.usage?.completionTokens == 5)
+    let payload = try #require(ProviderLoop.joinedDataPayload(rewritten))
+    let obj = try #require(
+        try JSONSerialization.jsonObject(with: Data(payload.utf8)) as? [String: Any]
+    )
+    let usageObj = try #require(obj["usage"] as? [String: Any])
+    let details = try #require(usageObj["completion_tokens_details"] as? [String: Any])
+    #expect((details["reasoning_tokens"] as? Int) == 0)
 }
 
 @Test("injectReasoningTokens leaves frames without a usage block untouched")

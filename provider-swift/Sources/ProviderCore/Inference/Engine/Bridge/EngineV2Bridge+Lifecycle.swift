@@ -225,6 +225,8 @@ extension EngineV2Bridge {
         for task in live.values { task.cancel() }
         // Cancel queued disk transfers without waiting on engine callbacks.
         ssdHybridCheckpointStore?.close()
+        // No idle residency heartbeat on an engine that is shutting down.
+        stopQwen4ResidencyHeartbeat()
         if let engine = ownedEngine {
             await engine.shutdown()
         }
@@ -237,6 +239,8 @@ extension EngineV2Bridge {
         // The bridge may remain in a local teardown variable; explicitly drop
         // the concrete engine so target and assistant ownership does not.
         ownedEngine = nil
+        // The engine is drained: lower the wired limit it was raised for.
+        await endQwen4WiredResidency()
         prefixCacheEvidenceSequencer?.shutdown()
         residentPrefixCacheEvidenceSequencer?.shutdown()
         residentPrefixCacheEvidence?.close()

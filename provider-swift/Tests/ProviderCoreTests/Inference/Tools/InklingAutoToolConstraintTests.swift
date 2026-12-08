@@ -430,6 +430,79 @@ struct InklingAutoToolConstraintTests {
         #expect(entries.map(\.text) == [ProviderOperationalMessage.inklingAutoGrammarFreeArguments.text])
         #expect(entries.allSatisfy { $0.level == .notice && $0.visibility == .public })
     }
+
+    // MARK: - Functions outside the subset widened into it (`InklingAutoToolWiden`)
+
+    /// A function no rewrite brings into the subset: a union of two types.
+    static var search: [String: Any] { ["type": "function", "function": [
+        "name": "search",
+        "description": "Search",
+        "parameters": [
+            "type": "object",
+            "properties": ["query": ["anyOf": [["type": "string"], ["type": "integer"]]]],
+            "required": ["query"],
+        ] as [String: Any],
+    ] as [String: Any]] }
+
+    static func build(_ tools: [[String: Any]], freeArguments: Bool, widens: Bool) throws -> InklingAutoToolConstraint? {
+        let prepared = try F.prepared("auto", tools: tools)
+        return InklingAutoToolGrammar.constraint(prepared: prepared, request: try Self.request(),
+            tokenizer: TokenizerHandle(T()), maxTokens: 4_096, stopTokenIDs: T.stops,
+            promptTokens: T.tokens("<|message_user|><|content_text|>hi<|end_message|>"),
+            logprobs: false, runsTokenConstraints: true, thoughtBudget: false,
+            freeArguments: freeArguments, widens: widens)
+    }
+
+    @Test func aWidenedFunctionKeepsItsStructureWithoutTheAssertion() throws {
+        #expect(try Self.build([F.weather, Self.lookup], freeArguments: false, widens: false) == nil)
+        let constraint = try #require(try Self.build([F.weather, Self.lookup], freeArguments: false, widens: true))
+        // `format` is dropped: any string; the type and the required key stay held.
+        #expect(Self.walk(F.call("lookup", #"{"name":"lookup","args":{"email":"not an address"}}"#) + Self.end,
+                          constraint) == -1)
+        for body in [#"{"name":"lookup","args":{"email":1}}"#, #"{"name":"lookup","args":{}}"#,
+                     #"{"name":"lookup","args":{"email":"x","other":1}}"#] {
+            #expect(Self.walk(F.call("lookup", body) + Self.end, constraint) == nil, "\(body)")
+        }
+        #expect(Self.walk(F.call("find", #"{"name":"find","args":{}}"#), constraint) == nil)
+        #expect(Self.walk(Self.weatherCall + Self.end, constraint) == -1)
+    }
+
+    @Test func aFunctionNoRewriteWidensDeclinesUnlessFreed() throws {
+        #expect(try Self.build([F.weather, Self.search], freeArguments: false, widens: true) == nil)
+        let freed = try #require(try Self.build([F.weather, Self.search], freeArguments: true, widens: true))
+        #expect(Self.walk(F.call("search", #"{"name":"search","args":{"query":[1,2]}}"#) + Self.end, freed) == -1)
+        #expect(Self.walk(F.call("search", #"{"name":"search","args":"q"}"#) + Self.end, freed) == nil)
+    }
+
+    @Test func theSplitWidensBeforeItFrees() throws {
+        let tools = try F.prepared("auto", tools: [F.weather, Self.lookup, Self.search]).tools
+        let both = try #require(InklingAutoToolFreeArguments.split(tools, widens: true, freesArguments: true))
+        #expect(both.compiled.map(\.name) == ["get_current_weather", "lookup"])
+        #expect(both.free == ["search"] && both.widened == 1)
+        let freeOnly = try #require(InklingAutoToolFreeArguments.split(tools, widens: false, freesArguments: true))
+        #expect(freeOnly.free == ["lookup", "search"] && freeOnly.widened == 0)
+        #expect(InklingAutoToolFreeArguments.split(tools, widens: true, freesArguments: false) == nil)
+        #expect(InklingAutoToolWiden.widened(try #require(tools?[2])) == nil)
+        #expect(InklingAutoToolWiden.widened(try #require(tools?[1])) != nil)
+    }
+
+    @Test("`DARKBLOOM_INKLING_AUTO_TOOL_WIDEN` is off unless an on word; its line is fixed")
+    func theWidenSwitchAndItsLine() {
+        for word in [nil, "", "0", "off", "false", "no", "maybe"] as [String?] {
+            #expect(!InklingAutoToolWiden.isEnabled(word), "\(String(describing: word))")
+        }
+        for word in ["1", "on", "true", "yes", " YES "] {
+            #expect(InklingAutoToolWiden.isEnabled(word), "\(word)")
+        }
+        #expect(InklingAutoToolWiden.environmentKey == "DARKBLOOM_INKLING_AUTO_TOOL_WIDEN")
+        let lines = DeclineLines()
+        let logger = ProviderLogger(subsystem: "test", category: "inkling-auto-tool-grammar",
+                                    sink: { level, visibility, text in lines.append(level, visibility, text) })
+        InklingAutoToolGrammar.servedWidened(to: logger)
+        let entries = lines.snapshot()
+        #expect(entries.map(\.text) == [ProviderOperationalMessage.inklingAutoGrammarWidened.text])
+        #expect(entries.allSatisfy { $0.level == .notice && $0.visibility == .public })
+    }
 }
 
 /// Each reason the grammar serves a request unconstrained has its own fixed

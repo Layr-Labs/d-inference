@@ -68,7 +68,8 @@ enum InklingAutoToolGrammar {
         logprobs: Bool,
         runsTokenConstraints: Bool,
         thoughtBudget: Bool = InklingThoughtBudget.current != nil,
-        freeArguments: Bool = InklingAutoToolFreeArguments.enabled
+        freeArguments: Bool = InklingAutoToolFreeArguments.enabled,
+        widens: Bool = InklingAutoToolWiden.enabled
     ) -> InklingAutoToolConstraint? {
         guard runsTokenConstraints else { return declined(.engine) }
         guard !MediaIngest.hasMedia(request) else { return nil }
@@ -80,15 +81,19 @@ enum InklingAutoToolGrammar {
         // The budget ends a thought through the loop exit, which a constrained
         // row does not take (`GenerationLoopGuardPolicy`).
         guard !thoughtBudget else { return nil }
-        // One function outside the subset declines the whole list unless its
-        // calls may keep only their declared names (`InklingAutoToolFreeArguments`).
+        // One function outside the subset declines the whole list unless it
+        // may be widened into the subset (`InklingAutoToolWiden`) or keep only
+        // its declared name (`InklingAutoToolFreeArguments`).
         let tools: [CompiledToolSchema]
-        var freed = false
+        var freed = false, widened = false
         if let compiled = prepared.compiledTools, !compiled.isEmpty {
             tools = compiled
-        } else if freeArguments, let split = InklingAutoToolFreeArguments.split(prepared.tools) {
+        } else if freeArguments || widens,
+                  let split = InklingAutoToolFreeArguments.split(prepared.tools, widens: widens,
+                                                                 freesArguments: freeArguments) {
             tools = split.compiled + InklingAutoToolFreeArguments.namesOnly(split.free)
-            freed = true
+            freed = !split.free.isEmpty
+            widened = split.widened > 0
         } else {
             return declined(.schema)
         }
@@ -109,8 +114,19 @@ enum InklingAutoToolGrammar {
             requestStopTokenIDs: stopTokenIDs, maxTokens: maxTokens, start: start) else {
             return declined(.framing)
         }
+        if widened { servedWidened() }
         if freed { servedNamesOnly() }
         return constraint
+    }
+
+    /// Logs one notice line per request whose functions outside the subset are
+    /// held to a widened schema: never which functions, schemas or arguments.
+    static func servedWidened() {
+        servedWidened(to: logger)
+    }
+
+    static func servedWidened(to logger: ProviderLogger) {
+        logger.notice(.inklingAutoGrammarWidened)
     }
 
     /// Logs one notice line per request whose functions outside the subset keep
@@ -177,34 +193,86 @@ enum InklingAutoToolFreeArguments {
         return ["1", "on", "true", "yes"].contains(word)
     }
 
-    /// A tool list that does not compile as a whole, split: the functions that
-    /// compile (compiled together, so the list's own bounds still hold) and the
-    /// names of those that do not. Nil when no single function is the cause
-    /// (the list's bounds, an invalid or repeated name), which still declines.
-    static func split(_ tools: [OpenAITool]?) -> (compiled: [CompiledToolSchema], free: [String])? {
+    /// A tool list that does not compile as a whole, split per function: one
+    /// that compiles as written; else, with `widens`, its widened declaration
+    /// (`InklingAutoToolWiden`); else, with `freesArguments`, its name alone.
+    /// The compiled and widened ones compile together, so the list's own bounds
+    /// still hold. Nil when no single function is the cause (the list's bounds,
+    /// an invalid or repeated name) or one can be neither widened nor freed:
+    /// the request still declines.
+    static func split(_ tools: [OpenAITool]?, widens: Bool = false, freesArguments: Bool = true)
+        -> (compiled: [CompiledToolSchema], free: [String], widened: Int)? {
         guard let tools, !tools.isEmpty, tools.count <= ToolConstraintSchemaCompiler.maxTools else { return nil }
         var names = Set<String>()
         var kept: [OpenAITool] = []
         var free: [String] = []
+        var widened = 0
         for tool in tools {
             let name = tool.function.name
             guard tool.type == "function", ToolChoicePromptPolicy.isValidFunctionName(name),
                   names.insert(name).inserted else { return nil }
             if (try? ToolConstraintSchemaCompiler.compile(tools: [tool], mode: .auto)) != nil {
                 kept.append(tool)
-            } else {
+            } else if widens, let rewritten = InklingAutoToolWiden.widened(tool) {
+                kept.append(rewritten)
+                widened += 1
+            } else if freesArguments {
                 free.append(name)
+            } else {
+                return nil
             }
         }
-        guard !free.isEmpty else { return nil }
-        guard !kept.isEmpty else { return ([], free) }
+        guard !free.isEmpty || widened > 0 else { return nil }
+        guard !kept.isEmpty else { return ([], free, widened) }
         guard let compiled = try? ToolConstraintSchemaCompiler.compile(tools: kept, mode: .auto) else { return nil }
-        return (compiled, free)
+        return (compiled, free, widened)
     }
 
     /// The freed functions, each with any JSON object as its arguments.
     static func namesOnly(_ names: [String]) -> [CompiledToolSchema] {
         names.map { CompiledToolSchema(name: $0, parameters: anyObjectArguments) }
+    }
+}
+
+/// Inkling 2 `auto` calls to a function whose schema is outside the compiled
+/// subset, held to that schema widened into the subset (`ResponseSchemaRewrite`):
+/// exactly where the rewrite can, else without the value assertions the subset
+/// cannot spell (`pattern`, `format`, string lengths, numeric bounds,
+/// `uniqueItems`, …), so its structure, types, enums and required keys are
+/// still held and its name too. A dropped assertion is left to the model and
+/// checked as without the grammar (`InklingAutoCallCheck`, against the
+/// declaration as sent). The rewrite is GPT-OSS's `auto` one
+/// (`GPTOSSAutoToolGrammar.widenedArguments`), kept as a declaration so the
+/// list compiles together. A function it cannot widen (a wider `anyOf`, an
+/// allow-all `{}`, …) keeps only its name with `InklingAutoToolFreeArguments`,
+/// else declines the whole request as before.
+///
+/// `DARKBLOOM_INKLING_AUTO_TOOL_WIDEN`: off unless `1`, `on`, `true` or `yes`
+/// (trimmed, any letter case). Read once per process.
+enum InklingAutoToolWiden {
+    static let environmentKey = "DARKBLOOM_INKLING_AUTO_TOOL_WIDEN"
+    static let enabled = isEnabled(ProcessInfo.processInfo.environment[environmentKey])
+
+    static func isEnabled(_ value: String?) -> Bool {
+        guard let word = value?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else { return false }
+        return ["1", "on", "true", "yes"].contains(word)
+    }
+
+    /// The declaration with its parameters widened into the subset, or nil
+    /// when the rewrite, the explicit-type check or the compiler refuses.
+    static func widened(_ tool: OpenAITool) -> OpenAITool? {
+        guard let parameters = tool.function.parameters else { return nil }
+        let unrepaired = GPTOSSAutoToolGrammar.withoutUnionRepair(parameters, depth: 0, unwraps: 0)
+        for relaxing in [false, true] {
+            guard let rewritten = ResponseSchemaRewrite.subset(unrepaired, relaxingAssertions: relaxing) else { continue }
+            var candidate = tool
+            candidate.function.parameters = rewritten
+            if (try? ToolConstraintSchemaCompiler.compile(tools: [candidate], mode: .auto)) != nil,
+               (try? ToolConstraintSchemaCompiler.requireExplicitResponseTypes(rewritten, path: "parameters")) != nil {
+                return candidate
+            }
+        }
+        return nil
     }
 }
 

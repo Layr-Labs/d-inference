@@ -249,6 +249,9 @@ enum ProviderOperationalMessage: String, CaseIterable, Sendable {
     case inklingAutoGrammarDeclinedPromptBoundary = "Inkling auto tool calls served unconstrained (prompt boundary)"
     case inklingAutoGrammarDeclinedVocabulary = "Inkling auto tool calls served unconstrained (vocabulary mismatch)"
     case inklingAutoGrammarDeclinedFraming = "Inkling auto tool calls served unconstrained (tools do not frame)"
+    // A request whose functions outside the compiled subset are held to their
+    // schemas without the assertions the subset cannot spell (`InklingAutoToolWiden`).
+    case inklingAutoGrammarWidened = "Inkling auto tool calls held to a widened schema (assertions dropped)"
     // A request whose functions outside the compiled subset keep only their
     // declared names (`InklingAutoToolFreeArguments`).
     case inklingAutoGrammarFreeArguments = "Inkling auto tool calls held to declared names only (free arguments)"

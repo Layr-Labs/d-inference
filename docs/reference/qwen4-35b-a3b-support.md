@@ -69,21 +69,33 @@ The 128-part n-gram table (12,800,286,720 bytes) is resident by default; SSD row
 | Memory (default) | 35,215,477,491 bytes | every weight with the ordinary 1.2 allowance (39.36 GiB) | no `ssd_offloaded_weight_bytes`, no `native_load_transient_bytes` | `provider-swift/Sources/ProviderCore/Models/Qwen4ExpMmapFootprint.swift` (`excludedBytes`) |
 | SSD | 22,415,190,771 bytes | resident weights plus the native load transient (largest shard + 1 GiB = 6,207,584,304 bytes): 26.66 GiB | `ssd_offloaded_weight_bytes` 12,800,286,720; `native_load_transient_bytes` 6,207,584,304 | `provider-swift/Sources/ProviderCore/Models/Qwen4ExpLoadFootprint.swift` (`estimate`) |
 
-KV cache and runtime buffers come on top of both. Under the default resident PLE mode (`DARKBLOOM_QWEN4_PLE_RESIDENCY` unset / `memory`), the 39.36 GiB quote targets a 64 GB unified-memory floor (coordinated with catalog `min_ram_gb = 64`, `max_output_length = 32768`, and target minimum provider release `0.10.23` in `darkbloom-platform`). `provider-swift/Tests/ProviderCoreTests/Qwen4MoEFootprintTests.swift` checks both quotes on a sparse stand-in with the published shard layout.
+KV cache and runtime buffers come on top of both. Under the default resident PLE mode (`DARKBLOOM_QWEN4_PLE_RESIDENCY` unset / `memory`), the 39.36 GiB quote sits under the 96 GB unified-memory minimum (coordinated with catalog `min_ram_gb = 96`, `max_output_length = 65536`, and target minimum provider release `0.10.23` in `darkbloom-platform`). `provider-swift/Tests/ProviderCoreTests/Qwen4MoEFootprintTests.swift` checks both quotes on a sparse stand-in with the published shard layout.
 
 What admission charges a request is more than K/V. Besides its 20,480 bytes per token of K/V and the fixed GDN generations, the engine's admission charges two envelopes through one allocation projection (`CBv2TargetAuxiliaryAdmission`):
-- the QSA indexer's target auxiliary buffers (`Qwen4ExpAuxiliaryAllocation`): float32 raw keys, positions and pooled keys, 8 allocations in 8,192-token blocks with 8,192 tokens of padding. That is 53,120 bytes per token plus about 0.87 GB of block slack per request.
-- with MTP on, the inline drafter's request state. It declares no allocation geometry, so it is charged as a one-byte partitioned envelope of 18,780 allocations, each byte bound by the allocator's worst ratio: 4 bytes per byte under Metal's 16 KiB pages, 75,120 bytes per token.
+- the QSA indexer's target auxiliary buffers (`Qwen4ExpAuxiliaryAllocation`): float32 raw keys, positions and pooled keys, priced at their real growth bound, 4 copies of the length plus 16,384 tokens (`DARKBLOOM_QWEN4_QSA_DECLARE_TIGHT`, on by default).
+- with MTP on, the inline drafter's request state, its hidden backlog declared at 20,480 bytes a token (`DARKBLOOM_QWEN4_MTP_BACKLOG_TIGHT`, on by default).
 
-That is about 149 KB per token in all, so a 64 GB Mac admits one request of about 131K tokens with MTP on.
+With MTP on that comes to 61,620 bytes per token in all (`kv_bytes_per_token`). On a 96 GB Mac the reported budget is 718,882 tokens, and one request of up to 768,034 tokens was admitted and served alone. By the same figure, a Mac with 128 GB or more covers the full 1,048,576-token window.
 
 The heartbeat's token budget (`active_token_budget_max`, `kv_bytes_per_token`) prices both envelopes (`TruthfulAuxBudget`, `DARKBLOOM_TRUTHFUL_AUX_BUDGET`, on by default), so the coordinator's budget gate sees what admission admits:
 - for an idle slot the reported budget never exceeds the admit/refuse boundary of one request;
 - with one free row it falls short of that boundary by less than one allocation block. Each other free row holds back its fixed state, as before: about 10K tokens with eight rows (`TruthfulCapacityTests`).
 
-Before, a 64 GB Mac reported about 0.52M tokens while admission refused anything over about 131K. A request that still exceeds what the slot holds with nothing else running is refused as `request_exceeds_node` (`ExceedsNodeReason`, `DARKBLOOM_EXCEEDS_NODE_REASON`): a bigger Mac may serve it. A busy refusal stays `request_exceeds_node_budget`.
+A request that still exceeds what the slot holds with nothing else running is refused as `request_exceeds_node` (`ExceedsNodeReason`, `DARKBLOOM_EXCEEDS_NODE_REASON`): a bigger Mac may serve it. A busy refusal stays `request_exceeds_node_budget`.
 
-A Mac advertises Qwen4 to the coordinator only when it can load it (`Qwen4TruthfulListing`, `DARKBLOOM_QWEN4_TRUTHFUL_LISTING`, on by default). At each registration the model must be loaded already, or its quote must fit the free-for-load the heartbeat reports. The load gate needs the quote (39.36 GiB with the n-gram table resident, every weight × 1.2) plus the activation reserve and 1 GiB of minimum KV under the cap, net of what the system already uses. A 64 GB Mac with apps open falls short of that, and the scanner's own filter (quote against available memory) would still have listed the model. Such a Mac now does not list Qwen4 rather than refusing every Qwen4 request routed to it. Each decision is logged on stderr with its figures.
+A Mac advertises Qwen4 to the coordinator only when it can load it (`Qwen4TruthfulListing`, `DARKBLOOM_QWEN4_TRUTHFUL_LISTING`, on by default). At each registration the model must be loaded already, or its quote must fit the free-for-load the heartbeat reports. The load gate needs the quote (39.36 GiB with the n-gram table resident, every weight × 1.2) plus the activation reserve and 1 GiB of minimum KV under the cap, net of what the system already uses. A Mac that falls short of that, for instance with apps open, would still have been listed by the scanner's own filter (quote against available memory). Such a Mac now does not list Qwen4 rather than refusing every Qwen4 request routed to it. Each decision is logged on stderr with its figures.
+
+## Network serving and local use
+
+From 0.10.23 the provider offers Qwen4-35B-A3B to the Darkbloom network only from M5 Max and M5 Ultra Macs with 96 GB or more, and limits how many network requests for it a Mac serves at once (`provider-swift/Sources/ProviderCore/Coordinator/Qwen4NetworkPolicy.swift`). The limit is per chip tier and per Mac across every Qwen4-type build it serves. No Qwen4 row of the heartbeat advertises more than the limit, and a network request past the Mac's limit is refused at the Mac's coordinator edge before any work. Local use is never limited: requests from this Mac, and from your own devices reaching your key-protected local API (`--bind`), are local and never counted.
+
+| Mac | Network serving | Local use |
+| --- | --- | --- |
+| M5 Ultra, 96 GB or more | Offered, up to the M5 Ultra limit at once | Not limited |
+| M5 Max, 96 GB or more | Offered, up to the M5 Max limit at once (lower than the M5 Ultra's) | Not limited |
+| Any other Mac, or less than 96 GB | Not offered, even when the model is loaded | Not limited (memory permitting) |
+
+The policy keys on the model type (`qwen4_moe`, `qwen4_moe_text`), never on a model id. `DARKBLOOM_QWEN4_CHIP_TIERS` can only narrow the tiers and `DARKBLOOM_QWEN4_TIER_CONCURRENCY` can only lower the limit ([configuration reference](configuration.md)). The coordinator enforces the same tiers and limits once its own change is deployed; until then the provider's checks bind unmodified providers only.
 
 ## Benchmarks
 

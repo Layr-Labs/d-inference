@@ -206,10 +206,11 @@ extension EngineV2Bridge {
                         endsThought: loopGuard?.endsThought == true)
                 }
             case .finished(let engineReason, let usage):
-                // The guard's own stop is a complete answer cut at its length,
+                // The loop guard's own stop is a complete answer cut at its
+                // length, and the repeat-call guard's a complete answer, each
                 // paid as one; any other terminal keeps its reason.
-                let reason: CBv2FinishReason =
-                    loopStop != nil && engineReason == .cancelled ? .length : engineReason
+                let reason = Self.reportedFinish(engineReason, loopStopped: loopStop != nil,
+                                                 stoppedAtRepeat: usageSignal?.stoppedAtRepeat == true)
                 // Only hold the pre-submit identity after active work ends:
                 // marking it pending during decode would divert ordinary cancel
                 // into the pre-admission cancellation path instead of the engine.
@@ -315,6 +316,21 @@ extension EngineV2Bridge {
             ssdHybridCheckpointStore?.markReadyReceiptTerminal(requestID: prefixCacheReceiptID)
         }
         continuation.finish()
+    }
+
+    /// The finish a row reports. The engine ends a stopped row as cancelled;
+    /// a stop this bridge's loop guard made is a `length` finish, and one the
+    /// scheduler's repeat-call guard asked for (`EngineV2RequestUsageSignal
+    /// .stoppedAtRepeat`) a `stop`, so neither reaches the client, the
+    /// coordinator or the profile as a cancel. Any other terminal keeps the
+    /// engine's reason.
+    static func reportedFinish(
+        _ engineReason: CBv2FinishReason, loopStopped: Bool, stoppedAtRepeat: Bool
+    ) -> CBv2FinishReason {
+        guard engineReason == .cancelled else { return engineReason }
+        if loopStopped { return .length }
+        if stoppedAtRepeat { return .stop }
+        return .cancelled
     }
 
     /// Preserve finish reasons, billable usage on cancellation, and typed errors.

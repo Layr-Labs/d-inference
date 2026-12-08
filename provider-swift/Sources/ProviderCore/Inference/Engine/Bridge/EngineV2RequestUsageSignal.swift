@@ -12,6 +12,7 @@ import MLXLMCommon
 public final class EngineV2RequestUsageSignal: @unchecked Sendable {
     private let lock = NSLock()
     private var _matchedStopSequence: String?
+    private var _stoppedAtRepeat = false
     private var _answerFinished = false
     private var _prefixCacheHitTokens: Int?
     private var _resolvedPrefixCacheHitTokens: Int?
@@ -36,6 +37,19 @@ public final class EngineV2RequestUsageSignal: @unchecked Sendable {
     private var residentProof: ResidentPrefixCachePromptProof?
     private let onLookupResolved: (@Sendable (PrefixCacheLookupResult) -> Void)?
     let onCacheReady: (@Sendable (PrefixCacheReadyResult) -> Void)?
+
+    /// The scheduler ended this response at an identical repeated call
+    /// (`InklingRepeatCallGuard`): the row's cancelled terminal is then a
+    /// normal `stop` (`EngineV2Bridge.reportedFinish`), never a cancel.
+    var stoppedAtRepeat: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return _stoppedAtRepeat
+    }
+
+    func markStoppedAtRepeat() {
+        lock.lock(); defer { lock.unlock() }
+        _stoppedAtRepeat = true
+    }
 
     /// A local API request's own signal (`LocalChatUploadResponder`): the
     /// scheduler serving it records into this one when no slot-level signal

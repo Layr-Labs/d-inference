@@ -255,9 +255,9 @@ enum ProviderOperationalMessage: String, CaseIterable, Sendable {
     // A request whose functions outside the compiled subset keep only their
     // declared names (`InklingAutoToolFreeArguments`).
     case inklingAutoGrammarFreeArguments = "Inkling auto tool calls held to declared names only (free arguments)"
-    // The Inkling 2 repeat-call guard dropped a call (`InklingRepeatCallGuard`):
-    // one line per drop, nothing of the call.
-    case inklingRepeatCallDropped = "Inkling 2 repeat-call guard: dropped an identical consecutive call"
+    // The Inkling 2 repeat-call guard ended a response at a repeated call
+    // (`InklingRepeatCallGuard`): one line per stop, nothing of the call.
+    case inklingRepeatCallStopped = "Inkling 2 repeat-call guard: ended the response at an identical consecutive call"
 
     // Closed reasons for client refusals before the inference task or while
     // the prompt is prepared (`InferenceRefusalReason`).

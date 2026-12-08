@@ -94,13 +94,13 @@ struct InklingRepeatCallGuardTests {
         return (router.completedToolCalls, Array(Set(indexes)).sorted())
     }
 
-    @Test func aBackToBackRepeatIsDroppedOnBothPaths() throws {
+    @Test func aBackToBackRepeatEndsTheResponseOnBothPaths() throws {
         let paris = Self.frame("get_weather", #"{"location":"Paris"}"#)
         let output = R.thought + paris + paris + paris
         for width in [1, 7, 4096] {
-            let before = InklingRepeatCallGuard.droppedCount
+            let before = InklingRepeatCallGuard.stoppedCount
             #expect(try Self.held(output, guardOn: true, width: width).count == 1, "\(width)")
-            #expect(InklingRepeatCallGuard.droppedCount >= before + 2)
+            #expect(InklingRepeatCallGuard.stoppedCount >= before + 1)
             let (calls, indexes) = try Self.streamed(output, guardOn: true, width: width)
             #expect(calls.count == 1, "\(width)")
             #expect(indexes == [0], "\(width)")
@@ -114,14 +114,14 @@ struct InklingRepeatCallGuardTests {
         #expect(try Self.streamed(output, guardOn: false, width: 5).0.count == 2)
     }
 
-    @Test func onlyBackToBackRepeatsAreDropped() throws {
+    @Test func onlyABackToBackRepeatEndsTheResponse() throws {
         let a = Self.frame("get_weather", #"{"location":"Paris"}"#)
         let b = Self.frame("write_file", #"{"path":"a.txt","content":"hi"}"#)
         let a2 = Self.frame("get_weather", #"{"location":"Lyon"}"#)
         let cases: [(String, [String])] = [
             (a + b + a, ["get_weather", "write_file", "get_weather"]),   // A, B, A: all kept
             (a + a2, ["get_weather", "get_weather"]),                     // different arguments: both kept
-            (a + a + b + b, ["get_weather", "write_file"]),               // A, A, B, B: one of each
+            (a + a + b + b, ["get_weather"]),                             // A, A, …: ends at the second A
             (a + Self.answer + a, ["get_weather"]),                       // text between does not separate
         ]
         for (body, names) in cases {
@@ -146,19 +146,51 @@ struct InklingRepeatCallGuardTests {
         }
     }
 
-    /// A drop logs one fixed public notice line: nothing of the call, no count.
-    @Test func aDropLogsOneFixedPublicNoticeLine() {
+    @Test func nothingAfterTheStopLeaves() throws {
+        let a = Self.frame("get_weather", #"{"location":"Paris"}"#)
+        for width in [3, 4096] {
+            let (_, prepared) = try R.prepared(clientStreams: false)
+            var on = R.router(prepared, streams: false), off = R.router(prepared, streams: false)
+            on.repeatCallGuard = true; off.repeatCallGuard = false
+            let routedOn = R.Routed(try R.feed(&on, R.thought + a + a + Self.answer, width: width))
+            let routedOff = R.Routed(try R.feed(&off, R.thought + a + a + Self.answer, width: width))
+            #expect(on.stoppedAtRepeat && !off.stoppedAtRepeat, "\(width)")
+            #expect(!routedOn.content.contains("Checking.") && routedOff.content.contains("Checking."), "\(width)")
+            let later = try on.process(Self.answer)
+            let flushed = try on.finishText()
+            #expect(later.isEmpty && flushed.isEmpty, "\(width)")
+            #expect(try on.finishCompleteCalls(truncated: false).calls.count == 1, "\(width)")
+        }
+    }
+
+    /// The stop reaches the client, the coordinator and the profile as a normal
+    /// `stop`: the bridge maps the row's cancelled terminal, as it does for its
+    /// loop guard's `length`.
+    @Test func aStopFinishesAsStopNeverACancel() {
+        #expect(EngineV2Bridge.reportedFinish(.cancelled, loopStopped: false, stoppedAtRepeat: true) == .stop)
+        #expect(EngineV2Bridge.reportedFinish(.cancelled, loopStopped: true, stoppedAtRepeat: false) == .length)
+        #expect(EngineV2Bridge.reportedFinish(.cancelled, loopStopped: false, stoppedAtRepeat: false) == .cancelled)
+        #expect(EngineV2Bridge.reportedFinish(.length, loopStopped: false, stoppedAtRepeat: true) == .length)
+        #expect(EngineV2Bridge.reportedFinish(.stop, loopStopped: false, stoppedAtRepeat: true) == .stop)
+        let signal = EngineV2RequestUsageSignal()
+        #expect(!signal.stoppedAtRepeat)
+        signal.markStoppedAtRepeat()
+        #expect(signal.stoppedAtRepeat)
+    }
+
+    /// A stop logs one fixed public notice line: nothing of the call, no count.
+    @Test func aStopLogsOneFixedPublicNoticeLine() {
         let lines = RepeatGuardLines()
         let logger = ProviderLogger(subsystem: "test", category: "inkling-repeat-call-guard",
                                     sink: { level, visibility, text in lines.append(level, visibility, text) })
-        let before = InklingRepeatCallGuard.droppedCount
-        InklingRepeatCallGuard.recordDrop(to: logger)
-        InklingRepeatCallGuard.recordDrop(to: logger)
+        let before = InklingRepeatCallGuard.stoppedCount
+        InklingRepeatCallGuard.recordStop(to: logger)
+        InklingRepeatCallGuard.recordStop(to: logger)
         let entries = lines.snapshot()
         #expect(entries.count == 2)
         #expect(entries.allSatisfy { $0.level == .notice && $0.visibility == .public })
-        #expect(entries.allSatisfy { $0.text == ProviderOperationalMessage.inklingRepeatCallDropped.text })
-        #expect(InklingRepeatCallGuard.droppedCount >= before + 2)
+        #expect(entries.allSatisfy { $0.text == ProviderOperationalMessage.inklingRepeatCallStopped.text })
+        #expect(InklingRepeatCallGuard.stoppedCount >= before + 2)
     }
 }
 

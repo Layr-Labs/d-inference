@@ -2386,7 +2386,8 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                     for held in reasoningHold.expire() { deliver(held) }
                     switch event {
                     case .logprobs(let entries):
-                        guard let engineV2Logprobs else { continue }
+                        // Nothing after a repeat-call guard's stop leaves.
+                        guard !usageSignal.stoppedAtRepeat, let engineV2Logprobs else { continue }
                         let requested = engineV2Logprobs.requested(entries)
                         let visible = reasoningLogprobs?.visible(requested) ?? requested
                         // Before the chunk these entries precede, as the frames
@@ -2408,6 +2409,15 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                                 Self.recordWithheldReasoning(router.takeWithheldReasoning(), on: usageSignal,
                                     nativeInklingChannels: nativeInklingChannels)
                                 for routed in events { emit(routed) }
+                                if router.stoppedAtRepeat, !usageSignal.stoppedAtRepeat {
+                                    // An identical repeat ended the response
+                                    // (`InklingRepeatCallGuard`): stop the row now. The
+                                    // bridge ends it as a normal `stop`, never a cancel the
+                                    // client or the coordinator sees, and this loop drains
+                                    // to its terminal usage; later chunks route nothing.
+                                    usageSignal.markStoppedAtRepeat()
+                                    await cancelUpstream()
+                                }
                             } catch {
                                 await cancelUpstream()
                                 if nativeMediaTerminalDrain {
@@ -2429,6 +2439,9 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                         // which MLXOpenAIService emits as finish_reason —
                         // max_tokens truncations now reach clients as "length".
                         if let reason { stopReason = reason }
+                        // A repeat-call guard's stop ends with the calls kept
+                        // (`tool_calls`), even if the engine reached its limit first.
+                        if usageSignal.stoppedAtRepeat { stopReason = "stop" }
                         if stopReason == "length" { router.outputReachedTokenLimit() }
                     case .error(let message):
                         observedEngineTerminal = true

@@ -57,9 +57,12 @@ struct NativeToolStreamRouter {
     private var openCallName: String?
     /// `parallel_tool_calls: false`: the frames of calls after the first.
     private var laterCalls = ParallelToolCallPolicy.LaterCallFilter()
-    /// `InklingRepeatCallGuard`: drop an Inkling 2 call identical to the one
-    /// before it in this response (this process's switch; tests set it).
+    /// `InklingRepeatCallGuard`: end the response at an Inkling 2 call
+    /// identical to the one before it (this process's switch; tests set it).
     var repeatCallGuard = InklingRepeatCallGuard.enabled
+    /// Set at such a call: the response ended there, and every later piece is
+    /// ignored (never routed or flushed). The scheduler stops the row.
+    private(set) var stoppedAtRepeat = false
     /// The last Inkling 2 call this response kept, for `repeatCallGuard`.
     private var lastInklingCall: ToolCall?
     /// Every call exposed so far whose frame parsed, each already accepted by
@@ -191,6 +194,7 @@ struct NativeToolStreamRouter {
 
     mutating func process(_ text: String) throws -> [MLXServerGenerationEvent] {
         if inklingParser != nil {
+            guard !stoppedAtRepeat else { return [] }
             let pieces = inklingParser!.parse(text)
             try checkNativeToolFailure()
             return try routeInkling(pieces, cutAtLimit: false)
@@ -209,6 +213,9 @@ struct NativeToolStreamRouter {
     /// that no longer parses is not refused (the caller drops its text).
     mutating func finishText(cutAtLimit: Bool = false) throws -> [MLXServerGenerationEvent] {
         if inklingParser != nil {
+            // After a repeat-call guard's stop the parser's held bytes are
+            // output after the response ended: never flushed.
+            guard !stoppedAtRepeat else { return [] }
             let pieces = inklingParser!.finish()
             let events = try routeInkling(pieces, cutAtLimit: cutAtLimit)
             if !cutAtLimit { try checkNativeToolFailure() }
@@ -588,10 +595,12 @@ struct NativeToolStreamRouter {
                 events.append(visibleEvent(text))
             case .toolCall(let call):
                 // An identical repeat of the call before it is consumed, never
-                // exposed, validated or held (`InklingRepeatCallGuard`).
+                // exposed, validated or held, and ends the response: nothing
+                // after it is routed (`InklingRepeatCallGuard`).
                 if repeatCallGuard, InklingRepeatCallGuard.isRepeat(call, of: lastInklingCall) {
-                    InklingRepeatCallGuard.recordDrop()
-                    continue
+                    InklingRepeatCallGuard.recordStop()
+                    stoppedAtRepeat = true
+                    return events
                 }
                 lastInklingCall = call
                 if let prepared = streamedCallPolicy {

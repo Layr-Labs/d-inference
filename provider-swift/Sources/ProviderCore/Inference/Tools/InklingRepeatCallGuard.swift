@@ -3,8 +3,7 @@
 import Foundation
 import MLXLMCommon
 
-/// Inkling 2 drops a call identical to the call just before it in the same
-/// response: the same function name and the same arguments, compared as the
+/// Inkling 2 ends a response at a call identical to the call just before it: the same function name and the same arguments, compared as the
 /// parsed JSON values `Inkling2OutputChannels.parseCall` builds. Object keys
 /// are unordered at every depth, arrays keep their order, strings compare
 /// exactly, and numbers compare as parsed (`JSONValue.from` reads `1.0` as the
@@ -12,14 +11,17 @@ import MLXLMCommon
 /// text between the two does not separate them; a different call does (A, B,
 /// A keeps all three).
 ///
-/// A dropped call is consumed, as `ParallelToolCallPolicy` consumes the calls
-/// after the first: never exposed, validated, indexed or returned. The calls
-/// before it leave as they would have, generation continues, and the response
-/// finishes as before (`tool_calls` with a kept call). Usage still counts every
-/// generated token, the dropped call's included. A tool that is random or not
-/// idempotent by design and is called twice in a row with the same arguments
-/// loses the second call; one message's identical calls carry no new request
-/// under OpenAI's protocol.
+/// The repeated call is consumed, as `ParallelToolCallPolicy` consumes the
+/// calls after the first: never exposed, validated, indexed or returned. The
+/// response ENDS there: nothing after it is routed, the scheduler stops the row
+/// at once, and the bridge reports that stop as a normal `stop`
+/// (`EngineV2RequestUsageSignal.stoppedAtRepeat`), so the response finishes
+/// with the calls before it (`tool_calls`), never as a cancel, an error or
+/// `length`. Usage counts every token generated up to the stop, the repeated
+/// call's included. A model that would repeat a call no longer runs on to its
+/// token limit. A tool that is random or not idempotent by design and is called
+/// twice in a row with the same arguments loses the second call; one message's
+/// identical calls carry no new request under OpenAI's protocol.
 ///
 /// `DARKBLOOM_INKLING_REPEAT_CALL_GUARD`: off unless `1`, `on`, `true` or
 /// `yes` (trimmed, any letter case). Read once per process.
@@ -41,23 +43,23 @@ enum InklingRepeatCallGuard {
         return call.function.name == previous.function.name && call.function.arguments == previous.function.arguments
     }
 
-    /// Calls this process dropped so far.
-    static var droppedCount: Int { counter.value }
+    /// Responses this process ended at a repeated call so far.
+    static var stoppedCount: Int { counter.value }
 
     private static let counter = Counter()
 
-    /// Counts a dropped call and logs one fixed public notice line
-    /// (`ProviderOperationalMessage.inklingRepeatCallDropped`): no name, no
+    /// Counts a stop and logs one fixed public notice line
+    /// (`ProviderOperationalMessage.inklingRepeatCallStopped`): no name, no
     /// arguments, no count. Unified logging keeps notice lines on disk, so the
-    /// number of these lines is the discard count; `droppedCount` is this
+    /// number of these lines is the stop count; `stoppedCount` is this
     /// process's own total.
-    static func recordDrop() {
-        recordDrop(to: logger)
+    static func recordStop() {
+        recordStop(to: logger)
     }
 
-    static func recordDrop(to logger: ProviderLogger) {
+    static func recordStop(to logger: ProviderLogger) {
         _ = counter.increment()
-        logger.notice(.inklingRepeatCallDropped)
+        logger.notice(.inklingRepeatCallStopped)
     }
 
     private final class Counter: @unchecked Sendable {

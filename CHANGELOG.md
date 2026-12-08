@@ -33,11 +33,25 @@ Prepared on 2026-12-08; tagging and publication are separate steps.
 - When the coordinator asks for them, the provider signs attestation challenges and status reports under purpose labels; until then nothing changes.
 - Keep the Mac's clock in sync. A provider whose clock is more than 5 minutes off can't answer the coordinator's challenges and may stop getting work; macOS keeps it in sync when "Set time and date automatically" is on.
 - Qwen4 35B A3B (`qwen4-35b-a3b`) support on Apple M5 Max and M5 Ultra Macs with 96 GB of memory or more; it is not offered until the model is promoted, and then an eligible Mac downloads about 35 GB to serve it.
-- Required order unchanged from 0.10.22: the coordinator 0.10.23 providers connect to reads sealed terminal fields;
-  never roll a coordinator back below that.
-- `libs/mlx` and `libs/mlx-swift` are unchanged from 0.10.22; `libs/mlx-swift-lm` is the fork's main at `0abe55cab0bcc5227510dc30e73a344fd617296e` (Qwen4 support). 74 changelog fragments are rendered below.
+- Required order: the coordinator 0.10.23 providers connect to reads sealed terminal fields, as for 0.10.22, and the
+  coordinator that sends sealed cache scopes is deployed before this release is tagged; never roll a coordinator back
+  below either.
+- `libs/mlx` and `libs/mlx-swift` are unchanged from 0.10.22; `libs/mlx-swift-lm` is the fork's main at `0abe55cab0bcc5227510dc30e73a344fd617296e` (Qwen4 support). 85 changelog fragments are rendered below.
 - Pairs: both Macs of a pair must run the same version; a pair on 0.10.22 updates itself. `darkbloom update
   --rollback` puts back 0.10.22.
+- A provider registers padded sealed response chunks and a sealed-only prefix-cache scope. When the coordinator asks
+  for it, each sealed response chunk is padded to a size bucket. A release build serves a network request without the
+  prefix cache when its cache scope arrived only in the clear frame, so a coordinator that does not yet send the sealed
+  scope loses prefix-cache hits on 0.10.23 providers until it does.
+- A Gemma 4 `auto` tool call that breaks its declared schema, refused before any of the response left, is served once
+  more by default on the same Mac, held to the schema (`DARKBLOOM_GEMMA_AUTO_CALL_RETRY=0` turns it off).
+- GPT-OSS calls to a function the request did not declare, with `tool_choice: "auto"`, now fail with `undeclared_name`
+  (HTTP 422) instead of being redirected to a declared function; expect more such errors. Two-Mac pairs already answered
+  this way. `DARKBLOOM_HARMONY_AUTO_TOOL_GRAMMAR=off` still removes the whole grammar.
+- Inkling 2 Mini ends a response at a tool call identical to the one just before it, on by default
+  (`DARKBLOOM_INKLING_REPEAT_CALL_GUARD=0` turns it off), and a tool-call response the token limit cut finishes `length`.
+  Its `auto` tool grammar is off by default (`DARKBLOOM_INKLING_AUTO_TOOL_GRAMMAR=1`), and the options that act inside it
+  are off with it.
 
 ### Attestation challenge and status signatures carry purpose labels
 
@@ -516,6 +530,117 @@ The provider's Secure Enclave identity key, SSD cache key and two-Mac link keys 
 ### Release builds refuse to serve when Secure Boot or authenticated root can't be read
 
 A release provider now keeps Darkbloom serving off when it can't read the Secure Boot policy or authenticated root, for any reason, as it already did for a setting that is off. Before, it only warned. The service holds without connecting, `darkbloom status` and `doctor` name `Secure Boot (unread)` or `Authenticated root (unread)`, and a `darkbloom start` that would install the service stops with the remedy: run `darkbloom doctor` until it reads the setting, then `darkbloom restart`. Authenticated root now comes from the kernel's SIP value, read inside the provider, with `csrutil` as a cross-check. Debug builds still only warn. Only me is unaffected.
+
+### Gemma 4 tool calls refused by their check are retried by default, on the same Mac
+
+- A Gemma 4 `tool_choice` `auto` call that breaks the tool's declared schema, and is refused before any of the response left, is now served once more by default, on the same Mac, as a `required` call held to the declared schema by Gemma's tool grammar (`DARKBLOOM_GEMMA_AUTO_CALL_RETRY`, measured on an M5 Ultra). The request ends with a valid call instead of a refusal the coordinator must retry elsewhere.
+- `DARKBLOOM_GEMMA_AUTO_CALL_RETRY=0` (or `off`, `false`, `no`) turns it off again.
+
+### GPT-OSS calls to undeclared functions are refused, not redirected
+
+- With `tool_choice: "auto"`, a GPT-OSS call to a function the request did not declare (for example the model's
+  built-in `browser` or `python` tools) is no longer turned into a call to one of the declared functions. The
+  tool-call grammar (`DARKBLOOM_HARMONY_AUTO_TOOL_GRAMMAR`, on by default) has done that since 0.10.16.
+- The grammar now hands the rest of the answer back to free sampling at the first byte that matches no declared
+  name. The call keeps the name the model wrote, and the request fails with `undeclared_name` (HTTP 422). This
+  applies to streamed and non-streamed requests, with or without `strict`. Two-Mac pairs already answered this way.
+- Calls to declared functions still follow their schemas. `required` and named tool choices are unchanged.
+  `DARKBLOOM_HARMONY_AUTO_TOOL_GRAMMAR=off` still removes the whole grammar and returns every call as generated.
+- Expect more GPT-OSS `undeclared_name` errors than before: each one was a silently redirected call. The request
+  fails as a whole; a streamed response ends with the error after any reasoning it already sent. The change is
+  covered by unit and serving tests and was not measured on hardware.
+
+### Inkling 2 Mini can hold integer tool arguments to their declared range
+
+- With `DARKBLOOM_INKLING_AUTO_TOOL_BOUNDS=1` (off by default) and the `auto` tool grammar on, an Inkling 2 Mini integer
+  argument whose schema declares both a lower and an upper bound (up to 1024 values) is held to that range while the
+  call is generated, so a call can no longer carry a value outside it. This also holds for ranges inside arrays, unions
+  and shared definitions, and for functions that are otherwise widened. The tool is shown to the model as declared and
+  no argument is ever changed after the fact.
+- Other bounds (one-sided, on decimal numbers, or wider ranges) are handled as before. Each request whose range is held
+  logs one fixed notice line, naming nothing of the request.
+
+### Inkling 2 Mini can keep tool names when a schema is outside its grammar
+
+- With `DARKBLOOM_INKLING_AUTO_TOOL_FREE_ARGUMENTS=1` (off by default) and the `auto` tool grammar on (`DARKBLOOM_INKLING_AUTO_TOOL_GRAMMAR=1`, off by default), an Inkling 2 Mini
+  request that declares a function with a schema feature outside the compiled subset (for example `format`, `pattern`,
+  string lengths or numeric bounds) no longer loses the grammar for every function. That function's calls keep its
+  declared name and always parse, with any JSON object as their arguments, checked against its schema as before; the
+  other functions keep their schema grammar.
+- Each such request logs one fixed notice line, naming nothing of the request.
+
+### Inkling 2 Mini logs why a tool request is served without its grammar
+
+- When Inkling 2 Mini's `auto` tool grammar (off by default; `DARKBLOOM_INKLING_AUTO_TOOL_GRAMMAR=1`) serves a request
+  unconstrained because of the grammar's own gaps, the provider
+  logs one fixed notice line naming the reason: a schema outside the compiled subset, tools that do not frame, an
+  unrecognized prompt boundary or vocabulary, or an engine without token constraints. The line names nothing of the
+  request. A request's own options (media, `logprobs`, a JSON `response_format`) and the Mac's thought budget decline
+  without a line.
+- Each such declined request logs one line, so on a busy Mac the lines track the request rate. Notice lines stay on disk,
+  so declines can be counted afterwards.
+
+### Inkling 2 Mini's `auto` tool grammar is off by default
+
+- The Inkling 2 Mini `auto` tool grammar (`DARKBLOOM_INKLING_AUTO_TOOL_GRAMMAR`) is off by default in this release.
+  With it on, a request that needs a tool the client did not declare can become a well-formed call to a different,
+  declared tool, which a client may run as if it had been asked for. Off, such a call names the undeclared tool and is
+  refused or returned as generated.
+- `DARKBLOOM_INKLING_AUTO_TOOL_GRAMMAR=1` (exactly `1`, `on`, `true` or `yes`) turns it on for a provider; any other
+  value, or none, leaves it off. The options that act inside the grammar (free arguments, widening and integer ranges) are
+  off with it.
+
+### Inkling 2 Mini can hold a tool call to a widened schema
+
+- With `DARKBLOOM_INKLING_AUTO_TOOL_WIDEN=1` (off by default) and the `auto` tool grammar on (`DARKBLOOM_INKLING_AUTO_TOOL_GRAMMAR=1`, off by default), an Inkling 2 Mini function
+  whose schema uses a feature outside the compiled subset (for example `format`, `pattern`, string lengths or numeric
+  bounds) is held to that schema without those value assertions: its name, structure, types, enums and required keys
+  stay held, and a dropped assertion is checked against the declaration as before. A function no rewrite can widen keeps
+  only its name with `DARKBLOOM_INKLING_AUTO_TOOL_FREE_ARGUMENTS`, else the request is served as before.
+- Each such request logs one fixed notice line, naming nothing of the request.
+
+### Inkling 2 Mini ends a response at a repeated identical tool call
+
+- An Inkling 2 Mini call identical to the call just before it in the same response (the same function and the same
+  arguments) now ends the response instead of being returned: the response finishes normally with the calls before it
+  (`tool_calls`), and generation stops there, so a model that would repeat a call does not run on to its token limit.
+  Calls that differ, or that are separated by a different call, are kept. Usage counts every token generated; a tool
+  that is random or not idempotent by design loses such a second call. The provider logs one fixed notice line per
+  stop, naming nothing of the call.
+- This is on by default. `DARKBLOOM_INKLING_REPEAT_CALL_GUARD=0` (or `off`, `false`, `no`) turns it off; the LaunchAgent
+  forwards it. Other models are unchanged.
+
+### Inkling 2 Mini can end a long run of calls to one tool
+
+- With `DARKBLOOM_INKLING_SAME_TOOL_GROUNDING=1` (off by default), from the 4th Inkling 2 Mini call in a row to one
+  tool, the first call none of whose text arguments appears in the conversation (earlier tool results included) ends
+  the response; calls whose arguments are only numbers or booleans are never stopped.
+- With `DARKBLOOM_INKLING_SAME_TOOL_CAP=1` (off by default), the 11th call in a row to one tool ends the response.
+- Either way the response finishes normally with the calls before it (`tool_calls`) and generation stops there, as
+  with `DARKBLOOM_INKLING_REPEAT_CALL_GUARD`. The provider logs one fixed notice line per stop with its reason
+  (`ungrounded` or `cap`), naming nothing of the call.
+
+### An Inkling 2 Mini tool-call response cut at the token limit finishes `length`
+
+- An Inkling 2 Mini request with declared tools and `tool_choice` `auto` whose response the engine ended at the token
+  limit after one or more complete tool calls now finishes `length` instead of `tool_calls`: on Chat streams, collected
+  Chat and the Responses API (status `incomplete`, reason `max_output_tokens`). A client told `tool_calls` could take a
+  list the limit cut short for the model's whole turn. The calls are returned and checked as before.
+- This applies whether or not the `auto` tool grammar is on (it is off by default). Every other request keeps 0.10.22's
+  finish. `DARKBLOOM_LENGTH_FINISH_WITH_CALLS=1` applies the rule to every request, and `0` to none.
+
+### Response chunk padding and a sealed-only prefix cache scope
+
+- The provider registers `response_padding: 1`. When a coordinator's request asks for it, each sealed response chunk is
+  padded to a size bucket (a `0x80` byte then zeros, to a multiple of 256 bytes, Padmé's step past 8 KiB), so the
+  sealed size no longer follows each token's length. Blind requests, the sealed usage and `inference_complete` are
+  not padded, and the number and timing of chunks still show.
+- The provider registers `sealed_cache_scope: 1`. A release build now serves a network request without the prefix
+  cache when its cache scope arrived only in the clear frame rather than sealed in the request body (or, for a blind
+  request, without a cache salt). It counts these in the daemon state counter `promptCacheSkippedUnsealedScope` and logs
+  `Prompt cache skipped: the cache scope was not sealed; served cold`. Local and test builds still use the frame's
+  scope.
+- A coordinator that does not yet send the sealed scope loses prefix-cache hits on these providers until it does.
 
 ## v0.10.22
 

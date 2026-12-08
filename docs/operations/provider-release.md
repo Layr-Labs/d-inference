@@ -35,22 +35,38 @@ provider-hardening set and Qwen4 35B A3B support merged to `dev`: platform restr
 (macOS 26.4 or later with System Integrity Protection on, readable boot settings, the service-lookup check, the app
 bundle signature, the coordinator certificate pin in process), identity and cache keys in a key-epoch keychain group,
 cache keys kept in memory, the cluster worker's launch constraint and start checks, and release-lane read-backs.
+On top of those come Inkling 2 Mini's tool-call guards (a repeated identical call ends the response, on by default; the `auto`
+tool grammar off by default), GPT-OSS calls to undeclared functions refused instead of redirected, a `length` finish
+for an Inkling 2 Mini tool-call response the token limit cut, Gemma 4's retry of a refused `auto` call (on by default),
+and padded sealed response chunks with a sealed-only prefix-cache scope.
 
 Before tagging `v0.10.23`:
 
-- Required order: unchanged from `v0.10.22`. The production coordinator (api.darkbloom.dev) reads sealed terminal
-  fields; never roll a coordinator back below that. No
-  coordinator change is required by this release.
+- Required order: the coordinator goes first. The coordinator change for this release pins the provider contracts
+  snapshot to this release's pushed head and sets `LatestProviderVersion` to `0.10.23` (the production image takes its
+  provider version from that snapshot); it merges at that head with CI green, and the production coordinator deploys
+  before the tag, its rollback state recorded first. The tag waits until the production coordinator reports provider
+  version `0.10.23` and its build commit. If the release head moves after the snapshot commit, a new snapshot commit
+  goes on top before the coordinator change merges. The production coordinator (api.darkbloom.dev) also keeps reading
+  sealed terminal fields, as for `v0.10.22`; never roll a coordinator back below either. A `0.10.23` provider behind a
+  coordinator that does not send sealed cache scopes serves network requests without prefix-cache hits.
 - Full CI green on the release PR's final head (every required job, the full provider suite of the release
   preparation run, SDK 27 qualification, Release Integrity, Docs Lint with its contribution-rules check); no run is
   waived. The release branch is `master` (`v0.10.22`) plus the three changes' commits, their fragments and the merges
   that join them (as reviewed, to `e0a100f610d6b1fd5bbf0a2392494d70cee2e3c2`), TWO signed commits `d4b53e91ddd1db199ca03a5b03de6f25b8ee12f2` and
   `a71289aecc4ded752742799252e42e03a32babdb` that pick, in `dev` merge order, the hardening set's integration merge `82f141b5e4c2e08c3cc7b0df2e183b8ed6074272` and the Qwen4 provider
-  merge `0ad276ec1157897db84ca0dd6561e95fff5381ad` (`cherry-pick -x -m 1` each), and this Prepare. No other `dev` change is picked.
+  merge `0ad276ec1157897db84ca0dd6561e95fff5381ad` (`cherry-pick -x -m 1` each), the first Prepare, a docs-only commit
+  (`078b094a04922bb9809c7a002d1eaf72d0902658`), then, signed, ten commits from the reviewed Inkling 2 Mini and GPT-OSS
+  tool-call patches, one commit each for `dev` pull requests #2901 and #2919 (re-anchored on those), and this Prepare
+  update. No other `dev` change is picked.
 - Defaults that change: Qwen 3.5 9B's `DARKBLOOM_TOOL_ARGUMENT_NULLS` is on, as for Qwen 3.6 35B and Qwen 3.5 35B
   (`=0` turns it off for every model); re-registration after a refused connection waits 11 minutes plus a random 0 to
   10 minutes, then at least an hour between attempts (`DARKBLOOM_UNAUTHORIZED_RECOVERY=legacy` restores the `v0.10.22`
-  timing; the LaunchAgent passes it through). `DARKBLOOM_TOOL_SCHEMA_PASSTHROUGH` is off by default.
+  timing; the LaunchAgent passes it through). `DARKBLOOM_TOOL_SCHEMA_PASSTHROUGH` is off by default. Inkling 2 Mini's
+  repeated-call guard (`DARKBLOOM_INKLING_REPEAT_CALL_GUARD`) and Gemma 4's `auto` call retry
+  (`DARKBLOOM_GEMMA_AUTO_CALL_RETRY`) are on (`=0` turns each off); an Inkling 2 Mini `auto` tool-call response the token
+  limit cut finishes `length` (`DARKBLOOM_LENGTH_FINISH_WITH_CALLS`); Inkling 2 Mini's `auto` tool grammar stays off; a
+  GPT-OSS call to an undeclared function fails with `undeclared_name` (HTTP 422).
 - Release-build serving checks, no switch: a release build serves the network only on macOS 26.4 or later with System
   Integrity Protection on (Apple's platform restrictions applied by the kernel), only when it can read Secure Boot and the
   authenticated-root setting (else it stops until `darkbloom restart`), only with the service-lookup check on, and only
@@ -91,8 +107,7 @@ Before tagging `v0.10.23`:
   notes ([`docs/releases/provider-v0.10.23.md`](../releases/provider-v0.10.23.md)),
   and its `changelog.d/` holds only `README.md`.
 
-After publish: the coordinator snapshot PR (pin + `LatestProviderVersion`
-0.10.23) rides the next coordinator update. `dev` takes this release's changes from the `v0.10.23` commit in a sync
+After publish: `dev` takes this release's changes from the `v0.10.23` commit in a sync
 pull request. Set the GitHub release body
 from those notes only if the release run did not.
 

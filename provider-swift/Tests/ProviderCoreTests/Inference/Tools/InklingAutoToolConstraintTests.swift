@@ -335,3 +335,44 @@ struct InklingAutoToolConstraintTests {
         #expect(LaunchAgent.passthroughEnvironment(from: [key: "1"])[key] == "1")
     }
 }
+
+/// Each reason the grammar serves a request unconstrained has its own fixed
+/// public notice line, which names the reason and nothing of the request.
+@Suite("Inkling 2 auto tool grammar decline lines")
+struct InklingAutoToolGrammarDeclineLineTests {
+    @Test func everyDeclineHasItsOwnPublicNoticeLine() {
+        let lines = DeclineLines()
+        let logger = ProviderLogger(subsystem: "test", category: "inkling-auto-tool-grammar",
+                                    sink: { level, visibility, text in lines.append(level, visibility, text) })
+        for reason in InklingAutoToolGrammar.Decline.allCases {
+            #expect(InklingAutoToolGrammar.declined(reason, to: logger) == nil)
+        }
+        let entries = lines.snapshot()
+        #expect(entries.count == InklingAutoToolGrammar.Decline.allCases.count)
+        #expect(Set(entries.map(\.text)).count == entries.count)
+        #expect(entries.allSatisfy { $0.level == .notice && $0.visibility == .public })
+        #expect(entries.allSatisfy { $0.text.hasPrefix("Inkling auto tool calls served unconstrained (") })
+    }
+}
+
+/// The lines a test logger's sink received.
+private final class DeclineLines: @unchecked Sendable {
+    struct Entry {
+        let level: ProviderLogLevel
+        let visibility: ProviderLogVisibility
+        let text: String
+    }
+
+    private let lock = NSLock()
+    private var entries: [Entry] = []
+
+    func append(_ level: ProviderLogLevel, _ visibility: ProviderLogVisibility, _ text: String) {
+        lock.lock(); defer { lock.unlock() }
+        entries.append(Entry(level: level, visibility: visibility, text: text))
+    }
+
+    func snapshot() -> [Entry] {
+        lock.lock(); defer { lock.unlock() }
+        return entries
+    }
+}

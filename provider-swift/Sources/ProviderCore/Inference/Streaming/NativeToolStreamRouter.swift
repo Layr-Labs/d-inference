@@ -57,6 +57,11 @@ struct NativeToolStreamRouter {
     private var openCallName: String?
     /// `parallel_tool_calls: false`: the frames of calls after the first.
     private var laterCalls = ParallelToolCallPolicy.LaterCallFilter()
+    /// `InklingRepeatCallGuard`: drop an Inkling 2 call identical to the one
+    /// before it in this response (this process's switch; tests set it).
+    var repeatCallGuard = InklingRepeatCallGuard.enabled
+    /// The last Inkling 2 call this response kept, for `repeatCallGuard`.
+    private var lastInklingCall: ToolCall?
     /// Every call exposed so far whose frame parsed, each already accepted by
     /// `ToolConstraintValidation` (which returns `auto` calls as generated
     /// unless the request is `strict`).
@@ -582,6 +587,13 @@ struct NativeToolStreamRouter {
                 }
                 events.append(visibleEvent(text))
             case .toolCall(let call):
+                // An identical repeat of the call before it is consumed, never
+                // exposed, validated or held (`InklingRepeatCallGuard`).
+                if repeatCallGuard, InklingRepeatCallGuard.isRepeat(call, of: lastInklingCall) {
+                    InklingRepeatCallGuard.recordDrop()
+                    continue
+                }
+                lastInklingCall = call
                 if let prepared = streamedCallPolicy {
                     events += try routeToolSegment(.call(call), prepared: prepared)
                 } else {

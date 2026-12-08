@@ -240,6 +240,19 @@ enum ProviderOperationalMessage: String, CaseIterable, Sendable {
     case inklingToolFrameBodyTooLarge = "Inference failure: Inkling tool frame (body too large)"
     case inklingToolFrameUnterminated = "Inference failure: Inkling tool frame (unterminated)"
 
+    // Why Inkling 2's `auto` tool grammar served a request unconstrained, for
+    // the grammar's own gaps only (`InklingAutoToolGrammar.Decline`): the
+    // reason only, never the request. A request's own options and this Mac's
+    // thought budget decline without a line.
+    case inklingAutoGrammarDeclinedEngine = "Inkling auto tool calls served unconstrained (no token constraints)"
+    case inklingAutoGrammarDeclinedSchema = "Inkling auto tool calls served unconstrained (schema outside the subset)"
+    case inklingAutoGrammarDeclinedPromptBoundary = "Inkling auto tool calls served unconstrained (prompt boundary)"
+    case inklingAutoGrammarDeclinedVocabulary = "Inkling auto tool calls served unconstrained (vocabulary mismatch)"
+    case inklingAutoGrammarDeclinedFraming = "Inkling auto tool calls served unconstrained (tools do not frame)"
+    // The Inkling 2 repeat-call guard dropped a call (`InklingRepeatCallGuard`):
+    // one line per drop, nothing of the call.
+    case inklingRepeatCallDropped = "Inkling 2 repeat-call guard: dropped an identical consecutive call"
+
     // Closed reasons for client refusals before the inference task or while
     // the prompt is prepared (`InferenceRefusalReason`).
     case refusalMissingSenderKey = "Inference failure: invalid request (missing sender key)"

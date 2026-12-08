@@ -69,42 +69,66 @@ enum InklingAutoToolGrammar {
         runsTokenConstraints: Bool,
         thoughtBudget: Bool = InklingThoughtBudget.current != nil
     ) -> InklingAutoToolConstraint? {
-        guard runsTokenConstraints else { return declined("the engine does not run token constraints") }
-        guard !MediaIngest.hasMedia(request) else { return declined("media request") }
+        guard runsTokenConstraints else { return declined(.engine) }
+        guard !MediaIngest.hasMedia(request) else { return nil }
         // Constrained positions would leave masked logprobs; such a row keeps today's output.
-        guard !logprobs else { return declined("logprobs") }
+        guard !logprobs else { return nil }
         guard prepared.responseFormat == nil, request.responseFormat?.requiresJSONOutput != true else {
-            return declined("a JSON response_format")
+            return nil
         }
         // The budget ends a thought through the loop exit, which a constrained
         // row does not take (`GenerationLoopGuardPolicy`).
-        guard !thoughtBudget else { return declined("this Mac sets a thought budget") }
+        guard !thoughtBudget else { return nil }
         guard let tools = prepared.compiledTools, !tools.isEmpty else {
-            return declined("a schema outside the constrained subset")
+            return declined(.schema)
         }
         guard let promptTokens, !promptTokens.isEmpty,
               let start = InklingAutoToolConstraint.Start(promptTail: tokenizer.inner.decode(
                   tokenIds: Array(promptTokens.suffix(8)), skipSpecialTokens: false)) else {
-            return declined("unrecognized prompt boundary")
+            return declined(.promptBoundary)
         }
         // As forced calls: the call body ends at `<|end_message|>`, which never
         // ends the request; only the body's delegate reads it as its terminator.
         let profile = JSONAnswerProfile.inkling2Arguments
         guard let vocabulary = try? JSONAnswerVocabulary.cached(for: tokenizer, profile: profile,
             stopTokenIDs: stopTokenIDs.union(profile.answerEOS.map(\.id))) else {
-            return declined("tokenizer does not match the pinned vocabulary")
+            return declined(.vocabulary)
         }
         guard let constraint = try? InklingAutoToolConstraint(tools: tools,
             allowsParallel: prepared.allowsParallelCalls, tokenizer: tokenizer.inner, vocabulary: vocabulary,
             requestStopTokenIDs: stopTokenIDs, maxTokens: maxTokens, start: start) else {
-            return declined("the declared tools or message tokens do not frame")
+            return declined(.framing)
         }
         return constraint
     }
 
-    /// Fixed reasons only: never names, schemas, prompt content or token IDs.
-    static func declined(_ reason: StaticString) -> InklingAutoToolConstraint? {
-        logger.info("Inkling auto tool calls served unconstrained: \(reason)")
+    /// Why a candidate request is served unconstrained, for the grammar's own
+    /// gaps. Each reason has its own fixed public line
+    /// (`ProviderOperationalMessage`): never names, schemas, prompt content or
+    /// token IDs. A request's own options (media, `logprobs`, a JSON
+    /// `response_format`) and this Mac's thought budget decline without a line.
+    enum Decline: CaseIterable, Sendable {
+        case engine, schema, promptBoundary, vocabulary, framing
+
+        var message: ProviderOperationalMessage {
+            switch self {
+            case .engine: .inklingAutoGrammarDeclinedEngine
+            case .schema: .inklingAutoGrammarDeclinedSchema
+            case .promptBoundary: .inklingAutoGrammarDeclinedPromptBoundary
+            case .vocabulary: .inklingAutoGrammarDeclinedVocabulary
+            case .framing: .inklingAutoGrammarDeclinedFraming
+            }
+        }
+    }
+
+    /// Logs one notice line per declined request, which unified logging keeps
+    /// on disk, so declines can be counted after the fact.
+    static func declined(_ reason: Decline) -> InklingAutoToolConstraint? {
+        declined(reason, to: logger)
+    }
+
+    static func declined(_ reason: Decline, to logger: ProviderLogger) -> InklingAutoToolConstraint? {
+        logger.notice(reason.message)
         return nil
     }
 }

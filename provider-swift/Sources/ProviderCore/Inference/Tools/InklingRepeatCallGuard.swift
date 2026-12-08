@@ -23,15 +23,26 @@ import MLXLMCommon
 /// twice in a row with the same arguments loses the second call; one message's
 /// identical calls carry no new request under OpenAI's protocol.
 ///
-/// `DARKBLOOM_INKLING_REPEAT_CALL_GUARD`: off unless `1`, `on`, `true` or
-/// `yes` (trimmed, any letter case). Read once per process.
+/// `DARKBLOOM_INKLING_REPEAT_CALL_GUARD`: on by default; `0`, `off`, `false`
+/// or `no` (trimmed, any letter case) turns it off, and any other value leaves
+/// it on (`isEnabledByDefault`). Read once per process; the LaunchAgent
+/// forwards it, so the off word reaches the daemon. It acts on Inkling 2 calls
+/// only (`NativeToolStreamRouter.routeInkling`): other models are unchanged.
 enum InklingRepeatCallGuard {
     static let environmentKey = "DARKBLOOM_INKLING_REPEAT_CALL_GUARD"
-    static let enabled = isEnabled(ProcessInfo.processInfo.environment[environmentKey])
+    static let enabled = isEnabledByDefault(ProcessInfo.processInfo.environment[environmentKey])
 
     private static let logger = ProviderLogger(
         subsystem: BuildEnvironment.current.serviceLogSubsystem, category: "inkling-repeat-call-guard")
 
+    /// This guard's switch: on unless an off word.
+    static func isEnabledByDefault(_ value: String?) -> Bool {
+        guard let word = value?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else { return true }
+        return !["0", "off", "false", "no"].contains(word)
+    }
+
+    /// Off unless an on word: the parse of the switches that stay off by
+    /// default (`InklingSameToolGuard`'s grounding and cap).
     static func isEnabled(_ value: String?) -> Bool {
         guard let word = value?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else { return false }
         return ["1", "on", "true", "yes"].contains(word)

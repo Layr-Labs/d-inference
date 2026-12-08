@@ -61,14 +61,30 @@ struct InklingRepeatCallGuardTests {
         #expect(!InklingRepeatCallGuard.isRepeat(onePointFive, of: one))
     }
 
-    @Test func theSwitchIsOffUnlessAnOnWord() {
+    /// On by default: unset, each on word and any other value leave it on;
+    /// only an off word turns it off, and that word reaches the daemon.
+    @Test func theSwitchIsOnUnlessAnOffWord() {
+        for value in [nil, "", "1", "on", "true", "yes", " ON ", "maybe", "of"] as [String?] {
+            #expect(InklingRepeatCallGuard.isEnabledByDefault(value), "\(String(describing: value))")
+        }
+        for value in ["0", "off", "false", "no", " OFF ", "No"] {
+            #expect(!InklingRepeatCallGuard.isEnabledByDefault(value), "\(value)")
+        }
+        let key = InklingRepeatCallGuard.environmentKey
+        #expect(key == "DARKBLOOM_INKLING_REPEAT_CALL_GUARD")
+        #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key))
+        #expect(LaunchAgent.passthroughEnvironment(from: [key: "0"])[key] == "0")
+    }
+
+    /// The same-tool switches (grounding, cap) keep the strict parse: off
+    /// unless an on word, whatever this guard's default.
+    @Test func theSameToolSwitchesStayOffUnlessAnOnWord() {
         for value in [nil, "", "0", "off", "false", "no", "maybe"] as [String?] {
             #expect(!InklingRepeatCallGuard.isEnabled(value), "\(String(describing: value))")
         }
         for value in ["1", "on", "true", "yes", " ON "] {
             #expect(InklingRepeatCallGuard.isEnabled(value), "\(value)")
         }
-        #expect(InklingRepeatCallGuard.environmentKey == "DARKBLOOM_INKLING_REPEAT_CALL_GUARD")
     }
 
     // MARK: - The router, both paths

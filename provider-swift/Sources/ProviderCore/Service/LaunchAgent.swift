@@ -581,6 +581,9 @@ public enum LaunchAgent: Sendable {
     /// `DARKBLOOM_INKLING_AUTO_TOOL_GRAMMAR`: off by default; an on word holds
     /// Inkling 2 `auto` calls to a declared name and its schema in the sampler
     /// (`InklingAutoToolGrammar`).
+    /// `DARKBLOOM_INKLING_REPEAT_CALL_GUARD`: on by default; an off word lets
+    /// an Inkling 2 call identical to the one before it through again
+    /// (`InklingRepeatCallGuard`).
     /// `DARKBLOOM_INKLING_THINKING_OFF_ANSWER_PREFILL`: an Inkling 2 request
     /// that turns thinking off with no tools in its prompt answers at once by
     /// default; an off word turns that off on this Mac, whatever the
@@ -786,6 +789,7 @@ public enum LaunchAgent: Sendable {
         ToolStreamPreparation.streamForcedGPTOSSToolCallsEnvironmentKey,
         InklingForcedToolCalls.environmentKey,
         InklingAutoToolGrammar.environmentKey,
+        InklingRepeatCallGuard.environmentKey,
         GPTOSSToolCallRecovery.environmentKey,
         ToolStreamPreparation.streamNativeToolCallsEnvironmentKey,
         ToolStreamPreparation.streamGLMToolCallsEnvironmentKey,

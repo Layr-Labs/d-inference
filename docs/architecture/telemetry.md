@@ -41,6 +41,9 @@ string's finish reads as `stop`, applied where the profile is encoded (`EngineFi
 stop string ended a response travels only in the sealed usage
 ([`inference_complete`](../reference/protocol-messages.md#inference_complete)).
 
+The request profile's `engineEnqueueBacklogNs` (`provider-swift/Sources/ProviderCore/Telemetry/RequestProfileBuilder.swift`) is
+local-only: it feeds the local first-token trace and is not sent to the coordinator.
+
 ### Autopilot busy reasons and stalled transitions
 
 With saved Autopilot consent, the heartbeat's `model_autopilot` state names why

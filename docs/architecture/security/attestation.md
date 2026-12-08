@@ -1,6 +1,6 @@
 # Provider Attestation
 
-> Last updated: 2026-11-18
+> Last updated: 2026-12-03
 
 Provider attestation binds keys and reported runtime identity to an approved
 process. It does not prove model correctness, physical uniqueness, certified
@@ -110,6 +110,31 @@ Fresh challenge responses bind the received nonce to current evidence. Never
 reuse a signed response across a new challenge or bypass verification because
 the transport reconnected. Preserve cancellation, deadlines and key ownership.
 The exact verifier and freshness policy live in the external platform.
+
+The Secure Enclave key that signs a challenge also signs the registration
+evidence, so the provider signs only a challenge of the coordinator's shape: a
+nonce that is the canonical standard base64 of 32 bytes, and a timestamp that
+is a UTC RFC 3339 time to the second within five minutes of the provider's
+clock (`SealedChallengeShape.isAttestationChallenge`, checked in
+`AttestationBuilder.signChallenge`). Any other challenge is refused before the
+key is used and gets no reply.
+
+The challenge and status signatures carry purpose labels when the coordinator
+asks for them (`AttestationSigningProtocol`). The provider registers
+`attestation_signing_protocol: 1`; a coordinator that verifies labels then
+sends `signing_protocol: 1` in every challenge to that connection, and the
+provider signs `darkbloom-attestation-challenge-v1`, a NUL byte, then
+`nonce + timestamp`, and `darkbloom-attestation-status-v1`, a NUL byte, then
+the canonical status. The registration evidence is a JSON object and never
+starts with a label, so none of the three signatures can be presented as
+another. A challenge without the field (an older coordinator) gets the
+unlabelled bytes it verifies; one that names an unknown protocol is refused
+unsigned. The coordinator decides per connection from the registration and
+can later refuse unlabelled providers with a code default; until both the
+coordinator and the provider floor require labels, the key still signs
+unlabelled challenge and status bytes for challenges without the field. The
+APNs code-identity reply still signs the bare nonce, whose shape (base64, no
+NUL) differs from every labelled form.
 
 ### Runtime manifest
 

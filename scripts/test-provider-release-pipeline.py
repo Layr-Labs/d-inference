@@ -629,6 +629,15 @@ class ReleasePipelineTests(unittest.TestCase):
                          'Register release with coordinator']:
             self.assertIn(expected, RELEASE)
 
+    def test_final_bytes_start_the_cluster_worker(self):
+        # The worker's start under its final signature and entitlements is checked
+        # on every lane, not only where the cluster runtime facts are sent.
+        final = step(RELEASE, '- name: Staple and verify the final artifact\n')
+        start = final.index('"$SMOKE_ROOT/$APP_NAME/Contents/Helpers/darkbloom-cluster-worker" --uptime-nanoseconds')
+        self.assertLess(final.index('tar xzf /tmp/darkbloom-bundle-macos-arm64.tar.gz -C "$SMOKE_ROOT"'), start)
+        self.assertIn('if [[ ! "$FINAL_WORKER_UPTIME" =~ ^[0-9]+$ ]]; then', final)
+        self.assertNotIn('continue-on-error', final)
+
     def test_audio_native_inference_is_required_in_release_qualification(self):
         fixture = ACTION.split('- name: Prepare selected MiMo audio fixture\n', 1)[1].split('\n    - name:', 1)[0]
         self.assertIn("if: inputs.lane == 'qualification'", fixture)

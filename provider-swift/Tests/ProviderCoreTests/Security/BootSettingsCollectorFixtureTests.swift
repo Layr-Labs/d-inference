@@ -48,6 +48,7 @@ struct BootSettingsCollectorFixtureTests {
     func enabled() throws {
         let result = try Self.run("enabled")
         #expect(result["hold"] as? [String] == [])
+        #expect(result["release_hold"] as? [String] == [])
         let registration = try #require(result["registration"] as? [String: Any])
         #expect(registration["authenticated_root"] as? Bool == true)
         #expect(registration["sip_configuration"] as? Int == 0)
@@ -59,22 +60,35 @@ struct BootSettingsCollectorFixtureTests {
     func disabled() throws {
         let result = try Self.run("disabled")
         #expect(result["hold"] as? [String] == ["authenticated_root"])
+        #expect(result["release_hold"] as? [String] == ["authenticated_root"])
         #expect(result["registration"] is NSNull)
         #expect(Self.askedForAuthenticatedRoot(result))
     }
 
-    @Test("csrutil doesn't answer and the seal reads Broken: no hold, and the registration leaves the field out")
+    @Test("csrutil doesn't answer and the seal reads Broken: the kernel's default SIP value decides, so no hold in either build")
     func unread() throws {
         let result = try Self.run("unread")
         #expect(result["hold"] as? [String] == [])
+        #expect(result["release_hold"] as? [String] == [])
         let registration = try #require(result["registration"] as? [String: Any])
-        #expect(registration.keys.contains("authenticated_root") == false)
+        #expect(registration["authenticated_root"] as? Bool == true)
         #expect(registration["secure_boot"] as? String == "full")
         let rootCommands = (result["commands"] as? [[String]] ?? []).filter {
             $0 == ["/usr/bin/csrutil", "authenticated-root", "status"] || $0 == ["/usr/sbin/diskutil", "info", "/"]
         }
         #expect(rootCommands == [["/usr/bin/csrutil", "authenticated-root", "status"], ["/usr/sbin/diskutil", "info", "/"]],
                 "csrutil first, then the seal")
+    }
+
+    @Test("neither the kernel's SIP value nor csrutil answers: a release build holds; a debug build registers without the field")
+    func rootUnread() throws {
+        let result = try Self.run("root-unread")
+        #expect(result["release_hold"] as? [String] == ["authenticated_root_unread"])
+        #expect(result["hold"] as? [String] == [])
+        let registration = try #require(result["registration"] as? [String: Any])
+        #expect(registration.keys.contains("authenticated_root") == false)
+        #expect(registration.keys.contains("sip_configuration") == false)
+        #expect(registration["sip_enabled"] as? Bool == true, "csrutil status says enabled.")
     }
 
     private static func secureBootReads(_ result: [String: Any]) -> Int {
@@ -85,6 +99,7 @@ struct BootSettingsCollectorFixtureTests {
     func secureBootReadAgain() throws {
         let result = try Self.run("secure-boot-retry")
         #expect(result["hold"] as? [String] == [])
+        #expect(result["release_hold"] as? [String] == [])
         let registration = try #require(result["registration"] as? [String: Any])
         #expect(registration["secure_boot"] as? String == "full")
         #expect(registration.keys.contains("secure_boot_read_failure") == false)
@@ -92,9 +107,10 @@ struct BootSettingsCollectorFixtureTests {
         #expect(Self.secureBootReads(result) == 3)
     }
 
-    @Test("system_profiler always fails: the registration reports unknown, why, and after how many reads")
+    @Test("system_profiler always fails: a release build holds; a debug build reports unknown, why, and after how many reads")
     func secureBootUnread() throws {
         let result = try Self.run("secure-boot-unread")
+        #expect(result["release_hold"] as? [String] == ["secure_boot_unread"])
         #expect(result["hold"] as? [String] == [])
         let registration = try #require(result["registration"] as? [String: Any])
         #expect(registration["secure_boot"] as? String == "unknown")
@@ -108,6 +124,7 @@ struct BootSettingsCollectorFixtureTests {
     func secureBootDowngradeOnASecondRead() throws {
         let result = try Self.run("secure-boot-downgrade")
         #expect(result["hold"] as? [String] == ["secure_boot"])
+        #expect(result["release_hold"] as? [String] == ["secure_boot"])
         #expect(result["registration"] is NSNull)
         #expect(Self.secureBootReads(result) == 2)
     }

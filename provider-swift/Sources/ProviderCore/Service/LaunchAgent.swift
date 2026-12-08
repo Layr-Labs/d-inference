@@ -952,6 +952,8 @@ public enum LaunchAgent: Sendable {
         )
 
         let log = logPath().path
+        // Owner-only before launchd first opens it (`ProviderLogFile`).
+        ProviderLogFile.prepare(at: logPath())
 
         let programArguments = clusterMember
             ? clusterMemberProgramArguments(binaryPath: binaryPath, coordinatorURL: coordinatorURL, configPath: configPath)

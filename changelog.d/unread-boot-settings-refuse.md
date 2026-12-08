@@ -1,0 +1,3 @@
+### Release builds refuse to serve when Secure Boot or authenticated root can't be read
+
+A release provider now keeps Darkbloom serving off when it can't read the Secure Boot policy or authenticated root, for any reason, as it already did for a setting that is off. Before, it only warned. The service holds without connecting, `darkbloom status` and `doctor` name `Secure Boot (unread)` or `Authenticated root (unread)`, and a `darkbloom start` that would install the service stops with the remedy: run `darkbloom doctor` until it reads the setting, then `darkbloom restart`. Authenticated root now comes from the kernel's SIP value, read inside the provider, with `csrutil` as a cross-check. Debug builds still only warn. Only me is unaffected.

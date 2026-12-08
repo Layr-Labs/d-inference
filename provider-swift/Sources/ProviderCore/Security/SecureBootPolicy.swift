@@ -170,9 +170,10 @@ public enum SecureBootPolicy: String, Sendable, Equatable {
         }
     }
 
-    /// Only an explicit downgrade blocks serving: an unreadable report is
-    /// shown as unconfirmed, and Apple's App Attest key policy still requires
-    /// Full Security before the coordinator authorizes this Mac.
+    /// An explicit downgrade blocks serving in every build. An unreadable
+    /// report blocks it only in a release build (`BootSecuritySnapshot.refusesUnread`);
+    /// Apple's App Attest key policy still requires Full Security before the
+    /// coordinator authorizes this Mac.
     public var isDowngraded: Bool { self == .reduced || self == .permissive }
 
     /// Text from the tool, made fit for one log line: control, format and line

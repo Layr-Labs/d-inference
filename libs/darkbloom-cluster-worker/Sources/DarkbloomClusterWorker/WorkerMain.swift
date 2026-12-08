@@ -20,15 +20,6 @@ import Foundation
         var loaded = false
         do {
             let arguments = Array(CommandLine.arguments.dropFirst())
-            if arguments.first == "--glm-calibration-quote" {
-                try GLM5NextCalibrationQuoteCommand.run(arguments: Array(arguments.dropFirst()))
-                Darwin.exit(0)
-            }
-            if arguments.first == "--glm-calibrate" {
-                try GLM5NextCalibrationCommand.run(arguments: Array(arguments.dropFirst()))
-                // Observations never prove retirement or permit process reuse.
-                ProcessForcedExit.finish(status: 0, reason: "glm-calibration-process-exit-only")
-            }
             if arguments.first == "--describe-runtime" {
                 try WorkerCapabilityCommand.run(arguments: arguments)
                 Darwin.exit(0)
@@ -38,6 +29,20 @@ import Foundation
                 // on another Mac that must translate a remaining duration.
                 print(DispatchTime.now().uptimeNanoseconds)
                 Darwin.exit(0)
+            }
+            // Every command below reads the data-plane credential, a key or
+            // requests (the two above read none): in a release-signed worker,
+            // the serving gate first.
+            let servingGate = WorkerServingGate.live()
+            try servingGate.requireAtStart()
+            if arguments.first == "--glm-calibration-quote" {
+                try GLM5NextCalibrationQuoteCommand.run(arguments: Array(arguments.dropFirst()))
+                Darwin.exit(0)
+            }
+            if arguments.first == "--glm-calibrate" {
+                try GLM5NextCalibrationCommand.run(arguments: Array(arguments.dropFirst()))
+                // Observations never prove retirement or permit process reuse.
+                ProcessForcedExit.finish(status: 0, reason: "glm-calibration-process-exit-only")
             }
             let now = DispatchTime.now().uptimeNanoseconds
             let configuration = try WorkerConfiguration(arguments: arguments, now: now)
@@ -132,6 +137,7 @@ import Foundation
             // renewal also moves the alarm, the second of the two last resorts.
             let coordinator = WorkerCoordinator(pipes: pipes, membershipEpoch: configuration.load.identity.membershipEpoch,
                 keepWarm: configuration.keepWarm, exitHooks: .forcedExit,
+                beforeBatch: { try servingGate.requireBeforeBatch() },
                 renewal: { ttl in alarm(UInt32((ttl + 999_999_999) / 1_000_000_000) + 1) },
                 readyPublished: { ready in
                     // One line per worker start: each phase's duration, from the hardening to this readiness.

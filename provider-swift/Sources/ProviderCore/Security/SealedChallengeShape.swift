@@ -13,10 +13,32 @@ import ProviderAppAttest
 ///     base64 of a 32-byte digest (88 characters).
 /// - App Attest assertion (``isBase64Of32(_:)``): standard base64 of 32 random
 ///   bytes (44 characters).
+/// - Attestation challenge (``isAttestationChallenge(nonce:timestamp:now:)``),
+///   signed by `AttestationBuilder.signChallenge`: the nonce is standard base64
+///   of 32 random bytes (44 characters); the timestamp is the coordinator's UTC
+///   time to the second in RFC 3339 ("2026-01-02T15:04:05Z", 20 characters),
+///   within ``attestationChallengeWindow`` of this Mac's clock.
 ///
 /// Only the canonical encoding is accepted, which is what the coordinator writes. The standard base64 of 32 bytes is
 /// `WorkerRequestValidation.canonical32`, the one rule for it, which the App Attest worker checks too.
 enum SealedChallengeShape {
+    /// How far an attestation challenge's timestamp may be from this Mac's
+    /// clock. The coordinator stamps a challenge as it sends it and waits 30 s
+    /// for the answer; the rest allows for clock skew.
+    static let attestationChallengeWindow: TimeInterval = 5 * 60
+
+    static func isAttestationChallenge(nonce: String, timestamp: String, now: Date) -> Bool {
+        guard WorkerRequestValidation.canonical32(nonce), let issued = utcSecond(timestamp) else { return false }
+        return abs(issued.timeIntervalSince(now)) <= attestationChallengeWindow
+    }
+
+    /// Go's `time.RFC3339` of a UTC time, exactly: "YYYY-MM-DDTHH:MM:SSZ".
+    private static func utcSecond(_ text: String) -> Date? {
+        guard text.utf8.count == 20, let date = try? Date(text, strategy: .iso8601),
+              date.formatted(.iso8601) == text else { return nil }
+        return date
+    }
+
     static func isCodeIdentityNonce(_ text: Data) -> Bool {
         let bytes = [UInt8](text)
         switch bytes.count {

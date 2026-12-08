@@ -3,13 +3,12 @@ import Security
 import Testing
 @testable import ProviderCore
 
-/// The coordinator connection is compared with the build's coordinator host and
-/// certificate authority keys after the system accepted it; a difference is
-/// logged and the connection continues.
+/// The coordinator pin, checked during the TLS handshake: the build's host,
+/// and a chain that reaches a pinned authority key through signatures this
+/// process verifies. A release build refuses a difference; a debug build logs
+/// it and continues. All readings here are fixed certificates; nothing
+/// connects.
 @Suite struct CoordinatorServerPinTests {
-    /// The chain api.darkbloom.dev served on 2026-11-20: the coordinator's
-    /// certificate, Let's Encrypt YE2, Root YE (cross-signed by ISRG Root X2)
-    /// and ISRG Root X2 (cross-signed by ISRG Root X1).
     static let servedChain = [
         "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",
@@ -24,124 +23,332 @@ import Testing
 
     /// Inside every fixture certificate's validity.
     static let evaluationDate = ISO8601DateFormatter().date(from: "2026-12-01T00:00:00Z")!
-    static let coordinator = URL(string: "wss://api.darkbloom.dev/ws/provider")!
+    static let prodPin = CoordinatorServerPin.pin(for: .prod)
+
+    static func key(_ der: Data) -> Data { X509Certificate(der: der)!.publicKey.bits }
+
+    static func check(_ chain: [Data], leaf: Data? = nil, host: String = "api.darkbloom.dev",
+                      at date: Date = evaluationDate) -> CoordinatorCertificatePath.Finding? {
+        CoordinatorCertificatePath.check(certificates: chain, peerKey: key(leaf ?? chain[0]), host: host,
+                                         authorities: prodPin.authorities, at: date)
+    }
+
+    static func trust(_ chain: [Data], anchors: [Data]? = nil) throws -> SecTrust {
+        let certificates = try chain.map { try #require(SecCertificateCreateWithData(nil, $0 as CFData)) }
+        var created: SecTrust?
+        #expect(SecTrustCreateWithCertificates(certificates as CFArray,
+                                               SecPolicyCreateSSL(true, "api.darkbloom.dev" as CFString),
+                                               &created) == errSecSuccess)
+        let trust = try #require(created)
+        if let anchors {
+            let roots = try anchors.map { try #require(SecCertificateCreateWithData(nil, $0 as CFData)) }
+            SecTrustSetAnchorCertificates(trust, roots as CFArray)
+        }
+        return trust
+    }
 
     @Test func eachEnvironmentPinsItsOwnCoordinatorHost() {
         #expect(CoordinatorServerPin.pin(for: .prod).host == "api.darkbloom.dev")
         #expect(CoordinatorServerPin.pin(for: .dev).host == "api.dev.darkbloom.dev")
         #expect(CoordinatorServerPin.pin(for: .staging).host == "api.staging.darkbloom.dev")
-        for environment in BuildEnvironment.allCases {
-            #expect(CoordinatorServerPin.pin(for: environment).keys == CoordinatorServerPin.authorityKeys)
+        for environment in [BuildEnvironment.prod, .dev, .staging] {
+            #expect(CoordinatorServerPin.pin(for: environment).authorities == CoordinatorPinnedAuthorities.all.map(\.key))
         }
     }
 
-    @Test func everyPinnedKeyIsASHA256Digest() {
-        #expect(CoordinatorServerPin.authorityKeys.count == 8)
-        for key in CoordinatorServerPin.authorityKeys {
-            #expect(Data(base64Encoded: key)?.count == 32, "\(key)")
-        }
+    /// The pinned set: the current issuer's roots and a second authority's
+    /// backup roots, each digest the SHA-256 of its embedded key
+    /// (`openssl x509 -pubkey | openssl pkey -pubin -outform der | sha256 | base64`).
+    @Test func thePinnedSetHoldsTheCurrentAndBackupAuthorities() {
+        let all = CoordinatorPinnedAuthorities.all
+        #expect(all.map(\.digest) == [
+            "C5+lpZ7tcVwmwQIMcRtPbsQtWLABXhQzejna0wHFr8M=", // ISRG Root X1
+            "diGVwiVYbubAI3RW4hB9xU8e/CH2GnkuvVFZE8zmgzI=", // ISRG Root X2
+            "sCkq5UWXjg+7mKu9lMhhYF5bGLsy7VI/UNW3tccdR7w=", // ISRG Root YE
+            "fk6IOKit1ild5647BH06ujSIq5XbCgqlbYl6ANhhi88=", // ISRG Root YR
+            "sLVjNUaFYfW7n6EtgBeEpjOlcnBdNPMrZDRF36iwBdE=", // Sectigo Root E46
+            "Douxi77vs4G+Ib/BogbTFymEYq0QSFXwSgVCaZcI09Q=", // Sectigo Root R46
+            "ICGRfpgmOUXIWcQ/HXPLQTkFPEFPoDyjvH7ohhQpjzs=", // USERTrust ECC
+            "x4QzPSC810K5/cMjb05Qm4k3Bw5zBn4lTdO/nEW/Td4=", // USERTrust RSA
+        ])
+        for authority in all { #expect(authority.key.digest == authority.digest, "\(authority.name)") }
+        #expect(all.filter { !$0.isBackup }.map(\.name)
+                == ["ISRG Root X1", "ISRG Root X2", "ISRG Root YE", "ISRG Root YR"])
+        #expect(all.filter(\.isBackup).count == 4)
     }
 
-    /// The digests match `openssl x509 -pubkey | openssl pkey -pubin -outform der | sha256 | base64`.
-    @Test func theKeyDigestIsOfTheSubjectPublicKeyInfo() {
+    @Test func theKeyDigestIsOfTheSubjectPublicKeyInfo() throws {
         let expected = [
             "FAF/maFq3S/CzV7v/BcngjqpeR6+GYzjEYdwuYivuZw=", // api.darkbloom.dev
             "s/tdAOmUzd8syaTuqfgGvFcn6DzA5Cmb+Vby1ST+U3Y=", // Let's Encrypt YE2
             "sCkq5UWXjg+7mKu9lMhhYF5bGLsy7VI/UNW3tccdR7w=", // Root YE
             "diGVwiVYbubAI3RW4hB9xU8e/CH2GnkuvVFZE8zmgzI=", // ISRG Root X2
         ]
-        #expect(Self.servedChain.map { CoordinatorServerPin.subjectPublicKeyInfoDigest(certificateDER: $0) } == expected)
+        #expect(try Self.servedChain.map { try #require(X509Certificate(der: $0)).publicKey.digest } == expected)
+        let leaf = try #require(X509Certificate(der: Self.servedChain[0]))
+        #expect(leaf.dnsNames == ["api.darkbloom.dev"])
+        #expect(!leaf.isCertificateAuthority && !leaf.hasUnreadCriticalExtension)
+        #expect(try #require(X509Certificate(der: Self.servedChain[1])).isCertificateAuthority)
     }
 
     @Test(arguments: [Data(), Data([0x30]), Data([0x30, 0x82, 0xFF]), Data([0x30, 0x03, 0x02, 0x01, 0x00]),
-                      Data([0x30, 0x85, 0x01, 0x00, 0x00, 0x00, 0x00])])
-    func aMalformedCertificateHasNoKeyDigest(der: Data) {
-        #expect(CoordinatorServerPin.subjectPublicKeyInfoDigest(certificateDER: der) == nil)
+                      Data([0x30, 0x85, 0x01, 0x00, 0x00, 0x00, 0x00]),
+                      CoordinatorServerPinTests.servedChain[0] + Data([0x00])])
+    func aMalformedCertificateDoesNotParse(der: Data) {
+        #expect(X509Certificate(der: der) == nil)
+        #expect(CoordinatorCertificatePath.check(certificates: [der], peerKey: Data([0x04]), host: "api.darkbloom.dev",
+                                                 authorities: Self.prodPin.authorities, at: Self.evaluationDate)
+                == .unreadable)
     }
 
-    @Test func theServedChainMatchesTheProductionPin() throws {
-        let chain = try #require(CoordinatorServerPin.evaluatedChain(
-            presented: Self.servedChain, host: "api.darkbloom.dev", at: Self.evaluationDate))
-        #expect(CoordinatorServerPin.carriesPinnedKey(chain, pin: CoordinatorServerPin.pin(for: .prod)))
-        #expect(CoordinatorServerPin.differences(url: Self.coordinator, presented: Self.servedChain,
-                                                 pin: CoordinatorServerPin.pin(for: .prod), at: Self.evaluationDate) == [])
-        // Host case, an explicit port and a trailing dot name the same coordinator.
-        for url in ["wss://API.darkbloom.dev:443/ws/provider", "wss://api.darkbloom.dev./ws/provider"] {
-            #expect(CoordinatorServerPin.differences(url: URL(string: url)!, presented: Self.servedChain,
-                                                     pin: CoordinatorServerPin.pin(for: .prod), at: Self.evaluationDate) == [],
-                    "\(url)")
+    /// The served chain reaches Root YE's key in one signature (YE2's), in any
+    /// order and with or without the cross-signed certificates.
+    @Test func theServedChainReachesAPinnedKey() {
+        #expect(Self.check(Self.servedChain) == nil)
+        #expect(Self.check(Array(Self.servedChain.prefix(2))) == nil)
+        #expect(Self.check(Array(Self.servedChain.reversed()), leaf: Self.servedChain[0]) == nil)
+        for host in ["API.darkbloom.dev", "api.darkbloom.dev."] { #expect(Self.check(Self.servedChain, host: host) == nil) }
+    }
+
+    /// An RSA signature too: ISRG Root X1's pinned key signs the cross-signed X2.
+    @Test func aPinnedRSAKeyVerifiesItsSignature() throws {
+        let x1 = try #require(CoordinatorPinnedAuthorities.all.first { $0.name == "ISRG Root X1" })
+        #expect(x1.key.verifies(try #require(X509Certificate(der: Self.servedChain[3]))))
+        #expect(!x1.key.verifies(try #require(X509Certificate(der: Self.servedChain[1]))))
+    }
+
+    @Test func whatTheLeafMustCarry() {
+        let formatter = ISO8601DateFormatter()
+        #expect(Self.check(Self.servedChain, host: "api.dev.darkbloom.dev") == .nameMismatch)
+        #expect(Self.check(Self.servedChain, at: formatter.date(from: "2027-06-01T00:00:00Z")!) == .outsideValidity)
+        #expect(Self.check(Self.servedChain, at: formatter.date(from: "2026-11-01T00:00:00Z")!) == .outsideValidity)
+        // Only the leaf: no issuer to follow to a pinned key.
+        #expect(Self.check([Self.servedChain[0]]) == .unpinnedAuthority)
+        // The handshake's key is in none of the certificates.
+        #expect(Self.check(Self.servedChain, leaf: Self.localLeaf) == .unreadable)
+    }
+
+    @Test func aChangedSignatureDoesNotVerify() {
+        var tampered = Self.servedChain[0]
+        tampered[tampered.endIndex - 2] ^= 0x01
+        #expect(Self.check([tampered, Self.servedChain[1]]) == .unpinnedAuthority)
+    }
+
+    /// A Mac that trusts an added root: the system accepts the chain, the
+    /// pin does not, so only a debug build continues.
+    @Test func aChainToAnAddedRootIsRefusedWhenEnforced() throws {
+        for presented in [[Self.localLeaf], nil] {
+            let evaluation = CoordinatorServerPin.evaluate(
+                try Self.trust([Self.localLeaf], anchors: [Self.localRoot]), host: "api.darkbloom.dev",
+                presented: presented, pin: Self.prodPin, at: Self.evaluationDate)
+            #expect(evaluation == .init(systemAccepted: true, hostDiffers: false, finding: .unpinnedAuthority))
+            #expect(!evaluation.accepts(enforcing: true))
+            #expect(evaluation.accepts(enforcing: false))
+            #expect(evaluation.refusalReason == "unpinned_authority")
         }
     }
 
-    /// The pins name authorities: only an issuing certificate matches, never the leaf.
-    @Test func onlyAnIssuingCertificateMatchesAPin() {
-        let pin = CoordinatorServerPin.pin(for: .prod)
-        let rootX2 = Self.servedChain[3]
-        #expect(!CoordinatorServerPin.carriesPinnedKey([rootX2], pin: pin))
-        #expect(CoordinatorServerPin.carriesPinnedKey([Self.servedChain[0], rootX2], pin: pin))
-        #expect(!CoordinatorServerPin.carriesPinnedKey(Array(Self.servedChain.prefix(2)), pin: pin))
+    @Test func theServedChainPassesEveryCheck() throws {
+        for presented in [Self.servedChain, nil] {
+            let evaluation = CoordinatorServerPin.evaluate(try Self.trust(Self.servedChain), host: "api.darkbloom.dev",
+                                                           presented: presented, pin: Self.prodPin, at: Self.evaluationDate)
+            #expect(evaluation == .init(systemAccepted: true, hostDiffers: false, finding: nil))
+            #expect(evaluation.accepts(enforcing: true) && evaluation.refusalReason == nil)
+        }
     }
 
-    @Test func anotherHostIsADifference() {
-        #expect(CoordinatorServerPin.differences(url: Self.coordinator, presented: Self.servedChain,
-                                                 pin: CoordinatorServerPin.pin(for: .dev), at: Self.evaluationDate) == [.host])
-        #expect(CoordinatorServerPin.differences(url: URL(string: "wss://relay.example/ws/provider")!,
-                                                 presented: Self.servedChain,
-                                                 pin: CoordinatorServerPin.pin(for: .prod), at: Self.evaluationDate)
-                .contains(.host))
+    @Test func anotherHostIsRefusedWhenEnforced() throws {
+        let evaluation = CoordinatorServerPin.evaluate(try Self.trust(Self.servedChain), host: "api.darkbloom.dev",
+                                                       presented: Self.servedChain,
+                                                       pin: CoordinatorServerPin.pin(for: .dev), at: Self.evaluationDate)
+        #expect(evaluation.differences == [.host])
+        #expect(!evaluation.accepts(enforcing: true) && evaluation.accepts(enforcing: false))
+        #expect(evaluation.refusalReason == "host_not_pinned")
     }
 
-    /// A chain the system accepts only through an added root carries none of
-    /// the pinned keys.
-    @Test func aChainToAnAddedRootIsADifference() throws {
-        let leaf = try #require(SecCertificateCreateWithData(nil, Self.localLeaf as CFData))
-        let root = try #require(SecCertificateCreateWithData(nil, Self.localRoot as CFData))
-        var trust: SecTrust?
-        #expect(SecTrustCreateWithCertificates([leaf] as CFArray, SecPolicyCreateSSL(true, "api.darkbloom.dev" as CFString),
-                                               &trust) == errSecSuccess)
-        let added = try #require(trust)
-        SecTrustSetAnchorCertificates(added, [root] as CFArray)
-        SecTrustSetVerifyDate(added, Self.evaluationDate as CFDate)
-        #expect(SecTrustEvaluateWithError(added, nil))
-        let chain = try #require(SecTrustCopyCertificateChain(added) as? [SecCertificate]).map { SecCertificateCopyData($0) as Data }
-        #expect(chain.count == 2)
-        #expect(!CoordinatorServerPin.carriesPinnedKey(chain, pin: CoordinatorServerPin.pin(for: .prod)))
-        // Without the added root the system accepts no chain for it at all.
-        #expect(CoordinatorServerPin.evaluatedChain(presented: [Self.localLeaf], host: "api.darkbloom.dev",
-                                                    at: Self.evaluationDate) == nil)
-        #expect(CoordinatorServerPin.differences(url: Self.coordinator, presented: [Self.localLeaf],
-                                                 pin: CoordinatorServerPin.pin(for: .prod), at: Self.evaluationDate)
-                == [.certificateKey])
+    /// What each build does with each result: the system's refusal always
+    /// refuses; a pin difference refuses only where it is enforced.
+    @Test func whatEachBuildAccepts() {
+        typealias Evaluation = CoordinatorServerPin.Evaluation
+        let matching = Evaluation(systemAccepted: true, hostDiffers: false, finding: nil)
+        #expect(matching.accepts(enforcing: true) && matching.differences.isEmpty)
+        let systemRefused = Evaluation(systemAccepted: false, hostDiffers: false, finding: nil)
+        #expect(!systemRefused.accepts(enforcing: false) && !systemRefused.accepts(enforcing: true))
+        #expect(systemRefused.differences == [.certificateKey])
+        #expect(systemRefused.refusalReason == "system_trust_refused")
+        let both = Evaluation(systemAccepted: true, hostDiffers: true, finding: .nameMismatch)
+        #expect(both.differences == [.host, .certificateKey] && both.refusalReason == "host_not_pinned")
+        #expect(CoordinatorServerPin.Report(both.differences) == .hostAndCertificateDiffer)
     }
 
-    @Test func aChainTheSystemRefusesIsADifference() {
-        let expired = ISO8601DateFormatter().date(from: "2027-06-01T00:00:00Z")!
-        #expect(CoordinatorServerPin.differences(url: Self.coordinator, presented: Self.servedChain,
-                                                 pin: CoordinatorServerPin.pin(for: .prod), at: expired) == [.certificateKey])
-        #expect(CoordinatorServerPin.differences(url: Self.coordinator, presented: [],
-                                                 pin: CoordinatorServerPin.pin(for: .prod)) == [.certificateKey])
+    @Test func concludeRecordsTheOutcomeAndTheReport() {
+        let outcomes = CoordinatorServerPin.Outcomes()
+        let report = CoordinatorServerPin.ConnectionReport()
+        let logger = ProviderLogger(subsystem: "test", category: "pin", sink: { _, _, _ in })
+        let differing = CoordinatorServerPin.Evaluation(systemAccepted: true, hostDiffers: false,
+                                                        finding: .unpinnedAuthority)
+        let at = Date(timeIntervalSince1970: 1_000)
+        #expect(!CoordinatorServerPin.conclude(differing, host: "API.darkbloom.dev.", enforcing: true, logger: logger,
+                                               report: report, now: at, alreadyLogged: .init(), outcomes: outcomes))
+        #expect(report.value == .certificateDiffers)
+        #expect(outcomes.latest == .init(host: "api.darkbloom.dev", accepted: false, reason: "unpinned_authority",
+                                         enforced: true, at: 1_000))
+        #expect(CoordinatorServerPin.conclude(differing, host: "api.darkbloom.dev", enforcing: false, logger: logger,
+                                              now: at, alreadyLogged: .init(), outcomes: outcomes))
+        #expect(outcomes.latest?.accepted == true && outcomes.latest?.reason == "unpinned_authority")
     }
 
     /// Each kind of difference is one public warning and one private line with
-    /// the host, once per process: a reconnect does not repeat it.
+    /// the host and reason, once per process: a reconnect does not repeat it.
     @Test func eachDifferenceIsLoggedOnce() {
         let lines = LockedLines()
         let logger = ProviderLogger(subsystem: "test", category: "pin", sink: { level, visibility, message in
             lines.append("\(level)|\(visibility)|\(message)")
         })
         let logged = CoordinatorServerPin.LoggedDifferences()
-        CoordinatorServerPin.log([], host: "relay.example", logger: logger, alreadyLogged: logged)
+        CoordinatorServerPin.log([], host: "relay.example", enforcing: true, reason: nil, logger: logger,
+                                 alreadyLogged: logged)
         #expect(lines.snapshot().isEmpty)
-        CoordinatorServerPin.log([.host], host: "relay.example", logger: logger, alreadyLogged: logged)
-        CoordinatorServerPin.log([.host, .certificateKey], host: "relay.example", logger: logger, alreadyLogged: logged)
-        CoordinatorServerPin.log([.host, .certificateKey], host: "relay.example", logger: logger, alreadyLogged: logged)
+        CoordinatorServerPin.log([.host], host: "relay.example", enforcing: false, reason: "host_not_pinned",
+                                 logger: logger, alreadyLogged: logged)
+        for _ in 0..<2 {
+            CoordinatorServerPin.log([.host, .certificateKey], host: "relay.example", enforcing: true,
+                                     reason: "host_not_pinned", logger: logger, alreadyLogged: logged)
+        }
         #expect(lines.snapshot() == [
             "warning|public|\(ProviderOperationalMessage.coordinatorHostNotPinned.text)",
-            "warning|private|coordinator connection to relay.example: host differs from the build's pin",
-            "warning|public|\(ProviderOperationalMessage.coordinatorCertificateNotPinned.text)",
-            "warning|private|coordinator connection to relay.example: certificateKey differs from the build's pin",
+            "warning|private|coordinator connection to relay.example: host differs from the build's pin (host_not_pinned)",
+            "warning|public|\(ProviderOperationalMessage.coordinatorCertificateRefused.text)",
+            "warning|private|coordinator connection to relay.example: certificateKey differs from the build's pin (host_not_pinned)",
         ])
     }
+
+    /// Only a server-trust challenge from the build's coordinator host goes to
+    /// the pin; anything else gets the system's usual handling.
+    @Test func otherChallengesKeepTheSystemsHandling() {
+        for (host, method) in [("api.darkbloom.dev", NSURLAuthenticationMethodHTTPBasic),
+                               ("models.example", NSURLAuthenticationMethodServerTrust)] {
+            let space = URLProtectionSpace(host: host, port: 443, protocol: "https", realm: nil,
+                                           authenticationMethod: method)
+            let challenge = URLAuthenticationChallenge(protectionSpace: space, proposedCredential: nil,
+                                                       previousFailureCount: 0, failureResponse: nil, error: nil,
+                                                       sender: NoSender())
+            #expect(CoordinatorServerPin.handle(challenge, enforcing: true, environment: .prod).0
+                    == .performDefaultHandling)
+        }
+    }
+}
+
+/// Fixed certificates made for these tests with `openssl` (P-256, valid from
+/// 2026-12-04 for a century): a test root used as the only pinned key, and
+/// what it and the authorities under it sign.
+@Suite struct CoordinatorCertificatePathTests {
+    static func der(_ base64: String) -> Data { Data(base64Encoded: base64)! }
+
+    enum Fixture {
+        static let root = der("MIIBdjCCARygAwIBAgIULFTT6TJVVzSGGwPRz3pcvVbmTfowCgYIKoZIzj0EAwIwGDEWMBQGA1UEAwwNUGluIFRlc3QgUm9vdDAg" +
+            "Fw0yNjEyMDQwNDM2MDFaGA8yMTI2MTExMDA0MzYwMVowGDEWMBQGA1UEAwwNUGluIFRlc3QgUm9vdDBZMBMGByqGSM49AgEGCCqG" +
+            "SM49AwEHA0IABOVWx8eBl0AkrYxVnATmBHLFOaVfvMfhysDh0ZacVMbQLlVD2i3FNyKy9TyYZB5HfwrVSEM3LvtEBKjRt+Qb2v+j" +
+            "QjBAMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgEGMB0GA1UdDgQWBBS3aqNwEJ7IGuzVlPV1CeTrNIKkHjAKBggqhkjO" +
+            "PQQDAgNIADBFAiAbeukINE5oHxpSVJJe7V8moIL38lyFEM0Mgw4YPBa79AIhAKBXaLjCKJNZRR0+OSFg5cAB5E2e67KTADmsxa9G" +
+            "LVyi")
+        static let inter = der("MIIBoDCCAUWgAwIBAgIUHUzE2zegXMh5UwqzE/zH7Q1kYRcwCgYIKoZIzj0EAwIwGDEWMBQGA1UEAwwNUGluIFRlc3QgUm9vdDAg" +
+            "Fw0yNjEyMDQwNDM2MDFaGA8yMTI2MTExMDA0MzYwMVowIDEeMBwGA1UEAwwVUGluIFRlc3QgSW50ZXJtZWRpYXRlMFkwEwYHKoZI" +
+            "zj0CAQYIKoZIzj0DAQcDQgAEvWLDRkVyLB70ywE87U9czVIXlQKu1B19mMdJfcFyi4a0d7QuqgQMiXdRqAYI7RRaaAsN2vFPOjZb" +
+            "PqptWlmliaNjMGEwDwYDVR0TAQH/BAUwAwEB/zAOBgNVHQ8BAf8EBAMCAQYwHQYDVR0OBBYEFHB3OKKs8OCnw8xIMbFJbF/vt5Q2" +
+            "MB8GA1UdIwQYMBaAFLdqo3AQnsga7NWU9XUJ5Os0gqQeMAoGCCqGSM49BAMCA0kAMEYCIQCoPzxBMXrTk+kd+ik6AFHHRBafYvjY" +
+            "PO2SS9skuA2/ywIhAI1Dk2A1Mp6uG6mHbtm84sXvMOeCKSxOutoquUBsj9+C")
+        static let leaf = der("MIIB1TCCAXugAwIBAgIUdEAv+nJSxeXhxdla6MCp/4rfdjEwCgYIKoZIzj0EAwIwIDEeMBwGA1UEAwwVUGluIFRlc3QgSW50ZXJt" +
+            "ZWRpYXRlMCAXDTI2MTIwNDA0MzYwMVoYDzIxMjYxMTEwMDQzNjAxWjAcMRowGAYDVQQDDBFhcGkuZGFya2Jsb29tLmRldjBZMBMG" +
+            "ByqGSM49AgEGCCqGSM49AwEHA0IABJcpCV6aRPnTcQSjxVJmX/key65Yp7DaL2Wv0pGJKLV9teUmclxa0TWO+6IkpYy1nm7zrvKa" +
+            "UFIrXgF+ZXjl7k+jgZQwgZEwDAYDVR0TAQH/BAIwADAOBgNVHQ8BAf8EBAMCB4AwEwYDVR0lBAwwCgYIKwYBBQUHAwEwHAYDVR0R" +
+            "BBUwE4IRYXBpLmRhcmtibG9vbS5kZXYwHQYDVR0OBBYEFEo61818HoQcDr+UP9NYO836+iIbMB8GA1UdIwQYMBaAFHB3OKKs8OCn" +
+            "w8xIMbFJbF/vt5Q2MAoGCCqGSM49BAMCA0gAMEUCIQDkxTE0qoKRwsXQgIIJPc8ZYsCmeDGqUCHNyP5Fljia/wIgCTPDhsQZD1YD" +
+            "OzhL/BOylhn8cJHl5C7r1oHiGb3FKQ0=")
+        static let wild = der("MIIBojCCAUmgAwIBAgIUdEAv+nJSxeXhxdla6MCp/4rfdjIwCgYIKoZIzj0EAwIwIDEeMBwGA1UEAwwVUGluIFRlc3QgSW50ZXJt" +
+            "ZWRpYXRlMCAXDTI2MTIwNDA0MzYwMVoYDzIxMjYxMTEwMDQzNjAxWjATMREwDwYDVQQDDAh3aWxkY2FyZDBZMBMGByqGSM49AgEG" +
+            "CCqGSM49AwEHA0IABEmq3zGhO5WPDgCeuA0L5oJhV9hNNsPdX42ARWFrx1+IcOuAoKa8FmzFoo1gvrbz2Wt5d82AS4K3oPeUMFc1" +
+            "vkijbDBqMAwGA1UdEwEB/wQCMAAwGgYDVR0RBBMwEYIPKi5kYXJrYmxvb20uZGV2MB0GA1UdDgQWBBSxn8Zyg9+U9Uh3qHRPn7rp" +
+            "BvlraTAfBgNVHSMEGDAWgBRwdziirPDgp8PMSDGxSWxf77eUNjAKBggqhkjOPQQDAgNHADBEAiAOlLNILDPU8xNgsTuurr+R1N1I" +
+            "7I1PD7HHHCrXojrMiwIgQpupM2RRCwxKqr0uWCtrkJz/DePuDeBVF83jvMqK5mg=")
+        static let ee = der("MIIBnzCCAUSgAwIBAgIUHUzE2zegXMh5UwqzE/zH7Q1kYRgwCgYIKoZIzj0EAwIwGDEWMBQGA1UEAwwNUGluIFRlc3QgUm9vdDAg" +
+            "Fw0yNjEyMDQwNDM2MDFaGA8yMTI2MTExMDA0MzYwMVowGDEWMBQGA1UEAwwNb3RoZXIuZXhhbXBsZTBZMBMGByqGSM49AgEGCCqG" +
+            "SM49AwEHA0IABDJTh6NIWJCsUdeROwfBHeGdoqi/zVLZiK4FGbJNDrcKNh5RUuWI7ouMv45qJ9F3yqrnDS/HbB9puS3olz5fRqSj" +
+            "ajBoMAwGA1UdEwEB/wQCMAAwGAYDVR0RBBEwD4INb3RoZXIuZXhhbXBsZTAdBgNVHQ4EFgQUpQNn1FfDbTbJ1nrjVJnAI6kJE+Ew" +
+            "HwYDVR0jBBgwFoAUt2qjcBCeyBrs1ZT1dQnk6zSCpB4wCgYIKoZIzj0EAwIDSQAwRgIhAPxi4K6mY4Hbh8ka2Tu8ExyNvwj1DW1+" +
+            "la0Ve3H8BozbAiEApBlBMbM1M49LmUmHWtxclZQpC4ypPhhQWnlrHvIrxjg=")
+        static let forged = der("MIIBzTCCAXOgAwIBAgIUDXAyyWVvMyYHhvR4rgRa35OC9bEwCgYIKoZIzj0EAwIwGDEWMBQGA1UEAwwNb3RoZXIuZXhhbXBsZTAg" +
+            "Fw0yNjEyMDQwNDM2MDFaGA8yMTI2MTExMDA0MzYwMVowHDEaMBgGA1UEAwwRYXBpLmRhcmtibG9vbS5kZXYwWTATBgcqhkjOPQIB" +
+            "BggqhkjOPQMBBwNCAAS1TiekYr9z5a94fr9S4AO9/yPldfi0eqkCGUl2EZBWDpXKqKSwX/VwgEslxrpvucWLV+jsJbaxoQdDHikv" +
+            "ecb6o4GUMIGRMAwGA1UdEwEB/wQCMAAwDgYDVR0PAQH/BAQDAgeAMBMGA1UdJQQMMAoGCCsGAQUFBwMBMBwGA1UdEQQVMBOCEWFw" +
+            "aS5kYXJrYmxvb20uZGV2MB0GA1UdDgQWBBR84gphFY/xHIJyGfm7NXUh215yeDAfBgNVHSMEGDAWgBSlA2fUV8NtNsnWeuNUmcAj" +
+            "qQkT4TAKBggqhkjOPQQDAgNIADBFAiBVXNbpOUVQDO903fy5kSfn7zHpTawTeyw502RSErkHRQIhAOpOXTYW7mlDss2yQy+ZoFUs" +
+            "/ltmDVBvbYGiGpXFQBQi")
+        static let nc = der("MIIBtzCCAVygAwIBAgIUHUzE2zegXMh5UwqzE/zH7Q1kYRkwCgYIKoZIzj0EAwIwGDEWMBQGA1UEAwwNUGluIFRlc3QgUm9vdDAg" +
+            "Fw0yNjEyMDQwNDM2MDFaGA8yMTI2MTExMDA0MzYwMVowFjEUMBIGA1UEAwwLQ29uc3RyYWluZWQwWTATBgcqhkjOPQIBBggqhkjO" +
+            "PQMBBwNCAARJfMl+GjLzofuFXG+OBS4Ph2SfEKL/U1z2sHruNWja1Jx569+bh9mUGiDHqQiA1733Mc6YSl1g2nMPkUfUKMDYo4GD" +
+            "MIGAMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgIEMB0GA1UdHgEB/wQTMBGgDzANggtleGFtcGxlLm9yZzAdBgNVHQ4E" +
+            "FgQUlzBQRKGzP0/3b/O9cgNswtbwRsIwHwYDVR0jBBgwFoAUt2qjcBCeyBrs1ZT1dQnk6zSCpB4wCgYIKoZIzj0EAwIDSQAwRgIh" +
+            "AIkLrEvZCJ6tt4M9KOuaCvEuap3BMOTSiiFjbzddIo7QAiEAuo2NGtUE7en5bEPsWd38TQIzMJrb2ui5B2uhIydEdYg=")
+        static let ncleaf = der("MIIBzDCCAXGgAwIBAgIUJ7bxfwcouB1KblfB9pnpVWjPpqYwCgYIKoZIzj0EAwIwFjEUMBIGA1UEAwwLQ29uc3RyYWluZWQwIBcN" +
+            "MjYxMjA0MDQzNjAxWhgPMjEyNjExMTAwNDM2MDFaMBwxGjAYBgNVBAMMEWFwaS5kYXJrYmxvb20uZGV2MFkwEwYHKoZIzj0CAQYI" +
+            "KoZIzj0DAQcDQgAEb59dJouYSlCsAa5tIBdIX6rVQ04v3vWEr2yqW/bs3EOjbsoAymsSR3QLvF0tNJ64BXFqJGh6zjzOEll9e4HZ" +
+            "WqOBlDCBkTAMBgNVHRMBAf8EAjAAMA4GA1UdDwEB/wQEAwIHgDATBgNVHSUEDDAKBggrBgEFBQcDATAcBgNVHREEFTATghFhcGku" +
+            "ZGFya2Jsb29tLmRldjAdBgNVHQ4EFgQUqchMOIYkNn+PgIUg9k6ddd7AzwcwHwYDVR0jBBgwFoAUlzBQRKGzP0/3b/O9cgNswtbw" +
+            "RsIwCgYIKoZIzj0EAwIDSQAwRgIhAOrnQ7ZYR8Xp/SyI/eDkFj1gUBWQaL04IliChGZXZ2YeAiEAwMotAicZVAkkAQ+TgediZAPW" +
+            "zqGMJfecDOcyrLhoaSw=")
+    }
+
+    static let at = ISO8601DateFormatter().date(from: "2027-06-01T00:00:00Z")!
+    static let authorities = [X509Certificate(der: Fixture.root)!.publicKey]
+
+    static func check(_ chain: [Data], host: String = "api.darkbloom.dev") -> CoordinatorCertificatePath.Finding? {
+        CoordinatorCertificatePath.check(certificates: chain, peerKey: X509Certificate(der: chain[0])!.publicKey.bits,
+                                         host: host, authorities: authorities, at: at)
+    }
+
+    @Test func aLeafUnderAPinnedRootPasses() {
+        #expect(Self.check([Fixture.leaf, Fixture.inter]) == nil)
+        #expect(Self.check([Fixture.leaf, Fixture.root, Fixture.inter]) == nil)
+        #expect(Self.check([Fixture.leaf]) == .unpinnedAuthority)
+    }
+
+    @Test func aWildcardCoversOneLabel() {
+        #expect(Self.check([Fixture.wild, Fixture.inter]) == nil)
+        #expect(Self.check([Fixture.wild, Fixture.inter], host: "a.api.darkbloom.dev") == .nameMismatch)
+        #expect(Self.check([Fixture.wild, Fixture.inter], host: "darkbloom.dev") == .nameMismatch)
+    }
+
+    /// A certificate the pinned authority issued to someone else cannot issue
+    /// the coordinator's: it is not a certificate authority.
+    @Test func anEndEntityCannotIssue() {
+        #expect(X509Certificate(der: Fixture.ee)!.publicKey.verifies(X509Certificate(der: Fixture.forged)!))
+        #expect(Self.check([Fixture.forged, Fixture.ee]) == .unpinnedAuthority)
+    }
+
+    /// An authority restricted by a critical extension this check does not
+    /// read (here nameConstraints) is not followed.
+    @Test func anUnreadCriticalExtensionStopsThePath() {
+        #expect(X509Certificate(der: Fixture.nc)!.hasUnreadCriticalExtension)
+        #expect(Self.check([Fixture.ncleaf, Fixture.nc]) == .unreadCriticalExtension)
+    }
+
+    @Test(arguments: [
+        ("api.darkbloom.dev", "api.darkbloom.dev", true), ("API.Darkbloom.dev.", "api.darkbloom.dev", true),
+        ("*.darkbloom.dev", "api.darkbloom.dev", true), ("*.darkbloom.dev", "darkbloom.dev", false),
+        ("*.darkbloom.dev", "a.b.darkbloom.dev", false), ("*.dev", "darkbloom.dev", false),
+        ("a*.darkbloom.dev", "api.darkbloom.dev", false), ("api.darkbloom.dev", "", false),
+        ("api.darkbloom.dev", "api.darkbloom.dev.evil.example", false),
+    ])
+    func nameMatching(pattern: String, host: String, matches: Bool) {
+        #expect(CoordinatorCertificatePath.name(pattern, covers: host) == matches)
+    }
+}
+
+private final class NoSender: NSObject, URLAuthenticationChallengeSender {
+    func use(_ credential: URLCredential, for challenge: URLAuthenticationChallenge) {}
+    func continueWithoutCredential(for challenge: URLAuthenticationChallenge) {}
+    func cancel(_ challenge: URLAuthenticationChallenge) {}
 }
 
 private final class LockedLines: @unchecked Sendable {

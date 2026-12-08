@@ -78,6 +78,30 @@ it('keeps development and preview builds un-notarized and without a feed', () =>
   expect(preview.appId).toBe('io.darkbloom.desktop.preview');
 });
 
+it('bundles a provider runtime only in a local preview, and never re-signs it', () => {
+  // Only package-preview.mjs signs the runtime; electron-builder would give it Electron's runtime
+  // exceptions. A release app carrying one is refused by scripts/desktop_app_code.py.
+  const preview = desktopBuildConfig({
+    DARKBLOOM_PREVIEW_TEAM_ID: 'ABCDEFGHIJ',
+    DARKBLOOM_PREVIEW_RUNTIME: '/tmp/runtime',
+  });
+  expect(preview.extraResources).toContainEqual(
+    expect.objectContaining({ from: '/tmp/runtime', to: 'preview-runtime' }),
+  );
+  expect(preview.mac?.signIgnore).toEqual(['preview-runtime/']);
+  for (const env of [{}, release]) {
+    const config = desktopBuildConfig(env);
+    expect(JSON.stringify(config.extraResources)).not.toContain('preview-runtime');
+    expect(config.mac?.signIgnore).toBeUndefined();
+  }
+  expect(() => desktopBuildConfig({ DARKBLOOM_PREVIEW_RUNTIME: '/tmp/runtime' })).toThrow(
+    'Local previews require',
+  );
+  expect(() =>
+    desktopBuildConfig({ ...release, DARKBLOOM_PREVIEW_RUNTIME: '/tmp/runtime' }),
+  ).toThrow('Local previews require');
+});
+
 it('signs every build with the same entitlements as the release signer', () => {
   for (const env of [{}, release]) {
     const mac = desktopBuildConfig(env).mac;

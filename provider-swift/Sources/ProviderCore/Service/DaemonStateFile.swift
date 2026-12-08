@@ -435,11 +435,17 @@ public struct DaemonState: Codable, Sendable, Equatable {
         /// Epoch seconds when the coordinator last sent this connection an
         /// inference request; nil before the first.
         public var lastRequestAt: Double?
-        public init(connected: Bool, since: Double, connections: Int, lastRequestAt: Double? = nil) {
+        /// While disconnected: why the last coordinator TLS handshake was
+        /// refused (`CoordinatorServerPin.Evaluation.refusalReason`), nil when
+        /// it was not. `status` and `doctor` explain it (`ServingReadiness`).
+        public var certificateRefusal: String?
+        public init(connected: Bool, since: Double, connections: Int, lastRequestAt: Double? = nil,
+                    certificateRefusal: String? = nil) {
             self.connected = connected
             self.since = since
             self.connections = connections
             self.lastRequestAt = lastRequestAt
+            self.certificateRefusal = certificateRefusal
         }
     }
 

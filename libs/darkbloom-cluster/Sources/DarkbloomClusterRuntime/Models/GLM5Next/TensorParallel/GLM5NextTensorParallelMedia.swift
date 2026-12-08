@@ -337,8 +337,12 @@ final class GLM5NextTensorParallelMedia {
     // MARK: - Decoding as the product's ingest does
 
     /// `MediaIngest.decodeImageData`: the full image at index 0 (never an EXIF
-    /// thumbnail) with the file's orientation applied, origin at zero.
+    /// thumbnail) with the file's orientation applied, origin at zero. Where the
+    /// in-process type policy is on, only for a type in `InProcessImageTypes`.
     static func image(_ data: Data) throws -> UserInput.Image {
+        guard InProcessImageTypes.refusal(for: data) == nil else {
+            throw ProbeError("GLM media image type is not one decoded in process")
+        }
         let image: CIImage
         if let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: true] as CFDictionary),
            let cgImage = CGImageSourceCreateImageAtIndex(source, 0, [kCGImageSourceShouldCache: true] as CFDictionary) {

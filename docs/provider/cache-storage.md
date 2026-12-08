@@ -1,6 +1,6 @@
 # Set provider cache writes and storage
 
-> Last updated: 2026-11-23
+> Last updated: 2026-12-03
 
 Set a persistent write limit and optionally store encrypted inference caches on
 a separate disk. These commands affect cache payloads; use
@@ -83,18 +83,27 @@ have a startup environment different from the current shell. Set an explicit
 Use [runtime cache observations](../reference/ssd-kv-cache.md#verification) to
 check caching activity. A valid disk does not imply every model supports caching.
 
+The cache key belongs to the [key epoch](../operations/provider-release.md#key-epoch):
+it lives in a keychain group that builds of earlier epochs cannot open. After an
+update that raises the epoch the cache starts empty once, and records under the
+earlier key are replaced as they are written again.
+
+A single Mac serving the Darkbloom network (Darkbloom, or Both) encrypts its
+caches under a key its provider process creates in memory and never writes, so
+they are not reused after the provider restarts. Only me keeps the persistent
+Secure Enclave-rooted key and reuses its caches across restarts.
+
 On a Mac that is part of a [two-Mac cluster](two-mac-cluster.md), status also
 prints one line for the pair's prompt-cache tier. It uses the same daily
 allowance and cache volume settings with a folder of its own, and its records
-are encrypted with AES-GCM under a key derived (HKDF-SHA256, its own label)
-from the same Secure Enclave-rooted key the single-Mac tier uses, so no new
-keychain item or permission is involved. The key reaches the rank processes
-on an input pipe, never in their environment or arguments. Records are scoped
-to the model, plan, rank and Mac, so another model, plan, rank or Mac cannot
-load them. When that key is unavailable (a development build without the
-keychain entitlement, or a key that does not load in time) the pair's ranks
-use a key that lasts one session and is never written, so their records do not
-outlive that session; a key file an earlier version wrote is deleted.
+are encrypted with AES-GCM under a key that each Mac's cluster owner process
+creates in memory for one pair session and never writes. The pair may serve
+other people's prompts, so it never uses the persistent Secure Enclave-rooted
+key, in any serving mode (`cluster local` included): its caches start cold each
+time the pair starts. The key reaches the rank processes on an input pipe,
+never in their environment or arguments. Records are scoped to the model, plan,
+rank and Mac, so another model, plan, rank or Mac cannot load them; a key file
+an earlier version wrote is deleted.
 
 ## Troubleshooting
 

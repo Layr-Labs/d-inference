@@ -28,7 +28,7 @@ compile_checks() {
       DarkbloomClusterSecurity) task_dependencies+=(-lDarkbloomClusterBootstrap) ;;
       DarkbloomClusterRemote) task_dependencies+=(-lDarkbloomClusterProtocol -lDarkbloomClusterProcess -lDarkbloomClusterBootstrap -lDarkbloomClusterSecurity) ;;
       DarkbloomClusterPlacement) task_dependencies+=(-lDarkbloomClusterProtocol) ;;
-      InstalledContract) task_dependencies+=(-D DARKBLOOM_CLUSTER_FIXTURE_ARTIFACTS -lDarkbloomClusterProtocol -lDarkbloomClusterPlacement -lDarkbloomClusterProcess -lDarkbloomClusterBootstrap -lDarkbloomClusterRemote -lDarkbloomClusterSecurity -lMLXLMCommon -lProviderCoreFoundation) ;;
+      InstalledContract) task_dependencies+=(-D DARKBLOOM_CLUSTER_FIXTURE_ARTIFACTS -lDarkbloomClusterProtocol -lDarkbloomClusterPlacement -lDarkbloomClusterProcess -lDarkbloomClusterBootstrap -lDarkbloomClusterRemote -lDarkbloomClusterSecurity -lMLXLMCommon -lProviderCoreFoundation -lDarkbloomProcessHardening) ;;
     esac
     xcrun swiftc "${task_flags[@]}" -emit-library -emit-module -enable-testing \
       -module-name "$task_name" -emit-module-path "$task_build/$task_name.swiftmodule" \
@@ -46,6 +46,8 @@ compile_checks() {
   build_module DarkbloomClusterRemote "$task_cluster"/Sources/DarkbloomClusterRemote/*.swift
   build_module MLXLMCommon "$task_cluster/Tests/ProcessChecks/MLXLMCommonContractValues.swift"
   build_module ProviderCoreFoundation "$task_provider/Sources/ProviderCoreFoundation/Manifest.swift"
+  # The installed helper checks read launch constraints with the startup-hardening module.
+  build_module DarkbloomProcessHardening "$task_repo"/libs/darkbloom-process-hardening/Sources/DarkbloomProcessHardening/*.swift
   # The automatic batch setup's adoption transaction checks its replacement with
   # the supervisor handoff, which diagnostics never adopt; the installed-session
   # checks build both and exercise them.
@@ -114,7 +116,7 @@ compile_checks() {
     "$task_sources"/Inference/Distributed/Diagnostics/Link/*.swift
 
   task_fixture_links=("${task_links[@]}" -lDarkbloomClusterProtocol -lDarkbloomClusterPlacement -lDarkbloomClusterBootstrap \
-    -lDarkbloomClusterProcess -lDarkbloomClusterSecurity -lDarkbloomClusterRemote -lMLXLMCommon -lProviderCoreFoundation -lInstalledContract)
+    -lDarkbloomClusterProcess -lDarkbloomClusterSecurity -lDarkbloomClusterRemote -lMLXLMCommon -lProviderCoreFoundation -lDarkbloomProcessHardening -lInstalledContract)
   for task_name in InstalledProbeFixture InstalledFakeOwner InstalledFakeWorker ClusterDiagnosticsCheck; do
     task_defines=()
     case "$task_name" in

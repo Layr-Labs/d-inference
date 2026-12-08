@@ -239,6 +239,7 @@ enum MiMoV26EncodedMediaIngress {
                     imageCount += 1
                     guard imageCount <= MediaIngest.maxImagesPerRequest else { throw refusal() }
                     let data = try MediaIngest.dataFromDataURI(uri)
+                    try MediaIngest.requireInProcessImageType(data)
                     try reservation.retainEncodedOwner(data as NSData)
                     guard let pixels = MediaIngest.imagePixelCount(data), pixels > 0,
                           pixels <= pixelLimit else { throw MediaIngest.MediaError.imageDecodeFailed }

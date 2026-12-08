@@ -53,6 +53,9 @@ final class WorkerCoordinator: @unchecked Sendable {
     private let exitHooks: WorkerExitHooks
     private let membershipEpoch: UUID?
     private let renewal: @Sendable (UInt64) -> Void
+    /// Runs on the executor before each request starts and before each batch
+    /// step (`WorkerServingGate.requireBeforeBatch`); a throw is a failed worker.
+    private let beforeBatch: @Sendable () throws -> Void
     /// Told once, on the executor, right after the readiness event was written
     /// (the worker's start-up record, `WorkerOwnerPhases`). A record only.
     private let readyPublished: @Sendable (ClusterWorkerReady) -> Void
@@ -100,21 +103,24 @@ final class WorkerCoordinator: @unchecked Sendable {
     /// renewal must carry; `renewal` is told each renewal's time to live, for
     /// the process's alarm. Keep-warm tier 1 runs only when `keepWarm`.
     init(pipes: WorkerPipes, membershipEpoch: UUID?, keepWarm: Bool, exitHooks: WorkerExitHooks = .none,
+         beforeBatch: @escaping @Sendable () throws -> Void = {},
          keepWarmTiming: WorkerKeepWarmTiming = .standard, idleRelease: WorkerIdleRelease = .standard,
          renewal: @escaping @Sendable (UInt64) -> Void = { _ in },
          readyPublished: @escaping @Sendable (ClusterWorkerReady) -> Void = { _ in }) {
         self.pipes = pipes; self.membershipEpoch = membershipEpoch; self.keepWarmEnabled = keepWarm
-        self.exitHooks = exitHooks; self.keepWarmTiming = keepWarmTiming; self.idleRelease = idleRelease
+        self.exitHooks = exitHooks; self.beforeBatch = beforeBatch
+        self.keepWarmTiming = keepWarmTiming; self.idleRelease = idleRelease
         self.renewal = renewal; self.readyPublished = readyPublished
     }
 
     /// After load, for a caller that has its runtime already (tests).
     convenience init(runtime: any WorkerRuntime, pipes: WorkerPipes, exitHooks: WorkerExitHooks = .none,
+                     beforeBatch: @escaping @Sendable () throws -> Void = {},
                      idleRelease: WorkerIdleRelease = .standard,
                      readyPublished: @escaping @Sendable (ClusterWorkerReady) -> Void = { _ in }) throws {
         guard let ready = runtime.readiness else { throw WorkerFailure.invalid("Native owner did not establish bilateral readiness") }
         self.init(pipes: pipes, membershipEpoch: ready.identity.membershipEpoch, keepWarm: false, exitHooks: exitHooks,
-            idleRelease: idleRelease, readyPublished: readyPublished)
+            beforeBatch: beforeBatch, idleRelease: idleRelease, readyPublished: readyPublished)
         self.runtime = runtime
     }
 
@@ -203,6 +209,7 @@ final class WorkerCoordinator: @unchecked Sendable {
                         return
                     }
                     while runtime.hasStartedLanes {
+                        try beforeBatch()
                         try runtime.serveBatch(host: LaneHost(coordinator: self, runtime: runtime))
                         condition.lock(); keepWarmArmed = true; retiredAt = DispatchTime.now().uptimeNanoseconds
                         condition.unlock()
@@ -239,6 +246,7 @@ final class WorkerCoordinator: @unchecked Sendable {
                     }
                 case .start:
                     let id = command.requestID!
+                    try beforeBatch()
                     admittedNotStarted = nil
                     // Dev and DevNet only: a one-shot memory fault armed for this request (D6 proofs).
                     ClusterMemoryFault.shared.arm(requestID: id)

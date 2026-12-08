@@ -397,6 +397,13 @@ extension ProviderLoop {
             }
         }
 
+        // A release build opens no request once another process has modified
+        // this one or a debugger traces it, and stops serving.
+        if let problem = ServingTripwire.check() {
+            rejectInvalidBody(.undecryptableRequest, blind: .sealUnopenable)
+            ServingTripwire.stopServing(problem)
+        }
+
         let decryptedData: Data
         do {
             decryptedData = try keyPair.decrypt(

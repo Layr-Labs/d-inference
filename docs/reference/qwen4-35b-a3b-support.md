@@ -1,6 +1,6 @@
 # Qwen4-35B-A3B native support reference
 
-> Last updated: 2026-12-05
+> Last updated: 2026-12-08
 
 Reference for serving Qwen4-35B-A3B (`qwen4_moe`) on one Mac through the native Qwen4 stack that also serves [Flash-Next](qwen4-next-support.md). These source defaults do not publish a model, approve a catalog entry or qualify a hardware tier.
 
@@ -58,6 +58,7 @@ Known limits of the template route (`DARKBLOOM_QWEN4_NATIVE_ENCODER=0`): prompts
 | Images | Up to 16 per request (`DARKBLOOM_MAX_IMAGES_PER_REQUEST`), each sized within the checkpoint's bounds (65,536 to 16,777,216 px, so up to 16,384 visual tokens) by the SDK's `Qwen4ExpProcessor`; no per-request image budget, as for Flash-Next | `provider-swift/Sources/ProviderCore/Inference/Vision/MediaIngest.swift` (`imageCap`) |
 | Image memory | The media gate reserves each inline image's own visual tokens (its header size through the processor's resize, `Qwen4ExpProcessor.imageVisualTokens`) plus two delimiters, not a flat 1,024; an image whose size can't be read keeps the flat charge. `DARKBLOOM_QWEN4_IMAGE_GEOMETRY_RESERVATION=0` keeps it for every request | `provider-swift/Sources/ProviderCore/Inference/Vision/Qwen4ImageReservation.swift` |
 | Video | The Qwen 3.5-family caps: 32 frames a clip and 4,096 visual tokens shared by a request's clips (`DARKBLOOM_QWEN_VIDEO_MAX_FRAMES`, `_MAX_TOKENS` tune them), which `Qwen4ExpProcessor` reads from `processing.video`. `DARKBLOOM_QWEN4_VIDEO_BUDGET=0` keeps the checkpoint's own sampling (2 fps, up to 768 frames and 12,288 visual tokens a clip) | `provider-swift/Sources/ProviderCore/Inference/Vision/MediaIngest+VideoBudget.swift` (`baseVideoBudget`); `libs/mlx-swift-lm/Libraries/MLXVLM/Models/Qwen4ExpProcessor.swift` (`videoCaps`) |
+| Media sources | The Mac decodes inline `data:` media only: images (PNG, JPEG, GIF and WebP are the tested formats) and base64 MP4 or QuickTime video, each part at most 25 MiB decoded (`DARKBLOOM_MAX_MEDIA_MIB`). It never fetches a URL: an `http(s)://` or `file://` image or video part is a 400 that asks for a `data:` URI. Once the catalog lists the model with image or video input, the coordinator's media fetch downloads a network Chat Completions request's `http(s)` `image_url` and `video_url` parts, inlines them as `data:` URIs and only then seals the request, so those parts reach the Mac inline. The coordinator's own size limits apply first (about 8 MiB a fetched file and 16 MiB for the request body with its media inlined). A request its sender sealed, and the Mac's local API, take `data:` media only | `provider-swift/Sources/ProviderCore/Inference/Vision/MediaIngest.swift` (`parts`, `decodeVideo`, `MediaError.invalidURL`) |
 
 ## N-gram table residency and memory
 

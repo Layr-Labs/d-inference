@@ -184,11 +184,11 @@ struct GPTOSSAutoToolServingTests {
     }
 
     /// `get_weather` as a `strict` function.
-    private static let strictWeather: [String: Any] = ["type": "function", "function": [
+    private static var strictWeather: [String: Any] { ["type": "function", "function": [
         "name": "get_weather", "strict": true,
         "parameters": ["type": "object", "properties": ["city": ["type": "string"]], "required": ["city"],
                        "additionalProperties": false] as [String: Any],
-    ] as [String: Any]]
+    ] as [String: Any]] }
 
     @Test("an undeclared function is written as the model chose it, then refused: streamed or not, strict or not")
     func undeclaredCallIsReleasedThenRefused() async throws {

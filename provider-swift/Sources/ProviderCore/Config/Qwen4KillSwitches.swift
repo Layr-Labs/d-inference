@@ -112,6 +112,10 @@ public enum Qwen4KillSwitches {
         // SDK: Qwen4-35B-A3B's grammar-aware MTP. Unset and `1` are both on for
         // A3B and reach no other model; `0` keeps its constrained rows target-only.
         Switch(SDKFeatureDefaults.qwen4GrammarMTPKey, .offWord),
+        // Read by the provider (`SDKFeatureDefaults.applyMTPDefaults`), not the
+        // SDK: Qwen4-35B-A3B's stop-string MTP rows. Unset and `1` are both on
+        // for A3B and reach no other model; `0` keeps its stop-string rows target-only.
+        Switch(SDKFeatureDefaults.qwen4StopStringMTPKey, .offWord),
         // SDK-read (MTP's cohort rule, ca7ba4f3): under grammar-aware MTP a grammar-verified row drafts
         // only while it is the one decode row; `0` lets it draft in a cohort too.
         Switch("DARKBLOOM_QWEN4_MTP_GRAMMAR_ALONE", .offWord),

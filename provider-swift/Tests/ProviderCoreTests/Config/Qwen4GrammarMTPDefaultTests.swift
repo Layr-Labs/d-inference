@@ -17,12 +17,17 @@ struct Qwen4GrammarMTPDefaultTests {
     static let qwen4 = SDKFeatureDefaults.qwen4GrammarMTPKey
     static let shared = SDKFeatureDefaults.grammarMTPKey
     static let spans = SDKFeatureDefaults.constraintSpansKey
+    /// A3B's stop-string MTP default (`SDKFeatureDefaults.qwen4StopStringMTPKey`)
+    /// names exactly this entry while the SDK's process-wide
+    /// `DARKBLOOM_MTP_STOP_STRING_ROWS` is not `0` (unset in tests), as
+    /// `MTPStopStringRowsSwitchTests` reads it.
+    static let stopRows: [String] = CBv2MTPConfig.envStopStringSpeculation ? [MTPStopStringRows.environmentKey] : []
 
     /// The engine's MTP config after the defaults step. `shared` is the SDK's
     /// reading of the shared switch (what `CBv2MTPConfig` holds before the
     /// step), and the environment carries the same value, as in a real slot.
     private func apply(modelId: String = Self.a3b, modelType: String? = "qwen4_moe",
-                       shared: String? = nil, qwen4: String? = nil, spans: String? = nil,
+                       shared: String? = nil, qwen4: String? = nil, spans: String? = nil, stopStrings: String? = nil,
                        processEnvironment: [String: String] = [:],
                        grammar: ToolArgumentGrammar.Setting = .models(ToolArgumentGrammar.defaultModelTypes))
         -> (on: [String], config: CBv2MTPConfig) {
@@ -30,6 +35,7 @@ struct Qwen4GrammarMTPDefaultTests {
         environment[Self.shared] = shared
         environment[Self.qwen4] = qwen4
         environment[Self.spans] = spans
+        environment[SDKFeatureDefaults.qwen4StopStringMTPKey] = stopStrings
         let sharedOn = ["1", "true", "on", "yes"].contains(shared?.lowercased() ?? "")
         let spansOn = ["1", "true", "on", "yes"].contains(spans?.lowercased() ?? "")
         var config = CBv2MTPConfig(enabled: true, constrainedSpeculation: sharedOn, freeSpanSpeculation: spansOn)
@@ -42,7 +48,8 @@ struct Qwen4GrammarMTPDefaultTests {
     @Test func offWinsAcrossBothSwitches() {
         let unset = apply()
         #expect(unset.config.freeSpanSpeculation && unset.config.constrainedSpeculation, "unset / unset: on")
-        #expect(unset.on == [Self.spans, Self.shared])
+        #expect(unset.on == [Self.spans, Self.shared] + Self.stopRows, "unset: the grammar entries and the stop-string entry")
+        #expect(apply(stopStrings: "0").on == [Self.spans, Self.shared], "the Qwen4 stop-string switch off: exactly the grammar entries")
         #expect(!apply(qwen4: "0").config.constrainedSpeculation, "qwen4 0: off")
         #expect(apply(qwen4: "0").config.freeSpanSpeculation, "qwen4 0 leaves the free spans drafting")
         #expect(!apply(shared: "0").config.constrainedSpeculation, "shared 0: off")
@@ -70,7 +77,8 @@ struct Qwen4GrammarMTPDefaultTests {
     @Test func itRidesOnConstraintSpans() {
         let grammarOff = apply(grammar: .off)
         #expect(!grammarOff.config.freeSpanSpeculation && !grammarOff.config.constrainedSpeculation)
-        #expect(grammarOff.on.isEmpty)
+        #expect(grammarOff.on == Self.stopRows, "grammar off: exactly the stop-string entry")
+        #expect(apply(stopStrings: "0", grammar: .off).on.isEmpty, "grammar and stop strings off: nothing")
         let spansKilled = apply(spans: "0")
         #expect(!spansKilled.config.freeSpanSpeculation && !spansKilled.config.constrainedSpeculation)
         // The operator's spans `1` with the grammar off still gives A3B grammar MTP (spans are on).

@@ -70,6 +70,33 @@ public enum SDKFeatureDefaults {
         return [environment, processEnvironment].contains { $0[qwen4GrammarMTPKey].map(entry.restores) ?? false }
     }
 
+    /// Stop-string MTP rows for Qwen4-35B-A3B, by model type (`qwen4_moe`,
+    /// `qwen4_moe_text`; Flash-Next's `qwen4_exp` is not among them): rows with
+    /// `stop` strings draft, and the round's finalize confirms committed tokens
+    /// one at a time through the row's detokenizer, ending the row at the first
+    /// match as ordinary decode does (the SDK's `stopStringSpeculation`). Its
+    /// own switch (`qwen4StopStringMTPKey`, in `Qwen4KillSwitches`): `0` keeps
+    /// these rows target-only for Qwen4 alone. The process-wide
+    /// `DARKBLOOM_MTP_STOP_STRING_ROWS=0` still wins inside the SDK. Unset and
+    /// `1` are the same here (on for these types) and reach no other model.
+    static let qwen4StopStringMTPModelTypes: Set<String> = ["qwen4_moe", "qwen4_moe_text"]
+    static let qwen4StopStringMTPKey = "DARKBLOOM_QWEN4_MTP_STOP_STRINGS"
+
+    /// Whether the Qwen4 stop-string MTP switch is thrown (`0`, `false`, `no`,
+    /// `off`, trimmed, any case) in the slot's environment or the process's.
+    static func qwen4StopStringMTPKilled(environment: [String: String],
+                                         processEnvironment: [String: String]) -> Bool {
+        guard let entry = Qwen4KillSwitches.byKey[qwen4StopStringMTPKey] else { return false }
+        return [environment, processEnvironment].contains { $0[qwen4StopStringMTPKey].map(entry.restores) ?? false }
+    }
+
+    static func qwen4StopStringMTPOn(modelType: String?, environment: [String: String],
+                                     processEnvironment: [String: String]) -> Bool {
+        guard let type = modelType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              qwen4StopStringMTPModelTypes.contains(type) else { return false }
+        return !qwen4StopStringMTPKilled(environment: environment, processEnvironment: processEnvironment)
+    }
+
     /// SDK #409 on a native page bank, which has no constraint spans:
     /// GLM-5.3-Flash, measured without them, under both of its ids (the
     /// coordinator's catalog id and the local opt-in's repository).
@@ -329,7 +356,9 @@ public enum SDKFeatureDefaults {
             }
         }
         // Same kill-switch-only shape (`CBv2MTPConfig.effectiveStopStringSpeculation`).
-        if stopStringBuilds.contains(modelId) {
+        // Qwen4-35B-A3B by model type, under its own switch (`qwen4StopStringMTPKey`).
+        if stopStringBuilds.contains(modelId)
+            || qwen4StopStringMTPOn(modelType: modelType, environment: environment, processEnvironment: processEnvironment) {
             config.stopStringSpeculation = true
             if CBv2MTPConfig.envStopStringSpeculation {
                 on.append(MTPStopStringRows.environmentKey)

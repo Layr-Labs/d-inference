@@ -249,6 +249,9 @@ enum ProviderOperationalMessage: String, CaseIterable, Sendable {
     case inklingAutoGrammarDeclinedPromptBoundary = "Inkling auto tool calls served unconstrained (prompt boundary)"
     case inklingAutoGrammarDeclinedVocabulary = "Inkling auto tool calls served unconstrained (vocabulary mismatch)"
     case inklingAutoGrammarDeclinedFraming = "Inkling auto tool calls served unconstrained (tools do not frame)"
+    // A request whose functions outside the compiled subset keep only their
+    // declared names (`InklingAutoToolFreeArguments`).
+    case inklingAutoGrammarFreeArguments = "Inkling auto tool calls held to declared names only (free arguments)"
     // The Inkling 2 repeat-call guard dropped a call (`InklingRepeatCallGuard`):
     // one line per drop, nothing of the call.
     case inklingRepeatCallDropped = "Inkling 2 repeat-call guard: dropped an identical consecutive call"

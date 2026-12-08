@@ -67,7 +67,8 @@ enum InklingAutoToolGrammar {
         promptTokens: [Int]?,
         logprobs: Bool,
         runsTokenConstraints: Bool,
-        thoughtBudget: Bool = InklingThoughtBudget.current != nil
+        thoughtBudget: Bool = InklingThoughtBudget.current != nil,
+        freeArguments: Bool = InklingAutoToolFreeArguments.enabled
     ) -> InklingAutoToolConstraint? {
         guard runsTokenConstraints else { return declined(.engine) }
         guard !MediaIngest.hasMedia(request) else { return nil }
@@ -79,7 +80,16 @@ enum InklingAutoToolGrammar {
         // The budget ends a thought through the loop exit, which a constrained
         // row does not take (`GenerationLoopGuardPolicy`).
         guard !thoughtBudget else { return nil }
-        guard let tools = prepared.compiledTools, !tools.isEmpty else {
+        // One function outside the subset declines the whole list unless its
+        // calls may keep only their declared names (`InklingAutoToolFreeArguments`).
+        let tools: [CompiledToolSchema]
+        var freed = false
+        if let compiled = prepared.compiledTools, !compiled.isEmpty {
+            tools = compiled
+        } else if freeArguments, let split = InklingAutoToolFreeArguments.split(prepared.tools) {
+            tools = split.compiled + InklingAutoToolFreeArguments.namesOnly(split.free)
+            freed = true
+        } else {
             return declined(.schema)
         }
         guard let promptTokens, !promptTokens.isEmpty,
@@ -99,7 +109,18 @@ enum InklingAutoToolGrammar {
             requestStopTokenIDs: stopTokenIDs, maxTokens: maxTokens, start: start) else {
             return declined(.framing)
         }
+        if freed { servedNamesOnly() }
         return constraint
+    }
+
+    /// Logs one notice line per request whose functions outside the subset keep
+    /// only their declared names: never which functions, schemas or arguments.
+    static func servedNamesOnly() {
+        servedNamesOnly(to: logger)
+    }
+
+    static func servedNamesOnly(to logger: ProviderLogger) {
+        logger.notice(.inklingAutoGrammarFreeArguments)
     }
 
     /// Why a candidate request is served unconstrained, for the grammar's own
@@ -133,13 +154,69 @@ enum InklingAutoToolGrammar {
     }
 }
 
+/// Inkling 2 `auto` calls to a function whose schema is outside the compiled
+/// subset, held to its declared name only: its body is the same
+/// `{"name": NAME, "args": ...}` as every call's, with `args` any JSON object
+/// (an open object: any keys, any values), so the call always parses and its
+/// arguments are checked as without the grammar (`InklingAutoCallCheck` before
+/// the response starts, as generated after). The other functions keep their
+/// schema grammar. Without it, one such function declines the whole request
+/// (`InklingAutoToolGrammar.Decline.schema`), every name included.
+///
+/// `DARKBLOOM_INKLING_AUTO_TOOL_FREE_ARGUMENTS`: off unless `1`, `on`, `true`
+/// or `yes` (trimmed, any letter case). Read once per process.
+enum InklingAutoToolFreeArguments {
+    static let environmentKey = "DARKBLOOM_INKLING_AUTO_TOOL_FREE_ARGUMENTS"
+    static let enabled = isEnabled(ProcessInfo.processInfo.environment[environmentKey])
+
+    /// Any JSON object: the grammar's open object (`FlintJSONGrammar`).
+    static let anyObjectArguments = ToolValueSchema.object(properties: [], allowsAdditional: true, nullable: false)
+
+    static func isEnabled(_ value: String?) -> Bool {
+        guard let word = value?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else { return false }
+        return ["1", "on", "true", "yes"].contains(word)
+    }
+
+    /// A tool list that does not compile as a whole, split: the functions that
+    /// compile (compiled together, so the list's own bounds still hold) and the
+    /// names of those that do not. Nil when no single function is the cause
+    /// (the list's bounds, an invalid or repeated name), which still declines.
+    static func split(_ tools: [OpenAITool]?) -> (compiled: [CompiledToolSchema], free: [String])? {
+        guard let tools, !tools.isEmpty, tools.count <= ToolConstraintSchemaCompiler.maxTools else { return nil }
+        var names = Set<String>()
+        var kept: [OpenAITool] = []
+        var free: [String] = []
+        for tool in tools {
+            let name = tool.function.name
+            guard tool.type == "function", ToolChoicePromptPolicy.isValidFunctionName(name),
+                  names.insert(name).inserted else { return nil }
+            if (try? ToolConstraintSchemaCompiler.compile(tools: [tool], mode: .auto)) != nil {
+                kept.append(tool)
+            } else {
+                free.append(name)
+            }
+        }
+        guard !free.isEmpty else { return nil }
+        guard !kept.isEmpty else { return ([], free) }
+        guard let compiled = try? ToolConstraintSchemaCompiler.compile(tools: kept, mode: .auto) else { return nil }
+        return (compiled, free)
+    }
+
+    /// The freed functions, each with any JSON object as its arguments.
+    static func namesOnly(_ names: [String]) -> [CompiledToolSchema] {
+        names.map { CompiledToolSchema(name: $0, parameters: anyObjectArguments) }
+    }
+}
+
 /// Token automaton of one Inkling 2 `auto` response. Between messages the
 /// request's stop tokens may end the output, or `<|message_model|>` opens a
 /// message: a thought (`<|content_thinking|>`, at most one, before any call
 /// or answer), an answer (`<|content_text|>`), or a declared function's name
 /// and `<|content_invoke_tool_json|>`, whose body is delegated to a
 /// `JSONAnswerConstraint` of `{"name": NAME, "args": <the function's compiled
-/// schema>}` that admits `<|end_message|>` only once the object is complete.
+/// schema>}` that admits `<|end_message|>` only once the object is complete
+/// (a function freed by `InklingAutoToolFreeArguments` has any JSON object as
+/// its schema).
 /// Thoughts and answers are free text that ends at `<|end_message|>` or a stop
 /// token and never spells a message token as text. An answer that opens with
 /// a declared name may turn into that call with `<|content_invoke_tool_json|>`

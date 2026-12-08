@@ -55,6 +55,11 @@ struct Qwen4KillSwitchesTests {
         "DARKBLOOM_QWEN4_MTP_CONTEXT_COPY", "DARKBLOOM_QWEN4_MTP_COST_REFRESH", "DARKBLOOM_QWEN4_MTP_PRIME_TOKENS",
         "DARKBLOOM_QWEN4_MTP_DRAFT_VOCAB", "DARKBLOOM_QWEN4_MTP_DRAFT_VOCAB_ALL", "DARKBLOOM_QWEN4_MTP_PREFOLD",
     ]
+    /// Qwen4-35B-A3B's stop-string MTP rows (`SDKFeatureDefaults.qwen4StopStringMTPKey`):
+    /// on by default for A3B's model types only (`qwen4_moe`, `qwen4_moe_text`; unset
+    /// and `1` alike) and reaching no other model; `0` restores target-only stop-string
+    /// rows; never a capacity switch.
+    static let onForA3BRestoreWithZero: Set<String> = ["DARKBLOOM_QWEN4_MTP_STOP_STRINGS"]
     /// Diagnostics (token-logging round logs, profilers, stage repeats, dumps),
     /// non-exact or experimental opt-ins, tuning knobs and test-only keys.
     static let neverForwarded = [
@@ -80,7 +85,7 @@ struct Qwen4KillSwitchesTests {
 
     @Test func theListIsReviewed() {
         let keys = Qwen4KillSwitches.all.map(\.key)
-        #expect(keys.count == 188)
+        #expect(keys.count == 189)
         #expect(Set(keys).count == keys.count)
         #expect(Set(Qwen4KillSwitches.all.filter(\.changesCapacity).map(\.key)) == Self.capacity)
         #expect(Set(Qwen4KillSwitches.all.filter { !$0.onByDefault }.map(\.key))
@@ -90,6 +95,12 @@ struct Qwen4KillSwitchesTests {
         #expect(Set(Qwen4KillSwitches.all.filter { $0.restore == .onWord }.map(\.key)) == Self.restoreWithOne)
         for (key, value) in Self.restoreWithExactValue {
             #expect(Qwen4KillSwitches.byKey[key]?.restore == .exactly(value), "\(key)")
+        }
+        for key in Self.onForA3BRestoreWithZero {
+            let entry = Qwen4KillSwitches.byKey[key]
+            #expect(entry?.restore == .offWord, "\(key)")
+            #expect(entry?.onByDefault == true, "\(key)")
+            #expect(entry?.changesCapacity == false, "\(key)")
         }
         for key in keys {
             #expect(key.hasPrefix("DARKBLOOM_QWEN4_") || key.hasPrefix("DARKBLOOM_CBV2_")

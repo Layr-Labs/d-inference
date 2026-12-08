@@ -198,7 +198,9 @@ public actor CoordinatorClient {
         self.ordinaryServingModelIDs = Set(config.models.map(\.id))
         self.stats = stats
         self.state = state
-        self.advertisedModelStore = AdvertisedModelStore(config.models.filter { config.admitsModel($0.id) })
+        self.advertisedModelStore = AdvertisedModelStore(config.models.filter {
+            config.admitsModel($0.id, modelType: $0.modelType)
+        })
         self.liveAPNsToken = liveAPNsToken ?? { APNsBridge.shared.currentDeviceToken() }
         self.appAttestResumeResponder = appAttestResumeResponder
         self.reconnectPolicy = reconnectPolicy
@@ -247,11 +249,12 @@ public actor CoordinatorClient {
     /// the coordinator's advertised inventory on the next reconnect.
     @discardableResult
     public func advertiseModel(_ model: ModelInfo) -> Bool {
-        guard ModelRuntimeRequirements.isEligible(
-            modelID: model.id, available: config.runtimeCapabilities)
+        guard ModelRuntimeRequirements.isNetworkEligible(
+            modelID: model.id, modelType: model.modelType,
+            localOnlyModelIDs: config.localOnlyModelIDs, available: config.runtimeCapabilities)
         else {
             logger.error(
-                "advertiseModel(\(model.id)): permanently ineligible; refusing advertisement")
+                "advertiseModel(\(model.id)): permanently ineligible for network serving; refusing advertisement")
             return false
         }
         let isNew = advertisedModelStore.add(model)

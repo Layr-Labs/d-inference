@@ -47,6 +47,9 @@ public struct ProviderLoopConfig: Sendable {
     /// requirements, which a pair is not judged by, do not keep them out of
     /// the member's registration and pair approval. Ignored in every other role.
     public let pairServingGrantedModelIDs: Set<String>
+    /// Catalog model IDs marked `metadata["local_only"] == true`, excluded from
+    /// coordinator advertisement, network loading, switch, and Autopilot.
+    public let localOnlyModelIDs: Set<String>
 
     public init(
         coordinatorURL: String,
@@ -65,7 +68,8 @@ public struct ProviderLoopConfig: Sendable {
         executionRole: ProviderExecutionRole = .solo,
         clusterMemberStopsOnDisconnect: Bool = true,
         clusterMemberAnswersUpdateDrain: Bool = false,
-        pairServingGrantedModelIDs: Set<String> = []
+        pairServingGrantedModelIDs: Set<String> = [],
+        localOnlyModelIDs: Set<String> = []
     ) {
         self.coordinatorURL = coordinatorURL
         self.hardware = hardware
@@ -84,6 +88,7 @@ public struct ProviderLoopConfig: Sendable {
         self.clusterMemberStopsOnDisconnect = clusterMemberStopsOnDisconnect
         self.clusterMemberAnswersUpdateDrain = clusterMemberAnswersUpdateDrain
         self.pairServingGrantedModelIDs = pairServingGrantedModelIDs
+        self.localOnlyModelIDs = localOnlyModelIDs
     }
 
     /// The owner's idle time where me first applies to this provider (`LocalSettings.meFirstIdle`), else nil. A
@@ -94,22 +99,33 @@ public struct ProviderLoopConfig: Sendable {
     }
 
     /// Whether this configuration admits a model (`ProviderExecutionRole.admitsModel`).
-    func admitsModel(_ modelID: String) -> Bool {
-        executionRole.admitsModel(modelID, pairServingGrantedModelIDs: pairServingGrantedModelIDs,
-            runtimeCapabilities: runtimeCapabilities)
+    func admitsModel(_ modelID: String, modelType: String? = nil) -> Bool {
+        executionRole.admitsModel(modelID, modelType: modelType,
+            pairServingGrantedModelIDs: pairServingGrantedModelIDs,
+            runtimeCapabilities: runtimeCapabilities,
+            localOnlyModelIDs: localOnlyModelIDs)
     }
 }
 
 extension ProviderExecutionRole {
-    /// Whether a provider in this role admits a model: by the single-Mac
+    /// Whether a provider in this role admits a model: local-only models are
+    /// never admitted to coordinator serving; otherwise by the single-Mac
     /// requirements, or, for a cluster member only, by the pair-serving grant
     /// its rank passed for that model. A member's capabilities are its
     /// hardware's and `cache_policy_v1`
     /// (`DistributedServingEligibility.memberRegistrationCapabilities`), so its
     /// grant, not the single-Mac requirements, admits its pair model.
-    func admitsModel(_ modelID: String, pairServingGrantedModelIDs: Set<String>,
-                     runtimeCapabilities: Set<ProviderRuntimeCapability>) -> Bool {
-        (self == .clusterMember && pairServingGrantedModelIDs.contains(modelID))
-            || ModelRuntimeRequirements.isEligible(modelID: modelID, available: runtimeCapabilities)
+    func admitsModel(_ modelID: String, modelType: String? = nil,
+                     pairServingGrantedModelIDs: Set<String>,
+                     runtimeCapabilities: Set<ProviderRuntimeCapability>,
+                     localOnlyModelIDs: Set<String> = []) -> Bool {
+        guard !ModelRuntimeRequirements.isLocalOnly(
+            modelID: modelID, modelType: modelType, localOnlyModelIDs: localOnlyModelIDs)
+        else {
+            return false
+        }
+        return (self == .clusterMember && pairServingGrantedModelIDs.contains(modelID))
+            || ModelRuntimeRequirements.isEligible(
+                modelID: modelID, modelType: modelType, available: runtimeCapabilities)
     }
 }

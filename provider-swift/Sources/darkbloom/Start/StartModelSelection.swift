@@ -53,21 +53,44 @@ extension Start {
                              coordinatorURL: String,
                              runtimeCapabilities: Set<ProviderRuntimeCapability>,
                              autopilot: Bool,
+                             localOnly: Bool = false,
+                             localOnlyModelIDs: Set<String>? = nil,
                              whenCatalogUnreachable: (() -> [String])? = nil) async throws -> [String] {
+        let resolvedLocalOnlyIDs: Set<String>
+        if localOnly || (model.isEmpty && !all) {
+            resolvedLocalOnlyIDs = localOnlyModelIDs ?? []
+        } else if let localOnlyModelIDs {
+            resolvedLocalOnlyIDs = localOnlyModelIDs
+        } else {
+            resolvedLocalOnlyIDs = await LocalOnlyCatalogStore.resolve(
+                coordinatorURL: coordinatorURL,
+                configDirectory: snapshot.configPath.deletingLastPathComponent())
+        }
+        let isEligibleModel: (ModelInfo) -> Bool = { info in
+            if localOnly {
+                return ModelRuntimeRequirements.isEligible(
+                    modelID: info.id, modelType: info.modelType, available: runtimeCapabilities)
+            }
+            return ModelRuntimeRequirements.isNetworkEligible(
+                modelID: info.id, modelType: info.modelType,
+                localOnlyModelIDs: resolvedLocalOnlyIDs, available: runtimeCapabilities)
+        }
         if !model.isEmpty {
-            let known = Set(snapshot.models.map(\.id))
+            let knownByID = Dictionary(snapshot.models.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             return model.filter {
-                known.contains($0) && ModelRuntimeRequirements.isEligible(modelID: $0, available: runtimeCapabilities)
+                guard let info = knownByID[$0] else { return false }
+                return isEligibleModel(info)
             }
         }
         if all {
             return snapshot.models.compactMap {
-                ModelRuntimeRequirements.isEligible(modelID: $0.id, available: runtimeCapabilities) ? $0.id : nil
+                isEligibleModel($0) ? $0.id : nil
             }
         }
         return try await interactiveCatalogPicker(snapshot: snapshot, config: config,
             coordinatorURL: coordinatorURL, runtimeCapabilities: runtimeCapabilities,
             reserveMode: autopilot ? .autopilotInventory : .selectedModels,
+            includeLocalOnly: localOnly,
             whenCatalogUnreachable: whenCatalogUnreachable)
     }
 }

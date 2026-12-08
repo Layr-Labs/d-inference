@@ -1,6 +1,6 @@
 # Provider CLI reference
 
-> Last updated: 2026-12-03
+> Last updated: 2026-12-08
 
 Reference for the `darkbloom` command-line tool: every subcommand and flag, the
 files and identifiers it creates, the `provider.toml` keys it reads with their
@@ -236,7 +236,7 @@ Subcommands declared by `Darkbloom.configuration.subcommands`:
 | `--autopilot` | flag | `false` | Keep the normal startup selector, verify cached network inventory and save experimental enrollment; verification adds no downloads and the default rollout is shadow |
 | `--no-autopilot` | flag | `false` | Save opt-out and retain ordinary idle-policy mode |
 | `--foreground` / `--no-foreground` | flag, **hidden** | `false` | Serve in this process instead of installing the LaunchAgent; launchd passes it. A release build serves the network this way only in a process Darkbloom's launchd service started: the provider's job itself, or a part that a darkbloom launchd started runs (the always-on member's supervisor, a pair's cluster service). Any other start (`--foreground`, `--cluster-member`, `--supervise`), for example one typed into a terminal, says so, asks launchd to start the service when it is the refused kind (`launchctl kickstart`, which leaves a running one alone and a stopped one stopped; never for a pair's member, which its service starts) and exits 1; `start --local --here` is unchanged (`Start.requireServiceLaunch`, `ServiceLaunchCheck`). When refusing off the internal disk is on (`DARKBLOOM_SERVING_VOLUME_CHECK=refuse`; off by default), a copy on a network volume, removable media, an external disk or a mounted disk image says so and exits 1 (`ServingVolumeCheck`). A pair's cluster service kept only for the setup window's session (no login agent) does not serve Darkbloom traffic. A build that also requires macOS to report each process's original parent (`ServiceLaunchCheck.requiresOriginalParentInThisBuild`, off in current builds) refuses every network-serving start before macOS 15.4, says to update macOS, and asks launchd for nothing. Debug builds serve from a terminal as before |
-| `--local` | flag | `false` | Only me: [the local API](./direct-mode.md) with no coordinator, in the background (the provider LaunchAgent: at login, with the watchdog and updates); saved in `[local] mode` |
+| `--local` | flag | `false` | Only me: [the local API](./direct-mode.md) with no coordinator, in the background (the provider LaunchAgent: at login, with the watchdog and updates); saved in `[local] mode`. Its interactive model picker also includes catalog entries marked `metadata.local_only == true` (even when `hidden_from_picker == true`), which stay hidden from network pickers, `switch`, and Autopilot |
 | `--here` | flag | `false` | With `--local`: serve Only me in this terminal for this session (Ctrl-C, or closing it, stops it) instead of the background service; saves no mode |
 | `--network` | flag | `false` | Darkbloom network: no local API (a plain `start` without a terminal or a saved choice before 0.10.12); saved in `[local] mode` |
 | `--me-first` / `--no-me-first` | flag | unset | `--me-first`: Both, me first: a local API beside Darkbloom, and Darkbloom pauses while you use it; saved in `[local] mode`. `--no-me-first`: Darkbloom keeps serving while you use the local API (saved as `[local] me_first = false`); `--me-first` undoes it |
@@ -1164,9 +1164,14 @@ Same checks as `doctor`; any WARN or FAIL exits 1.
 | `location` | `--from-env` | flag | `false` | Explicitly import the current Hugging Face environment cache once and save its absolute path |
 | `location` | `--reset` | flag | `false` | Clear the saved location and restore the legacy home cache, regardless of ambient variables |
 
-All model subcommands accept `--config <path>`. Location behavior is implemented
-by `Models.Location` in `provider-swift/Sources/darkbloom/ModelsLocationCommand.swift`;
-cache precedence is specified in [model cache configuration](../reference/configuration.md#model-cache-location).
+All model subcommands accept `--config <path>`. Catalog entries marked
+`metadata.local_only == true` appear in `darkbloom models catalog` labeled
+`(local only)` and are downloadable via `darkbloom models download`, while
+excluded from network serving, `switch`, and Autopilot. Location behavior is
+implemented by `Models.Location` in
+`provider-swift/Sources/darkbloom/ModelsLocationCommand.swift`; cache
+precedence is specified in
+[model cache configuration](../reference/configuration.md#model-cache-location).
 
 ### `darkbloom local`
 
@@ -3818,7 +3823,7 @@ darkbloom beta disable <feature>    # turn off
 |---------|--------|
 | `gemma-prefill-layer18` | Default-on layer-18 prefill submission; disable and restart for legacy submission behavior |
 | `gemma-weighted-r1` | Default-on atomic weighted-unsort + safe-R1 pair; disable and restart to roll back both |
-| `mtp` | MTP policy. Default `auto` requests validated embedded Qwen-family, native Qwen4 and native MiMo heads (Nemotron Lightning's embedded head needs explicit `on`, because its plain decode is faster), and the catalog `spec_dec` assistant for exact `gemma-4-26b-qat-4bit` and the exact Prism/Eigen Bonsai 9B identities under `prism_hadamard_qwen35`. Actual artifact/owner/budget checks remain required; explicit `off` is the rollback |
+| `mtp` | MTP policy. Default `auto` requests validated embedded Qwen-family, native Qwen4 and native MiMo heads (Nemotron Lightning's embedded head needs explicit `on`, because its plain decode is faster), and the catalog `spec_dec` assistant for exact `gemma-4-26b-qat-4bit` and the exact Prism/Eigen Bonsai 9B identities under `prism_hadamard_qwen35`. The exact Muse Glimmer 30B identities (`muse-glimmer-30b`, `nvidia/Muse-Glimmer-30B-NVFP4`, `EigenLabs/Muse-Glimmer-30B-NVFP4`) are automatic too (serving DFlash when a verified assistant is cached, or target-only otherwise). Actual artifact/owner/budget checks remain required; explicit `off` is the rollback |
 
 `enable`/`disable` read-modify-write the TOML config and report whether a restart
 is required. Restart is the activation boundary for process-wide optimization
@@ -4520,6 +4525,7 @@ must support the checkpoint contract described in
 | `DARKBLOOM_LOCAL_MEMORY_WAIT_SECONDS` | `provider-swift/Sources/ProviderCore/Inference/Engine/Bridge/EngineV2Bridge+OwnerMemoryWait.swift` (`OwnerMemoryWait.limit`); a bound on how long your local request waits for memory, whole seconds (`0` refuses at once); unset, it waits as long as it takes. A request's own `X-Darkbloom-Max-Wait` header can shorten it |
 | `DARKBLOOM_GLM_JSON_ANSWERS` | `provider-swift/Sources/ProviderCore/Inference/Tools/JSONAnswerPolicy.swift` (`glmEnvironmentKey`); `0`/`off`/`false`/`no` turns off the JSON answer grammar for GLM-5.3-Flash JSON answers (on by default) |
 | `DARKBLOOM_GLM_JSON_SCHEMA_MISS` | `provider-swift/Sources/ProviderCore/Inference/Prompting/GLM5NextResponseFormat.swift` (`GLM5NextSchemaMiss`); `release` exposes a GLM JSON answer that misses its schema at a natural stop |
+| `DARKBLOOM_MTP_MUSE_GLIMMER_ROWS` | `provider-swift/Sources/ProviderCore/Inference/MTP/MTPAutomaticVerificationPolicy.swift` (`museGlimmerSpeculativeRows`); `wide` default (up to four rows per exact round), `2` paired or `1` single-row override |
 | `DARKBLOOM_MLX_RESOURCE_DEBUG` | forwarded to `mlx-swift-lm` |
 | `DARKBLOOM_TTFT_GDN_BLOCKED` | `libs/mlx-swift-lm/Libraries/MLXLMCommon/GatedDelta.swift` (`GatedDeltaPrefill.mode`); `0` keeps the stock Qwen GDN prompt kernel |
 | `DARKBLOOM_GEMMA4_NAX_ROW_MAP` | `libs/mlx-swift-lm/Libraries/MLXLMCommon/Gemma4RowMappedNAX.swift` (`requested`, `tryPair`); exact `0` restores the original Gemma expert-prefill graph |

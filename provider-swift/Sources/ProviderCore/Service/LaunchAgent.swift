@@ -649,9 +649,19 @@ public enum LaunchAgent: Sendable {
     /// `DARKBLOOM_GLM_SHARED_GRANT_WAIT`: a GLM request that fits GLM alone waits
     /// for its share beside other loaded models by default; `0`, `false`, `no` or
     /// `off` refuses it at once, as 0.10.17 did.
+    /// `DARKBLOOM_MTP_MUSE_GLIMMER_ROWS`: exact Muse Glimmer rounds hold one
+    /// decoding request by default (`1`); the `2` and `wide` opt-ins must reach
+    /// the job.
     /// `DARKBLOOM_DECODE_RATE_IDLE_MAX_AGE_SECONDS`: an idle slot stops publishing
     /// a decode rate older than this (1,800 s by default); `0`, `false`, `no` or
     /// `off` publishes the last rate however old, as 0.10.17 did.
+    /// `DARKBLOOM_MUSE_GLIMMER_REFERENCE_TOOL_CALLS`: Muse Glimmer's calls are
+    /// read as the reference servers read them by default; `0`, `off` or
+    /// `false` restores the strict ATEM parser.
+    /// `DARKBLOOM_MUSE_GLIMMER_REFERENCE_PROMPT`: Muse Glimmer renders its
+    /// reference servers' prompt by default (caller's tool declarations,
+    /// merged system messages, appended instructions); `0`, `off` or `false`
+    /// renders the earlier one.
     static let inferencePassthroughEnvKeys = [
         Qwen35TemplateFix.forcedThinkingEnvironmentKey,
         HarmonyFinalHeaderFilter.commentaryEnvironmentKey,
@@ -754,6 +764,7 @@ public enum LaunchAgent: Sendable {
         MTPAutomaticVerificationPolicy.gemmaTwoDraftsEnvironmentKey,
         MTPAutomaticVerificationPolicy.gemmaM5UltraLoneRowEnvironmentKey,
         MTPAutomaticVerificationPolicy.gemmaMaxDraftPromptTokensEnvironmentKey,
+        MTPAutomaticVerificationPolicy.museGlimmerSpeculativeRowsEnvironmentKey,
         GemmaLayerSubmission.environmentKey,
         EngineV2KVQuantizationPolicy.gemmaNativeRowsBeforeAssistantEnvironmentKey,
         "DARKBLOOM_QWEN35_DECODE_COMMAND_BUFFERS",

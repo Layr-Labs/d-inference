@@ -34,7 +34,7 @@ public enum CoordinatorClientCodec {
         // authoritative: missing entries clear daemon-start hashes that could
         // no longer be verified. The advertised set may still be overridden on
         // reconnect; the live snapshot is applied to whichever set we send.
-        let baseModels = (models ?? config.models).filter { config.admitsModel($0.id) }
+        let baseModels = (models ?? config.models).filter { config.admitsModel($0.id, modelType: $0.modelType) }
         let effectiveModels: [ModelInfo]
         if let modelWeightHashOverrides {
             effectiveModels = baseModels.map { model in
@@ -50,7 +50,9 @@ public enum CoordinatorClientCodec {
         let inventory = (autopilotInventory ?? config.autopilotInventory).filter {
             modelAutopilot?.enabled == true
                 && modelAutopilot?.selectedModels.contains($0.id) == true
-                && ModelRuntimeRequirements.isEligible(modelID: $0.id, available: config.runtimeCapabilities)
+                && ModelRuntimeRequirements.isNetworkEligible(
+                    modelID: $0.id, modelType: $0.modelType,
+                    localOnlyModelIDs: config.localOnlyModelIDs, available: config.runtimeCapabilities)
         }.map { model in
             var current = model
             if let overrides = modelWeightHashOverrides, overrides[model.id] != model.weightHash { current.weightHash = nil }

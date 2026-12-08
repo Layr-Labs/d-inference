@@ -11,6 +11,7 @@ import { ModelEarningsAmount } from './ModelEarnings';
 import type { ModelEarnings } from './earnings';
 import { ExpandableModelList } from './ExpandableModelList';
 import { ModelRegistration } from './ModelRegistration';
+import { servesNetwork } from '../../models/selection';
 
 const filters = [
   { id: 'all', label: 'All' },
@@ -43,12 +44,16 @@ export function ManualModels({
   const [filter, setFilter] = useState<Filter>('all');
   const [selection, setSelection] = useState<string[] | null>(null);
   const [remove, setRemove] = useState<NativeModel>();
-  // A chosen model that is removed (or never finished downloading) can no longer serve, so it
-  // leaves the selection rather than staying checked, disabled and submitted.
-  const onDisk = new Set(state.models.filter((model) => model.downloaded).map((model) => model.id));
+  // A chosen model that is removed (or never finished downloading) or is local-only can no longer
+  // serve the network, so it leaves the selection rather than staying checked, disabled and submitted.
+  const networkReady = new Set(
+    state.models
+      .filter((model) => model.downloaded && servesNetwork(model))
+      .map((model) => model.id),
+  );
   const chosen = (
     selection || state.models.filter((model) => model.serving).map((model) => model.id)
-  ).filter((id) => onDisk.has(id));
+  ).filter((id) => networkReady.has(id));
   const models = useMemo(
     () =>
       ranked.filter(
@@ -121,7 +126,7 @@ export function ManualModels({
                   type="checkbox"
                   aria-label={`Select ${model.display_name}`}
                   checked={chosen.includes(model.id)}
-                  disabled={!model.downloaded || !model.eligible}
+                  disabled={!model.downloaded || !servesNetwork(model)}
                   onChange={() => toggle(model.id)}
                 />
                 <span />
@@ -143,6 +148,9 @@ export function ManualModels({
                   </div>
                 </details>
                 {model.reason && <small className="warning-text">{model.reason}</small>}
+                {!model.reason && model.eligible && model.network === false && (
+                  <small className="muted">Not on the Darkbloom network. Runs in Local only.</small>
+                )}
                 <ModelRegistration model={model} expected={model.serving} />
               </div>
               <ModelEarningsAmount model={model.id} earnings={earnings} />

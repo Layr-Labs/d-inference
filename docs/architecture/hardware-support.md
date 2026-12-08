@@ -1,6 +1,6 @@
 # Hardware support and the provider memory model
 
-> Last updated: 2026-11-24
+> Last updated: 2026-12-03
 
 What hardware the provider runs on and how it decides, in bytes, whether a
 model may load and how much KV cache each resident model may use. Read this to
@@ -396,6 +396,20 @@ bytes plus native construction/tokenizer transients
 (`provider-swift/Sources/ProviderCore/Inference/Models/GLM5Next/GLM5NextLoadAdmission.swift`,
 `GLM5NextLoadQuotation`). Activation reserve and minimum KV headroom remain
 unchanged. The activated expert count is not a resident-weight estimate.
+
+Muse Glimmer 30B loads and is advertised only on an Apple M5 Ultra with at least
+96 GiB of unified memory (`MuseGlimmerHardwareRequirement`, runtime capability
+`muse_glimmer_v1`, computed once at startup by
+`ProviderRuntimeCapabilityDetector`). The chip must be family M5, tier Ultra,
+physical memory at least `minimumMemoryGiB` (96 GiB), and the default Metal
+device must be named "Apple M5 Ultra"; the device is read only when the chip and
+memory floor qualify. Both Muse
+identities embed `apple_m5`, `mlx_nax` and `muse_glimmer_v1`
+(`ModelRuntimeRequirements.museGlimmerRequiredCapabilities`), as GLM embeds
+its own. Without them the loop and the standalone server leave the model out of
+advertisement and `ensureModelLoaded` throws `ModelRuntimeIneligibleError`
+(permanent) before any disk or loader work; its message adds "it serves only
+on an Apple M5 Ultra".
 Standing GLM wired residency is optional only when disabled or unsupported
 before ticket creation (macOS 15 or later with Metal 3 support). A backend
 start/end fault is unproven application or restoration, not unsupported
@@ -1192,6 +1206,27 @@ grant or reported capacity field changes, so
 | Platform and hardware gates | `provider-swift/Package.swift`, `provider-swift/Sources/darkbloom/Start/StartCommand+Preflight.swift`, `provider-swift/Sources/ProviderCore/Inference/Engine/GPUEnforcement.swift`, `provider-swift/Sources/ProviderCore/Hardware/HardwareDetector.swift`, `provider-swift/Sources/ProviderCore/Security/BootSecurity.swift` |
 | Coordinator mirror | [coordinator/registry/servability.go](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/registry/servability.go), [coordinator/registry/scheduler.go](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/registry/scheduler.go) |
 | Measurements behind the floors | `docs/reports/2026-08-30-activation-floor-measurements.md` |
+
+### Muse Glimmer memory admission
+
+Muse Glimmer 30B uses the ordinary attention-only admission path. The sizing
+snapshot takes its KV rate from the loaded tower's layer kinds
+(`SlotSizingSnapshot`, `MuseGlimmerTextModel.cbv2LayerKinds`), so its full
+layers grow with context while its sliding layers stay at their window. A slot
+advertises the trained 131,072-token context, never more than the loaded
+model's own bound (`MuseGlimmerModelPolicy.contextLimit`, read by
+`EngineV2SlotFactory`). No Muse Glimmer activation floor, load transient,
+RAM-tier gate or measured-memory entry is added; those wait for measurements
+on the final build.
+
+An image request is charged to the media memory gate before any image is
+decoded (`MuseGlimmerVisionBudget`): every image at 4,098 prompt tokens of KV
+and its features at the 4,096-token ceiling (54,525,952 bytes in BF16), plus
+one tower run at 16,384 patches (images encode one at a time). The tower term,
+2,965,372,928 bytes, is an analytic bound with every activation charged at four
+bytes, not a measurement; qualification measures the real peak. The
+reservation ends when the features are evaluated, where the bridge's own KV
+admission takes over.
 
 ### Flint memory admission
 

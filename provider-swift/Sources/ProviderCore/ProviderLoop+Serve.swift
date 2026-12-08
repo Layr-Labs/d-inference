@@ -225,7 +225,8 @@ extension ProviderLoop {
             clusterMembership: try nativePairMemberControl?.installation.membership,
             pairServingGrantedModelIDs: loopConfig.pairServingGrantedModelIDs,
             memberNegotiationWindow: clusterMemberNegotiationWindow,
-            blindRequests: blindRequestRegistration()
+            blindRequests: blindRequestRegistration(),
+            localOnlyModelIDs: loopConfig.localOnlyModelIDs
         )
 
         // A termination received during the APNs/startup awaits can already

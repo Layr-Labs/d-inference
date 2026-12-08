@@ -211,6 +211,9 @@ public struct CoordinatorClientConfig: Sendable {
     /// which also recognize a repeated blind frame on arrival. Nil for a
     /// provider that serves none.
     public let blindRequests: BlindRequestRegistration?
+    /// Catalog model IDs marked `metadata["local_only"] == true`, excluded from
+    /// coordinator advertisement, network switch, and Autopilot inventory.
+    public let localOnlyModelIDs: Set<String>
 
     public init(
         url: String,
@@ -237,7 +240,8 @@ public struct CoordinatorClientConfig: Sendable {
         handshakeTimeout: TimeInterval? = nil,
         memberNegotiationWindow: Duration? = nil,
         requestVerifier: CoordinatorRequestVerifier? = nil,
-        blindRequests: BlindRequestRegistration? = nil
+        blindRequests: BlindRequestRegistration? = nil,
+        localOnlyModelIDs: Set<String> = []
     ) {
         self.url = url
         self.hardware = hardware
@@ -264,6 +268,7 @@ public struct CoordinatorClientConfig: Sendable {
         self.memberNegotiationWindow = memberNegotiationWindow ?? ClusterMemberNegotiation.window
         self.requestVerifier = requestVerifier ?? .pinned()
         self.blindRequests = blindRequests
+        self.localOnlyModelIDs = localOnlyModelIDs
     }
 }
 
@@ -445,8 +450,10 @@ public enum CoordinatorError: LocalizedError, CustomStringConvertible {
 extension CoordinatorClientConfig {
     /// Whether a registration carries a model: the same rule as
     /// `ProviderLoopConfig.admitsModel` (`ProviderExecutionRole.admitsModel`).
-    func admitsModel(_ modelID: String) -> Bool {
-        executionRole.admitsModel(modelID, pairServingGrantedModelIDs: pairServingGrantedModelIDs,
-            runtimeCapabilities: runtimeCapabilities)
+    func admitsModel(_ modelID: String, modelType: String? = nil) -> Bool {
+        executionRole.admitsModel(modelID, modelType: modelType,
+            pairServingGrantedModelIDs: pairServingGrantedModelIDs,
+            runtimeCapabilities: runtimeCapabilities,
+            localOnlyModelIDs: localOnlyModelIDs)
     }
 }

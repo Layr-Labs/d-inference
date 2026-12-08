@@ -1,6 +1,6 @@
 # Provider hardware requirements
 
-> Last updated: 2026-11-18
+> Last updated: 2026-12-08
 
 Reference for what a Mac needs to run the `darkbloom` provider: the minimum
 requirements, the chip families the provider distinguishes, which catalog
@@ -54,6 +54,19 @@ running rows (`EngineV2Factory.glm5NextActivatableRows`). The provider also
 refuses GLM loads and prefetches when MTP is disabled. The
 [native implementation](../design/glm53-flash-native.md) does not reduce these
 memory safeguards.
+
+Muse Glimmer 30B (`muse-glimmer-30b`, `nvidia/Muse-Glimmer-30B-NVFP4`, and
+`EigenLabs/Muse-Glimmer-30B-NVFP4`) runs locally on any Apple Silicon Mac with
+at least 48 GiB of unified memory and is never advertised to the Darkbloom
+network or enrolled in Autopilot. The provider reports runtime capability
+`muse_glimmer_v1` on any Apple Silicon Mac (`chipFamily != .unknown`) with at
+least 48 GiB of unified memory; all three identities (and any model with
+`model_type == "muse_glimmer"`) require `muse_glimmer_v1` locally whatever the
+catalog lists (while keeping M5 NAX as an automatic runtime speedup when
+available). Macs below 48 GiB leave the model out of local advertisement and
+refuse a load with the typed, permanent ineligibility before any disk or loader
+work (`MuseGlimmerHardwareRequirement`,
+`ModelRuntimeRequirements.museGlimmerRequiredCapabilities`).
 
 At full KV, GLM plans the whole 90% memory cap as GPU memory: about 247 GB on
 a 256 GB Mac. The macOS default GPU wired-memory limit (`iogpu.wired_limit_mb=0`)

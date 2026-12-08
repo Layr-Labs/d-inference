@@ -127,6 +127,74 @@ public struct CatalogModel: Codable, Sendable, Equatable {
         self.metadata = metadata
         self.requiredProviderCapabilities = requiredProviderCapabilities
     }
+
+    /// True when the catalog marks this entry for local-only serving
+    /// (`metadata["local_only"] == true`): downloadable and runnable locally
+    /// (`--local` / Desktop Studio), never offered for network serving or
+    /// enrolled in Autopilot.
+    public var isLocalOnly: Bool {
+        metadata?["local_only"] == .bool(true)
+    }
+}
+
+/// Persists the set of catalog model IDs marked `metadata["local_only"] == true`
+/// so network start, switch, registration, and Autopilot enforcement fail closed
+/// for any generic local-only catalog entry even when offline.
+public enum LocalOnlyCatalogStore {
+    public static let filename = "local-only-models.json"
+
+    public static func localOnlyModelIDs(from catalog: [CatalogModel]) -> Set<String> {
+        Set(catalog.filter(\.isLocalOnly).map(\.id))
+    }
+
+    public static func url(configDirectory: URL) -> URL {
+        configDirectory.appendingPathComponent(filename)
+    }
+
+    public static func read(from configDirectory: URL) -> Set<String> {
+        let file = url(configDirectory: configDirectory)
+        guard let data = try? Data(contentsOf: file),
+              let ids = try? JSONDecoder().decode([String].self, from: data)
+        else { return [] }
+        return Set(ids)
+    }
+
+    public static func write(_ ids: Set<String>, to configDirectory: URL) {
+        let file = url(configDirectory: configDirectory)
+        try? FileManager.default.createDirectory(at: configDirectory, withIntermediateDirectories: true)
+        guard let data = try? JSONEncoder().encode(ids.sorted()) else { return }
+        try? data.write(to: file, options: .atomic)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+    }
+
+    public static func resolve(
+        coordinatorURL: String,
+        configDirectory: URL,
+        urlSession: URLSession? = nil
+    ) async -> Set<String> {
+        let session: URLSession
+        let ephemeral: Bool
+        if let urlSession {
+            session = urlSession
+            ephemeral = false
+        } else {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.timeoutIntervalForRequest = 3
+            configuration.timeoutIntervalForResource = 3
+            session = URLSession(configuration: configuration)
+            ephemeral = true
+        }
+        defer {
+            if ephemeral { session.finishTasksAndInvalidate() }
+        }
+        let client = ModelCatalogClient(coordinatorURL: coordinatorURL, urlSession: session)
+        if let catalog = try? await client.fetchCatalog(typeFilter: "text") {
+            let ids = localOnlyModelIDs(from: catalog)
+            write(ids, to: configDirectory)
+            return ids
+        }
+        return read(from: configDirectory)
+    }
 }
 
 public struct CatalogAlias: Codable, Sendable, Equatable {

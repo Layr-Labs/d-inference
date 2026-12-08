@@ -141,7 +141,7 @@ extension Start {
             }
             guard AutopilotBuildEligibility.allowsCachedBuild(model, entry: entry, memoryGb: memoryGb,
                       runtimeCapabilities: runtimeCapabilities) else {
-                refusals[model.id] = entry.active == false ? .withdrawn : .notRunnableHere
+                refusals[model.id] = (entry.active == false || entry.isLocalOnly) ? .withdrawn : .notRunnableHere
                 continue
             }
             do {

@@ -52,7 +52,8 @@ extension ProviderLoop {
             if prefetchPublicationCounts[modelId] == 0 { prefetchPublicationCounts.removeValue(forKey: modelId) }
         }
         guard ModelRuntimeRequirements.isNetworkEligible(
-            modelID: modelId, available: loopConfig.runtimeCapabilities)
+            modelID: modelId, localOnlyModelIDs: loopConfig.localOnlyModelIDs,
+            available: loopConfig.runtimeCapabilities)
         else {
             desiredSwapDrop.removeValue(forKey: modelId)
             desiredPrefetchTargets.remove(modelId)

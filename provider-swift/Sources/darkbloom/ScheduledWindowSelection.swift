@@ -29,12 +29,15 @@ struct ScheduledWindowSelection {
     }
 
     mutating func nextWindowConfiguration(
-        resolveModels: ([String], Set<ProviderRuntimeCapability>) throws -> [ModelInfo] = {
-            try ProviderModelSwitchValidation.scan($0, capabilities: $1)
-        },
+        resolveModels: (([String], Set<ProviderRuntimeCapability>) throws -> [ModelInfo])? = nil,
         resolveLocalPath: (String) -> URL? = { ModelScanner.resolveLocalPath(modelID: $0) },
         scanLocalModels: (HardwareInfo) -> [ModelInfo] = { ModelScanner.scanAllModels(hardwareInfo: $0) }
     ) throws -> ProviderLoopConfig {
+        let localOnlyModelIDs = startup.localOnlyModelIDs
+        let resolve = resolveModels ?? { ids, capabilities in
+            try ProviderModelSwitchValidation.scan(
+                ids, capabilities: capabilities, localOnlyModelIDs: localOnlyModelIDs)
+        }
         guard hasOpenedWindow else {
             hasOpenedWindow = true
             return startup
@@ -58,7 +61,7 @@ struct ScheduledWindowSelection {
         // Re-resolve that set for each scheduled window as local artifacts change.
         let selectedIDs = !usesSavedSelection ? startup.models.map(\.id) : (saved.isEmpty
             ? try Switch.selectModels(requested: [], local: scanLocalModels(startup.hardware),
-                capabilities: startup.runtimeCapabilities)
+                capabilities: startup.runtimeCapabilities, localOnlyModelIDs: localOnlyModelIDs)
             : saved)
         let autopilot = savedBackend.modelAutopilot
         let inventoryIDs = autopilot.hasConsent ? autopilot.selectedModels : []
@@ -84,9 +87,9 @@ struct ScheduledWindowSelection {
                 fingerprints[id] = fingerprint
             }
         }
-        let verified = try resolveModels(combinedIDs, startup.runtimeCapabilities)
+        let verified = try resolve(combinedIDs, startup.runtimeCapabilities)
         let cached = cachedIDs.compactMap { id in
-            (try? resolveModels([id], startup.runtimeCapabilities))?.first { $0.id == id && isVerifiedCached($0) }
+            (try? resolve([id], startup.runtimeCapabilities))?.first { $0.id == id && isVerifiedCached($0) }
         }
         let models = verified.filter { selectedIDs.contains($0.id) }
         let hashes = Dictionary(uniqueKeysWithValues: (verified + cached).compactMap { model in
@@ -110,7 +113,8 @@ struct ScheduledWindowSelection {
             autopilotInventory: verified.filter {
                 $0.weightHash?.isEmpty == false && (inventoryIDs.contains($0.id) || isVerifiedCached($0))
             } + cached,
-            autopilotPendingCandidates: autopilot.hasConsent ? startup.autopilotPendingCandidates : nil
+            autopilotPendingCandidates: autopilot.hasConsent ? startup.autopilotPendingCandidates : nil,
+            localOnlyModelIDs: localOnlyModelIDs
         )
     }
 

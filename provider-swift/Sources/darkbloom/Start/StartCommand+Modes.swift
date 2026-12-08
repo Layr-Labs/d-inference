@@ -217,6 +217,10 @@ extension Start {
         let serving = resolved ?? servingFromFlags
         warnBootSecurity(snapshot: bootSecuritySnapshot, coordinatorEnforced: true)
 
+        let localOnlyModelIDs = await LocalOnlyCatalogStore.resolve(
+            coordinatorURL: coordinatorURL,
+            configDirectory: snapshot.configPath.deletingLastPathComponent())
+
         let launchManaged = LaunchAgent.isCurrentProcessJob()
         let usePinnedSelection = Self.usesPinnedModelSelection(configPath: snapshot.configPath, launchManaged: launchManaged)
         let selectedModels = advertisedModels(
@@ -225,10 +229,24 @@ extension Start {
             modelOverrides: usePinnedSelection ? [] : model,
             includeDisabled: usePinnedSelection ? false : all,
             runtimeCapabilities: runtimeCapabilities,
-            networkOnly: true)
+            networkOnly: true,
+            localOnlyModelIDs: localOnlyModelIDs)
 
         guard !selectedModels.isEmpty else {
-            printError("No models selected.")
+            let localEligible = advertisedModels(
+                from: snapshot.models,
+                config: config,
+                modelOverrides: usePinnedSelection ? [] : model,
+                includeDisabled: usePinnedSelection ? false : all,
+                runtimeCapabilities: runtimeCapabilities,
+                networkOnly: false)
+            if !localEligible.isEmpty {
+                let ids = localEligible.map(\.id).joined(separator: ", ")
+                printError("Selected model(s) are local-only and cannot serve on the Darkbloom network: \(ids).")
+                printError("hint: serve local-only models with `\(BuildEnvironment.current.cliName) start --local`")
+            } else {
+                printError("No models selected.")
+            }
             throw ExitCode.failure
         }
 
@@ -254,7 +272,8 @@ extension Start {
             ? snapshot.models.filter {
                 autopilot.allows($0.id)
                     && ModelRuntimeRequirements.isNetworkEligible(
-                        modelID: $0.id, modelType: $0.modelType, available: runtimeCapabilities)
+                        modelID: $0.id, modelType: $0.modelType,
+                        localOnlyModelIDs: localOnlyModelIDs, available: runtimeCapabilities)
             } : []
         let combined = selectedModels + inventory.filter { !selectedIDs.contains($0.id) }
         let (verified, modelHashes, modelHashFingerprints) = attachWeightHashes(
@@ -369,7 +388,8 @@ extension Start {
             localEndpoint: localEndpointConfig,
             configPath: snapshot.configPath,
             autopilotInventory: autopilotInventory,
-            autopilotPendingCandidates: autopilotPending
+            autopilotPendingCandidates: autopilotPending,
+            localOnlyModelIDs: localOnlyModelIDs
         )
 
         do {

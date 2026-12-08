@@ -269,14 +269,16 @@ extension Start {
     }
 
     private static func isHiddenPickerModel(_ model: CatalogModel, includeLocalOnly: Bool) -> Bool {
-        if !includeLocalOnly, ModelRuntimeRequirements.isLocalOnly(modelID: model.id, catalogEntry: model) {
-            return true
+        if model.displayName.localizedCaseInsensitiveContains("rollback") { return true }
+        if ModelRuntimeRequirements.isLocalOnly(modelID: model.id, catalogEntry: model) {
+            if !includeLocalOnly { return true }
+            return model.metadata?["hide_standalone"] == .bool(true)
         }
         if let metadata = model.metadata {
             if metadata["hidden_from_picker"] == .bool(true) { return true }
             if metadata["hide_standalone"] == .bool(true) { return true }
         }
-        return model.displayName.localizedCaseInsensitiveContains("rollback")
+        return false
     }
 
     private static func gemmaRolloutDisplayName(for model: CatalogModel) -> String? {
@@ -322,6 +324,10 @@ extension Start {
             printError("hint: check your coordinator URL or use --model to specify models directly")
             throw ExitCode.failure
         }
+
+        LocalOnlyCatalogStore.write(
+            LocalOnlyCatalogStore.localOnlyModelIDs(from: catalogSnapshot.models),
+            to: snapshot.configPath.deletingLastPathComponent())
 
         let eligibleCatalog = Self.evaluateEligiblePickerCatalog(
             models: catalogSnapshot.models,

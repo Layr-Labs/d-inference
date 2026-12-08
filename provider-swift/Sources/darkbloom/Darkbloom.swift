@@ -253,7 +253,8 @@ func advertisedModels(
     modelOverrides: [String] = [],
     includeDisabled: Bool = false,
     runtimeCapabilities: Set<ProviderRuntimeCapability>? = nil,
-    networkOnly: Bool = false
+    networkOnly: Bool = false,
+    localOnlyModelIDs: Set<String> = []
 ) -> [ModelInfo] {
     let selected: [ModelInfo]
     if !modelOverrides.isEmpty {
@@ -269,7 +270,8 @@ func advertisedModels(
     return selected.filter {
         if networkOnly {
             return ModelRuntimeRequirements.isNetworkEligible(
-                modelID: $0.id, modelType: $0.modelType, available: runtimeCapabilities)
+                modelID: $0.id, modelType: $0.modelType,
+                localOnlyModelIDs: localOnlyModelIDs, available: runtimeCapabilities)
         }
         return ModelRuntimeRequirements.isEligible(
             modelID: $0.id, modelType: $0.modelType, available: runtimeCapabilities)

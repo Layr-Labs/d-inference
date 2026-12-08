@@ -230,9 +230,11 @@ public enum ModelRuntimeRequirements {
     public static func isLocalOnly(
         modelID: String,
         modelType: String? = nil,
-        catalogEntry: CatalogModel? = nil
+        catalogEntry: CatalogModel? = nil,
+        localOnlyModelIDs: Set<String> = []
     ) -> Bool {
         catalogEntry?.isLocalOnly == true
+            || localOnlyModelIDs.contains(modelID)
             || MuseGlimmerModelPolicy.isLocalOnlyModel(modelID: modelID, modelType: modelType)
     }
 
@@ -241,9 +243,15 @@ public enum ModelRuntimeRequirements {
         modelType: String? = nil,
         catalogEntry: CatalogModel? = nil,
         catalogRequirements: [ProviderRuntimeCapability]? = nil,
+        localOnlyModelIDs: Set<String> = [],
         available: Set<ProviderRuntimeCapability>
     ) -> Bool {
-        guard !isLocalOnly(modelID: modelID, modelType: modelType, catalogEntry: catalogEntry) else {
+        guard !isLocalOnly(
+            modelID: modelID,
+            modelType: modelType,
+            catalogEntry: catalogEntry,
+            localOnlyModelIDs: localOnlyModelIDs)
+        else {
             return false
         }
         return isEligible(

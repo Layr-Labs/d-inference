@@ -1126,7 +1126,8 @@ public actor ProviderLoop {
         self.autopilotInventoryModels = Dictionary(config.autopilotInventory.filter {
             $0.weightHash?.isEmpty == false && EngineV2SupportedModels.isSupported(model: $0)
                 && ModelRuntimeRequirements.isNetworkEligible(
-                    modelID: $0.id, modelType: $0.modelType, available: config.runtimeCapabilities)
+                    modelID: $0.id, modelType: $0.modelType,
+                    localOnlyModelIDs: config.localOnlyModelIDs, available: config.runtimeCapabilities)
         }.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         self.nativeMiMoRegistry = nativeMiMoRegistryForTesting ?? .shared
         self.specDecFunnel = SpecDecArtifactFunnel(

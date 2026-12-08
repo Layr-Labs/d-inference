@@ -216,4 +216,114 @@ struct MuseGlimmerHardwareRequirementTests {
         }
         #expect(work.total == 0)
     }
+
+    @Test("generic non-Muse metadata.local_only catalog model is blocked from network registration, switch, loading, and Autopilot")
+    func genericLocalOnlyCatalogModelNetworkIsolation() async throws {
+        let genericID = "org/generic-local-only"
+        let genericInfo = ModelInfo(
+            id: genericID,
+            modelType: "gpt_oss",
+            sizeBytes: 1_000_000,
+            estimatedMemoryGb: 2,
+            weightHash: "sha256:generic-local-only")
+        let catalogEntry = CatalogModel(
+            id: genericID,
+            s3Name: "generic-local-only",
+            displayName: "Generic Local Only",
+            modelType: "text",
+            sizeGb: 2,
+            minRamGb: 8,
+            metadata: ["local_only": .bool(true)])
+        let networkEntry = CatalogModel(
+            id: "org/network-model",
+            s3Name: "network-model",
+            displayName: "Network Model",
+            modelType: "text",
+            sizeGb: 2,
+            minRamGb: 8)
+
+        // 1. LocalOnlyCatalogStore extracts and round-trips generic local_only IDs.
+        let extracted = LocalOnlyCatalogStore.localOnlyModelIDs(from: [catalogEntry, networkEntry])
+        #expect(extracted == [genericID])
+
+        let tempDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("local-only-store-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        LocalOnlyCatalogStore.write(extracted, to: tempDir)
+        #expect(LocalOnlyCatalogStore.read(from: tempDir) == [genericID])
+
+        // 2. ProviderLoop never advertises it and refuses ensureModelLoaded before any disk/loader work.
+        let work = Reads()
+        let loop = try ProviderLoop(
+            config: ProviderLoopConfig(
+                coordinatorURL: "ws://127.0.0.1:0",
+                hardware: hardware(.m4, .max, memoryGb: 64),
+                models: [genericInfo],
+                config: Self.config,
+                runtimeCapabilities: [.modelRevisions],
+                autopilotInventory: [genericInfo],
+                localOnlyModelIDs: extracted),
+            attestationSigner: nil,
+            beforeModelLoad: { _ in _ = work.read(nil) })
+        #expect(await loop.isModelAdvertised(genericID) == false)
+        do {
+            try await loop.ensureModelLoaded(modelId: genericID)
+            Issue.record("expected model_local_only refusal")
+        } catch InferenceError.modelLoadFailed(let reason) {
+            #expect(reason == "model_local_only")
+        }
+        #expect(work.total == 0)
+
+        // 3. CoordinatorClientCodec.registrationMessage excludes it from models and autopilotInventory.
+        let coordConfig = CoordinatorClientConfig(
+            url: "ws://127.0.0.1:0",
+            hardware: hardware(.m4, .max, memoryGb: 64),
+            models: [genericInfo],
+            backendName: "mlx-swift",
+            runtimeCapabilities: [.modelRevisions],
+            autopilotInventory: [genericInfo],
+            localOnlyModelIDs: extracted)
+        guard case .register(let register) = CoordinatorClientCodec.registrationMessage(from: coordConfig) else {
+            Issue.record("expected register message")
+            return
+        }
+        #expect(register.models.isEmpty)
+        #expect(register.autopilotInventory?.isEmpty ?? true)
+
+        // 4. ProviderModelSwitchValidation.scan refuses it before touching disk.
+        #expect(throws: ModelSelectionFailure.self) {
+            _ = try ProviderModelSwitchValidation.scan(
+                [genericID],
+                capabilities: [.modelRevisions],
+                localOnlyModelIDs: extracted,
+                resolveSnapshot: { _ in
+                    Issue.record("should refuse local-only model before snapshot lookup")
+                    return nil
+                },
+                hashSnapshot: { _, _ in nil })
+        }
+
+        // 5. AutopilotBuildEligibility and AutopilotStartInventory (online & offline cached) exclude it.
+        #expect(!AutopilotBuildEligibility.catalogAllows(
+            catalogEntry, memoryGb: 64, runtimeCapabilities: [.modelRevisions]))
+
+        let settings = ModelAutopilotSettings(enabled: true, selectedModels: [genericID])
+        let onlineInventory = AutopilotStartInventory(
+            settings: settings,
+            catalog: [catalogEntry, networkEntry],
+            recordedDownloads: [genericID: "sha256:generic-local-only"],
+            memoryGb: 64,
+            runtimeCapabilities: [.modelRevisions])
+        #expect(!onlineInventory.isCandidate(genericInfo))
+
+        let offlineInventory = AutopilotStartInventory(
+            settings: settings,
+            catalog: nil,
+            recordedDownloads: [genericID: "sha256:generic-local-only"],
+            memoryGb: 64,
+            runtimeCapabilities: [.modelRevisions],
+            localOnlyModelIDs: extracted)
+        #expect(!offlineInventory.isCandidate(genericInfo))
+    }
 }

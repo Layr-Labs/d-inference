@@ -51,7 +51,8 @@ public enum CoordinatorClientCodec {
             modelAutopilot?.enabled == true
                 && modelAutopilot?.selectedModels.contains($0.id) == true
                 && ModelRuntimeRequirements.isNetworkEligible(
-                    modelID: $0.id, modelType: $0.modelType, available: config.runtimeCapabilities)
+                    modelID: $0.id, modelType: $0.modelType,
+                    localOnlyModelIDs: config.localOnlyModelIDs, available: config.runtimeCapabilities)
         }.map { model in
             var current = model
             if let overrides = modelWeightHashOverrides, overrides[model.id] != model.weightHash { current.weightHash = nil }

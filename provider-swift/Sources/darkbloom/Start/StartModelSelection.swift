@@ -54,14 +54,26 @@ extension Start {
                              runtimeCapabilities: Set<ProviderRuntimeCapability>,
                              autopilot: Bool,
                              localOnly: Bool = false,
+                             localOnlyModelIDs: Set<String>? = nil,
                              whenCatalogUnreachable: (() -> [String])? = nil) async throws -> [String] {
+        let resolvedLocalOnlyIDs: Set<String>
+        if localOnly || (model.isEmpty && !all) {
+            resolvedLocalOnlyIDs = localOnlyModelIDs ?? []
+        } else if let localOnlyModelIDs {
+            resolvedLocalOnlyIDs = localOnlyModelIDs
+        } else {
+            resolvedLocalOnlyIDs = await LocalOnlyCatalogStore.resolve(
+                coordinatorURL: coordinatorURL,
+                configDirectory: snapshot.configPath.deletingLastPathComponent())
+        }
         let isEligibleModel: (ModelInfo) -> Bool = { info in
             if localOnly {
                 return ModelRuntimeRequirements.isEligible(
                     modelID: info.id, modelType: info.modelType, available: runtimeCapabilities)
             }
             return ModelRuntimeRequirements.isNetworkEligible(
-                modelID: info.id, modelType: info.modelType, available: runtimeCapabilities)
+                modelID: info.id, modelType: info.modelType,
+                localOnlyModelIDs: resolvedLocalOnlyIDs, available: runtimeCapabilities)
         }
         if !model.isEmpty {
             let knownByID = Dictionary(snapshot.models.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })

@@ -220,7 +220,9 @@ extension ProviderLoop {
             modelID: modelId,
             modelType: modelType,
             available: loopConfig.runtimeCapabilities)
-        guard !ModelRuntimeRequirements.isLocalOnly(modelID: modelId, modelType: modelType) else {
+        guard !ModelRuntimeRequirements.isLocalOnly(
+            modelID: modelId, modelType: modelType, localOnlyModelIDs: loopConfig.localOnlyModelIDs)
+        else {
             throw InferenceError.modelLoadFailed("model_local_only")
         }
         if isShuttingDown {

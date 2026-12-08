@@ -13,14 +13,21 @@ public struct AutopilotStartInventory: Sendable {
     public let recordedDownloads: [String: String]
     public let memoryGb: Double
     public let runtimeCapabilities: Set<ProviderRuntimeCapability>
+    public let localOnlyModelIDs: Set<String>
 
     public init(settings: ModelAutopilotSettings, catalog: [CatalogModel]?, recordedDownloads: [String: String],
-                memoryGb: Double, runtimeCapabilities: Set<ProviderRuntimeCapability>) {
+                memoryGb: Double, runtimeCapabilities: Set<ProviderRuntimeCapability>,
+                localOnlyModelIDs: Set<String> = []) {
         self.settings = settings
         self.catalog = catalog.map { Dictionary($0.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }) }
         self.recordedDownloads = recordedDownloads
         self.memoryGb = memoryGb
         self.runtimeCapabilities = runtimeCapabilities
+        if let catalog {
+            self.localOnlyModelIDs = localOnlyModelIDs.union(LocalOnlyCatalogStore.localOnlyModelIDs(from: catalog))
+        } else {
+            self.localOnlyModelIDs = localOnlyModelIDs
+        }
     }
 
     /// Fetches the text catalog the opt-in picker reads (bounded by the
@@ -29,9 +36,17 @@ public struct AutopilotStartInventory: Sendable {
     public static func load(settings: ModelAutopilotSettings, coordinatorURL: String, configDirectory: URL,
                             memoryGb: Double, runtimeCapabilities: Set<ProviderRuntimeCapability>) async -> Self {
         let catalog = try? await ModelCatalogClient(coordinatorURL: coordinatorURL).fetchCatalog(typeFilter: "text")
+        let localOnlyIDs: Set<String>
+        if let catalog {
+            localOnlyIDs = LocalOnlyCatalogStore.localOnlyModelIDs(from: catalog)
+            LocalOnlyCatalogStore.write(localOnlyIDs, to: configDirectory)
+        } else {
+            localOnlyIDs = LocalOnlyCatalogStore.read(from: configDirectory)
+        }
         let ledger = AutopilotDownloadLedger.read(from: AutopilotDownloadLedger.url(configDirectory: configDirectory))
         return Self(settings: settings, catalog: catalog, recordedDownloads: ledger.weightHashes,
-                    memoryGb: memoryGb, runtimeCapabilities: runtimeCapabilities)
+                    memoryGb: memoryGb, runtimeCapabilities: runtimeCapabilities,
+                    localOnlyModelIDs: localOnlyIDs)
     }
 
     /// Whether a local build is worth hashing for the set.
@@ -39,7 +54,8 @@ public struct AutopilotStartInventory: Sendable {
         guard settings.hasConsent,
               ModelRuntimeRequirements.isNetworkEligible(
                   modelID: model.id, modelType: model.modelType,
-                  catalogEntry: catalog?[model.id], available: runtimeCapabilities) else { return false }
+                  catalogEntry: catalog?[model.id], localOnlyModelIDs: localOnlyModelIDs,
+                  available: runtimeCapabilities) else { return false }
         if settings.allows(model.id) { return true }
         guard AutopilotModelSet.isReportableID(model.id) else { return false }
         if let catalog {

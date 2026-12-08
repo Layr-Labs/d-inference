@@ -53,7 +53,11 @@ extension DesktopBackend {
       defer { if generation == resourceGeneration { catalogTask = nil } }
       do {
         let models = try await ModelCatalogClient(coordinatorURL: coordinator).fetchCatalog(typeFilter: nil)
-        guard generation == resourceGeneration, (try? configuration().config.coordinator.url) == coordinator else { return }
+        guard generation == resourceGeneration, let loaded = try? configuration(),
+              loaded.config.coordinator.url == coordinator else { return }
+        LocalOnlyCatalogStore.write(
+          LocalOnlyCatalogStore.localOnlyModelIDs(from: models),
+          to: loaded.configPath.deletingLastPathComponent())
         catalog = models; catalogError = nil
       } catch { if generation == resourceGeneration { catalogError = "Model catalog unavailable. Downloaded models remain available." } }
     }

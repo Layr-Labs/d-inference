@@ -37,7 +37,9 @@ extension ProviderLoop {
                 error: "model_autopilot_requires_explicit_command"))
             return
         }
-        guard !ModelRuntimeRequirements.isLocalOnly(modelID: modelId) else {
+        guard !ModelRuntimeRequirements.isLocalOnly(
+            modelID: modelId, localOnlyModelIDs: loopConfig.localOnlyModelIDs)
+        else {
             preloadTasks.removeValue(forKey: modelId)?.cancel()
             preloadTaskIds.removeValue(forKey: modelId)
             preloadStatusSubscribers.removeValue(forKey: modelId)

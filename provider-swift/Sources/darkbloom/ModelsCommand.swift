@@ -258,6 +258,9 @@ extension Models {
                 printError("could not fetch catalog: \(error)")
                 throw ExitCode.failure
             }
+            LocalOnlyCatalogStore.write(
+                LocalOnlyCatalogStore.localOnlyModelIDs(from: catalog),
+                to: snapshot.configPath.deletingLastPathComponent())
 
             guard let entry = catalog.first(where: { $0.id == modelID || $0.s3Name == modelID }) else {
                 printError("model '\(modelID)' is not in the coordinator catalog")

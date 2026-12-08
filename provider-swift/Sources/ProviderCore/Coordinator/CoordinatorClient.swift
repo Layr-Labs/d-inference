@@ -250,7 +250,8 @@ public actor CoordinatorClient {
     @discardableResult
     public func advertiseModel(_ model: ModelInfo) -> Bool {
         guard ModelRuntimeRequirements.isNetworkEligible(
-            modelID: model.id, modelType: model.modelType, available: config.runtimeCapabilities)
+            modelID: model.id, modelType: model.modelType,
+            localOnlyModelIDs: config.localOnlyModelIDs, available: config.runtimeCapabilities)
         else {
             logger.error(
                 "advertiseModel(\(model.id)): permanently ineligible for network serving; refusing advertisement")

@@ -212,6 +212,9 @@ public struct CoordinatorClientConfig: Sendable {
     /// provider that serves none.
     public let blindRequests: BlindRequestRegistration?
     public let sepEphemeralKeyAgreement: @Sendable () -> SEPEphemeralKeyAdvertisement?
+    /// Catalog model IDs marked `metadata["local_only"] == true`, excluded from
+    /// coordinator advertisement, network switch, and Autopilot inventory.
+    public let localOnlyModelIDs: Set<String>
 
     public init(
         url: String,
@@ -239,7 +242,8 @@ public struct CoordinatorClientConfig: Sendable {
         memberNegotiationWindow: Duration? = nil,
         requestVerifier: CoordinatorRequestVerifier? = nil,
         blindRequests: BlindRequestRegistration? = nil,
-        sepEphemeralKeyAgreement: @escaping @Sendable () -> SEPEphemeralKeyAdvertisement? = { nil }
+        sepEphemeralKeyAgreement: @escaping @Sendable () -> SEPEphemeralKeyAdvertisement? = { nil },
+        localOnlyModelIDs: Set<String> = []
     ) {
         self.url = url
         self.hardware = hardware
@@ -267,6 +271,7 @@ public struct CoordinatorClientConfig: Sendable {
         self.requestVerifier = requestVerifier ?? .pinned()
         self.blindRequests = blindRequests
         self.sepEphemeralKeyAgreement = sepEphemeralKeyAgreement
+        self.localOnlyModelIDs = localOnlyModelIDs
     }
 }
 
@@ -451,6 +456,7 @@ extension CoordinatorClientConfig {
     func admitsModel(_ modelID: String, modelType: String? = nil) -> Bool {
         executionRole.admitsModel(modelID, modelType: modelType,
             pairServingGrantedModelIDs: pairServingGrantedModelIDs,
-            runtimeCapabilities: runtimeCapabilities)
+            runtimeCapabilities: runtimeCapabilities,
+            localOnlyModelIDs: localOnlyModelIDs)
     }
 }

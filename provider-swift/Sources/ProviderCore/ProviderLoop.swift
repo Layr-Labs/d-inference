@@ -1125,7 +1125,8 @@ public actor ProviderLoop {
         self.savedEnabledModels = enabledModels
         self.autopilotInventoryModels = Dictionary(config.autopilotInventory.filter {
             $0.weightHash?.isEmpty == false && EngineV2SupportedModels.isSupported(model: $0)
-                && ModelRuntimeRequirements.isEligible(modelID: $0.id, available: config.runtimeCapabilities)
+                && ModelRuntimeRequirements.isEligible(
+                    modelID: $0.id, modelType: $0.modelType, available: config.runtimeCapabilities)
         }.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         self.nativeMiMoRegistry = nativeMiMoRegistryForTesting ?? .shared
         self.specDecFunnel = SpecDecArtifactFunnel(
@@ -1236,6 +1237,9 @@ public actor ProviderLoop {
     static func inferReasoningParser(for modelType: String?) -> ReasoningParserFormat {
         guard let type = modelType?.lowercased() else { return .qwen3 }
         if type == "gpt_oss" { return .harmony }
+        // Muse Glimmer's framed channels are split natively
+        // (`MuseGlimmerChannelSplitter`); no think-tag parser may reread them.
+        if MuseGlimmerModelPolicy.isModelType(type) { return .none }
         if type.hasPrefix("gemma") || type == "diffusion_gemma" { return .gemma4 }
         if type.hasPrefix("qwen") { return .qwen3 }
         if type.hasPrefix("deepseek") { return .deepseekR1 }

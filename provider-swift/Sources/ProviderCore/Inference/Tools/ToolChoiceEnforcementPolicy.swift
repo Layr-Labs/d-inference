@@ -87,10 +87,13 @@ enum ToolChoiceEnforcementPolicy {
         // framed in the sampler (`InklingForcedToolConstraint`, with
         // `DARKBLOOM_INKLING_FORCED_TOOLS` off prompt-forced alone), and each
         // frame is checked when it closes.
+        // Muse Glimmer's calls leave only at the engine terminal, after its
+        // tool channel parsed and the call validated.
         if Qwen35TemplateFix.applies(to: modelContext) || nativeStructuredTarget(modelContext)
             || modelContext.modelType == "mimo_v2"
             || GLM5NextPromptPolicy.applies(modelType: modelContext.modelType)
-            || Inkling2PromptContract.applies(modelType: modelContext.modelType) {
+            || Inkling2PromptContract.applies(modelType: modelContext.modelType)
+            || MuseGlimmerModelPolicy.isModelType(modelContext.modelType) {
             return .structuredPostValidation
         }
         if GPTOSSForcedToolCalls.applies(to: modelContext) { return .harmonyFraming }
@@ -123,6 +126,11 @@ enum ToolChoiceEnforcementPolicy {
         // choice before any media work.
         if GLM5NextPromptPolicy.applies(modelType: model.modelType),
             GLM5NextCoordinatorServing.isManagedModelID(model.id) {
+            return true
+        }
+        // Muse Glimmer prompt-forces a required or named call and withholds
+        // every call until its tool channel parses and the call validates.
+        if MuseGlimmerModelPolicy.matches(modelId: model.id, modelType: model.modelType) {
             return true
         }
         if let admittedType = structuredForcedToolModelTypes[model.id] {
@@ -170,7 +178,8 @@ enum ToolChoiceEnforcementPolicy {
 
     /// Consumer routing is not a public qualification/catalog advertisement.
     static func usesNativeTextChannels(_ context: ChatTemplateFixContext) -> Bool {
-        context.modelType == "mimo_v2" || nativeStructuredTarget(context)
+        context.modelType == "mimo_v2" || MuseGlimmerModelPolicy.isModelType(context.modelType)
+            || nativeStructuredTarget(context)
     }
 
     /// Qwen 3.5, 3.6 and 3.8 text with tools keeps its legacy tool framing
@@ -233,6 +242,13 @@ enum ToolChoiceEnforcementPolicy {
                 guard format == .mimoV2 else {
                     throw MultiModelBatchSchedulerEngineError.invalidToolPayload(
                         "native MiMo tool_choice requires the native MiMo parser")
+                }
+                return
+            }
+            if MuseGlimmerModelPolicy.isModelType(modelContext?.modelType) {
+                guard format == .atem else {
+                    throw MultiModelBatchSchedulerEngineError.invalidToolPayload(
+                        "Muse Glimmer tool_choice requires the native ATEM parser")
                 }
                 return
             }

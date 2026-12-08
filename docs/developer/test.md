@@ -1737,7 +1737,7 @@ Super's refusal of two efforts that differ through `SuperHTTPErrors` and
 an unknown `reasoning.effort`, through the real application (it needs Metal,
 so it runs in CI).
 
-`fixtures/prompt-contract/v1/reasoning_effort_vectors.json` (446 cases) is
+`fixtures/prompt-contract/v1/reasoning_effort_vectors.json` (475 cases) is
 also this repository's, and it is the contract with the coordinator: every
 family's reading of every effort, in both fields and other spellings (a
 non-ASCII `HİGH` among them), with the field an unknown effort is refused in,
@@ -2939,6 +2939,88 @@ suites loads weights or establishes answer quality or throughput. Sources:
 `provider-swift/Tests/ProviderCoreTests/Inference/Tools/JSONAnswerFamilyTests.swift`,
 `provider-swift/Tests/ProviderCoreTests/Inference/Tools/GLMJSONAnswerTests.swift`,
 `provider-swift/Tests/ProviderCoreTests/Inference/Tools/QwenJSONSchemaRewriteTests.swift`.
+
+## Muse Glimmer validation
+
+Focused provider suites, CPU only and without weights:
+`MuseGlimmerPolicyTests`, `MuseGlimmerEngineDispatchTests`,
+`MuseGlimmerReasoningStrengthTests`, `MuseGlimmerProtocolPolicyTests`,
+`MuseGlimmerHistoryTests`, `MuseGlimmerChannelSplitterTests`,
+`MuseGlimmerToolStreamTests`, `MuseGlimmerPromptGoldenTests`,
+`MuseGlimmerReferencePromptTests`, `MuseGlimmerLoopGuardTests`,
+`MuseGlimmerParserFuzzTests`, `MuseGlimmerHardwareRequirementTests`,
+`MuseGlimmerDrafterTests` (exact windows, the drafter's funnel, loader,
+checkpoint and engine wiring on a tiny seeded tower and drafter), and for image
+input `MuseGlimmerVisionArtifactTests` (identity, pinned stack and pinned
+metadata bytes, symlinks and size bounds; images on with no setting), `MuseGlimmerVisionBudgetTests`
+(the per-image ceiling and the tower bound) and `MuseGlimmerImagePrefillTests`
+(the image render against the text render with `<|patch|>`, the reference
+processor's grids, expansion, causal spans on the 1,024-token grid, and the
+typed refusals) (`--filter MuseGlimmer` selects them all), with
+`MuseGlimmerVisionPolicyTests` in `ProviderCoreFoundationTests` and
+`CachePromptParityTests.reasoningEffortVectors` for the effort table.
+
+`MuseGlimmerLoopGuardTests.macBGPQAReplay` also needs
+`MUSE_GLIMMER_LOOP_RECEIPTS`: a JSON-lines file of loadgen receipts, one per
+draw, with the text each client received. It retokenizes each draw with the
+pinned tokenizer and feeds it through the production loop guard with Muse
+listed. It checks that the walled draws are cut inside the reasoning message
+and that no other draw is cut. Without both variables it is skipped.
+
+`provider-swift/Tests/ProviderCoreTests/Fixtures/MuseGlimmer/` holds the served
+chat template, its license and `prompt-golden.json`: for each request body, the
+prompt text and token IDs a reference renderer produces, including the
+reference servers' system-message merge and tool schemas as sent. The corpus is generated
+by `scripts/muse-glimmer-qualification/prompt_golden.py` (its README lists the
+pinned inputs and versions) and never edited by hand. `MuseGlimmerPromptGoldenTests`
+checks the provider's prompt text against it on every run, and its token IDs
+too when `MUSE_GLIMMER_NVFP4_DIR` names a directory holding the pinned
+snapshot's tokenizer files.
+
+`MuseGlimmerLiveTests` is opt-in and loads the real checkpoint behind a loopback
+`StandaloneServer` with an ephemeral token; it starts no service and contacts no
+coordinator. Hold the machine's GPU lane while it runs. It needs:
+
+| Variable | Value |
+|---|---|
+| `DARKBLOOM_MUSE_GLIMMER_LIVE` | `1` |
+| `DARKBLOOM_MUSE_GLIMMER_HUB` | A Hugging Face hub root holding the pinned snapshot |
+| `DARKBLOOM_MUSE_GLIMMER_METALLIB` | The staged test `mlx.metallib`, bound before any GPU work as `darkbloom start` binds its own |
+| `DARKBLOOM_PREFIX_CACHE_ALLOW_EPHEMERAL`, `DARKBLOOM_PREFIX_CACHE_TEST_ROOT` | `1`, and an empty directory on an APFS volume with ownership enabled: the run's prefix cache, under a key held in memory |
+| `DARKBLOOM_MUSE_GLIMMER_LIVE_PHASES` | Optional subset of `http,drafter,speed,cache` |
+| `DARKBLOOM_MUSE_GLIMMER_RECEIPTS` | Optional file: one JSON line per request and memory sample |
+| `DARKBLOOM_MUSE_GLIMMER_DRAFTER` | Optional directory holding only the pinned quantized drafter's `config.json` and `model.safetensors`; the slot then loads it through the verified assistant funnel and must report it active with rectangular-exact verification |
+| `DARKBLOOM_MUSE_GLIMMER_REFERENCE` | Optional receipts file of an earlier run; every case present in both runs must have equal content, reasoning, finish reason and token count |
+
+`http` checks greedy, sampled and streamed text, a cut inside reasoning, and
+ATEM tool calls streamed and not, with no framing in any field. `drafter`
+streams three prompts greedy and sampled under fixed seeds and records the
+engine's MTP counters for each (rounds, proposed and accepted tokens, accepted
+per round, depth). To check that the drafter changes no output, run once without
+it and once with it, passing the first run's receipts as the reference. `speed` times
+streamed requests and samples process and MLX memory at load, prefill and
+decode; its numbers describe that machine and build only. `cache` runs a
+six-turn conversation under one cache scope, through an engine built as a
+coordinator request's is, repeats each turn under a fresh scope, and requires
+the fresh scope never to hit. With `DARKBLOOM_CBV2_CHECKPOINT_QUANTIZATION`
+unset the slot must store native checkpoint rows, and restored and cold outputs
+are required to agree whenever its rows are native.
+
+`MuseGlimmerVisionLiveTests` is the same kind of opt-in run for image input
+(`DARKBLOOM_MUSE_GLIMMER_VISION_LIVE=1`, with the variables above and an
+optional local `DARKBLOOM_MUSE_GLIMMER_ZEBRA` photo). Hold the GPU lane. Images
+are always on for the pinned artifact, and every image is drawn locally: the
+SDK image proofs' receipt, swatch card and circle, and a scene with a house, a
+tree, the sun and a sign to read, sent as PNG data URLs. It checks the scene at
+two sizes, the receipt's transcription scored by character error rate
+(`DARKBLOOM_MUSE_GLIMMER_RECEIPT_MAX_CER`, default `0.05`), two three-image
+questions, a text row batched beside an image row, image prompts that never
+hit the prefix cache, and the typed 400s (video, a remote URL, an image outside
+a user message, too many images, a required tool choice). The proofs:
+`MuseGlimmerLiveTests` with the receipts of a run from before images as the
+reference (text unchanged with images served); this test without the drafter;
+and this test with the drafter and the previous run's receipts (every case,
+images included, equal with the drafter on and off).
 
 ## Flint native validation
 

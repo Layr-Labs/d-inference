@@ -34,6 +34,7 @@ enum ProviderPromptContractPipeline {
         FlintRequestPolicy.withholdsReasoning(request, controls: controls, modelType: modelType)
             || GLM5NextPromptPolicy.withholdsReasoning(controls, modelType: modelType)
             || Inkling2PromptContract.withholdsReasoning(request, controls: controls, modelType: modelType)
+            || MuseGlimmerRequestPolicy.withholdsReasoning(request, controls: controls, modelType: modelType)
     }
     static func tokenizeProviderBody(
         _ body: Data,
@@ -45,7 +46,7 @@ enum ProviderPromptContractPipeline {
         }
         let decodedRequest = try ProviderLoop.decodeOpenAIRequest(body, modelType: modelType)
         let templateControls = ProviderLoop.extractChatTemplateControls(from: body).resolvingPromptDate()
-        let request = try templateControls.rawMiMoTools.restoring(decodedRequest, modelType: modelType)
+        let request = try templateControls.restoringOriginalRequest(decodedRequest, modelType: modelType)
         let prepared = try ToolChoicePromptPolicy.prepare(request, modelType: modelType)
         return try tokenize(
             prepared: prepared,

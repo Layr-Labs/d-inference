@@ -36,6 +36,10 @@ enum ChatTemplateFixes {
             try validateGenericToolHistory(messages)
             return messages.map(FlintTemplateNormalization.object)
         }
+        if MuseGlimmerTemplateFix.applies(to: context) {
+            try validateGenericToolHistory(messages)
+            return MuseGlimmerTemplateFix.normalizeMessages(messages)
+        }
         let sanitized = sanitizeJinjaMessages(messages)
         var normalized = Qwen35TemplateFix.applies(to: context)
             ? Qwen35TemplateFix.normalizeMessages(sanitized)
@@ -82,7 +86,8 @@ enum ChatTemplateFixes {
         if MiMoV26TemplateFix.applies(to: context) {
             return MiMoV26TemplateFix.normalizeTools(metadataScoped)
         }
-        if context.modelType == "flint" {
+        if context.modelType == "flint" || MuseGlimmerTemplateFix.applies(to: context) {
+            // Both templates write a schema's `null` as a value.
             return metadataScoped?.map(FlintTemplateNormalization.object)
         }
         guard let sanitized = sanitizeTools(metadataScoped) else { return nil }
@@ -158,6 +163,9 @@ enum ChatTemplateFixes {
         if Inkling2PromptContract.applies(modelType: context.modelType) {
             ids.formUnion(Inkling2PromptContract.extraEOSTokenIds(tokenToId: tokenToId))
         }
+        if MuseGlimmerTemplateFix.applies(to: context) {
+            ids = MuseGlimmerTemplateFix.stopTokenIds(base: ids, tokenToId: tokenToId)
+        }
         return ids
     }
 
@@ -165,6 +173,7 @@ enum ChatTemplateFixes {
         if Inkling2PromptContract.applies(modelType: context.modelType) {
             return Inkling2PromptContract.answerStopScope
         }
+        if MuseGlimmerTemplateFix.applies(to: context) { return MuseGlimmerTemplateFix.answerStopScope }
         return GPTOSSHarmonyTemplateFix.applies(to: context)
             ? GPTOSSHarmonyTemplateFix.finalChannelStopScope : nil
     }

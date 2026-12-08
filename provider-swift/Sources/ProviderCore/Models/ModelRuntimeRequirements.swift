@@ -38,6 +38,9 @@ public struct ProviderRuntimeCapability: RawRepresentable, Codable, Hashable, Se
     /// a `memory_only` request never uses the SSD tier. Every build carries it,
     /// in the registration and in the signed attestation alike.
     public static let cachePolicy = Self(rawValue: "cache_policy_v1")
+    /// This build serves Muse Glimmer 30B and the Mac passes
+    /// `MuseGlimmerHardwareRequirement` (Apple M5 Ultra with at least 96 GiB).
+    public static let museGlimmer = Self(rawValue: "muse_glimmer_v1")
 }
 
 /// Pure, dependency-injected capability detection. Production supplies the
@@ -107,7 +110,8 @@ public enum ProviderRuntimeCapabilityDetector {
     static func detectPrepared(
         hardware: HardwareInfo,
         boundMetallibHash: String?,
-        naxAvailable: @Sendable () -> Bool
+        naxAvailable: @Sendable () -> Bool,
+        metalDeviceName: () -> String? = MuseGlimmerHardwareRequirement.liveMetalDeviceName
     ) -> Set<ProviderRuntimeCapability> {
         detect(
             chipFamily: hardware.chipFamily,
@@ -115,6 +119,8 @@ public enum ProviderRuntimeCapabilityDetector {
             liveMetallibHash: { boundMetallibHash }
         ).union([.modelRevisions, .cachePolicy])
             .union(GLM5NextHardwareRequirement.refusal(hardware: hardware) == nil ? [.glm5Next] : [])
+            .union(MuseGlimmerHardwareRequirement.refusal(hardware: hardware, metalDeviceName: metalDeviceName) == nil
+                ? [.museGlimmer] : [])
     }
 }
 
@@ -138,7 +144,10 @@ public struct ModelRuntimeIneligibleError: Error, LocalizedError, Sendable, Equa
 
     public var errorDescription: String? {
         let missing = eligibility.missing.sorted().map(\.rawValue).joined(separator: ", ")
+        let reason = eligibility.missing.contains(.museGlimmer)
+            ? " (it serves only on an \(MuseGlimmerHardwareRequirement.metalDeviceName) with at least \(MuseGlimmerHardwareRequirement.minimumMemoryGiB) GB unified memory)" : ""
         return "Model '\(eligibility.modelID)' is \(Self.permanentFailureMarker): missing runtime capabilities [\(missing)]"
+            + reason
     }
 }
 
@@ -165,9 +174,20 @@ public enum ModelRuntimeRequirements {
     public static let glm5NextRequiredCapabilities: Set<ProviderRuntimeCapability> = [
         .appleM5, .mlxNAX, .glm5Next,
     ]
+    /// Muse Glimmer's catalog identity and its local download: the engine
+    /// serves no other (`MuseGlimmerModelPolicy.matches`).
+    public static let museGlimmerModelIDs: Set<String> = [
+        MuseGlimmerModelPolicy.catalogModelID, MuseGlimmerModelPolicy.localModelID,
+    ]
+    /// The same shape as GLM's: the coordinator routes Muse only beside all
+    /// three, so a Mac without one neither advertises nor loads it.
+    public static let museGlimmerRequiredCapabilities: Set<ProviderRuntimeCapability> = [
+        .appleM5, .mlxNAX, .museGlimmer,
+    ]
 
     public static func requiredCapabilities(
         for modelID: String,
+        modelType: String? = nil,
         catalogRequirements: [ProviderRuntimeCapability]? = nil
     ) -> Set<ProviderRuntimeCapability> {
         var required = Set(catalogRequirements ?? [])
@@ -177,39 +197,47 @@ public enum ModelRuntimeRequirements {
         if glm5NextModelIDs.contains(modelID) {
             required.formUnion(glm5NextRequiredCapabilities)
         }
+        if museGlimmerModelIDs.contains(modelID) || MuseGlimmerModelPolicy.isModelType(modelType) {
+            required.formUnion(museGlimmerRequiredCapabilities)
+        }
         return required
     }
 
     public static func evaluate(
         modelID: String,
+        modelType: String? = nil,
         catalogRequirements: [ProviderRuntimeCapability]? = nil,
         available: Set<ProviderRuntimeCapability>
     ) -> ModelRuntimeEligibility {
         ModelRuntimeEligibility(
             modelID: modelID,
             required: requiredCapabilities(
-                for: modelID, catalogRequirements: catalogRequirements),
+                for: modelID, modelType: modelType, catalogRequirements: catalogRequirements),
             available: available)
     }
 
     public static func isEligible(
         modelID: String,
+        modelType: String? = nil,
         catalogRequirements: [ProviderRuntimeCapability]? = nil,
         available: Set<ProviderRuntimeCapability>
     ) -> Bool {
         evaluate(
             modelID: modelID,
+            modelType: modelType,
             catalogRequirements: catalogRequirements,
             available: available).isEligible
     }
 
     public static func requireEligible(
         modelID: String,
+        modelType: String? = nil,
         catalogRequirements: [ProviderRuntimeCapability]? = nil,
         available: Set<ProviderRuntimeCapability>
     ) throws {
         let eligibility = evaluate(
             modelID: modelID,
+            modelType: modelType,
             catalogRequirements: catalogRequirements,
             available: available)
         guard eligibility.isEligible else {

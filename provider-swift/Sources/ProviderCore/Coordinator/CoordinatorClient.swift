@@ -248,7 +248,7 @@ public actor CoordinatorClient {
     @discardableResult
     public func advertiseModel(_ model: ModelInfo) -> Bool {
         guard ModelRuntimeRequirements.isEligible(
-            modelID: model.id, available: config.runtimeCapabilities)
+            modelID: model.id, modelType: model.modelType, available: config.runtimeCapabilities)
         else {
             logger.error(
                 "advertiseModel(\(model.id)): permanently ineligible; refusing advertisement")

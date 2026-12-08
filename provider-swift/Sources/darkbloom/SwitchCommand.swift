@@ -91,7 +91,9 @@ struct Switch: AsyncParsableCommand {
 
     static func selectModels(requested: [String], local: [ModelInfo], capabilities: Set<ProviderRuntimeCapability>) throws -> [String] {
         let supported = EngineV2SupportedModels.partition(local).supported
-        let eligible = supported.filter { ModelRuntimeRequirements.isEligible(modelID: $0.id, available: capabilities) }
+        let eligible = supported.filter {
+            ModelRuntimeRequirements.isEligible(modelID: $0.id, modelType: $0.modelType, available: capabilities)
+        }
         let known = Set(eligible.map(\.id))
         if requested.isEmpty { return eligible.map(\.id).sorted() }
         let invalid = requested.filter { !known.contains($0) }

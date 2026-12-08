@@ -272,7 +272,7 @@ func advertisedModels(
     guard let runtimeCapabilities else { return selected }
     return selected.filter {
         ModelRuntimeRequirements.isEligible(
-            modelID: $0.id, available: runtimeCapabilities)
+            modelID: $0.id, modelType: $0.modelType, available: runtimeCapabilities)
     }
 }
 

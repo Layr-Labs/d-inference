@@ -2,11 +2,10 @@
 // Resolve backend policy and prepare KV resources before engine/cache assembly.
 
 import Foundation
-import MLXLLM
-import MLXVLM
 import MLX
 import MLXLLM
 import MLXLMCommon
+import MLXVLM
 
 extension EngineV2Factory {
     /// Resolved resources with a one-time transfer to the same model/concurrency.
@@ -179,19 +178,20 @@ extension EngineV2Factory {
         }
         let cappedCapacity = clampKVBytesCapacity(kvBytesCapacity, physicalBytes: physicalBytes)
         try configureNativeQwen4Batching(model: model, environment: environment)
-        // Flint is qualified only on paged attention, and Inkling 2 has no
-        // contiguous cache at all (owner rule: paged KV only). Automatic
-        // selection is an explicit paged request: no crash-guard or failure
-        // fallback, and any resolution other than paged refuses the load below.
-        let pagedOnly = model is FlintModel || model is Inkling2Model || model is MLXVLM.Inkling2VLM
-        let kvBackend: EngineV2KVBackendSelection = pagedOnly && kvBackend == .auto ? .paged : kvBackend
-
         guard let adapter = ProductionModelAdapter(model: model) else {
             throw EngineV2ProductionError.unsupportedModel(
                 String(describing: type(of: model)))
         }
         let layerKinds = adapter.layerKinds
         let modelCapabilities = adapter.modelCapabilities
+        // Flint is qualified only on paged attention, Inkling 2 has no
+        // contiguous cache at all, and any model whose capabilities require
+        // paged KV has no contiguous form. Automatic selection is an explicit
+        // paged request for all of them: no crash-guard or failure fallback,
+        // and any resolution other than paged refuses the load below.
+        let pagedOnly = model is FlintModel || model is Inkling2Model
+            || model is MLXVLM.Inkling2VLM || modelCapabilities.requiresPagedKV
+        let kvBackend: EngineV2KVBackendSelection = pagedOnly && kvBackend == .auto ? .paged : kvBackend
         let precision = try EngineV2KVQuantizationPolicy.resolve(
             modelType: model is FlintModel ? "flint" : nil, modelID: modelID ?? "", environment: environment)
         let glm5Next = glm5NextTarget(model: model)
@@ -226,9 +226,17 @@ extension EngineV2Factory {
         }
 
         if pagedOnly, resolvedKind != .paged {
+            let modelName: String
+            if model is FlintModel {
+                modelName = "Flint"
+            } else if model is Inkling2Model || model is MLXVLM.Inkling2VLM {
+                modelName = "Inkling 2"
+            } else {
+                modelName = "this model"
+            }
             throw EngineV2ProductionError.pagedUnavailable(
-                "\(model is FlintModel ? "Flint" : "Inkling 2") requires the paged KV backend; resolved "
-                    + resolvedKind.rawValue + (fallbackReason.map { " (\($0))" } ?? ""))
+                "\(modelName) requires the paged KV backend; resolved \(resolvedKind.rawValue)"
+                    + (fallbackReason.map { " (\($0))" } ?? ""))
         }
 
         if let glm = glm5Next {
@@ -455,6 +463,7 @@ extension EngineV2Factory {
 
         if resolvedKind == .paged, let nativeKVTypes {
             let (schedulerConfig, performanceProfile) = servingPolicy(for: .paged)
+            try validatePrefillGrid(capabilities: modelCapabilities, scheduler: schedulerConfig)
             // Quantized reuse requires the typed complete packed checkpoint.
             // Legacy resident blocks have no native-tail/format identity.
             let resolvedResidentPrefix =

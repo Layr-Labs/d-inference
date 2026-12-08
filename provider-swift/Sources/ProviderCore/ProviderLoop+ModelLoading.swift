@@ -216,7 +216,9 @@ extension ProviderLoop {
         else { throw InferenceError.modelLoadFailed("model_not_selected") }
         try checkAutopilotLoadOwnership(autopilotCommandId)
         try ModelRuntimeRequirements.requireEligible(
-            modelID: modelId, available: loopConfig.runtimeCapabilities)
+            modelID: modelId,
+            modelType: (advertisedModels[modelId] ?? autopilotInventoryModels[modelId])?.modelType,
+            available: loopConfig.runtimeCapabilities)
         if isShuttingDown {
             throw CancellationError()
         }

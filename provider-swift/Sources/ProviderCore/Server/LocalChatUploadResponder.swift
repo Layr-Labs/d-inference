@@ -59,6 +59,12 @@ where Inner.Context == BasicRequestContext {
     /// see `makeLocalInferenceApplication`); nil resolves none. The coordinator
     /// resolves routed requests itself, so only the local API needs this.
     let toolSchemaRefModeFor: (@Sendable (String) async -> ToolSchemaRefMode)?
+    /// Whether a model's collected chat completion keeps only the logprob
+    /// entries its stream would carry (the SDK's `CollectedLogprobs`, SDK-L1,
+    /// under `DARKBLOOM_COLLECTED_LOGPROBS_AS_STREAMED`); Qwen4-35B-A3B only
+    /// (`CollectedLogprobsScope`). Any other model, and every model when
+    /// this is nil, keeps every captured entry, as before SDK-L1.
+    let collectedLogprobsAsStreamedFor: (@Sendable (String) async -> Bool)?
 
     init(
         inner: Inner,
@@ -73,9 +79,11 @@ where Inner.Context == BasicRequestContext {
         prefillTicker: LocalPrefillTicker? = nil,
         serviceForRawChat: (@Sendable (Data, OpenAIChatCompletionRequest, EngineV2LogprobsChannel?)
             -> MLXOpenAIService?)? = nil,
-        toolSchemaRefModeFor: (@Sendable (String) async -> ToolSchemaRefMode)? = nil
+        toolSchemaRefModeFor: (@Sendable (String) async -> ToolSchemaRefMode)? = nil,
+        collectedLogprobsAsStreamedFor: (@Sendable (String) async -> Bool)? = nil
     ) {
         self.toolSchemaRefModeFor = toolSchemaRefModeFor
+        self.collectedLogprobsAsStreamedFor = collectedLogprobsAsStreamedFor
         self.serviceForLogprobs = serviceForLogprobs
         self.reasoningTokenCounter = reasoningTokenCounter
         self.prefillTicker = prefillTicker
@@ -445,8 +453,12 @@ where Inner.Context == BasicRequestContext {
             return Self.sseResponse(Self.decorating(frames, countTokens: countTokens, usage: usage),
                                     prefillProgress: prefillProgress, trace: trace)
         }
-        let completion = try await EngineV2RequestUsageSignal.$localRequest.withValue(usage) {
-            try await requestService.createChatCompletion(request: item.request)
+        // SDK-L1 is Qwen4-35B-A3B's: any other model keeps every captured entry (`collectedLogprobsAsStreamedFor`).
+        let asStreamed = await collectedLogprobsAsStreamedFor?(item.request.model) ?? false
+        let completion = try await CollectedLogprobs.$override.withValue(asStreamed ? nil : false) {
+            try await EngineV2RequestUsageSignal.$localRequest.withValue(usage) {
+                try await requestService.createChatCompletion(request: item.request)
+            }
         }
         if let logprobs { return try Self.jsonResponse(completion, logprobs: logprobs.drain()) }
         return try Self.jsonResponse(completion, countTokens: countTokens, usage: usage)

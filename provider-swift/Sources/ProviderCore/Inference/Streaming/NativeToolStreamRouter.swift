@@ -43,6 +43,11 @@ struct NativeToolStreamRouter {
     /// GPT-OSS `auto` while its grammar is on: the choice whose calls to
     /// undeclared functions are refused (`refuseUndeclaredHarmonyCall`).
     private let harmonyAutoChoice: ToolChoicePromptPolicy.Prepared?
+    /// For `harmonyAutoChoice`: each Harmony header's recipient, read from
+    /// the raw output (`refuseUndeclaredHarmonyHeader`), and how many call
+    /// headers have closed so far.
+    private var harmonyRecipients = HarmonyRecipientWatch()
+    private var harmonyCallHeaders = 0
     /// Validation contract for calls exposed while generated; nil keeps the
     /// complete-call path (calls flushed at the engine terminal).
     private let streamedCallPolicy: ToolChoicePromptPolicy.Prepared?
@@ -205,6 +210,7 @@ struct NativeToolStreamRouter {
     }
 
     mutating func process(_ text: String) throws -> [MLXServerGenerationEvent] {
+        try refuseUndeclaredHarmonyHeader(text)
         if inklingParser != nil {
             guard !stoppedAtRepeat else { return [] }
             let pieces = inklingParser!.parse(text)
@@ -875,6 +881,26 @@ struct NativeToolStreamRouter {
         throw MultiModelBatchSchedulerEngineError.toolChoiceViolation(ToolNoncomplianceCheck.undeclaredNameViolation)
     }
 
+    /// The same refusal, when the header that names an undeclared function
+    /// closes (`<|message|>`), read from the raw output before any parser:
+    /// the call is refused whatever the Harmony parsers make of its frame
+    /// after that. A frame they return as no call and no text (one whose
+    /// arguments spell another call header) is never dropped silently, and
+    /// never served or recovered as a declared call. It covers every call
+    /// that would be served: each call when parallel calls are on, the first
+    /// call header under `parallel_tool_calls: false`. A call past that
+    /// one-call limit is dropped unvalidated, as before
+    /// (`ParallelToolCallPolicy.LaterCallFilter`).
+    private mutating func refuseUndeclaredHarmonyHeader(_ text: String) throws {
+        guard let prepared = harmonyAutoChoice else { return }
+        for name in harmonyRecipients.recipients(closedBy: text) {
+            harmonyCallHeaders += 1
+            if !prepared.allowsParallelCalls, harmonyCallHeaders > 1 { continue }
+            guard !prepared.allowedToolNames.contains(name) else { continue }
+            throw MultiModelBatchSchedulerEngineError.toolChoiceViolation(ToolNoncomplianceCheck.undeclaredNameViolation)
+        }
+    }
+
     private mutating func admitCall(_ prepared: ToolChoicePromptPolicy.Prepared) throws -> Int {
         if !prepared.allowsParallelCalls, exposedCallCount > 0 {
             throw MultiModelBatchSchedulerEngineError.toolChoiceViolation(
@@ -882,5 +908,55 @@ struct NativeToolStreamRouter {
         }
         defer { exposedCallCount += 1 }
         return exposedCallCount
+    }
+}
+
+/// The function each Harmony header names, read from GPT-OSS's raw output as
+/// it streams. A header runs from the end of the last message (or from the
+/// start of the output, which follows the prompt's `<|start|>assistant`) to
+/// `<|message|>`; its recipient is `to=functions.<name>`. Text inside a
+/// message, up to `<|end|>`, `<|call|>` or `<|return|>`, is never a header:
+/// a recipient spelled in an analysis or in a call's arguments is not one.
+struct HarmonyRecipientWatch: Sendable {
+    private static let messageOpener = "<|message|>"
+    private static let messageEnds = ["<|end|>", "<|call|>", "<|return|>"]
+    private static let recipient = "to=functions."
+    /// The most open-header text kept (UTF-8 bytes).
+    private static let headerLimit = 4_096
+    /// Kept from an open message: longer than any end marker.
+    private static let markerTail = 16
+    private var inMessage = false
+    /// The open header so far, or the tail of the open message.
+    private var pending = ""
+
+    /// The function names of the headers `text` closes, in order.
+    mutating func recipients(closedBy text: String) -> [String] {
+        pending += text
+        var names: [String] = []
+        while true {
+            if inMessage {
+                let ends = Self.messageEnds.compactMap { pending.range(of: $0, options: .literal) }
+                guard let end = ends.min(by: { $0.lowerBound < $1.lowerBound }) else {
+                    pending = String(pending.suffix(Self.markerTail))
+                    return names
+                }
+                pending = String(pending[end.upperBound...])
+                inMessage = false
+            } else {
+                guard let opener = pending.range(of: Self.messageOpener, options: .literal) else {
+                    if pending.utf8.count > Self.headerLimit { pending = String(pending.suffix(Self.headerLimit)) }
+                    return names
+                }
+                let header = pending[..<opener.lowerBound]
+                if let start = header.range(of: Self.recipient, options: [.backwards, .literal]) {
+                    let name = String(header[start.upperBound...].prefix {
+                        $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" || $0 == "."
+                    })
+                    if !name.isEmpty { names.append(name) }
+                }
+                pending = String(pending[opener.upperBound...])
+                inMessage = true
+            }
+        }
     }
 }

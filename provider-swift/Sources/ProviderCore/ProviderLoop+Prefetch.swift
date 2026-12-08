@@ -72,7 +72,7 @@ extension ProviderLoop {
             send.send(.prefetchModelStatus(modelId: modelId, status: .failed, bytesDone: 0, bytesTotal: 0, error: "model_not_selected"))
             return
         }
-        guard ModelRuntimeRequirements.isEligible(
+        guard ModelRuntimeRequirements.isNetworkEligible(
             modelID: modelId, available: loopConfig.runtimeCapabilities)
         else {
             rejectPermanentlyIneligiblePrefetch(modelId: modelId, send: send)
@@ -266,8 +266,9 @@ extension ProviderLoop {
         clearDesiredPrefetchRetryState(for: modelId)
         let eligibility = ModelRuntimeRequirements.evaluate(
             modelID: modelId, available: loopConfig.runtimeCapabilities)
-        let message = ModelRuntimeIneligibleError(
-            eligibility: eligibility).localizedDescription
+        let message = ModelRuntimeRequirements.isLocalOnly(modelID: modelId)
+            ? "Model '\(modelId)' is \(ModelRuntimeIneligibleError.permanentFailureMarker): local-only models are not served on the network"
+            : ModelRuntimeIneligibleError(eligibility: eligibility).localizedDescription
         logger.error(message)
         send.send(.prefetchModelStatus(
             modelId: modelId,
@@ -391,7 +392,7 @@ extension ProviderLoop {
         }
         let requestedDesired = Set(entries.map(\.desiredBuild).filter { !$0.isEmpty })
         let currentDesired = Set(requestedDesired.filter {
-            autopilotAllowsModel($0) && ModelRuntimeRequirements.isEligible(
+            autopilotAllowsModel($0) && ModelRuntimeRequirements.isNetworkEligible(
                 modelID: $0, available: loopConfig.runtimeCapabilities)
         })
         for stale in desiredPrefetchTargets.subtracting(currentDesired) {
@@ -411,7 +412,7 @@ extension ProviderLoop {
                 }
                 continue
             }
-            guard ModelRuntimeRequirements.isEligible(
+            guard ModelRuntimeRequirements.isNetworkEligible(
                 modelID: desired, available: loopConfig.runtimeCapabilities)
             else {
                 rejectPermanentlyIneligiblePrefetch(modelId: desired, send: send)

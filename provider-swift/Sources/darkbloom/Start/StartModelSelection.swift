@@ -53,24 +53,32 @@ extension Start {
                              coordinatorURL: String,
                              runtimeCapabilities: Set<ProviderRuntimeCapability>,
                              autopilot: Bool,
+                             localOnly: Bool = false,
                              whenCatalogUnreachable: (() -> [String])? = nil) async throws -> [String] {
+        let isEligibleModel: (ModelInfo) -> Bool = { info in
+            if localOnly {
+                return ModelRuntimeRequirements.isEligible(
+                    modelID: info.id, modelType: info.modelType, available: runtimeCapabilities)
+            }
+            return ModelRuntimeRequirements.isNetworkEligible(
+                modelID: info.id, modelType: info.modelType, available: runtimeCapabilities)
+        }
         if !model.isEmpty {
             let knownByID = Dictionary(snapshot.models.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             return model.filter {
                 guard let info = knownByID[$0] else { return false }
-                return ModelRuntimeRequirements.isEligible(
-                    modelID: info.id, modelType: info.modelType, available: runtimeCapabilities)
+                return isEligibleModel(info)
             }
         }
         if all {
             return snapshot.models.compactMap {
-                ModelRuntimeRequirements.isEligible(
-                    modelID: $0.id, modelType: $0.modelType, available: runtimeCapabilities) ? $0.id : nil
+                isEligibleModel($0) ? $0.id : nil
             }
         }
         return try await interactiveCatalogPicker(snapshot: snapshot, config: config,
             coordinatorURL: coordinatorURL, runtimeCapabilities: runtimeCapabilities,
             reserveMode: autopilot ? .autopilotInventory : .selectedModels,
+            includeLocalOnly: localOnly,
             whenCatalogUnreachable: whenCatalogUnreachable)
     }
 }

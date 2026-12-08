@@ -165,11 +165,7 @@ extension Models {
                 print("  (none)")
             } else {
                 for entry in entries {
-                    let mark = downloadedIDs.contains(entry.id) ? "✓" : " "
-                    let mem = entry.minRamGb.map { " (≥ \($0) GB RAM)" } ?? ""
-                    // An inactive entry is listed but gets no work: say so rather than show it like the others.
-                    let inactive = entry.active == false ? "  (inactive: not served now)" : ""
-                    print("  \(mark) \(entry.displayName)  [\(entry.id)]  ~\(String(format: "%.1f", entry.sizeGb)) GB\(mem)\(inactive)")
+                    print(Self.catalogEntryLine(entry: entry, downloaded: downloadedIDs.contains(entry.id)))
                     // Same gate `start` applies silently; here it is explained.
                     for line in ModelRequirementLine.lines(
                         modelID: entry.id,
@@ -215,6 +211,15 @@ extension Models {
                     print(line)
                 }
             }
+        }
+
+        static func catalogEntryLine(entry: CatalogModel, downloaded: Bool) -> String {
+            let mark = downloaded ? "✓" : " "
+            let mem = entry.minRamGb.map { " (≥ \($0) GB RAM)" } ?? ""
+            let localOnly = entry.isLocalOnly ? "  (local only)" : ""
+            // An inactive entry is listed but gets no work: say so rather than show it like the others.
+            let inactive = entry.active == false ? "  (inactive: not served now)" : ""
+            return "  \(mark) \(entry.displayName)  [\(entry.id)]  ~\(String(format: "%.1f", entry.sizeGb)) GB\(mem)\(localOnly)\(inactive)"
         }
     }
 }

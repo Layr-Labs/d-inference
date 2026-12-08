@@ -40,7 +40,7 @@ extension ProviderLoop {
         return explicitlySelectedModelIDs.contains(id)
             && ordinaryServingModelIDs.contains(id) && advertisedModels[id] != nil
             && failedSelfTestHashes[id] == nil && !isRefusedByRetirement(id)
-            && ModelRuntimeRequirements.isEligible(modelID: id, available: loopConfig.runtimeCapabilities)
+            && ModelRuntimeRequirements.isNetworkEligible(modelID: id, available: loopConfig.runtimeCapabilities)
     }
 
     /// The operator's explicit choices at start: `enabled_models`,

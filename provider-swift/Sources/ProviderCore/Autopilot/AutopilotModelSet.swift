@@ -55,16 +55,17 @@ public enum AutopilotBuildEligibility {
     /// before any byte is fetched.
     public static func catalogAllows(_ entry: CatalogModel, memoryGb: Double,
                                      runtimeCapabilities: Set<ProviderRuntimeCapability>) -> Bool {
-        entry.active != false && (entry.minRamGb ?? 0) <= Int(memoryGb)
+        entry.active != false && !entry.isLocalOnly && (entry.minRamGb ?? 0) <= Int(memoryGb)
             && !entry.id.isEmpty && entry.id.utf8.count <= 256
-            && ModelRuntimeRequirements.isEligible(modelID: entry.id,
-                catalogRequirements: entry.requiredProviderCapabilities, available: runtimeCapabilities)
+            && ModelRuntimeRequirements.isNetworkEligible(modelID: entry.id,
+                catalogEntry: entry, available: runtimeCapabilities)
     }
 
     /// Gates that need only the scanned build: a supported engine family
     /// within the load budget.
     public static func allowsScannedBuild(_ model: ModelInfo, memoryGb: Double) -> Bool {
-        EngineV2SupportedModels.isSupported(model: model)
+        !ModelRuntimeRequirements.isLocalOnly(modelID: model.id, modelType: model.modelType)
+            && EngineV2SupportedModels.isSupported(model: model)
             && fitsLoadBudget(sizeGb: model.estimatedMemoryGb, memoryGb: memoryGb)
     }
 

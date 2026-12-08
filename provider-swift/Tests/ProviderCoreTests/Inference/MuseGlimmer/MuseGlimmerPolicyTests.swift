@@ -11,7 +11,11 @@ import Testing
 /// These pin each list for both working identities and for a look-alike.
 @Suite("Muse Glimmer policy lists")
 struct MuseGlimmerPolicyTests {
-    private static let ids = [MuseGlimmerModelPolicy.catalogModelID, MuseGlimmerModelPolicy.localModelID]
+    private static let ids = [
+        MuseGlimmerModelPolicy.catalogModelID,
+        MuseGlimmerModelPolicy.localModelID,
+        MuseGlimmerModelPolicy.eigenLabsModelID,
+    ]
     private static let type = MuseGlimmerModelPolicy.modelType
     /// Same family name, not an admitted identity.
     private static let lookalikes = ["meta-models/Muse-Glimmer-30B", "muse-glimmer-30b-bf16", "Muse-Glimmer-30B"]
@@ -22,7 +26,11 @@ struct MuseGlimmerPolicyTests {
 
     @Test("the identity is exact ids plus the model type")
     func identity() {
-        #expect(Self.ids == ["muse-glimmer-30b", "nvidia/Muse-Glimmer-30B-NVFP4"])
+        #expect(Self.ids == [
+            "muse-glimmer-30b",
+            "nvidia/Muse-Glimmer-30B-NVFP4",
+            "EigenLabs/Muse-Glimmer-30B-NVFP4",
+        ])
         #expect(Self.type == "muse_glimmer")
         for id in Self.ids {
             #expect(MuseGlimmerModelPolicy.matchesModelID(id))

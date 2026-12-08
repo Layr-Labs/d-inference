@@ -41,6 +41,9 @@ export function Studio({
   const served = endpoint?.models.filter((id) => models.some((model) => model.id === id)) ?? [];
   const [selected, setSelected] = useState('');
   const model = selected || served[0] || models[0]?.id || '';
+  const selectedModel = models.find((item) => item.id === model);
+  const localOnly = selectedModel?.network === false;
+  const effectiveMode = localOnly ? 'local' : mode;
   const example = served.length && !served.includes(model) ? served[0] : model;
   // Also mask during the render that precedes effect cleanup for a changed endpoint.
   const key = revealed?.identity === keyIdentity ? revealed?.key : undefined;
@@ -89,21 +92,26 @@ export function Studio({
       <section className="settings-section">
         <h2>Serving mode</h2>
         <div className="mode-options">
-          <label className={mode === 'combined' ? 'selected' : ''}>
+          <label className={effectiveMode === 'combined' ? 'selected' : ''}>
             <input
               type="radio"
               name="mode"
-              checked={mode === 'combined'}
+              checked={effectiveMode === 'combined'}
+              disabled={localOnly}
               onChange={() => setMode('combined')}
             />
             <strong>Alongside the network</strong>
-            <span>Reuse models while serving the Darkbloom network.</span>
+            <span>
+              {localOnly
+                ? 'Not on the Darkbloom network.'
+                : 'Reuse models while serving the Darkbloom network.'}
+            </span>
           </label>
-          <label className={mode === 'local' ? 'selected' : ''}>
+          <label className={effectiveMode === 'local' ? 'selected' : ''}>
             <input
               type="radio"
               name="mode"
-              checked={mode === 'local'}
+              checked={effectiveMode === 'local'}
               onChange={() => setMode('local')}
             />
             <strong>Local only</strong>
@@ -133,7 +141,7 @@ export function Studio({
             void backend.act({
               action: 'start',
               models: [model],
-              local: mode === 'local',
+              local: effectiveMode === 'local',
               endpoint: true,
             })
           }

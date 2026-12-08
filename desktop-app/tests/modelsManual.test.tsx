@@ -161,3 +161,42 @@ it('says which selected models the network has registered', () => {
   // Downloaded but not selected: not registering it is expected.
   expect(row('Qwen 3.5 9B')).not.toHaveTextContent(/registered/i);
 });
+
+it('prevents selecting a local-only model for network serving while allowing download', () => {
+  const state = poolSnapshot({ enabled: false, phase: 'off' });
+  const glimmerDownloaded: NativeModel = {
+    id: 'EigenLabs/Muse-Glimmer-30B-NVFP4',
+    display_name: 'Muse Glimmer 30B',
+    size_gb: 25,
+    downloaded: true,
+    loaded: false,
+    serving: false,
+    eligible: true,
+    network: false,
+  };
+  const glimmerUndownloaded: NativeModel = {
+    id: 'org/local-only-undownloaded',
+    display_name: 'Local Only Undownloaded',
+    size_gb: 12,
+    downloaded: false,
+    loaded: false,
+    serving: false,
+    eligible: true,
+    network: false,
+  };
+  const backend = renderModels({
+    ...state,
+    models: [...state.models, glimmerDownloaded, glimmerUndownloaded],
+  });
+  fireEvent.click(screen.getByRole('button', { name: /Show \d+ more models/ }));
+  expect(screen.getByRole('checkbox', { name: 'Select Muse Glimmer 30B' })).toBeDisabled();
+  const downloadRow = screen
+    .getByRole('heading', { name: 'Local Only Undownloaded' })
+    .closest('article') as HTMLElement;
+  expect(downloadRow).toHaveTextContent('Not on the Darkbloom network. Runs in Local only.');
+  fireEvent.click(within(downloadRow).getByRole('button', { name: 'Download' }));
+  expect(backend.act).toHaveBeenCalledWith({
+    action: 'download',
+    model: 'org/local-only-undownloaded',
+  });
+});

@@ -261,7 +261,8 @@ func advertisedModels(
     config: ProviderConfig,
     modelOverrides: [String] = [],
     includeDisabled: Bool = false,
-    runtimeCapabilities: Set<ProviderRuntimeCapability>? = nil
+    runtimeCapabilities: Set<ProviderRuntimeCapability>? = nil,
+    networkOnly: Bool = false
 ) -> [ModelInfo] {
     let selected: [ModelInfo]
     if !modelOverrides.isEmpty {
@@ -275,7 +276,11 @@ func advertisedModels(
     }
     guard let runtimeCapabilities else { return selected }
     return selected.filter {
-        ModelRuntimeRequirements.isEligible(
+        if networkOnly {
+            return ModelRuntimeRequirements.isNetworkEligible(
+                modelID: $0.id, modelType: $0.modelType, available: runtimeCapabilities)
+        }
+        return ModelRuntimeRequirements.isEligible(
             modelID: $0.id, modelType: $0.modelType, available: runtimeCapabilities)
     }
 }

@@ -303,3 +303,28 @@ it('says which pool models the network has registered', () => {
   expect(row('Qwen 3.6 35B A3B')).not.toHaveTextContent(/registered/i);
   expect(row('Kimi K2.6')).not.toHaveTextContent(/registered/i);
 });
+
+it('allows 1-click download of an eligible local-only model without enrolling it in Autopilot', async () => {
+  const state = poolSnapshot();
+  const glimmer: NativeModel = {
+    id: 'EigenLabs/Muse-Glimmer-30B-NVFP4',
+    display_name: 'Muse Glimmer 30B',
+    size_gb: 25,
+    downloaded: false,
+    loaded: false,
+    serving: false,
+    eligible: true,
+    network: false,
+  };
+  renderModels({ ...state, models: [...state.models, glimmer] });
+  const glimmerRow = row('Muse Glimmer 30B');
+  expect(glimmerRow).toHaveTextContent('Local only');
+  expect(glimmerRow).toHaveTextContent('Not on the Darkbloom network. Runs in Local only.');
+  expect(within(glimmerRow).queryByRole('button', { name: /Keep/ })).not.toBeInTheDocument();
+  expect(within(glimmerRow).queryByRole('button', { name: /Add to pool/ })).not.toBeInTheDocument();
+  await act(async () =>
+    fireEvent.click(within(glimmerRow).getByRole('button', { name: 'Download' })),
+  );
+  // Downloads only; never calls autopilot_models or autopilot_pin.
+  expect(sent()).toEqual([{ action: 'download', model: 'EigenLabs/Muse-Glimmer-30B-NVFP4' }]);
+});

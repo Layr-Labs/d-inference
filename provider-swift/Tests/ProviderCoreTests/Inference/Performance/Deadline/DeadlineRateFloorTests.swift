@@ -625,7 +625,7 @@ private extension EngineV2Bridge {
         -> (rate: Double?, source: DeadlinePrefillRateSource?) {
         var source: DeadlinePrefillRateSource?
         let admission = try? firstTokenDeadlineAdmission(
-            deadline: .init(relativeBudgetMilliseconds: remainingMs), multimodal: nil,
+            deadline: .init(relativeBudgetMilliseconds: Int64(remainingMs)), multimodal: nil,
             requestID: "incoming", promptTokens: prompt, prefillRateSource: &source)
         return (admission?.conservativePrefillTokensPerSecond, source)
     }

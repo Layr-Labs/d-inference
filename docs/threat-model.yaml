@@ -2687,9 +2687,12 @@ threats:
       - libs/darkbloom-media-decoder/Sources/DarkbloomMediaDecoderService/MediaDecoderProcess.swift
       - libs/darkbloom-media-decoder/Sources/CMediaDecoderSandbox/CMediaDecoderSandbox.c
       - libs/darkbloom-media-decoder/Sources/DarkbloomMediaDecoderProtocol/MediaDecoderMessages.swift
+      - libs/darkbloom-process-hardening/Sources/DarkbloomProcessHardening/HelperProcessHardening.swift
+      - provider-swift/Sources/DarkbloomMediaDecoderHelper/main.swift
       - provider-swift/Sources/ProviderCore/Inference/Vision/IsolatedMedia/MediaDecoderHelper.swift
       - provider-swift/Sources/ProviderCore/Inference/Vision/IsolatedMedia/IsolatedVideoProxy.swift
       - provider-swift/Sources/ProviderCore/Inference/Vision/InMemoryVideoAsset.swift
+      - provider-swift/entitlements-media-decoder.plist
       - scripts/sign-media-decoder.sh
     mitigations:
       - description: >
@@ -2713,9 +2716,22 @@ threats:
           identifier `io.darkbloom.darkbloom-media-decoder` before the first spawn,
           and each suspended child against that image before it runs
           (`DistributedInstalledHelperSignature.metadataVerifier`). The release
-          signs the helper with a parent launch constraint
-          (`scripts/sign-media-decoder.sh`): the kernel starts it only from the
-          provider's own Developer ID executable.
+          signs the helper with hardened runtime and a parent launch constraint
+          so the kernel starts it only from the provider's own Developer ID
+          executable. The signature carries exactly the Enhanced Security V2
+          entitlements in `provider-swift/entitlements-media-decoder.plist`.
+          The hardened-process entitlement is boolean true. Both version and
+          platform restriction `-string` entitlements are string `"2"`.
+          Signing and archived-signature verification check the exact keys,
+          values and types.
+        status: implemented
+      - description: >
+          Process entry: the helper removes and checks inherited exception
+          handlers, scrubs dangerous environment names, sets and verifies a
+          zero soft and hard `RLIMIT_CORE`, installs fatal-signal handlers with
+          an alternate stack on the entry thread, and applies `PT_DENY_ATTACH`.
+          The signal handler calls `_exit` directly. A failed check ends the
+          process before it handles media.
         status: implemented
       - description: >
           Bounds: the provider kills a helper whose physical footprint passes its

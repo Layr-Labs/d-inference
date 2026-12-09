@@ -205,7 +205,9 @@ jobs:
             --sign "$DEVELOPER_ID" "$app/Contents/MacOS/mlx.metallib"
           bash tooling/scripts/sign-cluster-helpers.sh "$app" "$keychain" "$DEVELOPER_ID" "$APPLE_TEAM_ID" \
             tooling/provider-swift/entitlements-cluster-worker.plist
-          bash tooling/scripts/sign-media-decoder.sh "$app" "$keychain" "$DEVELOPER_ID" "$APPLE_TEAM_ID"
+          # The media decoder uses Enhanced Security V2 and a provider-only parent launch constraint.
+          bash tooling/scripts/sign-media-decoder.sh "$app" "$keychain" "$DEVELOPER_ID" "$APPLE_TEAM_ID" \
+            tooling/provider-swift/entitlements-media-decoder.plist
           codesign --force --options runtime --timestamp --keychain "$keychain" \
             --entitlements tooling/provider-swift/entitlements-enclave.plist \
             --sign "$DEVELOPER_ID" "$app/Contents/MacOS/$ENCLAVE_NAME"

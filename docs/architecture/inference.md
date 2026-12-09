@@ -1,6 +1,6 @@
 # Provider inference engine
 
-> Last updated: 2026-12-03
+> Last updated: 2026-12-09
 
 How a chat-completion request is served inside the `darkbloom` provider
 process: one in-process engine (`mlx-swift-lm`
@@ -5940,8 +5940,10 @@ requests 1 %), so `auto` requests, which return calls as generated, are left as 
   and `provider-swift/Sources/ProviderCore/Inference/Vision/IsolatedMedia/`).
   - The provider spawns one helper per image or video, with an empty
     environment and only a socket on descriptor 3, and checks its signature
-    before it runs (`MediaDecoderLauncher`). The helper enters a sandbox
-    profile of its own that denies everything (`(deny default)`; macOS 27.2
+    before it runs (`MediaDecoderLauncher`). The helper completes its
+    [process-entry hardening](../operations/provider-release.md#media-decoder)
+    before entering a sandbox profile of its own that denies everything
+    (`(deny default)`; macOS 27.2
     kills a process entering Apple's named pure-computation profile) and
     refuses to serve unless it has no file, network, process or
     decoder-service access. It decodes with libheif and

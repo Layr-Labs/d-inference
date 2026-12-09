@@ -416,15 +416,33 @@ class SigningValidationTests(unittest.TestCase):
         action = (ROOT / ".github/actions/provider-release-build/action.yml").read_text()
         for build in [action, validation]:
             self.assertIn("--product darkbloom-media-decoder", build)
-        for workflow in [release, validation]:
+        for workflow, command, prefix in [
+            (release, './scripts/sign-media-decoder.sh "$APP" "$KEYCHAIN_PATH" "$DEVELOPER_ID" "$APPLE_TEAM_ID"', ""),
+            (validation, 'bash tooling/scripts/sign-media-decoder.sh "$app" "$keychain" "$DEVELOPER_ID" "$APPLE_TEAM_ID"',
+             "tooling/"),
+        ]:
             # Signed before the app, and verified again in the final bytes.
-            signed = workflow.index('sign-media-decoder.sh "$')
+            signed = workflow.index(f"{command} \\\n            {prefix}provider-swift/entitlements-media-decoder.plist\n")
             self.assertLess(signed, workflow.index("--entitlements", signed))
             self.assertIn("sign-media-decoder.sh --verify", workflow)
         signer = (ROOT / "scripts/sign-media-decoder.sh").read_text()
         self.assertIn('--launch-constraint-parent "$constraint_dir/parent.plist"', signer)
         self.assertIn("<string>io.darkbloom.provider</string>", signer)
         self.assertIn('identifier="io.darkbloom.$name"', signer)
+
+    def test_media_decoder_entitlements_plist_matches_the_signing_policy(self):
+        expected = {
+            "com.apple.security.hardened-process": True,
+            "com.apple.security.hardened-process.enhanced-security-version-string": "2",
+            "com.apple.security.hardened-process.platform-restrictions-string": "2",
+        }
+        name = "entitlements-media-decoder.plist"
+        self.assertIn(name, VALIDATION.SIGNING_ENTITLEMENTS)
+        plist = plistlib.loads((ROOT / "provider-swift" / name).read_bytes())
+        for value in [plist, VALIDATION.MEDIA_DECODER_ENTITLEMENTS]:
+            self.assertEqual(value, expected)
+            for key, required in expected.items():
+                self.assertIs(type(value[key]), type(required), key)
 
     def test_unpack_refuses_path_escape_and_links(self):
         for name, member_type in [("../escape", tarfile.REGTYPE), ("link", tarfile.SYMTYPE), ("hardlink", tarfile.LNKTYPE)]:
@@ -794,6 +812,40 @@ sys.stdout.write(signed[path])
                         with self.assertRaisesRegex(ValueError, f"Contents/{name} is signed without the hardened runtime"):
                             self.check_bundle_with_stub(app, clean, {name: kind})
 
+    def test_bundle_entitlements_require_exact_media_decoder_entitlements(self):
+        expected = VALIDATION.MEDIA_DECODER_ENTITLEMENTS
+        version = "com.apple.security.hardened-process.enhanced-security-version-string"
+        platform = "com.apple.security.hardened-process.platform-restrictions-string"
+        enabled = "com.apple.security.hardened-process"
+        decoder = "Helpers/darkbloom-media-decoder"
+        with tempfile.TemporaryDirectory() as temporary:
+            app = self.write_signed_app(Path(temporary))
+            (app / "Contents" / decoder).write_bytes(MACHO_ARM64)
+            clean = {str(path.relative_to(app / "Contents")): "" for path in VALIDATION.macho_files(app)}
+            clean[decoder] = plistlib.dumps(expected).decode()
+            self.check_bundle_with_stub(app, clean)
+            invalid = {
+                "empty dictionary": {},
+                "integer version": expected | {version: 2},
+                "integer platform restriction": expected | {platform: 2},
+                "integer in place of a boolean": expected | {enabled: 1},
+                "disabled": expected | {enabled: False},
+                "wrong version": expected | {version: "1"},
+                "wrong platform restriction": expected | {platform: "1"},
+                "extra entitlement": expected | {"com.apple.security.network.client": True},
+                "non-dictionary": list(expected),
+                **{f"missing {key}": {k: v for k, v in expected.items() if k != key} for key in expected},
+            }
+            for scenario, value in invalid.items():
+                with self.subTest(scenario=scenario), self.assertRaisesRegex(
+                    ValueError, f"Contents/{decoder} must carry exactly the media decoder Enhanced Security V2 entitlements"
+                ):
+                    self.check_bundle_with_stub(app, clean | {decoder: plistlib.dumps(value).decode()})
+            with self.assertRaisesRegex(ValueError, f"Contents/{decoder} must carry exactly"):
+                self.check_bundle_with_stub(app, clean | {decoder: ""})
+            with self.assertRaisesRegex(ValueError, f"Contents/{decoder} has malformed signed entitlements"):
+                self.check_bundle_with_stub(app, clean | {decoder: "invalid plist"})
+
     def test_bundle_entitlements_refuse_anything_but_thin_arm64(self):
         network = plistlib.dumps({"com.apple.security.network.client": True}).decode()
         executables = ["MacOS/darkbloom", "MacOS/darkbloom-enclave", "Helpers/darkbloom-fan-helper",
@@ -914,7 +966,8 @@ sys.stdout.write(signed[path])
             debug = root / "debug.plist"
             debug.write_bytes(plistlib.dumps({"com.apple.security.get-task-allow": True}))
             names = ["Helpers/darkbloom-fan-helper", "Helpers/darkbloom-cluster-worker",
-                     "Helpers/darkbloom-cluster-plan", "MacOS/darkbloom-enclave", "MacOS/darkbloom"]
+                     "Helpers/darkbloom-cluster-plan", "Helpers/darkbloom-media-decoder",
+                     "MacOS/darkbloom-enclave", "MacOS/darkbloom"]
             for name in names:
                 subprocess.run(["clang", "-o", str(app / "Contents" / name), str(root / "main.c")], check=True)
             # Only the linker's signature (arm64 always has one): not the Developer ID.
@@ -942,6 +995,20 @@ sys.stdout.write(signed[path])
             subprocess.run(["codesign", "--force", "--options", "runtime", "--entitlements", str(debug),
                             "--sign", "-", str(worker)], check=True, capture_output=True)
             self.assertEqual(VALIDATION.entitlement_problem(worker), "enables or malforms get-task-allow")
+            decoder = app / "Contents/Helpers/darkbloom-media-decoder"
+            command = ["codesign", "--force", "--options", "runtime", "--sign", "-"]
+            expected = ROOT / "provider-swift/entitlements-media-decoder.plist"
+            subprocess.run([*command, "--entitlements", str(expected), str(decoder)], check=True, capture_output=True)
+            self.assertIsNone(VALIDATION.media_decoder_entitlement_problem(decoder))
+
+            subprocess.run([*command, str(decoder)], check=True, capture_output=True)
+            self.assertIn("must carry exactly", VALIDATION.media_decoder_entitlement_problem(decoder))
+            integer_entitlements = root / "integer-version.plist"
+            version = "com.apple.security.hardened-process.enhanced-security-version-string"
+            integer_entitlements.write_bytes(plistlib.dumps(VALIDATION.MEDIA_DECODER_ENTITLEMENTS | {version: 2}))
+            subprocess.run([*command, "--entitlements", str(integer_entitlements), str(decoder)],
+                           check=True, capture_output=True)
+            self.assertIn("must carry exactly", VALIDATION.media_decoder_entitlement_problem(decoder))
             with self.assertRaisesRegex(ValueError, "Contents/Helpers/darkbloom-fan-helper is not signed by the Developer ID"), \
                     mock.patch("sys.stdout", new=io.StringIO()):
                 VALIDATION.bundle_entitlements(argparse.Namespace(app=app))

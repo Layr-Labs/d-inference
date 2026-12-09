@@ -666,10 +666,10 @@ jobs:
           # missing (the unsigned artifact was already refused without them).
           ./scripts/sign-cluster-helpers.sh "$APP" "$KEYCHAIN_PATH" "$DEVELOPER_ID" "$APPLE_TEAM_ID" \
             provider-swift/entitlements-cluster-worker.plist
-          # The isolated media decoder (T-072): its own identifier, no
-          # entitlements, and a launch constraint that lets only the provider
-          # start it. Required: the script fails when it is missing.
-          ./scripts/sign-media-decoder.sh "$APP" "$KEYCHAIN_PATH" "$DEVELOPER_ID" "$APPLE_TEAM_ID"
+          # The isolated media decoder requires its own identifier, Enhanced
+          # Security V2 entitlements and a provider-only parent launch constraint.
+          ./scripts/sign-media-decoder.sh "$APP" "$KEYCHAIN_PATH" "$DEVELOPER_ID" "$APPLE_TEAM_ID" \
+            provider-swift/entitlements-media-decoder.plist
           # darkbloom-enclave only uses ephemeral SE keys (no keychain).
           # It gets its own entitlements without keychain-access-groups and
           # application-identifier so AMFI doesn't require a provisioning
@@ -951,8 +951,8 @@ jobs:
           # signed under their own Developer ID identifiers.
           python3 scripts/provider-signing-validation.py cluster-helpers --app "$SMOKE_ROOT/$APP_NAME"
           ./scripts/sign-cluster-helpers.sh --verify "$SMOKE_ROOT/$APP_NAME" "$APPLE_TEAM_ID"
-          # The media decoder in the FINAL archived bytes: its identifier, no
-          # entitlements and only the provider as its permitted parent.
+          # Verify the archived media decoder's identifier, Enhanced Security V2
+          # entitlements and provider-only parent launch constraint.
           ./scripts/sign-media-decoder.sh --verify "$SMOKE_ROOT/$APP_NAME" "$APPLE_TEAM_ID"
           # The provider self-updater accepts only this designated requirement
           # (DarkbloomCodeSignature.designatedRequirement, policy

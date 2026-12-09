@@ -1,6 +1,6 @@
 # Release A Provider Version
 
-> Last updated: 2026-12-02
+> Last updated: 2026-12-09
 
 Build, sign, notarize and publish an explicitly authorized provider artifact.
 The pipeline registers its exact official identity through the external platform
@@ -962,25 +962,36 @@ Developer ID identity, then signs and notarizes the app as the workflow does.
 
 ### Media Decoder
 
-The release ships the isolated media decoder (`docs/threat-model.yaml` T-072)
-as `Darkbloom.app/Contents/Helpers/darkbloom-media-decoder`. The provider
+The release ships the isolated media decoder as
+`Darkbloom.app/Contents/Helpers/darkbloom-media-decoder`. The provider
 spawns one per HEIC/HEIF or AVIF image and per H.264, HEVC or AV1 video, and
 the helper decodes it in a deny-everything sandbox with bundled software
 decoders (`libs/darkbloom-media-decoder`). The release lane builds it with the
 other products and the fixed stack
 (`.github/actions/provider-release-build/action.yml`), and
 `scripts/provider-signing-validation.py stage` copies it into the unsigned app
-with mode `0755`. Signing runs `scripts/sign-media-decoder.sh` before the app
-itself is signed: Developer ID, hardened runtime, timestamp, the identifier
-`io.darkbloom.darkbloom-media-decoder`, no entitlements, and a parent launch
-constraint that lets only `io.darkbloom.provider` of the team start it. The
-script fails when the helper is missing. After notarization,
-`sign-media-decoder.sh --verify` checks the final archived bytes, and
-`bundle-entitlements` and the executable-mode check cover it like every other
-executable. The [signing validation](#signing-validation) workflow builds,
-stages, signs and verifies it the same way. A signed provider checks the file
-against that identifier and its own certificate, and each spawned child before
-it runs (`MediaDecoderLauncher`).
+with mode `0755`. Before signing the app, run
+`scripts/sign-media-decoder.sh APP KEYCHAIN IDENTITY TEAM_ID provider-swift/entitlements-media-decoder.plist`.
+The helper signature uses Developer ID, hardened runtime, a timestamp,
+the identifier `io.darkbloom.darkbloom-media-decoder` and a parent launch
+constraint for the team's `io.darkbloom.provider`. The script requires a regular
+entitlements file and checks the input and signed dictionary for exactly the
+Enhanced Security V2 settings. The hardened-process key must be boolean
+`true` and both version and platform restriction `-string` keys must be string
+`"2"`. After notarization, `sign-media-decoder.sh --verify APP TEAM_ID` checks
+the archived helper's signature, entitlements and parent constraint. The
+`bundle-entitlements` and executable-mode checks also cover the helper. The
+[signing validation](#signing-validation) workflow builds, stages, signs and
+verifies it the same way.
+
+A signed provider checks the helper file and each suspended child against the
+helper identifier and its own certificate (`MediaDecoderLauncher`). At
+entry, the helper requires clean inherited exception ports, scrubs dangerous
+environment variables, sets and verifies both core dump limits at zero,
+installs fatal-signal exit handlers on an alternate stack for the entry
+thread, and denies debugger attachment. If any required step fails, it exits
+before starting the decoder service loop
+(`provider-swift/Sources/DarkbloomMediaDecoderHelper/main.swift`).
 
 ### Cluster Runtime Facts
 

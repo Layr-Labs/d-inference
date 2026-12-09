@@ -12,6 +12,7 @@ import stat
 import subprocess
 import tarfile
 import unicodedata
+from xml.parsers.expat import ExpatError
 
 from provider_release_identity import DOCUMENT, for_source, identity
 
@@ -28,13 +29,18 @@ CLUSTER_HELPER_EXECUTABLES = ("darkbloom-cluster-worker", "darkbloom-cluster-pla
 CLUSTER_HELPER_RESOURCES = ("mlx.metallib", "pagedattention.metal")
 FAN_HELPER = "darkbloom-fan-helper"
 # The sandboxed decoder the provider spawns from Contents/Helpers for HEIC,
-# AVIF and video (docs/threat-model.yaml T-072); scripts/sign-media-decoder.sh
-# signs it.
+# AVIF and video. scripts/sign-media-decoder.sh signs it.
 MEDIA_DECODER = "darkbloom-media-decoder"
+MEDIA_DECODER_ENTITLEMENTS = {
+    "com.apple.security.hardened-process": True,
+    "com.apple.security.hardened-process.enhanced-security-version-string": "2",
+    "com.apple.security.hardened-process.platform-restrictions-string": "2",
+}
 # The mode of every executable the app ships. The final release check and the
 # installer refuse a fan helper with any other mode.
 EXECUTABLE_MODE = 0o755
-SIGNING_ENTITLEMENTS = ("entitlements.plist", "entitlements-enclave.plist", "entitlements-cluster-worker.plist")
+SIGNING_ENTITLEMENTS = ("entitlements.plist", "entitlements-enclave.plist", "entitlements-cluster-worker.plist",
+                        "entitlements-media-decoder.plist")
 # The first four bytes of a thin (either byte order) or universal (32- or
 # 64-bit, either byte order) Mach-O file.
 MACHO_MAGICS = {bytes.fromhex(magic) for magic in ("cffaedfe", "cefaedfe", "feedfacf", "feedface",
@@ -436,6 +442,23 @@ def entitlement_problem(path):
     return None
 
 
+def media_decoder_entitlement_problem(path):
+    """None when the signed media decoder has exactly the Enhanced Security V2 entitlements."""
+    result = subprocess.run(["codesign", "-d", "--entitlements", "-", "--xml", str(path)], capture_output=True)
+    if result.returncode != 0:
+        return "could not read signed entitlements"
+    try:
+        value = plistlib.loads(result.stdout) if result.stdout.strip() else {}
+    except (ValueError, ExpatError):
+        return "has malformed signed entitlements"
+    if not isinstance(value, dict) or value.keys() != MEDIA_DECODER_ENTITLEMENTS.keys() or any(
+        type(value[key]) is not type(expected) or value[key] != expected
+        for key, expected in MEDIA_DECODER_ENTITLEMENTS.items()
+    ):
+        return "must carry exactly the media decoder Enhanced Security V2 entitlements"
+    return None
+
+
 def bundle_entitlements(arguments):
     """Fails unless every executable in the signed app (the CLI, the enclave and
     fan helpers, the cluster worker and plan, the media decoder, and any other
@@ -443,8 +466,8 @@ def bundle_entitlements(arguments):
     Contents/Helpers) is a thin
     arm64 Mach-O file signed by the Developer ID with the hardened runtime,
     leaves get-task-allow absent or false, and carries no hardened-runtime
-    exception entitlement. The reviewed data files are the only exception, and
-    they must not be executable."""
+    exception entitlement. The media decoder requires the exact Enhanced Security
+    V2 entitlements. Reviewed data files must not be executable."""
     app = arguments.app
     with (app / "Contents/Info.plist").open("rb") as source:
         main = app / "Contents/MacOS" / plistlib.load(source)["CFBundleExecutable"]
@@ -462,7 +485,9 @@ def bundle_entitlements(arguments):
             else:
                 print(f"{name}: listed data file, not executable")
             continue
-        problem = architecture_problem(path) or developer_id_problem(path) or entitlement_problem(path)
+        check_entitlements = (media_decoder_entitlement_problem if name == f"Contents/Helpers/{MEDIA_DECODER}"
+                              else entitlement_problem)
+        problem = architecture_problem(path) or developer_id_problem(path) or check_entitlements(path)
         if problem:
             refused.append(f"{name} {problem}")
             continue

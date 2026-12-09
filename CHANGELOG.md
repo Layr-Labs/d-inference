@@ -8,9 +8,46 @@ or console deployment, feature activation, model promotion or hardware
 qualification. Sections marked historical retain the original candidate's
 qualification, opt-in and deployment limits rather than claiming activation.
 
-## v0.10.23 — candidate (unpublished)
+## v0.10.24 — candidate (unpublished)
 
-Prepared on 2026-12-08; tagging and publication are separate steps.
+Prepared on 2026-12-09; tagging and publication are separate steps.
+
+### Upgrade and rollout notes
+
+- A Mac held on 0.10.23 takes 0.10.24 at its next start, a restart of the Mac or `darkbloom restart`: 0.10.23 looks for
+  a newer release only when it starts. From 0.10.24 on, a held provider also looks while it holds and, when one is
+  there, restarts itself so that the next start installs it; it does not look where automatic updates are off, or on a
+  cluster member.
+- Only the boot-security hold, the Secure Boot reading and the attestation challenge's security reads change; keys,
+  caches and pairs carry over from 0.10.23 unchanged. `darkbloom update --rollback` puts back 0.10.23 on a Mac that
+  updated from it; there 0.10.23 can hold again if the Mac's primary language is not English.
+- 3 changelog fragments are rendered below.
+
+### A hung security tool no longer holds up an attestation challenge
+
+- The challenge reply's security reads (`rdma_ctl status`, `csrutil authenticated-root status`, `diskutil info /`, and
+  `csrutil status` when the kernel's SIP value can't be read) now each get at most 5 seconds, so a tool that never
+  answers can't keep the reply past the coordinator's 30-second limit. A read that doesn't answer in time reports
+  the setting as not confirmed, never as safe.
+
+### A held Mac still takes a newer release
+
+- A Mac whose boot security keeps Darkbloom serving off (macOS before 26.4, System Integrity Protection not at its
+  default, Secure Boot or the authenticated-root setting downgraded or unreadable) now still looks for a newer
+  release, five minutes after it starts holding and then every 30 minutes. When one is there, it restarts the service,
+  which installs it before it would serve. A held Mac still never registers.
+
+### Macs set to a language other than English serve again
+
+- 0.10.23 read the Secure Boot setting only when macOS reported it in English, so a Mac whose primary language is
+  Traditional Chinese, Japanese, German or any other language held serving off as "Secure Boot could not be read".
+  The provider now recognizes the setting in every language macOS reports it in, by exact match against Apple's own
+  table. A value it doesn't recognize still holds serving off, and a reduced or permissive setting is still refused.
+  A held Mac picks up 0.10.24 at its next start (a restart of the Mac or the provider).
+
+## v0.10.23
+
+Published 2026-12-08 ([release](https://github.com/Layr-Labs/d-inference/releases/tag/v0.10.23)).
 
 ### Upgrade and rollout notes
 

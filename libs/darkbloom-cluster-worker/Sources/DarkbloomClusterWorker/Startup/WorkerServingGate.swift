@@ -2,15 +2,23 @@ import DarkbloomProcessHardening
 
 /// The release serving gate of a rank (`ProcessServingGate`): before the
 /// data-plane credential, the prefix-SSD key or any request reaches it, and
-/// again before each request or batch it runs. The worker is always compiled
-/// with the release configuration (`build-native-worker.sh`), so it enforces
-/// when the kernel holds it to the release team's signature instead; a local
-/// build is ad hoc and only reports the facts in its startup record.
+/// again before each request or batch it runs. Release builds always enforce.
+/// Debug builds enforce when signed by the release team.
 struct WorkerServingGate: Sendable {
     let enforced: Bool
 
-    static func live() -> WorkerServingGate {
-        WorkerServingGate(enforced: ProcessServingGate.enforced(teamIdentifier: ProcessIntegrity.teamIdentifier()))
+    static var isReleaseBuild: Bool {
+        #if DEBUG
+        return false
+        #else
+        return true
+        #endif
+    }
+
+    static func live(
+        teamIdentifier: () -> String? = ProcessIntegrity.teamIdentifier, releaseBuild: Bool = isReleaseBuild
+    ) -> WorkerServingGate {
+        WorkerServingGate(enforced: ProcessServingGate.enforced(teamIdentifier: teamIdentifier(), releaseBuild: releaseBuild))
     }
 
     /// Throws unless this process may hold a rank's keys and requests.

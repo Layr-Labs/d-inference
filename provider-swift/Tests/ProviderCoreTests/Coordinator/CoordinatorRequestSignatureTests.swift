@@ -204,7 +204,7 @@ struct CoordinatorRequestSignatureTests {
             served.admit(Data([1]), until: now.addingTimeInterval(10), now: now),
             served.admit(Data([1]), until: now.addingTimeInterval(10), now: now),
             served.admit(Data([2]), until: now.addingTimeInterval(9), now: now),
-            // Full: the entry nearest expiry ([2]) leaves for the new one.
+            // At capacity, both entries stay live and a new digest is refused.
             served.admit(Data([3]), until: now.addingTimeInterval(11), now: now),
             served.admit(Data([1]), until: now.addingTimeInterval(10), now: now),
             served.admit(Data([2]), until: now.addingTimeInterval(10), now: now),
@@ -212,7 +212,7 @@ struct CoordinatorRequestSignatureTests {
             served.admit(Data([3]), until: later.addingTimeInterval(10), now: later),
             served.admit(Data([1]), until: later.addingTimeInterval(10), now: later),
         ]
-        #expect(admitted == [true, false, true, true, false, true, true, true])
+        #expect(admitted == [true, false, true, false, false, false, true, true])
         #expect(served.count <= 2)
     }
 

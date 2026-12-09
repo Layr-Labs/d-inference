@@ -12,12 +12,13 @@ import Security
 /// what this check reads itself:
 /// - the presented leaf is the certificate carrying the key the TLS handshake
 ///   proved (`SecTrustCopyKey`, which reads the input leaf locally);
-/// - that leaf names the host (subjectAltName dNSName);
+/// - that leaf names the host and permits TLS server signing;
 /// - each certificate on the path is within its validity and carries no
 ///   critical extension this check does not read (a name-constrained
 ///   authority, for example);
 /// - each signature on the path verifies under the next key, with every
-///   issuer a certificate authority (basicConstraints cA), until one of the
+///   issuer a certificate authority within its key usage, purpose and path length
+///   constraints, until one of the
 ///   pinned keys verifies a signature. Signatures are checked with public
 ///   `SecKey`s, which verify in this process (corecrypto: Security
 ///   `SecECKey.m` `SecECPublicKeyCopyOperationResult`, `SecRSAKey.c`).
@@ -36,6 +37,8 @@ enum CoordinatorCertificatePath {
         case outsideValidity = "outside_validity"
         /// A certificate on the path has a critical extension this check does not read.
         case unreadCriticalExtension = "unread_critical_extension"
+        /// A leaf or issuer does not meet its usage or path constraints.
+        case constraintViolation = "constraint_violation"
         /// No path of verified signatures reaches a pinned key.
         case unpinnedAuthority = "unpinned_authority"
     }
@@ -51,22 +54,49 @@ enum CoordinatorCertificatePath {
         let parsed = certificates.compactMap(X509Certificate.init(der:))
         guard parsed.count == certificates.count,
               let leafIndex = parsed.firstIndex(where: { $0.publicKey.bits == peerKey }) else { return .unreadable }
-        guard parsed[leafIndex].dnsNames.contains(where: { name($0, covers: host) }) else { return .nameMismatch }
-        var current = parsed[leafIndex]
+        let leaf = parsed[leafIndex]
+        if let finding = validityFinding(leaf, at: date) { return finding }
+        guard leaf.dnsNames.contains(where: { name($0, covers: host) }) else { return .nameMismatch }
+        guard !leaf.isCertificateAuthority, leaf.keyUsage?.digitalSignature == true,
+              leaf.extendedKeyUsages?.contains(OID.serverAuth) == true else { return .constraintViolation }
+
+        var current = leaf
         var used: Set<Int> = [leafIndex]
-        for _ in 0...maximumIssuers {
-            guard date.timeIntervalSince(current.notBefore) >= 0, date.timeIntervalSince(current.notAfter) <= 0 else {
-                return .outsideValidity
-            }
-            guard !current.hasUnreadCriticalExtension else { return .unreadCriticalExtension }
+        var intermediateCount = 0
+        while true {
             if authorities.contains(where: { $0.verifies(current) }) { return nil }
-            guard let issuer = parsed.indices.first(where: {
-                !used.contains($0) && parsed[$0].isCertificateAuthority && parsed[$0].publicKey.verifies(current)
-            }) else { return .unpinnedAuthority }
+            guard intermediateCount < maximumIssuers else { return .unpinnedAuthority }
+
+            var issuer: Int?
+            var refusal: Finding?
+            for index in parsed.indices where !used.contains(index) {
+                let candidate = parsed[index]
+                guard candidate.isCertificateAuthority, candidate.publicKey.verifies(current) else { continue }
+                if let finding = validityFinding(candidate, at: date) {
+                    refusal = refusal ?? finding
+                    continue
+                }
+                guard candidate.keyUsage?.keyCertSign == true,
+                      candidate.pathLenConstraint.map({ intermediateCount <= $0 }) ?? true,
+                      candidate.extendedKeyUsages.map({
+                          $0.contains(OID.serverAuth) || $0.contains(OID.anyExtendedKeyUsage)
+                      }) ?? true else {
+                    refusal = refusal ?? .constraintViolation
+                    continue
+                }
+                issuer = index
+                break
+            }
+            guard let issuer else { return refusal ?? .unpinnedAuthority }
             used.insert(issuer)
             current = parsed[issuer]
+            intermediateCount += 1
         }
-        return .unpinnedAuthority
+    }
+
+    private static func validityFinding(_ certificate: X509Certificate, at date: Date) -> Finding? {
+        guard date >= certificate.notBefore, date <= certificate.notAfter else { return .outsideValidity }
+        return certificate.hasUnreadCriticalExtension ? .unreadCriticalExtension : nil
     }
 
     /// RFC 6125 matching: case-insensitive, a trailing dot ignored, and a
@@ -166,13 +196,16 @@ struct X509Certificate {
     let notAfter: Date
     let publicKey: SubjectPublicKey
     let isCertificateAuthority: Bool
+    let pathLenConstraint: Int?
+    let keyUsage: KeyUsage?
+    let extendedKeyUsages: Set<Data>?
     let dnsNames: [String]
     let hasUnreadCriticalExtension: Bool
 
-    /// Extensions whose meaning the path check covers, or that only describe.
-    private static let readExtensions: Set<Data> = [
-        OID.basicConstraints, OID.subjectAltName, OID.keyUsage, OID.extendedKeyUsage, OID.certificatePolicies,
-    ]
+    struct KeyUsage {
+        let digitalSignature: Bool
+        let keyCertSign: Bool
+    }
 
     init?(der: Data) {
         var outer = DERReader(der)
@@ -202,33 +235,67 @@ struct X509Certificate {
         else { return nil }
 
         var isAuthority = false, names: [String] = [], unread = false
+        var pathLenConstraint: Int?, keyUsage: KeyUsage?, extendedKeyUsages: Set<Data>?
         if let extensionsField {
+            var seenExtensions: Set<Data> = []
             var wrapper = DERReader(extensionsField.content)
             guard let list = wrapper.next(tag: 0x30), wrapper.isAtEnd else { return nil }
             var extensions = DERReader(list.content)
             while !extensions.isAtEnd {
                 guard let field = extensions.next(tag: 0x30) else { return nil }
                 var parts = DERReader(field.content)
-                guard let oid = parts.next(tag: 0x06)?.content else { return nil }
-                let critical = parts.next(tag: 0x01).map { $0.content.first != 0 } ?? false
+                guard let oid = parts.next(tag: 0x06)?.content, !oid.isEmpty,
+                      seenExtensions.insert(oid).inserted else { return nil }
+                var critical = false
+                if parts.nextTag == 0x01 {
+                    guard let value = parts.nextBoolean() else { return nil }
+                    critical = value
+                }
                 guard let value = parts.next(tag: 0x04)?.content, parts.isAtEnd else { return nil }
                 switch oid {
                 case OID.basicConstraints:
                     var constraints = DERReader(value)
-                    guard let sequence = constraints.next(tag: 0x30) else { return nil }
+                    guard let sequence = constraints.next(tag: 0x30), constraints.isAtEnd else { return nil }
                     var members = DERReader(sequence.content)
-                    isAuthority = members.next(tag: 0x01).map { $0.content.first != 0 } ?? false
+                    if members.nextTag == 0x01 {
+                        guard let ca = members.nextBoolean() else { return nil }
+                        isAuthority = ca
+                    }
+                    if members.nextTag == 0x02 {
+                        guard isAuthority, let limit = members.nextNonNegativeInt() else { return nil }
+                        pathLenConstraint = limit
+                    }
+                    guard members.isAtEnd else { return nil }
                 case OID.subjectAltName:
                     var general = DERReader(value)
-                    guard let sequence = general.next(tag: 0x30) else { return nil }
+                    guard let sequence = general.next(tag: 0x30), general.isAtEnd else { return nil }
                     var entries = DERReader(sequence.content)
                     while let entry = entries.nextAny() {
                         // dNSName [2] IA5String; other name forms are not host names.
-                        if entry.tag == 0x82, let name = String(data: entry.content, encoding: .ascii) { names.append(name) }
+                        if entry.tag == 0x82 {
+                            guard let name = String(data: entry.content, encoding: .ascii) else { return nil }
+                            names.append(name)
+                        }
                     }
                     guard entries.isAtEnd else { return nil }
+                case OID.keyUsage:
+                    var reader = DERReader(value)
+                    guard let bits = reader.next(tag: 0x03), reader.isAtEnd,
+                          let flags = DERReader.bitStringFlags(bits.content) else { return nil }
+                    let first = flags.bytes.first ?? 0
+                    keyUsage = KeyUsage(digitalSignature: first & 0x80 != 0, keyCertSign: first & 0x04 != 0)
+                case OID.extendedKeyUsage:
+                    var reader = DERReader(value)
+                    guard let sequence = reader.next(tag: 0x30), reader.isAtEnd else { return nil }
+                    var seq = DERReader(sequence.content), usages: Set<Data> = []
+                    while !seq.isAtEnd {
+                        guard let oid = seq.next(tag: 0x06)?.content, !oid.isEmpty else { return nil }
+                        usages.insert(oid)
+                    }
+                    guard !usages.isEmpty else { return nil }
+                    extendedKeyUsages = usages
                 default:
-                    if critical && !Self.readExtensions.contains(oid) { unread = true }
+                    if critical { unread = true }
                 }
             }
         }
@@ -239,6 +306,9 @@ struct X509Certificate {
         self.notAfter = notAfter
         self.publicKey = publicKey
         self.isCertificateAuthority = isAuthority
+        self.pathLenConstraint = pathLenConstraint
+        self.keyUsage = keyUsage
+        self.extendedKeyUsages = extendedKeyUsages
         self.dnsNames = names
         self.hasUnreadCriticalExtension = unread
     }
@@ -261,7 +331,8 @@ private enum OID {
     static let subjectAltName = Data([0x55, 0x1D, 0x11])
     static let keyUsage = Data([0x55, 0x1D, 0x0F])
     static let extendedKeyUsage = Data([0x55, 0x1D, 0x25])
-    static let certificatePolicies = Data([0x55, 0x1D, 0x20])
+    static let serverAuth = Data([0x2B, 0x06, 0x01, 0x05, 0x05, 0x07, 0x03, 0x01])
+    static let anyExtendedKeyUsage = Data([0x55, 0x1D, 0x25, 0x00])
 }
 
 /// Reads DER elements one after another. Only single-byte tags and definite
@@ -283,6 +354,7 @@ struct DERReader {
     }
 
     var isAtEnd: Bool { offset == data.endIndex }
+    var nextTag: UInt8? { isAtEnd ? nil : data[offset] }
 
     mutating func next(tag: UInt8) -> Element? {
         guard offset < data.endIndex, data[offset] == tag else { return nil }
@@ -296,14 +368,44 @@ struct DERReader {
         cursor += 1
         if length & 0x80 != 0 {
             let count = length & 0x7F
-            guard (1...4).contains(count), cursor + count <= data.endIndex else { return nil }
+            guard (1...4).contains(count), count <= data.endIndex - cursor, data[cursor] != 0 else { return nil }
             length = data[cursor..<cursor + count].reduce(0) { $0 << 8 | Int($1) }
+            guard length >= 0x80 else { return nil }
             cursor += count
         }
         guard length <= data.endIndex - cursor else { return nil }
         let end = cursor + length
         defer { offset = end }
         return Element(tag: data[offset], element: data[offset..<end], content: data[cursor..<end])
+    }
+
+    mutating func nextBoolean() -> Bool? {
+        var reader = self
+        guard let content = reader.next(tag: 0x01)?.content, content.count == 1,
+              let byte = content.first, byte == 0 || byte == 0xFF else { return nil }
+        self = reader
+        return byte == 0xFF
+    }
+
+    mutating func nextNonNegativeInt() -> Int? {
+        var reader = self
+        guard let content = reader.next(tag: 0x02)?.content,
+              let first = content.first, first & 0x80 == 0, content.count <= MemoryLayout<Int>.size else { return nil }
+        if first == 0, let second = content.dropFirst().first, second & 0x80 == 0 { return nil }
+        self = reader
+        return content.reduce(0) { $0 << 8 | Int($1) }
+    }
+
+    static func bitStringFlags(_ content: Data) -> (bytes: Data, unusedBits: Int)? {
+        guard let first = content.first, first <= 7 else { return nil }
+        let bytes = content.dropFirst()
+        let unusedBits = Int(first)
+        if let last = bytes.last {
+            guard last & ((1 << unusedBits) - 1) == 0 else { return nil }
+        } else if unusedBits != 0 {
+            return nil
+        }
+        return (Data(bytes), unusedBits)
     }
 
     /// A UTCTime or GeneralizedTime in the `Z` forms RFC 5280 §4.1.2.5 allows.

@@ -39,16 +39,24 @@ public struct LocalAuthResponder<Inner: HTTPResponder>: HTTPResponder {
             }
             return try await inner.respond(to: request, context: context)
         }
-        if LocalAuthPolicy.authorize(
+        let authorization = request.headers[.authorization]
+        guard LocalAuthPolicy.authorize(
             method: request.method,
             path: request.uri.path,
-            authorizationHeader: request.headers[.authorization],
+            authorizationHeader: authorization,
             token: token,
             pairToken: pairToken
-        ) {
-            return try await inner.respond(to: request, context: context)
+        ) else { return LocalAuthPolicy.unauthorizedResponse() }
+        if let token, let pairToken, !pairToken.isEmpty, let authorization,
+           !LocalAuthPolicy.constantTimeEquals(pairToken, token),
+           LocalAuthPolicy.constantTimeEquals(authorization, "Bearer \(pairToken)") {
+            return try await LocalHTTPClient.$fromAnotherMachine.withValue(true) {
+                try await LocalHTTPClient.$paidNetworkFallbackPermitted.withValue(false) {
+                    try await inner.respond(to: request, context: context)
+                }
+            }
         }
-        return LocalAuthPolicy.unauthorizedResponse()
+        return try await inner.respond(to: request, context: context)
     }
 }
 

@@ -20,7 +20,7 @@ struct ReportCommandRunTests {
         ) {
             let sandbox = try CLICommandSandbox.enter()
             defer { sandbox.remove() }
-            try sandbox.writeToken("token-for-report")
+            try AuthTokenStore.save("token-for-report", coordinatorURL: CLICommandSandbox.coordinatorURL)
             let state = DaemonState(
                 pid: 42, version: "test", writtenAt: 150, startedAt: 10,
                 appAttest: AppAttestLocalStatus(observedAt: 120, launchSession: .unknown))

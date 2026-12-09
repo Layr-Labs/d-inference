@@ -254,6 +254,8 @@ public actor ProviderLoop {
     internal var autopilotInventoryModels: [String: ModelInfo]
     internal let keyPair: NodeKeyPair
     internal let signer: (any AttestationSigner)?
+    internal var codeAttestationResumePending = false
+    internal var registeredAPNsTokenPresent = false
     internal let attestationBuilder: AttestationBuilder?
     internal let stats: AtomicProviderStats
     internal var usageHistory = ProviderUsageHistory()

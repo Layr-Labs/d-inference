@@ -1,3 +1,4 @@
+import Darwin
 import DarkbloomProcessHardening
 import XCTest
 @testable import DarkbloomClusterWorker
@@ -13,11 +14,54 @@ final class WorkerServingGateTests: XCTestCase {
                                                 codeSigningStatus: 0x2201_1311, slide: 0x40_0000,
                                                 externalModifications: 0)
 
-    func testEnforcedOnlyForTheReleaseTeamSignature() {
+    func testReleaseBuildEnforcesWithoutATeamIdentifier() {
         XCTAssertTrue(ProcessServingGate.enforced(teamIdentifier: "SLDQ2GJ6TL"))
         for team in [nil, "", "ABCDE12345", "sldq2gj6tl"] as [String?] {
-            XCTAssertFalse(ProcessServingGate.enforced(teamIdentifier: team), "\(String(describing: team))")
+            XCTAssertFalse(ProcessServingGate.enforced(teamIdentifier: team, releaseBuild: false))
+            XCTAssertTrue(ProcessServingGate.enforced(teamIdentifier: team, releaseBuild: true))
+            XCTAssertFalse(WorkerServingGate.live(teamIdentifier: { team }, releaseBuild: false).enforced)
+            XCTAssertTrue(WorkerServingGate.live(teamIdentifier: { team }, releaseBuild: true).enforced)
         }
+    }
+
+    func testScrubsLoaderAndDiagnosticSettingsWithoutRemovingRuntimeSettings() {
+        let removed = ["DYLD_PRINT_LIBRARIES", "METAL_DEBUG_ERROR_MODE", "MTL_CAPTURE_ENABLED",
+                       "MallocStackLogging", "LD_PRELOAD", "NSZombieEnabled", "OBJC_DEBUG_POOL_ALLOCATION",
+                       "CFNETWORK_DIAGNOSTICS", "SSLKEYLOGFILE", "XBS_IS_CHROOTED"]
+        let retained = ["MLX_METAL_FAST_SYNCH", "JACCL_DEBUG", "PATH"]
+        let environment = Dictionary(uniqueKeysWithValues: (removed + retained).map { ($0, "fixture") })
+        var scrubbed = environment
+        WorkerProcessHardening.scrubEnvironment(environment: environment) { scrubbed.removeValue(forKey: $0) }
+        XCTAssertEqual(Set(scrubbed.keys), Set(retained))
+    }
+
+    func testCoreDumpLimitsMustBeSetAndReadBackAsZero() {
+        XCTAssertThrowsError(try WorkerProcessHardening.disableCoreDumps(setLimit: { _ in -1 }, getLimit: { _ in
+            XCTFail("should fail before reading back a failed write")
+            return 0
+        }))
+        XCTAssertThrowsError(try WorkerProcessHardening.disableCoreDumps(setLimit: { _ in 0 }, getLimit: { _ in -1 }))
+        for (soft, hard): (rlim_t, rlim_t) in [(1, 0), (0, 1)] {
+            XCTAssertThrowsError(try WorkerProcessHardening.disableCoreDumps(setLimit: { _ in 0 }, getLimit: {
+                $0 = rlimit(rlim_cur: soft, rlim_max: hard)
+                return 0
+            }))
+        }
+        XCTAssertNoThrow(try WorkerProcessHardening.disableCoreDumps(setLimit: {
+            XCTAssertEqual($0.rlim_cur, 0)
+            XCTAssertEqual($0.rlim_max, 0)
+            return 0
+        }, getLimit: { _ in 0 }))
+    }
+
+    func testDebuggerDenialFailsClosed() {
+        XCTAssertThrowsError(try WorkerProcessHardening.denyDebuggerAttachment(denyAttach: { -1 }))
+        XCTAssertNoThrow(try WorkerProcessHardening.denyDebuggerAttachment(denyAttach: { 0 }))
+    }
+
+    func testCrashHandlerOnlyTakesFatalCrashSignals() {
+        XCTAssertEqual(Set(WorkerProcessHardening.fatalCrashSignals),
+                       [SIGABRT, SIGILL, SIGQUIT, SIGSYS, SIGTRAP, SIGSEGV, SIGBUS, SIGFPE, SIGXCPU, SIGXFSZ])
     }
 
     func testAReleaseWorkerRefusesAtStartAndUnreadFails() {

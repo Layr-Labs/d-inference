@@ -15,6 +15,7 @@ struct ClusterLinkKeyKeychainTests {
     final class Vault: ClusterEdgeSecretVault, @unchecked Sendable {
         private let lock = NSLock()
         private var items: [String: ClusterEdgeSecretItem] = [:]
+        private var boundMarker: ClusterEdgeSecretItem?
         private var _locked = false
         var locked: Bool { get { lock.withLock { _locked } } set { lock.withLock { _locked = newValue } } }
         func item(_ pin: String) -> ClusterEdgeSecretItem? { lock.withLock { items[pin] } }
@@ -41,6 +42,17 @@ struct ClusterLinkKeyKeychainTests {
         }
         func deleteAll() -> ClusterEdgeSecretVaultWrite {
             lock.withLock { if _locked { return .failed(.locked) }; items = [:]; return .done }
+        }
+        func readMigrationBoundMarker() -> ClusterEdgeSecretVaultRead {
+            lock.withLock { _locked ? .failed(.locked) : boundMarker.map(ClusterEdgeSecretVaultRead.found) ?? .absent }
+        }
+        func writeMigrationBoundMarker(_ item: ClusterEdgeSecretItem) -> ClusterEdgeSecretVaultWrite {
+            lock.withLock {
+                if _locked { return .failed(.locked) }
+                guard boundMarker == nil else { return .exists }
+                boundMarker = item
+                return .done
+            }
         }
         func protection(peerPin: String) -> Result<ClusterEdgeSecretItemProtection?, ClusterEdgeSecretVaultFailure> {
             lock.withLock {

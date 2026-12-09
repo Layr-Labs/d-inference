@@ -191,7 +191,11 @@ let package = Package(
             publicHeadersPath: "include"
         ),
 
-        .target(name: "CSovereignHardware", path: "Sources/CSovereignHardware", publicHeadersPath: "include"),
+        .target(
+            name: "CSovereignHardware",
+            path: "Sources/CSovereignHardware",
+            publicHeadersPath: "include"
+        ),
 
         // ----------------------------------------------------------------
         // ProviderCore: shared library that holds protocol, hardware,

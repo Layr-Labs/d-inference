@@ -198,7 +198,8 @@ struct SIPConfigurationTests {
         #expect(SecureBootPolicy.parse(systemProfilerJSON: report("Permissive Security")) == .permissive)
         #expect(SecureBootPolicy.parse(systemProfilerJSON: report("Medium Security")) == .reduced)
         #expect(SecureBootPolicy.parse(systemProfilerJSON: report("No Security")) == .permissive)
-        #expect(SecureBootPolicy.parse(systemProfilerJSON: report("Sécurité maximale")) == .unknown)
+        #expect(SecureBootPolicy.parse(systemProfilerJSON: report("Sécurité maximale")) == .full)
+        #expect(SecureBootPolicy.parse(systemProfilerJSON: report("Sécurité")) == .unknown)
         #expect(SecureBootPolicy.parse(systemProfilerJSON: Data(#"{"SPiBridgeDataType":[{}]}"#.utf8)) == .unknown)
         #expect(SecureBootPolicy.parse(systemProfilerJSON: Data("not json".utf8)) == .unknown)
 

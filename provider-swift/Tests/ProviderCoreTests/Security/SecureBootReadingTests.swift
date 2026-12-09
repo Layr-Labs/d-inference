@@ -30,7 +30,7 @@ struct SecureBootReadingTests {
             ("", .notJSON), ("not json", .notJSON), ("[]", .notJSON),
             ("{}", .noReport), (#"{"SPiBridgeDataType":[]}"#, .noReport), (#"{"SPiBridgeDataType":"none"}"#, .noReport),
             (#"{"SPiBridgeDataType":[{}]}"#, .noValue), (#"{"SPiBridgeDataType":[{"ibridge_secure_boot":1}]}"#, .noValue),
-            (Self.value("Sécurité maximale"), .unrecognizedValue), (Self.value(""), .unrecognizedValue),
+            (Self.value("Sécurité"), .unrecognizedValue), (Self.value(""), .unrecognizedValue),
         ]
         for (json, failure) in cases {
             let reading = SecureBootPolicy.classify(systemProfilerJSON: Data(json.utf8))
@@ -79,9 +79,9 @@ struct SecureBootReadingTests {
             #"{"SPiBridgeDataType":[{"ibridge_build":"x","ibridge_boot_uuid":"y"}]}"#.utf8))
         #expect(noValue.detail == "1 of 1 report entries without one")
         #expect(noValue.privateDetail == "report keys: ibridge_boot_uuid, ibridge_build")
-        let unrecognized = SecureBootPolicy.classify(systemProfilerJSON: Data(Self.value("Sécurité maximale").utf8))
+        let unrecognized = SecureBootPolicy.classify(systemProfilerJSON: Data(Self.value("Sécurité").utf8))
         #expect(!unrecognized.detail.contains("Sécurité"))
-        #expect(unrecognized.privateDetail == "value: Sécurité maximale")
+        #expect(unrecognized.privateDetail == "value: Sécurité")
 
         // Control, format and line separator characters become spaces; the line is cut by bytes.
         let line = SecureBootPolicy.logText("a\u{1B}b\u{2028}c\u{2029}d\u{202E}e\u{200B}f\tg\rh\ni")

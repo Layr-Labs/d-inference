@@ -983,7 +983,7 @@ export function HomeExperience() {
             <span>Live grid</span>
           </div>
           <div className="network-narrative">
-            <p className="network-overview-title">Many Macs.<br />One network.</p>
+            <p className="network-overview-title">Many Machines.<br />One network.</p>
             <div className="network-route-copy">
               <p>Every request,<br />routed to a real machine.</p>
               <button

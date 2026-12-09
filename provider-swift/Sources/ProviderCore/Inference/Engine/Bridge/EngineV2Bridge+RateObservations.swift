@@ -89,5 +89,27 @@ extension EngineV2Bridge {
         }
         if calibration, value.phase == "isolated_prefill" { calibratedIsolatedPrefillTps = value.tps }
         if value.phase == "isolated_prefill" { prefillEvidenceRecovery.observe(requestID) }
+        // P-A2 W2p: this Mac's own reference for the contended fallback's floor
+        // on a later load: the anchor, else the seeded isolated average. Only
+        // engines that reach that fallback; nothing when the switch is off.
+        if deadlineRateFloor, value.phase == "isolated_prefill", !native,
+            !supportsPrefillRecoveryRetirement, isolatedPrefillEwmaInitialized,
+            let store = deadlineRateFloorContext.store, let identity = deadlineRateFloorIdentity {
+            store.remember(calibratedIsolatedPrefillTps ?? isolatedPrefillTpsEwma, for: identity)
+        }
+    }
+
+    var deadlineRateFloorContext: DeadlineRateFloor.Context {
+        #if DEBUG
+        if let deadlineRateFloorContextOverride { return deadlineRateFloorContextOverride }
+        #endif
+        return deadlineRateFloorPersistent ? .shared : .withoutMemory
+    }
+
+    /// This slot's model build for `DeadlineRateFloor`; nil without an artifact
+    /// hash or detected hardware.
+    var deadlineRateFloorIdentity: DeadlineRateFloor.Identity? {
+        deadlineRateFloorContext.identity(modelID: modelId,
+            artifact: promptWorkIdentity?.modelArtifactHash, kvBackend: kvBackendKind.rawValue)
     }
 }

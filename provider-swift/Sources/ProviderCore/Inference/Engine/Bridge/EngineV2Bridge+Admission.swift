@@ -151,6 +151,16 @@ extension EngineV2Bridge {
                 contended: performanceMeasurements.freshRate("contended_prefill"),
                 macIdle: macIdle(except: requestID))
             if prefillRate != nil { rateSource = .contended }
+            // P-A2 (`DeadlineRateFloor`): only LIFTS the contended rate found
+            // above; no contended rate, no lift. The slot has no isolated rate
+            // and no anchor here, so a reference can only be a remembered (W2p)
+            // or shipped (W2s) one; W2s is the one fleet reference admission
+            // reads, and only as this floor.
+            if deadlineRateFloor, let contended = prefillRate,
+                let lifted = deadlineRateFloorLift(contended: contended, promptTokens: promptTokens) {
+                prefillRate = lifted.rate
+                rateSource = lifted.source
+            }
         }
         guard prefillRate != nil || calibration != nil || nativeMedia else {
             source = .unavailable
@@ -194,6 +204,23 @@ extension EngineV2Bridge {
             let rate = Double(tokens) / seconds
             return seconds > 0 && rate.isFinite && rate > 0 ? rate : nil
         }.min()
+    }
+
+    /// `DeadlineRateFloor.lift` for this slot: E1's same-band contended cell,
+    /// then this Mac's own reference (W2p), else the shipped one (W2s).
+    func deadlineRateFloorLift(contended: Double, promptTokens: Int)
+        -> (rate: Double, source: DeadlinePrefillRateSource)? {
+        let context = deadlineRateFloorContext
+        let own = context.store.flatMap { store in deadlineRateFloorIdentity.flatMap { store.reference(for: $0) } }
+        return DeadlineRateFloor.lift(contended: contended,
+            sameBand: promptTokens > 0
+                ? performanceMeasurements.freshContendedPrefillRate(promptTokens: promptTokens,
+                    minimumRun: DeadlineRateFloor.minimumSameBandRun)
+                : nil,
+            ownReference: own,
+            fleetReference: own == nil
+                ? context.fleetReference(modelID: modelId, artifact: promptWorkIdentity?.modelArtifactHash)
+                : nil)
     }
 
     /// Nothing but `requestID` occupies this engine and, through the shared

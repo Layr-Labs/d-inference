@@ -435,6 +435,18 @@ public actor EngineV2Bridge {
     let refusalProbe: Bool
     /// `ContendedPrefillAdmission`, resolved once per bridge.
     let contendedPrefillAdmission: Bool
+    /// `DeadlineRateFloor`, resolved once per bridge.
+    let deadlineRateFloor: Bool
+    /// Whether this bridge keeps `DeadlineRateFloor`'s W2p reference in the
+    /// provider's folder: true only for serving slots built by the slot factory.
+    let deadlineRateFloorPersistent: Bool
+    #if DEBUG
+    /// Tests only, compiled out of release builds: where `DeadlineRateFloor`
+    /// reads and records references. Nil is the process's own
+    /// (`DeadlineRateFloor.Context.shared`). No input reaches it; the switch's
+    /// only runtime input is `DARKBLOOM_TTFT_RATE_FLOOR`.
+    var deadlineRateFloorContextOverride: DeadlineRateFloor.Context?
+    #endif
     /// `NativePrefillEvidence`, resolved once per bridge.
     let nativePrefillEvidence: Bool
     /// Whether the Mac draws from AC power now. The refusal streak's probe is
@@ -519,6 +531,7 @@ public actor EngineV2Bridge {
         deadlineProfile: DeadlinePerformanceProfile? = nil,
         deadlineRuntimeConfiguration: DeadlineRuntimeConfiguration? = nil,
         promptWorkIdentity: PromptWorkIdentity? = nil,
+        deadlineRateFloorPersistent: Bool = false,
         unqualifiedMaxConcurrentRequests: Int? = nil,
         prefillDeadlineMode: PrefillDeadlineMode = PrefillDeadlineMode.resolve(),
         prefillDeadlineProjectionEnabled: Bool = true,
@@ -557,6 +570,7 @@ public actor EngineV2Bridge {
         admissionFixes: Bool? = nil,
         refusalProbe: Bool? = nil,
         contendedPrefillAdmission: Bool? = nil,
+        deadlineRateFloor: Bool? = nil,
         nativePrefillEvidence: Bool? = nil,
         evidenceProbeOnACPower: (@Sendable () -> Bool)? = nil,
         terminalBeforeCheckpointPublication: Bool? = nil,
@@ -578,6 +592,8 @@ public actor EngineV2Bridge {
         self.admissionFixes = admissionFixes ?? DeadlineAdmissionFixes.enabled
         self.refusalProbe = refusalProbe ?? DeadlineRefusalProbe.enabled
         self.contendedPrefillAdmission = contendedPrefillAdmission ?? ContendedPrefillAdmission.enabled
+        self.deadlineRateFloor = deadlineRateFloor ?? DeadlineRateFloor.enabled
+        self.deadlineRateFloorPersistent = deadlineRateFloorPersistent
         self.nativePrefillEvidence = nativePrefillEvidence ?? NativePrefillEvidence.enabled
         self.evidenceProbeOnACPower = evidenceProbeOnACPower ?? { DeadlinePowerPolicyReader.activeSource() == "ac" }
         self.terminalBeforeCheckpointPublication =

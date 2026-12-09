@@ -376,6 +376,8 @@ public enum LaunchAgent: Sendable {
     /// corrections are on by default; their rollback must reach the job too.
     /// `DARKBLOOM_TTFT_REFUSAL_PROBE`: the refusal streak's idle probe is on by
     /// default; its own `0` rollback must reach the job too.
+    /// `DARKBLOOM_TTFT_RATE_FLOOR`: the contended fallback's floor is on by
+    /// default; its `0` rollback (0.10.24's admission, no file) must reach the job.
     /// `DARKBLOOM_TTFT_NATIVE_PREFILL_EVIDENCE`: GLM's and MiMo's long-prompt
     /// prefill estimate is on by default; its `0` rollback must reach the job.
     /// `DARKBLOOM_TTFT_IDLE_CACHE_SWEEP`, `DARKBLOOM_TTFT_SEGMENT_RETENTION`
@@ -716,6 +718,9 @@ public enum LaunchAgent: Sendable {
         // F27 (a): `0` admits a busy Mac's requests unprojected until its
         // first isolated prefill rate (`ContendedPrefillAdmission`).
         ContendedPrefillAdmission.environmentKey,
+        // P-A2: the contended fallback's floor; `0` restores 0.10.24's
+        // unfloored contended rate and reads or writes no file (`DeadlineRateFloor`).
+        DeadlineRateFloor.environmentKey,
         NativePrefillEvidence.environmentKey,
         GlobalKVCacheBudget.idleCacheSweepEnvironmentKey,
         EngineV2Factory.segmentRetentionEnvironmentKey,

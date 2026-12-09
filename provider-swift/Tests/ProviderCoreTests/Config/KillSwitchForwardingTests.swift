@@ -27,6 +27,8 @@ struct KillSwitchForwardingTests {
         "DARKBLOOM_QWEN4_JSON_ANSWERS",
         // A Qwen4-35B-A3B logprobs request without a thinking control renders no thinking.
         "DARKBLOOM_QWEN4_LOGPROBS_THINKING_OFF",
+        // The contended fallback's floor (P-A2); `0` restores 0.10.24's admission.
+        "DARKBLOOM_TTFT_RATE_FLOOR",
         // Two decode-only steps between prompt chunks for Qwen4-35B-A3B; `0` holds none.
         "DARKBLOOM_QWEN4_DECODE_STEPS_BETWEEN_CHUNKS",
         // The Qwen4 wired residency's idle heartbeat; `0` holds none.
@@ -122,6 +124,21 @@ struct KillSwitchForwardingTests {
             #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key), "\(key)")
             let forwarded = Self.forwarded(key, "1")
             #expect(forwarded == "1", "\(key)")
+        }
+    }
+
+    /// P-A2 adds exactly one name, matched exactly: the switch is forwarded at
+    /// any value, and a near name (a prefix or an extension of it) is not.
+    @Test func theRateFloorSwitchIsForwardedAndANearNameIsNot() {
+        #expect(DeadlineRateFloor.environmentKey == "DARKBLOOM_TTFT_RATE_FLOOR")
+        #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(DeadlineRateFloor.environmentKey))
+        for value in ["0", "off", "1"] {
+            #expect(Self.forwarded(DeadlineRateFloor.environmentKey, value) == value, "\(value)")
+        }
+        for unlisted in ["DARKBLOOM_TTFT_RATE", "DARKBLOOM_TTFT_RATE_FLOOR_FRACTION",
+                         "DARKBLOOM_TTFT_RATE_FLOOR2", "darkbloom_ttft_rate_floor"] {
+            #expect(!LaunchAgent.inferencePassthroughEnvKeys.contains(unlisted), "\(unlisted)")
+            #expect(Self.forwarded(unlisted, "0") == nil, "\(unlisted)")
         }
     }
 

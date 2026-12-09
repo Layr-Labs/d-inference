@@ -25,6 +25,11 @@ admission, measurements or any profile.
 The deadline decision's `prefill_rate_source` (since 0.10.25) needs none either:
 it records which rule priced the prefill rate and changes no rate, admission or
 measurement.
+The contended fallback's floor (`DARKBLOOM_TTFT_RATE_FLOOR`, since 0.10.25)
+needs none either: it applies only before a slot has an isolated rate of its own
+and never with a reviewed calibration, and it changes no measurement. Its
+shipped per-chip references come from a named fleet read of isolated rates
+(per-Mac median, then the 10th percentile across at least 5 Macs per chip).
 The rate's age on the heartbeat (`observed_decode_tps_age_ms`) needs none
 either: it is informational and changes no rate, admission or profile. Nor does
 the decode rate a slot uses before its first completed request (the slowest

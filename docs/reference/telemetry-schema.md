@@ -18,7 +18,7 @@ compatibility. Coordinate changes and record private qualification
 separately, without introducing a backend build into the public provider suite.
 
 The terminal-profile [prediction decision fields](prediction-decision-telemetry.md)
-(since 0.10.25 including `prefill_rate_source`) use the separate Go/Swift profiler protocol, not this event shape or its
+(since 0.10.25 including `prefill_rate_source` and its floor values) use the separate Go/Swift profiler protocol, not this event shape or its
 TypeScript mirror. Their optional `unbounded_reason` is a closed engine cause
 folded by the coordinator before storage; it adds no event fields. So do the
 profile's optional tool-call counts, `tool_calls` and

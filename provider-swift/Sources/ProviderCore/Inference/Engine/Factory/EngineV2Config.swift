@@ -164,6 +164,7 @@ public enum EngineV2Factory {
         deadlineProfile: DeadlinePerformanceProfile? = nil,
         deadlineRuntimeConfiguration: DeadlineRuntimeConfiguration? = nil,
         promptWorkIdentity: PromptWorkIdentity? = nil,
+        deadlineRateFloorPersistent: Bool = false,
         unqualifiedMaxConcurrentRequests: Int? = nil,
         prefillDeadlineMode: PrefillDeadlineMode? = nil,
         advertisedContextTokens: Int? = nil,
@@ -220,6 +221,7 @@ public enum EngineV2Factory {
                 deadlineProfile: deadlineProfile,
                 deadlineRuntimeConfiguration: deadlineRuntimeConfiguration,
                 promptWorkIdentity: promptWorkIdentity,
+                deadlineRateFloorPersistent: deadlineRateFloorPersistent,
                 unqualifiedMaxConcurrentRequests: unqualifiedMaxConcurrentRequests,
                 prefillDeadlineMode: PrefillDeadlineMode.resolve(
                     configured: prefillDeadlineMode,

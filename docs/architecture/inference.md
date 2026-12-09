@@ -2470,6 +2470,33 @@ with their own evidence recovery (GLM-5.3-Flash, native MiMo) and reviewed
 calibrations are unchanged. Such a refusal does not count toward the refusal
 streak below, which needs an idle Mac. `DARKBLOOM_CONTENDED_PREFILL_ADMISSION=0`
 (forwarded by the LaunchAgent) restores the unprojected admission.
+Since 0.10.25 that contended rate has a floor (`DeadlineRateFloor`, on by
+default). A contended sample divides a prompt by its wall-clock window, waits
+behind other work included, and one all-sizes average of such samples prices
+every busy-Mac request for up to 120 seconds. The floor only lifts a fresh
+contended rate: with none, the request is admitted unprojected or refused
+exactly as before. Each lift is named in the decision's `prefill_rate_source`:
+- `contended_size`: the fresh contended rate of this prompt's own size band
+  (cold samples at most 120 seconds old, at least two since the band last
+  restarted), when it is faster than the all-sizes rate;
+- `floor`: one eighth of this Mac's own last isolated reference for the same
+  model, artifact, KV backend and hardware (its calibration anchor, else its
+  seeded isolated average). A serving slot keeps it in memory and in
+  `prefill_reference.json` in the provider's folder (owner-only, numbers and the
+  key's identity only, at most 64 entries and 64 KB, ignored when malformed or
+  older than 7 days), which an update
+  keeps and `darkbloom unenroll`'s full exit removes. Nothing is remembered
+  before a 0.10.25 provider has measured the model alone, including at the
+  update to 0.10.25 itself;
+- `fleet_floor`: one eighth of a shipped per-chip reference (the 10th percentile
+  of fleet isolated rates from a named read, at least 5 Macs), read only when
+  the Mac has no reference of its own. A chip with no entry gets no floor; the
+  table may ship empty.
+
+A slot's own isolated rate, once measured, decides as before: the fallback and
+every lift are never reached again for that load. `DARKBLOOM_TTFT_RATE_FLOOR=0`
+(forwarded by the LaunchAgent) restores 0.10.24's admission exactly and reads
+or writes no file.
 An unfinished bootstrap retries when that backoff expires even if its completed
 probes left fresh partial rates. Fresh serving samples from an early request do
 not suppress an unfinished first bootstrap either. Only completed native MiMo

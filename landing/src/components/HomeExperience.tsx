@@ -953,7 +953,7 @@ export function HomeExperience() {
             <div className="hero-film-grain" />
           </div>
           <div className="hero-copy">
-            <h1 id="hero-title">AI, powered by<br />your Macs.</h1>
+            <h1 id="hero-title">AI, powered by<br />your Machines.</h1>
             <p>For the trailblazers pushing the frontier.</p>
             <a className="text-link" href="https://console.darkbloom.dev/" target="_blank" rel="noreferrer">
               Join the grid ↗

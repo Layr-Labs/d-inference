@@ -918,11 +918,12 @@ extension EngineV2Bridge {
         // Hoisted so the profiler can name the deadline mode; pure function of
         // bridge state, no suspension between here and the submit below.
         let deadlineAdmission: CBv2FirstTokenDeadlineAdmission?
+        var deadlinePrefillRateSource: DeadlinePrefillRateSource?
         do {
             deadlineAdmission = try firstTokenDeadlineAdmission(
                 deadline: firstContentDeadline, multimodal: multimodal,
                 requestID: id, promptTokens: promptTokens.count, promptWork: promptWork,
-                nativeMediaEvidence: nativeMediaEvidence)
+                nativeMediaEvidence: nativeMediaEvidence, prefillRateSource: &deadlinePrefillRateSource)
         } catch {
             // The capability check is after shared-KV/prefix preparation.
             // Preserve the existing cold-refusal unwind before returning.
@@ -997,7 +998,8 @@ extension EngineV2Bridge {
             bypassReason: deadlineAdmission == nil
                 ? deadlineProjectionBypassReason(
                     deadline: firstContentDeadline, isMultimodal: multimodal != nil)
-                : nil)
+                : nil,
+            prefillRateSource: deadlinePrefillRateSource)
         let distributed = engine as? DistributedCBv2Engine
         // The owner's request on a pair runs for the worker protocol's hour, not the setup's request timeout.
         let distributedRequestTimeout = ownerRequest ? DistributedCBv2Engine.ownerRequestTimeout : nil

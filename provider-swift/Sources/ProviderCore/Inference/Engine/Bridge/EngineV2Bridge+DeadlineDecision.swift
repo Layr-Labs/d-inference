@@ -21,7 +21,8 @@ extension RequestProfileBuilder {
     func beginDeadlineDecision(
         deadline: FirstContentDeadline?,
         admission: CBv2FirstTokenDeadlineAdmission?,
-        bypassReason: DeadlineProjectionReason?
+        bypassReason: DeadlineProjectionReason?,
+        prefillRateSource: DeadlinePrefillRateSource? = nil
     ) {
         let remaining = deadline.map { Self.budgetRemainingUs($0.remainingDuration()) }
         update { f, _ in
@@ -33,6 +34,7 @@ extension RequestProfileBuilder {
                 d.prefillTps = admission?.conservativePrefillTokensPerSecond
             }
             d.decodeTps = admission?.conservativeDecodeTokensPerSecond
+            d.prefillRateSource = prefillRateSource
             if admission == nil {
                 d.projection = .notAttempted
                 d.projectionReason = bypassReason

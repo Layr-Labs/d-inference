@@ -1,6 +1,6 @@
 # Provider ↔ coordinator protocol messages
 
-> Last updated: 2026-12-04
+> Last updated: 2026-12-09
 
 Every JSON frame on the provider WebSocket (`GET /ws/provider`), with the Go
 type, the Swift type, and the presence rule for each field. Go is the canon in
@@ -27,7 +27,8 @@ JSON keys are snake_case and identical in the Go tags and the Swift
 `CodingKeys`.
 
 Terminal `profile` objects can include optional schema-1
-[`deadline_decision`](prediction-decision-telemetry.md#provider-fields).
+[`deadline_decision`](prediction-decision-telemetry.md#provider-fields); since 0.10.25 it can
+carry `prefill_rate_source`, which rule set priced the prefill rate (diagnostic only).
 Its optional `unbounded_reason` identifies the first engine guard family that
 prevented an admissible projection; older profiles keep the cause absent.
 This does not add a message type or change the public error code.

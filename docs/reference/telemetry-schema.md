@@ -1,6 +1,6 @@
 # Telemetry event schema
 
-> Last updated: 2026-12-03
+> Last updated: 2026-12-09
 
 The shape of a telemetry *event* as it exists in three mirrors (Go, Swift,
 TypeScript), the closed enums it carries, and the tests that keep the mirrors
@@ -18,7 +18,7 @@ compatibility. Coordinate changes and record private qualification
 separately, without introducing a backend build into the public provider suite.
 
 The terminal-profile [prediction decision fields](prediction-decision-telemetry.md)
-use the separate Go/Swift profiler protocol, not this event shape or its
+(since 0.10.25 including `prefill_rate_source`) use the separate Go/Swift profiler protocol, not this event shape or its
 TypeScript mirror. Their optional `unbounded_reason` is a closed engine cause
 folded by the coordinator before storage; it adds no event fields. So do the
 profile's optional tool-call counts, `tool_calls` and

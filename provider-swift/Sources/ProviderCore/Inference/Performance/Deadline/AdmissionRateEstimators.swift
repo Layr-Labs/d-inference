@@ -112,18 +112,29 @@ enum IsolatedPrefillAdmissionRate {
         observed: Double?, anchor: Double?, evidenceAge: Duration?,
         macIdle: Bool, nominalPosture: Bool
     ) -> Double? {
+        resolveWithSource(observed: observed, anchor: anchor, evidenceAge: evidenceAge,
+            macIdle: macIdle, nominalPosture: nominalPosture).rate
+    }
+
+    /// `resolve`'s rate and the rule that set it (`DeadlinePrefillRateSource`).
+    static func resolveWithSource(
+        observed: Double?, anchor: Double?, evidenceAge: Duration?,
+        macIdle: Bool, nominalPosture: Bool
+    ) -> (rate: Double?, source: DeadlinePrefillRateSource?) {
         let observed = observed.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
         let anchor = anchor.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
-        if macIdle, let evidenceAge, evidenceAge > staleEvidenceExpiry { return nil }
+        if macIdle, let evidenceAge, evidenceAge > staleEvidenceExpiry { return (nil, nil) }
         if let anchor, macIdle, nominalPosture, let evidenceAge,
             evidenceAge > EnginePerformanceMeasurements.freshness {
             // Expired evidence on an idle Mac is not evidence of current
             // slowness; the next admitted request measures afresh.
-            return max(observed ?? anchor, anchor)
+            guard let observed, observed > anchor else { return (anchor, .anchorStale) }
+            return (observed, .isolatedAverage)
         }
-        guard let observed else { return nil }
-        guard let anchor else { return observed }
-        return max(observed, anchor * anchorFloorFraction)
+        guard let observed else { return (nil, nil) }
+        guard let anchor else { return (observed, .isolatedAverage) }
+        let floor = anchor * anchorFloorFraction
+        return observed >= floor ? (observed, .isolatedAverage) : (floor, .anchorFloor)
     }
 }
 

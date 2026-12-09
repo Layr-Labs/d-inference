@@ -953,7 +953,7 @@ export function HomeExperience() {
             <div className="hero-film-grain" />
           </div>
           <div className="hero-copy">
-            <h1 id="hero-title">AI, powered by<br />your Macs.</h1>
+            <h1 id="hero-title">AI, powered by<br />your Machines.</h1>
             <p>For the trailblazers pushing the frontier.</p>
             <a className="text-link" href="https://console.darkbloom.dev/" target="_blank" rel="noreferrer">
               Join the grid ↗
@@ -983,7 +983,7 @@ export function HomeExperience() {
             <span>Live grid</span>
           </div>
           <div className="network-narrative">
-            <p className="network-overview-title">Many Macs.<br />One network.</p>
+            <p className="network-overview-title">Many Machines.<br />One network.</p>
             <div className="network-route-copy">
               <p>Every request,<br />routed to a real machine.</p>
               <button

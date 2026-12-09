@@ -215,6 +215,15 @@ extension Start {
         // Before anything of a running service is touched (`prepareForegroundReplacement`).
         try Self.requireServiceLaunch(.provider)
         let serving = resolved ?? servingFromFlags
+        Qwen4NgramResidency.enforceMemoryResidencyForNetworkServing()
+        let enforced = ServiceLaunchCheck.enforcedInThisBuild
+        try Self.refuseBothModeCoResidencyIfEnforced(serving, enforced: enforced)
+        let panicHook = PanicHook.install(suppressCrashReports: enforced)
+        if enforced, !panicHook.signalsInstalled {
+            printError("Cannot serve the Darkbloom network: fatal crash handlers could not be installed.")
+            throw ExitCode.failure
+        }
+        try Self.verifyMetalCaptureGuardIfEnforced(enforced: enforced)
         warnBootSecurity(snapshot: bootSecuritySnapshot, coordinatorEnforced: true)
 
         let launchManaged = LaunchAgent.isCurrentProcessJob()
@@ -224,7 +233,9 @@ extension Start {
             config: config,
             modelOverrides: usePinnedSelection ? [] : model,
             includeDisabled: usePinnedSelection ? false : all,
-            runtimeCapabilities: runtimeCapabilities)
+            runtimeCapabilities: runtimeCapabilities).filter {
+                !enforced || !Qwen4NetworkPolicy.isFlashNext(modelID: $0.id, modelType: $0.modelType)
+            }
 
         guard !selectedModels.isEmpty else {
             printError("No models selected.")
@@ -256,6 +267,7 @@ extension Start {
             ? snapshot.models.filter {
                 autopilot.allows($0.id)
                     && ModelRuntimeRequirements.isEligible(modelID: $0.id, available: runtimeCapabilities)
+                    && (!enforced || !Qwen4NetworkPolicy.isFlashNext(modelID: $0.id, modelType: $0.modelType))
             } : []
         let combined = selectedModels + inventory.filter { !selectedIDs.contains($0.id) }
         let (verified, modelHashes, modelHashFingerprints) = attachWeightHashes(
@@ -285,11 +297,6 @@ extension Start {
         if config.provider.autoUpdate {
             try await runStartupAutoUpdate(coordinatorURL: coordinatorURL)
         }
-
-        // Housekeeping has removed the legacy telemetry queue. Install the
-        // panic hook now; its only provider-owned output is a bounded local
-        // stderr marker.
-        PanicHook.install()
 
         // Arm crash recovery for the running daemon however it was launched
         // (manual start, login, or auto-update relaunch). Idempotent (skip when
@@ -402,14 +409,36 @@ extension Start {
               takesCoordinatorWork: false)
     }
 
+    static func verifyMetalCaptureGuardIfEnforced(
+        enforced: Bool, verify: () throws -> MetalCaptureGuard.VerifiedDevice = MetalCaptureGuard.verifyNativeMetalDevice
+    ) throws {
+        guard enforced else { return }
+        do {
+            _ = try verify()
+        } catch {
+            printError("Cannot serve the Darkbloom network: Metal capture verification failed (\(error)).")
+            throw ExitCode.failure
+        }
+    }
+
+    static func refuseBothModeCoResidencyIfEnforced(
+        _ serving: StartServing, enforced: Bool = ServiceLaunchCheck.enforcedInThisBuild
+    ) throws {
+        guard enforced, serving.mode == .both else { return }
+        printError("Both mode is unavailable in release network serving. Choose Only me or Darkbloom network.")
+        throw ExitCode.failure
+    }
+
     /// The unified local API of a provider that serves Darkbloom and its owner (Both); nil for the Darkbloom network
     /// only, which then binds nothing and creates no key. Reuses the same persistent bearer token and address as
     /// `--local`; `--no-auth` opts out of the token (trusted/airgapped only). Its router reads `[local] route` again
     /// from `settingsFile`, the provider.toml the start loaded, when it changes.
     static func unifiedLocalEndpoint(
         serving: StartServing, config: ProviderConfig, settingsFile: URL, coordinatorURL: String,
+        enforcedReleaseNetwork: Bool = ServiceLaunchCheck.enforcedInThisBuild,
         loadToken: () throws -> String = { try LocalEndpoint.loadOrCreateToken() }
     ) throws -> LocalInferenceHTTPConfig? {
+        try refuseBothModeCoResidencyIfEnforced(serving, enforced: enforcedReleaseNetwork)
         guard serving.mode == .both else { return nil }
         // FAIL CLOSED: if auth is requested (no --no-auth) but the token
         // can't be created/read, abort rather than silently opening the

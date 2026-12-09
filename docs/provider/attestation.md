@@ -1,6 +1,6 @@
 # Provider verification with App Attest
 
-> Last updated: 2026-12-04
+> Last updated: 2026-12-09
 
 How to check provider verification. Darkbloom verifies Macs with App Attest
 only, which needs macOS 27 or later; a `hardware` label is not required to
@@ -65,6 +65,10 @@ and the [wire contract](https://github.com/Layr-Labs/darkbloom-platform/blob/48a
 
 
 ## App Attest setup and recovery
+
+The provider stores the App Attest identifier and enrollment state under its
+[current key epoch](../operations/provider-release.md#key-epoch). An older
+record can move on the first successful read.
 
 A failed initial enrollment can leave an Apple key unusable even when its identifier is still in Keychain. Darkbloom replaces that identifier after non-service-unavailable failures, or after an attempt whose answer was lost because the provider ended during the Apple call, subject to the persisted one-hour replacement cooldown and shared hourly generation budget. A crash or forced kill can lose that answer; a disconnect, `darkbloom stop` or a cluster restart lets Apple answer first. Service-unavailable failures keep the same key, and already saved enrollment proofs are retained for retry. Do not delete account, machine, Keychain or employer-management state to force retries. This recovery is not proof that the Mac is authorized; check the coordinator verdict. See the [key lifecycle](../reference/app-attest-shadow.md#bounds-and-credential-lifecycle).
 

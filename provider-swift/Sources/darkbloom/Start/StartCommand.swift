@@ -533,6 +533,7 @@ struct Start: AsyncParsableCommand {
             scheduleEdit = (current, draft)
         }
 
+        if !localOnly { Qwen4NgramResidency.enforceMemoryResidencyForNetworkServing() }
         let snapshot = try loadRuntimeSnapshot(configOptions: configOptions)
         try CacheStorage.configure(snapshot.config.cache)
         let effectiveCoordinator = coordinatorURL ?? snapshot.config.coordinator.url
@@ -544,8 +545,7 @@ struct Start: AsyncParsableCommand {
         if !localOnly { try effectiveConfig.schedule?.validate() }
         if localOnly {
             if autopilot == true { throw ValidationError("Autopilot requires a network provider.") }
-            // A standalone local invocation does not inherit network residency
-            // restrictions or change the saved network enrollment.
+            // Only me does not change the saved network enrollment.
             effectiveConfig.backend.modelAutopilot.enabled = false
         }
         if let idleTimeout {

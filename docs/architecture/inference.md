@@ -1,6 +1,6 @@
 # Provider inference engine
 
-> Last updated: 2026-12-04
+> Last updated: 2026-12-09
 
 How a chat-completion request is served inside the `darkbloom` provider
 process: one in-process engine (`mlx-swift-lm`
@@ -6790,6 +6790,11 @@ qualification requirements and numerical boundaries are in the
 [SDK qualification contract](https://github.com/Layr-Labs/mlx-swift-lm/blob/3fd4944c3b3ee5cb45c5cbfac8805876332d3a29/docs/mimo-v26/qualification.md).
 
 ### Native Flash-Next ownership and admission
+
+Release network serving excludes Flash-Next by model ID and native
+`qwen4_exp` or `qwen4_exp_text` type at startup and on outbound model lists
+(`Qwen4NetworkPolicy`). Release startup pins Qwen4 PLE in RAM before model
+discovery and foreground serving (`Qwen4NgramResidency`).
 
 Native Qwen4 bounds assistant catch-up to2048tokens by default and initializes
 an unprimed head from the trusted carry consistently across cold and restored

@@ -171,8 +171,12 @@ class SigningValidationTests(unittest.TestCase):
             (app_contents / relative).chmod(mode)
         info = {"CFBundleIdentifier": VALIDATION.APP_ID, "CFBundleVersion": version,
                 "CFBundleShortVersionString": version, "CFBundleExecutable": executable,
-                "CFBundleName": name}
-        info.update(info_updates or {})
+                "CFBundleName": name, "MetalCaptureEnabled": False}
+        for key, value in (info_updates or {}).items():
+            if value is None:
+                info.pop(key)
+            else:
+                info[key] = value
         with (app_contents / "Info.plist").open("wb") as output:
             plistlib.dump(info, output)
         for name in VALIDATION.SIGNING_ENTITLEMENTS:
@@ -444,6 +448,15 @@ class SigningValidationTests(unittest.TestCase):
                     VALIDATION.unpack(argparse.Namespace(archive=archive, output=root / "output",
                         source_sha="test-source", version="test-version"))
 
+    def test_unpack_requires_metal_capture_to_be_boolean_false(self):
+        for value in [None, True, 0, "false"]:
+            with self.subTest(value=value), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                archive = self.make_archive(root, info_updates={"MetalCaptureEnabled": value})
+                with self.assertRaisesRegex(ValueError, "MetalCaptureEnabled"):
+                    VALIDATION.unpack(argparse.Namespace(archive=archive, output=root / "output",
+                        source_sha="test-source", version="test-version"))
+
     def test_dev_version_requires_the_dev_app_identity(self):
         layouts = {version: {"app": names["appBundleName"], "executable": names["cliName"],
                              "name": names["appDisplayName"], "enclave": names["enclaveName"]}
@@ -490,6 +503,7 @@ class SigningValidationTests(unittest.TestCase):
                 self.assertEqual(info["CFBundleIdentifier"], VALIDATION.APP_ID)
                 self.assertEqual(info["CFBundleExecutable"], names["cliName"])
                 self.assertEqual(info["CFBundleName"], names["appDisplayName"])
+                self.assertIs(info["MetalCaptureEnabled"], False)
 
     def test_receipt_keeps_the_flat_product_names_for_a_dev_app(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -501,7 +515,7 @@ class SigningValidationTests(unittest.TestCase):
             (app / "Info.plist").write_bytes(plistlib.dumps({
                 "CFBundleIdentifier": VALIDATION.APP_ID, "CFBundleVersion": DEV,
                 "CFBundleShortVersionString": DEV, "CFBundleExecutable": DEV_NAMES["cliName"],
-                "CFBundleName": DEV_NAMES["appDisplayName"]}))
+                "CFBundleName": DEV_NAMES["appDisplayName"], "MetalCaptureEnabled": False}))
             (root / "unsigned-files.json").write_text(json.dumps(
                 {"source_sha": "s", "version": DEV, "submodules": []}))
             notary = root / "notary.json"
@@ -624,19 +638,19 @@ class SigningValidationTests(unittest.TestCase):
     def test_signed_cli_entitlements_require_group_push_and_no_debug_task(self):
         shared = VALIDATION.TEAM + "." + VALIDATION.APP_ID
         epoch_group = shared + ".keys.e2"
-        valid = {"valid-dev": [shared, shared + ".dev.keys.e2"], "valid-staging": [shared, shared + ".staging.keys.e2"],
-                 "valid-epoch-3": [shared, shared + ".keys.e3", shared + ".keys.e2"],
-                 "valid-dev-epoch-3": [shared, shared + ".dev.keys.e3", shared + ".dev.keys.e2"]}
-        groups = {"shared-only": [shared], "epoch-group-only": [epoch_group], "reversed": [epoch_group, shared],
-                  "wildcard": [shared, shared + ".keys.*"], "team-wildcard": [shared, VALIDATION.TEAM + ".*"],
-                  "other-group": [shared, shared + ".other"], "extra": [shared, epoch_group, epoch_group + ".1"],
-                  "epoch-1": [shared, shared + ".keys.e1"], "epoch-0-prefixed": [shared, shared + ".keys.e02"],
-                  "version-named": [shared, shared + ".keys.0.10.22"], "other-environment": [shared, shared + ".qa.keys.e2"],
-                  "epoch-2-with-retired": [shared, epoch_group, shared],
-                  "epoch-3-without-retired": [shared, shared + ".keys.e3"],
-                  "epoch-3-wrong-retired": [shared, shared + ".keys.e3", shared + ".keys.e1"],
-                  "epoch-3-other-environment-retired": [shared, shared + ".keys.e3", shared + ".dev.keys.e2"],
-                  "not-names": [shared, 7]}
+        valid = {"valid-dev": [shared + ".dev.keys.e2", shared], "valid-staging": [shared + ".staging.keys.e2", shared],
+                 "valid-epoch-3": [shared + ".keys.e3", shared, shared + ".keys.e2"],
+                 "valid-dev-epoch-3": [shared + ".dev.keys.e3", shared, shared + ".dev.keys.e2"]}
+        groups = {"shared-only": [shared], "epoch-group-only": [epoch_group], "reversed": [shared, epoch_group],
+                  "wildcard": [shared + ".keys.*", shared], "team-wildcard": [VALIDATION.TEAM + ".*", shared],
+                  "other-group": [shared + ".other", shared], "extra": [epoch_group, shared, epoch_group + ".1"],
+                  "epoch-1": [shared + ".keys.e1", shared], "epoch-0-prefixed": [shared + ".keys.e02", shared],
+                  "version-named": [shared + ".keys.0.10.22", shared], "other-environment": [shared + ".qa.keys.e2", shared],
+                  "epoch-2-with-retired": [epoch_group, shared, shared],
+                  "epoch-3-without-retired": [shared + ".keys.e3", shared],
+                  "epoch-3-wrong-retired": [shared + ".keys.e3", shared, shared + ".keys.e1"],
+                  "epoch-3-other-environment-retired": [shared + ".keys.e3", shared, shared + ".dev.keys.e2"],
+                  "not-names": [7, shared]}
         restrictions = ["no-hardened-process", "hardened-process-string", "no-platform-restrictions",
                         "platform-restrictions-1", "platform-restrictions-integer", "platform-restrictions-text",
                         "platform-restrictions-3", "platform-restrictions-8", "platform-restrictions-10",
@@ -646,7 +660,7 @@ class SigningValidationTests(unittest.TestCase):
         for scenario in ["valid", *valid, "missing-group", *groups, "wrong-aps", "debug", "legacy-debug", "malformed-debug",
                          *RUNTIME_EXCEPTIONS, *restrictions]:
             with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as temporary:
-                value = {"keychain-access-groups": [shared, epoch_group],
+                value = {"keychain-access-groups": [epoch_group, shared],
                          "com.apple.developer.aps-environment": "production", **PLATFORM_RESTRICTIONS}
                 level = "com.apple.security.hardened-process.platform-restrictions-string"
                 version = "com.apple.security.hardened-process.enhanced-security-version-string"
@@ -783,7 +797,8 @@ sys.stdout.write(signed[path])
         write_app_with_cluster_helpers(app)
         for name in ["MacOS/darkbloom", "MacOS/darkbloom-enclave", "Helpers/darkbloom-fan-helper"]:
             (app / "Contents" / name).write_bytes(MACHO_ARM64)
-        (app / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleExecutable": "darkbloom"}))
+        (app / "Contents/Info.plist").write_bytes(plistlib.dumps({
+            "CFBundleExecutable": "darkbloom", "MetalCaptureEnabled": False}))
         return app
 
     def check_bundle_with_stub(self, app, entitlements, signatures=None, record=None):
@@ -1060,6 +1075,20 @@ sys.stdout.write(signed[path])
             with self.subTest(line=line):
                 self.assertEqual(VALIDATION.code_directory_flags(["Executable=/tmp/x", line]), expected)
 
+    def test_bundle_entitlements_require_metal_capture_to_be_boolean_false(self):
+        for value in [None, True, 0, "false"]:
+            with self.subTest(value=value), tempfile.TemporaryDirectory() as temporary:
+                app = self.write_signed_app(Path(temporary))
+                path = app / "Contents/Info.plist"
+                info = plistlib.loads(path.read_bytes())
+                if value is None:
+                    info.pop("MetalCaptureEnabled")
+                else:
+                    info["MetalCaptureEnabled"] = value
+                path.write_bytes(plistlib.dumps(info))
+                with self.assertRaisesRegex(ValueError, "MetalCaptureEnabled"):
+                    VALIDATION.bundle_entitlements(argparse.Namespace(app=app, record=None))
+
     def test_bundle_entitlements_require_the_main_executable(self):
         with tempfile.TemporaryDirectory() as temporary:
             app = self.write_signed_app(Path(temporary))
@@ -1075,7 +1104,8 @@ sys.stdout.write(signed[path])
             app = root / "Darkbloom.app"
             for directory in ["MacOS", "Helpers"]:
                 (app / "Contents" / directory).mkdir(parents=True)
-            (app / "Contents/Info.plist").write_bytes(plistlib.dumps({"CFBundleExecutable": "darkbloom"}))
+            (app / "Contents/Info.plist").write_bytes(plistlib.dumps({
+                "CFBundleExecutable": "darkbloom", "MetalCaptureEnabled": False}))
             (root / "main.c").write_text("int main(void) { return 0; }\n")
             debug = root / "debug.plist"
             debug.write_bytes(plistlib.dumps({"com.apple.security.get-task-allow": True}))

@@ -55,8 +55,20 @@ struct Qwen4NetworkPolicyTests {
 
     @Test func aMacThatDoesNotQualifyNeverListsQwen4AndEveryOtherModelIsUnchanged() {
         let models = [Self.qwen4, Self.qwen4Text, Self.qwen36, Self.flashNext]
-        #expect(Qwen4NetworkPolicy.advertisable(models, qualifies: false).map(\.id) == [Self.qwen36.id, Self.flashNext.id])
-        #expect(Qwen4NetworkPolicy.advertisable(models, qualifies: true).map(\.id) == models.map(\.id))
+        #expect(Qwen4NetworkPolicy.advertisable(models, qualifies: false, excludeFlashNext: false).map(\.id)
+            == [Self.qwen36.id, Self.flashNext.id])
+        #expect(Qwen4NetworkPolicy.advertisable(models, qualifies: true, excludeFlashNext: false).map(\.id) == models.map(\.id))
+    }
+
+    @Test func networkPolicyCanExcludeFlashNextByIDOrEitherType() {
+        let byID = ModelInfo(id: Qwen4ModelIdentity.registryModelID, sizeBytes: 1, estimatedMemoryGb: 20)
+        let byTextType = ModelInfo(id: "test/flash-next-text", modelType: " QWEN4_EXP_TEXT ", sizeBytes: 1, estimatedMemoryGb: 20)
+        let models = [Self.qwen4, Self.qwen4Text, Self.qwen36, Self.flashNext, byID, byTextType]
+        #expect(Qwen4NetworkPolicy.advertisable(models, qualifies: true, excludeFlashNext: true).map(\.id)
+            == [Self.qwen4.id, Self.qwen4Text.id, Self.qwen36.id])
+        #expect(Qwen4NetworkPolicy.advertisable(models, qualifies: false, excludeFlashNext: true).map(\.id) == [Self.qwen36.id])
+        #expect(Qwen4NetworkPolicy.isFlashNext(modelID: Qwen4ModelIdentity.legacyModelID, modelType: nil))
+        #expect(!Qwen4NetworkPolicy.isFlashNext(modelID: nil, modelType: nil))
     }
 
     /// Every outbound model list goes through the codec's one choke point; the

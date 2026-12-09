@@ -8,6 +8,7 @@ import ProviderCore
 // before its start-up hardening (ProcessStartupHardening). If it cannot be
 // applied, only diagnostics run (StartupHardeningGate).
 let processStartupHardening = ProcessStartupHardening.applyAtLaunch()
+PreDyldTrampoline.reexecIfNeeded(inheritedExposingHandler: processStartupHardening.inherited?.exposesProcess == true)
 ProcessStartupHardening.reportIfRequested()
 StartupHardeningGate.enforce(Array(CommandLine.arguments.dropFirst()), outcome: processStartupHardening)
 // A release build that ignores the SSD prefix-cache test settings refuses a start that sets them

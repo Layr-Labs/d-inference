@@ -429,6 +429,39 @@ struct StartLocalFirstTests {
             == ["  serving:  Both, me first — Darkbloom pauses while you use this Mac, back after 2 idle minutes"])
     }
 
+    @Test func releaseNetworkServingRefusesBothBeforeLoadingTheLocalToken() throws {
+        let config = ProviderConfig(provider: ProviderSettings(name: "both-refusal"))
+        let serving = StartServing(mode: .both, source: .flag(.localEndpoint), meFirst: true,
+                                   meFirstIdleMinutes: 2, route: nil, accountKeySaved: nil,
+                                   port: 8001, bind: "127.0.0.1", noAuth: false)
+        try Start.refuseBothModeCoResidencyIfEnforced(serving, enforced: false)
+        #expect(throws: ExitCode.failure) {
+            try Start.refuseBothModeCoResidencyIfEnforced(serving, enforced: true)
+        }
+        #expect(throws: ExitCode.failure) {
+            try Start.unifiedLocalEndpoint(serving: serving, config: config,
+                settingsFile: URL(fileURLWithPath: "/tmp/start-local-first/provider.toml"),
+                coordinatorURL: "wss://coordinator.invalid/ws/provider", enforcedReleaseNetwork: true,
+                loadToken: { Issue.record("loaded a token before refusing Both"); return "test-token" })
+        }
+    }
+
+    @Test func releaseNetworkServingChecksMetalBeforeServing() throws {
+        try Start.verifyMetalCaptureGuardIfEnforced(enforced: false) {
+            Issue.record("ran Metal check with enforcement disabled")
+            throw MetalCaptureGuard.Violation.wrappedDevice
+        }
+        #expect(throws: ExitCode.failure) {
+            try Start.verifyMetalCaptureGuardIfEnforced(enforced: true) {
+                throw MetalCaptureGuard.Violation.wrappedDevice
+            }
+        }
+        try Start.verifyMetalCaptureGuardIfEnforced(enforced: true) {
+            try MetalCaptureGuard.evaluate(deviceName: "GPU", deviceClassName: "AGXMetalDevice",
+                supportsGPUTraceDocument: false, loadedImagePaths: [])
+        }
+    }
+
     @Test("unifiedLocalEndpoint passes an existing Both --no-auth config to ProviderLoop without aborting coordinator startup")
     func unifiedLocalEndpointDefersNoAuthNonLoopbackRefusalToProviderLoop() throws {
         let config = ProviderConfig(provider: ProviderSettings(name: "bind-check"))

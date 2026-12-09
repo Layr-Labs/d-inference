@@ -116,13 +116,17 @@ import Testing
         })
     }
 
-    @Test func refusingIsOptIn() {
-        #expect(!ServingVolumeCheck.refuses(environment: [:]))
+    @Test func releaseEnforcesVolumeChecksAndDebugCanOptIn() {
+        #expect(ServingVolumeCheck.refuses(environment: [:]) == ServiceLaunchCheck.enforcedInThisBuild)
+        #expect(ServingVolumeCheck.refuses(environment: [:], enforcedByDefault: true))
+        #expect(!ServingVolumeCheck.refuses(environment: [:], enforcedByDefault: false))
         for on in ["refuse", "1", "on", "true", "REFUSE"] {
-            #expect(ServingVolumeCheck.refuses(environment: [ServingVolumeCheck.environmentKey: on]), "\(on)")
+            #expect(ServingVolumeCheck.refuses(environment: [ServingVolumeCheck.environmentKey: on], enforcedByDefault: false))
         }
         for other in ["report", "0", "off", "false", "", "maybe"] {
-            #expect(!ServingVolumeCheck.refuses(environment: [ServingVolumeCheck.environmentKey: other]), "\(other)")
+            let environment = [ServingVolumeCheck.environmentKey: other]
+            #expect(!ServingVolumeCheck.refuses(environment: environment, enforcedByDefault: false))
+            #expect(ServingVolumeCheck.refuses(environment: environment, enforcedByDefault: true))
         }
         // The background service reads it from its LaunchAgent.
         #expect(LaunchAgent.passthroughEnvKeys.contains(ServingVolumeCheck.environmentKey))

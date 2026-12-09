@@ -48,6 +48,28 @@ struct ProviderOnboardingPolicyTests {
         #expect(parseSerialNumberFromSystemProfiler(output) == "TESTDEVICE01")
     }
 
+    @Test("attestation serial parser reads system_profiler's JSON report, in any language")
+    func attestationSerialParserReadsSystemProfilerJSON() {
+        func report(_ serial: String) -> Data {
+            Data(#"{"SPHardwareDataType":[{"_name":"hardware_overview","machine_name":"Mac Studio","serial_number":"\#(serial)"}]}"#.utf8)
+        }
+        #expect(parseSerialNumberFromSystemProfilerJSON(report("TESTDEVICE01")) == "TESTDEVICE01")
+        #expect(parseSerialNumberFromSystemProfilerJSON(report(" TESTDEVICE01\n")) == "TESTDEVICE01")
+        // The text report labels the serial in the Mac's language; the JSON key does not change.
+        let localizedText = """
+            硬體概覽：
+              序號（系統）： TESTDEVICE01
+        """
+        #expect(parseSerialNumberFromSystemProfiler(localizedText) == nil)
+        for bad in ["", " ", "TEST DEVICE", "TEST\u{0}DEVICE", "TÉSTDEVICE", String(repeating: "A", count: 65)] {
+            #expect(parseSerialNumberFromSystemProfilerJSON(report(bad)) == nil, "\(bad.debugDescription)")
+        }
+        for json in ["", "not json", "{}", #"{"SPHardwareDataType":[]}"#, #"{"SPHardwareDataType":[{}]}"#,
+                     #"{"SPHardwareDataType":[{"serial_number":7}]}"#] {
+            #expect(parseSerialNumberFromSystemProfilerJSON(Data(json.utf8)) == nil, "\(json)")
+        }
+    }
+
     @Test("LocalDataCleanup.purge removes only requested files")
     func purgeRespectsFlags() throws {
         // Every cleanup domain must be explicitly disabled. In particular,

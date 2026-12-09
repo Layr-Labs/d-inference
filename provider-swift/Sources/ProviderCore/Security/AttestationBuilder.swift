@@ -443,12 +443,36 @@ private func detectSerialNumberFromIOReg() -> String? {
     return parseSerialNumberFromIOReg(output)
 }
 
+/// The fallback when `ioreg` gives none: `system_profiler`'s JSON report, whose
+/// `serial_number` key is the same in every language (its text report labels the
+/// serial in the Mac's primary language). Bounded like the Secure Boot read.
 private func detectSerialNumberFromSystemProfiler() -> String? {
-    guard let output = try? SecurityCommandRunner.live.run(
-        "/usr/sbin/system_profiler", ["SPHardwareDataType"]).stdout
+    let runner = SecurityCommandRunner.bounded(timeout: SecureBootPolicy.commandTimeout,
+                                               outputLimit: SecureBootPolicy.outputLimit)
+    if let json = try? runner.run("/usr/sbin/system_profiler", ["-json", "SPHardwareDataType"]),
+       json.terminationStatus == 0,
+       let serial = parseSerialNumberFromSystemProfilerJSON(Data(json.stdout.utf8)) {
+        return serial
+    }
+    guard let output = try? runner.run("/usr/sbin/system_profiler", ["SPHardwareDataType"]).stdout
     else { return nil }
-
     return parseSerialNumberFromSystemProfiler(output)
+}
+
+/// `serial_number` of the first `SPHardwareDataType` entry, or nil: a missing,
+/// empty or malformed value (whitespace, control characters, over 64 bytes) is
+/// never reported.
+func parseSerialNumberFromSystemProfilerJSON(_ data: Data) -> String? {
+    guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+          let items = root["SPHardwareDataType"] as? [Any],
+          let first = items.first as? [String: Any],
+          let value = first["serial_number"] as? String
+    else { return nil }
+    let serial = value.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !serial.isEmpty, serial.utf8.count <= 64,
+          serial.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.contains($0) && $0.isASCII })
+    else { return nil }
+    return serial
 }
 
 func parseSerialNumberFromIOReg(_ output: String) -> String? {

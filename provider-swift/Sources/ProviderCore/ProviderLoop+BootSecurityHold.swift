@@ -37,6 +37,9 @@ extension ProviderLoop {
         writeDaemonState()
         let liveness = startPreloadLivenessRefresh()
         defer { liveness.cancel() }
+        // A held Mac still looks for a newer release (ProviderLoop+BootSecurityHoldUpdate.swift).
+        let holdUpdates = afterServing ? nil : startBootSecurityHoldUpdateChecks()
+        defer { holdUpdates?.cancel() }
         if afterServing {
             refusalLiveness?.cancel()
             refusalLiveness = nil

@@ -18,6 +18,8 @@ Prepared on 2026-12-09; tagging and publication are separate steps.
   looks for a newer release only when it starts.
 - Keys, caches and pairs carry over from 0.10.24 unchanged. `darkbloom update --rollback` puts back 0.10.24 on a Mac
   that updated from it.
+- Qwen4-35B-A3B tool calls are now also checked for string formats (dates, email addresses and similar) and text
+  patterns, as OpenRouter checks them. `DARKBLOOM_QWEN4_TOOL_ARGUMENT_CHECKS=0` turns this off.
 - A Mac may appear twice in its operator's fleet view until the old record ages out, once it starts reporting its
   serial number from the language-independent read.
 - Qwen4-35B-A3B: a request that asks for `logprobs` and sets no thinking control now gets no reasoning.

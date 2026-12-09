@@ -51,6 +51,31 @@ enum ToolConstraintValidation {
         truncated: Bool = false,
         responseStarted: Bool = false
     ) throws {
+        try withArgumentChecks(of: prepared) {
+            try validateCalls(calls, prepared: prepared, truncated: truncated, responseStarted: responseStarted)
+        }
+    }
+
+    /// Runs `body` with a Qwen4-35B-A3B request's tool-call checks asserting a
+    /// string's `format` (`checksFormats`) and a non-literal `pattern`
+    /// (`JSPatternRegex.override`), as OpenRouter's validator does
+    /// (`Qwen4ToolArgumentChecks`). Any other request keeps the two global
+    /// switches. Response-format validation (`satisfies`) is not wrapped.
+    static func withArgumentChecks<T>(
+        of prepared: ToolChoicePromptPolicy.Prepared, _ body: () throws -> T
+    ) rethrows -> T {
+        guard prepared.assertsArgumentFormats else { return try body() }
+        return try $checksFormats.withValue(true) {
+            try JSPatternRegex.$override.withValue(true) { try body() }
+        }
+    }
+
+    private static func validateCalls(
+        _ calls: [ToolCall],
+        prepared: ToolChoicePromptPolicy.Prepared,
+        truncated: Bool,
+        responseStarted: Bool
+    ) throws {
         if !prepared.allowsParallelCalls, calls.count > 1 {
             throw violation(ToolNoncomplianceCheck.parallelViolation)
         }
@@ -161,7 +186,9 @@ enum ToolConstraintValidation {
                 .first(where: { $0.function.name == call.function.name })
         else { return true }
         guard let declared = tool.function.parameters else { return false }
-        return !validateJSONSchema(.object(call.function.arguments), schema: inlined(declared), depth: 0)
+        return !withArgumentChecks(of: prepared) {
+            validateJSONSchema(.object(call.function.arguments), schema: inlined(declared), depth: 0)
+        }
     }
 
     private static func inlined(_ schema: MLXLMCommon.JSONValue) -> MLXLMCommon.JSONValue {

@@ -5333,6 +5333,12 @@ zero-width steps can match. It agreed with JavaScriptCore on every one of 2.7
 million generated pattern and value pairs, and with V8 (node 24, cfworker's
 engine) on the 1.5 million of them checked there. Unset (the default), only
 literal patterns are decided, as before; the LaunchAgent forwards the switch.
+Qwen4-35B-A3B tool calls are checked as OpenRouter's validator checks them: a
+string's `format` and a non-literal `pattern` are asserted
+(`Qwen4ToolArgumentChecks`, `DARKBLOOM_QWEN4_TOOL_ARGUMENT_CHECKS`, on by
+default; `0` keeps the two switches above), wherever a call is checked
+(`strict`, forced outside the compiled subset, or cut at the limit). Other models
+keep `DARKBLOOM_TOOL_ARGUMENT_FORMATS` and `DARKBLOOM_TOOL_PATTERN_REGEX`.
 Undecided covers:
 - a non-literal `pattern` (with the switch on, only one outside that subset);
 - a `format` it does not assert (`DARKBLOOM_TOOL_ARGUMENT_FORMATS` off, the

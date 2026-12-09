@@ -22,6 +22,11 @@ control, and stops a busy Mac from refusing requests at a collapsed prefill rate
   `system_profiler`'s JSON report, whose `serial_number` key is the same in every language, instead of the text report,
   which labels it in the Mac's language. A missing or malformed value is still not reported. A Mac may appear twice in
   its operator's fleet view until the old record ages out.
+- **Qwen4-35B-A3B tool calls are also checked for formats and patterns.** Where a call is already checked (a `strict`
+  function, a forced call outside the compiled subset, a call cut at the limit), a string's `format` (dates, email
+  addresses and similar) and a non-literal `pattern` are now asserted, as OpenRouter checks them. A call that breaks
+  them is refused and tried on another Mac, and ends in an error if it still breaks them.
+  `DARKBLOOM_QWEN4_TOOL_ARGUMENT_CHECKS=0` turns this off; it is a reviewed switch, forwarded by the LaunchAgent.
 - **The Autopilot start prompt says Autopilot downloads models.** While enrolled, Autopilot also downloads catalog
   models for you (on by default, keeping at least 50 GiB of disk free, and within any storage or model limits you set);
   the prompt now says so and how to turn it off.

@@ -80,6 +80,7 @@ extension ProviderLoop {
         await cleanupAutopilotSupersededModels()
         await refreshModelCalibration()
         await refreshAutopilotInventoryRegistration()
+        relistEndedAutopilotExclusions()
         await checkSelectedModelRecoveryIfDue()
         superviseServingAuthorization()
         await refreshRunningRequests()

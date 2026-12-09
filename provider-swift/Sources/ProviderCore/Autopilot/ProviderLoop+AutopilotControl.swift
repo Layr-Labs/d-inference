@@ -75,6 +75,8 @@ extension ProviderLoop {
     /// Only the daemon started with this config path reads live policy changes.
     /// Tests and embedded loops with no path never read the user's config.
     func refreshAutopilotSettings() {
+        // Withdrawn consent or a pause clears Autopilot's exclusions; a local clear is read here too.
+        defer { refreshAutopilotExclusions() }
         guard let path = loopConfig.configPath,
               let config = try? ConfigManager.load(from: path) else { return }
         // A configuration change: every model waiting in the selected-model

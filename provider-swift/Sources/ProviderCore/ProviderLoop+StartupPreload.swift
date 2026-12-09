@@ -141,6 +141,10 @@ extension ProviderLoop {
             }
         }
 
+        // A model Autopilot keeps off this Mac waits for its exclusion to end
+        // (`ProviderLoop+AutopilotExclusions`); the operator's own lists win.
+        ids.removeAll { autopilotExcludes($0) }
+
         var seen = Set<String>()
         var plan: [StartupPreloader.Candidate] = []
         for id in ids {

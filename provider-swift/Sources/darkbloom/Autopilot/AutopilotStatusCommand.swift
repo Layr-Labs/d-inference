@@ -53,6 +53,12 @@ extension Autopilot {
                 for hold in state.heldModels ?? [] {
                     print("  Held: \(hold.modelId) until \(darkbloom.Status.holdExpiry(hold.expiresAtMs, now: now))")
                 }
+                for exclusion in state.excludedModels ?? [] {
+                    print("  Kept off: \(exclusion.modelId) until \(darkbloom.Status.holdExpiry(exclusion.expiresAtMs, now: now))")
+                }
+                if !(state.excludedModels ?? []).isEmpty {
+                    print("  Bring back: \(BuildEnvironment.current.cliName) autopilot clear-exclusion <model> | --all")
+                }
                 if let command = state.activeCommandId { print("  Transition: \(command)") }
                 if let result = state.lastCommandStatus { print("  Last transition: \(result.rawValue)") }
             }

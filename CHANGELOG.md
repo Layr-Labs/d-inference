@@ -32,6 +32,8 @@ Prepared on 2026-12-09; tagging and publication are separate steps.
 - Autopilot: with consent, a model the operator downloads while the provider runs joins the Autopilot set within
   about a minute, as a restart would; only a complete download whose bytes are the catalog's current build.
   `[backend.autopilot_downloads] join_operator_downloads = false` keeps the earlier behaviour.
+- Autopilot: with consent, an operation may keep the models it unloads off the Mac for up to a day, across restarts
+  (`exclude_seconds`); inert until the coordinator sends it. `darkbloom autopilot clear-exclusion` ends one locally.
 - 6 changelog fragments are rendered below.
 
 ### A model you download joins Autopilot without a restart

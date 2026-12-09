@@ -42,6 +42,11 @@ control, and stops a busy Mac from refusing requests at a collapsed prefill rate
   while the provider runs (`darkbloom models download`) joins your Autopilot set within about a minute, as it would at
   the next start: only a complete download whose bytes are the catalog's current build. Nothing downloads on your
   behalf because of this. `[backend.autopilot_downloads] join_operator_downloads = false` keeps the earlier behaviour.
+- **Autopilot can keep a model off a Mac for a while.** When the network unloads a model from an enrolled Mac and asks
+  to keep it off, the Mac no longer loads it back on its own for up to a day, also across restarts: not to recover
+  memory, not at the next start, not for the network's own load or download requests. Your own requests still load it.
+  A pin, `preload_models` or pausing Autopilot ends it; `darkbloom autopilot status` lists such models and
+  `darkbloom autopilot clear-exclusion` brings one back. It has no effect until the network sends the request.
 - **Deadline decisions name the rule that priced them.** Each deadline decision now carries `prefill_rate_source`,
   including the floor values above, for diagnosis; recording it changes nothing.
 

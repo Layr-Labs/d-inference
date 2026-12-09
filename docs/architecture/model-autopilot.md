@@ -197,6 +197,25 @@ operation's `hold_seconds` replaces the target's earlier hold; an absent or zero
 value leaves it. Placements live in memory: a provider restart restores the
 operator's ordinary selection and idle policy.
 
+An operation's `exclude_seconds` works the other way round, and survives a
+restart (`ProviderLoop+AutopilotExclusions`, `AutopilotExclusions`). After each
+victim's unload, that model is kept off the Mac until the expiry, at most a day
+ahead: the selected-model recovery skips it, the next start's preload plan drops
+it, `load_model` and `prefetch_model` are refused (`model_excluded`), and a
+network request that would cold-load it is refused before acceptance as
+`capacity_busy`. Every model list sent to the coordinator leaves it out while it
+is not resident (`AutopilotExclusionFilter`), and the capacity tick lists it
+again with `models_update` when the exclusion ends. A later operation that loads
+it clears it: the newest explicit command wins. An exclusion applies only under
+saved consent while Autopilot is not paused, never to an operator pin, the
+`model` pin or a `preload_models` entry; a pause or withdrawn consent clears
+them all, and `darkbloom autopilot clear-exclusion <model> | --all` clears them
+locally (`darkbloom autopilot status` lists them). The owner's local requests
+are never refused. They live in `autopilot-exclusions.json` beside
+`loaded-models.json`: owner-only, replaced atomically, never through a link, and
+changed only by a read-modify-write under a lock, by the provider and the
+command alike. An unreadable file reads as no exclusions.
+
 Neither form is machine-level control. The idle timer keeps running, other
 models keep their ordinary idle and eviction policy, and cold loads into free
 memory proceed. A load that would have to evict a held slot fails with the

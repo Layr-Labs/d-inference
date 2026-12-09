@@ -935,6 +935,18 @@ public actor ProviderLoop {
     /// (default: `LoadedModelsStore.path()`).
     internal var loadedModelsFileOverride: URL?
 
+    /// Autopilot's expiring exclusions (`ProviderLoop+AutopilotExclusions`),
+    /// as last read from or written to their store.
+    internal var autopilotExclusions = AutopilotExclusions()
+    /// Per-loop location for the exclusion store (default:
+    /// `AutopilotExclusionStore.path()`); tests set it.
+    internal var autopilotExclusionsFileOverride: URL?
+    /// The excluded models that are not resident, which every model list leaves out.
+    internal var autopilotHiddenModels: Set<String> = []
+    /// Set by `run()`: this loop publishes `autopilotHiddenModels` to the
+    /// process-wide `AutopilotExclusionFilter`. Tests never do.
+    internal var publishesAutopilotExclusionFilter = false
+
     /// Per-loop location for the daemon-state file `writeDaemonState()`
     /// persists to (default: `DaemonStateFile.path()`). Per-loop, unlike the
     /// process-global `DARKBLOOM_STATE_FILE` env var — two suites mutating

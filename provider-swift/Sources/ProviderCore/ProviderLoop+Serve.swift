@@ -133,6 +133,9 @@ extension ProviderLoop {
         // cannot clobber the real ~/.darkbloom/loaded-models.json). A
         // control-only member never persists solo residency.
         loadedModelsPersistenceEnabled = !isClusterMember
+        publishesAutopilotExclusionFilter = !isClusterMember
+        // Autopilot's exclusions, before the preload plan reads them.
+        refreshAutopilotExclusions()
         if usesHostServices { verifiedWeightHashesFile = VerifiedWeightHashStore.path() }
 
         // 1.5 Startup preload + readiness gate (ProviderLoop+StartupPreload):

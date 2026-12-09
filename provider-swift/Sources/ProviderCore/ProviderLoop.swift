@@ -1163,11 +1163,12 @@ public actor ProviderLoop {
         }
         self.advertisedModels = advertised
         self.modelHashes = config.modelHashes
-        self.keyPair = NodeKeyPair.generate()
+        let generatedKeyPair = NodeKeyPair.generate()
+        self.keyPair = generatedKeyPair
         self.signer = attestationSigner
         self.sepKeyManager = config.executionRole == .solo
             ? (sepKeyManagerForTesting ?? SEPEphemeralKeyManager.live(
-                x25519PublicKey: keyPair.publicKeyBytes, signer: attestationSigner))
+                x25519PublicKey: generatedKeyPair.publicKeyBytes, signer: attestationSigner))
             : nil
         self.attestationBuilder = signer.map { AttestationBuilder(identity: $0) }
         self.stats = AtomicProviderStats()

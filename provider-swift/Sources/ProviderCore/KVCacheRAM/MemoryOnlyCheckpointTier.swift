@@ -410,11 +410,13 @@ final class MemoryOnlyCheckpointTier: @unchecked Sendable {
     }
 
     private func hashes(tokens: [Int], scope: String, maximumBlocks: Int? = nil) -> [Data] {
-        let hasher = CBv2BlockHasher(
-            blockSize: PrefixCachePolicy.blockSize, promptContractID: config.identity.promptContractID,
-            scopeID: scope)
-        let maximum = hasher.maxLookupBlocks(tokenCount: tokens.count)
-        let bounded = maximumBlocks.map { min(maximum, max(0, $0)) } ?? maximum
-        return hasher.chainHashes(tokens: tokens, maxBlocks: bounded)
+        withDataIndependentTiming {
+            let hasher = CBv2BlockHasher(
+                blockSize: PrefixCachePolicy.blockSize, promptContractID: config.identity.promptContractID,
+                scopeID: scope)
+            let maximum = hasher.maxLookupBlocks(tokenCount: tokens.count)
+            let bounded = maximumBlocks.map { min(maximum, max(0, $0)) } ?? maximum
+            return hasher.chainHashes(tokens: tokens, maxBlocks: bounded)
+        }
     }
 }

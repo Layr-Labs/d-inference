@@ -1,6 +1,6 @@
 # Provider Encryption And Privacy
 
-> Last updated: 2026-12-03
+> Last updated: 2026-12-08
 
 This page describes the provider's plaintext boundary, encrypted network traffic
 and local cache storage. Backend cryptographic implementation and consumer
@@ -261,6 +261,41 @@ This table is the privacy statement. [../../consumer/privacy-expectations.md](ht
 | Legacy MDM-era device data (UDID, MDA certificate chain), no longer written | no | yes (stored until the platform's MDM drop migrations remove the columns) | own |
 | Provider X25519 private key, SE private key | no | no | own process / Secure Enclave |
 | Other consumers' prompts | no | for requests it processes | only requests routed to that provider; it may serve multiple accounts |
+
+## Sovereign serving primitives
+
+The confidential hardware assessment requires Apple M3 or newer and
+`hw.optional.arm.FEAT_DIT`. The synchronous timing guard saves and restores
+the calling thread's DIT bit. The enforced variant requires a successful
+readback before running the closure. KV key wrapping, memory-only checkpoint
+hashing and TOPLOC signing use the best-effort variant.
+`provider-swift/Sources/ProviderCore/Security/Sovereign/DataIndependentTimingGuard.swift`
+(`AppleSiliconFloorEvaluator`, `DataIndependentTimingGuard`).
+
+`SovereignWeightVault` reads pinned safetensors into anonymous pages, closes
+the shard descriptor after the parallel read, verifies the SHA-256 or
+domain-separated Merkle pin, then protects the pages read-only. A Merkle-only
+pin hashes each chunk once. The optional Metal buffer retains the mapping
+through its own lifetime. The receipt cache binds the path, device, inode,
+modification time, change time and size. It records verification evidence for
+the opened file identity. The separate `SovereignSensitiveArena` calls
+`mlock()` for prompt and token buffers, with a 16 MiB default and a 64 MiB cap.
+`provider-swift/Sources/ProviderCore/Security/Sovereign/SovereignWeightVault.swift`.
+
+`ProviderLoopConfig.enforceSovereignWeightAdmission` opts the coordinated
+model-load hook into refusing file-backed mmap and lazy pread. The hook checks
+the resolved Qwen4 SSD residency. `DARKBLOOM_DISABLE_SOVEREIGN=1` bypasses
+enforcement only in debug builds. Vaulted weights are available through an
+explicit pinned-load helper. The stock model factories still own their tensor
+loading.
+
+TOPLOC commits up to 128 BF16 activations per chunk of up to 32 tokens. The
+collector flushes a trailing partial chunk and signs the canonical,
+length-prefixed envelope with the provider's P-256 attestation signer. The
+collector and signer accept opt-in auditable or canary requests. Opaque-blind
+requests are refused before collection or signing. The signing hook provides
+the envelope to its caller.
+`provider-swift/Sources/ProviderCore/Security/Sovereign/TOPLOCCommitment.swift`.
 
 ## Provider cache storage
 

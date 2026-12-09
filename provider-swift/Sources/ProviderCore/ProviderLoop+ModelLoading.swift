@@ -594,6 +594,7 @@ extension ProviderLoop {
                 throw InferenceError.modelLoadFailed(
                     "Insufficient memory for '\(modelId)' at allocation: load headroom changed")
             }
+            try validateSovereignModelLoadAdmission(modelId: modelId, directory: modelPath)
             guard Qwen4ExpLoadFootprint.isCurrent(modelInfo, directory: modelPath) else {
                 throw InferenceError.modelLoadFailed(
                     "Native Qwen4 loading footprint changed after admission; rescan the model")

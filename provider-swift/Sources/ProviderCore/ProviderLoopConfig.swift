@@ -47,6 +47,8 @@ public struct ProviderLoopConfig: Sendable {
     /// requirements, which a pair is not judged by, do not keep them out of
     /// the member's registration and pair approval. Ignored in every other role.
     public let pairServingGrantedModelIDs: Set<String>
+    /// Require the sovereign weight-loader policy at model admission.
+    public let enforceSovereignWeightAdmission: Bool
 
     public init(
         coordinatorURL: String,
@@ -65,7 +67,8 @@ public struct ProviderLoopConfig: Sendable {
         executionRole: ProviderExecutionRole = .solo,
         clusterMemberStopsOnDisconnect: Bool = true,
         clusterMemberAnswersUpdateDrain: Bool = false,
-        pairServingGrantedModelIDs: Set<String> = []
+        pairServingGrantedModelIDs: Set<String> = [],
+        enforceSovereignWeightAdmission: Bool = false
     ) {
         self.coordinatorURL = coordinatorURL
         self.hardware = hardware
@@ -84,6 +87,7 @@ public struct ProviderLoopConfig: Sendable {
         self.clusterMemberStopsOnDisconnect = clusterMemberStopsOnDisconnect
         self.clusterMemberAnswersUpdateDrain = clusterMemberAnswersUpdateDrain
         self.pairServingGrantedModelIDs = pairServingGrantedModelIDs
+        self.enforceSovereignWeightAdmission = enforceSovereignWeightAdmission
     }
 
     /// The owner's idle time where me first applies to this provider (`LocalSettings.meFirstIdle`), else nil. A

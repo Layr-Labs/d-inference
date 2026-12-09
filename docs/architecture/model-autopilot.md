@@ -1,6 +1,6 @@
 # Provider Autopilot
 
-> Last updated: 2026-11-25
+> Last updated: 2026-12-09
 
 Provider Autopilot offers an external controller the models of a Mac whose
 operator saved Autopilot consent: the saved selection plus every verified
@@ -22,7 +22,10 @@ selector by running `darkbloom start --autopilot` inside themselves
 (`DarkbloomCommandLook.runNested`): in a terminal, that inner `start` draws no
 Darkbloom mark of its own. Autopilot is for the Darkbloom network: a plain
 interactive `darkbloom start` asks for consent only when it serves the Darkbloom
-network alone. Both, me first never asks and keeps the saved answer
+network alone; its prompt also says that, while enrolled, Autopilot downloads
+catalog models for the operator (on by default, keeping
+`AutopilotDiskGuard.defaultReserveGiB` of disk free) and names
+`darkbloom autopilot downloads disable`. Both, me first never asks and keeps the saved answer
 (`Start.resolveAutopilotChoice`,
 `provider-swift/Sources/darkbloom/Start/StartCommand+Autopilot.swift`). Only me
 has no Autopilot (`start --autopilot` is refused for it) and leaves the saved

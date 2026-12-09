@@ -51,7 +51,7 @@ Before tagging `v0.10.25`:
   the coordinator change that stores `prefill_rate_source` (with `floor`, `contended_size` and `fleet_floor`) is
   deployed before anything relies on that key.
 - The contended-rate floor goes through an owner-run canary, judged by our formal check, before any publish; the
-  publish default and the shipped per-chip table are the owner's word.
+  publish default and the shipped per-chip table are the owner's decision.
 - The tagged commit is on `master` and verified, holds `ProviderCore.version` `0.10.25`, keeps the plain-build
   default `prod`, holds the GitHub release notes
   ([`docs/releases/provider-v0.10.25.md`](../releases/provider-v0.10.25.md)), and its `changelog.d/` holds only

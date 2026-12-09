@@ -267,7 +267,7 @@ extension MultiModelBatchSchedulerEngine {
         {
             // OpenAI logprobs cover the answer's tokens only, and Qwen4's
             // default thinking can spend a small max_tokens before any answer:
-            // 64 tokens ended in reasoning with no logprob entries (GO 2929).
+            // 64 tokens ended in reasoning with no logprob entries.
             // A logprobs request with no thinking control therefore uses the
             // no-thinking prompt. Any explicit control (enable_thinking or its
             // kwargs alias, reasoning_effort, reasoning.enabled, reasoning.effort,

@@ -2,7 +2,7 @@
 
 import Foundation
 
-/// P-A2 W2p (`DeadlineRateFloor`): this Mac's own last isolated prefill
+/// The own reference of `DeadlineRateFloor` (`floor`): this Mac's own last isolated prefill
 /// reference per model build (the slot's calibration anchor, else its seeded
 /// isolated average). Kept in memory and in ONE owner-only (0600) file in the
 /// provider's own folder, beside the OOM marker. An update replaces only the

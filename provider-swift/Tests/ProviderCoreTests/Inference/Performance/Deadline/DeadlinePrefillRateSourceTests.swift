@@ -34,7 +34,7 @@ struct DeadlinePrefillRateSourceTests {
         } } } } }
     }
 
-    /// REVIEW-018P (08:40Z) asked about a NaN observed rate. In both the old
+    /// A review asked about a NaN observed rate. In both the old
     /// `resolve` and `resolveWithSource`, non-finite and non-positive rates are
     /// dropped first (`observed.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }`),
     /// so NaN never reaches `max` or a comparison: a non-finite observed rate

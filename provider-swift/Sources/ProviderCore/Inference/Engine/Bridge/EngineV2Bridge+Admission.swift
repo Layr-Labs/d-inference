@@ -151,10 +151,10 @@ extension EngineV2Bridge {
                 contended: performanceMeasurements.freshRate("contended_prefill"),
                 macIdle: macIdle(except: requestID))
             if prefillRate != nil { rateSource = .contended }
-            // P-A2 (`DeadlineRateFloor`): only LIFTS the contended rate found
+            // The contended-rate floor (`DeadlineRateFloor`): only LIFTS the contended rate found
             // above; no contended rate, no lift. The slot has no isolated rate
-            // and no anchor here, so a reference can only be a remembered (W2p)
-            // or shipped (W2s) one; W2s is the one fleet reference admission
+            // and no anchor here, so a reference can only be a remembered (`floor`)
+            // or shipped (`fleet_floor`) one; the shipped one is the one fleet reference admission
             // reads, and only as this floor.
             if deadlineRateFloor, let contended = prefillRate,
                 let lifted = deadlineRateFloorLift(contended: contended, promptTokens: promptTokens) {
@@ -206,8 +206,8 @@ extension EngineV2Bridge {
         }.min()
     }
 
-    /// `DeadlineRateFloor.lift` for this slot: E1's same-band contended cell,
-    /// then this Mac's own reference (W2p), else the shipped one (W2s).
+    /// `DeadlineRateFloor.lift` for this slot: the same-band contended cell,
+    /// then this Mac's own reference (`floor`), else the shipped one (`fleet_floor`).
     func deadlineRateFloorLift(contended: Double, promptTokens: Int)
         -> (rate: Double, source: DeadlinePrefillRateSource)? {
         let context = deadlineRateFloorContext

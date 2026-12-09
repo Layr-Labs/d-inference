@@ -718,7 +718,7 @@ public enum LaunchAgent: Sendable {
         // F27 (a): `0` admits a busy Mac's requests unprojected until its
         // first isolated prefill rate (`ContendedPrefillAdmission`).
         ContendedPrefillAdmission.environmentKey,
-        // P-A2: the contended fallback's floor; `0` restores 0.10.24's
+        // The contended fallback's floor; `0` restores 0.10.24's
         // unfloored contended rate and reads or writes no file (`DeadlineRateFloor`).
         DeadlineRateFloor.environmentKey,
         NativePrefillEvidence.environmentKey,

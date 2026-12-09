@@ -5,14 +5,14 @@ import MLXLMCommon
 import Testing
 @testable import ProviderCore
 
-/// P-A2, `DeadlineRateFloor`: the contended fallback's rate is lifted by E1
-/// (the same-size contended cell), W2p (this Mac's own reference) or W2s (the
+/// `DeadlineRateFloor`: the contended fallback's rate is lifted by `contended_size`
+/// (the same-size contended cell), `floor` (this Mac's own reference) or `fleet_floor` (the
 /// shipped per-chip reference). Every lift only RAISES an existing fresh
 /// contended rate; off is 0.10.24 exactly. Synthetic observations, the scripted
 /// engine of ContendedPrefillAdmissionTests, injected references; no model or GPU.
-@Suite("Deadline rate floor (P-A2)", .serialized)
+@Suite("Deadline rate floor", .serialized)
 struct DeadlineRateFloorTests {
-    /// GO 2835, rank 1: refusals priced at a median 51.6 tok/s; accepts at 2,228.6.
+    /// The measured case: refusals priced at a median 51.6 tok/s; accepts at 2,228.6.
     static let accepted = 2_228.6
     static let collapsed = 51.6
     static let medianRefusalPrompt = 2_178
@@ -95,7 +95,7 @@ struct DeadlineRateFloorTests {
 
     // MARK: (1)–(7) behaviour
 
-    @Test("(1) co-hosted re-load, GO 2835's shape: refused today, admitted under the floor")
+    @Test("(1) co-hosted re-load, the measured shape: refused today, admitted under the floor")
     func coHostedReloadIsLifted() async {
         for calibration in [true, false] {
             let model = Self.model("cohosted-\(calibration)")
@@ -117,7 +117,7 @@ struct DeadlineRateFloorTests {
         }
     }
 
-    @Test("(2) a restart keeps W2p; with neither W2p nor W2s admission is 0.10.24's")
+    @Test("(2) a restart keeps the own reference; with neither reference admission is 0.10.24's")
     func restartBesideABusyModel() async throws {
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent("rate-floor-\(UUID().uuidString)", isDirectory: true)
@@ -268,7 +268,7 @@ struct DeadlineRateFloorTests {
         let key = DeadlineRateFloor.environmentKey
         #expect(key == "DARKBLOOM_TTFT_RATE_FLOOR")
         #expect(DeadlineRateFloor.defaultEnabled)
-        // One eighth now; GO 2838 R1 may only lower it before the sd2 canary (fraction rule e2f38bc0).
+        // One eighth now; a fleet read may only lower it before the canary.
         #expect(DeadlineRateFloor.fraction > 0 && DeadlineRateFloor.fraction <= 0.125)
         func parsed(_ environment: [String: String]) -> [Bool] {
             let result = DeadlineRateFloor.parse(environment: environment)
@@ -343,7 +343,7 @@ struct DeadlineRateFloorTests {
         #expect(DeadlineRateFloor.lift(contended: 10, sameBand: .infinity, ownReference: nil, fleetReference: nil)?.rate == nil)
     }
 
-    @Test("(12) the W2p file: owner-only, atomic, bounded; corrupt, oversized, expired or linked = no reference")
+    @Test("(12) the reference file: owner-only, atomic, bounded; corrupt, oversized, expired or linked = no reference")
     func theReferenceFile() throws {
         let fm = FileManager.default
         let directory = fm.temporaryDirectory.appendingPathComponent("rate-floor-\(UUID().uuidString)",
@@ -432,7 +432,7 @@ struct DeadlineRateFloorTests {
         #expect(try fm.destinationOfSymbolicLink(atPath: url.path) == target.path)
     }
 
-    @Test("(13) P-A1 names each lift, byte-equal to the coordinator's strings")
+    @Test("(13) the decision names each lift, byte-equal to the coordinator's strings")
     func theSourcesAreNamed() throws {
         let expected: [(DeadlinePrefillRateSource, String)] = [
             (.floor, "floor"), (.contendedSize, "contended_size"), (.fleetFloor, "fleet_floor"),
@@ -446,9 +446,9 @@ struct DeadlineRateFloorTests {
         }
     }
 
-    // MARK: E1
+    // MARK: contended_size
 
-    @Test("(E1-a) a healthy same-size contended cell lifts the all-sizes rate")
+    @Test("(size-a) a healthy same-size contended cell lifts the all-sizes rate")
     func sameSizeLifts() async {
         let bridge = await reloadedBusySlot(model: Self.model("e1a"), floor: true, context: context(),
             contended: Self.collapsed, sameBand: 800)
@@ -457,7 +457,7 @@ struct DeadlineRateFloorTests {
         await bridge.shutdown()
     }
 
-    @Test("(E1-b) a same-size rate as slow as ≈52 changes nothing")
+    @Test("(size-b) a same-size rate as slow as ≈52 changes nothing")
     func slowSameSizeChangesNothing() async {
         let on = await reloadedBusySlot(model: Self.model("e1b"), floor: true, context: context(),
             contended: Self.collapsed, sameBand: Self.collapsed)
@@ -470,7 +470,7 @@ struct DeadlineRateFloorTests {
         await off.shutdown()
     }
 
-    @Test("(E1-c) not used: one sample since restart, stale, another band, or reused")
+    @Test("(size-c) not used: one sample since restart, stale, another band, or reused")
     func sameSizeRules() {
         var measurements = EnginePerformanceMeasurements()
         let contended = EngineMeasurementActivity.Overlap(contended: true, peakRequests: 4)
@@ -511,7 +511,7 @@ struct DeadlineRateFloorTests {
         #expect(cells.freshContendedPrefillRate(promptTokens: 2_178, minimumRun: 2, now: now) == 700)
     }
 
-    @Test("(E1-d) a first-ever load: unprojected until a contended rate exists, then E1 acts")
+    @Test("(size-d) a first-ever load: unprojected until a contended rate exists, then the same-size lift acts")
     func firstEverLoad() async {
         let bridge = await makeBridge(model: Self.model("e1d"), floor: true, context: context())
         await bridge.markBusyForRateFloorTest()
@@ -528,7 +528,7 @@ struct DeadlineRateFloorTests {
         await bridge.shutdown()
     }
 
-    // MARK: W2s
+    // MARK: fleet_floor
 
     @Test("(S-a) a shipped entry floors a slot with no own reference")
     func fleetEntryFloors() async {
@@ -540,7 +540,7 @@ struct DeadlineRateFloorTests {
         await bridge.shutdown()
     }
 
-    @Test("(S-b) a chip or build with no entry gets no W2s floor")
+    @Test("(S-b) a chip or build with no entry gets no fleet floor")
     func unknownKeyIsNoFloor() async {
         let model = Self.model("s-b")
         let otherChip = DeadlineRateFloor.FleetEntry(modelID: model, artifactSHA256: Self.artifact,
@@ -554,7 +554,7 @@ struct DeadlineRateFloorTests {
         await bridge.shutdown()
     }
 
-    @Test("(S-c) this Mac's own reference wins; W2s is not read beside it")
+    @Test("(S-c) this Mac's own reference wins; the shipped one is not read beside it")
     func ownReferenceWins() async {
         let model = Self.model("s-c")
         let ctx = context(fleet: [fleetEntry(model, p10: 6_000)])
@@ -567,7 +567,7 @@ struct DeadlineRateFloorTests {
 
     @Test("(S-d) the shipped table is EMPTY in this commit, and every shipped row is valid")
     func theShippedTable() {
-        #expect(DeadlineRateFloorFleetData.entries.isEmpty, "rows arrive only by diff from R2's passed paper")
+        #expect(DeadlineRateFloorFleetData.entries.isEmpty, "rows arrive only by a reviewed diff")
         for entry in DeadlineRateFloorFleetData.entries {
             #expect(DeadlineRateFloor.isValidFleetEntry(entry), "\(entry.modelID) \(entry.chipFamily) \(entry.chipTier)")
         }

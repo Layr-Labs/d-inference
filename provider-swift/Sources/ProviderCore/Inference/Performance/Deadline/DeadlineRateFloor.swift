@@ -3,7 +3,7 @@
 import Foundation
 import Logging
 
-/// P-A2: lifts the contended prefill rate of `ContendedPrefillAdmission` (F27 (a)).
+/// Lifts the contended prefill rate of `ContendedPrefillAdmission`.
 ///
 /// That fallback prices a busy Mac's request at the slot's fresh
 /// `contended_prefill` rate while the slot has neither an isolated rate nor a
@@ -11,21 +11,21 @@ import Logging
 /// alone. The rate is one all-sizes average of prompt tokens over a wall-clock
 /// window spanning interleaved steps and other engines' work
 /// (`EngineV2NativeBlockTiming.prefillSeconds`), and one sample restarts it
-/// after a gap, so a short prompt's wait can price every prompt (GO 2835: a
+/// after a gap, so a short prompt's wait can price every prompt (measured: a
 /// median 52 tok/s on a Mac whose accepted requests were priced at 2,229).
 ///
 /// Three lifts. Each only RAISES an existing fresh contended rate and never
 /// creates one; each is named in the request profile (`DeadlinePrefillRateSource`):
-/// - E1, `contended_size`: the slowest fresh, uncached contended cell of this
+/// - `contended_size`: the slowest fresh, uncached contended cell of this
 ///   prompt's size band holding at least `minimumSameBandRun` samples since its
 ///   value last restarted (`EnginePerformanceMeasurements.freshContendedPrefillRate`).
-/// - W2p, `floor`: `fraction` of this Mac's own last isolated reference for the
+/// - `floor`: `fraction` of this Mac's own last isolated reference for the
 ///   same build (`PrefillReferenceStore`), kept across reloads, restarts and updates.
-/// - W2s, `fleet_floor`: `fraction` of the shipped per-chip reference
-///   (`DeadlineRateFloorFleetData`), read only without a W2p reference.
+/// - `fleet_floor`: `fraction` of the shipped per-chip reference
+///   (`DeadlineRateFloorFleetData`), read only without an own reference.
 ///
 /// THE ONE FLEET-REFERENCE EXCEPTION: admission otherwise never prices from a
-/// hardware or fleet rate. W2s is the only place it reads one, and only as this
+/// hardware or fleet rate. `fleet_floor` is the only place it reads one, and only as this
 /// floor under a measured contended rate: never a price on its own, never
 /// published, never fed to any measured average.
 ///
@@ -42,9 +42,9 @@ enum DeadlineRateFloor {
     /// for an observed sample (`IsolatedPrefillAdmissionRate.anchorFloorFraction`:
     /// Low Power ≈2×, first request ≈2.3×). The build paper may change it, by
     /// diff, so that the fraction of a reference stays at or below the p10 of
-    /// real co-hosted 1k–4k prefill rates (GO 2838 R1).
+    /// real co-hosted 1k–4k prefill rates (a named fleet read).
     static let fraction = 0.125
-    /// E1: a same-band cell counts once it holds this many samples since its
+    /// `contended_size`: a same-band cell counts once it holds this many samples since its
     /// value last restarted, so one lucky moment cannot lift the rate.
     static let minimumSameBandRun: Int64 = 2
     static let enabled = resolve()
@@ -70,8 +70,8 @@ enum DeadlineRateFloor {
     }
 
     /// The lifted rate and its source, or nil when nothing lifts `contended`.
-    /// A reference lifts to `fraction` of itself, never above it; W2s counts
-    /// only without a W2p reference.
+    /// A reference lifts to `fraction` of itself, never above it; the shipped one counts
+    /// only without an own reference.
     static func lift(contended: Double, sameBand: Double?, ownReference: Double?,
         fleetReference: Double?) -> (rate: Double, source: DeadlinePrefillRateSource)? {
         guard contended.isFinite, contended > 0 else { return nil }
@@ -135,9 +135,9 @@ enum DeadlineRateFloor {
         }
     }
 
-    // MARK: - W2s
+    // MARK: - The shipped fleet reference
 
-    /// One W2s row of `DeadlineRateFloorFleetData.entries`: constants only.
+    /// One shipped row of `DeadlineRateFloorFleetData.entries`: constants only.
     /// `chipFamily` / `chipTier` are `ChipFamily` / `ChipTier` raw values.
     struct FleetEntry: Sendable {
         let modelID: String
@@ -150,7 +150,7 @@ enum DeadlineRateFloor {
         let macCount: Int
     }
 
-    /// A W2s row needs at least this many measured Macs.
+    /// A shipped row needs at least this many measured Macs.
     static let minimumFleetMacs = 5
     /// No isolated prefill rate this high is plausible on any Mac (the fleet's
     /// best published median is ≈6,772 tok/s); a row above it is a typo.
@@ -158,7 +158,7 @@ enum DeadlineRateFloor {
 
     /// The check every shipped row passes. The guard is at TEST time: a bad
     /// shipped row fails CI (`DeadlineRateFloorTests`). The backstop is at first
-    /// use (`shippedFleet`). An unknown key at admission means no W2s floor.
+    /// use (`shippedFleet`). An unknown key at admission means no `fleet_floor`.
     static func isValidFleetEntry(_ entry: FleetEntry) -> Bool {
         !entry.modelID.isEmpty && !entry.artifactSHA256.isEmpty
             && ChipFamily(rawValue: entry.chipFamily).map { $0 != .unknown } == true
@@ -184,9 +184,9 @@ enum DeadlineRateFloor {
 
     // MARK: - Where a bridge reads and records references
 
-    /// `store` nil: no W2p for this bridge (one not built to serve, e.g. in
+    /// `store` nil: no own reference for this bridge (one not built to serve, e.g. in
     /// tests or benchmarks), so nothing is read from or written to the
-    /// provider's folder; E1 and W2s still apply.
+    /// provider's folder; `contended_size` and `fleet_floor` still apply.
     struct Context: Sendable {
         let store: PrefillReferenceStore?
         let hardware: HardwareInfo?
@@ -203,7 +203,7 @@ enum DeadlineRateFloor {
             Identity(modelID: modelID, artifact: artifact, kvBackend: kvBackend, hardware: hardware)
         }
 
-        /// W2s for this build on this chip class; nil (no floor) for an unknown key.
+        /// The shipped reference for this build on this chip class; nil (no floor) for an unknown key.
         func fleetReference(modelID: String, artifact: String?) -> Double? {
             guard let artifact, let hardware else { return nil }
             return fleet.first {

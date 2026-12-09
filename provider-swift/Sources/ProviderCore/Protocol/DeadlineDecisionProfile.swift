@@ -54,13 +54,13 @@ public enum DeadlinePrefillRateSource: String, ProfilerFoldingEnum {
     /// The fresh contended rate (`ContendedPrefillAdmission`).
     case contended
     /// The contended rate lifted to a fraction of this Mac's own reference
-    /// (`DeadlineRateFloor`, W2p).
+    /// (`DeadlineRateFloor`).
     case floor
     /// The contended rate lifted to this prompt size's contended rate
-    /// (`DeadlineRateFloor`, E1).
+    /// (`DeadlineRateFloor`).
     case contendedSize = "contended_size"
     /// The contended rate lifted to a fraction of the shipped per-chip
-    /// reference (`DeadlineRateFloor`, W2s).
+    /// reference (`DeadlineRateFloor`).
     case fleetFloor = "fleet_floor"
     /// A native engine's own evidence (`NativePrefillEvidence`).
     case native

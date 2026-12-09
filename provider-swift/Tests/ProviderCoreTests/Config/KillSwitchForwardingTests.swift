@@ -27,7 +27,7 @@ struct KillSwitchForwardingTests {
         "DARKBLOOM_QWEN4_JSON_ANSWERS",
         // A Qwen4-35B-A3B logprobs request without a thinking control renders no thinking.
         "DARKBLOOM_QWEN4_LOGPROBS_THINKING_OFF",
-        // The contended fallback's floor (P-A2); `0` restores 0.10.24's admission.
+        // The contended fallback's floor; `0` restores 0.10.24's admission.
         "DARKBLOOM_TTFT_RATE_FLOOR",
         // Two decode-only steps between prompt chunks for Qwen4-35B-A3B; `0` holds none.
         "DARKBLOOM_QWEN4_DECODE_STEPS_BETWEEN_CHUNKS",
@@ -127,7 +127,7 @@ struct KillSwitchForwardingTests {
         }
     }
 
-    /// P-A2 adds exactly one name, matched exactly: the switch is forwarded at
+    /// The rate floor adds exactly one name, matched exactly: the switch is forwarded at
     /// any value, and a near name (a prefix or an extension of it) is not.
     @Test func theRateFloorSwitchIsForwardedAndANearNameIsNot() {
         #expect(DeadlineRateFloor.environmentKey == "DARKBLOOM_TTFT_RATE_FLOOR")

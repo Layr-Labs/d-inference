@@ -437,7 +437,7 @@ public actor EngineV2Bridge {
     let contendedPrefillAdmission: Bool
     /// `DeadlineRateFloor`, resolved once per bridge.
     let deadlineRateFloor: Bool
-    /// Whether this bridge keeps `DeadlineRateFloor`'s W2p reference in the
+    /// Whether this bridge keeps `DeadlineRateFloor`'s own reference in the
     /// provider's folder: true only for serving slots built by the slot factory.
     let deadlineRateFloorPersistent: Bool
     #if DEBUG

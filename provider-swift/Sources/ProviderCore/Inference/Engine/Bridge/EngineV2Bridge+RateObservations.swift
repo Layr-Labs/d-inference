@@ -89,7 +89,7 @@ extension EngineV2Bridge {
         }
         if calibration, value.phase == "isolated_prefill" { calibratedIsolatedPrefillTps = value.tps }
         if value.phase == "isolated_prefill" { prefillEvidenceRecovery.observe(requestID) }
-        // P-A2 W2p: this Mac's own reference for the contended fallback's floor
+        // This Mac's own reference for the contended fallback's floor
         // on a later load: the anchor, else the seeded isolated average. Only
         // engines that reach that fallback; nothing when the switch is off.
         if deadlineRateFloor, value.phase == "isolated_prefill", !native,

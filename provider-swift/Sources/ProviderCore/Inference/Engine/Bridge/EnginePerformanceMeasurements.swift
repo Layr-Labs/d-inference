@@ -169,7 +169,7 @@ struct EnginePerformanceMeasurements {
     private struct Rate {
         var value: Double
         var count: Int64 = 1
-        /// Samples since `value` last restarted (`DeadlineRateFloor`, E1).
+        /// Samples since `value` last restarted (`DeadlineRateFloor`, its same-size lift).
         /// `count` is lifetime and does not restart; the wire carries `count`.
         var run: Int64 = 1
         var at: ContinuousClock.Instant
@@ -246,7 +246,7 @@ struct EnginePerformanceMeasurements {
         }.min()
     }
 
-    /// P-A2 E1 (`DeadlineRateFloor`): the slowest fresh, uncached, CONTENDED
+    /// The same-size lift of `DeadlineRateFloor`: the slowest fresh, uncached, CONTENDED
     /// cell in this prompt-size band, across context, concurrency and
     /// other-model cells, that holds at least `minimumRun` samples since its
     /// value last restarted. Nil without one.

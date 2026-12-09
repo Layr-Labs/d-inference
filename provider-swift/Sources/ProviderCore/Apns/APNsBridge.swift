@@ -1,20 +1,13 @@
 import Foundation
 
-/// Bridges the macOS app delegate (which owns the APNs callbacks on the main
-/// thread) and the `ProviderLoop` actor (which owns K + the SE signer + the
-/// WebSocket send path).
-///
-/// The app delegate publishes the device token and delivers incoming pushes
-/// here; the `ProviderLoop` awaits the token before registering and installs a
-/// handler for incoming code-identity challenges. A process-wide singleton
-/// because AppKit constructs the delegate (no DI seam) and there is exactly one
-/// provider loop per process.
+/// Process-wide handoff from the APNs relay to the serving loop, which owns
+/// attestation and the coordinator connection.
 public final class APNsBridge: @unchecked Sendable {
     public static let shared = APNsBridge()
 
     private let lock = NSLock()
     private var deviceToken: String?
-    private var tokenHistory: APNsPushHistoryStore?
+    private var recordTokenPresence: (@Sendable (Bool) -> Void)?
     private var pushHandler: (@Sendable ([String: Any]) -> Void)?
     /// Pushes that arrived before the handler was installed. A code-identity
     /// challenge can land in the window between `registerForRemoteNotifications`
@@ -27,20 +20,20 @@ public final class APNsBridge: @unchecked Sendable {
 
     init() {}
 
-    /// Called by the app delegate when APNs returns a device token (hex).
+    /// Publishes the hexadecimal device token returned by APNs.
     public func setDeviceToken(_ hex: String) {
         lock.lock()
         deviceToken = hex
-        tokenHistory?.recordDeviceToken(present: true)
+        recordTokenPresence?(true)
         lock.unlock()
     }
 
     /// Keep the diagnostic file current even after the startup waiter expires.
     /// Serialize installation and callbacks so a stale initial false cannot win.
-    public func trackDeviceToken(in history: APNsPushHistoryStore) {
+    func trackDeviceToken(_ recordPresence: @escaping @Sendable (Bool) -> Void) {
         lock.withLock {
-            tokenHistory = history
-            history.recordDeviceToken(present: deviceToken != nil)
+            recordTokenPresence = recordPresence
+            recordPresence(deviceToken != nil)
         }
     }
 
@@ -63,7 +56,7 @@ public final class APNsBridge: @unchecked Sendable {
         return currentDeviceToken()
     }
 
-    /// Installs the handler the app delegate invokes for each incoming push, then
+    /// Installs the handler the relay invokes for each incoming push, then
     /// flushes any pushes that arrived before it was installed.
     public func setPushHandler(_ handler: @escaping @Sendable ([String: Any]) -> Void) {
         lock.lock()
@@ -75,7 +68,7 @@ public final class APNsBridge: @unchecked Sendable {
         for userInfo in buffered { handler(userInfo) }
     }
 
-    /// Called by the app delegate on didReceiveRemoteNotification.
+    /// Delivers an incoming APNs dictionary to the serving loop.
     public func deliverPush(_ userInfo: [String: Any]) {
         lock.lock()
         if let h = pushHandler {
@@ -87,5 +80,16 @@ public final class APNsBridge: @unchecked Sendable {
             if pendingPushes.count > maxPendingPushes { pendingPushes.removeFirst() }
             lock.unlock()
         }
+    }
+}
+
+extension APNsRelayServer {
+    public convenience init(
+        bridge: APNsBridge, runDirectoryParent: String = "/tmp", expectedPeerPID: pid_t? = nil
+    ) throws {
+        try self.init(
+            runDirectoryParent: runDirectoryParent, expectedPeerPID: expectedPeerPID,
+            deviceToken: bridge.setDeviceToken, remoteNotification: bridge.deliverPush
+        )
     }
 }

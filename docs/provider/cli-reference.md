@@ -1,6 +1,6 @@
 # Provider CLI reference
 
-> Last updated: 2026-12-04
+> Last updated: 2026-12-08
 
 Reference for the `darkbloom` command-line tool: every subcommand and flag, the
 files and identifiers it creates, the `provider.toml` keys it reads with their
@@ -129,14 +129,14 @@ The hidden `--native-serve-qualification-v1 <ws-url> <private-directory>` entry
 is an explicitly enabled physical diagnostic, not an installed-service command.
 `NativeServeQualificationCommand` in
 `provider-swift/Sources/darkbloom/NativeServeQualificationCommand.swift` runs a
-separate AppKit host without `Start`, APNs registration or daemon replacement.
+separate diagnostic task without `Start`, APNs registration or daemon replacement.
 It requires `DARKBLOOM_NATIVE_SERVE_QUALIFICATION=1`, a signed release app,
 literal `127.0.0.1` WebSocket transport and owner-only inputs. See
 [native serving qualification](../developer/test.md#native-serving-qualification)
 for isolation, evidence and untested-scope limits.
 
 Every `darkbloom` invocation on macOS below 27 prints an informational upgrade
-warning to stderr before command parsing or AppKit hosting, including help,
+warning to stderr before command parsing or serving, including help,
 version and background commands. `MacOSUpgradeNotice.emit` in
 `provider-swift/Sources/darkbloom/MacOSUpgradeNotice.swift` names the local OS,
 says that this Mac cannot serve because Darkbloom verifies Macs with App Attest
@@ -358,10 +358,11 @@ picker (downloads included) and memory question:
   takes the serving lock, and on the way out ``Only me in this terminal
   stopped; nothing serves on this Mac now. `darkbloom start` serves it again as
   saved: <choice>.``
-- **AppKit** hosts only a start that serves in its own process (`--foreground`,
-  `--local --here`, `--local --distributed`, or a service's `start --local`;
-  `ProviderAppKitHost.shouldHost`), so Ctrl-C still ends Only me's background
-  setup at the picker or a download.
+- **Drain signals** are installed for starts serving in their own process
+  (`--foreground`, `--local --here`, `--local --distributed`, or a service's
+  `start --local`; `ProviderAppKitHost.shouldHost`). Ctrl-C during Only me's
+  background setup still interrupts the picker or download. A foreground
+  network start can launch the optional [APNs relay](../architecture/security/encryption.md#legacy-apns-relay).
 
 - **One port per Mac** (`LocalAPIPort.choose`,
   `provider-swift/Sources/ProviderCore/Config/LocalAPIPort.swift`): every local
@@ -1008,7 +1009,7 @@ darkbloom stop --force             # explicit interruption, including stalled wo
 
 Use the [stop flags](#darkbloom-stop) and [restart flags](#darkbloom-restart) below
 for deadline recovery. Commands do not initiate graceful shutdown by killing the
-serve task. `SIGTERM`, `SIGINT` and AppKit termination enter the same drain;
+serve task. `SIGTERM` and `SIGINT` enter the same drain.
 Only me (`--local`) also waits for active HTTP response bodies. A second `SIGINT`
 (Ctrl-C) after any stop signal ends the process at once with status 130, without
 finishing the drain, and says so on stderr; a second `SIGTERM` or `SIGHUP` only

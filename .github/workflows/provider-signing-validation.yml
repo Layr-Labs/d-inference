@@ -114,6 +114,7 @@ jobs:
             --metallib "$RUNNER_TEMP/metallib/mlx.metallib" \
             --cluster-helpers "$RUNNER_TEMP/cluster-helpers" \
             --output "$RUNNER_TEMP/unsigned-stage" --version "$EXPECTED_VERSION"
+          python3 tooling/scripts/provider-signing-validation.py binary-policy --app "$RUNNER_TEMP/unsigned-stage/$APP_NAME"
           tar czf "$RUNNER_TEMP/unsigned-validation.tar.gz" -C "$RUNNER_TEMP/unsigned-stage" .
       - name: Retain unsigned input for the separate signing job
         id: unsigned_retention
@@ -176,6 +177,7 @@ jobs:
             --archive "$RUNNER_TEMP/incoming/unsigned-validation.tar.gz" \
             --output "$RUNNER_TEMP/signing-stage" \
             --source-sha "$EXPECTED_SOURCE" --version "$EXPECTED_VERSION"
+          python3 tooling/scripts/provider-signing-validation.py binary-policy --app "$RUNNER_TEMP/signing-stage/$APP_NAME"
       - name: Embed and check the provisioning profile
         env:
           PROFILE_BASE64: ${{ secrets.PROVISIONING_PROFILE_BASE64 }}

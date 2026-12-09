@@ -114,3 +114,9 @@ public final class APNsPushHistoryStore: @unchecked Sendable {
         return history
     }
 }
+
+extension APNsBridge {
+    public func trackDeviceToken(in history: APNsPushHistoryStore) {
+        trackDeviceToken { history.recordDeviceToken(present: $0) }
+    }
+}

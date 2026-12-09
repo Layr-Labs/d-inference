@@ -1,6 +1,6 @@
 # Release A Provider Version
 
-> Last updated: 2026-12-04
+> Last updated: 2026-12-08
 
 Build, sign, notarize and publish an explicitly authorized provider artifact.
 The pipeline registers its exact official identity through the external platform
@@ -596,14 +596,10 @@ These surfaces are shared, and an operator must know about them:
   install's LaunchAgent. Both installs read the same shell exports, so an export
   that is meant for one install also reaches the other the next time it is
   started from that shell.
-- APNs (known limitation, pending a test with two installs on one Mac). Both
-  installs have the bundle identifier `io.darkbloom.provider`, so they register
-  the same push topic and receive the same device token
-  (`provider-swift/Sources/darkbloom/ProviderAppKitHost.swift`,
-  `provider-swift/Sources/ProviderCore/Apns/APNsBridge.swift`). apsd delivers each push to
-  one process. A production code-identity challenge can therefore reach the dev
-  process on the legacy path without App Attest. A separate dev bundle
-  identifier and provisioning profile are necessary to remove this limitation.
+- Legacy APNs uses the optional relay described in
+  [Provider Encryption And Privacy](../architecture/security/encryption.md#legacy-apns-relay).
+  Separately provisioned relays using the same app identity share a push topic.
+  Coordinate the App ID and profile when qualifying more than one install.
 - Unified memory. `doctor` warns when the other install's provider process is
   running, from that install's daemon state file. Model-fit estimates do not
   include the other install's models, so two serving providers can cause jetsam.
@@ -1538,6 +1534,27 @@ branch is refused. The build selects Xcode 27.2 and installs its Metal toolchain
 compiles the Metal kernels. It checks the version, and a separate runner downloads
 the unsigned artifact by its artifact id and digest and verifies it before
 signing (`scripts/provider-signing-validation.py`).
+
+Both build workflows run `scripts/provider-signing-validation.py binary-policy`
+on the staged unsigned app before archiving it and again after unpacking
+before credentials are loaded. The command requires the executable named in
+`Info.plist` and the cluster worker. It uses `otool -L`
+to check the thin arm64 executables and refuses AppKit, HIToolbox, Carbon,
+GPUToolsCapture and MetalTools framework dependencies. The exact
+`Contents/Helpers/darkbloom-apns-relay` path is exempt from the link check.
+Shipping a relay for legacy APNs requires provisioning, enforcement of the
+serving parent's signing identity, and physical registration qualification.
+The standard release workflow stages the CLI and existing helpers.
+
+For an isolated Enhanced Security measurement, pass `--strict-guard-objects`,
+`--checked-allocations-soft-mode`, or both to
+`scripts/prepare-app-attest-entitlements.py`. Use the same flags for
+`--verify` and the signing validator's `cli-entitlements` or
+`bundle-entitlements` check. Bundle validation applies the requested settings
+to every executable it checks. The production configuration retains
+`com.apple.security.hardened-process.no-guard-objects` and leaves
+`com.apple.security.hardened-process.checked-allocations.soft-mode` absent.
+Changing either setting in release signing requires physical measurement.
 
 Unpacking caps compressed and declared total member bytes at 2 GiB, individual
 members at 512 MiB and count at 16,384. Unsafe links/paths, duplicate normalized

@@ -33,6 +33,7 @@ let package = Package(
         .executable(name: "darkbloom-fan-helper", targets: ["DarkbloomFanHelper"]),
         .executable(name: "darkbloom-enclave", targets: ["DarkbloomEnclaveCLI"]),
         .executable(name: "darkbloom-publish", targets: ["darkbloom-publish"]),
+        .executable(name: "darkbloom-apns-relay", targets: ["darkbloom-apns-relay"]),
     ],
     dependencies: [
         .package(path: "../libs/mlx-swift"),
@@ -313,6 +314,7 @@ let package = Package(
             ],
             path: "Sources/darkbloom-publish"
         ),
+        .executableTarget(name: "darkbloom-apns-relay", path: "Sources/darkbloom-apns-relay"),
 
         // ----------------------------------------------------------------
         // Tests — protocol round-trip, hardware detection, crypto interop

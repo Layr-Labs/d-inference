@@ -1,6 +1,6 @@
 # Provider Encryption And Privacy
 
-> Last updated: 2026-12-03
+> Last updated: 2026-12-08
 
 This page describes the provider's plaintext boundary, encrypted network traffic
 and local cache storage. Backend cryptographic implementation and consumer
@@ -61,6 +61,20 @@ Consumer-facing verification copy therefore describes process protections.
 [Qualified App Attest serving authorization](../../reference/provider-authorization.md)
 is an independent path and never implies legacy APNs verification; see
 [`attestation.md`](./attestation.md).
+
+### Legacy APNs relay
+
+The foreground network CLI owns the keys and handles decrypted code-identity
+challenges. The optional `darkbloom-apns-relay` executable owns APNs
+registration and runs AppKit. The CLI passes the private Unix socket in
+`DARKBLOOM_APNS_RELAY_SOCKET` and allowlists the helper's environment. Each
+side verifies the peer's effective user ID. The CLI checks the PID of the
+helper it launched, and the helper checks that the listener is its parent
+process. The socket accepts bounded frames for a device token, a registration error or an opaque
+push dictionary. Challenge decryption and signing stay in the serving
+process. The relay requests remote notification registration only.
+See `provider-swift/Sources/ProviderCore/Apns/APNsRelay.swift` (`APNsRelayServer`)
+and `provider-swift/Sources/darkbloom-apns-relay/main.swift` (`RelayDelegate`).
 
 ## Mechanism
 

@@ -63,6 +63,12 @@ HARDENED_PROCESS_ENTITLEMENT = "com.apple.security.hardened-process"
 ENHANCED_SECURITY_VERSION_ENTITLEMENT = "com.apple.security.hardened-process.enhanced-security-version-string"
 PLATFORM_RESTRICTIONS_ENTITLEMENT = "com.apple.security.hardened-process.platform-restrictions-string"
 NO_GUARD_OBJECTS_ENTITLEMENT = "com.apple.security.hardened-process.no-guard-objects"
+CHECKED_ALLOCATIONS_SOFT_MODE_ENTITLEMENT = "com.apple.security.hardened-process.checked-allocations.soft-mode"
+FORBIDDEN_LINKED_DYLIBS = ("AppKit.framework", "HIToolbox.framework", "Carbon.framework",
+                           "GPUToolsCapture.framework", "MetalTools.framework")
+APPKIT_EXEMPT_HELPERS = ("Contents/Helpers/darkbloom-apns-relay",)
+DYLIB_LINE = re.compile(r"[ \t]+(\S.*?) \(compatibility version [0-9]+\.[0-9]+\.[0-9]+, "
+                        r"current version [0-9]+\.[0-9]+\.[0-9]+(?:, (?:weak|reexport|upward|lazy))?\)")
 ENHANCED_SECURITY_VERSION = "2"
 PLATFORM_RESTRICTIONS_LEVEL = "2"
 # The hardened runtime's CodeDirectory flag (CS_RUNTIME).
@@ -343,7 +349,7 @@ def cli_entitlements(arguments):
         raise ValueError("Signed CLI enables or malforms get-task-allow")
     if runtime_exceptions(value):
         raise ValueError("Signed CLI carries a hardened-runtime exception: " + ", ".join(runtime_exceptions(value)))
-    if not platform_restricted(value):
+    if not platform_restricted(value, **measurement_flags(arguments)):
         raise ValueError("Signed CLI does not opt in to platform restrictions")
 
 
@@ -373,18 +379,21 @@ def debug_task_allowed(entitlements):
     return any(entitlements.get(key, False) is not False for key in DEBUG_TASK_ENTITLEMENTS)
 
 
-def platform_restricted(entitlements):
-    """True when the entitlements are exactly the qualified opt-in to Apple's
-    platform restrictions: the hardened-process key true, the Enhanced Security
-    version string "2", the restrictions level string "2", and guard objects
-    off. The kernel refuses to launch an executable whose version or level is
-    not a base-10 number (or whose level is outside 2 to 7), and level "3" or
-    later is a different kernel level (V3) that was never qualified; any other
-    value needs its own qualification first."""
+def measurement_flags(arguments):
+    return {flag: getattr(arguments, flag, False)
+            for flag in ("strict_guard_objects", "checked_allocations_soft_mode")}
+
+
+def platform_restricted(entitlements, *, strict_guard_objects=False, checked_allocations_soft_mode=False):
+    """Require the qualified version and level, plus the requested measurement settings."""
+    guard_objects = (NO_GUARD_OBJECTS_ENTITLEMENT not in entitlements if strict_guard_objects
+                     else entitlements.get(NO_GUARD_OBJECTS_ENTITLEMENT) is True)
+    soft_mode = (entitlements.get(CHECKED_ALLOCATIONS_SOFT_MODE_ENTITLEMENT) is True
+                 if checked_allocations_soft_mode else CHECKED_ALLOCATIONS_SOFT_MODE_ENTITLEMENT not in entitlements)
     return (entitlements.get(HARDENED_PROCESS_ENTITLEMENT) is True
             and entitlements.get(ENHANCED_SECURITY_VERSION_ENTITLEMENT) == ENHANCED_SECURITY_VERSION
             and entitlements.get(PLATFORM_RESTRICTIONS_ENTITLEMENT) == PLATFORM_RESTRICTIONS_LEVEL
-            and entitlements.get(NO_GUARD_OBJECTS_ENTITLEMENT) is True)
+            and guard_objects and soft_mode)
 
 
 def runtime_exceptions(entitlements):
@@ -485,6 +494,89 @@ def architecture_problem(path):
     return None if is_arm64_macho(path) else "is not a thin arm64 Mach-O file"
 
 
+def otool_paths(otool_output):
+    lines = otool_output.splitlines()
+    if len(lines) < 2 or not lines[0].endswith(":") or not lines[0][:-1].strip() or lines[0][0].isspace():
+        raise ValueError("otool -L returned empty or malformed output")
+    paths = []
+    for line in lines[1:]:
+        entry = DYLIB_LINE.fullmatch(line)
+        if not entry or not entry[1].strip():
+            raise ValueError("otool -L returned a malformed dylib entry")
+        paths.append(entry[1])
+    return paths
+
+
+def linked_dylibs(path):
+    """Return the validated dylib paths of a single thin Mach-O file."""
+    try:
+        output = subprocess.check_output(["otool", "-L", str(path.absolute())], stderr=subprocess.PIPE, text=True)
+    except (OSError, subprocess.CalledProcessError, UnicodeError) as error:
+        raise ValueError("otool -L could not inspect the binary") from error
+    return otool_paths(output)
+
+
+def forbidden_linked_dylibs(otool_output):
+    return forbidden_frameworks(otool_paths(otool_output))
+
+
+def forbidden_frameworks(paths):
+    components = {component for path in paths for component in path.split("/")}
+    return [framework for framework in FORBIDDEN_LINKED_DYLIBS if framework in components]
+
+
+def binary_policy_problem(path):
+    if path.is_symlink() or not path.is_file():
+        return "is missing or not a regular file"
+    try:
+        if problem := architecture_problem(path):
+            return problem
+        if forbidden := forbidden_frameworks(linked_dylibs(path)):
+            return "links forbidden frameworks: " + ", ".join(forbidden)
+    except (OSError, ValueError) as error:
+        return str(error)
+    return None
+
+
+def secret_holding_executables(app):
+    if app.is_symlink() or not app.is_dir():
+        raise ValueError(f"{app} is missing or not an app directory")
+    if symlinks := symlink_problems(app):
+        raise ValueError("; ".join(symlinks))
+    with (app / "Contents/Info.plist").open("rb") as source:
+        info = plistlib.load(source)
+    main = info.get("CFBundleExecutable") if isinstance(info, dict) else None
+    if not isinstance(main, str) or not main or main.startswith(".") or "/" in main:
+        raise ValueError("Info.plist has no valid CFBundleExecutable")
+    for name, form in REVIEWED_DATA_FILES.items():
+        path = app / name
+        if path.is_file() and (problem := data_file_problem(path, form)):
+            raise ValueError(f"{name} {problem}")
+    executables = bundle_executables(app)
+    for required in (f"Contents/MacOS/{main}", "Contents/Helpers/darkbloom-cluster-worker"):
+        if required not in executables:
+            raise ValueError(f"{required} is missing")
+    return [name for name in executables if name not in APPKIT_EXEMPT_HELPERS]
+
+
+def check_binary_policy(app=None, binaries=None):
+    if app is None and not binaries:
+        raise ValueError("binary-policy requires --app or --binary")
+    paths = list(binaries or [])
+    if app is not None:
+        paths.extend(app / name for name in secret_holding_executables(app))
+        for name in APPKIT_EXEMPT_HELPERS:
+            helper = app / name
+            if helper.exists():
+                problem = architecture_problem(helper) if helper.is_file() else "is not a regular file"
+                if problem:
+                    raise ValueError(f"{helper} {problem}")
+    for path in paths:
+        if problem := binary_policy_problem(path):
+            raise ValueError(f"{path} {problem}")
+        print(f"{path}: binary policy passed")
+
+
 def developer_id_problem(path, team=RELEASE_TEAM_IDENTIFIER):
     """None when `path` carries the team's Developer ID signature. An ad-hoc
     signature, or only the one the linker gives every arm64 binary it links,
@@ -503,7 +595,7 @@ def developer_id_problem(path, team=RELEASE_TEAM_IDENTIFIER):
     return None
 
 
-def entitlement_problem(path):
+def entitlement_problem(path, *, strict_guard_objects=False, checked_allocations_soft_mode=False):
     """None when `path`'s signature leaves get-task-allow absent or false,
     carries no hardened-runtime exception and opts in to platform restrictions."""
     result = subprocess.run(["codesign", "-d", "--entitlements", "-", "--xml", str(path)], capture_output=True)
@@ -515,7 +607,8 @@ def entitlement_problem(path):
     exceptions = runtime_exceptions(value)
     if exceptions:
         return "carries a hardened-runtime exception: " + ", ".join(exceptions)
-    if not platform_restricted(value):
+    if not platform_restricted(value, strict_guard_objects=strict_guard_objects,
+                               checked_allocations_soft_mode=checked_allocations_soft_mode):
         return "does not opt in to platform restrictions"
     return None
 
@@ -678,9 +771,10 @@ def bundle_entitlements(arguments):
         else:
             print(f"{name}: listed data file, not executable")
     executables = bundle_executables(app)
+    flags = measurement_flags(arguments)
     for name in executables:
         path = app / name
-        problem = architecture_problem(path) or developer_id_problem(path) or entitlement_problem(path)
+        problem = architecture_problem(path) or developer_id_problem(path) or entitlement_problem(path, **flags)
         if problem:
             refused.append(f"{name} {problem}")
             continue
@@ -851,6 +945,12 @@ def main():
     bundle_parser.add_argument("--app", type=Path, required=True)
     bundle_parser.add_argument("--record", type=Path,
                                help="Write the executables checked, one per line, once every check passes")
+    for entitlement_parser in (entitlements_parser, bundle_parser):
+        entitlement_parser.add_argument("--strict-guard-objects", action="store_true")
+        entitlement_parser.add_argument("--checked-allocations-soft-mode", action="store_true")
+    binary_parser = commands.add_parser("binary-policy")
+    binary_parser.add_argument("--app", type=Path)
+    binary_parser.add_argument("--binary", type=Path, action="append")
     pin_parser = commands.add_parser("coordinator-pin")
     pin_parser.add_argument("--app", type=Path, required=True)
     pin_parser.add_argument("--source", type=Path, default=PINNED_AUTHORITIES_SOURCE)
@@ -872,6 +972,12 @@ def main():
     for name in ["output", "notary"]:
         receipt_parser.add_argument("--" + name, type=Path, required=True)
     arguments = parser.parse_args()
+    if arguments.command == "binary-policy":
+        try:
+            check_binary_policy(app=arguments.app, binaries=arguments.binary)
+        except (ValueError, OSError) as error:
+            binary_parser.exit(1, f"binary-policy: {error}\n")
+        return
     {"stage": stage, "unpack": unpack, "profile": profile,
      "cli-entitlements": cli_entitlements, "cluster-helpers": cluster_helpers,
      "executable-modes": executable_modes,

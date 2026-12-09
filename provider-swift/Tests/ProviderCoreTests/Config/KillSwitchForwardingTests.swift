@@ -25,6 +25,8 @@ struct KillSwitchForwardingTests {
         "DARKBLOOM_TOOL_ARGUMENT_GRAMMAR", "DARKBLOOM_QWEN_TOOL_WHITESPACE_CAP",
         "DARKBLOOM_QWEN_VALUE_CLOSE_FAST_MASK", "DARKBLOOM_QWEN_VALUE_CLOSE_GRAMMAR",
         "DARKBLOOM_QWEN4_JSON_ANSWERS",
+        // A Qwen4-35B-A3B logprobs request without a thinking control renders no thinking.
+        "DARKBLOOM_QWEN4_LOGPROBS_THINKING_OFF",
         // Two decode-only steps between prompt chunks for Qwen4-35B-A3B; `0` holds none.
         "DARKBLOOM_QWEN4_DECODE_STEPS_BETWEEN_CHUNKS",
         // The Qwen4 wired residency's idle heartbeat; `0` holds none.

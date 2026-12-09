@@ -1,6 +1,6 @@
 # Provider inference engine
 
-> Last updated: 2026-12-04
+> Last updated: 2026-12-09
 
 How a chat-completion request is served inside the `darkbloom` provider
 process: one in-process engine (`mlx-swift-lm`
@@ -64,7 +64,11 @@ The scheduler limits entries to the requested alternatives and drops those of
 withheld reasoning (`WithheldReasoningLogprobsFilter` for `<think>` spans)
 before either encoder sees them; with `DARKBLOOM_LOGPROBS_RETURNED_THOUGHT_FILTER` on
 (the default) it drops a RETURNED `<think>` thought's entries too, on the text route
-of Qwen4-35B-A3B (`ReturnedThoughtLogprobs.modelTypes`). Inkling 2 keeps only its answer's and calls'
+of Qwen4-35B-A3B (`ReturnedThoughtLogprobs.modelTypes`). A Qwen4-35B-A3B chat request that asks
+for `logprobs` (a JSON `true`) and carries no thinking control renders the
+no-thinking prompt, so a small `max_tokens` is not spent on reasoning before the
+answer (`Qwen4LogprobsThinkingDefault`, `DARKBLOOM_QWEN4_LOGPROBS_THINKING_OFF`, on by
+default); any explicit thinking control keeps its meaning. Inkling 2 keeps only its answer's and calls'
 entries on every request with logprobs, whether its reasoning is returned or
 withheld (`InklingWithheldReasoningLogprobsFilter`, which classifies each entry
 by the message its token lands in, as `Inkling2OutputChannels` reads the

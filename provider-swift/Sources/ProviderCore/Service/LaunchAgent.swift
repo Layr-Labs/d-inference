@@ -932,6 +932,10 @@ public enum LaunchAgent: Sendable {
         // Declined reasoning is withheld on every covered family; `0` keeps
         // it to Flint, GLM-5.3 and Inkling 2 (`ProviderPromptContractPipeline`).
         ProviderPromptContractPipeline.declinedReasoningEnvironmentKey,
+        // A Qwen4-35B-A3B logprobs request with no thinking control renders
+        // the no-thinking prompt; `0` keeps thinking on by default
+        // (`Qwen4LogprobsThinkingDefault`).
+        Qwen4LogprobsThinkingDefault.environmentKey,
         // The provider's splitters and filters find, hold and cut markers by
         // scalar; `0` restores every Character search (`ProviderScalarMarkers`).
         ProviderScalarMarkers.environmentKey,

@@ -95,7 +95,8 @@ enum CoordinatorCertificatePath {
     }
 
     private static func validityFinding(_ certificate: X509Certificate, at date: Date) -> Finding? {
-        guard date >= certificate.notBefore, date <= certificate.notAfter else { return .outsideValidity }
+        guard date.timeIntervalSince(certificate.notBefore) >= 0,
+              date.timeIntervalSince(certificate.notAfter) <= 0 else { return .outsideValidity }
         return certificate.hasUnreadCriticalExtension ? .unreadCriticalExtension : nil
     }
 

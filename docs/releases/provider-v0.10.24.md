@@ -32,8 +32,7 @@ security reads behind the coordinator's attestation challenges now each have a t
   cluster member. A held Mac still never registers.
 - **Attestation checks have a time limit.** The security reads behind the coordinator's attestation challenges each get
   at most 5 seconds (20 seconds in all), so a tool that never answers can't keep the reply past the coordinator's
-  30-second limit. A read that doesn't answer in time reports the setting as not confirmed; it never reports a value it
-  did not read.
+  30-second limit. A read that doesn't answer in time reports the setting as not passing, never as safe.
 
 ## Pairs
 

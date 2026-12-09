@@ -1,6 +1,6 @@
 # Provider Attestation
 
-> Last updated: 2026-12-03
+> Last updated: 2026-12-09
 
 Provider attestation binds keys and reported runtime identity to an approved
 process. It does not prove model correctness, physical uniqueness, certified
@@ -118,6 +118,15 @@ is a UTC RFC 3339 time to the second within five minutes of the provider's
 clock (`SealedChallengeShape.isAttestationChallenge`, checked in
 `AttestationBuilder.signChallenge`). Any other challenge is refused before the
 key is used and gets no reply.
+
+The status a challenge reply signs carries the RDMA, SIP and authenticated-root
+readings. Their commands (`rdma_ctl status`, `csrutil authenticated-root
+status` then `diskutil info /`, and `csrutil status` only when the kernel's SIP
+value can't be read) each get at most 5 seconds
+(`BootSecuritySnapshot.liveRunner`), 20 seconds in all, so a hung tool can't
+hold the reply past the coordinator's 30 s. A setting that gets no reading in
+time (for authenticated root, from neither csrutil nor diskutil) is reported as
+not passing (false), never as safe.
 
 The challenge and status signatures carry purpose labels when the coordinator
 asks for them (`AttestationSigningProtocol`). The provider registers

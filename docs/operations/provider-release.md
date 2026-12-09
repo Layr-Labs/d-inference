@@ -1,6 +1,6 @@
 # Release A Provider Version
 
-> Last updated: 2026-12-08
+> Last updated: 2026-12-09
 
 Build, sign, notarize and publish an explicitly authorized provider artifact.
 The pipeline registers its exact official identity through the external platform
@@ -28,7 +28,32 @@ runs the SDK qualification with no secrets first; then the reusable
 staging and publication chain for one environment. To find the newest dev release, read
 `https://api.dev.darkbloom.dev/v1/releases/latest`.
 
-`ProviderCore.version` is prepared as `0.10.23` over `v0.10.22`, with the changes reviewed for this release and listed in
+`ProviderCore.version` is prepared as `0.10.24` over `v0.10.23` (`6525eb9c89e4c58d5dfbd0c192e3bfb9deb82cab`), a hotfix
+with the changes listed in the [`v0.10.24` changelog entry](../../CHANGELOG.md) and its release notes
+([`docs/releases/provider-v0.10.24.md`](../releases/provider-v0.10.24.md)): a release build reads the Secure Boot
+setting in every language macOS reports it in, a provider held for boot security looks for a newer release while it
+holds, and the attestation challenge's security reads each get at most 5 seconds.
+
+Before tagging `v0.10.24`:
+
+- The release branch is `v0.10.23`'s release commit, `master`'s head, plus one signed commit per change and the
+  Prepare; it merges into `master` as one squash commit, and `master` takes no other change until the tag.
+- The release tooling signs a validation build and a release only from `master`
+  (`scripts/provider_release_resume/api.py`): the pull request merges first, the signed validation build
+  (`validation_only`) runs on that `master` commit, and the tag goes on the same commit. The publication's one `prod`
+  approval waits until that validation build has passed on the tagged commit.
+- Full CI green on the pull request's final head, with the `run-ci` and `run-release-ci` labels (the provider tests and
+  the SDK 27 release and qualification jobs); no run is waived.
+- A Mac held on `0.10.23` takes `0.10.24` at its next start (a restart of the Mac or `darkbloom restart`);
+  publication alone does not reach it.
+- The tagged commit is on `master` and verified, holds `ProviderCore.version` `0.10.24`, keeps the plain-build
+  default `prod`, holds the GitHub release notes
+  ([`docs/releases/provider-v0.10.24.md`](../releases/provider-v0.10.24.md)), and its `changelog.d/` holds only
+  `README.md`.
+- Rollback: no rollback release is staged in advance; the updater refuses a release older than itself, so a rollback
+  goes forward by version. `darkbloom update --rollback` puts back `0.10.23` on a Mac that updated from it.
+
+The `v0.10.23` preparation, kept as its record: `ProviderCore.version` was prepared as `0.10.23` over `v0.10.22`, with the changes reviewed for this release and listed in
 the [`v0.10.23` changelog entry](../../CHANGELOG.md): Qwen 3.5 9B reads a null-only tool parameter as null by default, a
 provider re-registers sooner after a refused connection, then once an hour, an opt-in tool schema passthrough, and the
 provider-hardening set and Qwen4 35B A3B support merged to `dev`: platform restrictions on every shipped executable, release-build serving checks
@@ -111,6 +136,9 @@ After publish: `dev` takes this release's changes from the `v0.10.23` commit in 
 pull request. Set the GitHub release body
 from those notes only if the release run did not.
 
+`v0.10.23` was [published on 2026-12-08](https://github.com/Layr-Labs/d-inference/releases/tag/v0.10.23)
+from `6525eb9c89e4c58d5dfbd0c192e3bfb9deb82cab` (notes:
+[`docs/releases/provider-v0.10.23.md`](../releases/provider-v0.10.23.md)),
 `v0.10.22` was [published on 2026-12-05](https://github.com/Layr-Labs/d-inference/releases/tag/v0.10.22)
 from `848b9ee2234560e707449b558c4fbc09a078aabd` (notes:
 [`docs/releases/provider-v0.10.22.md`](../releases/provider-v0.10.22.md)),

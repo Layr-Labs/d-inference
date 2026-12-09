@@ -30,6 +30,11 @@ control, and stops a busy Mac from refusing requests at a collapsed prefill rate
   Any thinking control keeps its meaning (`enable_thinking` or its `chat_template_kwargs` spelling, `reasoning_effort`,
   `reasoning.enabled`, `reasoning.effort`, `reasoning.max_tokens`). Other models are unchanged.
   `DARKBLOOM_QWEN4_LOGPROBS_THINKING_OFF=0` keeps thinking on by default, as before.
+- **Qwen4-35B-A3B answers within a small output limit.** It thinks by default, and a small `max_tokens` could be
+  spent on its thought before any answer: the reply ended `length` with empty content. A request whose limit is at
+  most 1,024 tokens and that carries no thinking control now renders the no-thinking prompt, as a `logprobs` request
+  already does. Any explicit thinking control keeps its meaning. `DARKBLOOM_QWEN4_SMALL_LIMIT_THINKING_OFF=0` keeps the
+  model's default thinking; it is a reviewed switch, forwarded by the LaunchAgent, that keeps reviewed serving profiles.
 - **A busy Mac no longer refuses requests at a collapsed prefill rate after a model loads.** Until a model has prefilled
   a prompt alone, deadline admission priced a busy Mac's requests at the rate measured under that load, with no lower
   bound, and one slow sample could refuse almost every request for up to two minutes. That rate now only lifts: to the

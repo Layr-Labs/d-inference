@@ -274,6 +274,18 @@ extension MultiModelBatchSchedulerEngine {
             // reasoning.max_tokens) keeps its meaning. Qwen4 has no coordinator
             // prompt contract, so no sidecar mirror is needed.
             context["enable_thinking"] = false
+        } else if Qwen4SmallLimitThinkingDefault.applies(modelType: modelType, maxTokens: request.maxTokens)
+            && controls.enableThinking == nil && effort == nil
+            && controls.reasoningBudgetTokens == nil
+        {
+            // Qwen4's default thinking can spend a small output limit before
+            // any answer: the reply ends `length` with empty content. A
+            // request whose limit is at most the bound and that carries no
+            // thinking control uses the no-thinking prompt; any explicit
+            // control keeps its meaning, and
+            // `DARKBLOOM_QWEN4_SMALL_LIMIT_THINKING_OFF=0` keeps the model's
+            // default thinking (`Qwen4SmallLimitThinkingDefault`).
+            context["enable_thinking"] = false
         }
         if let effort {
             context["reasoning_effort"] = ReasoningEffortPolicy.templateEffort(

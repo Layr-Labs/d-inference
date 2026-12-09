@@ -295,6 +295,10 @@ public enum Qwen4KillSwitches {
         Switch("DARKBLOOM_QWEN4_PREFILL_MIRROR_CHARGED", .offWord, capacity: true, onByDefault: false),
         Switch("DARKBLOOM_QWEN4_PREFILL_MIRROR_NEEDS_ADMISSION", .offWord, capacity: true, onByDefault: false),
         Switch("DARKBLOOM_QWEN4_MTP_BACKLOG_TIGHT", .offWord, capacity: true, onByDefault: false),
+        // Added in 0.10.25, provider-side: a Qwen4-35B-A3B request with a small output
+        // limit and no thinking control renders the no-thinking prompt; an off word keeps
+        // the model's default thinking (`Qwen4SmallLimitThinkingDefault`).
+        Switch("DARKBLOOM_QWEN4_SMALL_LIMIT_THINKING_OFF", .offWord),
     ]
 
     static let byKey: [String: Switch] = Dictionary(uniqueKeysWithValues: all.map { ($0.key, $0) })

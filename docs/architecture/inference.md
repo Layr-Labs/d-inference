@@ -68,7 +68,13 @@ of Qwen4-35B-A3B (`ReturnedThoughtLogprobs.modelTypes`). A Qwen4-35B-A3B chat re
 for `logprobs` (a JSON `true`) and carries no thinking control renders the
 no-thinking prompt, so a small `max_tokens` is not spent on reasoning before the
 answer (`Qwen4LogprobsThinkingDefault`, `DARKBLOOM_QWEN4_LOGPROBS_THINKING_OFF`, on by
-default); any explicit thinking control keeps its meaning. Inkling 2 keeps only its answer's and calls'
+default); any explicit thinking control keeps its meaning. The same
+no-thinking prompt also serves a Qwen4-35B-A3B request whose output limit is at
+most 1,024 tokens and that carries no thinking control, so a small limit is not
+spent on reasoning before any answer (`Qwen4SmallLimitThinkingDefault`,
+`DARKBLOOM_QWEN4_SMALL_LIMIT_THINKING_OFF`, on by default; `0` keeps the
+model's default thinking).
+Inkling 2 keeps only its answer's and calls'
 entries on every request with logprobs, whether its reasoning is returned or
 withheld (`InklingWithheldReasoningLogprobsFilter`, which classifies each entry
 by the message its token lands in, as `Inkling2OutputChannels` reads the

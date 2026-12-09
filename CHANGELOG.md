@@ -23,6 +23,8 @@ Prepared on 2026-12-09; tagging and publication are separate steps.
 - Qwen4-35B-A3B: a request that asks for `logprobs` and sets no thinking control now gets no reasoning.
   `DARKBLOOM_QWEN4_LOGPROBS_THINKING_OFF=0` keeps thinking on by default. The coordinator's logprobs floor is deployed
   before Qwen4-35B-A3B's catalog row lists logprobs.
+- Qwen4-35B-A3B: a request with an output limit of at most 1,024 tokens and no thinking control renders the
+  no-thinking prompt, so the limit is not spent on reasoning (`DARKBLOOM_QWEN4_SMALL_LIMIT_THINKING_OFF=0` restores).
 - Deadline admission: before a model has an isolated prefill rate of its own, a busy Mac's contended prefill rate now
   only lifts. Some requests that were refused at once are now admitted and may start later. The shipped per-chip table is empty in this release, so no Mac gets the fleet floor. Nothing is
   remembered before a 0.10.25 provider has measured the model alone, including at this update.

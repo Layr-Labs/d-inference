@@ -55,8 +55,10 @@ public enum SecurityError: Error, CustomStringConvertible, Sendable {
 
 /// Signed SIP self-report (`sip_enabled`): true only for Apple's default
 /// configuration, never for a custom configuration with any protection off.
+/// `csrutil status` runs only when the kernel value can't be read, bounded
+/// (`BootSecuritySnapshot.liveRunner`); no answer in time is not enabled.
 public func checkSIPEnabled(
-    runner: SecurityCommandRunner = .live,
+    runner: SecurityCommandRunner = BootSecuritySnapshot.liveRunner,
     configuration: SIPConfiguration? = SIPConfigurationReader.current()
 ) -> Bool {
     if let configuration {
@@ -99,15 +101,20 @@ public func checkSIPEnabled(
 /// OS and running `rdma_ctl enable`.
 ///
 /// Returns true if RDMA is disabled (safe) or if rdma_ctl is not
-/// available (older macOS without RDMA support).
+/// available (older macOS without RDMA support). `rdma_ctl` is bounded
+/// (`BootSecuritySnapshot.liveRunner`): one that doesn't answer in time, or
+/// whose output can't be read, is not confirmed disabled.
 public func checkRDMADisabled() -> Bool {
-    checkRDMADisabled(runner: .live)
+    checkRDMADisabled(runner: BootSecuritySnapshot.liveRunner)
 }
 
 func checkRDMADisabled(runner: SecurityCommandRunner) -> Bool {
     let output: String
     do {
         output = try runner.run("/usr/bin/rdma_ctl", ["status"]).stdout
+    } catch let error as SecurityCommandRunner.CommandError {
+        logger.error("RDMA check: rdma_ctl gave no reading (\(String(describing: error), privacy: .public)); not confirmed disabled")
+        return false
     } catch {
         // rdma_ctl not found means RDMA is not supported on this Mac
         // (pre-macOS 26.2 or hardware without Thunderbolt 5 RDMA support).
@@ -128,7 +135,7 @@ func checkRDMADisabled(runner: SecurityCommandRunner) -> Bool {
 
 /// Historical Authenticated Root proxy retained for wire compatibility. It is
 /// not presented as a local Secure Boot verdict.
-public func checkSecureBootEnabled(runner: SecurityCommandRunner = .live) -> Bool {
+public func checkSecureBootEnabled(runner: SecurityCommandRunner = BootSecuritySnapshot.liveRunner) -> Bool {
     checkAuthenticatedRootEnabled(runner: runner)
 }
 
@@ -137,14 +144,15 @@ public func checkSecureBootEnabled(runner: SecurityCommandRunner = .live) -> Boo
 /// Signed Authenticated Root Volume self-report. `csrutil authenticated-root`
 /// is primary and `diskutil info /` is the fallback; only a positive enabled or
 /// sealed result returns true. "Broken" remains unconfirmed rather than being
-/// treated as healthy.
-public func checkAuthenticatedRootEnabled(runner: SecurityCommandRunner = .live) -> Bool {
+/// treated as healthy. Each command is bounded (`BootSecuritySnapshot.liveRunner`);
+/// one that doesn't answer in time gives no reading.
+public func checkAuthenticatedRootEnabled(runner: SecurityCommandRunner = BootSecuritySnapshot.liveRunner) -> Bool {
     authenticatedRootStatus(runner: runner) ?? false
 }
 
 /// Tri-state form of `checkAuthenticatedRootEnabled`: nil when neither
 /// `csrutil` nor `diskutil` produced a usable reading.
-public func authenticatedRootStatus(runner: SecurityCommandRunner = .live) -> Bool? {
+public func authenticatedRootStatus(runner: SecurityCommandRunner = BootSecuritySnapshot.liveRunner) -> Bool? {
     // csrutil primary: check "disabled" before "enabled" to prefer the explicit
     // downgrade reading and guard against any substring overlap.
     if let result = try? runner.run("/usr/bin/csrutil", ["authenticated-root", "status"]),

@@ -414,6 +414,24 @@ struct DeadlineRateFloorTests {
         #expect(try fm.destinationOfSymbolicLink(atPath: url.path) == target.path)
     }
 
+    @Test("(12b) a link put at the file's path after a good read is never read through")
+    func theReferenceFileLinkAfterARead() throws {
+        let fm = FileManager.default
+        let directory = fm.temporaryDirectory.appendingPathComponent("rate-floor-\(UUID().uuidString)",
+            isDirectory: true)
+        defer { try? fm.removeItem(at: directory) }
+        let url = directory.appendingPathComponent(PrefillReferenceStore.fileName)
+        let key = identity(Self.model("link-after-read"))
+        PrefillReferenceStore(url: url).remember(Self.accepted, for: key)
+        #expect(PrefillReferenceStore(url: url).reference(for: key) == Self.accepted, "a good first read")
+        // The same URL value now names a link to a valid reference file.
+        let target = directory.appendingPathComponent("elsewhere.json")
+        try fm.moveItem(at: url, to: target)
+        try fm.createSymbolicLink(at: url, withDestinationURL: target)
+        #expect(PrefillReferenceStore(url: url).reference(for: key) == nil, "never read through a link")
+        #expect(try fm.destinationOfSymbolicLink(atPath: url.path) == target.path)
+    }
+
     @Test("(13) P-A1 names each lift, byte-equal to the coordinator's strings")
     func theSourcesAreNamed() throws {
         let expected: [(DeadlinePrefillRateSource, String)] = [

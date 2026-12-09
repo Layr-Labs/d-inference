@@ -30,6 +30,9 @@ needs none either: it applies only before a slot has an isolated rate of its own
 and never with a reviewed calibration, and it changes no measurement. Its
 shipped per-chip references come from a named fleet read of isolated rates
 (per-Mac median, then the 10th percentile across at least 5 Macs per chip).
+The Mac's own reference file is never read through or written over a symbolic
+link or another non-file, checked afresh at each read and write; that changes
+no measurement either.
 The rate's age on the heartbeat (`observed_decode_tps_age_ms`) needs none
 either: it is informational and changes no rate, admission or profile. Nor does
 the decode rate a slot uses before its first completed request (the slowest

@@ -2484,7 +2484,8 @@ exactly as before. Each lift is named in the decision's `prefill_rate_source`:
   seeded isolated average). A serving slot keeps it in memory and in
   `prefill_reference.json` in the provider's folder (owner-only, numbers and the
   key's identity only, at most 64 entries and 64 KB, ignored when malformed or
-  older than 7 days), which an update
+  older than 7 days, never read through or written over a symbolic link or
+  another non-file, checked afresh at each read and write), which an update
   keeps and `darkbloom unenroll`'s full exit removes. Nothing is remembered
   before a 0.10.25 provider has measured the model alone, including at the
   update to 0.10.25 itself;

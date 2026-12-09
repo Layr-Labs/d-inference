@@ -99,10 +99,7 @@ final class PrefillReferenceStore: @unchecked Sendable {
         guard let url else { return }
         Self.removeStaleTemporaries(of: url, now: now())
         guard FileManager.default.fileExists(atPath: url.path) else { return }
-        let values = try? url.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey, .fileSizeKey])
-        guard values?.isSymbolicLink != true, values?.isRegularFile == true,
-            let size = values?.fileSize, size <= Self.maximumFileBytes,
-            let data = try? Data(contentsOf: url), data.count <= Self.maximumFileBytes,
+        guard let data = Self.readRegularFile(at: url, limit: Self.maximumFileBytes),
             let file = try? JSONDecoder().decode(File.self, from: data),
             file.version == Self.fileVersion
         else {
@@ -155,10 +152,7 @@ final class PrefillReferenceStore: @unchecked Sendable {
         let directory = url.deletingLastPathComponent()
         guard (try? FileManager.default.createDirectory(at: directory,
             withIntermediateDirectories: true)) != nil else { return false }
-        if let values = try? url.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey]),
-            values.isSymbolicLink == true || values.isRegularFile != true {
-            return false
-        }
+        if let item = itemStatus(at: url), !isRegularFile(item) { return false }
         let temporary = directory.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString)")
         let descriptor = open(temporary.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
         guard descriptor >= 0 else { return false }
@@ -171,10 +165,53 @@ final class PrefillReferenceStore: @unchecked Sendable {
             }
             return true
         }
-        guard close(descriptor) == 0, written, rename(temporary.path, url.path) == 0 else {
+        // Read the path afresh immediately before the rename: a link or any
+        // non-file there is refused, never replaced. One put there in the
+        // instant between this check and the rename would still be replaced;
+        // rename never follows it, so its target is untouched.
+        guard close(descriptor) == 0, written,
+            itemStatus(at: url).map(isRegularFile) ?? true,
+            rename(temporary.path, url.path) == 0 else {
             unlink(temporary.path)
             return false
         }
         return true
+    }
+
+    /// The item at `url` itself, never a link's target (`lstat`), read afresh
+    /// on every call: `URL.resourceValues` caches its answers on the URL object,
+    /// so a file replaced by a link after the first read would still look like
+    /// the old file. Nil when nothing is there.
+    static func itemStatus(at url: URL) -> stat? {
+        var item = stat()
+        return lstat(url.path, &item) == 0 ? item : nil
+    }
+
+    static func isRegularFile(_ item: stat) -> Bool { (item.st_mode & S_IFMT) == S_IFREG }
+
+    /// The file at `url` through one descriptor: opened without following a
+    /// link (`O_NOFOLLOW`), checked on that descriptor (`fstat`: a regular file
+    /// of at most `limit` bytes) and read from it, so what is checked is what is
+    /// read. Nil for a link, a non-file, a larger or an unreadable file.
+    static func readRegularFile(at url: URL, limit: Int) -> Data? {
+        let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC)
+        guard descriptor >= 0 else { return nil }
+        defer { close(descriptor) }
+        var item = stat()
+        guard fstat(descriptor, &item) == 0, isRegularFile(item), item.st_size <= limit else { return nil }
+        var data = Data(count: limit + 1)
+        var total = 0
+        let complete = data.withUnsafeMutableBytes { buffer -> Bool in
+            guard let base = buffer.baseAddress else { return false }
+            while total < buffer.count {
+                let count = read(descriptor, base + total, buffer.count - total)
+                if count < 0 { return false }
+                if count == 0 { return true }
+                total += count
+            }
+            return true
+        }
+        guard complete, total <= limit else { return nil }
+        return data.prefix(total)
     }
 }

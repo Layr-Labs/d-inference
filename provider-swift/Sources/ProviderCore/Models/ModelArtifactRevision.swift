@@ -107,6 +107,7 @@ extension ModelDownloader {
         stagingDir: URL, directory: URL, manifest: ModelManifest, activationRequested: Bool = false
     ) throws {
         try Task.checkCancellation()
+        ModelRevisionsPublishedInProcess.shared.record(manifest.modelID)
         // Refuse to overwrite even a corrupt immutable snapshot. A running
         // process may still own it. Recovery needs a new revision or removal
         // of the corrupt inactive artifact by its owner.
@@ -135,6 +136,7 @@ extension ModelDownloader {
     }
 
     static func activateRevision(modelID: String, directory: URL) throws {
+        ModelRevisionsPublishedInProcess.shared.record(modelID)
         try writeRevisionRef(modelID: modelID, directory: directory, requirePublishedSnapshot: true)
     }
 
@@ -151,6 +153,32 @@ extension ModelDownloader {
         // Only this install's ref: the weights cache is shared with the other install.
         try directory.lastPathComponent.write(
             to: refs.appendingPathComponent(BuildEnvironment.current.modelRevisionRef), atomically: true, encoding: .utf8)
+    }
+}
+
+/// The model IDs whose revisions this process published or activated. Every
+/// in-process downloader reaches the model store only through `publishRevision`
+/// and `activateRevision`: a coordinator prefetch, an Autopilot download, a
+/// revision update or a recovery. Memory only, so a new process starts empty. A
+/// build another process published, such as the operator's own
+/// `darkbloom models download`, is never recorded here.
+public final class ModelRevisionsPublishedInProcess: @unchecked Sendable {
+    public static let shared = ModelRevisionsPublishedInProcess()
+    private let lock = NSLock()
+    private var ids: Set<String> = []
+
+    public init() {}
+
+    public func record(_ modelID: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        ids.insert(modelID)
+    }
+
+    public func contains(_ modelID: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return ids.contains(modelID)
     }
 }
 

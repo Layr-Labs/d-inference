@@ -26,7 +26,8 @@ final class AutopilotDownloadFixture: @unchecked Sendable {
 
     static func make(consent: Bool = true, paused: Bool = false, privateOnly: Bool = false,
                      selected: [String] = [saved], inventory: [ModelInfo] = [], ordinary: [ModelInfo] = [],
-                     downloads: AutopilotDownloadSettings? = .init(enabled: true)) async throws -> AutopilotDownloadFixture {
+                     downloads: AutopilotDownloadSettings? = .init(enabled: true),
+                     startRule: AutopilotStartInventory? = nil) async throws -> AutopilotDownloadFixture {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("autopilot-download-\(UUID().uuidString)", isDirectory: true)
         let cache = root.appendingPathComponent("hub", isDirectory: true)
@@ -48,7 +49,8 @@ final class AutopilotDownloadFixture: @unchecked Sendable {
                 modelHashes: Dictionary((inventory + ordinary).compactMap { m in m.weightHash.map { (m.id, $0) } },
                     uniquingKeysWith: { first, _ in first }),
                 configPath: configPath,
-                autopilotInventory: inventory),
+                autopilotInventory: inventory,
+                autopilotPendingCandidates: startRule.map { AutopilotStartInventory.Pending(rule: $0, models: []) }),
             attestationSigner: nil,
             kvBudgetForTesting: ScriptedProviderMemory.budget(modelIDs: (inventory + ordinary).map(\.id)))
         await loop.setDaemonStateFileForTesting(root.appendingPathComponent("daemon-state.json"))

@@ -1,6 +1,6 @@
 # Provider Model Registry Boundary
 
-> Last updated: 2026-12-03
+> Last updated: 2026-12-09
 
 Providers discover model identity through external registry manifests, then
 download and verify model bytes locally. The database and catalog API are owned
@@ -13,6 +13,15 @@ publication manifests. `provider-swift/Sources/ProviderCore/Models/ModelDownload
 downloads published artifacts and verifies them. Discovery is not full weight
 hashing: retain fast startup scans and on-demand verification. Broken templates
 must be reported rather than silently repaired.
+Since 0.10.25 the downloader's two publication points, `publishRevision` and
+`activateRevision` (`ModelArtifactRevision.swift`), also record each model ID this
+provider process publishes or activates (`ModelRevisionsPublishedInProcess`, in
+memory only): a coordinator prefetch, an Autopilot download, a revision update or
+a recovery. A build another process published, such as the operator's own
+`darkbloom models download`, is never recorded; that is how
+[Model Autopilot](model-autopilot.md) tells an operator's verified download apart
+while the provider runs (see [model-autopilot.md](model-autopilot.md): after a
+restart every cached current catalog build is a candidate again).
 
 `ModelCatalogClient` reads the coordinator's catalog and manifests through
 `CoordinatorURLSession` by default, so a release build accepts those answers

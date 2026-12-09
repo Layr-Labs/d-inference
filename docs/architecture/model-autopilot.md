@@ -94,6 +94,7 @@ persisted selection, so they are a subset of the set.
 | Consent revoked at runtime | Cached builds outside the persisted selection leave, unless resident or advertised (`dropAutopilotCachedBuildsWithoutConsent`) |
 | A verified Autopilot download | Joins, persisted in the ledger |
 | An ordinary prefetch verifies a build | Joins with its advertisement (`publishVerifiedPrefetch`) |
+| The operator's own `darkbloom models download` completes while the provider runs | Joins within about a minute, as a restart would: the start rule's catalog test and the same background hash (`rescanAutopilotOperatorDownloads`). Never a build this process downloaded (`ModelRevisionsPublishedInProcess`), a build without the downloader's revision receipt (partial, stalled or failed), a recorded Autopilot download, or without the start catalog. Off with `[backend.autopilot_downloads] join_operator_downloads = false` |
 | A build is superseded or its files disappear | Leaves (`dropAdvertisedBuild`; `sweepAutopilotCachedBuilds`, once a minute, never for a saved, resident, loading or ordinary build) |
 
 The union is capped at 256 IDs, persisted selection first, because the
@@ -362,6 +363,10 @@ stops the driver at its next candidate, and the current step finishes normally.
   selection is unchanged and nothing is deselected; `darkbloom autopilot models`
   is the explicit refresh. An unreadable catalog refuses as temporary. No error
   text, path or URL is printed (`AutopilotInventoryRefusal`).
+- The running provider tells an operator's download from its own only within
+  one process: `ModelRevisionsPublishedInProcess` lives in memory. At the next
+  daemon start every cached current catalog build is a candidate again under the
+  start rule, whoever downloaded it, exactly as before.
 - Until the provider re-registers, a coordinator sees a newly downloaded build
   only as an ID in `selected_models`; operations on it are refused as not
   cached. A provider that is never idle at a capacity tick waits at most

@@ -418,6 +418,13 @@ public actor ProviderLoop {
     /// unhashed (`startAutopilotCandidateVerification`); cancelled at shutdown.
     internal var autopilotCandidateVerification: Task<Void, Never>?
     internal var autopilotCandidateVerificationDone = false
+    /// Last look for builds the operator downloaded while the provider runs
+    /// (`rescanAutopilotOperatorDownloads`).
+    internal var autopilotOperatorRescanAt: ContinuousClock.Instant?
+    /// The running look, if any; it stops between builds once shutdown starts.
+    internal var autopilotOperatorRescan: Task<Void, Never>?
+    /// The snapshot already tried for each such build, by model ID.
+    internal var autopilotOperatorRescanTried: [String: String] = [:]
     /// Replaces the registered-connection check and the planned reconnect of
     /// `refreshAutopilotInventoryRegistration` in tests; nil in production.
     internal var autopilotRegistrationSeamForTesting:

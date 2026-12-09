@@ -19,6 +19,7 @@ extension ProviderLoop {
     // MARK: - Main Run Loop
 
     public func run() async throws {
+        defer { sepKeyManager?.teardown() }
         nativePairConfigurationClosed = true
         if isClusterMember { try prepareClusterMemberControl() }
         defer {
@@ -225,7 +226,8 @@ extension ProviderLoop {
             clusterMembership: try nativePairMemberControl?.installation.membership,
             pairServingGrantedModelIDs: loopConfig.pairServingGrantedModelIDs,
             memberNegotiationWindow: clusterMemberNegotiationWindow,
-            blindRequests: blindRequestRegistration()
+            blindRequests: blindRequestRegistration(),
+            sepEphemeralKeyAgreement: { [sepKeyManager] in sepKeyManager?.currentAdvertisement() }
         )
 
         // A termination received during the APNs/startup awaits can already
@@ -609,6 +611,7 @@ extension ProviderLoop {
             await cancelAllInflight(cause: .stoppedOnThisMac)
         }
         await coordinator.shutdown()
+        sepKeyManager?.teardown()
         let nativeOwnersDrained = await nativeOwnersRetired()
         // A boot-settings refusal found before a connection ended the client, and serving ended above as at a stop;
         // the service then holds as one refused at startup does. Native owners still pending stay retained and

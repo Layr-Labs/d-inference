@@ -211,6 +211,7 @@ public struct CoordinatorClientConfig: Sendable {
     /// which also recognize a repeated blind frame on arrival. Nil for a
     /// provider that serves none.
     public let blindRequests: BlindRequestRegistration?
+    public let sepEphemeralKeyAgreement: @Sendable () -> SEPEphemeralKeyAdvertisement?
 
     public init(
         url: String,
@@ -237,7 +238,8 @@ public struct CoordinatorClientConfig: Sendable {
         handshakeTimeout: TimeInterval? = nil,
         memberNegotiationWindow: Duration? = nil,
         requestVerifier: CoordinatorRequestVerifier? = nil,
-        blindRequests: BlindRequestRegistration? = nil
+        blindRequests: BlindRequestRegistration? = nil,
+        sepEphemeralKeyAgreement: @escaping @Sendable () -> SEPEphemeralKeyAdvertisement? = { nil }
     ) {
         self.url = url
         self.hardware = hardware
@@ -264,6 +266,7 @@ public struct CoordinatorClientConfig: Sendable {
         self.memberNegotiationWindow = memberNegotiationWindow ?? ClusterMemberNegotiation.window
         self.requestVerifier = requestVerifier ?? .pinned()
         self.blindRequests = blindRequests
+        self.sepEphemeralKeyAgreement = sepEphemeralKeyAgreement
     }
 }
 

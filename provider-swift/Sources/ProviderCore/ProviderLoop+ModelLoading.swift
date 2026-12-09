@@ -11,6 +11,7 @@ import MLXLLM
 import MLXLMCommon
 import MLXLMServer
 import MLXVLM
+import ProviderCoreFoundation
 #if canImport(os)
 import os
 #endif
@@ -607,6 +608,9 @@ extension ProviderLoop {
             // bind `borrow()` to a long-lived local — that would keep the
             // weights alive past `release()`.
             try checkAutopilotLoadOwnership(autopilotCommandId)
+            let vaultedArtifacts = try VerifiedModelArtifacts.capture(from: modelPath)
+            let modelConfiguration = try vaultedArtifacts.parseConfigJSON()
+            let requireVerifiedArtifacts = ServiceLaunchCheck.enforcedInThisBuild
             let newcomer: EngineV2NewcomerBox
             var glmLoad: GLM5NextManagedLoad?
             if let glmPlan, let pendingLoad {
@@ -614,11 +618,22 @@ extension ProviderLoop {
                     permit: pendingLoad, artifactOwnership: glmOwnership)
                 glmLoad = load
                 newcomer = EngineV2NewcomerBox(try await ModelContainerLoading.loadServingContainer(
-                    from: modelPath, modelID: modelId, nativeGLM5Load: load))
+                    from: modelPath, modelID: modelId, nativeGLM5Load: load,
+                    verifiedArtifacts: vaultedArtifacts, requireVerifiedArtifacts: requireVerifiedArtifacts))
                 glmNewcomer = newcomer
             } else {
-                newcomer = EngineV2NewcomerBox(try await loadModelContainer(
-                    from: modelPath, modelID: modelId))
+                newcomer = EngineV2NewcomerBox(try await ModelContainerLoading.loadServingContainer(
+                    from: modelPath, modelID: modelId, verifiedArtifacts: vaultedArtifacts,
+                    requireVerifiedArtifacts: requireVerifiedArtifacts))
+            }
+            if requireVerifiedArtifacts {
+                do {
+                    try vaultedArtifacts.verifyMatchesDirectory(modelPath)
+                } catch {
+                    await newcomer.releaseAfterExternalResources()
+                    clearCacheAfterConfirmedNativeOwnership()
+                    throw error
+                }
             }
             try Task.checkCancellation()
             if isShuttingDown { throw CancellationError() }
@@ -760,7 +775,7 @@ extension ProviderLoop {
             }
 
             let tokenizer = try await newcomer.borrowModel().tokenizerHandle(
-                modelType: modelInfo.modelType, directory: modelPath)
+                modelType: modelConfiguration.modelType, directory: modelPath, verifiedArtifacts: vaultedArtifacts)
 
             // ONE ENGINE (v0.7.5): re-slice co-resident KV grants (shrink
             // existing engines to fair shares) and build this model's CBv2
@@ -770,7 +785,8 @@ extension ProviderLoop {
             // maps it to a 503 so the coordinator reroutes (and coordinator
             // pushes get `load_model_status: failed`). There is no legacy
             // fallback: a model that cannot build a v2 engine does not load.
-            let slotIsVLM = Self.modelIsVLM(at: modelPath, modelID: modelId)
+            let slotIsVLM = ModelContainerLoading.factorySelection(
+                for: modelConfiguration.raw, modelID: modelId) == .vision
             // The re-slice gate is held across the WHOLE shrink → build →
             // guard → install-slot sequence: a concurrent idle-timeout
             // unload's regrow parked on the gate must not run in the gap
@@ -1721,16 +1737,6 @@ extension ProviderLoop {
             code: code,
             statusCode: statusCode,
             errorReason: .modelLoad)
-    }
-
-    private func loadModelContainer(from directory: URL, modelID: String,
-                                    nativeMiMoLoad: MiMoV26ServingLoad? = nil) async throws -> ProviderModelContainer {
-        // Vision-language models (config declares `vision_config`) load via
-        // VLMModelFactory so image/video requests can run the container's
-        // prepare/generate vision path. Their text path still works through the
-        // batched engine since VLMModel refines LanguageModel. Shared with the
-        // standalone server via `ModelContainerLoading`.
-        try await ModelContainerLoading.loadServingContainer(from: directory, modelID: modelID, nativeMiMoLoad: nativeMiMoLoad)
     }
 
     /// A model is a vision-language model when its `config.json` declares a

@@ -1401,7 +1401,7 @@ public final class SSDPrefixCache:
                     maximumChunkBytes: min(runSizes[i], SSDNativePrefixBuilder.maximumChunkBytes),
                     maximumPlaintextBytes: runSizes[i],
                     maximumMetadataBytes: min(runSizes[i], SSDNativePrefixBuilder.maximumMetadataBytes),
-                    maximumWrappedDEKBytes: 1_024, requireEOF: true,
+                    maximumWrappedDEKBytes: SSDBlockStore.exactWrappedDEKBytes, requireEOF: true,
                     checkCancellation: {
                         if Task.isCancelled || self.isClosed { throw CancellationError() }
                     },
@@ -1652,7 +1652,7 @@ public final class SSDPrefixCache:
                     maximumChunkBytes: min(fileBytes, SSDNativePrefixBuilder.maximumChunkBytes),
                     maximumPlaintextBytes: fileBytes,
                     maximumMetadataBytes: min(fileBytes, SSDNativePrefixBuilder.maximumMetadataBytes),
-                    maximumWrappedDEKBytes: 1_024, requireEOF: true,
+                    maximumWrappedDEKBytes: SSDBlockStore.exactWrappedDEKBytes, requireEOF: true,
                     checkCancellation: {
                         if Task.isCancelled || self.isClosed { throw CancellationError() }
                     }, validateMetadata: { metadata in
@@ -1877,7 +1877,8 @@ public final class SSDPrefixCache:
     /// header-only pass over every `.dbk3` file. Stale bindings
     /// (weightHash / layoutEpoch / blockSize) and TTL-expired files are
     /// deleted; everything else is indexed with mtime as lastAccess.
-    func scanOnDisk() {
+    func scanOnDisk(maximumScanHeaderBytes: Int = SSDBlockStore.defaultMaximumScanHeaderBytes) {
+        var remainingHeaderBytes = maximumScanHeaderBytes
         lock.withLock {
             if !closed {
                 scanReady = false
@@ -1941,9 +1942,27 @@ public final class SSDPrefixCache:
                     return
                 }
                 let name = url.deletingPathExtension().lastPathComponent
+                let metadata: SSDBlockMetadata?
+                do {
+                    metadata = try SSDBlockStore.readMetadataOnly(
+                        from: url, maximumMetadataBytes: SSDBlockStore.defaultMaximumMetadataBytes,
+                        maximumWrappedDEKBytes: SSDBlockStore.exactWrappedDEKBytes,
+                        beforeRead: { count in
+                            guard count <= remainingHeaderBytes else {
+                                throw SSDBlockStoreError.sizeOverflow("startup scan header budget exceeded")
+                            }
+                            remainingHeaderBytes -= count
+                        })
+                } catch SSDBlockStoreError.sizeOverflow {
+                    index.removeAll()
+                    markScanFailed()
+                    return
+                } catch {
+                    metadata = nil
+                }
                 guard let tag16 = Self.hexDecode(name),
                     tag16.count == SSDLookupKeys.truncatedTagLength,
-                    let metadata = try? SSDBlockStore.readMetadataOnly(from: url),
+                    let metadata,
                     metadata.weightHash == config.weightHash,
                     metadata.layoutEpoch == config.layoutEpoch,
                     metadata.blockSize == config.blockSize,
@@ -2089,7 +2108,7 @@ public final class SSDPrefixCache:
                     maximumChunkBytes: min(fileBytes, SSDNativePrefixBuilder.maximumChunkBytes),
                     maximumPlaintextBytes: fileBytes,
                     maximumMetadataBytes: min(fileBytes, SSDNativePrefixBuilder.maximumMetadataBytes),
-                    maximumWrappedDEKBytes: 1_024, requireEOF: true,
+                    maximumWrappedDEKBytes: SSDBlockStore.exactWrappedDEKBytes, requireEOF: true,
                     checkCancellation: { if self.isClosed { throw CancellationError() } },
                     validateMetadata: { metadata in
                         guard metadata.weightHash == self.config.weightHash,

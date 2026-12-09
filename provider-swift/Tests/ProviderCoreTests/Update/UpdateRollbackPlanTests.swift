@@ -152,7 +152,10 @@ struct UpdateRollbackPlanTests {
         #expect(pendingPlan.fromIsCandidate)
         let health = watchdogRecovery(promotedLater.updater, stabilizationSeconds: 0).observeHealthyProvider(
             providerRunning: true,
-            daemonState: DaemonState(pid: 4242, version: "2.0.0", writtenAt: 150, startedAt: 120),
+            daemonState: DaemonState(
+                pid: rollbackTestProviderProcess.pid,
+                processIdentity: rollbackTestProviderProcess,
+                version: "2.0.0", writtenAt: 150, startedAt: 120),
             now: 150)
         #expect(health == .promoted(version: "2.0.0"))
         let promotedSession = try promotedLater.updater.beginUpdateSession(operation: "test-rollback")

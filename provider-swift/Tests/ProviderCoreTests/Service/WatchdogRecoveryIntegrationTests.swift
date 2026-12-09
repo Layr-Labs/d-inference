@@ -80,7 +80,8 @@ struct WatchdogRecoveryIntegrationTests {
         defer { Task { await context.mock.shutdown() } }
 
         let firstHeartbeat = DaemonState(
-            pid: 4242,
+            pid: Self.replacedProcess.pid,
+            processIdentity: Self.replacedProcess,
             version: "2.0.0",
             writtenAt: 200,
             startedAt: 150
@@ -91,7 +92,8 @@ struct WatchdogRecoveryIntegrationTests {
             now: 200
         )
         let secondHeartbeat = DaemonState(
-            pid: 4242,
+            pid: Self.replacedProcess.pid,
+            processIdentity: Self.replacedProcess,
             version: "2.0.0",
             writtenAt: 261,
             startedAt: 150
@@ -108,6 +110,34 @@ struct WatchdogRecoveryIntegrationTests {
         #expect(state.candidate == nil)
         #expect(state.current?.version == "2.0.0")
         #expect(state.predecessor?.release.version == "1.0.0")
+    }
+
+    @Test func frozenFutureAndReusedProcessHeartbeatsCannotPromote() async throws {
+        let context = try await installedCandidate(stabilizationSeconds: 60)
+        defer { context.fixture.cleanup() }
+        defer { Task { await context.mock.shutdown() } }
+        let process = Self.replacedProcess
+        var heartbeat = DaemonState(pid: process.pid, processIdentity: process, version: "2.0.0",
+                                    writtenAt: 200, startedAt: 100)
+        let watchdog = context.service
+        #expect(watchdog.observeHealthyProvider(providerRunning: true, daemonState: heartbeat, now: 200)
+            == .stabilizing(since: 200))
+        #expect(watchdog.observeHealthyProvider(providerRunning: true, daemonState: heartbeat, now: 261)
+            == .stabilizing(since: 200))
+        heartbeat.writtenAt = 500
+        #expect(watchdog.observeHealthyProvider(providerRunning: true, daemonState: heartbeat, now: 262)
+            == .stabilizing(since: nil))
+        heartbeat.writtenAt = 263
+        let reusedPID = ProcessIdentity(pid: process.pid, startTimeMicros: 250_000_000)
+        let mismatched = makeService(updater: context.updater, restarts: context.restarts, stabilizationSeconds: 0,
+                                     readProcessIdentity: { _ in reusedPID })
+        #expect(mismatched.observeHealthyProvider(providerRunning: true, daemonState: heartbeat, now: 263)
+            == .stabilizing(since: nil))
+        #expect(watchdog.observeHealthyProvider(providerRunning: true, daemonState: heartbeat, now: 263)
+            == .stabilizing(since: 263))
+        heartbeat.writtenAt = 324
+        #expect(watchdog.observeHealthyProvider(providerRunning: true, daemonState: heartbeat, now: 324)
+            == .promoted(version: "2.0.0"))
     }
 
     @Test("installed candidate retries restart without reinstalling")
@@ -287,7 +317,8 @@ struct WatchdogRecoveryIntegrationTests {
                 residentModels: [.init(modelId: "test", residentSeconds: 90, idleSeconds: 60, weightsGb: 1)])
             snapshot.observeOnly = true
             snapshot.loadHistory = [.init(modelId: "test", loadMs: 200, measuredAtMs: 1000)]
-            DaemonStateFile.write(DaemonState(pid: 4242, version: "2.0.0", writtenAt: now,
+            DaemonStateFile.write(DaemonState(pid: Self.replacedProcess.pid, processIdentity: Self.replacedProcess,
+                version: "2.0.0", writtenAt: now,
                 startedAt: 150, autopilot: snapshot, autopilotPhase: "shadow"), to: url)
             if legacyReader {
                 let decoder = JSONDecoder()
@@ -641,14 +672,16 @@ struct WatchdogRecoveryIntegrationTests {
         defer { context.fixture.cleanup() }
         defer { Task { await context.mock.shutdown() } }
         let lines = WatchdogLogLines()
+        let launched = LaunchedProviderProcess()
         let watchdog = makeService(updater: context.updater, restarts: context.restarts, stabilizationSeconds: 600,
-                                   log: { lines.append($0) })
+                                   launchSnapshot: { launched.snapshot }, log: { lines.append($0) })
 
         var outcomes: [WatchdogRecoveryService.HealthOutcome] = []
         var warnings: [Int] = []
         for restart in 0...10 {
             let started = 100 + 122 * Double(restart)
             let process = ProcessIdentity(pid: Int32(4242 + restart), startTimeMicros: UInt64(started * 1_000_000))
+            launched.start(process)
             for now in [started + 30, started + 90] {
                 let heartbeat = DaemonState(pid: process.pid, processIdentity: process, version: "2.0.0",
                                             writtenAt: now - 1, startedAt: started)
@@ -1070,7 +1103,9 @@ struct WatchdogRecoveryIntegrationTests {
 
         // A transient launchctl snapshot failure cannot erase the durable
         // evidence needed by a later watchdog tick.
-        #expect(context.service.observeHealthyProvider(
+        let missingSnapshot = makeService(
+            updater: context.updater, restarts: context.restarts, launchSnapshot: { nil })
+        #expect(missingSnapshot.observeHealthyProvider(
             providerRunning: true, daemonState: nil, now: 150
         ) == .stabilizing(since: nil))
         #expect(try store.loadState().candidate?.launchIntent?.id == intentID)
@@ -1152,7 +1187,7 @@ struct WatchdogRecoveryIntegrationTests {
         let baseline = ProviderLaunchSnapshot(
             label: "io.darkbloom.provider", runs: 10, process: nil)
         let launched = ProviderLaunchSnapshot(
-            label: baseline.label, runs: 11, process: nil)
+            label: baseline.label, runs: 11, process: Self.replacedProcess)
         let store = recoveryStore(context.fixture)
         var state = try store.loadState()
         state.cancelPendingAttempt()
@@ -1167,12 +1202,12 @@ struct WatchdogRecoveryIntegrationTests {
         ) == .stabilizing(since: nil))
         #expect(restartedWatchdog.observeHealthyProvider(
             providerRunning: true,
-            daemonState: DaemonState(pid: 4242, version: "2.0.0", writtenAt: 210, startedAt: 150),
+            daemonState: DaemonState(pid: Self.replacedProcess.pid, processIdentity: Self.replacedProcess, version: "2.0.0", writtenAt: 210, startedAt: 150),
             now: 210
         ) == .stabilizing(since: 210))
         #expect(restartedWatchdog.observeHealthyProvider(
             providerRunning: true,
-            daemonState: DaemonState(pid: 4242, version: "2.0.0", writtenAt: 271, startedAt: 150),
+            daemonState: DaemonState(pid: Self.replacedProcess.pid, processIdentity: Self.replacedProcess, version: "2.0.0", writtenAt: 271, startedAt: 150),
             now: 271
         ) == .promoted(version: "2.0.0"))
         #expect(try store.loadState().candidate == nil)
@@ -1611,7 +1646,8 @@ struct WatchdogRecoveryIntegrationTests {
         defer { Task { await context.mock.shutdown() } }
 
         let heartbeat = DaemonState(
-            pid: 4242,
+            pid: Self.replacedProcess.pid,
+            processIdentity: Self.replacedProcess,
             version: "2.0.0",
             writtenAt: 200,
             startedAt: 150
@@ -1956,8 +1992,11 @@ struct WatchdogRecoveryIntegrationTests {
         stabilizationSeconds: Double = 180,
         candidateStartupTimeoutSeconds: Double = 300,
         isPastTickDeadline: @escaping @Sendable () -> Bool = { false },
-        launchSnapshot: @escaping @Sendable () -> ProviderLaunchSnapshot? = { nil },
+        launchSnapshot: @escaping @Sendable () -> ProviderLaunchSnapshot? = {
+            ProviderLaunchSnapshot(label: "io.darkbloom.provider", runs: nil, process: Self.replacedProcess)
+        },
         processAlive: @escaping @Sendable (Int32) -> Bool = { _ in true },
+        readProcessIdentity: (@Sendable (Int32) -> ProcessIdentity?)? = nil,
         runMarker: @escaping @Sendable () -> ProviderRunMarker.Record? = { nil },
         log: @escaping @Sendable (String) -> Void = { _ in }
     ) -> WatchdogRecoveryService {
@@ -1972,6 +2011,10 @@ struct WatchdogRecoveryIntegrationTests {
                 // `launchctl print` for the host's provider job.
                 launchSnapshot: launchSnapshot,
                 processAlive: processAlive,
+                readProcessIdentity: readProcessIdentity ?? { pid in
+                    guard let process = launchSnapshot()?.process, process.pid == pid else { return nil }
+                    return process
+                },
                 isPastTickDeadline: isPastTickDeadline,
                 providerRunMarker: runMarker,
                 log: log

@@ -1,6 +1,7 @@
 import Foundation
 import MLXLMCommon
 import MLXVLM
+import ProviderCoreFoundation
 
 /// Explicit serving ownership. Native diffusion is not represented by a dummy
 /// autoregressive model; callers must choose the appropriate execution path.
@@ -42,11 +43,13 @@ enum ProviderModelContainer: Sendable {
         }
     }
 
-    func tokenizerHandle(modelType: String?, directory: URL) async -> TokenizerHandle {
+    func tokenizerHandle(modelType: String?, directory: URL,
+                         verifiedArtifacts: VerifiedModelArtifacts? = nil) async -> TokenizerHandle {
         switch self {
         case .autoregressive(let value):
             return await value.perform { context in
-                TokenizerHandle.serving(context.tokenizer, modelType: modelType, modelDirectory: directory)
+                TokenizerHandle.serving(context.tokenizer, modelType: modelType, modelDirectory: directory,
+                                        verifiedArtifacts: verifiedArtifacts)
             }
         case .diffusion(let value):
             return await value.perform { TokenizerHandle($0.tokenizer) }

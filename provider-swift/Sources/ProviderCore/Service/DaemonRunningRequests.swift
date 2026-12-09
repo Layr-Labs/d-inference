@@ -43,6 +43,17 @@ struct RunningRequestProgressTracker {
         /// Since its first token; nil before it.
         let sinceFirstToken: Duration?
         let outputTokens: Int
+        let isRemoteConsumer: Bool
+
+        init(id: String, model: String, sinceAdmission: Duration, sinceFirstToken: Duration?,
+             outputTokens: Int, isRemoteConsumer: Bool = false) {
+            self.id = id
+            self.model = model
+            self.sinceAdmission = sinceAdmission
+            self.sinceFirstToken = sinceFirstToken
+            self.outputTokens = outputTokens
+            self.isRemoteConsumer = isRemoteConsumer
+        }
     }
 
     /// At most this many answers are listed, longest first.
@@ -52,9 +63,12 @@ struct RunningRequestProgressTracker {
 
     /// The running answers at `now` (monotonic seconds), longest first.
     /// Requests that ended since the last call are forgotten.
-    mutating func update(_ samples: [Sample], now: TimeInterval) -> [DaemonState.RunningRequest] {
+    mutating func update(
+        _ samples: [Sample], now: TimeInterval, includeRemoteConsumers: Bool = false
+    ) -> [DaemonState.RunningRequest] {
         var next: [String: (tokens: Int, at: TimeInterval)] = [:]
-        let running = samples.map { sample -> DaemonState.RunningRequest in
+        let running = samples.compactMap { sample -> DaemonState.RunningRequest? in
+            guard includeRemoteConsumers || !sample.isRemoteConsumer else { return nil }
             next[sample.id] = (sample.outputTokens, now)
             return DaemonState.RunningRequest(
                 model: sample.model,

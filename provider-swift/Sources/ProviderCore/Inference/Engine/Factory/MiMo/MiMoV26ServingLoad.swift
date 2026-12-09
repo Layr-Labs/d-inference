@@ -384,7 +384,7 @@ final class MiMoV26ServingLoad: @unchecked Sendable {
         } onCancel: { lease.closeAndCancel() }
     }
 
-    func load() async throws -> ProviderModelContainer {
+    func load(tokenizerLoader: LocalTokenizerLoader = .init()) async throws -> ProviderModelContainer {
         let transaction = try lock.withLock {
             guard let transactionStorage, !loadStarted, !cancelled else {
                 throw MiMoV26ServingLoadError.invalidLifecycle
@@ -398,7 +398,7 @@ final class MiMoV26ServingLoad: @unchecked Sendable {
             try await transaction.performSetup {
                 try self.recheck()
                 let prepared = try await MiMoV26ModelFactory.prepare(request: self.request,
-                    configuration: .init(directory: self.plan.canonicalRoot), tokenizerLoader: LocalTokenizerLoader())
+                    configuration: .init(directory: self.plan.canonicalRoot), tokenizerLoader: tokenizerLoader)
                 try self.recheck()
                 let session = try self.lock.withLock {
                     guard let session = self.session else { throw MiMoV26ServingLoadError.invalidLifecycle }

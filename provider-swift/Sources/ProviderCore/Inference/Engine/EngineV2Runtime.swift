@@ -140,7 +140,7 @@ public actor EngineV2Runtime {
         var samples: [RunningRequestProgressTracker.Sample] = []
         for modelId in bridges.keys.sorted() {
             guard let bridge = bridges[modelId] else { continue }
-            samples += await bridge.runningRequestSamples(model: modelId)
+            samples += await bridge.runningRequestSamples(model: modelId, unifiedServing: true)
         }
         return samples
     }

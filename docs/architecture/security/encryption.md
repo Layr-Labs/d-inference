@@ -1,6 +1,6 @@
 # Provider Encryption And Privacy
 
-> Last updated: 2026-12-03
+> Last updated: 2026-12-09
 
 This page describes the provider's plaintext boundary, encrypted network traffic
 and local cache storage. Backend cryptographic implementation and consumer
@@ -104,6 +104,18 @@ Provider cryptography is implemented by
 `provider-swift/Sources/ProviderCore/Crypto/NodeKeyPair.swift` and the provider loop.
 Authentication, code identity and encrypted transport are distinct properties.
 No inference result is proven correct merely by attesting its executable.
+
+The provider puts the ephemeral node private key on a locked, non-inherited
+page when macOS permits it. If locking fails, the key is still zeroed on wipe
+and deallocation. A system sleep notification wipes the key, closes request
+admission and starts teardown of the serving connection and inference work.
+The provider releases the RAM-only checkpoint pool and drains queued plaintext
+wipes. It logs when the Mac's hibernation mode can write RAM to disk or cannot
+be verified.
+
+Daemon status lists progress only for explicitly local requests. It omits
+remote request counts, and a model protected from eviction by active network
+requests reports only that it is serving requests.
 
 ### Coordinator connection
 

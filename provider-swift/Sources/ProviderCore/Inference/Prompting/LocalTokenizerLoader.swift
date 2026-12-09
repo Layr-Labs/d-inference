@@ -21,53 +21,96 @@ public struct LocalTokenizerLoader: TokenizerLoader, Sendable {
     /// (`PromptTokenCachePolicy`).
     private let environment: [String: String]
 
-    public init(environment: [String: String] = ProcessInfo.processInfo.environment) {
+    private let verifiedArtifacts: VerifiedModelArtifacts?
+    private let requireVerifiedArtifacts: Bool
+
+    public init(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        verifiedArtifacts: VerifiedModelArtifacts? = nil,
+        requireVerifiedArtifacts: Bool = false
+    ) {
         self.environment = environment
+        self.verifiedArtifacts = verifiedArtifacts
+        self.requireVerifiedArtifacts = requireVerifiedArtifacts
     }
 
     public func load(from directory: URL) async throws -> any MLXLMCommon.Tokenizer {
+        if let verifiedArtifacts {
+            return try loadVerified(verifiedArtifacts, diffusionDirectory: directory)
+        }
+        guard !requireVerifiedArtifacts else { throw VerifiedModelArtifacts.Failure.unverifiedDiskLoadForbidden }
         let modelType = ModelScanner.parseConfigJSON(
             at: directory.appendingPathComponent("config.json")).modelType
-        // A Qwen4 MoE snapshot without its compat tokenizer and template
-        // fails here, before a remote-code class name reaches the tokenizer.
         try Qwen4CompatTokenizer.requireFiles(in: directory, modelType: modelType)
-        let upstream: any Tokenizers.Tokenizer
-        var configurations: PromptTokenCache.Configurations?
-        var qwen4Segments: Qwen4DualSegmentTokenizer?
-        if let inputs = try DiffusionGemmaTokenizerConfiguration.load(from: directory) {
-            upstream = try PreTrainedTokenizer(
-                tokenizerConfig: .init(inputs.configurationDictionary()),
-                tokenizerData: .init(inputs.dataDictionary()))
-        } else {
-            // The steps of `AutoTokenizer.from(modelFolder:)`, with decode cleanup
-            // resolved and the configurations kept for the prompt token cache.
-            let hub = LanguageModelConfigurationFromHub(modelFolder: directory)
-            guard let published = try await hub.tokenizerConfig else {
-                throw Tokenizers.TokenizerError.missingConfig
-            }
-            let tokenizerConfig = Qwen4CompatTokenizer.resolvingTokenizerClass(
-                Self.resolvingDecodeCleanup(published), modelType: modelType)
-            let tokenizerData = try await hub.tokenizerData
-            upstream = try PreTrainedTokenizer(tokenizerConfig: tokenizerConfig, tokenizerData: tokenizerData)
-            if Qwen4NativeChatEncoding.applies(modelType: modelType) {
-                qwen4Segments = try Qwen4NativeChatEncoding.segmentTokenizer(
-                    structure: upstream, tokenizerConfig: tokenizerConfig, tokenizerData: tokenizerData)
-            }
-            if PromptTokenCachePolicy.isEnabled(environment: environment) {
-                configurations = .init(tokenizerConfig: tokenizerConfig, tokenizerData: tokenizerData)
-            }
-        }
         let templateURL = directory.appendingPathComponent("chat_template.jinja")
-        let chatTemplate: String?
-        if FileManager.default.fileExists(atPath: templateURL.path) {
-            chatTemplate = try String(contentsOf: templateURL, encoding: .utf8)
-        } else {
-            chatTemplate = nil
+        let template = FileManager.default.fileExists(atPath: templateURL.path)
+            ? try String(contentsOf: templateURL, encoding: .utf8) : nil
+        if let inputs = try DiffusionGemmaTokenizerConfiguration.load(from: directory) {
+            return try bridgeDiffusion(config: .init(inputs.configurationDictionary()),
+                                       data: .init(inputs.dataDictionary()), template: template, modelType: modelType)
         }
-        return LocalTokenizerBridge(
-            upstream, chatTemplate: chatTemplate, modelType: modelType,
-            promptCacheConfigurations: qwen4Segments == nil ? configurations : nil, environment: environment,
-            qwen4Segments: qwen4Segments)
+        let hub = LanguageModelConfigurationFromHub(modelFolder: directory)
+        guard let config = try await hub.tokenizerConfig else { throw Tokenizers.TokenizerError.missingConfig }
+        return try bridge(config: config, data: await hub.tokenizerData, template: template, modelType: modelType)
+    }
+
+    public func load(from verified: VerifiedModelArtifacts) async throws -> any MLXLMCommon.Tokenizer {
+        try loadVerified(verified, diffusionDirectory: nil)
+    }
+
+    private func loadVerified(
+        _ verified: VerifiedModelArtifacts, diffusionDirectory: URL?
+    ) throws -> any MLXLMCommon.Tokenizer {
+        try verified.verifyDigests()
+        let modelType = try verified.parseConfigJSON().modelType
+        try Qwen4CompatTokenizer.requireFiles(in: verified, modelType: modelType)
+        let template: String?
+        if let bytes = try verified.bytes(for: "chat_template.jinja") {
+            guard let decoded = String(data: bytes, encoding: .utf8) else {
+                throw VerifiedModelArtifacts.Failure.unreadableArtifact("chat_template.jinja")
+            }
+            template = decoded
+        } else {
+            template = nil
+        }
+        if modelType == "diffusion_gemma" {
+            guard let diffusionDirectory else { throw VerifiedModelArtifacts.Failure.unverifiedDiskLoadForbidden }
+            try verified.verifyMatchesDirectory(diffusionDirectory)
+            let inputs = try DiffusionGemmaTokenizerConfiguration.load(from: diffusionDirectory)
+            try verified.verifyMatchesDirectory(diffusionDirectory)
+            guard let inputs else { throw Tokenizers.TokenizerError.missingConfig }
+            return try bridgeDiffusion(config: .init(inputs.configurationDictionary()),
+                                       data: .init(inputs.dataDictionary()), template: template, modelType: modelType)
+        }
+        func config(_ name: String) throws -> Config {
+            guard let fields = try JSONSerialization.jsonObject(with: verified.requiredBytes(for: name))
+                    as? [NSString: Any] else { throw VerifiedModelArtifacts.Failure.unreadableArtifact(name) }
+            return Config(fields)
+        }
+        return try bridge(config: config("tokenizer_config.json"), data: config("tokenizer.json"),
+                          template: template, modelType: modelType)
+    }
+
+    private func bridgeDiffusion(
+        config: Config, data: Config, template: String?, modelType: String?
+    ) throws -> LocalTokenizerBridge {
+        try LocalTokenizerBridge(PreTrainedTokenizer(tokenizerConfig: config, tokenizerData: data),
+                                 chatTemplate: template, modelType: modelType,
+                                 promptCacheConfigurations: nil, environment: environment)
+    }
+
+    private func bridge(config: Config, data: Config, template: String?, modelType: String?) throws -> LocalTokenizerBridge {
+        let config = Qwen4CompatTokenizer.resolvingTokenizerClass(Self.resolvingDecodeCleanup(config), modelType: modelType)
+        let upstream = try PreTrainedTokenizer(tokenizerConfig: config, tokenizerData: data)
+        let segments = Qwen4NativeChatEncoding.applies(modelType: modelType)
+            ? try Qwen4NativeChatEncoding.segmentTokenizer(structure: upstream, tokenizerConfig: config, tokenizerData: data)
+            : nil
+        let configurations: PromptTokenCache.Configurations? =
+            segments == nil && PromptTokenCachePolicy.isEnabled(environment: environment)
+            ? .init(tokenizerConfig: config, tokenizerData: data) : nil
+        return LocalTokenizerBridge(upstream, chatTemplate: template, modelType: modelType,
+                                    promptCacheConfigurations: configurations, environment: environment,
+                                    qwen4Segments: segments)
     }
 
     /// swift-transformers reads an absent `clean_up_tokenization_spaces` as true; Python

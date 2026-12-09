@@ -1,6 +1,6 @@
 # SSD KV cache reference
 
-> Last updated: 2026-12-03
+> Last updated: 2026-12-09
 
 Exact on-disk format, paths, identity binding, environment knobs, size and
 eviction rules, and per-family reuse capability of the provider's encrypted SSD
@@ -136,6 +136,11 @@ coverage (`SSDNoFollowIOSpecialFileTests`, `EngineV2BridgeTests`). A complete
 checkpoint that the startup scan finds past its TTL is expiry, not corruption
 either: it is removed like any expired file and is not counted in
 `corrupt_drops_total` (`SSDHybridCheckpointStore.scanOnDisk`).
+
+Ordinary and hybrid startup scans require exactly 60 wrapped-key bytes and
+limit metadata to 1 MiB per file. Both charge header reads against a cumulative
+16 MiB budget before reading. Exhausting the budget discards the partial index
+and leaves SSD reuse unavailable for that scan.
 
 ## Bounded attention-block staging
 

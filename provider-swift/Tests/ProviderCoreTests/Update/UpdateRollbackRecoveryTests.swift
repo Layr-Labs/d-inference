@@ -36,7 +36,10 @@ struct InstalledUpdate {
         if promote {
             let health = watchdogRecovery(installed.updater, stabilizationSeconds: 0).observeHealthyProvider(
                 providerRunning: true,
-                daemonState: DaemonState(pid: 4242, version: "2.0.0", writtenAt: 150, startedAt: 120),
+                daemonState: DaemonState(
+                    pid: rollbackTestProviderProcess.pid,
+                    processIdentity: rollbackTestProviderProcess,
+                    version: "2.0.0", writtenAt: 150, startedAt: 120),
                 now: 150)
             guard health == .promoted(version: "2.0.0") else {
                 await installed.shutdown()
@@ -80,6 +83,8 @@ enum InstalledUpdateSetupError: Error {
     case promotionFailed(String)
 }
 
+let rollbackTestProviderProcess = ProcessIdentity(pid: 4242, startTimeMicros: 120_000_000)
+
 func watchdogRecovery(
     _ updater: SelfUpdater,
     restarts: RecoveryRestartCounter = RecoveryRestartCounter(),
@@ -92,8 +97,14 @@ func watchdogRecovery(
                 restarts.increment()
                 return true
             },
-            launchSnapshot: { nil },
+            launchSnapshot: {
+                ProviderLaunchSnapshot(
+                    label: "io.darkbloom.provider", runs: nil, process: rollbackTestProviderProcess)
+            },
             processAlive: { _ in true },
+            readProcessIdentity: { pid in
+                pid == rollbackTestProviderProcess.pid ? rollbackTestProviderProcess : nil
+            },
             log: { _ in }
         ),
         stabilizationSeconds: stabilizationSeconds,

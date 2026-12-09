@@ -76,7 +76,7 @@ struct AddonIPCServerTests {
     private func makeServer(
         _ fixture: AddonRuntimeFixture,
         authenticate: @escaping AddonIPCServer.Authenticate = { _ in AddonIPCServerTests.peer },
-        handle: @escaping AddonIPCServer.Handle = { request, _ in
+        handle: @escaping AddonIPCServer.Handle = { request, _, _ in
             request == .hello ? .hello(providerVersion: "test") : .failure(.notFound)
         }
     ) throws -> AddonIPCServer {
@@ -122,7 +122,7 @@ struct AddonIPCServerTests {
         let handled = AddonLockedFlag()
         // The real policy: this test process is not a signed add-on.
         let policy = AddonPeerPolicy.current(environment: [:])
-        let server = try makeServer(fixture, authenticate: { policy.authenticate($0) }, handle: { _, _ in
+        let server = try makeServer(fixture, authenticate: { policy.authenticate($0) }, handle: { _, _, _ in
             handled.set()
             return .hello(providerVersion: "test")
         })
@@ -159,7 +159,7 @@ struct AddonIPCServerTests {
         let fixture = try AddonRuntimeFixture()
         defer { fixture.remove() }
         let server = AddonIPCServer(socketURL: fixture.paths.socket, authenticate: { _ in Self.peer },
-                                    handle: { _, _ in .hello(providerVersion: "test") },
+                                    handle: { _, _, _ in .hello(providerVersion: "test") },
                                     requestTimeout: .milliseconds(300))
         try server.start()
         defer { server.stop() }
@@ -174,6 +174,47 @@ struct AddonIPCServerTests {
         #expect(client.readLine()?.contains("invalid_request") == true)
         #expect(client.readLine() == nil)
         #expect(ContinuousClock.now - started < .seconds(5))
+    }
+
+    @Test func aTimedOutHoldCannotCloseAdmissionAfterTheActorReceivesIt() async throws {
+        let fixture = try AddonRuntimeFixture()
+        defer { fixture.remove() }
+        let sandbox = try ModelLoadingSandbox()
+        defer { sandbox.remove() }
+        let loop = try await ModelLoadingFixtures.makeLoop(sandbox: sandbox)
+        let gate = AsyncStream<Void>.makeStream()
+        let completed = AsyncStream<AddonIPC.Response>.makeStream()
+        defer {
+            gate.continuation.finish()
+            completed.continuation.finish()
+        }
+        let server = AddonIPCServer(socketURL: fixture.paths.socket, authenticate: { _ in Self.peer },
+                                    handle: { request, peer, deadline in
+            // A continuation stands in for an actor that cannot service the call yet.
+            await withCheckedContinuation { (resume: CheckedContinuation<Void, Never>) in
+                Task.detached {
+                    for await _ in gate.stream { break }
+                    resume.resume()
+                }
+            }
+            let result = await loop.handleAddonIPC(request, peer: peer, deadline: deadline)
+            completed.continuation.yield(result)
+            return result
+        }, handlerTimeout: .milliseconds(75))
+        try server.start()
+        defer { server.stop() }
+        let response = try await Task.detached {
+            // The wire reply must arrive while the actor invocation is still held.
+            let client = try AddonSocketClient(path: fixture.paths.socket.path)
+            let reply = try client.request(#"{"v":1,"op":"hold","addon":"io.darkbloom.sandbox","vm_bytes":0,"lease_seconds":60}"#)
+            return reply["error"] as? String
+        }.value
+        try #require(response == "unavailable")
+        gate.continuation.yield(())
+        var iterator = completed.stream.makeAsyncIterator()
+        #expect(await iterator.next() == .failure(.unavailable))
+        #expect(await loop.addonHoldsForTesting().isEmpty)
+        #expect(await loop.addonHoldDrainOwner() == nil)
     }
 
     @Test func aStaleSocketIsReplacedButALiveOneIsNeverTakenOver() throws {

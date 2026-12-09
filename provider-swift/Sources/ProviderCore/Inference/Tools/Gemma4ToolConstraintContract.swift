@@ -28,6 +28,12 @@ enum Gemma4ToolConstraintContract {
             .joined()
     }
 
+    static func isVerified(modelType: String?, chatTemplateBytes: Data?) -> Bool {
+        guard supports(modelType: modelType), let chatTemplateBytes else { return false }
+        return SHA256.hash(data: chatTemplateBytes).map { String(format: "%02x", $0) }.joined()
+            == pinnedTemplateSHA256
+    }
+
     static func isVerified(
         modelType: String?,
         modelDirectory: URL

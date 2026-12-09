@@ -1,6 +1,43 @@
 import Darwin
 import Foundation
 
+/// A timed-out reply and the synchronous actor mutation compete for the same claim.
+final class AddonIPCDeadline: @unchecked Sendable {
+    private enum State { case pending, claimed, expired }
+
+    let deadline: ContinuousClock.Instant
+    private let lock = NSLock()
+    private var state = State.pending
+
+    init(deadline: ContinuousClock.Instant) {
+        self.deadline = deadline
+    }
+
+    convenience init(timeout: Duration) {
+        self.init(deadline: ContinuousClock.now.advanced(by: timeout))
+    }
+
+    var isExpired: Bool {
+        lock.withLock { state == .expired || ContinuousClock.now >= deadline }
+    }
+
+    func tryClaimForMutation() -> Bool {
+        lock.withLock {
+            guard state == .pending, ContinuousClock.now < deadline, !Task.isCancelled else { return false }
+            state = .claimed
+            return true
+        }
+    }
+
+    func markTimedOut() -> Bool {
+        lock.withLock {
+            guard state != .claimed else { return false }
+            state = .expired
+            return true
+        }
+    }
+}
+
 /// Serves `hold.v1` on the owner-only add-on socket. A connection is verified
 /// when accepted, before it takes one of `maximumConnections` slots, and again
 /// for every request. Connections are few and short, so each gets a dedicated
@@ -8,7 +45,7 @@ import Foundation
 /// cooperative pool except the handler call.
 final class AddonIPCServer: @unchecked Sendable {
     typealias Authenticate = @Sendable (audit_token_t) -> AddonPeer?
-    typealias Handle = @Sendable (AddonIPC.Request, AddonPeer) async -> AddonIPC.Response
+    typealias Handle = @Sendable (AddonIPC.Request, AddonPeer, AddonIPCDeadline) async -> AddonIPC.Response
 
     enum Failure: Error, CustomStringConvertible {
         case pathOccupied(String)
@@ -38,6 +75,7 @@ final class AddonIPCServer: @unchecked Sendable {
     private let authenticate: Authenticate
     private let handle: Handle
     private let requestTimeout: Duration
+    private let handlerTimeout: Duration
     private let log: @Sendable (String) -> Void
     private let lock = NSLock()
     private var stopped = false
@@ -48,11 +86,13 @@ final class AddonIPCServer: @unchecked Sendable {
 
     init(socketURL: URL, authenticate: @escaping Authenticate, handle: @escaping Handle,
          requestTimeout: Duration = AddonIPCServer.requestTimeout,
+         handlerTimeout: Duration = AddonIPCServer.handlerTimeout,
          log: @escaping @Sendable (String) -> Void = { _ in }) {
         self.socketURL = socketURL
         self.authenticate = authenticate
         self.handle = handle
         self.requestTimeout = requestTimeout
+        self.handlerTimeout = handlerTimeout
         self.log = log
     }
 
@@ -226,15 +266,21 @@ final class AddonIPCServer: @unchecked Sendable {
         let box = ResponseBox()
         let done = DispatchSemaphore(value: 0)
         let handle = self.handle
-        Task.detached {
-            box.set(await handle(request, peer))
+        let gate = AddonIPCDeadline(timeout: handlerTimeout)
+        let remaining = ContinuousClock.now.duration(to: gate.deadline).components
+        let timeout = DispatchTime.now() + max(0, Double(remaining.seconds) + Double(remaining.attoseconds) / 1e18)
+        let task = Task.detached {
+            box.set(await handle(request, peer, gate))
             done.signal()
         }
-        let seconds = Double(Self.handlerTimeout.components.seconds)
-        guard done.wait(timeout: .now() + seconds) == .success, let response = box.value else {
-            return .failure(.unavailable)
+        if done.wait(timeout: timeout) == .timedOut {
+            task.cancel()
+            if gate.markTimedOut() { return .failure(.unavailable) }
+            // The actor owns the claim. Its synchronous mutation must supply the reply,
+            // even if persisting the hold takes longer than the original deadline.
+            done.wait()
         }
-        return response
+        return box.value ?? .failure(.unavailable)
     }
 
     // MARK: - Descriptors

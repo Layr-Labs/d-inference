@@ -49,7 +49,7 @@ extension DaemonState.EvictionExclusion {
                         + ISO8601DateFormatter().string(from: Date(timeIntervalSince1970: Double($0) / 1_000))
                 } ?? "Autopilot hold"
             case "requests_in_flight":
-                let count = requestsInFlight ?? 1
+                guard let count = requestsInFlight else { return "serving requests" }
                 return count == 1 ? "1 request in flight" : "\(count) requests in flight"
             case "local_request": return "serving a local request"
             case "unloading": return "unloading"
@@ -115,20 +115,14 @@ extension ProviderLoop {
         let exclusions = exclusions ?? evictionExclusions()
         return exclusions.keys.sorted().map { id in
             let reasons = exclusions[id, default: []]
-            var holdExpiresAtMs: Int64?
-            var requestsInFlight: Int?
-            for reason in reasons {
-                switch reason {
-                case .autopilotHold(let untilMs): holdExpiresAtMs = untilMs
-                case .requestsInFlight(let count): requestsInFlight = count
-                default: break
-                }
-            }
+            let holdExpiresAtMs = reasons.compactMap { reason -> Int64? in
+                if case .autopilotHold(let untilMs) = reason { return untilMs }
+                return nil
+            }.first
             return DaemonState.EvictionExclusion(
                 model: id,
                 residentGb: Double(max(0, modelSlots[id]?.sizing.weightsBytes ?? 0)) / 1_073_741_824,
                 reasons: reasons.map(\.code), holdExpiresAtMs: holdExpiresAtMs,
-                requestsInFlight: requestsInFlight,
                 adoptedByAutopilot: autopilotAdoptionIsValid(id) ? true : nil)
         }
     }

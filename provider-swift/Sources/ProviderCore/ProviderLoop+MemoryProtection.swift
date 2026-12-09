@@ -17,6 +17,49 @@ import os
 extension ProviderLoop {
     // MARK: - Memory protection
 
+    internal var systemSleepRelease: SystemSleepRelease? {
+        memoryPressureMonitor?.systemSleepRelease
+    }
+
+    internal nonisolated func handleSystemWillSleep(timeout: Duration = .seconds(10)) {
+        keyPair.wipe()
+        kvBudget.memoryOnlyPool.releaseAll(reason: .sleep)
+        localResponseTracker.closeForGood()
+        let finished = DispatchSemaphore(value: 0)
+        let started = ContinuousClock.now
+        Task.detached(priority: .userInitiated) { [self] in
+            await performSleepTeardown()
+            finished.signal()
+        }
+        let remaining = ContinuousClock.now.duration(to: started.advanced(by: timeout)).components
+        let seconds = Double(remaining.seconds) + Double(remaining.attoseconds) / 1e18
+        if finished.wait(timeout: .now() + max(0, seconds)) == .timedOut {
+            logger.warning("Provider request teardown exceeded the system sleep deadline")
+            ReleasedBufferWipe.flush()
+        }
+    }
+
+    internal func performSleepTeardown() async {
+        // Close admission before any await. Shutting down the client ends this
+        // serving run so a later process registers with a fresh endpoint key.
+        if !servingDrain.refusingForServiceChange { beginServingDrain(owner: .lifecycle) }
+        isShuttingDown = true
+        let localServer = localServerTask
+        stopLocalEndpoint()
+        let requests = Array(inflightTasks.values)
+        await cancelAllInflight(cause: .stoppedOnThisMac)
+        await coordinatorClient?.shutdown()
+        for task in requests {
+            task.cancel()
+            await task.value
+        }
+        await localServer?.value
+        kvBudget.memoryOnlyPool.releaseAll(reason: .sleep)
+        CBv2RetainedKVSegments.requestRelease()
+        if nativeMiMoAllowsReclamation() { MLX.Memory.clearCache() }
+        ReleasedBufferWipe.flush()
+    }
+
     /// Surface any prior-run OOM (consume marker + scrape crash logs → oom
     /// telemetry) and watch live memory pressure (reclaim cache + drop a marker
     /// on critical so a kill before we can report it is attributed next launch).
@@ -27,7 +70,7 @@ extension ProviderLoop {
     ) {
         do { try requireNativeMiMoProcessWorkAllowed() } catch { return }
         // Pin the MLX memory ceiling BEFORE any model weights are loaded (the
-        // first big allocation happens in ensureModelLoaded → loadModelContainer,
+        // first big allocation happens in ensureModelLoaded → ModelContainerLoading,
         // which runs after this). Idempotent; StandaloneServer invokes the same
         // guard directly before its first load. See MLXMemoryGuard.
         MLXMemoryGuard.configureOnce(log: { [logger] limits in
@@ -93,8 +136,17 @@ extension ProviderLoop {
             onLevel: { [lastMemoryPressureLevel] level in
                 lastMemoryPressureLevel.value = level
             })
+        monitor.systemSleepRelease = SystemSleepRelease { [weak self] in self?.handleSystemWillSleep() }
         monitor.start()
         self.memoryPressureMonitor = monitor
+        switch HibernateModePosture.current() {
+        case .safeMemoryOnly:
+            logger.info("Sleep posture: hibernatemode 0")
+        case .hibernationImageEnabled(let mode):
+            logger.warning("Sleep posture: hibernatemode \(mode) can write RAM to disk")
+        case .unknown:
+            logger.warning("Sleep posture: hibernatemode is unknown")
+        }
         logger.info("Memory protection active (OOM detection + pressure monitor)")
     }
 

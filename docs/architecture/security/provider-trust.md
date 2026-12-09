@@ -266,7 +266,8 @@ off (observe-only) by default at that revision.
 ### Startup environment and Metal capture
 
 The CLI checks the inherited environment immediately after
-`ProcessStartupHardening.applyAtLaunch`. If it finds a forbidden capture,
+`ProcessStartupHardening.applyAtLaunch` and its terminal startup self-report
+(`ProcessStartupHardening.reportIfRequested`). If it finds a forbidden capture,
 injection or debug setting, `PreDyldTrampoline.reexecIfNeeded` clears Mach
 exception ports, sets both core dump limits to zero and re-executes the same
 binary with a scrubbed environment. The loop guard permits one re-exec, and an

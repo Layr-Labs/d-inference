@@ -31,7 +31,23 @@ func installExceptionHandlers() {
     require(InheritedExceptionPorts.current()?.exposesProcess == true, "exception ports were not exposing\n")
 }
 
-switch CommandLine.arguments[1] {
+let probeMode = CommandLine.arguments.dropFirst().first ?? ""
+switch probeMode {
+case ProcessStartupHardening.reportArgument:
+    // Mirrors darkbloom/main.swift startup order: reportIfRequested runs before
+    // PreDyldTrampoline.reexecIfNeeded so startup self-reporting reflects the
+    // initial launch even when a test runner sets DYLD_* variables.
+    let outcome = ProcessStartupHardening.applyAtLaunch()
+    ProcessStartupHardening.reportIfRequested()
+    PreDyldTrampoline.reexecIfNeeded(inheritedExposingHandler: outcome.inherited?.exposesProcess == true)
+case "main-order-reexec":
+    let outcome = ProcessStartupHardening.applyAtLaunch()
+    ProcessStartupHardening.reportIfRequested()
+    PreDyldTrampoline.reexecIfNeeded(inheritedExposingHandler: outcome.inherited?.exposesProcess == true)
+    require(getenv("DYLD_FRAMEWORK_PATH") == nil && getenv("METAL_CAPTURE_ENABLED") == nil,
+            "forbidden environment survived main-order re-exec\n")
+    require(getenv(PreDyldTrampoline.sentinelKey) == nil, "loop guard was not cleared\n")
+    require(outcome.isClean, "startup hardening was not clean after re-exec\n")
 case "reexec":
     // Set the variables after dyld starts this probe so platform restrictions
     // on inherited DYLD_* do not weaken the test.

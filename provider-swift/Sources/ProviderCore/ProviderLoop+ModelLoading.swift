@@ -199,6 +199,11 @@ extension ProviderLoop {
         modelId: String, allowEviction: Bool = true, revisionUpdate: Bool = false,
         revisionDirectory: URL? = nil, autopilotCommandId: String? = nil
     ) async throws {
+        do {
+            try SealedMetalPipelines.requireModelPermittedForServing(modelId)
+        } catch {
+            throw InferenceError.modelLoadFailed(String(describing: error))
+        }
         if isClusterMember {
             // A member loads nothing: only its live pair slot is resident, and
             // anything else keeps the member guard's own refusal.

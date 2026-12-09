@@ -1,6 +1,6 @@
 # Release A Provider Version
 
-> Last updated: 2026-12-04
+> Last updated: 2026-12-08
 
 Build, sign, notarize and publish an explicitly authorized provider artifact.
 The pipeline registers its exact official identity through the external platform
@@ -962,26 +962,26 @@ Developer ID identity, then signs and notarizes the app as the workflow does.
 
 ### Sealed Metal Pipelines
 
-On the release lane, `.github/actions/provider-release-build/action.yml` runs
-`scripts/build-sealed-pipelines.py` after it fetches the release `mlx.metallib`
-and before it builds the provider. The script builds one Metal binary archive
-for each GPU architecture and macOS major in
-`provider-swift/sealed-pipelines/coverage.json`, with `metal-tt`, from the
-recorded pipeline lists. It also builds the pack of MLX's generated kernels and
-writes `manifest.json`, which holds each file's SHA-256 and the coverage. The
-action then stamps the manifest's SHA-256 into
-`SealedMetalPipelines.pinnedManifestSHA256` with `sed`, checking the line before
-and after, so the provider's code signature covers it.
-`scripts/provider-signing-validation.py stage --sealed-pipelines` copies exactly
-the manifest's files into `Contents/Resources/darkbloom-mlx-sealed`. It refuses
-a stray file or a bare Mach-O file: each archive is a GPU Mach-O file and ships
-behind an 8-byte `DBMTLAR1` header, so the bundle checks still refuse any
-Mach-O file that is not a signed arm64 executable. The release workflow checks
-that the final bundle holds the manifest and the kernel pack. A release that
-serves the network reads only the pinned manifest and stops at start if a file
-differs. The archives add about 87 MB. Coverage, recording and the provider's
-modes are in [MLX Swift](../architecture/components/mlx-swift.md#sealed-metal-pipelines);
-threat model T-068.
+The release build action runs `scripts/build-sealed-pipelines.py` after it
+fetches the source-matched `mlx.metallib`. The script builds the Metal binary
+archives and kernel pack from the recorded workloads. The action supplies
+`--pagedattention-source` so the script also compiles the SDK's
+`pagedattention.metal` with the release Metal deployment target. It includes
+the wrapped library SHA-256 and source SHA-256 in `manifest.json`.
+
+Before building the provider or cluster helpers, the action stamps the same
+manifest digest into `SealedMetalPipelinesPin.swift` and
+`WorkerSealedMetalPipelinesPin.swift`. The action checks each line before and
+after stamping. Signing the executables covers those pins.
+`scripts/provider-signing-validation.py stage --sealed-pipelines` stages
+the listed regular files in `Contents/Resources/darkbloom-mlx-sealed`.
+The final archive check requires `manifest.json`, `kernels.mlxpack` and
+`pagedattention.sealedmetallib` there.
+
+Use the [coverage and recording guide](../../provider-swift/sealed-pipelines/README.md)
+to qualify an enforcement entry. The
+[MLX startup policy](../architecture/components/mlx-swift.md#sealed-metal-pipelines)
+applies on each provider and bundled worker process.
 
 ### Cluster Runtime Facts
 

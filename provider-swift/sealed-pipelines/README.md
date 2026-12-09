@@ -1,11 +1,11 @@
 # Sealed Metal pipelines: coverage and recordings
 
-> Last updated: 2026-12-04
+> Last updated: 2026-12-08
 
 The input of `scripts/build-sealed-pipelines.py`, which the release build
-action runs to build the Metal binary archives and the kernel pack that the
-provider bundle ships (threat model T-068,
-[`docs/architecture/components/mlx-swift.md`](../../docs/architecture/components/mlx-swift.md#sealed-metal-pipelines)).
+action runs to build the provider bundle's archives, kernel pack and offline
+paged-attention library. Provider and bundled worker startup apply the
+[sealed Metal pipeline policy](../../docs/architecture/components/mlx-swift.md#sealed-metal-pipelines).
 
 `coverage.json` (schema `darkbloom-sealed-coverage/1`):
 
@@ -20,9 +20,11 @@ provider bundle ships (threat model T-068,
   the `gemma-4-26b-qat-4bit` recording passes its own workloads in enforce
   mode, but a 3000-token prompt still misses, so it does not yet cover
   production traffic.
-- `uncovered`: the mode for every other release network serving, `report`
-  (build missing code at run time and log it) or `enforce` (refuse it; the
-  provider stops at its first miss).
+  NAX targets require `nax_binary_archive_replay: true` and a non-empty
+  `nax_clean_cache_evidence` reference to the replay check.
+- `uncovered` applies when no candidate has eligible coverage. Release
+  `report` preserves NAX. Explicit `enforce` refuses MLX compilation on
+  non-NAX targets. NAX targets still require qualified replay.
 
 ## Add a model or a GPU
 
@@ -64,7 +66,9 @@ Use synthetic prompts only.
    the names of the first misses. A miss in enforce mode raises an MLX
    error ("Runtime Metal compilation is refused"), which stops the benchmark
    as it stops most generation paths.
-4. Add the `enforce` entry with its evidence.
+4. Add the `enforce` entry with its evidence. For NAX, verify archive
+   replay from a clean shader cache on the target and include the evidence.
+   Developer recording of the non-NAX route does not establish NAX replay.
 
 A new kernel, model, shape or MLX bump can add pipelines: record again, or the
 covered start stops at its first miss in enforce mode.

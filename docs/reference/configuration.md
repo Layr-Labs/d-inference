@@ -1,6 +1,6 @@
 # Configuration reference
 
-> Last updated: 2026-12-04
+> Last updated: 2026-12-08
 
 Provider CLI and native-runtime environment variables, compiled defaults and reading symbols. Secrets are named, never valued. Unless specified otherwise, values are read at process start.
 
@@ -132,12 +132,9 @@ This setting does not grant sandbox permissions or change snapshot binding check
 
 ## Sealed Metal pipelines
 
-At start, before the first GPU kernel, the provider sets MLX's sealed-pipelines
-mode (T-068, [MLX Swift](../architecture/components/mlx-swift.md#sealed-metal-pipelines)).
-A release build that serves the network (not `--local`) ignores these
-variables: it reads only the manifest whose SHA-256 its executable pins, in
-`Contents/Resources/darkbloom-mlx-sealed`, and uses that manifest's coverage.
-For developer runs and benchmarks:
+Release network serving uses the executable's pinned manifest and the
+[sealed Metal pipeline policy](../architecture/components/mlx-swift.md#sealed-metal-pipelines).
+The following settings apply to developer runs and benchmarks.
 
 | Variable | Default / accepted values | Consumer |
 |---|---|---|
@@ -145,10 +142,9 @@ For developer runs and benchmarks:
 | `DARKBLOOM_MLX_SEALED_PIPELINES_DIR` | A directory holding `manifest.json` from `scripts/build-sealed-pipelines.py`. Unset: the bundle's `Contents/Resources/darkbloom-mlx-sealed` beside the executable. With no archive for this GPU and macOS major, the mode runs with no archive. | same (`manifestDirectory`) |
 | `DARKBLOOM_MLX_RECORD_PIPELINES` | A file path. Records, in `report` mode, the pipelines and generated sources the run builds, and writes them there at exit (`provider-swift/sealed-pipelines/README.md`). | same (`prepare`, `finishAtExit`) |
 
-The provider copies each archive and the kernel pack into an unlinked
-read-only file in `TMPDIR` (as for the
-[runtime metallib snapshot](#runtime-metallib-snapshots)) after checking its
-SHA-256. At exit it prints the archive and library hits and misses.
+`DARKBLOOM_SEALED_PAGED_ATTENTION_METALLIB` is a startup output. The
+provider and bundled worker set it to the verified open library path when
+the manifest includes a paged-attention library.
 
 ## Provider drain deadline
 

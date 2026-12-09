@@ -1,22 +1,6 @@
-/// Sealed Metal pipelines (threat model T-068).
-///
-/// MLX builds GPU code at run time through the process's Metal compiler
-/// service. In sealed mode MLX uses only GPU code that the release lane built
-/// offline: Metal binary archives for each GPU architecture and macOS major,
-/// and a kernel pack of the generated kernel sources. `compile` runs unfused
-/// and MLX uses the non-NAX kernels (`metal-tt` cannot build them).
-///
-/// - `enforce`: a pipeline or source that is not shipped is an error. MLX does
-///   not call the Metal compiler.
-/// - `report`: a miss builds the code as before. MLX counts it and this file
-///   logs each new miss.
-/// - `off`: MLX builds GPU code at run time.
-///
-/// Only release network serving decides the mode from the bundle's manifest
-/// (`decide`), and only from the manifest whose SHA-256 the release lane
-/// compiled into the executable (`pinnedManifestSHA256`). Other runs are off,
-/// unless a developer sets `DARKBLOOM_MLX_SEALED_PIPELINES` for a local check.
+/// Sealed Metal pipeline startup policy for the provider.
 
+import DarkbloomProcessHardening
 import Darwin
 import Foundation
 import MLX
@@ -31,93 +15,23 @@ public enum SealedMetalPipelines {
     /// The bundle directory that the release lane fills
     /// (`scripts/build-sealed-pipelines.py`).
     public static let bundleDirectoryName = "darkbloom-mlx-sealed"
-    public static let manifestName = "manifest.json"
+    public static let manifestName = SealedMetalArtifacts.manifestName
     public static let manifestSchema = "darkbloom-sealed-pipelines/1"
-    /// A Metal binary archive is a Mach-O file for the GPU. The bundle holds
-    /// each one behind this header, so the bundle has no Mach-O file that is
-    /// not a signed arm64 executable; `prepare` removes it.
+    /// The bundle wraps GPU Mach-O archives in this header for signing.
+    /// Staging strips the header before handing the archive to Metal.
     public static let archiveMagic = Data("DBMTLAR1".utf8)
-    static let maximumFileBytes = 512 << 20
 
     /// Developer controls. Release network serving ignores them.
     public static let modeEnvironmentKey = "DARKBLOOM_MLX_SEALED_PIPELINES"
     public static let directoryEnvironmentKey = "DARKBLOOM_MLX_SEALED_PIPELINES_DIR"
     public static let recordEnvironmentKey = "DARKBLOOM_MLX_RECORD_PIPELINES"
 
-    public enum Mode: String, Sendable, Equatable, Codable {
-        case off
-        case report
-        case enforce
+    public typealias Mode = SealedMetalArtifacts.Mode
+    public typealias Manifest = SealedMetalArtifacts.Manifest
+    public typealias SealedPipelinesError = SealedMetalArtifacts.Failure
 
-        var gpuMode: GPU.SealedPipelinesMode {
-            switch self {
-            case .off: .off
-            case .report: .report
-            case .enforce: .enforce
-            }
-        }
-    }
-
-    public struct Manifest: Decodable, Sendable, Equatable {
-        public struct File: Decodable, Sendable, Equatable {
-            public let file: String
-            public let sha256: String
-        }
-
-        public struct Archive: Decodable, Sendable, Equatable {
-            public let architecture: String
-            public let macosMajor: Int
-            public let file: String
-            public let sha256: String
-        }
-
-        /// A GPU architecture, macOS major and model set that a check showed
-        /// with no miss. Release network serving enforces only these.
-        public struct Coverage: Decodable, Sendable, Equatable {
-            public let architecture: String
-            public let macosMajor: Int
-            public let models: [String]
-        }
-
-        public let schema: String
-        public let mlxMetallibSha256: String
-        public let kernelPack: File
-        public let archives: [Archive]
-        public let enforce: [Coverage]
-        /// The mode for release network serving that the coverage does not
-        /// show: `report` (the default) or `enforce` (refuse to build code).
-        public let uncovered: Mode
-
-        public static func decode(_ data: Data) throws -> Manifest {
-            let decoder = JSONDecoder()
-            decoder.keyDecodingStrategy = .convertFromSnakeCase
-            let manifest = try decoder.decode(Manifest.self, from: data)
-            guard manifest.schema == SealedMetalPipelines.manifestSchema else {
-                throw SealedPipelinesError.manifest("schema is not \(SealedMetalPipelines.manifestSchema)")
-            }
-            guard manifest.uncovered != .off else {
-                throw SealedPipelinesError.manifest("uncovered must be report or enforce")
-            }
-            return manifest
-        }
-    }
-
-    public enum SealedPipelinesError: Error, Equatable, CustomStringConvertible {
-        case manifest(String)
-        case unpinned
-        case file(String)
-        case digest(file: String)
-        case mlx(String)
-
-        public var description: String {
-            switch self {
-            case .manifest(let detail): "sealed pipeline manifest: \(detail)"
-            case .unpinned: "this build pins no sealed pipeline manifest"
-            case .file(let name): "sealed pipeline file \(name) cannot be read"
-            case .digest(let file): "sealed pipeline file \(file) does not match the manifest SHA-256"
-            case .mlx(let detail): "MLX refused the sealed pipelines: \(detail)"
-            }
-        }
+    public enum ModelPolicy: String, Sendable, Equatable {
+        case enforced, excludedUncovered, report, off
     }
 
     /// What the process knows before the first GPU kernel.
@@ -127,7 +41,7 @@ public enum SealedMetalPipelines {
         public var architecture: String?
         public var macosMajor: Int
         public var boundMetallibSHA256: String?
-        /// The models this start can serve. Coverage must hold all of them.
+        /// The models this start may serve before coverage and capability filtering.
         public var candidateModels: [String]
 
         public init(
@@ -147,112 +61,115 @@ public enum SealedMetalPipelines {
         public let reason: String
         public let archive: Manifest.Archive?
         public let kernelPack: Manifest.File?
-        /// Record the pipelines of this run to the file (developer runs).
+        public let pagedAttention: Manifest.PagedAttention?
+        public let enforcedModels: [String]
+        public let uncoveredModels: [String]
+        public let modelPolicies: [String: ModelPolicy]
+        public let preservesNAX: Bool
+        public let appliesMLXSealedMode: Bool
         public let recordTo: String?
+
+        private let coveredModelAllowlist: Set<String>?
+
+        fileprivate init(
+            mode: Mode, reason: String, models: [String], appliesMLXSealedMode: Bool,
+            manifest: Manifest? = nil, archive: Manifest.Archive? = nil, recordTo: String? = nil,
+            coverage: SealedMetalArtifacts.CoverageDecision? = nil
+        ) {
+            let candidateIDs = Set(models)
+            self.mode = mode
+            self.reason = reason
+            self.archive = archive
+            self.kernelPack = archive == nil ? nil : manifest?.kernelPack
+            self.pagedAttention = manifest?.pagedAttention
+            self.recordTo = recordTo
+            self.appliesMLXSealedMode = appliesMLXSealedMode
+            self.preservesNAX = !appliesMLXSealedMode
+            self.enforcedModels = coverage?.enforcedModels ?? []
+            self.uncoveredModels = coverage?.uncoveredModels ?? (mode == .report ? candidateIDs.sorted() : [])
+            let allowlist = enforcedModels.isEmpty ? nil : coverage?.eligibleModels
+            self.coveredModelAllowlist = allowlist
+            let defaultPolicy: ModelPolicy = switch mode {
+            case .off: .off
+            case .report: .report
+            case .enforce: .enforced
+            }
+            self.modelPolicies = Dictionary(uniqueKeysWithValues: candidateIDs.map { id in
+                (id, allowlist?.contains(id) == false ? .excludedUncovered : defaultPolicy)
+            })
+        }
+
+        fileprivate func permits(_ id: String) -> Bool {
+            coveredModelAllowlist?.contains(id) ?? true
+        }
     }
 
     // MARK: - Policy
 
-    /// The mode for this process. A pure function of its inputs.
-    ///
-    /// Release network serving uses the bundle manifest: `enforce` where the
-    /// manifest's coverage holds this GPU architecture, macOS major and every
-    /// candidate model; otherwise the manifest's `uncovered` mode. With no
-    /// readable manifest, no archive for this GPU or a metallib that the
-    /// archives were not built from, it is `uncovered` too (`report` unless the
-    /// manifest says `enforce`; `report` when there is no manifest).
-    /// Other runs are off unless the developer environment asks.
+    public static func isNAXArchitecture(_ architecture: String?) -> Bool {
+        SealedMetalArtifacts.isNAXArchitecture(architecture)
+    }
+
+    /// Release coverage selects an enforce allowlist or a process-wide fallback.
+    /// Developer runs use their explicit mode or recording request.
     public static func decide(
         context: Context,
         manifest: Result<Manifest, Error>?,
         environment: [String: String]
     ) -> Decision {
-        let label = "\(context.architecture ?? "unknown GPU") on macOS \(context.macosMajor)"
         if !context.releaseNetworkServing {
-            return developerDecision(
-                context: context, manifest: manifest, environment: environment, label: label)
+            return developerDecision(context: context, manifest: manifest, environment: environment)
         }
         let loaded: Manifest
         switch manifest {
         case .none:
             return Decision(
                 mode: .report, reason: "the bundle has no sealed pipeline manifest",
-                archive: nil, kernelPack: nil, recordTo: nil)
+                models: context.candidateModels, appliesMLXSealedMode: false)
         case .failure(let error):
             return Decision(
                 mode: .report, reason: "the sealed pipeline manifest cannot be used: \(error)",
-                archive: nil, kernelPack: nil, recordTo: nil)
+                models: context.candidateModels, appliesMLXSealedMode: false)
         case .success(let value):
             loaded = value
         }
-        let uncovered = { (why: String) in
-            Decision(mode: loaded.uncovered, reason: why, archive: nil, kernelPack: nil, recordTo: nil)
-        }
-        guard let metallib = context.boundMetallibSHA256, metallib == loaded.mlxMetallibSha256 else {
-            return uncovered("the archives were not built from the bound mlx.metallib")
-        }
-        guard let architecture = context.architecture,
-            let archive = loaded.archives.first(where: {
-                $0.architecture == architecture && $0.macosMajor == context.macosMajor
-            })
-        else {
-            return uncovered("no archive for \(label)")
-        }
-        let partial = { (mode: Mode, why: String) in
-            Decision(mode: mode, reason: why, archive: archive, kernelPack: loaded.kernelPack, recordTo: nil)
-        }
-        let candidates = Set(context.candidateModels)
-        guard !candidates.isEmpty else {
-            return partial(loaded.uncovered, "no model to check against the coverage")
-        }
-        let covered = loaded.enforce
-            .filter { $0.architecture == architecture && $0.macosMajor == context.macosMajor }
-            .reduce(into: Set<String>()) { $0.formUnion($1.models) }
-        let missing = candidates.subtracting(covered).sorted()
-        guard missing.isEmpty else {
-            return partial(
-                loaded.uncovered,
-                "coverage on \(label) does not show \(missing.joined(separator: ", "))")
-        }
-        return partial(.enforce, "coverage on \(label) shows every served model")
+        let coverage = SealedMetalArtifacts.releaseCoverage(
+            manifest: loaded, architecture: context.architecture, macosMajor: context.macosMajor,
+            metallibSHA256: context.boundMetallibSHA256, candidateModels: context.candidateModels)
+        return Decision(
+            mode: coverage.mode, reason: coverage.reason, models: context.candidateModels,
+            appliesMLXSealedMode: coverage.mode == .enforce, manifest: loaded, archive: coverage.archive,
+            coverage: coverage)
     }
 
     private static func developerDecision(
-        context: Context, manifest: Result<Manifest, Error>?, environment: [String: String],
-        label: String
+        context: Context, manifest: Result<Manifest, Error>?, environment: [String: String]
     ) -> Decision {
         let recordTo = environment[recordEnvironmentKey].flatMap { $0.isEmpty ? nil : $0 }
         let requested = environment[modeEnvironmentKey].flatMap(Mode.init(rawValue:))
-        let mode = requested ?? (recordTo == nil ? .off : .report)
+        let mode: Mode = if recordTo != nil, requested != .off { .report } else { requested ?? .off }
+        let reason = recordTo == nil ? (requested == nil ? "default developer mode" : modeEnvironmentKey)
+            : recordEnvironmentKey
         guard mode != .off else {
-            return Decision(
-                mode: .off, reason: "not release network serving", archive: nil, kernelPack: nil,
-                recordTo: nil)
+            return Decision(mode: .off, reason: reason, models: context.candidateModels, appliesMLXSealedMode: false)
         }
-        // A recording records what report mode builds: the non-NAX, unfused
-        // kernels that enforce mode later uses.
-        let effective: Mode = recordTo == nil ? mode : .report
-        guard case .success(let loaded)? = manifest,
-            let archive = loaded.archives.first(where: {
-                $0.architecture == context.architecture && $0.macosMajor == context.macosMajor
-            })
-        else {
-            return Decision(
-                mode: effective, reason: "\(modeEnvironmentKey) with no archive for \(label)",
-                archive: nil, kernelPack: nil, recordTo: recordTo)
+        let loaded = try? manifest?.get()
+        let archive = loaded?.archives.first {
+            $0.architecture == context.architecture && $0.macosMajor == context.macosMajor
         }
         return Decision(
-            mode: effective, reason: "\(modeEnvironmentKey) with the archive for \(label)",
-            archive: archive, kernelPack: loaded.kernelPack, recordTo: recordTo)
+            mode: mode, reason: reason, models: context.candidateModels,
+            appliesMLXSealedMode: true, manifest: loaded, archive: archive, recordTo: recordTo)
     }
 
     // MARK: - Process state
 
-    /// The snapshots stay open for the life of the process: MLX loads the
-    /// archives from their `/dev/fd` paths.
+    /// The snapshots stay open for the life of the process so their
+    /// `/dev/fd` paths remain valid for loaders.
     nonisolated(unsafe) private static var retained: [RuntimeMetallibSnapshot] = []
     nonisolated(unsafe) private static var recordingPath: String?
-    nonisolated(unsafe) private static var appliedMode: Mode = .off
+    nonisolated(unsafe) private static var servingDecision: Decision?
+    nonisolated(unsafe) private static var pagedAttentionPath: String?
     private static let stateLock = NSLock()
 
     /// A release (not DEBUG) build. It does not depend on where the
@@ -294,149 +211,132 @@ public enum SealedMetalPipelines {
         return Result { try Manifest.decode(Data(contentsOf: url)) }
     }
 
-    /// The manifest for release network serving: the bytes read are the bytes
-    /// hashed and decoded. With a pinned digest, a missing, changed or invalid
-    /// manifest throws: the bundle is not the one the release lane built, and
-    /// the process must not start. Without one (a build outside the release
-    /// lane), the result is a failure, so `decide` loads no archive.
     static func loadPinnedManifest(
         directory: URL?, pinnedSHA256: String
     ) throws -> Result<Manifest, Error> {
         guard !pinnedSHA256.isEmpty else { return .failure(SealedPipelinesError.unpinned) }
-        guard let directory,
-            let data = try? Data(contentsOf: directory.appendingPathComponent(manifestName))
-        else {
-            throw SealedPipelinesError.file(manifestName)
-        }
-        guard sha256Hex(data) == pinnedSHA256 else {
-            throw SealedPipelinesError.digest(file: manifestName)
-        }
-        return .success(try Manifest.decode(data))
+        return .success(try SealedMetalArtifacts.loadPinnedManifest(directory: directory, pin: pinnedSHA256))
     }
 
-    /// Decide the mode and give it to MLX. Call it after the metallib is bound
-    /// and before the first GPU kernel. A file that does not match the
-    /// manifest, or a refusal by MLX, throws: the process must not start.
+    public static func filterModelsForServing<T>(
+        _ models: [T], id: (T) -> String, decision: Decision? = nil
+    ) -> (permitted: [T], excluded: [T]) {
+        let policy = decision ?? stateLock.withLock { servingDecision }
+        var permitted: [T] = []
+        var excluded: [T] = []
+        for model in models {
+            if policy?.permits(id(model)) == false {
+                excluded.append(model)
+            } else {
+                permitted.append(model)
+            }
+        }
+        return (permitted, excluded)
+    }
+
+    public static func isModelPermittedForServing(_ modelID: String) -> Bool {
+        stateLock.withLock { servingDecision?.permits(modelID) ?? true }
+    }
+
+    public static func requireModelPermittedForServing(_ modelID: String) throws {
+        guard isModelPermittedForServing(modelID) else { throw SealedPipelinesError.uncoveredModel(modelID) }
+    }
+
+    public static func pagedAttentionLibraryPath() -> String? {
+        stateLock.withLock { pagedAttentionPath }
+    }
+
+    /// Call after the metallib is bound and before the first MLX GPU access.
     @discardableResult
     public static func prepare(
         context: Context,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) throws -> Decision {
+        if context.releaseNetworkServing {
+            try SealedMetalArtifacts.publishPagedAttentionPath(nil)
+        }
         let directory = manifestDirectory(
             releaseNetworkServing: context.releaseNetworkServing, environment: environment)
-        let manifest: Result<Manifest, Error>?
-        if context.releaseNetworkServing {
-            manifest = try loadPinnedManifest(directory: directory, pinnedSHA256: pinnedManifestSHA256)
-        } else {
-            manifest = loadManifest(directory: directory)
-        }
+        let manifest = try context.releaseNetworkServing
+            ? loadPinnedManifest(directory: directory, pinnedSHA256: pinnedManifestSHA256)
+            : loadManifest(directory: directory)
         let decision = decide(context: context, manifest: manifest, environment: environment)
-        guard decision.mode != .off else {
-            if context.releaseNetworkServing {
-                sealedLogger.notice("Sealed Metal pipelines: off (\(decision.reason, privacy: .public))")
+        var archive: RuntimeMetallibSnapshot?
+        var pack: RuntimeMetallibSnapshot?
+        var paged: RuntimeMetallibSnapshot?
+        if decision.mode != .off, let directory, case .success(let loaded)? = manifest {
+            let staged = try stage(
+                manifest: loaded, archive: decision.archive, directory: directory)
+            archive = staged.archive
+            pack = staged.pack
+            paged = staged.pagedAttention
+        }
+        if decision.appliesMLXSealedMode {
+            if decision.recordTo != nil { GPU.startPipelineRecording() }
+            let gpuMode: GPU.SealedPipelinesMode = switch decision.mode {
+            case .off: .off
+            case .report: .report
+            case .enforce: .enforce
             }
-            return decision
+            do {
+                try GPU.setSealedPipelines(gpuMode, archives: archive.map { [$0.loaderPath] } ?? [],
+                                           kernelPack: decision.archive == nil ? nil : pack?.loaderPath)
+            } catch {
+                throw SealedPipelinesError.mlx(String(describing: error))
+            }
         }
-        // Read each file once, check its SHA-256 and give MLX an unlinked copy
-        // of exactly those bytes, as for the metallib.
-        var snapshots: [RuntimeMetallibSnapshot] = []
-        func snapshot(_ file: String, _ expected: String, magic: Data?) throws -> String {
-            guard let directory else { throw SealedPipelinesError.file(file) }
-            let copy = try makeSealedSnapshot(
-                sourceURL: directory.appendingPathComponent(file), expectedSHA256: expected,
-                magic: magic, environment: environment)
-            snapshots.append(copy)
-            return copy.loaderPath
+        if let paged {
+            try SealedMetalArtifacts.publishPagedAttentionPath(paged.loaderPath)
         }
-        let archives =
-            try decision.archive.map { [try snapshot($0.file, $0.sha256, magic: archiveMagic)] } ?? []
-        let pack = try decision.kernelPack.map { try snapshot($0.file, $0.sha256, magic: nil) }
-        // Record from before MLX builds its device: the device loads some
-        // pipelines while it is built.
-        if let recordTo = decision.recordTo {
-            stateLock.lock()
-            recordingPath = recordTo
-            stateLock.unlock()
-            GPU.startPipelineRecording()
+        let retainedSnapshots = (decision.appliesMLXSealedMode ? [archive, pack] : []) + [paged]
+        stateLock.withLock {
+            retained += retainedSnapshots.compactMap { $0 }
+            servingDecision = decision
+            recordingPath = decision.recordTo
+            pagedAttentionPath = paged?.loaderPath
         }
-        do {
-            try GPU.setSealedPipelines(decision.mode.gpuMode, archives: archives, kernelPack: pack)
-        } catch {
-            throw SealedPipelinesError.mlx(String(describing: error))
+        if decision.mode != .off {
+            sealedLogger.notice(
+                "Sealed Metal pipelines: \(decision.mode.rawValue, privacy: .public) (\(decision.reason, privacy: .public))")
+            FileHandle.standardError.write(
+                Data("sealed Metal pipelines: \(decision.mode.rawValue) (\(decision.reason))\n".utf8))
         }
-        stateLock.lock()
-        retained += snapshots
-        appliedMode = decision.mode
-        stateLock.unlock()
-        sealedLogger.notice(
-            "Sealed Metal pipelines: \(decision.mode.rawValue, privacy: .public) (\(decision.reason, privacy: .public))")
-        FileHandle.standardError.write(
-            Data("sealed Metal pipelines: \(decision.mode.rawValue) (\(decision.reason))\n".utf8))
-        atexit {
-            SealedMetalPipelines.finishAtExit()
-        }
-        if decision.mode == .report {
-            startMissLog()
+        if decision.appliesMLXSealedMode {
+            atexit { SealedMetalPipelines.finishAtExit() }
+            if decision.mode == .report { startMissLog() }
         }
         return decision
     }
 
-    /// An unlinked, read-only copy of a sealed file for MLX. The bytes read are
-    /// the bytes hashed; with `magic`, the file must start with it and the copy
-    /// holds the rest.
+    static func stage(
+        manifest: Manifest, archive: Manifest.Archive?, directory: URL, stagingDirectory: URL? = nil
+    ) throws -> (archive: RuntimeMetallibSnapshot?, pack: RuntimeMetallibSnapshot,
+                 pagedAttention: RuntimeMetallibSnapshot?) {
+        let source = directory.deletingLastPathComponent()
+            .appendingPathComponent(PackagedRuntimeSmoke.mlxLMCommonBundleName)
+            .appendingPathComponent("pagedattention.metal")
+        return try SealedMetalArtifacts.stageLibraries(
+            manifest: manifest, archive: archive, directory: directory, pagedSource: source, magic: archiveMagic
+        ) { file, digest, magic in
+            try makeSealedSnapshot(sourceURL: SealedMetalArtifacts.artifactURL(in: directory, file: file),
+                                   expectedSHA256: digest, magic: magic, stagingDirectory: stagingDirectory)
+        }
+    }
+
     static func makeSealedSnapshot(
-        sourceURL: URL, expectedSHA256: String, magic: Data?,
-        environment: [String: String]
+        sourceURL: URL, expectedSHA256: String, magic: Data?, stagingDirectory: URL? = nil,
+        beforeReadbackVerification: ((Int32) -> Void)? = nil
     ) throws -> RuntimeMetallibSnapshot {
-        let name = sourceURL.lastPathComponent
-        guard let handle = FileHandle(forReadingAtPath: sourceURL.path) else {
-            throw SealedPipelinesError.file(name)
-        }
-        defer { try? handle.close() }
-        var data = Data()
-        do {
-            while let chunk = try handle.readDrained(upToCount: 1 << 20), !chunk.isEmpty {
-                data.append(chunk)
-                guard data.count <= maximumFileBytes else { throw SealedPipelinesError.file(name) }
-            }
-        } catch {
-            throw SealedPipelinesError.file(name)
-        }
-        guard sha256Hex(data) == expectedSHA256 else { throw SealedPipelinesError.digest(file: name) }
-        var payload = data
-        if let magic {
-            guard data.starts(with: magic) else { throw SealedPipelinesError.file(name) }
-            payload = data.dropFirst(magic.count)
-        }
-        let directory = environment["TMPDIR"].flatMap { $0.hasPrefix("/") ? $0 : nil } ?? NSTemporaryDirectory()
-        var template = Array(
-            URL(fileURLWithPath: directory, isDirectory: true)
-                .appendingPathComponent("darkbloom-mlx-sealed.XXXXXX").path.utf8CString)
-        let descriptor = template.withUnsafeMutableBufferPointer { mkstemp($0.baseAddress) }
-        guard descriptor >= 0 else { throw SealedPipelinesError.file(name) }
-        guard unlink(String(cString: template)) == 0 else {
-            Darwin.close(descriptor)
-            throw SealedPipelinesError.file(name)
-        }
-        let destination = FileHandle(fileDescriptor: descriptor, closeOnDealloc: false)
-        do {
-            try destination.write(contentsOf: payload)
-            try destination.synchronize()
-            _ = fchmod(descriptor, S_IRUSR)
-            try destination.seek(toOffset: 0)
-        } catch {
-            Darwin.close(descriptor)
-            throw SealedPipelinesError.file(name)
-        }
+        let descriptor = try SealedMetalArtifacts.makeSnapshotDescriptor(
+            sourceURL: sourceURL, expectedSHA256: expectedSHA256, magic: magic,
+            subsystem: BuildEnvironment.current.serviceLogSubsystem, stagingDirectory: stagingDirectory,
+            beforeReadbackVerification: beforeReadbackVerification)
         return RuntimeMetallibSnapshot(
             fileDescriptor: descriptor, sourceURL: sourceURL, digest: expectedSHA256)
     }
 
-    /// Counts and misses for status and benchmark output.
     public static func status() -> (mode: Mode, counts: GPU.SealedPipelinesCounts) {
-        stateLock.lock()
-        defer { stateLock.unlock() }
-        return (appliedMode, GPU.sealedPipelinesCounts())
+        stateLock.withLock { (servingDecision?.mode ?? .off, GPU.sealedPipelinesCounts()) }
     }
 
     // MARK: - Recording and miss log

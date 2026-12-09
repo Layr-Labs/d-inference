@@ -13,6 +13,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -80,6 +81,7 @@ class CoverageTests(unittest.TestCase):
                 self.assertEqual(path.read_bytes()[len(BUILD.ARCHIVE_MAGIC):],
                                  f'{archive["architecture"]}/{archive["macos_major"]}'.encode())
             self.assertEqual(manifest["enforce"][0]["models"], ["org/model-a"])
+            self.assertIs(manifest["enforce"][0]["nax_binary_archive_replay"], False)
             self.assertEqual(manifest["uncovered"], "report")
             on_disk = json.loads((tmp / "out/manifest.json").read_text())
             self.assertEqual(on_disk, manifest)
@@ -112,6 +114,71 @@ class CoverageTests(unittest.TestCase):
     def test_the_shipped_coverage_is_valid(self):
         coverage = BUILD.load_coverage(BUILD.COVERAGE)
         self.assertTrue(coverage["recordings"])
+
+    def test_nax_replay_requires_clean_cache_evidence(self):
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            entry = {"architecture": "applegpu_g17s", "macos_major": 27, "models": ["org/model-a"],
+                     "evidence": "docs/coverage.md", "nax_binary_archive_replay": True}
+            for evidence in (None, "", " ", True):
+                with self.subTest(evidence=evidence), self.assertRaisesRegex(BUILD.BuildError, "nax_clean_cache_evidence"):
+                    BUILD.load_coverage(self.write(tmp, enforce=[dict(entry, nax_clean_cache_evidence=evidence)]))
+            with self.assertRaisesRegex(BUILD.BuildError, "must be a boolean"):
+                BUILD.load_coverage(self.write(tmp, enforce=[dict(entry, nax_binary_archive_replay="true")]))
+            entry["nax_clean_cache_evidence"] = "docs/clean-cache.md"
+            metallib = tmp / "mlx.metallib"
+            metallib.write_bytes(b"MTLB")
+            args = SimpleNamespace(metallib=metallib, coverage=self.write(tmp, enforce=[entry]), out=tmp / "out")
+            manifest = BUILD.build(args, run_tool=fake_tool([]))
+            self.assertIs(manifest["enforce"][0]["nax_binary_archive_replay"], True)
+
+    def test_paged_attention_compiler_commands_use_release_deployment_target(self):
+        with patch.object(BUILD.subprocess, "run", return_value=SimpleNamespace(returncode=0)) as run:
+            BUILD.run_paged_attention_compiler(Path("pagedattention.metal"), Path("pagedattention.metallib"))
+        commands = [call.args[0] for call in run.call_args_list]
+        self.assertEqual(commands, [
+            ["xcrun", "-sdk", "macosx", "metal", f"-mmacosx-version-min={BUILD.METAL_DEPLOYMENT_TARGET}",
+             "-c", "pagedattention.metal", "-o", "pagedattention.air"],
+            ["xcrun", "-sdk", "macosx", "metallib", "pagedattention.air", "-o", "pagedattention.metallib"],
+        ])
+
+    def test_paged_attention_build_and_stage(self):
+        with tempfile.TemporaryDirectory() as raw:
+            tmp = Path(raw)
+            source = tmp / "pagedattention.metal"
+            source.write_bytes(b"paged source")
+            base = tmp / "mlx.metallib"
+            base.write_bytes(b"MTLB")
+            arguments = SimpleNamespace(
+                metallib=base, coverage=self.write(tmp), out=tmp / "built",
+                pagedattention_source=source)
+
+            def compile_paged_attention(input_source, output):
+                self.assertEqual(input_source, source)
+                output.write_bytes(b"MTLB paged kernels")
+
+            manifest = BUILD.build(arguments, run_tool=fake_tool([]), compile_paged_attention=compile_paged_attention)
+            staged = tmp / "staged"
+            VALIDATION.stage_sealed_pipelines(arguments.out, staged)
+            paged = staged / "pagedattention.sealedmetallib"
+            self.assertEqual(paged.read_bytes(), BUILD.ARCHIVE_MAGIC + b"MTLB paged kernels")
+            self.assertEqual(manifest["paged_attention"], {
+                "file": paged.name, "sha256": BUILD.sha256(paged), "source_sha256": BUILD.sha256(source),
+            })
+            built = arguments.out / paged.name
+            built.unlink()
+            built.symlink_to(paged)
+            with self.assertRaisesRegex(ValueError, "not a regular file"):
+                VALIDATION.stage_sealed_pipelines(arguments.out, tmp / "symlink")
+            built.unlink()
+            built.write_bytes(bytes.fromhex("cffaedfe13000001"))
+            with self.assertRaisesRegex(ValueError, "Mach-O"):
+                VALIDATION.stage_sealed_pipelines(arguments.out, tmp / "macho")
+
+            arguments.out = tmp / "invalid"
+            with self.assertRaisesRegex(BUILD.BuildError, "MTLB header"):
+                BUILD.build(arguments, run_tool=fake_tool([]),
+                            compile_paged_attention=lambda _source, output: output.write_bytes(b"invalid"))
 
 
 class StagingTests(unittest.TestCase):
@@ -158,6 +225,8 @@ class ReleaseLaneReadingTests(unittest.TestCase):
         step = self.step(self.action, "Build sealed Metal pipelines and pin their manifest")
         self.assertIn("if: inputs.lane == 'release'", step)
         self.assertIn('python3 scripts/build-sealed-pipelines.py --metallib "$METALLIB" --out "$OUT"', step)
+        self.assertIn("--pagedattention-source libs/mlx-swift-lm/Libraries/MLXLMCommon/"
+                      "ContinuousBatchingV2/Paged/pagedattention.metal", step)
         self.assertNotIn("cache-hit", step)
 
     def test_the_stamp_changes_only_the_pin_and_checks_it(self):
@@ -170,6 +239,15 @@ class ReleaseLaneReadingTests(unittest.TestCase):
         self.assertIn('grep -qx "    public static let pinnedManifestSHA256 = \\"$DIGEST\\"" "$SOURCE"', step)
         self.assertEqual(pin.read_text().count('    public static let pinnedManifestSHA256 = ""\n'), 1)
 
+    def test_worker_pin_uses_the_same_manifest_digest(self):
+        step = self.step(self.action, "Build sealed Metal pipelines and pin their manifest")
+        pin = Path("libs/darkbloom-cluster-worker/Sources/DarkbloomClusterWorker/Startup/WorkerSealedMetalPipelinesPin.swift")
+        self.assertIn(f"WORKER_SOURCE={pin}", step)
+        self.assertIn("grep -qx '    static let pinnedManifestSHA256 = \"\"' \"$WORKER_SOURCE\"", step)
+        self.assertIn(r'grep -qx "    static let pinnedManifestSHA256 = \"$DIGEST\"" "$WORKER_SOURCE"', step)
+        self.assertEqual((ROOT / pin).read_text().count('    static let pinnedManifestSHA256 = ""\n'), 1)
+        self.assertLess(self.action.index(step), self.action.index("- name: Build cluster helpers"))
+
     def test_the_bundle_stages_the_archives_that_the_provider_pins(self):
         stage = self.workflow.index("provider-signing-validation.py stage")
         self.assertIn("SEALED_PIPELINES: ${{ steps.build.outputs.sealed-pipelines-dir }}", self.workflow)
@@ -179,6 +257,7 @@ class ReleaseLaneReadingTests(unittest.TestCase):
     def test_the_final_bundle_must_hold_the_manifest_and_pack(self):
         self.assertIn("for sealed in manifest.json kernels.mlxpack; do", self.workflow)
         self.assertIn("Contents/Resources/darkbloom-mlx-sealed/$sealed", self.workflow)
+        self.assertIn("Contents/Resources/darkbloom-mlx-sealed/pagedattention.sealedmetallib", self.workflow)
 
     def test_the_kernel_pack_has_the_metallib_deployment_target(self):
         fetch = (ROOT / "scripts/fetch-metallib.sh").read_text()

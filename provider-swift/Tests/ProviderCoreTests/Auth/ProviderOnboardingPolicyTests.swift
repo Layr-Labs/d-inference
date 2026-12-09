@@ -54,7 +54,8 @@ struct ProviderOnboardingPolicyTests {
             Data(#"{"SPHardwareDataType":[{"_name":"hardware_overview","machine_name":"Mac Studio","serial_number":"\#(serial)"}]}"#.utf8)
         }
         #expect(parseSerialNumberFromSystemProfilerJSON(report("TESTDEVICE01")) == "TESTDEVICE01")
-        #expect(parseSerialNumberFromSystemProfilerJSON(report(" TESTDEVICE01\n")) == "TESTDEVICE01")
+        // A JSON string carries a newline escaped; a raw one would make the whole report invalid JSON.
+        #expect(parseSerialNumberFromSystemProfilerJSON(report(" TESTDEVICE01\\n")) == "TESTDEVICE01")
         // The text report labels the serial in the Mac's language; the JSON key does not change.
         let localizedText = """
             硬體概覽：

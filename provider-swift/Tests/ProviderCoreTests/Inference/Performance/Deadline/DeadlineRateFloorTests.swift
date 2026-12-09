@@ -594,18 +594,24 @@ struct DeadlineRateFloorTests {
     }
 }
 
-/// A store whose clock the test moves.
+/// A store whose clock the test moves. The store holds the clock itself, so it
+/// stays valid after the fixture is released (a test may keep only the store).
 private final class BoundedClockStore: @unchecked Sendable {
-    private let lock = NSLock()
-    private var now: Date
-    private(set) var store: PrefillReferenceStore!
+    private final class Clock: @unchecked Sendable {
+        let lock = NSLock()
+        var now: Date
+        init(_ start: Date) { now = start }
+    }
+    private let clock: Clock
+    let store: PrefillReferenceStore
 
     init(start: Date, url: URL? = nil) {
-        now = start
-        store = PrefillReferenceStore(url: url, now: { [unowned self] in self.lock.withLock { self.now } })
+        let clock = Clock(start)
+        self.clock = clock
+        store = PrefillReferenceStore(url: url, now: { clock.lock.withLock { clock.now } })
     }
 
-    func advance(_ seconds: TimeInterval) { lock.withLock { now = now.addingTimeInterval(seconds) } }
+    func advance(_ seconds: TimeInterval) { clock.lock.withLock { clock.now = clock.now.addingTimeInterval(seconds) } }
 }
 
 private extension EngineV2Bridge {

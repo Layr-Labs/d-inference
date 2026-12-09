@@ -26,13 +26,13 @@ public protocol SEPEphemeralKeyAgreementKey: Sendable {
 public final class HardwareSEPEphemeralKeyAgreementKey: SEPEphemeralKeyAgreementKey, @unchecked Sendable,
     CustomDebugStringConvertible, CustomReflectable {
     public let publicKeyX963: Data
-    private let key: OSAllocatedUnfairLock<SecureEnclave.P256.KeyAgreement.PrivateKey?>
+    private let key: os.OSAllocatedUnfairLock<SecureEnclave.P256.KeyAgreement.PrivateKey?>
 
     public init() throws {
         guard SecureEnclave.isAvailable else { throw SEPEphemeralKeyError.hardwareSecureEnclaveUnavailable }
         let privateKey = try SecureEnclave.P256.KeyAgreement.PrivateKey()
         publicKeyX963 = privateKey.publicKey.x963Representation
-        key = OSAllocatedUnfairLock(uncheckedState: privateKey)
+        key = os.OSAllocatedUnfairLock(uncheckedState: privateKey)
     }
 
     public func sharedSecret(with peer: P256.KeyAgreement.PublicKey) throws -> SharedSecret {
@@ -53,12 +53,12 @@ public final class HardwareSEPEphemeralKeyAgreementKey: SEPEphemeralKeyAgreement
 final class SoftwareP256KeyAgreementKey: SEPEphemeralKeyAgreementKey, @unchecked Sendable,
     CustomDebugStringConvertible, CustomReflectable {
     let publicKeyX963: Data
-    private let key: OSAllocatedUnfairLock<P256.KeyAgreement.PrivateKey?>
+    private let key: os.OSAllocatedUnfairLock<P256.KeyAgreement.PrivateKey?>
 
     init() {
         let privateKey = P256.KeyAgreement.PrivateKey()
         publicKeyX963 = privateKey.publicKey.x963Representation
-        key = OSAllocatedUnfairLock(uncheckedState: privateKey)
+        key = os.OSAllocatedUnfairLock(uncheckedState: privateKey)
     }
 
     func sharedSecret(with peer: P256.KeyAgreement.PublicKey) throws -> SharedSecret {
@@ -361,7 +361,7 @@ public final class SEPEphemeralKeyManager: Sendable {
     private let gracePeriod: TimeInterval
     private let makeKey: @Sendable () throws -> any SEPEphemeralKeyAgreementKey
     // A nil state means permanent teardown, including in the presence of concurrent readers.
-    private let state: OSAllocatedUnfairLock<State?>
+    private let state: os.OSAllocatedUnfairLock<State?>
 
     public static func live(
         x25519PublicKey: Data, signer: (any AttestationSigner)?,
@@ -395,7 +395,7 @@ public final class SEPEphemeralKeyManager: Sendable {
         self.makeKey = makeKey
         let current = try Self.makeSlot(epoch: 1, now: now, rotationTTL: rotationTTL,
             x25519PublicKey: x25519PublicKey, signer: signer, makeKey: makeKey)
-        state = OSAllocatedUnfairLock(initialState: State(current: current, lastEpoch: 1))
+        state = os.OSAllocatedUnfairLock(initialState: State(current: current, lastEpoch: 1))
     }
 
     public func currentAdvertisement(now: Date = Date()) -> SEPEphemeralKeyAdvertisement? {

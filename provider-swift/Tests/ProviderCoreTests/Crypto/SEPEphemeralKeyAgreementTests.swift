@@ -263,7 +263,7 @@ import Testing
     @Test func failedRotationKeepsGraceAndRetriesWithoutSkippingAnEpoch() throws {
         let fixture = Fixture()
         let keys = KeyFactory()
-        let fail = OSAllocatedUnfairLock(initialState: false)
+        let fail = os.OSAllocatedUnfairLock(initialState: false)
         let manager = try fixture.manager(grace: 10) {
             if fail.withLock({ $0 }) { throw SEPEphemeralKeyError.encryptionFailed }
             return keys.makeKey()
@@ -484,7 +484,7 @@ import Testing
 
     private final class KeySpy: SEPEphemeralKeyAgreementKey {
         private let key = SoftwareP256KeyAgreementKey()
-        private let counts = OSAllocatedUnfairLock(initialState: (agreements: 0, invalidations: 0))
+        private let counts = os.OSAllocatedUnfairLock(initialState: (agreements: 0, invalidations: 0))
 
         var publicKeyX963: Data { key.publicKeyX963 }
         var agreements: Int { counts.withLock { $0.agreements } }
@@ -502,7 +502,7 @@ import Testing
     }
 
     private final class KeyFactory: Sendable {
-        private let created = OSAllocatedUnfairLock(initialState: [KeySpy]())
+        private let created = os.OSAllocatedUnfairLock(initialState: [KeySpy]())
         var keys: [KeySpy] { created.withLock { $0 } }
         var keyAgreementCalls: Int { keys.reduce(0) { $0 + $1.agreements } }
 

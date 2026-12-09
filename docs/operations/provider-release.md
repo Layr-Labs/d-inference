@@ -28,15 +28,18 @@ runs the SDK qualification with no secrets first; then the reusable
 staging and publication chain for one environment. To find the newest dev release, read
 `https://api.dev.darkbloom.dev/v1/releases/latest`.
 
-`ProviderCore.version` is prepared as `0.10.24` over `v0.10.23` (`6525eb9c89e4c58d5dfbd0c192e3bfb9deb82cab`), a hotfix
-with the changes listed in the [`v0.10.24` changelog entry](../../CHANGELOG.md) and its release notes
-([`docs/releases/provider-v0.10.24.md`](../releases/provider-v0.10.24.md)): a release build reads the Secure Boot
-setting in every language macOS reports it in, a provider held for boot security looks for a newer release while it
-holds, and the attestation challenge's security reads each get at most 5 seconds.
+`ProviderCore.version` is prepared as `0.10.25` over `v0.10.24` (`5cd98b408e938839c2c2b4677d3985f3070ff6c3`), with the
+changes listed in the [`v0.10.25` changelog entry](../../CHANGELOG.md) and its release notes
+([`docs/releases/provider-v0.10.25.md`](../releases/provider-v0.10.25.md)): the serial-number fallback reads the
+language-independent JSON key, the Autopilot start prompt says Autopilot downloads models, a Qwen4-35B-A3B request that
+asks for logprobs without a thinking control uses the no-thinking prompt, a busy Mac's contended prefill rate has a
+floor before a model has an isolated rate of its own (`DARKBLOOM_TTFT_RATE_FLOOR`), and each deadline decision names the
+rule that priced its prefill rate. A model the operator downloads while the provider runs joins Autopilot without a
+restart (`join_operator_downloads`).
 
-Before tagging `v0.10.24`:
+Before tagging `v0.10.25`:
 
-- The release branch is `v0.10.23`'s release commit, `master`'s head, plus one signed commit per change and the
+- The release branch is `v0.10.24`'s release commit, `master`'s head, plus one signed commit per change and the
   Prepare; it merges into `master` as one squash commit, and `master` takes no other change until the tag.
 - The release tooling signs a validation build and a release only from `master`
   (`scripts/provider_release_resume/api.py`): the pull request merges first, the signed validation build
@@ -44,14 +47,26 @@ Before tagging `v0.10.24`:
   approval waits until that validation build has passed on the tagged commit.
 - Full CI green on the pull request's final head, with the `run-ci` and `run-release-ci` labels (the provider tests and
   the SDK 27 release and qualification jobs); no run is waived.
-- A Mac held on `0.10.23` takes `0.10.24` at its next start (a restart of the Mac or `darkbloom restart`);
-  publication alone does not reach it.
-- The tagged commit is on `master` and verified, holds `ProviderCore.version` `0.10.24`, keeps the plain-build
+- Coordinator order: the coordinator's logprobs floor is deployed before Qwen4-35B-A3B's catalog row lists logprobs, and
+  the coordinator change that stores `prefill_rate_source` (with `floor`, `contended_size` and `fleet_floor`) is
+  deployed before anything relies on that key.
+- The contended-rate floor goes through an owner-run canary, judged by our formal check, before any publish; the
+  publish default and the shipped per-chip table are the owner's word.
+- The tagged commit is on `master` and verified, holds `ProviderCore.version` `0.10.25`, keeps the plain-build
   default `prod`, holds the GitHub release notes
-  ([`docs/releases/provider-v0.10.24.md`](../releases/provider-v0.10.24.md)), and its `changelog.d/` holds only
+  ([`docs/releases/provider-v0.10.25.md`](../releases/provider-v0.10.25.md)), and its `changelog.d/` holds only
   `README.md`.
 - Rollback: no rollback release is staged in advance; the updater refuses a release older than itself, so a rollback
-  goes forward by version. `darkbloom update --rollback` puts back `0.10.23` on a Mac that updated from it.
+  goes forward by version. `darkbloom update --rollback` puts back `0.10.24` on a Mac that updated from it.
+
+The `v0.10.24` preparation, kept as its record: `ProviderCore.version` was prepared as `0.10.24` over `v0.10.23`
+(`6525eb9c89e4c58d5dfbd0c192e3bfb9deb82cab`), a hotfix with the changes listed in the
+[`v0.10.24` changelog entry](../../CHANGELOG.md) and its release notes
+([`docs/releases/provider-v0.10.24.md`](../releases/provider-v0.10.24.md)): a release build reads the Secure Boot
+setting in every language macOS reports it in, a provider held for boot security looks for a newer release while it
+holds, and the attestation challenge's security reads each get at most 5 seconds. `v0.10.24` was
+[published on 2026-12-09](https://github.com/Layr-Labs/d-inference/releases/tag/v0.10.24) from
+`5cd98b408e938839c2c2b4677d3985f3070ff6c3`.
 
 The `v0.10.23` preparation, kept as its record: `ProviderCore.version` was prepared as `0.10.23` over `v0.10.22`, with the changes reviewed for this release and listed in
 the [`v0.10.23` changelog entry](../../CHANGELOG.md): Qwen 3.5 9B reads a null-only tool parameter as null by default, a

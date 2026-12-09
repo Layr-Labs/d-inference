@@ -8,9 +8,85 @@ or console deployment, feature activation, model promotion or hardware
 qualification. Sections marked historical retain the original candidate's
 qualification, opt-in and deployment limits rather than claiming activation.
 
-## v0.10.24 — candidate (unpublished)
+## v0.10.25 — candidate (unpublished)
 
 Prepared on 2026-12-09; tagging and publication are separate steps.
+
+### Upgrade and rollout notes
+
+- A Mac still held on 0.10.23 takes 0.10.25 at its next start, a restart of the Mac or `darkbloom restart`: 0.10.23
+  looks for a newer release only when it starts.
+- Keys, caches and pairs carry over from 0.10.24 unchanged. `darkbloom update --rollback` puts back 0.10.24 on a Mac
+  that updated from it.
+- A Mac may appear twice in its operator's fleet view until the old record ages out, once it starts reporting its
+  serial number from the language-independent read.
+- Qwen4-35B-A3B: a request that asks for `logprobs` and sets no thinking control now gets no reasoning.
+  `DARKBLOOM_QWEN4_LOGPROBS_THINKING_OFF=0` keeps thinking on by default. The coordinator's logprobs floor is deployed
+  before Qwen4-35B-A3B's catalog row lists logprobs.
+- Deadline admission: before a model has an isolated prefill rate of its own, a busy Mac's contended prefill rate now
+  only lifts. Some requests that were refused at once are now admitted and may start later. The shipped per-chip table is empty in this release, so no Mac gets the fleet floor. Nothing is
+  remembered before a 0.10.25 provider has measured the model alone, including at this update.
+  `DARKBLOOM_TTFT_RATE_FLOOR=0` restores 0.10.24's admission exactly.
+- The coordinator change that stores `prefill_rate_source`, with the values `floor`, `contended_size` and
+  `fleet_floor`, is deployed before anything relies on that key.
+- Autopilot: with consent, a model the operator downloads while the provider runs joins the Autopilot set within
+  about a minute, as a restart would; only a complete download whose bytes are the catalog's current build.
+  `[backend.autopilot_downloads] join_operator_downloads = false` keeps the earlier behaviour.
+- 6 changelog fragments are rendered below.
+
+### A model you download joins Autopilot without a restart
+
+- With Autopilot consent, a model you download yourself while the provider runs (`darkbloom models download`)
+  now joins your Autopilot set within about a minute, as it would at the next start: only a complete download whose
+  bytes are the catalog's current build. Models the provider downloaded itself keep their own path, and nothing
+  downloads on your behalf because of this. Set `[backend.autopilot_downloads] join_operator_downloads = false` to
+  keep the earlier behaviour, where such a model waits for a restart.
+
+### The Autopilot start prompt says Autopilot downloads models
+
+- The start prompt that asks whether to enable Autopilot now says that, while enrolled, Autopilot also downloads
+  catalog models for you (on by default, keeping at least 50 GiB of disk free, within any storage or model limits) and how to turn that off.
+
+### A busy Mac no longer prices requests at a collapsed contended prefill rate
+
+- Before an ordinary model has an isolated prefill rate of its own (right after it loads beside a busy model, until it
+  prefills a prompt alone), deadline admission priced each request at the prefill rate measured under that load, with
+  no lower bound. One slow sample, waits behind the other model included, could refuse almost every request for up to
+  two minutes at a time. That rate now only ever lifts, and only when it exists:
+  - to the fresh rate measured for prompts of the same size (`contended_size`);
+  - to one eighth of this Mac's own last isolated rate for the same model, kept across restarts in
+    `prefill_reference.json` in the provider's folder (owner-only; numbers and the model and hardware identity only)
+    (`floor`);
+  - else to one eighth of a shipped per-chip reference (`fleet_floor`); a chip with no entry gets none.
+- Some requests that were refused at once are now admitted and may start later. The deadline decision's
+  `prefill_rate_source` names each lift. A model's own isolated rate, once measured, decides as before.
+- Nothing is remembered until a 0.10.25 provider has measured the model alone, including at the update to 0.10.25
+  itself. `DARKBLOOM_TTFT_RATE_FLOOR=0` restores 0.10.24's admission exactly, with no file read or written; the
+  LaunchAgent forwards it. `darkbloom unenroll`'s full exit removes the file.
+
+### Deadline decisions record where the prefill rate came from
+
+- A request's deadline decision in its terminal profile now carries `prefill_rate_source`: which rule set priced
+  the prefill rate the admission projection used (the isolated average, an anchor floor, a fresh bucket, the contended
+  rate, a native engine's evidence, a calibration, none, or one of the contended fallback's lifts above). Recording
+  it changes nothing: each rule's rate is identical for every input, and non-finite or non-positive rates are
+  discarded first, as before. The coordinator stores the key once its matching change is deployed.
+
+### Qwen4-35B-A3B logprobs without a thinking control answer at once
+
+- A Qwen4-35B-A3B chat request that asks for `logprobs` and sets no thinking control now uses the no-thinking prompt. A small `max_tokens` therefore returns answer tokens with their logprobs. Before, a 64-token request could end inside the model's default reasoning (`finish_reason` `length`) with no answer and no logprob entries.
+- Any thinking control keeps its meaning: `enable_thinking` (or its `chat_template_kwargs` spelling), `reasoning_effort`, `reasoning.enabled`, `reasoning.effort` and `reasoning.max_tokens`. A request that asks for reasoning still reasons; its logprobs still cover the answer only.
+- `DARKBLOOM_QWEN4_LOGPROBS_THINKING_OFF=0` keeps thinking on by default, as before; the LaunchAgent forwards it.
+
+### A Mac in any language reports its serial number from the fallback read
+
+- When `ioreg` gives no serial number, the provider now reads it from `system_profiler`'s JSON report, whose
+  `serial_number` key is the same in every language, instead of the text report, which labels it in the Mac's
+  language. A missing or malformed value is still not reported.
+
+## v0.10.24
+
+Published 2026-12-09 ([release](https://github.com/Layr-Labs/d-inference/releases/tag/v0.10.24)).
 
 ### Upgrade and rollout notes
 

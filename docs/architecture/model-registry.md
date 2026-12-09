@@ -13,6 +13,7 @@ publication manifests. `provider-swift/Sources/ProviderCore/Models/ModelDownload
 downloads published artifacts and verifies them. Discovery is not full weight
 hashing: retain fast startup scans and on-demand verification. Broken templates
 must be reported rather than silently repaired.
+
 Since 0.10.25 the downloader's two publication points, `publishRevision` and
 `activateRevision` (`ModelArtifactRevision.swift`), also record each model ID this
 provider process publishes or activates (`ModelRevisionsPublishedInProcess`, in

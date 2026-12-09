@@ -73,6 +73,26 @@ struct SecurityCommandRunnerTests {
         #expect(checkMDMEnrollment(runner: unavailable) == .checkFailed)
     }
 
+    @Test("The challenge reply's reads give up on a child that never exits and report not confirmed")
+    func neverExitingChild() {
+        // Every command becomes a real child that never exits, under a 1 s bound.
+        let hung = SecurityCommandRunner { _, _ in
+            try SecurityCommandRunner.bounded(timeout: 1).run("/bin/sleep", ["600"])
+        }
+        let started = Date()
+        #expect(!checkRDMADisabled(runner: hung))
+        #expect(authenticatedRootStatus(runner: hung) == nil)
+        #expect(!checkSecureBootEnabled(runner: hung))
+        #expect(SIPStatusChecker(runner: hung).status() == .unavailable(reason: "`csrutil status` did not answer in time"))
+        #expect(!checkSIPEnabled(runner: hung, configuration: nil))
+        #expect(Date().timeIntervalSince(started) < 30)
+        for error in [SecurityCommandRunner.CommandError.timedOut, .outputTooLarge, .outputUnreadable, .exitUnobserved] {
+            #expect(!checkRDMADisabled(runner: SecurityCommandRunner { _, _ in throw error }), "\(error)")
+        }
+        // One reply's four bounded reads stay well under the coordinator's 30 s.
+        #expect(BootSecuritySnapshot.commandTimeout * 4 <= 20)
+    }
+
     @Test("GPU discovery keeps exit-status, fallback and first-named-display policies")
     func gpuDiscoveryPolicies() throws {
         let output = #"{"SPDisplaysDataType":[{"sppci_model":""},{"sppci_model":"Apple M5 Max","sppci_cores":"40","sppci_gpu_core_count":"32"},{"sppci_model":"External GPU","sppci_cores":"99"}]}"#

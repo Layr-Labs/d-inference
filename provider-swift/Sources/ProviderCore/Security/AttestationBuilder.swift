@@ -348,15 +348,19 @@ extension AttestationBuilder {
         activeModelHash: String? = nil,
         runtimeHashes: RuntimeHashes? = nil,
         modelHashes: [String: String] = [:],
-        now: Date = Date()
+        now: Date = Date(),
+        securityCommands: SecurityCommandRunner = BootSecuritySnapshot.liveRunner
     ) throws -> ProviderMessage.AttestationResponse {
         // First: a refused challenge signs nothing, the status below included.
         let signature = try signChallenge(
             nonce: nonce, timestamp: timestamp, signingProtocol: signingProtocol, now: now)
 
-        let rdmaDisabled = checkRDMADisabled()
-        let sipEnabled = checkSIPEnabled()
-        let secureBootEnabled = checkSecureBootEnabled()
+        // Each command is bounded (`securityCommands`, 5 s live), so a hung tool can't hold the reply past the
+        // coordinator's 30 s: at most rdma_ctl, csrutil status (only when the kernel's SIP value can't be read),
+        // csrutil authenticated-root and diskutil, 20 s in all. One that doesn't answer reports not confirmed.
+        let rdmaDisabled = checkRDMADisabled(runner: securityCommands)
+        let sipEnabled = checkSIPEnabled(runner: securityCommands)
+        let secureBootEnabled = checkSecureBootEnabled(runner: securityCommands)
         let statusData = try StatusCanonical.build(StatusCanonicalInput(
             nonce: nonce,
             timestamp: timestamp,

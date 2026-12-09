@@ -152,6 +152,26 @@ struct AttestationSigningProtocolTests {
         #expect(AttestationSigningProtocol.unlabelled.statusBytes(Data("{}".utf8)) == Data("{}".utf8))
     }
 
+    @Test func aReplyStillGoesOutWhenTheSecurityToolsHang() throws {
+        let signer = RecordingSigner()
+        let builder = AttestationBuilder(identity: signer)
+        let hung = SecurityCommandRunner { _, _ in
+            try SecurityCommandRunner.bounded(timeout: 1).run("/bin/sleep", ["600"])
+        }
+        let nonce = coordinatorNonce(), timestamp = coordinatorTimestamp()
+        let started = Date()
+        let response = try builder.buildChallengeResponse(
+            nonce: nonce, timestamp: timestamp, signingProtocol: .purposeLabelled,
+            providerPublicKey: signer.publicKeyBase64, now: now, securityCommands: hung)
+        #expect(Date().timeIntervalSince(started) < 30)
+        #expect(response.nonce == nonce)
+        #expect(response.rdmaDisabled == false)
+        #expect(response.secureBootEnabled == false)
+        #expect(signer.verifies(response.signature,
+                                over: AttestationSigningProtocol.purposeLabelled.challengeBytes(nonce: nonce, timestamp: timestamp)))
+        #expect(signer.signed.count == 2)
+    }
+
     @Test func labelledChallengeAndStatusSignaturesStayInTheirDomain() throws {
         let signer = RecordingSigner()
         let builder = AttestationBuilder(identity: signer)

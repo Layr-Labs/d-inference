@@ -23,8 +23,9 @@ public enum SecureBootPolicy: String, Sendable, Equatable {
         .bounded(timeout: timeout, outputLimit: outputLimit)
     }
 
-    /// The JSON report carries the unlocalized value of `ibridge_secure_boot`;
-    /// anything else reads as unknown rather than as a downgrade.
+    /// The JSON report carries `ibridge_secure_boot` in the Mac's primary
+    /// language; `SecureBootLabels` reads it in any of Apple's languages, by exact
+    /// match only. Anything else reads as unknown rather than as a downgrade.
     public static func parse(systemProfilerJSON data: Data) -> SecureBootPolicy {
         classify(systemProfilerJSON: data).policy
     }
@@ -96,12 +97,7 @@ public enum SecureBootPolicy: String, Sendable, Equatable {
     }
 
     private static func policy(label: String) -> SecureBootPolicy? {
-        switch label.trimmingCharacters(in: .whitespacesAndNewlines) {
-        case "Full Security": return .full
-        case "Reduced Security", "Medium Security": return .reduced
-        case "Permissive Security", "No Security": return .permissive
-        default: return nil
-        }
+        SecureBootLabels.policy(forLabel: label)
     }
 
     /// The service's reading: after a failed read it waits and reads again

@@ -1,6 +1,6 @@
 # Provider trust with App Attest
 
-> Last updated: 2026-12-04
+> Last updated: 2026-12-09
 
 Qualified App Attest is the only provider authorization path. This explanation separates App Attest authorization from the shared dispatch checks, from the legacy evidence fields that remain, and from claims App Attest does not prove. The [authorization reference](../../reference/provider-authorization.md) owns configuration, deadlines and migration procedures.
 
@@ -249,11 +249,18 @@ The hold does not read again.
 
 | Setting | Reading | When it can't be read |
 |---|---|---|
-| Secure Boot policy | `system_profiler -json SPiBridgeDataType`, a child process (`SecureBootPolicy.read`); the service reads again for up to a minute at startup (`SecureBootPolicy.readRetrying`) | Release: hold `secure_boot_unread`. Debug: warn, register `secure_boot: unknown` |
+| Secure Boot policy | `system_profiler -json SPiBridgeDataType`, a child process (`SecureBootPolicy.read`); the service reads again for up to a minute at startup (`SecureBootPolicy.readRetrying`). The tool prints the value in the Mac's primary language, so it names a policy only when it exactly matches Apple's English label or a translation in Apple's own table on the Mac or the provider's copy of it, and every match names the same policy (`SecureBootLabels`); any other value is unread | Release: hold `secure_boot_unread`. Debug: warn, register `secure_boot: unknown` |
 | Authenticated root | The kernel's SIP value, in process (`csr_get_active_config`, `CSR_ALLOW_UNAUTHENTICATED_ROOT`); `csrutil authenticated-root status` and `diskutil info /` cross-check it and can only turn it off (`BootSecuritySnapshot.authenticatedRoot(kernel:command:)`, `authenticatedRootPolicy`) | Only when neither the kernel's value nor the commands answer. Release: hold `authenticated_root_unread`. Debug: warn, leave `authenticated_root` out |
 
 No public macOS interface reports the Secure Boot policy inside a process, so it
-keeps its child-process reading. A Mac whose reads fail for an ordinary reason
+keeps its child-process reading. Since `0.10.24` a held release build also looks
+for a newer release while it holds (not where automatic updates are off, or on a
+cluster member) and restarts so that its next start installs it
+(`provider-swift/Sources/ProviderCore/ProviderLoop+BootSecurityHoldUpdate.swift`),
+and the attestation challenge's security reads
+(`provider-swift/Sources/ProviderCore/Security/SecurityHardening.swift`) each
+get at most 5 seconds (`BootSecuritySnapshot.liveRunner`): a setting that gets
+no reading in time is reported as not passing, never as safe. A Mac whose reads fail for an ordinary reason
 stops serving. The coordinator counts registrations that report `secure_boot:
 unknown` (`providers.secure_boot_unknown`, `provider_secure_boot_unknown_total`
 in [coordinator/api/provider/self_reported_values.go](https://github.com/Layr-Labs/darkbloom-platform/blob/edaee9dbf8390bbf6f0984b43abf99833010b61c/coordinator/api/provider/self_reported_values.go#L28-L50)

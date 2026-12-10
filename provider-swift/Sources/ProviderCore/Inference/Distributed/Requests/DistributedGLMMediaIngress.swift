@@ -17,12 +17,15 @@ import MLXVLM
 /// `buildGLM5NextSubmission` does before its tower, and describes it for the
 /// ranks: rank 0 gets the encoded bytes, both get the spans, the product's
 /// tower limits per frame and a digest of each item's patches, which rank 0
-/// must reproduce. The patches themselves never leave this process.
+/// must reproduce. The patches themselves never leave this process. All of
+/// it runs inside a host-memory reservation taken before any media decodes.
 public struct DistributedGLMMediaIngress: Sendable {
     let configuration: GLM5NextConfiguration
     let configurationSHA256: String
     let processor: GLM5NextProcessorConfiguration
     let processorBudgets: ClusterGLMMedia.Processor
+    /// The process's shared ledger for the leader's media buffers.
+    let hostBudget: GlobalKVCacheBudget
 
     struct Prepared {
         let tokens: [Int]
@@ -30,7 +33,9 @@ public struct DistributedGLMMediaIngress: Sendable {
         let mediaKind: EngineV2MediaKind
     }
 
-    init(configuration bytes: Data, processorConfiguration processorBytes: Data, expectedSHA256: String) throws {
+    init(configuration bytes: Data, processorConfiguration processorBytes: Data, expectedSHA256: String,
+         hostBudget: GlobalKVCacheBudget = DistributedMediaHostBudget.shared) throws {
+        self.hostBudget = hostBudget
         guard !bytes.isEmpty, bytes.count <= 32 * 1024 * 1024,
               ClusterGLMMedia.sha256(bytes) == expectedSHA256 else {
             throw DistributedEngineError.invalidConfiguration("GLM media configuration differs from loaded peers")
@@ -114,9 +119,28 @@ public struct DistributedGLMMediaIngress: Sendable {
     /// One request: the product's prompt and patches, checked, described.
     /// Input faults throw what the product throws for them (`MediaError`,
     /// `EngineV2VisionPrefillError.unsupportedMedia`, ...), so the scheduler
-    /// maps them to the same HTTP answers.
+    /// maps them to the same HTTP answers. Its media's host memory is reserved
+    /// first, from headers and containers alone (`DistributedGLMMediaHostMemory`),
+    /// and held until every decoded frame and patch has gone; a request this
+    /// Mac can't hold now is refused before anything decodes, as the
+    /// single-Mac product's media gate refuses it (`mediaMemoryUnavailable`).
     func prepare(request: OpenAIChatCompletionRequest, controls: ChatTemplateControls,
                  tokenizer: any Tokenizer) async throws -> Prepared {
+        try Task.checkCancellation()
+        try MediaIngest.rejectUnsupportedAudio(request)
+        let bytes = await DistributedGLMMediaHostMemory.bytes(request: request, processor: processor)
+        guard let reservation = hostBudget.reserveHostBuffers(bytes: bytes) else {
+            throw MultiModelBatchSchedulerEngineError.mediaMemoryUnavailable
+        }
+        // Closed on every exit, once `prepareReserved` returned and its buffers are gone.
+        defer { reservation.closeAfterDroppingBuffers() }
+        return try await prepareReserved(request: request, controls: controls, tokenizer: tokenizer)
+    }
+
+    /// `prepare` within its reservation: every decoded image and video frame,
+    /// processor array and patch lives only in this scope.
+    private func prepareReserved(request: OpenAIChatCompletionRequest, controls: ChatTemplateControls,
+                                 tokenizer: any Tokenizer) async throws -> Prepared {
         let input = try await EngineV2VisionPrefill.glm5NextUserInput(request: request, controls: controls)
         // The encoded bytes in the order the ingest decoded them
         // (`MediaIngest.messagesKeepingMedia`).
@@ -182,7 +206,7 @@ public struct DistributedGLMMediaIngress: Sendable {
         let vision = c.visionConfig
         let patchWidth = vision.inChannels * vision.temporalPatchSize * vision.patchSize * vision.patchSize
         var items: [ClusterGLMMedia.Item] = []
-        var aggregatePatches = 0
+        var aggregatePatches = 0, sourcePixels = 0
         let sources: [(GLM5NextMediaPlacement.Modality, ClusterGLMMedia.Kind, MLXArray?, [THW]?, [Data])] = [
             (.image, .image, input.image?.pixels, input.image?.frames, imageBytes),
             (.video, .video, input.video?.pixels, input.video?.frames, videoBytes),
@@ -228,11 +252,12 @@ public struct DistributedGLMMediaIngress: Sendable {
                 let patches = bytes[(bytes.startIndex + rows.lowerBound * patchWidth * 4)
                     ..< (bytes.startIndex + rows.upperBound * patchWidth * 4)]
                 let data = encoded[item]
+                let source = kind == .image ? try Self.sourceSize(data, after: &sourcePixels) : nil
                 items.append(.init(kind: kind, sha256: ClusterGLMMedia.sha256(data), byteCount: data.count, encoded: data,
                     temporal: grid.t, height: grid.h, width: grid.w, maximumPatches: limits.maximumPatches,
                     maximumQueryTokens: limits.maximumQueryTokens, maximumScoreElements: limits.maximumScoreElements,
                     patchesSHA256: SHA256.hash(data: patches).map { String(format: "%02x", $0) }.joined(),
-                    tokenOffsets: offsets))
+                    tokenOffsets: offsets, source: source))
             }
             withExtendedLifetime(pixels) {}
         }
@@ -248,6 +273,20 @@ public struct DistributedGLMMediaIngress: Sendable {
         }
         return .init(tokens: tokens, wire: try media.encoded(),
             mediaKind: input.image == nil ? .video : input.video == nil ? .image : .mixed)
+    }
+
+    /// An image's stored size as its header states it, which rank 0 charges
+    /// as the decoded source raster and requires before it decodes; all
+    /// images' together within the pair's bound (`maximumSourcePixels`).
+    static func sourceSize(_ data: Data, after pixels: inout Int) throws -> ClusterGLMMedia.SourceSize {
+        guard let size = MediaIngest.imagePixelSize(data) else { throw MediaIngest.MediaError.imageDecodeFailed }
+        let product = size.width.multipliedReportingOverflow(by: size.height)
+        guard !product.overflow, product.partialValue <= ClusterGLMMedia.maximumSourcePixels - pixels else {
+            throw MediaIngest.MediaError.mediaTooLarge(
+                "request images exceed the pair's \(ClusterGLMMedia.maximumSourcePixels) source pixels")
+        }
+        pixels += product.partialValue
+        return .init(width: size.width, height: size.height)
     }
 
     /// One preparation at a time on the leader: its decoded frames and patches

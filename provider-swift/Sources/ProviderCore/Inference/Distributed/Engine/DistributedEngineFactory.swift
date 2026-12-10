@@ -106,7 +106,8 @@ public enum DistributedEngineFactory {
             }
             clusterGLMMediaIngress = try DistributedGLMMediaIngress(configuration: read("config.json"),
                 processorConfiguration: read("processor_config.json"),
-                expectedSHA256: expectedIdentity.configurationSHA256)
+                expectedSHA256: expectedIdentity.configurationSHA256,
+                hostBudget: mediaHostBudget ?? DistributedMediaHostBudget.shared)
         }
         var clusterQwenMediaIngress: DistributedQwenMediaIngress?
         if owner.readiness()?.media == ClusterQwenMedia.contract {
@@ -151,7 +152,7 @@ public enum DistributedEngineFactory {
             clusterGLMMediaIngress: clusterGLMMediaIngress,
             clusterQwenMediaIngress: clusterQwenMediaIngress,
             clusterQwenMediaHostBudget: clusterQwenMediaIngress == nil ? nil
-                : (mediaHostBudget ?? DistributedQwenMediaHostBudget.shared))
+                : (mediaHostBudget ?? DistributedMediaHostBudget.shared))
     }
 
     /// Registry construction for a successfully started installed

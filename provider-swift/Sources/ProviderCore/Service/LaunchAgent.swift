@@ -676,6 +676,9 @@ public enum LaunchAgent: Sendable {
     /// earlier long segments' token IDs by default; `0` tokenizes every segment.
     /// `DARKBLOOM_QWEN4_IMAGE_GEOMETRY_RESERVATION`: a native Qwen4 image's KV
     /// reservation is its own visual tokens by default; `0` restores the flat 1,024.
+    /// `DARKBLOOM_QWEN4_IMAGE_TOKENS`: an opt-in per-image visual-token cap for
+    /// Qwen4-35B-A3B still images (`MediaIngest.qwen4ImageMaxTokens`); unset or
+    /// `0` keeps each image at the checkpoint's own size (the default).
     /// The SDK's native Qwen4 kill switches (`Qwen4KillSwitches.all`) are
     /// forwarded by `passthroughEnvironment` only at a restoring value.
     /// `DARKBLOOM_LOCAL_MEMORY_WAIT_SECONDS`: a bound on how long the owner's
@@ -1039,6 +1042,7 @@ public enum LaunchAgent: Sendable {
         Qwen4NativeChatEncoding.environmentKey,
         Qwen4SegmentTokenCache.environmentKey,
         Qwen4ImageReservation.environmentKey,
+        MediaIngest.qwen4ImageMaxTokensKey,
         OwnerMemoryWait.environmentName,
         OwnerMemoryWait.firstTokenWaitEnvironmentName,
         OwnerMemoryWait.sharedGrantWaitEnvironmentName,

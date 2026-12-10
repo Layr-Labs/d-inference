@@ -60,6 +60,62 @@ struct BoundedProcessTests {
         #expect(try String(contentsOf: received, encoding: .utf8) == "TERM\n")
     }
 
+    @Test("A failing child's stderr tail is reported after the pipe drains")
+    func failingChildReportsItsStderrTail() {
+        let run = outcome(of: {
+            try BoundedProcess.run(URL(fileURLWithPath: "/bin/sh"),
+                                   arguments: ["-c", "echo 'resource bundle missing' >&2; exit 3"],
+                                   timeout: 10, captureStderrTail: 256)
+        })
+        guard case .exited(let status, let tail)? = run.failure as? BoundedProcess.Failure else {
+            Issue.record("expected an exit failure, got \(String(describing: run.failure))")
+            return
+        }
+        #expect(status == 3)
+        #expect(tail == "resource bundle missing")
+    }
+
+    /// The read callback runs on a Foundation queue, so cleanup can reach the pipe while one is running: closing
+    /// waits for it, and a callback that starts after the close leaves the closed handle alone.
+    @Test("Closing the stderr pipe waits for a read callback that is running")
+    func closingTheStderrPipeWaitsForARunningRead() throws {
+        let pipe = Pipe()
+        let entered = DispatchSemaphore(value: 0)
+        let proceed = DispatchSemaphore(value: 0)
+        let reader = StderrPipeReader(pipe.fileHandleForReading) { _ in
+            entered.signal()
+            proceed.wait()
+        }
+        defer { try? pipe.fileHandleForWriting.close() }
+        try pipe.fileHandleForWriting.write(contentsOf: Data("diagnostic".utf8))
+        #expect(entered.wait(timeout: .now() + 30) == .success)
+
+        // A thread of its own, so a busy shared dispatch pool can't delay the close past the deadline below.
+        let closed = DispatchSemaphore(value: 0)
+        Thread {
+            reader.close()
+            closed.signal()
+        }.start()
+        #expect(closed.wait(timeout: .now() + 0.3) == .timedOut, "closed under a running read")
+        proceed.signal()
+        #expect(closed.wait(timeout: .now() + 30) == .success)
+
+        // A callback that was already queued finds the reader closed: reading the closed handle would raise.
+        reader.readAvailable()
+    }
+
+    @Test("The stderr reader hands on what the child wrote and reports the pipe's end")
+    func stderrReaderReportsThePipesEnd() throws {
+        let pipe = Pipe()
+        let received = ReceivedBytes()
+        let reader = StderrPipeReader(pipe.fileHandleForReading, onChunk: received.append)
+        defer { reader.close() }
+        try pipe.fileHandleForWriting.write(contentsOf: Data("child failed".utf8))
+        try pipe.fileHandleForWriting.close()
+        #expect(reader.waitForEnd(timeout: 30))
+        #expect(received.bytes == Data("child failed".utf8))
+    }
+
     private struct Outcome {
         var failure: (any Error)?
         var seconds: TimeInterval
@@ -77,4 +133,13 @@ struct BoundedProcessTests {
         do { try body() } catch { failure = error }
         return Outcome(failure: failure, seconds: ProcessInfo.processInfo.systemUptime - started)
     }
+}
+
+private final class ReceivedBytes: @unchecked Sendable {
+    private let lock = NSLock()
+    private var data = Data()
+
+    var bytes: Data { lock.withLock { data } }
+
+    func append(_ chunk: Data) { lock.withLock { data.append(chunk) } }
 }

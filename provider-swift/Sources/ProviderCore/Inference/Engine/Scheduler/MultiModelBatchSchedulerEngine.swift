@@ -103,8 +103,10 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
     /// Authenticated remote or configured local prefix-cache scope. Maps to
     /// `CBv2Request.cacheSalt` for both cache tiers.
     private let cacheScope: String
-    /// Trusted single-key local-application namespace, used only by native
-    /// diffusion. Remote requests never fall back to this scope.
+    /// Trusted single-key local-application namespace: every request of the
+    /// local API's engine without its own `cacheScope` uses it, so local prefix
+    /// reuse (KV, SSD checkpoints, prompt tokens) never shares the empty scope.
+    /// Only the local API sets it; remote requests never fall back to it.
     private let nativeLocalCacheScope: String?
     /// False only for remote requests from a legacy/malformed coordinator
     /// that did not provide an authenticated outer cache scope.
@@ -576,8 +578,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
             profile?.set(.maxTokensCap, cap)
         }
 
-        let requestCacheScope = diffusionContainer != nil && cacheScope.isEmpty
-            ? (nativeLocalCacheScope ?? cacheScope) : cacheScope
+        let requestCacheScope = cacheScope.isEmpty ? (nativeLocalCacheScope ?? cacheScope) : cacheScope
         let prepared: ToolChoicePromptPolicy.Prepared
         let nativeMiMoThinkingEnabled: Bool
         let nativeReasoningBudget: NativeReasoningBudget?

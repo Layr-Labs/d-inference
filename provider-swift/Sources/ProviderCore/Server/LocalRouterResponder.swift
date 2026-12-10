@@ -223,6 +223,14 @@ public final class LocalRouter: Sendable {
                 hop: hop, path: path, body: body, clientHeaders: clientHeaders, key: key))
         } catch let error where error is CancellationError || Task.isCancelled {
             throw CancellationError()
+        } catch LocalRouterUpstreamError.uploadBudgetExhausted {
+            log("not passed on: \(LocalRouterUpstreamError.uploadBudgetExhausted)")
+            var response = Self.errorResponse(.serviceUnavailable, message: "This Mac can't take this request, and "
+                + "is already passing on as much request data as it holds at once. Retry in a moment.",
+                code: "local_router_busy", allowWildcardCORS: config.localKeyRequired)
+            response.headers[.retryAfter] = "1"
+            response.headers[LocalRouterPolicy.routeUsedHeader] = hop.rawValue
+            return .answer(response)
         } catch {
             log("Darkbloom could not be reached: \(Self.plain(error))")
             var response = Self.errorResponse(.badGateway, message: "This Mac can't take this request, and Darkbloom "

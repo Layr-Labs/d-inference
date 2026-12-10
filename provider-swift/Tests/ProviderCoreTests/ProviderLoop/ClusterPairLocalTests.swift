@@ -240,9 +240,9 @@ struct ClusterPairLocalTests {
             #expect(body.contains("t5") && body.contains("t7") && body.hasSuffix("data: [DONE]\n\n"), "\(body)")
             // The warmup canary's reservation, then this request's: the pair's own owner served it.
             #expect(owner.reserveCount == 2)
-            // The local API's partition: no tenant salt, never a coordinator scope.
+            // The local API's partition: its application's scope, never a coordinator scope.
             let local = try #require(owner.reservedRequests.last)
-            #expect(local.cacheSalt == nil && local.prefixCacheEnabled)
+            #expect(local.cacheSalt?.hasPrefix("local-native-") == true && local.prefixCacheEnabled)
             #expect(await clusterPairWait { await fixture.loop.clusterPairLocalCounts == (0, 0, 0) })
         } catch { await fixture.cleanUp(task); throw error }
         await fixture.cleanUp(task)

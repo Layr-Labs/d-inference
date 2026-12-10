@@ -1,6 +1,6 @@
 # Provider inference engine
 
-> Last updated: 2026-12-04
+> Last updated: 2026-12-09
 
 How a chat-completion request is served inside the `darkbloom` provider
 process: one in-process engine (`mlx-swift-lm`
@@ -2687,7 +2687,11 @@ longer grows with the square of the history length. The IDs equal the unchanged
 those conditions, or failing a load-time comparison, keep that path, and
 sampled background comparisons against the served template disable reuse on a
 mismatch, or when the served template rejects a prompt the cache rendered. Reuse
-never crosses a cache scope; `DARKBLOOM_TTFT_PROMPT_CACHE=0` restores the
+never crosses a cache scope. A coordinator request's scope is its authenticated
+one; every local API request without one, for any model, takes its local
+application's scope (`MultiModelBatchSchedulerEngine.nativeLocalCacheScope`,
+one per start of the local API), which also salts its KV and SSD reuse.
+`DARKBLOOM_TTFT_PROMPT_CACHE=0` restores the
 unchanged path
 ([configuration](../reference/configuration.md#prompt-preparation-and-admission)).
 A piece unused for `DARKBLOOM_TTFT_PROMPT_CACHE_TTL_SECONDS` (30 minutes by

@@ -560,6 +560,21 @@ public final class ClusterService: @unchecked Sendable {
         return identity == listener.pairing ? nil : .pairingChanged(identity)
     }
 
+    /// Refuses unless `pairing` is this Mac's pairing now. A listener keeps the pairing it was keyed with until its next
+    /// check (`listenerChange`), and a store that can't be read leaves it running; a request that reaches it in the
+    /// meantime, or while the store can't be read, is refused, and nothing it asked for is done.
+    static func requireCurrent(_ pairing: ClusterSetupLinkExchange.Pairing, store: ClusterPairingStore) throws {
+        let current: ClusterSetupLinkExchange.Pairing.Identity?
+        do { current = try ClusterSetupLinkExchange.currentIdentity(store: store) } catch {
+            throw ClusterSetupFailure("this Mac's pairing could not be read, so the request was refused "
+                + "(\(ClusterConsoleText.bounded(String(describing: error), maximum: 160)))")
+        }
+        guard let current else { throw ClusterSetupFailure("this Mac is no longer paired, so the request was refused") }
+        guard current == pairing.identity else {
+            throw ClusterSetupFailure("this Mac was paired again since the connection's pairing, so the request was refused")
+        }
+    }
+
     func ensureResponder(say: @escaping @Sendable (String) -> Void) {
         if let change = listenerChange(of: lock.withLock({ responder }), checked: \.responderCheck) {
             lock.withLock { responder }?.stop()
@@ -579,7 +594,9 @@ public final class ClusterService: @unchecked Sendable {
         }
         guard lock.withLock({ responder == nil }), let pairing = try? ClusterSetupLinkExchange.pairing(store: pairingStore),
               let selection = try? listenerSelection() else { return }
-        let context = self.context, store = self.store
+        let context = self.context, store = self.store, pairingStore = self.pairingStore
+        // Every request is carried out only while the pairing this listener is keyed with is still this Mac's.
+        let current: @Sendable () throws -> Void = { try Self.requireCurrent(pairing, store: pairingStore) }
         // A model the leader copies here over the cable lands in this Mac's model store, verified file by file.
         let provisioner = ClusterModelProvisionResponder(store: {
             URL(fileURLWithPath: context.modelsDirectory() ?? ClusterModelStoreLocation.defaultDirectory().path)
@@ -590,17 +607,20 @@ public final class ClusterService: @unchecked Sendable {
                 throw ClusterSetupFailure(input.error ?? "this Mac's cluster worker is not set up yet")
             }
             return ClusterModelWorkerCheck(executable: URL(fileURLWithPath: local.workerExecutable), runtimeBinarySHA256: local.runtimeBinarySHA256)
-        }, say: say)
+        }, admits: current, say: say)
         do {
             let created = try ClusterSetupLinkExchange.Responder(pairing: pairing, selection: selection,
                 port: listening.exchangePort, policy: listening.policy, answer: {
-                ClusterSetupLinkAnswer(report: context.report(input: context.pairInput(), saved: context.savedConfiguration(),
+                try current()
+                return ClusterSetupLinkAnswer(report: context.report(input: context.pairInput(), saved: context.savedConfiguration(),
                     inbox: ClusterSetupLocalReader.inbox(store)), facts: try context.localFacts(pairing: pairing, selection: selection))
             }, receive: { [weak self] data in
                 guard let self else { throw ClusterSetupFailure("the service is stopping") }
+                try current()
                 return try self.receive(data, pairing: pairing, say: say)
             }, command: { [weak self] data in
                 guard let self else { throw ClusterSetupFailure("the service is stopping") }
+                try current()
                 return try self.command(data, pairing: pairing, say: say)
             }, provision: { tag, data in provisioner.handle(tag: tag, data) })
             try created.start()
@@ -1142,10 +1162,14 @@ public final class ClusterService: @unchecked Sendable {
             // the leader waiting for bytes that never come); the bytes then flow in the background.
             let started = ClusterOnboardingMailbox<String?>()
             let answered = DispatchSemaphore(value: 0)
+            let pairingStore = self.pairingStore
             Thread.detachNewThread {
                 do {
+                    // The copy stops at its next file once this Mac's pairing is no longer the one the leader asked with.
                     let outcome = try ClusterSetupLinkExchange.copyModel(pairing: pairing, selection: selection, peerAddress: nil, artifact: artifact,
-                        source: store.appendingPathComponent(name), folder: name, begun: { _ in started.post(nil); answered.signal() }) { _, _ in }
+                        source: store.appendingPathComponent(name), folder: name,
+                        proceed: { try Self.requireCurrent(pairing, store: pairingStore) },
+                        begun: { _ in started.post(nil); answered.signal() }) { _, _ in }
                     say("sent \(name): \(ClusterModelProvisioning.gigabytes(outcome.sentBytes)) in \(String(format: "%.1f", outcome.seconds)) s")
                 } catch {
                     say("sending \(name) stopped: \(error)")

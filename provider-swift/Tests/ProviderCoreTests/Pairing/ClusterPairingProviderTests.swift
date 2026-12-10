@@ -100,6 +100,15 @@ struct ClusterPairingProviderTests {
         #expect(!shown.contains("Secure Enclave"))
     }
 
+    @Test func aPairingKeepsNoUnverifiedPeerPosture() throws {
+        // The other Mac's report is shown once beside the code; neither side keeps it as if it had been checked.
+        let stores = (Self.temporaryStore(), Self.temporaryStore())
+        defer { for store in [stores.0, stores.1] { try? FileManager.default.removeItem(at: store.directory.deletingLastPathComponent()) } }
+        let (listener, connector) = try Self.pair(SoftwareSigner(), SoftwareSigner(), stores: stores)
+        #expect(listener.peerPosture == .notRecorded)
+        #expect(connector.peerPosture == .notRecorded)
+    }
+
     @Test func pinsAndRosterBytesAreTheRegistrations() throws {
         let signers = [SoftwareSigner(), SoftwareSigner()]
         for signer in signers { #expect(ClusterPairingPin.of(identityKey: signer.x963) == ClusterMemberPin.of(uncompressedKey: signer.x963)) }
@@ -117,7 +126,6 @@ struct ClusterPairingProviderTests {
         let stores = (Self.temporaryStore(), Self.temporaryStore())
         let (l, c) = try Self.pair(a, b, stores: stores)
         #expect(l.rosterSHA256 == c.rosterSHA256 && l.clusterID == "provider-pair" && c.clusterID == "provider-pair")
-        #expect(l.peerPosture.sipEnabled == c.peerPosture.sipEnabled)
         let roster = ClusterPairingRosterCheck.roster(of: l)
         try roster.verify(clusterID: l.clusterID)
         #expect(roster == ClusterPairingRosterCheck.roster(of: c))

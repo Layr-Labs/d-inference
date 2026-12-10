@@ -129,9 +129,21 @@ public enum ClusterSetupLinkExchange {
 
     /// Nil when this Mac never paired over the link. With several pairings, the newest.
     public static func pairing(store: ClusterPairingStore = .default()) throws -> Pairing? {
-        guard let records = try store.load(), let record = records.pairings.max(by: { $0.pairedAt < $1.pairedAt }) else { return nil }
+        guard let records = try store.load(), let record = newest(records) else { return nil }
         return Pairing(localPin: records.localPin, peerPin: record.peerPin, clusterID: record.clusterID, linkEpoch: record.link.linkEpoch,
             edgeID: record.link.edgeID, secretFile: record.link.secretFile, secret: try store.edgeSecret(for: record))
+    }
+
+    /// The identity of the pairing `pairing(store:)` gives now, from the records alone: no link key is read, so a locked
+    /// Keychain hides no change. Nil when this Mac holds no pairing; a store that can't be read throws.
+    public static func currentIdentity(store: ClusterPairingStore = .default()) throws -> Pairing.Identity? {
+        guard let records = try store.load(), let record = newest(records) else { return nil }
+        return Pairing.Identity(localPin: records.localPin, peerPin: record.peerPin, clusterID: record.clusterID,
+                                linkEpoch: record.link.linkEpoch, edgeID: record.link.edgeID)
+    }
+
+    private static func newest(_ records: ClusterPairingRecords) -> ClusterPairingRecord? {
+        records.pairings.max(by: { $0.pairedAt < $1.pairedAt })
     }
 
     /// `pairing()` failed only because this Mac's Keychain, which holds the link key, is locked after a restart until

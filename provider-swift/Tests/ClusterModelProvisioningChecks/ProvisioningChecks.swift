@@ -49,6 +49,8 @@ import CryptoKit
         activeRevisionReadsThisInstallsRefThenProductions()
         // Pair 2, 2026-11-03: macOS's "important usage" capacity counted purgeable space as free.
         diskCountsOnlyTheSpaceFreeNow()
+        // Resume offsets another Mac answers with are range-checked and summed without overflow.
+        resumeOffsetsStayInsideTheirFiles()
         print("provisioning checks: \(passed) passed, \(failures.count) failed")
         for failure in failures { print("FAIL " + failure) }
         exit(failures.isEmpty ? 0 : 1)
@@ -137,6 +139,41 @@ import CryptoKit
     }
 
     // MARK: - Fixtures
+
+    /// The receiving Mac answers a copy with one resume offset per file; the sending Mac reads each file from there. An
+    /// offset outside its file, or offsets whose remaining sizes don't sum within Int64, are refused before any read.
+    static func resumeOffsetsStayInsideTheirFiles() {
+        let model = fixture()
+        let sizes = model.artifact.files.map(\.sizeBytes)
+        func remaining(_ offsets: [Int64]) -> Int64? {
+            ClusterModelReceiveState(complete: false, offsets: offsets, freeBytes: nil, refusal: nil).remainingBytes(of: model.artifact)
+        }
+        expect(remaining(sizes.map { _ in 0 }) == model.artifact.totalBytes, "from the start, the whole model")
+        expect(remaining(sizes) == 0, "at every file's end, nothing")
+        expect(remaining([1, 0, sizes[2] - 5, 0]) == model.artifact.totalBytes - 1 - (sizes[2] - 5), "partly staged files")
+        expect(remaining([0, 0, 0]) == nil, "one offset short")
+        expect(remaining([0, 0, 0, 0, 0]) == nil, "one offset too many")
+        expect(remaining([-1, 0, 0, 0]) == nil, "a negative offset")
+        expect(remaining([Int64.min, 0, 0, 0]) == nil, "the lowest offset, whose remainder would overflow")
+        expect(remaining([0, sizes[1] + 1, 0, 0]) == nil, "an offset past its file's end")
+        expect(remaining([0, Int64.max, 0, 0]) == nil, "the highest offset")
+        // Sizes near the limit (a manifest's total is checked when it is parsed; this state is not).
+        var huge = model.artifact
+        huge.files = [.init(path: "a", sizeBytes: Int64.max, sha256: model.artifact.files[0].sha256),
+                      .init(path: "b", sizeBytes: Int64.max, sha256: model.artifact.files[1].sha256)]
+        expect(ClusterModelReceiveState.remainingBytes(of: huge, offsets: [0, 0]) == nil, "remainders whose sum overflows")
+        expect(ClusterModelReceiveState.remainingBytes(of: huge, offsets: [Int64.max, 0]) == Int64.max, "one whole file still fits")
+        // The sender's own read refuses an offset outside the file.
+        let from = source(model)
+        do {
+            let sender = try ClusterModelSender(artifact: model.artifact, directory: from)
+            refuses("outside") { _ = try sender.read(index: 1, offset: -4096, count: 16) }
+            refuses("outside") { _ = try sender.read(index: 1, offset: sizes[1] + 1, count: 16) }
+            refuses("outside") { _ = try sender.read(index: 9, offset: 0, count: 16) }
+            expect((try? sender.read(index: 1, offset: sizes[1], count: 16)) == Data(), "at the file's end, no bytes")
+            expect((try? sender.read(index: 1, offset: 0, count: 16)) == model.files[1].1.prefix(16), "inside the file, its bytes")
+        } catch { expect(false, "sender: \(error)") }
+    }
 
     static func sha(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
 

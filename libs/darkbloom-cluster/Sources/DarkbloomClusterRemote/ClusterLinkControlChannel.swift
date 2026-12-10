@@ -53,6 +53,11 @@ public enum ClusterLinkControlRefusal: Sendable, Equatable {
     case limitsMismatch
     case authenticationFailed
     case serverAuthenticationFailed
+    /// The edge already has `maximumSupersededSessions` replaced sessions
+    /// winding down: the new session is refused and the live one kept.
+    case tooManySupersededSessions
+    /// Every handshake slot stayed taken past the handshake timeout.
+    case handshakeSlotsBusy
     case handshakeRejected
     /// The peer speaks another handshake version (an older or newer build):
     /// refused, never downgraded. Both Macs of a pair must run the same one.
@@ -101,6 +106,9 @@ public struct ClusterLinkControlLimits: Sendable, Equatable {
     public var maximumPromptTokens = 1_048_576
     public var maximumPendingHandshakes = 8
     public var maximumPendingEvents = 4096
+    /// Replaced sessions whose readers may still be winding down at once; a
+    /// newer session past it is refused and the live one kept.
+    public var maximumSupersededSessions = 4
     public var handshakeTimeout: Duration = .seconds(2)
     public var connectTimeout: Duration = .seconds(2)
     public var heartbeatInterval: Duration = .seconds(1)
@@ -111,6 +119,9 @@ public struct ClusterLinkControlLimits: Sendable, Equatable {
     public var acknowledgementDelay: Duration = .milliseconds(5)
     public var reconnectInitialDelay: Duration = .milliseconds(20)
     public var reconnectMaximumDelay: Duration = .seconds(1)
+    /// How long a replaced session's reader may still read what the peer sent
+    /// before the takeover (its goodbye); then both directions are shut down.
+    public var supersededReadTimeout: Duration = .seconds(1)
 
     public init() {}
 
@@ -121,8 +132,10 @@ public struct ClusterLinkControlLimits: Sendable, Equatable {
               maximumBytesPerConnection <= ClusterRecordLimits.hardMaximumCumulativePlaintextBytes,
               maximumUnacknowledgedMessages >= 1, maximumUnacknowledgedBytes >= maximumBodyBytes,
               maximumPromptTokens >= 1, maximumPendingHandshakes >= 1, maximumPendingEvents >= 1,
+              maximumSupersededSessions >= 1,
               [handshakeTimeout, connectTimeout, heartbeatInterval, silenceTimeout, writeTimeout, frameTimeout,
-               sendTimeout, acknowledgementDelay, reconnectInitialDelay, reconnectMaximumDelay].allSatisfy({ $0 > .zero }),
+               sendTimeout, acknowledgementDelay, reconnectInitialDelay, reconnectMaximumDelay,
+               supersededReadTimeout].allSatisfy({ $0 > .zero }),
               silenceTimeout > heartbeatInterval else { throw ClusterLinkControlError.invalidConfiguration }
     }
 
@@ -256,12 +269,17 @@ final class LinkConnection: @unchecked Sendable {
         socket.shutdown()
     }
 
-    /// A newer session took over: no more writes, and only the sending side
-    /// is shut down, so the reader still reads what the peer sent before the
-    /// takeover, up to its goodbye or the end of the stream.
+    /// A newer session took over: no more writes. Only the sending side is
+    /// shut down at first, so the reader still reads what the peer sent before
+    /// the takeover, up to its goodbye or the end of the stream; after
+    /// `supersededReadTimeout` both directions are, so a peer that never says
+    /// goodbye cannot keep the reader.
     func supersede() {
         noteEnd(.superseded)
         socket.shutdownWrite()
+        let socket = self.socket
+        DispatchQueue.global(qos: .utility).asyncAfter(
+            deadline: .now() + .nanoseconds(Int(clamping: limits.supersededReadTimeout.clusterLinkNanoseconds))) { socket.shutdown() }
     }
 
     /// First reason wins.
@@ -342,7 +360,8 @@ public final class ClusterLinkControlPeer: @unchecked Sendable {
     private var inbox = LinkInbox()
     private var knownPeerIncarnation: UUID?
     private var connection: LinkConnection?
-    /// Sessions a newer one superseded whose readers have not ended yet.
+    /// Sessions a newer one superseded whose readers have not ended yet; at
+    /// most `maximumSupersededSessions`.
     private var supersededSessions: [LinkConnection] = []
     /// Testing: runs on a session's reader thread before each frame read,
     /// with the session's number on this peer (1 for the first).
@@ -545,14 +564,23 @@ public final class ClusterLinkControlPeer: @unchecked Sendable {
     /// Installs a freshly authenticated connection: resolves resume or peer
     /// restart, supersedes any previous session, starts the reader, then
     /// retransmits every unacknowledged message before new sends proceed.
+    /// False when the edge is closed or the resume contradicts this end;
+    /// throws `tooManySupersededSessions` when replacing the live session
+    /// would leave more replaced sessions winding down than the edge allows.
+    /// The new connection is closed unless attached.
     @discardableResult
-    func attach(_ new: LinkConnection, peer resume: LinkHandshake.Resume) -> Bool {
+    func attach(_ new: LinkConnection, peer resume: LinkHandshake.Resume) throws -> Bool {
         writeLock.lock()
         state.lock()
-        guard !closed else {
+        // Releases both locks and closes `new`: no reader ever ends it.
+        func discard(_ reason: ClusterLinkControlDisconnect) {
             state.unlock(); writeLock.unlock()
-            new.end(.localShutdown); new.socket.close(); new.markClosed(); new.ended.signal()
-            return false
+            new.end(reason); new.socket.close(); new.markClosed(); new.ended.signal()
+        }
+        guard !closed else { discard(.localShutdown); return false }
+        guard connection == nil || supersededSessions.count < edge.limits.maximumSupersededSessions else {
+            discard(.localShutdown)
+            throw ClusterLinkControlRefusal.tooManySupersededSessions
         }
         let previousPeer = knownPeerIncarnation
         let restarted = previousPeer != nil && previousPeer != resume.incarnation
@@ -565,9 +593,7 @@ public final class ClusterLinkControlPeer: @unchecked Sendable {
         if previousPeer != resume.incarnation { inbox.startNewStream() }
         if !restarted, resume.knownPeerIncarnation == incarnation {
             do { try outbox.acknowledge(through: resume.deliveredThrough) } catch {
-                state.unlock(); writeLock.unlock()
-                new.end(.protocolViolation); new.socket.close(); new.markClosed(); new.ended.signal()
-                return false
+                discard(.protocolViolation); return false
             }
         }
         knownPeerIncarnation = resume.incarnation
@@ -594,7 +620,8 @@ public final class ClusterLinkControlPeer: @unchecked Sendable {
         state.broadcast()
         state.unlock()
         // The old reader still reads to the old session's goodbye or end of
-        // stream, so its end is reported with the reason (`connectionEnded`).
+        // stream, for up to `supersededReadTimeout`, so its end is reported
+        // with the reason (`connectionEnded`).
         previous?.supersede()
         let reader = Thread { [weak self] in self?.readLoop(new, beforeEachRead: beforeEachRead) }
         reader.name = "darkbloom.link-control.reader"

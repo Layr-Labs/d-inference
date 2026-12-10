@@ -453,6 +453,67 @@ struct ClusterPairUpdateTests {
         #expect(rank0.mock.snapshot().drainBarriers.isEmpty, "an undone drain never fences the connection")
     }
 
+    /// A drain released before its task ran (the pair gave the update up at once) changes nothing: the part never
+    /// closes admission, and the release's answer stands.
+    @Test func drainReleasedBeforeItBeginsLeavesThePartTakingRequests() async throws {
+        let rank0 = try await PairMac.make()
+        defer { Task { await rank0.cleanUp() } }
+        _ = try await rank0.servePair()
+        let loop = try #require(rank0.loop)
+        let identity = try #require(ProcessIdentity.current())
+        let drain = ClusterUpdateDrainRequest(action: .drain, target: identity, timeoutSeconds: 10)
+        let release = ClusterUpdateDrainRequest(action: .release, target: identity, timeoutSeconds: 0)
+        await loop.acceptInOneTurn([drain, release], mailbox: rank0.mailbox)
+        // The released drain's task has had every chance to run.
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        #expect(rank0.mailbox.readClusterUpdateDrainStatus() == .init(requestID: release.id, outcome: .released, remaining: 0))
+        #expect(await loop.state.refusingNewWork == false)
+        #expect(await loop.updatePhase == .idle)
+        #expect(await loop.clusterUpdateDrainID == nil)
+        #expect(rank0.mock.snapshot().heartbeats.last?.status != .draining)
+    }
+
+    /// The drain's answer is checked against the part that runs now, just before the update goes on: a part that
+    /// started while the pair drained, or one that was still starting then and has finished since, gives the cycle up,
+    /// and nothing is installed or restarted. A part still starting (holding no request), or none still, lets it go on.
+    @Test(arguments: ["started during the drain", "finished starting", "still starting", "still not running"])
+    func partIsCheckedAgainBeforeTheUpdateGoesOn(_ arm: String) async throws {
+        let mac = try await PairMac.make(part: false)
+        defer { Task { await mac.cleanUp() } }
+        let identity = try #require(ProcessIdentity.current())
+        let progressPath = mac.progressPath
+        // The part changes once this Mac published `drained`, while it waits for the other Mac.
+        let drained: @Sendable () -> Bool = { ClusterPairUpdate.readProgress(from: progressPath)?.phase == .drained }
+        let part: @Sendable () -> ClusterPairUpdateCycle.Part
+        let starting: @Sendable (ProcessIdentity) -> Bool
+        switch arm {
+        case "started during the drain": part = { drained() ? .running(identity) : .notRunning }; starting = { _ in false }
+        case "finished starting": part = { .running(identity) }; starting = { _ in !drained() }
+        case "still starting": part = { .running(identity) }; starting = { _ in true }
+        default: part = { .notRunning }; starting = { _ in false }
+        }
+        var timing = pairTiming
+        timing.partAnswer = 0.3
+        let log = Lines(), restarts = Restarts()
+        // The other Mac cannot be asked and no pair runs here: this Mac goes on alone once its own part allows it.
+        var environment = ClusterPairUpdateCycle.Environment(updater: mac.fixture.updater(baseURL: mac.baseURL),
+            progressPath: progressPath, partner: { .unreachable }, part: part, partStarting: starting,
+            mailboxDirectory: mac.mailboxDirectory, pairRunsHere: { false }, log: { log.append($0) })
+        environment.timing = timing
+        let outcome = await ClusterPairUpdateCycle(environment: environment).run { restarts.record("mac", $0) }
+        if arm.hasPrefix("still") {
+            #expect(outcome == .restarted(from: "1.0.0", to: "2.0.0", drained: true), "\(log.all)")
+            #expect(restarts.all == ["mac:2.0.0"])
+        } else {
+            #expect(outcome == .drainTimedOut, "\(log.all)")
+            let reason = arm == "finished starting" ? "did not stay drained" : "started or restarted during the drain"
+            #expect(log.all.contains { $0.contains(reason) }, "\(log.all)")
+            #expect(restarts.all.isEmpty)
+            #expect(try mac.fixture.liveBinaryContents() == "1.0.0-darkbloom")
+            #expect(ClusterPairUpdate.readProgress(from: progressPath)?.phase == .deferred)
+        }
+    }
+
     /// A release the pair installed is a candidate: promoted once its service stays healthy, rolled back to the
     /// verified predecessor (and quarantined) after three failed starts, as the watchdog does for a single Mac.
     @Test func candidateIsPromotedOrRolledBackLikeTheWatchdogs() async throws {
@@ -766,5 +827,16 @@ struct ClusterPairUpdateTests {
             Issue.record("a Mac keeping another release asked for the lease"); return
         }
         #expect(keeps.contains("keeps v1.0.0 for rollback"))
+    }
+}
+
+extension ProviderLoop {
+    /// Claims each request on the loop itself, one after another, so no drain's task can run before the last is
+    /// claimed: neither claim suspends while the drain has not begun.
+    fileprivate func acceptInOneTurn(_ requests: [ClusterUpdateDrainRequest], mailbox: LifecycleMailbox) async {
+        for request in requests {
+            try? mailbox.writeClusterUpdateDrainRequest(request)
+            await acceptPendingClusterUpdateDrain(from: mailbox)
+        }
     }
 }

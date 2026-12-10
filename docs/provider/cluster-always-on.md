@@ -155,6 +155,14 @@ The rules each Mac applies to the other's progress are in
 2. The drain never cancels an accepted request and sends no drain barrier: a
    drain the pair gives up reopens admission on the same coordinator connection.
    The stop that follows a completed drain acknowledges it as every stop does.
+   A drain released before the part began it changes nothing. A drained part
+   that no stop reaches within `ClusterPairUpdate.drainedHoldSeconds` (900 s)
+   takes requests again and answers `released`. Once the other Mac is ready (or
+   cannot be asked while no pair runs here), each Mac reads its own part again
+   just before it installs (`ClusterPairUpdateCycle.partStillDrained`): a part
+   that started or restarted during the drain, or whose answer no longer says
+   drained (it finished starting, or took requests again), defers the update to
+   the next slot.
 3. A Mac whose partner cannot be asked (no answer, a build without this
    progress, or a progress not rewritten for
    `ClusterPairUpdate.progressStaleSeconds`) goes on alone only when no cluster

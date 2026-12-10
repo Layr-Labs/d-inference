@@ -391,7 +391,7 @@ public final class ClusterPairUpdateCycle: @unchecked Sendable {
         case .undrainable, .localOnly:
             giveUp(Self.undrainable)
         case .unknown:
-            giveUp("this Mac's cluster service status cannot be read, so its part cannot be drained")
+            giveUp(Self.statusUnreadable)
         case .running(let identity):
             let request = ClusterUpdateDrainRequest(action: .drain, target: identity,
                 timeoutSeconds: Int(timing.drainTimeout.rounded(.up)), createdAt: Self.now())
@@ -405,8 +405,9 @@ public final class ClusterPairUpdateCycle: @unchecked Sendable {
         }
     }
 
-    /// Both Macs drained: this Mac's part finished its accepted requests (or serves none), then the other Mac's did.
-    /// True without a wait once `beginPairDrain` chose the restart at once (`restartingAtOnce`).
+    /// Both Macs drained: this Mac's part finished its accepted requests (or serves none), then the other Mac's did,
+    /// and the part that runs here now is still the one that answered (`partStillDrained`). True without a wait once
+    /// `beginPairDrain` chose the restart at once (`restartingAtOnce`).
     private func waitForPairDrain(_ timeout: Duration) async -> Bool {
         guard lock.withLock({ gaveUp }) == nil, let target = lock.withLock({ target }) else { return false }
         if lock.withLock({ restartingAtOnce }) { return true }
@@ -462,12 +463,12 @@ public final class ClusterPairUpdateCycle: @unchecked Sendable {
             switch partnerState(.drained, target: target) {
             case .ready:
                 environment.log("cluster update: both Macs drained for v\(target)")
-                return true
+                return partStillDrained()
             case .gaveUp(let reason):
                 giveUp(reason); return false
             // Asked again, not remembered from the stage wait: a pair that formed on this Mac since keeps it waiting.
             case .cannotCoordinate where !environment.pairRunsHere():
-                return true
+                return partStillDrained()
             case .cannotCoordinate, .waiting:
                 break
             }
@@ -477,6 +478,37 @@ public final class ClusterPairUpdateCycle: @unchecked Sendable {
             }
             await Self.sleep(timing.poll)
         }
+    }
+
+    /// Whether this Mac's part as it runs now still holds the drain's answer, checked just before the update goes on
+    /// (the other Mac's drain can take minutes): none runs, or the one asked runs still and its answer stands (drained,
+    /// serves no request of its own, or still starting with none yet). A part that started, restarted or took requests
+    /// again since gives the cycle up.
+    private func partStillDrained() -> Bool {
+        let drain = lock.withLock { partDrain }
+        let reason: String?
+        switch environment.part() {
+        case .notRunning:
+            reason = nil
+        case .running(let identity):
+            guard let drain, drain.identity == identity else {
+                reason = "this Mac's part started or restarted during the drain"
+                break
+            }
+            let status = LifecycleMailbox(identity: identity, directory: environment.mailboxDirectory).readClusterUpdateDrainStatus()
+            switch status?.requestID == drain.requestID ? status?.outcome : nil {
+            case .drained?, .notServing?: reason = nil
+            case nil where environment.partStarting(identity): reason = nil
+            default: reason = "this Mac's part did not stay drained"
+            }
+        case .undrainable, .localOnly:
+            reason = Self.undrainable
+        case .unknown:
+            reason = Self.statusUnreadable
+        }
+        guard let reason else { return true }
+        giveUp(reason)
+        return false
     }
 
     private func commit() -> AutoUpdateController.StepOutcome {
@@ -561,6 +593,8 @@ public final class ClusterPairUpdateCycle: @unchecked Sendable {
     // MARK: - Helpers
 
     static let undrainable = "this Mac's part does not drain for an update (it serves on its local API or alone)"
+
+    static let statusUnreadable = "this Mac's cluster service status cannot be read, so its part cannot be drained"
 
     static let localOnlyAtOnce = "the pair serves only on its local API: no drain, this Mac restarts at once"
 

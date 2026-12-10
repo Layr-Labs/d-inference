@@ -377,4 +377,35 @@ struct ClusterServiceAgentTests {
         try FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: store.recordsFile.path)
         #expect(!ClusterService.holdsNoPairing(store: store), "a store refused for its mode is not unpaired")
     }
+
+    /// A service started outside launchd holds its lock while no pid file names its process: stopping it (`cluster stop
+    /// --service`, and the stop before unpairing) fails instead of going on as if it had stopped. No signal is sent:
+    /// the only pid a file names here is this test's own, which is no cluster service.
+    @Test func aServiceHoldingItsLockWithoutANamedProcessIsNotTakenForStopped() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("detached-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let pidFile = root.appendingPathComponent("service.pid")
+        func stop(holdsLock: () -> Bool) throws {
+            try ClusterService.stopDetached(pidFile: pidFile, holdsLock: holdsLock, pidWaitSeconds: 0.3, exitTimeoutSeconds: 0.3)
+        }
+        func failure(holdsLock: () -> Bool) -> String? {
+            do { try stop(holdsLock: holdsLock); return nil } catch let failure as ClusterOnboardingFailure {
+                return failure.lines.joined(separator: " ")
+            } catch { return "\(error)" }
+        }
+
+        #expect(failure { true }?.contains("no pid file names its process") == true, "no pid file")
+        try Data("not a pid\n".utf8).write(to: pidFile)
+        #expect(failure { true }?.contains("no pid file names its process") == true, "a pid file naming no process")
+        try Data("\(getpid())\n".utf8).write(to: pidFile)
+        #expect(failure { true }?.contains("another program holds") == true, "a process that is no cluster service")
+
+        // Nothing holds the lock, or the service lets it go while its pid file is being removed: stopped.
+        try FileManager.default.removeItem(at: pidFile)
+        try stop { false }
+        var reads = 0
+        try stop { reads += 1; return reads < 3 }
+        #expect(reads == 3)
+    }
 }

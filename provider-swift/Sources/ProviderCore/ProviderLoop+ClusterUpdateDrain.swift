@@ -40,6 +40,9 @@ extension ProviderLoop {
         }
         // Released, stopped or taken over by a stop meanwhile: the drain is no longer this request's.
         func owned() -> Bool { clusterUpdateDrainID == request.id && servingDrain.owner == .update && !isShuttingDown }
+        // Released before it began (its task cancelled, another request current): it changes nothing, not even the
+        // current request's task or status.
+        guard !Task.isCancelled, clusterUpdateDrainID == request.id else { return }
         defer { if clusterUpdateDrainID == nil || clusterUpdateDrainID == request.id { clusterUpdateDrainTask = nil } }
         guard let slot = clusterPairSlot, clusterPairSlotServes(slot.modelID) else {
             clusterUpdateDrainID = nil
@@ -67,6 +70,8 @@ extension ProviderLoop {
         logger.warning("Cluster update: no stop arrived within \(Int(ClusterPairUpdate.drainedHoldSeconds)) s of the drain; taking requests again")
         clusterUpdateDrainID = nil
         await resumeAfterClusterUpdateDrain()
+        // The drained answer no longer holds: a supervisor that reads it again sees the part takes requests.
+        report(.released)
     }
 
     /// The single-Mac resume (`resumeServingAfterUpdate`) for a member: its admission follows its pair slot.

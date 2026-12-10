@@ -303,6 +303,24 @@ extension ProviderLoop {
                 // Keep the permanent-ineligibility marker intact for routing.
                 recordModelLoadError(model: modelId, message: ineligible.localizedDescription)
                 throw ineligible
+            } catch let glmError as GLM5NextManagedLoadError {
+                // The preflight found a file of the verified build missing, of
+                // another size or changed since the plan was taken: no
+                // registration or attestation may keep the earlier hash. A slot
+                // a concurrent load installed meanwhile keeps it: its weights in
+                // memory are the verified ones. The other refusals say nothing
+                // about the files.
+                switch glmError {
+                case .changed:
+                    if modelSlots[modelId] == nil { await markWeightHashUnavailable(modelId: modelId) }
+                case .invalidManifest, .metadata, .admission, .lifecycle, .managedLoadRequired,
+                    .identityMismatch, .retirementUnproven, .nativeMTPRequired:
+                    break
+                }
+                let message = "Model '\(modelId)' (glm5_next) cannot load: "
+                    + GLM5NextCoordinatorServing.describe(glmError)
+                recordModelLoadError(model: modelId, message: message)
+                throw InferenceError.modelLoadFailed(message)
             } catch {
                 let message = "Model '\(modelId)' (glm5_next) cannot load: "
                     + GLM5NextCoordinatorServing.describe(error)

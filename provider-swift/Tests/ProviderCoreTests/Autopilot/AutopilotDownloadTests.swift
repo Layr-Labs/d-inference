@@ -124,7 +124,8 @@ struct AutopilotDownloadTests {
         let defaults = try await Fixture.make(downloads: nil)
         defer { defaults.release() }
         #expect(await defaults.loop.autopilotDownloadsEnabled)
-        #expect(await defaults.loop.state.modelAutopilot?.capabilities?.last == "inventory_downloads")
+        #expect(await defaults.loop.state.modelAutopilot?.capabilities
+            == ["inventory_adoption", "placement_holds", "busy_reasons", "inventory_downloads", "placement_exclusions"])
         #expect(await defaults.loop.state.modelAutopilot?.downloadStorage?.limitModels == nil)
         for downloads in [AutopilotDownloadSettings(enabled: false), AutopilotDownloadSettings(enabled: false, maxModels: 2)] {
             let fixture = try await Fixture.make(inventory: [Self.model(Self.cached)], downloads: downloads)
@@ -137,7 +138,7 @@ struct AutopilotDownloadTests {
                 == [.init(status: .failed, error: "model_not_selected")])
             #expect(log.started.isEmpty)
             let snapshot = try #require(await loop.state.modelAutopilot)
-            #expect(snapshot.capabilities == ["inventory_adoption", "placement_holds", "busy_reasons"])
+            #expect(snapshot.capabilities == ["inventory_adoption", "placement_holds", "busy_reasons", "placement_exclusions"])
             #expect(snapshot.downloadStorage == nil)
             #expect(snapshot.selectedModels == [Self.cached, Fixture.saved].sorted())
         }
@@ -149,7 +150,8 @@ struct AutopilotDownloadTests {
         let loop = fixture.loop
         _ = await fixture.installDownloads { id in try fixture.writeBuild(id) }
         var snapshot = try #require(await loop.state.modelAutopilot)
-        #expect(snapshot.capabilities?.last == "inventory_downloads")
+        #expect(snapshot.capabilities
+            == ["inventory_adoption", "placement_holds", "busy_reasons", "inventory_downloads", "placement_exclusions"])
         var storage = try #require(snapshot.downloadStorage)
         #expect(storage.diskFreeBytes > 0)
         #expect(storage.reserveBytes == 50 << 30)

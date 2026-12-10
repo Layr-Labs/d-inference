@@ -236,14 +236,18 @@ struct AutopilotExclusionsTests {
             }
             return update.models.map(\.id)
         }
-        try AutopilotExclusionFilter.$hiddenForTesting.withValue([hidden]) {
-            #expect(try registered() == [listed])
-            #expect(try updated() == [listed])
+        // Encoded inside the task-local scope; compared outside it, so no
+        // throwing call sits in a closure whose only `try` is a macro argument.
+        let (hiddenRegistered, hiddenUpdated) = try AutopilotExclusionFilter.$hiddenForTesting.withValue([hidden]) {
+            (try registered(), try updated())
         }
-        try AutopilotExclusionFilter.$hiddenForTesting.withValue([]) {
-            #expect(try registered() == [hidden, listed])
-            #expect(try updated() == [hidden, listed])
+        #expect(hiddenRegistered == [listed])
+        #expect(hiddenUpdated == [listed])
+        let (plainRegistered, plainUpdated) = try AutopilotExclusionFilter.$hiddenForTesting.withValue([]) {
+            (try registered(), try updated())
         }
+        #expect(plainRegistered == [hidden, listed])
+        #expect(plainUpdated == [hidden, listed])
     }
 
     /// (i) On a live session, an exclusion that EXPIRES, and one CLEARED through

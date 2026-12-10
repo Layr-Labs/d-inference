@@ -63,7 +63,9 @@ export function cellsFrom(regions: Region[]): MapCell[] {
   const grouped = new Map<string, Region[]>();
   for (const region of regions) {
     const key = `${region.col}:${region.row}`;
-    grouped.set(key, [...(grouped.get(key) ?? []), region]);
+    const members = grouped.get(key);
+    if (members) members.push(region);
+    else grouped.set(key, [region]);
   }
   return [...grouped]
     .map(([key, members]) => {

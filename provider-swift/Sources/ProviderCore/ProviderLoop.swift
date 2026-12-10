@@ -691,7 +691,11 @@ public actor ProviderLoop {
     internal var modelsUnloading: Set<String> = []
     /// A removed slot's survivors may still have their old, shared grants.
     internal var pendingSurvivorRegrowth: [UUID: String] = [:]
-    internal var unloadingWaiters: [String: [CheckedContinuation<Void, Never>]] = [:]
+    internal var unloadingWaiters: [String: [CheckedContinuation<Void, any Error>]] = [:]
+    /// Unloads that could not prove their engine stopped (`failUnload`). The
+    /// model keeps its slot and stays in `modelsUnloading`, still charged,
+    /// until the process restarts; every wait for its unload ends with this.
+    internal var failedUnloads: [String: any Error] = [:]
     internal var qwen4MemoryRetirement: NativeMemoryRetirementWindow?
     /// Set when a Nemotron Super slot retires: macOS returns its ~80 GB of
     /// physical pages up to about a second after Metal drops them, so any

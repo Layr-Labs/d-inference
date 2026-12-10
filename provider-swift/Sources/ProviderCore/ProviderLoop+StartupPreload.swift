@@ -450,9 +450,11 @@ extension ProviderLoop {
         // immediately for modelsUnloading ids) — hold the tombstone until
         // the slot is actually gone, or a same-id prefetch landing between
         // our defer and the real unload end would re-advertise the failed
-        // build against a still-resident slot.
+        // build against a still-resident slot. A failed unload (`failUnload`)
+        // keeps its slot until restart; the durable mark above still refuses
+        // its bytes, so the retirement finishes without waiting for it.
         if modelsUnloading.contains(modelId) {
-            await waitForModelUnload(modelId)
+            try? await waitForModelUnload(modelId)
         }
         // Cold retirement (the model never held a slot): unloadModel
         // no-ops, so relax the reserve and regrow survivors here.

@@ -225,7 +225,7 @@ extension ProviderLoop {
         try checkAutopilotLoadOwnership(autopilotCommandId)
 
         while modelsUnloading.contains(modelId) {
-            await waitForModelUnload(modelId)
+            try await waitForModelUnload(modelId)
             if isShuttingDown { throw CancellationError() }
         }
         // Retirement can begin during any of the suspensions above/below —
@@ -246,7 +246,7 @@ extension ProviderLoop {
             try Task.checkCancellation()
             if isShuttingDown { throw CancellationError() }
             while modelsUnloading.contains(modelId) {
-                await waitForModelUnload(modelId)
+                try await waitForModelUnload(modelId)
                 if isShuttingDown { throw CancellationError() }
             }
             // Same rule after the loading-waiter resume: the load we waited
@@ -340,7 +340,7 @@ extension ProviderLoop {
         // model — double pending-load reservation, possible eviction of the
         // warm slot, and a leaked bridge.
         while modelsUnloading.contains(modelId) {
-            await waitForModelUnload(modelId)
+            try await waitForModelUnload(modelId)
             if isShuttingDown { throw CancellationError() }
         }
         // specDecPreparation suspended above — a self-test failure can have
@@ -367,7 +367,7 @@ extension ProviderLoop {
             if isShuttingDown { throw CancellationError() }
             try GLM5NextLoadFaultState.requireHealthy(modelType: modelInfo.modelType)
             while modelsUnloading.contains(modelId) {
-                await waitForModelUnload(modelId)
+                try await waitForModelUnload(modelId)
                 if isShuttingDown { throw CancellationError() }
             }
             // Same rule at the load-gate wait's resident return.
@@ -1128,10 +1128,23 @@ extension ProviderLoop {
         }
     }
 
-    internal func waitForModelUnload(_ modelId: String) async {
-        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+    /// Returns when the model's unload ends, or at shutdown. Throws the
+    /// unload's failure if it failed, now or before this wait began.
+    internal func waitForModelUnload(_ modelId: String) async throws {
+        if let failure = failedUnloads[modelId] { throw failure }
+        try await withCheckedThrowingContinuation { (cont: CheckedContinuation<Void, any Error>) in
             unloadingWaiters[modelId, default: []].append(cont)
         }
+    }
+
+    /// Ends an unload that could not prove its engine stopped. The slot stays
+    /// resident, charged and in `modelsUnloading` until restart (memory the
+    /// engine may still hold is never handed out), so nothing waits for it to
+    /// leave: everyone waiting now, and every later wait, gets `failure`.
+    internal func failUnload(_ modelId: String, with failure: any Error) {
+        logger.error("Unload of \(modelId) failed; it stays resident until the provider restarts: \(failure)")
+        failedUnloads[modelId] = failure
+        for waiter in unloadingWaiters.removeValue(forKey: modelId) ?? [] { waiter.resume(throwing: failure) }
     }
 
     @discardableResult
@@ -1186,9 +1199,11 @@ extension ProviderLoop {
         catch {
             // The slot stays in modelSlots/modelsUnloading (weights counted,
             // excluded from re-slicing and eviction); charge its KV claim so
-            // survivors never regrow into pages the faulted engine may hold.
+            // survivors never regrow into pages the faulted engine may hold,
+            // and only then end the waits for it.
             retainActivity = true
             await GLM5NextRetirement.retainUnpublished(engineBundle, with: [self, deviceActivity])
+            failUnload(modelId, with: error)
             return false
         }
         engineBundle.releaseAssistant()

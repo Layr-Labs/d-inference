@@ -259,6 +259,10 @@ struct GLM5NextProviderLoopTests {
             try await bridge.installGLM5NextRetirementRefusalForTesting { throw InjectedRetirementFailure() }
 
             #expect(!(await loop.unloadModel(id)))
+            // A wait for the failed unload ends with its failure instead of parking.
+            await #expect(throws: GLM5NextManagedLoadError.retirementUnproven) {
+                try await loop.waitForModelUnload(id)
+            }
             #expect(GLM5NextLoadFaultState.isRetained)
             #expect(GLM5NextLoadFaultState.retainedResidentBytes > 0)
             #expect(await loop.modelLoadingResidentIDs() == [id])

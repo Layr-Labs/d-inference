@@ -16,7 +16,8 @@ struct GLM5NextTensorParallelLaneReservation: ClusterBatchLaneReservation {
     var media: GLM5NextTensorParallelMedia? = nil
 
     /// Rank 0 joins a started lane once this holds: a media lane's
-    /// preparation ended (or was cancelled), so its open never waits for it.
+    /// preparation ended (a cancelled one too, once its task returned), so
+    /// its open never waits for it and it stays charged while it decodes.
     var joinable: Bool { media?.joinable ?? true }
 }
 

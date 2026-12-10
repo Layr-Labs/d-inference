@@ -281,6 +281,35 @@ struct GLM5NextProviderLoopTests {
         try handle.write(contentsOf: Data([byte]))
     }
 
+    /// A shard one byte short is refused by the managed load as well, and its
+    /// live hash goes with it; whole again, it loads.
+    @Test func aShortenedShardIsRefusedAndItsHashCleared() async throws {
+        try await GLM5NextProviderLoopHost.with { loop, fixture in
+            let id = GLM5NextProviderLoopHost.modelID
+            let aggregate = fixture.plan.weights.manifest.aggregateSHA256
+            try await GLM5NextProviderLoopHost.load(loop, fixture)
+            #expect(await loop.liveModelHashForTesting(id) == aggregate)
+            #expect(await loop.unloadModel(id))
+
+            let shard = fixture.directory.appendingPathComponent("weights.safetensors")
+            let original = try Data(contentsOf: shard)
+            try Data(original.dropLast()).write(to: shard)
+            do {
+                try await GLM5NextProviderLoopHost.load(loop, fixture)
+                Issue.record("a shortened shard loaded")
+            } catch {
+                print("GLM shortened-shard load refused: \(error)")
+            }
+            #expect(await loop.modelLoadingResidentIDs().isEmpty, "refused, it holds no slot")
+            #expect(await loop.liveModelHashForTesting(id) != aggregate)
+
+            try original.write(to: shard)
+            try await GLM5NextProviderLoopHost.load(loop, fixture)
+            #expect(await loop.liveModelHashForTesting(id) == aggregate, "whole again: it loads")
+            #expect(await loop.unloadModel(id))
+        }
+    }
+
     /// A refused publication unwinds the built slot and returns the pending
     /// lease, artifact ownership and load gate; nothing is retained.
     @Test func fullContextRefusalUnwindsCleanly() async throws {

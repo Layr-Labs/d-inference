@@ -174,6 +174,9 @@ extension ProviderLoop {
         case .changed:
             await newcomer.releaseAfterExternalResources()
             clearCacheAfterConfirmedNativeOwnership()
+            // The files are no longer the build whose hash this Mac reports:
+            // no registration or attestation may keep the earlier hash.
+            await markWeightHashUnavailable(modelId: modelId)
             let message =
                 "Model '\(modelId)' changed while loading reusable SSD cache state — unloaded"
             recordModelLoadError(model: modelId, message: message)
@@ -615,8 +618,21 @@ extension ProviderLoop {
                 let load = try await GLM5NextManagedLoad.adopting(plan: glmPlan, budget: kvBudget,
                     permit: pendingLoad, artifactOwnership: glmOwnership)
                 glmLoad = load
-                newcomer = EngineV2NewcomerBox(try await ModelContainerLoading.loadServingContainer(
-                    from: modelPath, modelID: modelId, nativeGLM5Load: load))
+                do {
+                    newcomer = EngineV2NewcomerBox(try await ModelContainerLoading.loadServingContainer(
+                        from: modelPath, modelID: modelId, nativeGLM5Load: load))
+                } catch let error as GLM5NextArtifactError {
+                    // The managed load proved the files are not the verified build
+                    // (a SHA-256 mismatch, an incomplete or longer file, a header
+                    // or coverage refusal, a change during the load): no
+                    // registration or attestation may keep the earlier hash. A
+                    // limit or a reused plan says nothing about the files.
+                    switch error {
+                    case .invalid, .changed: await markWeightHashUnavailable(modelId: modelId)
+                    case .limit, .alreadyConsumed: break
+                    }
+                    throw error
+                }
                 glmNewcomer = newcomer
             } else {
                 newcomer = EngineV2NewcomerBox(try await loadModelContainer(

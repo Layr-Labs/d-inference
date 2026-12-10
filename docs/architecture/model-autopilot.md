@@ -227,6 +227,25 @@ outside the selected models)`, `ProviderLoop.evictionExclusions`).
 served outside the saved `enabled_models`; `darkbloom autopilot status` prints
 `Adopted` and `Held` lines.
 
+An adoption, unlike a hold, now survives a restart (`ProviderLoop+AutopilotRelaunch`,
+`AutopilotPlacementRecord`). A succeeded operation records its target as
+`placed` in `autopilot-placements.json` beside `loaded-models.json` (owner-only,
+replaced atomically, never through a link, changed under a lock); the entry is
+dropped when the model unloads or its adoption ends, so a model the operator
+loads is never `placed`. The next start keeps a persisted model that is
+`placed`, when it still meets every basis: saved consent, not paused, no
+operator `preload_models` list, in the Autopilot set and not ordinary, not
+excluded, eligible, and a build hashed at this start whose files have not
+changed since. Kept models load last, into whatever room the operator's own
+models leave (the preloader never evicts); each is listed only in the Autopilot
+inventory, never as ordinary, and is adopted once resident with its live hash
+equal to the start hash, else withdrawn and unloaded. The first start that finds
+no record at all (the update from a release that never wrote one) keeps each
+persisted model meeting the same basis once, as `bridge`; a bridge entry that
+no succeeded operation confirms within 24 h is un-adopted, withdrawn and
+unloaded. An unreadable record keeps nothing. The record is written at every
+start, so a missing file means a start that never wrote one.
+
 Selected-model recovery ([load gate](hardware-support.md#load-gate-modelloadadmission))
 queues every selected model an operation that loads a target unloads, as it
 leaves residency (`noteSelectedModelUnloaded`): after the operation, whether it

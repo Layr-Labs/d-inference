@@ -77,6 +77,7 @@ extension ProviderLoop {
         refreshAutopilotDownloadStorage()
         await updateAggregateCapacity()
         await recoverWedgedEngineV2Slots()
+        await expireAutopilotBridgePlacements()
         await cleanupAutopilotSupersededModels()
         await refreshModelCalibration()
         await refreshAutopilotInventoryRegistration()

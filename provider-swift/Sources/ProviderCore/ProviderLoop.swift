@@ -391,8 +391,18 @@ public actor ProviderLoop {
     /// entries. Release cleanup is distinct from network placement authority.
     internal var autopilotSupersededModels: Set<String> = []
     /// Inventory targets of succeeded operations that keep serving after the
-    /// lease (`ProviderLoop+AutopilotPlacement`). In memory only.
+    /// lease (`ProviderLoop+AutopilotPlacement`). A restart restores them from
+    /// `autopilotPlacementRecord` (`ProviderLoop+AutopilotRelaunch`).
     internal var autopilotAdoptedModelIDs: Set<String> = []
+    /// Which resident models Autopilot placed, as last read or written.
+    internal var autopilotPlacementRecord = AutopilotPlacementRecord()
+    /// Per-loop location for the placement record (default:
+    /// `AutopilotPlacementStore.path()`); tests set it.
+    internal var autopilotPlacementsFileOverride: URL?
+    /// The placements this start keeps, until the startup preload settles them.
+    internal var autopilotRelaunchKept: [String] = []
+    /// Tests only: the files' current fingerprint (nil: read them).
+    internal var autopilotRelaunchFingerprintOverride: (@Sendable (String) -> String?)?
     /// Placement holds by model. An expired hold stays as the idle anchor
     /// until the placement ends; only an unexpired hold protects a slot.
     internal var autopilotHolds: [String: AutopilotHold] = [:]

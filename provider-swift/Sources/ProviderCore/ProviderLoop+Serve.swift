@@ -156,6 +156,9 @@ extension ProviderLoop {
         let preloadLivenessRefresh = startPreloadLivenessRefresh()
         // A control-only member loads no solo models at startup or ever.
         if !isClusterMember { await runStartupPreloadGate() }
+        // The placement record exists from the first start that serves, even
+        // when the preload gate returned before reading it.
+        ensureAutopilotPlacementRecordExists()
         preloadLivenessRefresh.cancel()
         if Task.isCancelled || servingDrain.refusingForServiceChange {
             guard await shutdownBeforeRegistration() else {

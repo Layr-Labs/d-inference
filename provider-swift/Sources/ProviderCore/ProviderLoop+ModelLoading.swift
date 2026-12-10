@@ -197,7 +197,7 @@ extension ProviderLoop {
     /// loadable: assistant headroom failure selects target-only decode.
     internal func ensureModelLoaded(
         modelId: String, allowEviction: Bool = true, revisionUpdate: Bool = false,
-        revisionDirectory: URL? = nil, autopilotCommandId: String? = nil
+        revisionDirectory: URL? = nil, autopilotCommandId: String? = nil, autopilotRelaunch: Bool = false
     ) async throws {
         if isClusterMember {
             // A member loads nothing: only its live pair slot is resident, and
@@ -213,6 +213,8 @@ extension ProviderLoop {
         guard autopilotServesModel(modelId)
             || (autopilotCommandId != nil && autopilotCommand?.commandId == autopilotCommandId
                 && autopilotCommand?.loadModelId == modelId)
+            // The startup preload's load of a placement this start keeps.
+            || (autopilotRelaunch && autopilotRelaunchKept.contains(modelId))
         else { throw InferenceError.modelLoadFailed("model_not_selected") }
         try checkAutopilotLoadOwnership(autopilotCommandId)
         try ModelRuntimeRequirements.requireEligible(

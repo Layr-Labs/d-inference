@@ -33,6 +33,8 @@ Prepared on 2026-12-09; tagging and publication are separate steps.
   `DARKBLOOM_TTFT_RATE_FLOOR=0` restores 0.10.24's admission exactly.
 - The coordinator change that stores `prefill_rate_source`, with the values `floor`, `contended_size` and
   `fleet_floor`, is deployed before anything relies on that key.
+- Autopilot: with consent, a model an Autopilot operation placed comes back after a restart, after the operator's own
+  models and only into the room they leave; at the 0.10.25 update itself once, for 24 h unless confirmed.
 - Autopilot: with consent, a model the operator downloads while the provider runs joins the Autopilot set within
   about a minute, as a restart would; only a complete download whose bytes are the catalog's current build.
   `[backend.autopilot_downloads] join_operator_downloads = false` keeps the earlier behaviour.

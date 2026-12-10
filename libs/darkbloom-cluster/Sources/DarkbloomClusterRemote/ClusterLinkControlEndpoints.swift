@@ -6,8 +6,9 @@ import Foundation
 /// Accepts link control sessions on one interface address for a fixed set of
 /// edges. Admission is DoS-safe: sources outside the configured peers are
 /// closed before a byte is read; at most `maximumPendingHandshakes`
-/// unauthenticated connections exist at once (the oldest is evicted for a
-/// new one); each must authenticate within the handshake timeout with
+/// handshake threads run at once (the oldest unauthenticated one is evicted
+/// for a new connection, which is admitted once the evicted thread has
+/// ended); each must authenticate within the handshake timeout with
 /// fixed-size records; an authenticated session supersedes the edge's previous
 /// one (one live peer per edge); unauthenticated input never touches a live
 /// session.
@@ -36,13 +37,16 @@ public final class ClusterLinkControlListener: @unchecked Sendable {
     private let allowedSources: Set<ClusterLinkIPv4Address>?
     private let maximumPending: Int
     private let handshakeTimeout: UInt64
-    private let lock = NSLock()
+    private let lock = NSCondition()
     private var listening: LinkSocket?
     private var wakeRead: Int32 = -1
     private var wakeWrite: Int32 = -1
     private var running = false
-    private var pending: [UInt64: (socket: LinkSocket, started: UInt64)] = [:]
+    /// One slot per handshake thread, freed only as that thread ends.
+    private var pending: [UInt64: PendingHandshake] = [:]
     private var nextPending: UInt64 = 1
+    /// Testing: runs on each handshake thread as it ends, before its slot is freed.
+    private var handshakeEndHookForTesting: (@Sendable () -> Void)?
     private var refusalCounts: [String: UInt64] = [:]
     private var acceptFinished: DispatchSemaphore?
     private let eventQueue = DispatchQueue(label: "darkbloom.link-control.listener-events")
@@ -71,9 +75,23 @@ public final class ClusterLinkControlListener: @unchecked Sendable {
         handshakeTimeout = configuration.edges.map(\.limits.handshakeTimeout.clusterLinkNanoseconds).min() ?? 2_000_000_000
     }
 
+    private struct PendingHandshake {
+        let socket: LinkSocket
+        let started: UInt64
+        /// Shut down to make room, or by `stop()`: it never attaches.
+        var evicted = false
+        /// Authenticated and attaching: never evicted.
+        var attaching = false
+    }
+
     deinit { stop() }
 
     public func peer(for edgeID: UUID) -> ClusterLinkControlPeer? { peers[edgeID] }
+
+    /// Testing: applies to handshakes that end after the call.
+    func setHandshakeEndHookForTesting(_ hook: @escaping @Sendable () -> Void) {
+        lock.withLock { handshakeEndHookForTesting = hook }
+    }
 
     /// Refusals so far, by reason, for diagnostics.
     public var refusals: [String: UInt64] { lock.withLock { refusalCounts } }
@@ -117,9 +135,10 @@ public final class ClusterLinkControlListener: @unchecked Sendable {
         let state: (Int32, DispatchSemaphore?, [LinkSocket]) = lock.withLock {
             let wasRunning = running
             running = false
-            let sockets = pending.values.map(\.socket)
-            pending.removeAll()
-            return (wasRunning ? wakeWrite : -1, acceptFinished, sockets)
+            // Each slot stays taken until its thread ends; none of them attaches now.
+            for id in pending.keys { pending[id]?.evicted = true }
+            lock.broadcast()
+            return (wasRunning ? wakeWrite : -1, acceptFinished, pending.values.map(\.socket))
         }
         if state.0 >= 0 { var byte: UInt8 = 1; _ = Darwin.write(state.0, &byte, 1) }
         for socket in state.2 { socket.shutdown() }
@@ -156,19 +175,31 @@ public final class ClusterLinkControlListener: @unchecked Sendable {
             refuse(.unexpectedSource, edge: nil)
             return
         }
-        var evicted: LinkSocket?
-        let id: UInt64? = lock.withLock {
-            guard running else { return nil }
-            if pending.count >= maximumPending, let oldest = pending.min(by: { $0.value.started < $1.value.started }) {
-                evicted = oldest.value.socket
-                pending.removeValue(forKey: oldest.key)
-            }
-            let id = nextPending; nextPending += 1
-            pending[id] = (connection, linkNow())
-            return id
+        // A full listener evicts its oldest unauthenticated handshake for the
+        // new connection, whose slot is taken once the evicted thread has ended.
+        let evicted: LinkSocket? = lock.withLock {
+            guard running, pending.count >= maximumPending,
+                  let oldest = pending.filter({ !$0.value.evicted && !$0.value.attaching })
+                      .min(by: { $0.value.started < $1.value.started }) else { return nil }
+            pending[oldest.key]?.evicted = true
+            return oldest.value.socket
         }
         if let evicted { evicted.shutdown(); refuse(.evictedPendingHandshake, edge: nil) }
-        guard let id else { connection.close(); return }
+        let deadline = Date(timeIntervalSinceNow: Double(handshakeTimeout) / 1e9)
+        let id: UInt64? = lock.withLock {
+            while running, pending.count >= maximumPending {
+                guard lock.wait(until: deadline) else { break }
+            }
+            guard running, pending.count < maximumPending else { return nil }
+            let id = nextPending; nextPending += 1
+            pending[id] = PendingHandshake(socket: connection, started: linkNow())
+            return id
+        }
+        guard let id else {
+            connection.close()
+            if lock.withLock({ running }) { refuse(.handshakeSlotsBusy, edge: nil) }
+            return
+        }
         let thread = Thread { [weak self] in
             guard let self else { connection.close(); return }
             self.handshake(id: id, connection: connection, source: source)
@@ -178,7 +209,10 @@ public final class ClusterLinkControlListener: @unchecked Sendable {
     }
 
     private func handshake(id: UInt64, connection: LinkSocket, source: ClusterLinkIPv4Address) {
-        defer { lock.withLock { _ = pending.removeValue(forKey: id) } }
+        defer {
+            lock.withLock { handshakeEndHookForTesting }?()
+            lock.withLock { _ = pending.removeValue(forKey: id); lock.broadcast() }
+        }
         let deadline = linkNow() &+ handshakeTimeout
         var edgeID: UUID?
         do {
@@ -222,9 +256,13 @@ public final class ClusterLinkControlListener: @unchecked Sendable {
             let records = try LinkRecordPair(role: .listener, key: peer.edge.key, ephemeralPrivateKey: ephemeral,
                 peerEphemeralPublicKey: hello.ephemeralPublicKey, transcriptSHA256: transcript,
                 epoch: peer.edge.epoch, edgeID: peer.edgeID, limits: limits)
-            guard lock.withLock({ running && pending[id] != nil }) else { throw ClusterLinkControlRefusal.evictedPendingHandshake }
-            lock.withLock { _ = pending.removeValue(forKey: id) }
-            peer.attach(LinkConnection(socket: connection, records: records, peerIncarnation: hello.resume.incarnation,
+            let claimed: Bool = lock.withLock {
+                guard running, pending[id]?.evicted == false else { return false }
+                pending[id]?.attaching = true
+                return true
+            }
+            guard claimed else { throw ClusterLinkControlRefusal.evictedPendingHandshake }
+            try peer.attach(LinkConnection(socket: connection, records: records, peerIncarnation: hello.resume.incarnation,
                 limits: peer.edge.limits), peer: hello.resume)
         } catch let refusal as ClusterLinkControlRefusal {
             connection.close(); refuse(refusal, edge: edgeID)
@@ -367,7 +405,7 @@ public final class ClusterLinkControlClient: @unchecked Sendable {
                 lock.withLock { connectFailure = nil }
                 let (connection, resume) = try handshake(socket)
                 note(nil)
-                if peer.attach(connection, peer: resume) {
+                if try peer.attach(connection, peer: resume) {
                     let started = linkNow()
                     connection.ended.wait()
                     if linkNow() &- started > 1_000_000_000 { delay = initial }

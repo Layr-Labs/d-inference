@@ -8017,6 +8017,13 @@ full shutdown on Darwin discards the bytes that the reader did not read. The
 old reader reads what the other Mac sent before, up to its goodbye or the end
 of the stream, and drops each frame. It keeps only the goodbye's reason.
 
+That grace is bounded: `ClusterLinkControlLimits.supersededReadTimeout` (1 s)
+after the newer session took over, both directions of the superseded session
+are shut down, so a peer that never says goodbye cannot keep its reader. At most
+`maximumSupersededSessions` (4) superseded sessions wind down per edge; a newer
+session past that is refused (`tooManySupersededSessions`) and the live one is
+kept.
+
 The superseded session's event comes after the newer session's `connected`.
 Its reason is `rekey` when the session ended as a rollover (this side's record
 budget, or the other Mac's goodbye), and `superseded` for all other ends. The
@@ -8025,8 +8032,15 @@ newer session is up, so the event never gives a loss reason. Peer liveness
 reasons. When the edge stops, it also ends each superseded session that is
 still reading.
 
+The listener runs at most `maximumPendingHandshakes` handshake threads. A
+connection past that evicts the oldest handshake not yet authenticated, and
+waits, up to the handshake timeout, for that handshake's thread to end before
+its own starts (`handshakeSlotsBusy` otherwise): a slot is freed only when its
+thread ends, never when its socket is shut down. A handshake that has begun to
+attach is not evicted, and an evicted one never attaches.
+
 Sources: `libs/darkbloom-cluster/Sources/DarkbloomClusterRemote/ClusterLinkControlChannel.swift`
-(`ClusterLinkControlPeer.attach`, `connectionEnded`, `close`; `LinkConnection.supersede`) and
+(`ClusterLinkControlPeer.attach`, `ClusterLinkControlListener.admit`, `connectionEnded`, `close`; `LinkConnection.supersede`) and
 `libs/darkbloom-cluster/Sources/DarkbloomClusterRemote/ClusterLinkControlSocket.swift`
 (`LinkSocket.shutdownWrite`).
 

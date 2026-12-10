@@ -44,7 +44,8 @@ public struct ClusterUpdateDrainStatus: Codable, Sendable, Equatable {
         case notServing
         /// A stop, a model change or another drain owns admission: not drained.
         case refused
-        /// The drain was undone on request: the part takes requests again.
+        /// The drain was undone, on request or once its hold ended (`ClusterPairUpdate.drainedHoldSeconds`): the part
+        /// takes requests again.
         case released
     }
 

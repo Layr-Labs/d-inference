@@ -43,7 +43,8 @@ extension ClusterService {
     }
 
     /// Removes the login agent (the service stops this Mac's part first) and
-    /// ends a service still running outside launchd. Returns the labels removed.
+    /// ends a service still running outside launchd; throws when it cannot
+    /// (`stopDetached`). Returns the labels removed.
     @discardableResult
     public static func removeFromLogin(executable: URL? = nil) throws -> [String] {
         let current = executable.map { ClusterServiceAgentPlan.label(executablePath: resolvedExecutable($0)) }
@@ -64,22 +65,45 @@ extension ClusterService {
     /// earlier version started it detached from a terminal): SIGTERM to the pid
     /// its pid file names, only while that process is a darkbloom cluster
     /// service; then waits for the lock, as long as the service may take to
-    /// release this Mac's part.
+    /// release this Mac's part. A service whose process no pid file names
+    /// cannot be stopped from here: that throws, so stopping and unpairing never
+    /// go on while it runs.
     static func stopDetached() throws {
-        let files = try paths()
-        guard running(), let text = try? String(contentsOf: files.pid, encoding: .utf8),
-              let pid = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)), pid > 1 else { return }
+        try stopDetached(pidFile: try paths().pid, holdsLock: { running() })
+    }
+
+    /// `stopDetached` for the service whose lock `holdsLock` reads and whose pid file is `pidFile`.
+    static func stopDetached(pidFile: URL, holdsLock: () -> Bool, pidWaitSeconds: Double = 2,
+                             exitTimeoutSeconds: Double = Double(ClusterServiceAgentPlan.exitTimeOutSeconds)) throws {
+        guard let pid = try namedServicePID(pidFile: pidFile, holdsLock: holdsLock, waitSeconds: pidWaitSeconds) else { return }
         guard isClusterService(pid: pid) else {
             throw ClusterOnboardingFailure("another program holds this Mac's cluster service lock (pid \(pid)); stop it and run `darkbloom cluster` again")
         }
         kill(pid, SIGTERM)
-        let deadline = Date().addingTimeInterval(Double(ClusterServiceAgentPlan.exitTimeOutSeconds))
-        while running() {
+        let deadline = Date().addingTimeInterval(exitTimeoutSeconds)
+        while holdsLock() {
             guard Date() < deadline else {
                 throw ClusterOnboardingFailure("the earlier cluster service (pid \(pid)) is still releasing this Mac's part; run `darkbloom cluster` again in a minute")
             }
             usleep(200_000)
         }
+    }
+
+    /// The pid the pid file names while a service holds the lock, or nil once none holds it. A service holds the lock
+    /// for a moment before it writes its pid file and after it removes it, so the file is read again for up to
+    /// `waitSeconds`; a service still unnamed then throws.
+    private static func namedServicePID(pidFile: URL, holdsLock: () -> Bool, waitSeconds: Double) throws -> Int32? {
+        let deadline = Date().addingTimeInterval(waitSeconds)
+        while holdsLock() {
+            if let text = try? String(contentsOf: pidFile, encoding: .utf8),
+               let pid = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)), pid > 1 { return pid }
+            guard Date() < deadline else {
+                throw ClusterOnboardingFailure("this Mac's cluster service is running, but no pid file names its process, so it was not "
+                    + "stopped; quit its `cluster service` process (Activity Monitor) or restart this Mac, then try again")
+            }
+            usleep(50_000)
+        }
+        return nil
     }
 
     /// Whether `pid` is a `<this build's CLI> cluster service` of this user (its argv, read from the kernel).

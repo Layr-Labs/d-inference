@@ -694,6 +694,7 @@ func checkProfiles(_ checks: PlacementChecks) throws {
     checks.refuses("an oversized profile is refused", because: "larger than") {
         _ = try ClusterDeviceProfile.decode(Data(repeating: 32, count: ClusterDeviceProfile.maximumEncodedBytes + 1))
     }
+    try checkProfileSumsCannotOverflow(profile, checks)
     checks.refuses("a profile whose chip is not plain text is refused", because: "malformed") {
         _ = try SyntheticMac.idle(64).profile(chip: "bad\nchip")
     }
@@ -717,6 +718,48 @@ func checkProfiles(_ checks: PlacementChecks) throws {
             prefillIndex: 0, decodeIndex: 4.0e4)
         _ = try ClusterDeviceProfile.decode(bad.encoded())
     }
+}
+
+/// The other Mac's profile is untrusted: memory figures whose sums pass
+/// `Int.max` are refused when the record is checked, or held at `Int.max`
+/// where a valid record's figures are summed for a plan, never a trap.
+func checkProfileSumsCannotOverflow(_ profile: ClusterDeviceProfile, _ checks: PlacementChecks) throws {
+    let base = profile.memory, most = Int.max
+    func record(physical: Int, actualFree: Int, counted: Int, admissible: Int, fileBacked: Int, aboveReserve: Int = 0,
+                pageable: Int, compressor: Int = 0, allocatorHeadroom: Int = 0) -> ClusterDeviceMemory {
+        .init(gatePolicy: base.gatePolicy, sampledUTC: base.sampledUTC, judged: base.judged, unjudgedReason: base.unjudgedReason,
+              physicalMemoryBytes: physical, actualFreeBytes: actualFree, countedFileCacheBytes: counted,
+              admissibleNowBytes: admissible, fileBackedBytes: fileBacked, fileCacheReserveBytes: 0,
+              fileCacheAboveReserveBytes: aboveReserve, anonymousBytes: 0, wiredBytes: 0, compressorBytes: compressor,
+              pageableBytes: pageable, pressureLevel: base.pressureLevel, swapUsedBytes: 0,
+              minimumAdmissibleBytes: base.minimumAdmissibleBytes, minimumTrulyFreeBytes: base.minimumTrulyFreeBytes,
+              loadingHeadroomBytes: base.loadingHeadroomBytes, allocatorHeadroomBytes: allocatorHeadroom,
+              loadScratchBytes: base.loadScratchBytes, pageSizeBytes: base.pageSizeBytes)
+    }
+    func device(_ memory: ClusterDeviceMemory, allocatorLimit: Int? = nil) throws -> ClusterDeviceProfile {
+        try .init(chip: profile.chip, performanceCores: 8, efficiencyCores: 4, gpuCores: nil, osVersion: "27.0",
+                  osBuild: "SYNTH", physicalMemoryBytes: memory.physicalMemoryBytes,
+                  gpuRecommendedWorkingSetBytes: memory.physicalMemoryBytes, gpuMaximumBufferBytes: memory.physicalMemoryBytes,
+                  allocatorLimitBytes: allocatorLimit ?? memory.physicalMemoryBytes, memory: memory, power: profile.power)
+    }
+    checks.refuses("a memory record whose free pages and counted cache pass Int.max together is refused",
+                   because: "contradicts itself") {
+        _ = try device(record(physical: most, actualFree: most, counted: most, admissible: most, fileBacked: most, pageable: most))
+    }
+    checks.refuses("a counted cache beyond the file-backed total is refused, whatever it sums to", because: "contradicts itself") {
+        _ = try device(record(physical: 1 << 40, actualFree: 1 << 30, counted: most, admissible: most, fileBacked: 1 << 30,
+                              pageable: 1 << 40))
+    }
+    // Each figure within its bounds, and each at Int.max.
+    let largest = record(physical: most, actualFree: most, counted: 0, admissible: most, fileBacked: most,
+                         aboveReserve: most, pageable: most, compressor: most, allocatorHeadroom: most)
+    let huge = try device(largest), capped = try device(largest, allocatorLimit: 1 << 40)
+    checks.require("a valid record's largest figures are summed without trapping",
+        huge.memory.kernelWouldGiveBytes == most && huge.memory.afterRestartBytes == most
+            && { _ = huge.memory.fit(1 << 30); return true }()
+            && huge.hardwareFits(needBytes: 1 << 30, weightsBytes: 1 << 30, largestTensorBytes: 1 << 20)
+            && capped.fit(needBytes: 1 << 30, weightsBytes: 1 << 30, largestTensorBytes: 1 << 20) == .never(shortBytes: most - (1 << 40))
+            && !capped.hardwareFits(needBytes: 1 << 30, weightsBytes: 1 << 30, largestTensorBytes: 1 << 20))
 }
 
 /// A placement is planned for the requested context, and the split is chosen

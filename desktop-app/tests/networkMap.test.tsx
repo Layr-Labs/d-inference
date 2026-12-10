@@ -62,3 +62,26 @@ it('shows real totals and keeps a chosen region while the pointer explores other
   fireEvent.pointerLeave(container.querySelector('svg')!);
   expect(screen.getByText('55 Macs · Tokyo, Japan and 5 nearby')).toBeVisible();
 });
+
+it('groups many regions sharing one cell in time linear in their number', () => {
+  const regions = Array.from({ length: 100_000 }, (_, index) => ({
+    place: `Region ${index}`,
+    providers: index + 1,
+    col: 3,
+    row: 4,
+  }));
+  const started = performance.now();
+  const cells = cellsFrom(regions);
+  // Copying the cell's group for each added region took tens of seconds here.
+  expect(performance.now() - started).toBeLessThan(2_000);
+  expect(cells).toEqual([
+    {
+      key: '3:4',
+      col: 3,
+      row: 4,
+      providers: 5_000_050_000,
+      level: 4,
+      label: 'Region 99999 and 99999 nearby',
+    },
+  ]);
+});

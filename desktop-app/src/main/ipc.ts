@@ -5,7 +5,13 @@ import { HardwareWatch } from './hardware';
 import type { desktopUpdates } from './updates';
 import type { MainWindow } from './window';
 import type { SystemInfo } from '../shared/macos';
-import { clipboardText, externalURL, isTrustedSender, softwareUpdateURL } from './security';
+import {
+  clipboardText,
+  externalURL,
+  isTrustedSender,
+  rendererAction,
+  softwareUpdateURL,
+} from './security';
 
 function installScript() {
   return path.join(
@@ -34,7 +40,7 @@ export function registerIPC(options: {
   handle('backend:read', (resource) => backend.read(resource));
   handle('backend:act', (action) => {
     if (smokeTest) throw new Error('Native actions are disabled in UI smoke tests');
-    return backend.act(action);
+    return backend.act(rendererAction(action));
   });
   handle('backend:status', () => backend.current);
   handle('backend:install', () => {

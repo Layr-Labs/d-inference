@@ -15,6 +15,7 @@ import {
 } from '../shared/contracts';
 import { frameData, splitFrames } from './sse';
 import { PreviewStartError, type PreviewRuntime } from './previewRuntime';
+import { maxActionBytes } from './security';
 
 const execute = promisify(execFile);
 const runtimeRequirement =
@@ -22,6 +23,8 @@ const runtimeRequirement =
 // `desktop ensure` may wait for a launchd bootout, one restart, and the new API's version.
 const ensureTimeoutMs = 90_000;
 const installTimeoutMs = 10 * 60_000;
+// The most the app reads of one control-API answer.
+const maxResponseBytes = 4_000_000;
 const resources = new Set<Resource>([
   'state',
   'cloud',
@@ -56,6 +59,24 @@ export function validateDiscovery(value: unknown): {
   )
     throw new Error('Invalid backend discovery record');
   return item as ReturnType<typeof validateDiscovery>;
+}
+// Reads an answer's body, counting its bytes as they arrive and cancelling it past the limit.
+async function boundedText(response: Response) {
+  const reader = response.body?.getReader();
+  if (!reader) return '';
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    size += value.byteLength;
+    if (size > maxResponseBytes) {
+      await reader.cancel();
+      throw new Error('Backend response too large');
+    }
+    chunks.push(value);
+  }
+  return new TextDecoder().decode(Buffer.concat(chunks, size));
 }
 // Every snapshot, initial or streamed, must speak this app's protocol.
 function compatible(snapshot: Snapshot) {
@@ -179,7 +200,7 @@ export class Backend extends EventEmitter {
       throw new Error('Unsafe discovery record');
     this.connection = validateDiscovery(JSON.parse(await readFile(file, 'utf8')));
   }
-  async request<T>(resource: string, body?: unknown): Promise<T> {
+  async request<T>(resource: string, body?: string): Promise<T> {
     if (!this.connection) throw new Error('Runtime is not connected');
     const response = await fetch(
       `http://127.0.0.1:${this.connection.port}/control/v1/${resource}`,
@@ -191,12 +212,10 @@ export class Backend extends EventEmitter {
           Authorization: `Bearer ${this.connection.token}`,
           ...(body ? { 'Content-Type': 'application/json' } : {}),
         },
-        body: body ? JSON.stringify(body) : undefined,
+        body,
       },
     );
-    const text = await response.text();
-    if (text.length > 4_000_000) throw new Error('Backend response too large');
-    const data = JSON.parse(text);
+    const data = JSON.parse(await boundedText(response));
     if (!response.ok) throw new Error(data.error || 'The operation failed');
     return data;
   }
@@ -204,8 +223,12 @@ export class Backend extends EventEmitter {
     if (!resources.has(resource)) throw new Error('Unknown resource');
     return this.request<T>(resource);
   }
-  act(action: Action) {
-    return this.request<Operation>('actions', { ...action, id: crypto.randomUUID() });
+  // Renderer actions arrive checked and bounded (`rendererAction`); the body is also held to the
+  // runtime's limit by its exact size, so nothing larger than the runtime reads is posted.
+  async act(action: Action) {
+    const body = JSON.stringify({ ...action, id: crypto.randomUUID() });
+    if (Buffer.byteLength(body) > maxActionBytes) throw new Error('Backend action too large');
+    return this.request<Operation>('actions', body);
   }
   async openHardwareEvents(signal: AbortSignal) {
     if (!this.connection) throw new Error('Runtime is not connected');

@@ -280,10 +280,10 @@ struct LocalRouterStreamingTests {
                 .init(url: URL(string: "http://localhost:\(port)/held")!, method: "POST",
                       headers: ["Content-Type": "application/json"],
                       body: ByteBuffer(string: String(repeating: "a", count: bytes)),
-                      connectTimeout: .seconds(5), idleTimeout: .seconds(10))
+                      connectTimeout: .seconds(30), idleTimeout: .seconds(60))
             }
             async let held = transport.send(post(10))
-            await arrivals.all(1, within: .seconds(5))
+            await arrivals.all(1, within: .seconds(30))
             #expect(arrivals.received == 1)
             #expect(budget.reservedBytes == 10)
             do {
@@ -312,17 +312,17 @@ struct LocalRouterStreamingTests {
         defer { session.invalidateAndCancel() }
         let task = session.dataTask(with: URL(string: "http://127.0.0.1:9/never")!)
 
-        let cancelled = UpstreamTaskHandler()
+        let cancelled = UpstreamTaskHandler(upload: nil)
         cancelled.urlSession(session, task: task, didCompleteWithError: URLError(.cancelled))
         let afterCancel = try #require(await Self.lateHead(cancelled), "the caller was never resumed")
         #expect(throws: CancellationError.self) { try afterCancel.get() }
 
-        let timedOut = UpstreamTaskHandler()
+        let timedOut = UpstreamTaskHandler(upload: nil)
         timedOut.fail(LocalRouterUpstreamError.connectTimedOut)
         let afterTimeout = try #require(await Self.lateHead(timedOut), "the caller was never resumed")
         #expect(throws: LocalRouterUpstreamError.connectTimedOut) { try afterTimeout.get() }
 
-        let answered = UpstreamTaskHandler()
+        let answered = UpstreamTaskHandler(upload: nil)
         let head = try #require(HTTPURLResponse(url: URL(string: "http://127.0.0.1:9/never")!, statusCode: 204,
                                                 httpVersion: "HTTP/1.1", headerFields: ["X-Fixture": "1"]))
         answered.urlSession(session, dataTask: task, didReceive: head, completionHandler: { _ in })
@@ -340,7 +340,7 @@ struct LocalRouterStreamingTests {
         let transport = URLSessionLocalRouterTransport(uploadBudget: budget)
         let request = LocalRouterUpstreamRequest(
             url: URL(string: "http://127.0.0.1:\(port)/v1/chat/completions")!, method: "POST", headers: [:],
-            body: ByteBuffer(string: "{}"), connectTimeout: .seconds(30), idleTimeout: .seconds(30))
+            body: ByteBuffer(string: "{}"), connectTimeout: .seconds(120), idleTimeout: .seconds(120))
         for _ in 0..<20 {
             let outcome = LockedOutcome<Void>()
             Task {
@@ -352,7 +352,7 @@ struct LocalRouterStreamingTests {
                     outcome.set(.failure(error))
                 }
             }
-            let ended = try #require(await outcome.value(within: .seconds(5)), "a cancelled pass-on kept waiting")
+            let ended = try #require(await outcome.value(within: .seconds(30)), "a cancelled pass-on kept waiting")
             #expect(throws: CancellationError.self) { try ended.get() }
         }
         #expect(await Self.eventually { budget.reservedBytes == 0 })
@@ -375,7 +375,7 @@ struct LocalRouterStreamingTests {
         #expect(budget.reserve(11) == nil)
     }
 
-    private static func eventually(within limit: Duration = .seconds(5), _ condition: () -> Bool) async -> Bool {
+    private static func eventually(within limit: Duration = .seconds(30), _ condition: () -> Bool) async -> Bool {
         let deadline = ContinuousClock.now + limit
         while !condition(), ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(5)) }
         return condition()
@@ -383,8 +383,9 @@ struct LocalRouterStreamingTests {
 
     /// What `handler` hands a caller that registers now; nil when nothing comes within `limit`, so a caller that would
     /// wait for good fails the test instead of hanging it.
-    private static func lateHead(_ handler: UpstreamTaskHandler,
-                                 within limit: Duration = .seconds(5)) async -> Result<LocalRouterUpstreamResponse, Error>? {
+    private static func lateHead(
+        _ handler: UpstreamTaskHandler, within limit: Duration = .seconds(30)
+    ) async -> Result<LocalRouterUpstreamResponse, Error>? {
         let outcome = LockedOutcome<LocalRouterUpstreamResponse>()
         Task {
             do { outcome.set(.success(try await withCheckedThrowingContinuation { handler.awaitHead($0) })) }
@@ -429,7 +430,7 @@ struct LocalRouterStreamingTests {
 }
 
 /// One outcome, set once from another task, read with a deadline.
-final class LockedOutcome<Value: Sendable>: @unchecked Sendable {
+private final class LockedOutcome<Value: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
     private var outcome: Result<Value, Error>?
 

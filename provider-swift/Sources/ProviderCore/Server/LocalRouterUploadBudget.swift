@@ -4,10 +4,10 @@ import Foundation
 /// its upstream task, so a body is copied only once its size fits here: however many requests are passed on at once,
 /// their copies stay within `capacity`.
 final class LocalRouterUploadBudget: @unchecked Sendable {
-    /// Two of the largest body the router collects (a chat completion's).
+    /// Twice the largest body the router collects (a chat completion's).
     static let standardCapacity = 2 * localInferenceMaxUploadBytes
 
-    let capacity: Int
+    private let capacity: Int
     private let lock = NSLock()
     private var reserved = 0
 

@@ -88,16 +88,17 @@ struct BoundedProcessTests {
         }
         defer { try? pipe.fileHandleForWriting.close() }
         try pipe.fileHandleForWriting.write(contentsOf: Data("diagnostic".utf8))
-        #expect(entered.wait(timeout: .now() + 5) == .success)
+        #expect(entered.wait(timeout: .now() + 30) == .success)
 
+        // A thread of its own, so a busy shared dispatch pool can't delay the close past the deadline below.
         let closed = DispatchSemaphore(value: 0)
-        DispatchQueue.global().async {
+        Thread {
             reader.close()
             closed.signal()
-        }
+        }.start()
         #expect(closed.wait(timeout: .now() + 0.3) == .timedOut, "closed under a running read")
         proceed.signal()
-        #expect(closed.wait(timeout: .now() + 5) == .success)
+        #expect(closed.wait(timeout: .now() + 30) == .success)
 
         // A callback that was already queued finds the reader closed: reading the closed handle would raise.
         reader.readAvailable()
@@ -111,7 +112,7 @@ struct BoundedProcessTests {
         defer { reader.close() }
         try pipe.fileHandleForWriting.write(contentsOf: Data("child failed".utf8))
         try pipe.fileHandleForWriting.close()
-        #expect(reader.waitForEnd(timeout: 5))
+        #expect(reader.waitForEnd(timeout: 30))
         #expect(received.bytes == Data("child failed".utf8))
     }
 

@@ -44,6 +44,9 @@ extension PairingCheck {
         expectEqual(record.link.edgeID, edge.uuidString.lowercased(), "edge stored")
         expectEqual(record.link.linkEpoch, outcome.linkEpoch.uuidString.lowercased(), "epoch stored")
         expectEqual(record.link.localInterface, "en7", "local interface"); expectEqual(record.link.peerInterface, "en6", "peer interface")
+        // The other Mac's posture is its own unverified report: shown beside the code, never kept as a fact about it.
+        expectEqual(outcome.peer.posture, TestAttestation.posture, "the ceremony shows what the other Mac reported")
+        expectEqual(record.peerPosture, .notRecorded, "the stored pairing keeps no posture")
         expectEqual(try? store.edgeSecret(for: record), outcome.edgeSecret, "edge secret reads back")
         let recordsText = String(decoding: FileManager.default.contents(atPath: store.recordsFile.path) ?? Data(), as: UTF8.self)
         let auditText = String(decoding: FileManager.default.contents(atPath: store.auditFile.path) ?? Data(), as: UTF8.self)

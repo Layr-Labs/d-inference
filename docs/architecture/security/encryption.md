@@ -385,9 +385,17 @@ across the Thunderbolt cable:
   possession of the paired key, not that a Secure Enclave holds it: nothing
   Apple-rooted in the pairing vouches for the other Mac's key or for the
   hardware and boot posture its attestation reports. The posture shown gates
-  nothing; `darkbloom cluster pair` marks it as reported by the other Mac, not
-  verified (`ClusterPairingTerminal.reportedPosture`). Both screens show the
-  same six-digit code, which commits to both keys, and both owners confirm it.
+  nothing; `darkbloom cluster pair` shows it once, marked as reported by the
+  other Mac, not verified (`ClusterPairingTerminal.reportedPosture`), and the
+  stored pairing keeps no posture (`ClusterPairingPeerPosture.notRecorded`).
+  Both screens show the same six-digit code, which commits to both keys, and
+  both owners confirm it. The connector commits to everything it puts in the
+  code (its identity and ephemeral keys, name, interface, attestation and
+  nonce) before it sees the listener's nonce, and nothing either Mac sends
+  after that enters the code: each Mac's known roster generation travels in
+  its identity-signed proof instead (`ClusterPairingProtocol`, version 2). A
+  Mac on another pairing protocol version is refused (`unsupported_version`)
+  and nothing is stored.
   The peer's pin is stored owner-only (0600) before any data-plane key exists.
   A DEBUG build without the signed build's keychain entitlement may keep its
   Secure Enclave key's opaque handle in an owner-only file

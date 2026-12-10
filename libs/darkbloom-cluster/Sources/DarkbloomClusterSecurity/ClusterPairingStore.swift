@@ -29,6 +29,8 @@ public struct ClusterPairingRecord: Codable, Sendable, Equatable {
     /// proved it holds (its own Secure Enclave key, by its report).
     public let peerIdentityKey: String
     public let peerName: String
+    /// `ClusterPairingPeerPosture.notRecorded` in every record this release stores. An older record may hold the
+    /// other Mac's own report, which nothing verified and nothing reads.
     public let peerPosture: ClusterPairingPeerPosture
     /// This Mac's role in the ceremony.
     public let role: ClusterPairingRole
@@ -498,7 +500,7 @@ public final class ClusterPairingStore: @unchecked Sendable {
         var previousRecordItem: ClusterEdgeSecretItem?
         if case .keychain(let vault, _) = home { previousRecordItem = try readItem(Self.recordAccount(peerPin: outcome.peer.pin), in: vault) }
         let record = ClusterPairingRecord(peerPin: outcome.peer.pin, peerIdentityKey: outcome.peer.identityKey.base64EncodedString(),
-            peerName: outcome.peer.name, peerPosture: outcome.peer.posture, role: outcome.role,
+            peerName: outcome.peer.name, peerPosture: .notRecorded, role: outcome.role,
             pairedAt: Self.timestamp(clock()), clusterID: outcome.clusterID,
             roster: .init(generation: outcome.generation, members: outcome.rosterMembers), rosterSHA256: outcome.rosterSHA256,
             link: .init(linkEpoch: outcome.linkEpoch.uuidString.lowercased(), edgeID: edgeID.uuidString.lowercased(),

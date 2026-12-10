@@ -8,10 +8,11 @@ import Foundation
 // Shape: a short-authentication-string (SAS) exchange with a commitment, the
 // numeric-comparison pattern of Bluetooth Secure Simple Pairing and ZRTP.
 //
-//   connector -> listener  offer:  identity key, ephemeral X25519 key, commitment H(identity, ephemeral, nonce_c)
-//   listener -> connector  answer: identity key, ephemeral key, nonce_l, attestation, cluster label, generation
-//   connector -> listener  reveal: nonce_c, attestation, generation           (listener checks the commitment)
-//   both                   proof:  Secure Enclave signature over the transcript
+//   connector -> listener  offer:  identity key, ephemeral X25519 key, name, interface,
+//                                  commitment H(identity, ephemeral, name, interface, H(attestation_c), nonce_c)
+//   listener -> connector  answer: identity key, ephemeral key, nonce_l, attestation, cluster label
+//   connector -> listener  reveal: nonce_c, attestation                   (listener checks the commitment)
+//   both                   proof:  known roster generation, Secure Enclave signature over the transcript and that generation
 //   both screens show the same six digits derived from the transcript; a person compares them
 //   both                   decision: accept or decline, tagged with a key only the two ends hold
 //   both                   countersign: Secure Enclave signature over the roster's canonical bytes
@@ -20,12 +21,19 @@ import Foundation
 // Why this resists a man in the middle and offline guessing: the six digits
 // are not a secret, so there is nothing to guess offline. A relay that swaps
 // keys sees each end's transcript differ; to make both screens show the same
-// digits it must fix its own nonce toward the connector before it learns the
-// listener's, so each attempt succeeds with probability one in a million, and
-// the gate allows three failed attempts per ten minutes. The link edge secret
+// digits it must fix everything it puts into the code toward one end before it
+// learns that end's nonce: the connector's values by its commitment, the
+// listener's by sending them all in its answer before the connector reveals.
+// Each attempt therefore succeeds with probability one in a million, and the
+// gate allows three failed attempts per ten minutes. Nothing either end sends
+// after it has seen the other's nonce enters the code: the roster generations
+// travel in the proofs, signed with the transcript. The link edge secret
 // comes from the X25519 agreement and never crosses the wire. The identity
 // keys are proven by signatures over the transcript; each attestation binds
 // the ephemeral key it was made for.
+//
+// Version 2 changed what the commitment, the transcript and the proofs cover;
+// a Mac on version 1 and one on version 2 refuse each other's offers.
 //
 // The owner's oMLX pairing UX is kept (`omlx/cluster/pairing.py`): a code
 // valid 600 s, three wrong attempts then a 600 s lockout, rollback of every
@@ -47,7 +55,7 @@ public enum ClusterPairingPolicy {
     public static let maximumAttestationBytes = 8 * 1024
     public static let maximumNameBytes = 96
     public static let maximumInterfaceBytes = 32
-    public static let protocolVersion = 1
+    public static let protocolVersion = 2
 }
 
 /// Closed, payload-free failures. Never carry a key, a code or an address.
@@ -241,10 +249,9 @@ public struct ClusterPairingMessage: Codable, Sendable, Equatable {
         let expected: Set<String>
         switch kind {
         case .offer: expected = ["version", "name", "interface", "identityKey", "ephemeralKey", "commitment"]
-        case .answer: expected = ["version", "name", "interface", "identityKey", "ephemeralKey", "nonce", "attestation",
-                                  "clusterID", "knownGeneration"]
-        case .reveal: expected = ["nonce", "attestation", "knownGeneration"]
-        case .proof: expected = ["signature"]
+        case .answer: expected = ["version", "name", "interface", "identityKey", "ephemeralKey", "nonce", "attestation", "clusterID"]
+        case .reveal: expected = ["nonce", "attestation"]
+        case .proof: expected = ["signature", "knownGeneration"]
         case .decision: expected = ["accept", "tag"]
         case .countersign: expected = ["signature", "tag"]
         case .committed: expected = ["tag"]
@@ -276,37 +283,42 @@ public struct ClusterPairingMessage: Codable, Sendable, Equatable {
 /// The ceremony's derivations, as pure functions of public values and the
 /// agreement. Domains are NUL-terminated so no input can extend one.
 enum ClusterPairingDerivation {
-    static let commitDomain = Data("darkbloom/cluster-pairing/commit/v1\0".utf8)
-    static let transcriptDomain = Data("darkbloom/cluster-pairing/transcript/v1\0".utf8)
+    static let commitDomain = Data("darkbloom/cluster-pairing/commit/v2\0".utf8)
+    static let transcriptDomain = Data("darkbloom/cluster-pairing/transcript/v2\0".utf8)
     static let codeDomain = Data("darkbloom/cluster-pairing/code/v1\0".utf8)
-    static let proofDomain = Data("darkbloom/cluster-pairing/proof/v1\0".utf8)
+    static let proofDomain = Data("darkbloom/cluster-pairing/proof/v2\0".utf8)
     static let tagDomain = Data("darkbloom/cluster-pairing/tag/v1\0".utf8)
     static let confirmKeyDomain = Data("darkbloom/cluster-pairing/confirm-key/v1".utf8)
     static let edgeSecretDomain = Data("darkbloom/cluster-pairing/link-edge-secret/v1".utf8)
     static let epochDomain = Data("darkbloom/cluster-pairing/link-epoch/v1\0".utf8)
 
-    static func commitment(identityKey: Data, ephemeralKey: Data, nonce: Data) -> Data {
-        Data(SHA256.hash(data: commitDomain + lengthPrefixed(identityKey) + lengthPrefixed(ephemeralKey) + lengthPrefixed(nonce)))
+    /// The connector's commitment: every value it puts into the code (`transcript`), fixed before the listener's nonce.
+    static func commitment(identityKey: Data, ephemeralKey: Data, name: String, interface: String, attestation: Data,
+                           nonce: Data) -> Data {
+        var bytes = commitDomain
+        for field in [identityKey, ephemeralKey, Data(name.utf8), Data(interface.utf8), Data(SHA256.hash(data: attestation)), nonce] {
+            bytes.append(lengthPrefixed(field))
+        }
+        return Data(SHA256.hash(data: bytes))
     }
 
+    /// Exactly the values each end fixed before it saw the other's nonce: the connector's under its commitment, the
+    /// listener's in its answer. The roster generations are not among them (each end's is signed in its proof).
     struct TranscriptInputs {
         var connectorIdentity: Data, connectorEphemeral: Data, commitment: Data, connectorName: String, connectorInterface: String
         var listenerIdentity: Data, listenerEphemeral: Data, listenerNonce: Data, listenerName: String, listenerInterface: String
-        var listenerAttestation: Data, clusterID: String, listenerGeneration: UInt64
-        var connectorNonce: Data, connectorAttestation: Data, connectorGeneration: UInt64
+        var listenerAttestation: Data, clusterID: String
+        var connectorNonce: Data, connectorAttestation: Data
     }
 
     static func transcript(_ t: TranscriptInputs) -> Data {
         var bytes = transcriptDomain
         for field in [t.connectorIdentity, t.connectorEphemeral, t.commitment, Data(t.connectorName.utf8), Data(t.connectorInterface.utf8),
                       t.listenerIdentity, t.listenerEphemeral, t.listenerNonce, Data(t.listenerName.utf8), Data(t.listenerInterface.utf8),
-                      Data(SHA256.hash(data: t.listenerAttestation)), Data(t.clusterID.utf8)] {
+                      Data(SHA256.hash(data: t.listenerAttestation)), Data(t.clusterID.utf8),
+                      t.connectorNonce, Data(SHA256.hash(data: t.connectorAttestation))] {
             bytes.append(lengthPrefixed(field))
         }
-        append(t.listenerGeneration, to: &bytes)
-        bytes.append(lengthPrefixed(t.connectorNonce))
-        bytes.append(lengthPrefixed(Data(SHA256.hash(data: t.connectorAttestation))))
-        append(t.connectorGeneration, to: &bytes)
         return Data(SHA256.hash(data: bytes))
     }
 
@@ -318,8 +330,11 @@ enum ClusterPairingDerivation {
         return String(repeating: "0", count: ClusterPairingPolicy.codeDigits - digits.count) + digits
     }
 
-    static func proofMessage(role: ClusterPairingRole, transcript: Data) -> Data {
-        proofDomain + Data([role.byte]) + transcript
+    /// What a proof signs: the transcript and the roster generation this end stored for the other Mac.
+    static func proofMessage(role: ClusterPairingRole, transcript: Data, knownGeneration: UInt64) -> Data {
+        var bytes = proofDomain + Data([role.byte]) + transcript
+        append(knownGeneration, to: &bytes)
+        return bytes
     }
 
     static func tag(kind: ClusterPairingMessage.Kind, role: ClusterPairingRole, transcript: Data, payload: Data,

@@ -44,6 +44,9 @@ extension Start {
         emit("Saying yes reports all downloaded models supported by our network; it does not activate live control.\n")
         emit("Choose your startup models and memory preferences in the usual selector next.\n")
         emit("When we turn Autopilot on, it will choose among those cached models to improve network utilization.\n")
+        emit("While enrolled, Autopilot also downloads catalog models for you (on by default; it keeps at least "
+            + "\(AutopilotDiskGuard.defaultReserveGiB) GiB of disk free and stays within any storage or model limits you set; "
+            + "`\(BuildEnvironment.current.cliName) autopilot downloads disable` turns that off).\n")
         emit("Downloaded files stay on disk. You can pause or disable Autopilot at any time.\n")
         emit("Enable experimental Autopilot? \(defaultEnabled ? "[Y/n]" : "[y/N]"): ")
         return autopilotAnswer(readInput(), defaultEnabled: defaultEnabled)

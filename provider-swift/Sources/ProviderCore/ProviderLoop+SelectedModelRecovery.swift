@@ -37,7 +37,7 @@ extension ProviderLoop {
     private func selectedModelRecoveryApplies(_ id: String) -> Bool {
         let saved = savedEnabledModels
         if !saved.isEmpty, saved != loopConfig.config.backend.enabledModels, !saved.contains(id) { return false }
-        return explicitlySelectedModelIDs.contains(id)
+        return explicitlySelectedModelIDs.contains(id) && !autopilotExcludes(id)
             && ordinaryServingModelIDs.contains(id) && advertisedModels[id] != nil
             && failedSelfTestHashes[id] == nil && !isRefusedByRetirement(id)
             && ModelRuntimeRequirements.isEligible(modelID: id, available: loopConfig.runtimeCapabilities)

@@ -391,8 +391,21 @@ public actor ProviderLoop {
     /// entries. Release cleanup is distinct from network placement authority.
     internal var autopilotSupersededModels: Set<String> = []
     /// Inventory targets of succeeded operations that keep serving after the
-    /// lease (`ProviderLoop+AutopilotPlacement`). In memory only.
+    /// lease (`ProviderLoop+AutopilotPlacement`). A restart restores them from
+    /// `autopilotPlacementRecord` (`ProviderLoop+AutopilotRelaunch`).
     internal var autopilotAdoptedModelIDs: Set<String> = []
+    /// Which resident models Autopilot placed, as last read or written.
+    internal var autopilotPlacementRecord = AutopilotPlacementRecord()
+    /// Per-loop location for the placement record (default:
+    /// `AutopilotPlacementStore.path()`); tests set it.
+    internal var autopilotPlacementsFileOverride: URL?
+    /// The placements this start keeps, until the startup preload settles them.
+    internal var autopilotRelaunchKept: [String] = []
+    /// The models Autopilot owned on this Mac before this start, read once at
+    /// the top of `run()` (`captureAutopilotPriorOwned`); nil when unknown.
+    internal var autopilotPriorOwnedModels: Set<String>?
+    /// Tests only: the files' current fingerprint (nil: read them).
+    internal var autopilotRelaunchFingerprintOverride: (@Sendable (String) -> String?)?
     /// Placement holds by model. An expired hold stays as the idle anchor
     /// until the placement ends; only an unexpired hold protects a slot.
     internal var autopilotHolds: [String: AutopilotHold] = [:]
@@ -418,6 +431,13 @@ public actor ProviderLoop {
     /// unhashed (`startAutopilotCandidateVerification`); cancelled at shutdown.
     internal var autopilotCandidateVerification: Task<Void, Never>?
     internal var autopilotCandidateVerificationDone = false
+    /// Last look for builds the operator downloaded while the provider runs
+    /// (`rescanAutopilotOperatorDownloads`).
+    internal var autopilotOperatorRescanAt: ContinuousClock.Instant?
+    /// The running look, if any; it stops between builds once shutdown starts.
+    internal var autopilotOperatorRescan: Task<Void, Never>?
+    /// The snapshot already tried for each such build, by model ID.
+    internal var autopilotOperatorRescanTried: [String: String] = [:]
     /// Replaces the registered-connection check and the planned reconnect of
     /// `refreshAutopilotInventoryRegistration` in tests; nil in production.
     internal var autopilotRegistrationSeamForTesting:
@@ -927,6 +947,18 @@ public actor ProviderLoop {
     /// Per-loop persistence location for embedded/qualification hosts and tests
     /// (default: `LoadedModelsStore.path()`).
     internal var loadedModelsFileOverride: URL?
+
+    /// Autopilot's expiring exclusions (`ProviderLoop+AutopilotExclusions`),
+    /// as last read from or written to their store.
+    internal var autopilotExclusions = AutopilotExclusions()
+    /// Per-loop location for the exclusion store (default:
+    /// `AutopilotExclusionStore.path()`); tests set it.
+    internal var autopilotExclusionsFileOverride: URL?
+    /// The excluded models that are not resident, which every model list leaves out.
+    internal var autopilotHiddenModels: Set<String> = []
+    /// Set by `run()`: this loop publishes `autopilotHiddenModels` to the
+    /// process-wide `AutopilotExclusionFilter`. Tests never do.
+    internal var publishesAutopilotExclusionFilter = false
 
     /// Per-loop location for the daemon-state file `writeDaemonState()`
     /// persists to (default: `DaemonStateFile.path()`). Per-loop, unlike the

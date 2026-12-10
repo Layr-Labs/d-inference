@@ -60,6 +60,12 @@ enum ToolChoicePromptPolicy {
         /// only to such a client (`ToolStreamPreparation`); one that does not
         /// keeps the complete-call output.
         var clientStreams = false
+        /// A Qwen4-35B-A3B request (`Qwen4ToolArgumentChecks`): its tool-call
+        /// checks assert a string's `format` and a non-literal `pattern`, as
+        /// OpenRouter's tool-call validator does, whatever the two global
+        /// switches say (`ToolConstraintValidation.withArgumentChecks`). Set by
+        /// `prepare`.
+        var assertsArgumentFormats = false
         /// Keep the incremental parser's consistency checks, but publish each call
         /// whole when the caller requested strict validation and started-call leniency is off.
         private(set) var buffersStrictQwen36Calls = false
@@ -145,6 +151,7 @@ enum ToolChoicePromptPolicy {
         choice.glm5PairPostValidation = glm5PairPostValidation
         choice.clientStreams = request.stream == true
         choice.glmResponseFormat = try GLM5NextResponseFormat.resolve(request, modelType: modelType)
+        choice.assertsArgumentFormats = Qwen4ToolArgumentChecks.applies(modelType: modelType)
         guard let responseFormat else { return choice }
         // Recursive's Flint contract: tools plus a response format get only the
         // response format, whatever tool_choice asked for. The prompt renders
@@ -157,6 +164,7 @@ enum ToolChoicePromptPolicy {
                 allowsParallelCalls: false, allowedToolNames: [])
             : choice
         prepared.clientStreams = choice.clientStreams
+        prepared.assertsArgumentFormats = choice.assertsArgumentFormats
         prepared.responseFormat = responseFormat
         return prepared
     }

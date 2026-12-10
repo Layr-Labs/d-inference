@@ -38,6 +38,39 @@ public enum DeadlineProjectionReason: String, ProfilerFoldingEnum {
     case other
 }
 
+/// Which rule set the prefill rate passed to the engine's projection
+/// (`EngineV2Bridge.targetFirstTokenDeadlineAdmission`). Diagnostic only.
+/// Mirror: coordinator/protocol/profile_deadline.go.
+public enum DeadlinePrefillRateSource: String, ProfilerFoldingEnum {
+    /// The isolated prefill average, as observed.
+    case isolatedAverage = "isolated_average"
+    /// Lifted to the calibration anchor's floor fraction
+    /// (`IsolatedPrefillAdmissionRate.anchorFloorFraction`).
+    case anchorFloor = "anchor_floor"
+    /// Expired evidence on an idle Mac at nominal posture, priced at the anchor.
+    case anchorStale = "anchor_stale"
+    /// Tightened by a fresh prompt-size bucket.
+    case bucket
+    /// The fresh contended rate (`ContendedPrefillAdmission`).
+    case contended
+    /// The contended rate lifted to a fraction of this Mac's own reference
+    /// (`DeadlineRateFloor`).
+    case floor
+    /// The contended rate lifted to this prompt size's contended rate
+    /// (`DeadlineRateFloor`).
+    case contendedSize = "contended_size"
+    /// The contended rate lifted to a fraction of the shipped per-chip
+    /// reference (`DeadlineRateFloor`).
+    case fleetFloor = "fleet_floor"
+    /// A native engine's own evidence (`NativePrefillEvidence`).
+    case native
+    /// A reviewed calibration prices the service time.
+    case calibrated
+    /// No rate: the projection was bypassed.
+    case unavailable
+    case other
+}
+
 public struct DeadlineDecisionProfile: Codable, Sendable, Equatable {
     public var verdict: DeadlineVerdict?
     /// Set only when cancellation/expiry stops continuation after a verdict.
@@ -61,6 +94,8 @@ public struct DeadlineDecisionProfile: Codable, Sendable, Equatable {
     /// unavailable, never a measured zero.
     public var prefillTps: Double?
     public var decodeTps: Double?
+    /// Which rule set `prefillTps`; absent for older providers.
+    public var prefillRateSource: DeadlinePrefillRateSource?
 
     enum CodingKeys: String, CodingKey {
         case verdict, continuation, projection
@@ -74,6 +109,7 @@ public struct DeadlineDecisionProfile: Codable, Sendable, Equatable {
         case projectedDecodeTokens = "projected_decode_tokens"
         case prefillTps = "prefill_tps"
         case decodeTps = "decode_tps"
+        case prefillRateSource = "prefill_rate_source"
     }
 
     public init() {}

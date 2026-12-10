@@ -169,13 +169,17 @@ struct EnginePerformanceMeasurements {
     private struct Rate {
         var value: Double
         var count: Int64 = 1
+        /// Samples since `value` last restarted (`DeadlineRateFloor`, its same-size lift).
+        /// `count` is lifetime and does not restart; the wire carries `count`.
+        var run: Int64 = 1
         var at: ContinuousClock.Instant
         mutating func observe(_ tps: Double, at now: ContinuousClock.Instant, restart: Bool,
             keepsNewest: Bool) {
             // A new observation starts a new estimate after an evidence gap;
             // one slow old sample must not poison the next serving window.
-            value = restart || now - at > EnginePerformanceMeasurements.freshness
-                ? tps : 0.3 * tps + 0.7 * value
+            let restarting = restart || now - at > EnginePerformanceMeasurements.freshness
+            value = restarting ? tps : 0.3 * tps + 0.7 * value
+            run = restarting ? 1 : run == .max ? .max : run + 1
             count = count == .max ? .max : count + 1
             // Completed work can arrive out of order. Freshness follows the
             // newest observation, not the last receipt consumed.
@@ -237,6 +241,21 @@ struct EnginePerformanceMeasurements {
         return buckets.compactMap { key, rate -> Double? in
             guard key.phase == "prefill", key.prompt == bucket, key.cache == "cold",
                 !key.contended, !key.otherModel, now >= rate.at, now - rate.at <= Self.freshness,
+                rate.value.isFinite, rate.value > 0 else { return nil }
+            return rate.value
+        }.min()
+    }
+
+    /// The same-size lift of `DeadlineRateFloor`: the slowest fresh, uncached, CONTENDED
+    /// cell in this prompt-size band, across context, concurrency and
+    /// other-model cells, that holds at least `minimumRun` samples since its
+    /// value last restarted. Nil without one.
+    func freshContendedPrefillRate(promptTokens: Int, minimumRun: Int64,
+        now: ContinuousClock.Instant = .now) -> Double? {
+        let bucket = Self.bucket(promptTokens)
+        return buckets.compactMap { key, rate -> Double? in
+            guard key.phase == "prefill", key.prompt == bucket, key.cache == "cold", key.contended,
+                rate.run >= minimumRun, now >= rate.at, now - rate.at <= Self.freshness,
                 rate.value.isFinite, rate.value > 0 else { return nil }
             return rate.value
         }.min()

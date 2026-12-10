@@ -56,6 +56,11 @@ extension ProviderLoop {
     /// never consumes a GPU slot or blocks inference.
     func handlePrefetchModelRequest(modelId: String, priority: Int, send: SendHandle) async {
         if isClusterMember { rejectClusterMemberPrefetch(modelId, send: send); return }
+        // A model Autopilot keeps off this Mac is not prefetched (nor loaded after a download).
+        if autopilotExcludes(modelId) {
+            send.send(.prefetchModelStatus(modelId: modelId, status: .failed, bytesDone: 0, bytesTotal: 0, error: "model_excluded"))
+            return
+        }
         // With saved consent, a build outside ordinary serving never takes the
         // ordinary path, not even under a live lease, or a `models_update`
         // would make it ordinary: it is an Autopilot download into the set

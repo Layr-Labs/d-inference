@@ -28,6 +28,10 @@ extension ProviderLoop {
     /// "ensure warm" call.
     internal func handleLoadModelRequest(modelId: String, send: SendHandle) {
         if isClusterMember { rejectClusterMemberLoad(modelId, send: send); return }
+        if modelSlots[modelId] == nil, autopilotExcludes(modelId) {
+            send.send(.loadModelStatus(modelId: modelId, status: .failed, error: "model_excluded"))
+            return
+        }
         guard autopilotServesModel(modelId) else {
             send.send(.loadModelStatus(modelId: modelId, status: .failed, error: "model_not_selected"))
             return

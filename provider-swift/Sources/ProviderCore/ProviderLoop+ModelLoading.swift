@@ -174,6 +174,11 @@ extension ProviderLoop {
         case .changed:
             await newcomer.releaseAfterExternalResources()
             clearCacheAfterConfirmedNativeOwnership()
+            // The files are no longer the build whose hash this Mac reports:
+            // no registration or attestation may keep the earlier hash. A slot
+            // a concurrent load installed meanwhile keeps it: its weights in
+            // memory are the verified ones.
+            if modelSlots[modelId] == nil { await markWeightHashUnavailable(modelId: modelId) }
             let message =
                 "Model '\(modelId)' changed while loading reusable SSD cache state — unloaded"
             recordModelLoadError(model: modelId, message: message)
@@ -197,7 +202,7 @@ extension ProviderLoop {
     /// loadable: assistant headroom failure selects target-only decode.
     internal func ensureModelLoaded(
         modelId: String, allowEviction: Bool = true, revisionUpdate: Bool = false,
-        revisionDirectory: URL? = nil, autopilotCommandId: String? = nil
+        revisionDirectory: URL? = nil, autopilotCommandId: String? = nil, autopilotRelaunch: Bool = false
     ) async throws {
         if isClusterMember {
             // A member loads nothing: only its live pair slot is resident, and
@@ -213,6 +218,8 @@ extension ProviderLoop {
         guard autopilotServesModel(modelId)
             || (autopilotCommandId != nil && autopilotCommand?.commandId == autopilotCommandId
                 && autopilotCommand?.loadModelId == modelId)
+            // The startup preload's load of a placement this start keeps.
+            || (autopilotRelaunch && autopilotRelaunchKept.contains(modelId))
         else { throw InferenceError.modelLoadFailed("model_not_selected") }
         try checkAutopilotLoadOwnership(autopilotCommandId)
         try ModelRuntimeRequirements.requireEligible(
@@ -298,6 +305,24 @@ extension ProviderLoop {
                 // Keep the permanent-ineligibility marker intact for routing.
                 recordModelLoadError(model: modelId, message: ineligible.localizedDescription)
                 throw ineligible
+            } catch let glmError as GLM5NextManagedLoadError {
+                // The preflight found a file of the verified build missing, of
+                // another size or changed since the plan was taken: no
+                // registration or attestation may keep the earlier hash. A slot
+                // a concurrent load installed meanwhile keeps it: its weights in
+                // memory are the verified ones. The other refusals say nothing
+                // about the files.
+                switch glmError {
+                case .changed:
+                    if modelSlots[modelId] == nil { await markWeightHashUnavailable(modelId: modelId) }
+                case .invalidManifest, .metadata, .admission, .lifecycle, .managedLoadRequired,
+                    .identityMismatch, .retirementUnproven, .nativeMTPRequired:
+                    break
+                }
+                let message = "Model '\(modelId)' (glm5_next) cannot load: "
+                    + GLM5NextCoordinatorServing.describe(glmError)
+                recordModelLoadError(model: modelId, message: message)
+                throw InferenceError.modelLoadFailed(message)
             } catch {
                 let message = "Model '\(modelId)' (glm5_next) cannot load: "
                     + GLM5NextCoordinatorServing.describe(error)
@@ -613,8 +638,21 @@ extension ProviderLoop {
                 let load = try await GLM5NextManagedLoad.adopting(plan: glmPlan, budget: kvBudget,
                     permit: pendingLoad, artifactOwnership: glmOwnership)
                 glmLoad = load
-                newcomer = EngineV2NewcomerBox(try await ModelContainerLoading.loadServingContainer(
-                    from: modelPath, modelID: modelId, nativeGLM5Load: load))
+                do {
+                    newcomer = EngineV2NewcomerBox(try await ModelContainerLoading.loadServingContainer(
+                        from: modelPath, modelID: modelId, nativeGLM5Load: load))
+                } catch let error as GLM5NextArtifactError {
+                    // The managed load proved the files are not the verified build
+                    // (a SHA-256 mismatch, an incomplete or longer file, a header
+                    // or coverage refusal, a change during the load): no
+                    // registration or attestation may keep the earlier hash. A
+                    // limit or a reused plan says nothing about the files.
+                    switch error {
+                    case .invalid, .changed: await markWeightHashUnavailable(modelId: modelId)
+                    case .limit, .alreadyConsumed: break
+                    }
+                    throw error
+                }
                 glmNewcomer = newcomer
             } else {
                 newcomer = EngineV2NewcomerBox(try await loadModelContainer(

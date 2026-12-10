@@ -647,6 +647,8 @@ enum EngineV2SlotFactory {
             promptWorkIdentity: (modelArtifactSHA256 ?? weightHash).flatMap { hash in
                 promptContractID.map { PromptWorkIdentity(modelArtifactHash: hash, promptContractID: $0) }
             },
+            // Only a serving slot keeps its rate-floor reference in the provider's folder.
+            deadlineRateFloorPersistent: constructionPurpose == .serving,
             unqualifiedMaxConcurrentRequests: ServingPerformanceProfiles.concurrency(
                 configured: UInt64(max(1, maxConcurrentRequests))),
             prefillDeadlineMode: prefillDeadlineMode,

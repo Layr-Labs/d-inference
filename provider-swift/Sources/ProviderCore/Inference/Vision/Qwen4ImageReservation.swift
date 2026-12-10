@@ -61,17 +61,32 @@ enum Qwen4ImageReservation {
         return total
     }
 
+    /// The pixels each image of `request` on a model of `modelType` may keep,
+    /// exactly as the input build sizes it (`MediaIngest.buildUserInput`): the
+    /// model's budget share, under the opt-in per-image cap where it applies
+    /// (`MediaIngest.qwen4ImageCap`: Qwen4-35B-A3B builds, no video part).
+    static func pixelTarget(_ request: OpenAIChatCompletionRequest, modelType: String?, maxTokens: Int?) -> Int? {
+        MediaIngest.qwen4PixelTarget(
+            MediaIngest.imagePixelTarget(for: request),
+            maxTokens: MediaIngest.qwen4ImageCap(for: request, modelType: modelType, maxTokens: maxTokens))
+    }
+
     /// The KV tokens the media gate reserves for `request` on a native Qwen4
     /// model, or `generic` when the switch is off, the request has no images,
     /// the loaded processor is not Qwen4's, or an image can't be priced.
     static func kvTokens(
         container: ModelContainer, request: OpenAIChatCompletionRequest,
-        defaultMaxTokens: Int, contextLength: Int, generic: Int, enabled: Bool = enabledInProcess
+        defaultMaxTokens: Int, contextLength: Int, generic: Int, enabled: Bool = enabledInProcess,
+        qwen4ImageMaxTokens: Int? = MediaIngest.qwen4ImageMaxTokensInProcess
     ) async -> Int {
         guard enabled, let sizes = imageSizes(request), !sizes.isEmpty else { return generic }
-        let processing = MediaIngest.imagePixelTarget(for: request).map { UserInput.Processing(maxPixels: $0) }
         let priced: Int? = await container.perform { context in
             guard let processor = context.processor as? Qwen4ExpProcessor else { return nil }
+            // The loaded wrapper's own type, as the input build receives it
+            // (`EngineV2VisionPrefill`): the cap is priced only where it is built.
+            let modelType = (context.model as? MLXVLM.Qwen4Exp)?.vlmConfiguration.modelType
+            let processing = pixelTarget(request, modelType: modelType, maxTokens: qwen4ImageMaxTokens)
+                .map { UserInput.Processing(maxPixels: $0) }
             return imageTokens(sizes: sizes) { height, width in
                 try processor.imageVisualTokens(height: height, width: width, processing: processing)
             }

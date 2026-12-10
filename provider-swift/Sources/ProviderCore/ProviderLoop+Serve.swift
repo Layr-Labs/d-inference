@@ -19,6 +19,8 @@ extension ProviderLoop {
     // MARK: - Main Run Loop
 
     public func run() async throws {
+        // Before this process writes the daemon state: who owned each model.
+        captureAutopilotPriorOwned()
         nativePairConfigurationClosed = true
         if isClusterMember { try prepareClusterMemberControl() }
         defer {
@@ -133,6 +135,9 @@ extension ProviderLoop {
         // cannot clobber the real ~/.darkbloom/loaded-models.json). A
         // control-only member never persists solo residency.
         loadedModelsPersistenceEnabled = !isClusterMember
+        publishesAutopilotExclusionFilter = !isClusterMember
+        // Autopilot's exclusions, before the preload plan reads them.
+        refreshAutopilotExclusions()
         if usesHostServices { verifiedWeightHashesFile = VerifiedWeightHashStore.path() }
 
         // 1.5 Startup preload + readiness gate (ProviderLoop+StartupPreload):
@@ -153,6 +158,9 @@ extension ProviderLoop {
         let preloadLivenessRefresh = startPreloadLivenessRefresh()
         // A control-only member loads no solo models at startup or ever.
         if !isClusterMember { await runStartupPreloadGate() }
+        // The placement record exists from the first start that serves, even
+        // when the preload gate returned before reading it.
+        ensureAutopilotPlacementRecordExists()
         preloadLivenessRefresh.cancel()
         if Task.isCancelled || servingDrain.refusingForServiceChange {
             guard await shutdownBeforeRegistration() else {

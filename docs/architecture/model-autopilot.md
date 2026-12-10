@@ -1,6 +1,6 @@
 # Provider Autopilot
 
-> Last updated: 2026-11-25
+> Last updated: 2026-12-09
 
 Provider Autopilot offers an external controller the models of a Mac whose
 operator saved Autopilot consent: the saved selection plus every verified
@@ -22,7 +22,10 @@ selector by running `darkbloom start --autopilot` inside themselves
 (`DarkbloomCommandLook.runNested`): in a terminal, that inner `start` draws no
 Darkbloom mark of its own. Autopilot is for the Darkbloom network: a plain
 interactive `darkbloom start` asks for consent only when it serves the Darkbloom
-network alone. Both, me first never asks and keeps the saved answer
+network alone; its prompt also says that, while enrolled, Autopilot downloads
+catalog models for the operator (on by default, keeping
+`AutopilotDiskGuard.defaultReserveGiB` of disk free) and names
+`darkbloom autopilot downloads disable`. Both, me first never asks and keeps the saved answer
 (`Start.resolveAutopilotChoice`,
 `provider-swift/Sources/darkbloom/Start/StartCommand+Autopilot.swift`). Only me
 has no Autopilot (`start --autopilot` is refused for it) and leaves the saved
@@ -91,6 +94,7 @@ persisted selection, so they are a subset of the set.
 | Consent revoked at runtime | Cached builds outside the persisted selection leave, unless resident or advertised (`dropAutopilotCachedBuildsWithoutConsent`) |
 | A verified Autopilot download | Joins, persisted in the ledger |
 | An ordinary prefetch verifies a build | Joins with its advertisement (`publishVerifiedPrefetch`) |
+| The operator's own `darkbloom models download` completes while the provider runs | Joins within about a minute, as a restart would: the start rule's catalog test and the same background hash (`rescanAutopilotOperatorDownloads`). Never a build this process downloaded (`ModelRevisionsPublishedInProcess`), a build without the downloader's revision receipt (partial, stalled or failed), a recorded Autopilot download, or without the start catalog. Off with `[backend.autopilot_downloads] join_operator_downloads = false` |
 | A build is superseded or its files disappear | Leaves (`dropAdvertisedBuild`; `sweepAutopilotCachedBuilds`, once a minute, never for a saved, resident, loading or ordinary build) |
 
 The union is capped at 256 IDs, persisted selection first, because the
@@ -193,6 +197,25 @@ operation's `hold_seconds` replaces the target's earlier hold; an absent or zero
 value leaves it. Placements live in memory: a provider restart restores the
 operator's ordinary selection and idle policy.
 
+An operation's `exclude_seconds` works the other way round, and survives a
+restart (`ProviderLoop+AutopilotExclusions`, `AutopilotExclusions`). After each
+victim's unload, that model is kept off the Mac until the expiry, at most a day
+ahead: the selected-model recovery skips it, the next start's preload plan drops
+it, `load_model` and `prefetch_model` are refused (`model_excluded`), and a
+network request that would cold-load it is refused before acceptance as
+`capacity_busy`. Every model list sent to the coordinator leaves it out while it
+is not resident (`AutopilotExclusionFilter`), and the capacity tick lists it
+again with `models_update` when the exclusion ends. A later operation that loads
+it clears it: the newest explicit command wins. An exclusion applies only under
+saved consent while Autopilot is not paused, never to an operator pin, the
+`model` pin or a `preload_models` entry; a pause or withdrawn consent clears
+them all, and `darkbloom autopilot clear-exclusion <model> | --all` clears them
+locally (`darkbloom autopilot status` lists them). The owner's local requests
+are never refused. They live in `autopilot-exclusions.json` beside
+`loaded-models.json`: owner-only, replaced atomically, never through a link, and
+changed only by a read-modify-write under a lock, by the provider and the
+command alike. An unreadable file reads as no exclusions.
+
 Neither form is machine-level control. The idle timer keeps running, other
 models keep their ordinary idle and eviction policy, and cold loads into free
 memory proceed. A load that would have to evict a held slot fails with the
@@ -203,6 +226,32 @@ outside the selected models)`, `ProviderLoop.evictionExclusions`).
 `darkbloom status` prints the placements with each hold's expiry and the models
 served outside the saved `enabled_models`; `darkbloom autopilot status` prints
 `Adopted` and `Held` lines.
+
+An adoption, unlike a hold, now survives a restart (`ProviderLoop+AutopilotRelaunch`,
+`AutopilotPlacementRecord`). A succeeded operation records its target as
+`placed` in `autopilot-placements.json` beside `loaded-models.json` (owner-only,
+replaced atomically, never through a link, changed under a lock); the entry is
+dropped when the model unloads or its adoption ends, so a model the operator
+loads is never `placed`. The next start keeps a persisted model that is
+`placed`, when it still meets every basis: saved consent, not paused, no
+operator `preload_models` list, in the Autopilot set and not ordinary, not
+excluded, eligible, and a build hashed at this start whose files have not
+changed since. Kept models load last, into whatever room the operator's own
+models leave (the preloader never evicts); each is listed only in the Autopilot
+inventory, never as ordinary, and is adopted once resident with its live hash
+equal to the start hash, else withdrawn and unloaded. The first start that finds
+no record at all (the update from a release that never wrote one) keeps, once,
+as `bridge`, each persisted model meeting the same basis that the previous run
+reported as Autopilot's: listed in `autopilot_state.adopted_models` or
+`held_models` (an older writer's `autopilot`) of the `daemon-state.json` it
+left, read at the top of `run()` before this
+process writes that file (`captureAutopilotPriorOwned`; only those two fields,
+by their on-disk keys, so an earlier schema still reads). A model whose owner
+is unknown (no file, an unreadable one, or neither field) is the operator's and
+is not kept. A bridge entry that no succeeded operation confirms within 24 h is
+un-adopted, withdrawn and unloaded. An unreadable record keeps nothing. The
+record is written at every start, so a missing file means a start that never
+wrote one.
 
 Selected-model recovery ([load gate](hardware-support.md#load-gate-modelloadadmission))
 queues every selected model an operation that loads a target unloads, as it
@@ -359,6 +408,10 @@ stops the driver at its next candidate, and the current step finishes normally.
   selection is unchanged and nothing is deselected; `darkbloom autopilot models`
   is the explicit refresh. An unreadable catalog refuses as temporary. No error
   text, path or URL is printed (`AutopilotInventoryRefusal`).
+- The running provider tells an operator's download from its own only within
+  one process: `ModelRevisionsPublishedInProcess` lives in memory. At the next
+  daemon start every cached current catalog build is a candidate again under the
+  start rule, whoever downloaded it, exactly as before.
 - Until the provider re-registers, a coordinator sees a newly downloaded build
   only as an ID in `selected_models`; operations on it are refused as not
   cached. A provider that is never idle at a capacity tick waits at most

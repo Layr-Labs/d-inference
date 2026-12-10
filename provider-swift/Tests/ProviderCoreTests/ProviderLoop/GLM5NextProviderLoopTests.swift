@@ -218,6 +218,98 @@ struct GLM5NextProviderLoopTests {
         }
     }
 
+    /// A build the relaunch keeps on its carried record never serves changed
+    /// bytes: the managed load verifies every file by hash. One byte of the
+    /// shard changes at the same size with its modification time put back, so
+    /// the path / size / mtime fingerprint the relaunch reads cannot see it;
+    /// the load is refused and holds nothing. With the byte back, it loads.
+    /// A control on today's behaviour, not a fail-then-pass.
+    @Test func aChangedByteUnderAnUnchangedFingerprintIsRefusedByTheManagedLoad() async throws {
+        try await GLM5NextProviderLoopHost.with { loop, fixture in
+            let id = GLM5NextProviderLoopHost.modelID
+            let aggregate = fixture.plan.weights.manifest.aggregateSHA256
+            try await GLM5NextProviderLoopHost.load(loop, fixture)
+            #expect(await loop.liveModelHashForTesting(id) == aggregate)
+            #expect(await loop.unloadModel(id))
+
+            let shard = fixture.directory.appendingPathComponent("weights.safetensors")
+            let fingerprint = WeightHasher.snapshotFingerprint(snapshotDir: fixture.directory)
+            var info = stat()
+            #expect(stat(shard.path, &info) == 0)
+            let original = try flipLastByte(of: shard)
+            var times = [info.st_atimespec, info.st_mtimespec]
+            #expect(times.withUnsafeMutableBufferPointer { utimensat(AT_FDCWD, shard.path, $0.baseAddress, 0) } == 0)
+            #expect(WeightHasher.snapshotFingerprint(snapshotDir: fixture.directory) == fingerprint,
+                    "the relaunch fingerprint cannot see the change")
+
+            do {
+                try await GLM5NextProviderLoopHost.load(loop, fixture)
+                Issue.record("a changed byte loaded")
+            } catch {
+                // Which check refused, in the run's output.
+                print("GLM changed-byte load refused: \(error)")
+            }
+            #expect(await loop.modelLoadingResidentIDs().isEmpty, "refused, it holds no slot")
+            #expect(await loop.liveModelHashForTesting(id) != aggregate)
+            #expect(!GLM5NextLoadFaultState.isRetained)
+            #expect(await loop.outstandingKVReservationBytesForTesting() == 0)
+
+            try writeLastByte(original, of: shard)
+            try await GLM5NextProviderLoopHost.load(loop, fixture)
+            #expect(await loop.liveModelHashForTesting(id) == aggregate, "the byte back: it loads")
+            #expect(await loop.unloadModel(id))
+        }
+    }
+
+    /// Flips the file's last byte in place (same size) and returns the old one.
+    private func flipLastByte(of url: URL) throws -> UInt8 {
+        let handle = try FileHandle(forUpdating: url)
+        defer { try? handle.close() }
+        let size = try handle.seekToEnd()
+        try handle.seek(toOffset: size - 1)
+        let old = try handle.read(upToCount: 1)?.first ?? 0
+        try handle.seek(toOffset: size - 1)
+        try handle.write(contentsOf: Data([old ^ 0xFF]))
+        return old
+    }
+
+    private func writeLastByte(_ byte: UInt8, of url: URL) throws {
+        let handle = try FileHandle(forUpdating: url)
+        defer { try? handle.close() }
+        let size = try handle.seekToEnd()
+        try handle.seek(toOffset: size - 1)
+        try handle.write(contentsOf: Data([byte]))
+    }
+
+    /// A shard one byte short is refused by the managed load as well, and its
+    /// live hash goes with it; whole again, it loads.
+    @Test func aShortenedShardIsRefusedAndItsHashCleared() async throws {
+        try await GLM5NextProviderLoopHost.with { loop, fixture in
+            let id = GLM5NextProviderLoopHost.modelID
+            let aggregate = fixture.plan.weights.manifest.aggregateSHA256
+            try await GLM5NextProviderLoopHost.load(loop, fixture)
+            #expect(await loop.liveModelHashForTesting(id) == aggregate)
+            #expect(await loop.unloadModel(id))
+
+            let shard = fixture.directory.appendingPathComponent("weights.safetensors")
+            let original = try Data(contentsOf: shard)
+            try Data(original.dropLast()).write(to: shard)
+            do {
+                try await GLM5NextProviderLoopHost.load(loop, fixture)
+                Issue.record("a shortened shard loaded")
+            } catch {
+                print("GLM shortened-shard load refused: \(error)")
+            }
+            #expect(await loop.modelLoadingResidentIDs().isEmpty, "refused, it holds no slot")
+            #expect(await loop.liveModelHashForTesting(id) != aggregate)
+
+            try original.write(to: shard)
+            try await GLM5NextProviderLoopHost.load(loop, fixture)
+            #expect(await loop.liveModelHashForTesting(id) == aggregate, "whole again: it loads")
+            #expect(await loop.unloadModel(id))
+        }
+    }
+
     /// A refused publication unwinds the built slot and returns the pending
     /// lease, artifact ownership and load gate; nothing is retained.
     @Test func fullContextRefusalUnwindsCleanly() async throws {

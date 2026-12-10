@@ -74,6 +74,8 @@ extension ProviderLoop {
             .filter { $0 != .inventoryDownloads || autopilotDownloadsEnabled }.map(\.rawValue)
         snapshot.adoptedModels = placements.adopted
         snapshot.heldModels = placements.held
+        let exclusions = reportedAutopilotExclusions
+        snapshot.excludedModels = exclusions.isEmpty ? nil : exclusions
         snapshot.busyReasons = reasons.isEmpty ? nil : reasons.map(\.rawValue)
         snapshot.busyReason = reasons.first?.rawValue
         snapshot.busySinceMs = reasons.first.flatMap { autopilotBusyClock.since($0) }
@@ -210,6 +212,7 @@ extension ProviderLoop {
                           await unloadModel(victim, forEviction: true, autopilotCommandId: command.commandId) else {
                         throw AutopilotFailure("victim_became_busy")
                     }
+                    recordAutopilotExclusion(victim, by: command)
                     noteSelectedModelUnloaded(victim, by: command)
                     noteResidencyUnload(victim, cause: .autopilot)
                 }
@@ -222,6 +225,8 @@ extension ProviderLoop {
             if let target = command.loadModelId {
                 let loadStart = ContinuousClock.now
                 defer { autopilotLastLoadMs = (ContinuousClock.now - loadStart).autopilotMilliseconds }
+                // The newest explicit command wins: an operation that loads a model clears its exclusion.
+                clearAutopilotExclusionForExplicitLoad(target)
                 try await prepareAutopilotTarget(command)
                 try await ensureModelLoaded(modelId: target, allowEviction: false,
                     autopilotCommandId: command.commandId)

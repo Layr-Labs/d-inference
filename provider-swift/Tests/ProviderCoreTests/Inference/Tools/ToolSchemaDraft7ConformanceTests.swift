@@ -154,8 +154,12 @@ struct ToolSchemaDraft7ConformanceTests {
         prepared.declaredTools = inbound.extensions.templateControls.declaredTools
         let valid = ToolCall(function: .init(name: "lookup", arguments: ["id": .string("ABC-12")]))
         try ToolConstraintValidation.validate([valid], prepared: prepared)
+        // The Qwen4 argument checks (on by default for this model) assert
+        // whatever the global switches say: off with them, the earlier refusal.
+        var withoutQwenChecks = prepared
+        withoutQwenChecks.assertsArgumentFormats = false
         let offRefuses = ToolConstraintValidation.$schemaTriState.withValue(false) {
-            (try? ToolConstraintValidation.validate([valid], prepared: prepared)) == nil
+            (try? ToolConstraintValidation.validate([valid], prepared: withoutQwenChecks)) == nil
         }
         #expect(offRefuses, "switched off, the earlier refusal")
         let wrongType = ToolCall(function: .init(name: "lookup", arguments: ["id": .int(12)]))
@@ -176,9 +180,12 @@ struct ToolSchemaDraft7ConformanceTests {
         let valid = ToolCall(function: .init(name: "rename", arguments: ["name": .string("Ada")]))
         try ToolConstraintValidation.validate([valid], prepared: prepared, responseStarted: false)
         // Both switches off (the pattern undecided, read as satisfied, so `not` refuses): the earlier refusal.
+        // The Qwen4 argument checks (on by default for this model) assert whatever the switches say: off too.
+        var withoutQwenChecks = prepared
+        withoutQwenChecks.assertsArgumentFormats = false
         let offRefuses = ToolConstraintValidation.$schemaTriState.withValue(false) {
             JSPatternRegex.$override.withValue(false) {
-                (try? ToolConstraintValidation.validate([valid], prepared: prepared, responseStarted: false)) == nil
+                (try? ToolConstraintValidation.validate([valid], prepared: withoutQwenChecks, responseStarted: false)) == nil
             }
         }
         #expect(offRefuses, "switched off, the earlier refusal")

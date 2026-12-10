@@ -35,9 +35,10 @@ extension EngineV2Bridge {
         requestID: String? = nil, promptTokens: Int = 0, promptWork: PromptWork? = nil
     ) -> CBv2FirstTokenDeadlineAdmission? {
         guard !isMultimodal else { return nil }
+        var ignored: DeadlinePrefillRateSource?
         return targetFirstTokenDeadlineAdmission(
             deadline: deadline, requestID: requestID,
-            promptTokens: promptTokens, promptWork: promptWork)
+            promptTokens: promptTokens, promptWork: promptWork, source: &ignored)
     }
 
     /// Only the opaque SDK seal plus this bridge's real published native
@@ -50,11 +51,28 @@ extension EngineV2Bridge {
         requestID: String? = nil, promptTokens: Int = 0, promptWork: PromptWork? = nil,
         nativeMediaEvidence: NativeMediaRateEvidence? = nil
     ) throws -> CBv2FirstTokenDeadlineAdmission? {
+        var ignored: DeadlinePrefillRateSource?
+        return try firstTokenDeadlineAdmission(deadline: deadline, multimodal: multimodal,
+            requestID: requestID, promptTokens: promptTokens, promptWork: promptWork,
+            nativeMediaEvidence: nativeMediaEvidence, prefillRateSource: &ignored)
+    }
+
+    /// As above, also naming the rule that set the prefill rate
+    /// (`DeadlinePrefillRateSource`, the deadline decision's
+    /// `prefill_rate_source`). Diagnostic only: the admission is unchanged.
+    func firstTokenDeadlineAdmission(
+        deadline: FirstContentDeadline?,
+        multimodal: CBv2MultimodalInput?,
+        requestID: String? = nil, promptTokens: Int = 0, promptWork: PromptWork? = nil,
+        nativeMediaEvidence: NativeMediaRateEvidence? = nil,
+        prefillRateSource: inout DeadlinePrefillRateSource?
+    ) throws -> CBv2FirstTokenDeadlineAdmission? {
+        prefillRateSource = nil
         guard prefillDeadlineMode == .enforce, prefillDeadlineProjectionEnabled,
             deadline != nil else { return nil }
         guard let multimodal else {
             return targetFirstTokenDeadlineAdmission(deadline: deadline, requestID: requestID,
-                promptTokens: promptTokens, promptWork: promptWork)
+                promptTokens: promptTokens, promptWork: promptWork, source: &prefillRateSource)
         }
         guard multimodal.nativeMediaToken != nil, multimodal.attention == .causal,
               multimodal.positionState == nil, multimodal.deepstackEmbeddings == nil else { return nil }
@@ -63,14 +81,16 @@ extension EngineV2Bridge {
         _ = try nativeMiMoDecodedMediaBinding()
         return targetFirstTokenDeadlineAdmission(deadline: deadline, requestID: requestID,
             promptTokens: promptTokens, promptWork: promptWork, nativeMedia: true,
-            nativeMediaEvidence: nativeMediaEvidence)
+            nativeMediaEvidence: nativeMediaEvidence, source: &prefillRateSource)
     }
 
     private func targetFirstTokenDeadlineAdmission(
         deadline: FirstContentDeadline?,
         requestID: String?, promptTokens: Int, promptWork: PromptWork?, nativeMedia: Bool = false,
-        nativeMediaEvidence: NativeMediaRateEvidence? = nil
+        nativeMediaEvidence: NativeMediaRateEvidence? = nil,
+        source: inout DeadlinePrefillRateSource?
     ) -> CBv2FirstTokenDeadlineAdmission? {
+        source = nil
         guard prefillDeadlineMode == .enforce,
             prefillDeadlineProjectionEnabled,
             let deadline
@@ -87,30 +107,36 @@ extension EngineV2Bridge {
             // One bounded idle exploration uses the existing unmeasured-rate
             // path, retaining absolute expiry, physical capacity and retirement.
             // Never present a fabricated hardware/fleet rate as local evidence.
+            source = .unavailable
             return nil
         }
         var prefillRate = isolatedPrefillEwmaInitialized
             && isolatedPrefillTpsEwma.isFinite && isolatedPrefillTpsEwma > 0
             ? isolatedPrefillTpsEwma : nil
+        var rateSource: DeadlinePrefillRateSource? = prefillRate == nil ? nil : .isolatedAverage
         let native = nativePrefillEvidenceApplies
         if admissionFixes, !supportsPrefillRecoveryRetirement {
             // Ordinary engines have no recovery probe: a contended sample must
             // not lock admission until restart. The anchor bounds only the
             // aggregate; the fresh prompt-size bucket below may still tighten it.
-            prefillRate = IsolatedPrefillAdmissionRate.resolve(
+            let resolved = IsolatedPrefillAdmissionRate.resolveWithSource(
                 observed: prefillRate, anchor: calibratedIsolatedPrefillTps,
                 evidenceAge: performanceMeasurements.observationAge("isolated_prefill"),
                 macIdle: macIdle(except: requestID),
                 nominalPosture: calibrationPosturePermitsWork())
+            prefillRate = resolved.rate
+            rateSource = resolved.source
         } else if native {
             prefillRate = NativePrefillEvidence.resolve(
                 observed: prefillRate, anchor: calibratedIsolatedPrefillTps,
                 evidenceAge: nativeRateEvidenceAt.map { max(.zero, ContinuousClock.now - $0) },
                 macIdle: macIdle(except: requestID),
                 nominalPosture: calibrationPosturePermitsWork())
+            rateSource = prefillRate == nil ? nil : .native
         }
         if promptTokens > 0, !native || NativePrefillEvidence.bucketTightens(promptTokens: promptTokens),
             let shapeRate = performanceMeasurements.freshIsolatedPrefillRate(promptTokens: promptTokens) {
+            if prefillRate.map({ shapeRate < $0 }) ?? true { rateSource = .bucket }
             prefillRate = prefillRate.map { min($0, shapeRate) } ?? shapeRate
         }
         let calibration = requestID.flatMap {
@@ -124,8 +150,23 @@ extension EngineV2Bridge {
             prefillRate = ContendedPrefillAdmission.rate(
                 contended: performanceMeasurements.freshRate("contended_prefill"),
                 macIdle: macIdle(except: requestID))
+            if prefillRate != nil { rateSource = .contended }
+            // The contended-rate floor (`DeadlineRateFloor`): only LIFTS the contended rate found
+            // above; no contended rate, no lift. The slot has no isolated rate
+            // and no anchor here, so a reference can only be a remembered (`floor`)
+            // or shipped (`fleet_floor`) one; the shipped one is the one fleet reference admission
+            // reads, and only as this floor.
+            if deadlineRateFloor, let contended = prefillRate,
+                let lifted = deadlineRateFloorLift(contended: contended, promptTokens: promptTokens) {
+                prefillRate = lifted.rate
+                rateSource = lifted.source
+            }
         }
-        guard prefillRate != nil || calibration != nil || nativeMedia else { return nil }
+        guard prefillRate != nil || calibration != nil || nativeMedia else {
+            source = .unavailable
+            return nil
+        }
+        source = calibration != nil ? .calibrated : (rateSource ?? (nativeMedia ? .native : .unavailable))
         // The decode EWMA is a per-request rate: charge one measured step per
         // projected batch step, not every row's tokens. Before its first
         // sample, requests decoding here now give the rate.
@@ -163,6 +204,23 @@ extension EngineV2Bridge {
             let rate = Double(tokens) / seconds
             return seconds > 0 && rate.isFinite && rate > 0 ? rate : nil
         }.min()
+    }
+
+    /// `DeadlineRateFloor.lift` for this slot: the same-band contended cell,
+    /// then this Mac's own reference (`floor`), else the shipped one (`fleet_floor`).
+    func deadlineRateFloorLift(contended: Double, promptTokens: Int)
+        -> (rate: Double, source: DeadlinePrefillRateSource)? {
+        let context = deadlineRateFloorContext
+        let own = context.store.flatMap { store in deadlineRateFloorIdentity.flatMap { store.reference(for: $0) } }
+        return DeadlineRateFloor.lift(contended: contended,
+            sameBand: promptTokens > 0
+                ? performanceMeasurements.freshContendedPrefillRate(promptTokens: promptTokens,
+                    minimumRun: DeadlineRateFloor.minimumSameBandRun)
+                : nil,
+            ownReference: own,
+            fleetReference: own == nil
+                ? context.fleetReference(modelID: modelId, artifact: promptWorkIdentity?.modelArtifactHash)
+                : nil)
     }
 
     /// Nothing but `requestID` occupies this engine and, through the shared

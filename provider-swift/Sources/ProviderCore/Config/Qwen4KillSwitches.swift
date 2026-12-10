@@ -116,6 +116,10 @@ public enum Qwen4KillSwitches {
         // SDK: Qwen4-35B-A3B's stop-string MTP rows. Unset and `1` are both on
         // for A3B and reach no other model; `0` keeps its stop-string rows target-only.
         Switch(SDKFeatureDefaults.qwen4StopStringMTPKey, .offWord),
+        // Read by the provider (`Qwen4ToolArgumentChecks`), not the SDK: a Qwen4-35B-A3B
+        // request's tool-call checks assert `format` and a non-literal `pattern`;
+        // `0` keeps Qwen4 on the two global switches, as in 0.10.24.
+        Switch("DARKBLOOM_QWEN4_TOOL_ARGUMENT_CHECKS", .offWord),
         // SDK-read (MTP's cohort rule, ca7ba4f3): under grammar-aware MTP a grammar-verified row drafts
         // only while it is the one decode row; `0` lets it draft in a cohort too.
         Switch("DARKBLOOM_QWEN4_MTP_GRAMMAR_ALONE", .offWord),
@@ -295,6 +299,15 @@ public enum Qwen4KillSwitches {
         Switch("DARKBLOOM_QWEN4_PREFILL_MIRROR_CHARGED", .offWord, capacity: true, onByDefault: false),
         Switch("DARKBLOOM_QWEN4_PREFILL_MIRROR_NEEDS_ADMISSION", .offWord, capacity: true, onByDefault: false),
         Switch("DARKBLOOM_QWEN4_MTP_BACKLOG_TIGHT", .offWord, capacity: true, onByDefault: false),
+        // Added in 0.10.25, provider-side: a Qwen4-35B-A3B request with a small output
+        // limit and no thinking control renders the no-thinking prompt; an off word keeps
+        // the model's default thinking (`Qwen4SmallLimitThinkingDefault`).
+        Switch("DARKBLOOM_QWEN4_SMALL_LIMIT_THINKING_OFF", .offWord),
+        // Added in 0.10.25, provider-side: a Qwen4-35B-A3B `auto` tool call is checked before the
+        // response starts, and a refused one is served once more on this Mac; an off word returns
+        // every call as generated, as in 0.10.24 (`Qwen4AutoCallCheck`, `Qwen4AutoCallRetry`).
+        Switch("DARKBLOOM_QWEN4_AUTO_CALL_CHECK", .offWord),
+        Switch("DARKBLOOM_QWEN4_AUTO_CALL_RETRY", .offWord),
     ]
 
     static let byKey: [String: Switch] = Dictionary(uniqueKeysWithValues: all.map { ($0.key, $0) })

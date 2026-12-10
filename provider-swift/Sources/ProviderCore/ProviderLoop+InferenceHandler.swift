@@ -631,6 +631,21 @@ extension ProviderLoop {
         }
         if rejectIfDrainingForMTP(modelId: modelId, requestId: requestId, send: send,
             lookupReceiptFinalizer: lookupReceiptFinalizer) { return }
+        // A model Autopilot keeps off this Mac (`ProviderLoop+AutopilotExclusions`) is not loaded for a
+        // network request while its exclusion lasts: refused before acceptance as busy, so the coordinator
+        // tries another Mac. A resident copy still serves; local use never reaches here.
+        if modelSlots[modelId] == nil, autopilotExcludes(modelId) {
+            logger.warning("[\(requestId)] Pre-accept reject: Autopilot keeps this model off this Mac for now")
+            lookupReceiptFinalizer.sendTerminal(
+                .inferenceError(
+                    requestId: requestId,
+                    failure: CapacityRejectionEnrichment.enrich(
+                        InferenceFailure(code: .capacity, statusCode: 503, errorReason: .capacityBusy), modelId: modelId,
+                        published: state.publishedCapacity, fallbackReason: .slotState),
+                    profile: profile),
+                fallbackFailure: .capacity, send: send)
+            return
+        }
         // Qwen4-35B-A3B on the network (`Qwen4NetworkPolicy`), by the provider-authored model type:
         // a Mac that does not qualify refuses it; past the ceiling, the request is refused at this
         // Mac's coordinator edge, before any load or forwarding. Local use never reaches here.

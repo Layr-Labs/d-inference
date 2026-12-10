@@ -69,6 +69,33 @@ public struct AutopilotStartInventory: Sendable {
         return Pending(rule: self, models: local.filter { isCandidate($0) && seen.insert($0.id).inserted })
     }
 
+    /// Builds the operator's own download completed while the provider runs.
+    /// Each is a candidate of this start rule (`isCandidate`) through its
+    /// catalog test only: not in the set yet, not an ordinary build, not in the
+    /// persisted selection and not a recorded Autopilot download. It was not
+    /// published or activated by this process (`publishedHere`), so it is never
+    /// a coordinator-initiated download. Its snapshot carries the downloader's
+    /// revision receipt, so it is complete (`completedSnapshot` returns that
+    /// snapshot's key, nil without one). Each snapshot is tried once (`tried`).
+    /// The caller verifies them exactly as the start path's background
+    /// verification does (`inventory(from:)`). Without the catalog there are
+    /// none.
+    public func operatorDownloadCandidates(
+        local: [ModelInfo], inSet: Set<String>, ordinary: Set<String>, tried: [String: String],
+        publishedHere: (String) -> Bool, completedSnapshot: (String) -> String?
+    ) -> (pending: Pending, keys: [String: String]) {
+        var keys: [String: String] = [:]
+        let models = local.filter { model in
+            guard catalog != nil, keys[model.id] == nil, !inSet.contains(model.id), !ordinary.contains(model.id),
+                  !settings.allows(model.id), recordedDownloads[model.id] == nil,
+                  !publishedHere(model.id), isCandidate(model),
+                  let key = completedSnapshot(model.id), tried[model.id] != key else { return false }
+            keys[model.id] = key
+            return true
+        }
+        return (Pending(rule: self, models: models), keys)
+    }
+
     /// The hashed candidates that belong to the set, capped like the report.
     public func inventory(from hashed: [ModelInfo]) -> [ModelInfo] {
         let verified = hashed.filter { model in

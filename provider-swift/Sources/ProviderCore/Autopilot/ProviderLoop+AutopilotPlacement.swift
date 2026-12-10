@@ -63,6 +63,8 @@ extension ProviderLoop {
         guard let target = command.loadModelId, modelSlots[target] != nil else { return }
         if autopilotInventoryModels[target] != nil, !ordinaryServingModelIDs.contains(target) {
             autopilotAdoptedModelIDs.insert(target)
+            // Persisted, so the next start keeps it (`ProviderLoop+AutopilotRelaunch`).
+            recordAutopilotPlacementOrigin(target)
         }
         if let seconds = command.holdSeconds, seconds > 0 {
             autopilotHolds[target] = AutopilotHold(until: .now.advanced(by: .seconds(seconds)),
@@ -79,6 +81,7 @@ extension ProviderLoop {
         guard !autopilotAdoptedModelIDs.isEmpty || !autopilotHolds.isEmpty else { return }
         let adopted = autopilotAdoptedModelIDs.filter { autopilotAdoptionIsValid($0) }
         if adopted != autopilotAdoptedModelIDs {
+            dropAutopilotPlacementEntries(autopilotAdoptedModelIDs.subtracting(adopted))
             autopilotAdoptedModelIDs = adopted
             withdrawInactiveAutopilotModels()
         }

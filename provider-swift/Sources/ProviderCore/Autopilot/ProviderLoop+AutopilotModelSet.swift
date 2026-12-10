@@ -78,7 +78,7 @@ extension ProviderLoop {
 
     private func finishAutopilotCandidateVerification() { autopilotCandidateVerificationDone = true }
 
-    func verifyAutopilotCandidates(_ pending: AutopilotStartInventory.Pending) async {
+    func verifyAutopilotCandidates(_ pending: AutopilotStartInventory.Pending, source: String? = nil) async {
         var joined = false
         for candidate in pending.models {
             guard !Task.isCancelled, !isShuttingDown, autopilotConsented else { break }
@@ -95,10 +95,14 @@ extension ProviderLoop {
                   autopilotInventoryModels[hashed.id] == nil, failedSelfTestHashes[hashed.id] == nil,
                   autopilotSetHasRoom(for: hashed.id) else { continue }
             addAutopilotCachedBuild(hashed)
-            joined = joined || autopilotInventoryModels[hashed.id] != nil
+            let added = autopilotInventoryModels[hashed.id] != nil
+            if added, let source { logger.info("Autopilot set: \(hashed.id) joined (source: \(source))") }
+            joined = joined || added
         }
         guard joined, !isShuttingDown else { return }
-        logger.info("Autopilot set: verified cached builds joined (\(autopilotModelSet.count) models)")
+        if source == nil {
+            logger.info("Autopilot set: verified cached builds joined (\(autopilotModelSet.count) models)")
+        }
         await coordinatorClient?.updateModelWeightHashes(liveModelHashes)
         await updateAggregateCapacity()
         await coordinatorClient?.sendEventHeartbeat()
@@ -173,6 +177,57 @@ extension ProviderLoop {
         let revision = plannedReconnectRevision
         requestPlannedReconnect()
         return plannedReconnectRevision != revision
+    }
+
+    /// How often the capacity tick looks for builds the operator downloaded.
+    static let autopilotOperatorRescanInterval: Duration = .seconds(60)
+
+    /// A build the operator's own `darkbloom models download` completed while
+    /// the provider runs joins the set as a restart would, without one.
+    /// - Only under the start rule this process started with (saved consent at
+    ///   start, not private), after the start path's background verification,
+    ///   with no Autopilot command, at most once a minute.
+    /// - Candidates: `operatorDownloadCandidates`, the start rule's own
+    ///   `isCandidate`, on the start path's own scan (`ModelScanner.scanModels`).
+    ///   A build this process published or activated
+    ///   (`ModelRevisionsPublishedInProcess`) is never one, so every
+    ///   coordinator-initiated download keeps its own path. A build without a
+    ///   revision receipt (partial, stalled or failed) is never one.
+    /// - Joining: `verifyAutopilotCandidates`, the start path's background
+    ///   verification, unchanged: the same hash, the same `inventory(from:)`,
+    ///   the same room check and the same idle re-registration.
+    /// Off with `[backend.autopilot_downloads] join_operator_downloads = false`.
+    func rescanAutopilotOperatorDownloads(now: ContinuousClock.Instant = .now) {
+        guard autopilotConsented, autopilotDownloadSettings.joinOperatorDownloads, autopilotCommand == nil,
+              !isShuttingDown, autopilotCandidateVerificationIsIdle, autopilotOperatorRescan == nil,
+              let rule = loopConfig.autopilotPendingCandidates?.rule else { return }
+        if let last = autopilotOperatorRescanAt, now - last < Self.autopilotOperatorRescanInterval { return }
+        autopilotOperatorRescanAt = now
+        let hardware = loopConfig.hardware
+        let inSet = Set(autopilotInventoryModels.keys).union(autopilotSettings.selectedModels)
+        let ordinary = ordinaryServingModelIDs
+        let tried = autopilotOperatorRescanTried
+        autopilotOperatorRescan = Task { [weak self] in
+            let found = await Task.detached(priority: .utility) {
+                rule.operatorDownloadCandidates(
+                    local: ModelScanner.scanModels(hardwareInfo: hardware), inSet: inSet, ordinary: ordinary,
+                    tried: tried, publishedHere: { ModelRevisionsPublishedInProcess.shared.contains($0) },
+                    completedSnapshot: { id in
+                        guard let snapshot = ModelScanner.resolveLocalPath(modelID: id),
+                              ModelDownloader.revisionReceipt(at: snapshot) != nil else { return nil }
+                        return snapshot.path
+                    })
+            }.value
+            await self?.verifyAutopilotOperatorDownloads(found.pending, keys: found.keys)
+        }
+    }
+
+    private func verifyAutopilotOperatorDownloads(_ pending: AutopilotStartInventory.Pending,
+                                                  keys: [String: String]) async {
+        defer { autopilotOperatorRescan = nil }
+        guard !pending.models.isEmpty, !isShuttingDown else { return }
+        autopilotOperatorRescanTried.merge(keys) { _, new in new }
+        await verifyAutopilotCandidates(pending, source: "operator_download")
     }
 
     /// Drops cached builds whose files are gone, at most once a minute. The

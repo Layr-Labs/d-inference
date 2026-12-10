@@ -35,7 +35,9 @@ public enum CoordinatorClientCodec {
         // no longer be verified. The advertised set may still be overridden on
         // reconnect; the live snapshot is applied to whichever set we send.
         // A Mac that does not qualify for Qwen4's network serving never lists it (`Qwen4NetworkPolicy`).
-        let baseModels = Qwen4NetworkPolicy.advertisable((models ?? config.models).filter { config.admitsModel($0.id) })
+        // Nor a model Autopilot keeps off it while not resident (`AutopilotExclusionFilter`).
+        let baseModels = AutopilotExclusionFilter.advertisable(
+            Qwen4NetworkPolicy.advertisable((models ?? config.models).filter { config.admitsModel($0.id) }))
         let effectiveModels: [ModelInfo]
         if let modelWeightHashOverrides {
             effectiveModels = baseModels.map { model in
@@ -48,7 +50,8 @@ public enum CoordinatorClientCodec {
         }
         // The initial and every reconnect registration keep observation-only
         // candidates out of `models`, including when a previous lease was live.
-        let inventory = Qwen4NetworkPolicy.advertisable((autopilotInventory ?? config.autopilotInventory)).filter {
+        let inventory = AutopilotExclusionFilter.advertisable(
+            Qwen4NetworkPolicy.advertisable((autopilotInventory ?? config.autopilotInventory))).filter {
             modelAutopilot?.enabled == true
                 && modelAutopilot?.selectedModels.contains($0.id) == true
                 && ModelRuntimeRequirements.isEligible(modelID: $0.id, available: config.runtimeCapabilities)
@@ -275,14 +278,14 @@ public enum CoordinatorClientCodec {
             ))
 
         case .modelsUpdate(let listed):
-            let models = Qwen4NetworkPolicy.advertisable(listed)
+            let models = AutopilotExclusionFilter.advertisable(Qwen4NetworkPolicy.advertisable(listed))
             return .modelsUpdate(ProviderMessage.ModelsUpdate(
                 models: models,
                 toolConstraintProtocol: 1,
                 toolConstraintModels: toolConstraintModelIDs(models)))
 
         case .modelsReplace(let requestId, let drainID, let listed, let validateOnly):
-            let models = Qwen4NetworkPolicy.advertisable(listed)
+            let models = AutopilotExclusionFilter.advertisable(Qwen4NetworkPolicy.advertisable(listed))
             return .modelsReplace(ProviderMessage.ModelsReplace(
                 requestId: requestId, drainRequestId: drainID, models: models,
                 validateOnly: validateOnly,

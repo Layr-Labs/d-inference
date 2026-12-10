@@ -33,6 +33,7 @@ extension ModelAutopilotSnapshot {
         capabilities = try c.optional([String].self, .capabilities)
         adoptedModels = try c.optional([String].self, .adoptedModels)
         heldModels = try c.optional([ModelAutopilotHold].self, .heldModels)
+        excludedModels = try c.optional([ModelAutopilotHold].self, .excludedModels)
         busyReasons = try c.optional([String].self, .busyReasons)
         busyReason = try c.optional(String.self, .busyReason)
         busySinceMs = try c.optional(Int64.self, .busySinceMs)

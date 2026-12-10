@@ -158,7 +158,7 @@ public enum SDKFeatureDefaults {
     /// `NativeReasoningBudget.isEnabled(for:)` admits a request's budget.
     public static let onByDefault: [String] =
         gemmaQuotedNumbers + (reasoningBudgetFamilies.isEmpty ? [] : [NativeReasoningBudget.environmentKey])
-        + gemmaReopenedThoughts + finishingPromptLane + topKFirst
+        + gemmaReopenedThoughts + finishingPromptLane + topKFirst + qwen4DecodeTextPositions
 
     /// #2089 / SDK #407: reopened Gemma 4 thoughts go to reasoning and stray
     /// closes are absorbed. One process-wide parser switch
@@ -180,6 +180,16 @@ public enum SDKFeatureDefaults {
     /// per process. Measured on M5 Ultra: Gemma 4 sampled decode +1.7 % with
     /// identical greedy and seeded output, Inkling 2 Mini +1-2 %.
     static let topKFirst: [String] = ["DARKBLOOM_CBV2_TOPK_FIRST"]
+
+    /// SDK #590: Qwen4-35B-A3B decode steps of requests that carry positions
+    /// (an image or a video anywhere in the prompt, an earlier turn's
+    /// included) pass them in the canonical text form instead of broadcast to
+    /// three M-RoPE planes (`EngineLoopV2.qwen4DecodeTextPositions`); the SDK
+    /// reads it once per process. Measured in our tests (3 repeats):
+    /// such rows decode 2.9-4.2x faster at 1-3 running, mixed batches 2.3-2.7x,
+    /// with identical tokens; text-only batches unchanged. `0` restores the
+    /// broadcast form.
+    static let qwen4DecodeTextPositions: [String] = ["DARKBLOOM_QWEN4_DECODE_TEXT_POSITIONS"]
 
     /// Inkling 2 Mini's DSpark drafter runs each row's draft block over its own
     /// context instead of padding every row's context to the longest
@@ -256,7 +266,7 @@ public enum SDKFeatureDefaults {
     /// lists; a marker naming any other key is not trusted.
     static let injectableKeys: Set<String> = Set([
         "DARKBLOOM_GEMMA_SCHEMA_COERCION", NativeReasoningBudget.environmentKey, "DARKBLOOM_GEMMA_REOPENED_THOUGHTS",
-        "DARKBLOOM_CBV2_FINISHING_PROMPT_LANE", "DARKBLOOM_CBV2_TOPK_FIRST",
+        "DARKBLOOM_CBV2_FINISHING_PROMPT_LANE", "DARKBLOOM_CBV2_TOPK_FIRST", "DARKBLOOM_QWEN4_DECODE_TEXT_POSITIONS",
         // Still recognized when a parent running a build with the M5 Ultra row-block default passes it marked.
         "DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS",
     ]).union(m5UltraOnly)

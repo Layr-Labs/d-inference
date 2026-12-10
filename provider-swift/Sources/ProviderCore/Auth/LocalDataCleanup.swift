@@ -8,13 +8,16 @@ public enum LocalDataCleanup: Sendable {
     ///
     /// `secureEnclaveKey` (default true) also removes the persistent Secure
     /// Enclave attestation signing key; provider startup creates a new one.
+    /// `performanceState` (default true) removes the saved prefill reference
+    /// (`PrefillReferenceStore`): numbers only, but a full exit leaves none.
     public static func purge(
         configDirectory: Bool = true,
         legacyKeyFiles: Bool = true,
         authToken: Bool = true,
-        secureEnclaveKey: Bool = true
+        secureEnclaveKey: Bool = true,
+        performanceState: Bool = true,
+        home: URL = FileManager.default.homeDirectoryForCurrentUser
     ) {
-        let home = FileManager.default.homeDirectoryForCurrentUser
         let fm = FileManager.default
 
         if configDirectory {
@@ -29,6 +32,9 @@ public enum LocalDataCleanup: Sendable {
             for name in ["wallet_key", "enclave_key.data", "node_key", "secret_key"] {
                 try? fm.removeItem(at: darkbloomDir.appendingPathComponent(name))
             }
+        }
+        if performanceState {
+            try? fm.removeItem(at: PrefillReferenceStore.defaultURL(home: home))
         }
         if authToken {
             try? AuthTokenStore.delete()

@@ -1,6 +1,6 @@
 # Provider inference engine
 
-> Last updated: 2026-12-04
+> Last updated: 2026-12-09
 
 How a chat-completion request is served inside the `darkbloom` provider
 process: one in-process engine (`mlx-swift-lm`
@@ -64,7 +64,17 @@ The scheduler limits entries to the requested alternatives and drops those of
 withheld reasoning (`WithheldReasoningLogprobsFilter` for `<think>` spans)
 before either encoder sees them; with `DARKBLOOM_LOGPROBS_RETURNED_THOUGHT_FILTER` on
 (the default) it drops a RETURNED `<think>` thought's entries too, on the text route
-of Qwen4-35B-A3B (`ReturnedThoughtLogprobs.modelTypes`). Inkling 2 keeps only its answer's and calls'
+of Qwen4-35B-A3B (`ReturnedThoughtLogprobs.modelTypes`). A Qwen4-35B-A3B chat request that asks
+for `logprobs` (a JSON `true`) and carries no thinking control renders the
+no-thinking prompt, so a small `max_tokens` is not spent on reasoning before the
+answer (`Qwen4LogprobsThinkingDefault`, `DARKBLOOM_QWEN4_LOGPROBS_THINKING_OFF`, on by
+default); any explicit thinking control keeps its meaning. The same
+no-thinking prompt also serves a Qwen4-35B-A3B request whose output limit is at
+most 1,024 tokens and that carries no thinking control, so a small limit is not
+spent on reasoning before any answer (`Qwen4SmallLimitThinkingDefault`,
+`DARKBLOOM_QWEN4_SMALL_LIMIT_THINKING_OFF`, on by default; `0` keeps the
+model's default thinking).
+Inkling 2 keeps only its answer's and calls'
 entries on every request with logprobs, whether its reasoning is returned or
 withheld (`InklingWithheldReasoningLogprobsFilter`, which classifies each entry
 by the message its token lands in, as `Inkling2OutputChannels` reads the
@@ -2466,6 +2476,34 @@ with their own evidence recovery (GLM-5.3-Flash, native MiMo) and reviewed
 calibrations are unchanged. Such a refusal does not count toward the refusal
 streak below, which needs an idle Mac. `DARKBLOOM_CONTENDED_PREFILL_ADMISSION=0`
 (forwarded by the LaunchAgent) restores the unprojected admission.
+Since 0.10.25 that contended rate has a floor (`DeadlineRateFloor`, on by
+default). A contended sample divides a prompt by its wall-clock window, waits
+behind other work included, and one all-sizes average of such samples prices
+every busy-Mac request for up to 120 seconds. The floor only lifts a fresh
+contended rate: with none, the request is admitted unprojected or refused
+exactly as before. Each lift is named in the decision's `prefill_rate_source`:
+- `contended_size`: the fresh contended rate of this prompt's own size band
+  (cold samples at most 120 seconds old, at least two since the band last
+  restarted), when it is faster than the all-sizes rate;
+- `floor`: one eighth of this Mac's own last isolated reference for the same
+  model, artifact, KV backend and hardware (its calibration anchor, else its
+  seeded isolated average). A serving slot keeps it in memory and in
+  `prefill_reference.json` in the provider's folder (owner-only, numbers and the
+  key's identity only, at most 64 entries and 64 KB, ignored when malformed or
+  older than 7 days, never read through or written over a symbolic link or
+  another non-file, checked afresh at each read and write), which an update
+  keeps and `darkbloom unenroll`'s full exit removes. Nothing is remembered
+  before a 0.10.25 provider has measured the model alone, including at the
+  update to 0.10.25 itself;
+- `fleet_floor`: one eighth of a shipped per-chip reference (the 10th percentile
+  of fleet isolated rates from a named read, at least 5 Macs), read only when
+  the Mac has no reference of its own. A chip with no entry gets no floor; the
+  table may ship empty.
+
+A slot's own isolated rate, once measured, decides as before: the fallback and
+every lift are never reached again for that load. `DARKBLOOM_TTFT_RATE_FLOOR=0`
+(forwarded by the LaunchAgent) restores 0.10.24's admission exactly and reads
+or writes no file.
 An unfinished bootstrap retries when that backoff expires even if its completed
 probes left fresh partial rates. Fresh serving samples from an early request do
 not suppress an unfinished first bootstrap either. Only completed native MiMo
@@ -5089,7 +5127,22 @@ reasoning parser splits it downstream), so on its own it would start the
 response. With `DARKBLOOM_GEMMA_TOOL_REASONING_HOLD=1` (off by default), on
 the coordinator path it is held until the first byte past it
 (`InklingToolReasoningHold`, `Mode.gemmaThoughtText`), bounded as Inkling 2's
-held thought. A forced
+held thought.
+
+Qwen4-35B-A3B follows Gemma 4's trio. Its `auto` calls are checked like
+`strict` ones until the response starts (`Qwen4AutoCallCheck`, on by default,
+`DARKBLOOM_QWEN4_AUTO_CALL_CHECK`); a call refused before anything left is
+served once more on the same Mac as a `required` call framed by Qwen4's
+forced-call constraint (`Qwen4AutoCallRetry`, on by default,
+`DARKBLOOM_QWEN4_AUTO_CALL_RETRY`); and the visible thought can be held so
+that thinking requests are covered too (`InklingToolReasoningHold.appliesToQwen4`,
+`DARKBLOOM_TOOL_REASONING_HOLD_QWEN4=1`, off by default). Qwen4's calls
+already leave whole when generation ends, so the check moves no call byte.
+The check and retry decisions are made in one place,
+`MultiModelBatchSchedulerEngine+AutoCallSeam.swift`; the hold is decided
+where the stream is built.
+
+A forced
 (`required` or named) call gets streaming options too when the
 client itself streams (`Prepared.clientStreams`: the request's `stream`, on
 the coordinator path the body's own), on three families:
@@ -5295,6 +5348,12 @@ zero-width steps can match. It agreed with JavaScriptCore on every one of 2.7
 million generated pattern and value pairs, and with V8 (node 24, cfworker's
 engine) on the 1.5 million of them checked there. Unset (the default), only
 literal patterns are decided, as before; the LaunchAgent forwards the switch.
+Qwen4-35B-A3B tool calls are checked as OpenRouter's validator checks them: a
+string's `format` and a non-literal `pattern` are asserted
+(`Qwen4ToolArgumentChecks`, `DARKBLOOM_QWEN4_TOOL_ARGUMENT_CHECKS`, on by
+default; `0` keeps the two switches above), wherever a call is checked
+(`strict`, forced outside the compiled subset, or cut at the limit). Other models
+keep `DARKBLOOM_TOOL_ARGUMENT_FORMATS` and `DARKBLOOM_TOOL_PATTERN_REGEX`.
 Undecided covers:
 - a non-literal `pattern` (with the switch on, only one outside that subset);
 - a `format` it does not assert (`DARKBLOOM_TOOL_ARGUMENT_FORMATS` off, the

@@ -376,6 +376,8 @@ public enum LaunchAgent: Sendable {
     /// corrections are on by default; their rollback must reach the job too.
     /// `DARKBLOOM_TTFT_REFUSAL_PROBE`: the refusal streak's idle probe is on by
     /// default; its own `0` rollback must reach the job too.
+    /// `DARKBLOOM_TTFT_RATE_FLOOR`: the contended fallback's floor is on by
+    /// default; its `0` rollback (0.10.24's admission, no file) must reach the job.
     /// `DARKBLOOM_TTFT_NATIVE_PREFILL_EVIDENCE`: GLM's and MiMo's long-prompt
     /// prefill estimate is on by default; its `0` rollback must reach the job.
     /// `DARKBLOOM_TTFT_IDLE_CACHE_SWEEP`, `DARKBLOOM_TTFT_SEGMENT_RETENTION`
@@ -674,6 +676,14 @@ public enum LaunchAgent: Sendable {
     /// earlier long segments' token IDs by default; `0` tokenizes every segment.
     /// `DARKBLOOM_QWEN4_IMAGE_GEOMETRY_RESERVATION`: a native Qwen4 image's KV
     /// reservation is its own visual tokens by default; `0` restores the flat 1,024.
+    /// `DARKBLOOM_QWEN4_IMAGE_TOKENS`: an opt-in per-image visual-token cap for
+    /// Qwen4-35B-A3B still images (`MediaIngest.qwen4ImageMaxTokens`); unset or
+    /// `0` keeps each image at the checkpoint's own size (the default).
+    /// `DARKBLOOM_QWEN4_DECODE_TEXT_POSITIONS`: Qwen4-35B-A3B requests that
+    /// carry positions pass them to their decode steps in the text form (SDK
+    /// `EngineLoopV2.qwen4DecodeTextPositions`, read once per process); on by
+    /// default (`SDKFeatureDefaults`), `0` turns it off. An operator's value is
+    /// forwarded at its value; the release's own `1` never is.
     /// The SDK's native Qwen4 kill switches (`Qwen4KillSwitches.all`) are
     /// forwarded by `passthroughEnvironment` only at a restoring value.
     /// `DARKBLOOM_LOCAL_MEMORY_WAIT_SECONDS`: a bound on how long the owner's
@@ -716,6 +726,9 @@ public enum LaunchAgent: Sendable {
         // F27 (a): `0` admits a busy Mac's requests unprojected until its
         // first isolated prefill rate (`ContendedPrefillAdmission`).
         ContendedPrefillAdmission.environmentKey,
+        // The contended fallback's floor; `0` restores 0.10.24's
+        // unfloored contended rate and reads or writes no file (`DeadlineRateFloor`).
+        DeadlineRateFloor.environmentKey,
         NativePrefillEvidence.environmentKey,
         GlobalKVCacheBudget.idleCacheSweepEnvironmentKey,
         EngineV2Factory.segmentRetentionEnvironmentKey,
@@ -876,6 +889,12 @@ public enum LaunchAgent: Sendable {
         // per process): a waiting text prompt that finishes in one step is
         // admitted beside a partial prefill; on by default, `0` turns it off.
         "DARKBLOOM_CBV2_FINISHING_PROMPT_LANE",
+        // SDK-read (`CBv2SchedulerConfig.envFinishingPromptsClaimUnderFixedGrid`,
+        // once per process): under a fixed prefill chunk grid (Qwen4-35B-A3B),
+        // a waiting text prompt whose remainder fits one grid cell takes the
+        // next step's cell instead of waiting for a long prompt's whole
+        // prefill; off unless `1`, `true`, `yes` or `on`.
+        "DARKBLOOM_CBV2_FINISHING_PROMPT_LANE_ON_GRID",
         // SDK-read (`CBv2LayerSubmission.configuredStride`, once per process):
         // every CBv2 engine without its own stride submits its decode steps'
         // graphs every N attention layers; unset or `0` is off.
@@ -932,6 +951,10 @@ public enum LaunchAgent: Sendable {
         // Declined reasoning is withheld on every covered family; `0` keeps
         // it to Flint, GLM-5.3 and Inkling 2 (`ProviderPromptContractPipeline`).
         ProviderPromptContractPipeline.declinedReasoningEnvironmentKey,
+        // A Qwen4-35B-A3B logprobs request with no thinking control renders
+        // the no-thinking prompt; `0` keeps thinking on by default
+        // (`Qwen4LogprobsThinkingDefault`).
+        Qwen4LogprobsThinkingDefault.environmentKey,
         // The provider's splitters and filters find, hold and cut markers by
         // scalar; `0` restores every Character search (`ProviderScalarMarkers`).
         ProviderScalarMarkers.environmentKey,
@@ -951,6 +974,7 @@ public enum LaunchAgent: Sendable {
         InklingAutoCallCheck.environmentKey,
         InklingToolReasoningHold.environmentKey,
         InklingToolReasoningHold.gemmaEnvironmentKey,
+        InklingToolReasoningHold.qwen4EnvironmentKey,
         InklingAutoCallRetry.environmentKey,
         GemmaAutoCallRetry.environmentKey,
         GemmaAutoCallCheck.environmentKey,
@@ -1030,6 +1054,8 @@ public enum LaunchAgent: Sendable {
         Qwen4NativeChatEncoding.environmentKey,
         Qwen4SegmentTokenCache.environmentKey,
         Qwen4ImageReservation.environmentKey,
+        MediaIngest.qwen4ImageMaxTokensKey,
+        "DARKBLOOM_QWEN4_DECODE_TEXT_POSITIONS",
         OwnerMemoryWait.environmentName,
         OwnerMemoryWait.firstTokenWaitEnvironmentName,
         OwnerMemoryWait.sharedGrantWaitEnvironmentName,

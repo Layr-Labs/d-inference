@@ -13,6 +13,7 @@ extension ChatTemplateControls: Decodable {
         case reasoning
         case stream
         case includeReasoning = "include_reasoning"
+        case logprobs
     }
 
     private enum ReasoningKeys: String, CodingKey {
@@ -55,6 +56,8 @@ extension ChatTemplateControls: Decodable {
         templateJSON.requested =
             (try? values.decode(String.self, forKey: .templateJSON)) == TemplateJSONOrder.transformers
         clientStreams = (try? values.decode(Bool.self, forKey: .stream)) == true
+        // Only a JSON boolean true asks (`Qwen4LogprobsThinkingDefault`).
+        logprobsRequested = (try? values.decode(Bool.self, forKey: .logprobs)) == true
     }
 }
 

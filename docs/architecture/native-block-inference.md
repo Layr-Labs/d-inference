@@ -1,6 +1,6 @@
 # Native block-generation adapter
 
-> Last updated: 2026-10-31
+> Last updated: 2026-12-09
 
 This page explains the native block engine and its provider bridge boundary.
 DiffusionGemma uses explicit native-container ownership through ordinary slot
@@ -180,6 +180,9 @@ The existing Secure Enclave key hierarchy remains the production path. Explicit
 isolated tests may use ephemeral software keys; they do not qualify process-restart
 warmth or the release-signed key boundary.
 
+The deadline decision records which rule set priced the prefill rate it
+projected with (`prefill_rate_source`, `IsolatedPrefillAdmissionRate.resolveWithSource`,
+`EngineV2Bridge+Admission.swift`); the rate and the verdict are unchanged.
 `EngineV2Bridge.submitTokenized` stages native checkpoints before admission using
 the same receipt, deadline and shared-budget cleanup path. The engine consumes
 only a matching native ticket. `DiffusionGemmaPrefixPersistence` keeps a distinct

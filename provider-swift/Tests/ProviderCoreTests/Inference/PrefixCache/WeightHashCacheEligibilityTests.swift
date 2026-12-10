@@ -185,7 +185,58 @@ struct WeightHashCacheEligibilityTests {
                 newcomer: newcomer)
         }
         #expect(newcomer.container == nil)
+        // No copy of the model is loaded, so the earlier hash leaves every
+        // live view, and the replaced files' hash is never published.
+        #expect(await loop.liveModelHashForTesting(modelID) == nil)
+        #expect(await loop.liveModelHashForTesting(modelID) != post.hash)
+        #expect(await loop.modelHashForTesting(modelID) == nil)
+        #expect(await loop.advertisedModelWeightHashForTesting(modelID) == nil)
+    }
+
+    @Test("real artifact replacement keeps the hash of a slot a concurrent load installed")
+    func changedArtifactsKeepInstalledSlotHash() async throws {
+        let modelID = "test/cache-hash-model"
+        let path = try makeSnapshot("changed-installed", weights: "aaaaaaaaaaaaaa")
+        defer { try? FileManager.default.removeItem(at: path) }
+        let weights = path.appendingPathComponent("model.safetensors")
+        let originalDate = try #require(
+            try weights.resourceValues(forKeys: [.contentModificationDateKey])
+                .contentModificationDate)
+        let loop = try makeLoop()
+        // A concurrent load installed a slot meanwhile: its weights in memory
+        // are the verified build.
+        let installed = makeNewcomer()
+        await loop.installModelSlotForTesting(
+            modelId: modelID,
+            container: try #require(installed.container),
+            tokenizer: TokenizerHandle(StubBridgeTokenizer()),
+            engineV2: makeInertStubBridge(modelId: modelID).bridge)
+        let pre = try await loop.captureWeightHashForTesting(
+            modelId: modelID,
+            modelPath: path,
+            requireFreshCryptographicHash: true)
+
+        try Data("bbbbbbbbbbbbbb".utf8).write(to: weights)
+        try FileManager.default.setAttributes(
+            [.modificationDate: originalDate],
+            ofItemAtPath: weights.path)
+        let post = try await loop.captureWeightHashForTesting(
+            modelId: modelID,
+            modelPath: path,
+            requireFreshCryptographicHash: true)
+        #expect(pre.hash != post.hash)
+        let newcomer = makeNewcomer()
+
+        await #expect(throws: InferenceError.self) {
+            _ = try await loop.finalizeReusableSSDLoadForTesting(
+                modelId: modelID,
+                preLoad: pre,
+                postLoad: post,
+                newcomer: newcomer)
+        }
+        #expect(newcomer.container == nil)
         #expect(await loop.liveModelHashForTesting(modelID) == "stale-observable-hash")
+        #expect(await loop.liveModelHashForTesting(modelID) != post.hash)
     }
 
     @Test("unavailable real post-load hash serves cold without publishing")

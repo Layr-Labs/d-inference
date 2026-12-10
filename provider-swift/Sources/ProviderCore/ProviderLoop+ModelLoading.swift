@@ -175,8 +175,10 @@ extension ProviderLoop {
             await newcomer.releaseAfterExternalResources()
             clearCacheAfterConfirmedNativeOwnership()
             // The files are no longer the build whose hash this Mac reports:
-            // no registration or attestation may keep the earlier hash.
-            await markWeightHashUnavailable(modelId: modelId)
+            // no registration or attestation may keep the earlier hash. A slot
+            // a concurrent load installed meanwhile keeps it: its weights in
+            // memory are the verified ones.
+            if modelSlots[modelId] == nil { await markWeightHashUnavailable(modelId: modelId) }
             let message =
                 "Model '\(modelId)' changed while loading reusable SSD cache state — unloaded"
             recordModelLoadError(model: modelId, message: message)

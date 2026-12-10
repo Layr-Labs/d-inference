@@ -4917,15 +4917,25 @@ Tool-schema normalization (`ToolSchemaNormalization.ensureParameterTypes`)
 rewrites at most 100,000 schema nodes per request
 (`ToolSchemaNormalization.maxNormalizedNodes`). Each positional `{}` or boolean
 becomes a two-key map, so a few MiB of them rewrote into tens of MiB of JSON
-and hundreds of MiB of objects before the request was decoded. Past the budget
-the body is decoded as sent, as one above `maxNormalizationBytes` (4 MiB)
-already is. Gemma 4's prompt step applies the same repair again
-(`Gemma4ToolSchemaEnforcement`, through `injectDefaultTypes`) under its own
-100,000-node budget, shared by the request's tools, so it leaves a schema past
-the budget as sent too; its render invariants still apply
+and hundreds of MiB of objects before the request was decoded. Each member of
+a `type` list counts as a node, since each distinct one may become a union
+branch. Past the budget the body is decoded as sent, as one above
+`maxNormalizationBytes` (4 MiB) already is. Every later call that walks the
+request's tool schemas draws all of its tools and passes from one
+`ToolSchemaNormalization.NodeBudget` of the same 100,000 nodes, tool by tool,
+with a depth limit of 64 schema levels (`maxSchemaDepth`, which no body
+ingress admits can reach): Gemma 4's prompt step
+(`Gemma4ToolSchemaEnforcement`: the repair again, its render invariants and
+the walk beside the declarations, three passes) and GPT-OSS's render
+(`GPTOSSToolSchemaRender`: the repair with and without its render types, two
+passes). Neither the number of tools nor `$ref`s that many properties share
+multiply the work. A tool the budget no longer covers renders as given: a
+schema the inbound repair left as sent is not rewritten later either. Local
+references longer than 1,024 bytes (`maxReferenceBytes`) are not followed
 (`provider-swift/Sources/ProviderCore/Protocol/JSONNestingLimit.swift`,
 `provider-swift/Sources/ProviderCore/Inference/Tools/ToolSchemaNormalization.swift`,
 `provider-swift/Sources/ProviderCore/Inference/Tools/Gemma4ToolSchemaEnforcement.swift`,
+`provider-swift/Sources/ProviderCore/Inference/Tools/GPTOSSToolSchemaRender.swift`,
 `provider-swift/Sources/ProviderCore/ProviderLoop+InboundDecode.swift`).
 
 On the local API, tool schemas with `$ref` are resolved before that repair
@@ -5273,7 +5283,10 @@ This schema check (`ToolConstraintValidation.validateJSONSchema`; also forced
 calls served widened or uncompiled, GLM-5.3-Flash answers and `json_schema`
 answers outside the compiled subset) first inlines the schema's local `$ref`s
 (`QwenStrictToolSchema.inlineReferences`). A schema the inliner refuses (a
-cycle, a non-local pointer, a constrained reference) is checked as written.
+cycle, a non-local pointer, a constrained reference, more than 20,000 nodes,
+or a result deeper than 64 schema levels, where every nested schema and every
+reference followed is a level and the limit is checked while it expands) is
+checked as written.
 Each assertion is then pass, fail or undecided, and only a decisive fail
 refuses. A literal `pattern` is compared directly. With
 `DARKBLOOM_TOOL_PATTERN_REGEX` on (opt-in, as formats are: deciding a pattern
@@ -5796,7 +5809,7 @@ states one (a single concrete member beside `null`, a union whose typed
 members share one type, `enum` / `const` values, structure or assertions of
 one family); a positional boolean becomes `{}`
 (`provider-swift/Sources/ProviderCore/Inference/Tools/GPTOSSToolSchemaRender.swift`,
-`ToolSchemaNormalization.repairedParameters`). A tool whose declaration the
+`ToolSchemaNormalization.injectDefaultTypes`). A tool whose declaration the
 repair would not change keeps its prepared tool, so a body whose tools arrive
 already repaired renders byte-identically. The prompt-token floor renders the
 same tools. The auto tool grammar already compiles each call's arguments from

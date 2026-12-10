@@ -10,10 +10,15 @@ import MLXLMServer
 /// writes one type into each of those nodes, the first member's or `string`,
 /// and the model then wrote strings for numbers, booleans and objects. GPT-OSS
 /// renders each tool's parameters from the body's own declaration through the
-/// repair without the types it invents (`repairedParameters`,
+/// repair without the types it invents (`injectDefaultTypes` with
 /// `writesRenderTypes` false). A tool that this leaves as the repair leaves it
 /// renders as before, so a body whose tools arrive already repaired renders
 /// unchanged.
+///
+/// Every tool and both passes of one call draw on one
+/// `ToolSchemaNormalization.NodeBudget`, tool by tool in declaration order; a
+/// tool it no longer covers renders as the repair left it. `renderedTools` and
+/// `changesRender` read the same tools in the same order, so they agree.
 enum GPTOSSToolSchemaRender {
     static func applies(modelId: String?, modelType: String?) -> Bool {
         GPTOSSHarmonyTemplateFix.applies(to: .init(modelId: modelId, modelType: modelType))
@@ -27,11 +32,10 @@ enum GPTOSSToolSchemaRender {
         _ tools: [OpenAITool]?, declared: [OpenAITool]?, modelId: String?, modelType: String?
     ) -> [OpenAITool]? {
         guard applies(modelId: modelId, modelType: modelType), let tools, let declared else { return tools }
-        let byName = Dictionary(declared.map { ($0.function.name, $0) }, uniquingKeysWith: { first, _ in first })
+        let changed = parametersWithoutRenderTypes(declared, named: Set(tools.map(\.function.name)))
+        guard !changed.isEmpty else { return tools }
         return tools.map { tool in
-            guard let declaration = byName[tool.function.name],
-                let parameters = parametersWithoutRenderTypes(declaration)
-            else { return tool }
+            guard let parameters = changed[tool.function.name] else { return tool }
             var copy = tool
             copy.function.parameters = parameters
             return copy
@@ -45,52 +49,63 @@ enum GPTOSSToolSchemaRender {
         _ tools: [OpenAITool]?, declared: [OpenAITool]?, modelId: String?, modelType: String?
     ) -> Bool {
         guard applies(modelId: modelId, modelType: modelType), let tools, let declared else { return false }
-        let names = Set(tools.map(\.function.name))
-        var seen: Set<String> = []
-        return declared.contains { declaration in
-            let name = declaration.function.name
-            guard names.contains(name), seen.insert(name).inserted else { return false }
-            return parametersWithoutRenderTypes(declaration) != nil
-        }
-    }
-
-    /// `declaration`'s parameters through the repair without its render
-    /// types, or nil when that equals the repair's own result (or either is
-    /// out of the repair's bounds).
-    static func parametersWithoutRenderTypes(_ declaration: OpenAITool) -> MLXLMCommon.JSONValue? {
-        guard let repaired = repairedParameters(declaration, writesRenderTypes: true),
-            let plain = repairedParameters(declaration, writesRenderTypes: false),
-            plain != repaired
-        else { return nil }
-        return plain
+        return !parametersWithoutRenderTypes(declared, named: Set(tools.map(\.function.name))).isEmpty
     }
 
     /// The tools GPT-OSS's served prompt shows for `declared` when nothing
     /// repaired them yet (the template utility): each tool's parameters
     /// through the repair without its render types, which equals the
     /// repair's own result wherever the served prompt keeps it. Other
-    /// families keep `declared`.
+    /// families, and each tool past the call's node budget, keep `declared`.
     static func servedTools(_ declared: [OpenAITool]?, modelId: String?, modelType: String?) -> [OpenAITool]? {
         guard applies(modelId: modelId, modelType: modelType), let declared else { return declared }
+        var budget = ToolSchemaNormalization.NodeBudget()
         return declared.map { tool in
-            guard let parameters = repairedParameters(tool, writesRenderTypes: false) else { return tool }
+            guard !budget.isSpent, let root = parametersObject(tool),
+                let plain = try? ToolSchemaNormalization.injectDefaultTypes(
+                    root, writesRenderTypes: false, budget: &budget),
+                let parameters = jsonValue(plain)
+            else { return tool }
             var copy = tool
             copy.function.parameters = parameters
             return copy
         }
     }
 
-    private static func repairedParameters(_ declaration: OpenAITool, writesRenderTypes: Bool)
-        -> MLXLMCommon.JSONValue?
-    {
+    /// For each declaration named in `names` (the first of a repeated name),
+    /// in order until the call's node budget runs out, its parameters through
+    /// the repair without its render types where that differs from the
+    /// repair's own result, by tool name.
+    private static func parametersWithoutRenderTypes(
+        _ declared: [OpenAITool], named names: Set<String>
+    ) -> [String: MLXLMCommon.JSONValue] {
+        var budget = ToolSchemaNormalization.NodeBudget()
+        var changed: [String: MLXLMCommon.JSONValue] = [:]
+        var seen: Set<String> = []
+        for declaration in declared where !budget.isSpent {
+            let name = declaration.function.name
+            guard names.contains(name), seen.insert(name).inserted,
+                let root = parametersObject(declaration),
+                let repairedNode = try? ToolSchemaNormalization.injectDefaultTypes(
+                    root, writesRenderTypes: true, budget: &budget),
+                let plainNode = try? ToolSchemaNormalization.injectDefaultTypes(
+                    root, writesRenderTypes: false, budget: &budget),
+                let repaired = jsonValue(repairedNode), let plain = jsonValue(plainNode), plain != repaired
+            else { continue }
+            changed[name] = plain
+        }
+        return changed
+    }
+
+    /// `declaration`'s parameters as Foundation JSON, nil when it has none or
+    /// they are past the repair's byte bound.
+    private static func parametersObject(_ declaration: OpenAITool) -> Any? {
         guard let parameters = declaration.function.parameters,
             let data = try? JSONEncoder().encode([parameters]),
             data.count <= ToolSchemaNormalization.maxNormalizationBytes,
-            let node = (try? JSONSerialization.jsonObject(with: data)) as? [Any], let root = node.first
+            let node = (try? JSONSerialization.jsonObject(with: data)) as? [Any]
         else { return nil }
-        var budget = ToolSchemaNormalization.maxNormalizedNodes
-        return ToolSchemaNormalization.repairedParameters(
-            root, writesRenderTypes: writesRenderTypes, budget: &budget).flatMap(jsonValue)
+        return node.first
     }
 
     private static func jsonValue(_ node: Any) -> MLXLMCommon.JSONValue? {

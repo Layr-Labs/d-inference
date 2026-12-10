@@ -452,18 +452,28 @@ struct QwenStrictToolSchema: Sendable {
     /// Schema nodes per request, after inlining: references expand copies, so
     /// a deep diamond of them is refused instead of grown.
     static let maximumInlinedNodes = 20_000
+    /// Deepest schema level of the inlined result, the root at 0. Each nested
+    /// schema and each reference followed is one level, so references that
+    /// compose deep targets are refused while they expand, before any
+    /// later walk recurses over the result. A schema without references
+    /// cannot reach it through ingress (`JSONNestingLimit`).
+    static let maximumInlinedDepth = JSONNestingLimit.maximumDepth
 
     /// Replaces every local `$ref` (`#/...`, a JSON pointer into the tool's
     /// parameters) with a copy of its target, as the coordinator's resolver
     /// does for the builds it lists; the definitions themselves are dropped.
-    /// Recursive references, references to other documents and references
-    /// with asserting siblings are refused. The validator ignores the render
-    /// type the normalizer writes beside a reference, so it is dropped too.
+    /// Recursive references, references to other documents or longer than
+    /// `ToolSchemaNormalization.maxReferenceBytes`, references with asserting
+    /// siblings, and expansions past `budget` nodes or
+    /// `maximumInlinedDepth` levels are refused. The validator ignores the
+    /// render type the normalizer writes beside a reference, so it is dropped
+    /// too.
     static func inlineReferences(_ root: MLXLMCommon.JSONValue, budget: inout Int) throws -> MLXLMCommon.JSONValue {
         var remaining = budget
         defer { budget = remaining }
         func target(_ pointer: String) throws -> StrictJSON {
-            guard pointer.hasPrefix("#/"), !pointer.contains("%") else {
+            guard pointer.utf8.count <= ToolSchemaNormalization.maxReferenceBytes,
+                  pointer.hasPrefix("#/"), !pointer.contains("%") else {
                 throw ToolConstraintSchemaError.unsupported("only local $ref pointers are resolved")
             }
             var node = root
@@ -486,9 +496,11 @@ struct QwenStrictToolSchema: Sendable {
             }
             return node
         }
-        func schema(_ node: StrictJSON, _ open: [String]) throws -> StrictJSON {
+        // `depth` counts every nested schema and every reference followed,
+        // checked before the node expands.
+        func schema(_ node: StrictJSON, _ open: [String], depth: Int) throws -> StrictJSON {
             remaining -= 1
-            guard remaining > 0, open.count <= 32 else {
+            guard remaining > 0, open.count <= 32, depth <= maximumInlinedDepth else {
                 throw ToolConstraintSchemaError.unsupported("$ref expansion exceeds its bounds")
             }
             guard case .object(let object) = node else { return node }
@@ -498,28 +510,29 @@ struct QwenStrictToolSchema: Sendable {
                           || annotationKeywords.contains($0) }) else {
                     throw ToolConstraintSchemaError.unsupported("recursive, non-local or constrained $ref")
                 }
-                return try schema(target(pointer), open + [pointer])
+                return try schema(target(pointer), open + [pointer], depth: depth + 1)
             }
+            func child(_ value: StrictJSON) throws -> StrictJSON { try schema(value, open, depth: depth + 1) }
             var result: [String: StrictJSON] = [:]
             for (key, value) in object {
                 if key == "$defs" || key == "definitions" { continue }
                 if schemaKeywords.contains(key) {
                     if case .array(let items) = value, key == "items" {
-                        result[key] = .array(try items.map { try schema($0, open) })
+                        result[key] = .array(try items.map(child))
                     } else {
-                        result[key] = try schema(value, open)
+                        result[key] = try child(value)
                     }
                 } else if schemaMapKeywords.contains(key), case .object(let map) = value {
-                    result[key] = .object(try map.mapValues { try schema($0, open) })
+                    result[key] = .object(try map.mapValues(child))
                 } else if schemaListKeywords.contains(key), case .array(let items) = value {
-                    result[key] = .array(try items.map { try schema($0, open) })
+                    result[key] = .array(try items.map(child))
                 } else {
                     result[key] = value
                 }
             }
             return .object(result)
         }
-        return try schema(root, [])
+        return try schema(root, [], depth: 0)
     }
 
     // MARK: - Rewriting into the subset

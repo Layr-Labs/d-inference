@@ -30,6 +30,10 @@ Prepared on 2026-12-09; tagging and publication are separate steps.
 - Qwen4-35B-A3B: an opt-in per-image visual-token cap, `DARKBLOOM_QWEN4_IMAGE_TOKENS` (256–16,384; off by default). With
   it set, each still image of a request without a video is sized to at most that many visual tokens, and the media gate
   prices the same size. Unset or `0` keeps today's sizes.
+- Qwen4-35B-A3B: a `tool_choice` `auto` call that breaks the request's declared schema is now refused before anything
+  is sent and served once more on the same Mac (both on; `DARKBLOOM_QWEN4_AUTO_CALL_CHECK=0` /
+  `DARKBLOOM_QWEN4_AUTO_CALL_RETRY=0` restore 0.10.24); an opt-in reasoning hold
+  (`DARKBLOOM_TOOL_REASONING_HOLD_QWEN4=1`, off by default) extends this to requests that show their thinking.
 - Deadline admission: before a model has an isolated prefill rate of its own, a busy Mac's contended prefill rate now
   only lifts. Some requests that were refused at once are now admitted and may start later. The shipped per-chip table is empty in this release, so no Mac gets the fleet floor. Nothing is
   remembered before a 0.10.25 provider has measured the model alone, including at this update.

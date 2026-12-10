@@ -109,6 +109,39 @@ enum InklingToolReasoningHold {
             && prepared.mode == .auto && prepared.tools?.isEmpty == false && !logprobs
     }
 
+    // MARK: Qwen4
+
+    /// `DARKBLOOM_TOOL_REASONING_HOLD_QWEN4`: Qwen4-35B-A3B `auto` tool requests
+    /// hold their visible thought the same way (the native router's reasoning
+    /// deltas, `Mode.inklingReasoning`; `appliesToQwen4`), so
+    /// `Qwen4AutoCallCheck` can refuse a call that follows it and
+    /// `Qwen4AutoCallRetry` serve it once more. Off unless `1`, `on`, `true` or
+    /// `yes` (trimmed, any letter case; the opt-in words of
+    /// `InklingAutoCallRetry`): a held thought moves the first visible byte of a
+    /// reasoning-shown tool request to the end of the thought. An opt-in, so it
+    /// is no Qwen4 kill switch and its name stays outside the `DARKBLOOM_QWEN4_`
+    /// prefix (`ServingPerformanceProfiles`). Read once per process.
+    static let qwen4EnvironmentKey = "DARKBLOOM_TOOL_REASONING_HOLD_QWEN4"
+    static let qwen4Enabled = InklingAutoCallRetry.isEnabled(ProcessInfo.processInfo.environment[qwen4EnvironmentKey])
+
+    /// Whether `modelType` is Qwen4-35B-A3B, whose native router sends its
+    /// thought as reasoning deltas.
+    static func writesQwen4Reasoning(modelType: String?) -> Bool {
+        Qwen4AutoCallCheck.covers(modelType: modelType)
+    }
+
+    /// Whether this Qwen4 request's visible thought is held
+    /// (`Mode.inklingReasoning`): a stream on the coordinator path whose `auto`
+    /// calls are checked before the response starts (`Qwen4AutoCallCheck`),
+    /// with some tool declared, reasoning shown, and no logprobs.
+    static func appliesToQwen4(
+        prepared: ToolChoicePromptPolicy.Prepared, qwen4Reasoning: Bool, servesCoordinator: Bool,
+        withholdsReasoning: Bool, logprobs: Bool, enabled: Bool = qwen4Enabled
+    ) -> Bool {
+        enabled && qwen4Reasoning && servesCoordinator && prepared.validatesAutoCallsBeforeStart
+            && prepared.mode == .auto && prepared.tools?.isEmpty == false && !withholdsReasoning && !logprobs
+    }
+
     /// When the hold ends: `deadlineMargin` before the first-content
     /// deadline, or `fallbackHold` after `start`, whichever is sooner.
     static func releaseAt(start: ContinuousClock.Instant, deadline: FirstContentDeadline?)

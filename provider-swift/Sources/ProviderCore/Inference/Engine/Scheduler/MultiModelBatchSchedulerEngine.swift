@@ -338,12 +338,12 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         // A local HTTP engine may be shared by concurrent Chat/Responses calls.
         // The fallback usage channel belongs to this request, never to the engine.
         let requestUsage = engineV2Usage ?? EngineV2RequestUsageSignal.localRequest ?? EngineV2RequestUsageSignal()
-        guard InklingAutoCallRetry.enabled || GemmaAutoCallRetry.enabled else {
+        guard Self.wrapsAutoCallRetry() else {
             return try await streamChatCompletionAttempt(request: request, requestUsage: requestUsage)
         }
-        // An Inkling 2 or Gemma 4 `auto` request whose call is refused before
+        // An Inkling 2, Gemma 4 or Qwen4 `auto` request whose call is refused before
         // anything leaves may be served once more on this Mac, its call framed
-        // (`InklingAutoCallRetry`, `GemmaAutoCallRetry`); the preparation
+        // (`InklingAutoCallRetry`, `GemmaAutoCallRetry`, `Qwen4AutoCallRetry`); the preparation
         // records the row it submits.
         let row = InklingAutoCallRetry.Row()
         let first = try await InklingAutoCallRetry.$current.withValue(.first(row)) {
@@ -602,29 +602,12 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                 }
             } else { nativeMiMoThinkingEnabled = true; nativeReasoningBudget = nil }
             try ReasoningEffortPolicy.validate(request, controls: templateControls, modelType: modelType)
-            var policy = try ToolChoicePromptPolicy.prepare(
-                request,
-                modelType: modelType,
+            // The tool-choice policy, the auto-call check and the retry framing
+            // (`servingToolPolicy`, the seam the engine-level tests run).
+            prepared = try Self.servingToolPolicy(
+                request, modelType: modelType, controls: templateControls,
                 allowInternalSchemaMetadata: allowInternalToolSchemaMetadata,
                 glm5PairPostValidation: glm5PairPostValidation)
-            policy = policy.withDeclaredTools(templateControls.declaredTools, modelType: modelType)
-            // The coordinator path serves every request as a stream; the body
-            // says whether the client streams (`StrictToolCallPolicy`).
-            policy.configureClientStream(templateControls.clientStreams ?? (request.stream == true),
-                request: request, modelType: modelType)
-            policy.validatesAutoCallsBeforeStart = InklingAutoCallCheck.applies(modelType: modelType)
-                || GemmaAutoCallCheck.applies(modelType: modelType)
-            // The one retry on this Mac of an Inkling 2 `auto` request whose
-            // call was refused before anything left (`InklingAutoCallRetry`):
-            // the same prompt, its call framed as `required` over the declared tools.
-            // Gemma 4's retry holds the call to its schema with its tool grammar (`GemmaAutoCallRetry`).
-            if case .retry? = InklingAutoCallRetry.current {
-                guard InklingForcedToolCalls.applies(modelType: modelType)
-                        || GemmaAutoCallRetry.applies(modelType: modelType),
-                      let forced = InklingAutoCallRetry.forced(policy) else { throw InklingAutoCallRetry.NotRetried() }
-                policy = forced
-            }
-            prepared = policy
             try checkFirstContentDeadline()
         } catch {
             await releaseBox.fire()
@@ -1633,10 +1616,8 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         // the row it submitted, which the retry waits out.
         if case .first(let retry)? = InklingAutoCallRetry.current, let bridge = engineV2Bridge,
            releaseBox.nativeConsumerLease == nil, exitThinking == nil || loopGuard == nil,
-           InklingAutoCallRetry.admits(prepared: prepared, request: request, modelType: modelType,
-               logprobs: engineV2Logprobs != nil)
-               || GemmaAutoCallRetry.admits(prepared: prepared, request: request, modelType: modelType,
-                   logprobs: engineV2Logprobs != nil),
+           Self.admitsAutoCallRetry(prepared: prepared, request: request, modelType: modelType,
+               logprobs: engineV2Logprobs != nil),
            await bridge.servesDistributedPair == false, await bridge.tracksNativeShutdown == false {
             retry.admit(requestId: requestId, bridge: bridge)
         }
@@ -1710,6 +1691,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                 && ToolStreamPreparation.streamsInklingCalls(request: request, prepared: prepared),
             inklingStartsInAnswer: startsInAnswer,
             gemmaThoughtText: InklingToolReasoningHold.writesGemmaThoughtText(modelType: modelType),
+            qwen4Reasoning: InklingToolReasoningHold.writesQwen4Reasoning(modelType: modelType),
             harmonyCallRecovery: GPTOSSToolCallRecovery.make(modelType: modelType, format: toolHandler?.format,
                 prepared: prepared, loopExit: loopGuard == nil ? nil : exitThinking?.record,
                 enabled: GPTOSSToolCallRecovery.enabled),
@@ -2108,6 +2090,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         inklingStreamsCalls: Bool = false,
         inklingStartsInAnswer: Bool = false,
         gemmaThoughtText: Bool = false,
+        qwen4Reasoning: Bool = false,
         harmonyCallRecovery: GPTOSSToolCallRecovery? = nil,
         thinkSpanReasoning: Bool = false
     ) async throws -> AsyncThrowingStream<MLXServerGenerationEvent, Error> {
@@ -2145,6 +2128,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                 inklingStreamsCalls: inklingStreamsCalls,
                 inklingStartsInAnswer: inklingStartsInAnswer,
                 gemmaThoughtText: gemmaThoughtText,
+                qwen4Reasoning: qwen4Reasoning,
                 harmonyCallRecovery: harmonyCallRecovery,
                 thinkSpanReasoning: thinkSpanReasoning)
             try checkFirstContentDeadline()
@@ -2192,6 +2176,8 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         inklingStartsInAnswer: Bool = false,
         gemmaThoughtText: Bool = false,
         gemmaHoldEnabled: Bool = InklingToolReasoningHold.gemmaEnabled,
+        qwen4Reasoning: Bool = false,
+        qwen4HoldEnabled: Bool = InklingToolReasoningHold.qwen4Enabled,
         harmonyCallRecovery: GPTOSSToolCallRecovery? = nil,
         thinkSpanReasoning: Bool = false
     ) throws -> AsyncThrowingStream<MLXServerGenerationEvent, Error> {
@@ -2223,6 +2209,13 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
             prepared: prepared, gemmaThoughtText: gemmaThoughtText,
             servesCoordinator: withheldReasoningHeartbeat || InklingToolReasoningHold.labLocal,
             logprobs: engineV2Logprobs != nil, enabled: gemmaHoldEnabled)
+        // A Qwen4 `auto` tool request's thought, the native router's reasoning
+        // deltas, waits for its first call or answer byte the same way, when its
+        // own switch is on (`InklingToolReasoningHold.appliesToQwen4`, off by default).
+        let holdsQwen4Thought = InklingToolReasoningHold.appliesToQwen4(
+            prepared: prepared, qwen4Reasoning: qwen4Reasoning,
+            servesCoordinator: withheldReasoningHeartbeat || InklingToolReasoningHold.labLocal,
+            withholdsReasoning: withholdReasoning, logprobs: engineV2Logprobs != nil, enabled: qwen4HoldEnabled)
         let reasoningHoldDeadline = firstContentDeadline
         // One forwarding implementation preserves all parser/event bytes. The
         // native path changes only task ownership and cancellation handoff.
@@ -2288,7 +2281,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                 var callRecovery = harmonyCallRecovery
                 // Held visible thought (`InklingToolReasoningHold`): it is not
                 // sent, so it does not start the response for the call check.
-                var reasoningHold = InklingToolReasoningHold.Gate(releaseAt: holdsReasoning || holdsGemmaThought
+                var reasoningHold = InklingToolReasoningHold.Gate(releaseAt: holdsReasoning || holdsGemmaThought || holdsQwen4Thought
                     ? InklingToolReasoningHold.releaseAt(start: .now, deadline: reasoningHoldDeadline) : nil,
                     mode: holdsGemmaThought ? .gemmaThoughtText : .inklingReasoning)
                 /// A GLM JSON answer leaves only after it validates; its
@@ -2842,6 +2835,8 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         withholdReasoning: Bool = false,
         gemmaThoughtText: Bool = false,
         gemmaHoldEnabled: Bool = InklingToolReasoningHold.gemmaEnabled,
+        qwen4Reasoning: Bool = false,
+        qwen4HoldEnabled: Bool = InklingToolReasoningHold.qwen4Enabled,
         harmonyCallRecovery: GPTOSSToolCallRecovery? = nil
     ) throws -> AsyncThrowingStream<MLXServerGenerationEvent, Error> {
         try makeEventStream(upstream: upstream, cancelUpstream: cancelUpstream,
@@ -2854,7 +2849,8 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
             absorbStrayThinkClose: absorbStrayThinkClose,
             answerStopFilter: answerStopFilter, answerFormat: answerFormat, withholdReasoning: withholdReasoning,
             rewriteHarmonyFinalHeaders: rewriteHarmonyFinalHeaders, gemmaThoughtText: gemmaThoughtText,
-            gemmaHoldEnabled: gemmaHoldEnabled, harmonyCallRecovery: harmonyCallRecovery)
+            gemmaHoldEnabled: gemmaHoldEnabled, qwen4Reasoning: qwen4Reasoning, qwen4HoldEnabled: qwen4HoldEnabled,
+            harmonyCallRecovery: harmonyCallRecovery)
     }
     #endif
 

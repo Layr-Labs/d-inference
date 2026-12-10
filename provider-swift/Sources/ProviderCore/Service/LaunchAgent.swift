@@ -963,6 +963,7 @@ public enum LaunchAgent: Sendable {
         InklingAutoCallCheck.environmentKey,
         InklingToolReasoningHold.environmentKey,
         InklingToolReasoningHold.gemmaEnvironmentKey,
+        InklingToolReasoningHold.qwen4EnvironmentKey,
         InklingAutoCallRetry.environmentKey,
         GemmaAutoCallRetry.environmentKey,
         GemmaAutoCallCheck.environmentKey,

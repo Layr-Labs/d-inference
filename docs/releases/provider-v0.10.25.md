@@ -45,6 +45,13 @@ control, and stops a busy Mac from refusing requests at a collapsed prefill rate
   of a request without a video to at most that many, for a faster prompt with less detail on large images. Unset or
   `0` keeps today's sizes. Setting it, like other `DARKBLOOM_QWEN4_` tuning variables, drops that Mac's reviewed
   serving profile. It is forwarded by the LaunchAgent.
+- **Qwen4-35B-A3B checks its tool calls before anything is sent.** A `tool_choice` `auto` call whose arguments break
+  the request's declared schema is now refused while nothing of the response has left, and served once more on the
+  same Mac with the call framed by Qwen4's forced-call constraint; if that cannot help, Darkbloom sends the request to
+  another Mac as before. Both are on; `DARKBLOOM_QWEN4_AUTO_CALL_CHECK=0` and `DARKBLOOM_QWEN4_AUTO_CALL_RETRY=0` are
+  reviewed switches that restore 0.10.24. An opt-in reasoning hold, `DARKBLOOM_TOOL_REASONING_HOLD_QWEN4=1` (off by
+  default), extends the check to requests that show their thinking, at the cost of a later first visible byte. It is
+  forwarded by the LaunchAgent.
 - **A busy Mac no longer refuses requests at a collapsed prefill rate after a model loads.** Until a model has prefilled
   a prompt alone, deadline admission priced a busy Mac's requests at the rate measured under that load, with no lower
   bound, and one slow sample could refuse almost every request for up to two minutes. That rate now only lifts: to the

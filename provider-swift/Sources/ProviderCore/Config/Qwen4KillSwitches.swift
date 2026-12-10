@@ -303,6 +303,11 @@ public enum Qwen4KillSwitches {
         // limit and no thinking control renders the no-thinking prompt; an off word keeps
         // the model's default thinking (`Qwen4SmallLimitThinkingDefault`).
         Switch("DARKBLOOM_QWEN4_SMALL_LIMIT_THINKING_OFF", .offWord),
+        // Added in 0.10.25, provider-side: a Qwen4-35B-A3B `auto` tool call is checked before the
+        // response starts, and a refused one is served once more on this Mac; an off word returns
+        // every call as generated, as in 0.10.24 (`Qwen4AutoCallCheck`, `Qwen4AutoCallRetry`).
+        Switch("DARKBLOOM_QWEN4_AUTO_CALL_CHECK", .offWord),
+        Switch("DARKBLOOM_QWEN4_AUTO_CALL_RETRY", .offWord),
     ]
 
     static let byKey: [String: Switch] = Dictionary(uniqueKeysWithValues: all.map { ($0.key, $0) })

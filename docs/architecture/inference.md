@@ -5127,7 +5127,22 @@ reasoning parser splits it downstream), so on its own it would start the
 response. With `DARKBLOOM_GEMMA_TOOL_REASONING_HOLD=1` (off by default), on
 the coordinator path it is held until the first byte past it
 (`InklingToolReasoningHold`, `Mode.gemmaThoughtText`), bounded as Inkling 2's
-held thought. A forced
+held thought.
+
+Qwen4-35B-A3B follows Gemma 4's trio. Its `auto` calls are checked like
+`strict` ones until the response starts (`Qwen4AutoCallCheck`, on by default,
+`DARKBLOOM_QWEN4_AUTO_CALL_CHECK`); a call refused before anything left is
+served once more on the same Mac as a `required` call framed by Qwen4's
+forced-call constraint (`Qwen4AutoCallRetry`, on by default,
+`DARKBLOOM_QWEN4_AUTO_CALL_RETRY`); and the visible thought can be held so
+that thinking requests are covered too (`InklingToolReasoningHold.appliesToQwen4`,
+`DARKBLOOM_TOOL_REASONING_HOLD_QWEN4=1`, off by default). Qwen4's calls
+already leave whole when generation ends, so the check moves no call byte.
+The check and retry decisions are made in one place,
+`MultiModelBatchSchedulerEngine+AutoCallSeam.swift`; the hold is decided
+where the stream is built.
+
+A forced
 (`required` or named) call gets streaming options too when the
 client itself streams (`Prepared.clientStreams`: the request's `stream`, on
 the coordinator path the body's own), on three families:

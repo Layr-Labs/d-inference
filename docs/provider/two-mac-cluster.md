@@ -1018,7 +1018,11 @@ plaintext fallback; see the [cluster encryption contract](../architecture/securi
   little free disk (see [Free disk](#free-disk)), writes uncached, hashes every file as it arrives, has its own
   installed worker check the staged configuration and manifest, and only then
   renames the folder into place. An interrupted copy resumes from the staged
-  bytes; the leader's screen shows the rate and time left.
+  bytes; the leader's screen shows the rate and time left. Both Macs check the
+  resume offsets (one per manifest file, each inside its file) and refuse a
+  copy whose offsets do not match, and the sending Mac reads only inside its
+  own files. A copy the leader asks the other Mac to send stops at its next
+  file once that Mac is paired again or no longer paired.
 - **Download.** A catalog model neither Mac has is downloaded on the leader
   through the product's downloader (catalog manifest, per-file and aggregate
   SHA-256, written uncached), cloned into the cluster store and then copied.

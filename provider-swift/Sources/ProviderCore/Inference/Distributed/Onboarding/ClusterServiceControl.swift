@@ -147,7 +147,21 @@ extension ClusterService {
         }
     }
 
+    /// Writes what an accepted lease carries into this Mac's setup record, only while `pairing` (the lease's) is this
+    /// Mac's pairing now and the record's leadership is for its peer, both checked under the record's lock: a lease that
+    /// reached a listener still keyed with an earlier pairing never rewrites what a later one recorded.
+    func updateRecord(forLeaseOf pairing: ClusterSetupLinkExchange.Pairing, _ change: (inout ClusterSetupRecord) -> Void) throws {
+        _ = try store.updateRecord { record in
+            try Self.requireCurrent(pairing, store: pairingStore)
+            guard record.leadership?.peerPin == pairing.peerPin else {
+                throw ClusterSetupFailure("this Mac's setup record is for another pairing, so the lease was not recorded")
+            }
+            change(&record)
+        }
+    }
+
     private func receiveLease(_ data: Data, pairing: ClusterSetupLinkExchange.Pairing, say: @escaping @Sendable (String) -> Void) throws -> Data {
+        try Self.requireCurrent(pairing, store: pairingStore)
         let command = try JSONDecoder().decode(ClusterServiceCommand.self, from: data)
         guard command.op == .lease, let offered = command.claim else { throw ClusterSetupFailure("the control listener takes leases only") }
         ensureControl(pairing: pairing)
@@ -168,12 +182,13 @@ extension ClusterService {
         var unrecorded: ClusterSetupFailure?
         if let intent = ClusterControlIntent.toRecord(answer: result.answer, leaderServing: command.serving,
                                                       recorded: (try? store.readRecord())?.leadership?.serving) {
-            unrecorded = ClusterLeaseIntentRecording.record(intent, write: { _ = try store.updateRecord { $0.leadership?.serving = intent } },
-                                                            say: say)
+            unrecorded = ClusterLeaseIntentRecording.record(intent, write: {
+                try updateRecord(forLeaseOf: pairing) { $0.leadership?.serving = intent }
+            }, say: say)
         }
         // Recorded only from an accepted lease: a refused (stale) leader never rewrites what this Mac may serve alone.
         if let verdicts = ClusterControlAloneVerdicts.toRecord(answer: result.answer, facts: facts, forPlan: command.alonePlan, savedPlan: savedPlan) {
-            try? store.updateRecord {
+            try? updateRecord(forLeaseOf: pairing) {
                 if $0.aloneHolders != verdicts.holders || $0.aloneHoldersPlan != verdicts.plan {
                     $0.aloneHolders = verdicts.holders; $0.aloneHoldersPlan = verdicts.plan
                 }

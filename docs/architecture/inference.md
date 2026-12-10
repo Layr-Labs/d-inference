@@ -7935,6 +7935,20 @@ At most once per `ClusterService.listenerCheckSeconds`
 - a pairing store that cannot be read changes nothing, as an unreadable setup
   record leaves a running part alone.
 
+Between two checks a listener can still hold a pairing that is no longer this
+Mac's, and an unreadable store leaves it running. Every request it takes (the
+setup answer, a delivery, a command, a lease, and each model copy's begin and
+commit) first checks that the listener's pairing is this Mac's pairing now
+(`ClusterService.requireCurrent`), from the pairing records alone with no
+Keychain read (`ClusterSetupLinkExchange.currentIdentity`). A changed pairing,
+no pairing or an unreadable store refuses the request before anything it asks
+for is done. A model this Mac sends on the leader's request stops at its next
+file once that pairing is no longer this Mac's (`ClusterModelCopyClient.copy`,
+`proceed`). What an accepted lease carries (the serving intent, the alone
+verdicts) is written only while the lease's pairing is still current and the
+setup record leads with that pairing's peer, both checked under the record's
+lock (`ClusterService.updateRecord(forLeaseOf:_:)`).
+
 Each restart or stop of the exchange's listener names its reason in the service
 log; the control lease's listener restarts and stops without a line. The
 control node of an earlier pairing is dropped once the pairing names another
@@ -10826,6 +10840,10 @@ fetches the CDN's file first, then the coordinator's answer through
 `CoordinatorURLSession` (the coordinator certificate pin,
 [encryption → Coordinator connection](security/encryption.md#coordinator-connection)),
 and writes the first encoding this Mac's worker describes as `manifest.json`.
+Each fetch is bounded as its body arrives (`ClusterBoundedFetch`): an answer
+other than 200, a declared length over `ClusterCatalogArtifact.maximumManifestBytes`
+(1 MiB) or a body that grows past it cancels the request at once, and a request
+still running at its time limit is cancelled rather than left to finish.
 The cluster approval read (`ClusterApprovalFetch`) checks the same pin through
 its session delegate (`ClusterNoRedirect`). A copy over the cable sends those same bytes, and
 the receiving Mac's worker checks them before the folder is renamed into place.

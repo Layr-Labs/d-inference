@@ -1,6 +1,6 @@
 # The local API: an OpenAI-compatible server on your Mac
 
-> Last updated: 2026-12-01
+> Last updated: 2026-12-09
 
 Your Mac's models as an OpenAI-compatible HTTP server for your own tools,
 served two ways: **Both**, the default (`darkbloom start`: beside the Darkbloom
@@ -366,6 +366,14 @@ next request reads it again, with no restart.
   waits on one: URLSession delivers every request's bytes on one queue, which
   never waits (`UpstreamTaskHandler`,
   `provider-swift/Sources/ProviderCore/Server/LocalRouterUpstream.swift`).
+- **The bodies being passed on share one budget.** A request body is copied
+  for its upstream request only once its size fits 64 MiB shared by every
+  pass-on in flight, twice the largest body the local API takes
+  (`LocalRouterUploadBudget.standardCapacity`,
+  `provider-swift/Sources/ProviderCore/Server/LocalRouterUploadBudget.swift`);
+  the copy's share comes back when its upstream request ends. A request that
+  would go past it is not sent: HTTP `503`, code `local_router_busy`,
+  `Retry-After: 1` (`URLSessionLocalRouterTransport.send`).
 - **What comes back:** the coordinator's answer with its status, body and
   `Retry-After` as sent, plus `X-Darkbloom-Served-By: darkbloom` and
   `X-Darkbloom-Route-Used: self|prefer`. This Mac's own answers carry
@@ -550,6 +558,12 @@ its text prefixes are kept in page-locked RAM only; elsewhere its prefix cache
 is off (`RequestCachePolicy.localServing`,
 `provider-swift/Sources/ProviderCore/Inference/PrefixCache/RequestCachePolicy.swift`).
 Unset, empty or `default` keeps the cache; any other value is `memory_only`.
+Whichever policy applies, this API's requests reuse prefixes (KV, SSD
+checkpoints and prompt tokens) only within one scope per start of the local
+API, for every model (`nativeLocalCacheScope` in `makeLocalInferenceApplication`,
+`provider-swift/Sources/ProviderCore/Server/LocalInferenceHTTP.swift`): no
+request from outside it finds what they cached, and a restart starts their
+caches cold.
 Coordinator requests never read it. `/metrics` counts the coordinator's
 requests by policy (`darkbloom_cache_policy_requests_total{policy}`), the SSD
 tier's refusals of a `memory_only` request's engine calls
@@ -705,7 +719,7 @@ restart (`provider-swift/Sources/ProviderCore/Server/LocalResponseConversation.s
 
 | Behavior | Local contract | Source |
 |---|---|---|
-| Input limit | Responses POST bodies use `min(maxUploadBytes, 2 * 1024 * 1024)`; the larger Chat upload cap does not apply. Reconstructed history still passes ordinary token/context admission. | `provider-swift/Sources/ProviderCore/Server/LocalChatUploadResponder.swift` (`respond`) |
+| Input limit | Responses POST bodies use `min(maxUploadBytes, 2 * 1024 * 1024)`; the larger Chat upload cap does not apply. A continuation's stored history and its body together must fit `maxUploadBytes` (32 MiB), counted as serialized bytes before the history is parsed or joined to the body; past it, JSON HTTP `413`, code `continuation_too_large`, before model acquisition or SSE setup. Reconstructed history still passes ordinary token/context admission. | `provider-swift/Sources/ProviderCore/Server/LocalChatUploadResponder.swift` (`respond`); `LocalResponseConversation.prepare` |
 | Continuation ID | Omitted or JSON `null` starts without prior history. Non-null non-string values, empty/unknown IDs, evicted IDs and IDs whose history was too large to keep return JSON HTTP `400`, code `previous_response_not_found`, before model acquisition or SSE setup. | `LocalResponseConversation.prepare`; `LocalChatUploadResponder.respond` |
 | Saved history | Input plus one assistant turn containing answer, reasoning and tool calls; tool-result `call_id` is preserved. A streamed completed/incomplete response is recorded before its terminal frame is forwarded; a failed frame is not recorded. | `LocalResponseConversation.conversation`, `finalResponse`; `provider-swift/Sources/ProviderCore/Server/LocalResponseConversationStore.swift` (`record`, `recording`) |
 | Continuation lifetime | One history store per local application. Defaults are `maxResponses = 256`, `maxBytes = 64 * 1024 * 1024` and `maxEntryBytes = localInferenceMaxUploadBytes` (32 MiB, the largest body the local API takes), measured as retained serialized histories including inline media. Reads refresh recency; oldest entries are evicted. A history larger than `maxEntryBytes` (or the byte cap) is not saved and evicts nothing: it is larger than any request body the local API takes, and each continuation parses its history and serializes it again before admission. Continuing it returns `previous_response_not_found`. This is not a total process-memory bound. | `LocalResponseConversationStore.init`, `conversation`, `save`; `provider-swift/Sources/ProviderCore/Server/LocalInferenceHTTP.swift` (`makeLocalInferenceApplication`) |

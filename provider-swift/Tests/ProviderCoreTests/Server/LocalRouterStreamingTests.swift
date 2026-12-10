@@ -259,6 +259,140 @@ struct LocalRouterStreamingTests {
         #expect(received.bytes < outcome.written)
     }
 
+    /// A body's copy for URLSession is made only once its size fits the transport's upload budget, and lives until
+    /// its task ends: a request that would go past the budget is refused before anything is sent, and each ended
+    /// request gives its share back.
+    @Test func aBodyIsCopiedOnlyWithinTheUploadBudgetAndAnEndedRequestGivesItsShareBack() async throws {
+        let gate = RouterGate()
+        let arrivals = Arrivals()
+        let router = Router()
+        router.post("/held") { _, _ -> Response in
+            arrivals.arrive()
+            await gate.wait()
+            return Response(status: .ok, body: .init(byteBuffer: ByteBuffer(string: "done")))
+        }
+        let app = Application(router: router, configuration: .init(address: .hostname("127.0.0.1", port: 0)))
+        try await app.test(.live) { client in
+            let port = try #require(client.port)
+            let budget = LocalRouterUploadBudget(capacity: 16)
+            let transport = URLSessionLocalRouterTransport(uploadBudget: budget)
+            func post(_ bytes: Int) -> LocalRouterUpstreamRequest {
+                .init(url: URL(string: "http://localhost:\(port)/held")!, method: "POST",
+                      headers: ["Content-Type": "application/json"],
+                      body: ByteBuffer(string: String(repeating: "a", count: bytes)),
+                      connectTimeout: .seconds(5), idleTimeout: .seconds(10))
+            }
+            async let held = transport.send(post(10))
+            await arrivals.all(1, within: .seconds(5))
+            #expect(arrivals.received == 1)
+            #expect(budget.reservedBytes == 10)
+            do {
+                _ = try await transport.send(post(10))
+                Issue.record("a body past the upload budget was sent")
+            } catch let error as LocalRouterUpstreamError {
+                #expect(error == .uploadBudgetExhausted)
+            }
+            #expect(budget.reservedBytes == 10)
+            gate.open()
+            let answer = try await held
+            var text = ""
+            for try await chunk in answer.body { text += String(buffer: chunk) }
+            #expect(text == "done")
+            // The task ends just after its body's end.
+            #expect(await Self.eventually { budget.reservedBytes == 0 })
+            let next = try await transport.send(post(16))
+            #expect(next.status == 200)
+            #expect(arrivals.received == 2)
+        }
+    }
+
+    /// The head's outcome reaches a caller that registers for it after the request already ended.
+    @Test func aRequestThatEndedBeforeItsCallerWaitedHandsItsOutcomeOver() async throws {
+        let session = URLSession(configuration: .ephemeral)
+        defer { session.invalidateAndCancel() }
+        let task = session.dataTask(with: URL(string: "http://127.0.0.1:9/never")!)
+
+        let cancelled = UpstreamTaskHandler()
+        cancelled.urlSession(session, task: task, didCompleteWithError: URLError(.cancelled))
+        let afterCancel = try #require(await Self.lateHead(cancelled), "the caller was never resumed")
+        #expect(throws: CancellationError.self) { try afterCancel.get() }
+
+        let timedOut = UpstreamTaskHandler()
+        timedOut.fail(LocalRouterUpstreamError.connectTimedOut)
+        let afterTimeout = try #require(await Self.lateHead(timedOut), "the caller was never resumed")
+        #expect(throws: LocalRouterUpstreamError.connectTimedOut) { try afterTimeout.get() }
+
+        let answered = UpstreamTaskHandler()
+        let head = try #require(HTTPURLResponse(url: URL(string: "http://127.0.0.1:9/never")!, statusCode: 204,
+                                                httpVersion: "HTTP/1.1", headerFields: ["X-Fixture": "1"]))
+        answered.urlSession(session, dataTask: task, didReceive: head, completionHandler: { _ in })
+        let afterHead = try #require(await Self.lateHead(answered), "the caller was never resumed")
+        let response = try afterHead.get()
+        #expect(response.status == 204)
+        #expect(response.headers["x-fixture"] == "1")
+    }
+
+    /// A pass-on whose task was cancelled before it started (the client left at once) ends at once, every time, and
+    /// gives its upload share back.
+    @Test func aRequestCancelledBeforeItStartsEndsAtOnce() async throws {
+        let port = try Self.freePort()
+        let budget = LocalRouterUploadBudget(capacity: 64)
+        let transport = URLSessionLocalRouterTransport(uploadBudget: budget)
+        let request = LocalRouterUpstreamRequest(
+            url: URL(string: "http://127.0.0.1:\(port)/v1/chat/completions")!, method: "POST", headers: [:],
+            body: ByteBuffer(string: "{}"), connectTimeout: .seconds(30), idleTimeout: .seconds(30))
+        for _ in 0..<20 {
+            let outcome = LockedOutcome<Void>()
+            Task {
+                withUnsafeCurrentTask { $0?.cancel() }
+                do {
+                    _ = try await transport.send(request)
+                    outcome.set(.success(()))
+                } catch {
+                    outcome.set(.failure(error))
+                }
+            }
+            let ended = try #require(await outcome.value(within: .seconds(5)), "a cancelled pass-on kept waiting")
+            #expect(throws: CancellationError.self) { try ended.get() }
+        }
+        #expect(await Self.eventually { budget.reservedBytes == 0 })
+    }
+
+    @Test func anUploadReservationIsGivenBackOnceAndWhenLetGo() {
+        let budget = LocalRouterUploadBudget(capacity: 10)
+        let first = budget.reserve(6)
+        #expect(first != nil)
+        #expect(budget.reserve(5) == nil)
+        first?.release()
+        first?.release()
+        #expect(budget.reservedBytes == 0)
+        do {
+            let held = budget.reserve(10)
+            #expect(held != nil && budget.reservedBytes == 10)
+        }
+        #expect(budget.reservedBytes == 0)
+        #expect(budget.reserve(0) != nil)
+        #expect(budget.reserve(11) == nil)
+    }
+
+    private static func eventually(within limit: Duration = .seconds(5), _ condition: () -> Bool) async -> Bool {
+        let deadline = ContinuousClock.now + limit
+        while !condition(), ContinuousClock.now < deadline { try? await Task.sleep(for: .milliseconds(5)) }
+        return condition()
+    }
+
+    /// What `handler` hands a caller that registers now; nil when nothing comes within `limit`, so a caller that would
+    /// wait for good fails the test instead of hanging it.
+    private static func lateHead(_ handler: UpstreamTaskHandler,
+                                 within limit: Duration = .seconds(5)) async -> Result<LocalRouterUpstreamResponse, Error>? {
+        let outcome = LockedOutcome<LocalRouterUpstreamResponse>()
+        Task {
+            do { outcome.set(.success(try await withCheckedThrowingContinuation { handler.awaitHead($0) })) }
+            catch { outcome.set(.failure(error)) }
+        }
+        return await outcome.value(within: limit)
+    }
+
     @Test func aClosedPortFailsPlainlyAndQuickly() async throws {
         // A port that was just free; nothing listens there.
         let port = try LocalRouterStreamingTests.freePort()
@@ -291,6 +425,24 @@ struct LocalRouterStreamingTests {
         }
         guard bound else { throw POSIXError(.EADDRNOTAVAIL) }
         return Int(UInt16(bigEndian: address.sin_port))
+    }
+}
+
+/// One outcome, set once from another task, read with a deadline.
+final class LockedOutcome<Value: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var outcome: Result<Value, Error>?
+
+    func set(_ result: Result<Value, Error>) { lock.withLock { outcome = result } }
+
+    /// The outcome once set, or nil when `limit` passes first.
+    func value(within limit: Duration) async -> Result<Value, Error>? {
+        let deadline = ContinuousClock.now + limit
+        while ContinuousClock.now < deadline {
+            if let outcome = lock.withLock({ outcome }) { return outcome }
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        return lock.withLock { outcome }
     }
 }
 

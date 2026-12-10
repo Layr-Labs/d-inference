@@ -259,6 +259,76 @@ struct LocalResponseConversationTests {
         ])
     }
 
+    @Test("a continuation's history plus its body is held to one byte budget; one at the budget continues")
+    func continuationOverTheByteBudgetIsRefused() throws {
+        let store = LocalResponseConversationStore()
+        let first = try prepared(#"{"model":"m","input":"My name is Ada."}"#, store)
+        store.record(responseID: "resp_1", output: [.message(id: "msg_1", text: "Nice to meet you, Ada.")],
+                     inputItems: first.items)
+        let history = try #require(store.conversation(for: "resp_1"))
+        let body = Data(#"{"model":"m","previous_response_id":"resp_1","input":"What is my name?"}"#.utf8)
+
+        let atBudget = LocalResponseConversation.prepare(
+            body: body, maxBytes: history.count + body.count, conversation: store.conversation(for:))
+        guard case .prepared(let rewritten?, _) = atBudget else { throw NotPrepared(preparation: atBudget) }
+        #expect(try messages(rewritten).count == 3)
+        let over = LocalResponseConversation.prepare(
+            body: body, maxBytes: history.count + body.count - 1, conversation: store.conversation(for:))
+        #expect(over == .continuationTooLarge(limit: history.count + body.count - 1))
+    }
+
+    @Test("the byte budget is checked before the stored history is parsed")
+    func continuationBudgetPrecedesParsingTheHistory() {
+        let body = Data(#"{"model":"m","previous_response_id":"resp_1","input":"Go on."}"#.utf8)
+        // Not JSON: once parsed, it reads as an unknown response.
+        let history = Data(repeating: UInt8(ascii: "x"), count: 64)
+        let limit = history.count + body.count
+        #expect(LocalResponseConversation.prepare(body: body, maxBytes: limit - 1, conversation: { _ in history })
+            == .continuationTooLarge(limit: limit - 1))
+        #expect(LocalResponseConversation.prepare(body: body, maxBytes: limit, conversation: { _ in history })
+            == .previousResponseNotFound)
+    }
+
+    @Test(arguments: [false, true])
+    func continuationOverTheUploadLimitIs413BeforeAcquisition(streaming: Bool) async throws {
+        let spy = ResponseIDAcquisitionSpy()
+        let store = LocalResponseConversationStore()
+        store.save(responseID: "resp_long", conversation: Data(
+            #"[{"role":"user","content":"\#(String(repeating: "a", count: 4000))"}]"#.utf8))
+        let engine = MultiModelBatchSchedulerEngine(
+            acquire: { id in
+                await spy.mark()
+                throw MultiModelBatchSchedulerEngineError.modelNotLoaded(id)
+            },
+            tokenizerProvider: { _ in throw MultiModelBatchSchedulerEngineError.noModelLoadedForTokenization },
+            availableModels: { ["fixture"] })
+        let upload = LocalChatUploadResponder(
+            inner: Router<BasicRequestContext>().buildResponder(), service: MLXOpenAIService(engine: engine),
+            maxUploadBytes: 4096, responseConversations: store)
+        let app = Application(responder: CORSResponder(inner: upload),
+                              configuration: .init(address: .hostname("127.0.0.1", port: 0)))
+        let input = String(repeating: "b", count: 200)
+        try await app.test(.router) { client in
+            let continuing = #"{"model":"fixture","previous_response_id":"resp_long","input":"\#(input)","stream":\#(streaming)}"#
+            try await client.execute(uri: "/v1/responses", method: .post, headers: [.contentType: "application/json"],
+                                     body: ByteBuffer(string: continuing)) { response in
+                #expect(response.status == .contentTooLarge)
+                let text = String(buffer: response.body)
+                let error = try JSONDecoder().decode(OpenAIErrorResponse.self, from: Data(text.utf8))
+                #expect(error.error.code == "continuation_too_large")
+                #expect(!text.contains("data:"))
+            }
+            #expect(await spy.count == 0)
+            // The same input on its own is within the limit.
+            let alone = #"{"model":"fixture","input":"\#(input)","stream":\#(streaming)}"#
+            try await client.execute(uri: "/v1/responses", method: .post, headers: [.contentType: "application/json"],
+                                     body: ByteBuffer(string: alone)) { response in
+                #expect(response.status != .contentTooLarge)
+            }
+            #expect(await spy.count == 1)
+        }
+    }
+
     @Test("a recorded stream passes every frame through and remembers its response")
     func recordingPassesFramesThroughAndRemembersTheCompletedResponse() async throws {
         let store = LocalResponseConversationStore()

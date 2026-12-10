@@ -6,8 +6,10 @@ import {
   clipboardText,
   externalURL,
   isTrustedSender,
+  rendererAction,
   rendererFile,
 } from '../src/main/security';
+import type { Action } from '../src/shared/contracts';
 
 const mainFrame = { url: 'darkbloom://app/index.html' };
 const window = { mainFrame };
@@ -82,4 +84,132 @@ it('opens fixed social destinations without expanding device-link hosts', () => 
   expect(externalURL('x', undefined)).toBe(socialLinks.x);
   expect(() => externalURL('link', socialLinks.x)).toThrow('Unsupported link');
   expect(() => externalURL('link', socialLinks.slack)).toThrow('Unsupported link');
+});
+
+// Each action as the renderer sends it, as `rendererAction` must pass it on.
+const sentActions: Action[] = [
+  { action: 'start', models: [], local: false },
+  { action: 'start', models: ['gemma-4-26b'], local: false, endpoint: true },
+  { action: 'switch', models: ['gemma-4-26b', 'qwen-3.5-9b'] },
+  { action: 'stop' },
+  { action: 'account-signin' },
+  { action: 'download', model: 'gemma-4-26b' },
+  { action: 'remove', model: 'mlx-community/Qwen3.5-9B-4bit' },
+  { action: 'cancel', operation: '0b7f4c1e-6d2a-4f53-9a3e-2c8d5b1f7e90' },
+  {
+    action: 'settings',
+    revision: 'r-41',
+    name: 'Studio Mac',
+    idle_minutes: 30,
+    auto_update: true,
+    schedule: { enabled: true, windows: [{ days: ['mon', 'tue'], start: '09:00', end: '17:30' }] },
+  },
+  { action: 'cooling', enabled: true, speed: 70, temperature: 55 },
+  { action: 'cooling', enabled: false },
+  { action: 'waitlist', email: 'owner@example.com', reasons: ['memory', 'macos'] },
+  {
+    action: 'autopilot',
+    models: ['gemma-4-26b'],
+    pinned: ['gemma-4-26b'],
+    downloads: ['qwen-3.5-9b'],
+    endpoint: false,
+  },
+  { action: 'autopilot_pin', models: ['gemma-4-26b'] },
+  { action: 'autopilot_models' },
+];
+
+it('passes on every action the renderer sends, serialized exactly as before', () => {
+  for (const action of sentActions) {
+    const checked = rendererAction(action);
+    expect(checked).not.toBe(action);
+    expect(JSON.stringify(checked)).toBe(JSON.stringify(action));
+  }
+});
+
+it('drops an optional field that is undefined or null, as the runtime reports a schedule', () => {
+  const settings = {
+    action: 'settings',
+    revision: 'r-41',
+    name: 'Studio Mac',
+    idle_minutes: 30,
+    auto_update: false,
+  } as const;
+  expect(rendererAction({ ...settings, schedule: null })).toEqual(settings);
+  expect(rendererAction({ ...settings, schedule: undefined })).toEqual(settings);
+  expect(rendererAction({ action: 'start', models: ['a'], local: undefined })).toEqual({
+    action: 'start',
+    models: ['a'],
+  });
+});
+
+it('refuses an action that is not one the app sends, or has a field of the wrong shape', () => {
+  const settings = {
+    action: 'settings',
+    revision: 'r-41',
+    name: 'Studio Mac',
+    idle_minutes: 30,
+    auto_update: true,
+  };
+  const window = { days: ['mon'], start: '09:00', end: '17:00' };
+  for (const value of [
+    null,
+    'stop',
+    ['stop'],
+    {},
+    { action: 'shutdown' },
+    { action: 'constructor' },
+    { action: 'toString' },
+    { action: 7 },
+    // Fields of another action, or none the app sends.
+    { action: 'stop', id: '0b7f4c1e-6d2a-4f53-9a3e-2c8d5b1f7e90' },
+    { action: 'stop', model: 'gemma-4-26b' },
+    // Missing or mistyped fields.
+    { action: 'download' },
+    { action: 'download', model: null },
+    { action: 'start', models: 'gemma-4-26b' },
+    { action: 'start', models: [7] },
+    { action: 'start', models: [, 'gemma-4-26b'] },
+    { action: 'start', models: [], local: 'yes' },
+    { action: 'cooling', enabled: 1 },
+    { action: 'cooling', enabled: true, speed: Number.NaN },
+    { ...settings, idle_minutes: '30' },
+    { ...settings, idle_minutes: Number.POSITIVE_INFINITY },
+    { ...settings, auto_update: undefined },
+    { ...settings, schedule: [] },
+    { ...settings, schedule: { enabled: true, windows: [window], timezone: 'UTC' } },
+    { ...settings, schedule: { enabled: true, windows: [{ ...window, days: 'mon' }] } },
+    { ...settings, schedule: { enabled: true, windows: [{ ...window, extra: true }] } },
+  ])
+    expect(() => rendererAction(value), JSON.stringify(value)).toThrow('Invalid action');
+});
+
+it('refuses an action past the runtime body limit before reading the rest of it', () => {
+  // The name and the action's own name share the 16,384 bytes the runtime reads.
+  expect(rendererAction({ action: 'download', model: 'm'.repeat(16_376) })).toBeTruthy();
+  expect(() => rendererAction({ action: 'download', model: 'm'.repeat(16_377) })).toThrow(
+    'Backend action too large',
+  );
+  // A long list is refused by its length, before any of its items is read.
+  let itemsRead = 0;
+  const models = new Proxy(Array<string>(1_000_000), {
+    get(target, key, receiver) {
+      if (typeof key === 'string' && /^\d+$/.test(key)) itemsRead++;
+      return Reflect.get(target, key, receiver);
+    },
+  });
+  expect(() => rendererAction({ action: 'switch', models })).toThrow('Backend action too large');
+  expect(itemsRead).toBe(0);
+  // Small items count too: here the windows add up past the limit together.
+  const day = { days: Array(1_200).fill('mon'), start: '09:00', end: '17:00' };
+  const schedule = { enabled: false, windows: Array(14).fill(day) };
+  expect(() =>
+    rendererAction({
+      action: 'settings',
+      revision: 'r-41',
+      name: 'Studio Mac',
+      idle_minutes: 30,
+      auto_update: true,
+      schedule,
+    }),
+  ).toThrow('Backend action too large');
 });

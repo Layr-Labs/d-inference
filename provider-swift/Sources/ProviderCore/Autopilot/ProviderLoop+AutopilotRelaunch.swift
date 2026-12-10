@@ -105,17 +105,21 @@ extension ProviderLoop {
 
     /// Reads, from this Mac's own daemon-state file and before this process
     /// writes it, the models Autopilot owned under the previous run: its
-    /// `autopilot.adopted_models` and `held_models`. Absent or unreadable: nil.
+    /// `autopilot_state.adopted_models` and `held_models` (the key the daemon
+    /// state is written under, `DaemonState+Coding`; an older writer's
+    /// `autopilot` when that is absent). Absent or unreadable: nil.
     func captureAutopilotPriorOwned() {
         autopilotPriorOwnedModels = Self.autopilotPriorOwned(at: daemonStateFileOverride ?? DaemonStateFile.path())
     }
 
     /// Only the two fields, by their literal on-disk keys (the file is written
-    /// with snake-case keys), so a file of an earlier schema still reads.
+    /// with snake-case keys), so a file of an earlier schema still reads. The
+    /// snapshot's key is read in the daemon state decoder's own order:
+    /// `autopilot_state`, then `autopilot`.
     static func autopilotPriorOwned(at url: URL) -> Set<String>? {
         guard let data = try? Data(contentsOf: url),
               let prior = try? JSONDecoder().decode(PriorDaemonState.self, from: data),
-              let autopilot = prior.autopilot
+              let autopilot = prior.autopilotState ?? prior.autopilot
         else { return nil }
         return Set(autopilot.adoptedModels ?? []).union((autopilot.heldModels ?? []).map(\.modelId))
     }
@@ -130,7 +134,9 @@ extension ProviderLoop {
             let heldModels: [Hold]?
             enum CodingKeys: String, CodingKey { case adoptedModels = "adopted_models", heldModels = "held_models" }
         }
+        let autopilotState: Autopilot?
         let autopilot: Autopilot?
+        enum CodingKeys: String, CodingKey { case autopilotState = "autopilot_state", autopilot }
     }
 
     /// Writes an empty record if there is no file yet, so a later start is strict.

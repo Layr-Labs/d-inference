@@ -54,15 +54,16 @@ struct AutopilotRelaunchTests {
             return Relaunch(fixture: fixture, directory: directory)
         }
 
-        /// A daemon-state file in 0.10.24's on-disk form: snake-case keys,
+        /// A daemon-state file in 0.10.24's on-disk form: snake-case keys, the
+        /// snapshot under `autopilot_state` (`key` names an older writer's key),
         /// written as literal bytes, never by this build's encoder.
-        static func priorState(adopted: [String], held: [String] = []) -> Data {
+        static func priorState(adopted: [String], held: [String] = [], key: String = "autopilot_state") -> Data {
             func list(_ ids: [String]) -> String { ids.map { "\"\($0)\"" }.joined(separator: ",") }
             let holds = held.map { #"{"model_id":"\#($0)","expires_at_ms":1765000000000}"# }.joined(separator: ",")
             let autopilot = #"{"protocol":3,"enabled":true,"consent_enabled":true,"active":true,"selected_models":[],"#
                 + #""adopted_models":[\#(list(adopted))],"held_models":[\#(holds)]}"#
             return Data((#"{"schema":1,"pid":4242,"version":"0.10.24","written_at":1765000000.5,"#
-                + #""started_at":1764990000.25,"autopilot":\#(autopilot)}"#).utf8)
+                + #""started_at":1764990000.25,""# + key + #"":\#(autopilot)}"#).utf8)
         }
     }
 
@@ -249,7 +250,8 @@ struct AutopilotRelaunchTests {
     /// owner is unknown, so nothing is kept as Autopilot's.
     @Test func anUnknownOwnerKeepsNothing() async throws {
         for prior in [nil, Data("not json".utf8), Data(#"{"schema":1,"pid":1}"#.utf8),
-                      Data(#"{"autopilot":{"adopted_models":"x"}}"#.utf8)] as [Data?] {
+                      Data(#"{"autopilot":{"adopted_models":"x"}}"#.utf8),
+                      Data(#"{"autopilot_state":{"adopted_models":"x"}}"#.utf8)] as [Data?] {
             let r = try await Relaunch.make(persisted: [F.inventory], resident: [F.inventory], priorState: prior)
             await r.loop.prepareAutopilotRelaunch()
             #expect(await r.loop.autopilotRelaunchKeptForTesting.isEmpty)
@@ -295,6 +297,9 @@ struct AutopilotRelaunchTests {
         let old = dir.appendingPathComponent("old.json")
         try Relaunch.priorState(adopted: [F.inventory], held: [F.spare]).write(to: old)
         #expect(ProviderLoop.autopilotPriorOwned(at: old) == [F.inventory, F.spare])
+        let legacy = dir.appendingPathComponent("legacy.json")
+        try Relaunch.priorState(adopted: [F.spare], key: "autopilot").write(to: legacy)
+        #expect(ProviderLoop.autopilotPriorOwned(at: legacy) == [F.spare])
 
         var snapshot = ModelAutopilotSnapshot(enabled: true)
         snapshot.adoptedModels = [F.inventory]
@@ -303,6 +308,8 @@ struct AutopilotRelaunchTests {
         DaemonStateFile.write(DaemonState(pid: 4242, version: "test", writtenAt: 1, startedAt: 1, autopilot: snapshot),
             to: current)
         #expect(ProviderLoop.autopilotPriorOwned(at: current) == [F.inventory, F.spare])
+        let written = try JSONSerialization.jsonObject(with: Data(contentsOf: current)) as? [String: Any]
+        #expect(written?["autopilot_state"] != nil, "the daemon state's own key for the snapshot")
         #expect(ProviderLoop.autopilotPriorOwned(at: dir.appendingPathComponent("absent.json")) == nil)
     }
 

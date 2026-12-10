@@ -242,8 +242,9 @@ inventory, never as ordinary, and is adopted once resident with its live hash
 equal to the start hash, else withdrawn and unloaded. The first start that finds
 no record at all (the update from a release that never wrote one) keeps, once,
 as `bridge`, each persisted model meeting the same basis that the previous run
-reported as Autopilot's: listed in `autopilot.adopted_models` or `held_models`
-of the `daemon-state.json` it left, read at the top of `run()` before this
+reported as Autopilot's: listed in `autopilot_state.adopted_models` or
+`held_models` (an older writer's `autopilot`) of the `daemon-state.json` it
+left, read at the top of `run()` before this
 process writes that file (`captureAutopilotPriorOwned`; only those two fields,
 by their on-disk keys, so an earlier schema still reads). A model whose owner
 is unknown (no file, an unreadable one, or neither field) is the operator's and

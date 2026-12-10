@@ -679,11 +679,11 @@ public enum LaunchAgent: Sendable {
     /// `DARKBLOOM_QWEN4_IMAGE_TOKENS`: an opt-in per-image visual-token cap for
     /// Qwen4-35B-A3B still images (`MediaIngest.qwen4ImageMaxTokens`); unset or
     /// `0` keeps each image at the checkpoint's own size (the default).
-    /// `DARKBLOOM_QWEN4_DECODE_TEXT_POSITIONS`: an opt-in for Qwen4-35B-A3B
-    /// requests that carry positions: their decode steps pass them in the
-    /// text form (SDK `EngineLoopV2.qwen4DecodeTextPositions`, read once per
-    /// process); off unless `1`, `true`, `yes` or `on`. Forwarded at its
-    /// value, on words included, unlike the kill switches below.
+    /// `DARKBLOOM_QWEN4_DECODE_TEXT_POSITIONS`: Qwen4-35B-A3B requests that
+    /// carry positions pass them to their decode steps in the text form (SDK
+    /// `EngineLoopV2.qwen4DecodeTextPositions`, read once per process); on by
+    /// default (`SDKFeatureDefaults`), `0` turns it off. An operator's value is
+    /// forwarded at its value; the release's own `1` never is.
     /// The SDK's native Qwen4 kill switches (`Qwen4KillSwitches.all`) are
     /// forwarded by `passthroughEnvironment` only at a restoring value.
     /// `DARKBLOOM_LOCAL_MEMORY_WAIT_SECONDS`: a bound on how long the owner's

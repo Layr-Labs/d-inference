@@ -884,6 +884,12 @@ public enum LaunchAgent: Sendable {
         // per process): a waiting text prompt that finishes in one step is
         // admitted beside a partial prefill; on by default, `0` turns it off.
         "DARKBLOOM_CBV2_FINISHING_PROMPT_LANE",
+        // SDK-read (`CBv2SchedulerConfig.envFinishingPromptsClaimUnderFixedGrid`,
+        // once per process): under a fixed prefill chunk grid (Qwen4-35B-A3B),
+        // a waiting text prompt whose remainder fits one grid cell takes the
+        // next step's cell instead of waiting for a long prompt's whole
+        // prefill; off unless `1`, `true`, `yes` or `on`.
+        "DARKBLOOM_CBV2_FINISHING_PROMPT_LANE_ON_GRID",
         // SDK-read (`CBv2LayerSubmission.configuredStride`, once per process):
         // every CBv2 engine without its own stride submits its decode steps'
         // graphs every N attention layers; unset or `0` is off.

@@ -30,6 +30,11 @@ Prepared on 2026-12-09; tagging and publication are separate steps.
 - Qwen4-35B-A3B: an opt-in per-image visual-token cap, `DARKBLOOM_QWEN4_IMAGE_TOKENS` (256–16,384; off by default). With
   it set, each still image of a request without a video is sized to at most that many visual tokens, and the media gate
   prices the same size. Unset or `0` keeps today's sizes.
+- Qwen4-35B-A3B: an opt-in finishing lane under the fixed prefill grid, `DARKBLOOM_CBV2_FINISHING_PROMPT_LANE_ON_GRID`
+  (off by default). With it set, a waiting text prompt that fits one grid cell takes the next step's cell instead of
+  waiting for a long prompt's whole prefill; each long prompt is passed at most twice. It is designed to leave tokens
+  unchanged: every prompt keeps the grid cuts it has without it (SDK test
+  `CBv2FixedGridFinishingClaimTests.testTheClaimLeavesEveryPromptsCutsAsWithoutIt`).
 - Qwen4-35B-A3B: a `tool_choice` `auto` call that breaks the request's declared schema is now refused before anything
   is sent and served once more on the same Mac (both on; `DARKBLOOM_QWEN4_AUTO_CALL_CHECK=0` /
   `DARKBLOOM_QWEN4_AUTO_CALL_RETRY=0` restore 0.10.24); an opt-in reasoning hold

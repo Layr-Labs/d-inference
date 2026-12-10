@@ -45,6 +45,14 @@ control, and stops a busy Mac from refusing requests at a collapsed prefill rate
   of a request without a video to at most that many, for a faster prompt with less detail on large images. Unset or
   `0` keeps today's sizes. Setting it, like other `DARKBLOOM_QWEN4_` tuning variables, drops that Mac's reviewed
   serving profile. It is forwarded by the LaunchAgent.
+- **Qwen4-35B-A3B: a short prompt can finish beside a long prompt's prefill (off by default).** Qwen4 prefills in a
+  fixed grid of 2,048-token cells, so today a short text prompt that arrives while a long prompt is prefilling waits
+  for the long prompt's whole prefill before its first token. `DARKBLOOM_CBV2_FINISHING_PROMPT_LANE_ON_GRID=1` lets a
+  waiting prompt whose remainder fits one cell take the next step's cell; the long prompt's next cell waits one step,
+  and each long prompt is passed at most twice. It is designed to leave tokens unchanged: every prompt keeps the grid
+  cuts it has without it (SDK test `CBv2FixedGridFinishingClaimTests.testTheClaimLeavesEveryPromptsCutsAsWithoutIt`).
+  Setting it, like other `DARKBLOOM_CBV2_` tuning variables, drops that Mac's reviewed serving profile. It is forwarded
+  by the LaunchAgent.
 - **Qwen4-35B-A3B checks its tool calls before anything is sent.** A `tool_choice` `auto` call whose arguments break
   the request's declared schema is now refused while nothing of the response has left, and served once more on the
   same Mac with the call framed by Qwen4's forced-call constraint; if that cannot help, Darkbloom sends the request to

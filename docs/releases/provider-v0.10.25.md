@@ -40,6 +40,11 @@ control, and stops a busy Mac from refusing requests at a collapsed prefill rate
   most 1,024 tokens and that carries no thinking control now renders the no-thinking prompt, as a `logprobs` request
   already does. Any explicit thinking control keeps its meaning. `DARKBLOOM_QWEN4_SMALL_LIMIT_THINKING_OFF=0` keeps the
   model's default thinking; it is a reviewed switch, forwarded by the LaunchAgent, that keeps reviewed serving profiles.
+- **Qwen4-35B-A3B: image requests can decode without a per-step position check (off by default).** A request whose
+  prompt holds an image or a video, an earlier turn's included, today passes its decode positions as three equal
+  M-RoPE planes, and every full-attention layer reads them back to confirm they are equal, on every step.
+  `DARKBLOOM_QWEN4_DECODE_TEXT_POSITIONS=1` passes the same positions in the text form instead. Output is unchanged,
+  logits bit for bit (SDK `Qwen4DecodeTextPositionsTests`). It is forwarded by the LaunchAgent at its value.
 - **Qwen4-35B-A3B can cap each image's visual tokens (off by default).** Today a still image may take up to 16,384
   visual tokens (a 3840x2160 screenshot about 8,100). `DARKBLOOM_QWEN4_IMAGE_TOKENS` (256–16,384) sizes each still image
   of a request without a video to at most that many, for a faster prompt with less detail on large images. Unset or

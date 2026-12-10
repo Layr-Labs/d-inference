@@ -27,6 +27,11 @@ Prepared on 2026-12-09; tagging and publication are separate steps.
   before Qwen4-35B-A3B's catalog row lists logprobs.
 - Qwen4-35B-A3B: a request with an output limit of at most 1,024 tokens and no thinking control renders the
   no-thinking prompt, so the limit is not spent on reasoning (`DARKBLOOM_QWEN4_SMALL_LIMIT_THINKING_OFF=0` restores).
+- Qwen4-35B-A3B: an opt-in decode path for requests whose prompt holds an image or a video (an earlier turn's
+  included), `DARKBLOOM_QWEN4_DECODE_TEXT_POSITIONS` (off by default). With an on word their decode steps pass their
+  positions in the text form, which equals the three M-RoPE planes in decode, so the attention layers no longer read
+  the planes back to the host on every step. Output is unchanged, logits bit for bit (SDK
+  `Qwen4DecodeTextPositionsTests`).
 - Qwen4-35B-A3B: an opt-in per-image visual-token cap, `DARKBLOOM_QWEN4_IMAGE_TOKENS` (256–16,384; off by default). With
   it set, each still image of a request without a video is sized to at most that many visual tokens, and the media gate
   prices the same size. Unset or `0` keeps today's sizes.

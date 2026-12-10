@@ -100,7 +100,8 @@ extension ProviderLoop {
 
     /// After the startup preload: a kept model that is resident with its live
     /// hash equal to the start hash is adopted; any other is withdrawn, and
-    /// unloaded if it loaded.
+    /// unloaded if it loaded, unless an Autopilot operation is loading it
+    /// (the preload can end after registration, once operations may run).
     func settleAutopilotRelaunch() async {
         let kept = autopilotRelaunchKept
         autopilotRelaunchKept = []
@@ -119,7 +120,8 @@ extension ProviderLoop {
             logger.info("Autopilot: \(dropped.count) kept placement(s) did not settle; withdrawn")
             dropAutopilotPlacementEntries(dropped)
             withdrawInactiveAutopilotModels()
-            for id in dropped where modelSlots[id] != nil && !ordinaryServingModelIDs.contains(id) {
+            for id in dropped where modelSlots[id] != nil && !ordinaryServingModelIDs.contains(id)
+                && autopilotCommand?.loadModelId != id {
                 await unloadModel(id)
             }
         }

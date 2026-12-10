@@ -177,6 +177,21 @@ struct AutopilotRelaunchTests {
         #expect(changedLoad.onDisk[F.inventory] == nil)
     }
 
+    /// The preload can end after registration: a kept model that does not
+    /// settle is not unloaded while an Autopilot operation is loading it.
+    @Test func settlingNeverUnloadsTheTargetOfAnOperation() async throws {
+        let r = try await Relaunch.make(persisted: [F.inventory], resident: [F.inventory])
+        await r.loop.prepareAutopilotRelaunch()
+        #expect(await r.loop.autopilotRelaunchKeptForTesting == [F.inventory])
+        await r.loop.setAutopilotLiveHashForTesting(F.inventory, String(repeating: "b", count: 64))
+        await r.loop.setAutopilotCommandForTesting(ModelAutopilotCommand(commandId: "loading",
+            loadModelId: F.inventory, expiresAtMs: ProviderLoop.autopilotNowMs + 60_000))
+        await r.loop.settleAutopilotRelaunch()
+        #expect(await r.loop.autopilotPlacementsForTesting.adopted.isEmpty, "not adopted: the hash differs")
+        #expect(await r.loop.modelSlots[F.inventory] != nil, "the operation's target stays loaded")
+        await r.loop.setAutopilotCommandForTesting(nil)
+    }
+
     /// The update restart: 0.10.24 wrote `loaded-models.json` in these exact
     /// bytes, and no placement record. The bridge applies.
     @Test func rolloutFileFrom0_10_24IsRead() async throws {

@@ -74,6 +74,73 @@ struct ClusterServicePairingChangeTests {
         for listener in fixture.listeners { #expect(fixture.refusal(pairing, on: listener) == nil) }
     }
 
+    /// Until its next check a listener stays keyed with the pairing it started with, and an unreadable store leaves it
+    /// running. Every request that reaches it while that pairing is not this Mac's current one is refused before anything
+    /// it asks for is done.
+    @Test func bothListenersRefuseRequestsOfAPairingThatIsNoLongerCurrent() throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let thisMac = Signer(), otherMac = Signer()
+        let first = try fixture.pair(thisMac, otherMac)
+        _ = fixture.tick()
+        // The reply carries the refusal as the listener describes it (an apostrophe may come escaped), so only words
+        // without one are matched.
+        func replyOverFirst(on listener: (port: UInt16, label: String)) -> String { fixture.reply(first, on: listener) ?? "no reply" }
+        let refused = "so the request was refused"
+        for listener in fixture.listeners {
+            // Not a command: the command's own refusal, past the pairing check.
+            let reply = replyOverFirst(on: listener)
+            #expect(reply.hasPrefix("error:") && !reply.contains(refused), "the current pairing is answered on port \(listener.port): \(reply)")
+        }
+
+        chmod(fixture.pairingStore.directory.path, 0o755)
+        for listener in fixture.listeners {
+            let reply = replyOverFirst(on: listener)
+            #expect(reply.contains("pairing could not be read, \(refused)"), "an unreadable store refuses on port \(listener.port): \(reply)")
+        }
+        chmod(fixture.pairingStore.directory.path, 0o700)
+
+        _ = try fixture.pair(thisMac, otherMac)
+        for listener in fixture.listeners {
+            let reply = replyOverFirst(on: listener)
+            #expect(reply.contains("was paired again since the connection"), "the earlier pairing is refused on port \(listener.port): \(reply)")
+        }
+
+        _ = try fixture.pairingStore.forget(peerPin: first.peerPin)
+        for listener in fixture.listeners {
+            let reply = replyOverFirst(on: listener)
+            #expect(reply.contains("is no longer paired, \(refused)"), "a forgotten pairing is refused on port \(listener.port): \(reply)")
+        }
+    }
+
+    /// What an accepted lease carries is written only for the lease's pairing while it is this Mac's current one and its
+    /// setup record leads with that pairing's peer.
+    @Test func aLeaseRecordsOnlyForTheCurrentPairingAndItsLeadership() throws {
+        let fixture = try Fixture()
+        defer { fixture.remove() }
+        let thisMac = Signer(), otherMac = Signer()
+        let earlier = try fixture.pair(thisMac, otherMac)
+        try fixture.lead(earlier)
+        try fixture.service.updateRecord(forLeaseOf: earlier) { $0.leadership?.serving = true }
+        #expect(try fixture.records.readRecord().leadership?.serving == true)
+
+        let current = try fixture.pair(thisMac, otherMac)
+        #expect(throws: ClusterSetupFailure.self) {
+            try fixture.service.updateRecord(forLeaseOf: earlier) { $0.leadership?.serving = false; $0.aloneHolders = [] }
+        }
+        let kept = try fixture.records.readRecord()
+        #expect(kept.leadership?.serving == true && kept.aloneHolders == nil, "an earlier pairing's lease changed nothing")
+
+        try fixture.service.updateRecord(forLeaseOf: current) { $0.leadership?.serving = false }
+        #expect(try fixture.records.readRecord().leadership?.serving == false)
+
+        _ = try fixture.records.updateRecord { $0.leadership?.peerPin = "another Mac's pin" }
+        #expect(throws: ClusterSetupFailure.self) {
+            try fixture.service.updateRecord(forLeaseOf: current) { $0.leadership?.serving = true }
+        }
+        #expect(try fixture.records.readRecord().leadership?.serving == false, "a record that leads with another Mac is kept")
+    }
+
     /// The claim of a node built before this Mac paired again under a new key of its own still names the other Mac: only
     /// its local identity tells that it belongs to the earlier pairing.
     @Test func aControlNodeOfThisMacsEarlierKeyIsDropped() throws {
@@ -163,19 +230,29 @@ struct ClusterServicePairingChangeTests {
         /// Nil when the listener answers the other Mac's copy of `pairing` (any reply follows an accepted handshake),
         /// else why it did not. The copy is the pairing's key with the pins the other way round.
         func refusal(_ pairing: Exchange.Pairing, on listener: (port: UInt16, label: String)) -> String? {
-            let theirs = Exchange.Pairing(localPin: pairing.peerPin, peerPin: pairing.localPin, clusterID: pairing.clusterID,
-                linkEpoch: pairing.linkEpoch, edgeID: pairing.edgeID, secretFile: pairing.secretFile, secret: pairing.secret)
             do {
-                let session = try Exchange.Session(pairing: theirs, selection: loopback, peerAddress: .loopback, port: listener.port,
-                                                   policy: .loopbackForTests, label: listener.label)
-                defer { session.close() }
-                _ = try session.request(tag: Exchange.commandTag, Data("not a command".utf8), reply: Exchange.commandReplyTag, seconds: 2)
+                _ = try request(pairing, on: listener)
                 return nil
             } catch let failure as ClusterSetupFailure {
                 return failure.text
             } catch {
                 return "\(error)"
             }
+        }
+
+        /// The listener's reply to a request that is not a command, over the other Mac's copy of `pairing`; nil when the
+        /// handshake was refused.
+        func reply(_ pairing: Exchange.Pairing, on listener: (port: UInt16, label: String)) -> String? {
+            (try? request(pairing, on: listener)).map { String(decoding: $0, as: UTF8.self) }
+        }
+
+        private func request(_ pairing: Exchange.Pairing, on listener: (port: UInt16, label: String)) throws -> Data {
+            let theirs = Exchange.Pairing(localPin: pairing.peerPin, peerPin: pairing.localPin, clusterID: pairing.clusterID,
+                linkEpoch: pairing.linkEpoch, edgeID: pairing.edgeID, secretFile: pairing.secretFile, secret: pairing.secret)
+            let session = try Exchange.Session(pairing: theirs, selection: loopback, peerAddress: .loopback, port: listener.port,
+                                               policy: .loopbackForTests, label: listener.label)
+            defer { session.close() }
+            return try session.request(tag: Exchange.commandTag, Data("not a command".utf8), reply: Exchange.commandReplyTag, seconds: 2)
         }
 
         func remove() {

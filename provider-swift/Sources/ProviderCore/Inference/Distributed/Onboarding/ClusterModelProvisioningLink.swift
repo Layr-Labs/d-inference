@@ -76,6 +76,8 @@ final class ClusterModelProvisionResponder: @unchecked Sendable {
     /// This Mac's installed worker for the staged-folder check; throws (the copy is refused before any byte) when
     /// this Mac has no worker set up to check with.
     let worker: @Sendable () throws -> ClusterModelWorkerCheck
+    /// Throws when the sender's connection may no longer start or place a copy (its pairing is not this Mac's now).
+    let admits: @Sendable () throws -> Void
     let say: @Sendable (String) -> Void
     private var receiver: ClusterModelReceiver?
     private var failure: String?
@@ -83,8 +85,9 @@ final class ClusterModelProvisionResponder: @unchecked Sendable {
     private var started = Date()
 
     init(store: @escaping @Sendable () -> URL, trust: @escaping @Sendable (ClusterCatalogArtifact) -> String?,
-         worker: @escaping @Sendable () throws -> ClusterModelWorkerCheck, say: @escaping @Sendable (String) -> Void) {
-        self.store = store; self.trust = trust; self.worker = worker; self.say = say
+         worker: @escaping @Sendable () throws -> ClusterModelWorkerCheck, admits: @escaping @Sendable () throws -> Void = {},
+         say: @escaping @Sendable (String) -> Void) {
+        self.store = store; self.trust = trust; self.worker = worker; self.admits = admits; self.say = say
     }
 
     static func error(_ text: String) -> Data { Data(("error:" + ClusterConsoleText.bounded(text, maximum: 300)).utf8) }
@@ -97,6 +100,7 @@ final class ClusterModelProvisionResponder: @unchecked Sendable {
         case X.provisionBeginTag:
             receiver = nil; failure = nil; received = 0; started = Date()
             do {
+                try admits()
                 let begin = try JSONDecoder().decode(ClusterModelCopyBegin.self, from: data)
                 let artifact = try ClusterCatalogArtifact.parse(manifest: begin.manifest)
                 // Fail closed: no worker to check the staged folder with, no copy.
@@ -109,7 +113,7 @@ final class ClusterModelProvisionResponder: @unchecked Sendable {
                 let state = try created.begin()
                 receiver = state.complete ? nil : created
                 say("model copy: \(artifact.modelID) \(artifact.version) into \(begin.folder): " + (state.complete ? "already here"
-                    : "\(ClusterModelProvisioning.gigabytes(zip(artifact.files, state.offsets).reduce(Int64(0)) { $0 + $1.0.sizeBytes - $1.1 })) to receive"))
+                    : "\(ClusterModelProvisioning.gigabytes(state.remainingBytes(of: artifact) ?? 0)) to receive"))
                 return (X.provisionStateTag, try JSONEncoder().encode(state))
             } catch {
                 say("model copy refused: \(error)")
@@ -143,6 +147,7 @@ final class ClusterModelProvisionResponder: @unchecked Sendable {
             if let failure { return (X.provisionCommitReplyTag, Self.error(failure)) }
             guard let receiver else { return (X.provisionCommitReplyTag, Self.error("no copy under way")) }
             do {
+                try admits()
                 let placed = try receiver.commit()
                 self.receiver = nil
                 let seconds = Date().timeIntervalSince(started)
@@ -210,9 +215,12 @@ final class ClusterModelCopyClient: @unchecked Sendable {
 
     /// Sends the model in `source` (verified against `artifact` file by file on the other side) into its store as
     /// `folder`; `progress(bytes sent so far, bytes to send)` about once a second; `begun` once the other Mac took the
-    /// copy (before any byte flows), so a caller can answer as soon as it is under way or refused.
-    func copy(artifact: ClusterCatalogArtifact, source: URL, folder: String, begun: (@Sendable (ClusterModelReceiveState) -> Void)? = nil,
+    /// copy (before any byte flows), so a caller can answer as soon as it is under way or refused. `proceed` runs before
+    /// the copy begins, before each file and before it is placed; when it throws, the copy stops there.
+    func copy(artifact: ClusterCatalogArtifact, source: URL, folder: String, proceed: (@Sendable () throws -> Void)? = nil,
+              begun: (@Sendable (ClusterModelReceiveState) -> Void)? = nil,
               progress: @escaping @Sendable (Int64, Int64) -> Void) throws -> Outcome {
+        try proceed?()
         client.start()
         defer { client.stop() }
         guard client.peer.waitUntilConnected(timeout: .seconds(10)) else {
@@ -223,15 +231,19 @@ final class ClusterModelCopyClient: @unchecked Sendable {
         let begin = try JSONEncoder().encode(ClusterModelCopyBegin(manifest: artifact.manifest, folder: folder))
         let stateData = try request(tag: ClusterSetupLinkExchange.provisionBeginTag, begin, reply: ClusterSetupLinkExchange.provisionStateTag, seconds: 600)
         let state = try JSONDecoder().decode(ClusterModelReceiveState.self, from: stateData)
-        guard state.complete || state.offsets.count == artifact.files.count else { throw ClusterSetupFailure("the other Mac answered the copy with another file list") }
+        // Every resume offset must lie inside its file: they say where each read starts.
+        let total = state.complete ? 0 : state.remainingBytes(of: artifact)
+        guard let total else {
+            throw ClusterSetupFailure("the other Mac answered the copy with another file list or offsets outside its files")
+        }
         begun?(state)
         if state.complete { return .init(sentBytes: 0, seconds: 0, alreadyThere: true) }
-        let total = zip(artifact.files, state.offsets).reduce(Int64(0)) { $0 + $1.0.sizeBytes - $1.1 }
         let chunk = ClusterSetupLinkExchange.provisionChunkBytes
         let window = ClusterSetupLinkExchange.provisionWindowBytes / chunk
         let started = Date()
         var sent: Int64 = 0, chunks: Int64 = 0, lastReport = Date()
         for (index, file) in artifact.files.enumerated() where state.offsets[index] < file.sizeBytes {
+            try proceed?()
             var offset = state.offsets[index]
             while offset < file.sizeBytes {
                 let bytes = try sender.read(index: index, offset: offset, count: chunk)
@@ -255,6 +267,7 @@ final class ClusterModelCopyClient: @unchecked Sendable {
             name.withUnsafeMutableBytes { $0.storeBytes(of: UInt32(index).bigEndian, as: UInt32.self) }
             _ = try request(tag: ClusterSetupLinkExchange.provisionFileTag, name, reply: ClusterSetupLinkExchange.provisionFileReplyTag, seconds: 600)
         }
+        try proceed?()
         _ = try request(tag: ClusterSetupLinkExchange.provisionCommitTag, Data(), reply: ClusterSetupLinkExchange.provisionCommitReplyTag, seconds: 600)
         progress(sent, total)
         return .init(sentBytes: sent, seconds: Date().timeIntervalSince(started), alreadyThere: false)
@@ -267,6 +280,7 @@ extension ClusterSetupLinkExchange {
     static func copyModel(pairing: Pairing, selection: ClusterLinkInterfaceSelection, peerAddress: ClusterLinkIPv4Address?,
                           artifact: ClusterCatalogArtifact, source: URL, folder: String,
                           port: UInt16 = ClusterSetupLinkExchange.port, policy: ClusterLinkInterfacePolicy = .thunderboltOnly,
+                          proceed: (@Sendable () throws -> Void)? = nil,
                           begun: (@Sendable (ClusterModelReceiveState) -> Void)? = nil,
                           progress: @escaping @Sendable (Int64, Int64) -> Void) throws -> ClusterModelCopyClient.Outcome {
         try oneAtATime(seconds: 60) {
@@ -274,7 +288,7 @@ extension ClusterSetupLinkExchange {
             if address == nil { address = ClusterLinkPairingDiscovery.find(selection: selection, port: port, seconds: 8).first?.address }
             guard let address else { throw ClusterSetupFailure("the other Mac's cluster service did not answer on the cable") }
             return try ClusterModelCopyClient(pairing: pairing, selection: selection, peerAddress: address, port: port, policy: policy)
-                .copy(artifact: artifact, source: source, folder: folder, begun: begun, progress: progress)
+                .copy(artifact: artifact, source: source, folder: folder, proceed: proceed, begun: begun, progress: progress)
         }
     }
 }

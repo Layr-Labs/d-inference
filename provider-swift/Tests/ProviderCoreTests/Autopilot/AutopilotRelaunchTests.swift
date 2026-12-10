@@ -192,6 +192,19 @@ struct AutopilotRelaunchTests {
         await r.loop.setRelaunchAutopilotCommandForTesting(nil)
     }
 
+    /// A build whose managed load verifies every file (a GLM type; its start
+    /// hash may be carried from its verified record) is kept like any other
+    /// that meets the rule; its relaunch load then verifies every file by hash
+    /// (`GLM5NextProviderLoopTests`). A control on today's rule, not a
+    /// fail-then-pass: the rule reads no model type.
+    @Test func aBuildTheManagedLoadVerifiesIsKeptLikeAnyOther() async throws {
+        let r = try await Relaunch.make(persisted: [F.inventory])
+        await r.loop.setRelaunchInventoryModelTypeForTesting(F.inventory, "glm5_next")
+        #expect(await r.loop.autopilotInventoryModels[F.inventory]?.weightsVerifiedByManagedLoad == true)
+        await r.loop.prepareAutopilotRelaunch()
+        #expect(await r.loop.autopilotRelaunchKeptForTesting == [F.inventory])
+    }
+
     /// The update restart: 0.10.24 wrote `loaded-models.json` in these exact
     /// bytes, and no placement record. The bridge applies.
     @Test func rolloutFileFrom0_10_24IsRead() async throws {
@@ -274,5 +287,9 @@ struct AutopilotRelaunchTests {
 private extension ProviderLoop {
     func setRelaunchAutopilotCommandForTesting(_ command: ModelAutopilotCommand?) {
         autopilotCommand = command
+    }
+
+    func setRelaunchInventoryModelTypeForTesting(_ id: String, _ modelType: String) {
+        autopilotInventoryModels[id]?.modelType = modelType
     }
 }

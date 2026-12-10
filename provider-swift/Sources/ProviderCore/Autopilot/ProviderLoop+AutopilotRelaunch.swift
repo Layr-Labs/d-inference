@@ -14,7 +14,10 @@ import Foundation
 ///   * the placement record (`AutopilotPlacementRecord`) exists: only a model
 ///     a succeeded operation placed (`placed`);
 ///   * no record at all (the first start of a release that writes one): each
-///     model meeting the rule, once, recorded as `bridge`. A bridge entry that
+///     model meeting the rule that Autopilot owned before this start (the
+///     previous daemon state's adopted or held models,
+///     `captureAutopilotPriorOwned`), once, recorded as `bridge`. A model whose
+///     owner is unknown is the operator's, and is not kept. A bridge entry that
 ///     no operation confirms within 24 h ends (`expireAutopilotBridgePlacements`).
 /// Kept models load LAST, into whatever room the operator's own models leave
 /// (the preloader never evicts). Each is listed only in the Autopilot
@@ -67,8 +70,18 @@ extension ProviderLoop {
         if read.unreadable { logger.warning("Autopilot placement record unreadable; no placement is kept at this start") }
         let nowMs = Self.autopilotNowMs
         var kept: [String] = []
+        var unknownOwner = 0
         for id in Set(LoadedModelsStore.read(from: loadedModelsFileURL())).sorted() where autopilotRelaunchMayKeep(id) {
-            if read.absent || read.record.placements[id]?.origin == .placed { kept.append(id) }
+            if read.absent {
+                // No record yet: only what Autopilot owned before this start.
+                if autopilotPriorOwnedModels?.contains(id) == true { kept.append(id) } else { unknownOwner += 1 }
+            } else if read.record.placements[id]?.origin == .placed {
+                kept.append(id)
+            }
+        }
+        if unknownOwner > 0 {
+            logger.info("Autopilot: \(unknownOwner) carried model(s) Autopilot did not own before this start;"
+                + " left to the operator")
         }
         let keptSet = Set(kept)
         autopilotPlacementRecord = AutopilotPlacementStore.update(at: url) { record in
@@ -88,6 +101,36 @@ extension ProviderLoop {
             let mode = read.absent ? " (first start with a placement record: kept once, for 24 h unless confirmed)" : ""
             logger.info("Autopilot: keeping \(kept.count) placement(s) from the last run\(mode), loaded last")
         }
+    }
+
+    /// Reads, from this Mac's own daemon-state file and before this process
+    /// writes it, the models Autopilot owned under the previous run: its
+    /// `autopilot.adopted_models` and `held_models`. Absent or unreadable: nil.
+    func captureAutopilotPriorOwned() {
+        autopilotPriorOwnedModels = Self.autopilotPriorOwned(at: daemonStateFileOverride ?? DaemonStateFile.path())
+    }
+
+    /// Only the two fields, by their literal on-disk keys (the file is written
+    /// with snake-case keys), so a file of an earlier schema still reads.
+    static func autopilotPriorOwned(at url: URL) -> Set<String>? {
+        guard let data = try? Data(contentsOf: url),
+              let prior = try? JSONDecoder().decode(PriorDaemonState.self, from: data),
+              let autopilot = prior.autopilot
+        else { return nil }
+        return Set(autopilot.adoptedModels ?? []).union((autopilot.heldModels ?? []).map(\.modelId))
+    }
+
+    private struct PriorDaemonState: Decodable {
+        struct Autopilot: Decodable {
+            struct Hold: Decodable {
+                let modelId: String
+                enum CodingKeys: String, CodingKey { case modelId = "model_id" }
+            }
+            let adoptedModels: [String]?
+            let heldModels: [Hold]?
+            enum CodingKeys: String, CodingKey { case adoptedModels = "adopted_models", heldModels = "held_models" }
+        }
+        let autopilot: Autopilot?
     }
 
     /// Writes an empty record if there is no file yet, so a later start is strict.

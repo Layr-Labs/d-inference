@@ -56,8 +56,9 @@ control, and stops a busy Mac from refusing requests at a collapsed prefill rate
 - **Autopilot's placements come back after a restart.** A model the network placed on an enrolled Mac now loads again
   when the Mac restarts or updates, after your own models and only into the room they leave, and keeps serving. A
   model you loaded yourself is not treated as a placement. At the update to 0.10.25 itself, which has no record yet,
-  models in the Autopilot set that were loaded are kept once; if the network does not confirm one within 24 hours, it
-  is unloaded. Pausing Autopilot, `preload_models` or a changed model file keeps a model from coming back this way.
+  a loaded model in the Autopilot set is kept once only if your previous version reported it as Autopilot's own; if
+  the network does not confirm it within 24 hours, it is unloaded. A model whose owner the Mac cannot tell is left to
+  you. Pausing Autopilot, `preload_models` or a changed model file keeps a model from coming back this way.
 - **A model you download joins Autopilot without a restart.** With Autopilot consent, a model you download yourself
   while the provider runs (`darkbloom models download`) joins your Autopilot set within about a minute, as it would at
   the next start: only a complete download whose bytes are the catalog's current build. Nothing downloads on your

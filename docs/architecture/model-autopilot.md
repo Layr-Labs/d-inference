@@ -240,11 +240,17 @@ changed since. Kept models load last, into whatever room the operator's own
 models leave (the preloader never evicts); each is listed only in the Autopilot
 inventory, never as ordinary, and is adopted once resident with its live hash
 equal to the start hash, else withdrawn and unloaded. The first start that finds
-no record at all (the update from a release that never wrote one) keeps each
-persisted model meeting the same basis once, as `bridge`; a bridge entry that
-no succeeded operation confirms within 24 h is un-adopted, withdrawn and
-unloaded. An unreadable record keeps nothing. The record is written at every
-start, so a missing file means a start that never wrote one.
+no record at all (the update from a release that never wrote one) keeps, once,
+as `bridge`, each persisted model meeting the same basis that the previous run
+reported as Autopilot's: listed in `autopilot.adopted_models` or `held_models`
+of the `daemon-state.json` it left, read at the top of `run()` before this
+process writes that file (`captureAutopilotPriorOwned`; only those two fields,
+by their on-disk keys, so an earlier schema still reads). A model whose owner
+is unknown (no file, an unreadable one, or neither field) is the operator's and
+is not kept. A bridge entry that no succeeded operation confirms within 24 h is
+un-adopted, withdrawn and unloaded. An unreadable record keeps nothing. The
+record is written at every start, so a missing file means a start that never
+wrote one.
 
 Selected-model recovery ([load gate](hardware-support.md#load-gate-modelloadadmission))
 queues every selected model an operation that loads a target unloads, as it

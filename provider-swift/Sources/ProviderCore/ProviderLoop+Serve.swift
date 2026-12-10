@@ -19,6 +19,8 @@ extension ProviderLoop {
     // MARK: - Main Run Loop
 
     public func run() async throws {
+        // Before this process writes the daemon state: who owned each model.
+        captureAutopilotPriorOwned()
         nativePairConfigurationClosed = true
         if isClusterMember { try prepareClusterMemberControl() }
         defer {

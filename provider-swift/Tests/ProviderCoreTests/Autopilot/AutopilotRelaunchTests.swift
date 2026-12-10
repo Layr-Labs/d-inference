@@ -22,8 +22,12 @@ struct AutopilotRelaunchTests {
         var recordURL: URL { directory.appendingPathComponent("autopilot-placements.json") }
         var onDisk: [String: AutopilotPlacementRecord.Entry] { AutopilotPlacementStore.read(from: recordURL).record.placements }
 
+        /// The previous run's daemon-state file, as 0.10.24 wrote it, holds
+        /// `priorState`; by default it lists every fixture build as adopted, so
+        /// the bridge keeps what the rule allows. Nil writes no file.
         static func make(persisted: [String], resident: [String] = [], consent: Bool = true,
                          record: AutopilotPlacementRecord? = nil, loadedModelsBytes: Data? = nil,
+                         priorState: Data? = Relaunch.priorState(adopted: F.all),
                          configure: (inout BackendSettings) -> Void = { _ in }) async throws -> Relaunch {
             let fixture = try await F.make(consent: consent, resident: resident, configure: configure)
             let directory = FileManager.default.temporaryDirectory
@@ -41,9 +45,24 @@ struct AutopilotRelaunchTests {
                 }
             }
             await fixture.loop.setLoadedModelsFileForTesting(loaded)
+            let state = directory.appendingPathComponent("daemon-state.json")
+            if let priorState { try priorState.write(to: state) }
+            await fixture.loop.setDaemonStateFileForTesting(state)
+            await fixture.loop.captureAutopilotPriorOwned()
             await fixture.loop.setAutopilotRelaunchFingerprintsForTesting(
                 start: Dictionary(uniqueKeysWithValues: F.all.map { ($0, "unchanged") }), current: { _ in "unchanged" })
             return Relaunch(fixture: fixture, directory: directory)
+        }
+
+        /// A daemon-state file in 0.10.24's on-disk form: snake-case keys,
+        /// written as literal bytes, never by this build's encoder.
+        static func priorState(adopted: [String], held: [String] = []) -> Data {
+            func list(_ ids: [String]) -> String { ids.map { "\"\($0)\"" }.joined(separator: ",") }
+            let holds = held.map { #"{"model_id":"\#($0)","expires_at_ms":1765000000000}"# }.joined(separator: ",")
+            let autopilot = #"{"protocol":3,"enabled":true,"consent_enabled":true,"active":true,"selected_models":[],"#
+                + #""adopted_models":[\#(list(adopted))],"held_models":[\#(holds)]}"#
+            return Data((#"{"schema":1,"pid":4242,"version":"0.10.24","written_at":1765000000.5,"#
+                + #""started_at":1764990000.25,"autopilot":\#(autopilot)}"#).utf8)
         }
     }
 
@@ -203,6 +222,88 @@ struct AutopilotRelaunchTests {
         #expect(await r.loop.autopilotInventoryModels[F.inventory]?.weightsVerifiedByManagedLoad == true)
         await r.loop.prepareAutopilotRelaunch()
         #expect(await r.loop.autopilotRelaunchKeptForTesting == [F.inventory])
+    }
+
+    // MARK: The bridge keeps only what Autopilot owned before (its owner)
+
+    /// On the first start with a record, the bridge keeps a build only if the
+    /// previous run's daemon state lists it as Autopilot's, adopted or held. A
+    /// build whose owner is unknown is the operator's and is not kept.
+    @Test func theBridgeKeepsOnlyWhatAutopilotOwnedBefore() async throws {
+        let r = try await Relaunch.make(persisted: [F.inventory, F.spare],
+            priorState: Relaunch.priorState(adopted: [F.inventory]))
+        await r.loop.prepareAutopilotRelaunch()
+        #expect(await r.loop.autopilotRelaunchKeptForTesting == [F.inventory])
+        #expect(r.onDisk[F.inventory]?.origin == .bridge)
+        #expect(r.onDisk[F.spare] == nil, "its owner is unknown: the operator's")
+    }
+
+    @Test func aHeldBuildIsAutopilotsToo() async throws {
+        let r = try await Relaunch.make(persisted: [F.inventory, F.spare],
+            priorState: Relaunch.priorState(adopted: [], held: [F.spare]))
+        await r.loop.prepareAutopilotRelaunch()
+        #expect(await r.loop.autopilotRelaunchKeptForTesting == [F.spare])
+    }
+
+    /// No previous file, a garbage one or one without Autopilot's fields: the
+    /// owner is unknown, so nothing is kept as Autopilot's.
+    @Test func anUnknownOwnerKeepsNothing() async throws {
+        for prior in [nil, Data("not json".utf8), Data(#"{"schema":1,"pid":1}"#.utf8),
+                      Data(#"{"autopilot":{"adopted_models":"x"}}"#.utf8)] as [Data?] {
+            let r = try await Relaunch.make(persisted: [F.inventory], resident: [F.inventory], priorState: prior)
+            await r.loop.prepareAutopilotRelaunch()
+            #expect(await r.loop.autopilotRelaunchKeptForTesting.isEmpty)
+            #expect(r.onDisk.isEmpty)
+        }
+    }
+
+    /// A build Autopilot itself loaded before the update is still adopted
+    /// after it; an operator's ordinary model still loads and is advertised.
+    @Test func autopilotsOwnBuildStaysAdoptedAndTheOperatorsStillServes() async throws {
+        let r = try await Relaunch.make(persisted: [F.inventory, F.ordinary], resident: [F.ordinary, F.inventory],
+            priorState: Relaunch.priorState(adopted: [F.inventory]))
+        await r.loop.prepareAutopilotRelaunch()
+        #expect(await r.loop.startupPreloadPlan().map(\.modelId) == [F.ordinary, F.inventory])
+        await r.loop.settleAutopilotRelaunch()
+        #expect(await r.loop.autopilotPlacementsForTesting.adopted == [F.inventory])
+        #expect(await r.loop.ordinaryServingModelIDs.contains(F.ordinary))
+        #expect(await r.loop.isModelAdvertised(F.ordinary))
+
+        let operatorsOnly = try await Relaunch.make(persisted: [F.ordinary, F.inventory],
+            resident: [F.ordinary, F.inventory], priorState: Relaunch.priorState(adopted: []))
+        await operatorsOnly.loop.prepareAutopilotRelaunch()
+        #expect(await operatorsOnly.loop.startupPreloadPlan().map(\.modelId) == [F.ordinary])
+        #expect(await operatorsOnly.loop.isModelAdvertised(F.ordinary))
+        await operatorsOnly.loop.settleAutopilotRelaunch()
+        #expect(await operatorsOnly.loop.autopilotPlacementsForTesting.adopted.isEmpty)
+    }
+
+    /// The placed path ignores the previous daemon state.
+    @Test func aRecordedPlacementIgnoresThePreviousState() async throws {
+        let record = AutopilotPlacementRecord(placements: [F.inventory: Self.entry(.placed)])
+        let r = try await Relaunch.make(persisted: [F.inventory], record: record, priorState: nil)
+        await r.loop.prepareAutopilotRelaunch()
+        #expect(await r.loop.autopilotRelaunchKeptForTesting == [F.inventory])
+    }
+
+    /// The minimal read finds the models in 0.10.24's literal bytes and in a
+    /// file this build's own writer wrote.
+    @Test func thePreviousOwnerReadsBothFileForms() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("prior-owner-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let old = dir.appendingPathComponent("old.json")
+        try Relaunch.priorState(adopted: [F.inventory], held: [F.spare]).write(to: old)
+        #expect(ProviderLoop.autopilotPriorOwned(at: old) == [F.inventory, F.spare])
+
+        var snapshot = ModelAutopilotSnapshot(enabled: true)
+        snapshot.adoptedModels = [F.inventory]
+        snapshot.heldModels = [ModelAutopilotHold(modelId: F.spare, expiresAtMs: 1_765_000_000_000)]
+        let current = dir.appendingPathComponent("current.json")
+        DaemonStateFile.write(DaemonState(pid: 4242, version: "test", writtenAt: 1, startedAt: 1, autopilot: snapshot),
+            to: current)
+        #expect(ProviderLoop.autopilotPriorOwned(at: current) == [F.inventory, F.spare])
+        #expect(ProviderLoop.autopilotPriorOwned(at: dir.appendingPathComponent("absent.json")) == nil)
     }
 
     /// The update restart: 0.10.24 wrote `loaded-models.json` in these exact

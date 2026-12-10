@@ -401,6 +401,9 @@ public actor ProviderLoop {
     internal var autopilotPlacementsFileOverride: URL?
     /// The placements this start keeps, until the startup preload settles them.
     internal var autopilotRelaunchKept: [String] = []
+    /// The models Autopilot owned on this Mac before this start, read once at
+    /// the top of `run()` (`captureAutopilotPriorOwned`); nil when unknown.
+    internal var autopilotPriorOwnedModels: Set<String>?
     /// Tests only: the files' current fingerprint (nil: read them).
     internal var autopilotRelaunchFingerprintOverride: (@Sendable (String) -> String?)?
     /// Placement holds by model. An expired hold stays as the idle anchor

@@ -4929,8 +4929,9 @@ ingress admits can reach): Gemma 4's prompt step
 the walk beside the declarations, three passes) and GPT-OSS's render
 (`GPTOSSToolSchemaRender`: the repair with and without its render types, two
 passes). Neither the number of tools nor `$ref`s that many properties share
-multiply the work. A tool the budget no longer covers renders as given: a
-schema the inbound repair left as sent is not rewritten later either. Local
+multiply the work. A tool the budget no longer covers renders as given, so a
+schema too large for the inbound repair on its own is not rewritten later
+either. Local
 references longer than 1,024 bytes (`maxReferenceBytes`) are not followed
 (`provider-swift/Sources/ProviderCore/Protocol/JSONNestingLimit.swift`,
 `provider-swift/Sources/ProviderCore/Inference/Tools/ToolSchemaNormalization.swift`,

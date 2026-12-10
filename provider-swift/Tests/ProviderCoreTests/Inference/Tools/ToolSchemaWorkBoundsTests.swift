@@ -66,8 +66,7 @@ struct ToolSchemaWorkBoundsTests {
         #expect(Self.property("x", of: rendered[0].function.parameters)?["type"]
             == .array([.string("string"), .string("integer")]))
         #expect(Self.property("y", of: rendered[0].function.parameters)?["type"] == .string("integer"))
-        // The second fits each pass alone, as it did when every tool and
-        // pass had an allowance of its own, but not what the first left.
+        // The second fits each pass alone, but not what the first left.
         #expect(rendered[1] == tools[1])
 
         // One tool whose two passes together are past the budget changes
@@ -250,8 +249,7 @@ struct ToolSchemaWorkBoundsTests {
     func referenceExpansionEnforcesDepthWhileExpanding() throws {
         // Five definitions, each twenty levels deep and ending in a reference
         // to the next: a short chain of small targets that composes past the
-        // limit. Before, only a later walk over the expanded result checked
-        // its depth.
+        // limit.
         var definitions: [String: JSON] = [:]
         for index in 0..<5 {
             let leaf: JSON = index == 4

@@ -62,9 +62,7 @@ enum GPTOSSToolSchemaRender {
         var budget = ToolSchemaNormalization.NodeBudget()
         return declared.map { tool in
             guard !budget.isSpent, let root = parametersObject(tool),
-                let plain = try? ToolSchemaNormalization.injectDefaultTypes(
-                    root, writesRenderTypes: false, budget: &budget),
-                let parameters = jsonValue(plain)
+                let parameters = repairedParameters(root, writesRenderTypes: false, budget: &budget)
             else { return tool }
             var copy = tool
             copy.function.parameters = parameters
@@ -86,15 +84,21 @@ enum GPTOSSToolSchemaRender {
             let name = declaration.function.name
             guard names.contains(name), seen.insert(name).inserted,
                 let root = parametersObject(declaration),
-                let repairedNode = try? ToolSchemaNormalization.injectDefaultTypes(
-                    root, writesRenderTypes: true, budget: &budget),
-                let plainNode = try? ToolSchemaNormalization.injectDefaultTypes(
-                    root, writesRenderTypes: false, budget: &budget),
-                let repaired = jsonValue(repairedNode), let plain = jsonValue(plainNode), plain != repaired
+                let repaired = repairedParameters(root, writesRenderTypes: true, budget: &budget),
+                let plain = repairedParameters(root, writesRenderTypes: false, budget: &budget),
+                plain != repaired
             else { continue }
             changed[name] = plain
         }
         return changed
+    }
+
+    /// `root` through the repair, nil past `budget`'s nodes or depth.
+    private static func repairedParameters(
+        _ root: Any, writesRenderTypes: Bool, budget: inout ToolSchemaNormalization.NodeBudget
+    ) -> MLXLMCommon.JSONValue? {
+        (try? ToolSchemaNormalization.injectDefaultTypes(
+            root, writesRenderTypes: writesRenderTypes, budget: &budget)).flatMap(jsonValue)
     }
 
     /// `declaration`'s parameters as Foundation JSON, nil when it has none or

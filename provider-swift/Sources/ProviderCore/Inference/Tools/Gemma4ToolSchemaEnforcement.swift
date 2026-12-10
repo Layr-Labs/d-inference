@@ -71,10 +71,10 @@ enum Gemma4ToolSchemaEnforcement {
         declared: [[String: any Sendable]]? = nil
     ) -> (tools: [[String: any Sendable]], changedRenderType: Bool) {
         // The repeat of the inbound repair, the render invariants and the
-        // walk beside the declarations are three passes over the same tools,
-        // and every tool and pass draws on this one budget, the inbound
-        // repair's, so a tool set it leaves as sent is not rewritten here
-        // either. A tool the budget no longer covers renders as given.
+        // walk beside the declarations all draw on this budget, the size of
+        // the inbound repair's. The repeat alone charges what the inbound
+        // repair did, so a schema too large for that one renders as given
+        // here too.
         var budget = ToolSchemaNormalization.NodeBudget()
         var changed = false
         var declaredParameters: [String: [String: any Sendable]] = [:]

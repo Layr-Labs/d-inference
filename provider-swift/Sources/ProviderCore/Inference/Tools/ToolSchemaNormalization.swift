@@ -253,8 +253,8 @@ enum ToolSchemaNormalization {
         // cannot override the union's null member without changing semantics.
         //
         // Each member of a `type` list is read here and may become a union
-        // branch below, so the list is charged member by member before it
-        // is read.
+        // branch below, so the list is charged one node per member before
+        // it is read.
         if let list = dict["type"] as? [Any] {
             try budget.charge(list.count)
         }

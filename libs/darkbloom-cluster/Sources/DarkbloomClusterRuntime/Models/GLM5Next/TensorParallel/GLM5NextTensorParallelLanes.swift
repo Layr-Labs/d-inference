@@ -36,7 +36,8 @@ import MLXLMCommon
 /// embeddings, as a text lane's from its tokens), and it decodes in MTP
 /// rounds as any lane. Its media charge
 /// (`GLM5NextTensorParallelMedia.requestBytes`) is held with its state for
-/// its whole life.
+/// its whole life; withdrawn before it started, it moves to the runtime's
+/// `mediaDrain` until its preparation ended.
 ///
 /// Isolation: a lane that ends (its stop token, its output limit, its owner's
 /// stop answer), is cancelled, or passes its deadline leaves both ranks at a
@@ -162,32 +163,35 @@ extension GLM5NextTensorParallelResidentRuntime {
             let states = try QwenLongPrefillCheckedBytes.sum([state] + held.map(\.laneStateBytes))
             let largest = max(transient, held.map(\.transientBytes).max() ?? 0)
             let frontier = try Self.prefillFrontierBytes(configuration: descriptor.configuration.textConfig)
+            // And what cancelled media preparations still hold.
             try yieldingIdleMemory {
                 try Self.requireLiveMemory(bytes: try QwenLongPrefillCheckedBytes.sum([states, largest, frontier,
-                    pagedGrowthBytes(request)]))
+                    pagedGrowthBytes(request), mediaDrain.bytes()]))
             }
             try control.check(deadline: value.deadlineUptimeNanoseconds)
             try laneBook.reserve(requestID, .init(request: request, deadline: value.deadlineUptimeNanoseconds,
-                laneStateBytes: state, transientBytes: transient, media: media?.media), lanes: lanes.lanes)
+                laneStateBytes: state, transientBytes: transient, media: media), lanes: lanes.lanes)
             // Rank 0 prepares the patches off the executor; the lane joins once
             // that ended (`GLM5NextTensorParallelLaneReservation.joinable`).
-            if collective.rank == 0 { media?.media.startPreparation() }
+            if collective.rank == 0 { media?.startPreparation() }
             return charge
         }
     }
 
     public func startLane(requestID: UUID) throws { try laneBook.start(requestID) }
     /// Thread-safe: the lane leaves the loop at its next step boundary (a
-    /// media lane still preparing stops preparing and joins only to leave).
+    /// media lane still preparing stops preparing, and joins, still charged,
+    /// only once its preparation ended, to leave).
     public func cancelLane(requestID: UUID) {
         laneBook.cancel(requestID)
         laneBook.reservation(requestID)?.media?.cancelPreparation()
     }
-    /// Gives back a lane that was reserved but never started.
+    /// Gives back a lane that was reserved but never started; its media
+    /// stays charged until its preparation ended (`mediaDrain`).
     public func withdrawLane(requestID: UUID) -> Bool {
         let media = laneBook.reservation(requestID)?.media
         guard laneBook.withdraw(requestID) else { return false }
-        media?.cancelPreparation()
+        if let media { mediaDrain.hold(media) }
         return true
     }
     /// Started lanes wait for the loop; the worker re-enters it while any do.

@@ -176,7 +176,8 @@ struct GLMSlotParityTests {
         let configuration = try GLMClusterTensorParallelMediaTests.configuration()
         let ingress = try DistributedGLMMediaIngress(configuration: configuration,
             processorConfiguration: GLMClusterTensorParallelMediaTests.processorConfiguration(),
-            expectedSHA256: ClusterGLMMedia.sha256(configuration))
+            expectedSHA256: ClusterGLMMedia.sha256(configuration),
+            hostBudget: GLMClusterTensorParallelMediaTests.hostBudget())
         let tokenizer = TokenizerHandle(try GLM5NextThinkingTokenizer(base: GLMSlotTokenizer()))
         let service: MLXOpenAIService
         let seen: Seen

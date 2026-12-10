@@ -102,7 +102,7 @@ final class PairWorkerEndpointReservationTests: XCTestCase {
                 videoMinimumTokens: 1, videoMaximumTokens: 16),
             items: [.init(kind: .image, sha256: hash, byteCount: bytes.count, encoded: bytes, temporal: 1,
                 height: 2, width: 2, maximumPatches: 4, maximumQueryTokens: 4, maximumScoreElements: 16,
-                patchesSHA256: hash, tokenOffsets: [1])])
+                patchesSHA256: hash, tokenOffsets: [1], source: .init(width: 28, height: 28))])
         let qwen = ClusterQwenMedia(artifactSHA256: hash, configurationSHA256: hash, processorSHA256: hash,
             processorPolicy: .qwen35, promptLength: 3, promptSHA256: ClusterQwenMedia.int32SHA256([1, 2, 3]),
             positionIDsSHA256: hash, decodeDeltas: [-1],

@@ -184,7 +184,7 @@ it('refuses an action that is not one the app sends, or has a field of the wrong
 });
 
 it('refuses an action past the runtime body limit before reading the rest of it', () => {
-  // The name and the action's own name share the 16,384 bytes the runtime reads.
+  // The model name and the action's own name share the 16,384 bytes the runtime reads.
   expect(rendererAction({ action: 'download', model: 'm'.repeat(16_376) })).toBeTruthy();
   expect(() => rendererAction({ action: 'download', model: 'm'.repeat(16_377) })).toThrow(
     'Backend action too large',

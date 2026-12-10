@@ -133,11 +133,12 @@ export function rendererAction(value: unknown): Action {
     take(item.length);
     return item;
   };
-  const list = <T>(item: unknown, read: (element: unknown) => T) => {
+  const list = <T>(item: unknown, readItem: (element: unknown) => T) => {
     if (!Array.isArray(item)) throw invalid();
     take(item.length);
     const copy: T[] = [];
-    for (let index = 0; index < item.length; index++) copy.push(read(item[index]));
+    // Indexed, unlike `map`, so a hole is read as undefined and refused rather than kept.
+    for (let index = 0; index < item.length; index++) copy.push(readItem(item[index]));
     return copy;
   };
   const read: Record<Kind, (item: unknown) => unknown> = {

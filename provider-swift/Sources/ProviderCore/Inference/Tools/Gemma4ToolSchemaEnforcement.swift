@@ -44,6 +44,11 @@
 //      mapping `items`, instead of the repair's STRING items. This needs the
 //      declarations as sent; without them the repair's render stays.
 //
+// Every pass of one call, over every tool, draws on one node budget with a
+// depth limit (`ToolSchemaNormalization.NodeBudget`), so neither the number
+// of tools nor `$ref`s that many properties share can multiply the work. A
+// tool the budget no longer covers renders as given.
+//
 // Mirrors the per-model precedent of `GPTOSSHarmonyTemplateFix.normalizeTools`.
 
 import Foundation
@@ -65,9 +70,12 @@ enum Gemma4ToolSchemaEnforcement {
         _ tools: [[String: any Sendable]],
         declared: [[String: any Sendable]]? = nil
     ) -> (tools: [[String: any Sendable]], changedRenderType: Bool) {
-        // The inbound pass's node budget, so a request it left as sent is not
-        // rewritten here instead.
-        var budget = ToolSchemaNormalization.maxNormalizedNodes
+        // The repeat of the inbound repair, the render invariants and the
+        // walk beside the declarations all draw on this budget, the size of
+        // the inbound repair's. The repeat alone charges what the inbound
+        // repair did, so a schema too large for that one renders as given
+        // here too.
+        var budget = ToolSchemaNormalization.NodeBudget()
         var changed = false
         var declaredParameters: [String: [String: any Sendable]] = [:]
         for tool in declared ?? [] {
@@ -78,16 +86,24 @@ enum Gemma4ToolSchemaEnforcement {
             declaredParameters[name] = parameters
         }
         let normalized = tools.map { tool -> [String: any Sendable] in
-            var output = normalizeToolSpec(tool, budget: &budget, changedUnionType: &changed)
-            guard var function = output["function"] as? [String: any Sendable],
-                let name = function["name"] as? String,
-                let parameters = function["parameters"] as? [String: any Sendable],
-                let declaredRoot = declaredParameters[name]
-            else { return output }
-            function["parameters"] = renderingDeclaredTypeless(
-                parameters, declared: declaredRoot, root: declaredRoot, changed: &changed)
-            output["function"] = function
-            return output
+            var toolChanged = false
+            do {
+                var output = try normalizeToolSpec(tool, budget: &budget, changedUnionType: &toolChanged)
+                if var function = output["function"] as? [String: any Sendable],
+                    let name = function["name"] as? String,
+                    let parameters = function["parameters"] as? [String: any Sendable],
+                    let declaredRoot = declaredParameters[name]
+                {
+                    function["parameters"] = try renderingDeclaredTypeless(
+                        parameters, declared: declaredRoot, root: declaredRoot, depth: 0, budget: &budget,
+                        changed: &toolChanged)
+                    output["function"] = function
+                }
+                changed = changed || toolChanged
+                return output
+            } catch {
+                return tool
+            }
         }
         return (normalized, changed)
     }
@@ -108,13 +124,19 @@ enum Gemma4ToolSchemaEnforcement {
 
     /// The node a declaration that is only a local `$ref` (plus annotations)
     /// points to in `root`'s `$defs` or `definitions`, followed up to eight
-    /// hops; any other declaration is returned as is.
-    static func resolvingLocalReference(_ declared: Any?, root: [String: Any]) -> Any? {
+    /// hops, each charged to `budget`; any other declaration, or one whose
+    /// reference is longer than `ToolSchemaNormalization.maxReferenceBytes`,
+    /// is returned as is.
+    private static func resolvingLocalReference(
+        _ declared: Any?, root: [String: Any], budget: inout ToolSchemaNormalization.NodeBudget
+    ) throws -> Any? {
         var current = declared
         for _ in 0..<8 {
             guard let mapping = current as? [String: Any], let reference = mapping["$ref"] as? String,
+                reference.utf8.count <= ToolSchemaNormalization.maxReferenceBytes,
                 mapping.keys.allSatisfy({ $0 == "$ref" || !schemaKeywords.contains($0) })
             else { return current }
+            try budget.charge()
             var target: Any?
             for container in ["$defs", "definitions"] where reference.hasPrefix("#/\(container)/") {
                 let name = String(reference.dropFirst(container.count + 3))
@@ -131,9 +153,13 @@ enum Gemma4ToolSchemaEnforcement {
     /// nothing else) that does: an `anyOf` with a member that accepts any
     /// value, or a `oneOf` / `allOf` whose members all do, a `{"type": "null"}`
     /// member of `oneOf` aside (`nullable` carries it). The shared repair folds
-    /// such an `anyOf` (and an `allOf` of them) to `string`.
-    static func declaresUntypedValue(_ declared: Any?, root: [String: Any]) -> Bool {
-        let node = resolvingLocalReference(declared, root: root)
+    /// such an `anyOf` (and an `allOf` of them) to `string`. Every member is
+    /// charged to `budget`: a shared `$defs` entry is read once per property
+    /// that refers to it.
+    private static func declaresUntypedValue(
+        _ declared: Any?, root: [String: Any], budget: inout ToolSchemaNormalization.NodeBudget
+    ) throws -> Bool {
+        let node = try resolvingLocalReference(declared, root: root, budget: &budget)
         if declaresAnyValue(node) { return true }
         guard let mapping = node as? [String: Any] else { return false }
         let combinators = ["anyOf", "oneOf", "allOf"].filter { mapping[$0] != nil }
@@ -141,7 +167,8 @@ enum Gemma4ToolSchemaEnforcement {
             let members = mapping[combinator] as? [Any],
             mapping.keys.allSatisfy({ $0 == combinator || !schemaKeywords.contains($0) })
         else { return false }
-        let resolved = members.map { resolvingLocalReference($0, root: root) }
+        try budget.charge(members.count)
+        let resolved = try members.map { try resolvingLocalReference($0, root: root, budget: &budget) }
         if combinator == "anyOf" { return resolved.contains(where: declaresAnyValue) }
         var acceptsAny = false
         for member in resolved {
@@ -157,12 +184,16 @@ enum Gemma4ToolSchemaEnforcement {
     }
 
     /// Invariant 8: whether a declared property is a typeless `enum` (and
-    /// nothing else) whose non-null values have more than one JSON type.
-    static func declaresMixedEnum(_ declared: Any?, root: [String: Any]) -> Bool {
-        guard let mapping = resolvingLocalReference(declared, root: root) as? [String: Any],
+    /// nothing else) whose non-null values have more than one JSON type. The
+    /// values are charged to `budget`, as `declaresUntypedValue`'s members are.
+    private static func declaresMixedEnum(
+        _ declared: Any?, root: [String: Any], budget: inout ToolSchemaNormalization.NodeBudget
+    ) throws -> Bool {
+        guard let mapping = try resolvingLocalReference(declared, root: root, budget: &budget) as? [String: Any],
             let values = mapping["enum"] as? [Any],
             mapping.keys.allSatisfy({ $0 == "enum" || !schemaKeywords.contains($0) })
         else { return false }
+        try budget.charge(values.count)
         var kinds = Set<String>()
         for value in values {
             switch value {
@@ -186,11 +217,13 @@ enum Gemma4ToolSchemaEnforcement {
 
     /// Invariant 8 over the nodes the template reaches through `properties`
     /// and `items`, walking the caller's declaration alongside. `root` is the
-    /// declared parameters schema local references resolve in.
+    /// declared parameters schema local references resolve in; `depth` is
+    /// `node`'s schema level, checked and charged to `budget` with each node.
     private static func renderingDeclaredTypeless(
         _ node: [String: any Sendable], declared: [String: any Sendable], root: [String: any Sendable],
-        changed: inout Bool
-    ) -> [String: any Sendable] {
+        depth: Int, budget: inout ToolSchemaNormalization.NodeBudget, changed: inout Bool
+    ) throws -> [String: any Sendable] {
+        try budget.visit(depth: depth)
         var output = node
         if var properties = output["properties"] as? [String: any Sendable],
             let declaredProperties = declared["properties"] as? [String: any Sendable]
@@ -198,21 +231,23 @@ enum Gemma4ToolSchemaEnforcement {
             for (key, value) in properties {
                 guard var property = value as? [String: any Sendable] else { continue }
                 let declaredProperty = declaredProperties[key]
-                if declaresUntypedValue(declaredProperty, root: root)
-                    || declaresMixedEnum(declaredProperty, root: root)
+                if try declaresUntypedValue(declaredProperty, root: root, budget: &budget)
+                    || declaresMixedEnum(declaredProperty, root: root, budget: &budget)
                 {
                     if (property["type"] as? String)?.isEmpty == false {
                         property["type"] = ""
                         changed = true
                     }
-                } else if let resolved = resolvingLocalReference(declaredProperty, root: root)
+                } else if let resolved = try resolvingLocalReference(declaredProperty, root: root, budget: &budget)
                     as? [String: any Sendable]
                 {
                     if declaresTuple(resolved), property["items"] != nil {
                         property.removeValue(forKey: "items")
                         changed = true
                     }
-                    property = renderingDeclaredTypeless(property, declared: resolved, root: root, changed: &changed)
+                    property = try renderingDeclaredTypeless(
+                        property, declared: resolved, root: root, depth: depth + 1, budget: &budget,
+                        changed: &changed)
                 }
                 properties[key] = property
             }
@@ -221,7 +256,8 @@ enum Gemma4ToolSchemaEnforcement {
         if let items = output["items"] as? [String: any Sendable],
             let declaredItems = declared["items"] as? [String: any Sendable]
         {
-            output["items"] = renderingDeclaredTypeless(items, declared: declaredItems, root: root, changed: &changed)
+            output["items"] = try renderingDeclaredTypeless(
+                items, declared: declaredItems, root: root, depth: depth + 1, budget: &budget, changed: &changed)
         }
         return output
     }
@@ -242,7 +278,11 @@ enum Gemma4ToolSchemaEnforcement {
             guard let type = ((member as? [String: any Sendable])?["type"] as? String)?.lowercased() else {
                 return nil
             }
-            if type != "null", !concrete.contains(type) { concrete.append(type) }
+            if type != "null", !concrete.contains(type) {
+                concrete.append(type)
+                // Only two types can qualify, so a third ends the scan.
+                guard concrete.count <= 2 else { return nil }
+            }
         }
         guard concrete.count == 2, concrete.contains("string"),
             let other = concrete.first(where: { $0 != "string" }),
@@ -253,9 +293,9 @@ enum Gemma4ToolSchemaEnforcement {
 
     private static func normalizeToolSpec(
         _ tool: [String: any Sendable],
-        budget: inout Int,
+        budget: inout ToolSchemaNormalization.NodeBudget,
         changedUnionType: inout Bool
-    ) -> [String: any Sendable] {
+    ) throws -> [String: any Sendable] {
         var output = tool
         guard var function = output["function"] as? [String: any Sendable] else {
             return output
@@ -265,7 +305,7 @@ enum Gemma4ToolSchemaEnforcement {
         function["name"] = stringValue(function["name"]) ?? ""
         function["description"] = stringValue(function["description"]) ?? ""
         if let parameters = function["parameters"] {
-            if let normalized = normalizeParametersValue(
+            if let normalized = try normalizeParametersValue(
                 parameters, budget: &budget, changedUnionType: &changedUnionType)
             {
                 function["parameters"] = normalized
@@ -284,17 +324,18 @@ enum Gemma4ToolSchemaEnforcement {
     /// treats empty mappings.
     private static func normalizeParametersValue(
         _ parameters: any Sendable,
-        budget: inout Int,
+        budget: inout ToolSchemaNormalization.NodeBudget,
         changedUnionType: inout Bool
-    ) -> [String: any Sendable]? {
+    ) throws -> [String: any Sendable]? {
         guard let mapping = parameters as? [String: any Sendable] else { return nil }
         if mapping.isEmpty { return nil }
         // Exhaustive shared normalization first (the positional rule), then the
         // gemma-specific render invariants on top.
         let injected =
-            ToolSchemaNormalization.injectDefaultTypes(mapping, budget: &budget)
+            try ToolSchemaNormalization.injectDefaultTypes(mapping, budget: &budget)
             as? [String: any Sendable] ?? mapping
-        var root = enforceSchemaNode(injected, changedUnionType: &changedUnionType)
+        var root = try enforceSchemaNode(
+            injected, depth: 0, budget: &budget, changedUnionType: &changedUnionType)
         // Invariant 3: the closing `}` of `parameters:{` is only emitted inside
         // the `params['type']` branch, and that branch upper-cases the value.
         if !(root["type"] is String) {
@@ -305,11 +346,14 @@ enum Gemma4ToolSchemaEnforcement {
 
     /// Recursive gemma render invariants for one schema node (the parameters
     /// root or any nested schema the template can reach through `properties` /
-    /// `items`).
+    /// `items`), `depth` schema levels below the root and charged to `budget`.
     private static func enforceSchemaNode(
         _ node: [String: any Sendable],
+        depth: Int,
+        budget: inout ToolSchemaNormalization.NodeBudget,
         changedUnionType: inout Bool
-    ) -> [String: any Sendable] {
+    ) throws -> [String: any Sendable] {
+        try budget.visit(depth: depth)
         var output = node
 
         // Invariant 6: `{%- if value['description'] -%}` + interpolation — a
@@ -323,7 +367,8 @@ enum Gemma4ToolSchemaEnforcement {
             if let mapping = props as? [String: any Sendable] {
                 var properties = [String: any Sendable](minimumCapacity: mapping.count)
                 for (key, value) in mapping {
-                    properties[key] = enforcePropertyValue(value, changedUnionType: &changedUnionType)
+                    properties[key] = try enforcePropertyValue(
+                        value, depth: depth + 1, budget: &budget, changedUnionType: &changedUnionType)
                 }
                 output["properties"] = properties
             } else {
@@ -355,7 +400,8 @@ enum Gemma4ToolSchemaEnforcement {
         // too. Non-mapping items are skipped by the template's `is mapping`
         // guard and stay as the shared normalizer left them.
         if let items = output["items"] as? [String: any Sendable] {
-            output["items"] = enforceSchemaNode(items, changedUnionType: &changedUnionType)
+            output["items"] = try enforceSchemaNode(
+                items, depth: depth + 1, budget: &budget, changedUnionType: &changedUnionType)
         }
 
         return output
@@ -365,12 +411,15 @@ enum Gemma4ToolSchemaEnforcement {
     /// `type` (`value['type'] | upper` renders unconditionally).
     private static func enforcePropertyValue(
         _ value: any Sendable,
+        depth: Int,
+        budget: inout ToolSchemaNormalization.NodeBudget,
         changedUnionType: inout Bool
-    ) -> any Sendable {
+    ) throws -> any Sendable {
         guard let mapping = value as? [String: any Sendable] else {
             return ["type": "string"] as [String: any Sendable]
         }
-        var output = enforceSchemaNode(mapping, changedUnionType: &changedUnionType)
+        var output = try enforceSchemaNode(
+            mapping, depth: depth, budget: &budget, changedUnionType: &changedUnionType)
         if !(output["type"] is String) {
             output["type"] = inferredPropertyType(output)
         }

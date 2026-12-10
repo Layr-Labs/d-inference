@@ -1520,6 +1520,7 @@
 "ProviderCoreTests.ToolSchemaNormalizationTests": 0.079,
 "ProviderCoreTests.ToolSchemaRefResolutionSafetyTests": 7.582,
 "ProviderCoreTests.ToolSchemaRefResolutionTests": 0.501,
+"ProviderCoreTests.ToolSchemaWorkBoundsTests": 6.454,
 "ProviderCoreTests.TransitionWatchdogSupervisionTests": 2.063,
 "ProviderCoreTests.TransitionWatchdogTests": 0.001,
 "ProviderCoreTests.TruthfulCapacityTests": 0.013,

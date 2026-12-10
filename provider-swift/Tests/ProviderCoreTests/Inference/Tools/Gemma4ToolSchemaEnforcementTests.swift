@@ -235,7 +235,7 @@ struct Gemma4ToolSchemaEnforcementTests {
         let small = Gemma4TemplateFix.normalizeTools([emptyUnionTool(count: 8)])
         #expect(firstUnionMember(of: small.first)?["type"] as? String == "string")
 
-        // Past it the members are left as sent; the render invariants still hold.
+        // Past it the tool renders as given: its members stay as sent.
         let large = Gemma4TemplateFix.normalizeTools(
             [emptyUnionTool(count: ToolSchemaNormalization.maxNormalizedNodes)])
         #expect(firstUnionMember(of: large.first)?.isEmpty == true)

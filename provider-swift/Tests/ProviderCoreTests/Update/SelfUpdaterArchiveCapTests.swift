@@ -1,6 +1,7 @@
 /// `downloadAndVerify` against an archive server answered in-process (`ArchiveStubProtocol`), with a 100-byte cap in
 /// place of the real 4 GiB (`UpdateArchiveLimit`): a HEAD that declares more is refused before any download, and a
-/// download that sends more stops, its file deleted, before anything is hashed.
+/// download that sends more stops, its file deleted, before anything is hashed. An archive that can't be read to hash
+/// is deleted too.
 
 import CryptoKit
 import Foundation
@@ -72,6 +73,28 @@ struct SelfUpdaterArchiveCapTests {
         #expect(reason.contains("larger than 100 bytes; its download was stopped"), "\(reason)")
         #expect(ArchiveStubProtocol.methods(to: host) == ["HEAD", "GET"])
         #expect(Self.downloads() == before, "the stopped download's file is deleted")
+    }
+
+    @Test("an archive that can't be read to hash is deleted")
+    func unreadableArchiveIsDeleted() async throws {
+        let body = Data(repeating: 0x2A, count: 50)
+        let host = ArchiveStubProtocol.host(serving: .init(headLength: body.count, body: body))
+        var hashed: (file: URL, existed: Bool)?
+
+        let result = await updater().downloadAndVerify(
+            release: release(on: host, hashing: body), maximumBytes: Self.cap,
+            hashArchive: { file in
+                hashed = (file, FileManager.default.fileExists(atPath: file.path))
+                throw CocoaError(.fileReadUnknown)
+            })
+
+        guard case .failure(.downloadFailed) = result else {
+            Issue.record("expected the failed read to fail the download, got \(result)")
+            return
+        }
+        let (file, existed) = try #require(hashed)
+        #expect(existed, "the hash read the downloaded archive")
+        #expect(!FileManager.default.fileExists(atPath: file.path), "the unread archive is deleted")
     }
 }
 

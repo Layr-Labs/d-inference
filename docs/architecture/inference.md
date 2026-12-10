@@ -2105,6 +2105,10 @@ unowned cached allocations and is not native-retirement proof. Local `/metrics`
 reports the retained-fault state, retained owner-object count and charged bytes
 (`GLM5NextLoadFaultState`). `GLM5NextNativeOperationOwner.beginClosing`
 refuses a second close attempt, so a retained close is never re-driven.
+A slot unload that ends unproven keeps the slot resident and unloading until
+restart, and ends every wait for it with its failure, later waits included
+(`ProviderLoop.failUnload`): its requests fail, a model switch retiring it is
+refused, and the startup self-test retirement finishes without it.
 
 For a local GLM request, the current grant determines whether the engine
 may start. If another model holds part of the grant, a second calculation

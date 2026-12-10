@@ -369,6 +369,32 @@ final class ClusterLinkControlChannelTests: XCTestCase {
         for connection in slow { connection.socket.close() }
     }
 
+    func testEvictedHandshakeKeepsItsSlotUntilItsThreadEnds() throws {
+        let serverLog = LinkEventLog()
+        let edge = try makeEdge(limits: limits { $0.maximumPendingHandshakes = 1; $0.handshakeTimeout = .seconds(3) })
+        let (listener, port) = try makeListener(serverLog, edge: edge)
+        defer { listener.stop() }
+        let gate = LinkReaderGate()
+        defer { gate.open() }
+        listener.setHandshakeEndHookForTesting { gate.pass() }
+        gate.close()
+        // The only slot: a connector that never says hello.
+        let stalled = try RawLinkConnector(port: port)
+        _ = try stalled.read(LinkHandshake.challengeBytes)
+        // A second connection evicts it; the evicted thread is held as it ends.
+        let next = try RawLinkConnector(port: port)
+        XCTAssertTrue(gate.waitUntilParked())
+        XCTAssertTrue(stalled.closedByPeer(seconds: 2))
+        XCTAssertTrue(serverLog.wait { _ in serverLog.refusals.contains(.evictedPendingHandshake) })
+        // Its slot is still taken: the second connection is not challenged yet.
+        XCTAssertThrowsError(try next.read(1, seconds: 0.3)) { XCTAssertEqual($0 as? LinkSocketError, .timedOut) }
+        // Once the evicted thread ends, the second connection is admitted.
+        gate.open()
+        _ = try next.handshake(edge: connector(edge))
+        XCTAssertTrue(serverLog.wait { $0.contains(where: \.isConnected) })
+        stalled.socket.close(); next.socket.close()
+    }
+
     func testSilentPeerIsDisconnected() throws {
         let serverLog = LinkEventLog()
         let edge = try makeEdge(limits: limits { $0.silenceTimeout = .milliseconds(500); $0.heartbeatInterval = .milliseconds(100) })
@@ -462,9 +488,11 @@ final class ClusterLinkControlChannelTests: XCTestCase {
         // Slow heartbeats: the listener writes nothing to the first session
         // between the connector's goodbye and the takeover. A write there
         // would meet a reset and end the session fully before it is superseded.
+        // A long read timeout: the parked reader still finds the goodbye.
         let edge = try makeEdge(limits: limits {
             $0.maximumRecordsPerConnection = 64
             $0.heartbeatInterval = .seconds(2); $0.silenceTimeout = .seconds(5)
+            $0.supersededReadTimeout = .seconds(30)
         })
         let (listener, port) = try makeListener(serverLog, edge: edge)
         defer { listener.stop() }
@@ -510,8 +538,9 @@ final class ClusterLinkControlChannelTests: XCTestCase {
 
     func testSupersededSessionWithoutGoodbyeEndsOnceWhenTheEdgeStops() throws {
         let serverLog = LinkEventLog()
-        // Silence cannot end the first session within the test; only the stop can.
-        let edge = try makeEdge(limits: limits { $0.silenceTimeout = .seconds(60) })
+        // Neither silence nor the superseded read timeout can end the first
+        // session within the test; only the stop can.
+        let edge = try makeEdge(limits: limits { $0.silenceTimeout = .seconds(60); $0.supersededReadTimeout = .seconds(60) })
         let (listener, port) = try makeListener(serverLog, edge: edge)
         defer { listener.stop() }
         let first = try RawLinkConnector(port: port)
@@ -529,6 +558,56 @@ final class ClusterLinkControlChannelTests: XCTestCase {
         XCTAssertTrue(serverLog.wait { _ in serverLog.disconnects.count == 2 })
         XCTAssertEqual(Set(serverLog.disconnects), [.superseded, .localShutdown])
         first.socket.close(); second.socket.close()
+    }
+
+    func testSupersededSessionWithoutGoodbyeEndsAfterItsReadTimeout() throws {
+        let serverLog = LinkEventLog()
+        let edge = try makeEdge(limits: limits { $0.silenceTimeout = .seconds(60); $0.supersededReadTimeout = .milliseconds(200) })
+        let (listener, port) = try makeListener(serverLog, edge: edge)
+        defer { listener.stop() }
+        let first = try RawLinkConnector(port: port)
+        _ = try first.handshake(edge: connector(edge))
+        XCTAssertTrue(serverLog.wait { $0.contains(where: \.isConnected) })
+        let second = try RawLinkConnector(port: port)
+        _ = try second.handshake(edge: connector(edge))
+        XCTAssertTrue(serverLog.wait { $0.filter(\.isConnected).count == 2 })
+
+        // The first connector never says goodbye: its session still ends, both
+        // ways, while the listener runs, and the second stays live.
+        XCTAssertTrue(first.closedByPeer(seconds: 2))
+        XCTAssertTrue(serverLog.wait(seconds: 3) { _ in serverLog.disconnects == [.superseded] })
+        XCTAssertEqual(listener.peer(for: edgeID)?.status.connected, true)
+        XCTAssertEqual(listener.peer(for: edgeID)?.status.sessions, 2)
+        first.socket.close(); second.socket.close()
+    }
+
+    func testReplacedSessionsAreBoundedAndTheLiveOneIsKept() throws {
+        let serverLog = LinkEventLog()
+        let edge = try makeEdge(limits: limits {
+            $0.silenceTimeout = .seconds(60); $0.supersededReadTimeout = .seconds(60); $0.maximumSupersededSessions = 2
+        })
+        let (listener, port) = try makeListener(serverLog, edge: edge)
+        defer { listener.stop() }
+        // Three sessions in turn: the first two are replaced and still winding down.
+        var connectors: [RawLinkConnector] = []
+        for count in 1...3 {
+            let connector = try RawLinkConnector(port: port)
+            _ = try connector.handshake(edge: self.connector(edge))
+            XCTAssertTrue(serverLog.wait { $0.filter(\.isConnected).count == count })
+            connectors.append(connector)
+        }
+        // A fourth would leave three replaced sessions: it is refused, and the live one kept.
+        let refused = try RawLinkConnector(port: port)
+        _ = try refused.handshake(edge: connector(edge))
+        XCTAssertTrue(refused.closedByPeer(seconds: 2))
+        XCTAssertEqual(listener.refusals["tooManySupersededSessions"], 1)
+        XCTAssertTrue(serverLog.wait { _ in serverLog.refusals == [.tooManySupersededSessions] })
+        XCTAssertEqual(serverLog.count(\.isConnected), 3)
+        XCTAssertTrue(serverLog.disconnects.isEmpty)
+        let status = try XCTUnwrap(listener.peer(for: edgeID)?.status)
+        XCTAssertTrue(status.connected)
+        XCTAssertEqual(status.sessions, 3)
+        for connector in connectors + [refused] { connector.socket.close() }
     }
 
     func testFullOutboxIsBackpressure() throws {

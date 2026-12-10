@@ -164,6 +164,34 @@ struct ModelLoadRefusalTests {
         #expect(await loop.modelLoadingResidentIDs().isEmpty)
     }
 
+    private struct UnloadNotProven: Error {}
+
+    @Test("a failed unload ends every load waiting for it with its failure, and later loads too",
+          .timeLimit(.minutes(1)))
+    func failedUnloadEndsTheWaits() async throws {
+        let sandbox = try ModelLoadingSandbox()
+        defer { sandbox.remove() }
+        let id = "test/failed-unload"
+        let loop = try await ModelLoadingFixtures.makeLoop(
+            sandbox: sandbox, models: [ModelLoadingFixtures.model(id)])
+        await loop.modelLoadingMarkUnloading(id)
+
+        let loads = (0..<2).map { _ in Task { try await loop.ensureModelLoaded(modelId: id) } }
+        let parked = await modelLoadingWaitUntil { await loop.modelLoadingUnloadWaiterCount(id) == 2 }
+        try #require(parked)
+
+        await loop.failUnload(id, with: UnloadNotProven())
+        for load in loads {
+            await #expect(throws: UnloadNotProven.self) { try await load.value }
+        }
+
+        // The model stays retained as unloading; a later load fails at once instead of parking.
+        #expect(await loop.modelsUnloading.contains(id))
+        await #expect(throws: UnloadNotProven.self) { try await loop.ensureModelLoaded(modelId: id) }
+        #expect(await loop.modelLoadingUnloadWaiterCount(id) == 0)
+        #expect(await loop.modelLoadingIsLoadingAny() == false)
+    }
+
     // MARK: - Waiting on another load of the same model
 
     @Test("a second load waits for the first and returns the slot it installed")

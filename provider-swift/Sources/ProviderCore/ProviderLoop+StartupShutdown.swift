@@ -72,11 +72,11 @@ extension ProviderLoop {
 
     /// Shutdown teardown: unloads every slot, each within a bounded wait. A
     /// slot whose native retirement is unproven stays resident and unloading
-    /// for the rest of the process (`GLM5NextRetirement.retainUnpublished`),
-    /// and nothing resumes a wait for it; a native shutdown can also outlive
-    /// any bound. Process exit releases that memory, so shutdown stops
-    /// waiting for such a slot (or one whose unload refuses) instead of never
-    /// exiting, which left only `--force` to stop the provider.
+    /// for the rest of the process (`GLM5NextRetirement.retainUnpublished`,
+    /// `failUnload`); a native shutdown can also outlive any bound. Process
+    /// exit releases that memory, so shutdown stops waiting for such a slot
+    /// (or one whose unload refuses) instead of never exiting, which left only
+    /// `--force` to stop the provider.
     internal func unloadAllModelsForShutdown() async {
         kvBudget.memoryOnlyPool.releaseAll(reason: .shutdown)
         var abandoned = Set<String>()

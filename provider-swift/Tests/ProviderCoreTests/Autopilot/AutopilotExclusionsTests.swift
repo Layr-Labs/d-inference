@@ -286,6 +286,46 @@ struct AutopilotExclusionsTests {
         #expect(sent.count == 2, "listed once per ended exclusion")
     }
 
+    /// From the moment the unload completes: a whole operation unloads Gemma
+    /// with `exclude_seconds`. While the victim's unload runs, the operation
+    /// owns the Mac, so a load of Gemma is refused; once the command has
+    /// released, Gemma is already kept off: the recovery, the next start's
+    /// plan and `load_model` all leave it unloaded.
+    @Test(.timeLimit(.minutes(1)))
+    func anOperationsUnloadIsExcludedBeforeTheCommandReleases() async throws {
+        let fixture = try await Fixture.make(glm: .ordinary)
+        defer { Task { await fixture.remove() } }
+        let loop = fixture.loop
+        await loop.activateAutopilotForTesting()
+        let duringUnload = LoadAttempt()
+        fixture.duringNextShutdown(of: Fixture.gemmaID) {
+            do {
+                try await loop.ensureModelLoaded(modelId: Fixture.gemmaID)
+                duringUnload.record("loaded")
+            } catch {
+                duringUnload.record("refused")
+            }
+        }
+        let command = ModelAutopilotCommand(commandId: "op_0123456789abcdef0123456789abcdee",
+            unloadModelIds: [Fixture.gemmaID], expectedResidentModels: [Fixture.gemmaID, Fixture.glmID],
+            expiresAtMs: ProviderLoop.autopilotNowMs + 60_000, leaseSeconds: 0,
+            sessionId: "session", revision: "test", excludeSeconds: 600)
+        let status = try #require(await loop.runAutopilotCommandForTesting(command))
+        #expect(status.status == .succeeded, "\(status.error ?? "")")
+        #expect(fixture.shutdownCalls(Fixture.gemmaID) == 1)
+        #expect(duringUnload.value == "refused", "the operation owns the Mac while its victim unloads")
+        #expect(await loop.autopilotCommand == nil, "the command has released")
+        #expect(await loop.autopilotExcludes(Fixture.gemmaID), "kept off before the release")
+        #expect(await loop.modelSlots[Fixture.gemmaID] == nil)
+        await loop.clearAutopilotControl()
+        await loop.enqueueSelectedModelRecovery([Fixture.gemmaID])
+        #expect(await loop.selectedModelRecovery.entries[Fixture.gemmaID] == nil)
+        #expect(!(await loop.startupPreloadPlan().map(\.modelId).contains(Fixture.gemmaID)))
+        let recorder = MessageRecorder()
+        await loop.handleLoadModelRequest(modelId: Fixture.gemmaID, send: SendHandle(recorder.record))
+        #expect(recorder.errors == ["model_excluded"])
+    }
+
     /// Inert without the field: a coordinator that sends no `exclude_seconds`
     /// (46796c08) records nothing.
     @Test func inertWithoutTheField() async throws {
@@ -325,6 +365,14 @@ struct AutopilotExclusionsTests {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }
+}
+
+/// What a load attempt inside a victim's unload did.
+private final class LoadAttempt: @unchecked Sendable {
+    private let lock = NSLock()
+    private var outcome = "none"
+    func record(_ value: String) { lock.withLock { outcome = value } }
+    var value: String { lock.withLock { outcome } }
 }
 
 /// What a handler or the loop sent on the session.

@@ -137,6 +137,22 @@ enum InklingAutoCallRetry {
         var chosenToolRefusal: String? {
             lock.withLock { retriesChosenTool && !refusedOnFormatAlone ? refusedFunction : nil }
         }
+
+        private var loopExit: GenerationLoopExitRecord?
+
+        /// The request's loop exit, for a row admitted beside it
+        /// (`GemmaRetryBesideLoopExit`).
+        func watch(loopExit record: GenerationLoopExitRecord) {
+            lock.withLock { loopExit = record }
+        }
+
+        /// Whether the loop guard asked to end this request's thought: the
+        /// exit's continuation then serves the request, and its refusal is
+        /// not retried on this Mac.
+        var loopExitFired: Bool {
+            let record = lock.withLock { loopExit }
+            return record?.requested != nil
+        }
     }
 
     /// The retry did not start; the first refusal stands.

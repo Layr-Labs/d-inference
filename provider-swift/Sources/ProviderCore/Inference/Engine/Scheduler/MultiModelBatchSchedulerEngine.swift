@@ -358,6 +358,10 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         // call for anything else; any other refusal stands.
         let gemmaRetries = row.admittedForResample || row.admittedForChosenToolRetry
         let retryable: @Sendable (Error) -> Bool = { failure in
+            // A row admitted beside its loop exit (`GemmaRetryBesideLoopExit`):
+            // once the exit fired, its continuation served the call, and that
+            // refusal stands.
+            guard !row.loopExitFired else { return false }
             guard InklingAutoCallRetry.isRetryable(failure) else { return false }
             guard gemmaRetries else { return true }
             return GemmaFormatResample.isSchemaRefusal(failure)
@@ -1478,6 +1482,11 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
             modelType: modelType, modelID: request.model, setting: exitThinkingSetting) { exitThinking = nil }
         if exitThinking != nil, await engineV2Bridge?.servesDistributedPair != false { exitThinking = nil }
         if nativeReasoningBudget != nil { exitThinking = nil }
+        // A Gemma 4 resample admitted beside the loop exit serves the request
+        // as sent without one, so one response never joins two splices
+        // (`GemmaRetryBesideLoopExit`); a loop in it ends as `length`.
+        if exitThinking != nil, case .resample? = InklingAutoCallRetry.current,
+           GemmaRetryBesideLoopExit.applies(modelType: modelType) { exitThinking = nil }
         // Inkling 2's thought budget (`InklingThoughtBudget`): none unless this
         // Mac's key sets one. It ends a thought through the same exit, so it
         // builds that exit when the loop exit's own list leaves it out; a loop
@@ -1672,15 +1681,19 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         }
         // A first attempt that may be served once more on this Mac should its
         // `auto` call be refused before anything leaves (`InklingAutoCallRetry`):
-        // the row it submitted, which the retry waits out.
+        // the row it submitted, which the retry waits out. A Gemma 4 row may
+        // also be admitted beside its loop exit (`GemmaRetryBesideLoopExit`):
+        // it keeps the exit, and is retried only while the exit has not fired.
+        let besideLoopExit = GemmaRetryBesideLoopExit.applies(modelType: modelType)
         if case .first(let retry)? = InklingAutoCallRetry.current, let bridge = engineV2Bridge,
-           releaseBox.nativeConsumerLease == nil, exitThinking == nil || loopGuard == nil,
+           releaseBox.nativeConsumerLease == nil, exitThinking == nil || loopGuard == nil || besideLoopExit,
            Self.admitsAutoCallRetry(prepared: prepared, request: request, modelType: modelType,
                logprobs: engineV2Logprobs != nil),
            await bridge.servesDistributedPair == false, await bridge.tracksNativeShutdown == false {
             retry.admit(requestId: requestId, bridge: bridge)
+            if besideLoopExit, let exitThinking { retry.watch(loopExit: exitThinking.record) }
         } else if case .first(let retry)? = InklingAutoCallRetry.current, let bridge = engineV2Bridge,
-           releaseBox.nativeConsumerLease == nil, exitThinking == nil || loopGuard == nil,
+           releaseBox.nativeConsumerLease == nil, exitThinking == nil || loopGuard == nil || besideLoopExit,
            case let (resamples, retriesChosen) = (
                Self.admitsFormatResample(prepared: prepared, request: request, modelType: modelType,
                    logprobs: engineV2Logprobs != nil,
@@ -1698,6 +1711,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
             if resamples { retry.allowResample() }
             if retriesChosen { retry.allowChosenToolRetry() }
             retry.admit(requestId: requestId, bridge: bridge)
+            if besideLoopExit, let exitThinking { retry.watch(loopExit: exitThinking.record) }
         }
         let modelContext = ChatTemplateFixContext(modelId: modelId, modelType: modelType)
         // GLM calls stream to a client that streams; the frames are read from

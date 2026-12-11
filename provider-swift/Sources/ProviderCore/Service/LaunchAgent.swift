@@ -939,6 +939,9 @@ public enum LaunchAgent: Sendable {
         // Opt-in `1` (`GemmaChosenToolRetry`): one same-Mac retry of a refused
         // Gemma 4 call, held to the schema of the function it chose.
         "DARKBLOOM_GEMMA_CHOSEN_TOOL_RETRY",
+        // Opt-in `1` (`GemmaRetryBesideLoopExit`): a Gemma 4 same-Mac retry is
+        // admitted beside the loop exit, while that exit has not fired.
+        "DARKBLOOM_GEMMA_RETRY_BESIDE_LOOP_EXIT",
         // Opt-in `1` (`GemmaGrammarText`): Gemma 4 call grammars may write tab,
         // line breaks and `<` in free strings, never a structural marker.
         "DARKBLOOM_GEMMA_GRAMMAR_TEXT",

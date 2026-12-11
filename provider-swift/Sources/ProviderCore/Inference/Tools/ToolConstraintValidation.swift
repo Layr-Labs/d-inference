@@ -128,7 +128,11 @@ enum ToolConstraintValidation {
             // served uncompiled or under a widened grammar: held to the
             // caller's schema as sent when its function is `strict` or the
             // call was cut off; otherwise it leaves as generated, as an
-            // `auto` call without `strict` does.
+            // `auto` call without `strict` does. A Gemma 4 one whose checks
+            // assert formats is held to it too while nothing has left
+            // (`checksForcedCallsBeforeStart`; it did not stream), as a
+            // checked `auto` call is.
+            let checksBeforeStart = prepared.checksForcedCallsBeforeStart && !responseStarted
             let byName = Dictionary(
                 (prepared.declaredTools ?? prepared.tools ?? []).map { ($0.function.name, $0.function) },
                 uniquingKeysWith: { first, _ in first })
@@ -136,7 +140,8 @@ enum ToolConstraintValidation {
                 guard let function = byName[call.function.name] else {
                     throw violation(ToolNoncomplianceCheck.undeclaredNameViolation)
                 }
-                guard function.strict == true || truncated, let schema = function.parameters else { continue }
+                guard function.strict == true || truncated || checksBeforeStart, let schema = function.parameters
+                else { continue }
                 guard validateJSONSchema(.object(call.function.arguments), schema: schema, depth: 0) else {
                     throw violation(ToolNoncomplianceCheck.schemaViolation)
                 }

@@ -66,6 +66,23 @@ enum ToolChoicePromptPolicy {
         /// validator does, whatever the two global switches say
         /// (`ToolConstraintValidation.withArgumentChecks`). Set by `prepare`.
         var assertsArgumentFormats = false
+        /// A Gemma 4 request whose checks assert `format` and `pattern`
+        /// (`GemmaToolArgumentChecks`). Set by `prepare`.
+        var assertsGemmaArgumentFormats = false
+        /// A forced Gemma 4 call outside the compiled subset, served uncompiled
+        /// or under a widened grammar (`ForcedToolWiden`), is held to the
+        /// caller's schema as sent while nothing has left when its checks
+        /// assert formats: it does not stream (`ToolStreamPreparation`), and a
+        /// call that is not `strict` is checked too
+        /// (`ToolConstraintValidation`), so a `format`, `pattern` or bound the
+        /// grammar dropped is refused before the response starts.
+        var checksForcedCallsBeforeStart: Bool {
+            guard assertsGemmaArgumentFormats, forcedSchemaUncompiled || forcedSchemaWidened else { return false }
+            switch mode {
+            case .required, .named: return true
+            case .auto, .none: return false
+            }
+        }
         /// Keep the incremental parser's consistency checks, but publish each call
         /// whole when the caller requested strict validation and started-call leniency is off.
         private(set) var buffersStrictQwen36Calls = false
@@ -153,6 +170,7 @@ enum ToolChoicePromptPolicy {
         choice.glmResponseFormat = try GLM5NextResponseFormat.resolve(request, modelType: modelType)
         choice.assertsArgumentFormats = Qwen4ToolArgumentChecks.applies(modelType: modelType)
             || GemmaToolArgumentChecks.applies(modelType: modelType)
+        choice.assertsGemmaArgumentFormats = GemmaToolArgumentChecks.applies(modelType: modelType)
         guard let responseFormat else { return choice }
         // Recursive's Flint contract: tools plus a response format get only the
         // response format, whatever tool_choice asked for. The prompt renders
@@ -166,6 +184,7 @@ enum ToolChoicePromptPolicy {
             : choice
         prepared.clientStreams = choice.clientStreams
         prepared.assertsArgumentFormats = choice.assertsArgumentFormats
+        prepared.assertsGemmaArgumentFormats = choice.assertsGemmaArgumentFormats
         prepared.responseFormat = responseFormat
         return prepared
     }

@@ -3147,9 +3147,11 @@ other value, restores a chunk in every step. Chunk geometry is unchanged, a
 step without decode rows is never held, and the [deadline projection](#deadlines)
 charges every held step.
 
-Qwen4-35B-A3B holds two (`EngineV2Factory.qwen4DefaultDecodeStepsBetweenChunks`,
+Qwen4-35B-A3B holds one (`EngineV2Factory.qwen4DefaultDecodeStepsBetweenChunks`,
 read from the text configuration's `model_type`, `qwen4_moe_text`, as the SDK's
-own Qwen4-35B-A3B defaults are). Measured with the SDK keeping a prefilling
+own Qwen4-35B-A3B defaults are); it held two before this change.
+On a bench Mac, beside three decoding requests, one held step brought about 7K- and 15K-token prompts their first token 4.2 % and 5.3 % sooner; modeled from measured rates, a reply streamed in 500 pieces ran 1.7 % slower beside the about 7K-token prompt and at least as fast beside the about 15K-token one. With one held step, beside a very long prompt: untested (tested prompts were about 7K-15K tokens).
+With two held steps, measured with the SDK keeping a prefilling
 row's prompt mirror across decode steps (`DARKBLOOM_QWEN4_PREFILL_MIRROR_KEEP`,
 its default), beside a 441K-token prompt a short request decodes at 20.5
 tokens/s with MTP (8.7 plain) instead of about 3, and the long prompt's first
@@ -3157,7 +3159,8 @@ token comes 8.0 % later (5.7 % plain; a chunk in every step costs 1.5 %).
 Beside a 129K-token prompt the figures are 21.2 tokens/s (10.3 plain) for
 9.2 % (6.7 %). A held step costs about 10.9 ms with MTP and 6.5-7.0 ms plain,
 and more with more rows decoding: about 9.5 ms plain with four, so four short
-rows beside the 441K-token prompt delay its first token about 6.9 %. Every
+rows beside the 441K-token prompt delay its first token about 6.9 % (with two
+held steps). Every
 row's tokens equal its solo run. Flash-Next keeps a chunk in every step. `DARKBLOOM_QWEN4_DECODE_STEPS_BETWEEN_CHUNKS` sets 0 to 64 for
 every Qwen4 type, Flash-Next included, and an on word gives every Qwen4 type
 the default; `0`, or any other value, restores a chunk in every step.

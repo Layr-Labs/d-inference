@@ -67,6 +67,26 @@ extension MultiModelBatchSchedulerEngine {
                   let forced = InklingAutoCallRetry.forced(policy) else { throw InklingAutoCallRetry.NotRetried() }
             policy = forced
         }
+        // Gemma 4's resample (`GemmaFormatResample`) serves the request as
+        // sent: the policy stays unframed, its call checked again. A first
+        // attempt's checks tell its row why a call was refused.
+        if case .resample? = attempt {
+            guard GemmaFormatResample.applies(
+                    modelType: modelType, enabled: on(GemmaFormatResample.environmentKey, GemmaFormatResample.enabled),
+                    checked: on(GemmaAutoCallCheck.environmentKey, GemmaAutoCallCheck.enabled))
+            else { throw InklingAutoCallRetry.NotRetried() }
+        }
+        // Gemma 4's chosen-tool retry (`GemmaChosenToolRetry`): the same
+        // prompt, the call held to the one function the refused call chose.
+        if case .retryChosen(let name)? = attempt {
+            guard GemmaChosenToolRetry.applies(
+                    modelType: modelType, enabled: on(GemmaChosenToolRetry.environmentKey, GemmaChosenToolRetry.enabled),
+                    checked: on(GemmaAutoCallCheck.environmentKey, GemmaAutoCallCheck.enabled)),
+                  let forced = InklingAutoCallRetry.forced(policy, only: name)
+            else { throw InklingAutoCallRetry.NotRetried() }
+            policy = forced
+        }
+        if case .first(let row)? = attempt { policy.autoCallRow = row }
         return policy
     }
 
@@ -88,11 +108,41 @@ extension MultiModelBatchSchedulerEngine {
                 checked: on(Qwen4AutoCallCheck.environmentKey, Qwen4AutoCallCheck.enabled))
     }
 
+    /// Whether a prepared first attempt that no framed retry admits records
+    /// its row for Gemma 4's resample (`GemmaFormatResample`): `temperature`
+    /// and `topK` as the sampler reads them, `seeded` when the request carries
+    /// a seed.
+    static func admitsFormatResample(
+        prepared: ToolChoicePromptPolicy.Prepared, request: OpenAIChatCompletionRequest, modelType: String?,
+        logprobs: Bool, temperature: Float, topK: Int, seeded: Bool, switches: Set<String>? = nil
+    ) -> Bool {
+        let on = { (key: String, value: Bool) in Self.autoCallSwitch(key, value, switches) }
+        return GemmaFormatResample.admits(prepared: prepared, request: request, modelType: modelType,
+            logprobs: logprobs, temperature: temperature, topK: topK, seeded: seeded,
+            enabled: on(GemmaFormatResample.environmentKey, GemmaFormatResample.enabled),
+            checked: on(GemmaAutoCallCheck.environmentKey, GemmaAutoCallCheck.enabled))
+    }
+
+    /// Whether a prepared first attempt that no framed retry admits records
+    /// its row for Gemma 4's chosen-tool retry (`GemmaChosenToolRetry`).
+    static func admitsChosenToolRetry(
+        prepared: ToolChoicePromptPolicy.Prepared, request: OpenAIChatCompletionRequest, modelType: String?,
+        logprobs: Bool, switches: Set<String>? = nil
+    ) -> Bool {
+        let on = { (key: String, value: Bool) in Self.autoCallSwitch(key, value, switches) }
+        return GemmaChosenToolRetry.admits(prepared: prepared, request: request, modelType: modelType,
+            logprobs: logprobs,
+            enabled: on(GemmaChosenToolRetry.environmentKey, GemmaChosenToolRetry.enabled),
+            checked: on(GemmaAutoCallCheck.environmentKey, GemmaAutoCallCheck.enabled))
+    }
+
     /// Whether any family's same-Mac retry is on, so `streamChatCompletion`
     /// wraps the attempt and the preparation may record its row.
     static func wrapsAutoCallRetry(switches: Set<String>? = nil) -> Bool {
         autoCallSwitch(InklingAutoCallRetry.environmentKey, InklingAutoCallRetry.enabled, switches)
             || autoCallSwitch(GemmaAutoCallRetry.environmentKey, GemmaAutoCallRetry.enabled, switches)
             || autoCallSwitch(Qwen4AutoCallRetry.environmentKey, Qwen4AutoCallRetry.enabled, switches)
+            || autoCallSwitch(GemmaFormatResample.environmentKey, GemmaFormatResample.enabled, switches)
+            || autoCallSwitch(GemmaChosenToolRetry.environmentKey, GemmaChosenToolRetry.enabled, switches)
     }
 }

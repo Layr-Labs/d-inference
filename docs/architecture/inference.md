@@ -5124,10 +5124,14 @@ the declared schema refuses is refused (422 `tool_noncompliance`) while
 nothing has left, for the coordinator to retry on another Mac. Gemma 4's
 thought reaches the engine's stream as answer text (the SDK's `gemma4`
 reasoning parser splits it downstream), so on its own it would start the
-response. With `DARKBLOOM_GEMMA_TOOL_REASONING_HOLD=1` (off by default), on
-the coordinator path it is held until the first byte past it
-(`InklingToolReasoningHold`, `Mode.gemmaThoughtText`), bounded as Inkling 2's
-held thought.
+response. With `DARKBLOOM_GEMMA_TOOL_REASONING_HOLD` on (the default; `0`
+turns it off), on the coordinator path it is held until the first byte past it
+(`InklingToolReasoningHold`, `Mode.gemmaThoughtText`), so a call after the
+thought is still checked, and a refused one served once more on the same Mac
+(`GemmaAutoCallRetry`). The hold ends 4 s before the first-content deadline or
+5 s after the stream starts, whichever is sooner (`gemmaFallbackHold`; Inkling
+2's held thought waits up to 8 s), so the hold, a refusal and the retry still
+send a first byte within OpenRouter's no-byte cut (≈10 s).
 
 Qwen4-35B-A3B follows Gemma 4's trio. Its `auto` calls are checked like
 `strict` ones until the response starts (`Qwen4AutoCallCheck`, on by default,
@@ -5352,8 +5356,14 @@ Qwen4-35B-A3B tool calls are checked as OpenRouter's validator checks them: a
 string's `format` and a non-literal `pattern` are asserted
 (`Qwen4ToolArgumentChecks`, `DARKBLOOM_QWEN4_TOOL_ARGUMENT_CHECKS`, on by
 default; `0` keeps the two switches above), wherever a call is checked
-(`strict`, forced outside the compiled subset, or cut at the limit). Other models
-keep `DARKBLOOM_TOOL_ARGUMENT_FORMATS` and `DARKBLOOM_TOOL_PATTERN_REGEX`.
+(`strict`, forced outside the compiled subset, or cut at the limit). Gemma 4
+tool calls are checked the same way (`GemmaToolArgumentChecks`,
+`DARKBLOOM_GEMMA_TOOL_ARGUMENT_CHECKS`, on by default; `0` keeps the two
+switches above), including an `auto` call checked before the response starts
+(`GemmaAutoCallCheck`). Gemma's tool grammar holds neither assertion, so such a
+refusal has no same-Mac retry (`GemmaAutoCallRetry`) and the coordinator tries
+another Mac. Other models keep `DARKBLOOM_TOOL_ARGUMENT_FORMATS` and
+`DARKBLOOM_TOOL_PATTERN_REGEX`.
 Undecided covers:
 - a non-literal `pattern` (with the switch on, only one outside that subset);
 - a `format` it does not assert (`DARKBLOOM_TOOL_ARGUMENT_FORMATS` off, the

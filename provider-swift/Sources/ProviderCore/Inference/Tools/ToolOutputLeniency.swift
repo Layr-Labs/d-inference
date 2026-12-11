@@ -92,15 +92,25 @@ enum TokenLimitCutPolicy {
 /// By default it applies to every Inkling 2 request with declared tools and
 /// `tool_choice` `auto` (`appliesByDefault`), whether or not the `auto` tool
 /// grammar (`InklingAutoToolGrammar`) holds its calls: with or without it, a
-/// client told `tool_calls` may act on a list the limit cut short. Every other
-/// request keeps the cut rule's `tool_calls`.
+/// client told `tool_calls` may act on a list the limit cut short, and
+/// OpenRouter counts a cut call it reads as `tool_calls` against the endpoint.
+/// A Gemma 4 such request joins the default with its own switch
+/// (`gemmaEnvironmentKey`). Every other request keeps the cut rule's
+/// `tool_calls`.
 /// `DARKBLOOM_LENGTH_FINISH_WITH_CALLS`: `1`, `on`, `true` or `yes` turns it on
 /// for every request, and `0`, `off`, `false` or `no` off for every request
 /// (trimmed, any letter case); unset or any other value keeps the default.
-/// Read once per process. Not `DARKBLOOM_LENGTH_FINISH_AT_LIMIT`, which keeps a
-/// cut answer from becoming a refusal, nor `DARKBLOOM_LENGTH_FINISH_FOR_CUT_CALLS`.
+/// `DARKBLOOM_GEMMA_LENGTH_FINISH_WITH_CALLS`: `1`, `on`, `true` or `yes` adds
+/// Gemma 4 to the default; unset or any other value leaves it out, so Gemma 4
+/// keeps `tool_calls` and Inkling 2 is unchanged either way. Both read once per
+/// process. Not `DARKBLOOM_LENGTH_FINISH_AT_LIMIT`, which keeps a cut answer
+/// from becoming a refusal, nor `DARKBLOOM_LENGTH_FINISH_FOR_CUT_CALLS`.
 enum LengthFinishWithCallsPolicy {
     static let environmentKey = "DARKBLOOM_LENGTH_FINISH_WITH_CALLS"
+    /// Gemma 4's own switch: off unless an on word; tests set `gemmaEnabled`.
+    static let gemmaEnvironmentKey = "DARKBLOOM_GEMMA_LENGTH_FINISH_WITH_CALLS"
+    @TaskLocal static var gemmaEnabled = InklingAutoCallRetry.isEnabled(
+        ProcessInfo.processInfo.environment[gemmaEnvironmentKey])
 
     /// This process's explicit value: true for an on word, false for an off
     /// word, nil when unset or anything else.
@@ -114,11 +124,17 @@ enum LengthFinishWithCallsPolicy {
         return nil
     }
 
-    /// Whether the default applies: an Inkling 2 request with declared tools
-    /// and `tool_choice` `auto`, whatever `DARKBLOOM_INKLING_AUTO_TOOL_GRAMMAR` says.
-    static func appliesByDefault(prepared: ToolChoicePromptPolicy.Prepared, modelType: String?) -> Bool {
-        Inkling2PromptContract.applies(modelType: modelType) && prepared.mode == .auto
-            && prepared.tools?.isEmpty == false
+    /// The Gemma 4 types the default covers beside Inkling 2.
+    static let gemmaModelTypes: Set<String> = ["gemma4", "gemma4_text"]
+
+    /// Whether the default applies: an Inkling 2 request, or a Gemma 4 one
+    /// with `gemma` on, with declared tools and `tool_choice` `auto`, whatever
+    /// `DARKBLOOM_INKLING_AUTO_TOOL_GRAMMAR` says.
+    static func appliesByDefault(prepared: ToolChoicePromptPolicy.Prepared, modelType: String?,
+                                 gemma: Bool = gemmaEnabled) -> Bool {
+        (Inkling2PromptContract.applies(modelType: modelType)
+            || (gemma && modelType.map(gemmaModelTypes.contains) == true))
+            && prepared.mode == .auto && prepared.tools?.isEmpty == false
     }
 
     /// Whether a response the limit ended after whole calls keeps `length`:

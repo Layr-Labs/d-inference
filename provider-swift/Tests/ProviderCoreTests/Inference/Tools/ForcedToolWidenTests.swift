@@ -116,7 +116,10 @@ struct ForcedToolWidenTests {
     }
 
     /// Under the widened grammar, a call outside the declaration leaves as
-    /// generated unless its function is `strict` or it was cut off.
+    /// generated unless its function is `strict` or it was cut off. Gemma 4
+    /// with its argument checks on (`GemmaToolArgumentChecks`, the default)
+    /// holds such a call to the declaration as sent and refuses a miss before
+    /// any byte; with them off it leaves as generated, as before.
     @Test func aWidenedCallIsHeldToTheDeclarationOnlyWhenStrict() throws {
         let miss = ToolCall(function: .init(name: "convert_currency",
             arguments: ["amount": .int(-5), "from": .string("usd"), "to": .string("EUR")]))
@@ -126,7 +129,17 @@ struct ForcedToolWidenTests {
             of: #""name":"convert_currency","#, with: #""name":"convert_currency","strict":true,"#)
         for (model, type) in Self.grammarFamilies {
             let loose = try F.prepared(F.body(tools: Self.tools, choice: Self.named, model: model), modelType: type).1
-            try ToolConstraintValidation.validate([miss], prepared: loose)
+            // Only Gemma 4 asserts its arguments by default; the other families keep the old rule.
+            #expect(loose.assertsGemmaArgumentFormats == (type == "gemma4"), "\(type)")
+            if loose.assertsGemmaArgumentFormats {
+                #expect(throws: (any Error).self, "\(type)") { try ToolConstraintValidation.validate([miss], prepared: loose) }
+                let off = try GemmaToolArgumentChecks.$enabled.withValue(false) {
+                    try F.prepared(F.body(tools: Self.tools, choice: Self.named, model: model), modelType: type).1
+                }
+                try ToolConstraintValidation.validate([miss], prepared: off)
+            } else {
+                try ToolConstraintValidation.validate([miss], prepared: loose)
+            }
             #expect(throws: (any Error).self) { try ToolConstraintValidation.validate([miss], prepared: loose, truncated: true) }
             let strict = try F.prepared(F.body(tools: strictTools, choice: Self.named, model: model), modelType: type).1
             #expect(strict.forcedSchemaWidened, "\(type)")

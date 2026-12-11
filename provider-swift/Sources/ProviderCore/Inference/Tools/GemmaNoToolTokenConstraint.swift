@@ -44,12 +44,31 @@ final class GemmaNoToolTokenConstraint: CBv2TokenConstraint, @unchecked Sendable
     private var transitionCache: [UInt64: Int] = [:]
     private var invalidTransitions = Set<UInt64>()
     private var allowedCache: [Int: [Int]] = [:]
+    /// `ToolConstraintMasks`, read when the request's constraint is built.
+    private let masksEnabled: Bool
 
-    init(maxTokens: Int, vocabulary: GemmaTokenVocabulary) {
+    init(
+        maxTokens: Int, vocabulary: GemmaTokenVocabulary,
+        masksEnabled: Bool = ToolConstraintMasks.isEnabled
+    ) {
         self.maxTokens = maxTokens
         self.vocabulary = vocabulary
         self.fallbackTokenID = vocabulary.fallbackTokenID
+        self.masksEnabled = masksEnabled
     }
+
+    /// Under `ToolConstraintMasks`: the allowed set is a function of the
+    /// state alone (the budget only gates zero), and the states are the fixed
+    /// prefix table, so the state keys the sampler's per-request mask cache.
+    func maskCacheKey(state: Int, remainingTokens: Int) -> Int? {
+        masksEnabled && remainingTokens > 0 && state >= 0 ? state : nil
+    }
+
+    /// Under `ToolConstraintMasks`: `allowedTokenIDs` creates no state (the
+    /// states are the fixed prefix table) and only fills memos of the same
+    /// values, so a chained draw that is discarded leaves no trace beyond its
+    /// result.
+    var allowsChainedDecode: Bool { masksEnabled }
 
     func allowedTokenIDs(state: Int, remainingTokens: Int) -> [Int] {
         guard remainingTokens > 0 else { return [] }

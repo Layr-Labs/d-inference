@@ -346,17 +346,56 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         // (`InklingAutoCallRetry`, `GemmaAutoCallRetry`, `Qwen4AutoCallRetry`); the preparation
         // records the row it submits.
         let row = InklingAutoCallRetry.Row()
+        let started = ContinuousClock.now
         let first = try await InklingAutoCallRetry.$current.withValue(.first(row)) {
             try await streamChatCompletionAttempt(request: request, requestUsage: requestUsage)
         }
         guard let submitted = row.admitted else { return first }
         let sharedUsage = engineV2Usage
-        return InklingAutoCallRetry.splice(first: first, retryable: InklingAutoCallRetry.isRetryable) {
+        // A row admitted for Gemma 4's resample serves only a schema refusal
+        // its checks found for `format` or `pattern` alone; one admitted for
+        // the chosen-tool retry, a schema refusal of one declared function's
+        // call for anything else; any other refusal stands.
+        let gemmaRetries = row.admittedForResample || row.admittedForChosenToolRetry
+        let retryable: @Sendable (Error) -> Bool = { failure in
+            // A row admitted beside its loop exit (`GemmaRetryBesideLoopExit`):
+            // once the exit fired, its continuation served the call, and that
+            // refusal stands.
+            guard !row.loopExitFired else { return false }
+            guard InklingAutoCallRetry.isRetryable(failure) else { return false }
+            guard gemmaRetries else { return true }
+            return GemmaFormatResample.isSchemaRefusal(failure)
+                && (row.resamplesRefusal || row.chosenToolRefusal != nil)
+        }
+        let deadline = firstContentDeadline
+        return InklingAutoCallRetry.splice(first: first, retryable: retryable) {
+            let attempt: InklingAutoCallRetry.Attempt
+            if !gemmaRetries {
+                attempt = .retry
+            } else if row.resamplesRefusal {
+                attempt = .resample
+            } else if let chosen = row.chosenToolRefusal {
+                attempt = .retryChosen(chosen)
+            } else {
+                throw InklingAutoCallRetry.NotRetried()
+            }
             // The failed row leaves the engine first: the retry never shares
             // the Mac's width with it, and nothing it records lands after.
             guard await submitted.bridge.waitForRowRelease(
                 requestId: submitted.requestId, within: InklingAutoCallRetry.rowReleaseBound)
             else { throw InklingAutoCallRetry.NotRetried() }
+            // A Gemma 4 resample or chosen-tool retry starts only while the
+            // whole exchange still fits (`GemmaFormatResample.startBound`),
+            // nor once the first-content deadline would release its held
+            // thought before its call could be checked.
+            if gemmaRetries, !GemmaFormatResample.startsInTime(elapsed: ContinuousClock.now - started) {
+                throw InklingAutoCallRetry.NotRetried()
+            }
+            if gemmaRetries, !GemmaFormatResample.holdsInTime(remaining: deadline.map {
+                $0.instant - InklingToolReasoningHold.deadlineMargin - ContinuousClock.now
+            }) {
+                throw InklingAutoCallRetry.NotRetried()
+            }
             // The response's usage is the retry's alone.
             let usage: EngineV2RequestUsageSignal
             if let sharedUsage {
@@ -367,7 +406,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                 usage = EngineV2RequestUsageSignal()
             }
             // As a loop exit's continuation: the request's prompt progress has ended.
-            return try await InklingAutoCallRetry.$current.withValue(.retry) {
+            return try await InklingAutoCallRetry.$current.withValue(attempt) {
                 try await LocalPrefillProgress.$current.withValue(nil) {
                     try await streamChatCompletionAttempt(request: request, requestUsage: usage)
                 }
@@ -618,6 +657,15 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
             reason: prepared.mode.telemetryValue)
         if case .retry? = InklingAutoCallRetry.current {
             emitToolConstraintTelemetry(operation: "tool_constraint_retry", reason: prepared.mode.telemetryValue)
+        }
+        // Gemma 4's resample: its count only, a closed token; never the
+        // refused attempt's output (`GemmaFormatResample`).
+        if case .resample? = InklingAutoCallRetry.current {
+            emitToolConstraintTelemetry(operation: "tool_call_resample", reason: prepared.mode.telemetryValue)
+        }
+        // Gemma 4's chosen-tool retry: its count only, never the function's name.
+        if case .retryChosen? = InklingAutoCallRetry.current {
+            emitToolConstraintTelemetry(operation: "tool_call_chosen_retry", reason: prepared.mode.telemetryValue)
         }
 
         let qwenOutputContext = ChatTemplateFixContext(modelId: modelId, modelType: modelType)
@@ -1403,6 +1451,21 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                 runsTokenConstraints: !pair && !native)
             profile?.markDuration(.toolConstraint, start: start)
         }
+        // Gemma 4 `auto` calls, where this Mac's switch is on (off by default):
+        // once a call opens it holds a declared name and that function's
+        // schema; thoughts and answers stay free (`GemmaAutoToolGrammar`). A
+        // request the grammar declines is served as before.
+        if tokenConstraint == nil, let bridge = engineV2Bridge,
+           GemmaAutoToolGrammar.isCandidate(prepared: prepared, modelType: modelType) {
+            let start = SuspendingClock.now
+            let pair = await bridge.servesDistributedPair
+            let native = await bridge.tracksNativeShutdown
+            tokenConstraint = GemmaAutoToolGrammar.constraint(
+                prepared: prepared, request: request, tokenizer: tokenizer, modelType: modelType,
+                maxTokens: request.maxTokens ?? bridge.defaultMaxTokens, stopTokenIDs: bridge.stopTokenIds,
+                logprobs: engineV2Logprobs != nil, runsTokenConstraints: !pair && !native)
+            profile?.markDuration(.toolConstraint, start: start)
+        }
         let answerStopFilter = (tokenConstraint as? FlintAnswerStopConstraint)?.makeStreamFilter()
         // A constrained JSON answer is validated when generation ends, so its
         // reasoning must already be a separate channel: validation sees only
@@ -1419,6 +1482,11 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
             modelType: modelType, modelID: request.model, setting: exitThinkingSetting) { exitThinking = nil }
         if exitThinking != nil, await engineV2Bridge?.servesDistributedPair != false { exitThinking = nil }
         if nativeReasoningBudget != nil { exitThinking = nil }
+        // A Gemma 4 resample admitted beside the loop exit serves the request
+        // as sent without one, so one response never joins two splices
+        // (`GemmaRetryBesideLoopExit`); a loop in it ends as `length`.
+        if exitThinking != nil, case .resample? = InklingAutoCallRetry.current,
+           GemmaRetryBesideLoopExit.applies(modelType: modelType) { exitThinking = nil }
         // Inkling 2's thought budget (`InklingThoughtBudget`): none unless this
         // Mac's key sets one. It ends a thought through the same exit, so it
         // builds that exit when the loop exit's own list leaves it out; a loop
@@ -1613,13 +1681,37 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         }
         // A first attempt that may be served once more on this Mac should its
         // `auto` call be refused before anything leaves (`InklingAutoCallRetry`):
-        // the row it submitted, which the retry waits out.
+        // the row it submitted, which the retry waits out. A Gemma 4 row may
+        // also be admitted beside its loop exit (`GemmaRetryBesideLoopExit`):
+        // it keeps the exit, and is retried only while the exit has not fired.
+        let besideLoopExit = GemmaRetryBesideLoopExit.applies(modelType: modelType)
         if case .first(let retry)? = InklingAutoCallRetry.current, let bridge = engineV2Bridge,
-           releaseBox.nativeConsumerLease == nil, exitThinking == nil || loopGuard == nil,
+           releaseBox.nativeConsumerLease == nil, exitThinking == nil || loopGuard == nil || besideLoopExit,
            Self.admitsAutoCallRetry(prepared: prepared, request: request, modelType: modelType,
                logprobs: engineV2Logprobs != nil),
            await bridge.servesDistributedPair == false, await bridge.tracksNativeShutdown == false {
             retry.admit(requestId: requestId, bridge: bridge)
+            if besideLoopExit, let exitThinking { retry.watch(loopExit: exitThinking.record) }
+        } else if case .first(let retry)? = InklingAutoCallRetry.current, let bridge = engineV2Bridge,
+           releaseBox.nativeConsumerLease == nil, exitThinking == nil || loopGuard == nil || besideLoopExit,
+           case let (resamples, retriesChosen) = (
+               Self.admitsFormatResample(prepared: prepared, request: request, modelType: modelType,
+                   logprobs: engineV2Logprobs != nil,
+                   temperature: request.temperature ?? bridge.samplingDefaults.temperature ?? 0,
+                   topK: request.topK ?? bridge.samplingDefaults.topK ?? 0,
+                   seeded: (engineV2Sampling?.seed ?? request.seed) != nil),
+               Self.admitsChosenToolRetry(prepared: prepared, request: request, modelType: modelType,
+                   logprobs: engineV2Logprobs != nil)),
+           resamples || retriesChosen,
+           await bridge.servesDistributedPair == false, await bridge.tracksNativeShutdown == false {
+            // Or, with no framed retry, Gemma 4's one resample of a call
+            // refused for `format` or `pattern` alone (`GemmaFormatResample`)
+            // and its one retry on the function a refused call chose
+            // (`GemmaChosenToolRetry`).
+            if resamples { retry.allowResample() }
+            if retriesChosen { retry.allowChosenToolRetry() }
+            retry.admit(requestId: requestId, bridge: bridge)
+            if besideLoopExit, let exitThinking { retry.watch(loopExit: exitThinking.record) }
         }
         let modelContext = ChatTemplateFixContext(modelId: modelId, modelType: modelType)
         // GLM calls stream to a client that streams; the frames are read from
@@ -1663,9 +1755,9 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
             upstream: events,
             cancelUpstream: cancelEvents,
             toolHandler: toolHandler,
-            // By default an Inkling 2 `auto` request with declared tools keeps
-            // `length` after whole calls, whether or not the tool grammar held
-            // them (`LengthFinishWithCallsPolicy`).
+            // By default an Inkling 2 or Gemma 4 `auto` request with declared
+            // tools keeps `length` after whole calls, whether or not the tool
+            // grammar held them (`LengthFinishWithCallsPolicy`).
             prepared: prepared.keepingLength(inklingAutoTools: LengthFinishWithCallsPolicy.appliesByDefault(
                 prepared: prepared, modelType: modelType)),
             releaseBox: releaseBox,
@@ -2281,9 +2373,11 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                 var callRecovery = harmonyCallRecovery
                 // Held visible thought (`InklingToolReasoningHold`): it is not
                 // sent, so it does not start the response for the call check.
+                let reasoningHoldMode: InklingToolReasoningHold.Mode = holdsGemmaThought ? .gemmaThoughtText : .inklingReasoning
                 var reasoningHold = InklingToolReasoningHold.Gate(releaseAt: holdsReasoning || holdsGemmaThought || holdsQwen4Thought
-                    ? InklingToolReasoningHold.releaseAt(start: .now, deadline: reasoningHoldDeadline) : nil,
-                    mode: holdsGemmaThought ? .gemmaThoughtText : .inklingReasoning)
+                    ? InklingToolReasoningHold.releaseAt(start: .now, deadline: reasoningHoldDeadline,
+                        fallback: InklingToolReasoningHold.fallback(for: reasoningHoldMode)) : nil,
+                    mode: reasoningHoldMode)
                 /// A GLM JSON answer leaves only after it validates; its
                 /// reasoning and every other event stream unchanged.
                 func deliver(_ routed: MLXServerGenerationEvent) {

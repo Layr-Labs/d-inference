@@ -51,16 +51,45 @@ enum ToolConstraintValidation {
         truncated: Bool = false,
         responseStarted: Bool = false
     ) throws {
-        try withArgumentChecks(of: prepared) {
-            try validateCalls(calls, prepared: prepared, truncated: truncated, responseStarted: responseStarted)
+        // Each check decides afresh: a refusal another check swallowed (a
+        // probe) never leaves its note for a later refusal.
+        let row = prepared.autoCallRow.flatMap { $0.admittedForResample || $0.admittedForChosenToolRetry ? $0 : nil }
+        if let row {
+            row.noteRefusal(formatAlone: false)
+            row.noteRefusedFunction(nil)
+        }
+        do {
+            try withArgumentChecks(of: prepared) {
+                try validateCalls(calls, prepared: prepared, truncated: truncated, responseStarted: responseStarted)
+            }
+        } catch let failure {
+            // A first attempt Gemma 4 may resample (`GemmaFormatResample`) or
+            // retry on its chosen tool (`GemmaChosenToolRetry`): tell its row
+            // whether `format` and `pattern` alone refused the calls (they
+            // pass with neither asserted), and which one declared function
+            // the refused call chose.
+            if let row {
+                if prepared.assertsArgumentFormats {
+                    let formatAlone = (try? $checksFormats.withValue(false) {
+                        try JSPatternRegex.$override.withValue(false) {
+                            try validateCalls(calls, prepared: prepared, truncated: truncated, responseStarted: responseStarted)
+                        }
+                    }) != nil
+                    row.noteRefusal(formatAlone: formatAlone)
+                }
+                let chosen = calls.count == 1 ? calls[0].function.name : nil
+                row.noteRefusedFunction(chosen.flatMap { prepared.allowedToolNames.contains($0) ? $0 : nil })
+            }
+            throw failure
         }
     }
 
-    /// Runs `body` with a Qwen4-35B-A3B request's tool-call checks asserting a
-    /// string's `format` (`checksFormats`) and a non-literal `pattern`
-    /// (`JSPatternRegex.override`), as OpenRouter's validator does
-    /// (`Qwen4ToolArgumentChecks`). Any other request keeps the two global
-    /// switches. Response-format validation (`satisfies`) is not wrapped.
+    /// Runs `body` with a Qwen4-35B-A3B or Gemma 4 request's tool-call checks
+    /// asserting a string's `format` (`checksFormats`) and a non-literal
+    /// `pattern` (`JSPatternRegex.override`), as OpenRouter's validator does
+    /// (`Qwen4ToolArgumentChecks`, `GemmaToolArgumentChecks`). Any other request
+    /// keeps the two global switches. Response-format validation (`satisfies`)
+    /// is not wrapped.
     static func withArgumentChecks<T>(
         of prepared: ToolChoicePromptPolicy.Prepared, _ body: () throws -> T
     ) rethrows -> T {
@@ -127,7 +156,11 @@ enum ToolConstraintValidation {
             // served uncompiled or under a widened grammar: held to the
             // caller's schema as sent when its function is `strict` or the
             // call was cut off; otherwise it leaves as generated, as an
-            // `auto` call without `strict` does.
+            // `auto` call without `strict` does. A Gemma 4 one whose checks
+            // assert formats is held to it too while nothing has left
+            // (`checksForcedCallsBeforeStart`; it did not stream), as a
+            // checked `auto` call is.
+            let checksBeforeStart = prepared.checksForcedCallsBeforeStart && !responseStarted
             let byName = Dictionary(
                 (prepared.declaredTools ?? prepared.tools ?? []).map { ($0.function.name, $0.function) },
                 uniquingKeysWith: { first, _ in first })
@@ -135,7 +168,8 @@ enum ToolConstraintValidation {
                 guard let function = byName[call.function.name] else {
                     throw violation(ToolNoncomplianceCheck.undeclaredNameViolation)
                 }
-                guard function.strict == true || truncated, let schema = function.parameters else { continue }
+                guard function.strict == true || truncated || checksBeforeStart, let schema = function.parameters
+                else { continue }
                 guard validateJSONSchema(.object(call.function.arguments), schema: schema, depth: 0) else {
                     throw violation(ToolNoncomplianceCheck.schemaViolation)
                 }

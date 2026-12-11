@@ -481,6 +481,8 @@ public enum LaunchAgent: Sendable {
     /// `DARKBLOOM_LENGTH_FINISH_WITH_CALLS`: a response the token limit ended
     /// after whole calls finishes `length` by default for an Inkling 2 `auto`
     /// request with declared tools; an on or off word sets it for all.
+    /// `DARKBLOOM_GEMMA_LENGTH_FINISH_WITH_CALLS`: an on word adds Gemma 4
+    /// `auto` requests with declared tools to that default; off by default.
     /// `DARKBLOOM_QWEN_CALL_END_GUARD`: Qwen 3.5–3.8 admit no end of turn while
     /// a call frame is open, by default; an off word samples as before.
     /// `DARKBLOOM_MEDIA_ON_EVERY_ROLE`: media in a system, assistant or tool
@@ -625,21 +627,32 @@ public enum LaunchAgent: Sendable {
     /// `DARKBLOOM_GEMMA_AUTO_CALL_CHECK`: a Gemma 4 `auto` call is checked the
     /// same way, and leaves whole, by default (`GemmaAutoCallCheck`); an off
     /// word streams it and returns it as generated.
+    /// `DARKBLOOM_GEMMA_AUTO_TOOL_GRAMMAR`: off by default; an on word holds a
+    /// Gemma 4 `auto` call to its declarations in the sampler once it opens,
+    /// thoughts and answers free (`GemmaAutoToolGrammar`).
+    /// `DARKBLOOM_TOOL_CONSTRAINT_MASKS`: off by default; an on word lets the
+    /// forced and no-tool call grammars cache their masks and keep chained
+    /// decode (`ToolConstraintMasks`).
     /// `DARKBLOOM_TOOL_ARGUMENT_NULLS`: the call parser reads a schema's JSON
     /// `null` as null (`ToolArgumentNulls`); unset, on for Qwen 3.6 and Qwen 3.5
     /// 35B only; a set value decides for every model.
     /// `DARKBLOOM_TOOL_ARGUMENT_FORMATS`: off by default; an on word makes the
     /// tool-call check assert a string argument's `format` (date-time, date,
     /// time, email, uuid, ipv4, uri) as OpenRouter's validator does.
+    /// `DARKBLOOM_GEMMA_TOOL_ARGUMENT_CHECKS`: a Gemma 4 request's tool-call
+    /// checks assert `format` and a non-literal `pattern` by default, whatever
+    /// the two global switches say (`GemmaToolArgumentChecks`); an off word
+    /// keeps Gemma 4 on the global switches.
     /// `DARKBLOOM_TOOL_SCHEMA_TYPELESS_NULL`: off unless exactly `1`; then a
     /// typeless `enum` / `const` holding null compiles for a forced tool
     /// choice as the type its values share (`TypelessNullToolSchemas`).
     /// `DARKBLOOM_TOOL_SCHEMA_PASSTHROUGH`: off unless exactly `1`; then a body
     /// whose tool schemas the ingress repair leaves the same JSON keeps the
     /// caller's bytes instead of a re-encode (`ToolSchemaNormalization`).
-    /// `DARKBLOOM_GEMMA_TOOL_REASONING_HOLD`: off by default; an on word makes a
-    /// Gemma 4 `auto` request with tools hold its thought until the first byte
-    /// past it (`InklingToolReasoningHold.Mode.gemmaThoughtText`).
+    /// `DARKBLOOM_GEMMA_TOOL_REASONING_HOLD`: a Gemma 4 `auto` request with tools
+    /// holds its thought until the first byte past it by default
+    /// (`InklingToolReasoningHold.Mode.gemmaThoughtText`); an off word streams
+    /// it at once.
     /// `DARKBLOOM_GPTOSS_FORCED_TOOLS`: GPT-OSS forced tool calls are on by
     /// default; an off word (`off`, `false`, `0`, `none`, `no`, `disabled`)
     /// refuses them and stops advertising them.
@@ -779,6 +792,7 @@ public enum LaunchAgent: Sendable {
         StrictToolCallPolicy.environmentKey,
         FailedStreamedCallPolicy.environmentKey,
         LengthFinishWithCallsPolicy.environmentKey,
+        LengthFinishWithCallsPolicy.gemmaEnvironmentKey,
         QwenCallEndGuard.environmentKey,
         GLM5NextProtectedModel.rectangularVerifyEnvironmentKey,
         JSONAnswerPolicy.glmEnvironmentKey,
@@ -914,6 +928,26 @@ public enum LaunchAgent: Sendable {
         // SDK-read (`GemmaFunctionParser.schemaCoercionEnabled`): quoted Gemma
         // numbers typed by the tool's schema at frame close; `0` keeps strings.
         "DARKBLOOM_GEMMA_SCHEMA_COERCION",
+        // SDK-read (`GemmaFunctionParser.compatSchemaReading`), opt-in `1`: the
+        // compatibility reader reads unquoted Gemma values by their schema, as
+        // the strict parser does: a typed field gets its value (off, the text).
+        "DARKBLOOM_GEMMA_COMPAT_SCHEMA_READING",
+        // SDK-read (`GemmaFunctionParser.quotedLiterals`), opt-in `1`: a quoted
+        // `true` / `false` / `null` becomes its literal only where the declared
+        // type (one, or a list without string) includes boolean / null.
+        "DARKBLOOM_GEMMA_QUOTED_LITERALS",
+        // Opt-in `1` (`GemmaFormatResample`): one same-Mac fresh draw for a
+        // Gemma 4 call refused for `format` or `pattern` alone.
+        "DARKBLOOM_GEMMA_FORMAT_RESAMPLE",
+        // Opt-in `1` (`GemmaChosenToolRetry`): one same-Mac retry of a refused
+        // Gemma 4 call, held to the schema of the function it chose.
+        "DARKBLOOM_GEMMA_CHOSEN_TOOL_RETRY",
+        // Opt-in `1` (`GemmaRetryBesideLoopExit`): a Gemma 4 same-Mac retry is
+        // admitted beside the loop exit, while that exit has not fired.
+        "DARKBLOOM_GEMMA_RETRY_BESIDE_LOOP_EXIT",
+        // Opt-in `1` (`GemmaGrammarText`): Gemma 4 call grammars may write tab,
+        // line breaks and `<` in free strings, never a structural marker.
+        "DARKBLOOM_GEMMA_GRAMMAR_TEXT",
         // SDK-read (`ToolArgumentOrder.enabledInProcess`, once per process):
         // Qwen XML tool calls keep their arguments in generation order; `0`
         // returns them key-sorted.
@@ -978,6 +1012,7 @@ public enum LaunchAgent: Sendable {
         InklingAutoCallRetry.environmentKey,
         GemmaAutoCallRetry.environmentKey,
         GemmaAutoCallCheck.environmentKey,
+        GemmaToolArgumentChecks.environmentKey,
         GemmaAutoCallCheck.frameAtLimitKey,
         ToolArgumentNulls.environmentKey,
         ToolConstraintValidation.formatsEnvironmentKey,
@@ -991,6 +1026,12 @@ public enum LaunchAgent: Sendable {
         // `u`-mode subset; unset decides only literal patterns (`JSPatternRegex`,
         // TESTAUDIT D7-L1).
         JSPatternRegex.environmentKey,
+        // Opt-in (`1`): a Gemma 4 `auto` call is held to its declarations in the
+        // sampler once it opens (`GemmaAutoToolGrammar`); off by default.
+        GemmaAutoToolGrammar.environmentKey,
+        // Opt-in (`1`): forced and no-tool call grammars cache their masks and
+        // keep chained decode (`ToolConstraintMasks`); off by default.
+        ToolConstraintMasks.environmentKey,
         // Flint's JSON strings admit `\uXXXX` exactly as JSONDecoder reads it;
         // `0` admits any four hex digits (`FlintJSONSurrogatePairs`, D7-S2).
         FlintJSONSurrogatePairs.environmentKey,

@@ -83,9 +83,11 @@ enum GemmaAutoToolGrammar {
               let tools = InklingAutoCallRetry.forced(prepared)?.compiledTools, !tools.isEmpty,
               let vocabulary = try? tokenizer.gemmaVocabulary(stopTokenIDs: stopTokenIDs),
               let opener = GemmaAutoToolConstraint.openerTokenID(in: vocabulary),
+              // Its own masks key and chain through `pureAllowedTokenIDs`;
+              // `ToolConstraintMasks`' preparation would only add work here.
               let call = try? GemmaToolCallTokenConstraint(
                   mode: .required, tools: tools, allowsParallel: prepared.allowsParallelCalls,
-                  maxTokens: maxTokens, vocabulary: vocabulary)
+                  maxTokens: maxTokens, vocabulary: vocabulary, masksEnabled: false)
         else { return nil }
         return GemmaAutoToolConstraint(call: call, openerTokenID: opener,
                                        stopTokenIDs: vocabulary.stopTokenIDs, vocabularySize: vocabulary.pieces.count)

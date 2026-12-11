@@ -630,6 +630,9 @@ public enum LaunchAgent: Sendable {
     /// `DARKBLOOM_GEMMA_AUTO_TOOL_GRAMMAR`: off by default; an on word holds a
     /// Gemma 4 `auto` call to its declarations in the sampler once it opens,
     /// thoughts and answers free (`GemmaAutoToolGrammar`).
+    /// `DARKBLOOM_TOOL_CONSTRAINT_MASKS`: off by default; an on word lets the
+    /// forced and no-tool call grammars cache their masks and keep chained
+    /// decode (`ToolConstraintMasks`).
     /// `DARKBLOOM_TOOL_ARGUMENT_NULLS`: the call parser reads a schema's JSON
     /// `null` as null (`ToolArgumentNulls`); unset, on for Qwen 3.6 and Qwen 3.5
     /// 35B only; a set value decides for every model.
@@ -1026,6 +1029,9 @@ public enum LaunchAgent: Sendable {
         // Opt-in (`1`): a Gemma 4 `auto` call is held to its declarations in the
         // sampler once it opens (`GemmaAutoToolGrammar`); off by default.
         GemmaAutoToolGrammar.environmentKey,
+        // Opt-in (`1`): forced and no-tool call grammars cache their masks and
+        // keep chained decode (`ToolConstraintMasks`); off by default.
+        ToolConstraintMasks.environmentKey,
         // Flint's JSON strings admit `\uXXXX` exactly as JSONDecoder reads it;
         // `0` admits any four hex digits (`FlintJSONSurrogatePairs`, D7-S2).
         FlintJSONSurrogatePairs.environmentKey,

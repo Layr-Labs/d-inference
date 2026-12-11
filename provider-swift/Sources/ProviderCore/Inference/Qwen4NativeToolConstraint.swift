@@ -101,9 +101,15 @@ final class Qwen4NativeToolConstraint: CBv2TokenConstraint, @unchecked Sendable 
     private var states: [Boundary]
     private var transitions: [Transition: Int] = [:]
     private let lock = NSLock()
+    /// `ToolConstraintMasks`, read when the request's constraint is built.
+    private let masksEnabled: Bool
+    /// The one mask key: an opaque span that no '>' token can close.
+    private static let openOpaqueSpanKey = 0
 
     init(mode: ToolConstraintMode, maxTokens: Int, vocabulary: Qwen4ToolFramingVocabulary,
-         nativePrefix: String, allowsParallel: Bool, allowedToolNames: Set<String>) throws {
+         nativePrefix: String, allowsParallel: Bool, allowedToolNames: Set<String>,
+         masksEnabled: Bool = ToolConstraintMasks.isEnabled) throws {
+        self.masksEnabled = masksEnabled
         guard ["<think>", "<think></think>"].contains(nativePrefix), maxTokens > 0,
               let terminal = vocabulary.stopTokenIDs.min(), !vocabulary.nonStopTokenIDs.isEmpty else {
             throw ToolConstraintSchemaError.invalid("Native Qwen4 framing requires a verified rendered reasoning boundary")
@@ -155,6 +161,37 @@ final class Qwen4NativeToolConstraint: CBv2TokenConstraint, @unchecked Sendable 
             return next.consume(vocabulary.pieces[id]!)
         }
     }
+
+    /// Under `ToolConstraintMasks`: inside an opaque span where no '>' token
+    /// closes or refuses anything, `allowedTokenIDs` returns every non-stop
+    /// token, the same set for every such state, so those states share one
+    /// key. Every other state keeps no key (its set is built each step).
+    func maskCacheKey(state: Int, remainingTokens: Int) -> Int? {
+        guard masksEnabled, remainingTokens > 0 else { return nil }
+        lock.lock(); defer { lock.unlock() }
+        guard states.indices.contains(state) else { return nil }
+        let boundary = states[state]
+        guard boundary.inOpaqueSpan,
+              markerCompleters.allSatisfy({ id in
+                  var next = boundary
+                  return next.consume(vocabulary.pieces[id]!)
+              })
+        else { return nil }
+        return Self.openOpaqueSpanKey
+    }
+
+    /// Under `ToolConstraintMasks`: `allowedTokenIDs` walks copies of the
+    /// state and creates none (`nextState` alone appends states, for
+    /// host-confirmed tokens), so the batch keeps chained decode.
+    var allowsChainedDecode: Bool { masksEnabled }
+
+    #if DEBUG
+    /// Tests only: the states created so far.
+    var stateCountForTesting: Int {
+        lock.lock(); defer { lock.unlock() }
+        return states.count
+    }
+    #endif
 
     func nextState(state: Int, tokenID: Int) -> Int? {
         lock.lock(); defer { lock.unlock() }

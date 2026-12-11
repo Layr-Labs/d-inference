@@ -30,14 +30,18 @@ final class GemmaToolCallTokenConstraint: CBv2TokenConstraint, @unchecked Sendab
     private var completionCache: [Int: CompletionPlan] = [:]
     private var impossibleCompletionStates = Set<Int>()
     private var viabilityEnvelopeCache: [Int: ViabilityEnvelope] = [:]
+    /// `ToolConstraintMasks`, read when the request's constraint is built.
+    private let masksEnabled: Bool
 
     init(
         mode: ToolConstraintMode,
         tools: [CompiledToolSchema],
         allowsParallel: Bool,
         maxTokens: Int,
-        vocabulary: GemmaTokenVocabulary
+        vocabulary: GemmaTokenVocabulary,
+        masksEnabled: Bool = ToolConstraintMasks.isEnabled
     ) throws {
+        self.masksEnabled = masksEnabled
         switch mode {
         case .required:
             self.mode = .required
@@ -65,6 +69,7 @@ final class GemmaToolCallTokenConstraint: CBv2TokenConstraint, @unchecked Sendab
             throw ToolConstraintSchemaError.invalid(
                 "max_tokens is too small to complete the constrained tool envelope")
         }
+        if masksEnabled { prepareUnlocked(0) }
     }
 
     func allowedTokenIDs(state: Int, remainingTokens: Int) -> [Int] {
@@ -96,8 +101,67 @@ final class GemmaToolCallTokenConstraint: CBv2TokenConstraint, @unchecked Sendab
     func nextState(state: Int, tokenID: Int) -> Int? {
         lock.lock()
         defer { lock.unlock() }
-        return nextStateUnlocked(state: state, tokenID: tokenID)
+        let next = nextStateUnlocked(state: state, tokenID: tokenID)
+        if masksEnabled, let next, next >= 0 { prepareUnlocked(next) }
+        return next
     }
+
+    /// Under `ToolConstraintMasks` only (the switch off runs today's code):
+    /// everything `allowedTokenIDs` reads for a state at ANY budget, built
+    /// whenever a token is confirmed (or replayed) into it, and for the
+    /// initial state: its completion plan and, where it can complete, its
+    /// viability envelope (each envelope token's successor and that
+    /// successor's plan). A later `allowedTokenIDs` at that state then only
+    /// reads (it creates no state), so a chained draw that is discarded leaves
+    /// no trace beyond its result; a replay from the initial state only hits
+    /// these memos again. The allowed sets are unchanged. Near the end of a
+    /// call, where a budget-tight lookup today returns the plan's first token
+    /// without an envelope, this still builds that envelope: on, the grammar
+    /// interns a superset of today's states, bounded by one envelope per
+    /// visited state of the request, with no change to any output.
+    private func prepareUnlocked(_ state: Int) {
+        guard completionPlanUnlocked(from: state) != nil else { return }
+        _ = viabilityEnvelopeUnlocked(from: state)
+    }
+
+    /// Under `ToolConstraintMasks`, the key of the budget-free regime: where
+    /// the budget covers both the state's completion and its envelope's
+    /// longest viable completion, `allowedTokenIDs` returns the envelope
+    /// itself, a function of the state alone. Reads prepared memos only; nil
+    /// (no caching) for the budget-tight steps and any unprepared state.
+    func maskCacheKey(state: Int, remainingTokens: Int) -> Int? {
+        guard masksEnabled else { return nil }
+        lock.lock()
+        defer { lock.unlock() }
+        guard state >= 0, state < dfaStates.count,
+            let completion = completionCache[state],
+            let envelope = viabilityEnvelopeCache[state],
+            remainingTokens > completion.length + 1,
+            remainingTokens >= envelope.requiredRemaining
+        else { return nil }
+        return state
+    }
+
+    /// Under `ToolConstraintMasks`: `allowedTokenIDs` reads only what
+    /// `nextState` prepared for the confirmed state (`prepareUnlocked`), so
+    /// the batch keeps chained decode.
+    var allowsChainedDecode: Bool { masksEnabled }
+
+    #if DEBUG
+    /// Tests only: the interned DFA states.
+    var internedStateCountForTesting: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return dfaStates.count
+    }
+
+    /// Tests only: the viability envelopes built (at most one per state).
+    var envelopeCountForTesting: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return viabilityEnvelopeCache.count
+    }
+    #endif
 
     /// `unbudgetedAllowedTokenIDs`'s set, computed WITHOUT interning a state:
     /// every token with a transition from `state`, and the stop tokens where it

@@ -64,14 +64,11 @@ public struct LocalTokenizerLoader: TokenizerLoader, Sendable {
         try verified.verifyDigests()
         let modelType = try verified.parseConfigJSON().modelType
         try Qwen4CompatTokenizer.requireFiles(in: verified, modelType: modelType)
-        let template: String?
-        if let bytes = try verified.bytes(for: "chat_template.jinja") {
-            guard let decoded = String(data: bytes, encoding: .utf8) else {
-                throw VerifiedModelArtifacts.Failure.unreadableArtifact("chat_template.jinja")
-            }
-            template = decoded
-        } else {
-            template = nil
+        let jinjaTemplate = try verified.bytes(for: "chat_template.jinja").flatMap {
+            try TemplateRenderCheck.parseChatTemplateJinja(data: $0, artifactName: "chat_template.jinja")
+        }
+        let jsonTemplate = try verified.bytes(for: "chat_template.json").flatMap {
+            try TemplateRenderCheck.parseChatTemplateJSON(data: $0, artifactName: "chat_template.json")
         }
         if modelType == "diffusion_gemma" {
             guard let diffusionDirectory else { throw VerifiedModelArtifacts.Failure.unverifiedDiskLoadForbidden }
@@ -79,16 +76,26 @@ public struct LocalTokenizerLoader: TokenizerLoader, Sendable {
             let inputs = try DiffusionGemmaTokenizerConfiguration.load(from: diffusionDirectory)
             try verified.verifyMatchesDirectory(diffusionDirectory)
             guard let inputs else { throw Tokenizers.TokenizerError.missingConfig }
-            return try bridgeDiffusion(config: .init(inputs.configurationDictionary()),
-                                       data: .init(inputs.dataDictionary()), template: template, modelType: modelType)
+            return try bridgeDiffusion(
+                config: .init(inputs.configurationDictionary()),
+                data: .init(inputs.dataDictionary()),
+                template: jinjaTemplate ?? jsonTemplate?.primaryTemplateString,
+                modelType: modelType)
         }
-        func config(_ name: String) throws -> Config {
-            guard let fields = try JSONSerialization.jsonObject(with: verified.requiredBytes(for: name))
+        func fields(_ name: String) throws -> [NSString: Any] {
+            guard let parsed = try JSONSerialization.jsonObject(with: verified.requiredBytes(for: name))
                     as? [NSString: Any] else { throw VerifiedModelArtifacts.Failure.unreadableArtifact(name) }
-            return Config(fields)
+            return parsed
         }
-        return try bridge(config: config("tokenizer_config.json"), data: config("tokenizer.json"),
-                          template: template, modelType: modelType)
+        var tokenizerConfigFields = try fields("tokenizer_config.json")
+        if let jsonTemplate {
+            tokenizerConfigFields["chat_template"] = jsonTemplate.rawJSONObject
+        }
+        return try bridge(
+            config: Config(tokenizerConfigFields),
+            data: Config(try fields("tokenizer.json")),
+            template: jinjaTemplate,
+            modelType: modelType)
     }
 
     private func bridgeDiffusion(

@@ -424,6 +424,14 @@ enum ReleasedBufferWipe {
 
     static func flush() { queue.sync {} }
 
+    static func flushAsync() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            queue.async {
+                continuation.resume()
+            }
+        }
+    }
+
     /// Tests only: while suspended, released buffers wait, still unzeroed.
     /// Each call must be followed by exactly one `resumeForTesting()`.
     static func suspendForTesting() {

@@ -247,8 +247,7 @@ struct ClusterLinkKeyKeychainTests {
         }
 
         func live() throws -> String {
-            let binary = try String(contentsOf: fixture.installRoot.appendingPathComponent("Darkbloom.app/Contents/MacOS/darkbloom"),
-                                    encoding: .utf8)
+            let binary = try String(contentsOf: fixture.liveBinaryURL, encoding: .utf8)
             return String(binary.split(separator: "-").first ?? "")
         }
 

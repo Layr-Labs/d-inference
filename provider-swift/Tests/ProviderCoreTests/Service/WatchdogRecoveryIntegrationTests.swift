@@ -830,9 +830,7 @@ struct WatchdogRecoveryIntegrationTests {
         defer { context.fixture.cleanup() }
         defer { Task { await context.mock.shutdown() } }
 
-        let predecessorBinary = context.fixture.installRoot
-            .appendingPathComponent(
-                "recovery/predecessor/Darkbloom.app/Contents/MacOS/darkbloom")
+        let predecessorBinary = context.fixture.predecessorBinaryURL
         try Data("tampered predecessor".utf8).write(to: predecessorBinary)
 
         _ = await context.service.recoverDownProvider(
@@ -868,9 +866,7 @@ struct WatchdogRecoveryIntegrationTests {
 
         // Corrupt the rollback material so the third failure REFUSES rollback
         // and parks the candidate in retry backoff (clearing pendingAttemptID).
-        let predecessorBinary = context.fixture.installRoot
-            .appendingPathComponent(
-                "recovery/predecessor/Darkbloom.app/Contents/MacOS/darkbloom")
+        let predecessorBinary = context.fixture.predecessorBinaryURL
         try Data("tampered predecessor".utf8).write(to: predecessorBinary)
         _ = await context.service.recoverDownProvider(autoUpdateEnabled: false, now: 200)
         _ = await context.service.recoverDownProvider(autoUpdateEnabled: false, now: 300)
@@ -1317,11 +1313,7 @@ struct WatchdogRecoveryIntegrationTests {
             Issue.record("missing predecessor")
             return
         }
-        try Data("tampered enclave".utf8).write(
-            to: context.fixture.installRoot.appendingPathComponent(
-                "recovery/predecessor/Darkbloom.app/Contents/MacOS/darkbloom-enclave"
-            )
-        )
+        try Data("tampered enclave".utf8).write(to: context.fixture.predecessorEnclaveURL)
         #expect(throws: (any Error).self) {
             try store.verifyPredecessor(predecessor)
         }
@@ -1331,18 +1323,14 @@ struct WatchdogRecoveryIntegrationTests {
     func missingPredecessorBackoff() async throws {
         let fixture = try UpdateRecoveryFixture()
         defer { fixture.cleanup() }
-        let app = fixture.installRoot.appendingPathComponent("Darkbloom.app")
-        let appBin = app.appendingPathComponent("Contents/MacOS")
+        let app = fixture.appBundleURL
         let record = InstalledReleaseRecord(
             version: "1.0.0",
             releaseBundleHash: nil,
             installedBundleHash: try UpdateAtomicFilesystem.treeHash(root: app),
-            binaryHash: try UpdateAtomicFilesystem.sha256(
-                file: appBin.appendingPathComponent("darkbloom")),
-            enclaveHash: try UpdateAtomicFilesystem.sha256(
-                file: appBin.appendingPathComponent("darkbloom-enclave")),
-            metallibHash: try UpdateAtomicFilesystem.sha256(
-                file: appBin.appendingPathComponent("mlx.metallib")),
+            binaryHash: try UpdateAtomicFilesystem.sha256(file: fixture.liveBinaryURL),
+            enclaveHash: try UpdateAtomicFilesystem.sha256(file: fixture.liveEnclaveURL),
+            metallibHash: try UpdateAtomicFilesystem.sha256(file: fixture.liveMetallibURL),
             installGeneration: 1,
             installedAt: 1
         )

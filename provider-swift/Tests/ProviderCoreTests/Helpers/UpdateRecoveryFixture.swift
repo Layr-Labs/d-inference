@@ -49,15 +49,22 @@ struct UpdateRecoveryFixture {
             try Data(contents.utf8).write(to: file)
         }
 
+        let identity = BuildEnvironment.current
         let releaseSource = root.appendingPathComponent("release-source", isDirectory: true)
         let flatBin = releaseSource.appendingPathComponent("bin", isDirectory: true)
         try Self.writeApp(version: newVersion, root: releaseSource)
         try fm.createDirectory(at: flatBin, withIntermediateDirectories: true)
-        let appBin = releaseSource.appendingPathComponent("Darkbloom.app/Contents/MacOS")
-        for name in ["darkbloom", "darkbloom-enclave", "mlx.metallib"] {
+        let appBin = releaseSource.appendingPathComponent("\(identity.appBundleName)/Contents/MacOS")
+        // Flat verifier copies preserve the coordinator release-artifact contract names
+        // even when the app bundle executable uses a dev/staging build identity.
+        for (appName, flatName) in [
+            (identity.cliName, "darkbloom"),
+            (identity.enclaveName, "darkbloom-enclave"),
+            ("mlx.metallib", "mlx.metallib"),
+        ] {
             try fm.copyItem(
-                at: appBin.appendingPathComponent(name),
-                to: flatBin.appendingPathComponent(name)
+                at: appBin.appendingPathComponent(appName),
+                to: flatBin.appendingPathComponent(flatName)
             )
         }
 
@@ -98,12 +105,36 @@ struct UpdateRecoveryFixture {
         )
     }
 
+    var appBundleURL: URL {
+        installRoot.appendingPathComponent(BuildEnvironment.current.appBundleName)
+    }
+
+    var liveBinaryURL: URL {
+        appBundleURL.appendingPathComponent("Contents/MacOS/\(BuildEnvironment.current.cliName)")
+    }
+
+    var liveEnclaveURL: URL {
+        appBundleURL.appendingPathComponent("Contents/MacOS/\(BuildEnvironment.current.enclaveName)")
+    }
+
+    var liveMetallibURL: URL {
+        appBundleURL.appendingPathComponent("Contents/MacOS/mlx.metallib")
+    }
+
+    var predecessorBinaryURL: URL {
+        let identity = BuildEnvironment.current
+        return installRoot.appendingPathComponent(
+            "recovery/predecessor/\(identity.appBundleName)/Contents/MacOS/\(identity.cliName)")
+    }
+
+    var predecessorEnclaveURL: URL {
+        let identity = BuildEnvironment.current
+        return installRoot.appendingPathComponent(
+            "recovery/predecessor/\(identity.appBundleName)/Contents/MacOS/\(identity.enclaveName)")
+    }
+
     func liveBinaryContents() throws -> String {
-        try String(
-            contentsOf: installRoot.appendingPathComponent(
-                "Darkbloom.app/Contents/MacOS/darkbloom"),
-            encoding: .utf8
-        )
+        try String(contentsOf: liveBinaryURL, encoding: .utf8)
     }
 
     func persistentStateIsIntact() throws -> Bool {
@@ -118,31 +149,34 @@ struct UpdateRecoveryFixture {
     }
 
     static func writeApp(version: String, root: URL) throws {
+        let identity = BuildEnvironment.current
         let fm = FileManager.default
-        let contents = root.appendingPathComponent("Darkbloom.app/Contents")
+        let contents = root.appendingPathComponent("\(identity.appBundleName)/Contents")
         let appBin = contents.appendingPathComponent("MacOS")
         try fm.createDirectory(at: appBin, withIntermediateDirectories: true)
         try Data("<plist/>".utf8).write(to: contents.appendingPathComponent("Info.plist"))
-        try Data("\(version)-darkbloom".utf8).write(to: appBin.appendingPathComponent("darkbloom"))
-        try Data("\(version)-enclave".utf8).write(to: appBin.appendingPathComponent("darkbloom-enclave"))
+        try Data("\(version)-darkbloom".utf8).write(to: appBin.appendingPathComponent(identity.cliName))
+        try Data("\(version)-enclave".utf8).write(to: appBin.appendingPathComponent(identity.enclaveName))
         try Data("\(version)-metallib".utf8).write(to: appBin.appendingPathComponent("mlx.metallib"))
     }
 
     static func writeCanonicalLinks(root: URL) throws {
+        let identity = BuildEnvironment.current
         let fm = FileManager.default
         let bin = root.appendingPathComponent("bin")
         try fm.createDirectory(at: bin, withIntermediateDirectories: true)
+        let appBin = "../\(identity.appBundleName)/Contents/MacOS"
         try fm.createSymbolicLink(
-            atPath: bin.appendingPathComponent("darkbloom").path,
-            withDestinationPath: "../Darkbloom.app/Contents/MacOS/darkbloom"
+            atPath: bin.appendingPathComponent(identity.cliName).path,
+            withDestinationPath: "\(appBin)/\(identity.cliName)"
         )
         try fm.createSymbolicLink(
-            atPath: bin.appendingPathComponent("darkbloom-enclave").path,
-            withDestinationPath: "../Darkbloom.app/Contents/MacOS/darkbloom-enclave"
+            atPath: bin.appendingPathComponent(identity.enclaveName).path,
+            withDestinationPath: "\(appBin)/\(identity.enclaveName)"
         )
         try fm.createSymbolicLink(
             atPath: bin.appendingPathComponent("mlx.metallib").path,
-            withDestinationPath: "../Darkbloom.app/Contents/MacOS/mlx.metallib"
+            withDestinationPath: "\(appBin)/mlx.metallib"
         )
     }
 

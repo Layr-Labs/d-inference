@@ -253,6 +253,176 @@ struct AddonIPCServerTests {
         #expect(!FileManager.default.fileExists(atPath: fixture.paths.socket.path))
         #expect(client.readLine() == nil)
     }
+
+    @Test func aStalledPostClaimMutationReleasesItsConnectionSlotAndCompletesOnce() async throws {
+        let fixture = try AddonRuntimeFixture()
+        defer { fixture.remove() }
+        let claimed = AsyncStream<Void>.makeStream()
+        let resumeMutation = AsyncStream<Void>.makeStream()
+        let mutationFinished = AsyncStream<AddonIPC.Response>.makeStream()
+        let owner = AddonStalledHoldOwner()
+        defer {
+            claimed.continuation.finish()
+            resumeMutation.continuation.finish()
+            mutationFinished.continuation.finish()
+        }
+
+        let server = AddonIPCServer(
+            socketURL: fixture.paths.socket,
+            authenticate: { _ in Self.peer },
+            handle: { request, _, deadline in
+                guard case .hold(let addon, let vmBytes, let leaseSeconds) = request else {
+                    return .hello(providerVersion: "test")
+                }
+                guard deadline.tryClaimForMutation() else { return .failure(.unavailable) }
+                if await owner.shouldStallFirstClaim() {
+                    claimed.continuation.yield(())
+                    // Stall after claim past both handlerTimeout and claimedCompletionTimeout.
+                    await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                        Task.detached {
+                            for await _ in resumeMutation.stream { break }
+                            continuation.resume()
+                        }
+                    }
+                    let response = await owner.applyHold(addon: addon, vmBytes: vmBytes, leaseSeconds: leaseSeconds)
+                    mutationFinished.continuation.yield(response)
+                    return response
+                }
+                return await owner.applyHold(addon: addon, vmBytes: vmBytes, leaseSeconds: leaseSeconds)
+            },
+            handlerTimeout: .milliseconds(60),
+            claimedCompletionTimeout: .milliseconds(80))
+        try server.start()
+        defer { server.stop() }
+
+        let firstLine = try await Task.detached { () -> String? in
+            let client = try AddonSocketClient(path: fixture.paths.socket.path)
+            client.send(#"{"v":1,"op":"hold","addon":"io.darkbloom.sandbox","vm_bytes":0,"lease_seconds":60}"# + "\n")
+            return client.readLine()
+        }.value
+
+        // Claim succeeded; once the post-claim wait expires, transport closes cleanly (EOF, never false "unavailable")
+        // and the connection worker releases its slot while the mutation is still paused.
+        var claimedIterator = claimed.stream.makeAsyncIterator()
+        try #require(await claimedIterator.next() != nil)
+        #expect(firstLine == nil)
+        #expect(addonPoll(.seconds(2)) { server.activeConnectionCount == 0 })
+
+        // Unblock the stalled post-claim mutation: it finishes cleanly exactly once.
+        resumeMutation.continuation.yield(())
+        var iterator = mutationFinished.stream.makeAsyncIterator()
+        let firstOutcome = await iterator.next()
+        guard case .hold(let originalHoldID, _, _, _) = firstOutcome else {
+            Issue.record("expected claimed hold to complete, got \(String(describing: firstOutcome))")
+            return
+        }
+        #expect(await owner.createdCount == 1)
+
+        // Reconnecting on the freed slot reconciles against the existing hold identity without duplicating it.
+        let reconciled = try await Task.detached { () -> (ok: Bool?, holdID: String?) in
+            let client = try AddonSocketClient(path: fixture.paths.socket.path)
+            let reply = try client.request(#"{"v":1,"op":"hold","addon":"io.darkbloom.sandbox","vm_bytes":0,"lease_seconds":60}"#)
+            return (reply["ok"] as? Bool, reply["hold_id"] as? String)
+        }.value
+        #expect(reconciled.ok == true)
+        #expect(reconciled.holdID == originalHoldID)
+        #expect(await owner.createdCount == 1)
+        #expect(await owner.activeHoldCount == 1)
+    }
+
+    @Test func stopWakesAndReleasesAWorkerWaitingOnAClaimedMutation() async throws {
+        let fixture = try AddonRuntimeFixture()
+        defer { fixture.remove() }
+        let claimed = AsyncStream<Void>.makeStream()
+        let resumeMutation = AsyncStream<Void>.makeStream()
+        let mutationFinished = AsyncStream<Void>.makeStream()
+        let mutations = AddonLockedCounter()
+        defer {
+            claimed.continuation.finish()
+            resumeMutation.continuation.finish()
+            mutationFinished.continuation.finish()
+        }
+
+        let server = AddonIPCServer(
+            socketURL: fixture.paths.socket,
+            authenticate: { _ in Self.peer },
+            handle: { _, _, deadline in
+                guard deadline.tryClaimForMutation() else { return .failure(.unavailable) }
+                claimed.continuation.yield(())
+                await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                    Task.detached {
+                        for await _ in resumeMutation.stream { break }
+                        continuation.resume()
+                    }
+                }
+                _ = mutations.increment()
+                mutationFinished.continuation.yield(())
+                return .hello(providerVersion: "test")
+            },
+            handlerTimeout: .seconds(10),
+            claimedCompletionTimeout: .seconds(10))
+        try server.start()
+
+        let clientTask = Task.detached { () -> String? in
+            let client = try AddonSocketClient(path: fixture.paths.socket.path)
+            client.send(#"{"v":1,"op":"hold","addon":"io.darkbloom.sandbox","vm_bytes":0,"lease_seconds":60}"# + "\n")
+            return client.readLine()
+        }
+
+        var claimedIterator = claimed.stream.makeAsyncIterator()
+        try #require(await claimedIterator.next() != nil)
+        let stopStarted = ContinuousClock.now
+        server.stop()
+
+        // Stopping wakes the blocked connection worker immediately without waiting for the 10s timeouts.
+        #expect(try await clientTask.value == nil)
+        #expect(addonPoll(.seconds(2)) { server.activeConnectionCount == 0 })
+        #expect(ContinuousClock.now - stopStarted < .seconds(2))
+
+        // Unblocking the claimed mutation still lets it finish cleanly exactly once.
+        resumeMutation.continuation.yield(())
+        var iterator = mutationFinished.stream.makeAsyncIterator()
+        _ = await iterator.next()
+        #expect(mutations.value == 1)
+    }
+}
+
+final class AddonLockedCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage = 0
+    var value: Int { lock.withLock { storage } }
+    @discardableResult
+    func increment() -> Int { lock.withLock { storage += 1; return storage } }
+}
+
+private actor AddonStalledHoldOwner {
+    private var book = AddonHoldBook()
+    private var stalledOnce = false
+    private(set) var createdCount = 0
+
+    var activeHoldCount: Int { book.sorted.count }
+
+    func shouldStallFirstClaim() -> Bool {
+        guard !stalledOnce else { return false }
+        stalledOnce = true
+        return true
+    }
+
+    func applyHold(addon: String, vmBytes: UInt64, leaseSeconds: Int) -> AddonIPC.Response {
+        let nowMs: Int64 = 1_800_000_000_000
+        if var existing = book.active[addon] {
+            existing.renew(leaseSeconds: leaseSeconds, nowMs: nowMs)
+            existing.vmBytes = vmBytes
+            book.recordRenewal(existing)
+            return .hold(holdID: existing.holdID, state: .draining, sinceMs: existing.sinceMs,
+                         leaseExpiresAtMs: existing.leaseExpiresAtMs)
+        }
+        createdCount += 1
+        let hold = AddonHold(addon: addon, vmBytes: vmBytes, state: .draining, sinceMs: nowMs, leaseSeconds: leaseSeconds)
+        book.insert(hold)
+        return .hold(holdID: hold.holdID, state: .draining, sinceMs: hold.sinceMs,
+                     leaseExpiresAtMs: hold.leaseExpiresAtMs)
+    }
 }
 
 final class AddonLockedFlag: @unchecked Sendable {

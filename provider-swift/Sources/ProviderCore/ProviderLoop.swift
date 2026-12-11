@@ -524,6 +524,14 @@ public actor ProviderLoop {
     internal var isLoadingAny: Bool = false
     internal var isShuttingDown: Bool = false
     internal var servingDrain = ProviderDrain()
+    /// Synchronized state for system sleep teardown: marks admission closed
+    /// without an actor hop and retains the single background cleanup task
+    /// even when the power callback's bounded wait expires.
+    internal let sleepTeardownState = SleepTeardownState()
+    /// Test seams, nil in production: substitute coordinator shutdown and MLX
+    /// cache reclamation in sleep-teardown tests without opening the GPU.
+    internal var sleepTeardownCoordinatorShutdownForTesting: (@Sendable () async -> Void)?
+    internal var sleepTeardownClearCacheForTesting: (@Sendable () -> Void)?
     /// Add-on holds (`ProviderLoop+AddonHold`): active holds and recent
     /// outcomes, the drain-and-unload driver, the lease monitor and the local
     /// socket. `addonHoldPaths` stays nil when no add-on service runs.

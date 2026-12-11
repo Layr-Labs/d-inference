@@ -54,16 +54,15 @@ struct InstalledUpdate {
         fixture.cleanup()
     }
 
-    /// The live `Darkbloom.app` is one complete release and `bin/` resolves into it.
+    /// The live app bundle is one complete release and `bin/` resolves into it.
     func liveRelease() throws -> String? {
-        let app = fixture.installRoot.appendingPathComponent("Darkbloom.app/Contents/MacOS")
         let bin = fixture.installRoot.appendingPathComponent("bin")
         func read(_ url: URL) throws -> String { try String(contentsOf: url, encoding: .utf8) }
-        let binary = try read(app.appendingPathComponent("darkbloom"))
+        let binary = try read(fixture.liveBinaryURL)
         guard let version = binary.split(separator: "-").first.map(String.init),
-              try read(app.appendingPathComponent("darkbloom-enclave")) == "\(version)-enclave",
-              try read(app.appendingPathComponent("mlx.metallib")) == "\(version)-metallib",
-              try read(bin.appendingPathComponent("darkbloom")) == binary,
+              try read(fixture.liveEnclaveURL) == "\(version)-enclave",
+              try read(fixture.liveMetallibURL) == "\(version)-metallib",
+              try read(bin.appendingPathComponent(BuildEnvironment.current.cliName)) == binary,
               try read(bin.appendingPathComponent("mlx.metallib")) == "\(version)-metallib"
         else { return nil }
         return version

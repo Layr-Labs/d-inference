@@ -23,7 +23,9 @@ import MLXLMServer
 /// nothing has been sent (`InklingAutoCallRetry.splice`). The response and its
 /// usage are the resample's alone, as for the grammar retry: the refused
 /// attempt's tokens are not billed. Its output is dropped from memory and never
-/// logged; only the resample's count is recorded (`tool_call_resample`).
+/// logged; only the resample's count event is emitted (`tool_call_resample`),
+/// and in this release it is dropped on the Mac: client telemetry is disabled
+/// (`TelemetryClient.emit`), so nothing is counted or sent.
 ///
 /// Skipped, straight to today's path, when a fresh draw would repeat the
 /// refused one: a greedy request (temperature 0 or `top_k` 1 after the model's

@@ -922,6 +922,14 @@ public enum LaunchAgent: Sendable {
         // SDK-read (`GemmaFunctionParser.schemaCoercionEnabled`): quoted Gemma
         // numbers typed by the tool's schema at frame close; `0` keeps strings.
         "DARKBLOOM_GEMMA_SCHEMA_COERCION",
+        // SDK-read (`GemmaFunctionParser.compatSchemaReading`), opt-in `1`: the
+        // compatibility reader reads unquoted Gemma values by their schema, as
+        // the strict parser does: a typed field gets its value (off, the text).
+        "DARKBLOOM_GEMMA_COMPAT_SCHEMA_READING",
+        // SDK-read (`GemmaFunctionParser.quotedLiterals`), opt-in `1`: a quoted
+        // `true` / `false` / `null` becomes its literal only where the declared
+        // type (one, or a list without string) includes boolean / null.
+        "DARKBLOOM_GEMMA_QUOTED_LITERALS",
         // SDK-read (`ToolArgumentOrder.enabledInProcess`, once per process):
         // Qwen XML tool calls keep their arguments in generation order; `0`
         // returns them key-sorted.

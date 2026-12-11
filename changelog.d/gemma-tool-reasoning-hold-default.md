@@ -7,6 +7,6 @@ served once more on the same Mac, held to its schema by Gemma's tool grammar,
 or tried on another Mac. Before, the thought started the response and a call
 after it left unchecked, where OpenRouter counted a schema miss against the
 endpoint. The cost: the response's first byte moves to the end of the thought,
-at most 8 seconds after the stream starts and never later than 4 seconds before
+at most 5 seconds after the stream starts and never later than 4 seconds before
 the request's first-content deadline. `DARKBLOOM_GEMMA_TOOL_REASONING_HOLD=0`
 turns it off; the LaunchAgent forwards it.

@@ -2281,9 +2281,11 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                 var callRecovery = harmonyCallRecovery
                 // Held visible thought (`InklingToolReasoningHold`): it is not
                 // sent, so it does not start the response for the call check.
+                let reasoningHoldMode: InklingToolReasoningHold.Mode = holdsGemmaThought ? .gemmaThoughtText : .inklingReasoning
                 var reasoningHold = InklingToolReasoningHold.Gate(releaseAt: holdsReasoning || holdsGemmaThought || holdsQwen4Thought
-                    ? InklingToolReasoningHold.releaseAt(start: .now, deadline: reasoningHoldDeadline) : nil,
-                    mode: holdsGemmaThought ? .gemmaThoughtText : .inklingReasoning)
+                    ? InklingToolReasoningHold.releaseAt(start: .now, deadline: reasoningHoldDeadline,
+                        fallback: InklingToolReasoningHold.fallback(for: reasoningHoldMode)) : nil,
+                    mode: reasoningHoldMode)
                 /// A GLM JSON answer leaves only after it validates; its
                 /// reasoning and every other event stream unchanged.
                 func deliver(_ routed: MLXServerGenerationEvent) {

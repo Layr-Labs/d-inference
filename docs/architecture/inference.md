@@ -5126,9 +5126,12 @@ thought reaches the engine's stream as answer text (the SDK's `gemma4`
 reasoning parser splits it downstream), so on its own it would start the
 response. With `DARKBLOOM_GEMMA_TOOL_REASONING_HOLD` on (the default; `0`
 turns it off), on the coordinator path it is held until the first byte past it
-(`InklingToolReasoningHold`, `Mode.gemmaThoughtText`), bounded as Inkling 2's
-held thought, so a call after the thought is still checked, and a refused one
-served once more on the same Mac (`GemmaAutoCallRetry`).
+(`InklingToolReasoningHold`, `Mode.gemmaThoughtText`), so a call after the
+thought is still checked, and a refused one served once more on the same Mac
+(`GemmaAutoCallRetry`). The hold ends 4 s before the first-content deadline or
+5 s after the stream starts, whichever is sooner (`gemmaFallbackHold`; Inkling
+2's held thought waits up to 8 s), so the hold, a refusal and the retry still
+send a first byte within OpenRouter's no-byte cut (≈10 s).
 
 Qwen4-35B-A3B follows Gemma 4's trio. Its `auto` calls are checked like
 `strict` ones until the response starts (`Qwen4AutoCallCheck`, on by default,

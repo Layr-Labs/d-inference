@@ -189,6 +189,20 @@ struct GemmaToolReasoningHoldTests {
         }
     }
 
+    /// A held Gemma 4 thought leaves at most 5 s after the stream starts, with
+    /// or without a first-content deadline (4 s before it when that is
+    /// sooner), so a refusal at its end and the same-Mac retry still fit
+    /// OpenRouter's no-byte cut; Inkling 2 and Qwen4 keep `fallbackHold`.
+    @Test func aGemmaThoughtIsHeldAtMostFiveSeconds() {
+        #expect(Hold.gemmaFallbackHold == .seconds(5))
+        #expect(Hold.gemmaFallbackHold < Hold.fallbackHold)
+        #expect(Hold.fallback(for: .gemmaThoughtText) == .seconds(5))
+        #expect(Hold.fallback(for: .inklingReasoning) == Hold.fallbackHold)
+        let start = ContinuousClock.now
+        #expect(Hold.releaseAt(start: start, deadline: nil, fallback: Hold.gemmaFallbackHold) == start + .seconds(5))
+        #expect(Hold.releaseAt(start: start, deadline: nil) == start + Hold.fallbackHold)
+    }
+
     /// A thinking-first call that breaks a schema Gemma's grammar can hold:
     /// the thought is held, the call refused with nothing sent, and the
     /// refusal is one the same-Mac retry serves, whose response is the

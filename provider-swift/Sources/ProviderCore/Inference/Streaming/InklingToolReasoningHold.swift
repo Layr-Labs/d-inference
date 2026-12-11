@@ -146,14 +146,27 @@ enum InklingToolReasoningHold {
             && prepared.mode == .auto && prepared.tools?.isEmpty == false && !withholdsReasoning && !logprobs
     }
 
+    /// The longest a Gemma 4 thought is held (`Mode.gemmaThoughtText`), shorter
+    /// than `fallbackHold`: a held thought, a call refused at its end and the
+    /// same-Mac retry (`GemmaAutoCallRetry`) must still send a first byte
+    /// within OpenRouter's no-byte cut (≈10 s), which applies with or without
+    /// a first-content deadline.
+    static let gemmaFallbackHold: Duration = .seconds(5)
+
     /// When the hold ends: `deadlineMargin` before the first-content
-    /// deadline, or `fallbackHold` after `start`, whichever is sooner.
-    static func releaseAt(start: ContinuousClock.Instant, deadline: FirstContentDeadline?)
-        -> ContinuousClock.Instant
+    /// deadline, or `fallback` after `start`, whichever is sooner.
+    static func releaseAt(start: ContinuousClock.Instant, deadline: FirstContentDeadline?,
+                          fallback hold: Duration = fallbackHold) -> ContinuousClock.Instant
     {
-        let fallback = start + fallbackHold
+        let fallback = start + hold
         guard let deadline else { return fallback }
         return min(fallback, deadline.instant - deadlineMargin)
+    }
+
+    /// The hold's cap for a gate of `mode`: `gemmaFallbackHold` for Gemma 4's
+    /// thought, `fallbackHold` otherwise.
+    static func fallback(for mode: Mode) -> Duration {
+        mode == .gemmaThoughtText ? gemmaFallbackHold : fallbackHold
     }
 
     /// One request's held thought, in stream order.

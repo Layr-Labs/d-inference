@@ -346,17 +346,40 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         // (`InklingAutoCallRetry`, `GemmaAutoCallRetry`, `Qwen4AutoCallRetry`); the preparation
         // records the row it submits.
         let row = InklingAutoCallRetry.Row()
+        let started = ContinuousClock.now
         let first = try await InklingAutoCallRetry.$current.withValue(.first(row)) {
             try await streamChatCompletionAttempt(request: request, requestUsage: requestUsage)
         }
         guard let submitted = row.admitted else { return first }
         let sharedUsage = engineV2Usage
-        return InklingAutoCallRetry.splice(first: first, retryable: InklingAutoCallRetry.isRetryable) {
+        // A row admitted for Gemma 4's resample serves only a schema refusal
+        // its checks found for `format` or `pattern` alone; any other stands.
+        let retryable: @Sendable (Error) -> Bool = { failure in
+            guard InklingAutoCallRetry.isRetryable(failure) else { return false }
+            guard row.admittedForResample else { return true }
+            return GemmaFormatResample.isSchemaRefusal(failure) && row.resamplesRefusal
+        }
+        let deadline = firstContentDeadline
+        return InklingAutoCallRetry.splice(first: first, retryable: retryable) {
+            let attempt: InklingAutoCallRetry.Attempt = row.admittedForResample ? .resample : .retry
+            if case .resample = attempt, !row.resamplesRefusal { throw InklingAutoCallRetry.NotRetried() }
             // The failed row leaves the engine first: the retry never shares
             // the Mac's width with it, and nothing it records lands after.
             guard await submitted.bridge.waitForRowRelease(
                 requestId: submitted.requestId, within: InklingAutoCallRetry.rowReleaseBound)
             else { throw InklingAutoCallRetry.NotRetried() }
+            // The resample starts only while the whole exchange still fits
+            // (`GemmaFormatResample.startBound`).
+            if case .resample = attempt, !GemmaFormatResample.startsInTime(elapsed: ContinuousClock.now - started) {
+                throw InklingAutoCallRetry.NotRetried()
+            }
+            // Nor once the first-content deadline would release its held
+            // thought before its call could be checked.
+            if case .resample = attempt, !GemmaFormatResample.holdsInTime(remaining: deadline.map {
+                $0.instant - InklingToolReasoningHold.deadlineMargin - ContinuousClock.now
+            }) {
+                throw InklingAutoCallRetry.NotRetried()
+            }
             // The response's usage is the retry's alone.
             let usage: EngineV2RequestUsageSignal
             if let sharedUsage {
@@ -367,7 +390,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                 usage = EngineV2RequestUsageSignal()
             }
             // As a loop exit's continuation: the request's prompt progress has ended.
-            return try await InklingAutoCallRetry.$current.withValue(.retry) {
+            return try await InklingAutoCallRetry.$current.withValue(attempt) {
                 try await LocalPrefillProgress.$current.withValue(nil) {
                     try await streamChatCompletionAttempt(request: request, requestUsage: usage)
                 }
@@ -618,6 +641,11 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
             reason: prepared.mode.telemetryValue)
         if case .retry? = InklingAutoCallRetry.current {
             emitToolConstraintTelemetry(operation: "tool_constraint_retry", reason: prepared.mode.telemetryValue)
+        }
+        // Gemma 4's resample: its count only, a closed token; never the
+        // refused attempt's output (`GemmaFormatResample`).
+        if case .resample? = InklingAutoCallRetry.current {
+            emitToolConstraintTelemetry(operation: "tool_call_resample", reason: prepared.mode.telemetryValue)
         }
 
         let qwenOutputContext = ChatTemplateFixContext(modelId: modelId, modelType: modelType)
@@ -1634,6 +1662,18 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
            Self.admitsAutoCallRetry(prepared: prepared, request: request, modelType: modelType,
                logprobs: engineV2Logprobs != nil),
            await bridge.servesDistributedPair == false, await bridge.tracksNativeShutdown == false {
+            retry.admit(requestId: requestId, bridge: bridge)
+        } else if case .first(let retry)? = InklingAutoCallRetry.current, let bridge = engineV2Bridge,
+           releaseBox.nativeConsumerLease == nil, exitThinking == nil || loopGuard == nil,
+           Self.admitsFormatResample(prepared: prepared, request: request, modelType: modelType,
+               logprobs: engineV2Logprobs != nil,
+               temperature: request.temperature ?? bridge.samplingDefaults.temperature ?? 0,
+               topK: request.topK ?? bridge.samplingDefaults.topK ?? 0,
+               seeded: (engineV2Sampling?.seed ?? request.seed) != nil),
+           await bridge.servesDistributedPair == false, await bridge.tracksNativeShutdown == false {
+            // Or, with no framed retry, Gemma 4's one resample of a call
+            // refused for `format` or `pattern` alone (`GemmaFormatResample`).
+            retry.allowResample()
             retry.admit(requestId: requestId, bridge: bridge)
         }
         let modelContext = ChatTemplateFixContext(modelId: modelId, modelType: modelType)

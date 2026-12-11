@@ -67,6 +67,16 @@ extension MultiModelBatchSchedulerEngine {
                   let forced = InklingAutoCallRetry.forced(policy) else { throw InklingAutoCallRetry.NotRetried() }
             policy = forced
         }
+        // Gemma 4's resample (`GemmaFormatResample`) serves the request as
+        // sent: the policy stays unframed, its call checked again. A first
+        // attempt's checks tell its row why a call was refused.
+        if case .resample? = attempt {
+            guard GemmaFormatResample.applies(
+                    modelType: modelType, enabled: on(GemmaFormatResample.environmentKey, GemmaFormatResample.enabled),
+                    checked: on(GemmaAutoCallCheck.environmentKey, GemmaAutoCallCheck.enabled))
+            else { throw InklingAutoCallRetry.NotRetried() }
+        }
+        if case .first(let row)? = attempt { policy.autoCallRow = row }
         return policy
     }
 
@@ -88,11 +98,27 @@ extension MultiModelBatchSchedulerEngine {
                 checked: on(Qwen4AutoCallCheck.environmentKey, Qwen4AutoCallCheck.enabled))
     }
 
+    /// Whether a prepared first attempt that no framed retry admits records
+    /// its row for Gemma 4's resample (`GemmaFormatResample`): `temperature`
+    /// and `topK` as the sampler reads them, `seeded` when the request carries
+    /// a seed.
+    static func admitsFormatResample(
+        prepared: ToolChoicePromptPolicy.Prepared, request: OpenAIChatCompletionRequest, modelType: String?,
+        logprobs: Bool, temperature: Float, topK: Int, seeded: Bool, switches: Set<String>? = nil
+    ) -> Bool {
+        let on = { (key: String, value: Bool) in Self.autoCallSwitch(key, value, switches) }
+        return GemmaFormatResample.admits(prepared: prepared, request: request, modelType: modelType,
+            logprobs: logprobs, temperature: temperature, topK: topK, seeded: seeded,
+            enabled: on(GemmaFormatResample.environmentKey, GemmaFormatResample.enabled),
+            checked: on(GemmaAutoCallCheck.environmentKey, GemmaAutoCallCheck.enabled))
+    }
+
     /// Whether any family's same-Mac retry is on, so `streamChatCompletion`
     /// wraps the attempt and the preparation may record its row.
     static func wrapsAutoCallRetry(switches: Set<String>? = nil) -> Bool {
         autoCallSwitch(InklingAutoCallRetry.environmentKey, InklingAutoCallRetry.enabled, switches)
             || autoCallSwitch(GemmaAutoCallRetry.environmentKey, GemmaAutoCallRetry.enabled, switches)
             || autoCallSwitch(Qwen4AutoCallRetry.environmentKey, Qwen4AutoCallRetry.enabled, switches)
+            || autoCallSwitch(GemmaFormatResample.environmentKey, GemmaFormatResample.enabled, switches)
     }
 }

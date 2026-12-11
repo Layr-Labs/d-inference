@@ -58,6 +58,9 @@ enum InklingAutoCallRetry {
         case first(Row)
         /// The one retry: `auto` served as a framed `required` call.
         case retry
+        /// Gemma 4's one resample: the request served again as sent, after a
+        /// refusal for `format` or `pattern` alone (`GemmaFormatResample`).
+        case resample
     }
 
     /// The attempt this task prepares; nil when the switch is off.
@@ -69,12 +72,39 @@ enum InklingAutoCallRetry {
         private let lock = NSLock()
         private var submitted: (requestId: String, bridge: EngineV2Bridge)?
 
+        private var resamples = false
+        private var refusedOnFormatAlone = false
+
         func admit(requestId: String, bridge: EngineV2Bridge) {
             lock.withLock { submitted = (requestId, bridge) }
         }
 
         var admitted: (requestId: String, bridge: EngineV2Bridge)? {
             lock.withLock { submitted }
+        }
+
+        /// Served by Gemma 4's resample (`GemmaFormatResample`) instead of the
+        /// framed retry, once admitted.
+        func allowResample() {
+            lock.withLock { resamples = true }
+        }
+
+        /// A call of the first attempt was refused, for `format` or `pattern`
+        /// alone or not (`ToolConstraintValidation.validate`); the latest
+        /// refusal decides.
+        func noteRefusal(formatAlone: Bool) {
+            lock.withLock { refusedOnFormatAlone = formatAlone }
+        }
+
+        /// Whether the refusal is served by the resample: admitted for one,
+        /// and refused for `format` or `pattern` alone.
+        var resamplesRefusal: Bool {
+            lock.withLock { resamples && refusedOnFormatAlone }
+        }
+
+        /// Whether this row was admitted for the resample.
+        var admittedForResample: Bool {
+            lock.withLock { resamples }
         }
     }
 

@@ -933,6 +933,9 @@ public enum LaunchAgent: Sendable {
         // `true` / `false` / `null` becomes its literal only where the declared
         // type (one, or a list without string) includes boolean / null.
         "DARKBLOOM_GEMMA_QUOTED_LITERALS",
+        // Opt-in `1` (`GemmaFormatResample`): one same-Mac fresh draw for a
+        // Gemma 4 call refused for `format` or `pattern` alone.
+        "DARKBLOOM_GEMMA_FORMAT_RESAMPLE",
         // SDK-read (`ToolArgumentOrder.enabledInProcess`, once per process):
         // Qwen XML tool calls keep their arguments in generation order; `0`
         // returns them key-sorted.

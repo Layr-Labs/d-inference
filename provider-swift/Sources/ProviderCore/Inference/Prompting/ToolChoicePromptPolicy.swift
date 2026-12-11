@@ -103,6 +103,11 @@ enum ToolChoicePromptPolicy {
         /// Set by the serving path.
         var validatesAutoCallsBeforeStart = false
         var settlesGemmaFrameAtLimit = GemmaAutoCallCheck.frameAtLimitEnabled
+        /// A first attempt's same-Mac retry row (`InklingAutoCallRetry.Row`),
+        /// told when a call is refused for `format` or `pattern` alone, so
+        /// Gemma 4's resample can serve it (`GemmaFormatResample`). Set by the
+        /// serving path.
+        var autoCallRow: InklingAutoCallRetry.Row?
 
         /// The engine cut the answer at the token limit (`finishReason`
         /// `length`) and it ends as a normal `length` finish.

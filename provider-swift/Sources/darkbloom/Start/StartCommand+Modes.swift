@@ -421,11 +421,39 @@ extension Start {
         }
     }
 
+    static func bothModeCoResidencyRefusal(
+        mode: LocalSettings.Mode,
+        source: ServingModeSource,
+        enforced: Bool = ServiceLaunchCheck.enforcedInThisBuild
+    ) -> String? {
+        guard enforced, mode == .both else { return nil }
+        let cli = BuildEnvironment.current.cliName
+        switch source {
+        case .default:
+            return "Choose how this Mac serves: Both mode is unavailable in release network serving. "
+                + "Run `\(cli) start --local` for Only me (local API only) or `\(cli) start --network` for the Darkbloom network."
+        case .saved:
+            return "Both mode is unavailable in release network serving; your saved [local] mode was left unchanged. "
+                + "Run `\(cli) start --local` for Only me (local API only) or `\(cli) start --network` for the Darkbloom network."
+        case .flag, .today:
+            return "Both mode is unavailable in release network serving. "
+                + "Choose `\(cli) start --local` (Only me) or `\(cli) start --network` (Darkbloom network)."
+        }
+    }
+
     static func refuseBothModeCoResidencyIfEnforced(
         _ serving: StartServing, enforced: Bool = ServiceLaunchCheck.enforcedInThisBuild
     ) throws {
-        guard enforced, serving.mode == .both else { return }
-        printError("Both mode is unavailable in release network serving. Choose Only me or Darkbloom network.")
+        try refuseBothModeCoResidencyIfEnforced(mode: serving.mode, source: serving.source, enforced: enforced)
+    }
+
+    static func refuseBothModeCoResidencyIfEnforced(
+        mode: LocalSettings.Mode,
+        source: ServingModeSource,
+        enforced: Bool = ServiceLaunchCheck.enforcedInThisBuild
+    ) throws {
+        guard let message = bothModeCoResidencyRefusal(mode: mode, source: source, enforced: enforced) else { return }
+        printError(message)
         throw ExitCode.failure
     }
 

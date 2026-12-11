@@ -1403,6 +1403,21 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                 runsTokenConstraints: !pair && !native)
             profile?.markDuration(.toolConstraint, start: start)
         }
+        // Gemma 4 `auto` calls, where this Mac's switch is on (off by default):
+        // once a call opens it holds a declared name and that function's
+        // schema; thoughts and answers stay free (`GemmaAutoToolGrammar`). A
+        // request the grammar declines is served as before.
+        if tokenConstraint == nil, let bridge = engineV2Bridge,
+           GemmaAutoToolGrammar.isCandidate(prepared: prepared, modelType: modelType) {
+            let start = SuspendingClock.now
+            let pair = await bridge.servesDistributedPair
+            let native = await bridge.tracksNativeShutdown
+            tokenConstraint = GemmaAutoToolGrammar.constraint(
+                prepared: prepared, request: request, tokenizer: tokenizer, modelType: modelType,
+                maxTokens: request.maxTokens ?? bridge.defaultMaxTokens, stopTokenIDs: bridge.stopTokenIds,
+                logprobs: engineV2Logprobs != nil, runsTokenConstraints: !pair && !native)
+            profile?.markDuration(.toolConstraint, start: start)
+        }
         let answerStopFilter = (tokenConstraint as? FlintAnswerStopConstraint)?.makeStreamFilter()
         // A constrained JSON answer is validated when generation ends, so its
         // reasoning must already be a separate channel: validation sees only

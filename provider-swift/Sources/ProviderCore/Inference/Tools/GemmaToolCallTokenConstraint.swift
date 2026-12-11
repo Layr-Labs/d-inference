@@ -17,6 +17,8 @@ final class GemmaToolCallTokenConstraint: CBv2TokenConstraint, @unchecked Sendab
     private var transitionCache: [UInt64: Int] = [:]
     private var invalidTransitions = Set<UInt64>()
     private var allowedCache: [Int: [Int]] = [:]
+    /// `pureAllowedTokenIDs`'s memo, per state. Never interns a state.
+    private var pureAllowedCache: [Int: [Int]] = [:]
     private struct CompletionPlan {
         let firstToken: Int
         let length: Int
@@ -95,6 +97,65 @@ final class GemmaToolCallTokenConstraint: CBv2TokenConstraint, @unchecked Sendab
         lock.lock()
         defer { lock.unlock() }
         return nextStateUnlocked(state: state, tokenID: tokenID)
+    }
+
+    /// `unbudgetedAllowedTokenIDs`'s set, computed WITHOUT interning a state:
+    /// every token with a transition from `state`, and the stop tokens where it
+    /// accepts. Only a memo per state changes, so a speculative (chained) draw
+    /// whose sample is discarded leaves no trace beyond its result
+    /// (`GemmaAutoToolConstraint.allowsChainedDecode`); `nextState` still
+    /// interns, for host-confirmed tokens only.
+    func pureAllowedTokenIDs(state: Int) -> [Int] {
+        lock.lock()
+        defer { lock.unlock() }
+        guard state >= 0, state < dfaStates.count else { return [] }
+        if let cached = pureAllowedCache[state] { return cached }
+        var candidates = Set<Int>()
+        var directlyAllowed: [Int] = []
+        if isAccepting(state) {
+            candidates.formUnion(vocabulary.stopTokenIDs)
+        }
+        if isPermissiveStringState(state) {
+            directlyAllowed = vocabulary.stringSafeTokenIDs
+            candidates.formUnion(vocabulary.nonStringSafeTokenIDs)
+        } else {
+            for byte in firstBytes(state) {
+                candidates.formUnion(vocabulary.byFirstByte[Int(byte)])
+            }
+        }
+        let extra = candidates.filter {
+            transitionExistsUnlocked(state: state, tokenID: $0)
+        }.sorted()
+        let allowed = gemmaMergeSortedUnique(directlyAllowed, extra)
+        pureAllowedCache[state] = allowed
+        return allowed
+    }
+
+    /// Whether `tokenID` has a transition from `state` (a stop token only where
+    /// it accepts), walking the NFA without interning the state it reaches.
+    private func transitionExistsUnlocked(state: Int, tokenID: Int) -> Bool {
+        if vocabulary.stopTokenIDs.contains(tokenID) { return isAccepting(state) }
+        guard tokenID >= 0, tokenID < vocabulary.pieces.count,
+            let piece = vocabulary.pieces[tokenID], !piece.isEmpty
+        else { return false }
+        let key = transitionKey(state: state, tokenID: tokenID)
+        if transitionCache[key] != nil { return true }
+        if invalidTransitions.contains(key) { return false }
+        var active = dfaStates[state]
+        for byte in piece {
+            var next = Set<Int>()
+            for node in active {
+                for edge in nfa.nodes[node].edges where edge.range.contains(byte) {
+                    next.insert(edge.destination)
+                }
+            }
+            if next.isEmpty {
+                invalidTransitions.insert(key)
+                return false
+            }
+            active = Self.epsilonClosure(Array(next), nodes: nfa.nodes)
+        }
+        return true
     }
 
     func unbudgetedAllowedTokenIDs(state: Int) -> [Int] {

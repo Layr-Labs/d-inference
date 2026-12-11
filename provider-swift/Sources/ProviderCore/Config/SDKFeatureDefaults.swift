@@ -322,6 +322,7 @@ public enum SDKFeatureDefaults {
         logprobBuilds: Set<String> = logprobRowBuilds,
         logitBiasBuilds: Set<String> = logitBiasRowBuilds,
         inklingGrammarSpans: Bool = InklingAutoToolGrammar.enabled,
+        gemmaGrammarSpans: Bool = GemmaAutoToolGrammar.enabled,
         modelType: String? = nil,
         argumentGrammar: ToolArgumentGrammar.Setting = ToolArgumentGrammar.current
     ) -> [String] {
@@ -334,7 +335,10 @@ public enum SDKFeatureDefaults {
            matches(spansBuilds, modelId: modelId)
                || (inklingGrammarSpans && inklingGrammarSpansBuilds.contains(modelId))
                // A held tool request's reasoning and text draft; its call frames decode target-only.
-               || ToolArgumentGrammar.covers(modelType: modelType, setting: argumentGrammar) {
+               || ToolArgumentGrammar.covers(modelType: modelType, setting: argumentGrammar)
+               // Gemma 4's `auto` tool grammar (`GemmaAutoToolGrammar`, off by
+               // default): its thoughts and answers draft, its calls do not.
+               || GemmaAutoToolGrammar.covers(modelType: modelType, enabled: gemmaGrammarSpans) {
             config.freeSpanSpeculation = true
             on.append(constraintSpansKey)
         }

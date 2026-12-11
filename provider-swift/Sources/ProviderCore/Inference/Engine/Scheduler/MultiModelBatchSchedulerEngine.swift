@@ -353,29 +353,41 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         guard let submitted = row.admitted else { return first }
         let sharedUsage = engineV2Usage
         // A row admitted for Gemma 4's resample serves only a schema refusal
-        // its checks found for `format` or `pattern` alone; any other stands.
+        // its checks found for `format` or `pattern` alone; one admitted for
+        // the chosen-tool retry, a schema refusal of one declared function's
+        // call for anything else; any other refusal stands.
+        let gemmaRetries = row.admittedForResample || row.admittedForChosenToolRetry
         let retryable: @Sendable (Error) -> Bool = { failure in
             guard InklingAutoCallRetry.isRetryable(failure) else { return false }
-            guard row.admittedForResample else { return true }
-            return GemmaFormatResample.isSchemaRefusal(failure) && row.resamplesRefusal
+            guard gemmaRetries else { return true }
+            return GemmaFormatResample.isSchemaRefusal(failure)
+                && (row.resamplesRefusal || row.chosenToolRefusal != nil)
         }
         let deadline = firstContentDeadline
         return InklingAutoCallRetry.splice(first: first, retryable: retryable) {
-            let attempt: InklingAutoCallRetry.Attempt = row.admittedForResample ? .resample : .retry
-            if case .resample = attempt, !row.resamplesRefusal { throw InklingAutoCallRetry.NotRetried() }
+            let attempt: InklingAutoCallRetry.Attempt
+            if !gemmaRetries {
+                attempt = .retry
+            } else if row.resamplesRefusal {
+                attempt = .resample
+            } else if let chosen = row.chosenToolRefusal {
+                attempt = .retryChosen(chosen)
+            } else {
+                throw InklingAutoCallRetry.NotRetried()
+            }
             // The failed row leaves the engine first: the retry never shares
             // the Mac's width with it, and nothing it records lands after.
             guard await submitted.bridge.waitForRowRelease(
                 requestId: submitted.requestId, within: InklingAutoCallRetry.rowReleaseBound)
             else { throw InklingAutoCallRetry.NotRetried() }
-            // The resample starts only while the whole exchange still fits
-            // (`GemmaFormatResample.startBound`).
-            if case .resample = attempt, !GemmaFormatResample.startsInTime(elapsed: ContinuousClock.now - started) {
+            // A Gemma 4 resample or chosen-tool retry starts only while the
+            // whole exchange still fits (`GemmaFormatResample.startBound`),
+            // nor once the first-content deadline would release its held
+            // thought before its call could be checked.
+            if gemmaRetries, !GemmaFormatResample.startsInTime(elapsed: ContinuousClock.now - started) {
                 throw InklingAutoCallRetry.NotRetried()
             }
-            // Nor once the first-content deadline would release its held
-            // thought before its call could be checked.
-            if case .resample = attempt, !GemmaFormatResample.holdsInTime(remaining: deadline.map {
+            if gemmaRetries, !GemmaFormatResample.holdsInTime(remaining: deadline.map {
                 $0.instant - InklingToolReasoningHold.deadlineMargin - ContinuousClock.now
             }) {
                 throw InklingAutoCallRetry.NotRetried()
@@ -646,6 +658,10 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         // refused attempt's output (`GemmaFormatResample`).
         if case .resample? = InklingAutoCallRetry.current {
             emitToolConstraintTelemetry(operation: "tool_call_resample", reason: prepared.mode.telemetryValue)
+        }
+        // Gemma 4's chosen-tool retry: its count only, never the function's name.
+        if case .retryChosen? = InklingAutoCallRetry.current {
+            emitToolConstraintTelemetry(operation: "tool_call_chosen_retry", reason: prepared.mode.telemetryValue)
         }
 
         let qwenOutputContext = ChatTemplateFixContext(modelId: modelId, modelType: modelType)
@@ -1665,15 +1681,22 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
             retry.admit(requestId: requestId, bridge: bridge)
         } else if case .first(let retry)? = InklingAutoCallRetry.current, let bridge = engineV2Bridge,
            releaseBox.nativeConsumerLease == nil, exitThinking == nil || loopGuard == nil,
-           Self.admitsFormatResample(prepared: prepared, request: request, modelType: modelType,
-               logprobs: engineV2Logprobs != nil,
-               temperature: request.temperature ?? bridge.samplingDefaults.temperature ?? 0,
-               topK: request.topK ?? bridge.samplingDefaults.topK ?? 0,
-               seeded: (engineV2Sampling?.seed ?? request.seed) != nil),
+           case let (resamples, retriesChosen) = (
+               Self.admitsFormatResample(prepared: prepared, request: request, modelType: modelType,
+                   logprobs: engineV2Logprobs != nil,
+                   temperature: request.temperature ?? bridge.samplingDefaults.temperature ?? 0,
+                   topK: request.topK ?? bridge.samplingDefaults.topK ?? 0,
+                   seeded: (engineV2Sampling?.seed ?? request.seed) != nil),
+               Self.admitsChosenToolRetry(prepared: prepared, request: request, modelType: modelType,
+                   logprobs: engineV2Logprobs != nil)),
+           resamples || retriesChosen,
            await bridge.servesDistributedPair == false, await bridge.tracksNativeShutdown == false {
             // Or, with no framed retry, Gemma 4's one resample of a call
-            // refused for `format` or `pattern` alone (`GemmaFormatResample`).
-            retry.allowResample()
+            // refused for `format` or `pattern` alone (`GemmaFormatResample`)
+            // and its one retry on the function a refused call chose
+            // (`GemmaChosenToolRetry`).
+            if resamples { retry.allowResample() }
+            if retriesChosen { retry.allowChosenToolRetry() }
             retry.admit(requestId: requestId, bridge: bridge)
         }
         let modelContext = ChatTemplateFixContext(modelId: modelId, modelType: modelType)

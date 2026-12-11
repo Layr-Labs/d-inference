@@ -53,22 +53,32 @@ enum ToolConstraintValidation {
     ) throws {
         // Each check decides afresh: a refusal another check swallowed (a
         // probe) never leaves its note for a later refusal.
-        if let row = prepared.autoCallRow, row.admittedForResample { row.noteRefusal(formatAlone: false) }
+        let row = prepared.autoCallRow.flatMap { $0.admittedForResample || $0.admittedForChosenToolRetry ? $0 : nil }
+        if let row {
+            row.noteRefusal(formatAlone: false)
+            row.noteRefusedFunction(nil)
+        }
         do {
             try withArgumentChecks(of: prepared) {
                 try validateCalls(calls, prepared: prepared, truncated: truncated, responseStarted: responseStarted)
             }
         } catch let failure {
-            // A first attempt Gemma 4 may resample (`GemmaFormatResample`):
-            // tell its row whether `format` and `pattern` alone refused the
-            // calls, that is whether they pass with neither asserted.
-            if let row = prepared.autoCallRow, row.admittedForResample, prepared.assertsArgumentFormats {
-                let formatAlone = (try? $checksFormats.withValue(false) {
-                    try JSPatternRegex.$override.withValue(false) {
-                        try validateCalls(calls, prepared: prepared, truncated: truncated, responseStarted: responseStarted)
-                    }
-                }) != nil
-                row.noteRefusal(formatAlone: formatAlone)
+            // A first attempt Gemma 4 may resample (`GemmaFormatResample`) or
+            // retry on its chosen tool (`GemmaChosenToolRetry`): tell its row
+            // whether `format` and `pattern` alone refused the calls (they
+            // pass with neither asserted), and which one declared function
+            // the refused call chose.
+            if let row {
+                if prepared.assertsArgumentFormats {
+                    let formatAlone = (try? $checksFormats.withValue(false) {
+                        try JSPatternRegex.$override.withValue(false) {
+                            try validateCalls(calls, prepared: prepared, truncated: truncated, responseStarted: responseStarted)
+                        }
+                    }) != nil
+                    row.noteRefusal(formatAlone: formatAlone)
+                }
+                let chosen = calls.count == 1 ? calls[0].function.name : nil
+                row.noteRefusedFunction(chosen.flatMap { prepared.allowedToolNames.contains($0) ? $0 : nil })
             }
             throw failure
         }

@@ -76,6 +76,16 @@ extension MultiModelBatchSchedulerEngine {
                     checked: on(GemmaAutoCallCheck.environmentKey, GemmaAutoCallCheck.enabled))
             else { throw InklingAutoCallRetry.NotRetried() }
         }
+        // Gemma 4's chosen-tool retry (`GemmaChosenToolRetry`): the same
+        // prompt, the call held to the one function the refused call chose.
+        if case .retryChosen(let name)? = attempt {
+            guard GemmaChosenToolRetry.applies(
+                    modelType: modelType, enabled: on(GemmaChosenToolRetry.environmentKey, GemmaChosenToolRetry.enabled),
+                    checked: on(GemmaAutoCallCheck.environmentKey, GemmaAutoCallCheck.enabled)),
+                  let forced = InklingAutoCallRetry.forced(policy, only: name)
+            else { throw InklingAutoCallRetry.NotRetried() }
+            policy = forced
+        }
         if case .first(let row)? = attempt { policy.autoCallRow = row }
         return policy
     }
@@ -113,6 +123,19 @@ extension MultiModelBatchSchedulerEngine {
             checked: on(GemmaAutoCallCheck.environmentKey, GemmaAutoCallCheck.enabled))
     }
 
+    /// Whether a prepared first attempt that no framed retry admits records
+    /// its row for Gemma 4's chosen-tool retry (`GemmaChosenToolRetry`).
+    static func admitsChosenToolRetry(
+        prepared: ToolChoicePromptPolicy.Prepared, request: OpenAIChatCompletionRequest, modelType: String?,
+        logprobs: Bool, switches: Set<String>? = nil
+    ) -> Bool {
+        let on = { (key: String, value: Bool) in Self.autoCallSwitch(key, value, switches) }
+        return GemmaChosenToolRetry.admits(prepared: prepared, request: request, modelType: modelType,
+            logprobs: logprobs,
+            enabled: on(GemmaChosenToolRetry.environmentKey, GemmaChosenToolRetry.enabled),
+            checked: on(GemmaAutoCallCheck.environmentKey, GemmaAutoCallCheck.enabled))
+    }
+
     /// Whether any family's same-Mac retry is on, so `streamChatCompletion`
     /// wraps the attempt and the preparation may record its row.
     static func wrapsAutoCallRetry(switches: Set<String>? = nil) -> Bool {
@@ -120,5 +143,6 @@ extension MultiModelBatchSchedulerEngine {
             || autoCallSwitch(GemmaAutoCallRetry.environmentKey, GemmaAutoCallRetry.enabled, switches)
             || autoCallSwitch(Qwen4AutoCallRetry.environmentKey, Qwen4AutoCallRetry.enabled, switches)
             || autoCallSwitch(GemmaFormatResample.environmentKey, GemmaFormatResample.enabled, switches)
+            || autoCallSwitch(GemmaChosenToolRetry.environmentKey, GemmaChosenToolRetry.enabled, switches)
     }
 }

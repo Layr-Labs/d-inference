@@ -936,6 +936,9 @@ public enum LaunchAgent: Sendable {
         // Opt-in `1` (`GemmaFormatResample`): one same-Mac fresh draw for a
         // Gemma 4 call refused for `format` or `pattern` alone.
         "DARKBLOOM_GEMMA_FORMAT_RESAMPLE",
+        // Opt-in `1` (`GemmaChosenToolRetry`): one same-Mac retry of a refused
+        // Gemma 4 call, held to the schema of the function it chose.
+        "DARKBLOOM_GEMMA_CHOSEN_TOOL_RETRY",
         // SDK-read (`ToolArgumentOrder.enabledInProcess`, once per process):
         // Qwen XML tool calls keep their arguments in generation order; `0`
         // returns them key-sorted.

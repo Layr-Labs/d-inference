@@ -939,6 +939,9 @@ public enum LaunchAgent: Sendable {
         // Opt-in `1` (`GemmaChosenToolRetry`): one same-Mac retry of a refused
         // Gemma 4 call, held to the schema of the function it chose.
         "DARKBLOOM_GEMMA_CHOSEN_TOOL_RETRY",
+        // Opt-in `1` (`GemmaGrammarText`): Gemma 4 call grammars may write tab,
+        // line breaks and `<` in free strings, never a structural marker.
+        "DARKBLOOM_GEMMA_GRAMMAR_TEXT",
         // SDK-read (`ToolArgumentOrder.enabledInProcess`, once per process):
         // Qwen XML tool calls keep their arguments in generation order; `0`
         // returns them key-sorted.

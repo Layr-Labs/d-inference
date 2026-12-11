@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import os
 import Testing
 @testable import ProviderCore
 
@@ -116,6 +117,329 @@ struct APNsRelayTests {
         let result = waitpid(pid, nil, WNOHANG)
         let failure = errno
         #expect(result == -1 && failure == ECHILD)
+    }
+
+    @Test func earlyExitBeforeConnectingReapsChildRemovesSocketAndReportsUnavailable() async throws {
+        let bridge = APNsBridge()
+        bridge.setRelayAvailable(true)
+        let unavailableCount = OSAllocatedUnfairLock(initialState: 0)
+        let (unavailable, unavailableContinuation) = AsyncStream<Void>.makeStream()
+        let server = try APNsRelayServer(
+            bridge: bridge,
+            runDirectoryParent: ProcessInfo.processInfo.environment["DARKBLOOM_TEST_APNS_RUN_PARENT"] ?? "/tmp",
+            onUnavailable: {
+                unavailableCount.withLock { $0 += 1 }
+                unavailableContinuation.yield()
+                unavailableContinuation.finish()
+            }
+        )
+        defer { server.stop() }
+        let directory = URL(fileURLWithPath: server.socketPath).deletingLastPathComponent().path
+        let helper = URL(fileURLWithPath: directory + ".early-exit")
+        defer { unlink(helper.path) }
+        try Data("#!/bin/sh\nexit 0\n".utf8).write(to: helper)
+        try #require(chmod(helper.path, 0o700) == 0)
+
+        let pid = try server.launch(helper.path, environment: [])
+        let notified = await waitForEvent(unavailable, timeout: .seconds(3))
+        #expect(notified)
+        #expect(unavailableCount.withLock { $0 } == 1)
+        #expect(!server.isAvailable)
+        #expect(bridge.isRelayUnavailable)
+        #expect(!FileManager.default.fileExists(atPath: server.socketPath))
+        #expect(!FileManager.default.fileExists(atPath: directory))
+        let result = waitpid(pid, nil, WNOHANG)
+        let failure = errno
+        #expect(result == -1 && failure == ECHILD)
+
+        // Subsequent stop() must be a safe no-op and never double-report.
+        server.stop()
+        #expect(unavailableCount.withLock { $0 } == 1)
+    }
+
+    @Test func eofAfterConnectingDeliversTokenReapsChildAndRemovesSocket() async throws {
+        let bridge = APNsBridge()
+        bridge.setRelayAvailable(true)
+        let (tokenArrived, tokenContinuation) = AsyncStream<Void>.makeStream()
+        bridge.trackDeviceToken { present in
+            guard present else { return }
+            tokenContinuation.yield()
+            tokenContinuation.finish()
+        }
+        let unavailableCount = OSAllocatedUnfairLock(initialState: 0)
+        let (unavailable, unavailableContinuation) = AsyncStream<Void>.makeStream()
+        let server = try APNsRelayServer(
+            bridge: bridge,
+            runDirectoryParent: ProcessInfo.processInfo.environment["DARKBLOOM_TEST_APNS_RUN_PARENT"] ?? "/tmp",
+            onUnavailable: {
+                unavailableCount.withLock { $0 += 1 }
+                unavailableContinuation.yield()
+                unavailableContinuation.finish()
+            }
+        )
+        defer { server.stop() }
+        let directory = URL(fileURLWithPath: server.socketPath).deletingLastPathComponent().path
+        let helper = URL(fileURLWithPath: directory + ".eof-exit")
+        defer { unlink(helper.path) }
+        // Keep the socket open until the server accepts (verifying LOCAL_PEERPID)
+        // and delivers the token, then close (EOF) and exit cleanly on SIGUSR1.
+        let script = """
+        #!/usr/bin/python3
+        import os, signal, socket
+        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGUSR1})
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.connect(os.environ["DARKBLOOM_APNS_RELAY_SOCKET"])
+        sock.sendall(b'{"deviceToken":{"_0":"deadbeef01"}}\\n')
+        signal.sigwait({signal.SIGUSR1})
+        sock.close()
+        """
+        try Data(script.utf8).write(to: helper)
+        try #require(chmod(helper.path, 0o700) == 0)
+
+        let pid = try server.launch(
+            helper.path,
+            environment: ["DARKBLOOM_APNS_RELAY_SOCKET=\(server.socketPath)", "PATH=/usr/bin:/bin"]
+        )
+        let delivered = await waitForEvent(tokenArrived, timeout: .seconds(3))
+        #expect(delivered)
+        #expect(bridge.currentDeviceToken() == "deadbeef01")
+        try #require(kill(pid, SIGUSR1) == 0)
+
+        let notified = await waitForEvent(unavailable, timeout: .seconds(3))
+        #expect(notified)
+        #expect(unavailableCount.withLock { $0 } == 1)
+        #expect(!server.isAvailable)
+        #expect(bridge.isRelayUnavailable)
+        #expect(!FileManager.default.fileExists(atPath: server.socketPath))
+        #expect(!FileManager.default.fileExists(atPath: directory))
+        let result = waitpid(pid, nil, WNOHANG)
+        let failure = errno
+        #expect(result == -1 && failure == ECHILD)
+    }
+
+    @Test func childExitRacingStopReapsExactlyOnce() throws {
+        for iteration in 0..<20 {
+            let unavailableCount = OSAllocatedUnfairLock(initialState: 0)
+            let server = try APNsRelayServer(
+                bridge: APNsBridge(),
+                runDirectoryParent: ProcessInfo.processInfo.environment["DARKBLOOM_TEST_APNS_RUN_PARENT"] ?? "/tmp",
+                onUnavailable: { unavailableCount.withLock { $0 += 1 } }
+            )
+            let directory = URL(fileURLWithPath: server.socketPath).deletingLastPathComponent().path
+            let helper = URL(fileURLWithPath: directory + ".race-\(iteration)")
+            defer { unlink(helper.path) }
+            try Data("#!/bin/sh\nexit 0\n".utf8).write(to: helper)
+            try #require(chmod(helper.path, 0o700) == 0)
+
+            let pid = try server.launch(helper.path, environment: [])
+            if iteration % 2 == 1 { usleep(1_000) }
+            server.stop()
+
+            let result = waitpid(pid, nil, WNOHANG)
+            let failure = errno
+            #expect(result == -1 && failure == ECHILD)
+            #expect(!server.isAvailable)
+            #expect(!FileManager.default.fileExists(atPath: server.socketPath))
+            #expect(!FileManager.default.fileExists(atPath: directory))
+            #expect(unavailableCount.withLock { $0 } <= 1)
+        }
+    }
+
+    @Test func absentRelaySkipsStartupAndLateTokenWaits() async throws {
+        let loop = try makeProviderLoop(apnsRelayAvailable: false)
+        let bridge = APNsBridge()
+        await loop.setAPNsBridgeForTesting(bridge, relayAvailable: false)
+
+        let sleepCalls = OSAllocatedUnfairLock(initialState: 0)
+        let fixedNow = Date(timeIntervalSince1970: 1_700_000_000)
+        let token = await loop.startupAPNsDeviceToken(
+            usesHostServices: true,
+            now: { fixedNow },
+            sleep: { _ in sleepCalls.withLock { $0 += 1 } }
+        )
+        #expect(token == nil)
+        #expect(sleepCalls.withLock { $0 } == 0)
+
+        await loop.startLateAPNsTokenWatcher(
+            usesHostServices: true,
+            currentToken: nil,
+            now: { fixedNow },
+            sleep: { _ in sleepCalls.withLock { $0 += 1 } }
+        )
+        #expect(await !loop.hasLateAPNsTokenWatcherForTesting())
+        #expect(sleepCalls.withLock { $0 } == 0)
+    }
+
+    @Test func lateTokenArrivesWhenRelayIsRunning() async throws {
+        let loop = try makeProviderLoop(apnsRelayAvailable: true)
+        let bridge = APNsBridge()
+        bridge.setRelayAvailable(true)
+        await loop.setAPNsBridgeForTesting(bridge, relayAvailable: true)
+
+        let fakeClock = OSAllocatedUnfairLock(initialState: Date(timeIntervalSince1970: 1_700_000_000))
+        let startupSleeps = OSAllocatedUnfairLock(initialState: 0)
+        let startupToken = await loop.startupAPNsDeviceToken(
+            usesHostServices: true,
+            now: { fakeClock.withLock { $0 } },
+            sleep: { _ in
+                startupSleeps.withLock { $0 += 1 }
+                fakeClock.withLock { $0 = $0.addingTimeInterval(1) }
+            }
+        )
+        #expect(startupToken == nil)
+        #expect(startupSleeps.withLock { $0 } == Int(ProviderLoop.apnsStartupTokenWaitSeconds))
+
+        let (delivered, deliveredContinuation) = AsyncStream<String>.makeStream()
+        let lateSleeps = OSAllocatedUnfairLock(initialState: 0)
+        await loop.startLateAPNsTokenWatcher(
+            usesHostServices: true,
+            currentToken: nil,
+            now: { fakeClock.withLock { $0 } },
+            sleep: { _ in
+                let tick = lateSleeps.withLock { count -> Int in
+                    count += 1
+                    return count
+                }
+                fakeClock.withLock { $0 = $0.addingTimeInterval(1) }
+                if tick == 3 { bridge.setDeviceToken("cafe0123") }
+            },
+            onLateToken: { token in
+                deliveredContinuation.yield(token)
+                deliveredContinuation.finish()
+            }
+        )
+        #expect(await loop.hasLateAPNsTokenWatcherForTesting())
+
+        var received: String?
+        await withTaskGroup(of: String?.self) { group in
+            group.addTask {
+                for await token in delivered { return token }
+                return nil
+            }
+            group.addTask {
+                try? await Task.sleep(for: .seconds(2))
+                return nil
+            }
+            received = await group.next() ?? nil
+            group.cancelAll()
+        }
+        #expect(received == "cafe0123")
+        await loop.cancelLateAPNsTokenWatcher()
+        #expect(await !loop.hasLateAPNsTokenWatcherForTesting())
+    }
+
+    @Test func cancelledWaitExitsImmediatelyWithoutSpinning() async throws {
+        // Direct APNsBridge cancellation with frozen clock (never reaches deadline).
+        let bridge = APNsBridge()
+        bridge.setRelayAvailable(true)
+        let fixedNow = Date(timeIntervalSince1970: 1_700_000_000)
+        let directSleeps = OSAllocatedUnfairLock(initialState: 0)
+        let (enteredSleep, enteredContinuation) = AsyncStream<Void>.makeStream()
+        let waitTask = Task {
+            await bridge.awaitDeviceToken(
+                timeoutSeconds: 60,
+                now: { fixedNow },
+                sleep: { _ in
+                    directSleeps.withLock { $0 += 1 }
+                    enteredContinuation.yield()
+                    enteredContinuation.finish()
+                    try await Task.sleep(for: .seconds(60))
+                }
+            )
+        }
+        let started = await waitForEvent(enteredSleep, timeout: .seconds(2))
+        #expect(started)
+        waitTask.cancel()
+        let directResult = await waitTask.value
+        #expect(directResult == nil)
+        #expect(directSleeps.withLock { $0 } == 1)
+
+        // ProviderLoop late-token watcher cancellation via cancelLateAPNsTokenWatcher().
+        let loop = try makeProviderLoop(apnsRelayAvailable: true)
+        await loop.setAPNsBridgeForTesting(bridge, relayAvailable: true)
+        let watcherSleeps = OSAllocatedUnfairLock(initialState: 0)
+        let lateCallbackFired = OSAllocatedUnfairLock(initialState: false)
+        let (watcherEntered, watcherEnteredContinuation) = AsyncStream<Void>.makeStream()
+        await loop.startLateAPNsTokenWatcher(
+            usesHostServices: true,
+            currentToken: nil,
+            now: { fixedNow },
+            sleep: { _ in
+                watcherSleeps.withLock { $0 += 1 }
+                watcherEnteredContinuation.yield()
+                watcherEnteredContinuation.finish()
+                try await Task.sleep(for: .seconds(60))
+            },
+            onLateToken: { _ in lateCallbackFired.withLock { $0 = true } }
+        )
+        #expect(await loop.hasLateAPNsTokenWatcherForTesting())
+        let watcherStarted = await waitForEvent(watcherEntered, timeout: .seconds(2))
+        #expect(watcherStarted)
+        let watcherTask = await loop.apnsLateTokenTask
+        await loop.cancelLateAPNsTokenWatcher()
+        #expect(await !loop.hasLateAPNsTokenWatcherForTesting())
+        await watcherTask?.value
+        #expect(watcherSleeps.withLock { $0 } == 1)
+        #expect(lateCallbackFired.withLock { !$0 })
+    }
+
+    @Test func relayUnavailableEndsDeviceTokenWaitImmediately() async {
+        let bridge = APNsBridge()
+        bridge.setRelayAvailable(true)
+        let fixedNow = Date(timeIntervalSince1970: 1_700_000_000)
+        let ticks = OSAllocatedUnfairLock(initialState: 0)
+        let token = await bridge.awaitDeviceToken(
+            timeoutSeconds: 60,
+            now: { fixedNow },
+            sleep: { _ in
+                let count = ticks.withLock { state -> Int in
+                    state += 1
+                    return state
+                }
+                if count == 2 { bridge.setRelayAvailable(false) }
+            }
+        )
+        #expect(token == nil)
+        #expect(ticks.withLock { $0 } == 2)
+    }
+
+    private func makeProviderLoop(apnsRelayAvailable: Bool) throws -> ProviderLoop {
+        try ProviderLoop(
+            config: ProviderLoopConfig(
+                coordinatorURL: "ws://127.0.0.1:0/unused",
+                hardware: HardwareInfo(
+                    machineModel: "Mac16,5",
+                    chipName: "Apple M4 Max",
+                    chipFamily: .m4,
+                    chipTier: .max,
+                    memoryGb: 128,
+                    memoryAvailableGb: 124,
+                    cpuCores: CpuCores(total: 16, performance: 12, efficiency: 4),
+                    gpuCores: 40,
+                    memoryBandwidthGbs: 546
+                ),
+                models: [],
+                config: ProviderConfig(provider: ProviderSettings(name: "apns-relay-test")),
+                apnsRelayAvailable: apnsRelayAvailable
+            ),
+            attestationSigner: nil
+        )
+    }
+
+    private func waitForEvent(_ stream: AsyncStream<Void>, timeout: Duration) async -> Bool {
+        await withTaskGroup(of: Bool.self) { group in
+            group.addTask {
+                for await _ in stream { return true }
+                return false
+            }
+            group.addTask {
+                try? await Task.sleep(for: timeout)
+                return false
+            }
+            let result = await group.next() ?? false
+            group.cancelAll()
+            return result
+        }
     }
 
     private func expectDisconnect(_ fd: Int32) {

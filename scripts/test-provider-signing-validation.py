@@ -1523,6 +1523,21 @@ printf '%s:\n\t%s (compatibility version 1.0.0, current version 1.0.0)\n' "$2" "
                 self.assertLess(unpack, recheck)
                 self.assertLess(recheck, workflow.index("secrets.PROVISIONING_PROFILE_BASE64", unpack))
 
+    def test_release_and_validation_builds_gate_linked_binaries_immediately(self):
+        action = (ROOT / ".github/actions/provider-release-build/action.yml").read_text()
+        self.assertIn(
+            'python3 ../scripts/provider-signing-validation.py binary-policy --binary "$BIN_DIR/$product"',
+            action,
+        )
+        validation = (ROOT / ".github/workflows/provider-signing-validation.yml").read_text()
+        linked_check = validation.index("tooling/scripts/provider-signing-validation.py binary-policy \\\n"
+                                        '            --binary "$bin_dir/$PRODUCT_CLI_NAME"')
+        stage = validation.index("scripts/provider-signing-validation.py stage")
+        self.assertLess(linked_check, stage)
+        helper_check = validation.index("tooling/scripts/provider-signing-validation.py binary-policy \\\n"
+                                        '            --binary "$RUNNER_TEMP/cluster-helpers/darkbloom-cluster-worker"')
+        self.assertLess(helper_check, stage)
+
 
 # A launchd job of a signed release on macOS 27, as ProcessStartupHardening.record
 # writes it (provider-swift StartupRecordTests checks the same string).

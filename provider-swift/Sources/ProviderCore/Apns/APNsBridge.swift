@@ -7,6 +7,7 @@ public final class APNsBridge: @unchecked Sendable {
 
     private let lock = NSLock()
     private var deviceToken: String?
+    private var relayAvailable: Bool?
     private var recordTokenPresence: (@Sendable (Bool) -> Void)?
     private var pushHandler: (@Sendable ([String: Any]) -> Void)?
     /// Pushes that arrived before the handler was installed. A code-identity
@@ -44,16 +45,48 @@ public final class APNsBridge: @unchecked Sendable {
         return deviceToken
     }
 
-    /// Awaits the device token, returning nil after `timeoutSeconds`. The timeout
-    /// matters: a headless / no-GUI / login-screen box never gets a token, and
-    /// must still register (un-attested) rather than hang at startup.
+    /// Tracks whether an APNs relay producer is currently running. Setting
+    /// `false` ends any in-flight `awaitDeviceToken` wait promptly.
+    public func setRelayAvailable(_ available: Bool) {
+        lock.withLock { relayAvailable = available }
+    }
+
+    /// True once the host or relay explicitly reported that no producer is running.
+    public var isRelayUnavailable: Bool {
+        lock.withLock { relayAvailable == false }
+    }
+
+    /// Awaits the device token, returning nil after `timeoutSeconds`, when the
+    /// task is cancelled, or when the relay reports itself unavailable.
     public func awaitDeviceToken(timeoutSeconds: Double) async -> String? {
-        let deadline = Date().addingTimeInterval(timeoutSeconds)
-        while Date() < deadline {
+        await awaitDeviceToken(
+            timeoutSeconds: timeoutSeconds,
+            now: Date.init,
+            sleep: { nanoseconds in try await Task.sleep(nanoseconds: nanoseconds) }
+        )
+    }
+
+    internal func awaitDeviceToken(
+        timeoutSeconds: Double,
+        pollIntervalNanoseconds: UInt64 = 100_000_000,
+        now: @Sendable () -> Date,
+        sleep: @Sendable (UInt64) async throws -> Void
+    ) async -> String? {
+        if Task.isCancelled { return nil }
+        if let t = currentDeviceToken() { return t }
+        guard timeoutSeconds > 0, !isRelayUnavailable else { return nil }
+        let deadline = now().addingTimeInterval(timeoutSeconds)
+        while now() < deadline {
+            if Task.isCancelled { return nil }
             if let t = currentDeviceToken() { return t }
-            try? await Task.sleep(nanoseconds: 100_000_000) // 100ms
+            if isRelayUnavailable { return nil }
+            do {
+                try await sleep(pollIntervalNanoseconds)
+            } catch {
+                return nil
+            }
         }
-        return currentDeviceToken()
+        return Task.isCancelled ? nil : currentDeviceToken()
     }
 
     /// Installs the handler the relay invokes for each incoming push, then
@@ -85,11 +118,18 @@ public final class APNsBridge: @unchecked Sendable {
 
 extension APNsRelayServer {
     public convenience init(
-        bridge: APNsBridge, runDirectoryParent: String = "/tmp", expectedPeerPID: pid_t? = nil
+        bridge: APNsBridge,
+        runDirectoryParent: String = "/tmp",
+        expectedPeerPID: pid_t? = nil,
+        onUnavailable: (@Sendable () -> Void)? = nil
     ) throws {
         try self.init(
             runDirectoryParent: runDirectoryParent, expectedPeerPID: expectedPeerPID,
-            deviceToken: bridge.setDeviceToken, remoteNotification: bridge.deliverPush
+            deviceToken: bridge.setDeviceToken, remoteNotification: bridge.deliverPush,
+            onUnavailable: {
+                bridge.setRelayAvailable(false)
+                onUnavailable?()
+            }
         )
     }
 }

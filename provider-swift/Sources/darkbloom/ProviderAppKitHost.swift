@@ -5,6 +5,19 @@ import ProviderCore
 
 /// Hosts a foreground serving command and owns its drain signals.
 enum ProviderAppKitHost {
+    private static let relayAvailabilityLock = NSLock()
+    nonisolated(unsafe) private static var relayRunning = false
+
+    /// Whether the optional APNs relay child was launched and has not exited.
+    static var isAPNsRelayAvailable: Bool {
+        relayAvailabilityLock.withLock { relayRunning }
+    }
+
+    private static func setAPNsRelayAvailable(_ available: Bool) {
+        relayAvailabilityLock.withLock { relayRunning = available }
+        APNsBridge.shared.setRelayAvailable(available)
+    }
+
     /// Includes launchd's foreground daemon and in-process local serving.
     /// A command that only installs the service keeps the normal CLI lifecycle.
     static func shouldHost(_ args: [String], startedByAService: () -> Bool = Start.startedByAService) -> Bool {
@@ -17,8 +30,12 @@ enum ProviderAppKitHost {
     static func runHosted(_ args: [String]) -> Never {
         let signals = ProviderSignalHandler { _ = await ProviderTermination.shared.request() }
         let relay = args.contains("--local") ? nil : startRelay()
+        if relay == nil { setAPNsRelayAvailable(false) }
         Task {
-            let command = Darkbloom.parseAsRootOrExit(args) { relay?.stop() }
+            let command = Darkbloom.parseAsRootOrExit(args) {
+                setAPNsRelayAvailable(false)
+                relay?.stop()
+            }
             do {
                 if var asyncCommand = command as? any AsyncParsableCommand {
                     try await runAsyncCommand(&asyncCommand)
@@ -26,10 +43,12 @@ enum ProviderAppKitHost {
                     var command = command
                     try command.run()
                 }
+                setAPNsRelayAvailable(false)
                 relay?.stop()
                 withExtendedLifetime(signals) {}
                 exit(0)
             } catch {
+                setAPNsRelayAvailable(false)
                 relay?.stop()
                 Darkbloom.exit(afterRunWithError: error)
             }
@@ -39,10 +58,19 @@ enum ProviderAppKitHost {
 
     private static func startRelay() -> APNsRelayServer? {
         do {
-            let relay = try APNsRelayServer(bridge: .shared)
-            guard try APNsRelayHelperLauncher.launch(for: relay) != nil else { return nil }
+            let relay = try APNsRelayServer(bridge: .shared) {
+                setAPNsRelayAvailable(false)
+                printError("APNs relay exited; provider running un-attested")
+            }
+            setAPNsRelayAvailable(true)
+            guard try APNsRelayHelperLauncher.launch(for: relay) != nil else {
+                setAPNsRelayAvailable(false)
+                relay.stop()
+                return nil
+            }
             return relay
         } catch {
+            setAPNsRelayAvailable(false)
             printError("APNs relay unavailable; provider running un-attested")
             return nil
         }

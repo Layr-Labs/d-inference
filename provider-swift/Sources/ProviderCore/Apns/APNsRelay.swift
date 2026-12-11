@@ -73,20 +73,24 @@ public final class APNsRelayServer: @unchecked Sendable {
     private let pendingCloses = DispatchGroup()
     private let deviceToken: @Sendable (String) -> Void
     private let remoteNotification: @Sendable ([String: Any]) -> Void
+    private let onUnavailable: (@Sendable () -> Void)?
     // The queue owns descriptors, sources, buffers and the unreaped child PID.
     private var listener: Int32
     private var listenerSource: DispatchSourceRead?
     private var connection: Int32 = -1
     private var connectionSource: DispatchSourceRead?
+    private var childExitSource: DispatchSourceProcess?
     private var frame = Data()
     private var expectedPeerPID: pid_t?
     private var child: pid_t?
+    private var unavailableReported = false
 
     public init(
         runDirectoryParent: String = "/tmp",
         expectedPeerPID: pid_t? = nil,
         deviceToken: @escaping @Sendable (String) -> Void,
-        remoteNotification: @escaping @Sendable ([String: Any]) -> Void
+        remoteNotification: @escaping @Sendable ([String: Any]) -> Void,
+        onUnavailable: (@Sendable () -> Void)? = nil
     ) throws {
         var template = (runDirectoryParent + "/db-apns.XXXXXX").utf8CString
         let directory = template.withUnsafeMutableBufferPointer { buffer in
@@ -124,7 +128,13 @@ public final class APNsRelayServer: @unchecked Sendable {
         self.expectedPeerPID = expectedPeerPID
         self.deviceToken = deviceToken
         self.remoteNotification = remoteNotification
+        self.onUnavailable = onUnavailable
         queue.setSpecific(key: queueKey, value: true)
+    }
+
+    public var isAvailable: Bool {
+        if DispatchQueue.getSpecific(key: queueKey) == true { return listener >= 0 }
+        return queue.sync { listener >= 0 }
     }
 
     public func start() throws {
@@ -133,13 +143,47 @@ public final class APNsRelayServer: @unchecked Sendable {
 
     func launch(_ executable: String, environment: [String]) throws -> pid_t {
         try queue.sync {
-            guard listener >= 0, listenerSource == nil else { throw RelayError.invalidState }
+            guard listener >= 0, listenerSource == nil, child == nil else { throw RelayError.invalidState }
             let pid = try APNsRelayHelperLauncher.spawn(executable, environment: environment)
             child = pid
             expectedPeerPID = pid
-            try startReading()
+            do {
+                try startReading()
+            } catch {
+                child = nil
+                expectedPeerPID = nil
+                APNsRelayHelperLauncher.terminateAndReap(pid)
+                throw error
+            }
+            startChildExitObserver(for: pid)
             return pid
         }
+    }
+
+    private func startChildExitObserver(for pid: pid_t) {
+        let source = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: queue)
+        pendingCloses.enter()
+        source.setCancelHandler { [pendingCloses] in pendingCloses.leave() }
+        source.setRegistrationHandler { [weak self] in
+            self?.handleChildExit(pid, blocking: false)
+        }
+        source.setEventHandler { [weak self] in
+            self?.handleChildExit(pid, blocking: true)
+        }
+        childExitSource = source
+        source.resume()
+    }
+
+    private func handleChildExit(_ pid: pid_t, blocking: Bool) {
+        guard child == pid else { return }
+        if blocking {
+            APNsRelayHelperLauncher.reapExited(pid)
+        } else {
+            guard APNsRelayHelperLauncher.tryReap(pid) else { return }
+        }
+        child = nil
+        while connection >= 0 && readFrames() {}
+        tearDown(reportUnavailable: true)
     }
 
     private func startReading() throws {
@@ -162,7 +206,7 @@ public final class APNsRelayServer: @unchecked Sendable {
         let source = readSource(for: fd)
         source.setEventHandler { [weak self] in
             guard let self, self.connection == fd else { return }
-            self.readFrames()
+            _ = self.readFrames()
         }
         connectionSource = source
         source.resume()
@@ -178,11 +222,12 @@ public final class APNsRelayServer: @unchecked Sendable {
         return source
     }
 
-    private func readFrames() {
+    @discardableResult
+    private func readFrames() -> Bool {
         var chunk = [UInt8](repeating: 0, count: 4096)
         let count = read(connection, &chunk, chunk.count)
-        if count < 0, errno == EINTR || errno == EAGAIN { return }
-        guard count > 0 else { closeConnection(); return }
+        if count < 0, errno == EINTR || errno == EAGAIN { return false }
+        guard count > 0 else { closeConnection(); return false }
         frame.append(contentsOf: chunk.prefix(count))
         do {
             while let newline = frame.firstIndex(of: 10) {
@@ -191,14 +236,16 @@ public final class APNsRelayServer: @unchecked Sendable {
                 let message = try JSONDecoder().decode(APNsRelayMessage.self, from: line)
                 frame.removeFirst(line.count + 1)
                 try message.deliver(deviceToken: deviceToken, remoteNotification: remoteNotification)
-                guard connection >= 0 else { return }
+                guard connection >= 0 else { return false }
                 if case .registrationFailed = message {
                     FileHandle.standardError.write(Data("APNs registration failed; provider running un-attested\n".utf8))
                 }
             }
             if frame.count > APNsRelayMessage.maximumFrameBytes { throw RelayError.invalidMessage }
+            return true
         } catch {
             closeConnection()
+            return false
         }
     }
 
@@ -212,30 +259,40 @@ public final class APNsRelayServer: @unchecked Sendable {
 
     public func stop() {
         if DispatchQueue.getSpecific(key: queueKey) == true {
-            tearDown()
+            tearDown(reportUnavailable: false)
             return
         }
-        queue.sync { tearDown() }
+        queue.sync { tearDown(reportUnavailable: false) }
         pendingCloses.wait()
     }
 
-    deinit { tearDown() }
+    deinit { tearDown(reportUnavailable: false) }
 
-    private func tearDown() {
-        guard listener >= 0 else { return }
-        closeConnection()
-        if let listenerSource {
-            listenerSource.cancel()
-            self.listenerSource = nil
-        } else {
-            close(listener)
+    private func tearDown(reportUnavailable: Bool) {
+        if let childExitSource {
+            childExitSource.cancel()
+            self.childExitSource = nil
         }
-        listener = -1
-        unlink(socketPath)
-        rmdir(directory)
+        let hadListener = listener >= 0
+        if hadListener {
+            closeConnection()
+            if let listenerSource {
+                listenerSource.cancel()
+                self.listenerSource = nil
+            } else {
+                close(listener)
+            }
+            listener = -1
+            unlink(socketPath)
+            rmdir(directory)
+        }
         if let child {
-            APNsRelayHelperLauncher.terminateAndReap(child)
             self.child = nil
+            APNsRelayHelperLauncher.terminateAndReap(child)
+        }
+        if reportUnavailable && hadListener && !unavailableReported {
+            unavailableReported = true
+            onUnavailable?()
         }
     }
 }
@@ -348,27 +405,36 @@ public enum APNsRelayHelperLauncher {
         return pid
     }
 
-    fileprivate static func terminateAndReap(_ pid: pid_t) {
-        func reaped(_ options: Int32) -> Bool {
-            var status: Int32 = 0
-            while true {
-                let result = waitpid(pid, &status, options)
-                if result < 0, errno == EINTR { continue }
-                if result == pid, status & 0x7f == 0x7f {
-                    // A traced child may report a stop before its terminal status.
-                    if options == 0 { continue }
-                    return false
-                }
-                return result != 0
+    fileprivate static func tryReap(_ pid: pid_t) -> Bool {
+        reap(pid, options: WNOHANG)
+    }
+
+    fileprivate static func reapExited(_ pid: pid_t) {
+        _ = reap(pid, options: 0)
+    }
+
+    private static func reap(_ pid: pid_t, options: Int32) -> Bool {
+        var status: Int32 = 0
+        while true {
+            let result = waitpid(pid, &status, options)
+            if result < 0, errno == EINTR { continue }
+            if result == pid, status & 0x7f == 0x7f {
+                // A traced child may report a stop before its terminal status.
+                if options == 0 { continue }
+                return false
             }
+            return result != 0
         }
-        guard !reaped(WNOHANG) else { return }
+    }
+
+    fileprivate static func terminateAndReap(_ pid: pid_t) {
+        guard !tryReap(pid) else { return }
         kill(pid, SIGTERM)
         for _ in 0..<10 {
             usleep(10_000)
-            guard !reaped(WNOHANG) else { return }
+            guard !tryReap(pid) else { return }
         }
         kill(pid, SIGKILL)
-        _ = reaped(0)
+        reapExited(pid)
     }
 }

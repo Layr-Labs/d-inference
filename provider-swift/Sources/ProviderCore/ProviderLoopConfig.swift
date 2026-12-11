@@ -47,6 +47,10 @@ public struct ProviderLoopConfig: Sendable {
     /// requirements, which a pair is not judged by, do not keep them out of
     /// the member's registration and pair approval. Ignored in every other role.
     public let pairServingGrantedModelIDs: Set<String>
+    /// Whether an APNs relay producer is running for this serve loop. Kept
+    /// separate from host-service ownership so standard bundles without the
+    /// optional `darkbloom-apns-relay` helper skip startup and late-token waits.
+    public let apnsRelayAvailable: Bool
 
     public init(
         coordinatorURL: String,
@@ -65,7 +69,8 @@ public struct ProviderLoopConfig: Sendable {
         executionRole: ProviderExecutionRole = .solo,
         clusterMemberStopsOnDisconnect: Bool = true,
         clusterMemberAnswersUpdateDrain: Bool = false,
-        pairServingGrantedModelIDs: Set<String> = []
+        pairServingGrantedModelIDs: Set<String> = [],
+        apnsRelayAvailable: Bool = false
     ) {
         self.coordinatorURL = coordinatorURL
         self.hardware = hardware
@@ -84,6 +89,7 @@ public struct ProviderLoopConfig: Sendable {
         self.clusterMemberStopsOnDisconnect = clusterMemberStopsOnDisconnect
         self.clusterMemberAnswersUpdateDrain = clusterMemberAnswersUpdateDrain
         self.pairServingGrantedModelIDs = pairServingGrantedModelIDs
+        self.apnsRelayAvailable = apnsRelayAvailable
     }
 
     /// The owner's idle time where me first applies to this provider (`LocalSettings.meFirstIdle`), else nil. A

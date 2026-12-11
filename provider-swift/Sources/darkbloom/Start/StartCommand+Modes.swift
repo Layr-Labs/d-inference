@@ -357,6 +357,12 @@ extension Start {
 
         // A release build serves only over a TLS coordinator connection.
         try CoordinatorTransportPolicy.requireTLS(forServingURL: coordinatorURL)
+        let apnsRelayAvailable: Bool
+        #if os(macOS)
+        apnsRelayAvailable = ProviderAppKitHost.isAPNsRelayAvailable
+        #else
+        apnsRelayAvailable = false
+        #endif
         let loopConfig = ProviderLoopConfig(
             coordinatorURL: coordinatorURL,
             hardware: hardware,
@@ -370,7 +376,8 @@ extension Start {
             localEndpoint: localEndpointConfig,
             configPath: snapshot.configPath,
             autopilotInventory: autopilotInventory,
-            autopilotPendingCandidates: autopilotPending
+            autopilotPendingCandidates: autopilotPending,
+            apnsRelayAvailable: apnsRelayAvailable
         )
 
         do {

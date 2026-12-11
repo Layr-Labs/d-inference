@@ -481,6 +481,8 @@ public enum LaunchAgent: Sendable {
     /// `DARKBLOOM_LENGTH_FINISH_WITH_CALLS`: a response the token limit ended
     /// after whole calls finishes `length` by default for an Inkling 2 `auto`
     /// request with declared tools; an on or off word sets it for all.
+    /// `DARKBLOOM_GEMMA_LENGTH_FINISH_WITH_CALLS`: an on word adds Gemma 4
+    /// `auto` requests with declared tools to that default; off by default.
     /// `DARKBLOOM_QWEN_CALL_END_GUARD`: Qwen 3.5–3.8 admit no end of turn while
     /// a call frame is open, by default; an off word samples as before.
     /// `DARKBLOOM_MEDIA_ON_EVERY_ROLE`: media in a system, assistant or tool
@@ -787,6 +789,7 @@ public enum LaunchAgent: Sendable {
         StrictToolCallPolicy.environmentKey,
         FailedStreamedCallPolicy.environmentKey,
         LengthFinishWithCallsPolicy.environmentKey,
+        LengthFinishWithCallsPolicy.gemmaEnvironmentKey,
         QwenCallEndGuard.environmentKey,
         GLM5NextProtectedModel.rectangularVerifyEnvironmentKey,
         JSONAnswerPolicy.glmEnvironmentKey,

@@ -86,23 +86,28 @@ struct ToolOutputLeniencyTests {
         return try ToolChoicePromptPolicy.prepare(inbound.request, modelType: modelType)
     }
 
-    /// The default applies to every Inkling 2 request with declared tools and
-    /// `tool_choice` `auto`, whether or not the `auto` tool grammar holds its
-    /// calls. The grammar's switch is off by default, so the grammar-off path
-    /// is the main case. Other models, other choices and requests without
-    /// tools keep today's label unless a word is set.
+    /// The default applies to every Inkling 2 or Gemma 4 request with declared
+    /// tools and `tool_choice` `auto`, whether or not the `auto` tool grammar
+    /// holds its calls. The grammar's switch is off by default, so the
+    /// grammar-off path is the main case. Other models, other choices and
+    /// requests without tools keep today's label unless a word is set.
     @Test func theDefaultAppliesToInklingAutoToolRequestsWhateverTheGrammar() throws {
         let named = #"{"type":"function","function":{"name":"write_file"}}"#
         let rows: [(modelType: String?, choice: String?, withTools: Bool, applies: Bool)] = [
             ("inkling2_loop", nil, true, true), ("inkling2_loop", #""auto""#, true, true),
             ("inkling2_loop", #""required""#, true, false), ("inkling2_loop", named, true, false),
             ("inkling2_loop", #""none""#, true, false), ("inkling2_loop", nil, false, false),
+            ("gemma4", nil, true, true), ("gemma4", #""auto""#, true, true), ("gemma4_text", #""auto""#, true, true),
+            ("gemma4", #""required""#, true, false), ("gemma4", named, true, false),
+            ("gemma4", #""none""#, true, false), ("gemma4", nil, false, false),
+            ("diffusion_gemma", #""auto""#, true, false),
             ("qwen3_5", #""auto""#, true, false), (nil, #""auto""#, true, false),
         ]
         for row in rows {
             let prepared = try Self.lengthPrepared(modelType: row.modelType, choice: row.choice, withTools: row.withTools)
             let label = "\(String(describing: row.modelType)), \(String(describing: row.choice)), tools \(row.withTools)"
-            #expect(LengthFinishWithCallsPolicy.appliesByDefault(prepared: prepared, modelType: row.modelType)
+            // With Gemma 4's own switch on; off, see the test below.
+            #expect(LengthFinishWithCallsPolicy.appliesByDefault(prepared: prepared, modelType: row.modelType, gemma: true)
                 == row.applies, "\(label)")
             #expect(prepared.keepingLength(inklingAutoTools: row.applies, setting: nil).lengthFinishWithCalls
                 == row.applies, "\(label)")
@@ -112,6 +117,28 @@ struct ToolOutputLeniencyTests {
         let inkling = try Self.lengthPrepared(modelType: "inkling2_loop", choice: #""auto""#)
         #expect(!InklingAutoToolGrammar.isCandidate(prepared: inkling, modelType: "inkling2_loop", enabled: false))
         #expect(LengthFinishWithCallsPolicy.appliesByDefault(prepared: inkling, modelType: "inkling2_loop"))
+    }
+
+    /// Gemma 4 joins the default only with its own switch, which is off
+    /// unless set; Inkling 2's default does not depend on it.
+    @Test func gemmaJoinsTheDefaultOnlyWithItsOwnSwitch() throws {
+        #expect(LengthFinishWithCallsPolicy.gemmaEnvironmentKey == "DARKBLOOM_GEMMA_LENGTH_FINISH_WITH_CALLS")
+        if ProcessInfo.processInfo.environment[LengthFinishWithCallsPolicy.gemmaEnvironmentKey] == nil {
+            #expect(!LengthFinishWithCallsPolicy.gemmaEnabled, "off unless set")
+        }
+        let gemma = try Self.lengthPrepared(modelType: "gemma4", choice: #""auto""#)
+        let inkling = try Self.lengthPrepared(modelType: "inkling2_loop", choice: #""auto""#)
+        #expect(!LengthFinishWithCallsPolicy.appliesByDefault(prepared: gemma, modelType: "gemma4", gemma: false))
+        #expect(!LengthFinishWithCallsPolicy.appliesByDefault(prepared: gemma, modelType: "gemma4_text", gemma: false))
+        #expect(LengthFinishWithCallsPolicy.appliesByDefault(prepared: gemma, modelType: "gemma4", gemma: true))
+        #expect(LengthFinishWithCallsPolicy.appliesByDefault(prepared: inkling, modelType: "inkling2_loop", gemma: false))
+        #expect(LengthFinishWithCallsPolicy.appliesByDefault(prepared: inkling, modelType: "inkling2_loop", gemma: true))
+        LengthFinishWithCallsPolicy.$gemmaEnabled.withValue(true) {
+            #expect(LengthFinishWithCallsPolicy.appliesByDefault(prepared: gemma, modelType: "gemma4"))
+        }
+        LengthFinishWithCallsPolicy.$gemmaEnabled.withValue(false) {
+            #expect(!LengthFinishWithCallsPolicy.appliesByDefault(prepared: gemma, modelType: "gemma4"))
+        }
     }
 
     /// The coordinator path serves every request as a stream, so whether the

@@ -1678,9 +1678,9 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
             upstream: events,
             cancelUpstream: cancelEvents,
             toolHandler: toolHandler,
-            // By default an Inkling 2 `auto` request with declared tools keeps
-            // `length` after whole calls, whether or not the tool grammar held
-            // them (`LengthFinishWithCallsPolicy`).
+            // By default an Inkling 2 or Gemma 4 `auto` request with declared
+            // tools keeps `length` after whole calls, whether or not the tool
+            // grammar held them (`LengthFinishWithCallsPolicy`).
             prepared: prepared.keepingLength(inklingAutoTools: LengthFinishWithCallsPolicy.appliesByDefault(
                 prepared: prepared, modelType: modelType)),
             releaseBox: releaseBox,

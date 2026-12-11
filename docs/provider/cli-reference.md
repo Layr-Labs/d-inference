@@ -1,6 +1,6 @@
 # Provider CLI reference
 
-> Last updated: 2026-12-04
+> Last updated: 2026-12-11
 
 Reference for the `darkbloom` command-line tool: every subcommand and flag, the
 files and identifiers it creates, the `provider.toml` keys it reads with their
@@ -4246,6 +4246,17 @@ root. In a debug build, an explicit nonempty `DARKBLOOM_AUTH_TOKEN_PATH` replace
 path. See `ReportAppAttestEvidence` in
 `provider-swift/Sources/darkbloom/Diagnostics/`. `--dry-run` prints every appended
 line before anything is uploaded.
+
+In release builds (`ServiceLaunchCheck.enforcedInThisBuild`), authenticated report
+uploads require an `https://` coordinator URL, attach `Authorization: Bearer` only
+when the upload URL's normalized `(scheme, host, port)` matches the token's recorded
+issuer origin (`Report.buildUploadRequest`, `ReportAppAttestEvidence.authTokenIssuer`),
+and refuse cross-origin or HTTPS-downgrade redirects (`ReportRedirectDelegate`).
+
+The internal `darkbloom cluster worker-owner --stdio` subcommand (`ClusterWorkerOwnerCommand.swift`)
+applies the same release serving hardening (`Start.requireServiceLaunch(.part)`,
+environment scrubbing, core-dump disabling, `PT_DENY_ATTACH`, and `ServingHardening.live().issues`)
+before launching a rank worker.
 
 ## `darkbloom watchdog`
 

@@ -1,6 +1,6 @@
 # The local API: an OpenAI-compatible server on your Mac
 
-> Last updated: 2026-12-01
+> Last updated: 2026-12-11
 
 Your Mac's models as an OpenAI-compatible HTTP server for your own tools,
 served two ways: **Both**, the default (`darkbloom start`: beside the Darkbloom
@@ -254,17 +254,23 @@ take it (`LocalRouter`, `provider-swift/Sources/ProviderCore/Server/LocalRouter*
 | `my-macs` (the default once a key is saved) | Passed to the coordinator with `X-Darkbloom-Route: self`: only your Macs answer, free |
 | `my-macs-first` | Passed to the coordinator with `X-Darkbloom-Route: prefer`: your Macs first (free), then the network, billed to your balance. The coordinator picks among the Macs that can take the request now, so a busy Mac of yours doesn't hold it while another Mac, yours or the network's, can take it. `prefer` reserves the price up front even when one of your Macs answers: on any `402` (no balance, or the key's spend cap), the request is sent once more with `self` (your Macs only, free, never spending) |
 
-**Requests from other machines never use the paid network; they can use this
-Mac and your other Macs.** A local API that listens beyond loopback (a pair's
-Both, me first or Only me API on `0.0.0.0`, or any `--bind`) can be reached by
-anyone there with its key, and a request this Mac can't take would go on with
-this Mac's account key. So the router decides per connection, from its TCP
-peer and never from a header (`LocalHTTPClient`): a peer that isn't loopback
-(`127.0.0.0/8`, `::1`, or an IPv4 loopback peer seen as `::ffff:127.x.y.z`)
-gets `my-macs-first` as `my-macs` (`self` only, never `prefer`), and its
-`/v1/models` lists no network model. Programs on this Mac keep the route as
-saved. A connection's peer is read once, when it opens, and nothing is added to
-this Mac's own path.
+**Requests from other machines, or relayed through a reverse proxy on this Mac,
+never use the paid network; they can use this Mac and your other Macs.** A local
+API that listens beyond loopback (a pair's Both, me first or Only me API on
+`0.0.0.0`, or any `--bind`), or a loopback listener fronted by a reverse proxy on
+the same Mac, can be reached by external callers with its key, and a request this
+Mac can't take would go on with this Mac's account key. So the router requires a
+direct local caller (`LocalHTTPClient.isDirectLocalCaller`,
+`paidNetworkFallbackPermitted`): a peer that isn't loopback (`127.0.0.0/8`,
+`::1`, or an IPv4 loopback peer seen as `::ffff:127.x.y.z`), any request
+carrying reverse-proxy forwarding headers (`Forwarded`, `Via`,
+`X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Real-IP`,
+`CF-Connecting-IP`, `True-Client-IP`, `X-Original-Forwarded-For`,
+`X-Client-IP`), or any request failing direct-local host/origin checks gets
+`my-macs-first` as `my-macs` (`self` only, never `prefer`), and its `/v1/models`
+lists no network model. Direct programs on this Mac keep the route as saved. A
+connection's peer is read once, when it opens, and reverse-proxy header
+detection fails closed per request.
 
 `darkbloom route this-mac`, `darkbloom route my-macs` and
 `darkbloom route my-macs-first` save the route; the last two need a saved

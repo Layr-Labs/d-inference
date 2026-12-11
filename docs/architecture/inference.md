@@ -1,6 +1,6 @@
 # Provider inference engine
 
-> Last updated: 2026-12-04
+> Last updated: 2026-12-11
 
 How a chat-completion request is served inside the `darkbloom` provider
 process: one in-process engine (`mlx-swift-lm`
@@ -6925,9 +6925,14 @@ authenticated data plane (JACCL over RDMA). Before it reads its data-plane or
 prefix-SSD key, a request or a weight, the worker applies start-up hardening and
 exits 1 if it cannot (`WorkerMain`, `libs/darkbloom-process-hardening/`); its
 native build links a fixed 8 MiB main-thread stack, independent of the limit it
-is started with (`build-native-worker.sh`, `scripts/check-fixed-stack.sh`). A
-release-signed worker then applies the release serving gate the serving CLI
-shares (`WorkerServingGate`, `ProcessServingGate`): before it reads its
+is started with (`build-native-worker.sh`, `scripts/check-fixed-stack.sh`). Before
+entering a serving command, `WorkerProcessHardening.applyForServing` scrubs
+dangerous environment variables (`DYLD_*`, `METAL_*`, `MTL_*`, `Malloc*`,
+`LD_PRELOAD`, `SSLKEYLOGFILE`, `XBS_IS_CHROOTED`), disables and verifies
+`RLIMIT_CORE=0`, installs an `SA_ONSTACK` `_exit(128 + signal)` fatal-crash
+handler so fatal signals do not write `.ips` reports, and calls `PT_DENY_ATTACH`
+when enforced. A release worker then applies the release serving gate the serving
+CLI shares (`WorkerServingGate`, `ProcessServingGate`): before it reads its
 data-plane credential, any other key or a request (a rank, and the GLM
 calibration and quotation commands), it exits 1 if it was started with an exception
 handler that could be sent its task port or rewrite its registers (or cannot
@@ -6937,17 +6942,21 @@ process); unread facts refuse. Before each request starts, and before each step
 of a continuous batch, it checks again that no other process has modified it
 (`TASK_EXTMOD_INFO`) and that nothing traces it; if either changed, the
 coordinator fails the active requests, releases the model and the worker exits.
-The worker is always compiled with the release configuration, so "release" is
-the signature the kernel holds it to: team `SLDQ2GJ6TL`
-(`ProcessIntegrity.teamIdentifier`, `csops(CS_OPS_TEAMID)`). A signed provider
+Release builds always enforce `ProcessServingGate` fail-closed even when
+`ProcessIntegrity.teamIdentifier()` is unreadable (`csops(CS_OPS_TEAMID)`);
+debug builds enforce when signed by the release team `SLDQ2GJ6TL`, while ad hoc
+debug builds only report the facts in their startup record. A signed provider
 starts only a worker with its own leaf certificate (see
 [launched cluster children](#launched-cluster-children-run-the-verified-executable)),
-so every worker of a release provider enforces; an ad hoc local build only
-reports the facts in its startup record. Apple's platform restrictions are not
+so every worker of a release provider enforces. Apple's platform restrictions are not
 part of the worker's gate: the provider that owns it requires them before it
 serves, and the release lane checks the signed worker reports them. The `--describe-runtime` and
 `--uptime-nanoseconds` commands read no key and are not gated; the per-request
-check runs only for a rank. The
+check runs only for a rank. Tensor-parallel per-request stderr telemetry
+(`GLM5NextTensorParallelLanes`) omits raw request UUIDs and prompt token counts,
+and `QwenTensorParallelSealCodec` atomically reserves each `(direction, counter, piece)`
+once and locks framing geometry per counter so duplicate callbacks cannot reuse
+AES-GCM nonces. The
 stage runtimes reuse the CBv2
 engine: `libs/darkbloom-cluster/Sources/DarkbloomClusterRuntime/` hosts each
 stage's KV pool (`CBv2StageKVHost`, at the single-Mac live precision, see
@@ -8281,12 +8290,17 @@ Keychain, so a record changed in the file (any field) no longer matches it, and 
 (`ClusterPairingStoreError.recordChanged`, "the Macs must pair again"). The link key's own item keeps the binding it
 always had, so a release before this one still reads it after a rollback. The first link key read after the update
 gives every pairing of the store its record item (`bindLocked`; 0.10.12's files are moved in first, as before), so
-existing pairs keep working, then marks the store bound with a third item, account `pairing-records-bound`, no secret;
+existing pairs keep working, then marks the store bound with a third item, account `pairing-records-bound`, no secret,
+stored in the dedicated `<service>.bound` Keychain service (`ClusterKeychainEdgeSecretVault.readMigrationBoundMarker`
+and `writeMigrationBoundMarker`; older markers on the pairing service are promoted on first read);
 a store's first pairing marks it once that pairing is stored. A link key is given only from a marked store.
 From then on no key file is moved in any more: a made-up record with a key file of its own beside it never becomes a
 pairing. A link key whose ceremony has no record item yet (one a release without them stored, before the update or
 after a rollback) gets one for the record as it is then; a record item of the same ceremony that names another record
-is the refusal. The last unpairing's sweep of the service keeps the mark. These reads are the link key's own: after the
+is the refusal. Because the bound marker lives on its own Keychain service, the last unpairing's `deleteAll()` sweep of
+the pairing service preserves the mark monotonically. `ClusterPairingStore.rollback` binds rollback under the store lock
+to the exact committed records digest, record, and Keychain bindings so a concurrent ceremony cannot be undone by a
+stale rollback handle. These reads are the link key's own: after the
 Mac's first unlock, a locked screen changes nothing, and before it the link key was not readable either. A store
 without a vault (unentitled builds) has no record items.
 

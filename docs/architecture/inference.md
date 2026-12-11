@@ -5352,8 +5352,14 @@ Qwen4-35B-A3B tool calls are checked as OpenRouter's validator checks them: a
 string's `format` and a non-literal `pattern` are asserted
 (`Qwen4ToolArgumentChecks`, `DARKBLOOM_QWEN4_TOOL_ARGUMENT_CHECKS`, on by
 default; `0` keeps the two switches above), wherever a call is checked
-(`strict`, forced outside the compiled subset, or cut at the limit). Other models
-keep `DARKBLOOM_TOOL_ARGUMENT_FORMATS` and `DARKBLOOM_TOOL_PATTERN_REGEX`.
+(`strict`, forced outside the compiled subset, or cut at the limit). Gemma 4
+tool calls are checked the same way (`GemmaToolArgumentChecks`,
+`DARKBLOOM_GEMMA_TOOL_ARGUMENT_CHECKS`, on by default; `0` keeps the two
+switches above), including an `auto` call checked before the response starts
+(`GemmaAutoCallCheck`). Gemma's tool grammar holds neither assertion, so such a
+refusal has no same-Mac retry (`GemmaAutoCallRetry`) and the coordinator tries
+another Mac. Other models keep `DARKBLOOM_TOOL_ARGUMENT_FORMATS` and
+`DARKBLOOM_TOOL_PATTERN_REGEX`.
 Undecided covers:
 - a non-literal `pattern` (with the switch on, only one outside that subset);
 - a `format` it does not assert (`DARKBLOOM_TOOL_ARGUMENT_FORMATS` off, the

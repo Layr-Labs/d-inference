@@ -88,8 +88,21 @@ struct ToolArgumentFormatTests {
         // The coordinator path's declarations as sent, which `auto` calls are checked against.
         prepared.declaredTools = request.tools
         let call = ToolCall(function: .init(name: "book", arguments: ["when": .string("next Tuesday")]))
+        // Off means both: the global format switch and Gemma 4's own argument
+        // checks (`GemmaToolArgumentChecks`, on by default), as in 0.10.25.
+        var preparedOff = try GemmaToolArgumentChecks.$enabled.withValue(false) {
+            try ToolChoicePromptPolicy.prepare(request, modelType: "gemma4")
+        }
+        preparedOff.validatesAutoCallsBeforeStart = true
+        preparedOff.declaredTools = request.tools
         try ToolConstraintValidation.$checksFormats.withValue(false) {
-            try ToolConstraintValidation.validate([call], prepared: prepared, responseStarted: false)
+            try ToolConstraintValidation.validate([call], prepared: preparedOff, responseStarted: false)
+        }
+        // Gemma 4's own checks alone assert the format, whatever the global switch says.
+        ToolConstraintValidation.$checksFormats.withValue(false) {
+            #expect(throws: (any Error).self) {
+                try ToolConstraintValidation.validate([call], prepared: prepared, responseStarted: false)
+            }
         }
         ToolConstraintValidation.$checksFormats.withValue(true) {
             #expect(throws: (any Error).self) {

@@ -56,11 +56,12 @@ enum ToolConstraintValidation {
         }
     }
 
-    /// Runs `body` with a Qwen4-35B-A3B request's tool-call checks asserting a
-    /// string's `format` (`checksFormats`) and a non-literal `pattern`
-    /// (`JSPatternRegex.override`), as OpenRouter's validator does
-    /// (`Qwen4ToolArgumentChecks`). Any other request keeps the two global
-    /// switches. Response-format validation (`satisfies`) is not wrapped.
+    /// Runs `body` with a Qwen4-35B-A3B or Gemma 4 request's tool-call checks
+    /// asserting a string's `format` (`checksFormats`) and a non-literal
+    /// `pattern` (`JSPatternRegex.override`), as OpenRouter's validator does
+    /// (`Qwen4ToolArgumentChecks`, `GemmaToolArgumentChecks`). Any other request
+    /// keeps the two global switches. Response-format validation (`satisfies`)
+    /// is not wrapped.
     static func withArgumentChecks<T>(
         of prepared: ToolChoicePromptPolicy.Prepared, _ body: () throws -> T
     ) rethrows -> T {

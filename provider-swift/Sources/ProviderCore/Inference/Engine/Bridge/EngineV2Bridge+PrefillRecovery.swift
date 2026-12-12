@@ -19,6 +19,14 @@ extension EngineV2Bridge {
             && (isGLM5NextManaged || nativeTransactionID != nil)
     }
 
+    /// Ordinary (non-native-block) CBv2 engines (Gemma 4 26B, Inkling 2 Mini,
+    /// etc.): a sub-calibration cold prompt (`< 512` tokens) stays in its
+    /// prompt-size workload bucket and never lowers the published prefill
+    /// estimate.
+    var shortColdPrefillFilterApplies: Bool {
+        admissionFixes && shortColdPrefillFilter && !supportsPrefillRecoveryRetirement && deadlineProfile == nil
+    }
+
     /// No counted sample yet reads as expired: the first one starts the estimate.
     func nativeRateEvidenceExpired(at now: ContinuousClock.Instant = .now) -> Bool {
         guard let nativeRateEvidenceAt else { return true }

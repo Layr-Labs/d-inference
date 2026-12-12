@@ -380,6 +380,9 @@ public enum LaunchAgent: Sendable {
     /// default; its `0` rollback (0.10.24's admission, no file) must reach the job.
     /// `DARKBLOOM_TTFT_NATIVE_PREFILL_EVIDENCE`: GLM's and MiMo's long-prompt
     /// prefill estimate is on by default; its `0` rollback must reach the job.
+    /// `DARKBLOOM_TTFT_SHORT_PREFILL_FILTER`: ordinary engines' sub-calibration
+    /// (`< 512` token) prefill filter is on by default; its `0` rollback must
+    /// reach the job too.
     /// `DARKBLOOM_TTFT_IDLE_CACHE_SWEEP`, `DARKBLOOM_TTFT_SEGMENT_RETENTION`
     /// and `DARKBLOOM_TTFT_SEGMENT_HOST_ZEROS`: the idle-gated cache sweep and
     /// retained, host-zeroed paged KV segments are on by default; each
@@ -730,6 +733,7 @@ public enum LaunchAgent: Sendable {
         // unfloored contended rate and reads or writes no file (`DeadlineRateFloor`).
         DeadlineRateFloor.environmentKey,
         NativePrefillEvidence.environmentKey,
+        ShortColdPrefillFilter.environmentKey,
         GlobalKVCacheBudget.idleCacheSweepEnvironmentKey,
         EngineV2Factory.segmentRetentionEnvironmentKey,
         EngineV2Factory.segmentHostZerosEnvironmentKey,

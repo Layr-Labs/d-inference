@@ -134,7 +134,7 @@ extension EngineV2Bridge {
                 nominalPosture: calibrationPosturePermitsWork())
             rateSource = prefillRate == nil ? nil : .native
         }
-        if promptTokens > 0, !native || NativePrefillEvidence.bucketTightens(promptTokens: promptTokens),
+        if promptTokens > 0, !(native || shortColdPrefillFilterApplies) || NativePrefillEvidence.bucketTightens(promptTokens: promptTokens),
             let shapeRate = performanceMeasurements.freshIsolatedPrefillRate(promptTokens: promptTokens) {
             if prefillRate.map({ shapeRate < $0 }) ?? true { rateSource = .bucket }
             prefillRate = prefillRate.map { min($0, shapeRate) } ?? shapeRate

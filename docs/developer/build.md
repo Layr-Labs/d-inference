@@ -1,6 +1,6 @@
 # Build The Provider And Landing
 
-> Last updated: 2026-12-09
+> Last updated: 2026-12-12
 
 Build the provider, its source-matched native resources, and the independent
 landing site from this repository. Backend, sidecar, console and admin builds

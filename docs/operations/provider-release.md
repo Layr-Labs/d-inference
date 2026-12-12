@@ -1,6 +1,6 @@
 # Release A Provider Version
 
-> Last updated: 2026-12-09
+> Last updated: 2026-12-12
 
 Build, sign, notarize and publish an explicitly authorized provider artifact.
 The pipeline registers its exact official identity through the external platform
@@ -670,8 +670,8 @@ not establish persistence, real Apple functionality or fleet readiness.
 #### Pen-Test Build Identity
 
 `pentest` is a fourth build environment, listed in the identity table above.
-It exists for the pen-test environment of darkbloom-platform
-(`docs/operations/pentest-environment.md` in that repository) and for the
+It exists for the pen-test environment of darkbloom-platform (its pen-test
+environment runbook) and for the
 vendor's Macs that join it during the test window (David, 2026-12-12). It
 has:
 
@@ -718,8 +718,8 @@ with `version_override` or with `validation_only`. The version is
    gets a short-lived GitHub OIDC token, which the pen-test's identity
    provider `github-d-inference-pentest` exchanges for the account
    `pentest-release-upload`. That account may only create objects under
-   `releases/` in that bucket. darkbloom-platform `deploy/terraform/pentest`
-   makes the bucket, the provider and the account.
+   `releases/` in that bucket. The Terraform root `pentest` of
+   darkbloom-platform makes the bucket, the provider and the account.
 
 The lane makes no tag, no GitHub release and no R2 object, and it registers
 nothing (`stage-release` and `publish-release` do not run;

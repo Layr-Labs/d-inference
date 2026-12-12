@@ -231,7 +231,7 @@ Subcommands declared by `Darkbloom.configuration.subcommands`:
 | `idle` | Configure the saved idle-memory policy | ✓ | `IdleCommand.swift` (`Idle`) |
 | `autopilot` | Experimental enrollment/status and residency policy; shadow by default | ✓ | `AutopilotCommand.swift` (`Autopilot`) |
 | `fan` | Experimental fan control (`status`, `diagnose`, `enable`, `configure`, `disable`, `uninstall`) | | `Fan/FanCommand.swift` (`Fan`) |
-| `watchdog` | Internal, hidden: crash-recovery watchdog process | ✓ | `WatchdogCommand.swift` (`Watchdog`) |
+| `watchdog` | Internal, hidden: crash-recovery watchdog process; binds candidate health and liveness checks to the launchd job's kernel PID and start time (`proc_pidinfo`), rejects excessive future clock skew, and requires advancing heartbeats before promotion | ✓ | `WatchdogCommand.swift` (`Watchdog`) |
 | `runtime-smoke` | Internal, hidden: load packaged Metal runtime and exit | | `RuntimeSmokeCommand.swift` (`RuntimeSmoke`) |
 
 ### `darkbloom start`

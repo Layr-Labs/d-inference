@@ -1,6 +1,6 @@
 # Install, update, and uninstall the provider
 
-> Last updated: 2026-12-03
+> Last updated: 2026-12-09
 
 How to put the `darkbloom` CLI on an Apple Silicon Mac with `scripts/install.sh`,
 what the script verifies before it touches an existing install, how the binary
@@ -226,6 +226,11 @@ that exact version is blocked; a newer release installs normally.
 `darkbloom update --override-quarantine` reinstalls it anyway, and
 `darkbloom doctor` reports the quarantine under `up to date`.
 
+The self-updater rejects release metadata larger than 256 KiB. Before
+extracting an archive, it checks its paths, expanded size (up to 4 GiB), entry
+count (up to 10,000) and available disk space, including 1 GiB of free headroom.
+After extraction it checks the resulting tree before verifying the signed bundle.
+
 ### Roll back to the previous release
 
 When the updater installs a release, it keeps the signed release it replaced
@@ -242,7 +247,9 @@ start and restarts the serving provider; at the third, the watchdog restores
 whatever the kept copy holds (possibly an older release than the one
 `install.sh` installed), quarantines the pending release and restarts on the
 copy. Reinstall only once the pending release is promoted (after
-`defaultStabilizationSeconds` of healthy running).
+`defaultStabilizationSeconds` of healthy running). The watchdog checks the
+launchd PID and its kernel start time against the daemon heartbeat. The same
+process must publish an advancing heartbeat before the watchdog promotes it.
 A release that runs but regresses can be rolled back to the kept release on one
 Mac, with automatic updates left on:
 

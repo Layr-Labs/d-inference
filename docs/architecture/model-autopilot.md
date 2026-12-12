@@ -1,6 +1,6 @@
 # Provider Autopilot
 
-> Last updated: 2026-11-25
+> Last updated: 2026-12-08
 
 Provider Autopilot offers an external controller the models of a Mac whose
 operator saved Autopilot consent: the saved selection plus every verified
@@ -199,7 +199,9 @@ memory proceed. A load that would have to evict a held slot fails with the
 existing transient slot or insufficient-memory refusal, which names each
 resident model the load could not evict and why
 (`Not evictable: <model> (<GB>: Autopilot hold until <UTC>; adopted by Autopilot
-outside the selected models)`, `ProviderLoop.evictionExclusions`).
+outside the selected models)`, `ProviderLoop.evictionExclusions`). Eviction
+exclusion summaries and selected-model recovery blockers report active serving
+without exposing remote per-model request counts in `daemon-state.json`.
 `darkbloom status` prints the placements with each hold's expiry and the models
 served outside the saved `enabled_models`; `darkbloom autopilot status` prints
 `Adopted` and `Held` lines.

@@ -90,7 +90,7 @@ struct StartLocalFirstTests {
         #expect(launchAgentArguments(serving.launchAgentEndpoint)
             == launchAgentArguments(.init(enabled: true, port: firstNewPort, bind: "127.0.0.1", noAuth: false)))
         #expect(serving.defaultLine == "Serving Darkbloom and your local API at http://127.0.0.1:\(firstNewPort)/v1 "
-            + "(`darkbloom local` for local only).")
+            + "(`\(BuildEnvironment.current.cliName) local` for local only).")
         #expect(serving.summaryLines.first
             == "  Serving: Both — Darkbloom keeps serving while you use this Mac (me first is off)")
         // The rest of the file is kept.
@@ -120,7 +120,7 @@ struct StartLocalFirstTests {
         #expect(LocalSettings(route: serving.route).resolvedRoute(accountKeySaved: true) == .myMacs)
         #expect(serving.summaryLines.suffix(2) == [
             "  Local:   http://127.0.0.1:\(firstNewPort)/v1 — your requests: this Mac first, then your other Macs (free)",
-            "           (`darkbloom local` shows the key)",
+            "           (`\(BuildEnvironment.current.cliName) local` shows the key)",
         ])
         #expect(config.local?.route == nil, "no route is saved: it follows the account key")
         // Without a key, nothing routes off this Mac.
@@ -348,7 +348,7 @@ struct StartLocalFirstTests {
         let named = try ScriptedTerminal().resolve(try config.start(["--choose", "--me-first"]))
         #expect(named.mode == .both && named.meFirst, "a mode flag beside it decides, as without it")
         #expect(Start.chooseNote == "`--choose` no longer asks: name how this Mac serves with --local, --network or "
-            + "--me-first, or run `darkbloom local` for local only.")
+            + "--me-first, or run `\(BuildEnvironment.current.cliName) local` for local only.")
     }
 
     // MARK: - Old flags keep their old meaning
@@ -818,20 +818,21 @@ struct StartLocalFirstTests {
             StartServing(mode: mode, source: source, meFirst: meFirst, meFirstIdleMinutes: 2, route: route,
                          accountKeySaved: key, port: 8001, bind: "127.0.0.1", noAuth: noAuth)
         }
+        let cli = BuildEnvironment.current.cliName
         #expect(serving(.both, key: true).summaryLines == [
             "  Serving: Both, me first — Darkbloom pauses while you use this Mac, back after 2 idle minutes",
             "  Local:   http://127.0.0.1:8001/v1 — your requests: this Mac first, then your other Macs (free)",
-            "           (`darkbloom local` shows the key)",
+            "           (`\(cli) local` shows the key)",
         ])
         #expect(serving(.both, meFirst: false, key: false).summaryLines == [
             "  Serving: Both — Darkbloom keeps serving while you use this Mac (me first is off)",
             "  Local:   http://127.0.0.1:8001/v1 — your requests: this Mac only",
-            "           (`darkbloom local` shows the key; `darkbloom route key` adds your other Macs)",
+            "           (`\(cli) local` shows the key; `\(cli) route key` adds your other Macs)",
         ])
         #expect(serving(.both, key: true, route: .myMacsFirst).summaryLines.suffix(2) == [
             "  Local:   http://127.0.0.1:8001/v1 — your requests: this Mac first, then your other Macs (free), then the "
                 + "Darkbloom network (billed)",
-            "           (`darkbloom local` shows the key)",
+            "           (`\(cli) local` shows the key)",
         ])
         // Without a local key nothing is passed on, whatever the route and the account key.
         #expect(serving(.both, key: true, route: .myMacsFirst, noAuth: true).summaryLines.suffix(2) == [

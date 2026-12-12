@@ -41,7 +41,6 @@ extension ProviderLoop {
     /// selected, while those in flight finish. The coordinator learns it from
     /// the next snapshot and heartbeat.
     func releaseAdoptionForSelectedModelRecovery(_ id: String, target: String) async -> String {
-        let inFlight = requestToModel.values.filter { $0 == id }.count
         if autopilotAdoptedModelIDs.remove(id) != nil {
             withdrawInactiveAutopilotModels()
             autopilotGeneration &+= 1
@@ -51,7 +50,6 @@ extension ProviderLoop {
             await updateAggregateCapacity()
             await coordinatorClient?.sendEventHeartbeat()
         }
-        return "released the Autopilot adoption of \(id); waiting for its "
-            + (inFlight == 1 ? "1 request" : "\(inFlight) requests") + " in flight"
+        return "released the Autopilot adoption of \(id); waiting for its requests to finish"
     }
 }

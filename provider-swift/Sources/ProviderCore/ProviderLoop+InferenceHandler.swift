@@ -30,7 +30,7 @@ extension ProviderLoop {
     /// the early gate is stale across the `await` between them. Each helper is
     /// synchronous + actor-isolated, so the authoritative call is atomic with the
     /// registration that follows (no suspension in between).
-    internal var isDraining: Bool { servingDrain.refusing }
+    internal var isDraining: Bool { servingDrain.refusing || sleepTeardownState.isSleepInitiated }
 
     /// Coordinator admission: sends the 503 reroute and returns true if the
     /// request must be dropped because we're draining — for the update

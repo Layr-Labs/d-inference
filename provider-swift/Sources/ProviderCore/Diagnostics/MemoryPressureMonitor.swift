@@ -45,6 +45,7 @@ public final class MemoryPressureMonitor: @unchecked Sendable {
     private let onLevel: (@Sendable (MemoryPressureLevel) -> Void)?
     private let queue: DispatchQueue
     private var source: DispatchSourceMemoryPressure?
+    internal var systemSleepRelease: SystemSleepRelease?
 
     public init(
         queue: DispatchQueue = DispatchQueue(label: "dev.darkbloom.memory-pressure"),
@@ -71,6 +72,8 @@ public final class MemoryPressureMonitor: @unchecked Sendable {
     }
 
     public func cancel() {
+        systemSleepRelease?.cancel()
+        systemSleepRelease = nil
         source?.cancel()
         source = nil
     }

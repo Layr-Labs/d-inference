@@ -36,7 +36,10 @@ struct InstalledUpdate {
         if promote {
             let health = watchdogRecovery(installed.updater, stabilizationSeconds: 0).observeHealthyProvider(
                 providerRunning: true,
-                daemonState: DaemonState(pid: 4242, version: "2.0.0", writtenAt: 150, startedAt: 120),
+                daemonState: DaemonState(
+                    pid: rollbackTestProviderProcess.pid,
+                    processIdentity: rollbackTestProviderProcess,
+                    version: "2.0.0", writtenAt: 150, startedAt: 120),
                 now: 150)
             guard health == .promoted(version: "2.0.0") else {
                 await installed.shutdown()
@@ -51,16 +54,15 @@ struct InstalledUpdate {
         fixture.cleanup()
     }
 
-    /// The live `Darkbloom.app` is one complete release and `bin/` resolves into it.
+    /// The live app bundle is one complete release and `bin/` resolves into it.
     func liveRelease() throws -> String? {
-        let app = fixture.installRoot.appendingPathComponent("Darkbloom.app/Contents/MacOS")
         let bin = fixture.installRoot.appendingPathComponent("bin")
         func read(_ url: URL) throws -> String { try String(contentsOf: url, encoding: .utf8) }
-        let binary = try read(app.appendingPathComponent("darkbloom"))
+        let binary = try read(fixture.liveBinaryURL)
         guard let version = binary.split(separator: "-").first.map(String.init),
-              try read(app.appendingPathComponent("darkbloom-enclave")) == "\(version)-enclave",
-              try read(app.appendingPathComponent("mlx.metallib")) == "\(version)-metallib",
-              try read(bin.appendingPathComponent("darkbloom")) == binary,
+              try read(fixture.liveEnclaveURL) == "\(version)-enclave",
+              try read(fixture.liveMetallibURL) == "\(version)-metallib",
+              try read(bin.appendingPathComponent(BuildEnvironment.current.cliName)) == binary,
               try read(bin.appendingPathComponent("mlx.metallib")) == "\(version)-metallib"
         else { return nil }
         return version
@@ -80,6 +82,8 @@ enum InstalledUpdateSetupError: Error {
     case promotionFailed(String)
 }
 
+let rollbackTestProviderProcess = ProcessIdentity(pid: 4242, startTimeMicros: 120_000_000)
+
 func watchdogRecovery(
     _ updater: SelfUpdater,
     restarts: RecoveryRestartCounter = RecoveryRestartCounter(),
@@ -92,8 +96,14 @@ func watchdogRecovery(
                 restarts.increment()
                 return true
             },
-            launchSnapshot: { nil },
+            launchSnapshot: {
+                ProviderLaunchSnapshot(
+                    label: "io.darkbloom.provider", runs: nil, process: rollbackTestProviderProcess)
+            },
             processAlive: { _ in true },
+            readProcessIdentity: { pid in
+                pid == rollbackTestProviderProcess.pid ? rollbackTestProviderProcess : nil
+            },
             log: { _ in }
         ),
         stabilizationSeconds: stabilizationSeconds,

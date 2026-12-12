@@ -19,27 +19,35 @@ enum ModelContainerLoading {
     static func loadServingContainer(from directory: URL, modelID: String? = nil,
                                      nativeMiMoLoad: MiMoV26ServingLoad? = nil,
                                      nativeGLM5Load: GLM5NextManagedLoad? = nil,
+                                     verifiedArtifacts: VerifiedModelArtifacts? = nil,
+                                     requireVerifiedArtifacts: Bool = false,
                                      productionServes: () -> String? = { ClusterGPUHold.productionServesHere() })
         async throws -> ProviderModelContainer {
         // No model of a build other than production's loads beside production serving on this Mac: two models don't
         // fit one Mac's memory, and production wins. Its slot owner reports a transient refusal (503 to the coordinator).
         if let reason = productionServes() { throw InferenceError.modelLoadFailed(reason) }
+        if requireVerifiedArtifacts, verifiedArtifacts == nil {
+            throw VerifiedModelArtifacts.Failure.unverifiedDiskLoadForbidden
+        }
+        let tokenizerLoader = LocalTokenizerLoader(
+            verifiedArtifacts: verifiedArtifacts, requireVerifiedArtifacts: requireVerifiedArtifacts)
         if let nativeGLM5Load {
             guard nativeMiMoLoad == nil,
                 directory.standardizedFileURL == nativeGLM5Load.plan.weights.directory,
                 modelID == nil || modelID == nativeGLM5Load.plan.weights.catalog.id else {
                 throw GLM5NextManagedLoadError.identityMismatch
             }
-            return try await nativeGLM5Load.load()
+            return try await nativeGLM5Load.load(tokenizerLoader: tokenizerLoader)
         }
         if let nativeMiMoLoad {
             guard directory.resolvingSymlinksInPath().standardizedFileURL == nativeMiMoLoad.plan.canonicalRoot else {
                 throw MiMoV26ServingLoadError.nativeOwnerMismatch
             }
             try nativeMiMoLoad.recheck()
-            return try await nativeMiMoLoad.load()
+            return try await nativeMiMoLoad.load(tokenizerLoader: tokenizerLoader)
         }
-        let data = try Data(contentsOf: directory.appendingPathComponent("config.json"))
+        let data = try configurationBytes(
+            at: directory, verifiedArtifacts: verifiedArtifacts, required: requireVerifiedArtifacts)
         let base = try JSONDecoder().decode(BaseConfiguration.self, from: data)
         if base.modelType == "mimo_v2" {
             throw MiMoV26ServingLoadError.managedLoadRequired
@@ -53,9 +61,23 @@ enum ModelContainerLoading {
         }
         if base.modelType == "diffusion_gemma" {
             return .diffusion(try await DiffusionGemmaModelFactory.shared.loadContainer(
-                from: directory, using: LocalTokenizerLoader()))
+                from: directory, using: tokenizerLoader))
         }
-        return .autoregressive(try await loadContainer(from: directory, modelID: modelID))
+        return .autoregressive(try await loadContainer(
+            from: directory, modelID: modelID, verifiedArtifacts: verifiedArtifacts,
+            requireVerifiedArtifacts: requireVerifiedArtifacts))
+    }
+
+    private static func configurationBytes(
+        at directory: URL, verifiedArtifacts: VerifiedModelArtifacts?, required: Bool
+    ) throws -> Data {
+        if let verifiedArtifacts {
+            try verifiedArtifacts.verifyDigests()
+            _ = try verifiedArtifacts.bytes(for: "preprocessor_config.json")
+            return try verifiedArtifacts.requiredBytes(for: "config.json")
+        }
+        guard !required else { throw VerifiedModelArtifacts.Failure.unverifiedDiskLoadForbidden }
+        return try Data(contentsOf: directory.appendingPathComponent("config.json"))
     }
 
     enum FactorySelection: Equatable {
@@ -81,13 +103,20 @@ enum ModelContainerLoading {
     }
 
     /// Load the checkpoint at `directory`, VLM-aware.
-    static func loadContainer(from directory: URL, modelID: String? = nil) async throws -> MLXLMCommon.ModelContainer {
-        let data = try Data(contentsOf: directory.appendingPathComponent("config.json"))
+    static func loadContainer(
+        from directory: URL, modelID: String? = nil, verifiedArtifacts: VerifiedModelArtifacts? = nil,
+        requireVerifiedArtifacts: Bool = false
+    ) async throws -> MLXLMCommon.ModelContainer {
+        let data = try configurationBytes(
+            at: directory, verifiedArtifacts: verifiedArtifacts, required: requireVerifiedArtifacts)
         let base = try JSONDecoder().decode(BaseConfiguration.self, from: data)
         guard !GLM5NextPromptPolicy.applies(modelType: base.modelType) else {
             throw GLM5NextManagedLoadError.managedLoadRequired
         }
-        let selection = factorySelection(at: directory, modelID: modelID)
+        let configuration = try JSONSerialization.jsonObject(with: data) as? [String: Any] ?? [:]
+        let selection = factorySelection(for: configuration, modelID: modelID)
+        let tokenizerLoader = LocalTokenizerLoader(
+            verifiedArtifacts: verifiedArtifacts, requireVerifiedArtifacts: requireVerifiedArtifacts)
         guard selection != .nativeMiMo else { throw MiMoV26ServingLoadError.managedLoadRequired }
         let adopted = try Qwen4ExpPLEResidency.adoptForLoadIfQwen4Exp(directory: directory)
         // Construction owns a temporary binding. A native Qwen4 model takes
@@ -98,10 +127,10 @@ enum ModelContainerLoading {
             let container: MLXLMCommon.ModelContainer
             if selection == .vision {
                 container = try await VLMModelFactory.shared.loadContainer(
-                    from: directory, using: LocalTokenizerLoader())
+                    from: directory, using: tokenizerLoader)
             } else {
                 container = try await LLMModelFactory.shared.loadContainer(
-                    from: directory, using: LocalTokenizerLoader())
+                    from: directory, using: tokenizerLoader)
             }
             loaded = container
             try await container.perform { context in

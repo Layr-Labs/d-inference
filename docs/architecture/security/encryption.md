@@ -115,6 +115,18 @@ Provider cryptography is implemented by
 Authentication, code identity and encrypted transport are distinct properties.
 No inference result is proven correct merely by attesting its executable.
 
+The provider puts the ephemeral node private key on a locked, non-inherited
+page when macOS permits it. If locking fails, the key is still zeroed on wipe
+and deallocation. A system sleep notification wipes the key, closes request
+admission and starts teardown of the serving connection and inference work.
+The provider releases the RAM-only checkpoint pool and drains queued plaintext
+wipes. It logs when the Mac's hibernation mode can write RAM to disk or cannot
+be verified.
+
+Daemon status lists progress only for explicitly local requests. It omits
+remote request counts, and a model protected from eviction by active network
+requests reports only that it is serving requests.
+
 ### Ephemeral Secure Enclave key agreement
 
 A solo provider with a Secure Enclave and an attestation signer advertises a

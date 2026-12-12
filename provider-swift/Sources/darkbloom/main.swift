@@ -49,7 +49,7 @@ if rawArgs.first == AppAttestQualificationCommand.argument {
     await AppAttestQualificationCommand.runIfRequested(rawArgs)
 }
 
-// Before parsing (including help/version/errors) and before the AppKit serve
+// Before parsing (including help/version/errors) and before the hosted serve
 // branch, so no subcommand has to remember to print this notice. Keep stdout
 // available for JSON, completion scripts and runtime-smoke markers, and for
 // `--version`, which an updating cluster supervisor compares exactly
@@ -62,7 +62,6 @@ let commandArgs = Darkbloom.commandLineArguments
 
 #if os(macOS)
 if ProviderAppKitHost.shouldHost(commandArgs) {
-    // Takes over the main thread with the AppKit run loop and never returns.
     ProviderAppKitHost.runHosted(commandArgs)
 }
 #endif

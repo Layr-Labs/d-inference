@@ -148,5 +148,53 @@ class AppAttestSigningTests(unittest.TestCase):
                 self.assertNotIn(MODULE.OPT_IN, result)
 
 
+class MeasurementEntitlementTests(unittest.TestCase):
+    def test_prepare_and_verify_all_measurement_combinations(self):
+        script = Path(__file__).with_name("prepare-app-attest-entitlements.py")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            base, profile, output = (root / name for name in ("base.plist", "profile.plist", "prepared.plist"))
+            base.write_bytes(plistlib.dumps(base_entitlements(**{
+                MODULE.HARDENED_PROCESS: True, MODULE.NO_GUARD_OBJECTS: True,
+            })))
+            profile.write_bytes(plistlib.dumps({}))
+            command = [sys.executable, str(script), "--version", VERSION, "--base", str(base),
+                       "--profile", str(profile), "--output", str(output)]
+            for strict in (False, True):
+                for soft in (False, True):
+                    with self.subTest(strict=strict, soft=soft):
+                        flags = (["--strict-guard-objects"] if strict else []) + (
+                            ["--checked-allocations-soft-mode"] if soft else [])
+                        subprocess.run(command + flags, capture_output=True, check=True)
+                        prepared = plistlib.loads(output.read_bytes())
+                        self.assertEqual(prepared.get(MODULE.NO_GUARD_OBJECTS), None if strict else True)
+                        self.assertEqual(prepared.get(MODULE.CHECKED_ALLOCATIONS_SOFT_MODE), True if soft else None)
+                        signed = root / "signed.plist"
+                        signed.write_bytes(plistlib.dumps(prepared))
+                        verify = command + flags + ["--verify", str(signed)]
+                        subprocess.run(verify, capture_output=True, check=True)
+                        for key in (MODULE.NO_GUARD_OBJECTS, MODULE.CHECKED_ALLOCATIONS_SOFT_MODE):
+                            signed.write_bytes(plistlib.dumps({**prepared, key: False}))
+                            result = subprocess.run(verify, capture_output=True, text=True)
+                            self.assertNotEqual(result.returncode, 0)
+                            self.assertIn("Signed entitlement differs from prepared grant: " + key, result.stderr)
+                            if key not in prepared:
+                                signed.write_bytes(plistlib.dumps({**prepared, key: None}, fmt=plistlib.FMT_BINARY))
+                                result = subprocess.run(verify, capture_output=True, text=True)
+                                self.assertNotEqual(result.returncode, 0)
+                                self.assertIn("Signed entitlement differs from prepared grant: " + key, result.stderr)
+
+    def test_measurement_requires_hardened_process_and_explicit_soft_mode(self):
+        for flags in ({"strict_guard_objects": True}, {"checked_allocations_soft_mode": True},
+                      {"strict_guard_objects": True, "checked_allocations_soft_mode": True}):
+            for base in (base_entitlements(), base_entitlements(**{MODULE.HARDENED_PROCESS: 1})):
+                with self.subTest(flags=flags, base=base), self.assertRaisesRegex(ValueError, MODULE.HARDENED_PROCESS):
+                    MODULE.prepare(base, {}, VERSION, **flags)
+        for value in (True, False, "true"):
+            base = base_entitlements(**{MODULE.HARDENED_PROCESS: True, MODULE.CHECKED_ALLOCATIONS_SOFT_MODE: value})
+            with self.subTest(value=value), self.assertRaisesRegex(ValueError, "without opting in"):
+                MODULE.prepare(base, {}, VERSION)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -282,6 +282,7 @@ jobs:
             --source "$GITHUB_WORKSPACE" --bin "$BIN_DIR" --metallib "$METALLIB" \
             --cluster-helpers "$CLUSTER_HELPERS" \
             --output "$RUNNER_TEMP/unsigned-provider" --version "$VERSION"
+          python3 scripts/provider-signing-validation.py binary-policy --app "$RUNNER_TEMP/unsigned-provider/$APP_NAME"
           COPYFILE_DISABLE=1 tar czf "$RUNNER_TEMP/unsigned-provider.tar.gz" -C "$RUNNER_TEMP/unsigned-provider" .
           # dev and staging names carry the environment, so two lanes in one
           # GitHub run never collide; prod keeps the unqualified name the
@@ -450,6 +451,7 @@ jobs:
             --archive "$RUNNER_TEMP/unsigned-download/unsigned-provider.tar.gz" \
             --output "$RUNNER_TEMP/qualified-unsigned" \
             --source-sha "$EXPECTED_SOURCE" --version "$VERSION"
+          python3 scripts/provider-signing-validation.py binary-policy --app "$RUNNER_TEMP/qualified-unsigned/$APP_NAME"
           echo "UNSIGNED_ROOT=$RUNNER_TEMP/qualified-unsigned" >> "$GITHUB_ENV"
           echo "BUILD_SDK_VERSION=$BUILD_SDK_VERSION" >> "$GITHUB_ENV"
 

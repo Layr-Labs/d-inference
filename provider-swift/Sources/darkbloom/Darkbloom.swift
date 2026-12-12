@@ -3,10 +3,8 @@ import ArgumentParser
 import Logging
 import ProviderCore
 
-// NOTE: entry point lives in main.swift (not @main here). The long-running serve
-// modes are hosted under an NSApplication(.accessory) run loop so the process can
-// receive APNs code-identity challenges (v0.6.0); see ProviderAppKitHost. All
-// other commands run through the normal async dispatch.
+// Entry point lives in main.swift. In-process serving owns drain signals for
+// the command's lifetime (ProviderAppKitHost).
 //
 // The availability annotation is required because we invoke `Darkbloom.main()`
 // from main.swift instead of via `@main` (which would synthesize it): an async
@@ -86,11 +84,14 @@ struct Darkbloom: AsyncParsableCommand {
 
     /// The command `arguments` name, parsed as ArgumentParser's own `main()` parses them. A parse error (a mistyped
     /// flag, options `validate()` refuses together) ends the process with its usage block, as before (`main.swift` and
-    /// the AppKit host; a command's own refusal once it runs: `exit(afterRunWithError:)`).
-    static func parseAsRootOrExit(_ arguments: [String]) -> any ParsableCommand {
+    /// the serving host; a command's own refusal once it runs: `exit(afterRunWithError:)`).
+    static func parseAsRootOrExit(
+        _ arguments: [String], onError: () -> Void = {}
+    ) -> any ParsableCommand {
         do {
             return try parseAsRoot(arguments)
         } catch {
+            onError()
             exit(withError: error)
         }
     }
@@ -171,7 +172,7 @@ extension Darkbloom {
     }
 
     /// This process's arguments as `main` hosts and parses them (`expandingToolShortcuts`), for a later check that
-    /// must agree with `main`, such as whether the AppKit host runs.
+    /// must agree with `main`, such as whether the serving host runs.
     static var commandLineArguments: [String] { expandingToolShortcuts(Array(CommandLine.arguments.dropFirst())) }
 }
 

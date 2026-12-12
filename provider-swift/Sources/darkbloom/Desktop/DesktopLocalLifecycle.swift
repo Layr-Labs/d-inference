@@ -24,7 +24,7 @@ enum DesktopLocalLifecycle {
     defer { lease.release() }
     try WatchdogAgent.stop()
     try LaunchAgent.disableAutomaticStartup()
-    // The signed CLI's AppKit signal handler calls StandaloneServer.drainAndStop.
+    // The signed CLI's serving signal handler calls StandaloneServer.drainAndStop.
     try ProcessLifecycle.requestTermination(owner)
     let deadline = ContinuousClock.now.advanced(by: .seconds(620))
     while owner.isCurrent(), ContinuousClock.now < deadline {

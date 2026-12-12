@@ -29,7 +29,7 @@ extension ProviderLoop {
             }
         }
         startLifecycleMonitor()
-        defer { lifecycleMonitorTask?.cancel(); lifecycleMonitorTask = nil; cancelAppAttestShadow(stopWorker: true); cancelAppAttestStallMonitor() }
+        defer { lifecycleMonitorTask?.cancel(); lifecycleMonitorTask = nil; cancelAppAttestShadow(stopWorker: true); cancelAppAttestStallMonitor(); cancelLateAPNsTokenWatcher() }
         defer { refusalLiveness?.cancel() }
         // An add-on hold refuses inference but keeps this startup going; only
         // a stop, update or other service change ends it before registration.
@@ -182,19 +182,11 @@ extension ProviderLoop {
             logger.warning("mlx.metallib not found near binary -- inference will fail at first GPU call")
         }
 
-        // APNs code-identity (v0.6.0): wait briefly for the device token the app
-        // delegate captures after registerForRemoteNotifications. Present only on
-        // a logged-in macOS GUI session running under the AppKit host; a headless
-        // / no-GUI box gets nil and registers un-attested (fail-closed at routing).
-        var apnsDeviceToken: String?
-        #if os(macOS)
-        if usesHostServices {
-            apnsDeviceToken = await APNsBridge.shared.awaitDeviceToken(timeoutSeconds: 10)
-            if apnsDeviceToken == nil {
-                logger.warning("no APNs device token — legacy code verification unavailable; awaiting coordinator authorization")
-            }
-        }
-        #endif
+        // APNs code-identity (v0.6.0): wait briefly for the device token the relay
+        // captures after registerForRemoteNotifications. Only wait when an APNs
+        // relay producer is actually running; a headless box or standard bundle
+        // without the relay helper registers immediately without a token.
+        let apnsDeviceToken = await startupAPNsDeviceToken(usesHostServices: usesHostServices)
 
         registeredAPNsTokenPresent = apnsDeviceToken != nil
 
@@ -303,31 +295,24 @@ extension ProviderLoop {
         #if os(macOS)
         if usesHostServices {
             let pushHistory = apnsPushHistory
-            APNsBridge.shared.trackDeviceToken(in: pushHistory)
-            APNsBridge.shared.setPushHandler { [weak self] userInfo in
-                // Receipt is recorded before any parsing or validation so doctor
-                // and `push_history` can tell "never delivered" from "not answered".
-                pushHistory.recordReceipt()
-                // Extract the Sendable EncryptedPayload synchronously here so the
-                // non-Sendable [String: Any] never crosses into the actor Task.
-                guard let self, let challenge = ProviderLoop.extractCodeChallenge(userInfo) else { return }
-                // Count a push reply only once its frame is written.
-                Task { await self.handleCodeChallenge(challenge, send: send, onWritten: { pushHistory.recordReply() }) }
+            apnsBridge.trackDeviceToken(in: pushHistory)
+            if serveHasAPNsRelay {
+                apnsBridge.setPushHandler { [weak self] userInfo in
+                    // Receipt is recorded before any parsing or validation so doctor
+                    // and `push_history` can tell "never delivered" from "not answered".
+                    pushHistory.recordReceipt()
+                    // Extract the Sendable EncryptedPayload synchronously here so the
+                    // non-Sendable [String: Any] never crosses into the actor Task.
+                    guard let self, let challenge = ProviderLoop.extractCodeChallenge(userInfo) else { return }
+                    // Count a push reply only once its frame is written.
+                    Task { await self.handleCodeChallenge(challenge, send: send, onWritten: { pushHistory.recordReply() }) }
+                }
             }
 
             // If the device token wasn't ready at registration (APNs slow / GUI
-            // session still coming up), keep watching: when it arrives, reconnect so
-            // registration re-runs WITH the token. Otherwise the provider would stay
-            // un-attested (and unroutable under enforcement) until the process restarts.
-            if apnsDeviceToken == nil {
-                let log = logger
-                Task {
-                    if let late = await APNsBridge.shared.awaitDeviceToken(timeoutSeconds: 60) {
-                        log.info("APNs device token arrived after registration — reconnecting to re-register with token")
-                        await self.refreshAPNsAfterDrain(late)
-                    }
-                }
-            }
+            // session still coming up), keep watching while a relay is running:
+            // when it arrives, reconnect so registration re-runs WITH the token.
+            startLateAPNsTokenWatcher(usesHostServices: usesHostServices, currentToken: apnsDeviceToken)
         }
         #endif
 
@@ -555,6 +540,7 @@ extension ProviderLoop {
         // A pending post-retirement reconnect must not re-register a
         // session shutdown is closing (its shutdown check has a hop).
         pendingRetirementReconnect?.cancel()
+        cancelLateAPNsTokenWatcher()
         idleMonitorTask = nil
         cancelMeFirstResumeTimer()
         capacityRefreshTask?.cancel()
@@ -646,6 +632,66 @@ extension ProviderLoop {
                 await unloadAllModelsForShutdown()
             }
         }
+    }
+
+    // MARK: - APNs Token Lifecycle
+
+    internal static let apnsStartupTokenWaitSeconds: Double = 10
+    internal static let apnsLateTokenWaitSeconds: Double = 60
+
+    internal func startupAPNsDeviceToken(
+        usesHostServices: Bool,
+        now: @escaping @Sendable () -> Date = Date.init,
+        sleep: @escaping @Sendable (UInt64) async throws -> Void = { try await Task.sleep(nanoseconds: $0) }
+    ) async -> String? {
+        #if os(macOS)
+        guard usesHostServices, serveHasAPNsRelay, !apnsBridge.isRelayUnavailable else { return nil }
+        let token = await apnsBridge.awaitDeviceToken(
+            timeoutSeconds: Self.apnsStartupTokenWaitSeconds,
+            now: now,
+            sleep: sleep
+        )
+        if token == nil {
+            logger.warning("no APNs device token — legacy code verification unavailable; awaiting coordinator authorization")
+        }
+        return token
+        #else
+        return nil
+        #endif
+    }
+
+    internal func startLateAPNsTokenWatcher(
+        usesHostServices: Bool,
+        currentToken: String?,
+        now: @escaping @Sendable () -> Date = Date.init,
+        sleep: @escaping @Sendable (UInt64) async throws -> Void = { try await Task.sleep(nanoseconds: $0) },
+        onLateToken: (@Sendable (String) async -> Void)? = nil
+    ) {
+        cancelLateAPNsTokenWatcher()
+        #if os(macOS)
+        guard usesHostServices, serveHasAPNsRelay, currentToken == nil, !apnsBridge.isRelayUnavailable else { return }
+        let bridge = apnsBridge
+        let log = logger
+        apnsLateTokenTask = Task { [weak self] in
+            guard let late = await bridge.awaitDeviceToken(
+                timeoutSeconds: Self.apnsLateTokenWaitSeconds,
+                now: now,
+                sleep: sleep
+            ), !Task.isCancelled else { return }
+            if let onLateToken {
+                await onLateToken(late)
+                return
+            }
+            guard let self else { return }
+            log.info("APNs device token arrived after registration — reconnecting to re-register with token")
+            await self.refreshAPNsAfterDrain(late)
+        }
+        #endif
+    }
+
+    internal func cancelLateAPNsTokenWatcher() {
+        apnsLateTokenTask?.cancel()
+        apnsLateTokenTask = nil
     }
 
     // MARK: - Security Hardening

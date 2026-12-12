@@ -6,6 +6,15 @@ Run isolated Swift, native-resource, public-fixture and landing tests here.
 Backend integration and cross-implementation qualification are platform-owned.
 Never point tests at production or overwrite a running provider's state.
 
+Run `swift test --package-path provider-swift --filter APNsRelayTests`
+for the local socket boundary. The suite uses fixed payloads and checks the
+socket permissions, peer PID, frame rejection and teardown. The relay sources
+and suite can also compile together as a standalone Swift 6 test package.
+`python3 scripts/test-provider-signing-validation.py` checks the binary policy
+using real arm64 framework links on macOS. Registered APNs delivery requires
+an independently signed and provisioned helper in a GUI session.
+
+
 `ClusterAPIParityTests` runs real loopback standalone and distributed HTTP
 handlers over fabricated engines for seven model-family fixtures. It compares
 all stable JSON/SSE fields and translated engine requests, including scalar

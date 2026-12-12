@@ -7,6 +7,14 @@ landing site from this repository. Backend, sidecar, console and admin builds
 belong to the sibling platform repository.
 
 
+Build the optional APNs relay with
+`swift build --package-path provider-swift --product darkbloom-apns-relay`.
+It builds separately from the serving CLI and depends on the macOS SDK.
+For staged builds, run `scripts/provider-signing-validation.py binary-policy`
+with `--app` or repeatable `--binary` arguments. See
+[release validation](../operations/provider-release.md) for its scope.
+
+
 For the Bonsai 9B request-generation regression, build the control-only
 `darkbloom-cluster-pair-check` product in `libs/darkbloom-cluster-worker` and run
 [the tokenizer metadata check](test.md) with the exact model metadata directory.

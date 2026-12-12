@@ -949,9 +949,22 @@ public actor ProviderLoop {
 
     /// Embedded qualification hosts and tests keep `run()` away from state shared with a
     /// real provider: the OOM marker and scan watermark in `~/.darkbloom`,
-    /// the whole SSD prefix-cache root, and the process-wide APNs bridge
-    /// (its startup token wait is 10 seconds). Normal serving enables these services.
+    /// the whole SSD prefix-cache root, and the process-wide APNs bridge.
+    /// Normal serving enables these services.
     internal var serveUsesHostServices = true
+
+    /// Whether an APNs relay producer is running for this serving process.
+    /// Tracked separately from `serveUsesHostServices` so a standard bundle
+    /// without `darkbloom-apns-relay` still runs host services without waiting
+    /// on APNs token delivery.
+    internal var serveHasAPNsRelay: Bool
+
+    /// Bridge between the APNs relay and the serving loop (injectable in tests).
+    internal var apnsBridge: APNsBridge = .shared
+
+    /// Background watcher waiting for a late APNs device token after
+    /// registration when an APNs relay is running. Cancelled on shutdown.
+    internal var apnsLateTokenTask: Task<Void, Never>?
 
     /// APNs code-identity push receipt/reply history beside the state file.
     internal var apnsPushHistory: APNsPushHistoryStore {
@@ -1129,6 +1142,7 @@ public actor ProviderLoop {
         self.logger = ProviderLogger(subsystem: BuildEnvironment.current.serviceLogSubsystem, category: "loop",
             sink: logSinkForTesting)
         self.loopConfig = config
+        self.serveHasAPNsRelay = config.apnsRelayAvailable
         self.regrowIdleUnloadEnabled = config.config.backend.regrowIdleUnload
         self.ordinaryServingModelIDs = Set(config.models.map(\.id))
         let enabledModels = config.config.backend.enabledModels

@@ -47,6 +47,10 @@ public struct ProviderLoopConfig: Sendable {
     /// requirements, which a pair is not judged by, do not keep them out of
     /// the member's registration and pair approval. Ignored in every other role.
     public let pairServingGrantedModelIDs: Set<String>
+    /// Whether an APNs relay producer is running for this serve loop. Kept
+    /// separate from host-service ownership so standard bundles without the
+    /// optional `darkbloom-apns-relay` helper skip startup and late-token waits.
+    public let apnsRelayAvailable: Bool
     /// Require the sovereign weight-loader policy at model admission.
     public let enforceSovereignWeightAdmission: Bool
 
@@ -68,6 +72,7 @@ public struct ProviderLoopConfig: Sendable {
         clusterMemberStopsOnDisconnect: Bool = true,
         clusterMemberAnswersUpdateDrain: Bool = false,
         pairServingGrantedModelIDs: Set<String> = [],
+        apnsRelayAvailable: Bool = false,
         enforceSovereignWeightAdmission: Bool = false
     ) {
         self.coordinatorURL = coordinatorURL
@@ -87,6 +92,7 @@ public struct ProviderLoopConfig: Sendable {
         self.clusterMemberStopsOnDisconnect = clusterMemberStopsOnDisconnect
         self.clusterMemberAnswersUpdateDrain = clusterMemberAnswersUpdateDrain
         self.pairServingGrantedModelIDs = pairServingGrantedModelIDs
+        self.apnsRelayAvailable = apnsRelayAvailable
         self.enforceSovereignWeightAdmission = enforceSovereignWeightAdmission
     }
 

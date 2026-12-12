@@ -1,4 +1,3 @@
-import AppKit
 import CryptoKit
 import Darwin
 import Foundation
@@ -32,19 +31,13 @@ enum AppAttestQualificationCommand {
         arguments.first == argument && ProcessInfo.processInfo.environment[appKitEnvironmentKey] == "1"
     }
 
-    @MainActor private static var retainedDelegate: QualificationAppDelegate?
-
-    @MainActor static func runHosted(_ arguments: [String]) -> Never {
+    static func runHosted(_ arguments: [String]) -> Never {
         do {
             let inputs = try Inputs(arguments)
             guard Thread.isMainThread else { throw Failure.mainThreadRequired }
-            let app = NSApplication.shared
-            let delegate = QualificationAppDelegate(inputs: inputs)
-            retainedDelegate = delegate
-            app.delegate = delegate
-            app.setActivationPolicy(.accessory)
-            app.run()
-            fail(Failure.incompleteQualification)
+            let diagnostics = AppAttestWorkerRuntimeDiagnostics.capture()
+            Task { await execute(inputs, parentDiagnostics: diagnostics) }
+            dispatchMain()
         } catch {
             fail(error)
         }
@@ -70,25 +63,6 @@ enum AppAttestQualificationCommand {
                 expectedVersion: ProviderCore.version).executableSHA256
             scope = "native-qualification:\(url):\(directory.path)"
             scenario = arguments[3]
-        }
-    }
-
-    @MainActor private final class QualificationAppDelegate: NSObject, NSApplicationDelegate {
-        let inputs: Inputs
-        private var qualification: Task<Never, Never>?
-
-        init(inputs: Inputs) {
-            self.inputs = inputs
-            super.init()
-        }
-
-        func applicationDidFinishLaunching(_: Notification) {
-            // Unlike ProviderAppDelegate this host never registers APNs or
-            // starts a provider lifecycle. Capture before any async suspension.
-            let diagnostics = AppAttestWorkerRuntimeDiagnostics.capture()
-            AppAttestQualificationCommand.record("appkit_did_finish_launching", fields: ["parent_pid": getpid(), "main_thread": Thread.isMainThread])
-            let inputs = inputs
-            qualification = Task { await AppAttestQualificationCommand.execute(inputs, parentDiagnostics: diagnostics) }
         }
     }
 

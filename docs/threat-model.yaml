@@ -1748,6 +1748,10 @@ threats:
       over the WebSocket (code_attestation_resume_challenge, 30 s) that costs no APNs
       budget. Pushes are throttled (20 min background / 75 s alert cooldown per device,
       3 attempts per loop, 300 s challenge validity; code_attest_throttle.go).
+      The optional APNs relay moves the receive path out of the serving process.
+      Socket ownership and peer UID/PID checks bind the local exchange. A provisioned
+      relay also needs enforcement of the serving parent's signing identity to
+      establish the original code-identity premise. Standard releases omit the relay.
     adversaries: [ADV-001]
     affected_assets: [A-010, A-011]
     affected_files:
@@ -1755,7 +1759,7 @@ threats:
       - https://github.com/Layr-Labs/d-inference/blob/48d2be458b3ce511a2a9006238b923295c9c6718/coordinator/api/provider.go
       - https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/registry/registry.go
       - provider-swift/Sources/ProviderCore/ProviderLoop.swift
-      - provider-swift/Sources/darkbloom/ProviderAppKitHost.swift
+      - provider-swift/Sources/darkbloom-apns-relay/main.swift
     mitigations:
       - description: >
           Same-process code continuity is observed only on online hardware-trusted
@@ -1915,7 +1919,7 @@ threats:
     affected_assets: [A-001, A-010]
     affected_files:
       - https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/apns/attestor.go
-      - provider-swift/Sources/darkbloom/ProviderAppKitHost.swift
+      - provider-swift/Sources/darkbloom-apns-relay/main.swift
       - provider-swift/Sources/ProviderCore/Apns/APNsBridge.swift
     mitigations:
       - description: >
@@ -1929,7 +1933,7 @@ threats:
           INVARIANT — the provider requests no UNUserNotificationCenter authorization,
           so an alert-mode push is never presented/persisted to the root-readable
           Notification Center DB. Enforced by code review + comments at both ends
-          (ProviderAppKitHost.swift, coordinator/apns/attestor.go).
+          (darkbloom-apns-relay main.swift, coordinator/apns/attestor.go).
         status: implemented
       - description: >
           Challenge encrypted as E_K(nonce) (defense-in-depth for older macOS / a

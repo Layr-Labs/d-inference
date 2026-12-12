@@ -33,6 +33,7 @@ let package = Package(
         .executable(name: "darkbloom-fan-helper", targets: ["DarkbloomFanHelper"]),
         .executable(name: "darkbloom-enclave", targets: ["DarkbloomEnclaveCLI"]),
         .executable(name: "darkbloom-publish", targets: ["darkbloom-publish"]),
+        .executable(name: "darkbloom-apns-relay", targets: ["darkbloom-apns-relay"]),
     ],
     dependencies: [
         .package(path: "../libs/mlx-swift"),
@@ -55,6 +56,10 @@ let package = Package(
         // checkpoints (see PR #296). Sticking on 0.1.x makes Qwen 3.5
         // models fail to load with `.unsupportedTokenizer("TokenizersBackend")`.
         .package(url: "https://github.com/huggingface/swift-transformers", from: "1.3.0"),
+        // swift-huggingface 0.13.0 isolates the OAuth UI (which imports AppKit
+        // for NSApp/NSWindow) in the separate HuggingFaceOAuth product so Hub
+        // and Tokenizers link zero AppKit into darkbloom and darkbloom-enclave.
+        .package(url: "https://github.com/huggingface/swift-huggingface.git", from: "0.13.0"),
         // Direct pin of the Jinja engine that swift-transformers already vends
         // transitively (same source URL; Package.resolved stays at 2.3.5).
         // ProviderCoreFoundation's template-render self-check compiles model
@@ -320,6 +325,7 @@ let package = Package(
             ],
             path: "Sources/darkbloom-publish"
         ),
+        .executableTarget(name: "darkbloom-apns-relay", path: "Sources/darkbloom-apns-relay"),
 
         // ----------------------------------------------------------------
         // Tests — protocol round-trip, hardware detection, crypto interop

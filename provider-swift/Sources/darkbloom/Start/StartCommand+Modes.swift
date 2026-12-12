@@ -56,7 +56,7 @@ extension Start {
 
         for line in localServerBanner(serving: serving, models: advertised, token: token) { print(line) }
 
-        // A start that serves here runs under the AppKit host, which turns Ctrl-C into a drain
+        // A start that serves here runs under the serving host, which turns Ctrl-C into a drain
         // (`ProviderAppKitHost.shouldHost`); any other caller takes the same signals itself.
         #if os(macOS)
         let signals = ProviderAppKitHost.shouldHost(Darkbloom.commandLineArguments) ? nil
@@ -364,6 +364,12 @@ extension Start {
 
         // A release build serves only over a TLS coordinator connection.
         try CoordinatorTransportPolicy.requireTLS(forServingURL: coordinatorURL)
+        let apnsRelayAvailable: Bool
+        #if os(macOS)
+        apnsRelayAvailable = ProviderAppKitHost.isAPNsRelayAvailable
+        #else
+        apnsRelayAvailable = false
+        #endif
         let loopConfig = ProviderLoopConfig(
             coordinatorURL: coordinatorURL,
             hardware: hardware,
@@ -377,7 +383,8 @@ extension Start {
             localEndpoint: localEndpointConfig,
             configPath: snapshot.configPath,
             autopilotInventory: autopilotInventory,
-            autopilotPendingCandidates: autopilotPending
+            autopilotPendingCandidates: autopilotPending,
+            apnsRelayAvailable: apnsRelayAvailable
         )
 
         do {
@@ -598,7 +605,7 @@ extension Start {
             // Preserve configured login startup for ordinary OS termination;
             // only explicit CLI stop/restart disables it persistently.
             let drained = await loop.drainAndShutdown(timeoutSeconds: ProviderTermination.timeoutSeconds)
-            // AppKit may terminate as soon as this returns true; record the
+            // Shutdown may finish as soon as this returns true; record the
             // clean exit here rather than only after `run()` unwinds.
             if drained {
                 if await loop.lifecycleIsCommandDriven() { ProviderProcessRun.noteLifecycleCommand() }

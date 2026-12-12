@@ -44,12 +44,15 @@ extension MultiModelBatchSchedulerEngine {
         // says whether the client streams (`StrictToolCallPolicy`).
         policy.configureClientStream(controls.clientStreams ?? (request.stream == true),
             request: request, modelType: modelType)
-        policy.validatesAutoCallsBeforeStart = InklingAutoCallCheck.applies(
-                modelType: modelType, enabled: on(InklingAutoCallCheck.environmentKey, InklingAutoCallCheck.enabled))
+        let checksInkling = InklingAutoCallCheck.applies(
+            modelType: modelType, enabled: on(InklingAutoCallCheck.environmentKey, InklingAutoCallCheck.enabled))
+        policy.validatesAutoCallsBeforeStart = checksInkling
             || GemmaAutoCallCheck.applies(
                 modelType: modelType, enabled: on(GemmaAutoCallCheck.environmentKey, GemmaAutoCallCheck.enabled))
             || Qwen4AutoCallCheck.applies(
                 modelType: modelType, enabled: on(Qwen4AutoCallCheck.environmentKey, Qwen4AutoCallCheck.enabled))
+        policy.checksEveryInklingCall = checksInkling && policy.mode == .auto && policy.tools?.isEmpty == false
+            && on(InklingAutoCallCheck.everyCallKey, InklingAutoCallCheck.everyCallEnabled)
         // The one retry on this Mac of an Inkling 2 `auto` request whose
         // call was refused before anything left (`InklingAutoCallRetry`):
         // the same prompt, its call framed as `required` over the declared tools.

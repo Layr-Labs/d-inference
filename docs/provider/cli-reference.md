@@ -1,6 +1,6 @@
 # Provider CLI reference
 
-> Last updated: 2026-12-09
+> Last updated: 2026-12-12
 
 Reference for the `darkbloom` command-line tool: every subcommand and flag, the
 files and identifiers it creates, the `provider.toml` keys it reads with their
@@ -235,6 +235,10 @@ Subcommands declared by `Darkbloom.configuration.subcommands`:
 | `runtime-smoke` | Internal, hidden: load packaged Metal runtime and exit | | `RuntimeSmokeCommand.swift` (`RuntimeSmoke`) |
 
 ### `darkbloom start`
+
+The background job forwards `DARKBLOOM_INKLING_VALIDATE_EVERY_AUTO_CALL`.
+It defaults off. See the [configuration reference](../reference/configuration.md)
+for its dependency on the Inkling auto-call check and its effect on streams.
 
 | Flag | Type | Default | Effect |
 |---|---|---|---|

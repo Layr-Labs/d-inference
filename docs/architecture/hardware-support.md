@@ -1,6 +1,6 @@
 # Hardware support and the provider memory model
 
-> Last updated: 2026-11-24
+> Last updated: 2026-12-12
 
 What hardware the provider runs on and how it decides, in bytes, whether a
 model may load and how much KV cache each resident model may use. Read this to
@@ -1102,6 +1102,11 @@ capacity wire fields and the external platform's memory contract are
 unchanged.
 
 ### Cross-repository agreement
+
+The [Inkling call check](inference.md#streamed-auto-tool-calls) validates
+completed calls in the provider process. Its optional pre-output retry
+reuses the existing row release policy. It adds no KV slots and changes
+neither the load quotation nor the chip-specific concurrency limits.
 
 Provider full-load quotations, measured activation floors and reported capacity must remain compatible with [platform admission](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/internal/registry/memorypolicy/structural.go). Review both repositories when changing these contracts; do not copy the backend implementation here or replace measured floors with shape-based estimates.
 

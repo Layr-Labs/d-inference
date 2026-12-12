@@ -1,6 +1,6 @@
 # Provider inference engine
 
-> Last updated: 2026-12-09
+> Last updated: 2026-12-12
 
 How a chat-completion request is served inside the `darkbloom` provider
 process: one in-process engine (`mlx-swift-lm`
@@ -5403,6 +5403,17 @@ After reasoning has streamed it is an in-band error, never a 500 counted against
 the serving Mac. A public log line names the failed frame check
 (`Inference failure: Inkling tool frame (…)`). Answer text shaped like a call
 stays text.
+
+For Inkling 2 automatic tool choice, the default argument check ends at the
+first visible output. With `DARKBLOOM_INKLING_VALIDATE_EVERY_AUTO_CALL=1` and
+the existing auto check enabled, `NativeToolStreamRouter` checks complete
+calls even when reasoning or a previous call has already left. It can stop
+a later call with an in-stream error. Once output has left, the provider
+cannot retract it or retry locally. Plain answers remain valid.
+Checking the types as authored requires the original declarations from
+before prompt repair. Local reference expansion has a work limit. This check
+supports a subset of JSON Schema. Grammar and the single pre-output retry
+remain independent options.
 
 ### Tool-call argument order
 

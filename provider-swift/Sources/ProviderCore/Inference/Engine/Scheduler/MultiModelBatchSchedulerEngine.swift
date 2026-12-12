@@ -2403,11 +2403,18 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                         let text = finalHeaders?.ingest(released) ?? released
                         if !text.isEmpty {
                             do {
-                                let events = try router.process(text)
-                                // Before any later frame: see recordWithheldReasoning.
-                                Self.recordWithheldReasoning(router.takeWithheldReasoning(), on: usageSignal,
-                                    nativeInklingChannels: nativeInklingChannels)
-                                for routed in events { emit(routed) }
+                                func forward(_ slice: String) throws {
+                                    let events = try router.process(slice)
+                                    // Before any later frame: see recordWithheldReasoning.
+                                    Self.recordWithheldReasoning(router.takeWithheldReasoning(), on: usageSignal,
+                                        nativeInklingChannels: nativeInklingChannels)
+                                    for routed in events { emit(routed) }
+                                }
+                                if nativeInklingChannels && prepared.checksEveryInklingCall && router.streamsToolCalls {
+                                    try NativeToolStreamRouter.forEachInklingMessageSlice(text, forward)
+                                } else {
+                                    try forward(text)
+                                }
                                 if router.stoppedAtRepeat, !usageSignal.stoppedAtRepeat {
                                     // A guard ended the response at a call (an identical
                                     // repeat, `InklingRepeatCallGuard`, or a same-tool rule,
@@ -2833,6 +2840,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         nativeMiMoChannels: Bool = false,
         nativeMiMoThinkingEnabled: Bool = true,
         withholdReasoning: Bool = false,
+        nativeInklingChannels: Bool = false, inklingStreamsCalls: Bool = false,
         gemmaThoughtText: Bool = false,
         gemmaHoldEnabled: Bool = InklingToolReasoningHold.gemmaEnabled,
         qwen4Reasoning: Bool = false,
@@ -2848,7 +2856,9 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
             nativeMiMoChannels: nativeMiMoChannels, nativeMiMoThinkingEnabled: nativeMiMoThinkingEnabled,
             absorbStrayThinkClose: absorbStrayThinkClose,
             answerStopFilter: answerStopFilter, answerFormat: answerFormat, withholdReasoning: withholdReasoning,
-            rewriteHarmonyFinalHeaders: rewriteHarmonyFinalHeaders, gemmaThoughtText: gemmaThoughtText,
+            rewriteHarmonyFinalHeaders: rewriteHarmonyFinalHeaders,
+            nativeInklingChannels: nativeInklingChannels, inklingStreamsCalls: inklingStreamsCalls,
+            gemmaThoughtText: gemmaThoughtText,
             gemmaHoldEnabled: gemmaHoldEnabled, qwen4Reasoning: qwen4Reasoning, qwen4HoldEnabled: qwen4HoldEnabled,
             harmonyCallRecovery: harmonyCallRecovery)
     }

@@ -393,8 +393,10 @@ class PentestPublicationTests(unittest.TestCase):
     def test_stage_pentest_creates_only_the_bundle_and_its_registration_in_the_pentest_bucket(self):
         calls, run = self.gcloud()
         with patch.object(PUB.subprocess, 'run', side_effect=run), patch.object(PUB, 'coordinator') as api:
-            PUB.stage_pentest(self.root, self.env)
+            digest = PUB.stage_pentest(self.root, self.env)
             api.assert_not_called()
+        # The register Job compares this digest with the bytes the bucket serves.
+        self.assertEqual(digest, PUB.sha256(self.root / 'registration.json'))
         prefix = 'gs://darkbloom-pentest-cdn/releases/v0.9.8-pentest.7/'
         self.assertEqual(calls, [
             ['gcloud', 'storage', 'cp', '--no-clobber', '--quiet', str(self.root / PUB.BUNDLE),

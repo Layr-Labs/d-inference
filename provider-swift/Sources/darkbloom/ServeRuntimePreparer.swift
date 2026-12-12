@@ -7,8 +7,9 @@ import Darwin
 /// Process-start seam shared by every serving/benchmarking entry point
 /// (`start` daemon/foreground/local, `benchmark`): the authoritative
 /// `[gemma_optimizations]` TOML projection must be applied first, then the
-/// immutable metallib snapshot must be bound, and only then may MLX be touched
-/// by `requireMetal`.
+/// immutable metallib snapshot must be bound, then the sealed Metal pipeline
+/// mode set (T-068; MLX accepts it only before the first GPU kernel), and only
+/// then may MLX be touched by `requireMetal`.
 ///
 /// A rejected projection throws before binding. Binding strictly precedes the
 /// first MLX device access, so diagnostics and later model loads cannot select
@@ -29,14 +30,32 @@ enum ServeRuntimePreparer {
         bindMetallib: () -> String? = {
             bindRuntimeMetallibForMLX(from: nil)
         },
+        sealPipelines: (String?) throws -> Void = { boundHash in
+            try sealPipelinesForDeveloperRun(boundMetallibHash: boundHash)
+        },
         requireMetal: () throws -> Void = {
             _ = try GPUEnforcement.requireMetal()
         }
     ) throws -> String? {
         try apply(settings)
         let boundMetallibHash = bindMetallib()
+        try sealPipelines(boundMetallibHash)
         try requireMetal()
         return boundMetallibHash
+    }
+
+    /// Sealed pipelines for a run that does not serve the network from a
+    /// release bundle (`benchmark`, `--local`, debug builds): off unless the
+    /// developer environment asks (`DARKBLOOM_MLX_SEALED_PIPELINES`,
+    /// `DARKBLOOM_MLX_RECORD_PIPELINES`).
+    internal static func sealPipelinesForDeveloperRun(boundMetallibHash: String?) throws {
+        try SealedMetalPipelines.prepare(
+            context: .init(
+                releaseNetworkServing: false,
+                architecture: SealedMetalPipelines.gpuArchitecture(),
+                macosMajor: ProcessInfo.processInfo.operatingSystemVersion.majorVersion,
+                boundMetallibSHA256: boundMetallibHash,
+                candidateModels: []))
     }
 
     /// One pre-set low-level environment key that CONFLICTS with the config

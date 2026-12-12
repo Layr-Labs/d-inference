@@ -1,6 +1,6 @@
 # Provider inference engine
 
-> Last updated: 2026-12-03
+> Last updated: 2026-12-08
 
 How a chat-completion request is served inside the `darkbloom` provider
 process: one in-process engine (`mlx-swift-lm`
@@ -3011,6 +3011,15 @@ remain unmeasured. Clustering requires merging its separate SDK projection
 changes and qualifying the stock-module, evaluation, stream and explicit-prefill
 contracts; changing its SDK pin alone is insufficient. Paged attention, prefix
 caching, SSD writes, MTP depth/acceptance and admission policies are unchanged.
+
+### Sealed Metal pipelines
+
+The [sealed Metal pipeline policy](components/mlx-swift.md#sealed-metal-pipelines)
+selects the serving models before the first MLX kernel. When the release
+provider enforces coverage, requests for uncovered models fail the load
+guard. Release report uses normal compile fusion and NAX dispatch.
+MLX's enforced and explicit developer report modes use the unfused,
+non-NAX dispatch in the pinned MLX version.
 
 ### Prompt geometry
 

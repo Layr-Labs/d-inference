@@ -8,17 +8,18 @@ import Foundation
 /// build joins it, and a superseded or deleted build leaves it. No change
 /// touches the consent revision, so an accepted operation or lease stays valid.
 extension ProviderLoop {
-    /// Reported as `selected_models`. Without saved consent: the persisted
-    /// selection exactly as before.
+    /// Reported as `selected_models` after applying startup coverage.
     var autopilotModelSet: [String] {
-        guard autopilotConsented else { return autopilotSettings.selectedModels }
-        return AutopilotModelSet.effective(selected: autopilotSettings.selectedModels,
-            cached: autopilotInventoryModels.keys)
+        let selected = autopilotSettings.selectedModels.filter(SealedMetalPipelines.isModelPermittedForServing)
+        guard autopilotConsented else { return selected }
+        let cached = autopilotInventoryModels.keys.filter(SealedMetalPipelines.isModelPermittedForServing)
+        return AutopilotModelSet.effective(selected: selected, cached: cached)
     }
 
     /// Set membership under saved consent; replaces the persisted-selection
     /// check (`ModelAutopilotSettings.allows`) in every runtime gate.
     func autopilotSetAllows(_ id: String) -> Bool {
+        guard SealedMetalPipelines.isModelPermittedForServing(id) else { return false }
         if autopilotSettings.allows(id) { return true }
         guard autopilotConsented, autopilotInventoryModels[id] != nil,
               AutopilotModelSet.isReportableID(id) else { return false }
@@ -32,7 +33,8 @@ extension ProviderLoop {
     /// A build may join only as a member already or while the set has room:
     /// a newcomer whose ID sorts first must never push a member out.
     func autopilotSetHasRoom(for id: String) -> Bool {
-        autopilotSetAllows(id) || autopilotModelSet.count < AutopilotModelSet.maximumCount
+        SealedMetalPipelines.isModelPermittedForServing(id)
+            && (autopilotSetAllows(id) || autopilotModelSet.count < AutopilotModelSet.maximumCount)
     }
 
     /// A verified catalog build joins the set. Its hash joins the live hashes

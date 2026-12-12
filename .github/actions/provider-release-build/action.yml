@@ -29,6 +29,9 @@ outputs:
   cluster-helpers-dir:
     description: Unsigned cluster worker and placement tool with their Metal library (release lane only)
     value: ${{ steps.cluster-helpers.outputs.cluster_helpers_dir }}
+  sealed-pipelines-dir:
+    description: Sealed Metal pipelines whose manifest SHA-256 the provider pins (release lane only)
+    value: ${{ steps.sealed-pipelines.outputs.sealed_pipelines_dir }}
   build-sdk-version:
     description: SDK selected for Swift compilation
     value: ${{ steps.identity.outputs.sdk_version }}
@@ -323,6 +326,32 @@ runs:
       # Exports PRODUCT_CLI_NAME and PRODUCT_ENCLAVE_NAME from
       # provider-swift/identity/provider-identity.json for this and later steps.
       run: python3 scripts/provider_release_identity.py "$VERSION" >> "$GITHUB_ENV"
+    - name: Build sealed Metal pipelines and pin their manifest
+      # The Metal binary archives and the kernel pack are built from
+      # the release metallib for every target in
+      # provider-swift/sealed-pipelines/coverage.json; a target that does not
+      # build fails the release. Both executables pin the manifest's SHA-256
+      # before compilation so their signatures cover it.
+      if: inputs.lane == 'release'
+      id: sealed-pipelines
+      shell: bash
+      env:
+        METALLIB: ${{ steps.metallib.outputs.metallib }}
+      run: |
+        set -euo pipefail
+        OUT="$RUNNER_TEMP/sealed-pipelines"
+        python3 scripts/build-sealed-pipelines.py --metallib "$METALLIB" --out "$OUT" \
+          --pagedattention-source libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/Paged/pagedattention.metal
+        DIGEST=$(shasum -a 256 "$OUT/manifest.json" | cut -d' ' -f1)
+        SOURCE=provider-swift/Sources/ProviderCore/Security/SealedMetalPipelinesPin.swift
+        grep -qx '    public static let pinnedManifestSHA256 = ""' "$SOURCE"
+        sed -i '' "s/public static let pinnedManifestSHA256 = \"\"/public static let pinnedManifestSHA256 = \"$DIGEST\"/" "$SOURCE"
+        grep -qx "    public static let pinnedManifestSHA256 = \"$DIGEST\"" "$SOURCE"
+        WORKER_SOURCE=libs/darkbloom-cluster-worker/Sources/DarkbloomClusterWorker/Startup/WorkerSealedMetalPipelinesPin.swift
+        grep -qx '    static let pinnedManifestSHA256 = ""' "$WORKER_SOURCE"
+        sed -i '' "s/static let pinnedManifestSHA256 = \"\"/static let pinnedManifestSHA256 = \"$DIGEST\"/" "$WORKER_SOURCE"
+        grep -qx "    static let pinnedManifestSHA256 = \"$DIGEST\"" "$WORKER_SOURCE"
+        echo "sealed_pipelines_dir=$OUT" >> "$GITHUB_OUTPUT"
     - name: Build optimized provider products
       if: inputs.lane == 'release'
       id: products

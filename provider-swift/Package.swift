@@ -201,6 +201,7 @@ let package = Package(
         .target(
             name: "ProviderCore",
             dependencies: [
+                .product(name: "DarkbloomProcessHardening", package: "darkbloom-process-hardening"),
                 "DarkbloomSigningIdentity",
                 "ProviderAppAttest",
                 "ProviderBuildEnvironment",
@@ -376,6 +377,7 @@ let package = Package(
         .testTarget(
             name: "ProviderCoreTests",
             dependencies: [
+                .product(name: "DarkbloomProcessHardening", package: "darkbloom-process-hardening"),
                 "ProviderAppAttest",
                 "ProviderCore",
                 "ProviderBenchmark",

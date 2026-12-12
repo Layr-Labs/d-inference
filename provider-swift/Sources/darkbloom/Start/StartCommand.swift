@@ -578,9 +578,27 @@ struct Start: AsyncParsableCommand {
         // authoritative TOML, bind the immutable default runtime metallib, and
         // only then let requireMetal() perform the first MLX touch.
         let boundMetallibHash: String?
+        // Match foreground selection before capabilities are available. The
+        // resulting coverage allowlist also applies to later Autopilot loads.
+        let releaseNetworkServing = !localOnly && SealedMetalPipelines.isReleaseBuild()
+        let pinnedSelection = Self.usesPinnedModelSelection(
+            configPath: snapshot.configPath, launchManaged: LaunchAgent.isCurrentProcessJob())
+        let candidateModels = advertisedModels(
+            from: snapshot.models, config: effectiveConfig,
+            modelOverrides: pinnedSelection ? [] : model, includeDisabled: pinnedSelection ? false : all
+        ).map(\.id)
         do {
             boundMetallibHash = try Self.prepareServeRuntime(
-                settings: snapshot.config.gemmaOptimizations)
+                settings: snapshot.config.gemmaOptimizations,
+                sealPipelines: { boundHash in
+                    try SealedMetalPipelines.prepare(
+                        context: .init(
+                            releaseNetworkServing: releaseNetworkServing,
+                            architecture: SealedMetalPipelines.gpuArchitecture(),
+                            macosMajor: ProcessInfo.processInfo.operatingSystemVersion.majorVersion,
+                            boundMetallibSHA256: boundHash,
+                            candidateModels: candidateModels))
+                })
         } catch {
             printError("Cannot start: \(error)")
             throw ExitCode.failure
@@ -723,6 +741,9 @@ struct Start: AsyncParsableCommand {
         bindMetallib: () -> String? = {
             bindRuntimeMetallibForMLX(from: nil)
         },
+        sealPipelines: (String?) throws -> Void = { boundHash in
+            try ServeRuntimePreparer.sealPipelinesForDeveloperRun(boundMetallibHash: boundHash)
+        },
         requireMetal: () throws -> Void = {
             _ = try GPUEnforcement.requireMetal()
         }
@@ -731,6 +752,7 @@ struct Start: AsyncParsableCommand {
             settings: settings,
             apply: apply,
             bindMetallib: bindMetallib,
+            sealPipelines: sealPipelines,
             requireMetal: requireMetal
         )
     }

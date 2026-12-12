@@ -108,6 +108,8 @@ import Foundation
             let startup = try configuration.startupDeadlineUptimeNanoseconds.map {
                 try WorkerStartupDeadline.arm(uptimeNanoseconds: $0)
             }
+            // Bound artifact verification by both deadlines before native load.
+            try WorkerSealedMetalPipelines.prepare(modelID: configuration.load.identity.modelID)
             // The data-plane credential, before the control reader takes the pipe.
             let dataPlane = configuration.dataPlaneEncrypted
                 ? try WorkerDataPlaneTrust.read(descriptor: STDIN_FILENO,

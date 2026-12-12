@@ -28,6 +28,7 @@ let package = Package(
     targets: [
         .executableTarget(name: "DarkbloomClusterWorker", dependencies: [
             .product(name: "DarkbloomProcessHardening", package: "darkbloom-process-hardening"),
+            .product(name: "MLX", package: "mlx-swift"),
             .product(name: "DarkbloomClusterBootstrap", package: "darkbloom-cluster"),
             // The native key prelude of the owner's bootstrap (S07) and the
             // data-plane credential (S16): certificate check before any model work.
@@ -39,6 +40,7 @@ let package = Package(
         ]),
         .testTarget(name: "DarkbloomClusterWorkerTests", dependencies: [
             "DarkbloomClusterWorker", "DarkbloomClusterQualification", "DarkbloomClusterPrompt",
+            .product(name: "DarkbloomProcessHardening", package: "darkbloom-process-hardening"),
             .product(name: "DarkbloomClusterProtocol", package: "darkbloom-cluster"),
             .product(name: "DarkbloomClusterRuntime", package: "darkbloom-cluster"),
         ]),

@@ -7,7 +7,7 @@ import Testing
 
 @Suite("Serve runtime preparation (shared Start/Benchmark seam)")
 struct StartCommandTests {
-    @Test("TOML projection and metallib binding precede the first MLX touch")
+    @Test("TOML projection, metallib binding and sealing precede the first MLX touch")
     func projectionAndBindingPrecedeMetal() throws {
         let settings = GemmaOptimizationSettings(
             prefillLayer18: false,
@@ -26,13 +26,19 @@ struct StartCommandTests {
                 events.append("metallib")
                 return "bound-hash"
             },
+            sealPipelines: { boundHash in
+                // Sealing sees the bound snapshot's hash, and MLX accepts the
+                // mode only before the first GPU kernel.
+                #expect(boundHash == "bound-hash")
+                events.append("seal")
+            },
             requireMetal: {
                 events.append("metal")
             }
         )
 
         #expect(hash == "bound-hash")
-        #expect(events == ["projection", "metallib", "metal"])
+        #expect(events == ["projection", "metallib", "seal", "metal"])
     }
 
     @Test("a rejected projection aborts before the first MLX touch")
@@ -73,6 +79,28 @@ struct StartCommandTests {
         }
 
         #expect(events == ["projection"])
+    }
+
+    @Test("a sealing failure aborts before the first MLX touch")
+    func sealingFailureSkipsMetal() {
+        var events: [String] = []
+        struct SealRefused: Error {}
+        #expect(throws: SealRefused.self) {
+            try ServeRuntimePreparer.prepareRuntime(
+                settings: GemmaOptimizationSettings(),
+                apply: { _ in events.append("projection") },
+                bindMetallib: {
+                    events.append("metallib")
+                    return "bound-hash"
+                },
+                sealPipelines: { _ in
+                    events.append("seal")
+                    throw SealRefused()
+                },
+                requireMetal: { events.append("metal") }
+            )
+        }
+        #expect(events == ["projection", "metallib", "seal"])
     }
 
     @Test("the default projection path is the environment apply boundary")
@@ -116,10 +144,11 @@ struct StartCommandTests {
                 events.append("metallib")
                 return "bound-hash"
             },
+            sealPipelines: { _ in events.append("seal") },
             requireMetal: { events.append("metal") }
         )
         #expect(hash == "bound-hash")
-        #expect(events == ["projection", "metallib", "metal"])
+        #expect(events == ["projection", "metallib", "seal", "metal"])
     }
 
     @Test("benchmark env guard: a conflicting shell preset is rejected")

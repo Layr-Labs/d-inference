@@ -1,0 +1,6 @@
+### Sealed Metal pipelines for release network serving
+
+- Release builds that serve the network can run MLX without Metal's run-time compiler service. The release lane builds Metal binary archives for each GPU architecture and macOS major, and a pack of MLX's generated kernels, from recorded pipeline lists. The signed bundle ships them in `Contents/Resources/darkbloom-mlx-sealed`. The provider executable pins the SHA-256 of their manifest, refuses to start when the bundled files differ, and gives MLX only copies of the checked bytes.
+- The provider enforces sealed mode (a missing pipeline is an error, never a run-time build) only where a coverage check showed this GPU architecture, macOS major and every served model. Other hardware, macOS majors and model sets run in report mode: they build missing code as before and log each miss. `provider-swift/sealed-pipelines/coverage.json` holds the coverage; it has no enforce entry yet, so every release network serving runs in report mode.
+- In both sealed modes MLX's `compile` runs unfused and MLX uses the non-NAX kernels.
+- Developers can set `DARKBLOOM_MLX_SEALED_PIPELINES=report|enforce` with `DARKBLOOM_MLX_SEALED_PIPELINES_DIR`, and record a run's pipelines with `DARKBLOOM_MLX_RECORD_PIPELINES=<file>`. Release network serving ignores these.

@@ -1,6 +1,6 @@
 # Release A Provider Version
 
-> Last updated: 2026-12-09
+> Last updated: 2026-12-12
 
 Build, sign, notarize and publish an explicitly authorized provider artifact.
 The pipeline registers its exact official identity through the external platform
@@ -27,6 +27,24 @@ runs the SDK qualification with no secrets first; then the reusable
 `.github/workflows/release-provider.yml` runs the resolve, build, signing, R2
 staging and publication chain for one environment. To find the newest dev release, read
 `https://api.dev.darkbloom.dev/v1/releases/latest`.
+
+`ProviderCore.version` is prepared as `0.10.26` over `v0.10.25`. Review the
+[`v0.10.26` changelog entry](../../CHANGELOG.md) and
+[provider release notes](../releases/provider-v0.10.26.md) for Gemma 4 tool-call checks and
+Qwen4-35B-A3B prompt scheduling. The SDK reference stays at the previous release's version.
+
+Before tagging `v0.10.26`:
+
+- Require full CI on the final preparation head, including provider and cluster tests, Release Integrity,
+  documentation checks and SDK 27 qualification. Record the run links in the preparation PR.
+- After merge, verify the release commit on `master`, the version, the complete prepared tree and
+  the production build default. Run signed validation on that commit. Stop if validation fails or
+  `master` moves. Only the validated commit may be tagged.
+- Verify the actual build checkout, including each nested library at its immediate parent's pinned
+  revision. Require clean inputs throughout. Compare the signed, notarized artifact's checksum with
+  the published bytes. A failed publication resumes from the retained artifact.
+
+### Previous preparation: v0.10.25
 
 `ProviderCore.version` is prepared as `0.10.25` over `v0.10.24` (`5cd98b408e938839c2c2b4677d3985f3070ff6c3`), with the
 changes listed in the [`v0.10.25` changelog entry](../../CHANGELOG.md) and its release notes

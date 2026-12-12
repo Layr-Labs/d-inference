@@ -8,6 +8,172 @@ or console deployment, feature activation, model promotion or hardware
 qualification. Sections marked historical retain the original candidate's
 qualification, opt-in and deployment limits rather than claiming activation.
 
+## v0.10.26 — candidate (unpublished)
+
+Prepared on 2026-12-12; tagging and publication are separate steps.
+
+### Upgrade and rollout notes
+
+- Gemma 4 checks more tool arguments before sending a response. Waiting for a complete call can delay the first byte.
+- Qwen4-35B-A3B now holds one decode-only step between prompt chunks. Set
+  `DARKBLOOM_QWEN4_DECODE_STEPS_BETWEEN_CHUNKS=2` to restore two.
+- This provider update does not deploy coordinator changes or change the SDK reference.
+
+### An opt-in sampler grammar for Gemma 4 `auto` tool calls
+
+`DARKBLOOM_GEMMA_AUTO_TOOL_GRAMMAR=1` (off by default) holds a Gemma 4 `auto`
+tool call to its declarations in the sampler once the call opens: it can only
+name a declared function and write arguments its schema takes. The thought and
+the answer stay free, and with the switch on they still draft. A request whose
+tools declare a `format`, a `pattern`, numeric or length bounds, or anything
+else outside the compiled subset is served as before. It is a measurement arm;
+its decode cost on tool requests is not yet known.
+
+### One same-Mac retry on the function a refused Gemma 4 call chose
+
+With `DARKBLOOM_GEMMA_CHOSEN_TOOL_RETRY=1`, a Gemma 4 `auto` tool call to a
+declared function that is refused before any of the response left, for a
+schema miss other than `format` or `pattern` alone (an undeclared key, a value
+of another type, a missing required key), is served once more on the same Mac
+when the request's declared tools as a whole have no compiled form. The prompt
+renders exactly as before; only the sampler's grammar is built from that
+function's schema, so the call can name only it and write only arguments its
+schema takes. Where the grammar cannot hold that schema as written, it holds
+the widened schema, and the call is checked against the schema as sent before
+it leaves. The whole response is generated again and checked again; a second
+refusal ends the response, and a retry is never retried. Nothing of the refused
+attempt leaves, and the caller is billed for the retry alone. Off by default.
+
+### Forced Gemma 4 calls are held to the schema as sent before the response starts
+
+A Gemma 4 call forced by `tool_choice` `required` or a named function, whose
+schema the tool grammar could not hold as sent (served uncompiled or under the
+widened grammar), now leaves whole instead of streaming while its checks assert
+formats (`DARKBLOOM_GEMMA_TOOL_ARGUMENT_CHECKS`, on by default), and is checked
+against the schema as sent even when its function is not `strict`. A `format`,
+`pattern` or bound the grammar dropped is then refused with the usual reason
+while nothing has left, and the coordinator tries another Mac, instead of
+leaving as generated. Such a call's first byte waits for the whole call. A
+valid call, a call after the response started, and the switch off are
+unchanged.
+
+### One same-Mac fresh draw for a Gemma 4 call refused for its format
+
+With `DARKBLOOM_GEMMA_FORMAT_RESAMPLE=1`, a Gemma 4 `auto` tool call that is
+refused before any of the response left, for its `format` or `pattern` checks
+alone, is served once more on the same Mac as it was sent: the same prompt,
+tools and tool choice, and the caller's sampling settings, so the model draws
+again. No grammar holds a format, so the grammar retry cannot serve such a
+call. The new call is checked again with its thought held; a second refusal
+ends the response with that refusal, as before, and is never retried. Nothing
+of the refused attempt leaves or is logged, and the caller is billed for the
+resample alone. Greedy and seeded requests, which would draw the same call,
+skip it, and it starts only within 4 seconds of the first attempt, so the
+exchange ends within 9 seconds, and only while its held thought still has 2
+seconds before the first-content deadline would release it. Off by default.
+
+### Gemma 4 call grammars can write line breaks, tabs and `<` in text
+
+With `DARKBLOOM_GEMMA_GRAMMAR_TEXT=1`, a free string argument in a
+grammar-held Gemma 4 call may hold tab, line feed and carriage return, and `<`
+wherever it does not spell one of the parser's structural markers, a Gemma 4
+added token or the older end-of-turn tag. Before, the grammar could not write
+multi-line text, tabbed code or HTML, though the caller's schema allows them.
+The same grammar holds every forced Gemma 4 call, the same-Mac grammar retry
+and the opt-in `auto` call grammar, so the switch sets all three. A string can
+still never close early, open call structure or spell framing from inside its
+text, and no special token but the closing quote can be written inside one.
+Other control bytes and DEL stay refused. Off by default.
+
+### Gemma 4 tool responses cut at the token limit can finish as `length`
+
+With `DARKBLOOM_GEMMA_LENGTH_FINISH_WITH_CALLS=1`, a Gemma 4 `auto` request
+with declared tools whose response the token limit ended finishes `length` even
+when it holds calls that were complete before the limit, as an Inkling 2 one
+already does. Without it, such a response finishes `tool_calls`, as before, so
+a client may act on a list the limit cut short. The calls still leave, each
+checked, and a response the limit did not end is unchanged. The switch is
+Gemma 4's own: Inkling 2 keeps its default either way, and
+`DARKBLOOM_LENGTH_FINISH_WITH_CALLS` still sets every model at once.
+
+### Gemma 4 same-Mac retries beside the loop exit
+
+A same-Mac retry of a refused Gemma 4 `auto` call (the grammar retry, the
+format resample, the chosen-tool retry) starts only for a request that cannot
+take the loop exit, and on default settings every Gemma 4 `auto` tool request
+can, so none of them starts and a refused call goes to another Mac. With
+`DARKBLOOM_GEMMA_RETRY_BESIDE_LOOP_EXIT=1`, up to three retries can run: the
+grammar retry (on by default) and, each with its own switch on, the format
+resample and the chosen-tool retry; this switch alone starts no retry whose
+own switch is off. A refused call is retried on this Mac only when the loop
+exit has not fired for that request; once it fired, the call comes from the
+exit's continuation, and its refusal goes to another Mac as before. The first
+attempt is served exactly as without the switch. A resample runs without the
+loop exit: a loop in its thought ends as `length`. Off by default.
+
+### Two opt-in Gemma tool-argument readings reach the provider job
+
+The LaunchAgent forwards two SDK switches for Gemma 4 tool calls, both off by
+default: `DARKBLOOM_GEMMA_COMPAT_SCHEMA_READING=1` reads a call the strict
+parser refuses as the strict parser does, by its schema: a typed field gets its
+value and a string-only field keeps its exact text (`1.10`, `5551234`), as it
+already does off; and `DARKBLOOM_GEMMA_QUOTED_LITERALS=1`
+reads a quoted `true`, `false` or `null` as that literal only where the field's
+declared `type` (one type, or a list without `string`) includes `boolean` or
+`null`. Types change only from the text the model
+wrote. Both are inert on the SDK version this release pins; they take effect
+once the SDK change that reads them merges and the provider's pin moves.
+
+### Gemma 4 tool calls are checked for formats and patterns
+
+Gemma 4 tool calls are now also checked for string formats (dates, email
+addresses and similar) and text patterns, as OpenRouter checks them, wherever a
+call is already checked: a `strict` function, a forced call outside the
+compiled subset, a call cut at the limit, or an `auto` call before any of the
+response has left. A call that breaks them is refused and tried on another Mac,
+and ends in an error if it still breaks them. Before, such a call left this Mac
+and counted against the endpoint as a schema mismatch.
+`DARKBLOOM_GEMMA_TOOL_ARGUMENT_CHECKS=0` turns this off; the LaunchAgent
+forwards it.
+
+### Gemma 4 tool requests hold their thought until the call is checked
+
+A Gemma 4 `auto` request that declares tools now holds its thought until the
+first byte past it by default, on the coordinator path, so a call that follows
+the thought is checked before anything leaves. A call that breaks its schema is
+served once more on the same Mac, held to its schema by Gemma's tool grammar,
+or tried on another Mac. Before, the thought started the response and a call
+after it left unchecked, where OpenRouter counted a schema miss against the
+endpoint. The cost: the response's first byte moves to the end of the thought,
+at most 5 seconds after the stream starts and never later than 4 seconds before
+the request's first-content deadline. `DARKBLOOM_GEMMA_TOOL_REASONING_HOLD=0`
+turns it off; the LaunchAgent forwards it.
+
+### Qwen4-35B-A3B holds one decode-only step between prompt chunks
+
+While other requests decode, Qwen4-35B-A3B now runs one decode-only step after
+each prompt chunk instead of two. On a bench Mac, beside three decoding
+requests, one held step brought about 7K- and 15K-token prompts their first
+token 4.2 % and 5.3 % sooner; modeled from measured rates, a reply streamed in
+500 pieces ran 1.7 % slower beside the about 7K-token prompt and at least as
+fast beside the about 15K-token one. With one held step, beside a very long
+prompt: untested (tested prompts were about 7K-15K tokens).
+`DARKBLOOM_QWEN4_DECODE_STEPS_BETWEEN_CHUNKS=2` restores two; the LaunchAgent
+forwards it.
+
+### An opt-in mask cache and chained decode for forced and no-tool call grammars
+
+`DARKBLOOM_TOOL_CONSTRAINT_MASKS=1` (off by default) lets a Gemma 4 request with
+`tool_choice` `required`, a named function, or `none` with tools declared, and a
+Qwen4 forced call on its native framing, reuse the sampler's mask for a grammar
+state it has already masked instead of rebuilding it from the whole vocabulary
+every step. The batch it decodes in also keeps its pipelined (chained) decode.
+The tokens each step may take are unchanged. With the switch on, a forced call
+may do bounded extra preparation near the end of its token budget: at most one
+per state visited, all inside that one request and freed with it. Output is
+unchanged. A request whose stop sequences wrap the grammar is served as before
+(a known gap). It is a measurement arm.
+
 ## v0.10.25 — candidate (unpublished)
 
 Prepared on 2026-12-09; tagging and publication are separate steps.

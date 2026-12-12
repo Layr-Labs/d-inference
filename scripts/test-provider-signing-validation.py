@@ -151,7 +151,8 @@ class SigningValidationTests(unittest.TestCase):
         app_contents.mkdir(parents=True)
         write_app_with_cluster_helpers(source / app)
         for path in [app_contents / "MacOS" / executable, app_contents / "MacOS" / enclave,
-                     app_contents / "Helpers" / VALIDATION.FAN_HELPER]:
+                     app_contents / "Helpers" / VALIDATION.FAN_HELPER,
+                     app_contents / "Helpers" / VALIDATION.MEDIA_DECODER]:
             path.write_bytes(MACHO_ARM64)
             path.chmod(0o755)
         for relative, mode in (modes or {}).items():
@@ -261,7 +262,7 @@ class SigningValidationTests(unittest.TestCase):
         umask 077 left at mode 0700, as a private release build does."""
         products = root / "bin"
         products.mkdir()
-        for product in [*PRODUCTS.values(), VALIDATION.FAN_HELPER]:
+        for product in [*PRODUCTS.values(), VALIDATION.FAN_HELPER, VALIDATION.MEDIA_DECODER]:
             (products / product).write_bytes(MACHO_ARM64 + product.encode())
             (products / product).chmod(0o700)
         (root / "mlx.metallib").write_bytes(b"metallib")
@@ -278,7 +279,8 @@ class SigningValidationTests(unittest.TestCase):
 
     def executable_paths(self, app, names=PROD_NAMES):
         return [app / "Contents/MacOS" / names["cliName"], app / "Contents/MacOS" / names["enclaveName"],
-                *[app / "Contents/Helpers" / name for name in (VALIDATION.FAN_HELPER, *VALIDATION.CLUSTER_HELPER_EXECUTABLES)]]
+                *[app / "Contents/Helpers" / name
+                  for name in (VALIDATION.FAN_HELPER, VALIDATION.MEDIA_DECODER, *VALIDATION.CLUSTER_HELPER_EXECUTABLES)]]
 
     def test_stage_pack_and_unpack_keep_every_executable_0755_under_umask_077(self):
         previous = os.umask(0o077)
@@ -288,11 +290,12 @@ class SigningValidationTests(unittest.TestCase):
                 products = self.staged_from_private_build(root)
                 app = root / "stage" / PROD_NAMES["appBundleName"]
                 staged = self.executable_paths(app)
-                self.assertEqual([path.stat().st_mode & 0o7777 for path in staged], [0o755] * 5)
+                self.assertEqual([path.stat().st_mode & 0o7777 for path in staged], [0o755] * 6)
                 # Only the executables change mode; the build outputs keep theirs and every byte.
                 self.assertEqual((app / "Contents/MacOS/mlx.metallib").stat().st_mode & 0o777,
                                  (root / "mlx.metallib").stat().st_mode & 0o777)
-                for product, name in [(PRODUCTS["cli"], PROD_NAMES["cliName"]), (VALIDATION.FAN_HELPER, None)]:
+                for product, name in [(PRODUCTS["cli"], PROD_NAMES["cliName"]), (VALIDATION.FAN_HELPER, None),
+                                      (VALIDATION.MEDIA_DECODER, None)]:
                     self.assertEqual((products / product).stat().st_mode & 0o777, 0o700)
                     packaged = app / ("Contents/MacOS/" + name if name else "Contents/Helpers/" + product)
                     self.assertEqual(packaged.read_bytes(), (products / product).read_bytes())
@@ -307,13 +310,13 @@ class SigningValidationTests(unittest.TestCase):
                     VALIDATION.unpack(argparse.Namespace(archive=archive, output=root / "readback",
                         source_sha="", version=PROD))
                 readback = self.executable_paths(root / "readback" / PROD_NAMES["appBundleName"])
-                self.assertEqual([path.stat().st_mode & 0o7777 for path in readback], [0o755] * 5)
+                self.assertEqual([path.stat().st_mode & 0o7777 for path in readback], [0o755] * 6)
         finally:
             os.umask(previous)
 
     def test_unpack_refuses_an_executable_whose_mode_is_not_0755(self):
         executables = [f"MacOS/{PROD_NAMES['cliName']}", f"MacOS/{PROD_NAMES['enclaveName']}",
-                       f"Helpers/{VALIDATION.FAN_HELPER}",
+                       f"Helpers/{VALIDATION.FAN_HELPER}", f"Helpers/{VALIDATION.MEDIA_DECODER}",
                        *[f"Helpers/{name}" for name in VALIDATION.CLUSTER_HELPER_EXECUTABLES]]
         for relative in executables:
             # Modes every supported Python's tar extraction keeps as archived.
@@ -332,7 +335,7 @@ class SigningValidationTests(unittest.TestCase):
             with self.subTest(scenario=scenario), tempfile.TemporaryDirectory() as temporary:
                 app = Path(temporary) / PROD_NAMES["appBundleName"]
                 write_app_with_cluster_helpers(app)
-                for path in self.executable_paths(app)[:3]:
+                for path in self.executable_paths(app)[:4]:
                     path.write_bytes(MACHO_ARM64)
                     path.chmod(0o755)
                 fan = app / "Contents/Helpers" / VALIDATION.FAN_HELPER
@@ -365,7 +368,7 @@ class SigningValidationTests(unittest.TestCase):
                 root = Path(temporary)
                 unsigned = root / "qualified-unsigned"
                 write_app_with_cluster_helpers(unsigned / PROD_NAMES["appBundleName"])
-                for path in self.executable_paths(unsigned / PROD_NAMES["appBundleName"])[:3]:
+                for path in self.executable_paths(unsigned / PROD_NAMES["appBundleName"])[:4]:
                     path.write_bytes(MACHO_ARM64)
                     path.chmod(0o755)
                 app = root / "bundle" / PROD_NAMES["appBundleName"]
@@ -377,7 +380,7 @@ class SigningValidationTests(unittest.TestCase):
                                          "--version", PROD], capture_output=True, text=True)
                 if valid:
                     self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual([path.stat().st_mode & 0o7777 for path in self.executable_paths(app)], [0o755] * 5)
+                    self.assertEqual([path.stat().st_mode & 0o7777 for path in self.executable_paths(app)], [0o755] * 6)
                 else:
                     self.assertNotEqual(result.returncode, 0)
                     self.assertIn("has mode 0700", result.stderr)
@@ -406,6 +409,40 @@ class SigningValidationTests(unittest.TestCase):
         signer = (ROOT / "scripts/sign-cluster-helpers.sh").read_text()
         self.assertIn('--identifier "io.darkbloom.$name"', signer)
         self.assertIn("entitlements", signer)
+
+    def test_release_workflows_build_ship_sign_and_verify_the_media_decoder(self):
+        release = (ROOT / ".github/workflows/release-provider.yml").read_text()
+        validation = (ROOT / ".github/workflows/provider-signing-validation.yml").read_text()
+        action = (ROOT / ".github/actions/provider-release-build/action.yml").read_text()
+        for build in [action, validation]:
+            self.assertIn("--product darkbloom-media-decoder", build)
+        for workflow, command, prefix in [
+            (release, './scripts/sign-media-decoder.sh "$APP" "$KEYCHAIN_PATH" "$DEVELOPER_ID" "$APPLE_TEAM_ID"', ""),
+            (validation, 'bash tooling/scripts/sign-media-decoder.sh "$app" "$keychain" "$DEVELOPER_ID" "$APPLE_TEAM_ID"',
+             "tooling/"),
+        ]:
+            # Signed before the app, and verified again in the final bytes.
+            signed = workflow.index(f"{command} \\\n            {prefix}provider-swift/entitlements-media-decoder.plist\n")
+            self.assertLess(signed, workflow.index("--entitlements", signed))
+            self.assertIn("sign-media-decoder.sh --verify", workflow)
+        signer = (ROOT / "scripts/sign-media-decoder.sh").read_text()
+        self.assertIn('--launch-constraint-parent "$constraint_dir/parent.plist"', signer)
+        self.assertIn("<string>io.darkbloom.provider</string>", signer)
+        self.assertIn('identifier="io.darkbloom.$name"', signer)
+
+    def test_media_decoder_entitlements_plist_matches_the_signing_policy(self):
+        expected = {
+            "com.apple.security.hardened-process": True,
+            "com.apple.security.hardened-process.enhanced-security-version-string": "2",
+            "com.apple.security.hardened-process.platform-restrictions-string": "2",
+        }
+        name = "entitlements-media-decoder.plist"
+        self.assertIn(name, VALIDATION.SIGNING_ENTITLEMENTS)
+        plist = plistlib.loads((ROOT / "provider-swift" / name).read_bytes())
+        for value in [plist, VALIDATION.MEDIA_DECODER_ENTITLEMENTS]:
+            self.assertEqual(value, expected)
+            for key, required in expected.items():
+                self.assertIs(type(value[key]), type(required), key)
 
     def test_unpack_refuses_path_escape_and_links(self):
         for name, member_type in [("../escape", tarfile.REGTYPE), ("link", tarfile.SYMTYPE), ("hardlink", tarfile.LNKTYPE)]:
@@ -459,7 +496,7 @@ class SigningValidationTests(unittest.TestCase):
                 root = Path(temporary)
                 products = root / "bin"
                 products.mkdir()
-                for product in [*PRODUCTS.values(), "darkbloom-fan-helper"]:
+                for product in [*PRODUCTS.values(), "darkbloom-fan-helper", "darkbloom-media-decoder"]:
                     (products / product).write_text(product)
                 (root / "mlx.metallib").write_text("metallib")
                 # Resource staging is not run here, so the paged-source match is the cluster tests' to check.
@@ -542,7 +579,7 @@ class SigningValidationTests(unittest.TestCase):
             source = self.candidate(root / "candidate", self.renamed_document())
             products = root / "bin"
             products.mkdir()
-            for product in [*PRODUCTS.values(), "darkbloom-fan-helper"]:
+            for product in [*PRODUCTS.values(), "darkbloom-fan-helper", "darkbloom-media-decoder"]:
                 (products / product).write_text(product)
             (root / "mlx.metallib").write_text("metallib")
             with mock.patch.object(VALIDATION.subprocess, "run"), \
@@ -775,6 +812,40 @@ sys.stdout.write(signed[path])
                         with self.assertRaisesRegex(ValueError, f"Contents/{name} is signed without the hardened runtime"):
                             self.check_bundle_with_stub(app, clean, {name: kind})
 
+    def test_bundle_entitlements_require_exact_media_decoder_entitlements(self):
+        expected = VALIDATION.MEDIA_DECODER_ENTITLEMENTS
+        version = "com.apple.security.hardened-process.enhanced-security-version-string"
+        platform = "com.apple.security.hardened-process.platform-restrictions-string"
+        enabled = "com.apple.security.hardened-process"
+        decoder = "Helpers/darkbloom-media-decoder"
+        with tempfile.TemporaryDirectory() as temporary:
+            app = self.write_signed_app(Path(temporary))
+            (app / "Contents" / decoder).write_bytes(MACHO_ARM64)
+            clean = {str(path.relative_to(app / "Contents")): "" for path in VALIDATION.macho_files(app)}
+            clean[decoder] = plistlib.dumps(expected).decode()
+            self.check_bundle_with_stub(app, clean)
+            invalid = {
+                "empty dictionary": {},
+                "integer version": expected | {version: 2},
+                "integer platform restriction": expected | {platform: 2},
+                "integer in place of a boolean": expected | {enabled: 1},
+                "disabled": expected | {enabled: False},
+                "wrong version": expected | {version: "1"},
+                "wrong platform restriction": expected | {platform: "1"},
+                "extra entitlement": expected | {"com.apple.security.network.client": True},
+                "non-dictionary": list(expected),
+                **{f"missing {key}": {k: v for k, v in expected.items() if k != key} for key in expected},
+            }
+            for scenario, value in invalid.items():
+                with self.subTest(scenario=scenario), self.assertRaisesRegex(
+                    ValueError, f"Contents/{decoder} must carry exactly the media decoder Enhanced Security V2 entitlements"
+                ):
+                    self.check_bundle_with_stub(app, clean | {decoder: plistlib.dumps(value).decode()})
+            with self.assertRaisesRegex(ValueError, f"Contents/{decoder} must carry exactly"):
+                self.check_bundle_with_stub(app, clean | {decoder: ""})
+            with self.assertRaisesRegex(ValueError, f"Contents/{decoder} has malformed signed entitlements"):
+                self.check_bundle_with_stub(app, clean | {decoder: "invalid plist"})
+
     def test_bundle_entitlements_refuse_anything_but_thin_arm64(self):
         network = plistlib.dumps({"com.apple.security.network.client": True}).decode()
         executables = ["MacOS/darkbloom", "MacOS/darkbloom-enclave", "Helpers/darkbloom-fan-helper",
@@ -895,7 +966,8 @@ sys.stdout.write(signed[path])
             debug = root / "debug.plist"
             debug.write_bytes(plistlib.dumps({"com.apple.security.get-task-allow": True}))
             names = ["Helpers/darkbloom-fan-helper", "Helpers/darkbloom-cluster-worker",
-                     "Helpers/darkbloom-cluster-plan", "MacOS/darkbloom-enclave", "MacOS/darkbloom"]
+                     "Helpers/darkbloom-cluster-plan", "Helpers/darkbloom-media-decoder",
+                     "MacOS/darkbloom-enclave", "MacOS/darkbloom"]
             for name in names:
                 subprocess.run(["clang", "-o", str(app / "Contents" / name), str(root / "main.c")], check=True)
             # Only the linker's signature (arm64 always has one): not the Developer ID.
@@ -923,6 +995,20 @@ sys.stdout.write(signed[path])
             subprocess.run(["codesign", "--force", "--options", "runtime", "--entitlements", str(debug),
                             "--sign", "-", str(worker)], check=True, capture_output=True)
             self.assertEqual(VALIDATION.entitlement_problem(worker), "enables or malforms get-task-allow")
+            decoder = app / "Contents/Helpers/darkbloom-media-decoder"
+            command = ["codesign", "--force", "--options", "runtime", "--sign", "-"]
+            expected = ROOT / "provider-swift/entitlements-media-decoder.plist"
+            subprocess.run([*command, "--entitlements", str(expected), str(decoder)], check=True, capture_output=True)
+            self.assertIsNone(VALIDATION.media_decoder_entitlement_problem(decoder))
+
+            subprocess.run([*command, str(decoder)], check=True, capture_output=True)
+            self.assertIn("must carry exactly", VALIDATION.media_decoder_entitlement_problem(decoder))
+            integer_entitlements = root / "integer-version.plist"
+            version = "com.apple.security.hardened-process.enhanced-security-version-string"
+            integer_entitlements.write_bytes(plistlib.dumps(VALIDATION.MEDIA_DECODER_ENTITLEMENTS | {version: 2}))
+            subprocess.run([*command, "--entitlements", str(integer_entitlements), str(decoder)],
+                           check=True, capture_output=True)
+            self.assertIn("must carry exactly", VALIDATION.media_decoder_entitlement_problem(decoder))
             with self.assertRaisesRegex(ValueError, "Contents/Helpers/darkbloom-fan-helper is not signed by the Developer ID"), \
                     mock.patch("sys.stdout", new=io.StringIO()):
                 VALIDATION.bundle_entitlements(argparse.Namespace(app=app))

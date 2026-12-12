@@ -1,6 +1,6 @@
 # Test Provider And Native Contracts
 
-> Last updated: 2026-12-01
+> Last updated: 2026-12-09
 
 Run isolated Swift, native-resource, public-fixture and landing tests here.
 Backend integration and cross-implementation qualification are platform-owned.
@@ -1800,6 +1800,26 @@ prints the XPC services launchd started for its own process
 after decoding one image of every `InProcessImageTypes` type, and expects
 `com.apple.coremedia.videodecoder` after HEIC or AVIF where the Mac encodes
 them (`docs/threat-model.yaml`, T-063). It reads only its own pid domain.
+
+The `isolated-media-service-fixture` executable target
+(`provider-swift/Tests/IsolatedMediaServiceFixture/`) decodes the files it is
+given as serving does: images through `MediaIngest.decodeImageData`, MP4 and
+QuickTime movies through `IsolatedVideoProxy` with every frame read and one
+exact frame generated. It then prints the services launchd started for its own
+process. `IsolatedMediaDecodeTests` runs it on HEIC, AVIF and H.264, HEVC and
+AV1 movies and expects no `com.apple.coremedia.videodecoder` (T-072). The same
+suite checks the built `darkbloom-media-decoder`: its sandbox answers, a
+missing or over-budget helper, still and frame parity with Apple's decode in
+the test process (fixed media in
+`libs/darkbloom-media-decoder/Tests/DarkbloomMediaCodecsTests/Fixtures`), a
+written movie's timing, transform and sound, and edit-list shifting. The codec package's own tests run
+with `swift test --package-path libs/darkbloom-media-decoder`.
+
+Run `swift test --package-path libs/darkbloom-process-hardening` for the media
+helper's startup checks, including injected POSIX failures. Run
+`python3 scripts/test-provider-signing-validation.py` for the media helper's
+entitlement policy. The macOS test signs temporary binaries ad hoc and reads
+their entitlements back with `codesign`.
 
 The `boot-settings-collector-fixture` executable target
 (`provider-swift/Tests/BootSettingsCollectorFixture/`) runs the serve loop's

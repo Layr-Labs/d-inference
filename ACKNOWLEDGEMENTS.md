@@ -1,6 +1,6 @@
 # Third-party acknowledgements
 
-> Last updated: 2026-11-18
+> Last updated: 2026-12-04
 
 Darkbloom builds on the work of third-party library authors, maintainers, and
 contributors. Thank you for the software that makes this project possible.
@@ -31,6 +31,11 @@ own license information.
 | [toml++](https://github.com/marzer/tomlplusplus) | The TOML parser inside TOMLKit, vendored with it. |
 | [Swift Collections](https://github.com/apple/swift-collections) | Collection types used by the provider dependency stack. |
 | [Swift Numerics](https://github.com/apple/swift-numerics) | Numeric types used by the inference dependency stack. |
+| [dav1d](https://code.videolan.org/videolan/dav1d) | AV1 video and AVIF decoding in the isolated media decoder (`libs/darkbloom-media-decoder`). |
+| [libavif](https://github.com/AOMediaCodec/libavif) | AVIF container parsing in the isolated media decoder. |
+| [libde265](https://github.com/strukturag/libde265) | HEVC video and HEIC decoding in the isolated media decoder. |
+| [libheif](https://github.com/strukturag/libheif) | HEIF container parsing in the isolated media decoder. |
+| [OpenH264](https://github.com/cisco/openh264) | H.264 video decoding in the isolated media decoder. |
 
 Our MLX dependencies include the Darkbloom-maintained forks of
 [MLX](https://github.com/Layr-Labs/mlx),

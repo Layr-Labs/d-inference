@@ -203,15 +203,16 @@ func vlmDecodeVideoDataURIStaysInMemory() async throws {
             .filter { $0.hasPrefix("vlm-") && $0.hasSuffix(".mp4") })
 
     // A real, probeable 64x64 video passes the limits and stays owned by the
-    // memory-backed resource loader. Assert only that decode creates no new
-    // plaintext file: another parallel suite may legitimately delete a stale
-    // pre-existing `vlm-*.mp4` between these snapshots.
+    // memory-backed resource loader, whose movie is produced from the inline
+    // bytes. Assert only that decode creates no new plaintext file: another
+    // parallel suite may legitimately delete a stale pre-existing `vlm-*.mp4`
+    // between these snapshots.
     let (video, framePixels) = try await MediaIngest.decodeVideo(tinyMP4DataURI)
     guard case .memoryBacked(let memoryAsset) = video.source else {
         Issue.record("expected .memoryBacked, got \(video)")
         return
     }
-    #expect(memoryAsset.byteCount == Data(base64Encoded: tinyMP4Base64)!.count)
+    #expect(memoryAsset.encodedByteCount == Data(base64Encoded: tinyMP4Base64)!.count)
     #expect(framePixels == 64 * 64)
 
     let newTempFiles = try Set(

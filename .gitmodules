@@ -8,3 +8,18 @@
 	path = libs/mlx
 	url = https://github.com/Layr-Labs/mlx.git
 	branch = main
+[submodule "libs/darkbloom-media-decoder/vendor/openh264"]
+	path = libs/darkbloom-media-decoder/vendor/openh264
+	url = https://github.com/cisco/openh264.git
+[submodule "libs/darkbloom-media-decoder/vendor/dav1d"]
+	path = libs/darkbloom-media-decoder/vendor/dav1d
+	url = https://github.com/videolan/dav1d.git
+[submodule "libs/darkbloom-media-decoder/vendor/libavif"]
+	path = libs/darkbloom-media-decoder/vendor/libavif
+	url = https://github.com/AOMediaCodec/libavif.git
+[submodule "libs/darkbloom-media-decoder/vendor/libde265"]
+	path = libs/darkbloom-media-decoder/vendor/libde265
+	url = https://github.com/strukturag/libde265.git
+[submodule "libs/darkbloom-media-decoder/vendor/libheif"]
+	path = libs/darkbloom-media-decoder/vendor/libheif
+	url = https://github.com/strukturag/libheif.git

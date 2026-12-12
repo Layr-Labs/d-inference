@@ -937,11 +937,20 @@ public enum MediaIngest {
     static func decodeImageData(
         _ data: Data, maxImagePixels: Int = Self.maxImagePixels
     ) throws -> UserInput.Image {
-        try requireInProcessImageType(data)
-        if let pixels = imagePixelCount(data), pixels > maxImagePixels {
+        let knownPixels = imagePixelCount(data)
+        if let pixels = knownPixels, pixels > maxImagePixels {
             throw MediaError.mediaTooLarge(
                 "image is \(pixels) px; per-image cap is \(maxImagePixels) px")
         }
+        // HEIC/HEIF and AVIF decode in the sandboxed helper, never in
+        // VideoToolbox's decoder service (T-072). The helper applies the
+        // file's rotation, mirroring and crop.
+        if let format = IsolatedStillDecode.format(of: data) {
+            let image = try IsolatedStillDecode.decode(
+                data, format: format, maxPixels: maxImagePixels, knownPixels: knownPixels)
+            return .ciImage(normalizedExtent(CIImage(cgImage: image)))
+        }
+        try requireInProcessImageType(data)
         // Full image at index 0 (never the EXIF thumbnail) with the file's
         // orientation applied. `CIImage(data:)` skips EXIF rotation and can
         // surface a JPEG thumbnail — both turn a real photograph into
@@ -1022,6 +1031,25 @@ public enum MediaIngest {
         maxVideoDurationSeconds: Double = Self.maxVideoDurationSeconds,
         maxMediaDecodedBytes: Int = Self.maxMediaDecodedBytes
     ) async throws -> (video: UserInput.Video, framePixels: Int) {
+        let admitted = try await admitVideo(
+            uri, maxFramePixels: maxFramePixels, maxVideoDurationSeconds: maxVideoDurationSeconds,
+            maxMediaDecodedBytes: maxMediaDecodedBytes)
+        // H.264, HEVC and AV1 frames come from the sandboxed helper through a
+        // proxy movie, never from VideoToolbox's decoder service (T-072).
+        if let proxy = try await IsolatedVideoProxy.make(admitted.data) {
+            return (.memoryBacked(try MemoryBackedVideoAsset(source: proxy)), admitted.framePixels)
+        }
+        return (.memoryBacked(admitted.asset), admitted.framePixels)
+    }
+
+    /// Reads an inline video and checks its container and limits without
+    /// decoding a frame: the bytes, their asset, and the frame size.
+    static func admitVideo(
+        _ uri: String,
+        maxFramePixels: Int = Self.maxImagePixels,
+        maxVideoDurationSeconds: Double = Self.maxVideoDurationSeconds,
+        maxMediaDecodedBytes: Int = Self.maxMediaDecodedBytes
+    ) async throws -> (data: Data, asset: MemoryBackedVideoAsset, framePixels: Int) {
         guard uri.hasPrefix("data:") else {
             throw MediaError.invalidURL(uri)
         }
@@ -1064,7 +1092,7 @@ public enum MediaIngest {
         let framePixels = try enforceVideoLimits(
             metadata, maxFramePixels: maxFramePixels,
             maxDurationSeconds: maxVideoDurationSeconds)
-        return (.memoryBacked(memoryAsset), framePixels)
+        return (data, memoryAsset, framePixels)
     }
 
     /// Top-level atom types an ISO BMFF (MP4 or QuickTime) file starts with.

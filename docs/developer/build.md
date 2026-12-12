@@ -1,6 +1,6 @@
 # Build The Provider And Landing
 
-> Last updated: 2026-11-21
+> Last updated: 2026-12-09
 
 Build the provider, its source-matched native resources, and the independent
 landing site from this repository. Backend, sidecar, console and admin builds
@@ -1311,6 +1311,10 @@ Apple verification remains separate, and release execution still needs explicit
 human authorization. It uses trusted-source checks, and its signing and
 publication jobs run in
 [GitHub environments](../operations/provider-release.md#github-environments).
+
+The release and signing-validation lanes use the media decoder's dedicated
+entitlements plist when signing the staged helper. See the
+[media decoder signing and verification steps](../operations/provider-release.md#media-decoder).
 
 Changelog checks use Python's standard library. Run `make changelog-check` and
 `make changelog-preview`; neither edits `CHANGELOG.md`. Only authorized release

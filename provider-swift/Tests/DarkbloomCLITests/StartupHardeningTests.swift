@@ -402,6 +402,7 @@ struct StartupEntry: Sendable, CustomTestStringConvertible {
     static let shipped = [
         StartupEntry(path: "provider-swift/Sources/darkbloom/main.swift", mainDeclaration: nil),
         StartupEntry(path: "provider-swift/Sources/DarkbloomFanHelper/main.swift", mainDeclaration: nil),
+        StartupEntry(path: "provider-swift/Sources/DarkbloomMediaDecoderHelper/main.swift", mainDeclaration: nil),
         StartupEntry(path: "provider-swift/Sources/darkbloom-enclave-cli/EnclaveCLI.swift",
                      mainDeclaration: "static func main() {"),
         StartupEntry(path: "libs/darkbloom-cluster-worker/Sources/DarkbloomClusterWorker/WorkerMain.swift",

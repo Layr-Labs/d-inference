@@ -118,9 +118,11 @@ struct NemotronSuperVideoDecodeTests {
         var count = 0
         while try planned.next() != nil { count += 1 }
         #expect(count == 2 * plan.tubelets)
-        // Five seconds, then 2 ms a frame and 4 ns a coded pixel, at most two minutes.
+        // Five seconds, then 2 ms a frame and 70 ns a coded pixel, at most two minutes.
         #expect(Decode.decodeAllowance(frames: 240, codedPixels: 64 * 64)
-            == .seconds(5) + .nanoseconds(240 * (2_000_000 + 4 * 64 * 64)))
+            == .seconds(5) + .nanoseconds(240 * (2_000_000 + 70 * 64 * 64)))
+        #expect(Decode.decodeAllowance(frames: 300, codedPixels: 1_920 * 1_088)
+            == .seconds(5) + .nanoseconds(300 * (2_000_000 + 70 * 1_920 * 1_088)))
         #expect(Decode.decodeAllowance(frames: 18_000, codedPixels: 1_920 * 1_088) == .seconds(120))
         #expect(Decode.decodeAllowance(frames: Decode.maximumSourceFrames,
                                        codedPixels: NemotronSuperServingPolicy.maximumVideoFramePixels)
@@ -187,7 +189,7 @@ struct NemotronSuperVideoDecodeTests {
     /// The type hint follows the SDK container rule `MediaIngest` applied, so
     /// a legacy QuickTime movie without `ftyp` is read as QuickTime.
     @Test func containerTypeFollowsTheSharedIngestRule() async throws {
-        typealias Asset = NemotronSuperVideoAsset
+        typealias Asset = InMemoryVideoAsset
         func atom(_ type: String, _ payload: [UInt8] = [], size: UInt32? = nil) -> Data {
             var data = Data()
             withUnsafeBytes(of: (size ?? UInt32(8 + payload.count)).bigEndian) { data.append(contentsOf: $0) }

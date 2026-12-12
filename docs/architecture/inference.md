@@ -1,6 +1,6 @@
 # Provider inference engine
 
-> Last updated: 2026-12-09
+> Last updated: 2026-12-12
 
 How a chat-completion request is served inside the `darkbloom` provider
 process: one in-process engine (`mlx-swift-lm`
@@ -714,7 +714,12 @@ link setup's owner-only script runs with sudo in the same terminal
 ordinary mode while sudo reads the password (`ClusterOnboardingConsole.suspended`).
 
 A DevNet build is installed as `Darkbloom Dev.app`, and its CLI is
-`darkbloom-dev`. A saved setup accepts a space in its installed paths
+`darkbloom-dev`; a pen-test build is installed as `Darkbloom Pentest.app`, and
+its CLI is `darkbloom-pentest`. Only a dev or staging build opens an SSH route
+to the other Mac of a pair, and only in a process started with
+`DARKBLOOM_CLUSTER_DEVELOPER_SSH=1` (the developer harness); a production or
+pen-test build never does (`DistributedInstalledDeveloperSSH`,
+`BuildEnvironment.keepsProductionServingRules`). A saved setup accepts a space in its installed paths
 (`ClusterConfigurationSyntax.installedPath`). The orphan sweep, the teardown
 check and `cancel-all` know an owner by the CLI name of each build environment
 (`ClusterOrphanReaper.ownerExecutableNames`). The cluster service stop knows

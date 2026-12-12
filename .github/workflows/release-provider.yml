@@ -1481,9 +1481,9 @@ jobs:
     needs: [resolve-env, build-and-release]
     if: ${{ !cancelled() && needs.resolve-env.result == 'success' && needs.build-and-release.result == 'success' && needs.resolve-env.outputs.publish == 'true' && needs.resolve-env.outputs.environment == 'pentest' }}
     runs-on: ubuntu-24.04
-    # No environment and no secret. The OIDC token's subject is then
-    # repo:Layr-Labs/d-inference:ref:refs/heads/master, and the pen-test's
-    # identity provider admits only this workflow file on master, dispatched.
+    # No environment and no secret. The pen-test's identity provider admits
+    # only a dispatch on master of release-swift.yml calling this workflow
+    # file, and names the principal by this file's job_workflow_ref.
     timeout-minutes: 60
     permissions:
       contents: read

@@ -383,9 +383,12 @@ def stage_pentest(root, env):
     payload = checked_payload(root, env)
     body = registration_body(payload)
     (root / 'registration.json').write_bytes(body)
+    # A parallel composite upload deletes its parts at the end, which the
+    # create-only upload account may not do: upload each object in one piece.
+    gcloud_env = dict(os.environ, CLOUDSDK_STORAGE_PARALLEL_COMPOSITE_UPLOAD_ENABLED='False')
     for name, local in pentest_objects(payload):
         subprocess.run(['gcloud', 'storage', 'cp', '--no-clobber', '--quiet', str(root / local),
-                        f'gs://{PENTEST_BUCKET}/{name}'], check=True)
+                        f'gs://{PENTEST_BUCKET}/{name}'], check=True, env=gcloud_env)
     # --no-clobber keeps an object that exists. A retry of this job finds its
     # own bytes there; a second signing of the same version (a rerun of the
     # whole run) would find the first one's, so the registration must be ours.

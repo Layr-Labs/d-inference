@@ -12,12 +12,13 @@ struct Start: AsyncParsableCommand {
         Scans local MLX models, lets you pick which to serve, then launches
         a launchd background service. Use --model to skip the interactive picker.
 
-        A first start asks nothing: it serves the Darkbloom network and this Mac's local
-        API, and Darkbloom keeps serving while you use it. That choice is saved, and so is
-        a flag: only you (--local, or `darkbloom local`), the Darkbloom network alone
-        (--network), or both with Darkbloom paused while you use this Mac (--me-first).
-        Every choice serves in the background; --local --here serves only you in this
-        terminal instead.
+        In release builds, single-Mac serving requires choosing either Only me (--local,
+        or `darkbloom local`) or the Darkbloom network alone (--network); Both mode is
+        unavailable in release network serving and any saved choice is preserved until
+        you pick a mode. In debug builds, a first start asks nothing and defaults to Both
+        with Darkbloom never paused, or Both with Darkbloom paused while you use this Mac
+        (--me-first). Every choice serves in the background; --local --here serves only
+        you in this terminal instead.
 
         On a Mac in a two-Mac cluster it starts the pair instead, also after `stop`: in a
         terminal the `darkbloom cluster` screen; without one the pair's saved model,
@@ -58,14 +59,14 @@ struct Start: AsyncParsableCommand {
     @Flag(help: "With --local: serve Only me in this terminal for this session (closing it, or Ctrl-C, stops it), instead of the background service.")
     var here = false
 
-    @Flag(help: "Serve a local OpenAI endpoint ALONGSIDE the coordinator (unified mode): same loaded models serve both the public fleet and local clients. Darkbloom pauses while you use it unless --no-me-first. Saved.")
+    @Flag(help: "Serve a local OpenAI endpoint ALONGSIDE the coordinator (unified mode; unavailable in single-Mac release builds, where you must choose --local or --network): same loaded models serve both the public fleet and local clients. Darkbloom pauses while you use it unless --no-me-first. Saved.")
     var localEndpoint = false
 
     @Flag(help: "Serve the Darkbloom network only, with no local API. Saved.")
     var network = false
 
     @Flag(inversion: .prefixedNo, exclusivity: .exclusive,
-          help: "--me-first: Darkbloom and you, you first. Darkbloom pauses while you use this Mac's local API and comes back once you're idle (saved). --no-me-first: Darkbloom keeps serving while you use it (saved).")
+          help: "--me-first: Darkbloom and you, you first (unavailable in single-Mac release builds; choose --local or --network). Darkbloom pauses while you use this Mac's local API and comes back once you're idle (saved). --no-me-first: Darkbloom keeps serving while you use it (saved).")
     var meFirst: Bool?
 
     @Option(name: .customLong("me-first-idle"),
@@ -421,7 +422,9 @@ struct Start: AsyncParsableCommand {
                     // Likewise a start that would ask for its models (checked again after `resolveServing`, where a Mac
                     // that isn't paired meets it), and one that would install the Darkbloom service on a Mac that
                     // can't serve it (checked again below, from the same reading).
-                    let soloMode = localFirstOptions.mode(saved: saved).mode
+                    let soloResolved = localFirstOptions.mode(saved: saved)
+                    try Self.refuseBothModeCoResidencyIfEnforced(mode: soloResolved.mode, source: soloResolved.source)
+                    let soloMode = soloResolved.mode
                     try requireModelsNamedWithoutTerminal(mode: soloMode)
                     let reading = readBootSecurity()
                     if Self.refusesBeforeSetup(Self.singleMacServing(mode: soloMode, here: here, foreground: foreground),
@@ -503,6 +506,7 @@ struct Start: AsyncParsableCommand {
         // How this Mac serves: a flag, the saved choice, or the default.
         let (serving, loopbackNote) = try Self.onlyMeServiceOnLoopback(resolveServing(saved: settingsBeforePair),
                                                                        startedByAService: Self.startedByAService)
+        try Self.refuseBothModeCoResidencyIfEnforced(serving)
         if let loopbackNote { printError("warning: \(loopbackNote)") }
         try Self.refuseNoAuthBind(serving, foreground: foreground)
         let localOnly = serving.mode == .local
@@ -533,6 +537,7 @@ struct Start: AsyncParsableCommand {
             scheduleEdit = (current, draft)
         }
 
+        if !localOnly { Qwen4NgramResidency.enforceMemoryResidencyForNetworkServing() }
         let snapshot = try loadRuntimeSnapshot(configOptions: configOptions)
         try CacheStorage.configure(snapshot.config.cache)
         let effectiveCoordinator = coordinatorURL ?? snapshot.config.coordinator.url
@@ -544,8 +549,7 @@ struct Start: AsyncParsableCommand {
         if !localOnly { try effectiveConfig.schedule?.validate() }
         if localOnly {
             if autopilot == true { throw ValidationError("Autopilot requires a network provider.") }
-            // A standalone local invocation does not inherit network residency
-            // restrictions or change the saved network enrollment.
+            // Only me does not change the saved network enrollment.
             effectiveConfig.backend.modelAutopilot.enabled = false
         }
         if let idleTimeout {
@@ -668,11 +672,19 @@ struct Start: AsyncParsableCommand {
     }
 
     /// How this start serves (`StartServingResolver`). Nothing is saved yet: `saveServingChoice` saves once the start
-    /// goes ahead.
+    /// goes ahead. In release builds (`enforcedReleaseNetwork`), single-Mac `Both` mode (fresh default, saved, or
+    /// explicit) is refused before probing ports, reading the Keychain, saving config, draining, or installing a service.
     /// `saved`: the [local] settings this start already read and checked (a paired Mac's, before the pair is touched);
     /// nil reads them now.
-    func resolveServing(environment: ServingEnvironment = .live, saved checked: LocalSettings?? = nil) throws -> StartServing {
+    func resolveServing(
+        environment: ServingEnvironment = .live,
+        saved checked: LocalSettings?? = nil,
+        enforcedReleaseNetwork: Bool = ServiceLaunchCheck.enforcedInThisBuild
+    ) throws -> StartServing {
         let saved = try checked ?? savedLocalSettings(configPath: configOptions.config)
+        let resolvedMode = localFirstOptions.mode(saved: saved)
+        try Self.refuseBothModeCoResidencyIfEnforced(
+            mode: resolvedMode.mode, source: resolvedMode.source, enforced: enforcedReleaseNetwork)
         let serving = try StartServingResolver.resolve(localFirstOptions, saved: saved, environment: environment)
         if serving.mode == .local, !local {
             // `--local` is refused with these at the start of `run`; a saved Only me here, before anything is saved.

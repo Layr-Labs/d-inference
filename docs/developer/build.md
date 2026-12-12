@@ -1,6 +1,6 @@
 # Build The Provider And Landing
 
-> Last updated: 2026-11-21
+> Last updated: 2026-12-09
 
 Build the provider, its source-matched native resources, and the independent
 landing site from this repository. Backend, sidecar, console and admin builds
@@ -40,6 +40,9 @@ product before running the [authorization guidance tests](test.md#provider-autho
 They exercise shared production decisions without invoking status/doctor's
 host probes or native Apple operations; signed-release qualification remains
 separate.
+
+The standalone process-hardening package builds and tests independently of
+MLX. Run the [startup hardening tests](test.md#startup-hardening) on macOS.
 
 ## Cluster metadata check builds
 

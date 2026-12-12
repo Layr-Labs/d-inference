@@ -31,10 +31,10 @@ import Foundation
                 Darwin.exit(0)
             }
             // Every command below reads the data-plane credential, a key or
-            // requests (the two above read none): in a release-signed worker,
-            // the serving gate first.
+            // requests (the two above read none). Apply serving hardening first.
             let servingGate = WorkerServingGate.live()
             try servingGate.requireAtStart()
+            try WorkerProcessHardening.applyForServing(enforced: servingGate.enforced)
             if arguments.first == "--glm-calibration-quote" {
                 try GLM5NextCalibrationQuoteCommand.run(arguments: Array(arguments.dropFirst()))
                 Darwin.exit(0)

@@ -106,7 +106,6 @@ struct Report: AsyncParsableCommand {
         } else {
             snapshot = try loadRuntimeSnapshot(configOptions: configOptions)
         }
-        let httpBase = coordinatorHTTPBase(snapshot.config.coordinator.url)
 
         print("Darkbloom Log Report")
         print("  Window:  \(last)")
@@ -179,9 +178,10 @@ struct Report: AsyncParsableCommand {
 
         print("Uploading to coordinator...")
         do {
+            let token = ReportAppAttestEvidence.authToken(invokingHome: invokingHome)
+            let issuer = token.flatMap { ReportAppAttestEvidence.authTokenIssuer(for: $0, invokingHome: invokingHome) }
             let reportID = try await uploadReport(
-                httpBase: httpBase, logData: logData,
-                token: ReportAppAttestEvidence.authToken(invokingHome: invokingHome))
+                coordinatorURL: snapshot.config.coordinator.url, logData: logData, token: token, tokenIssuerURL: issuer)
             print()
             print("  Report uploaded successfully!")
             print("  Report ID: \(reportID)")
@@ -228,10 +228,26 @@ struct Report: AsyncParsableCommand {
         return data
     }
 
-    private func uploadReport(httpBase: String, logData: Data, token: String?) async throws -> Int64 {
-        guard let url = URL(string: "\(httpBase)/v1/provider/log-report") else {
-            throw URLError(.badURL)
+    static func buildUploadRequest(
+        coordinatorURL: String, logData: Data, token: String?, tokenIssuerURL: String?,
+        requireHTTPS: Bool = ServiceLaunchCheck.enforcedInThisBuild
+    ) throws -> (request: URLRequest, origin: AuthTokenStore.Origin) {
+        guard var components = URLComponents(string: coordinatorURL),
+              let origin = AuthTokenStore.normalizedOrigin(of: coordinatorURL) else { throw URLError(.badURL) }
+        if token != nil, requireHTTPS, origin.scheme != "https" {
+            throw NSError(domain: "darkbloom.report", code: 1,
+                          userInfo: [NSLocalizedDescriptionKey: "Authenticated report uploads require HTTPS in release builds"])
         }
+        components.scheme = origin.scheme
+        let providerPath = "/ws/provider"
+        var basePath = components.percentEncodedPath
+        while basePath.hasSuffix("/") { basePath.removeLast() }
+        if basePath.hasSuffix(providerPath) { basePath.removeLast(providerPath.count) }
+        while basePath.hasSuffix("/") { basePath.removeLast() }
+        components.percentEncodedPath = basePath + "/v1/provider/log-report"
+        components.query = nil
+        components.fragment = nil
+        guard let url = components.url else { throw URLError(.badURL) }
 
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -239,11 +255,19 @@ struct Report: AsyncParsableCommand {
         request.httpBody = logData
         request.timeoutInterval = 60
 
-        if let token {
+        if let token, tokenIssuerURL.flatMap(AuthTokenStore.normalizedOrigin(of:)) == origin {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
+        return (request, origin)
+    }
 
-        let (data, response) = try await CoordinatorURLSession.shared.data(for: request)
+    private func uploadReport(coordinatorURL: String, logData: Data, token: String?, tokenIssuerURL: String?) async throws -> Int64 {
+        let requireHTTPS = ServiceLaunchCheck.enforcedInThisBuild
+        let (request, origin) = try Self.buildUploadRequest(
+            coordinatorURL: coordinatorURL, logData: logData, token: token, tokenIssuerURL: tokenIssuerURL,
+            requireHTTPS: requireHTTPS)
+        let redirect = ReportRedirectDelegate(origin: origin, requireHTTPS: requireHTTPS)
+        let (data, response) = try await CoordinatorURLSession.shared.data(for: request, delegate: redirect)
         guard let httpResponse = response as? HTTPURLResponse else {
             throw URLError(.badServerResponse)
         }
@@ -258,4 +282,29 @@ struct Report: AsyncParsableCommand {
         return try Self.decodeUploadReportID(data)
     }
 
+}
+
+final class ReportRedirectDelegate: NSObject, URLSessionTaskDelegate, Sendable {
+    let origin: AuthTokenStore.Origin
+    let requireHTTPS: Bool
+
+    init(origin: AuthTokenStore.Origin, requireHTTPS: Bool) {
+        self.origin = origin
+        self.requireHTTPS = requireHTTPS
+    }
+
+    static func allowsRedirect(from origin: AuthTokenStore.Origin, to url: URL, requireHTTPS: Bool) -> Bool {
+        guard let scheme = url.scheme?.lowercased(), scheme == "https" || (!requireHTTPS && scheme == "http") else {
+            return false
+        }
+        return AuthTokenStore.normalizedOrigin(of: url) == origin
+    }
+
+    func urlSession(
+        _ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest, completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        let allowed = request.url.map { Self.allowsRedirect(from: origin, to: $0, requireHTTPS: requireHTTPS) } ?? false
+        completionHandler(allowed ? request : nil)
+    }
 }

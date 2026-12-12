@@ -1,6 +1,6 @@
 # Provider Encryption And Privacy
 
-> Last updated: 2026-12-08
+> Last updated: 2026-12-11
 
 This page describes the provider's plaintext boundary, encrypted network traffic
 and local cache storage. Backend cryptographic implementation and consumer
@@ -98,7 +98,17 @@ the sealer also keeps SHA-256 over the raw `nonce ‖ box` of each frame it
 seals, in order (`ResponseFrameSealer.framesSHA256`). The Mac signs that
 digest, the sealed usage's digest and the usage in the request's
 `blind_usage`, so a client can check that the frames it received are the ones
-the Mac sent.
+the Mac sent. Blind requests honor the consumer's sealed `cache_policy`
+(narrowed by any plaintext frame hint, so sealed `memory_only` is never
+ignored), and the replay cache (`CoordinatorServedRequests`) fails closed at
+its 65,536-entry capacity instead of evicting still-live unexpired entries.
+
+WebSocket code-identity resume challenges (`code_attestation_resume_challenge`)
+are domain-separated from APNs push and `app_attest_shadow` `assert` nonces:
+`ProviderLoop` requires a one-shot per-connection pending resume state and
+`SealedChallengeShape.isCodeIdentityResumeNonce` accepts only the 88-byte
+`<44-byte-base64>.<43-byte-base64url>` shape, refusing bare 44-byte push or
+`assert` nonces on the resume handler.
 
 Provider cryptography is implemented by
 `provider-swift/Sources/ProviderCore/Crypto/NodeKeyPair.swift` and the provider loop.
@@ -156,13 +166,16 @@ including one restricted with `SecTrustSetAnchorCertificatesOnly`, is sent to
 substituted trust service could answer it. Instead the provider:
 
 - takes the leaf whose key the handshake proved (`SecTrustCopyKey`, which reads
-  the input leaf locally, `SecTrust.c`);
+  the input leaf locally, `SecTrust.c`), enforcing canonical DER minimal
+  long-form lengths, strict booleans (`0x00`/`0xFF`), and unique extension OIDs;
 - requires a subjectAltName dNSName for the host (RFC 6125 matching: one
-  left-most wildcard label at most);
+  left-most wildcard label at most), leaf `digitalSignature` `KeyUsage` and
+  `serverAuth` `ExtendedKeyUsage`;
 - follows issuers whose signatures verify under the next key, each a
-  certificate authority (basicConstraints cA), each within its validity, none
-  carrying a critical extension the check does not read (so a name-constrained
-  authority is not followed), up to four issuers;
+  certificate authority (`BasicConstraints` `cA` and `pathLenConstraint`) with
+  `keyCertSign` `KeyUsage`, each within its validity, none carrying a critical
+  extension the check does not genuinely evaluate (including critical
+  `certificatePolicies` or `nameConstraints`), up to four issuers;
 - stops when one of the pinned keys verifies a signature. Verification uses
   public `SecKey`s, which verify in this process (corecrypto: `SecECKey.m`
   `SecECPublicKeyCopyOperationResult`, `SecRSAKey.c`).

@@ -83,12 +83,16 @@ enum InklingToolReasoningHold {
 
     /// `DARKBLOOM_GEMMA_TOOL_REASONING_HOLD`: Gemma 4 `auto` tool requests hold
     /// their thought the same way (`Mode.gemmaThoughtText`, `appliesToGemma`),
-    /// so `GemmaAutoCallCheck` can refuse a call that follows it. Off unless
-    /// `1`, `on`, `true` or `yes` (trimmed, any letter case; the opt-in words
-    /// of `InklingAutoCallRetry`): a held thought moves its response's first
-    /// byte to the end of the thought. Read once per process.
+    /// so `GemmaAutoCallCheck` can refuse a call that follows it and
+    /// `GemmaAutoCallRetry` serve it once more on the same Mac. Without the
+    /// hold, a thought starts the response, so a call after it leaves unchecked
+    /// and OpenRouter counts a schema miss against the endpoint. On unless `0`,
+    /// `off`, `false` or `no` (trimmed, any letter case; the off words of
+    /// `InklingToolHeartbeatHold`), which stream the thought at once, as in
+    /// 0.10.25: a held thought moves its response's first byte to the end of
+    /// the thought, bounded as `releaseAt` bounds it. Read once per process.
     static let gemmaEnvironmentKey = "DARKBLOOM_GEMMA_TOOL_REASONING_HOLD"
-    static let gemmaEnabled = InklingAutoCallRetry.isEnabled(ProcessInfo.processInfo.environment[gemmaEnvironmentKey])
+    static let gemmaEnabled = InklingToolHeartbeatHold.isEnabled(ProcessInfo.processInfo.environment[gemmaEnvironmentKey])
     private static let gemmaModelTypes: Set<String> = ["gemma4", "gemma4_text"]
 
     /// Whether `modelType` writes its thought as Gemma 4 answer text.
@@ -142,14 +146,27 @@ enum InklingToolReasoningHold {
             && prepared.mode == .auto && prepared.tools?.isEmpty == false && !withholdsReasoning && !logprobs
     }
 
+    /// The longest a Gemma 4 thought is held (`Mode.gemmaThoughtText`), shorter
+    /// than `fallbackHold`: a held thought, a call refused at its end and the
+    /// same-Mac retry (`GemmaAutoCallRetry`) must still send a first byte
+    /// within OpenRouter's no-byte cut (≈10 s), which applies with or without
+    /// a first-content deadline.
+    static let gemmaFallbackHold: Duration = .seconds(5)
+
     /// When the hold ends: `deadlineMargin` before the first-content
-    /// deadline, or `fallbackHold` after `start`, whichever is sooner.
-    static func releaseAt(start: ContinuousClock.Instant, deadline: FirstContentDeadline?)
-        -> ContinuousClock.Instant
+    /// deadline, or `fallback` after `start`, whichever is sooner.
+    static func releaseAt(start: ContinuousClock.Instant, deadline: FirstContentDeadline?,
+                          fallback hold: Duration = fallbackHold) -> ContinuousClock.Instant
     {
-        let fallback = start + fallbackHold
+        let fallback = start + hold
         guard let deadline else { return fallback }
         return min(fallback, deadline.instant - deadlineMargin)
+    }
+
+    /// The hold's cap for a gate of `mode`: `gemmaFallbackHold` for Gemma 4's
+    /// thought, `fallbackHold` otherwise.
+    static func fallback(for mode: Mode) -> Duration {
+        mode == .gemmaThoughtText ? gemmaFallbackHold : fallbackHold
     }
 
     /// One request's held thought, in stream order.

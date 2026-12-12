@@ -242,7 +242,9 @@ enum ToolStreamPreparation {
         case .required, .named:
             guard prepared.clientStreams else { return false }
             switch strategy {
-            case .gemmaGrammar: return forced.gemma
+            // Held whole while nothing has left when its checks assert what
+            // a widened grammar dropped (`checksForcedCallsBeforeStart`).
+            case .gemmaGrammar: return forced.gemma && !prepared.checksForcedCallsBeforeStart
             case .structuredPostValidation:
                 return forced.qwen && ToolChoiceEnforcementPolicy.splitsQwenReasoningBeforeTools(context)
             case .harmonyFraming: return forced.gptOSS

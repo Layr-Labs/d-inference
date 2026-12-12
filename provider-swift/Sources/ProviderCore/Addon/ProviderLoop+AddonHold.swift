@@ -259,6 +259,10 @@ extension ProviderLoop {
         let retained = await unloadAllModelsForAddonHold(generation: generation)
         guard ownsAddonHold(generation) else { return }
         await releaseReclaimableMemoryForLoad()
+        guard await drainSovereignGPUKVScrubsForHandoff() else {
+            if ownsAddonHold(generation) { addonHoldTask = nil }
+            return
+        }
         await refreshActivationReserve()
         await updateAggregateCapacity()
         guard ownsAddonHold(generation) else { return }

@@ -83,6 +83,18 @@ hibernates, to its sleep image; the RAM-only tier's entries are wired, so never
 swapped, and released before the Mac sleeps. Model-weight files are described
 in their own references.
 
+## GPU KV buffer retirement
+
+`SovereignGPUKVScrubber` fills submitted Metal KV buffers with zero on a
+dedicated blit queue. Submit a buffer once its producing GPU work has finished.
+A consumer on another queue calls `SovereignGPUKVScrubTicket.encodeWait`
+before using the buffer. CPU access waits for `wait()` to return successfully.
+The add-on hold waits for pending scrubs after releasing reclaimable memory
+and keeps the handoff unsettled if a submitted scrub fails. Coverage applies
+to buffers explicitly submitted by their owners. SSD checkpoint encryption and
+retention have their own rules below.
+`provider-swift/Sources/ProviderCore/Security/Sovereign/SovereignGPUKVScrubber.swift`.
+
 ## DBK3 file format
 
 Every `.dbk3` file is the reviewed v1 `DBKV` chunked AES-GCM scheme (the

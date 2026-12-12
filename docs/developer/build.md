@@ -44,6 +44,23 @@ separate.
 The standalone process-hardening package builds and tests independently of
 MLX. Run the [startup hardening tests](test.md#startup-hardening) on macOS.
 
+## Sovereign security checks
+
+`provider-swift/Sources/CSovereignHardware/` builds with ProviderCore. On
+Apple ARM64 it probes `FEAT_DIT` before using the DIT register. The timing
+guard, weight vault, GPU scrubber and TOPLOC implementation compile without
+MLX imports. Run the focused suites from the root with the provider's normal
+test prerequisites in place.
+
+```bash
+swift test --package-path provider-swift --filter 'DataIndependentTimingAndSiliconFloorTests|SovereignWeightVaultTests|SovereignGPUKVScrubberTests|TOPLOCCommitmentTests'
+swift test --package-path provider-swift -c release --filter 'SovereignWeightVaultTests.testAdmissionAndBuildSpecificOperatorBypass'
+```
+
+The release run exercises rejection of the operator bypass. Live DIT and Metal
+tests require access to the host feature sysctls and a Metal device. The Metal
+suites use small synthetic buffers and the signing suite uses a test key.
+
 ## Cluster metadata check builds
 
 The worker capability and worker startup-argument checks link the actual

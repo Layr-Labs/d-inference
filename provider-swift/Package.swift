@@ -191,6 +191,12 @@ let package = Package(
             publicHeadersPath: "include"
         ),
 
+        .target(
+            name: "CSovereignHardware",
+            path: "Sources/CSovereignHardware",
+            publicHeadersPath: "include"
+        ),
+
         // ----------------------------------------------------------------
         // ProviderCore: shared library that holds protocol, hardware,
         // crypto, models, security, telemetry, coordinator client,
@@ -201,6 +207,7 @@ let package = Package(
         .target(
             name: "ProviderCore",
             dependencies: [
+                "CSovereignHardware",
                 .product(name: "DarkbloomProcessHardening", package: "darkbloom-process-hardening"),
                 "DarkbloomSigningIdentity",
                 "ProviderAppAttest",

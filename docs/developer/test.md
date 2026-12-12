@@ -1,6 +1,6 @@
 # Test Provider And Native Contracts
 
-> Last updated: 2026-12-04
+> Last updated: 2026-12-12
 
 Run isolated Swift, native-resource, public-fixture and landing tests here.
 Backend integration and cross-implementation qualification are platform-owned.
@@ -723,6 +723,12 @@ The SDK's reference-math policy disables TF32 on M5 for float32 comparisons
 of an ordinary serving default or of full-model performance.
 
 ### Inkling 2 Mini contract tests
+
+From `provider-swift`, run `swift test --filter InklingToolDeliveryTests`
+with the pinned dependencies. The synthetic frames exercise collected and
+streamed calls, including invalid arguments after visible output. Check
+the refused call separately from any earlier call the client already saw.
+These tests require no model weights.
 
 Qwen4-35B-A3B's template checks (`Qwen4MoETemplateParityTests`,
 `Qwen4CompatTokenizerTests`, `Qwen4MoEFootprintTests`) need no weights or GPU.

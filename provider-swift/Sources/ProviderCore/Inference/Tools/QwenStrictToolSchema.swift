@@ -459,24 +459,45 @@ struct QwenStrictToolSchema: Sendable {
     /// Recursive references, references to other documents and references
     /// with asserting siblings are refused. The validator ignores the render
     /// type the normalizer writes beside a reference, so it is dropped too.
-    static func inlineReferences(_ root: MLXLMCommon.JSONValue, budget: inout Int) throws -> MLXLMCommon.JSONValue {
+    static func inlineReferences(
+        _ root: MLXLMCommon.JSONValue, budget: inout Int, simpleResourceOnly: Bool = false
+    ) throws -> MLXLMCommon.JSONValue {
         var remaining = budget
         defer { budget = remaining }
+        // The opt-in Inkling grammar handles one unambiguous resource only.
+        // Fall back instead of interpreting a nested relative reference at the root.
+        func checkResource(_ node: StrictJSON) throws {
+            if simpleResourceOnly, case .object(let object) = node,
+               object["$id"] != nil || object["id"] != nil || object["$dynamicRef"] != nil
+                    || object["$recursiveRef"] != nil {
+                throw ToolConstraintSchemaError.unsupported("scoped reference")
+            }
+        }
         func target(_ pointer: String) throws -> StrictJSON {
+            if simpleResourceOnly, pointer.utf8.count > 1024 {
+                throw ToolConstraintSchemaError.unsupported("reference length")
+            }
             guard pointer.hasPrefix("#/"), !pointer.contains("%") else {
                 throw ToolConstraintSchemaError.unsupported("only local $ref pointers are resolved")
             }
             var node = root
             for raw in pointer.dropFirst(2).split(separator: "/", omittingEmptySubsequences: false) {
+                try checkResource(node)
+                if simpleResourceOnly {
+                    let rest = raw.replacingOccurrences(of: "~0", with: "").replacingOccurrences(of: "~1", with: "")
+                    guard !rest.contains("~") else { throw ToolConstraintSchemaError.unsupported("reference escape") }
+                }
                 let token = raw.replacingOccurrences(of: "~1", with: "/").replacingOccurrences(of: "~0", with: "~")
                 switch node {
                 case .object(let object):
-                    guard let next = object[token] else {
+                    guard let index = object.index(forKey: token),
+                          !simpleResourceOnly || object[index].key.utf8.elementsEqual(token.utf8) else {
                         throw ToolConstraintSchemaError.unsupported("$ref target is missing")
                     }
-                    node = next
+                    node = object[index].value
                 case .array(let items):
-                    guard let index = Int(token), items.indices.contains(index) else {
+                    guard let index = Int(token), items.indices.contains(index),
+                          !simpleResourceOnly || String(index) == token else {
                         throw ToolConstraintSchemaError.unsupported("$ref target is missing")
                     }
                     node = items[index]
@@ -488,6 +509,7 @@ struct QwenStrictToolSchema: Sendable {
         }
         func schema(_ node: StrictJSON, _ open: [String]) throws -> StrictJSON {
             remaining -= 1
+            try checkResource(node)
             guard remaining > 0, open.count <= 32 else {
                 throw ToolConstraintSchemaError.unsupported("$ref expansion exceeds its bounds")
             }

@@ -98,9 +98,10 @@ enum InklingAutoCallRetry {
     /// the call. Nil for any other choice, or when the declared schemas have no
     /// forced framing.
     static func forced(_ prepared: ToolChoicePromptPolicy.Prepared) -> ToolChoicePromptPolicy.Prepared? {
-        guard prepared.mode == .auto, let tools = prepared.tools, !tools.isEmpty,
-              let compiled = try? ToolConstraintSchemaCompiler.compile(tools: tools, mode: .required)
-        else { return nil }
+        guard prepared.mode == .auto, let tools = prepared.tools, !tools.isEmpty else { return nil }
+        let grammar = prepared.checksEveryInklingCall ? InklingAutoCallCheck.grammarTools(prepared) : tools
+        guard let grammar, let compiled = try? ToolConstraintSchemaCompiler.compile(
+            tools: grammar, mode: .required) else { return nil }
         var forced = ToolChoicePromptPolicy.Prepared(
             messages: prepared.messages, tools: tools, mode: .required, compiledTools: compiled,
             allowsParallelCalls: prepared.allowsParallelCalls, allowedToolNames: prepared.allowedToolNames)
@@ -113,6 +114,7 @@ enum InklingAutoCallRetry {
         forced.strictCallsAsGenerated = prepared.strictCallsAsGenerated
         forced.clientStreams = prepared.clientStreams
         forced.validatesAutoCallsBeforeStart = prepared.validatesAutoCallsBeforeStart
+        forced.checksEveryInklingCall = prepared.checksEveryInklingCall
         return forced
     }
 

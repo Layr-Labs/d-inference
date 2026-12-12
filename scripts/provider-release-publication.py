@@ -11,12 +11,14 @@ register Job (darkbloom-platform deploy/k8s/pentest) registers it with the
 pen-test's release key, which stays in the pen-test's Secret Manager.
 """
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import sys
 import time
 import urllib.error
 import urllib.request
@@ -388,7 +390,7 @@ def stage_pentest(root, env):
     gcloud_env = dict(os.environ, CLOUDSDK_STORAGE_PARALLEL_COMPOSITE_UPLOAD_ENABLED='False')
     for name, local in pentest_objects(payload):
         subprocess.run(['gcloud', 'storage', 'cp', '--no-clobber', '--quiet', str(root / local),
-                        f'gs://{PENTEST_BUCKET}/{name}'], check=True, env=gcloud_env)
+                        f'gs://{PENTEST_BUCKET}/{name}'], check=True, env=gcloud_env, stdout=sys.stderr)
     # --no-clobber keeps an object that exists. A retry of this job finds its
     # own bytes there; a second signing of the same version (a rerun of the
     # whole run) would find the first one's, so the registration must be ours.
@@ -397,6 +399,8 @@ def stage_pentest(root, env):
     if staged != body:
         raise ValueError(f"The pen-test bucket already holds another registration of v{payload['version']}; "
                          'dispatch a new run for a new version')
+    # The register Job refuses any registration.json whose SHA-256 is not this one.
+    return hashlib.sha256(body).hexdigest()
 
 
 def await_latest(env, payload):
@@ -482,7 +486,7 @@ def main():
             parser.error('prepare requires --bundle')
         prepare(args.directory, args.bundle, os.environ, args.cluster_runtime)
     elif args.operation == 'stage-pentest':
-        stage_pentest(args.directory, os.environ)
+        print(stage_pentest(args.directory, os.environ))
     else:
         globals()[args.operation](args.directory, os.environ)
 

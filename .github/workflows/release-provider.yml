@@ -356,6 +356,8 @@ jobs:
       # 'true' only when this run registers a release and the environment's
       # repository variable (DEV_, STAGING_ or PROD_CLUSTER_RUNTIME_ENABLED) is
       # set to 'true' (== compares case-insensitively, so 'True' counts too).
+      # A pen-test release follows production's variable, so pair serving at
+      # the pen-test matches production.
       # Then the payload carries cluster_runtime and a failure
       # to compute it fails the release before registration; otherwise the
       # payload is unchanged and a failure only warns.
@@ -363,7 +365,8 @@ jobs:
         ${{ needs.resolve-env.outputs.publish == 'true' &&
             ((needs.resolve-env.outputs.environment == 'dev' && vars.DEV_CLUSTER_RUNTIME_ENABLED == 'true') ||
              (needs.resolve-env.outputs.environment == 'staging' && vars.STAGING_CLUSTER_RUNTIME_ENABLED == 'true') ||
-             (needs.resolve-env.outputs.environment == 'prod' && vars.PROD_CLUSTER_RUNTIME_ENABLED == 'true')) }}
+             ((needs.resolve-env.outputs.environment == 'prod' || needs.resolve-env.outputs.environment == 'pentest') &&
+              vars.PROD_CLUSTER_RUNTIME_ENABLED == 'true')) }}
 
     steps:
       - name: Resolve release metadata URLs
@@ -1099,6 +1102,7 @@ jobs:
           set -euo pipefail
           FACTS="$RUNNER_TEMP/cluster-runtime/facts"
           VARIABLE="$(echo "$ENV_PREFIX" | tr '[:lower:]' '[:upper:]')_CLUSTER_RUNTIME_ENABLED"
+          [ "$ENV_PREFIX" != pentest ] || VARIABLE=PROD_CLUSTER_RUNTIME_ENABLED
           if [ "$CLUSTER_RUNTIME_SEND" = true ]; then
             SENT="$VARIABLE is true: the release registers with these facts (cluster_runtime) or not at all."
             FAILED="::error::The cluster runtime facts could not be computed; with $VARIABLE true the release stops before registration."
@@ -1536,11 +1540,13 @@ jobs:
           COORDINATOR_URL: ${{ env.coordinator_url }}
         run: |
           set -euo pipefail
-          python3 scripts/provider-release-publication.py stage-pentest --directory "$RUNNER_TEMP/provider-publication"
+          registration_sha256=$(python3 scripts/provider-release-publication.py stage-pentest \
+            --directory "$RUNNER_TEMP/provider-publication")
           {
             echo "### Pen-test release v$VERSION staged"
             echo "In the pen-test bucket, not registered. Register it with the pen-test register Job"
-            echo "(darkbloom-platform docs/operations/pentest-environment.md), release version \`$VERSION\`."
+            echo "(darkbloom-platform docs/operations/pentest-environment.md):"
+            echo "release version \`$VERSION\`, registration SHA-256 \`$registration_sha256\`."
           } >> "$GITHUB_STEP_SUMMARY"
 
   provider-build-list:

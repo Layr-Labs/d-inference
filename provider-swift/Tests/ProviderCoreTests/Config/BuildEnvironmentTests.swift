@@ -1,3 +1,4 @@
+import DarkbloomClusterRemote
 import Foundation
 import Testing
 
@@ -155,6 +156,13 @@ struct BuildEnvironmentTests {
     /// staging keep their developer switches.
     @Test func onlyProductionAndThePentestKeepProductionServingRules() {
         #expect(BuildEnvironment.allCases.filter(\.keepsProductionServingRules) == [.prod, .pentest])
+    }
+
+    /// The orphan sweep knows an owner by the CLI of each build environment.
+    /// darkbloom-cluster cannot import the build identity, so its list is a
+    /// copy; it must name exactly the identity file's CLIs.
+    @Test func theOrphanSweepKnowsTheCLIOfEveryEnvironment() {
+        #expect(ClusterOrphanReaper.ownerExecutableNames == Set(BuildEnvironment.allCases.map(\.cliName)))
     }
 
     @Test func environmentsShareNoPathPortOrLabel() {

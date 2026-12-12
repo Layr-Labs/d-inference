@@ -156,7 +156,8 @@ extension CoordinatorClient {
             // S16: a member's current session and its data-plane protection.
             clusterSession: nativePairMember?.sessionStatus,
             busy: busy,
-            coordinatorConnectionCheck: coordinatorConnectionReport.value?.rawValue
+            coordinatorConnectionCheck: coordinatorConnectionReport.value?.rawValue,
+            sepEphemeralKeyAgreement: config.executionRole == .clusterMember ? nil : config.sepEphemeralKeyAgreement()
         )
 
         do {

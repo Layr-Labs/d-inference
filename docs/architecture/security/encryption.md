@@ -115,6 +115,30 @@ Provider cryptography is implemented by
 Authentication, code identity and encrypted transport are distinct properties.
 No inference result is proven correct merely by attesting its executable.
 
+### Ephemeral Secure Enclave key agreement
+
+A solo provider with a Secure Enclave and an attestation signer advertises a
+rotating P-256 key alongside its X25519 identity. The provider keeps only
+in-memory Secure Enclave key handles. It rotates on the first access at or
+after expiry, keeps one prior key for in-flight requests during grace measured
+from the old expiry, and releases both handles on shutdown. Rotation defaults
+to 30 minutes (15–60 allowed). Grace defaults to 120 seconds and is capped at
+the lesser of 300 seconds or half the rotation interval. Solo providers
+advertise only hardware keys.
+
+The envelope opener matches a verified coordinator signature or JWS to the
+recipient's X25519 key, request ID, reservation ID and digest of the sealed body
+before it takes the key manager lock. It checks the epoch and the sender's
+uncompressed P-256 point before calling Secure Enclave ECDH. HKDF-SHA256 derives
+an AES-256-GCM key from the shared secret and request transcript. AES-GCM also
+authenticates the transcript, and the opener clears its local derived-key byte
+buffer when it returns. Plaintext is available inside the provider process.
+
+The provider's existing request dispatch continues to use its X25519 path.
+The implementation is in `provider-swift/Sources/ProviderCore/Crypto/SEPEphemeralKeyAgreement.swift`
+(`SEPEphemeralKeyManager`, `SEPVerifiedRequestAuth`, `SEPEphemeralEnvelope`).
+See the [wire format and canonical bytes](../../reference/protocol-messages.md#sep_ephemeral_key_agreement).
+
 ### Coordinator connection
 
 A release build connects to its coordinator only over TLS

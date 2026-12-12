@@ -6791,6 +6791,11 @@ qualification requirements and numerical boundaries are in the
 
 ### Native Flash-Next ownership and admission
 
+Release network serving excludes Flash-Next by model ID and native
+`qwen4_exp` or `qwen4_exp_text` type at startup and on outbound model lists
+(`Qwen4NetworkPolicy`). Release startup pins Qwen4 PLE in RAM before model
+discovery and foreground serving (`Qwen4NgramResidency`).
+
 Native Qwen4 bounds assistant catch-up to2048tokens by default and initializes
 an unprimed head from the trusted carry consistently across cold and restored
 target histories. Already-primed caches are preserved. Eligible singleton sparse requests read only selected paged KV rows,

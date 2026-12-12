@@ -429,6 +429,191 @@ struct StartLocalFirstTests {
             == ["  serving:  Both, me first — Darkbloom pauses while you use this Mac, back after 2 idle minutes"])
     }
 
+    @Test func releaseNetworkServingRefusesBothBeforeLoadingTheLocalToken() throws {
+        let config = ProviderConfig(provider: ProviderSettings(name: "both-refusal"))
+        let serving = StartServing(mode: .both, source: .flag(.localEndpoint), meFirst: true,
+                                   meFirstIdleMinutes: 2, route: nil, accountKeySaved: nil,
+                                   port: 8001, bind: "127.0.0.1", noAuth: false)
+        try Start.refuseBothModeCoResidencyIfEnforced(serving, enforced: false)
+        #expect(throws: ExitCode.failure) {
+            try Start.refuseBothModeCoResidencyIfEnforced(serving, enforced: true)
+        }
+        #expect(throws: ExitCode.failure) {
+            try Start.unifiedLocalEndpoint(serving: serving, config: config,
+                settingsFile: URL(fileURLWithPath: "/tmp/start-local-first/provider.toml"),
+                coordinatorURL: "wss://coordinator.invalid/ws/provider", enforcedReleaseNetwork: true,
+                loadToken: { Issue.record("loaded a token before refusing Both"); return "test-token" })
+        }
+    }
+
+    @Test("enforced parent refuses fresh, saved, and explicit Both before save, drain, or install")
+    func parentRefusesFreshSavedAndExplicitBothBeforeSideEffects() async throws {
+        let cases: [(label: String, toml: String, arguments: [String])] = [
+            ("fresh default", plainConfig, []),
+            ("saved Both", plainConfig + "\n\n[local]\nmode = \"both\"\nport = 8003\n", []),
+            ("explicit --local-endpoint on fresh config", plainConfig, ["--local-endpoint"]),
+            ("explicit --me-first on fresh config", plainConfig, ["--me-first"]),
+            ("explicit --local-endpoint --no-me-first on fresh config", plainConfig, ["--local-endpoint", "--no-me-first"]),
+            ("explicit --local-endpoint over saved network",
+             plainConfig + "\n\n[local]\nmode = \"network\"\n", ["--local-endpoint"]),
+        ]
+        for (label, toml, arguments) in cases {
+            let config = try TempConfig(toml)
+            defer { config.remove() }
+            let before = config.bytes
+            let script = ScriptedTerminal()
+            let start = try config.start(arguments)
+            var saveCalls = 0
+            var drainCalls = 0
+            var installCalls = 0
+            await #expect(throws: ExitCode.failure, "\(label)") {
+                _ = try await Start.installDaemonWithEnforcement(
+                    resolve: {
+                        try start.resolveServing(
+                            environment: script.environment(keySaved: true),
+                            enforcedReleaseNetwork: true)
+                    },
+                    enforced: true,
+                    save: { _ in saveCalls += 1 },
+                    drain: { _ in
+                        drainCalls += 1
+                        return {}
+                    },
+                    install: { _ in installCalls += 1 }
+                )
+            }
+            #expect(saveCalls == 0, "\(label): must not save")
+            #expect(drainCalls == 0, "\(label): must not drain")
+            #expect(installCalls == 0, "\(label): must not install")
+            #expect(config.bytes == before, "\(label): saved config must remain untouched")
+            #expect(script.probed.isEmpty && script.keyLookups == 0, "\(label): must not probe ports or read Keychain")
+        }
+
+        // Actionable refusal copy covers fresh, saved, and explicit Both.
+        let freshMsg = try #require(Start.bothModeCoResidencyRefusal(mode: .both, source: .default, enforced: true))
+        #expect(freshMsg.contains("--local") && freshMsg.contains("--network"))
+        let savedMsg = try #require(Start.bothModeCoResidencyRefusal(mode: .both, source: .saved, enforced: true))
+        #expect(savedMsg.contains("--local") && savedMsg.contains("--network") && savedMsg.contains("unchanged"))
+        let flagMsg = try #require(Start.bothModeCoResidencyRefusal(mode: .both, source: .flag(.localEndpoint), enforced: true))
+        #expect(flagMsg.contains("--local") && flagMsg.contains("--network"))
+        #expect(Start.bothModeCoResidencyRefusal(mode: .both, source: .default, enforced: false) == nil)
+        #expect(Start.bothModeCoResidencyRefusal(mode: .network, source: .saved, enforced: true) == nil)
+        #expect(Start.bothModeCoResidencyRefusal(mode: .local, source: .flag(.local), enforced: true) == nil)
+    }
+
+    @Test("enforced installDaemonWithEnforcement and launchDaemon still refuse a pre-resolved Both mode")
+    func preResolvedBothStillRefusedBeforeDaemonSideEffects() async throws {
+        let config = try TempConfig(plainConfig + "\n\n[local]\nmode = \"both\"\nport = 8003\n")
+        defer { config.remove() }
+        let before = config.bytes
+        let preResolved = StartServing(mode: .both, source: .saved, meFirst: true, meFirstIdleMinutes: 2,
+                                       route: nil, accountKeySaved: nil, port: 8003, bind: "127.0.0.1", noAuth: false)
+        var saveCalls = 0
+        var drainCalls = 0
+        var installCalls = 0
+        await #expect(throws: ExitCode.failure) {
+            _ = try await Start.installDaemonWithEnforcement(
+                resolve: { preResolved },
+                enforced: true,
+                save: { _ in saveCalls += 1 },
+                drain: { _ in
+                    drainCalls += 1
+                    return {}
+                },
+                install: { _ in installCalls += 1 }
+            )
+        }
+        #expect(saveCalls == 0 && drainCalls == 0 && installCalls == 0)
+
+        var start = try config.start(["--local-endpoint"])
+        let snapshot = RuntimeSnapshot(configPath: config.path, configFileExists: true,
+                                       config: ProviderConfig(provider: ProviderSettings(name: "both-daemon")),
+                                       hardware: nil, hardwareError: nil, models: [])
+        await #expect(throws: ExitCode.failure) {
+            try await start.launchDaemon(
+                snapshot: snapshot,
+                config: snapshot.config,
+                coordinatorURL: "wss://coordinator.invalid/ws/provider",
+                configPath: config.path,
+                runtimeCapabilities: [],
+                bootSecuritySnapshot: BootSecuritySnapshot(macOSMajorVersion: 27, sip: .enabled),
+                serving: preResolved,
+                enforcedReleaseNetwork: true
+            )
+        }
+        #expect(config.bytes == before)
+    }
+
+    @Test("enforced parent allows explicit or saved --network and --local and preserves order")
+    func enforcedParentAllowsNetworkAndLocalChoices() async throws {
+        // Fresh --network runs save -> drain -> install -> release drain with localEndpoint disabled.
+        let freshNetwork = try TempConfig(plainConfig)
+        defer { freshNetwork.remove() }
+        let startNetwork = try freshNetwork.start(["--network"])
+        var events: [String] = []
+        let resolvedNetwork = try await Start.installDaemonWithEnforcement(
+            resolve: {
+                try startNetwork.resolveServing(
+                    environment: ScriptedTerminal().environment(),
+                    enforcedReleaseNetwork: true)
+            },
+            enforced: true,
+            save: { serving in
+                events.append("save")
+                try startNetwork.saveServingChoice(serving)
+            },
+            drain: { _ in
+                events.append("drain")
+                return { events.append("release") }
+            },
+            install: { serving in
+                events.append("install")
+                #expect(!serving.launchAgentEndpoint.enabled)
+            }
+        )
+        #expect(resolvedNetwork.mode == .network)
+        #expect(events == ["save", "drain", "install", "release"])
+        #expect(freshNetwork.local == LocalSettings(mode: .network))
+
+        // Saved network and saved local stay allowed without mutating the saved config; explicit flags override saved Both.
+        let savedNetwork = try TempConfig(plainConfig + "\n\n[local]\nmode = \"network\"\n")
+        defer { savedNetwork.remove() }
+        let savedNetworkBefore = savedNetwork.bytes
+        let keptNetwork = try savedNetwork.start([]).resolveServing(
+            environment: ScriptedTerminal().environment(), enforcedReleaseNetwork: true)
+        #expect(keptNetwork.mode == .network && keptNetwork.source == .saved && keptNetwork.change.isEmpty)
+        #expect(savedNetwork.bytes == savedNetworkBefore)
+
+        let savedLocal = try TempConfig(plainConfig + "\n\n[local]\nmode = \"local\"\nport = 8003\n")
+        defer { savedLocal.remove() }
+        let keptLocal = try savedLocal.start([]).resolveServing(
+            environment: ScriptedTerminal().environment(), enforcedReleaseNetwork: true)
+        #expect(keptLocal.mode == .local && keptLocal.source == .saved && keptLocal.change.isEmpty)
+
+        let savedBoth = try TempConfig(plainConfig + "\n\n[local]\nmode = \"both\"\nport = 8003\n")
+        defer { savedBoth.remove() }
+        #expect(try savedBoth.start(["--network"]).resolveServing(
+            environment: ScriptedTerminal().environment(), enforcedReleaseNetwork: true).mode == .network)
+        #expect(try savedBoth.start(["--local"]).resolveServing(
+            environment: ScriptedTerminal().environment(), enforcedReleaseNetwork: true).mode == .local)
+    }
+
+    @Test func releaseNetworkServingChecksMetalBeforeServing() throws {
+        try Start.verifyMetalCaptureGuardIfEnforced(enforced: false) {
+            Issue.record("ran Metal check with enforcement disabled")
+            throw MetalCaptureGuard.Violation.wrappedDevice
+        }
+        #expect(throws: ExitCode.failure) {
+            try Start.verifyMetalCaptureGuardIfEnforced(enforced: true) {
+                throw MetalCaptureGuard.Violation.wrappedDevice
+            }
+        }
+        try Start.verifyMetalCaptureGuardIfEnforced(enforced: true) {
+            try MetalCaptureGuard.evaluate(deviceName: "GPU", deviceClassName: "AGXMetalDevice",
+                supportsGPUTraceDocument: false, loadedImagePaths: [])
+        }
+    }
+
     @Test("unifiedLocalEndpoint passes an existing Both --no-auth config to ProviderLoop without aborting coordinator startup")
     func unifiedLocalEndpointDefersNoAuthNonLoopbackRefusalToProviderLoop() throws {
         let config = ProviderConfig(provider: ProviderSettings(name: "bind-check"))
@@ -699,6 +884,9 @@ struct StartLocalFirstTests {
                Start.localServerBindFailure(bind: "127.0.0.1", port: 8001, nextFree: nil),
                Start.localServerBindFailure(bind: "127.0.0.1", port: 8001, nextFree: 8002, paired: true),
                Start.localServerBindFailure(bind: "127.0.0.1", port: 8001, nextFree: nil, paired: true)]
+            + [ServingModeSource.default, .saved, .flag(.localEndpoint)].compactMap {
+                Start.bothModeCoResidencyRefusal(mode: .both, source: $0, enforced: true)
+            }
         for mode in LocalSettings.Mode.allCases {
             for meFirst in [true, false] {
                 for key in [true, false] {

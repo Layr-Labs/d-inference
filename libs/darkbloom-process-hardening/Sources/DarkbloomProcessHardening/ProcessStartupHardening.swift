@@ -54,7 +54,14 @@ public enum ProcessStartupHardening {
         lock.lock()
         defer { lock.unlock() }
         if let recorded { return recorded }
-        let inherited = InheritedExceptionPorts.current()
+        let exposingHandlerKey = PreDyldTrampoline.exposingHandlerKey
+        let tainted = getenv(exposingHandlerKey) != nil
+        if tainted { unsetenv(exposingHandlerKey) }
+        var inherited = InheritedExceptionPorts.current()
+        if tainted, inherited?.exposesProcess != true {
+            inherited = .init(task: inherited?.task ?? 0, thread: inherited?.thread ?? 0,
+                              exposingTask: exception_mask_t(EXC_MASK_BAD_ACCESS))
+        }
         let accepted = InheritedExceptionPorts.removeAll()
         let outcome = Outcome(inherited: inherited, remaining: InheritedExceptionPorts.current(),
                               removalAccepted: accepted, ipcPolicy: MachIPCPolicy.current())

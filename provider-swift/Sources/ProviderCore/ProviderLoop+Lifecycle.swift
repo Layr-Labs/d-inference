@@ -217,6 +217,7 @@ extension ProviderLoop {
                 await coordinatorClient?.shutdown()
             }
             else if !(await shutdownBeforeRegistration()) { return false }
+            sepKeyManager?.teardown()
             return true
         }
         guard let identity = ProcessIdentity.current() else { return false }
@@ -239,6 +240,7 @@ extension ProviderLoop {
             await coordinatorClient?.shutdown()
         }
         else if !(await shutdownBeforeRegistration()) { return false }
+        sepKeyManager?.teardown()
         return true
     }
 }

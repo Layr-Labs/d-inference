@@ -10,7 +10,7 @@ public enum ProcessSandbox: Sendable, Equatable {
     case notSandboxed
     /// Inside a sandbox Darkbloom didn't set up: Darkbloom serving stays off.
     case sandboxed
-    /// The check is missing or failed: a warning.
+    /// The check is missing or failed. Release network serving requires a result.
     case unknown
 
     /// `provider_sandbox_check_self()`: 1 for a sandboxed process, 0 for one

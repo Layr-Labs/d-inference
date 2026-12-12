@@ -1,48 +1,46 @@
-/// PanicHook -- POSIX signal handler that leaves a fixed local crash marker
-/// before re-raising.
-///
-/// macOS Swift has no built-in crash/`panic` hook. The closest equivalents:
-///   * NSSetUncaughtExceptionHandler -- catches Objective-C exceptions
-///     (rare in pure Swift, but the bridges call into them).
-///   * `signal(2)` on SIGSEGV / SIGBUS / SIGILL / SIGABRT -- catches
-///     hard crashes from misaligned memory, traps, and `fatalError`.
-///
-/// Both paths converge on `recordPanic(...)`, which writes a fixed stderr
-/// marker (client telemetry is privacy-disabled), then re-raise with the
-/// default handler so launchd / CrashReporter sees the real exit status.
-
-import Foundation
-#if canImport(Darwin)
+import DarkbloomProcessHardening
 import Darwin
-#endif
+import Foundation
 
 public enum PanicHook {
-
     private static let installLock = NSLock()
-    private nonisolated(unsafe) static var installed: Bool = false
+    private nonisolated(unsafe) static var standardSignalsInstalled: Bool?
+    private nonisolated(unsafe) static var suppressingCrashReports = false
 
-    /// Install signal + uncaught-exception handlers. Idempotent.
-    public static func install() {
+    /// Installs fatal signal and uncaught-exception handlers. Crash-report
+    /// suppression can replace the standard handlers for the life of the process.
+    @discardableResult
+    public static func install(suppressCrashReports: Bool = false) -> (signalsInstalled: Bool, altStackInstalled: Bool) {
         installLock.withLock {
-            guard !installed else { return }
-            installed = true
-
-            // Fatal POSIX signals. We deliberately do NOT install handlers for
-            // SIGINT or SIGTERM -- those are graceful shutdowns, not panics.
-            let fatal: [Int32] = [SIGSEGV, SIGBUS, SIGILL, SIGABRT, SIGFPE]
-            for signo in fatal {
-                _ = signal(signo, panicSignalHandler)
+            if suppressCrashReports || suppressingCrashReports {
+                let result = CrashSignalSuppression.install()
+                if !suppressingCrashReports {
+                    NSSetUncaughtExceptionHandler { _ in
+                        let marker: StaticString = "darkbloom: uncaught Objective-C exception\n"
+                        _ = Darwin.write(STDERR_FILENO, marker.utf8Start, marker.utf8CodeUnitCount)
+                        Darwin._exit(128 + SIGABRT)
+                    }
+                    suppressingCrashReports = true
+                }
+                return (result.signalsInstalled, result.altStackInstalled)
             }
+            if let standardSignalsInstalled { return (standardSignalsInstalled, false) }
 
+            // SIGINT and SIGTERM are reserved for graceful shutdown.
+            var action = sigaction()
+            action.__sigaction_u.__sa_handler = panicSignalHandler
+            action.sa_flags = SA_RESTART
+            sigemptyset(&action.sa_mask)
+            var installed = true
+            for signo in [SIGSEGV, SIGBUS, SIGILL, SIGABRT, SIGFPE] {
+                if sigaction(signo, &action, nil) != 0 { installed = false }
+            }
             NSSetUncaughtExceptionHandler { _ in
-                recordPanic(
-                    kind: "uncaught_exception",
-                    // Objective-C exception reasons can embed request values
-                    // (for example invalid media URLs or template arguments).
-                    // Keep only the fixed category.
-                    message: "uncaught Objective-C exception"
-                )
+                // Exception reasons can embed request values.
+                recordPanic(kind: "uncaught_exception", message: "uncaught Objective-C exception")
             }
+            standardSignalsInstalled = installed
+            return (installed, false)
         }
     }
 }

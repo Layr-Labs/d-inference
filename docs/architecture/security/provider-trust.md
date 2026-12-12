@@ -1,6 +1,6 @@
 # Provider trust with App Attest
 
-> Last updated: 2026-12-04
+> Last updated: 2026-12-09
 
 Qualified App Attest is the only provider authorization path. This explanation separates App Attest authorization from the shared dispatch checks, from the legacy evidence fields that remain, and from claims App Attest does not prove. The [authorization reference](../../reference/provider-authorization.md) owns configuration, deadlines and migration procedures.
 
@@ -114,8 +114,9 @@ process's own pid and pid version. So a bootstrap port another program serves
 fails every lookup rather than answering it. libxpc skips that check in
 libsystem_kernel's build-chroot mode, which the starting environment
 (`XBS_IS_CHROOTED=1`) or a root-created `/AppleInternal/XBS/.isChrooted`
-selects at process start. A release build refuses to serve the network in that
-mode, after the launch check and without asking launchd to start it again
+selects at process start. The startup re-exec removes the environment switch.
+A release build refuses when the check still detects this mode, after the
+launch check and without asking launchd to start it again
 (`provider-swift/Sources/ProviderCore/Service/BootstrapLookupCheck.swift`,
 `Start.requireServiceLaunch`). The libxpc check is undocumented (read from its
 code on macOS 27.0), and it proves that launchd answered, not which job a name
@@ -208,11 +209,9 @@ APFS or HFS+ volume), `network`, `disk_image`, `removable`, `external` or
 `unknown` (`provider-swift/Sources/ProviderCore/Service/ServingVolumeCheck.swift`).
 The facts come from the file the kernel mapped for each image, not the path it was
 loaded by, then the mounted file system (`getfsstat`) and Disk Arbitration. A
-release build can also refuse to serve the network from anywhere but the internal
-disk: such a start says so and exits 1, without asking launchd to start it again
-(`Start.requireServiceLaunch`). Refusing is off unless
-`DARKBLOOM_SERVING_VOLUME_CHECK=refuse`, and the report is the same either way.
-Debug builds never refuse. The coordinator decides what the reported class means
+release build serves the network only from the internal disk. A refused start
+exits 1 without asking launchd to start it again (`Start.requireServiceLaunch`).
+The coordinator decides what the reported class means
 for routing: `internal` grants nothing, and another class can only narrow where the
 provider is eligible.
 
@@ -238,11 +237,11 @@ a Secure Boot policy that is not Reduced or Permissive, and authenticated root
 (the signed system volume check) not off
 (`provider-swift/Sources/ProviderCore/Security/BootSecurity.swift`,
 `BootSecuritySnapshot.servingRefusals`). A release build also refuses when the
-Secure Boot policy or authenticated root can't be read, for any reason
+Secure Boot policy, authenticated root or process sandbox status can't be read
 (`BootSecuritySnapshot.refusesUnread`, set from
 `ServiceLaunchCheck.enforcedInThisBuild`); a debug build only warns. The service
 then holds without connecting, as for a setting that is off, and publishes
-`secure_boot_unread` or `authenticated_root_unread` in its state
+`secure_boot_unread`, `authenticated_root_unread` or `process_sandbox_unread` in its state
 (`DaemonState.bootSecurityHold`); `status` and `doctor` name it, and the remedy is
 to run `darkbloom doctor` until it reads the setting, then `darkbloom restart`.
 The hold does not read again.
@@ -251,6 +250,7 @@ The hold does not read again.
 |---|---|---|
 | Secure Boot policy | `system_profiler -json SPiBridgeDataType`, a child process (`SecureBootPolicy.read`); the service reads again for up to a minute at startup (`SecureBootPolicy.readRetrying`) | Release: hold `secure_boot_unread`. Debug: warn, register `secure_boot: unknown` |
 | Authenticated root | The kernel's SIP value, in process (`csr_get_active_config`, `CSR_ALLOW_UNAUTHENTICATED_ROOT`); `csrutil authenticated-root status` and `diskutil info /` cross-check it and can only turn it off (`BootSecuritySnapshot.authenticatedRoot(kernel:command:)`, `authenticatedRootPolicy`) | Only when neither the kernel's value nor the commands answer. Release: hold `authenticated_root_unread`. Debug: warn, leave `authenticated_root` out |
+| Process sandbox | `sandbox_check` through `provider_sandbox_check_self` (`ProcessSandbox.current`) | Release: hold `process_sandbox_unread`. Debug: warn |
 
 No public macOS interface reports the Secure Boot policy inside a process, so it
 keeps its child-process reading. A Mac whose reads fail for an ordinary reason
@@ -262,6 +262,23 @@ in [coordinator/api/provider/self_reported_values.go](https://github.com/Layr-La
 [coordinator/app/boot_security_eligibility.go](https://github.com/Layr-Labs/darkbloom-platform/blob/edaee9dbf8390bbf6f0984b43abf99833010b61c/coordinator/app/boot_security_eligibility.go#L36-L63)
 (`configureSecureBootUnknown`), makes such a registration ineligible and is
 off (observe-only) by default at that revision.
+
+### Startup environment and Metal capture
+
+The CLI checks the inherited environment immediately after
+`ProcessStartupHardening.applyAtLaunch` and its terminal startup self-report
+(`ProcessStartupHardening.reportIfRequested`). If it finds a forbidden capture,
+injection or debug setting, `PreDyldTrampoline.reexecIfNeeded` clears Mach
+exception ports, sets both core dump limits to zero and re-executes the same
+binary with a scrubbed environment. The loop guard permits one re-exec, and an
+exposing handler observed before it remains a serving refusal. The sanitized
+environment applies to dyld on the second exec.
+
+Release network serving requires a verified app bundle and a native Metal
+device. `MetalCaptureGuard` checks the Objective-C class for wrapper names and
+an allowlisted driver prefix, checks whether Metal supports GPU trace capture,
+and checks loaded images for capture or debugging libraries. A refusal stops
+foreground startup or keeps the service in its `metal_capture` hold.
 
 ## Failure modes and limits
 

@@ -2,17 +2,16 @@
 
 > Last updated: 2026-12-11
 
-Your Mac's models as an OpenAI-compatible HTTP server for your own tools,
-served two ways: **Both**, the default (`darkbloom start`: beside the Darkbloom
-network, which keeps serving while you use the Mac; `--me-first` pauses it for
-you), or **Only me** (`darkbloom local` or `darkbloom start --local`: no
-coordinator, no earnings). For anyone whose own tools should call the models this Mac
-hosts. A request this Mac serves never leaves it and is never billed. With an
-account key saved, one it can't take can go on to your other Macs, free, and
-with `my-macs-first` to the Darkbloom network, billed
-([the local router](#when-this-mac-cant-take-a-request-the-local-router)). A first
-`darkbloom start` serves Both and saves it, asking nothing ([Use your Mac
-yourself, first](./local-first.md)); `darkbloom --opencode` also sets OpenCode up
+Serve your Mac's models through an OpenAI-compatible HTTP server for your tools.
+Use **Only me** with `darkbloom start --local` for personal requests or
+`darkbloom start --network` to serve fleet requests. Single-Mac debug builds
+also support **Both**, which serves the local API beside the network. In that
+mode, `--me-first` pauses network serving while you use the Mac.
+A request this Mac serves stays on the Mac and is free. With an account key
+saved, one it can't take can go to your other Macs for free, and
+`my-macs-first` can route it to the billed Darkbloom network
+([local router](#when-this-mac-cant-take-a-request-the-local-router)).
+`darkbloom --opencode` also sets OpenCode up
 ([Use it from OpenCode or Hermes](./local-first.md#use-it-from-opencode-or-hermes)).
 
 Chat completions accept `stop` as a string or string array and pass explicit
@@ -22,6 +21,10 @@ as a pair's local API. Capture still depends on the selected native
 runtime: an unsupported cluster mode returns `logprob_capture_unsupported`
 before reservation. Shared API tests do not establish native feature support.
 See [inference and logprob admission](../architecture/inference.md).
+
+Saving a router account key requires the current epoch's data-protection
+Keychain access group. A build without the entitlement can still read an
+existing legacy login-keychain item.
 
 ## Prerequisites
 

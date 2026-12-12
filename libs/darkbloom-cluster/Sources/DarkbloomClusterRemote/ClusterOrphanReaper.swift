@@ -40,7 +40,7 @@ public enum ClusterOrphanReaper {
     public static let workerExecutableName = "darkbloom-cluster-worker"
     /// The CLI of each build environment (`Identity.generated.swift` `cliName`): a DevNet build runs its owner as
     /// `Darkbloom Dev.app/Contents/MacOS/darkbloom-dev`.
-    public static let ownerExecutableNames: Set<String> = ["darkbloom", "darkbloom-dev", "darkbloom-staging"]
+    public static let ownerExecutableNames: Set<String> = ["darkbloom", "darkbloom-dev", "darkbloom-staging", "darkbloom-pentest"]
     public static let bootstrapDirectoryPrefix = "/private/tmp/darkbloom-bootstrap-"
 
     /// How long a leftover may still be unwinding by its own contract before

@@ -3,14 +3,14 @@
 
 That file is the only declaration of the identity values. A release version
 that contains a non-production environment's releaseVersionMarker selects that
-environment (X.Y.Z-dev.N selects dev, X.Y.Z-staging.N selects staging); any
-other version selects prod. The release lane renames the SwiftPM
+environment (X.Y.Z-dev.N selects dev, X.Y.Z-staging.N selects staging,
+X.Y.Z-pentest.N selects pentest); any other version selects prod. The release lane renames the SwiftPM
 products (swiftProducts) to the selected cliName and enclaveName when it
 packages the app. The flat verifier copies keep the product names because the
 coordinator's release registration requires bin/darkbloom.
 
 Run with a version to print the packaged names as KEY=VALUE lines for $GITHUB_ENV,
-or with --environment to print the build environment (prod, dev or staging). --source
+or with --environment to print the build environment (prod, dev, staging or pentest). --source
 reads the identity of another checkout.
 """
 import argparse
@@ -19,6 +19,10 @@ from pathlib import Path
 
 RELATIVE_IDENTITY_FILE = "provider-swift/identity/provider-identity.json"
 IDENTITY_FILE = Path(__file__).resolve().parent.parent / RELATIVE_IDENTITY_FILE
+# The build environments: BuildEnvironment in provider-swift. pentest is the
+# pen-test environment (api.pentest.darkbloom.dev), built only by a release
+# dispatch on master (scripts/resolve-provider-release.sh).
+ENVIRONMENTS = {"prod", "dev", "staging", "pentest"}
 
 
 def load(path=IDENTITY_FILE):
@@ -26,9 +30,9 @@ def load(path=IDENTITY_FILE):
     environments = set(document.get("environments", {}))
     marker_map = document.get("releaseVersionMarkers", {})
     markers = set(marker_map)
-    if (document.get("schema") != 1 or environments != {"prod", "dev", "staging"}
+    if (document.get("schema") != 1 or environments != ENVIRONMENTS
             or markers != environments - {"prod"}):
-        raise ValueError(f"{path}: expected schema 1 with prod, dev and staging environments "
+        raise ValueError(f"{path}: expected schema 1 with prod, dev, staging and pentest environments "
                          "and a releaseVersionMarkers entry for each non-production environment")
     # Fail closed: a marker must be a non-empty string that begins with "-", the
     # SemVer pre-release delimiter. An empty marker is a substring of every
@@ -75,7 +79,7 @@ def github_env(version, document=DOCUMENT):
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--environment", action="store_true",
-                        help="print only the build environment (prod, dev or staging)")
+                        help="print only the build environment (prod, dev, staging or pentest)")
     parser.add_argument("--source", type=Path,
                         help="read the identity of this source checkout (see for_source)")
     parser.add_argument("version")

@@ -335,6 +335,95 @@ def cluster_runtime_block():
                        model('glm-5.3-flash', '7')]}
 
 
+class PentestPublicationTests(unittest.TestCase):
+    """A pen-test release goes to the pen-test bucket only: never to R2, a
+    coordinator or GitHub, and only a pen-test release uses the pen-test origin."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.base = Path(self.tmp.name)
+        bundle = self.base / PUB.BUNDLE
+        bundle.write_bytes(b'exact signed pen-test bundle')
+        self.root = self.base / 'artifact'
+        self.env = {'VERSION': '0.9.8-pentest.7', 'ENV_PREFIX': 'pentest', 'BINARY_HASH': 'a'*64,
+                    'BUNDLE_HASH': PUB.sha256(bundle), 'METALLIB_HASH': 'b'*64, 'CODE_DIRECTORY_HASH': 'c'*64,
+                    'GITHUB_SHA': 'd'*40, 'GITHUB_RUN_ID': '123', 'GITHUB_REPOSITORY': 'Layr-Labs/d-inference',
+                    'R2_PUBLIC_URL': PUB.PENTEST_ORIGIN, 'COORDINATOR_URL': 'https://api.pentest.darkbloom.dev'}
+        self.payload = PUB.prepare(self.root, bundle, self.env)
+        self.env['RELEASE_PAYLOAD_SHA256'] = PUB.sha256(self.root / 'release-payload.json')
+        self.env['RELEASE_PROVENANCE_SHA256'] = PUB.sha256(self.root / 'release-provenance.json')
+
+    def test_the_payload_names_the_pentest_cdn_and_the_complete_native_identity(self):
+        self.assertEqual(self.payload['url'], 'https://cdn.pentest.darkbloom.dev/releases/v0.9.8-pentest.7/artifacts/'
+                         + self.payload['bundle_hash'] + '/' + PUB.BUNDLE)
+        self.assertIs(self.payload['require_app_attest_qualification'], True)
+
+    def test_only_a_pentest_release_uses_the_pentest_origin(self):
+        with self.assertRaisesRegex(ValueError, 'pen-test origin'):
+            PUB.validate(self.payload, dict(self.env, R2_PUBLIC_URL='https://releases.example'))
+        for environment in ('prod', 'dev'):
+            with self.subTest(environment=environment), self.assertRaisesRegex(ValueError, 'pen-test origin'):
+                PUB.validate(self.payload, dict(self.env, ENV_PREFIX=environment))
+
+    def test_no_r2_coordinator_or_github_path_takes_a_pentest_release(self):
+        with patch.object(PUB.subprocess, 'run') as run, patch.object(PUB, 'coordinator') as api, \
+                patch.object(PUB, 'publish_github_release') as github:
+            for step in (PUB.stage, PUB.publish):
+                with self.subTest(step=step.__name__), self.assertRaisesRegex(ValueError, 'pen-test'):
+                    step(self.root, self.env)
+            with self.assertRaisesRegex(ValueError, 'pen-test'):
+                PUB.upload(self.root, PUB.object_key(self.payload), self.env)
+            run.assert_not_called()
+            api.assert_not_called()
+            github.assert_not_called()
+
+    def gcloud(self, staged=None):
+        calls = []
+
+        def run(argv, **kwargs):
+            calls.append(argv)
+            body = staged if staged is not None else (self.root / 'registration.json').read_bytes()
+            return SimpleNamespace(stdout=body if argv[:3] == ['gcloud', 'storage', 'cat'] else b'')
+        return calls, run
+
+    def test_stage_pentest_creates_only_the_bundle_and_its_registration_in_the_pentest_bucket(self):
+        calls, run = self.gcloud()
+        with patch.object(PUB.subprocess, 'run', side_effect=run), patch.object(PUB, 'coordinator') as api:
+            PUB.stage_pentest(self.root, self.env)
+            api.assert_not_called()
+        prefix = 'gs://darkbloom-pentest-cdn/releases/v0.9.8-pentest.7/'
+        self.assertEqual(calls, [
+            ['gcloud', 'storage', 'cp', '--no-clobber', '--quiet', str(self.root / PUB.BUNDLE),
+             prefix + 'artifacts/' + self.payload['bundle_hash'] + '/' + PUB.BUNDLE],
+            ['gcloud', 'storage', 'cp', '--no-clobber', '--quiet', str(self.root / 'registration.json'),
+             prefix + 'registration.json'],
+            ['gcloud', 'storage', 'cat', prefix + 'registration.json'],
+        ])
+        self.assertEqual(json.loads((self.root / 'registration.json').read_bytes()), self.payload)
+
+    def test_stage_pentest_refuses_another_registration_of_the_same_version(self):
+        calls, run = self.gcloud(staged=b'{"version": "0.9.8-pentest.7", "bundle_hash": "other"}')
+        with patch.object(PUB.subprocess, 'run', side_effect=run):
+            with self.assertRaisesRegex(ValueError, 'already holds another registration'):
+                PUB.stage_pentest(self.root, self.env)
+
+    def test_stage_pentest_takes_no_other_environment(self):
+        with patch.object(PUB.subprocess, 'run') as run:
+            for environment in ('prod', 'dev', 'staging'):
+                with self.subTest(environment=environment), self.assertRaisesRegex(ValueError, 'pen-test release only'):
+                    PUB.stage_pentest(self.root, dict(self.env, ENV_PREFIX=environment))
+            run.assert_not_called()
+
+    def test_pentest_urls_are_the_pentest_cdn_and_coordinator_only(self):
+        self.assertEqual(PUB.pentest_urls('0.9.8-pentest.7'),
+                         {'r2_public_url': 'https://cdn.pentest.darkbloom.dev',
+                          'coordinator_url': 'https://api.pentest.darkbloom.dev'})
+        for version in ('0.9.8', '0.9.8-dev.7', '0.9.8-staging.7', '0.9.8+pentest.7'):
+            with self.subTest(version=version), self.assertRaisesRegex(ValueError, 'Not a pen-test release'):
+                PUB.pentest_urls(version)
+
+
 class ClusterRuntimeTests(PublicationFixture):
     # The payloads of PublicationFixture (prod) and of its dev twin, byte for
     # byte as the release lane wrote them before cluster_runtime existed: a

@@ -9,12 +9,13 @@ import Foundation
 // it talks to the DevNet coordinator. On master it is prod.
 let releaseEnvironment = ProcessInfo.processInfo.environment["DARKBLOOM_RELEASE_ENVIRONMENT"]
     .flatMap { $0.isEmpty ? nil : $0 } ?? "prod"
-precondition(["prod", "dev", "staging"].contains(releaseEnvironment),
-             "DARKBLOOM_RELEASE_ENVIRONMENT must be prod, dev or staging")
+precondition(["prod", "dev", "staging", "pentest"].contains(releaseEnvironment),
+             "DARKBLOOM_RELEASE_ENVIRONMENT must be prod, dev, staging or pentest")
 let buildEnvironmentSwiftSettings: [SwiftSetting]
 switch releaseEnvironment {
 case "dev": buildEnvironmentSwiftSettings = [.define("DARKBLOOM_ENV_DEV")]
 case "staging": buildEnvironmentSwiftSettings = [.define("DARKBLOOM_ENV_STAGING")]
+case "pentest": buildEnvironmentSwiftSettings = [.define("DARKBLOOM_ENV_PENTEST")]
 default: buildEnvironmentSwiftSettings = []
 }
 

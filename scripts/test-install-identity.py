@@ -273,6 +273,8 @@ class InstallerIdentityTests(unittest.TestCase):
              "darkbloom-enclave-dev", ".darkbloom-dev"),
             ("0.9.20-staging.3", "https://api.staging.darkbloom.dev", "Darkbloom Staging.app",
              "darkbloom-staging", "darkbloom-enclave-staging", ".darkbloom-staging"),
+            ("0.9.20-pentest.4", "https://api.pentest.darkbloom.dev", "Darkbloom Pentest.app",
+             "darkbloom-pentest", "darkbloom-enclave-pentest", ".darkbloom-pentest"),
             ("0.9.20-dev.152", PROD_COORD, "Darkbloom Dev.app", "darkbloom-dev",
              "darkbloom-enclave-dev", ".darkbloom-dev"),
         )

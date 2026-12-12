@@ -57,6 +57,22 @@ class ProviderIdentityTests(unittest.TestCase):
                         self.assertNotIn(f'"{value}"', text)
                         self.assertNotIn(f"'{value}'", text)
 
+    def test_a_pentest_version_selects_the_pentest_identity(self):
+        pentest = DOCUMENT["environments"]["pentest"]
+        version = "0.9.20" + MARKERS["pentest"] + "7"
+        self.assertEqual(release_identity.environment(version), "pentest")
+        self.assertEqual(release_identity.identity(version), pentest)
+        self.assertEqual(release_identity.github_env(version)["APP_NAME"], "Darkbloom Pentest.app")
+        self.assertEqual(pentest["coordinatorHTTPURL"], "https://api.pentest.darkbloom.dev")
+        self.assertEqual(pentest["coordinatorWebSocketURL"], "wss://api.pentest.darkbloom.dev/ws/provider")
+        self.assertEqual(pentest["modelCDNURL"], "https://cdn.pentest.darkbloom.dev")
+        # Each environment's coordinator and CDN are its own: no other
+        # environment reaches the pen-test, and the pen-test reaches no other.
+        for name, other in DOCUMENT["environments"].items():
+            if name != "pentest":
+                self.assertNotEqual(other["coordinatorHTTPURL"], pentest["coordinatorHTTPURL"])
+                self.assertNotEqual(other["modelCDNURL"], pentest["modelCDNURL"])
+
     def test_release_module_reads_the_json(self):
         self.assertEqual(release_identity.identity(PROD_VERSION), PROD)
         self.assertEqual(release_identity.identity(DEV_VERSION), DEV)

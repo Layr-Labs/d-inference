@@ -253,7 +253,10 @@ public actor ProviderLoop {
     internal var autopilotSuccessorNeedsInventoryRefresh = false
     internal var autopilotInventoryModels: [String: ModelInfo]
     internal let keyPair: NodeKeyPair
+    internal let sepKeyManager: SEPEphemeralKeyManager?
     internal let signer: (any AttestationSigner)?
+    internal var codeAttestationResumePending = false
+    internal var registeredAPNsTokenPresent = false
     internal let attestationBuilder: AttestationBuilder?
     internal let stats: AtomicProviderStats
     internal var usageHistory = ProviderUsageHistory()
@@ -524,6 +527,14 @@ public actor ProviderLoop {
     internal var isLoadingAny: Bool = false
     internal var isShuttingDown: Bool = false
     internal var servingDrain = ProviderDrain()
+    /// Synchronized state for system sleep teardown: marks admission closed
+    /// without an actor hop and retains the single background cleanup task
+    /// even when the power callback's bounded wait expires.
+    internal let sleepTeardownState = SleepTeardownState()
+    /// Test seams, nil in production: substitute coordinator shutdown and MLX
+    /// cache reclamation in sleep-teardown tests without opening the GPU.
+    internal var sleepTeardownCoordinatorShutdownForTesting: (@Sendable () async -> Void)?
+    internal var sleepTeardownClearCacheForTesting: (@Sendable () -> Void)?
     /// Add-on holds (`ProviderLoop+AddonHold`): active holds and recent
     /// outcomes, the drain-and-unload driver, the lease monitor and the local
     /// socket. `addonHoldPaths` stays nil when no add-on service runs.
@@ -1112,7 +1123,8 @@ public actor ProviderLoop {
         // Scripted slot fixtures must not inherit the test host's RAM.
         kvBudgetForTesting: GlobalKVCacheBudget? = nil,
         nativeMiMoRegistryForTesting: MiMoV26NativeLoadRegistry? = nil,
-        logSinkForTesting: ProviderLogger.Sink? = nil
+        logSinkForTesting: ProviderLogger.Sink? = nil,
+        sepKeyManagerForTesting: SEPEphemeralKeyManager? = nil
     ) throws {
         self.logger = ProviderLogger(subsystem: BuildEnvironment.current.serviceLogSubsystem, category: "loop",
             sink: logSinkForTesting)
@@ -1161,8 +1173,13 @@ public actor ProviderLoop {
         }
         self.advertisedModels = advertised
         self.modelHashes = config.modelHashes
-        self.keyPair = NodeKeyPair.generate()
+        let generatedKeyPair = NodeKeyPair.generate()
+        self.keyPair = generatedKeyPair
         self.signer = attestationSigner
+        self.sepKeyManager = config.executionRole == .solo
+            ? (sepKeyManagerForTesting ?? SEPEphemeralKeyManager.live(
+                x25519PublicKey: generatedKeyPair.publicKeyBytes, signer: attestationSigner))
+            : nil
         self.attestationBuilder = signer.map { AttestationBuilder(identity: $0) }
         self.stats = AtomicProviderStats()
         self.state = ProviderState()

@@ -1,10 +1,16 @@
 # Provider telemetry
 
-> Last updated: 2026-11-25
+> Last updated: 2026-12-09
 
 Provider diagnostics travel on typed heartbeats and terminal profiles. The Swift event-emitter facade is inert; do not add prompt or completion content to heartbeats or profiles. The [wire schema](../reference/telemetry-schema.md) and [protocol reference](../reference/protocol-messages.md) define the boundary.
 
 ## Mechanism
+
+Release foreground network serving installs `PanicHook.install(suppressCrashReports:)`
+at foreground startup. Handled fatal signals and uncaught
+Objective-C exceptions write a fixed marker to standard error and exit
+directly, so those exits carry no CrashReporter register dump. Alternate
+signal stack coverage is per thread. The hook emits no provider telemetry.
 
 ### Heartbeat telemetry
 

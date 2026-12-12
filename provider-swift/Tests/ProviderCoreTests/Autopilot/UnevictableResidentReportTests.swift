@@ -64,7 +64,7 @@ struct UnevictableResidentReportTests {
 
         let message = try await superLoadRefusal(fixture)
         #expect(message.hasPrefix(Fixture.reportedSuperRefusal), "\(message)")
-        #expect(message.contains("Not evictable: \(Self.glmEntry): 1 request in flight)"), "\(message)")
+        #expect(message.contains("Not evictable: \(Self.glmEntry): serving requests)"), "\(message)")
         #expect(!message.contains("Autopilot"), "\(message)")
     }
 
@@ -92,7 +92,7 @@ struct UnevictableResidentReportTests {
 
         let message = try await superLoadRefusal(fixture)
         #expect(message.contains("and all loaded models are actively serving"), "\(message)")
-        #expect(message.contains("Not evictable: \(Self.glmEntry): 1 request in flight)"), "\(message)")
+        #expect(message.contains("Not evictable: \(Self.glmEntry): serving requests)"), "\(message)")
     }
 
     /// The ordinary memory gate names the same exclusions.
@@ -133,7 +133,7 @@ struct UnevictableResidentReportTests {
         let message = try #require(refusal)
         #expect(message.hasPrefix("All 2 model slot(s) are active; cannot load '\(Fixture.superID)'"), "\(message)")
         #expect(ProviderLoop.loadErrorStatusCode(for: InferenceError.invalidModelDirectory(message)) == 503)
-        #expect(message.contains("gemma-4-26b-qat-4bit (16.8 GB: 1 request in flight)"), "\(message)")
+        #expect(message.contains("gemma-4-26b-qat-4bit (16.8 GB: serving requests)"), "\(message)")
         #expect(message.contains("\(Self.glmEntry): Autopilot hold until \(Self.utc(expiresAtMs))"), "\(message)")
         #expect(fixture.shutdownCalls(Fixture.gemmaID) == 0 && fixture.shutdownCalls(Fixture.glmID) == 0)
     }
@@ -155,7 +155,7 @@ struct UnevictableResidentReportTests {
         #expect(glm["model"] as? String == Fixture.glmID)
         #expect(glm["reasons"] as? [String] == ["autopilot_hold", "requests_in_flight"])
         #expect((glm["hold_expires_at_ms"] as? NSNumber)?.int64Value == expiresAtMs)
-        #expect((glm["requests_in_flight"] as? NSNumber)?.intValue == 1)
+        #expect(glm["requests_in_flight"] == nil)
         #expect(glm["adopted_by_autopilot"] as? Bool == true)
         #expect(abs(((glm["resident_gb"] as? NSNumber)?.doubleValue ?? 0)
             - Double(Fixture.glmBytes) / 1_073_741_824) < 0.001)

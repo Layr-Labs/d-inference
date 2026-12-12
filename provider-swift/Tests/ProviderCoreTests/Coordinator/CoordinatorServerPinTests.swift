@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Security
 import Testing
@@ -313,10 +314,174 @@ import Testing
         #expect(Self.check([Fixture.leaf]) == .unpinnedAuthority)
     }
 
-    @Test func aWildcardCoversOneLabel() {
-        #expect(Self.check([Fixture.wild, Fixture.inter]) == nil)
-        #expect(Self.check([Fixture.wild, Fixture.inter], host: "a.api.darkbloom.dev") == .nameMismatch)
-        #expect(Self.check([Fixture.wild, Fixture.inter], host: "darkbloom.dev") == .nameMismatch)
+    @Test func aWildcardCoversOneLabel() throws {
+        let leaf = try TestCertificate(key: 3, issuer: 1, extensions: TestCertificate.leafExtensions("*.darkbloom.dev"))
+        #expect(leaf.check() == nil)
+        #expect(leaf.check(host: "a.api.darkbloom.dev") == .nameMismatch)
+        #expect(leaf.check(host: "darkbloom.dev") == .nameMismatch)
+        #expect(Self.check([Fixture.wild, Fixture.inter]) == .constraintViolation)
+    }
+
+    @Test func leafRequiresDigitalSignatureAndServerAuth() throws {
+        let leaf = TestCertificate.leafExtensions()
+        for extensions in [
+            [leaf[0], leaf[2]],
+            [leaf[0], TestCertificate.keyUsage(0x04, unused: 2), leaf[2]],
+            Array(leaf.dropLast()),
+            Array(leaf.dropLast()) + [TestCertificate.eku(0x02)],
+            Array(leaf.dropLast()) + [TestCertificate.anyEKU],
+            leaf + [TestCertificate.ca()],
+        ] {
+            #expect(try TestCertificate(key: 3, issuer: 1, extensions: extensions).check() == .constraintViolation)
+        }
+    }
+
+    @Test func issuerRequiresKeyCertSignAndPermitsServerAuth() throws {
+        let leaf = try TestCertificate(key: 3, issuer: 2, extensions: TestCertificate.leafExtensions())
+        let usage = TestCertificate.keyUsage(0x04, unused: 2)
+        let valid = try TestCertificate(key: 2, issuer: 1, extensions: [TestCertificate.ca(), usage])
+        let any = try TestCertificate(key: 2, issuer: 1, extensions: [TestCertificate.ca(), usage, TestCertificate.anyEKU])
+        #expect(leaf.check([valid]) == nil)
+        #expect(leaf.check([any]) == nil)
+        for extensions in [
+            [TestCertificate.ca()],
+            [TestCertificate.ca(), TestCertificate.keyUsage(0x80, unused: 7)],
+            [TestCertificate.ca(), usage, TestCertificate.eku(0x02)],
+        ] {
+            let invalid = try TestCertificate(key: 2, issuer: 1, extensions: extensions)
+            #expect(leaf.check([invalid]) == .constraintViolation)
+            #expect(leaf.check([invalid, valid]) == nil)
+        }
+    }
+
+    @Test func pathLengthCountsOnlyIntermediateCAsBelowTheIssuer() throws {
+        let issuer = try TestCertificate(key: 2, issuer: 1,
+            extensions: [TestCertificate.ca(pathLen: 0), TestCertificate.keyUsage(0x04, unused: 2)])
+        let subCA = try TestCertificate(key: 3, issuer: 2,
+            extensions: [TestCertificate.ca(), TestCertificate.keyUsage(0x04, unused: 2)])
+        let extensions = TestCertificate.leafExtensions()
+        let direct = try TestCertificate(key: 4, issuer: 2, extensions: extensions)
+        let indirect = try TestCertificate(key: 4, issuer: 3, extensions: extensions)
+        #expect(direct.check([issuer]) == nil)
+        #expect(indirect.check([subCA, issuer]) == .constraintViolation)
+    }
+
+    @Test func unknownCriticalExtensionsIncludingCertificatePoliciesAreRefused() throws {
+        for oid: UInt8 in [0x20, 0x1E] {
+            for critical in [false, true] {
+                let extra = TestCertificate.extensionField(oid, Data([0x30, 0]), critical: critical ? Data([0xFF]) : nil)
+                let leaf = try TestCertificate(key: 3, issuer: 1, extensions: TestCertificate.leafExtensions() + [extra])
+                #expect(leaf.check() == (critical ? .unreadCriticalExtension : nil))
+            }
+        }
+    }
+
+    @Test func malformedExtensionEncodingsAreUnreadable() throws {
+        let leaf = TestCertificate.leafExtensions()
+        let seq = { TestCertificate.der(0x30, $0) }
+        let field = TestCertificate.extensionField
+        let caTrue = Data([0x01, 0x01, 0xFF])
+        let malformed: [[Data]] = [
+            leaf + [leaf[0]],
+            leaf + [field(0x20, seq(Data()), Data([0x01]))],
+            leaf + [field(0x20, seq(Data()), Data([0xFF, 0x00]))],
+            leaf + [field(0x13, seq(Data([0x01, 0x01, 0x01])), nil)],
+            leaf + [field(0x13, seq(Data([0x02, 0x01, 0x00])), nil)],
+            leaf + [field(0x13, seq(caTrue + Data([0x02, 0x01, 0xFF])), nil)],
+            leaf + [field(0x13, seq(caTrue + Data([0x02, 0x02, 0x00, 0x00])), nil)],
+            leaf + [field(0x13, seq(caTrue + Data([0x02, 0x09, 0x01]) + Data(repeating: 0, count: 8)), nil)],
+            leaf + [field(0x13, seq(caTrue) + Data([0x00]), nil)],
+            Array(leaf.dropFirst()) + [field(0x11, seq(Data()) + Data([0x00]), nil)],
+            Array(leaf.dropFirst()) + [field(0x11, seq(Data([0x82, 0x02, 0x61])), nil)],
+            [leaf[0], field(0x0F, Data([0x03, 0x00]), nil), leaf[2]],
+            [leaf[0], field(0x0F, Data([0x03, 0x01, 0x01]), nil), leaf[2]],
+            [leaf[0], TestCertificate.keyUsage(0x80, unused: 8), leaf[2]],
+            [leaf[0], TestCertificate.keyUsage(0x81, unused: 7), leaf[2]],
+            Array(leaf.dropLast()) + [field(0x25, seq(Data([0x06, 0x00])), nil)],
+            Array(leaf.dropLast()) + [field(0x25, seq(Data([0x02, 0x01, 0x00])), nil)],
+            leaf + [field(0x13, Data([0x30, 0x81, 0x05]) + caTrue + Data([0x05, 0x00]), nil)],
+        ]
+        for (index, extensions) in malformed.enumerated() {
+            let invalid = try TestCertificate(key: 3, issuer: 1, extensions: extensions)
+            #expect(invalid.check() == .unreadable, "extension case \(index)")
+        }
+    }
+
+    @Test func derLengthUsesTheShortestForm() {
+        for bytes in [Data([0x04, 0x81, 0x05]) + Data(repeating: 0, count: 5),
+                      Data([0x04, 0x82, 0x00, 0x80]) + Data(repeating: 0, count: 128)] {
+            var reader = DERReader(bytes)
+            #expect(reader.nextAny() == nil)
+        }
+        var canonical = DERReader(Data([0x04, 0x81, 0x80]) + Data(repeating: 0, count: 128))
+        #expect(canonical.nextAny()?.content.count == 128)
+        #expect(canonical.isAtEnd)
+    }
+
+    /// Fixed P-256 keys and validity, with independently configurable extension DER.
+    private struct TestCertificate {
+        let bytes: Data
+        let peerKey: Data
+
+        init(key: UInt8, issuer: UInt8, extensions: [Data]) throws {
+            func name(_ owner: UInt8) -> Data {
+                let commonName = Self.der(0x06, Data([0x55, 0x04, 0x03]))
+                    + Self.der(0x0C, Data("Fixture \(owner)".utf8))
+                return Self.der(0x30, Self.der(0x31, Self.der(0x30, commonName)))
+            }
+            let algorithm = Self.der(0x30, Self.der(0x06, Data([0x2A, 0x86, 0x48, 0xCE, 0x3D, 0x04, 0x03, 0x02])))
+            let validity = Self.der(0x30, Self.der(0x17, Data("260101000000Z".utf8))
+                + Self.der(0x17, Data("280101000000Z".utf8)))
+            let subject = try Self.privateKey(key).publicKey
+            peerKey = subject.x963Representation
+            let tbs = Self.der(0x30, Data([0xA0, 3, 2, 1, 2, 2, 1, key]) + algorithm + name(issuer) + validity + name(key)
+                + subject.derRepresentation + Self.der(0xA3, Self.der(0x30, extensions.reduce(Data(), +))))
+            let signature = try Self.privateKey(issuer).signature(for: tbs).derRepresentation
+            bytes = Self.der(0x30, tbs + algorithm + Self.der(0x03, Data([0]) + signature))
+        }
+
+        private static func privateKey(_ scalar: UInt8) throws -> P256.Signing.PrivateKey {
+            try P256.Signing.PrivateKey(rawRepresentation: Data(repeating: 0, count: 31) + Data([scalar]))
+        }
+
+        func check(_ issuers: [Self] = [], host: String = "api.darkbloom.dev") -> CoordinatorCertificatePath.Finding? {
+            let root = SubjectPublicKey(element: try! Self.privateKey(1).publicKey.derRepresentation)!
+            return CoordinatorCertificatePath.check(certificates: [bytes] + issuers.map(\.bytes), peerKey: peerKey,
+                host: host, authorities: [root], at: CoordinatorCertificatePathTests.at)
+        }
+
+        static func der(_ tag: UInt8, _ content: Data) -> Data {
+            let count = content.count
+            let length: [UInt8] = switch count {
+            case 0..<128: [UInt8(count)]
+            case 128..<256: [0x81, UInt8(count)]
+            default: [0x82, UInt8(count >> 8), UInt8(truncatingIfNeeded: count)]
+            }
+            return Data([tag] + length) + content
+        }
+
+        static func extensionField(_ oid: UInt8, _ value: Data, critical: Data? = nil) -> Data {
+            der(0x30, der(0x06, Data([0x55, 0x1D, oid])) + (critical.map { der(0x01, $0) } ?? Data())
+                + der(0x04, value))
+        }
+
+        static func ca(pathLen: UInt8? = nil) -> Data {
+            extensionField(0x13, der(0x30, der(0x01, Data([0xFF])) + (pathLen.map { der(0x02, Data([$0])) } ?? Data())))
+        }
+
+        static func keyUsage(_ bits: UInt8, unused: UInt8) -> Data {
+            extensionField(0x0F, der(0x03, Data([unused, bits])))
+        }
+
+        static func eku(_ purpose: UInt8) -> Data {
+            extensionField(0x25, der(0x30, der(0x06, Data([0x2B, 6, 1, 5, 5, 7, 3, purpose]))))
+        }
+
+        static let anyEKU = extensionField(0x25, der(0x30, der(0x06, Data([0x55, 0x1D, 0x25, 0x00]))))
+
+        static func leafExtensions(_ host: String = "api.darkbloom.dev") -> [Data] {
+            [extensionField(0x11, der(0x30, der(0x82, Data(host.utf8)))), keyUsage(0x80, unused: 7), eku(0x01)]
+        }
     }
 
     /// A certificate the pinned authority issued to someone else cannot issue

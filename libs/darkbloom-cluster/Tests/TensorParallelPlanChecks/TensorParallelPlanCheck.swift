@@ -469,6 +469,23 @@ func checkSealCodec() {
         f.withUnsafeBytes { fb in opened.withUnsafeMutableBytes { o in codec.open(fb.baseAddress!, bytes, o.baseAddress!, counter, peer) } }
     }
     check(open(r1, 41, 0, frame) == 0 && opened == partial, "codec: rank 1 opens rank 0's frame at its counter, byte for byte")
+    check(open(r1, 41, 0, frame) != 0 && !r1.refused, "codec: rejects reopening a reserved receive frame")
+    var duplicate = frame
+    let duplicateSeal = partial.withUnsafeBytes { p in duplicate.withUnsafeMutableBytes { f in
+        r0.seal(p.baseAddress!, bytes, f.baseAddress!, 41)
+    } }
+    check(duplicateSeal != 0, "codec: rejects resealing a reserved send frame")
+    let reverseSeal = partial.withUnsafeBytes { p in duplicate.withUnsafeMutableBytes { f in
+        r1.seal(p.baseAddress!, bytes, f.baseAddress!, 41)
+    } }
+    check(reverseSeal == 0 && open(r0, 41, 1, duplicate) == 0 && opened == partial,
+          "codec: each rank can seal and open at the same counter")
+    let (max0, max1) = QwenTensorParallelSealCodec.pair(scope: scope)
+    let maxSeal = partial.withUnsafeBytes { p in duplicate.withUnsafeMutableBytes { f in
+        max0.seal(p.baseAddress!, bytes, f.baseAddress!, UInt64.max)
+    } }
+    check(maxSeal == 0 && open(max1, UInt64.max, 0, duplicate) == 0
+          && open(max1, 0, 0, duplicate) != 0 && !max1.refused, "codec: UInt64.max is a real counter")
     let (s0, s1) = QwenTensorParallelSealCodec.pair(scope: scope)
     _ = partial.withUnsafeBytes { p in frame.withUnsafeMutableBytes { f in s0.seal(p.baseAddress!, bytes, f.baseAddress!, 7) } }
     check(open(s1, 8, 0, frame) != 0, "codec: another counter is refused")
@@ -545,12 +562,14 @@ func checkSealPieces() {
           && !Codec.isStreamedPiece(0, of: 70_000, total: 70_000 * size, length: size), "pieces: counts and lengths")
     let total = 3 * size + 1000, count = 4
     let plain = (0..<total).map { UInt8(truncatingIfNeeded: $0 &* 31 &+ 7) }
-    func length(_ k: Int) -> Int { min(size, total - k * size) }
+    @Sendable func length(_ k: Int) -> Int { min(size, total - k * size) }
     func seal(_ codec: Codec, _ counter: UInt64) -> [UInt8]? {
         var frame = [UInt8](repeating: 0, count: total + count * tag)
-        var refused = 0
+        nonisolated(unsafe) var refused = 0
         plain.withUnsafeBytes { p in frame.withUnsafeMutableBytes { f in
-            let source = p.baseAddress!, target = f.baseAddress!
+            // Workers own disjoint ranges and join before the buffers expire.
+            nonisolated(unsafe) let source = p.baseAddress!
+            nonisolated(unsafe) let target = f.baseAddress!
             let lock = NSLock()
             DispatchQueue.concurrentPerform(iterations: count) { k in
                 if codec.sealPiece(source + k * size, length(k), target + k * stride, counter, k, count, total) != 0 {
@@ -573,6 +592,54 @@ func checkSealPieces() {
     check(!frame.starts(with: plain.prefix(64)), "pieces: a sealed piece is not the plaintext")
     let reversed = (0..<count).reversed().allSatisfy { open(r1, frame, 41, $0, into: &out) == 0 }
     check(reversed && out == plain, "pieces: rank 1 opens rank 0's pieces in reverse order, byte for byte")
+    check(open(r1, frame, 41, count - 1, into: &out) != 0 && !r1.refused,
+          "pieces: an already opened piece is refused")
+    check(seal(r0, 41) == nil, "pieces: already sealed pieces are refused")
+
+    let (race, receive) = Codec.pair(scope: scope)
+    let raceLock = NSLock()
+    nonisolated(unsafe) var successfulSeals: [[UInt8]] = []
+    DispatchQueue.concurrentPerform(iterations: 16) { _ in
+        var sealed = [UInt8](repeating: 0, count: stride)
+        let status = plain.withUnsafeBytes { p in sealed.withUnsafeMutableBytes { f in
+            race.sealPiece(p.baseAddress!, size, f.baseAddress!, 42, 0, count, total)
+        } }
+        if status == 0 { raceLock.withLock { successfulSeals.append(sealed) } }
+    }
+    check(successfulSeals.count == 1, "pieces: concurrent attempts to seal one nonce succeed exactly once")
+    if let successful = successfulSeals.first {
+        check(open(receive, successful, 42, 0, into: &out) == 0, "pieces: the single reservation produced valid ciphertext")
+    }
+
+    // Piece 1 has not been reserved yet. Changing only total or changing both
+    // total and piece count must still refuse it without consuming its slot.
+    let alternate = plain.withUnsafeBytes { p in out.withUnsafeMutableBytes { f in
+        race.sealPiece(p.baseAddress!, size, f.baseAddress!, 42, 1, count, total + 1)
+    } }
+    let alternateCount = plain.withUnsafeBytes { p in out.withUnsafeMutableBytes { f in
+        race.sealPiece(p.baseAddress!, size, f.baseAddress!, 42, 1, count + 1, total + size)
+    } }
+    check(alternate != 0 && alternateCount != 0, "pieces: geometry cannot change within a counter")
+    let (sendBoth, receiveBoth) = Codec.pair(scope: scope)
+    if let forward = seal(sendBoth, 45), let reverse = seal(receiveBoth, 45) {
+        for (codec, direction, source) in [(receiveBoth, 0, forward), (sendBoth, 1, reverse)] {
+            nonisolated(unsafe) var statuses = Array(repeating: Int32(1), count: count)
+            out.withUnsafeMutableBytes { o in source.withUnsafeBytes { f in
+                // Each worker writes a separate piece; the loop joins here.
+                nonisolated(unsafe) let input = f.baseAddress!
+                nonisolated(unsafe) let output = o.baseAddress!
+                DispatchQueue.concurrentPerform(iterations: count) { index in
+                    let k = count - 1 - index
+                    let status = codec.openPiece(input + k * stride, length(k),
+                        output + k * size, 45, k, count, total, direction)
+                    raceLock.withLock { statuses[k] = status }
+                }
+            } }
+            check(statuses.allSatisfy { $0 == 0 } && out == plain, "pieces: both directions open concurrently in any order")
+        }
+    } else {
+        check(false, "pieces: both directions seal on the same counter")
+    }
     let (t0, t1) = Codec.pair(scope: scope)
     if let good = seal(t0, 9) {
         var flipped = good; flipped[2 * stride + 100] ^= 1
@@ -608,10 +675,16 @@ func checkSealPieces() {
     let asPiece = whole.withUnsafeBytes { f in opened.withUnsafeMutableBytes { o in
         y1.openPiece(f.baseAddress!, small, o.baseAddress!, 7, 0, 1, small, 0) } }
     check(asPiece != 0, "pieces: a whole frame does not open as a streamed piece")
+    let mix = plain.withUnsafeBytes { p in single.withUnsafeMutableBytes { f in
+        y0.sealPiece(p.baseAddress!, small, f.baseAddress!, 7, 0, 1, small)
+    } }
+    check(mix != 0, "pieces: cannot seal a streamed piece on the same counter as a whole frame")
     let (z0, z1) = Codec.pair(scope: scope)
     _ = plain.withUnsafeBytes { p in single.withUnsafeMutableBytes { f in z0.sealPiece(p.baseAddress!, small, f.baseAddress!, 8, 0, 1, small) } }
     let asWhole = single.withUnsafeBytes { f in opened.withUnsafeMutableBytes { o in z1.open(f.baseAddress!, small, o.baseAddress!, 8, 0) } }
     check(asWhole != 0, "pieces: a streamed piece does not open as a whole frame")
+    let mixBack = plain.withUnsafeBytes { p in whole.withUnsafeMutableBytes { f in z0.seal(p.baseAddress!, small, f.baseAddress!, 8) } }
+    check(mixBack != 0, "pieces: cannot seal a whole frame on the same counter as a streamed piece")
     // Rekey: pieces of one counter share its generation; both ranks cross
     // each generation at the same counter.
     let (g0, g1) = Codec.pair(scope: scope, rekeyFrames: 3)

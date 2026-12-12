@@ -416,6 +416,47 @@ import Testing
     #expect(fromAttested == fromUnattested)
 }
 
+@Test func sepEphemeralAdvertisementRoundTripsAndOmitsNil() throws {
+    let advertisement = sampleSEPAdvertisement()
+    let field = "sep_ephemeral_key_agreement"
+    for value in [nil, advertisement] {
+        let config = CoordinatorClientConfig(url: "ws://localhost", hardware: sampleHardware(), models: [],
+            backendName: "mlx_swift_lm", sepEphemeralKeyAgreement: { value })
+        let register = CoordinatorClientCodec.registrationMessage(from: config)
+        let heartbeat = CoordinatorClientCodec.heartbeatMessage(status: .idle, activeModel: nil, warmModels: [],
+            stats: ProviderStats(), systemMetrics: SystemMetrics(memoryPressure: 0, cpuUsage: 0, thermalState: .nominal),
+            backendCapacity: nil, sepEphemeralKeyAgreement: value)
+        for message in [register, heartbeat] {
+            let data = try ProviderProtocolCodec.encodeProviderMessage(message)
+            let object = try jsonObject(data)
+            #expect(try ProviderProtocolCodec.decodeProviderMessage(from: data) == message)
+            if let value {
+                let wire = try #require(object[field] as? [String: Any])
+                #expect(Set(wire.keys) == [
+                    "protocol_version", "suite", "public_key", "epoch", "issued_at_ms", "expires_at_ms",
+                    "binding_signature",
+                ])
+                #expect(wire["public_key"] as? String == value.publicKey)
+                #expect(wire["binding_signature"] as? String == value.bindingSignature)
+            } else {
+                #expect(object[field] == nil)
+            }
+        }
+    }
+
+    let member = CoordinatorClientConfig(url: "ws://localhost", hardware: sampleHardware(), models: [],
+        backendName: "mlx_swift_lm", executionRole: .clusterMember, sepEphemeralKeyAgreement: { advertisement })
+    let memberRegistration = try ProviderProtocolCodec.encodeProviderMessage(
+        CoordinatorClientCodec.registrationMessage(from: member))
+    #expect(try jsonObject(memberRegistration)[field] == nil)
+}
+
+private func sampleSEPAdvertisement() -> SEPEphemeralKeyAdvertisement {
+    SEPEphemeralKeyAdvertisement(
+        publicKey: SoftwareP256KeyAgreementKey().publicKeyX963.base64EncodedString(), epoch: 1,
+        issuedAtMs: 1_700_000_000_000, expiresAtMs: 1_700_001_800_000, bindingSignature: "c2ln")
+}
+
 /// A registration whose every field holds a value both register encoders write.
 private func fullyPopulatedRegister(attestation: RawJSON) throws -> ProviderMessage.Register {
     let capability = PrefixCacheV2Capability(
@@ -469,7 +510,8 @@ private func fullyPopulatedRegister(attestation: RawJSON) throws -> ProviderMess
         terminalFieldsSealed: 1,
         blindProtocol: 1,
         requestSigning: ProviderRequestSigning(keys: [.init(keyID: "kid-1", expiresAtMs: 1_900_000_000_000)]),
-        attestationSigningProtocol: 1)
+        attestationSigningProtocol: 1,
+        sepEphemeralKeyAgreement: sampleSEPAdvertisement())
 }
 
 /// The fields of `register` left empty (nil, empty, `false`, zero or the solo

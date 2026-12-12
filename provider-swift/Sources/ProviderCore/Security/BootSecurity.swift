@@ -15,6 +15,7 @@ public struct BootSecurityIssue: Sendable, Equatable {
         case sip
         case secureBoot = "secure_boot"
         case processSandbox = "process_sandbox"
+        case processSandboxUnread = "process_sandbox_unread"
         case authenticatedRoot = "authenticated_root"
         /// The Secure Boot policy could not be read (release builds;
         /// `BootSecuritySnapshot.refusesUnread`).
@@ -26,6 +27,7 @@ public struct BootSecurityIssue: Sendable, Equatable {
         /// The running app bundle failed `codesign --verify` (release builds;
         /// `SecurityPosture.servingRefusals`).
         case bundleSignature = "bundle_signature"
+        case metalCapture = "metal_capture"
         case platformRestrictions = "platform_restrictions"
         case processIntegrity = "process_integrity"
 
@@ -34,11 +36,13 @@ public struct BootSecurityIssue: Sendable, Equatable {
             case .sip: return "System Integrity Protection (SIP)"
             case .secureBoot: return "Secure Boot"
             case .processSandbox: return "Process sandbox"
+            case .processSandboxUnread: return "Process sandbox (unread)"
             case .authenticatedRoot: return "Authenticated root"
             case .secureBootUnread: return "Secure Boot (unread)"
             case .authenticatedRootUnread: return "Authenticated root (unread)"
             case .macOS: return "macOS"
             case .bundleSignature: return "App bundle signature"
+            case .metalCapture: return "Metal capture"
             case .platformRestrictions: return "Apple platform restrictions"
             case .processIntegrity: return "Process integrity"
             }
@@ -56,9 +60,12 @@ public struct BootSecurityIssue: Sendable, Equatable {
             case .authenticatedRoot: return "In recoveryOS, run `csrutil authenticated-root enable`, then restart."
             case .secureBootUnread: return Self.readAgainFix("Secure Boot", cli: cli)
             case .authenticatedRootUnread: return Self.readAgainFix("authenticated root", cli: cli)
+            case .processSandboxUnread: return Self.readAgainFix("process sandbox", cli: cli)
             case .macOS: return "Update in System Settings > General > Software Update."
             case .bundleSignature:
                 return "Reinstall Darkbloom with install.sh so the app matches its signature, then run `\(cli) start`."
+            case .metalCapture:
+                return "Quit GPU capture and debugging tools, then start Darkbloom normally with `\(cli) start`."
             case .platformRestrictions:
                 return "Update macOS to 26.4 or later in System Settings > General > Software Update. If it is already "
                     + "current, reinstall Darkbloom from its official download: this copy isn't signed with them."
@@ -72,8 +79,8 @@ public struct BootSecurityIssue: Sendable, Equatable {
         /// settings, rather than that one of them is off.
         public var isUnverified: Bool {
             switch self {
-            case .processSandbox, .secureBootUnread, .authenticatedRootUnread: return true
-            case .sip, .secureBoot, .authenticatedRoot, .macOS, .bundleSignature, .platformRestrictions,
+            case .processSandbox, .processSandboxUnread, .secureBootUnread, .authenticatedRootUnread: return true
+            case .sip, .secureBoot, .authenticatedRoot, .macOS, .bundleSignature, .metalCapture, .platformRestrictions,
                  .processIntegrity: return false
             }
         }
@@ -110,9 +117,8 @@ public func sipAtDefaultConfiguration(_ configuration: SIPConfiguration?, status
 /// configuration (`sipAtDefault`), a Secure Boot policy that is not Reduced or
 /// Permissive, authenticated root not turned off, and a process outside any
 /// sandbox Darkbloom didn't set up (`servingRefusals`). A release build also
-/// needs the Secure Boot policy and authenticated root read (`refusesUnread`);
-/// a debug build only warns when either can't be. An older macOS and an
-/// unanswered sandbox check are advisory. Only me treats every issue as advisory.
+/// needs readable Secure Boot, authenticated root and sandbox checks (`refusesUnread`).
+/// Older macOS versions are advisory. Only me treats every issue as advisory.
 public struct BootSecuritySnapshot: Sendable, Equatable {
     public static let recommendedMacOSMajorVersion = 26
 
@@ -131,7 +137,7 @@ public struct BootSecuritySnapshot: Sendable, Equatable {
     /// (`authenticatedRoot(kernel:command:)`): nil when it could not be read,
     /// or for a snapshot built without a reading.
     public let authenticatedRoot: Bool?
-    /// Whether an unread Secure Boot policy or authenticated root keeps
+    /// Whether unread Secure Boot, authenticated root or a sandbox check keeps
     /// Darkbloom serving off, like a setting that is off: true in release
     /// builds (`ServiceLaunchCheck.enforcedInThisBuild`), false in debug
     /// builds, where it only warns.
@@ -267,7 +273,7 @@ public struct BootSecuritySnapshot: Sendable, Equatable {
     public var processSandboxVerdict: BootSecurityVerdict {
         switch processSandbox {
         case .notSandboxed: return .pass
-        case .unknown: return .warn
+        case .unknown: return unreadVerdict
         case .sandboxed: return .fail
         }
     }
@@ -322,13 +328,12 @@ public struct BootSecuritySnapshot: Sendable, Equatable {
         switch processSandbox {
         case .notSandboxed: return "not sandboxed"
         case .sandboxed: return "running inside a sandbox Darkbloom didn't set up, where it can't verify boot security"
-        case .unknown: return "could not be checked (`sandbox_check`)"
+        case .unknown: return "could not be checked (`sandbox_check`)\(unreadRefusal)"
         }
     }
 
     /// Why Darkbloom must not serve from this Mac; empty when it may. With
-    /// `refusesUnread`, a Secure Boot policy or authenticated root that couldn't
-    /// be read, for any reason, refuses too.
+    /// `refusesUnread`, unread Secure Boot, authenticated root and sandbox checks also refuse serving.
     public var servingRefusals: [BootSecurityIssue] {
         var result: [BootSecurityIssue] = []
         if !sipAtDefault {
@@ -354,6 +359,9 @@ public struct BootSecuritySnapshot: Sendable, Equatable {
         if processSandbox == .sandboxed {
             result.append(BootSecurityIssue(kind: .processSandbox, detail: processSandboxSummary,
                                             fix: BootSecurityIssue.Kind.processSandbox.fix))
+        } else if processSandbox == .unknown, refusesUnread {
+            result.append(BootSecurityIssue(kind: .processSandboxUnread, detail: processSandboxSummary,
+                                            fix: BootSecurityIssue.Kind.processSandboxUnread.fix))
         }
         if hardeningEnforced {
             result += hardeningIssues
@@ -380,7 +388,7 @@ public struct BootSecuritySnapshot: Sendable, Equatable {
     /// read `hardening` found.
     public var issues: [BootSecurityIssue] {
         var result = servingRefusals
-        if processSandbox == .unknown {
+        if processSandbox == .unknown, !refusesUnread {
             result.append(BootSecurityIssue(
                 kind: .processSandbox,
                 detail: processSandboxSummary,

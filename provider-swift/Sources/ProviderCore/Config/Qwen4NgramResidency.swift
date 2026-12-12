@@ -15,9 +15,9 @@ import Darwin
 /// then `DARKBLOOM_QWEN4_PLE_SSD_OFFLOAD`: `1`, `true`, `yes` or `on` reads rows
 /// from the checkpoint's shards on SSD for every Qwen4 type; `0`, `false`, `no`
 /// or `off` keeps every row resident; unset, each type keeps its default
-/// (`qwen4_moe`: memory, `qwen4_exp`: SSD). The LaunchAgent forwards an
-/// operator's values, which always win. A loaded model reports its residency
-/// (`reportLoaded`).
+/// (`qwen4_moe`: memory, `qwen4_exp`: SSD). Release network serving pins
+/// memory. When SSD offload is allowed, an operator's values win and the
+/// LaunchAgent can forward them. A loaded model reports its residency (`reportLoaded`).
 ///
 /// `[backend] qwen4_ngram_residency_by_model` in `provider.toml` (model ID →
 /// `memory` | `ssd`) asks for a residency per qualified build. Because the
@@ -40,9 +40,8 @@ public enum Qwen4NgramResidency: String, Sendable, Equatable, CaseIterable {
     public static let environmentKey = Qwen4ExpPLEResidency.mmapFlag
     /// The SDK's named residency switch (`memory`/`resident` or `ssd`/`mmap`),
     /// which wins over `environmentKey` there
-    /// (`Qwen4ExpPLEResidency.resolvedMode(forModelType:)`). Only an operator
-    /// sets it: the provider never projects it, the LaunchAgent forwards it,
-    /// and it wins over the map like `environmentKey`.
+    /// (`Qwen4ExpPLEResidency.resolvedMode(forModelType:)`). The provider sets
+    /// it to `memory` when SSD offload is disabled.
     public static let residencyEnvironmentKey = Qwen4ExpPLEResidency.residencyFlag
     /// Set beside a projected value, holding the same value; never forwarded.
     public static let injectedMarkerKey = "DARKBLOOM_QWEN4_NGRAM_RESIDENCY_INJECTED"
@@ -103,7 +102,8 @@ public enum Qwen4NgramResidency: String, Sendable, Equatable, CaseIterable {
     /// when every build keeps its default, or when no single value can.
     public static func projection(
         byModel: [String: String], environment: [String: String],
-        projectedHere: Bool = Qwen4NgramResidency.projectedHere
+        projectedHere: Bool = Qwen4NgramResidency.projectedHere,
+        allowSSDOffload: Bool = !ServiceLaunchCheck.enforcedInThisBuild
     ) -> Projection {
         var result = Projection()
         var wanted: [Qwen4ModelIdentity.Build: Qwen4NgramResidency] = [:]
@@ -117,12 +117,20 @@ public enum Qwen4NgramResidency: String, Sendable, Equatable, CaseIterable {
                 result.ignored.append("\(modelID) = \"\(raw)\": expected \"memory\" or \"ssd\"")
                 continue
             }
+            if !allowSSDOffload, residency == .ssd {
+                result.ignored.append("\(modelID): SSD offload is disabled")
+                continue
+            }
             if let earlier = wanted[build], earlier != residency {
                 result.conflict = "\(owners[build] ?? "") and \(modelID) name one model with different residencies"
                 return result
             }
             wanted[build] = residency
             owners[build] = modelID
+        }
+        if !allowSSDOffload {
+            result.value = Qwen4NgramResidency.memory.switchValue
+            return result
         }
         if let named = environment[residencyEnvironmentKey],
             !named.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -154,11 +162,16 @@ public enum Qwen4NgramResidency: String, Sendable, Equatable, CaseIterable {
     @discardableResult
     public static func apply(
         byModel: [String: String],
-        environment: [String: String] = ProcessInfo.processInfo.environment
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        allowSSDOffload: Bool = !ServiceLaunchCheck.enforcedInThisBuild
     ) -> Projection {
-        let projection = projection(byModel: byModel, environment: environment)
+        let projection = projection(byModel: byModel, environment: environment, allowSSDOffload: allowSSDOffload)
         for entry in projection.ignored {
             logger.warning("qwen4_ngram_residency_by_model: ignoring \(entry)")
+        }
+        if !allowSSDOffload {
+            enforceMemoryResidencyForNetworkServing(enforced: true)
+            return projection
         }
         if let conflict = projection.conflict {
             logger.warning(
@@ -176,6 +189,14 @@ public enum Qwen4NgramResidency: String, Sendable, Equatable, CaseIterable {
             state.projected = false
         }
         return projection
+    }
+
+    public static func enforceMemoryResidencyForNetworkServing(enforced: Bool = ServiceLaunchCheck.enforcedInThisBuild) {
+        guard enforced else { return }
+        setenv(residencyEnvironmentKey, Self.memory.rawValue, 1)
+        setenv(environmentKey, Self.memory.switchValue, 1)
+        setenv(injectedMarkerKey, Self.memory.switchValue, 1)
+        state.projected = true
     }
 
     /// Log the residency a loaded native Qwen4 model reports

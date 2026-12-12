@@ -1,6 +1,6 @@
 # Model registry format
 
-> Last updated: 2026-12-04
+> Last updated: 2026-12-09
 
 Exact shapes for everything the model registry stores or accepts: the
 `manifest.json` a publisher uploads to R2, the registration and admin requests,
@@ -259,6 +259,15 @@ of an earlier release that receives it as a desired build downloads the
 weights before refusing to advertise them.
 
 ## Hugging Face download artifact
+
+`VerifiedModelArtifacts` captures regular-file bytes for `config.json`,
+`tokenizer.json`, `tokenizer_config.json`, `chat_template.jinja` and
+`preprocessor_config.json`, including files reached through snapshot symlinks.
+The per-file limit is 64 MiB and `config.json` is required. The capture records
+SHA-256 per file and hashes the filename-sorted manifest, encoded as one
+filename, tab, lowercase hex digest and newline per record. The serving
+tokenizer uses the captured bytes. Enforced loads compare the snapshot files
+with the capture again before publishing the model slot.
 
 `registerModelRequest.hugging_face_artifact` is an optional object stored on
 `model_versions.hugging_face_artifact` (nullable JSONB) and emitted on each

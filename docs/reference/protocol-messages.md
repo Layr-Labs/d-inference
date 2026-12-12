@@ -1,6 +1,6 @@
 # Provider ↔ coordinator protocol messages
 
-> Last updated: 2026-12-04
+> Last updated: 2026-12-08
 
 Every JSON frame on the provider WebSocket (`GET /ws/provider`), with the Go
 type, the Swift type, and the presence rule for each field. Go is the canon in
@@ -356,6 +356,7 @@ connection, first.
 | `apns_environment` | `string` | `String?` | opt | `"production"` or `"development"` |
 | `template_hashes` | `map[string]string` | `[String: String]` | opt | template name → SHA-256 (includes `mlx_metallib`); Swift omits when empty |
 | `privacy_capabilities` | `*PrivacyCapabilities` | `PrivacyCapabilities?` | opt | [`privacy_capabilities`](#privacy_capabilities) |
+| `sep_ephemeral_key_agreement` | — | `SEPEphemeralKeyAdvertisement?` | opt | [Current signed P-256 key advertisement](#sep_ephemeral_key_agreement). Older coordinators ignore it |
 | `execution_role` | `ExecutionRole` | `ProviderExecutionRole` | opt | omitted/`""` keeps ordinary solo; `"cluster_member"` is the control-only member role (empty ordinary `models`, separate `cluster_models`, fresh `member_registration_nonce`) — grants no trust or model capability |
 | `member_registration_nonce` | `string` | `String?` | opt | 64 lowercase hex chars, this connection's member negotiation nonce; invalid without the member role |
 | `cluster_models` | `[]ModelInfo` | `[ModelInfo]?` | opt | separate cluster inventory for the member role; invalid on a solo registration; old coordinators ignore it and see no routable model |
@@ -381,6 +382,42 @@ no inference work while recovery is pending. The provider's normal reconnect
 retries registration; this is a transient store failure, not failed attestation
 ([coordinator/api/provider/](https://github.com/Layr-Labs/darkbloom-platform/tree/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/api/provider), `VerifyProviderAttestation`;
 [coordinator/api/provider/provider_restore.go](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/api/provider/provider_restore.go), `RestorePersistedProviderState`).
+
+#### `sep_ephemeral_key_agreement`
+
+Both `register` and `heartbeat` can carry the current advertisement as an
+optional top-level field. It is omitted when the provider has no live hardware
+key and by cluster members. Older coordinators, including 0.10.23, ignore it.
+
+| JSON key | Type | Meaning |
+|---|---|---|
+| `protocol_version` | integer | `1` |
+| `suite` | string | `sep-p256-ecdh-hkdf-sha256-aes256gcm-v1` |
+| `public_key` | string | Base64 of the 65-byte uncompressed X9.63 P-256 public key |
+| `epoch` | unsigned 64-bit integer | Process-local key generation, starting at 1 |
+| `issued_at_ms`, `expires_at_ms` | signed 64-bit integers | Unix milliseconds marking the current key's advertised lifetime |
+| `binding_signature` | optional string | Base64 of the DER P-256 ECDSA signature. Present for live advertisements |
+
+The binding starts with the UTF-8 bytes of
+`darkbloom-sep-ephemeral-key-agreement-binding-v1` followed by a NUL byte. The
+fields that follow are version, suite, raw attestation signing key, X25519
+public key, X9.63 P-256 key, epoch, issuance and expiry. Each field has a
+four-byte big-endian length and its bytes. Integers use decimal UTF-8 text.
+
+The envelope codec uses `version` (1), `epoch`, `ephemeral_public_key` (base64
+X9.63) and `ciphertext` (base64 12-byte nonce, AES-GCM ciphertext and 16-byte
+tag). Its transcript starts with the raw UTF-8 domain
+`darkbloom.sep-p256-ecdh.v1` followed by length-prefixed version, epoch,
+recipient and sender X9.63 keys, request ID, reservation ID and additional
+context bytes. A reservation encodes as byte 0 if absent or byte 1 followed by
+its UTF-8 bytes if present. HKDF-SHA256 uses the transcript as info and the
+SHA-256 of the length-prefixed recipient and sender keys as salt. The same
+transcript is the AES-GCM associated data. The coordinator signature digest
+covers the raw sender key followed by the raw combined AES-GCM body.
+
+Code is in `provider-swift/Sources/ProviderCore/Crypto/SEPEphemeralKeyAgreement.swift`
+(`SEPEphemeralKeyAdvertisement`, `SEPEphemeralEnvelope`). See
+[key rotation and verification](../architecture/security/encryption.md#ephemeral-secure-enclave-key-agreement).
 
 #### `hardware`
 
@@ -516,6 +553,7 @@ the sinks of each field are in [telemetry-inventory.md](https://github.com/Layr-
 | `system_metrics` | `SystemMetrics` | `SystemMetrics` | req | `memory_pressure` (`float64`, 0–1), `cpu_usage` (`float64`, 0–1), `thermal_state` ∈ {`nominal`, `fair`, `serious`, `critical`} |
 | `model_autopilot` | `*ModelAutopilotState` | `ModelAutopilotSnapshot?` | opt | Explicit consent and resident ownership; [state object](#model_autopilot-state). Missing state does not grant consent; scheduling/reconciliation requires a fresh paired backend-capacity snapshot |
 | `backend_capacity` | `*BackendCapacity` | `BackendCapacity?` | opt | nil on old providers; [`backend_capacity`](#backend_capacity) |
+| `sep_ephemeral_key_agreement` | — | `SEPEphemeralKeyAdvertisement?` | opt | [Current signed P-256 key advertisement](#sep_ephemeral_key_agreement), refreshed when the key rotates |
 | `prefix_cache_protocol` | `int` | `Int?` | opt | Swift omits nil/0 |
 | `prefix_cache_v2_models` | `*[]PrefixCacheV2Capability` | `[…]?` | ptr | omitted (old provider) vs authoritative `[]` (v2 provider clearing its live set) |
 | `prefix_cache_memory_models` | `*[]PrefixCacheV2Capability` | `[…]?` | ptr | omitted preserves resident inventory; `[]` clears it; protocol downgrade clears it; `UpdatePrefixCacheSnapshot`, [coordinator/registry/cache_snapshot.go](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/registry/cache_snapshot.go) |

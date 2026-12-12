@@ -41,18 +41,20 @@ public enum WatchdogProbe {
         processRunning: Bool,
         daemonState: DaemonState?,
         now: Double,
+        launchSnapshotProcess: ProcessIdentity? = nil,
         processAlive: (Int32) -> Bool = daemonProcessAlive,
         readIdentity: (Int32) -> ProcessIdentity? = ProcessIdentity.read
     ) -> Bool {
         guard processRunning else { return false }
-        guard let daemonState,
-              recordBelongsToLiveProcess(
-                daemonState,
-                processAlive: processAlive,
-                readIdentity: readIdentity
-              )
-        else {
-            return true
+        guard let daemonState else { return true }
+        if let launchSnapshotProcess {
+            guard daemonState.pid == launchSnapshotProcess.pid,
+                daemonState.processIdentity == launchSnapshotProcess,
+                readIdentity(launchSnapshotProcess.pid) == launchSnapshotProcess
+            else { return true }
+        } else {
+            guard recordBelongsToLiveProcess(daemonState, processAlive: processAlive, readIdentity: readIdentity)
+            else { return true }
         }
         return !daemonState.isStale(now: now)
     }
@@ -78,25 +80,21 @@ public enum WatchdogProbe {
     }
 
     /// The provider's process identity for stale-lock-owner attribution.
-    ///
-    /// A daemon-state PID is trusted ONLY when the currently-live process at
-    /// that PID has the SAME kernel start time the daemon recorded. If the PID
-    /// was reused (the recorded process died and the kernel handed its PID to
-    /// an unrelated process — e.g. a manual `darkbloom update` that now holds
-    /// the update lock), the start times differ and we fall back to the launchd
-    /// snapshot's process. This prevents the watchdog from force-killing a live,
-    /// unrelated process that merely inherited the provider's old PID.
+    /// Launchd's kernel-backed identity takes precedence. When launchd supplies
+    /// no process, require the recorded identity to match the live kernel start
+    /// time before attributing a lock to the provider.
     public static func providerIdentity(
         daemonState: DaemonState?,
         launchSnapshotProcess: ProcessIdentity?,
         readIdentity: (Int32) -> ProcessIdentity? = ProcessIdentity.read
     ) -> ProcessIdentity? {
+        if let launchSnapshotProcess { return launchSnapshotProcess }
         if let recorded = daemonState?.processIdentity,
            let live = readIdentity(recorded.pid),
            live == recorded {
             return live
         }
-        return launchSnapshotProcess
+        return nil
     }
 
     /// Parse `launchctl print` for a live process: `state = running` or a

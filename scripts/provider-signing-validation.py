@@ -177,6 +177,7 @@ def stage(arguments):
         "CFBundleName": names["appDisplayName"], "CFBundleVersion": arguments.version,
         "CFBundleShortVersionString": arguments.version,
         "CFBundlePackageType": "APPL", "LSMinimumSystemVersion": "14.0",
+        "MetalCaptureEnabled": False,
         "NSLocalNetworkUsageDescription": "Darkbloom connects to the other Macs of your cluster over the "
                                           "Thunderbolt link to serve models together.",
     }
@@ -322,11 +323,17 @@ def check_info(root, version, names):
         raise ValueError(f"Artifact has no {names['appBundleName']} for version {version}")
     with path.open("rb") as source:
         info = plistlib.load(source)
+    check_metal_capture(info)
     required = {"CFBundleIdentifier": APP_ID, "CFBundleVersion": version,
                 "CFBundleShortVersionString": version, "CFBundleExecutable": names["cliName"],
                 "CFBundleName": names["appDisplayName"]}
-    if not isinstance(info, dict) or any(info.get(key) != value for key, value in required.items()):
+    if any(info.get(key) != value for key, value in required.items()):
         raise ValueError("App Info.plist identity/version does not match the expected source")
+
+
+def check_metal_capture(info):
+    if not isinstance(info, dict) or info.get("MetalCaptureEnabled") is not False:
+        raise ValueError("App Info.plist must set MetalCaptureEnabled to boolean false")
 
 
 def cli_entitlements(arguments):
@@ -348,23 +355,23 @@ def cli_entitlements(arguments):
 
 
 def keychain_groups_problem(groups):
-    """Why `groups` is not the shared group, then one key epoch's group, then
+    """Why `groups` is not the current epoch's group, then the shared group, then
     from epoch 3 on the previous epoch's group of the same environment
     (scripts/prepare-app-attest-entitlements.py checks the exact names); None
     when it is."""
     shared = TEAM + "." + APP_ID
     if not isinstance(groups, list) or not all(isinstance(group, str) for group in groups):
         return "not a list of names"
-    if len(groups) not in (2, 3) or groups[0] != shared:
-        return f"expected {shared} then a key epoch's group, got {groups}"
+    if len(groups) not in (2, 3) or groups[1] != shared:
+        return f"expected a key epoch's group then {shared}, got {groups}"
     epoch_group = re.compile(re.escape(shared) + r"((?:\.dev|\.staging)?)\.keys\.e([2-9]|[1-9][0-9]+)")
-    current = epoch_group.fullmatch(groups[1])
+    current = epoch_group.fullmatch(groups[0])
     if not current:
-        return f"{groups[1]} is not a key epoch's group"
+        return f"{groups[0]} is not a key epoch's group"
     scope, epoch = current.group(1), int(current.group(2))
     retired = [f"{shared}{scope}.keys.e{epoch - 1}"] if epoch > 2 else []
     if groups[2:] != retired:
-        return f"expected {retired or 'no'} retired group after {groups[1]}, got {groups[2:]}"
+        return f"expected {retired or 'no'} retired group after {shared}, got {groups[2:]}"
     return None
 
 
@@ -662,7 +669,9 @@ def bundle_entitlements(arguments):
     one per line, for the runtime read-back to match against the final bytes."""
     app = arguments.app
     with (app / "Contents/Info.plist").open("rb") as source:
-        main = app / "Contents/MacOS" / plistlib.load(source)["CFBundleExecutable"]
+        info = plistlib.load(source)
+    check_metal_capture(info)
+    main = app / "Contents/MacOS" / info["CFBundleExecutable"]
     if main not in macho_files(app):
         raise ValueError(f"{main.relative_to(app)} is not a Mach-O executable in the app")
     refused = symlink_problems(app)

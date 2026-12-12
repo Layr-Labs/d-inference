@@ -1,6 +1,6 @@
 # Test Provider And Native Contracts
 
-> Last updated: 2026-12-01
+> Last updated: 2026-12-09
 
 Run isolated Swift, native-resource, public-fixture and landing tests here.
 Backend integration and cross-implementation qualification are platform-owned.
@@ -1814,6 +1814,12 @@ the test process (fixed media in
 `libs/darkbloom-media-decoder/Tests/DarkbloomMediaCodecsTests/Fixtures`), a
 written movie's timing, transform and sound, and edit-list shifting. The codec package's own tests run
 with `swift test --package-path libs/darkbloom-media-decoder`.
+
+Run `swift test --package-path libs/darkbloom-process-hardening` for the media
+helper's startup checks, including injected POSIX failures. Run
+`python3 scripts/test-provider-signing-validation.py` for the media helper's
+entitlement policy. The macOS test signs temporary binaries ad hoc and reads
+their entitlements back with `codesign`.
 
 The `boot-settings-collector-fixture` executable target
 (`provider-swift/Tests/BootSettingsCollectorFixture/`) runs the serve loop's

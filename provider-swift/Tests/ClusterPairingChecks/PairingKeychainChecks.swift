@@ -14,6 +14,9 @@ extension PairingCheck {
         enum Mode { case normal, locked, notEntitled }
         private let lock = NSLock()
         private var items: [String: ClusterEdgeSecretItem] = [:]
+        private var boundMarker: ClusterEdgeSecretItem?
+        var failMarkerWrites = false
+        var failMarkerWritesAfterSweep = false
         private var _mode = Mode.normal
         private var _failReads = 0
         private(set) var adds = 0, replaces = 0, deletes = 0
@@ -80,6 +83,25 @@ extension PairingCheck {
             lock.withLock {
                 if let refusal = refusal() { return .failed(refusal) }
                 items = [:]; deletes += 1
+                if failMarkerWritesAfterSweep { failMarkerWrites = true }
+                return .done
+            }
+        }
+
+        func readMigrationBoundMarker() -> ClusterEdgeSecretVaultRead {
+            lock.withLock {
+                if let refusal = refusal() { return .failed(refusal) }
+                return boundMarker.map(ClusterEdgeSecretVaultRead.found) ?? .absent
+            }
+        }
+
+        func writeMigrationBoundMarker(_ item: ClusterEdgeSecretItem) -> ClusterEdgeSecretVaultWrite {
+            lock.withLock {
+                if let refusal = refusal() { return .failed(refusal) }
+                if failMarkerWrites { return .failed(.status(errSecIO)) }
+                guard boundMarker == nil else { return .exists }
+                boundMarker = item
+                adds += 1
                 return .done
             }
         }
@@ -420,6 +442,63 @@ extension PairingCheck {
         if let token { legacyStore.rollback(token) }
         expectEqual(contents(file), hexLine(legacyOutcome.edgeSecret), "its rollback restores 0.10.12's file byte for byte")
         expectEqual(legacyVault.item(legacyOutcome.peer.pin), nil, "and leaves no item")
+        staleRollbacks(vault: MemoryVault())
+        keychainRollbackRequiresBothBindings()
+        keychainMarkerSurvivesSweep()
+    }
+
+    static func keychainRollbackRequiresBothBindings() {
+        let vault = MemoryVault()
+        let store = ClusterPairingStore(directory: freshDirectory("kc-rollback-bindings").appendingPathComponent("cluster-pairing"),
+                                        vault: vault)
+        let (outcome, _) = pairedOutcomes()
+        let peer = outcome.peer.pin
+        guard let token = try? store.commit(outcome, edgeID: UUID()), let bytes = contents(store.recordsFile),
+              let link = vault.item(peer) else { expect(false, "(setup) commit a vault pairing"); return }
+        let recordAccount = ClusterPairingStore.recordAccount(peerPin: peer)
+        let newer = ClusterEdgeSecretItem(secret: Data(repeating: 5, count: 32), binding: "new ceremony")
+        vault.put(peer, newer)
+        store.rollback(token)
+        expectEqual(vault.item(peer), newer, "rollback refuses a different link binding")
+        expectEqual(contents(store.recordsFile), bytes, "a changed link binding keeps the records untouched")
+
+        vault.put(peer, link)
+        vault.put(recordAccount, newer)
+        store.rollback(token)
+        expectEqual(vault.item(recordAccount), newer, "rollback requires a matching canonical record item")
+        expectEqual(vault.item(peer), link, "a changed record item keeps the link untouched")
+        expectEqual(contents(store.recordsFile), bytes, "a changed record item keeps the records untouched")
+    }
+
+    static func keychainMarkerSurvivesSweep() {
+        for preexistingMarker in [false, true] {
+            let vault = MemoryVault()
+            guard case let (legacy, store, outcome, record)? = legacyPairing("kc-bound-sweep-\(preexistingMarker)", vault: vault)
+            else { continue }
+            let legacyAccount = ClusterPairingStore.boundMarkAccount
+            if preexistingMarker {
+                expectEqual(vault.writeMigrationBoundMarker(ClusterPairingStore.boundMark), .done, "(setup) dedicated marker")
+            } else {
+                vault.put(legacyAccount, ClusterPairingStore.boundMark)
+                vault.failMarkerWrites = true
+                expect((try? store.forget(peerPin: record.peerPin)) != nil, "unpairing can clear the peer while promotion fails")
+                expectEqual(vault.item(legacyAccount), ClusterPairingStore.boundMark, "failed promotion prevents sweeping the legacy marker")
+                expect((try? legacy.commit(outcome, edgeID: UUID())) != nil, "(setup) re-create the legacy record")
+                vault.failMarkerWrites = false
+            }
+            vault.failMarkerWritesAfterSweep = true
+            expect((try? store.forget(peerPin: record.peerPin)) != nil, "last forget succeeds")
+            expect(vault.failMarkerWrites, "the sweep ran and later marker writes fail")
+            expectEqual(vault.item(legacyAccount), nil, "the records service was swept")
+            expectEqual(vault.readMigrationBoundMarker(), .found(ClusterPairingStore.boundMark),
+                        "the dedicated marker survives even when writes fail after the sweep")
+            expect((try? legacy.commit(outcome, edgeID: UUID())) != nil, "(setup) write a legacy record and edge file")
+            guard let forged = loaded(legacy).records?.pairing(peerPin: record.peerPin) else {
+                expect(false, "(setup) load the legacy record"); continue
+            }
+            expectEqual(storeError { try store.edgeSecret(for: forged) }, .linkKeyMissing,
+                        "a legacy edge file cannot create trust after the last forget")
+        }
     }
 
     static func keychainNotEntitled() {
@@ -472,6 +551,14 @@ extension PairingCheck {
                && sweep?[kSecAttrAccessGroup as String] as? String == "TEAM.io.example" && sweep?[kSecUseDataProtectionKeychain as String] as? Bool == true,
                "the last unpairing deletes the store's items: one delete of its service, in its group")
         expectEqual(vault.read(peerPin: outcome.peer.pin), .absent, "so that item is gone")
+        expectEqual(vault.readMigrationBoundMarker(), .found(ClusterPairingStore.boundMark), "the marker survives the service sweep")
+        let marker = recorder.adds.first { $0[kSecAttrAccount as String] as? String == ClusterPairingStore.boundMarkAccount }
+        expect(marker?[kSecAttrService as String] as? String == vault.service + ".bound"
+               && marker?[kSecAttrAccessible as String] as? String == kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String
+               && marker?[kSecAttrSynchronizable as String] as? Bool == false
+               && marker?[kSecAttrAccessGroup as String] as? String == vault.accessGroup
+               && marker?[kSecUseDataProtectionKeychain as String] as? Bool == true,
+               "the marker uses the same Keychain protections under a dedicated service")
         // Each Keychain status the store can meet.
         for (status, expected) in [(errSecInteractionNotAllowed, ClusterPairingStoreError.keychainLocked),
                                    (OSStatus(-25291), ClusterPairingStoreError.keychainUnavailable(-25291))] {

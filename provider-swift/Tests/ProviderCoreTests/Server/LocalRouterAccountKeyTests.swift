@@ -32,21 +32,82 @@ struct LocalRouterAccountKeyTests {
 
     // MARK: - The Keychain store's own logic, behind a fake (no real Keychain call)
 
-    @Test func aBuildWithoutTheKeychainEntitlementUsesTheLoginKeychain() throws {
+    @Test func anUnentitledBuildCanReadAnExistingLoginKeyButCannotWriteOne() throws {
         let keychain = FakeKeychain(entitled: false)
+        keychain.loginItems["svc.test/acct"] = Data("sk-legacy".utf8)
+        let store = KeychainLocalRouterAccountKeyStore(service: "svc.test", account: "acct", calls: keychain.calls)
+        #expect(try store.load() == "sk-legacy")
+        #expect(throws: LocalRouterAccountKeyError.keychain(operation: "save", status: errSecMissingEntitlement)) {
+            try store.save("sk-new")
+        }
+        #expect(keychain.log == ["copy dp", "copy login", "update dp"])
+        #expect(keychain.loginItems["svc.test/acct"] == Data("sk-legacy".utf8))
+        #expect(keychain.dataProtectionItems.isEmpty && keychain.sharedItems.isEmpty)
+    }
+
+    @Test func explicitSharedGroupCannotBeUsedForNewWrites() {
+        let keychain = FakeKeychain(entitled: true)
+        let store = KeychainLocalRouterAccountKeyStore(service: "svc.test", account: "acct",
+            accessGroup: KeychainAccessGroup.shared, calls: keychain.calls)
+        #expect(throws: LocalRouterAccountKeyError.self) { try store.save("sk-new") }
+        #expect(keychain.log.isEmpty)
+    }
+
+    @Test func aPrimaryMissTriesSharedFirstAndMigratesAfterAWrite() throws {
+        let keychain = FakeKeychain(entitled: true)
+        let item = "svc.test/acct"
+        let key = Data("sk-shared".utf8)
+        keychain.sharedItems[item] = key
+        keychain.loginItems[item] = Data("sk-login".utf8)
+        let store = KeychainLocalRouterAccountKeyStore(service: "svc.test", account: "acct", calls: keychain.calls)
+        #expect(try store.load() == "sk-shared")
+        #expect(keychain.dataProtectionItems[item] == key)
+        #expect(keychain.sharedItems.isEmpty)
+        #expect(keychain.log == ["copy dp", "copy shared", "add dp", "delete shared"])
+        #expect(keychain.switchReads == 0)
+    }
+
+    @Test func anEntitledBuildMigratesTheLoginKeyWithoutPrompting() throws {
+        let keychain = FakeKeychain(entitled: true)
+        let key = Data("sk-login".utf8)
+        keychain.loginItems["svc.test/acct"] = key
+        let store = KeychainLocalRouterAccountKeyStore(service: "svc.test", account: "acct", calls: keychain.calls)
+        #expect(try store.load() == "sk-login")
+        #expect(keychain.dataProtectionItems["svc.test/acct"] == key)
+        #expect(keychain.loginItems.isEmpty)
+        #expect(keychain.reads.map(\.keychain) == ["dp", "shared", "login"])
+        #expect(keychain.switchChanges == [false, true])
+    }
+
+    @Test func failedMigrationKeepsTheLegacyItem() throws {
+        let keychain = FakeKeychain(entitled: true)
+        keychain.addFailure = errSecAuthFailed
+        keychain.sharedItems["svc.test/acct"] = Data("sk-shared".utf8)
+        let store = KeychainLocalRouterAccountKeyStore(service: "svc.test", account: "acct", calls: keychain.calls)
+        #expect(try store.load() == "sk-shared")
+        #expect(keychain.sharedItems["svc.test/acct"] != nil)
+        #expect(keychain.log == ["copy dp", "copy shared", "add dp"])
+    }
+
+    @Test func aConcurrentSaveTakesPrecedenceOverALegacyKey() throws {
+        let keychain = FakeKeychain(entitled: true)
+        let item = "svc.test/acct"
+        keychain.competingKey = Data("sk-newer".utf8)
+        keychain.sharedItems[item] = Data("sk-shared".utf8)
+        let store = KeychainLocalRouterAccountKeyStore(service: "svc.test", account: "acct", calls: keychain.calls)
+        #expect(try store.load() == "sk-newer")
+        #expect(keychain.sharedItems[item] != nil)
+        #expect(keychain.log == ["copy dp", "copy shared", "add dp", "copy dp"])
+    }
+
+    @Test func anEntitledBuildIgnoresUnreadableLegacyItems() throws {
+        let keychain = FakeKeychain(entitled: true)
+        keychain.loginItems["svc.test/acct"] = Data("sk-login".utf8)
+        keychain.loginNeedsApproval = true
         let store = KeychainLocalRouterAccountKeyStore(service: "svc.test", account: "acct", calls: keychain.calls)
         #expect(try store.load() == nil)
-        try store.save("sk-fake-one")
-        #expect(try store.load() == "sk-fake-one")
-        try store.save("sk-fake-two")
-        #expect(try store.load() == "sk-fake-two")
-        try store.remove()
-        #expect(try store.load() == nil)
-        // Every call tried the data-protection Keychain first, then the login keychain.
-        #expect(keychain.log.allSatisfy { $0.hasSuffix("dp") || $0.hasSuffix("login") })
-        #expect(keychain.log.prefix(2) == ["copy dp", "copy login"])
-        #expect(keychain.log.contains("add login") && !keychain.log.contains("add dp"))
-        #expect(keychain.loginItems.isEmpty && keychain.dataProtectionItems.isEmpty)
+        #expect(keychain.reads.map(\.keychain) == ["dp", "shared", "login"])
+        #expect(keychain.prompts == 0)
     }
 
     @Test func aSignedBuildKeepsTheKeyInTheDataProtectionKeychainOnly() throws {
@@ -70,19 +131,21 @@ struct LocalRouterAccountKeyTests {
         #expect(added[kSecAttrAccessible as String] as? String == kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly as String)
         #expect(added[kSecAttrLabel as String] as? String == "Darkbloom account API key (local router)")
         #expect(added[kSecUseDataProtectionKeychain as String] as? Bool == true)
+        #expect(added[kSecAttrAccessGroup as String] as? String == KeychainAccessGroup.ownKeys())
         // A second save updates the item in place.
         try store.save("sk-fake-2")
         #expect(keychain.added.count == 1 && keychain.log.last == "update dp")
     }
 
-    @Test func onlyAMissingEntitlementFallsBackToTheLoginKeychain() throws {
+    @Test func aPrimaryReadOrWriteErrorDoesNotUseAnyFallback() throws {
         for status in [errSecInteractionNotAllowed, errSecAuthFailed, errSecNotAvailable] {
             let keychain = FakeKeychain(entitled: true, failing: status)
             let store = KeychainLocalRouterAccountKeyStore(service: "svc.test", account: "acct", calls: keychain.calls)
             #expect(throws: LocalRouterAccountKeyError.keychain(operation: "read", status: status)) { try store.load() }
             #expect(throws: LocalRouterAccountKeyError.keychain(operation: "save", status: status)) { try store.save("k") }
+            #expect(keychain.log == ["copy dp", "update dp"])
             #expect(throws: LocalRouterAccountKeyError.keychain(operation: "remove", status: status)) { try store.remove() }
-            #expect(!keychain.log.contains { $0.hasSuffix("login") }, "\(status)")
+            #expect(keychain.log.suffix(3) == ["delete dp", "delete shared", "delete login"])
         }
     }
 
@@ -114,10 +177,10 @@ struct LocalRouterAccountKeyTests {
         #expect(keychain.reads.map(\.interactionAllowed) == [true, false], "off for the login keychain only")
         #expect(keychain.interactionAllowed, "the switch is put back")
         #expect(keychain.switchChanges == [false, true])
-        // The data-protection read carries a context that may not ask either.
         let dataProtection = try #require(keychain.reads.first?.query)
-        let context = try #require(dataProtection[kSecUseAuthenticationContext as String] as? LAContext)
-        #expect(context.interactionNotAllowed)
+        let context = dataProtection[kSecUseAuthenticationContext as String] as? LAContext
+        let ui = dataProtection[kSecUseAuthenticationUI as String] as? String
+        #expect(context?.interactionNotAllowed == true || ui == kSecUseAuthenticationUIFail as String)
     }
 
     /// A signed build reads the data-protection Keychain only, which the switch doesn't govern: it never reads or sets
@@ -174,17 +237,16 @@ struct LocalRouterAccountKeyTests {
         #expect(refusing.announced.isEmpty)
     }
 
-    /// `route key` runs at a terminal, where approving a new build is how it gets the key back: saving and removing
-    /// may still ask, and never touch the switch.
-    @Test func savingAndRemovingAtTheTerminalMayStillAsk() throws {
-        let keychain = FakeKeychain(entitled: false)
-        keychain.loginItems["svc.test/acct"] = Data("sk-old".utf8)
-        keychain.loginNeedsApproval = true
+    @Test func removingClearsBothLegacyLocations() throws {
+        let keychain = FakeKeychain(entitled: true)
+        let item = "svc.test/acct"
+        keychain.dataProtectionItems[item] = Data("sk-current".utf8)
+        keychain.sharedItems[item] = Data("sk-shared".utf8)
+        keychain.loginItems[item] = Data("sk-login".utf8)
         let store = KeychainLocalRouterAccountKeyStore(service: "svc.test", account: "acct", calls: keychain.calls)
-        try store.save("sk-new")
         try store.remove()
-        #expect(keychain.prompts == 2)
-        #expect(keychain.switchChanges.isEmpty)
+        #expect(keychain.log == ["delete dp", "delete shared", "delete login"])
+        #expect(keychain.dataProtectionItems.isEmpty && keychain.sharedItems.isEmpty && keychain.loginItems.isEmpty)
     }
 
     @Test(.enabled(if: ProcessInfo.processInfo.environment["DARKBLOOM_TEST_KEYCHAIN"] == "1"))
@@ -211,6 +273,9 @@ final class FakeKeychain: @unchecked Sendable {
     /// When set, every data-protection call fails with this status.
     let failing: OSStatus?
     var dataProtectionItems: [String: Data] = [:]
+    var sharedItems: [String: Data] = [:]
+    var addFailure: OSStatus?
+    var competingKey: Data?
     var loginItems: [String: Data] = [:]
     private(set) var log: [String] = []
     private(set) var added: [[String: Any]] = []
@@ -236,7 +301,10 @@ final class FakeKeychain: @unchecked Sendable {
 
     private func keychain(_ query: [String: Any]) -> (name: String, refusal: OSStatus?) {
         if query[kSecUseDataProtectionKeychain as String] as? Bool == true {
-            return ("dp", failing ?? (entitled ? nil : errSecMissingEntitlement))
+            let group = query[kSecAttrAccessGroup as String] as? String
+            #expect(group != nil)
+            let name = group == KeychainAccessGroup.shared ? "shared" : "dp"
+            return (name, failing ?? (entitled ? nil : errSecMissingEntitlement))
         }
         return ("login", nil)
     }
@@ -253,9 +321,20 @@ final class FakeKeychain: @unchecked Sendable {
         return nil
     }
 
-    private func items(_ name: String) -> [String: Data] { name == "dp" ? dataProtectionItems : loginItems }
+    private func items(_ name: String) -> [String: Data] {
+        switch name {
+        case "dp": dataProtectionItems
+        case "shared": sharedItems
+        default: loginItems
+        }
+    }
+
     private func setItem(_ name: String, _ id: String, _ data: Data?) {
-        if name == "dp" { dataProtectionItems[id] = data } else { loginItems[id] = data }
+        switch name {
+        case "dp": dataProtectionItems[id] = data
+        case "shared": sharedItems[id] = data
+        default: loginItems[id] = data
+        }
     }
 
     var calls: KeychainItemCalls {
@@ -276,6 +355,11 @@ final class FakeKeychain: @unchecked Sendable {
                     let (name, refusal) = self.keychain(item)
                     self.log.append("add \(name)")
                     if let refusal { return refusal }
+                    if let failure = self.addFailure { return failure }
+                    if let competingKey = self.competingKey {
+                        self.setItem(name, self.id(item), competingKey)
+                        return errSecDuplicateItem
+                    }
                     guard self.items(name)[self.id(item)] == nil else { return errSecDuplicateItem }
                     self.added.append(item)
                     self.setItem(name, self.id(item), item[kSecValueData as String] as? Data)

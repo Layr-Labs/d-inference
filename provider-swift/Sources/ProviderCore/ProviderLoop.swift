@@ -253,7 +253,10 @@ public actor ProviderLoop {
     internal var autopilotSuccessorNeedsInventoryRefresh = false
     internal var autopilotInventoryModels: [String: ModelInfo]
     internal let keyPair: NodeKeyPair
+    internal let sepKeyManager: SEPEphemeralKeyManager?
     internal let signer: (any AttestationSigner)?
+    internal var codeAttestationResumePending = false
+    internal var registeredAPNsTokenPresent = false
     internal let attestationBuilder: AttestationBuilder?
     internal let stats: AtomicProviderStats
     internal var usageHistory = ProviderUsageHistory()
@@ -1120,7 +1123,8 @@ public actor ProviderLoop {
         // Scripted slot fixtures must not inherit the test host's RAM.
         kvBudgetForTesting: GlobalKVCacheBudget? = nil,
         nativeMiMoRegistryForTesting: MiMoV26NativeLoadRegistry? = nil,
-        logSinkForTesting: ProviderLogger.Sink? = nil
+        logSinkForTesting: ProviderLogger.Sink? = nil,
+        sepKeyManagerForTesting: SEPEphemeralKeyManager? = nil
     ) throws {
         self.logger = ProviderLogger(subsystem: BuildEnvironment.current.serviceLogSubsystem, category: "loop",
             sink: logSinkForTesting)
@@ -1169,8 +1173,13 @@ public actor ProviderLoop {
         }
         self.advertisedModels = advertised
         self.modelHashes = config.modelHashes
-        self.keyPair = NodeKeyPair.generate()
+        let generatedKeyPair = NodeKeyPair.generate()
+        self.keyPair = generatedKeyPair
         self.signer = attestationSigner
+        self.sepKeyManager = config.executionRole == .solo
+            ? (sepKeyManagerForTesting ?? SEPEphemeralKeyManager.live(
+                x25519PublicKey: generatedKeyPair.publicKeyBytes, signer: attestationSigner))
+            : nil
         self.attestationBuilder = signer.map { AttestationBuilder(identity: $0) }
         self.stats = AtomicProviderStats()
         self.state = ProviderState()

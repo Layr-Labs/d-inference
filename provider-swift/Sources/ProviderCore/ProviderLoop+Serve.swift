@@ -19,6 +19,7 @@ extension ProviderLoop {
     // MARK: - Main Run Loop
 
     public func run() async throws {
+        defer { sepKeyManager?.teardown() }
         nativePairConfigurationClosed = true
         if isClusterMember { try prepareClusterMemberControl() }
         defer {
@@ -195,6 +196,8 @@ extension ProviderLoop {
         }
         #endif
 
+        registeredAPNsTokenPresent = apnsDeviceToken != nil
+
         // 4. Create coordinator client config. The model list is filtered
         // through the live advertised set: identical to loopConfig.models at
         // defaults, minus any model the startup self-test retired when the
@@ -225,7 +228,8 @@ extension ProviderLoop {
             clusterMembership: try nativePairMemberControl?.installation.membership,
             pairServingGrantedModelIDs: loopConfig.pairServingGrantedModelIDs,
             memberNegotiationWindow: clusterMemberNegotiationWindow,
-            blindRequests: blindRequestRegistration()
+            blindRequests: blindRequestRegistration(),
+            sepEphemeralKeyAgreement: { [sepKeyManager] in sepKeyManager?.currentAdvertisement() }
         )
 
         // A termination received during the APNs/startup awaits can already
@@ -307,8 +311,7 @@ extension ProviderLoop {
                 // Extract the Sendable EncryptedPayload synchronously here so the
                 // non-Sendable [String: Any] never crosses into the actor Task.
                 guard let self, let challenge = ProviderLoop.extractCodeChallenge(userInfo) else { return }
-                // Only a push-delivered challenge counts as a push reply; resume
-                // challenges arrive over the WebSocket through the same handler.
+                // Count a push reply only once its frame is written.
                 Task { await self.handleCodeChallenge(challenge, send: send, onWritten: { pushHistory.recordReply() }) }
             }
 
@@ -474,12 +477,13 @@ extension ProviderLoop {
                         nonce: nonce, timestamp: timestamp, signingProtocol: signingProtocol, send: send)
                     continue
                 case .codeAttestationResumeChallenge(let challenge):
-                    handleCodeChallenge(challenge, send: send)
+                    handleCodeResumeChallenge(challenge, send: send)
                     continue
                 case .cancel(let requestId, let reason):
                     routeCoordinatorCancel(requestId, reason: reason)
                     continue
                 case .connected, .disconnected:
+                    codeAttestationResumePending = event.isConnected && registeredAPNsTokenPresent
                     noteCoordinatorConnection(connected: event.isConnected)
                     clearConnectionAuthorization()
                     cancelAppAttestShadow()
@@ -502,6 +506,7 @@ extension ProviderLoop {
                 // disconnect cleanup before the next connection's work.
                 workContinuation.yield(event)
             }
+            codeAttestationResumePending = false
             noteCoordinatorConnection(connected: false)
             clearConnectionAuthorization()
             cancelAppAttestShadow()
@@ -609,6 +614,7 @@ extension ProviderLoop {
             await cancelAllInflight(cause: .stoppedOnThisMac)
         }
         await coordinator.shutdown()
+        sepKeyManager?.teardown()
         let nativeOwnersDrained = await nativeOwnersRetired()
         // A boot-settings refusal found before a connection ended the client, and serving ended above as at a stop;
         // the service then holds as one refused at startup does. Native owners still pending stay retained and

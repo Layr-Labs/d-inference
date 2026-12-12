@@ -107,7 +107,8 @@ public enum CoordinatorClientCodec {
             requestSigning: memberMode ? nil : config.blindRequests.flatMap {
                 ProviderRequestSigning(pins: $0.pins, now: Date())
             },
-            attestationSigningProtocol: AttestationSigningProtocol.advertised.rawValue
+            attestationSigningProtocol: AttestationSigningProtocol.advertised.rawValue,
+            sepEphemeralKeyAgreement: memberMode ? nil : config.sepEphemeralKeyAgreement()
         ))
     }
 
@@ -173,7 +174,8 @@ public enum CoordinatorClientCodec {
         modelAutopilot: ModelAutopilotSnapshot? = nil,
         clusterSession: ClusterSessionStatus? = nil,
         busy: ProviderBusy? = nil,
-        coordinatorConnectionCheck: String? = nil
+        coordinatorConnectionCheck: String? = nil,
+        sepEphemeralKeyAgreement: SEPEphemeralKeyAdvertisement? = nil
     ) -> ProviderMessage {
         .heartbeat(ProviderMessage.Heartbeat(
             status: status,
@@ -193,7 +195,8 @@ public enum CoordinatorClientCodec {
             modelAutopilot: modelAutopilot,
             clusterSession: clusterSession,
             busy: busy,
-            coordinatorConnectionCheck: coordinatorConnectionCheck
+            coordinatorConnectionCheck: coordinatorConnectionCheck,
+            sepEphemeralKeyAgreement: sepEphemeralKeyAgreement
         ))
     }
 

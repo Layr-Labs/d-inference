@@ -70,7 +70,9 @@ struct ProcessServingGateTests {
     @Test func theReleaseTeamIsTheSignedReleaseTeam() {
         #expect(ProcessServingGate.releaseTeam == SignedReleaseIdentity.teamID)
         #expect(ProcessServingGate.enforced(teamIdentifier: SignedReleaseIdentity.teamID))
-        #expect(!ProcessServingGate.enforced(teamIdentifier: nil))
+        #expect(!ProcessServingGate.enforced(teamIdentifier: nil, releaseBuild: false))
+        #expect(ProcessServingGate.enforced(teamIdentifier: nil, releaseBuild: true))
+        #expect(ProcessServingGate.enforced(teamIdentifier: "ABCDE12345", releaseBuild: true))
     }
 
     /// Whether a refusal stops the process is the caller's: a release build of

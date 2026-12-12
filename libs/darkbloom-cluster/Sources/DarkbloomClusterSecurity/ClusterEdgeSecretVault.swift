@@ -72,8 +72,11 @@ public protocol ClusterEdgeSecretVault: Sendable {
     func replace(peerPin: String, _ item: ClusterEdgeSecretItem) -> ClusterEdgeSecretVaultWrite
     /// Deleting nothing is not an error.
     func delete(peerPin: String) -> ClusterEdgeSecretVaultWrite
-    /// Deletes every item of this vault (its store's): no pairing is left, so none is used.
+    /// Deletes all pairing items while retaining the migration marker.
     func deleteAll() -> ClusterEdgeSecretVaultWrite
+    func readMigrationBoundMarker() -> ClusterEdgeSecretVaultRead
+    /// Adds the marker once, preserving an existing marker.
+    func writeMigrationBoundMarker(_ item: ClusterEdgeSecretItem) -> ClusterEdgeSecretVaultWrite
     /// The item's protection without its data; nil when there is no item.
     func protection(peerPin: String) -> Result<ClusterEdgeSecretItemProtection?, ClusterEdgeSecretVaultFailure>
 }
@@ -98,12 +101,13 @@ public struct ClusterKeychainEdgeSecretVault: ClusterEdgeSecretVault, CustomStri
     public var description: String { "ClusterKeychainEdgeSecretVault(\(service), \(accessGroup))" }
 
     static let label = "Darkbloom cluster link key"
+    static let boundMarkerAccount = "pairing-records-bound"
 
     /// Every call names the access group: without it an unentitled build reads "not found" instead of
     /// `errSecMissingEntitlement`.
-    func identity(_ peerPin: String) -> [String: Any] {
+    func identity(_ peerPin: String, service itemService: String? = nil) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword,
-         kSecAttrService as String: service,
+         kSecAttrService as String: itemService ?? service,
          kSecAttrAccount as String: peerPin,
          kSecAttrAccessGroup as String: accessGroup,
          kSecUseDataProtectionKeychain as String: true,
@@ -111,7 +115,15 @@ public struct ClusterKeychainEdgeSecretVault: ClusterEdgeSecretVault, CustomStri
     }
 
     public func read(peerPin: String) -> ClusterEdgeSecretVaultRead {
-        var query = identity(peerPin)
+        read(identity(peerPin))
+    }
+
+    public func readMigrationBoundMarker() -> ClusterEdgeSecretVaultRead {
+        read(identity(Self.boundMarkerAccount, service: service + ".bound"))
+    }
+
+    private func read(_ identity: [String: Any]) -> ClusterEdgeSecretVaultRead {
+        var query = identity
         query[kSecReturnData as String] = true
         query[kSecReturnAttributes as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -131,7 +143,15 @@ public struct ClusterKeychainEdgeSecretVault: ClusterEdgeSecretVault, CustomStri
     }
 
     public func add(peerPin: String, _ item: ClusterEdgeSecretItem) -> ClusterEdgeSecretVaultWrite {
-        var attributes = identity(peerPin)
+        add(item, attributes: identity(peerPin))
+    }
+
+    public func writeMigrationBoundMarker(_ item: ClusterEdgeSecretItem) -> ClusterEdgeSecretVaultWrite {
+        add(item, attributes: identity(Self.boundMarkerAccount, service: service + ".bound"))
+    }
+
+    private func add(_ item: ClusterEdgeSecretItem, attributes: [String: Any]) -> ClusterEdgeSecretVaultWrite {
+        var attributes = attributes
         attributes[kSecValueData as String] = item.secret
         attributes[kSecAttrGeneric as String] = Data(item.binding.utf8)
         attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly

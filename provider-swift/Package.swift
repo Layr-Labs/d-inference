@@ -102,7 +102,7 @@ let package = Package(
         ),
         .testTarget(
             name: "ProviderAppAttestTests",
-            dependencies: ["ProviderAppAttest"],
+            dependencies: ["ProviderBuildEnvironment", "ProviderAppAttest"],
             path: "Tests/ProviderAppAttestTests"
         ),
         .target(

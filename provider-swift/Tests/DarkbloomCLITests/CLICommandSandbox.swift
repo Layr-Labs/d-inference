@@ -1,4 +1,5 @@
 import ArgumentParser
+import DarkbloomProcessHardening
 import Foundation
 import ProviderCore
 #if canImport(Darwin)
@@ -38,6 +39,7 @@ struct CLICommandSandbox {
         autoUpdate: Bool = true,
         autoRestart: Bool = true
     ) throws -> CLICommandSandbox {
+        _ = ProcessStartupHardening.applyAtLaunch()
         let sandbox = try CLICommandSandbox()
         setenv("DARKBLOOM_STATE_FILE", sandbox.stateFile.path, 1)
         setenv("DARKBLOOM_AUTH_TOKEN_PATH", sandbox.tokenFile.path, 1)

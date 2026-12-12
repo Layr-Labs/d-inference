@@ -59,12 +59,12 @@ def key_group(environment, epoch):
 
 
 def keychain_groups(base, version, epoch=None):
-    """The shared group, the key epoch's, and from epoch 3 on the previous epoch's."""
+    """The current epoch's group, the shared group, and from epoch 3 on the previous epoch's."""
     if base.get(KEYCHAIN_GROUPS) != [SHARED_GROUP]:
         raise ValueError("The base entitlements must list exactly the shared keychain group " + SHARED_GROUP)
     epoch = key_epoch() if epoch is None else epoch
     environment = build_environment(version)
-    groups = [SHARED_GROUP, key_group(environment, epoch)]
+    groups = [key_group(environment, epoch), SHARED_GROUP]
     if epoch > 2:
         groups.append(key_group(environment, epoch - 1))
     return groups

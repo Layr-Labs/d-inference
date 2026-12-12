@@ -2,14 +2,14 @@
 
 import Foundation
 import Logging
+import ProviderCoreFoundation
 
 /// Qwen4-35B-A3B on the Darkbloom network: which Macs offer it and how many
 /// network requests each serves at once. NETWORK serving only: a request that
 /// reaches this Mac's own local API is never limited by anything here.
 ///
-/// Keyed on the provider-authored model type (`qwen4_moe`, `qwen4_moe_text`),
-/// never on a model id or name: Qwen 3.6 (`qwen3_5_moe`) and Flash-Next
-/// (`qwen4_exp`) are untouched.
+/// The tier and ceiling use the provider-authored model types `qwen4_moe`
+/// and `qwen4_moe_text`. Release network serving excludes Flash-Next.
 ///
 /// - Tier gate: the model is advertised to the coordinator only from an M5 Max
 ///   or M5 Ultra with 96 GB or more (`hw.memsize / 2^30`, an integer). An
@@ -26,7 +26,7 @@ import Logging
 /// switch here loosens either: `DARKBLOOM_QWEN4_CHIP_TIERS` only narrows the
 /// tiers and `DARKBLOOM_QWEN4_TIER_CONCURRENCY` only lowers the ceiling.
 /// Both are read once per process; the LaunchAgent forwards them.
-enum Qwen4NetworkPolicy {
+public enum Qwen4NetworkPolicy {
     static let modelTypes: Set<String> = ["qwen4_moe", "qwen4_moe_text"]
     static let minimumMemoryGb: UInt64 = 96
     static let logger = Logging.Logger(label: "darkbloom.Qwen4NetworkPolicy")
@@ -83,11 +83,22 @@ enum Qwen4NetworkPolicy {
 
     static var qualifiesHere: Bool { qualifiesOverride ?? qualifiesInProcess }
 
-    /// `models` less every Qwen4 build when this Mac does not qualify. Every
-    /// outbound model list goes through here.
-    static func advertisable(_ models: [ModelInfo], qualifies: Bool = qualifiesHere) -> [ModelInfo] {
-        guard !qualifies else { return models }
-        return models.filter { !governs(modelType: $0.modelType) }
+    public static func isFlashNext(modelID: String?, modelType: String?) -> Bool {
+        if Qwen4ModelIdentity.build(for: modelID) == .flashNext { return true }
+        switch modelType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "qwen4_exp", "qwen4_exp_text": return true
+        default: return false
+        }
+    }
+
+    /// Every outbound model list goes through here.
+    static func advertisable(
+        _ models: [ModelInfo], qualifies: Bool = qualifiesHere, excludeFlashNext: Bool = ServiceLaunchCheck.enforcedInThisBuild
+    ) -> [ModelInfo] {
+        models.filter {
+            (qualifies || !governs(modelType: $0.modelType))
+                && (!excludeFlashNext || !isFlashNext(modelID: $0.id, modelType: $0.modelType))
+        }
     }
 
     // MARK: - Ceiling

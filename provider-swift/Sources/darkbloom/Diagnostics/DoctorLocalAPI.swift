@@ -22,6 +22,7 @@ struct DoctorLocalAPI {
         var answers: Bool?
         /// The file holding the key of the API on this Mac's port (`LocalEndpoint.keyFile`); nil when none does.
         var keyFile: URL?
+        var metadataOnly = false
         /// This Mac's pair, as it knows it by itself (`ClusterPairSummary.local`).
         var pair: ClusterPairSummary = .notPaired
         /// On a paired Mac, the running provider is single-Mac serving (`start --solo`), not the pair's part
@@ -106,10 +107,8 @@ struct DoctorLocalAPI {
     func lines(networkChecks: Bool) -> [Diagnostic] {
         var out = [modeLine]
         if !networkChecks { out.append(networkLine) }
-        if hasLocalAPI {
-            out.append(addressLine)
-            if let key = keyLine { out.append(key) }
-        }
+        if hasLocalAPI { out.append(addressLine) }
+        if hasLocalAPI || facts.metadataOnly, let key = keyLine { out.append(key) }
         out += facts.tools.compactMap(toolLine)
         return out
     }
@@ -247,6 +246,9 @@ struct DoctorLocalAPI {
     }
 
     private var keyLine: Diagnostic? {
+        if facts.metadataOnly {
+            return line("key file", .warn, "skipped (metadata-only diagnostics: startup hardening did not succeed)")
+        }
         let cli = Self.cli
         // Whether the running API takes a key: the one thing read of it.
         if let live = facts.live, live.apiKey.isEmpty {
@@ -320,18 +322,20 @@ extension DoctorLocalAPI {
     /// This Mac's: `[local]` from the config `doctor` loaded, the running provider (`running`: its process matches the
     /// state), `local.json`, the key file, the pair, and the tools' configs. The live API is asked `GET /health`.
     static func live(config: ProviderConfig, daemonState: DaemonState?, daemonRunning: Bool,
-                     pair: ClusterPairSummary, reads: Reads = Reads()) async -> DoctorLocalAPI {
-        let live = reads.liveInfo()
+                     pair: ClusterPairSummary, allowSecretReads: Bool = true, reads: Reads = Reads()) async -> DoctorLocalAPI {
+        let live = allowSecretReads ? reads.liveInfo() : nil
         let running = daemonRunning ? daemonState : nil
         var facts = Facts(saved: config.local, running: running, live: live)
-        // The running API's key file, else the saved port's.
-        facts.keyFile = (live?.port ?? config.local?.port).flatMap { reads.keyFile(Int($0)) }
+        facts.metadataOnly = !allowSecretReads
+        if allowSecretReads {
+            facts.keyFile = (live?.port ?? config.local?.port).flatMap { reads.keyFile(Int($0)) }
+            facts.tools = reads.tools()
+        }
         facts.pair = pair
         let solo = running.flatMap(reads.soloState)
         facts.servingAlone = pair.paired && solo != nil
         facts.terminalOnlyMe = solo.map { $0.servesOnlyItsOwner && reads.terminalOnlyMe($0) } ?? false
         facts.serviceInstalled = reads.serviceInstalled()
-        facts.tools = reads.tools()
         let bind = live?.host ?? config.local?.resolvedBind ?? LocalSettings.defaultBind
         facts.thisMac = ToolAddress.thisMacsNames(listeningOn: bind, localHostName: reads.localHostName)
         facts.nextFreePort = reads.nextFreePort

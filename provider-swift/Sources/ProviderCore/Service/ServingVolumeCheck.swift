@@ -11,17 +11,20 @@ import MachO
 /// Arbitration.
 ///
 /// The registration reports the class (`privacy_capabilities.serving_volume`).
-/// A release build (`ServiceLaunchCheck.enforcedInThisBuild`) refuses to serve
-/// the network off the internal disk only when `DARKBLOOM_SERVING_VOLUME_CHECK`
-/// turns refusing on.
+/// A release build (`ServiceLaunchCheck.enforcedInThisBuild`) serves the
+/// network only from the internal disk. Debug builds can opt in to that check.
 public enum ServingVolumeCheck {
     public static let environmentKey = "DARKBLOOM_SERVING_VOLUME_CHECK"
 
     /// `DARKBLOOM_SERVING_VOLUME_CHECK=refuse` (or `1`, `on`, `true`, in any
     /// case) turns refusing on. Unset or anything else, the provider serves
     /// and reports where it runs from; the report is the same either way.
-    public static func refuses(environment: [String: String] = ProcessInfo.processInfo.environment) -> Bool {
-        switch environment[environmentKey]?.lowercased() {
+    public static func refuses(
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        enforcedByDefault: Bool = ServiceLaunchCheck.enforcedInThisBuild
+    ) -> Bool {
+        if enforcedByDefault { return true }
+        return switch environment[environmentKey]?.lowercased() {
         case "refuse", "1", "on", "true": true
         default: false
         }

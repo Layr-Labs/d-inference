@@ -35,9 +35,14 @@ extension ClusterMemberPreparation {
             throw ClusterConfigurationError.invalid("Only the plan's rank-0 member serves the pair")
         }
         try requireUnchanged()
-        let loaded = try await LocalTokenizerLoader().load(from: installed.directory)
+        let vaultedArtifacts = try VerifiedModelArtifacts.capture(from: installed.directory)
+        let requireVerifiedArtifacts = ServiceLaunchCheck.enforcedInThisBuild
+        let loaded = try await LocalTokenizerLoader(
+            verifiedArtifacts: vaultedArtifacts, requireVerifiedArtifacts: requireVerifiedArtifacts
+        ).load(from: installed.directory)
         let tokenizer = try TokenizerHandle.pairServing(loaded, modelType: installed.modelType,
-            modelDirectory: installed.directory)
+            modelDirectory: installed.directory, verifiedArtifacts: vaultedArtifacts)
+        if requireVerifiedArtifacts { try vaultedArtifacts.verifyMatchesDirectory(installed.directory) }
         try requireUnchanged()
         let profile = try DistributedResidentExecutionProfile(capability: plan.capability,
             generationMode: plan.configuration.selectedGenerationMode,

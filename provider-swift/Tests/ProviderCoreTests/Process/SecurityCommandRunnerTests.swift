@@ -59,15 +59,15 @@ struct SecurityCommandRunnerTests {
 
     @Test("Security probes retain their existing output and launch-failure policies")
     func probePolicies() {
-        // These diagnostic probes inspect output even when the tool exits nonzero.
-        #expect(checkRDMADisabled(runner: result(status: 1, stdout: "disabled\n")))
+        #expect(checkRDMADisabled(runner: result(status: 0, stdout: "disabled\n")))
+        #expect(!checkRDMADisabled(runner: result(status: 1, stdout: "disabled\n")))
         #expect(!checkRDMADisabled(runner: result(status: 0, stdout: "enabled")))
         #expect(checkHardenedRuntimeEnabled(runner: result(status: 1, stderr: "flags=0x10000(runtime)")))
         #expect(!checkHardenedRuntimeEnabled(runner: result(status: 0, stdout: "runtime")))
         #expect(systemVolumeHash(runner: result(status: 1,
             stdout: "APFS Snapshot Name: com.apple.os.update-ABC123\n")) == "ABC123")
         let unavailable = SecurityCommandRunner { _, _ in throw CocoaError(.fileNoSuchFile) }
-        #expect(checkRDMADisabled(runner: unavailable))
+        #expect(!checkRDMADisabled(runner: unavailable))
         #expect(!checkHardenedRuntimeEnabled(runner: unavailable))
         #expect(systemVolumeHash(runner: unavailable) == nil)
         #expect(checkMDMEnrollment(runner: unavailable) == .checkFailed)

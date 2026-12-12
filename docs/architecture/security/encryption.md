@@ -1,6 +1,6 @@
 # Provider Encryption And Privacy
 
-> Last updated: 2026-12-08
+> Last updated: 2026-12-11
 
 This page describes the provider's plaintext boundary, encrypted network traffic
 and local cache storage. Backend cryptographic implementation and consumer
@@ -112,12 +112,58 @@ the sealer also keeps SHA-256 over the raw `nonce ‖ box` of each frame it
 seals, in order (`ResponseFrameSealer.framesSHA256`). The Mac signs that
 digest, the sealed usage's digest and the usage in the request's
 `blind_usage`, so a client can check that the frames it received are the ones
-the Mac sent.
+the Mac sent. Blind requests honor the consumer's sealed `cache_policy`
+(narrowed by any plaintext frame hint, so sealed `memory_only` is never
+ignored), and the replay cache (`CoordinatorServedRequests`) fails closed at
+its 65,536-entry capacity instead of evicting still-live unexpired entries.
+
+WebSocket code-identity resume challenges (`code_attestation_resume_challenge`)
+are domain-separated from APNs push and `app_attest_shadow` `assert` nonces:
+`ProviderLoop` requires a one-shot per-connection pending resume state and
+`SealedChallengeShape.isCodeIdentityResumeNonce` accepts only the 88-byte
+`<44-byte-base64>.<43-byte-base64url>` shape, refusing bare 44-byte push or
+`assert` nonces on the resume handler.
 
 Provider cryptography is implemented by
 `provider-swift/Sources/ProviderCore/Crypto/NodeKeyPair.swift` and the provider loop.
 Authentication, code identity and encrypted transport are distinct properties.
 No inference result is proven correct merely by attesting its executable.
+
+The provider puts the ephemeral node private key on a locked, non-inherited
+page when macOS permits it. If locking fails, the key is still zeroed on wipe
+and deallocation. A system sleep notification wipes the key, closes request
+admission and starts teardown of the serving connection and inference work.
+The provider releases the RAM-only checkpoint pool and drains queued plaintext
+wipes. It logs when the Mac's hibernation mode can write RAM to disk or cannot
+be verified.
+
+Daemon status lists progress only for explicitly local requests. It omits
+remote request counts, and a model protected from eviction by active network
+requests reports only that it is serving requests.
+
+### Ephemeral Secure Enclave key agreement
+
+A solo provider with a Secure Enclave and an attestation signer advertises a
+rotating P-256 key alongside its X25519 identity. The provider keeps only
+in-memory Secure Enclave key handles. It rotates on the first access at or
+after expiry, keeps one prior key for in-flight requests during grace measured
+from the old expiry, and releases both handles on shutdown. Rotation defaults
+to 30 minutes (15–60 allowed). Grace defaults to 120 seconds and is capped at
+the lesser of 300 seconds or half the rotation interval. Solo providers
+advertise only hardware keys.
+
+The envelope opener matches a verified coordinator signature or JWS to the
+recipient's X25519 key, request ID, reservation ID and digest of the sealed body
+before it takes the key manager lock. It checks the epoch and the sender's
+uncompressed P-256 point before calling Secure Enclave ECDH. HKDF-SHA256 derives
+an AES-256-GCM key from the shared secret and request transcript. AES-GCM also
+authenticates the transcript, and the opener clears its local derived-key byte
+buffer when it returns. Plaintext is available inside the provider process.
+
+The provider's existing request dispatch continues to use its X25519 path.
+The implementation is in `provider-swift/Sources/ProviderCore/Crypto/SEPEphemeralKeyAgreement.swift`
+(`SEPEphemeralKeyManager`, `SEPVerifiedRequestAuth`, `SEPEphemeralEnvelope`).
+See the [wire format and canonical bytes](../../reference/protocol-messages.md#sep_ephemeral_key_agreement).
 
 ### Coordinator connection
 
@@ -146,13 +192,16 @@ including one restricted with `SecTrustSetAnchorCertificatesOnly`, is sent to
 substituted trust service could answer it. Instead the provider:
 
 - takes the leaf whose key the handshake proved (`SecTrustCopyKey`, which reads
-  the input leaf locally, `SecTrust.c`);
+  the input leaf locally, `SecTrust.c`), enforcing canonical DER minimal
+  long-form lengths, strict booleans (`0x00`/`0xFF`), and unique extension OIDs;
 - requires a subjectAltName dNSName for the host (RFC 6125 matching: one
-  left-most wildcard label at most);
+  left-most wildcard label at most), leaf `digitalSignature` `KeyUsage` and
+  `serverAuth` `ExtendedKeyUsage`;
 - follows issuers whose signatures verify under the next key, each a
-  certificate authority (basicConstraints cA), each within its validity, none
-  carrying a critical extension the check does not read (so a name-constrained
-  authority is not followed), up to four issuers;
+  certificate authority (`BasicConstraints` `cA` and `pathLenConstraint`) with
+  `keyCertSign` `KeyUsage`, each within its validity, none carrying a critical
+  extension the check does not genuinely evaluate (including critical
+  `certificatePolicies` or `nameConstraints`), up to four issuers;
 - stops when one of the pinned keys verifies a signature. Verification uses
   public `SecKey`s, which verify in this process (corecrypto: `SecECKey.m`
   `SecECPublicKeyCopyOperationResult`, `SecRSAKey.c`).
@@ -275,6 +324,41 @@ This table is the privacy statement. [../../consumer/privacy-expectations.md](ht
 | Legacy MDM-era device data (UDID, MDA certificate chain), no longer written | no | yes (stored until the platform's MDM drop migrations remove the columns) | own |
 | Provider X25519 private key, SE private key | no | no | own process / Secure Enclave |
 | Other consumers' prompts | no | for requests it processes | only requests routed to that provider; it may serve multiple accounts |
+
+## Sovereign serving primitives
+
+The confidential hardware assessment requires Apple M3 or newer and
+`hw.optional.arm.FEAT_DIT`. The synchronous timing guard saves and restores
+the calling thread's DIT bit. The enforced variant requires a successful
+readback before running the closure. KV key wrapping, memory-only checkpoint
+hashing and TOPLOC signing use the best-effort variant.
+`provider-swift/Sources/ProviderCore/Security/Sovereign/DataIndependentTimingGuard.swift`
+(`AppleSiliconFloorEvaluator`, `DataIndependentTimingGuard`).
+
+`SovereignWeightVault` reads pinned safetensors into anonymous pages, closes
+the shard descriptor after the parallel read, verifies the SHA-256 or
+domain-separated Merkle pin, then protects the pages read-only. A Merkle-only
+pin hashes each chunk once. The optional Metal buffer retains the mapping
+through its own lifetime. The receipt cache binds the path, device, inode,
+modification time, change time and size. It records verification evidence for
+the opened file identity. The separate `SovereignSensitiveArena` calls
+`mlock()` for prompt and token buffers, with a 16 MiB default and a 64 MiB cap.
+`provider-swift/Sources/ProviderCore/Security/Sovereign/SovereignWeightVault.swift`.
+
+`ProviderLoopConfig.enforceSovereignWeightAdmission` opts the coordinated
+model-load hook into refusing file-backed mmap and lazy pread. The hook checks
+the resolved Qwen4 SSD residency. `DARKBLOOM_DISABLE_SOVEREIGN=1` bypasses
+enforcement only in debug builds. Vaulted weights are available through an
+explicit pinned-load helper. The stock model factories still own their tensor
+loading.
+
+TOPLOC commits up to 128 BF16 activations per chunk of up to 32 tokens. The
+collector flushes a trailing partial chunk and signs the canonical,
+length-prefixed envelope with the provider's P-256 attestation signer. The
+collector and signer accept opt-in auditable or canary requests. Opaque-blind
+requests are refused before collection or signing. The signing hook provides
+the envelope to its caller.
+`provider-swift/Sources/ProviderCore/Security/Sovereign/TOPLOCCommitment.swift`.
 
 ## Provider cache storage
 

@@ -33,8 +33,8 @@ extension ProviderLoop {
         let log = logger
         let server = AddonIPCServer(
             socketURL: paths.socket, authenticate: authenticate,
-            handle: { [weak self] request, peer in
-                await self?.handleAddonIPC(request, peer: peer) ?? .failure(.unavailable)
+            handle: { [weak self] request, peer, deadline in
+                await self?.handleAddonIPC(request, peer: peer, deadline: deadline) ?? .failure(.unavailable)
             },
             log: { log.warning($0) })
         do {
@@ -58,13 +58,18 @@ extension ProviderLoop {
 
     // MARK: - Requests
 
-    func handleAddonIPC(_ request: AddonIPC.Request, peer: AddonPeer) -> AddonIPC.Response {
+    func handleAddonIPC(
+        _ request: AddonIPC.Request, peer: AddonPeer,
+        deadline: AddonIPCDeadline = .init(timeout: AddonIPCServer.handlerTimeout)
+    ) -> AddonIPC.Response {
+        guard !deadline.isExpired else { return .failure(.unavailable) }
         switch request {
         case .hello:
             return .hello(providerVersion: ProviderCore.version)
         case .hold(let addon, let vmBytes, let leaseSeconds):
             // The claimed add-on must be the verified signer.
             guard addon == peer.identifier else { return .failure(.unauthorized) }
+            guard deadline.tryClaimForMutation() else { return .failure(.unavailable) }
             guard let hold = holdForAddon(addon, vmBytes: vmBytes, leaseSeconds: leaseSeconds) else {
                 return .failure(.unavailable)
             }
@@ -84,6 +89,7 @@ extension ProviderLoop {
         case .renew(let holdID, let leaseSeconds):
             switch ownedHold(holdID, peer: peer) {
             case .active(let hold):
+                guard deadline.tryClaimForMutation() else { return .failure(.unavailable) }
                 let renewed = renewAddonHold(hold, leaseSeconds: leaseSeconds)
                 return .renewed(state: Self.ipcState(renewed.state), leaseExpiresAtMs: renewed.leaseExpiresAtMs)
             case .ended(let ended):
@@ -95,6 +101,7 @@ extension ProviderLoop {
         case .release(let holdID):
             switch ownedHold(holdID, peer: peer) {
             case .active(let hold):
+                guard deadline.tryClaimForMutation() else { return .failure(.unavailable) }
                 endAddonHold(holdID: hold.holdID, as: .released)
                 return .released
             case .ended:
@@ -252,6 +259,10 @@ extension ProviderLoop {
         let retained = await unloadAllModelsForAddonHold(generation: generation)
         guard ownsAddonHold(generation) else { return }
         await releaseReclaimableMemoryForLoad()
+        guard await drainSovereignGPUKVScrubsForHandoff() else {
+            if ownsAddonHold(generation) { addonHoldTask = nil }
+            return
+        }
         await refreshActivationReserve()
         await updateAggregateCapacity()
         guard ownsAddonHold(generation) else { return }

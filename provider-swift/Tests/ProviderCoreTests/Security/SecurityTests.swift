@@ -254,6 +254,23 @@ private func authenticatedRootRunner(
     #expect(throws: SecurityError.self) {
         try verifyBundleSignature(executable: executable, codesign: "/usr/bin/codesign")
     }
-    // Outside an app bundle there is nothing to check.
-    try verifyBundleSignature(executable: root.appendingPathComponent("loose").path, codesign: missing)
+    let loose = root.appendingPathComponent("loose").path
+    try verifyBundleSignature(executable: loose, codesign: missing, requireAppBundle: false)
+    try verifyBundleSignature(executable: nil, codesign: missing, requireAppBundle: false)
+    for path in [nil, loose, root.appendingPathComponent("Missing.app/Contents/MacOS/darkbloom").path] {
+        #expect(throws: SecurityError.self) {
+            try verifyBundleSignature(executable: path, codesign: missing, requireAppBundle: true)
+        }
+    }
+}
+
+@Test func panicHookCanUpgradeToCrashSuppressionAndStaysThere() async {
+    await #expect(processExitsWith: .exitCode(128 + SIGQUIT)) {
+        #expect(PanicHook.install().signalsInstalled)
+        #expect(PanicHook.install(suppressCrashReports: true).signalsInstalled)
+        #expect(PanicHook.install().signalsInstalled)
+        raise(SIGQUIT)
+        Issue.record("fatal signal handler returned")
+        exit(EXIT_FAILURE)
+    }
 }

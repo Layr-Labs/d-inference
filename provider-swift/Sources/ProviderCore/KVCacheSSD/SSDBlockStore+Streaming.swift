@@ -67,8 +67,8 @@ extension SSDBlockStore {
     static func readStreaming(
         from url: URL, kekKey: SymmetricKey, maximumChunkBytes: Int,
         maximumPlaintextBytes: Int,
-        maximumMetadataBytes: Int = maxHeaderFieldBytes,
-        maximumWrappedDEKBytes: Int = maxHeaderFieldBytes,
+        maximumMetadataBytes: Int = defaultMaximumMetadataBytes,
+        maximumWrappedDEKBytes: Int = exactWrappedDEKBytes,
         requireEOF: Bool = false,
         checkCancellation: () throws -> Void = {},
         beforeRead: ((Int) throws -> Void)? = nil,

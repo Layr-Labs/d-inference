@@ -15,6 +15,11 @@ import Testing
     static let unreadable = ProcessStartupHardening.Outcome(
         inherited: nil, remaining: nil, removalAccepted: true)
 
+    @Test func secretReadsRequireConfirmedStartupHardening() {
+        #expect(StartupHardeningGate.allowsSecretReads(Self.clean))
+        #expect(!StartupHardeningGate.allowsSecretReads(nil))
+    }
+
     @Test func cleanProcessRunsEveryCommand() {
         for arguments in [["start", "--foreground"], ["start", "--local", "--here"], ["login"], ["models", "download"],
                           [AppAttestWorkerHost.argument], [NativeServeQualificationCommand.argument], ["cluster", "member-identity"], []] {
@@ -25,6 +30,7 @@ import Testing
     @Test(arguments: [handlerLeft, removalRefused, unreadable])
     func otherwiseOnlyDiagnosticsRun(outcome: ProcessStartupHardening.Outcome) {
         #expect(!outcome.isClean)
+        #expect(!StartupHardeningGate.allowsSecretReads(outcome))
         for arguments in [["start", "--foreground"], ["start", "--local", "--here"], ["start"], ["serve"],
                           [AppAttestWorkerHost.argument], [NativeServeQualificationCommand.argument],
                           [AppAttestQualificationCommand.argument], ["--opencode"], ["cluster", "member-identity"],

@@ -93,6 +93,7 @@ public struct SelfUpdater: Sendable {
     internal let currentVersion: String
     private let urlSession: URLSession
     let releaseCheck: ReleaseCheck
+    let extractionBudget: UpdateArchiveLimit.ExtractionBudget
     let now: @Sendable () -> Double
     /// Test seam threaded into every `UpdateRecoveryStore` this updater
     /// constructs; production always uses the no-op default.
@@ -173,7 +174,8 @@ public struct SelfUpdater: Sendable {
         recoveryFaultInjector:
             @escaping @Sendable (UpdateRecoveryStore.FaultPoint) throws -> Void = { _ in },
         installedAppRegistrar: (@Sendable (URL) -> Void)? = nil,
-        releaseCheck: ReleaseCheck = .standard
+        releaseCheck: ReleaseCheck = .standard,
+        extractionBudget: UpdateArchiveLimit.ExtractionBudget = .default
     ) {
         // Convert WebSocket URL to HTTP if needed
         var base = WebSocketURLScheme.toHTTP(coordinatorBaseURL)
@@ -188,6 +190,7 @@ public struct SelfUpdater: Sendable {
         self.currentVersion = currentVersion
         self.urlSession = urlSession
         self.releaseCheck = releaseCheck
+        self.extractionBudget = extractionBudget
         self.now = now
         self.recoveryFaultInjector = recoveryFaultInjector
         self.installedAppRegistrar = installedAppRegistrar
@@ -349,6 +352,7 @@ public struct SelfUpdater: Sendable {
     /// Mac 30 min later, a pair or a cluster member at its next update slot, the watchdog at the next restart it makes).
     struct ReleaseCheck: Sendable {
         var attempts = 3
+        var maximumMetadataBytes = UpdateArchiveLimit.maximumReleaseMetadataBytes
         var requestTimeout: TimeInterval = 15
         var backoff = ExponentialBackoff(base: 1, max: 4)
         /// Rounds of `attempts` tries: a round that ends without an answer is followed by one more, after a pause from
@@ -433,8 +437,12 @@ public struct SelfUpdater: Sendable {
             let started = ContinuousClock.now
             let connection = ReleaseCheckConnection()
             do {
-                let (data, response) = try await urlSession.data(for: request, delegate: connection)
-                return Self.latestRelease(data: data, response: response, coordinator: coordinator)
+                let (data, response) = try await UpdateArchiveLimit.fetchReleaseMetadata(
+                    request, session: urlSession, delegate: connection, maximumBytes: releaseCheck.maximumMetadataBytes)
+                return Self.latestRelease(data: data, response: response, coordinator: coordinator,
+                                          maximumMetadataBytes: releaseCheck.maximumMetadataBytes)
+            } catch let error as UpdateArchiveLimit.TooLarge {
+                return .failed(.init(.badAnswer, "\(coordinator)'s release metadata exceeds \(error.maximumBytes) bytes"))
             } catch {
                 let decided = releaseCheck.next(after: error, tries: tries, round: round, cancelled: Task.isCancelled)
                 let next = made < releaseCheck.maximumTries ? (releaseCheck.nextForTesting?(decided) ?? decided) : .stop
@@ -478,7 +486,13 @@ public struct SelfUpdater: Sendable {
             + "\(failure.domain) \(failure.code) (\(connection)); \(then)"
     }
 
-    private static func latestRelease(data: Data, response: URLResponse, coordinator: String) -> LatestReleaseFetch {
+    private static func latestRelease(
+        data: Data, response: URLResponse, coordinator: String,
+        maximumMetadataBytes: Int = UpdateArchiveLimit.maximumReleaseMetadataBytes
+    ) -> LatestReleaseFetch {
+        guard data.count <= maximumMetadataBytes else {
+            return .failed(.init(.badAnswer, "\(coordinator)'s release metadata exceeds \(maximumMetadataBytes) bytes"))
+        }
         guard let httpResponse = response as? HTTPURLResponse else {
             return .failed(.init(.badAnswer, "\(coordinator) answered, but not over HTTP"))
         }
@@ -731,6 +745,9 @@ public struct SelfUpdater: Sendable {
             // between stage and commit in an earlier process.
             removeStaleUpdateDirs(in: installDir)
 
+            let inspected = try UpdateArchiveLimit.inspectGzipTarArchive(at: downloadedFile, budget: extractionBudget)
+            try UpdateArchiveLimit.checkDiskHeadroom(
+                at: installDir, requiredBytes: inspected.expandedBytes, budget: extractionBudget)
             try fm.createDirectory(at: stagingRoot, withIntermediateDirectories: true)
             try BoundedProcess.run(
                 URL(fileURLWithPath: "/bin/sh"),
@@ -742,6 +759,7 @@ public struct SelfUpdater: Sendable {
                     "xzf", downloadedFile.path, "-C", stagingRoot.path,
                 ],
                 timeout: Self.artifactVerificationTimeout)
+            try UpdateArchiveLimit.verifyExtractedTree(at: stagingRoot, budget: extractionBudget)
 
             let identity = BuildEnvironment.current
             // Use the flat bin/ copies for hash verification (release hashes

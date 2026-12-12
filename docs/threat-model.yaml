@@ -3115,11 +3115,11 @@ threats:
           The keys live in the keychain group of a key epoch,
           SLDQ2GJ6TL.io.darkbloom.provider.keys.e<epoch> (dev and staging add their
           environment, so no dev build holds production's keys). The signing step
-          writes it beside the shared group from KeychainAccessGroup.keyEpoch
+          lists it first, followed by the shared group, from KeychainAccessGroup.keyEpoch
           (prepare-app-attest-entitlements.py), the Developer ID profile's
           SLDQ2GJ6TL.* grant authorizes it, and the release lanes refuse a profile
           without that wildcard and a signed CLI whose groups are not exactly the
-          shared group, the epoch's and (from epoch 3) the previous epoch's. A
+          current epoch's group, the shared group and (from epoch 3) the previous epoch's. A
           build's signature never changes, so no build of an earlier epoch can name a
           later epoch's group, and securityd refuses it every key there. Every
           keychain query for these keys names the group. Epoch 2 excludes every

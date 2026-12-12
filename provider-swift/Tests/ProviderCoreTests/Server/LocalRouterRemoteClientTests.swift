@@ -10,7 +10,7 @@ import Testing
 /// A pair's API (Both, `cluster local`) listens on every network of its Mac, and so can a single Mac's with `--bind`:
 /// anyone there with its key can name a model this Mac doesn't serve and have the request passed on with this Mac's
 /// account key. The paid hop (`prefer`) serves only programs on this Mac. A client on another machine, known from its
-/// connection's TCP peer and never from a header, gets `my-macs-first` as `my-macs`: your Macs only (`self`, free).
+/// connection's TCP peer or from forwarding headers, gets `my-macs-first` as `my-macs`: your Macs only (`self`, free).
 /// Each test drives the local API's whole responder stack on a connection whose peer it sets.
 @Suite("Local router: requests from other machines never take the paid network")
 struct LocalRouterRemoteClientTests {
@@ -22,8 +22,13 @@ struct LocalRouterRemoteClientTests {
     /// a passed-on request.
     static func fixture() -> RouterFixture {
         RouterFixture(route: .myMacsFirst) { request in
-            request.method == "GET" ? .json(200, #"{"object":"list","data":[]}"#)
-                : .json(200, #"{"id":"chatcmpl-up","object":"chat.completion","choices":[]}"#)
+            if request.method == "GET" {
+                if request.url.path == "/v1/models", request.route == nil {
+                    return .json(200, #"{"object":"list","data":[{"id":"network-only","object":"model"}]}"#)
+                }
+                return .json(200, #"{"object":"list","data":[]}"#)
+            }
+            return .json(200, #"{"id":"chatcmpl-up","object":"chat.completion","choices":[]}"#)
         }
     }
 
@@ -53,9 +58,58 @@ struct LocalRouterRemoteClientTests {
             let fixture = Self.fixture()
             let answer = try await Self.respond(fixture, peer: peer, method: .get, path: "/v1/models", body: nil)
             #expect(answer.status == .ok, "\(peer)")
+            #expect(answer.body.contains("network-only") == (networkReads == 1), "\(peer)")
             let network = fixture.upstream.requests.filter { $0.method == "GET" && $0.url.path == "/v1/models" && $0.route == nil }
             #expect(network.count == networkReads, "\(peer): \(fixture.upstream.requests.map { "\($0.url.path) \($0.route ?? "-")" })")
         }
+    }
+
+    @Test(arguments: ["127.0.0.1", "::1"], [
+        ("X-Forwarded-For", "203.0.113.5"), ("X-Forwarded-For", "127.0.0.1"), ("X-Forwarded-For", ""),
+        ("Forwarded", "for=192.0.2.1"), ("Via", "1.1 caddy"), ("X-Real-IP", "127.0.0.1"),
+        ("CF-Connecting-IP", "203.0.113.5"), ("X-Forwarded-Host", "localhost"), ("X-Forwarded-Proto", "https"),
+        ("True-Client-IP", "127.0.0.1"), ("X-Original-Forwarded-For", ""), ("X-Client-IP", "127.0.0.1"),
+        ("Host", "api.example.com"), ("Origin", "https://api.example.com"), ("Sec-Fetch-Site", "cross-site"),
+    ])
+    func aLoopbackConnectionWithUntrustedHeadersCannotSpend(peer: String, header: (String, String)) async throws {
+        let fixture = Self.fixture()
+        let field = HTTPField(name: try #require(HTTPField.Name(header.0)), value: header.1)
+        let answer = try await Self.respond(fixture, peer: peer, method: .post, path: "/v1/chat/completions",
+                                            body: RouterFixture.chat("elsewhere"), extraField: field)
+        #expect(answer.status == .ok)
+        #expect(fixture.upstream.posts.map(\.route) == ["self"])
+
+        let models = try await Self.respond(fixture, peer: peer, method: .get, path: "/v1/models",
+                                            body: nil, extraField: field)
+        #expect(models.status == .ok)
+        #expect(!models.body.contains("network-only"))
+        #expect(!fixture.upstream.requests.contains { $0.url.path == "/v1/models" && $0.route == nil })
+    }
+
+    @Test(arguments: [nil, "other-mac-pair-key"] as [String?])
+    func routerRequiresDirectLocalPermissionEvenForAuthenticatedRequests(pairToken: String?) async throws {
+        let fixture = Self.fixture()
+        let channel = NIOAsyncTestingChannel()
+        let context = LocalDisconnectContext(source: ApplicationRequestContextSource(
+            channel: channel, logger: Logger(label: "local-router-remote-client")))
+        let routed = fixture.app.responder.inner.inner.inner
+        var headers = RouterFixture.authorized
+        if let pairToken { headers[.authorization] = "Bearer \(pairToken)" }
+        let request = Request(head: .init(method: .post, scheme: "http", authority: "localhost",
+            path: "/v1/chat/completions", headerFields: headers),
+            body: .init(buffer: ByteBuffer(string: RouterFixture.chat("elsewhere"))))
+        let response: Response
+        if let pairToken {
+            let auth = LocalAuthResponder(inner: routed, token: RouterFixture.localKey, pairToken: pairToken)
+            response = try await LocalHTTPClient.$paidNetworkFallbackPermitted.withValue(true) {
+                try await auth.respond(to: request, context: context.basic)
+            }
+        } else {
+            response = try await routed.respond(to: request, context: context.basic)
+        }
+        try await channel.close()
+        #expect(response.status == .ok)
+        #expect(fixture.upstream.posts.map(\.route) == ["self"])
     }
 
     @Test func aLoopbackPeerIsThisMacAndEveryOtherPeerIsAnotherMachine() throws {
@@ -72,12 +126,13 @@ struct LocalRouterRemoteClientTests {
 
     /// The local API's responder stack answering one request on a connection whose TCP peer is `peer`.
     static func respond(_ fixture: RouterFixture, peer: String, method: HTTPRequest.Method, path: String,
-                        body: String?) async throws -> (status: HTTPResponse.Status, routeUsed: String?, body: String) {
+                        body: String?, extraField: HTTPField? = nil) async throws -> (status: HTTPResponse.Status, routeUsed: String?, body: String) {
         let channel = NIOAsyncTestingChannel()
         channel.remoteAddress = try SocketAddress(ipAddress: peer, port: 50_123)
         let context = LocalDisconnectContext(source: ApplicationRequestContextSource(
             channel: channel, logger: Logger(label: "local-router-remote-client")))
         var headers = RouterFixture.authorized
+        if let extraField { headers.append(extraField) }
         let buffer = ByteBuffer(string: body ?? "")
         if body != nil { headers[.contentLength] = String(buffer.readableBytes) }
         let request = Request(head: .init(method: method, scheme: "http", authority: "localhost", path: path,

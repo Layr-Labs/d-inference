@@ -119,7 +119,9 @@ extension SSDHybridCheckpointStore: SSDEvictableStore, DurablePrefixCacheEvidenc
         }
     }
 
-    func scanOnDisk() {
+    func scanOnDisk(maximumScanHeaderBytes: Int = SSDBlockStore.defaultMaximumScanHeaderBytes) {
+        lock.withLock { scanReady = false }
+        var remainingHeaderBytes = maximumScanHeaderBytes
         guard hasSafeRoot else { return }
         SSDBlockStore.sweepStaleTempFiles(under: config.root)
         let manager = FileManager.default
@@ -143,9 +145,25 @@ extension SSDHybridCheckpointStore: SSDEvictableStore, DurablePrefixCacheEvidenc
                 guard SSDBlockStore.isSafeBlockURL(file, modelRoot: config.root),
                     let tag = SSDPrefixCache.hexDecode(file.deletingPathExtension().lastPathComponent)
                 else { index.removeAll(); return }
-                guard let header = try? SSDBlockStore.readHeaderOnly(
-                    from: file, maximumMetadataBytes: 1 << 20, maximumWrappedDEKBytes: 60),
-                    case let metadata = header.metadata, let fullTag = SSDPrefixCache.hexDecode(metadata.lookupTag),
+                let header: SSDBlockStore.ParsedHeader
+                do {
+                    header = try SSDBlockStore.readHeaderOnly(
+                        from: file, maximumMetadataBytes: SSDBlockStore.defaultMaximumMetadataBytes,
+                        maximumWrappedDEKBytes: SSDBlockStore.exactWrappedDEKBytes,
+                        beforeRead: { count in
+                            guard count <= remainingHeaderBytes else {
+                                throw SSDBlockStoreError.sizeOverflow("startup scan header budget exceeded")
+                            }
+                            remainingHeaderBytes -= count
+                        })
+                } catch SSDBlockStoreError.sizeOverflow {
+                    index.removeAll()
+                    return
+                } catch {
+                    removeCorrupt(tag)
+                    continue
+                }
+                guard case let metadata = header.metadata, let fullTag = SSDPrefixCache.hexDecode(metadata.lookupTag),
                     metadata.weightHash == identity.modelAggregateHash,
                     metadata.layoutEpoch == SSDHybridCheckpointEnvelope.layoutEpoch(
                         identity: identity, backendLayout: config.backendLayout),

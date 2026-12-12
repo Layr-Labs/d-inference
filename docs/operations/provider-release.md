@@ -1,6 +1,6 @@
 # Release A Provider Version
 
-> Last updated: 2026-12-08
+> Last updated: 2026-12-09
 
 Build, sign, notarize and publish an explicitly authorized provider artifact.
 The pipeline registers its exact official identity through the external platform
@@ -1363,7 +1363,7 @@ link keys in the keychain group of its key epoch,
 `KeychainAccessGroup.keyEpoch` in
 `provider-swift/Sources/ProviderBuildEnvironment/KeychainAccessGroup.swift`;
 `scripts/prepare-app-attest-entitlements.py` reads it there and signs the CLI
-with `keychain-access-groups` exactly the shared group, the epoch's group and,
+with `keychain-access-groups` ordered as the current epoch's group, the shared group and,
 from epoch 3 on, the previous epoch's group, only so that its keys can be
 deleted. The provisioning profile grants `SLDQ2GJ6TL.*`, so a new group needs
 no Apple change; the release lanes refuse a profile without that grant.
@@ -1371,7 +1371,10 @@ no Apple change; the release lanes refuse a profile without that grant.
 securityd hands a key only to a process whose signed entitlements name its
 group, and a build's signature never changes, so no build of an earlier epoch
 can open a later epoch's keys (threat T-073). Epoch 1 was the shared group,
-which every Darkbloom-signed build holds.
+which every Darkbloom-signed build holds. The App Attest shadow record and
+local router account key also write exclusively to the current epoch's group.
+On a miss they can migrate an older shared-group or login-keychain item and
+remove the older copy after a successful write.
 
 **Raise the epoch** (one line, and the tests that pin it) in the release that
 closes a way for the provider's operator to run code in, or read the keychain or
@@ -1559,12 +1562,14 @@ Changing either setting in release signing requires physical measurement.
 Unpacking caps compressed and declared total member bytes at 2 GiB, individual
 members at 512 MiB and count at 16,384. Unsafe links/paths, duplicate normalized
 paths including case aliases, mismatched bundle/executable/version identity and
-incorrect entitlements are refused. Profile validation checks team, the `SLDQ2GJ6TL.*`
+incorrect entitlements are refused. The release app contains boolean
+`MetalCaptureEnabled=false` in `Contents/Info.plist`. Staging, unpack and
+bundle-entitlement validation check the setting. Profile validation checks team, the `SLDQ2GJ6TL.*`
 keychain group grant, production APNs, expiry and any declared application identifiers; either identifier
 key, when present, must cover the provider. Conflicting/malformed declarations fail.
 
 The signer uses the existing Apple secrets, checks the signed CLI's keychain groups
-(exactly the shared group, then the [key epoch](#key-epoch)'s for its environment),
+(the current [key epoch](#key-epoch)'s group first, then the shared group),
 APNs and disabled debug-task entitlement, checks that every executable in the app
 is signed by the Developer ID with the hardened runtime, that entitlement off and
 no hardened-runtime exception entitlement

@@ -84,6 +84,24 @@ struct BlindRequestServeTests {
         #expect(await fixture.stop(task))
     }
 
+    @Test func honorsSealedMemoryOnlyPolicy() async {
+        // Isolate the process-wide counters from requests in other test suites.
+        await #expect(processExitsWith: .success) {
+            let (fixture, task) = try await Self.serving()
+            let recipient = await fixture.loop.keyPair.publicKeyBytes
+            var request = BlindRequestFixture()
+            request.bodyFields = [#""_darkbloom_cache":{"cache_policy":"memory_only"}"#]
+            let before = RequestCachePolicyCounters.shared.snapshot
+            try await fixture.mock.pushInferenceRequest(try request.frame(recipient: recipient))
+            try await fixture.awaitSubmissions(1)
+            let after = RequestCachePolicyCounters.shared.snapshot
+            #expect(after.memoryOnlyRequests == before.memoryOnlyRequests + 1)
+            #expect(after.defaultRequests == before.defaultRequests)
+            fixture.completeSubmission(0)
+            #expect(await fixture.stop(task))
+        }
+    }
+
     @Test("a refused request gets a refusal this Mac signs, naming its reason")
     func refusals() async throws {
         let (fixture, task) = try await Self.serving()

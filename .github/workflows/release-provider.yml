@@ -572,6 +572,8 @@ jobs:
               <string>APPL</string>
               <key>LSMinimumSystemVersion</key>
               <string>14.0</string>
+              <key>MetalCaptureEnabled</key>
+              <false/>
               <key>NSLocalNetworkUsageDescription</key>
               <string>Darkbloom connects to the other Macs of your cluster over the Thunderbolt link to serve models together.</string>
           </dict>
@@ -693,6 +695,8 @@ jobs:
           # shows this text once; the approval follows the bundle identifier
           # and team, so updates and reboots keep it (S18).
           /usr/libexec/PlistBuddy -c 'Print :NSLocalNetworkUsageDescription' "$APP/Contents/Info.plist" >/dev/null
+          METAL_CAPTURE=$(/usr/libexec/PlistBuddy -x -c 'Print :MetalCaptureEnabled' "$APP/Contents/Info.plist")
+          grep -Fxq '<false/>' <<< "$METAL_CAPTURE"
 
       # The last signature is made. Delete the key, and prove no keychain still
       # lists the identity, before the signed provider runs for the first time.

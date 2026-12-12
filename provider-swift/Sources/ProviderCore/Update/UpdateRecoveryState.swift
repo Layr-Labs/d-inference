@@ -65,6 +65,9 @@ public struct PendingReleaseCandidate: Codable, Sendable, Equatable {
     public var attemptStartedAt: Double?
     public var healthySince: Double?
     public var healthyProcessStartedAt: Double?
+    public var healthyProcessIdentity: ProcessIdentity?
+    public var firstHealthyHeartbeatAt: Double?
+    public var lastHealthyHeartbeatAt: Double?
     public var retryNotBefore: Double?
     public var rollbackBlockedReason: String?
     /// Provider processes that sent a healthy heartbeat of this release after an earlier process had: each restarted
@@ -81,10 +84,21 @@ public struct PendingReleaseCandidate: Codable, Sendable, Equatable {
         case attemptStartedAt = "attempt_started_at"
         case healthySince = "healthy_since"
         case healthyProcessStartedAt = "healthy_process_started_at"
+        case healthyProcessIdentity = "healthy_process_identity"
+        case firstHealthyHeartbeatAt = "first_healthy_heartbeat_at"
+        case lastHealthyHeartbeatAt = "last_healthy_heartbeat_at"
         case retryNotBefore = "retry_not_before"
         case rollbackBlockedReason = "rollback_blocked_reason"
         case restarts
         case lastHealthyProcessStartMicros = "last_healthy_process_start_micros"
+    }
+
+    fileprivate mutating func resetHealthWindow() {
+        healthySince = nil
+        healthyProcessStartedAt = nil
+        healthyProcessIdentity = nil
+        firstHealthyHeartbeatAt = nil
+        lastHealthyHeartbeatAt = nil
     }
 }
 
@@ -199,8 +213,7 @@ public struct UpdateRecoveryState: Codable, Sendable, Equatable {
         candidate.pendingAttemptID = candidate.launchIntent?.id
         candidate.attemptStartedAt = now
         candidate.launchIntent = nil
-        candidate.healthySince = nil
-        candidate.healthyProcessStartedAt = nil
+        candidate.resetHealthWindow()
         self.candidate = candidate
         return true
     }
@@ -232,6 +245,7 @@ public struct UpdateRecoveryState: Codable, Sendable, Equatable {
             ?? UUID().uuidString
         candidate.attemptStartedAt = now
         candidate.launchIntent = nil
+        candidate.resetHealthWindow()
         candidate.healthySince = now
         candidate.healthyProcessStartedAt = processStartedAt
         self.candidate = candidate
@@ -249,8 +263,7 @@ public struct UpdateRecoveryState: Codable, Sendable, Equatable {
         candidate.pendingAttemptID = nil
         candidate.attemptStartedAt = nil
         candidate.launchIntent = nil
-        candidate.healthySince = nil
-        candidate.healthyProcessStartedAt = nil
+        candidate.resetHealthWindow()
         candidate.retryNotBefore = nil
         candidate.rollbackBlockedReason = nil
         self.candidate = candidate
@@ -273,31 +286,45 @@ public struct UpdateRecoveryState: Codable, Sendable, Equatable {
         healthySignal: Bool,
         processStartedAt: Double?,
         now: Double,
-        stabilizationSeconds: Double = UpdateRecoveryState.defaultStabilizationSeconds
+        stabilizationSeconds: Double = UpdateRecoveryState.defaultStabilizationSeconds,
+        processIdentity: ProcessIdentity? = nil,
+        heartbeatWrittenAt: Double? = nil,
+        maxFutureSkew: Double = DaemonState.maxFutureClockSkewSeconds
     ) -> Bool {
         guard var candidate else { return false }
-        guard healthySignal else {
-            candidate.healthySince = nil
-            candidate.healthyProcessStartedAt = nil
+        let validHeartbeat = heartbeatWrittenAt.map { $0.isFinite && $0 - now <= maxFutureSkew } ?? true
+        guard healthySignal, now.isFinite, validHeartbeat else {
+            candidate.resetHealthWindow()
             self.candidate = candidate
             return false
         }
 
         if candidate.healthySince == nil
             || candidate.healthyProcessStartedAt != processStartedAt
+            || candidate.healthyProcessIdentity != processIdentity
+            || (candidate.firstHealthyHeartbeatAt == nil && heartbeatWrittenAt != nil)
         {
             candidate.healthySince = now
             candidate.healthyProcessStartedAt = processStartedAt
+            candidate.healthyProcessIdentity = processIdentity
+            candidate.firstHealthyHeartbeatAt = heartbeatWrittenAt
+            candidate.lastHealthyHeartbeatAt = heartbeatWrittenAt
             self.candidate = candidate
-            return stabilizationSeconds <= 0
-                ? promoteCandidate()
-                : false
+            return stabilizationSeconds <= 0 ? promoteCandidate() : false
         }
-        guard now - (candidate.healthySince ?? now) >= stabilizationSeconds else {
-            self.candidate = candidate
-            return false
+        if let heartbeatWrittenAt {
+            if let last = candidate.lastHealthyHeartbeatAt, heartbeatWrittenAt < last {
+                candidate.resetHealthWindow()
+                self.candidate = candidate
+                return false
+            }
+            candidate.lastHealthyHeartbeatAt = heartbeatWrittenAt
         }
         self.candidate = candidate
+        guard now - (candidate.healthySince ?? now) >= stabilizationSeconds else { return false }
+        if stabilizationSeconds > 0, let first = candidate.firstHealthyHeartbeatAt {
+            guard let heartbeatWrittenAt, heartbeatWrittenAt > first else { return false }
+        }
         return promoteCandidate()
     }
 
@@ -350,8 +377,7 @@ public struct UpdateRecoveryState: Codable, Sendable, Equatable {
         let delay = min(3600.0, 300.0 * pow(2.0, Double(exponent)))
         candidate.pendingAttemptID = nil
         candidate.attemptStartedAt = nil
-        candidate.healthySince = nil
-        candidate.healthyProcessStartedAt = nil
+        candidate.resetHealthWindow()
         candidate.retryNotBefore = now + delay
         candidate.rollbackBlockedReason = reason
         self.candidate = candidate

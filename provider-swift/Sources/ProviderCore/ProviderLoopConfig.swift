@@ -51,6 +51,8 @@ public struct ProviderLoopConfig: Sendable {
     /// separate from host-service ownership so standard bundles without the
     /// optional `darkbloom-apns-relay` helper skip startup and late-token waits.
     public let apnsRelayAvailable: Bool
+    /// Require the sovereign weight-loader policy at model admission.
+    public let enforceSovereignWeightAdmission: Bool
 
     public init(
         coordinatorURL: String,
@@ -70,7 +72,8 @@ public struct ProviderLoopConfig: Sendable {
         clusterMemberStopsOnDisconnect: Bool = true,
         clusterMemberAnswersUpdateDrain: Bool = false,
         pairServingGrantedModelIDs: Set<String> = [],
-        apnsRelayAvailable: Bool = false
+        apnsRelayAvailable: Bool = false,
+        enforceSovereignWeightAdmission: Bool = false
     ) {
         self.coordinatorURL = coordinatorURL
         self.hardware = hardware
@@ -90,6 +93,7 @@ public struct ProviderLoopConfig: Sendable {
         self.clusterMemberAnswersUpdateDrain = clusterMemberAnswersUpdateDrain
         self.pairServingGrantedModelIDs = pairServingGrantedModelIDs
         self.apnsRelayAvailable = apnsRelayAvailable
+        self.enforceSovereignWeightAdmission = enforceSovereignWeightAdmission
     }
 
     /// The owner's idle time where me first applies to this provider (`LocalSettings.meFirstIdle`), else nil. A

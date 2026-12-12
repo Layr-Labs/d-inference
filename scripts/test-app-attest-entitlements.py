@@ -25,9 +25,9 @@ def base_entitlements(**extra):
 
 
 class KeychainGroupTests(unittest.TestCase):
-    def test_the_cli_holds_the_shared_group_then_its_key_epochs(self):
+    def test_the_cli_lists_its_current_epoch_before_the_shared_group(self):
         result, _ = MODULE.prepare(base_entitlements(), {"Entitlements": {}}, VERSION)
-        self.assertEqual(result["keychain-access-groups"], [SHARED, EPOCH_GROUP])
+        self.assertEqual(result["keychain-access-groups"], [EPOCH_GROUP, SHARED])
 
     def test_the_group_names_the_environment_and_the_epoch(self):
         # The same spelling as KeychainAccessGroup.keyGroup(environment:epoch:) (KeychainAccessGroupTests).
@@ -35,13 +35,13 @@ class KeychainGroupTests(unittest.TestCase):
                                ("0.10.22-dev.branch.7", SHARED + ".dev.keys.e2"),
                                ("0.10.22-staging.7", SHARED + ".staging.keys.e2"), ("1.0.0", SHARED + ".keys.e2")]:
             with self.subTest(version=version):
-                self.assertEqual(MODULE.keychain_groups(base_entitlements(), version), [SHARED, group])
+                self.assertEqual(MODULE.keychain_groups(base_entitlements(), version), [group, SHARED])
         # The environment is the one the release build compiles for the version.
         for version in ["0.10.22", "0.10.22-dev.7", "0.10.22-staging.7"]:
             self.assertEqual(MODULE.build_environment(version), provider_release_identity.environment(version))
         # From epoch 3 on, the previous epoch's group follows, only to delete the keys there.
         self.assertEqual(MODULE.keychain_groups(base_entitlements(), "0.10.22-dev.7", epoch=3),
-                         [SHARED, SHARED + ".dev.keys.e3", SHARED + ".dev.keys.e2"])
+                         [SHARED + ".dev.keys.e3", SHARED, SHARED + ".dev.keys.e2"])
 
     def test_the_epoch_is_read_from_the_swift_source(self):
         self.assertEqual(MODULE.key_epoch(), 2)
@@ -59,7 +59,7 @@ class KeychainGroupTests(unittest.TestCase):
                 MODULE.prepare(base_entitlements(), {"Entitlements": {}}, version)
 
     def test_the_base_lists_exactly_the_shared_group(self):
-        for groups in [None, [], ["TEAM.app"], [SHARED, "SLDQ2GJ6TL.*"], [SHARED, EPOCH_GROUP]]:
+        for groups in [None, [], ["TEAM.app"], [SHARED, "SLDQ2GJ6TL.*"], [EPOCH_GROUP, SHARED]]:
             with self.subTest(groups=groups), self.assertRaises(ValueError):
                 base = base_entitlements()
                 if groups is None:
@@ -72,7 +72,7 @@ class KeychainGroupTests(unittest.TestCase):
         with (Path(__file__).resolve().parent.parent / "provider-swift" / "entitlements.plist").open("rb") as source:
             base = plistlib.load(source)
         result, _ = MODULE.prepare(base, {"Entitlements": {}}, VERSION)
-        self.assertEqual(result["keychain-access-groups"], [SHARED, EPOCH_GROUP])
+        self.assertEqual(result["keychain-access-groups"], [EPOCH_GROUP, SHARED])
 
     def test_verify_compares_the_keychain_groups(self):
         self.assertIn("keychain-access-groups", MODULE.VERIFIED)
@@ -93,7 +93,7 @@ class AppAttestSigningTests(unittest.TestCase):
         base = base_entitlements()
         result, configured = MODULE.prepare(base, {"Entitlements": {}}, VERSION)
         self.assertFalse(configured)
-        self.assertEqual(result, dict(base, **{"keychain-access-groups": [SHARED, EPOCH_GROUP]}))
+        self.assertEqual(result, dict(base, **{"keychain-access-groups": [EPOCH_GROUP, SHARED]}))
 
     def test_only_profile_authorized_grants_are_added(self):
         base = base_entitlements()

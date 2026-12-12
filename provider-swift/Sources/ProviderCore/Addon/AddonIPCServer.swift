@@ -1,6 +1,43 @@
 import Darwin
 import Foundation
 
+/// A timed-out reply and the synchronous actor mutation compete for the same claim.
+final class AddonIPCDeadline: @unchecked Sendable {
+    private enum State { case pending, claimed, expired }
+
+    let deadline: ContinuousClock.Instant
+    private let lock = NSLock()
+    private var state = State.pending
+
+    init(deadline: ContinuousClock.Instant) {
+        self.deadline = deadline
+    }
+
+    convenience init(timeout: Duration) {
+        self.init(deadline: ContinuousClock.now.advanced(by: timeout))
+    }
+
+    var isExpired: Bool {
+        lock.withLock { state == .expired || ContinuousClock.now >= deadline }
+    }
+
+    func tryClaimForMutation() -> Bool {
+        lock.withLock {
+            guard state == .pending, ContinuousClock.now < deadline, !Task.isCancelled else { return false }
+            state = .claimed
+            return true
+        }
+    }
+
+    func markTimedOut() -> Bool {
+        lock.withLock {
+            guard state != .claimed else { return false }
+            state = .expired
+            return true
+        }
+    }
+}
+
 /// Serves `hold.v1` on the owner-only add-on socket. A connection is verified
 /// when accepted, before it takes one of `maximumConnections` slots, and again
 /// for every request. Connections are few and short, so each gets a dedicated
@@ -8,7 +45,7 @@ import Foundation
 /// cooperative pool except the handler call.
 final class AddonIPCServer: @unchecked Sendable {
     typealias Authenticate = @Sendable (audit_token_t) -> AddonPeer?
-    typealias Handle = @Sendable (AddonIPC.Request, AddonPeer) async -> AddonIPC.Response
+    typealias Handle = @Sendable (AddonIPC.Request, AddonPeer, AddonIPCDeadline) async -> AddonIPC.Response
 
     enum Failure: Error, CustomStringConvertible {
         case pathOccupied(String)
@@ -31,6 +68,11 @@ final class AddonIPCServer: @unchecked Sendable {
     /// part of it, however slowly the rest trickles in.
     static let requestTimeout: Duration = .seconds(10)
     static let handlerTimeout: Duration = .seconds(30)
+    /// Bounded transport wait once the actor has already claimed a mutation.
+    /// If the claimed call still has not replied (or `stop()` arrives), the
+    /// server closes the transport without a false failure so the worker thread
+    /// and connection slot are freed while the actor completes cleanly.
+    static let claimedCompletionTimeout: Duration = .seconds(5)
     private static let writeTimeout: Duration = .seconds(5)
     private static let pollMilliseconds: Int32 = 200
 
@@ -38,23 +80,33 @@ final class AddonIPCServer: @unchecked Sendable {
     private let authenticate: Authenticate
     private let handle: Handle
     private let requestTimeout: Duration
+    private let handlerTimeout: Duration
+    private let claimedCompletionTimeout: Duration
     private let log: @Sendable (String) -> Void
     private let lock = NSLock()
     private var stopped = false
     /// Open connection descriptors. A descriptor leaves this set before it is
     /// closed, so `stop` never shuts down a reused descriptor number.
     private var connections: Set<Int32> = []
+    /// Waiters currently blocked in `invoke(_:peer:)`, signaled on `stop()`.
+    private var invocationWaiters: [ObjectIdentifier: DispatchSemaphore] = [:]
     private var boundSocket: (device: dev_t, inode: ino_t)?
 
     init(socketURL: URL, authenticate: @escaping Authenticate, handle: @escaping Handle,
          requestTimeout: Duration = AddonIPCServer.requestTimeout,
+         handlerTimeout: Duration = AddonIPCServer.handlerTimeout,
+         claimedCompletionTimeout: Duration = AddonIPCServer.claimedCompletionTimeout,
          log: @escaping @Sendable (String) -> Void = { _ in }) {
         self.socketURL = socketURL
         self.authenticate = authenticate
         self.handle = handle
         self.requestTimeout = requestTimeout
+        self.handlerTimeout = handlerTimeout
+        self.claimedCompletionTimeout = claimedCompletionTimeout
         self.log = log
     }
+
+    internal var activeConnectionCount: Int { lock.withLock { connections.count } }
 
     // MARK: - Lifecycle
 
@@ -90,14 +142,17 @@ final class AddonIPCServer: @unchecked Sendable {
     /// if it is still the one this server bound. The threads retain the
     /// server until they observe the stop, so the owner must call this.
     func stop() {
-        let bound: (device: dev_t, inode: ino_t)? = lock.withLock {
-            guard !stopped else { return nil }
+        let (bound, waiters): ((device: dev_t, inode: ino_t)?, [DispatchSemaphore]) = lock.withLock {
+            guard !stopped else { return (nil, []) }
             stopped = true
             for fd in connections { Darwin.shutdown(fd, SHUT_RDWR) }
+            let waiters = Array(invocationWaiters.values)
+            invocationWaiters.removeAll()
             let bound = boundSocket
             boundSocket = nil
-            return bound
+            return (bound, waiters)
         }
+        for waiter in waiters { waiter.signal() }
         var info = stat()
         if let bound, lstat(socketURL.path, &info) == 0, info.st_dev == bound.device, info.st_ino == bound.inode {
             unlink(socketURL.path)
@@ -173,7 +228,8 @@ final class AddonIPCServer: @unchecked Sendable {
                 buffer = Data(buffer[buffer.index(after: newline)...])
                 lineStarted = nil
                 let (response, keepOpen) = respond(to: line, on: fd)
-                guard Self.write(AddonIPC.encode(response), to: fd), keepOpen else { return }
+                if let response, !Self.write(AddonIPC.encode(response), to: fd) { return }
+                guard keepOpen else { return }
             }
             if !buffer.isEmpty, lineStarted == nil { lineStarted = .now }
             // A line that cannot fit, or does not finish in time however its
@@ -201,15 +257,25 @@ final class AddonIPCServer: @unchecked Sendable {
         }
     }
 
+    private enum InvokeOutcome {
+        case reply(AddonIPC.Response)
+        case closeWithoutReply
+    }
+
     /// The peer is verified again for every request: a peer that later
     /// executed other code no longer matches the audit token captured at connect.
-    private func respond(to line: Data, on fd: Int32) -> (AddonIPC.Response, keepOpen: Bool) {
+    private func respond(to line: Data, on fd: Int32) -> (AddonIPC.Response?, keepOpen: Bool) {
         guard let peer = verifiedPeer(fd) else { return (.failure(.unauthorized), false) }
         switch AddonIPC.parse(line) {
         case .failure(let code):
             return (.failure(code), true)
         case .success(let request):
-            return (invoke(request, peer: peer), true)
+            switch invoke(request, peer: peer) {
+            case .reply(let response):
+                return (response, true)
+            case .closeWithoutReply:
+                return (nil, false)
+            }
         }
     }
 
@@ -222,19 +288,60 @@ final class AddonIPCServer: @unchecked Sendable {
         return peer
     }
 
-    private func invoke(_ request: AddonIPC.Request, peer: AddonPeer) -> AddonIPC.Response {
+    private static func dispatchTime(until deadline: ContinuousClock.Instant) -> DispatchTime {
+        let remaining = ContinuousClock.now.duration(to: deadline).components
+        let seconds = max(0, Double(remaining.seconds) + Double(remaining.attoseconds) / 1e18)
+        return DispatchTime.now() + seconds
+    }
+
+    private func invoke(_ request: AddonIPC.Request, peer: AddonPeer) -> InvokeOutcome {
         let box = ResponseBox()
         let done = DispatchSemaphore(value: 0)
+        let waiterID = ObjectIdentifier(done)
+        let registered: Bool = lock.withLock {
+            guard !stopped else { return false }
+            invocationWaiters[waiterID] = done
+            return true
+        }
+        guard registered else { return .closeWithoutReply }
+        defer { lock.withLock { _ = invocationWaiters.removeValue(forKey: waiterID) } }
+
         let handle = self.handle
-        Task.detached {
-            box.set(await handle(request, peer))
+        let gate = AddonIPCDeadline(timeout: handlerTimeout)
+        let task = Task.detached {
+            box.set(await handle(request, peer, gate))
             done.signal()
         }
-        let seconds = Double(Self.handlerTimeout.components.seconds)
-        guard done.wait(timeout: .now() + seconds) == .success, let response = box.value else {
-            return .failure(.unavailable)
+
+        // Wait up to handlerTimeout (or until stop() wakes the waiter).
+        _ = done.wait(timeout: Self.dispatchTime(until: gate.deadline))
+        if let response = box.value {
+            return isStopped ? .closeWithoutReply : .reply(response)
         }
-        return response
+
+        if gate.markTimedOut() {
+            // The actor never claimed the mutation: cancel and report unavailable (or close on stop).
+            task.cancel()
+            return isStopped ? .closeWithoutReply : .reply(.failure(.unavailable))
+        }
+
+        // The actor already claimed the mutation: do not cancel `task` so state stays consistent.
+        if isStopped {
+            log("Add-on IPC: closing transport during stop after claimed request; actor mutation will finish")
+            return .closeWithoutReply
+        }
+
+        // Bound the post-claim transport wait separately so a stalled persistence call cannot pin
+        // a connection worker or slot indefinitely.
+        let claimedDeadline = ContinuousClock.now.advanced(by: claimedCompletionTimeout)
+        _ = done.wait(timeout: Self.dispatchTime(until: claimedDeadline))
+        if let response = box.value, !isStopped {
+            return .reply(response)
+        }
+        // Never emit a definitive failure after a successful claim: close the transport so the
+        // add-on reconnects and reconciles against the existing hold identity.
+        log("Add-on IPC: closing transport after post-claim wait; actor mutation will finish")
+        return .closeWithoutReply
     }
 
     // MARK: - Descriptors

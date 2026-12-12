@@ -1,6 +1,6 @@
 # Test Provider And Native Contracts
 
-> Last updated: 2026-12-08
+> Last updated: 2026-12-09
 
 Run isolated Swift, native-resource, public-fixture and landing tests here.
 Backend integration and cross-implementation qualification are platform-owned.
@@ -146,6 +146,16 @@ ignored-hangup behavior and exercise signal handling across process replacement.
 No model weights or live provider state are needed.
 
 ## Startup Hardening
+
+From the repository root, run the isolated subprocess tests:
+
+```bash
+swift test --package-path libs/darkbloom-process-hardening
+```
+
+The test probe re-executes itself with a scrubbed environment, checks Mach
+exception ports and core limits across exec, and verifies normal exit statuses
+for the handled fatal signals. These tests use no live provider state.
 
 `provider-swift/Tests/DarkbloomCLITests/StartupHardeningTests.swift` checks the
 built `darkbloom` (daemon, Only me and worker-owner entry points),

@@ -34,7 +34,7 @@ struct SelectedModelPlacementPolicyTests {
         #expect(await loop.modelLoadingResidentIDs() == [Fixture.gemmaID, Fixture.glmID])
         let released = try await superRecoveryEntry(loop)
         #expect(released.blocker == "released the Autopilot adoption of glm-5.3-flash; waiting for its "
-            + "1 request in flight", "\(released.blocker ?? "")")
+            + "requests to finish", "\(released.blocker ?? "")")
         #expect(fixture.shutdownCalls(Fixture.glmID) == 0)
 
         // Its request finishes; GLM takes no new work, so it goes at once.
@@ -106,7 +106,7 @@ struct SelectedModelPlacementPolicyTests {
         #expect(await loop.autopilotServesModel(Fixture.glmID))
         #expect(await loop.isModelAdvertised(Fixture.glmID))
         let waiting = try await superRecoveryEntry(loop)
-        #expect(waiting.blocker?.contains("1 request in flight; serving a local request") == true,
+        #expect(waiting.blocker?.contains("serving requests; serving a local request") == true,
                 "\(waiting.blocker ?? "")")
 
         await loop.setLocalRequestForTesting(Fixture.glmID, active: false)

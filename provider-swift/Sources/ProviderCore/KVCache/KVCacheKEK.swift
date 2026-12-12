@@ -104,7 +104,7 @@ public actor KVCacheKEK {
 
         let wrapped: Data
         do {
-            wrapped = try wrapper.wrap(raw)
+            wrapped = try withDataIndependentTiming { try wrapper.wrap(raw) }
         } catch {
             throw KVCacheKEKError.wrappingFailed(String(describing: error))
         }
@@ -129,7 +129,7 @@ public actor KVCacheKEK {
         // We lost the create race; adopt the winner by unwrapping its bytes.
         let adopted: Data
         do {
-            adopted = try wrapper.unwrap(authoritative)
+            adopted = try withDataIndependentTiming { try wrapper.unwrap(authoritative) }
         } catch {
             throw KVCacheKEKError.unwrappingFailed(String(describing: error))
         }
@@ -152,7 +152,7 @@ public actor KVCacheKEK {
     private func unwrapPersisted(_ wrapped: Data) throws -> SymmetricKey {
         let raw: Data
         do {
-            raw = try wrapper.unwrap(wrapped)
+            raw = try withDataIndependentTiming { try wrapper.unwrap(wrapped) }
         } catch KeyWrappingError.authenticationFailed(let detail),
             KeyWrappingError.invalidCiphertext(let detail)
         {
@@ -192,7 +192,7 @@ public actor KVCacheKEK {
             let fresh = SymmetricKey(size: .bits256)
             let wrapped: Data
             do {
-                wrapped = try wrapper.wrap(fresh.withUnsafeBytes { Data($0) })
+                wrapped = try withDataIndependentTiming { try wrapper.wrap(fresh.withUnsafeBytes { Data($0) }) }
             } catch {
                 throw KVCacheKEKError.wrappingFailed(String(describing: error))
             }

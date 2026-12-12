@@ -1,6 +1,6 @@
 # Provider CLI reference
 
-> Last updated: 2026-12-08
+> Last updated: 2026-12-11
 
 Reference for the `darkbloom` command-line tool: every subcommand and flag, the
 files and identifiers it creates, the `provider.toml` keys it reads with their
@@ -231,7 +231,7 @@ Subcommands declared by `Darkbloom.configuration.subcommands`:
 | `idle` | Configure the saved idle-memory policy | ✓ | `IdleCommand.swift` (`Idle`) |
 | `autopilot` | Experimental enrollment/status and residency policy; shadow by default | ✓ | `AutopilotCommand.swift` (`Autopilot`) |
 | `fan` | Experimental fan control (`status`, `diagnose`, `enable`, `configure`, `disable`, `uninstall`) | | `Fan/FanCommand.swift` (`Fan`) |
-| `watchdog` | Internal, hidden: crash-recovery watchdog process | ✓ | `WatchdogCommand.swift` (`Watchdog`) |
+| `watchdog` | Internal, hidden: crash-recovery watchdog process; binds candidate health and liveness checks to the launchd job's kernel PID and start time (`proc_pidinfo`), rejects excessive future clock skew, and requires advancing heartbeats before promotion | ✓ | `WatchdogCommand.swift` (`Watchdog`) |
 | `runtime-smoke` | Internal, hidden: load packaged Metal runtime and exit | | `RuntimeSmokeCommand.swift` (`RuntimeSmoke`) |
 
 ### `darkbloom start`
@@ -245,7 +245,7 @@ Subcommands declared by `Darkbloom.configuration.subcommands`:
 | `--schedule` | flag | `false` | Open the interactive availability/loading wizard before background startup; rejects `--foreground` and Only me (`--local`) (`Start.run`, `StartCommand.swift`) |
 | `--autopilot` | flag | `false` | Keep the normal startup selector, verify cached network inventory and save experimental enrollment; verification adds no downloads and the default rollout is shadow |
 | `--no-autopilot` | flag | `false` | Save opt-out and retain ordinary idle-policy mode |
-| `--foreground` / `--no-foreground` | flag, **hidden** | `false` | Serve in this process instead of installing the LaunchAgent; launchd passes it. A release build serves the network this way only in a process Darkbloom's launchd service started: the provider's job itself, or a part that a darkbloom launchd started runs (the always-on member's supervisor, a pair's cluster service). Any other start (`--foreground`, `--cluster-member`, `--supervise`), for example one typed into a terminal, says so, asks launchd to start the service when it is the refused kind (`launchctl kickstart`, which leaves a running one alone and a stopped one stopped; never for a pair's member, which its service starts) and exits 1; `start --local --here` is unchanged (`Start.requireServiceLaunch`, `ServiceLaunchCheck`). A network-serving start in which macOS does not check who answers its service lookups (libsystem_kernel's build-chroot mode, selected by `XBS_IS_CHROOTED=1` in its environment or by `/AppleInternal/XBS/.isChrooted`) says so and exits 1 without asking launchd (`BootstrapLookupCheck`). When refusing off the internal disk is on (`DARKBLOOM_SERVING_VOLUME_CHECK=refuse`; off by default), a copy on a network volume, removable media, an external disk or a mounted disk image says so and exits 1 (`ServingVolumeCheck`). A pair's cluster service kept only for the setup window's session (no login agent) does not serve Darkbloom traffic. A release build also requires macOS to report each process's original parent (`ServiceLaunchCheck.requiresOriginalParentInThisBuild`, on in current builds): it refuses every network-serving start before macOS 15.4, says to update macOS, and asks launchd for nothing. Debug builds serve from a terminal as before |
+| `--foreground` / `--no-foreground` | flag, **hidden** | `false` | Serve in this process instead of installing the LaunchAgent; launchd passes it. A release build serves the network this way only in a process Darkbloom's launchd service started: the provider's job itself, or a part that a darkbloom launchd started runs (the always-on member's supervisor, a pair's cluster service). Any other start (`--foreground`, `--cluster-member`, `--supervise`), for example one typed into a terminal, says so, asks launchd to start the service when it is the refused kind (`launchctl kickstart`, which leaves a running one alone and a stopped one stopped; never for a pair's member, which its service starts) and exits 1; `start --local --here` is unchanged (`Start.requireServiceLaunch`, `ServiceLaunchCheck`). A network-serving start in which macOS does not check who answers its service lookups says so and exits 1 without asking launchd (`BootstrapLookupCheck`). Release network serving requires the internal disk (`ServingVolumeCheck`). Single-Mac release serving refuses Both mode in both the parent installer (before saving config, draining, or replacing a service) and the foreground child: fresh release starts and saved Both configurations require choosing `--local` or `--network` explicitly while preserving saved choices (`Start.refuseBothModeCoResidencyIfEnforced`, `Start.installDaemonWithEnforcement`). A pair's cluster service kept only for the setup window's session (no login agent) does not serve Darkbloom traffic. A release build also requires macOS to report each process's original parent (`ServiceLaunchCheck.requiresOriginalParentInThisBuild`, on in current builds): it refuses every network-serving start before macOS 15.4, says to update macOS, and asks launchd for nothing. Debug builds serve from a terminal as before |
 | `--local` | flag | `false` | Only me: [the local API](./direct-mode.md) with no coordinator, in the background (the provider LaunchAgent: at login, with the watchdog and updates); saved in `[local] mode` |
 | `--here` | flag | `false` | With `--local`: serve Only me in this terminal for this session (Ctrl-C, or closing it, stops it) instead of the background service; saves no mode |
 | `--network` | flag | `false` | Darkbloom network: no local API (a plain `start` without a terminal or a saved choice before 0.10.12); saved in `[local] mode` |
@@ -297,9 +297,13 @@ a terminal or not (`StartServingResolver`,
 2. The saved choice, `[local] mode`, Only me included: every choice serves in
    the background. A saved Both keeps its pause as saved (`me_first` absent is
    on, as before).
-3. Otherwise **the default: Both, Darkbloom never paused**
+3. Otherwise **the default: Both, Darkbloom never paused** in debug builds
    (`ServingModeSource.default`): the local API beside Darkbloom, and Darkbloom
-   keeps serving while you use it. It is saved as this Mac's choice, `mode =
+   keeps serving while you use it. Release builds refuse single-Mac Both mode
+   immediately in the parent before probing ports, saving `[local]`, draining,
+   or replacing the LaunchAgent (requiring `--local` or `--network` on a fresh
+   start and preserving any saved `[local] mode = "both"`). In debug builds, the
+   default is saved as this Mac's choice, `mode =
    "both"` and `me_first = false` (no `me_first` is written over a saved one, nor
    with `--me-first-idle`, which keeps the pause on), so launchd's child, which
    reads `[local]`, serves it, and a later default never changes the Mac. No
@@ -1127,7 +1131,8 @@ warning in a debug build; `authenticated root` fails when the kernel's SIP value
 or `csrutil authenticated-root status` says it is disabled; when neither can be
 read it fails in a release build and warns in a debug build;
 `process sandbox` fails when the doctor process itself runs inside a macOS
-sandbox Darkbloom didn't set up, where it can't verify the boot settings. On a
+sandbox Darkbloom didn't set up. An unread sandbox check fails in a release
+build and warns in a debug build. On a
 Mac set to Only me they are warnings (unless `--coordinator` is given). Each
 serving process checks its own boot settings:
 its refusal keeps that process from serving Darkbloom, and a sandboxed `doctor`
@@ -1135,8 +1140,8 @@ run says nothing about a clean service. A running service that holds Darkbloom
 serving off reports the reasons from its own checks
 (`DaemonState.bootSecurityHold`): `doctor` shows them as `service boot security`
 with the remedy, and `status` names them. A release service that couldn't read
-Secure Boot or authenticated root holds for `Secure Boot (unread)` or
-`Authenticated root (unread)`; the remedy is to run `darkbloom doctor` until it
+Secure Boot, authenticated root or sandbox status holds for `Secure Boot (unread)`,
+`Authenticated root (unread)` or `Process sandbox (unread)`. Run `darkbloom doctor` until it
 reads the setting, then `darkbloom restart`.
 
 Every Darkbloom executable (`darkbloom`, `darkbloom-enclave`, the fan helper,
@@ -1145,7 +1150,9 @@ key, request or model exists in the process. The release build links each with
 a fixed 8 MiB main-thread stack, independent of the limit it is started with
 (`-Xlinker -stack_size`, checked by `scripts/check-fixed-stack.sh`). The
 `startup hardening` check
-reports it for the `doctor` process itself. The `provider log` check warns when
+reports it for the `doctor` process itself. When that check fails, `doctor`
+uses metadata-only diagnostics and skips the account token, local API key and
+cluster link secret. The `provider log` check warns when
 `~/.darkbloom/provider.log` is readable by other users; the service makes it
 owner-only at its next start (`providerLogCheck`). If it cannot be applied, `darkbloom`
 runs only `doctor`, `verify`, `status`, `logs`, help and `--version`, and every
@@ -1199,9 +1206,9 @@ install's executables that ended with `EXC_GUARD`, the kernel's response to a
 misuse of Mach ports or messages (fatal under Apple's platform restrictions,
 whether in our code, MLX, Metal or another dependency). It names each
 executable and its count, warns, and gives the remedy; `status` prints the same
-counts only when there are any. `/Library/Logs/DiagnosticReports`, where a
-provider's crash reports land once start-up hardening has cleared its inherited
-exception handlers, can be read only by root, `_analyticsusers` and
+counts only when there are any. Release network serving exits directly on
+the fatal signals handled by `PanicHook`. `/Library/Logs/DiagnosticReports` can
+be read only by root, `_analyticsusers` and
 administrators. When it can't be read, or a report named for an install
 executable can't be opened, `doctor` (INFO) and `status` say the crashes can't
 be counted on this account rather than showing none, and point to `doctor` from
@@ -4247,6 +4254,17 @@ root. In a debug build, an explicit nonempty `DARKBLOOM_AUTH_TOKEN_PATH` replace
 path. See `ReportAppAttestEvidence` in
 `provider-swift/Sources/darkbloom/Diagnostics/`. `--dry-run` prints every appended
 line before anything is uploaded.
+
+In release builds (`ServiceLaunchCheck.enforcedInThisBuild`), authenticated report
+uploads require an `https://` coordinator URL, attach `Authorization: Bearer` only
+when the upload URL's normalized `(scheme, host, port)` matches the token's recorded
+issuer origin (`Report.buildUploadRequest`, `ReportAppAttestEvidence.authTokenIssuer`),
+and refuse cross-origin or HTTPS-downgrade redirects (`ReportRedirectDelegate`).
+
+The internal `darkbloom cluster worker-owner --stdio` subcommand (`ClusterWorkerOwnerCommand.swift`)
+applies the same release serving hardening (`Start.requireServiceLaunch(.part)`,
+environment scrubbing, core-dump disabling, `PT_DENY_ATTACH`, and `ServingHardening.live().issues`)
+before launching a rank worker.
 
 ## `darkbloom watchdog`
 

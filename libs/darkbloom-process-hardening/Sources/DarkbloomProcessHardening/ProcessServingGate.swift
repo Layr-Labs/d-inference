@@ -13,8 +13,8 @@
 ///
 /// Unread facts fail. The serving CLI adds Apple's platform restrictions
 /// (`ServingHardening` in ProviderCore); the cluster worker applies these two
-/// checks as they are. Local and test builds only report the facts (the
-/// startup record, `darkbloom doctor`).
+/// checks as they are. Unsigned and ad hoc debug builds only report the facts
+/// (the startup record, `darkbloom doctor`).
 public enum ProcessServingGate {
     /// The sentence a refusing process gives, "this process is" and one clause
     /// per fact it cannot vouch for; nil when it can vouch for all of them and
@@ -45,13 +45,16 @@ public enum ProcessServingGate {
     /// shipped executable with (`SignedReleaseIdentity.teamID` in ProviderCore).
     public static let releaseTeam = "SLDQ2GJ6TL"
 
-    /// Whether an executable that is not built with the provider's release
-    /// configuration enforces: when the kernel holds it to a signature of
-    /// `releaseTeam` (`ProcessIntegrity.teamIdentifier()`). A signed provider
-    /// launches a cluster worker only if it carries its own leaf certificate,
-    /// so every worker that a release provider serves through enforces; a
-    /// local (ad hoc) build reports only.
-    public static func enforced(teamIdentifier: String?) -> Bool {
-        teamIdentifier == releaseTeam
+    public static var isReleaseBuild: Bool {
+        #if DEBUG
+        return false
+        #else
+        return true
+        #endif
+    }
+
+    /// Release builds enforce even when the kernel cannot report a team.
+    public static func enforced(teamIdentifier: String?, releaseBuild: Bool = isReleaseBuild) -> Bool {
+        releaseBuild || teamIdentifier == releaseTeam
     }
 }

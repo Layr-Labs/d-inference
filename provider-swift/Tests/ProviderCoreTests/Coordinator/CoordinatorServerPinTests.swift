@@ -22,6 +22,14 @@ import Testing
     static let localRoot = Data(base64Encoded: "MIIBVTCB/KADAgECAgkArsd/BeTt1VEwCgYIKoZIzj0EAwIwHTEbMBkGA1UEAwwSRXhhbXBsZSBMb2NhbCBSb290MCAXDTI2MTEyMDAxMjUzMloYDzIxMjYxMDI3MDEyNTMyWjAdMRswGQYDVQQDDBJFeGFtcGxlIExvY2FsIFJvb3QwWTATBgcqhkjOPQIBBggqhkjOPQMBBwNCAASKz+XEuKOE28+X9l//Uwm2asjkcnZvg+OEBthYE6ov/YYlfuCcs1uPdzOljcAzJ2C9zHgv46k3jsPlgFkrFqOkoyMwITAPBgNVHRMBAf8EBTADAQH/MA4GA1UdDwEB/wQEAwIBBjAKBggqhkjOPQQDAgNIADBFAiA4Y6VQ1yZ/QNtBUQaCVgqwlFdXtrKl6raQ4z2WN+9zJwIhALiNthBr82Yxti5YNDL1OTzIZVhq6R03tfPe3/gLo/hF")!
     static let localLeaf = Data(base64Encoded: "MIIBgDCCASagAwIBAgIJAMIoBPrDxDbUMAoGCCqGSM49BAMCMB0xGzAZBgNVBAMMEkV4YW1wbGUgTG9jYWwgUm9vdDAeFw0yNjExMjAwMTI1NDlaFw0yNzA5MTYwMTI1NDlaMBwxGjAYBgNVBAMMEWFwaS5kYXJrYmxvb20uZGV2MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEabFKRX8FBNRAgxhIvio6zTKwaYsJVG4jRPwJqXjD6fzxsAQ9gLPIuFhVHeNo2AK33uNyBAAsPZKmcEwBJ0pJ8KNQME4wCQYDVR0TBAIwADAOBgNVHQ8BAf8EBAMCB4AwEwYDVR0lBAwwCgYIKwYBBQUHAwEwHAYDVR0RBBUwE4IRYXBpLmRhcmtibG9vbS5kZXYwCgYIKoZIzj0EAwIDSAAwRQIhAIWI6aO8Zdz03eF57r+jxDLuQ+htoIFODzbr8bgeDOUxAiAfZBSW+ooelTsJBYw2xWJ4CexvD7UpsKnc3MG3Xd4tpw==")!
 
+    /// The leaf that api.pentest.darkbloom.dev served on 2026-12-12 (Let's
+    /// Encrypt YE2, valid 2026-12-06 to 2027-03-06). Its issuers are
+    /// `servedChain`'s.
+    static let pentestLeaf = Data(base64Encoded: "MIIDmjCCAx+gAwIBAgISBhVVz0M+cY68AZ+TDzs7tMA7MAoGCCqGSM49BAMDMDMxCzAJBgNVBAYTAlVTMRYwFAYDVQQKEw1MZXQncyBFbmNyeXB0MQwwCgYDVQQDEwNZRTIwHhcNMjYxMjA2MTgxNjQ0WhcNMjcwMzA2MTgxNjQzWjAkMSIwIAYDVQQDExlhcGkucGVudGVzdC5kYXJrYmxvb20uZGV2MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE5B6S+Txb+W+1lmST0QrLQ22dA+dg1YUSx9wSdDIqC/XoxI1wWPBuORiTlTxBXOGZnNpyS7bkU9GFiiGjoKeh+6OCAiAwggIcMA4GA1UdDwEB/wQEAwIHgDATBgNVHSUEDDAKBggrBgEFBQcDATAMBgNVHRMBAf8EAjAAMB0GA1UdDgQWBBT66X2glvh+hGa16CUF5fnm0wT0RzAfBgNVHSMEGDAWgBS5WfKOzyLwhtM3SP92FBi6gthVhzAzBggrBgEFBQcBAQQnMCUwIwYIKwYBBQUHMAKGF2h0dHA6Ly95ZTIuaS5sZW5jci5vcmcvMCQGA1UdEQQdMBuCGWFwaS5wZW50ZXN0LmRhcmtibG9vbS5kZXYwEwYDVR0gBAwwCjAIBgZngQwBAgEwLgYDVR0fBCcwJTAjoCGgH4YdaHR0cDovL3llMi5jLmxlbmNyLm9yZy82MC5jcmwwggEFBgorBgEEAdZ5AgQCBIH2BIHzAPEAdwBGojlnxg22RofGbz35mZR2k6amESCEV9VV5+PQodm2RgAAAaJMyCQbAAAEAwBIMEYCIQCMwPNDQG2cC/bJQknH/H+C40OoJMXULOgmhDwGvm/kZAIhAKorLnePWoEg2iTykpYX0q4Xok5PNw8Elots79/ziO2rAHYATGPcmOWcHauI9h6KPd6uj6tEozd7X5uUw/uhnPzBviYAAAGiTMgkLgAABAMARzBFAiEArVuEW6zJpaRb2PXAUZIUikNnerm/0OOn3sDhx2mwkkcCIEUD7/wJCleF85AclynuSVjMzEKkNjUk9zHNXwY1D6WiMAoGCCqGSM49BAMDA2kAMGYCMQCENbHIf8K6vvDGRVNCEwHoMT+h2QXKUp59NU7qcWJFG/KXbifST4ew04dn3rQ7mtkCMQD6ZRwAA50pqXvOtAPMVPAd84jU82+8m55Bo1Z29NoBNjkfcXD1a/qN7k3xSJlbXM0=")!
+    static var pentestChain: [Data] { [pentestLeaf] + servedChain.dropFirst() }
+    /// Inside the validity of both leaves (the pen-test leaf starts on 2026-12-06).
+    static let pentestEvaluationDate = ISO8601DateFormatter().date(from: "2026-12-12T00:00:00Z")!
+
     /// Inside every fixture certificate's validity.
     static let evaluationDate = ISO8601DateFormatter().date(from: "2026-12-01T00:00:00Z")!
     static let prodPin = CoordinatorServerPin.pin(for: .prod)
@@ -34,11 +42,11 @@ import Testing
                                          authorities: prodPin.authorities, at: date)
     }
 
-    static func trust(_ chain: [Data], anchors: [Data]? = nil) throws -> SecTrust {
+    static func trust(_ chain: [Data], anchors: [Data]? = nil, host: String = "api.darkbloom.dev") throws -> SecTrust {
         let certificates = try chain.map { try #require(SecCertificateCreateWithData(nil, $0 as CFData)) }
         var created: SecTrust?
         #expect(SecTrustCreateWithCertificates(certificates as CFArray,
-                                               SecPolicyCreateSSL(true, "api.darkbloom.dev" as CFString),
+                                               SecPolicyCreateSSL(true, host as CFString),
                                                &created) == errSecSuccess)
         let trust = try #require(created)
         if let anchors {
@@ -52,7 +60,8 @@ import Testing
         #expect(CoordinatorServerPin.pin(for: .prod).host == "api.darkbloom.dev")
         #expect(CoordinatorServerPin.pin(for: .dev).host == "api.dev.darkbloom.dev")
         #expect(CoordinatorServerPin.pin(for: .staging).host == "api.staging.darkbloom.dev")
-        for environment in [BuildEnvironment.prod, .dev, .staging] {
+        #expect(CoordinatorServerPin.pin(for: .pentest).host == "api.pentest.darkbloom.dev")
+        for environment in BuildEnvironment.allCases {
             #expect(CoordinatorServerPin.pin(for: environment).authorities == CoordinatorPinnedAuthorities.all.map(\.key))
         }
     }
@@ -165,6 +174,29 @@ import Testing
         #expect(evaluation.differences == [.host])
         #expect(!evaluation.accepts(enforcing: true) && evaluation.accepts(enforcing: false))
         #expect(evaluation.refusalReason == "host_not_pinned")
+    }
+
+    /// The pen-test build accepts the pen-test coordinator and refuses the
+    /// production one, and a production build refuses the pen-test.
+    @Test func thePentestBuildAcceptsOnlyThePentestCoordinator() throws {
+        let pentestPin = CoordinatorServerPin.pin(for: .pentest)
+        let pentest = CoordinatorServerPin.evaluate(try Self.trust(Self.pentestChain, host: "api.pentest.darkbloom.dev"),
+                                                    host: "api.pentest.darkbloom.dev", presented: Self.pentestChain,
+                                                    pin: pentestPin, at: Self.pentestEvaluationDate)
+        #expect(pentest == .init(systemAccepted: true, hostDiffers: false, finding: nil))
+        #expect(pentest.accepts(enforcing: true) && pentest.refusalReason == nil)
+
+        let production = CoordinatorServerPin.evaluate(try Self.trust(Self.servedChain), host: "api.darkbloom.dev",
+                                                       presented: Self.servedChain, pin: pentestPin,
+                                                       at: Self.pentestEvaluationDate)
+        #expect(production.differences == [.host])
+        #expect(!production.accepts(enforcing: true) && production.refusalReason == "host_not_pinned")
+
+        let pentestFromProduction = CoordinatorServerPin.evaluate(
+            try Self.trust(Self.pentestChain, host: "api.pentest.darkbloom.dev"), host: "api.pentest.darkbloom.dev",
+            presented: Self.pentestChain, pin: Self.prodPin, at: Self.pentestEvaluationDate)
+        #expect(pentestFromProduction.differences == [.host])
+        #expect(!pentestFromProduction.accepts(enforcing: true))
     }
 
     /// What each build does with each result: the system's refusal always

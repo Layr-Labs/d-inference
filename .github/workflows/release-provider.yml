@@ -49,7 +49,9 @@ name: Provider Release Lane (reusable)
 #                         only.
 #   - workflow_dispatch -> the chosen environment: a staging release or prod
 #                         recovery; or a signed dev validation build that is
-#                         never published.
+#                         never published; or, on master only, a pen-test
+#                         release X.Y.Z-pentest.<run number>, which goes only
+#                         to the pen-test's bucket (job stage-pentest).
 # A dev push build carries -dev.branch.<run number>, a dev validation build
 # -dev.<run number> and a staging build -staging.<run number>: the build stamps
 # it into ProviderCore.version, so
@@ -68,6 +70,13 @@ name: Provider Release Lane (reusable)
 #               validation build (both run from master or a release tag)
 #   staging     a staging release
 #   dev         a dev-branch release
+# A pen-test release signs in prod, like the signed validation build: no
+# environment holds a new copy of the signing secrets. It reads no R2, coordinator
+# or release key secret: stage-release and publish-release do not run for it,
+# and its job stage-pentest names no environment and reads no secret. It
+# uploads with a short-lived GitHub OIDC token that Google exchanges for the
+# pen-test upload account (darkbloom-platform deploy/terraform/pentest), which
+# may only create objects under releases/ in the pen-test's bucket.
 # No other job names an environment or reads a secret. Source verification
 # still gates every job. The publication secrets carry the environment's
 # DEV_, PROD_ or STAGING_ prefix:
@@ -94,7 +103,7 @@ on:
   workflow_call:
     inputs:
       environment:
-        description: 'Target environment (dev, staging or prod); the caller derives it from the trigger'
+        description: 'Target environment (dev, staging, prod or pentest); the caller derives it from the trigger'
         required: true
         type: string
       resume_run_id:
@@ -174,7 +183,9 @@ jobs:
       # and v* tags, as prod does, and has no reviewers, so a signed tag runs
       # them by itself; publication, which registers the release with every
       # provider, still waits in prod for its one approval. Any other lane uses
-      # its deployment environment, as above.
+      # its deployment environment, as above. A pen-test release falls to prod
+      # on purpose: it signs there, after that approval, as the signed
+      # validation build does.
       build_environment: >-
         ${{ (steps.pick.outputs.environment == 'dev' && steps.pick.outputs.publish == 'true' && 'dev') ||
             (steps.pick.outputs.environment == 'staging' && 'staging') ||
@@ -356,7 +367,7 @@ jobs:
 
     steps:
       - name: Resolve release metadata URLs
-        if: needs.resolve-env.outputs.publish == 'true'
+        if: needs.resolve-env.outputs.publish == 'true' && needs.resolve-env.outputs.environment != 'pentest'
         env:
           ENV_PREFIX: ${{ needs.resolve-env.outputs.environment }}
           DEV_R2_PUBLIC_URL: ${{ secrets.DEV_R2_PUBLIC_URL }}
@@ -410,6 +421,13 @@ jobs:
 
       - name: Resolve packaged app names
         run: python3 scripts/provider_release_identity.py "$VERSION" >> "$GITHUB_ENV"
+
+      # A pen-test release names the pen-test's CDN and coordinator, which are
+      # not secrets: scripts/provider-release-publication.py owns the CDN, and
+      # provider-identity.json the coordinator.
+      - name: Resolve pen-test release metadata URLs
+        if: needs.resolve-env.outputs.publish == 'true' && needs.resolve-env.outputs.environment == 'pentest'
+        run: python3 scripts/provider-release-publication.py pentest-urls >> "$GITHUB_ENV"
 
       - name: Validate release version integrity
         run: ./scripts/check-release-version.sh "$VERSION"
@@ -1226,7 +1244,8 @@ jobs:
   stage-release:
     name: Stage retained signed artifact in R2
     needs: [resolve-env, build-and-release]
-    if: ${{ !cancelled() && needs.resolve-env.result == 'success' && needs.build-and-release.result == 'success' && needs.resolve-env.outputs.publish == 'true' }}
+    # A pen-test release never goes to R2: job stage-pentest stages it.
+    if: ${{ !cancelled() && needs.resolve-env.result == 'success' && needs.build-and-release.result == 'success' && needs.resolve-env.outputs.publish == 'true' && needs.resolve-env.outputs.environment != 'pentest' }}
     runs-on: ubuntu-24.04
     environment: ${{ needs.resolve-env.outputs.build_environment || 'prod' }}
     timeout-minutes: 60   # 2 artifact-download attempts of 20 minutes (scripts/provider_release_artifact.py) + the readiness loop's ~18
@@ -1336,7 +1355,7 @@ jobs:
   publish-release:
     name: Register and publish exact signed release
     needs: [resolve-env, build-and-release, stage-release]
-    if: ${{ !cancelled() && needs.resolve-env.result == 'success' && needs.build-and-release.result == 'success' && needs.stage-release.result == 'success' && needs.resolve-env.outputs.publish == 'true' }}
+    if: ${{ !cancelled() && needs.resolve-env.result == 'success' && needs.build-and-release.result == 'success' && needs.stage-release.result == 'success' && needs.resolve-env.outputs.publish == 'true' && needs.resolve-env.outputs.environment != 'pentest' }}
     runs-on: ubuntu-24.04
     environment: ${{ needs.resolve-env.outputs.deployment || 'prod' }}
     timeout-minutes: 60   # 2 artifact-download attempts of 20 minutes (scripts/provider_release_artifact.py) + the readiness loop's ~18
@@ -1456,6 +1475,73 @@ jobs:
           COORDINATOR_URL: ${{ env.coordinator_url }}
           RELEASE_KEY: ${{ env.release_key }}
         run: python3 scripts/provider-release-publication.py publish --directory "$RUNNER_TEMP/provider-publication"
+
+  stage-pentest:
+    name: Stage the pen-test release in the pen-test bucket
+    needs: [resolve-env, build-and-release]
+    if: ${{ !cancelled() && needs.resolve-env.result == 'success' && needs.build-and-release.result == 'success' && needs.resolve-env.outputs.publish == 'true' && needs.resolve-env.outputs.environment == 'pentest' }}
+    runs-on: ubuntu-24.04
+    # No environment and no secret. The OIDC token's subject is then
+    # repo:Layr-Labs/d-inference:ref:refs/heads/master, and the pen-test's
+    # identity provider admits only this workflow file on master, dispatched.
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
+    env:
+      VERSION: ${{ needs.resolve-env.outputs.version }}
+      ENV_PREFIX: ${{ needs.resolve-env.outputs.environment }}
+      RELEASE_SOURCE_SHA: ${{ needs.resolve-env.outputs.source_sha }}
+      RELEASE_PAYLOAD_SHA256: ${{ needs.build-and-release.outputs.payload_sha256 }}
+      RELEASE_PROVENANCE_SHA256: ${{ needs.build-and-release.outputs.provenance_sha256 }}
+      RELEASE_SIGNING_RUN_ID: ${{ needs.build-and-release.outputs.signing_run_id }}
+      # darkbloom-platform deploy/terraform/pentest: the identity provider and
+      # the upload account: names only.
+      PENTEST_WIF_PROVIDER: projects/907319144169/locations/global/workloadIdentityPools/github-pool/providers/github-d-inference-pentest
+      PENTEST_UPLOAD_ACCOUNT: pentest-release-upload@darkbloom-dev.iam.gserviceaccount.com
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ needs.resolve-env.outputs.workflow_sha }}
+          persist-credentials: false
+      - name: Resolve pen-test release metadata URLs
+        run: python3 scripts/provider-release-publication.py pentest-urls >> "$GITHUB_ENV"
+      - name: Download this run's exact signed publication artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLICATION_ARTIFACT: ${{ needs.build-and-release.outputs.publication_artifact }}
+          PUBLICATION_ARTIFACT_ID: ${{ needs.build-and-release.outputs.publication_artifact_id }}
+          PUBLICATION_ARTIFACT_DIGEST: ${{ needs.build-and-release.outputs.publication_artifact_digest }}
+        run: |
+          set -euo pipefail
+          test -n "$PUBLICATION_ARTIFACT"
+          python3 scripts/provider-release-publication.py download \
+            --artifact-id "$PUBLICATION_ARTIFACT_ID" --artifact-digest "$PUBLICATION_ARTIFACT_DIGEST" \
+            --run-id "$RELEASE_SIGNING_RUN_ID" --directory "$RUNNER_TEMP/provider-publication"
+      - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
+        with:
+          workload_identity_provider: ${{ env.PENTEST_WIF_PROVIDER }}
+          service_account: ${{ env.PENTEST_UPLOAD_ACCOUNT }}
+      - name: Check for preinstalled gcloud
+        id: gcloud
+        run: |
+          if command -v gcloud >/dev/null; then echo "present=true"; else echo "present=false"; fi >> "$GITHUB_OUTPUT"
+      - uses: google-github-actions/setup-gcloud@aa5489c8933f4cc7a4f7d45035b3b1440c9c10db # v3.0.1
+        with:
+          skip_install: ${{ steps.gcloud.outputs.present }}
+      - name: Upload the bundle and its registration to the pen-test bucket
+        env:
+          R2_PUBLIC_URL: ${{ env.r2_public_url }}
+          COORDINATOR_URL: ${{ env.coordinator_url }}
+        run: |
+          set -euo pipefail
+          python3 scripts/provider-release-publication.py stage-pentest --directory "$RUNNER_TEMP/provider-publication"
+          {
+            echo "### Pen-test release v$VERSION staged"
+            echo "In the pen-test bucket, not registered. Register it with the pen-test register Job"
+            echo "(darkbloom-platform docs/operations/pentest-environment.md), release version \`$VERSION\`."
+          } >> "$GITHUB_STEP_SUMMARY"
 
   provider-build-list:
     # The signed provider build list (scripts/provider-release-build-list.py):

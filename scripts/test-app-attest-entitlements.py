@@ -33,11 +33,12 @@ class KeychainGroupTests(unittest.TestCase):
         # The same spelling as KeychainAccessGroup.keyGroup(environment:epoch:) (KeychainAccessGroupTests).
         for version, group in [("0.10.22", SHARED + ".keys.e2"), ("0.10.22-dev.7", SHARED + ".dev.keys.e2"),
                                ("0.10.22-dev.branch.7", SHARED + ".dev.keys.e2"),
-                               ("0.10.22-staging.7", SHARED + ".staging.keys.e2"), ("1.0.0", SHARED + ".keys.e2")]:
+                               ("0.10.22-staging.7", SHARED + ".staging.keys.e2"),
+                               ("0.10.22-pentest.7", SHARED + ".pentest.keys.e2"), ("1.0.0", SHARED + ".keys.e2")]:
             with self.subTest(version=version):
                 self.assertEqual(MODULE.keychain_groups(base_entitlements(), version), [group, SHARED])
         # The environment is the one the release build compiles for the version.
-        for version in ["0.10.22", "0.10.22-dev.7", "0.10.22-staging.7"]:
+        for version in ["0.10.22", "0.10.22-dev.7", "0.10.22-staging.7", "0.10.22-pentest.7"]:
             self.assertEqual(MODULE.build_environment(version), provider_release_identity.environment(version))
         # From epoch 3 on, the previous epoch's group follows, only to delete the keys there.
         self.assertEqual(MODULE.keychain_groups(base_entitlements(), "0.10.22-dev.7", epoch=3),

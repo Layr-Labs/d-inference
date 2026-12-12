@@ -383,6 +383,9 @@ class PentestPublicationTests(unittest.TestCase):
 
         def run(argv, **kwargs):
             calls.append(argv)
+            if argv[:3] == ['gcloud', 'storage', 'cp']:
+                # Create-only: no composite upload, whose part deletes the account may not do.
+                self.assertEqual(kwargs['env']['CLOUDSDK_STORAGE_PARALLEL_COMPOSITE_UPLOAD_ENABLED'], 'False')
             body = staged if staged is not None else (self.root / 'registration.json').read_bytes()
             return SimpleNamespace(stdout=body if argv[:3] == ['gcloud', 'storage', 'cat'] else b'')
         return calls, run

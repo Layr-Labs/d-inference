@@ -1546,7 +1546,8 @@ jobs:
             echo "### Pen-test release v$VERSION staged"
             echo "In the pen-test bucket, not registered. Register it with the pen-test register Job"
             echo "(darkbloom-platform docs/operations/pentest-environment.md):"
-            echo "release version \`$VERSION\`, registration SHA-256 \`$registration_sha256\`."
+            echo "release version \`$VERSION\`, registration_sha256 \`$registration_sha256\`"
+            echo "(the SHA-256 of the exact registration.json bytes; seed.sh --release-registration-sha256)."
           } >> "$GITHUB_STEP_SUMMARY"
 
   provider-build-list:

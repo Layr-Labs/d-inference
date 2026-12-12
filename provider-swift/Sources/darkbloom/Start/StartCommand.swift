@@ -578,12 +578,14 @@ struct Start: AsyncParsableCommand {
         // authoritative TOML, bind the immutable default runtime metallib, and
         // only then let requireMetal() perform the first MLX touch.
         let boundMetallibHash: String?
-        // Sealed Metal pipelines (T-068): release network serving takes the
-        // mode from the bundle's manifest; coverage must hold every model this
-        // start can serve (before the capability filter, a superset).
+        // Match foreground selection before capabilities are available. The
+        // resulting coverage allowlist also applies to later Autopilot loads.
         let releaseNetworkServing = !localOnly && SealedMetalPipelines.isReleaseBuild()
+        let pinnedSelection = Self.usesPinnedModelSelection(
+            configPath: snapshot.configPath, launchManaged: LaunchAgent.isCurrentProcessJob())
         let candidateModels = advertisedModels(
-            from: snapshot.models, config: effectiveConfig, modelOverrides: model, includeDisabled: all
+            from: snapshot.models, config: effectiveConfig,
+            modelOverrides: pinnedSelection ? [] : model, includeDisabled: pinnedSelection ? false : all
         ).map(\.id)
         do {
             boundMetallibHash = try Self.prepareServeRuntime(

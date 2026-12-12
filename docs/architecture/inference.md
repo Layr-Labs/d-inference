@@ -1,6 +1,6 @@
 # Provider inference engine
 
-> Last updated: 2026-12-04
+> Last updated: 2026-12-08
 
 How a chat-completion request is served inside the `darkbloom` provider
 process: one in-process engine (`mlx-swift-lm`
@@ -3014,19 +3014,12 @@ caching, SSD writes, MTP depth/acceptance and admission policies are unchanged.
 
 ### Sealed Metal pipelines
 
-In MLX's sealed modes (T-068,
-[MLX Swift](components/mlx-swift.md#sealed-metal-pipelines)), the engine runs
-only GPU code that the release lane built offline. MLX's `compile` then runs
-the unfused graph, so the Gemma 4 compiled feed-forward dispatch evaluates its
-uncompiled expression. MLX also reports no NAX, so the NAX kernels and the
-row-mapped NAX prefill are not used. Arithmetic, routing and outputs keep their
-non-NAX, unfused form. The provider chooses the mode at start, before the first
-GPU kernel. Release network serving runs `report` (the shipped code, plus misses
-built at run time and logged) or, where coverage shows it, `enforce`. Developer
-runs stay `off` unless `DARKBLOOM_MLX_SEALED_PIPELINES` is set. On an M5 Max
-(`docs/reports/security/2026-12-04-sealed-metal-pipelines.md`),
-`gemma-4-26b-qat-4bit` prefill fell by 49-84%, mostly from NAX. Losing fusion
-alone cost 7-23% of prefill and up to 13% of single-stream decode.
+The [sealed Metal pipeline policy](components/mlx-swift.md#sealed-metal-pipelines)
+selects the serving models before the first MLX kernel. When the release
+provider enforces coverage, requests for uncovered models fail the load
+guard. Release report uses normal compile fusion and NAX dispatch.
+MLX's enforced and explicit developer report modes use the unfused,
+non-NAX dispatch in the pinned MLX version.
 
 ### Prompt geometry
 

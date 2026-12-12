@@ -77,6 +77,7 @@ extension ProviderLoop {
     private func autopilotDownloadRefusal(_ modelId: String) -> AutopilotDownloadRefusal? {
         if autopilotSettings.paused { return .autopilotPaused }
         guard AutopilotModelSet.isReportableID(modelId),
+              SealedMetalPipelines.isModelPermittedForServing(modelId),
               ModelRuntimeRequirements.isEligible(modelID: modelId, available: loopConfig.runtimeCapabilities)
         else { return .modelNotSupported }
         // A member re-verifies without counting against a cap.

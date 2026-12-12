@@ -1,6 +1,6 @@
 # Provider Autopilot
 
-> Last updated: 2026-11-25
+> Last updated: 2026-12-08
 
 Provider Autopilot offers an external controller the models of a Mac whose
 operator saved Autopilot consent: the saved selection plus every verified
@@ -61,6 +61,11 @@ lease or command that arrives anyway. The coordinator does not send one either;
 that guard is in `Layr-Labs/darkbloom-platform`.
 
 ## The Autopilot model set
+
+When release startup enforces
+[sealed Metal coverage](components/mlx-swift.md#sealed-metal-pipelines),
+Autopilot can add and load only models covered by that process. Startup
+applies the same policy to the verified and pending inventories.
 
 With saved consent, every Autopilot gate uses one set, reported as
 `selected_models`: the persisted selection plus every verified catalog build in

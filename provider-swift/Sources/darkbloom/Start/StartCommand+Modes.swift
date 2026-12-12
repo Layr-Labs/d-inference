@@ -219,12 +219,20 @@ extension Start {
 
         let launchManaged = LaunchAgent.isCurrentProcessJob()
         let usePinnedSelection = Self.usesPinnedModelSelection(configPath: snapshot.configPath, launchManaged: launchManaged)
-        let selectedModels = advertisedModels(
+        var warnedUncovered = Set<String>()
+        func permittedForServing(_ models: [ModelInfo]) -> [ModelInfo] {
+            let filtered = SealedMetalPipelines.filterModelsForServing(models, id: \.id)
+            for model in filtered.excluded where warnedUncovered.insert(model.id).inserted {
+                printError("Warning: excluding model \(model.id) from serving because sealed Metal pipeline coverage is missing.")
+            }
+            return filtered.permitted
+        }
+        let selectedModels = permittedForServing(advertisedModels(
             from: snapshot.models,
             config: config,
             modelOverrides: usePinnedSelection ? [] : model,
             includeDisabled: usePinnedSelection ? false : all,
-            runtimeCapabilities: runtimeCapabilities)
+            runtimeCapabilities: runtimeCapabilities))
 
         guard !selectedModels.isEmpty else {
             printError("No models selected.")
@@ -250,10 +258,10 @@ extension Start {
         let selectedIDs = Set(selectedModels.map(\.id))
         let autopilot = config.backend.modelAutopilot
         let inventory = autopilot.hasConsent
-            ? snapshot.models.filter {
+            ? permittedForServing(snapshot.models.filter {
                 autopilot.allows($0.id)
                     && ModelRuntimeRequirements.isEligible(modelID: $0.id, available: runtimeCapabilities)
-            } : []
+            }) : []
         let combined = selectedModels + inventory.filter { !selectedIDs.contains($0.id) }
         let (verified, modelHashes, modelHashFingerprints) = attachWeightHashes(
             to: combined, verifiedWeightHashesFile: VerifiedWeightHashStore.path())
@@ -270,7 +278,10 @@ extension Start {
         let autopilotInventory = autopilotStart?.inventory(from: verified) ?? verified.filter {
             autopilot.allows($0.id) && $0.weightHash?.isEmpty == false
         }
-        let autopilotPending = autopilotStart?.pending(local: snapshot.models, hashed: Set(verified.map(\.id)))
+        let autopilotPending = autopilotStart.map { rule in
+            let pending = rule.pending(local: snapshot.models, hashed: Set(verified.map(\.id)))
+            return AutopilotStartInventory.Pending(rule: rule, models: permittedForServing(pending.models))
+        }
         if let autopilotStart, let autopilotPending {
             print("  Autopilot set: \(autopilotInventory.count) verified, \(autopilotPending.models.count) cached build(s) to verify"
                 + (autopilotStart.catalog == nil ? " (catalog unavailable: recorded downloads only)" : ""))

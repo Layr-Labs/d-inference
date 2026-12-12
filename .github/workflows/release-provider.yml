@@ -25,10 +25,9 @@ name: Provider Release Lane (reusable)
 #     a cluster member launches; required, refused when missing
 #   - Darkbloom.app/Contents/Resources/*.bundle (SwiftPM resources)
 #   - Darkbloom.app/Contents/Resources/darkbloom-mlx-sealed: the sealed Metal
-#     pipelines (T-068): Metal binary archives for each GPU architecture and
-#     macOS major, and the kernel pack, built by scripts/build-sealed-pipelines.py
-#     from provider-swift/sealed-pipelines with metal-tt before the provider,
-#     which pins their manifest's SHA-256 (.github/actions/provider-release-build)
+#     binary archives, kernel pack and offline paged-attention library.
+#     The release build pins their manifest's SHA-256 in the provider and
+#     cluster worker before compilation.
 #   - bin/darkbloom, bin/darkbloom-enclave, bin/mlx.metallib: regular-file
 #     copies of the app's CLI, Secure Enclave helper and Metal kernels. Release
 #     hashes are computed from them; installers verify them, then install the app.
@@ -895,6 +894,9 @@ jobs:
               "./$APP_NAME/Contents/Resources/darkbloom-mlx-sealed/$sealed" \
               /tmp/darkbloom-bundle-files.txt
           done
+          grep -qx \
+            "./$APP_NAME/Contents/Resources/darkbloom-mlx-sealed/pagedattention.sealedmetallib" \
+            /tmp/darkbloom-bundle-files.txt
 
           # Verify the FINAL archived layout, not merely the staging tree.
           # This runs after signing, notarization, stapling, and tar rebuild,

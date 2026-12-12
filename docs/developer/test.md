@@ -1,6 +1,6 @@
 # Test Provider And Native Contracts
 
-> Last updated: 2026-12-01
+> Last updated: 2026-12-08
 
 Run isolated Swift, native-resource, public-fixture and landing tests here.
 Backend integration and cross-implementation qualification are platform-owned.
@@ -2562,6 +2562,12 @@ python3 -m unittest discover -s scripts/benchmarks -p test_radix_forward_shapes.
 make docs-impact-check BASE=origin/master
 make docs-check
 ```
+
+For sealed Metal artifact checks, run the offline build tests above and
+the Swift suites `SealedMetalPipelinesTests` in `provider-swift` and
+`WorkerSealedMetalPipelinesTests` in `libs/darkbloom-cluster-worker`.
+The suites exercise manifest policy and file verification. Clean-cache
+archive replay on the target GPU and macOS is a separate qualification step.
 
 Release tests cover provider-only version/tag/binary parity even when backend
 source is absent, signed tags and trusted `master` before secrets, exact artifact

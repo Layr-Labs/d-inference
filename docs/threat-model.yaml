@@ -2664,82 +2664,45 @@ threats:
       - provider-swift/Sources/ProviderCore/Security/SealedMetalPipelines.swift
       - provider-swift/Sources/darkbloom/Start/StartCommand.swift
       - provider-swift/Sources/darkbloom/ServeRuntimePreparer.swift
+      - libs/darkbloom-cluster-worker/Sources/DarkbloomClusterWorker/Startup/WorkerSealedMetalPipelines.swift
+      - libs/darkbloom-process-hardening/Sources/DarkbloomProcessHardening/SealedMetalArtifacts.swift
       - provider-swift/sealed-pipelines/coverage.json
       - scripts/build-sealed-pipelines.py
       - scripts/provider-signing-validation.py
       - .github/workflows/release-provider.yml
     mitigations:
-      - description: >
-          Sealed pipelines in MLX (opt-in, off by default). Pipelines load only from
-          shipped `MTLBinaryArchive`s with `MTLPipelineOptionFailOnBinaryArchiveMiss`,
-          and generated and `MLXFast.metalKernel` sources only from a shipped kernel
-          pack of compiled libraries. `compile` runs the unfused graph and MLX uses
-          the non-NAX kernels, which `metal-tt` can build. In
-          `enforce` mode a miss is an error and MLX never calls the compiler; in
-          `report` mode a miss is built as before, counted and logged. The mode is
-          set once, before the first GPU kernel. MLX's
-          `tests/standalone/sealed_pipelines_metal.cpp` and
-          `SealedMetalPipelinesTests` pin this. Both sealed modes give up `compile`
-          fusion and, on M5-generation GPUs, the NAX kernels. On an M5 Max that cost
-          49-84% of `gemma-4-26b-qat-4bit` prefill throughput, mostly from NAX;
-          fusion alone cost 7-23%
-          (`docs/reports/security/2026-12-04-sealed-metal-pipelines.md`).
+      - description: >-
+          MLX enforcement uses shipped Metal binary archives with
+          `MTLPipelineOptionFailOnBinaryArchiveMiss` and the compiled kernel pack
+          for generated sources. It applies before the first MLX GPU operation.
+          When candidate models have eligible coverage, provider serving excludes
+          uncovered models. The bundled worker evaluates coverage for its own
+          model and GPU. A NAX target requires clean-cache binary-archive replay
+          evidence for enforced models. Release report verifies the release
+          artifacts while preserving normal MLX NAX dispatch and compile fusion.
         status: implemented
-      - description: >
-          The release lane builds the archives with `metal-tt` for each GPU
-          architecture and macOS major in `provider-swift/sealed-pipelines/coverage.json`,
-          from recorded pipeline lists and the release `mlx.metallib`
-          (`scripts/build-sealed-pipelines.py`). The signed bundle ships them in
-          `Contents/Resources/darkbloom-mlx-sealed` with a manifest of SHA-256s.
-          The release build action builds them before the provider and stamps the
-          manifest's SHA-256 into it (`SealedMetalPipelines.pinnedManifestSHA256`),
-          so the executable's code signature covers the digest. Release network
-          serving reads only that manifest, wherever the executable runs from; a
-          missing or changed manifest stops the start. The provider reads each
-          archive and the kernel pack once, checks its SHA-256 and gives MLX an
-          unlinked, read-only copy of those bytes. Archives, GPU Mach-O files, ship
-          behind a header so the bundle checks still refuse any Mach-O file that is
-          not a signed arm64 executable. `scripts/test-build-sealed-pipelines.py`
-          and `SealedMetalPipelinesTests` pin this.
+      - description: >-
+          The release pins the manifest digest in both signed executables. The
+          manifest pins archives, the kernel pack, and the wrapped paged-attention
+          library with its matching source. Startup verifies all listed digests.
+          Private owner-only staging directories are opened without following
+          symlinks. Startup unlinks snapshots before writing payloads and checks
+          their SHA-256, size and zero-link state on readback. It retains open
+          descriptors for the selected artifacts and passes the verified offline
+          paged-attention library path through the startup environment.
         status: implemented
-      - description: >
-          Release network serving (a release build run as the bundle's main
-          executable, not `--local`) enforces only where a coverage entry holds
-          this GPU architecture, macOS major and every model the start can serve,
-          and the archives match the bound metallib. Each entry needs a recorded
-          check with no miss. At this change the coverage has no entry, so release
-          network serving runs `report` everywhere. A local check
-          (`docs/reports/security/2026-12-04-sealed-metal-pipelines.md`) ran
-          `gemma-4-26b-qat-4bit` in `enforce` on applegpu_g17s with macOS 27 over its
-          recorded workloads with no miss and no compiler service connection, and an
-          unrecorded model and an unrecorded prompt length stopped with an MLX error
-          instead of compiling. The recordings do not yet hold every shape that
-          production prompts reach.
-        status: implemented
-      - description: >
-          Open: everything the coverage does not show runs in `report` mode: GPU
-          code that is not shipped is still built through the compiler service, and
-          each miss is logged. At this change that is every release network serving.
-          Closing this needs recordings that hold every shape production prompts
-          reach for each served model, checked on each GPU family and macOS major.
-          Archives exist for macOS 26 (applegpu_g13 to g17s; the macOS 26 translator
-          has no g17d or g18g target) and macOS 27 (applegpu_g13 to g18g); a GPU
-          outside these runs without an archive. In `enforce` a miss raises an MLX
-          error, which most generation paths do not catch, so it stops the provider:
-          a shape or model the recordings lack, or a macOS update whose compiler
-          rejects the shipped archives, stops a covered start until a release ships
-          matching archives. Setting the manifest's `uncovered` to `enforce` would
-          stop the provider at its first miss wherever the recordings fall short.
-          The coordinator does not see the mode. The cluster worker does not set the
-          mode, and Core Image GPU rendering of request media (T-063) does not go
-          through MLX.
+      - description: >-
+          Runtime compilation and the shader cache remain available in release
+          report mode. The shipped coverage has zero enforce entries. Replay
+          qualification must exercise each enforced model and target, including
+          prompt shapes and cluster worker paths. A miss in enforce mode can stop
+          the serving process. The pinned MLX Swift LM paged-attention dispatch
+          still uses generated sources. Core Image request-media rendering uses a
+          separate Metal path.
         status: open
     open_findings: []
     severity: medium
-    detection_hint: >
-      A new `MLXFast.metalKernel`, `compile` or generated-source path, a new model or
-      a new shape needs a new recording and a rebuilt archive before its coverage
-      entry can enforce. A coverage entry with no evidence fails
-      `scripts/build-sealed-pipelines.py`. In the provider log, `sealed Metal
-      pipelines: report` at start and `built at run time` lines show where the
-      compiler service is still used.
+    detection_hint: >-
+      A new kernel, model or shape needs replay qualification on the target.
+      Release startup logs the selected policy and any uncovered models.
+      Developer recording logs archive and kernel pack misses.

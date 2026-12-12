@@ -210,12 +210,13 @@ def unpack(arguments):
 
 def stage_sealed_pipelines(source, destination):
     """Copy the sealed Metal pipelines (scripts/build-sealed-pipelines.py) as
-    plain data files: the manifest, the kernel pack and the archives it names,
-    nothing else. The bundle signature seals them."""
+    plain data files listed by the manifest. The bundle signature seals them."""
     manifest = json.loads((source / "manifest.json").read_text())
     if manifest.get("schema") != "darkbloom-sealed-pipelines/1":
         raise ValueError("The sealed pipeline manifest has an unknown schema")
     names = ["manifest.json", manifest["kernel_pack"]["file"]] + [a["file"] for a in manifest["archives"]]
+    if "paged_attention" in manifest:
+        names.append(manifest["paged_attention"]["file"])
     extra = sorted({path.name for path in source.iterdir()} - set(names))
     if extra:
         raise ValueError(f"Unlisted files beside the sealed pipeline manifest: {extra}")

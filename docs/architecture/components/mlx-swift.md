@@ -1,6 +1,6 @@
 # MLX stack: the three pinned submodules and the metallib
 
-> Last updated: 2026-12-04
+> Last updated: 2026-12-08
 
 What the provider links from `libs/`, at which commits, what each submodule
 contributes, how the Metal kernel library (`mlx.metallib`) is built from the
@@ -157,63 +157,50 @@ flowchart LR
 
 ### Sealed Metal pipelines
 
-MLX builds GPU code at run time through Metal's compiler service
-(`com.apple.MTLCompilerService`), which the process reaches by name: the
-library of each generated kernel source, the `compile` fusion kernels,
-`MLXFast.metalKernel` sources, and the GPU binary of each pipeline that is not
-in Metal's per-user shader cache. In sealed mode (T-068) MLX uses only GPU
-code that the release lane built offline, and never calls the compiler.
+MLX normally builds GPU code through `com.apple.MTLCompilerService`.
+Sealed enforcement requires a shipped binary archive for Metal pipelines and
+a kernel pack for generated MLX libraries. A miss raises an error.
 
 ```mermaid
 flowchart LR
-    R[recordings: darkbloom benchmark with DARKBLOOM_MLX_RECORD_PIPELINES] --> B[scripts/build-sealed-pipelines.py]
-    M[release mlx.metallib] --> B
-    B -- metal-tt per GPU architecture and macOS major --> D[Resources/darkbloom-mlx-sealed]
-    B -- SHA-256 of manifest.json, stamped before the provider build --> X[pinnedManifestSHA256 in the signed executable]
-    D -- manifest.json, SHA-256 per file --> P[SealedMetalPipelines.prepare]
+    B["Offline build"] --> D["Bundled archives, kernel pack and paged-attention library"]
+    B --> X["Signed provider and worker pin manifest SHA-256"]
+    D --> P["Verify hashes and read back unlinked snapshots"]
     X --> P
-    P -- unlinked fd snapshots --> G[GPU.setSealedPipelines, before the first GPU kernel]
+    P --> C{"Serving policy"}
+    C --> E["Enforce for covered models"]
+    C --> R["Report with normal MLX and NAX"]
 ```
 
-- **Modes.** `off` builds code at run time as before. `report` uses the
-  shipped code where it has it, builds a miss at run time, counts it and logs
-  it. `enforce` makes a miss an error: a pipeline that is not in the archive
-  fails with `MTLPipelineOptionFailOnBinaryArchiveMiss`, and a generated or
-  `metalKernel` source that is not in the kernel pack fails with an error.
-  In both sealed modes `compile` runs unfused and MLX uses the non-NAX
-  kernels, because `metal-tt` cannot build the NAX kernels.
-- **Build.** `provider-swift/sealed-pipelines/coverage.json` names the
-  recordings, the targets (GPU architectures for each macOS major) and the
-  coverage entries. `scripts/build-sealed-pipelines.py` runs the MLX tool
-  (`libs/mlx-swift/Source/Cmlx/mlx/scripts/sealed_pipelines.py`) for each
-  target, which prunes `mlx.metallib` to the recorded kernels and builds one
-  `MTLBinaryArchive` per GPU architecture with `metal-tt`, and the kernel pack
-  of the generated sources. An archive is a Mach-O file for the GPU, so the
-  script stores each one behind an 8-byte header (`DBMTLAR1`): the release
-  checks accept no Mach-O file in the bundle that is not a signed arm64
-  executable. The release build action runs the script from the release
-  `mlx.metallib` before it builds the provider, and stamps the SHA-256 of
-  `manifest.json` into `SealedMetalPipelines.pinnedManifestSHA256`
-  (`.github/actions/provider-release-build`). The release lane stages the
-  output in `Darkbloom.app/Contents/Resources/darkbloom-mlx-sealed`
-  (`scripts/provider-signing-validation.py stage --sealed-pipelines`).
-- **Decide.** `SealedMetalPipelines.decide` runs once at start, after the
-  metallib is bound. A release build that serves the network (not `--local`),
-  wherever its executable runs from, reads only the manifest whose SHA-256 it
-  pins: a missing or changed manifest stops the start. It uses `enforce` only
-  where a coverage entry holds this GPU architecture, this macOS major and
-  every model this start can serve, and the archives were built from the
-  bound metallib. Otherwise it uses the manifest's `uncovered` mode (`report`
-  as shipped). A release build with no pin (built outside the release lane)
-  uses `report` with no archive. Every other run is `off` unless
-  `DARKBLOOM_MLX_SEALED_PIPELINES` asks; release network serving ignores the
-  developer variables.
-- **Load.** `prepare` reads the archive and the kernel pack once each, checks
-  each SHA-256 against the manifest, removes the archive header and gives MLX
-  an unlinked, read-only copy (`/dev/fd/N`) of exactly those bytes. A
-  mismatch or an MLX refusal stops the start.
-- **Record.** `DARKBLOOM_MLX_RECORD_PIPELINES=<file>` records each pipeline
-  and generated source of a run (report mode) and writes them at exit.
+- **Coverage.** Provider startup checks the bound `mlx.metallib`, GPU
+  architecture and macOS major. If any candidate has eligible coverage,
+  `SealedMetalPipelines.decide` selects `enforce` and excludes uncovered
+  models from serving and Autopilot inventory. The model-load guard also
+  checks coverage for later requests. With zero covered candidates, the
+  manifest's `uncovered` mode applies, subject to the NAX replay gate.
+  The cluster worker applies the same policy to its configured model.
+- **NAX replay.** NAX architectures require
+  `nax_binary_archive_replay: true` for the model's coverage entry. An
+  unqualified NAX start remains in NAX-preserving `report`. The shipped
+  manifest selects `report` through its empty enforcement list. Release
+  report verifies the artifacts and leaves MLX's default kernel selection
+  and compile fusion enabled. Developer recording calls MLX's own
+  `report`, which logs misses and uses the unfused, non-NAX paths.
+- **Verification.** The provider and bundled worker verify the executable's
+  pinned manifest and all listed file hashes, including in release report
+  mode. They open the staging directory component by component and check
+  the owner and mode `0700` of private directories below the current
+  user's Library/Caches. Each payload is written after unlinking its file
+  and confirming zero hardlinks. Startup checks the size, link count and
+  SHA-256 again through the open descriptor. A mismatch stops startup.
+- **Paged attention.** The release packages the offline library and pins
+  both the wrapped library and the matching source. Provider and worker
+  startup expose the verified `/dev/fd/N` library through
+  `DARKBLOOM_SEALED_PAGED_ATTENTION_METALLIB`. The current MLX Swift LM
+  pin generates paged-attention kernels from source. Using the offline
+  library at dispatch requires support in that SDK.
+- **Build and record.** Follow the [release build steps](../../operations/provider-release.md#sealed-metal-pipelines)
+  and the [coverage and recording guide](../../../provider-swift/sealed-pipelines/README.md).
 
 ## Invariants
 
@@ -237,10 +224,10 @@ flowchart LR
    MLX raises an error. Most generation paths do not catch MLX errors, so a
    miss there stops the provider process — `libs/mlx-swift/Source/Cmlx/mlx/mlx/backend/metal/sealed_pipelines.cpp`,
    `SealedMetalPipelines.swift`.
-7. Release network serving enforces only coverage that a check showed, never
-   runs `off`, and loads archives only through the manifest whose SHA-256 the
-   signed executable pins — `SealedMetalPipelines.decide`,
-   `loadPinnedManifest`.
+7. Release network serving uses the executable's pinned manifest. Archive
+   eligibility is specific to the GPU, macOS major and model, with the
+   NAX replay requirement applied before the model allowlist —
+   `SealedMetalArtifacts.releaseCoverage`, `loadPinnedManifest`.
 
 ## Failure modes
 
@@ -251,9 +238,9 @@ flowchart LR
 | Bumping `libs/mlx` changes nothing | The compiled core is `libs/mlx-swift/Source/Cmlx/mlx`, a different gitlink | `AGENTS.md`, `scripts/fetch-metallib.sh` |
 | Qwen 3.5 load fails with `.unsupportedTokenizer("TokenizersBackend")` | `swift-transformers` below `1.3.0` | `provider-swift/Package.swift` |
 | Metallib rebind refused | Second bind with a different source or digest | `BinaryHasher.swift` (`RuntimeMetallibBindingError`) |
-| Start fails: `sealed pipeline file ... does not match the manifest SHA-256` | The bundled manifest differs from the pinned SHA-256, or an archive or the kernel pack differs from the manifest | `SealedMetalPipelines.swift` (`loadPinnedManifest`, `makeSealedSnapshot`) |
+| Start fails with a sealed pipeline digest error | A manifest, bundled artifact, source or staged payload failed SHA-256 verification | `SealedMetalArtifacts.swift` (`loadPinnedManifest`, `makeSnapshotDescriptor`) |
 | Provider stops in `enforce` with "Runtime Metal compilation is refused": binary archive miss or kernel not in the pack | A model, shape or kernel that the recordings did not hold | Record it, rebuild the archives; `SealedMetalPipelines.swift`, `sealed_pipelines.cpp` |
-| `sealed Metal pipelines: report (...)` at start, misses in the log | No coverage for this GPU, macOS major or model set; code is built at run time | `provider-swift/sealed-pipelines/coverage.json` |
+| `sealed Metal pipelines: report (...)` at release startup | The process uses normal MLX kernel selection with runtime compilation available | `provider-swift/sealed-pipelines/coverage.json` |
 
 ## Code map
 
@@ -266,6 +253,8 @@ flowchart LR
 | Bind before first GPU op | `provider-swift/Sources/darkbloom/ServeRuntimePreparer.swift`, `provider-swift/Sources/darkbloom/Start/StartCommand.swift` |
 | Digest on the wire | `provider-swift/Sources/ProviderCore/ProviderLoop+Serve.swift` (`augmentRuntimeHashesWithMetallib`) |
 | Sealed Metal pipelines | `provider-swift/Sources/ProviderCore/Security/SealedMetalPipelines.swift`, `libs/mlx-swift/Source/MLX/GPU+Metal.swift`, `libs/mlx-swift/Source/Cmlx/mlx/mlx/backend/metal/sealed_pipelines.cpp` |
+| Sealed worker startup | `libs/darkbloom-cluster-worker/Sources/DarkbloomClusterWorker/Startup/WorkerSealedMetalPipelines.swift` |
+| Sealed manifest, file verification and snapshots | `libs/darkbloom-process-hardening/Sources/DarkbloomProcessHardening/SealedMetalArtifacts.swift` |
 | Sealed archive build and pin | `scripts/build-sealed-pipelines.py`, `provider-swift/sealed-pipelines/coverage.json`, `libs/mlx-swift/Source/Cmlx/mlx/scripts/sealed_pipelines.py`, `.github/actions/provider-release-build/action.yml`, `SealedMetalPipelinesPin.swift` |
 | `MLXLMServer` contracts used | `provider-swift/Sources/ProviderCore/Inference/Engine/Scheduler/MultiModelBatchSchedulerEngine.swift`, `libs/mlx-swift-lm/Libraries/MLXLMServer/` |
 | CBv2 engine | `libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/` — [`../inference.md`](../inference.md) |

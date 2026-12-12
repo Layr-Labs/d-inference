@@ -47,7 +47,7 @@ enum ToolChoicePromptPolicy {
         var cutAnswersEndAtLength = TokenLimitCutPolicy.endsAtLength
         /// A response the token limit ended finishes `length` even after whole
         /// calls (`LengthFinishWithCallsPolicy`). The forwarder sets it for an
-        /// Inkling 2 `auto` request with declared tools (`keepingLength`).
+        /// Inkling 2 or Gemma 4 `auto` request with declared tools (`keepingLength`).
         var lengthFinishWithCalls = LengthFinishWithCallsPolicy.keepsLength(inklingAutoTools: false)
         /// The client streams and the switch is on: a `strict` call that fails
         /// its check once the response has started leaves as generated
@@ -60,12 +60,29 @@ enum ToolChoicePromptPolicy {
         /// only to such a client (`ToolStreamPreparation`); one that does not
         /// keeps the complete-call output.
         var clientStreams = false
-        /// A Qwen4-35B-A3B request (`Qwen4ToolArgumentChecks`): its tool-call
-        /// checks assert a string's `format` and a non-literal `pattern`, as
-        /// OpenRouter's tool-call validator does, whatever the two global
-        /// switches say (`ToolConstraintValidation.withArgumentChecks`). Set by
-        /// `prepare`.
+        /// A Qwen4-35B-A3B request (`Qwen4ToolArgumentChecks`) or a Gemma 4 one
+        /// (`GemmaToolArgumentChecks`): its tool-call checks assert a string's
+        /// `format` and a non-literal `pattern`, as OpenRouter's tool-call
+        /// validator does, whatever the two global switches say
+        /// (`ToolConstraintValidation.withArgumentChecks`). Set by `prepare`.
         var assertsArgumentFormats = false
+        /// A Gemma 4 request whose checks assert `format` and `pattern`
+        /// (`GemmaToolArgumentChecks`). Set by `prepare`.
+        var assertsGemmaArgumentFormats = false
+        /// A forced Gemma 4 call outside the compiled subset, served uncompiled
+        /// or under a widened grammar (`ForcedToolWiden`), is held to the
+        /// caller's schema as sent while nothing has left when its checks
+        /// assert formats: it does not stream (`ToolStreamPreparation`), and a
+        /// call that is not `strict` is checked too
+        /// (`ToolConstraintValidation`), so a `format`, `pattern` or bound the
+        /// grammar dropped is refused before the response starts.
+        var checksForcedCallsBeforeStart: Bool {
+            guard assertsGemmaArgumentFormats, forcedSchemaUncompiled || forcedSchemaWidened else { return false }
+            switch mode {
+            case .required, .named: return true
+            case .auto, .none: return false
+            }
+        }
         /// Keep the incremental parser's consistency checks, but publish each call
         /// whole when the caller requested strict validation and started-call leniency is off.
         private(set) var buffersStrictQwen36Calls = false
@@ -86,13 +103,18 @@ enum ToolChoicePromptPolicy {
         /// Set by the serving path.
         var validatesAutoCallsBeforeStart = false
         var settlesGemmaFrameAtLimit = GemmaAutoCallCheck.frameAtLimitEnabled
+        /// A first attempt's same-Mac retry row (`InklingAutoCallRetry.Row`),
+        /// told when a call is refused for `format` or `pattern` alone, so
+        /// Gemma 4's resample can serve it (`GemmaFormatResample`). Set by the
+        /// serving path.
+        var autoCallRow: InklingAutoCallRetry.Row?
 
         /// The engine cut the answer at the token limit (`finishReason`
         /// `length`) and it ends as a normal `length` finish.
         func cutAtLimit(finishReason: String) -> Bool { cutAnswersEndAtLength && finishReason == "length" }
 
         /// This request with `lengthFinishWithCalls` set by whether it is an
-        /// Inkling 2 `auto` request with declared tools
+        /// Inkling 2 or Gemma 4 `auto` request with declared tools
         /// (`LengthFinishWithCallsPolicy.appliesByDefault`, `.keepsLength`).
         func keepingLength(inklingAutoTools: Bool, setting: Bool? = LengthFinishWithCallsPolicy.processSetting) -> Self {
             var copy = self
@@ -152,6 +174,8 @@ enum ToolChoicePromptPolicy {
         choice.clientStreams = request.stream == true
         choice.glmResponseFormat = try GLM5NextResponseFormat.resolve(request, modelType: modelType)
         choice.assertsArgumentFormats = Qwen4ToolArgumentChecks.applies(modelType: modelType)
+            || GemmaToolArgumentChecks.applies(modelType: modelType)
+        choice.assertsGemmaArgumentFormats = GemmaToolArgumentChecks.applies(modelType: modelType)
         guard let responseFormat else { return choice }
         // Recursive's Flint contract: tools plus a response format get only the
         // response format, whatever tool_choice asked for. The prompt renders
@@ -165,6 +189,7 @@ enum ToolChoicePromptPolicy {
             : choice
         prepared.clientStreams = choice.clientStreams
         prepared.assertsArgumentFormats = choice.assertsArgumentFormats
+        prepared.assertsGemmaArgumentFormats = choice.assertsGemmaArgumentFormats
         prepared.responseFormat = responseFormat
         return prepared
     }

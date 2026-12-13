@@ -1,6 +1,6 @@
 # Release A Provider Version
 
-> Last updated: 2026-12-09
+> Last updated: 2026-12-12
 
 Build, sign, notarize and publish an explicitly authorized provider artifact.
 The pipeline registers its exact official identity through the external platform
@@ -150,7 +150,7 @@ environment or reads a secret.
 | Environment | Lanes | Refs the lane runs on | Secrets it holds |
 |---|---|---|---|
 | `prod-build` | Signing and staging of a production release and of its recovery (`build-and-release`, `stage-release`); no required reviewers | `refs/heads/master`, tags `v*` | None yet: the jobs read the repository-level secrets, as `prod`'s do today. Its own copies, when they move: the five Apple secrets, `PROD_R2_*` and `PROD_COORDINATOR_URL` (or the unprefixed ones), never `PROD_RELEASE_KEY` or `RELEASE_KEY`, which only publication in `prod` uses |
-| `prod` | Publication of a production release and recovery; the signed validation build (`validation_only`); `provider-signing-validation.yml` (job `signing`); the desktop release (jobs `sign`, `sign-dmg`, `publish`) | `refs/heads/master`, tags `v*`, tags `desktop-v*` | The five Apple secrets; `PROD_*` or the unprefixed publication secrets |
+| `prod` | Publication of a production release and recovery; the signed validation build (`validation_only`); the signing of a pen-test release (`environment=pentest`); `provider-signing-validation.yml` (job `signing`); the desktop release (jobs `sign`, `sign-dmg`, `publish`) | `refs/heads/master`, tags `v*`, tags `desktop-v*` | The five Apple secrets; `PROD_*` or the unprefixed publication secrets |
 | `staging` | Staging release | `refs/heads/master` | The five Apple secrets; `STAGING_*` |
 | `dev` | Dev-branch release | `refs/heads/dev` | The five Apple secrets; `DEV_*` |
 
@@ -501,29 +501,29 @@ values:
 
 <!-- BEGIN provider identity: generated from provider-swift/identity/provider-identity.json by scripts/generate-provider-identity.py; do not edit -->
 
-| Field | Production | Dev | Staging |
-|---|---|---|---|
-| `coordinatorHTTPURL` | `https://api.darkbloom.dev` | `https://api.dev.darkbloom.dev` | `https://api.staging.darkbloom.dev` |
-| `coordinatorWebSocketURL` | `wss://api.darkbloom.dev/ws/provider` | `wss://api.dev.darkbloom.dev/ws/provider` | `wss://api.staging.darkbloom.dev/ws/provider` |
-| `modelCDNURL` | `https://models.darkbloom.ai` | `https://models.darkbloom.ai` | `https://models.darkbloom.ai` |
-| `cliName` | `darkbloom` | `darkbloom-dev` | `darkbloom-staging` |
-| `enclaveName` | `darkbloom-enclave` | `darkbloom-enclave-dev` | `darkbloom-enclave-staging` |
-| `appBundleName` | `Darkbloom.app` | `Darkbloom Dev.app` | `Darkbloom Staging.app` |
-| `appDisplayName` | `Darkbloom` | `Darkbloom Dev` | `Darkbloom Staging` |
-| `installDirectoryName` | `.darkbloom` | `.darkbloom-dev` | `.darkbloom-staging` |
-| `configDirectoryName` | `.config/darkbloom` | `.config/darkbloom-dev` | `.config/darkbloom-staging` |
-| `legacyConfigDirectoryNames` | `.config/eigeninference` | none | none |
-| `launchAgentLabel` | `io.darkbloom.provider` | `io.darkbloom.provider.dev` | `io.darkbloom.provider.staging` |
-| `watchdogAgentLabel` | `io.darkbloom.watchdog` | `io.darkbloom.watchdog.dev` | `io.darkbloom.watchdog.staging` |
-| `clusterServiceLabelPrefix` | `io.darkbloom.cluster-service.` | `io.darkbloom.cluster-service.dev.` | `io.darkbloom.cluster-service.staging.` |
-| `logSubsystem` | `com.darkbloom.provider` | `com.darkbloom.provider.dev` | `com.darkbloom.provider.staging` |
-| `serviceLogSubsystem` | `dev.darkbloom.provider` | `dev.darkbloom.provider.dev` | `dev.darkbloom.provider.staging` |
-| `defaultLocalPort` | `8000` | `8001` | `8002` |
-| `clusterPortOffset` | `0` | `10` | `20` |
-| `keychainServicePrefix` | `io.darkbloom` | `io.darkbloom.dev` | `io.darkbloom.staging` |
-| `encryptedCacheNamespace` | `darkbloom` | `darkbloom-dev` | `darkbloom-staging` |
-| `modelRevisionRef` | `main` | `darkbloom-dev` | `darkbloom-staging` |
-| `releaseVersionMarker` | versions without it | `-dev.` | `-staging.` |
+| Field | Production | Dev | Staging | Pen-test |
+|---|---|---|---|---|
+| `coordinatorHTTPURL` | `https://api.darkbloom.dev` | `https://api.dev.darkbloom.dev` | `https://api.staging.darkbloom.dev` | `https://api.pentest.darkbloom.dev` |
+| `coordinatorWebSocketURL` | `wss://api.darkbloom.dev/ws/provider` | `wss://api.dev.darkbloom.dev/ws/provider` | `wss://api.staging.darkbloom.dev/ws/provider` | `wss://api.pentest.darkbloom.dev/ws/provider` |
+| `modelCDNURL` | `https://models.darkbloom.ai` | `https://models.darkbloom.ai` | `https://models.darkbloom.ai` | `https://cdn.pentest.darkbloom.dev` |
+| `cliName` | `darkbloom` | `darkbloom-dev` | `darkbloom-staging` | `darkbloom-pentest` |
+| `enclaveName` | `darkbloom-enclave` | `darkbloom-enclave-dev` | `darkbloom-enclave-staging` | `darkbloom-enclave-pentest` |
+| `appBundleName` | `Darkbloom.app` | `Darkbloom Dev.app` | `Darkbloom Staging.app` | `Darkbloom Pentest.app` |
+| `appDisplayName` | `Darkbloom` | `Darkbloom Dev` | `Darkbloom Staging` | `Darkbloom Pentest` |
+| `installDirectoryName` | `.darkbloom` | `.darkbloom-dev` | `.darkbloom-staging` | `.darkbloom-pentest` |
+| `configDirectoryName` | `.config/darkbloom` | `.config/darkbloom-dev` | `.config/darkbloom-staging` | `.config/darkbloom-pentest` |
+| `legacyConfigDirectoryNames` | `.config/eigeninference` | none | none | none |
+| `launchAgentLabel` | `io.darkbloom.provider` | `io.darkbloom.provider.dev` | `io.darkbloom.provider.staging` | `io.darkbloom.provider.pentest` |
+| `watchdogAgentLabel` | `io.darkbloom.watchdog` | `io.darkbloom.watchdog.dev` | `io.darkbloom.watchdog.staging` | `io.darkbloom.watchdog.pentest` |
+| `clusterServiceLabelPrefix` | `io.darkbloom.cluster-service.` | `io.darkbloom.cluster-service.dev.` | `io.darkbloom.cluster-service.staging.` | `io.darkbloom.cluster-service.pentest.` |
+| `logSubsystem` | `com.darkbloom.provider` | `com.darkbloom.provider.dev` | `com.darkbloom.provider.staging` | `com.darkbloom.provider.pentest` |
+| `serviceLogSubsystem` | `dev.darkbloom.provider` | `dev.darkbloom.provider.dev` | `dev.darkbloom.provider.staging` | `dev.darkbloom.provider.pentest` |
+| `defaultLocalPort` | `8000` | `8001` | `8002` | `8003` |
+| `clusterPortOffset` | `0` | `10` | `20` | `30` |
+| `keychainServicePrefix` | `io.darkbloom` | `io.darkbloom.dev` | `io.darkbloom.staging` | `io.darkbloom.pentest` |
+| `encryptedCacheNamespace` | `darkbloom` | `darkbloom-dev` | `darkbloom-staging` | `darkbloom-pentest` |
+| `modelRevisionRef` | `main` | `darkbloom-dev` | `darkbloom-staging` | `darkbloom-pentest` |
+| `releaseVersionMarker` | versions without it | `-dev.` | `-staging.` | `-pentest.` |
 
 <!-- END provider identity -->
 
@@ -666,6 +666,73 @@ asserts the host is below macOS 27, verifies hashes/notarization and requires
 the environment line plus all four runtime-smoke markers. Retention is 14 days.
 Verify artifact identity before isolated model/restart tests; build success does
 not establish persistence, real Apple functionality or fleet readiness.
+
+#### Pen-Test Build Identity
+
+`pentest` is a fourth build environment, listed in the identity table above.
+It exists for the pen-test environment of darkbloom-platform (its pen-test
+environment runbook) and for the
+vendor's Macs that join it during the test window (David, 2026-12-12). It
+has:
+
+- its own install identity: `darkbloom-pentest`, `Darkbloom Pentest.app`,
+  `~/.darkbloom-pentest`, launchd labels `io.darkbloom.provider.pentest` and
+  `io.darkbloom.watchdog.pentest`, port `8003`, cluster port offset `30`,
+  keychain prefix `io.darkbloom.pentest` and key group
+  `SLDQ2GJ6TL.io.darkbloom.provider.pentest.keys.e2`;
+- its own coordinator `wss://api.pentest.darkbloom.dev/ws/provider`, which the
+  coordinator TLS pin enforces: the build refuses `api.darkbloom.dev` and every
+  other host (`host_not_pinned`);
+- its own model CDN `https://cdn.pentest.darkbloom.dev`. It reads no production
+  CDN;
+- no request-signing key (`CoordinatorRequestSigningKeys`,
+  `BlindRequestRegistration`): request signing is off at the pen-test, as on
+  production, and out of scope for this test (David, 2026-12-12). So the
+  build also serves no blind requests, as production does not;
+- production's serving rules (`BuildEnvironment.keepsProductionServingRules`):
+  it serves only over TLS and opens no SSH route to the other Mac of a pair,
+  as a production build does.
+
+The bundle identifier, the App ID `SLDQ2GJ6TL.io.darkbloom.provider`, the
+Developer ID and the App Attest environment (`production`) are the same as for
+every other environment.
+
+A `X.Y.Z-pentest.N` version selects this identity
+(`scripts/provider_release_identity.py`, `scripts/install.sh`). Only a dispatch
+on `master` makes one:
+
+```bash
+gh workflow run release-swift.yml --ref master -f environment=pentest
+```
+
+`scripts/resolve-provider-release.sh` refuses `pentest` on any other trigger,
+with `version_override` or with `validation_only`. The version is
+`ProviderCore.version` plus `-pentest.<run number>`. The lane:
+
+1. Qualifies the source with SDK 27 (`release-qualify.yml`), as every lane does.
+2. Builds, signs, notarizes and staples the app in the `prod` GitHub
+   environment, after its one approval. No environment holds a new copy of
+   the Apple secrets.
+3. Uploads the exact signed bundle and its registration body to the pen-test's
+   Cloud Storage bucket `darkbloom-pentest-cdn` (job `stage-pentest`):
+   `releases/v<version>/artifacts/<bundle SHA-256>/darkbloom-bundle-macos-arm64.tar.gz`
+   and `releases/v<version>/registration.json`. The job holds no secret. It
+   gets a short-lived GitHub OIDC token, which the pen-test's identity
+   provider `github-d-inference-pentest` exchanges for the account
+   `pentest-release-upload`. That account may only create objects under
+   `releases/` in that bucket. The Terraform root `pentest` of
+   darkbloom-platform makes the bucket, the provider and the account.
+
+The lane makes no tag, no GitHub release and no R2 object, and it registers
+nothing (`stage-release` and `publish-release` do not run;
+`scripts/provider-release-publication.py` refuses R2, registration and GitHub
+for `pentest`). The pen-test's register Job registers the release with the
+pen-test's own release key, which stays in the pen-test's Secret Manager. No
+production key signs or registers a pen-test build, so production's catalog
+never holds it.
+
+After the test window, revoke the build at the pen-test coordinator (the
+pen-test runbook in darkbloom-platform has the step).
 
 #### Dev-Branch Lane (Dev Only)
 

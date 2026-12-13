@@ -54,6 +54,33 @@ class ReleaseResolutionTests(unittest.TestCase):
                 self.assertIn("A dev release requires a push to the dev branch", result.stderr)
                 self.assertEqual(values, {})
 
+    def test_pentest_resolves_only_from_a_master_dispatch(self):
+        # The pen-test lane signs reviewed master source only: a dispatch on
+        # master gives X.Y.Z-pentest.<run number>; every other trigger, a
+        # version override and a validation build fail closed with no outputs.
+        master = {"GITHUB_REF": "refs/heads/master", "GITHUB_REF_NAME": "master", "RELEASE_ENVIRONMENT": "pentest"}
+        result, values = self.resolve(**master)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(values, {"environment": "pentest", "version": "0.9.0-pentest.42", "publish": "true"})
+        refused = {
+            "master push": dict(branch_push("master"), RELEASE_ENVIRONMENT="pentest"),
+            "dev push": dict(branch_push("dev"), RELEASE_ENVIRONMENT="pentest"),
+            "dev dispatch": dict(master, GITHUB_REF="refs/heads/dev", GITHUB_REF_NAME="dev"),
+            "other branch dispatch": dict(master, GITHUB_REF="refs/heads/candidate", GITHUB_REF_NAME="candidate"),
+            "tag": dict(master, GITHUB_EVENT_NAME="push", GITHUB_REF_TYPE="tag", GITHUB_REF="refs/tags/v0.9.0",
+                        GITHUB_REF_NAME="v0.9.0"),
+            "pentest tag": {"GITHUB_EVENT_NAME": "push", "GITHUB_REF_TYPE": "tag", "GITHUB_REF": "refs/tags/v0.9.0-pentest.1",
+                            "GITHUB_REF_NAME": "v0.9.0-pentest.1", "RELEASE_ENVIRONMENT": "prod"},
+            "version override": dict(master, RELEASE_VERSION_OVERRIDE="0.9.0"),
+            "validation build": dict(master, RELEASE_VALIDATION_ONLY="true"),
+            "no run number": dict(master, GITHUB_RUN_NUMBER=""),
+        }
+        for label, overrides in refused.items():
+            with self.subTest(trigger=label):
+                result, values = self.resolve(**overrides)
+                self.assertNotEqual(result.returncode, 0, label)
+                self.assertEqual(values, {})
+
     def test_master_push_publishes_staging_only(self):
         # A master push publishes staging only; the caller routes the lane and
         # passes RELEASE_ENVIRONMENT. The push itself carries no dispatch inputs,

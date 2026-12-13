@@ -249,6 +249,8 @@ class FetchTests(unittest.TestCase):
         self.assertEqual(MODELS.registry('dev'), ('https://api.dev.darkbloom.dev', 'https://models.darkbloom.ai'))
         self.assertEqual(MODELS.registry('staging'), ('https://api.staging.darkbloom.dev', 'https://models.darkbloom.ai'))
         self.assertEqual(MODELS.registry('prod'), ('https://api.darkbloom.dev', 'https://models.darkbloom.ai'))
+        self.assertEqual(MODELS.registry('pentest'),
+                         ('https://api.pentest.darkbloom.dev', 'https://cdn.pentest.darkbloom.dev'))
         identity = self.root / 'identity.json'
         identity.write_text(json.dumps({'environments': {'dev': {'coordinatorHTTPURL': 'https://one/',
                                                                  'modelCDNURL': 'https://cdn/'}}}))

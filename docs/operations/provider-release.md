@@ -848,14 +848,19 @@ pipes, never to a file, the screen or a command line):
 OPENSSL=/opt/homebrew/bin/openssl
 "$OPENSSL" genpkey -algorithm ed25519 \
   | tee >("$OPENSSL" pkey -pubout -outform DER | tail -c 32 | base64 > "$HOME/pentest-request-signing.pub") \
+  | "$OPENSSL" base64 -A \
   | gcloud secrets versions add darkbloom-inference-pentest-k8s-request-signing-key \
       --project=darkbloom-dev --data-file=-
 cat "$HOME/pentest-request-signing.pub"
 ```
 
-`genpkey` writes the PKCS #8 PEM that the coordinator reads; the public key is
-the last 32 bytes of the DER `SubjectPublicKeyInfo`, as base64: the form of the
-pin. Then a second person checks the public key, it replaces the placeholder in
+`genpkey` writes the PKCS #8 PEM that the coordinator reads. The container
+holds that PEM as one line of base64 (`openssl base64 -A`), which the
+Conductor's entry script decodes into its key file. The public key is the last
+32 bytes of the DER `SubjectPublicKeyInfo`, as base64 (44 characters): the form
+of the pin. The public key file can appear a moment after the command returns.
+The darkbloom-platform pen-test runbook ("Request signing") has the same
+command and the checks after the deploy. Then a second person checks the public key, it replaces the placeholder in
 `BlindRequestRegistration.pinnedKeys(for: .pentest)`, and the change removes the
 `#error` of `BuildEnvironment.swift`. Until then a pen-test build does not
 compile.

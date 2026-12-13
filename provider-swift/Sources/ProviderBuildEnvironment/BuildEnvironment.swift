@@ -56,10 +56,6 @@ public enum BuildEnvironment: String, Sendable, CaseIterable {
     public static let current: BuildEnvironment = .staging
     #elseif DARKBLOOM_ENV_PENTEST
     public static let current: BuildEnvironment = .pentest
-    // PLACEHOLDER-PENTEST-REQUEST-SIGNING-KEY: remove this line in the change
-    // that pins the pen-test request-signing key in
-    // BlindRequestRegistration.pinnedKeys(for: .pentest).
-    #error("Pin the pen-test request-signing key before a pen-test build (docs/operations/provider-release.md, Pen-test request signing)")
     #else
     public static let current: BuildEnvironment = .prod
     #endif

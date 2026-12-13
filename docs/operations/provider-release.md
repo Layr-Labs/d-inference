@@ -685,10 +685,10 @@ has:
   other host (`host_not_pinned`);
 - its own model CDN `https://cdn.pentest.darkbloom.dev`. It reads no production
   CDN;
-- its own coordinator request-signing key (JWS, alg `Ed25519`), pinned in
-  `BlindRequestRegistration.pinnedKeys(for: .pentest)` (see "Pen-test request
-  signing" below). It pins no v1 key (`CoordinatorRequestSigningKeys`): the
-  pen-test coordinators never send the v1 `coordinator_signature`;
+- no request-signing key (`CoordinatorRequestSigningKeys`,
+  `BlindRequestRegistration`): request signing is off at the pen-test, as on
+  production, and out of scope for this test (David, 2026-12-12). So the
+  build also serves no blind requests, as production does not;
 - production's serving rules (`BuildEnvironment.keepsProductionServingRules`):
   it serves only over TLS and opens no SSH route to the other Mac of a pair,
   as a production build does.
@@ -733,55 +733,6 @@ never holds it.
 
 After the test window, revoke the build at the pen-test coordinator (the
 pen-test runbook in darkbloom-platform has the step).
-
-##### Pen-test request signing
-
-David ruled on 2026-12-12: "Pin a pen-test key first". The pen-test
-coordinators sign each inference request to a provider that registered their
-key: a JWS (RFC 7515) with alg `Ed25519`, by an Ed25519 key of the pen-test
-only (`EIGENINFERENCE_SIGN_PROVIDER_REQUESTS=on`; the key file comes from the
-Secret Manager container `darkbloom-inference-pentest-k8s-request-signing-key`).
-The pen-test build pins its public key in
-`BlindRequestRegistration.pinnedKeys(for: .pentest)`, valid to
-2027-03-31T00:00:00Z. No other environment pins this key, and the pen-test
-build pins no key of another environment.
-
-What the pen-test build then does is what every provider build does with a
-pinned key:
-
-- It registers the key (`request_signing`) beside `blind_protocol` when its
-  posture holds, so the coordinators sign every frame to it.
-- A blind request must carry a signature by the pinned key. The build refuses
-  one that carries none (`missing_signature`), one by another key
-  (`unknown_key`), a changed or replayed frame, and a stale or future one.
-- Any other frame's `signed_request` is not read, as in every build today
-  (docs/reference/protocol-messages.md, `signed_request`). So the build does not
-  require a signature on every request: no provider build verifies the JWS of
-  a frame that is not blind yet.
-
-The key ceremony (David, on his laptop; the private key goes only through
-pipes, never to a file, the screen or a command line):
-
-```bash
-OPENSSL=/opt/homebrew/bin/openssl
-"$OPENSSL" genpkey -algorithm ed25519 \
-  | tee >("$OPENSSL" pkey -pubout -outform DER | tail -c 32 | base64 > "$HOME/pentest-request-signing.pub") \
-  | "$OPENSSL" base64 -A \
-  | gcloud secrets versions add darkbloom-inference-pentest-k8s-request-signing-key \
-      --project=darkbloom-dev --data-file=-
-cat "$HOME/pentest-request-signing.pub"
-```
-
-`genpkey` writes the PKCS #8 PEM that the coordinator reads. The container
-holds that PEM as one line of base64 (`openssl base64 -A`), which the
-Conductor's entry script decodes into its key file. The public key is the last
-32 bytes of the DER `SubjectPublicKeyInfo`, as base64 (44 characters): the form
-of the pin. The public key file can appear a moment after the command returns.
-The darkbloom-platform pen-test runbook ("Request signing") has the same
-command and the checks after the deploy. Then a second person checks the public key, it replaces the placeholder in
-`BlindRequestRegistration.pinnedKeys(for: .pentest)`, and the change removes the
-`#error` of `BuildEnvironment.swift`. Until then a pen-test build does not
-compile.
 
 #### Dev-Branch Lane (Dev Only)
 

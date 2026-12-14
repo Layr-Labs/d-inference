@@ -273,6 +273,8 @@ class InstallerIdentityTests(unittest.TestCase):
              "darkbloom-enclave-dev", ".darkbloom-dev"),
             ("0.9.20-staging.3", "https://api.staging.darkbloom.dev", "Darkbloom Staging.app",
              "darkbloom-staging", "darkbloom-enclave-staging", ".darkbloom-staging"),
+            ("0.9.20-pentest.4", "https://api.pentest.darkbloom.dev", "Darkbloom Pentest.app",
+             "darkbloom-pentest", "darkbloom-enclave-pentest", ".darkbloom-pentest"),
             ("0.9.20-dev.152", PROD_COORD, "Darkbloom Dev.app", "darkbloom-dev",
              "darkbloom-enclave-dev", ".darkbloom-dev"),
         )
@@ -292,6 +294,21 @@ class InstallerIdentityTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assert_installed(home, install_dir, app_name, cli_name, enclave_name)
                 self.assertIn(FULL_REQUIREMENT, trace)
+
+    def test_each_environment_installs_under_the_identity_files_names(self):
+        # install.sh repeats the identity file's names (it runs before any
+        # Python). A release of each environment must install exactly under that
+        # environment's names in provider-identity.json.
+        document = json.loads((INSTALLER.parent.parent / "provider-swift/identity/provider-identity.json").read_text())
+        for name, marker in document["releaseVersionMarkers"].items():
+            names = document["environments"][name]
+            version = "0.9.20" + marker + "5"
+            with self.subTest(environment=name):
+                result, home, _ = self.install(version, names["coordinatorHTTPURL"], names["appBundleName"],
+                                               names["cliName"], names["enclaveName"])
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assert_installed(home, names["installDirectoryName"], names["appBundleName"],
+                                      names["cliName"], names["enclaveName"])
 
     def test_production_release_with_an_adhoc_signature_is_refused(self):
         # An ad-hoc signature cannot satisfy the Apple-anchored, team- and

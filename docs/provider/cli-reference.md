@@ -1,6 +1,6 @@
 # Provider CLI reference
 
-> Last updated: 2026-12-09
+> Last updated: 2026-12-12
 
 Reference for the `darkbloom` command-line tool: every subcommand and flag, the
 files and identifiers it creates, the `provider.toml` keys it reads with their
@@ -238,7 +238,7 @@ Subcommands declared by `Darkbloom.configuration.subcommands`:
 
 | Flag | Type | Default | Effect |
 |---|---|---|---|
-| `--coordinator-url <url>` | `String?` | `coordinator.url` (`wss://api.darkbloom.dev/ws/provider`) | Override the coordinator WebSocket URL. A release build serves only over TLS: a `wss://` or `https://` URL; any other (`ws://`, `http://`, no scheme) is refused before a start that would register reaches the network or replaces the running provider (`CoordinatorTransportPolicy`). Development and staging builds also accept `ws://`, so a local test coordinator needs one of them. During the TLS handshake the provider checks the build's coordinator host and pinned certificate authority keys (`CoordinatorServerPin`); a release build refuses a URL on another host or a certificate that does not chain to a pinned key, and a debug build logs the difference and continues |
+| `--coordinator-url <url>` | `String?` | `coordinator.url` (`wss://api.darkbloom.dev/ws/provider`) | Override the coordinator WebSocket URL. A release build serves only over TLS: a `wss://` or `https://` URL; any other (`ws://`, `http://`, no scheme) is refused before a start that would register reaches the network or replaces the running provider (`CoordinatorTransportPolicy`). Development and staging builds also accept `ws://`, so a local test coordinator needs one of them; a pen-test build keeps production's rule (`BuildEnvironment.keepsProductionServingRules`). During the TLS handshake the provider checks the build's coordinator host and pinned certificate authority keys (`CoordinatorServerPin`); a release build refuses a URL on another host or a certificate that does not chain to a pinned key, and a debug build logs the difference and continues |
 | `--model <id>` | `[String]`, repeatable | `[]` | Select these startup models and skip the picker; compatible with Autopilot enrollment |
 | `--all` | flag | `false` | Ordinary serving of every runtime-supported local model; skips the picker. Compatible with `--autopilot`, where only verified eligible downloaded network builds enroll |
 | `--idle-timeout <mins>` | `UInt64?` | `backend.idle_timeout_mins` (`60`) | Override the idle unload timeout for this run |
@@ -2925,7 +2925,7 @@ What no choice deletes (the summary lists them):
   (`darkbloom cache set --directory`), the default model cache when it is a
   link, and other tools' models;
 - the models and the cluster model store while another Darkbloom install
-  (`~/.darkbloom-dev`, `~/.darkbloom-staging`) shares them;
+  (`~/.darkbloom-dev`, `~/.darkbloom-staging`, `~/.darkbloom-pentest`) shares them;
 - this Mac's cable port setup while another install is on this Mac: the
   production Darkbloom and Darkbloom Dev (`darkbloom-dev`) may use the same
   cable. The other install counts when its app or `bin/` command is in its
@@ -4435,7 +4435,7 @@ override `provider.toml` for one process, are in
 | `[backend.model_autopilot] min_dwell_seconds` | `1800` | Minimum residence before Autopilot replacement; runtime clamps to `60...86400` (`ModelAutopilotSettings.effectiveMinDwellSeconds`) |
 | `[backend.model_autopilot] pinned_models` | `[]` | Models autopilot must retain; configured `[backend] model` is additionally pinned (`provider-swift/Sources/ProviderCore/Autopilot/ProviderLoop+Autopilot.swift`, `autopilotPinnedModels`) |
 | `[backend] startup_preload` | `true` | Preload `preload_models` when set, otherwise selected models (previously loaded first on coordinator starts), within slot and memory limits |
-| `[coordinator] url` | Build default: `"wss://api.darkbloom.dev/ws/provider"` for prod builds, `"wss://api.dev.darkbloom.dev/ws/provider"` for dev release builds (`provider-swift/Sources/ProviderBuildEnvironment/BuildEnvironment.swift`) | The installer binds it to the coordinator that served it: another coordinator, such as dev, writes its URL; the production installer removes the line so this default applies (`scripts/install.sh`, `bind_provider_coordinator`) |
+| `[coordinator] url` | Build default: `"wss://api.darkbloom.dev/ws/provider"` for prod builds, `"wss://api.dev.darkbloom.dev/ws/provider"` for dev release builds, `"wss://api.pentest.darkbloom.dev/ws/provider"` for pen-test release builds (`provider-swift/Sources/ProviderBuildEnvironment/Identity.generated.swift`) | The installer binds it to the coordinator that served it: another coordinator, such as dev, writes its URL; the production installer removes the line so this default applies (`scripts/install.sh`, `bind_provider_coordinator`) |
 | `[coordinator] heartbeat_interval_secs` | `5` | Heartbeat; state file refresh is half of it |
 | `[coordinator] private_only` | `false` | Serve only the owner's [self-route](./self-route.md) traffic |
 | `[gemma_optimizations] prefill_layer18`, `weighted_r1` | `true` | See [beta features](./beta-features.md) |

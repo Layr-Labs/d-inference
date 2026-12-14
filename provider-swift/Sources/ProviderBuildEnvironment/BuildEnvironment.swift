@@ -5,7 +5,8 @@ import Foundation
 ///
 /// Package.swift defines DARKBLOOM_ENV_DEV for this target when the release
 /// workflow builds with DARKBLOOM_RELEASE_ENVIRONMENT=dev, and
-/// DARKBLOOM_ENV_STAGING for DARKBLOOM_RELEASE_ENVIRONMENT=staging. With the
+/// DARKBLOOM_ENV_STAGING for DARKBLOOM_RELEASE_ENVIRONMENT=staging, and
+/// DARKBLOOM_ENV_PENTEST for DARKBLOOM_RELEASE_ENVIRONMENT=pentest. With the
 /// variable unset, Package.swift picks its branch default: production on
 /// master, dev on the dev branch. CI and the release qualification set prod,
 /// so the tests see production values on every branch.
@@ -45,14 +46,32 @@ public enum BuildEnvironment: String, Sendable, CaseIterable {
     case prod
     case dev
     case staging
+    /// The pen-test environment (api.pentest.darkbloom.dev). Only a release
+    /// dispatch on master builds it (scripts/resolve-provider-release.sh).
+    case pentest
 
     #if DARKBLOOM_ENV_DEV
     public static let current: BuildEnvironment = .dev
     #elseif DARKBLOOM_ENV_STAGING
     public static let current: BuildEnvironment = .staging
+    #elseif DARKBLOOM_ENV_PENTEST
+    public static let current: BuildEnvironment = .pentest
     #else
     public static let current: BuildEnvironment = .prod
     #endif
+
+    /// Whether this environment's release builds keep production's serving
+    /// rules: a coordinator connection only with TLS
+    /// (`CoordinatorTransportPolicy`), and no SSH route to the other Mac of a
+    /// pair (`DistributedInstalledDeveloperSSH`). The pen-test build tests
+    /// production's rules, so it keeps them too. Dev and staging builds keep
+    /// their developer switches. Each new environment must choose here.
+    public var keepsProductionServingRules: Bool {
+        switch self {
+        case .prod, .pentest: true
+        case .dev, .staging: false
+        }
+    }
 
     /// `~/<installDirectoryName>`.
     public func installDirectory(

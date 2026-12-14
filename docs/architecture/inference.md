@@ -5409,6 +5409,17 @@ the serving Mac. A public log line names the failed frame check
 (`Inference failure: Inkling tool frame (…)`). Answer text shaped like a call
 stays text.
 
+For Inkling 2 automatic tool choice, the default argument check ends at the
+first visible output. With `DARKBLOOM_INKLING_VALIDATE_EVERY_AUTO_CALL=1` and
+the existing auto check enabled, `NativeToolStreamRouter` checks complete
+calls even when reasoning or a previous call has already left. It can stop
+a later call with an in-stream error. Once output has left, the provider
+cannot retract it or retry locally. Plain answers remain valid.
+Checking the types as authored requires the original declarations from
+before prompt repair. Local reference expansion has a work limit. This check
+supports a subset of JSON Schema. Grammar and the single pre-output retry
+remain independent options.
+
 ### Tool-call argument order
 
 A call in the Qwen XML dialect (`<function=…><parameter=…>`: Qwen 3.5–3.8,

@@ -56,7 +56,7 @@ enum ToolConstraintValidation {
         }
     }
 
-    /// Runs `body` with a Qwen4-35B-A3B request's tool-call checks asserting a
+    /// Qwen4 and the Inkling every-call opt-in check a
     /// string's `format` (`checksFormats`) and a non-literal `pattern`
     /// (`JSPatternRegex.override`), as OpenRouter's validator does
     /// (`Qwen4ToolArgumentChecks`). Any other request keeps the two global
@@ -64,7 +64,7 @@ enum ToolConstraintValidation {
     static func withArgumentChecks<T>(
         of prepared: ToolChoicePromptPolicy.Prepared, _ body: () throws -> T
     ) rethrows -> T {
-        guard prepared.assertsArgumentFormats else { return try body() }
+        guard prepared.assertsArgumentFormats || prepared.checksEveryInklingCall else { return try body() }
         return try $checksFormats.withValue(true) {
             try JSPatternRegex.$override.withValue(true) { try body() }
         }
@@ -98,25 +98,63 @@ enum ToolConstraintValidation {
             if prepared.returnsAutoCallsAsGenerated(afterResponseStarted: responseStarted), !truncated { return }
         }
 
+        // Swift String equality alone admits canonically equivalent names
+        // (for example the Kelvin sign for ASCII K). Tool identifiers are ASCII.
+        if prepared.checksEveryInklingCall,
+           !calls.allSatisfy({ ToolChoicePromptPolicy.isValidFunctionName($0.function.name) }) {
+            throw violation(ToolNoncomplianceCheck.undeclaredNameViolation)
+        }
         let allowed = prepared.allowedToolNames
         guard calls.allSatisfy({ allowed.contains($0.function.name) }) else {
             throw violation(ToolNoncomplianceCheck.undeclaredNameViolation)
         }
-        if prepared.mode == .auto, let declared = prepared.declaredTools {
+        // Without captured declarations an already visible local
+        // auto response could bypass the argument check. Enforce its names
+        // and the available raw constraints, never a guessed grammar type.
+        if prepared.checksEveryInklingCall, prepared.declaredTools == nil,
+           responseStarted, !truncated, prepared.mode == .auto {
+            for call in calls {
+                guard let tool = prepared.tools?.first(where: { $0.function.name == call.function.name })
+                else { throw violation(ToolNoncomplianceCheck.undeclaredNameViolation) }
+                if let schema = tool.function.parameters,
+                   !validateJSONSchema(.object(call.function.arguments), schema: schema, depth: 0) {
+                    throw violation(ToolNoncomplianceCheck.schemaViolation)
+                }
+            }
+            return
+        }
+        // A local retry can be sampler-forced but still belongs to the
+        // original auto request. Never substitute the rendered argument types.
+        if prepared.mode == .auto || prepared.checksEveryInklingCall, let declared = prepared.declaredTools {
             // `strict` auto holds a call to the caller's schema as sent. The
             // ingress normalizer fills `type: "string"` into every typeless
             // property for the chat templates (and the compiled subset infers
             // the same), but a typeless property accepts any value: that type
             // was never the caller's to enforce.
             let byName = Dictionary(
-                declared.map { ($0.function.name, $0.function.parameters) },
+                declared.compactMap { tool -> (String, ToolArgumentJSONValue?)? in
+                    let name = tool.function.name
+                    if prepared.checksEveryInklingCall, !ToolChoicePromptPolicy.isValidFunctionName(name) { return nil }
+                    return (name, tool.function.parameters)
+                },
                 uniquingKeysWith: { first, _ in first })
             for call in calls {
                 guard let parameters = byName[call.function.name] else {
                     throw violation(ToolNoncomplianceCheck.undeclaredNameViolation)
                 }
                 guard let schema = parameters else { continue }
-                guard validateJSONSchema(.object(call.function.arguments), schema: schema, depth: 0) else {
+                let arguments = ToolArgumentJSONValue.object(call.function.arguments)
+                if prepared.checksEveryInklingCall {
+                    // The sender must forward authored declarations. Resolve only
+                    // evaluated branches so an unused cycle cannot hide a sibling.
+                    let work = InklingReferenceWork()
+                    let verdict = evaluateJSONSchema(arguments, schema: schema, depth: 0, triState: true,
+                        resource: InklingResource(schema), work: work)
+                    // A bounded check cannot certify a tail it never visited.
+                    if verdict == .fail || (work.incomplete && verdict == .undecided) {
+                        throw violation(ToolNoncomplianceCheck.schemaViolation)
+                    }
+                } else if !validateJSONSchema(arguments, schema: schema, depth: 0) {
                     throw violation(ToolNoncomplianceCheck.schemaViolation)
                 }
             }
@@ -493,15 +531,141 @@ enum ToolConstraintValidation {
         jsonSchemaVerdict(value, jsonSchema: schema) != .fail
     }
 
+    /// A nested resource changes the base for pointers. It inherits the
+    /// enclosing dialect until it declares one of its own.
+    private struct InklingResource {
+        let root: ToolArgumentJSONValue
+        let replacesReference: Bool
+
+        init(_ root: ToolArgumentJSONValue, inheriting parent: InklingResource? = nil) {
+            self.root = root
+            guard case .object(let fields) = root, let declaration = fields["$schema"] else {
+                replacesReference = parent?.replacesReference ?? true
+                return
+            }
+            guard case .string(let dialect) = declaration else {
+                replacesReference = false
+                return
+            }
+            replacesReference = ["draft-06", "draft-07"].contains { draft in
+                let path = "json-schema.org/\(draft)/schema"
+                return ["http://", "https://"].contains { prefix in
+                    dialect == prefix + path || dialect == prefix + path + "#"
+                }
+            }
+        }
+
+        func entering(_ schema: ToolArgumentJSONValue) -> Self {
+            guard case .object(let object) = schema else { return self }
+            for key in ["$id", "id"] {
+                if case .string(let id)? = object[key], !id.isEmpty && !id.hasPrefix("#") {
+                    return Self(schema, inheriting: self)
+                }
+            }
+            return self
+        }
+    }
+
+    /// A single call shares this allowance across all local references,
+    /// including recursive references and unions. No remote lookup.
+    private final class InklingReferenceWork {
+        var remaining = QwenStrictToolSchema.maximumInlinedNodes
+        var incomplete = false
+
+        func cannotResolve() { incomplete = true }
+
+        func consume(_ count: Int = 1) -> Bool {
+            guard remaining >= count else { cannotResolve(); return false }
+            remaining -= count
+            return true
+        }
+
+        /// Follow replacement references and aliases without asserting siblings
+        /// in place. Match the sampler's 32-hop bound, including on cycles.
+        /// Each hop still spends one pointer lookup and one schema visit.
+        func followingAliases(_ schema: ToolArgumentJSONValue, in resource: InklingResource)
+            -> (node: ToolArgumentJSONValue, scope: InklingResource)? {
+            var node = schema
+            var scope = resource.entering(node)
+            var hops = 0
+            while case .object(let fields) = node, case .string(let pointer)? = fields["$ref"] {
+                guard scope.replacesReference || fields.keys.allSatisfy({
+                    $0 == "$ref" || $0 == "$defs" || $0 == "definitions"
+                        || ToolConstraintValidation.renderOnlyAnnotationKeys.contains($0)
+                }) else { break }
+                guard hops < 32, let next = target(pointer, in: scope), consume() else { return nil }
+                node = next.node
+                scope = next.scope
+                hops += 1
+            }
+            return (node, scope)
+        }
+
+        func target(_ pointer: String, in resource: InklingResource)
+            -> (node: ToolArgumentJSONValue, scope: InklingResource)? {
+            guard pointer.utf8.count <= 1024, consume() else { return nil }
+            if pointer == "#" { return (resource.root, resource) }
+            guard pointer.hasPrefix("#/"), !pointer.contains("%") else { return nil }
+            var node = resource.root
+            var scope = resource
+            var inSchemaMap = false
+            let parts = pointer.dropFirst(2).split(separator: "/", omittingEmptySubsequences: false)
+            guard parts.count <= 32 else { return nil }
+            for part in parts {
+                let raw = String(part)
+                let check = raw.replacingOccurrences(of: "~0", with: "").replacingOccurrences(of: "~1", with: "")
+                guard !check.contains("~") else { return nil }
+                let key = raw.replacingOccurrences(of: "~1", with: "/").replacingOccurrences(of: "~0", with: "~")
+                switch node {
+                case .object(let fields):
+                    guard let index = fields.index(forKey: key),
+                          fields[index].key.utf8.elementsEqual(key.utf8) else { return nil }
+                    node = fields[index].value
+                    // A map of named schemas is not itself a schema.
+                    inSchemaMap = !inSchemaMap && ["$defs", "definitions", "properties", "patternProperties",
+                        "dependentSchemas", "dependencies"].contains(key)
+                case .array(let items):
+                    inSchemaMap = false
+                    guard let index = Int(key), String(index) == key, items.indices.contains(index) else { return nil }
+                    node = items[index]
+                default: return nil
+                }
+                if !inSchemaMap { scope = scope.entering(node) }
+            }
+            return (node, scope)
+        }
+    }
+
     /// `validateJSONSchema`'s evaluation. `triState` off: what this check
     /// cannot decide reads as satisfied (the earlier two-valued verdicts).
     private static func evaluateJSONSchema(
         _ value: ToolArgumentJSONValue,
-        schema: ToolArgumentJSONValue,
+        schema input: ToolArgumentJSONValue,
         depth: Int,
-        triState: Bool
+        triState: Bool,
+        resource: InklingResource? = nil,
+        work: InklingReferenceWork? = nil
     ) -> SchemaVerdict {
-        guard depth <= 32 else { return triState ? .undecided : .fail }
+        if let work, !work.consume() { return .undecided }
+        // Only structural descent and references with sibling assertions
+        // need another evaluation frame on the cooperative thread.
+        guard depth <= (work == nil ? 32 : 12) else {
+            work?.cannotResolve()
+            return triState ? .undecided : .fail
+        }
+        let schema: ToolArgumentJSONValue
+        let scope: InklingResource?
+        if let work, let resource {
+            guard let resolved = work.followingAliases(input, in: resource) else {
+                work.cannotResolve()
+                return .undecided
+            }
+            schema = resolved.node
+            scope = resolved.scope
+        } else {
+            schema = input
+            scope = nil
+        }
         if case .bool(let accepts) = schema { return accepts ? .pass : .fail }
         guard case .object(let object) = schema else { return triState ? .undecided : .fail }
         if object["type"] == .string("string"),
@@ -519,7 +683,8 @@ enum ToolConstraintValidation {
         // Set by an assertion this check cannot decide (tri-state only).
         var undecided = false
         func sub(_ child: ToolArgumentJSONValue, _ childSchema: ToolArgumentJSONValue) -> SchemaVerdict {
-            evaluateJSONSchema(child, schema: childSchema, depth: depth + 1, triState: triState)
+            evaluateJSONSchema(child, schema: childSchema, depth: depth + 1, triState: triState,
+                resource: scope, work: work)
         }
         /// False on a decisive fail; an undecided verdict is noted.
         func holds(_ verdict: SchemaVerdict) -> Bool {
@@ -531,7 +696,7 @@ enum ToolConstraintValidation {
         }
         func finish() -> SchemaVerdict { undecided ? .undecided : .pass }
 
-        // This validator does not resolve references, so the `$ref`/
+        // Outside the Inkling opt-in this validator does not resolve references, so the `$ref`/
         // `$dynamicRef`/`$recursiveRef` assertion itself is not-asserted
         // (tri-state: undecided; local `$ref`s were inlined before).
         // Sibling assertions are conjunctive with the reference (draft
@@ -542,10 +707,22 @@ enum ToolConstraintValidation {
         // sibling `type`: the normalizer injects a render type onto typeless
         // nodes (a bare `{"$ref":…}` becomes `type:"string"` even when the
         // referenced schema is an object), so on a ref-bearing node `type`
-        // cannot be attributed to the author and is not enforced.
+        // cannot be attributed to the author and is not enforced on legacy
+        // paths. The Inkling opt-in requires original declarations upstream.
         let refBearing = object["$ref"] != nil || object["$dynamicRef"] != nil
             || object["$recursiveRef"] != nil
-        if triState, refBearing || object["dependencies"] != nil || object["unevaluatedItems"] != nil
+        var unresolved = refBearing
+        if let work, let scope, case .string(let pointer)? = object["$ref"],
+           let target = work.target(pointer, in: scope) {
+            let resolved = evaluateJSONSchema(value, schema: target.node, depth: depth + 1,
+                triState: triState, resource: target.scope, work: work)
+            if !holds(resolved) { return .fail }
+            unresolved = object["$dynamicRef"] != nil || object["$recursiveRef"] != nil
+        }
+        // An unevaluated reference must not approve a call. A separate
+        // passing anyOf branch can still establish a definite verdict.
+        if unresolved { work?.cannotResolve() }
+        if triState, unresolved || (work == nil && object["dependencies"] != nil) || object["unevaluatedItems"] != nil
             || object["unevaluatedProperties"] != nil
         {
             undecided = true
@@ -561,8 +738,16 @@ enum ToolConstraintValidation {
             finiteMatched = true
         }
         if case .array(let values)? = object["enum"] {
-            guard values.contains(where: { jsonSchemaEqual(value, $0) })
-            else { return .fail }
+            if let work {
+                var found = false
+                for option in values {
+                    guard work.consume() else { return .undecided }
+                    if jsonSchemaEqual(value, option) { found = true; break }
+                }
+                guard found else { return .fail }
+            } else if !values.contains(where: { jsonSchemaEqual(value, $0) }) {
+                return .fail
+            }
             finiteMatched = true
         }
         if case .array(let variants)? = object["allOf"] {
@@ -577,6 +762,7 @@ enum ToolConstraintValidation {
         // branch one is implied by the conjunction anyway.
         var unionAsserted = false
         if case .array(let variants)? = object["anyOf"] {
+            let incompleteBefore = work?.incomplete
             var passed = false
             var open = false
             for variant in variants {
@@ -585,7 +771,13 @@ enum ToolConstraintValidation {
                 if verdict == .undecided { open = true }
             }
             guard passed || open else { return .fail }
-            if !passed { undecided = true }
+            if !passed {
+                undecided = true
+            } else if let incompleteBefore {
+                // A decisive match settles this union. Keep earlier failures
+                // to resolve other assertions and never refund spent work.
+                work?.incomplete = incompleteBefore
+            }
             unionAsserted = true
         }
         if case .array(let variants)? = object["oneOf"] {
@@ -643,7 +835,9 @@ enum ToolConstraintValidation {
         // parser reads it (`QwenParserLiteralReading.rendersSiblingType`, the
         // SDK's `ToolArgumentNormalization.rendersSiblingType`).
         let renderHint = value != .null && QwenParserLiteralReading.rendersSiblingType(object)
-        if !unionAsserted, !finiteMatched, !refBearing, !renderHint {
+        // An authored type restricts a finite choice or a union. Keep the
+        // existing repair heuristic for render hints on every other path.
+        if work != nil || (!unionAsserted && !finiteMatched && !refBearing && !renderHint) {
             let types = schemaTypes(object["type"])
             if !types.isEmpty,
                 !types.contains(where: { matches(value, type: $0) })
@@ -665,6 +859,22 @@ enum ToolConstraintValidation {
                     guard case .string(let name) = member,
                         presentKeys.contains(unicodeScalarIdentity(name))
                     else {
+                        return .fail
+                    }
+                }
+            }
+            // In Draft 7 a dependency is a list of required property names
+            // or a schema applied to the whole object when its trigger exists.
+            if let work, case .object(let rules)? = object["dependencies"] {
+                guard work.consume(rules.count) else { return .undecided }
+                for (trigger, rule) in rules where presentKeys.contains(unicodeScalarIdentity(trigger)) {
+                    if case .array(let names) = rule {
+                        guard work.consume(names.count) else { return .undecided }
+                        for entry in names {
+                            guard case .string(let name) = entry,
+                                  presentKeys.contains(unicodeScalarIdentity(name)) else { return .fail }
+                        }
+                    } else if !holds(sub(value, rule)) {
                         return .fail
                     }
                 }

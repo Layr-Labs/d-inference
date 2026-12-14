@@ -236,6 +236,10 @@ Subcommands declared by `Darkbloom.configuration.subcommands`:
 
 ### `darkbloom start`
 
+The background job forwards `DARKBLOOM_INKLING_VALIDATE_EVERY_AUTO_CALL`.
+It defaults off. See the [configuration reference](../reference/configuration.md)
+for its dependency on the Inkling auto-call check and its effect on streams.
+
 | Flag | Type | Default | Effect |
 |---|---|---|---|
 | `--coordinator-url <url>` | `String?` | `coordinator.url` (`wss://api.darkbloom.dev/ws/provider`) | Override the coordinator WebSocket URL. A release build serves only over TLS: a `wss://` or `https://` URL; any other (`ws://`, `http://`, no scheme) is refused before a start that would register reaches the network or replaces the running provider (`CoordinatorTransportPolicy`). Development and staging builds also accept `ws://`, so a local test coordinator needs one of them; a pen-test build keeps production's rule (`BuildEnvironment.keepsProductionServingRules`). During the TLS handshake the provider checks the build's coordinator host and pinned certificate authority keys (`CoordinatorServerPin`); a release build refuses a URL on another host or a certificate that does not chain to a pinned key, and a debug build logs the difference and continues |

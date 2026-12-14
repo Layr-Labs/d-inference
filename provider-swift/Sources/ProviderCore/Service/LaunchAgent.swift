@@ -972,6 +972,9 @@ public enum LaunchAgent: Sendable {
         InklingMaxTokensCap.environmentKey,
         InklingToolHeartbeatHold.environmentKey,
         InklingAutoCallCheck.environmentKey,
+        // Opt in to checking even after visible output and using captured
+        // declarations when the Inkling auto grammar or retry is enabled.
+        InklingAutoCallCheck.everyCallKey,
         InklingToolReasoningHold.environmentKey,
         InklingToolReasoningHold.gemmaEnvironmentKey,
         InklingToolReasoningHold.qwen4EnvironmentKey,

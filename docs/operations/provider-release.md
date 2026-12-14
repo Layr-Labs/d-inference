@@ -1,6 +1,6 @@
 # Release A Provider Version
 
-> Last updated: 2026-12-12
+> Last updated: 2026-12-14
 
 Build, sign, notarize and publish an explicitly authorized provider artifact.
 The pipeline registers its exact official identity through the external platform
@@ -31,7 +31,9 @@ staging and publication chain for one environment. To find the newest dev releas
 `ProviderCore.version` is prepared as `0.10.26` over `v0.10.25`. Review the
 [`v0.10.26` changelog entry](../../CHANGELOG.md) and
 [provider release notes](../releases/provider-v0.10.26.md) for Gemma 4 tool-call checks and
-Qwen4-35B-A3B prompt scheduling. The SDK reference stays at the previous release's version.
+Qwen4-35B-A3B prompt scheduling, the M5 Ultra concurrent decode policy and opt-in Inkling
+validation. The candidate SDK pin includes fixed-grid finishing claims in first-token forecasts.
+Confirm the reviewed SDK revision is available from the upstream release history before tagging.
 
 Before tagging `v0.10.26`:
 

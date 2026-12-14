@@ -11,7 +11,7 @@ import Darwin
 ///
 /// An operator value always wins: a switch the environment (the shell, or the
 /// LaunchAgent plist, which forwards each key) sets to a non-empty value is the
-/// SDK's to read, so `<KEY>=0` is the kill switch and restores 0.10.12's
+/// SDK's to read. For boolean switches `<KEY>=0` is the kill switch and restores 0.10.12's
 /// behaviour on every model, and `1` turns a switch on for every model. A switch
 /// left unset (or empty) follows this release's evidence, on only where it was
 /// measured in its ON state:
@@ -214,12 +214,17 @@ public enum SDKFeatureDefaults {
     /// identical. On by default on an M5 Ultra only: not measured on other chips.
     static let gemmaFusedDecode: [String] = ["DARKBLOOM_GEMMA4_FUSED_NORMS", "DARKBLOOM_GEMMA_LAYER_SUBMIT"]
 
-    /// Process-wide switches on by default only on an M5 Ultra, the chip they
-    /// were measured on, as `MTPAutomaticVerificationPolicy` scopes Gemma 4's
-    /// draft depth by chip. In this release: Gemma 4's fused decode kernels
-    /// with its layer submission. Any other chip, and an operator's value on
-    /// any chip, keep the SDK's own default.
-    static let m5UltraOnly: [String] = gemmaFusedDecode
+    /// The SDK stops drafting at this many decode rows, not at this many
+    /// admitted requests. Keep the solo drafter and the ordinary batch width.
+    /// Two Qwen4 A3B streams on M5 Ultra measured 138–139 vs 33–44 tok/s
+    /// each with identical sampled output. The SDK reads this once at startup.
+    static let qwen4CohortRowsKey = "DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS"
+
+    static let m5UltraOnly: [String] = gemmaFusedDecode + [qwen4CohortRowsKey]
+
+    private static func defaultValue(for key: String) -> String {
+        key == qwen4CohortRowsKey ? "2" : "1"
+    }
 
     /// `onByDefault` plus the chip-scoped switches for `chipName`
     /// (`parseChipIdentity`); `m5Ultra` is `m5UltraOnly` unless a test passes one.
@@ -272,10 +277,10 @@ public enum SDKFeatureDefaults {
     ]).union(m5UltraOnly)
 
     /// The keys a parent `darkbloom` injected: named in `environment`'s marker,
-    /// injectable, with the value still `1`.
+    /// injectable, with the release value still present.
     static func inherited(_ environment: [String: String]) -> Set<String> {
         Set((environment[injectedMarkerKey] ?? "").split(separator: ",").map(String.init))
-            .filter { injectableKeys.contains($0) && environment[$0] == "1" }
+            .filter { injectableKeys.contains($0) && environment[$0] == defaultValue(for: $0) }
     }
 
     /// Whether `key`'s value is the release's (this process's, or a parent's
@@ -409,7 +414,7 @@ public enum SDKFeatureDefaults {
         onByDefault: [String] = onByDefault, environment: [String: String]
     ) -> [String: String] {
         onByDefault.reduce(into: [:]) { out, key in
-            if environment[key]?.isEmpty ?? true { out[key] = "1" }
+            if environment[key]?.isEmpty ?? true { out[key] = defaultValue(for: key) }
         }
     }
 
@@ -422,7 +427,7 @@ public enum SDKFeatureDefaults {
     }
 
     /// A key a parent `darkbloom` injected (named in its marker, value still
-    /// `1`) counts as unset, so this release's list decides it again: re-set
+    /// the release default) counts as unset, so this release's list decides it again: re-set
     /// and recorded as injected if listed, unset if not. Every listed key the
     /// environment leaves unset or empty is turned on; the marker names them.
     static func plan(onByDefault: [String] = onByDefault, environment: [String: String]) -> Plan {
@@ -480,7 +485,8 @@ public enum SDKFeatureDefaults {
                         logprobBuilds: Set<String> = [],
                         logitBiasBuilds: Set<String> = []) -> String? {
         var on = injected.sorted().map { key in
-            key == NativeReasoningBudget.environmentKey
+            if key == qwen4CohortRowsKey { return "\(key)=\(defaultValue(for: key))" }
+            return key == NativeReasoningBudget.environmentKey
                 ? "\(key) (\(reasoningBudgetFamilies.map { "\($0)" }.sorted().joined(separator: ", ")))" : key
         }
         for (key, builds, scope) in [(constraintSpansKey, spansBuilds, ""),

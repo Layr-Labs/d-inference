@@ -1,6 +1,6 @@
 # Configuration reference
 
-> Last updated: 2026-12-09
+> Last updated: 2026-12-14
 
 Provider CLI and native-runtime environment variables, compiled defaults and reading symbols. Secrets are named, never valued. Unless specified otherwise, values are read at process start.
 
@@ -1022,7 +1022,7 @@ them.
 | `DARKBLOOM_QWEN4_PAGED_SELECTED_GATHER_BOUND` | `0` | on unless exactly `1` (or an on word for the selected-page read): `0` restores |
 | `DARKBLOOM_QWEN4_QSA_PARALLEL_SCORES` | `0` | on unless exactly `1` (or an on word for the selected-page read): `0` restores |
 | `DARKBLOOM_QWEN4_QSA_PARALLEL_FULL_KV` | `0` | on unless exactly `1` (or an on word for the selected-page read): `0` restores |
-| `DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS` | `5` | changes capacity: drops reviewed serving profiles; `5` restores the earlier A3B cohort cap |
+| `DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS` | `5` | `SDKFeatureDefaults` sets `2` on M5 Ultra when unset or empty: Qwen4 skips drafts at two or more decode rows, retaining solo speculation and batching. Other chips use the SDK default. Changes capacity: drops reviewed serving profiles; only `5` is forwarded as a service override and restores the earlier A3B cohort cap. |
 | `DARKBLOOM_QWEN4_AFFINE_QMM` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_AFFINE_INJECT_PAD` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_AFFINE_QMV` | `0`, `false`, `no` or `off` | - |

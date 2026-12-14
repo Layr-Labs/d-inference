@@ -102,6 +102,9 @@ enum ToolChoicePromptPolicy {
         /// the request can still go to another Mac (`InklingAutoCallCheck`).
         /// Set by the serving path.
         var validatesAutoCallsBeforeStart = false
+        /// Native Inkling auto only. A local retry inherits this flag even
+        /// though the sampler frames its second attempt as required.
+        var checksEveryInklingCall = false
         var settlesGemmaFrameAtLimit = GemmaAutoCallCheck.frameAtLimitEnabled
         /// A first attempt's same-Mac retry row (`InklingAutoCallRetry.Row`),
         /// told when a call is refused for `format` or `pattern` alone, so
@@ -148,7 +151,7 @@ enum ToolChoicePromptPolicy {
         /// of the request validated.
         func returnsAutoCallsAsGenerated(afterResponseStarted started: Bool) -> Bool {
             guard mode == .auto, let tools, !tools.isEmpty else { return false }
-            if validatesAutoCallsBeforeStart, !started { return false }
+            if checksEveryInklingCall || (validatesAutoCallsBeforeStart && !started) { return false }
             return !tools.contains { $0.function.strict == true } || (started && strictCallsAsGenerated)
         }
     }

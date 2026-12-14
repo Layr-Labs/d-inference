@@ -1006,6 +1006,9 @@ public enum LaunchAgent: Sendable {
         InklingMaxTokensCap.environmentKey,
         InklingToolHeartbeatHold.environmentKey,
         InklingAutoCallCheck.environmentKey,
+        // Opt in to checking even after visible output and using captured
+        // declarations when the Inkling auto grammar or retry is enabled.
+        InklingAutoCallCheck.everyCallKey,
         InklingToolReasoningHold.environmentKey,
         InklingToolReasoningHold.gemmaEnvironmentKey,
         InklingToolReasoningHold.qwen4EnvironmentKey,
@@ -1315,7 +1318,20 @@ public enum LaunchAgent: Sendable {
         // on-by-default encrypted SSD KV cache) would be silently ignored by the
         // daemon. Persist the allowlisted passthrough vars into the plist so the
         // operator actually has a per-machine off switch.
-        let environmentVariables = passthroughEnvironment(from: environment)
+        var environmentVariables = passthroughEnvironment(from: environment)
+        // Keep both mixed-cap keys out of general passthrough. Only the single-Mac
+        // provider may persist this exact operator entry, never a list or a global
+        // fallback. Like foreground tuning it disqualifies reviewed profiles.
+        let key = MixedPrefillPolicy.modelKey
+        if let entry = environment[key], entry == "gemma-4-26b-qat-4bit=1024",
+           environment[MixedPrefillPolicy.globalKey] == nil,
+           !SDKFeatureDefaults.isInjected(key, in: environment),
+           environment[SDKFeatureDefaults.injectedMarkerKey]?.split(separator: ",").contains(Substring(key)) != true,
+           label == Self.label, programArguments.dropFirst().starts(with: ["start", "--foreground"]),
+           isSingleMacStartJob(programArguments),
+           !programArguments.dropFirst().contains(where: { $0.hasPrefix("--distributed=") || $0.hasPrefix("--cluster-member=") }) {
+            environmentVariables[key] = entry
+        }
         if !environmentVariables.isEmpty {
             plistDict["EnvironmentVariables"] = environmentVariables
         }

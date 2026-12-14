@@ -1,5 +1,5 @@
 <!--
-> Last updated: 2026-12-12
+> Last updated: 2026-12-14
 
 The GitHub release notes of provider v0.10.26 (scripts/provider_release_notes.py publishes this file).
 -->
@@ -19,10 +19,22 @@ chunk of a long prompt sooner when other requests are generating replies.
 - **Qwen4-35B-A3B under load.** Between prompt chunks, the provider now gives other replies one
   decode-only step instead of two. This can shorten the wait for the first token of a long prompt
   at the cost of slower streaming for a reply already in progress. It does not change concurrency limits.
+- **Concurrent Qwen4 replies on M5 Ultra.** When two or more rows decode together, the provider
+  skips speculative drafts. A single decoding row can still use speculative decoding.
+- **Inkling 2 automatic tool calls.** Providers receiving original tool declarations can check
+  later calls even after reasoning or an earlier call has streamed. A later violation ends the
+  stream with an error. This check is off by default.
+- **First-token forecasts.** When the optional fixed-grid finishing policy is enabled, the SDK
+  accounts for waiting prompts and displaced work. It can decline to estimate a time when the
+  remaining work is uncertain. The policy stays off by default.
 
 ## Operator controls
 
 The Gemma checks and reasoning hold are on by default. To disable them individually, set
 `DARKBLOOM_GEMMA_TOOL_ARGUMENT_CHECKS=0` or `DARKBLOOM_GEMMA_TOOL_REASONING_HOLD=0`.
 `DARKBLOOM_QWEN4_DECODE_STEPS_BETWEEN_CHUNKS=2` restores the previous scheduling interval.
+The M5 Ultra default for `DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS` is `2`. The installed service
+accepts `5` as an explicit override for the earlier A3B threshold.
+`DARKBLOOM_INKLING_VALIDATE_EVERY_AUTO_CALL=1` enables the later-call check when the existing
+Inkling automatic tool-call check is enabled.
 The optional Gemma schema-reading switches have no effect with the SDK bundled in this candidate.

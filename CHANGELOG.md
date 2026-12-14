@@ -10,14 +10,23 @@ qualification, opt-in and deployment limits rather than claiming activation.
 
 ## v0.10.26 — candidate (unpublished)
 
-Prepared on 2026-12-12; tagging and publication are separate steps.
+Prepared on 2026-12-12, updated on 2026-12-14; tagging and publication are separate steps.
 
 ### Upgrade and rollout notes
 
 - Gemma 4 checks more tool arguments before sending a response. Waiting for a complete call can delay the first byte.
 - Qwen4-35B-A3B now holds one decode-only step between prompt chunks. Set
   `DARKBLOOM_QWEN4_DECODE_STEPS_BETWEEN_CHUNKS=2` to restore two.
-- This provider update does not deploy coordinator changes or change the SDK reference.
+- The SDK now accounts for finishing claims in first-token forecasts when the optional
+  fixed-grid policy is enabled. It remains off by default. Coordinator updates ship separately.
+
+### Validate Inkling 2 auto calls after streaming begins
+
+Set `DARKBLOOM_INKLING_VALIDATE_EVERY_AUTO_CALL=1` on a provider receiving original tool declarations to check complete calls even after reasoning or an earlier call leaves. A later violation ends the stream with an error. The existing optional grammar and single pre-output retry can use captured argument types. The new switch defaults off and requires the existing Inkling auto-call check.
+
+### Keep Qwen4 speculative decoding for solo streams on M5 Ultra
+
+Qwen4 now skips speculative drafts when two or more rows decode together on an M5 Ultra. Requests still batch together, and a single decoding row remains eligible for speculation.
 
 ### An opt-in sampler grammar for Gemma 4 `auto` tool calls
 

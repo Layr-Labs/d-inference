@@ -299,8 +299,8 @@ integrity, load admission, post-load checks, reslice and failure-unwind ordering
 ordinary MTP upgrade retains its existing target eligibility and object identity.
 
 The Qwen4 cohort threshold in `SDKFeatureDefaults` controls autoregressive
-drafts, not native block width. On M5 Ultra it skips drafting when two or
-more rows decode together. It does not disable the native block planner or
+drafts, not native block width. On M5 Max and M5 Ultra, Qwen4 skips drafting
+when two or more rows decode together. It does not disable the native block planner or
 limit how many native requests the bridge can admit.
 
 The AR first-token forecast, including the optional fixed-grid finishing

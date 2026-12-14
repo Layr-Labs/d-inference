@@ -19,7 +19,7 @@ chunk of a long prompt sooner when other requests are generating replies.
 - **Qwen4-35B-A3B under load.** Between prompt chunks, the provider now gives other replies one
   decode-only step instead of two. This can shorten the wait for the first token of a long prompt
   at the cost of slower streaming for a reply already in progress. It does not change concurrency limits.
-- **Concurrent Qwen4 replies on M5 Ultra.** When two or more rows decode together, the provider
+- **Concurrent Qwen4 replies on M5 Max and M5 Ultra.** When two or more rows decode together, the provider
   skips speculative drafts. A single decoding row can still use speculative decoding.
 - **Inkling 2 automatic tool calls.** Providers receiving original tool declarations can check
   later calls even after reasoning or an earlier call has streamed. A later violation ends the
@@ -33,7 +33,7 @@ chunk of a long prompt sooner when other requests are generating replies.
 The Gemma checks and reasoning hold are on by default. To disable them individually, set
 `DARKBLOOM_GEMMA_TOOL_ARGUMENT_CHECKS=0` or `DARKBLOOM_GEMMA_TOOL_REASONING_HOLD=0`.
 `DARKBLOOM_QWEN4_DECODE_STEPS_BETWEEN_CHUNKS=2` restores the previous scheduling interval.
-The M5 Ultra default for `DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS` is `2`. The installed service
+On M5 Max and M5 Ultra, `DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS` defaults to `2`. The installed service
 accepts `5` as an explicit override for the earlier A3B threshold.
 `DARKBLOOM_INKLING_VALIDATE_EVERY_AUTO_CALL=1` enables the later-call check when the existing
 Inkling automatic tool-call check is enabled.

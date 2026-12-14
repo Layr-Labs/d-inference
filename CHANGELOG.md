@@ -24,9 +24,9 @@ Prepared on 2026-12-12, updated on 2026-12-14; tagging and publication are separ
 
 Set `DARKBLOOM_INKLING_VALIDATE_EVERY_AUTO_CALL=1` on a provider receiving original tool declarations to check complete calls even after reasoning or an earlier call leaves. A later violation ends the stream with an error. The existing optional grammar and single pre-output retry can use captured argument types. The new switch defaults off and requires the existing Inkling auto-call check.
 
-### Keep Qwen4 speculative decoding for solo streams on M5 Ultra
+### Keep Qwen4 speculative decoding for solo streams on M5 Max and M5 Ultra
 
-Qwen4 now skips speculative drafts when two or more rows decode together on an M5 Ultra. Requests still batch together, and a single decoding row remains eligible for speculation.
+On M5 Max and M5 Ultra, Qwen4 now skips speculative drafts when two or more rows decode together. Requests still batch together, and a single decoding row remains eligible for speculation.
 
 ### An opt-in sampler grammar for Gemma 4 `auto` tool calls
 

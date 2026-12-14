@@ -220,18 +220,18 @@ public enum SDKFeatureDefaults {
     /// each with identical sampled output. The SDK reads this once at startup.
     static let qwen4CohortRowsKey = "DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS"
 
-    static let m5UltraOnly: [String] = gemmaFusedDecode + [qwen4CohortRowsKey]
+    static let m5UltraOnly: [String] = gemmaFusedDecode
 
     private static func defaultValue(for key: String) -> String {
         key == qwen4CohortRowsKey ? "2" : "1"
     }
 
-    /// `onByDefault` plus the chip-scoped switches for `chipName`
-    /// (`parseChipIdentity`); `m5Ultra` is `m5UltraOnly` unless a test passes one.
-    static func chipScopedOnByDefault(chipName: String, m5Ultra: [String] = SDKFeatureDefaults.m5UltraOnly) -> [String] {
+    /// Max and Ultra share the Qwen4 threshold, but only Ultra gets Gemma's decode switches.
+    static func chipScopedOnByDefault(chipName: String) -> [String] {
         switch parseChipIdentity(chipName) {
-        case (.m5, .ultra): return SDKFeatureDefaults.onByDefault + m5Ultra
-        default: return SDKFeatureDefaults.onByDefault
+        case (.m5, .ultra): return onByDefault + m5UltraOnly + [qwen4CohortRowsKey]
+        case (.m5, .max): return onByDefault + [qwen4CohortRowsKey]
+        default: return onByDefault
         }
     }
 
@@ -272,6 +272,7 @@ public enum SDKFeatureDefaults {
     static let injectableKeys: Set<String> = Set([
         "DARKBLOOM_GEMMA_SCHEMA_COERCION", NativeReasoningBudget.environmentKey, "DARKBLOOM_GEMMA_REOPENED_THOUGHTS",
         "DARKBLOOM_CBV2_FINISHING_PROMPT_LANE", "DARKBLOOM_CBV2_TOPK_FIRST", "DARKBLOOM_QWEN4_DECODE_TEXT_POSITIONS",
+        qwen4CohortRowsKey,
         // Still recognized when a parent running a build with the M5 Ultra row-block default passes it marked.
         "DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS",
     ]).union(m5UltraOnly)

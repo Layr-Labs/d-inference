@@ -27,7 +27,8 @@ FIELDS = {
     "coordinatorHTTPURL": "Default coordinator HTTP base URL.",
     "coordinatorWebSocketURL": "Default coordinator provider WebSocket URL.",
     "modelCDNURL": "Must equal the coordinator's MODEL_REGISTRY_CDN_BASE_URL for the same\n"
-                   "environment. Dev reads the production CDN, read only.",
+                   "environment. Dev and staging read the production CDN, read only; the pen-test\n"
+                   "reads only its own CDN.",
     "cliName": "Name of the provider CLI: the executable in the app and the `bin/` link.",
     "enclaveName": "Name of the Secure Enclave helper executable and its `bin/` link.",
     "appBundleName": "Name of the signed app bundle in the install directory.",
@@ -115,7 +116,7 @@ def markdown_value(value):
     return f"`{value}`"
 
 
-COLUMN_LABELS = {"prod": "Production", "dev": "Dev", "staging": "Staging"}
+COLUMN_LABELS = {"prod": "Production", "dev": "Dev", "staging": "Staging", "pentest": "Pen-test"}
 
 
 def render_table(document):

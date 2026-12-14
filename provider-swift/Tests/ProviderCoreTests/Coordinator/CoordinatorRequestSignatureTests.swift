@@ -174,11 +174,13 @@ struct CoordinatorRequestSignatureTests {
 
     /// Production and dev builds pin the key their coordinator logs at startup
     /// (`provider request-signing key key_id=…`) and still serve a request
-    /// without a signature; staging pins none. Changing a key or requiring a
-    /// signature is a deliberate change that updates this.
+    /// without a signature; staging and the pen-test pin none (the pen-test
+    /// coordinators sign nothing). Changing a key or requiring a signature is
+    /// a deliberate change that updates this.
     @Test(arguments: BuildEnvironment.allCases)
     func eachEnvironmentPinsTheKeyItsCoordinatorLogged(environment: BuildEnvironment) throws {
-        let logged: [BuildEnvironment: [String]] = [.prod: ["e7d53f46617e9494"], .dev: ["7c638fff1a85dd4a"], .staging: []]
+        let logged: [BuildEnvironment: [String]] = [.prod: ["e7d53f46617e9494"], .dev: ["7c638fff1a85dd4a"], .staging: [],
+                                                    .pentest: []]
         let pin = CoordinatorRequestSigningKeys.pin(for: environment)
         let keys = try pin.publicKeys.map {
             try Curve25519.Signing.PublicKey(rawRepresentation: #require(Data(base64Encoded: $0)))

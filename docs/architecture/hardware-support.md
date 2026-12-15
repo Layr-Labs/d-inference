@@ -1,6 +1,6 @@
 # Hardware support and the provider memory model
 
-> Last updated: 2026-11-24
+> Last updated: 2026-12-15
 
 What hardware the provider runs on and how it decides, in bytes, whether a
 model may load and how much KV cache each resident model may use. Read this to
@@ -649,6 +649,14 @@ through the measured free memory.
   buffer cache) must satisfy `loadIsServeable` (≥ `minimumLoadKVBytes`) or the model is
   unloaded and the load rejected
   (`provider-swift/Sources/ProviderCore/Inference/Memory/KVHeadroomProbe.swift`).
+  Daemon probes receive both `resolvedActivationReserveBytes` and the operator
+  config reserve (`ProviderLoop.resolvedConfigReserveBytes`, from
+  `provider.memory_reserve_gb`, default `4` GiB), so the probe's effective cap
+  matches `GlobalKVCacheBudget`'s. The GLM5Next benchmark loader derives its
+  post-load probe reserves from its `GlobalKVCacheBudget` via
+  `EngineV2Factory.benchmarkHeadroomProbeReserves`, so its probe carves the same
+  `operatorReserveBytes` as its budget. Standalone probes remain at `0` because
+  their budgets pass `configReserveBytes: 0`.
 - `EngineV2KVSizing` and `EngineV2Reslice` assign the admitted
   [KV slot grants](#kv-slot-grants). A paged build must also expose a backend
   ceiling at least `minimumLoadKVBytes`; empty segmented storage can satisfy
@@ -1148,7 +1156,11 @@ grant or reported capacity field changes, so
 5. A load passes only if `weights × memoryOverheadFactor + activations +
    minimumLoadKVBytes ≤ freeForLoadGb` and, after loading, measured live KV
    headroom is ≥ `minimumLoadKVBytes` — `canLoad`, `loadIsServeable`,
-   `KVHeadroomProbe.hasServeableKVHeadroom`. The managed Nemotron Super load
+   `KVHeadroomProbe.hasServeableKVHeadroom`, with the daemon probes and the
+   GLM5Next benchmark loader applying the same operator `memory_reserve_gb`
+   config reserve as their budgets (`ProviderLoop.resolvedConfigReserveBytes`,
+   `EngineV2Factory.benchmarkHeadroomProbeReserves`); standalone budgets pass no
+   config reserve. The managed Nemotron Super load
    replaces the first term with its own claim's ledger room, which keeps no
    load reserve — `ProviderLoop.evictUntilNemotronSuperFits`,
    `nemotronSuperLoadIsCertainToFail`.

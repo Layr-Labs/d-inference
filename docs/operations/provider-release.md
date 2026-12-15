@@ -825,7 +825,11 @@ with `version_override` or with `validation_only`. The version is
    gets a short-lived GitHub OIDC token, which the pen-test's identity
    provider `github-d-inference-pentest` exchanges for the account
    `pentest-release-upload`. That account may only create objects under
-   `releases/` in that bucket. The Terraform root `pentest` of
+   `releases/` in that bucket. Because GitHub Actions checks reusable-workflow
+   permissions statically at startup, every caller of `release-provider.yml`
+   (`release-swift.yml` and `release-dev-branch.yml`) grants `id-token: write`,
+   while every other job inside `release-provider.yml` narrows its job
+   permissions without `id-token`. The Terraform root `pentest` of
    darkbloom-platform makes the bucket, the provider and the account.
 
 The lane makes no tag, no GitHub release and no R2 object, and it registers

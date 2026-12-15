@@ -74,8 +74,9 @@ name: Provider Release Lane (reusable)
 # environment holds a new copy of the signing secrets. It reads no R2, coordinator
 # or release key secret: stage-release and publish-release do not run for it,
 # and its job stage-pentest names no environment and reads no secret. It
-# uploads with a short-lived GitHub OIDC token that Google exchanges for the
-# pen-test upload account (darkbloom-platform deploy/terraform/pentest), which
+# uploads with a short-lived GitHub OIDC token that Google exchanges for a
+# federated token of the pen-test's identity provider (darkbloom-platform
+# deploy/terraform/pentest); no service account is impersonated. That identity
 # may only create objects under releases/ in the pen-test's bucket.
 # No other job names an environment or reads a secret. Source verification
 # still gates every job. The publication secrets carry the environment's
@@ -1487,7 +1488,9 @@ jobs:
     runs-on: ubuntu-24.04
     # No environment and no secret. The pen-test's identity provider admits
     # only a dispatch on master of release-swift.yml calling this workflow
-    # file, and names the principal by this file's job_workflow_ref.
+    # file, and names the principal by this file's job_workflow_ref. The
+    # bucket grants that principal itself (direct Workload Identity
+    # Federation): no service account is impersonated.
     timeout-minutes: 60
     permissions:
       contents: read
@@ -1500,10 +1503,9 @@ jobs:
       RELEASE_PAYLOAD_SHA256: ${{ needs.build-and-release.outputs.payload_sha256 }}
       RELEASE_PROVENANCE_SHA256: ${{ needs.build-and-release.outputs.provenance_sha256 }}
       RELEASE_SIGNING_RUN_ID: ${{ needs.build-and-release.outputs.signing_run_id }}
-      # darkbloom-platform deploy/terraform/pentest: the identity provider and
-      # the upload account: names only.
+      # darkbloom-platform deploy/terraform/pentest: the identity provider
+      # (a name, not a secret).
       PENTEST_WIF_PROVIDER: projects/907319144169/locations/global/workloadIdentityPools/pentest-github/providers/github-d-inference-pentest
-      PENTEST_UPLOAD_ACCOUNT: pentest-release-upload@darkbloom-dev.iam.gserviceaccount.com
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -1525,8 +1527,11 @@ jobs:
             --run-id "$RELEASE_SIGNING_RUN_ID" --directory "$RUNNER_TEMP/provider-publication"
       - uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3.0.0
         with:
+          # Direct Workload Identity Federation: no service_account, so gcloud
+          # uses the federated token itself. The project only names where
+          # gcloud bills its own calls; the upload is to a named bucket.
           workload_identity_provider: ${{ env.PENTEST_WIF_PROVIDER }}
-          service_account: ${{ env.PENTEST_UPLOAD_ACCOUNT }}
+          project_id: darkbloom-dev
       - name: Check for preinstalled gcloud
         id: gcloud
         run: |

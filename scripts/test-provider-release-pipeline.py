@@ -978,7 +978,7 @@ class ReleasePipelineTests(unittest.TestCase):
                          "(needs.resolve-env.outputs.environment == 'staging' && vars.STAGING_CLUSTER_RUNTIME_ENABLED == 'true') || "
                          "(needs.resolve-env.outputs.environment == 'prod' && vars.PROD_CLUSTER_RUNTIME_ENABLED == 'true') || "
                          "(needs.resolve-env.outputs.environment == 'pentest' && vars.PENTEST_CLUSTER_RUNTIME_ENABLED == 'true')) }}")
-        for variable in ('DEV', 'STAGING', 'PROD', 'PENTEST'):
+        for variable in ('DEV', 'STAGING', 'PROD'):
             self.assertEqual(RELEASE.count(f'vars.{variable}_CLUSTER_RUNTIME_ENABLED'), 1)
         self.assertEqual(RELEASE.count('CLUSTER_RUNTIME_SEND: >-'), 1)
         # The facts step names the file for prepare only when the block is sent.

@@ -7403,13 +7403,13 @@ evidence, not a change to the normal final-row contract or the near-tie rule
    two barriers. The kernel guards its work and its stores instead of letting
    some threads return early, so every thread reaches the clear; a return
    before the clear exits the whole threadgroup before it uses threadgroup
-   memory. The paged attention partition pass, `PagedQuantizedTransfers`,
-   `PagedQuantizedSelectedGather` and `PagedRowsVectorSDPA` clear their arrays
-   the same way, with the shared helper that other mlx-swift-lm custom kernels
-   can prepend to their headers. The clears do not change outputs. The NAX
-   kernels, which run only on M5-class GPUs, are outside this rule, and so are
-   the model-specific mlx-swift-lm custom kernels outside the paged backend,
-   which are not yet changed —
+   memory. Every mlx-swift-lm custom kernel that stages request data in a
+   threadgroup array clears it the same way, with a shared helper prepended to
+   the kernel's header: paged attention, the continuous-batching sampling
+   kernels and the model kernels, their NAX variants included. The clears do
+   not change outputs. Outside this rule are MLX's NAX kernels, which run only
+   on M5-class GPUs, and the mlx-swift-lm kernels whose threadgroup arrays hold
+   only weights or seeded calibration rows —
    `libs/mlx-swift/Source/Cmlx/mlx/mlx/backend/metal/kernels/utils.h`
    (`clear_threadgroup_memory`),
    `libs/mlx-swift-lm/Libraries/MLXLMCommon/ThreadgroupScratch.swift`

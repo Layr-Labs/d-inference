@@ -10,7 +10,7 @@ import Foundation
 /// service sees only what its plist forwards, so `LaunchAgent.passthroughEnvironment`
 /// forwards these switches, and only with a restoring value (`restores`):
 /// a value that turns something on, a diagnostic (token-logging round logs,
-/// profilers), a non-exact opt-in (tensor-unit QSA) and a test-only key are
+/// profilers), an experimental opt-in and a test-only key are
 /// never written into the plist.
 ///
 /// A reviewed serving profile is a measured runtime. A switch that changes
@@ -202,6 +202,9 @@ public enum Qwen4KillSwitches {
         // Prefill.
         Switch("DARKBLOOM_QWEN4_HC_PREFILL", .offWord),
         Switch("DARKBLOOM_QWEN4_HC_PREFILL_NAX", .offWord),
+        Switch("DARKBLOOM_QWEN4_QSA_NAX", .offWord),
+        Switch("DARKBLOOM_QWEN4_QSA_INDEXER_NAX", .offWord),
+        Switch("DARKBLOOM_QWEN4_GDN_PIPELINED", .offWord),
         Switch("DARKBLOOM_QWEN4_QSA_PREFILL_STRIDED_KV", .offWord),
         Switch("DARKBLOOM_QWEN4_PREFILL_MIRROR", .zero, onByDefault: false),
         Switch("DARKBLOOM_QWEN4_GDN_PACKED", .offWord),

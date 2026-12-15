@@ -14,6 +14,11 @@ extension EngineV2Factory {
     public static let defaultSoloPrefillStripeTokens = 2048
     /// Dense recurrent prefill can use a larger stripe without MoE tile limits.
     public static let defaultDenseQwenSoloPrefillStripeTokens = 4096
+    /// Qwen4-35B-A3B (`qwen4_moe`, `qwen4_moe_text`) promotes its stripe to a
+    /// company-invariant fixed prefill chunk grid (`prefillPartitionIgnoresCompany`).
+    /// 4,096 tokens amortizes MoE expert reads and QSA prefill setup while
+    /// keeping mixed-step pauses bounded.
+    public static let defaultQwen4MoESoloPrefillStripeTokens = 4096
 
     public static let maxPartialPrefillsKey = "DARKBLOOM_CBV2_MAX_PARTIAL_PREFILLS"
     public static let defaultMaxConcurrentPartialPrefills: Int? = 1
@@ -56,7 +61,19 @@ extension EngineV2Factory {
     static func defaultSoloPrefillStripeTokens(
         for model: (any LanguageModel)?
     ) -> Int {
-        isDenseQwen35(model) ? defaultDenseQwenSoloPrefillStripeTokens : defaultSoloPrefillStripeTokens
+        if isDenseQwen35(model) { return defaultDenseQwenSoloPrefillStripeTokens }
+        if isQwen4MoE(model) { return defaultQwen4MoESoloPrefillStripeTokens }
+        return defaultSoloPrefillStripeTokens
+    }
+
+    /// Qwen4-35B-A3B (`qwen4_moe`, `qwen4_moe_text`), excluding Flash-Next
+    /// (`qwen4_exp`, `qwen4_exp_text`).
+    static func isQwen4MoE(_ model: (any LanguageModel)?) -> Bool {
+        guard let type = qwen4ModelType(model)?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        else { return false }
+        return qwen4DecodeStepsDefaultModelTypes.contains(type)
     }
 
     /// MoE subclasses the dense target, so exclude it explicitly.
@@ -121,6 +138,16 @@ extension EngineV2Factory {
         // (`CBv2MultimodalPlan.validate`), so the budget must hold one too.
         if isGemma4(model) {
             budget = max(budget, gemma4MaximumMediaBlockTokens)
+        }
+        // Qwen4-35B-A3B promotes `soloPrefillStripeTokens` to its company-invariant
+        // fixed prefill chunk grid (`prefillPartitionIgnoresCompany`,
+        // `disarmsSoloStripe`), so the scheduler no longer raises its step budget
+        // to the stripe at plan time. Keep `maxBatchedTokensPerStep` at least
+        // `max(chunk, stripe)` so the 4,096-token default and explicit
+        // `DARKBLOOM_CBV2_SOLO_PREFILL_STRIPE` overrides (e.g. 8,192) widen the
+        // step budget instead of clamping at the 2,048-token SDK default.
+        if isQwen4MoE(model) {
+            budget = max(budget, max(chunk, stripe ?? 0))
         }
         let sdkChunk = CBv2SchedulerConfig().prefillChunkSize
         return PrefillGeometry(

@@ -68,8 +68,7 @@ struct Qwen4KillSwitchesTests {
     static let neverForwarded = [
         "DARKBLOOM_QWEN4_MTP_ROUND_LOG", "DARKBLOOM_QWEN4_MTP_DRAFT_PROFILE", "DARKBLOOM_QWEN4_DECODE_PROFILE",
         "DARKBLOOM_QWEN4_PREFILL_PROFILE", "DARKBLOOM_QWEN4_STAGE_REPEAT", "DARKBLOOM_QWEN4_DUMP_DIR",
-        "DARKBLOOM_QWEN4_DECODE_PROFILE_MAX_ROWS", "DARKBLOOM_QWEN4_QSA_NAX", "DARKBLOOM_QWEN4_GDN_PIPELINED",
-        "DARKBLOOM_QWEN4_QSA_INDEXER_NAX", "DARKBLOOM_QWEN4_QMV_MULTI_TOKEN",
+        "DARKBLOOM_QWEN4_DECODE_PROFILE_MAX_ROWS", "DARKBLOOM_QWEN4_QMV_MULTI_TOKEN",
         "DARKBLOOM_QWEN4_LAYER_ASYNC_EVERY", "DARKBLOOM_QWEN4_GDN_VALUE_BLOCK", "DARKBLOOM_QWEN4_QSA_DECODE_GATHER",
         "DARKBLOOM_QWEN4_QMV_ANY_N", "DARKBLOOM_QWEN4_QMV_FORCE_FAST",
         // Opt-ins, tuning and diagnostics the SDK added on 2026-12-04.
@@ -88,7 +87,7 @@ struct Qwen4KillSwitchesTests {
 
     @Test func theListIsReviewed() {
         let keys = Qwen4KillSwitches.all.map(\.key)
-        #expect(keys.count == 194)
+        #expect(keys.count == 197)
         #expect(Set(keys).count == keys.count)
         #expect(Set(Qwen4KillSwitches.all.filter(\.changesCapacity).map(\.key)) == Self.capacity)
         #expect(Set(Qwen4KillSwitches.all.filter { !$0.onByDefault }.map(\.key))
@@ -149,6 +148,13 @@ struct Qwen4KillSwitchesTests {
         #expect(Qwen4KillSwitches.byKey["DARKBLOOM_QWEN4_MTP_DRAFT_VOCAB"]?.restore == .offWord)
         #expect(Qwen4KillSwitches.byKey["DARKBLOOM_QWEN4_HC_WIDE_SPLIT"]?.restore == .zero)
         #expect(Qwen4KillSwitches.byKey["DARKBLOOM_QWEN4_EXACT_SHARED_GATE"]?.restore == .zero)
+        // Prefill NAX and pipelined GDN kill switches: on by default for prefill,
+        // forwarded at off words so operators can roll back to Steel/Kahan in production.
+        for key in ["DARKBLOOM_QWEN4_QSA_NAX", "DARKBLOOM_QWEN4_QSA_INDEXER_NAX", "DARKBLOOM_QWEN4_GDN_PIPELINED"] {
+            #expect(Qwen4KillSwitches.byKey[key]?.restore == .offWord, "\(key)")
+            #expect(Qwen4KillSwitches.byKey[key]?.onByDefault == true, "\(key)")
+            #expect(Qwen4KillSwitches.byKey[key]?.changesCapacity == false, "\(key)")
+        }
         // An exact value: neither its words nor the other width.
         for (key, value) in ["DARKBLOOM_QWEN4_A3B_PREFILL_TILES": "true", "DARKBLOOM_QWEN4_HC_SPLIT": "32"] {
             #expect(LaunchAgent.passthroughEnvironment(from: [key: value], qwen4ResidencyProjected: false)[key]
@@ -196,7 +202,7 @@ struct Qwen4KillSwitchesTests {
         // A value that is neither the restore nor the default, an unlisted key
         // and a diagnostic still drop the profile.
         for environment in [["DARKBLOOM_QWEN4_MTP_PRIME_TOKENS": "2048"], ["DARKBLOOM_QWEN4_HC_FUSED": "2"],
-                            ["DARKBLOOM_QWEN4_FUTURE_TUNING": "0"], ["DARKBLOOM_QWEN4_QSA_NAX": "1"],
+                            ["DARKBLOOM_QWEN4_FUTURE_TUNING": "0"], ["DARKBLOOM_QWEN4_QMV_MULTI_TOKEN": "1"],
                             ["DARKBLOOM_QWEN4_MTP_ROUND_LOG": "1"], ["DARKBLOOM_CBV2_FUTURE_TUNING": "0"]] {
             #expect(!ServingPerformanceProfiles.runtimeOverridesAreAbsent(environment), "\(environment)")
         }

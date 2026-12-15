@@ -116,7 +116,10 @@ private func measuredProfileFixture() -> ServingPerformanceProfile {
     #expect(resolved(["DARKBLOOM_QWEN4_MULTIROW": "0"]) == nil)
     #expect(resolved(["DARKBLOOM_QWEN4_MTP_COHORTS": "0"]) == nil)
     #expect(resolved(["DARKBLOOM_QWEN4_BATCHED_QSA": "1"]) == nil)
-    #expect(resolved(["DARKBLOOM_QWEN4_QSA_NAX": "1"]) == nil)
+    #expect(resolved(["DARKBLOOM_QWEN4_QSA_NAX": "0", "DARKBLOOM_QWEN4_QSA_INDEXER_NAX": "0",
+                      "DARKBLOOM_QWEN4_GDN_PIPELINED": "0"]) == profile)
+    #expect(resolved(["DARKBLOOM_QWEN4_QSA_NAX": "1"]) == profile)
+    #expect(resolved(["DARKBLOOM_QWEN4_QMV_MULTI_TOKEN": "1"]) == nil)
     #expect(resolved(["DARKBLOOM_QWEN4_MULTIROW_MOE_FOLDS": "0", "DARKBLOOM_QWEN4_MTP_D3_BUMP": "1"]) == profile)
     #expect(resolved(["DARKBLOOM_QWEN4_WIDE_PREFILL": "0"]) == nil)
     #expect(resolved(["DARKBLOOM_CBV2_MTP_CHAINED_PROBE": "0"]) == nil)

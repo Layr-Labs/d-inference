@@ -113,8 +113,10 @@ private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer,
     ) {
         self.upstream = upstream
         self.qwen4Segments = qwen4Segments
-        self.qwen4SegmentCache = qwen4Segments != nil && Qwen4SegmentTokenCache.enabledInProcess
-            ? Qwen4SegmentTokenCache() : nil
+        self.qwen4SegmentCache = qwen4Segments != nil
+            && Qwen4SegmentTokenCache.enabledInProcess
+            && Qwen4SegmentTokenCache.enabled(environment: environment)
+            ? Qwen4SegmentTokenCache(ttl: PromptTokenCachePolicy.ttl(environment: environment)) : nil
         heldBackBytes = Self.byteTokens(heldBackBy: upstream)
         self.chatTemplate = chatTemplate.map {
             HFTemplateFilters.bindingFilters(

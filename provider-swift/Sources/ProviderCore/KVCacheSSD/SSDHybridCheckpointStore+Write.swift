@@ -171,8 +171,9 @@ extension SSDHybridCheckpointStore {
         let localRepeat = writeDemand.observe(short, now: config.nowSeconds())
         let demand = donationWritePolicy(requestID: requestID, localRepeat: localRepeat,
                                         checkpointPosition: manifest.position)
-        // An entry past its TTL is written again, so it is admitted as new.
-        if index.freshFileBytes(tag16: short, now: config.nowSeconds(), ttlSeconds: config.ttlSeconds) == nil {
+        // An entry past its TTL, or a delta whose parent chain expired or was
+        // evicted, cannot be reused; admit its replacement as a fresh write.
+        if index.chain(tag16: short, now: config.nowSeconds(), ttlSeconds: config.ttlSeconds) == nil {
             // Demand gate first: a fleet-novel checkpoint is skipped before any
             // budget is charged (`SSDHybridCheckpointStore+DemandAdmission`).
             // The tag was recorded above, so a local second sighting qualifies.
@@ -209,7 +210,12 @@ extension SSDHybridCheckpointStore {
     /// extends the restored file, or the chain's root once the chain is full.
     /// Every link must be within its TTL. Under a fixed TTL a child is reused
     /// only until its oldest link expires, so a chain with less than half a
-    /// TTL left gets a full checkpoint instead.
+    /// TTL left gets a full checkpoint instead. Because `SSDBlockIndex.chain`
+    /// sums raw on-disk file bytes across links (preserving header-only scans
+    /// without decrypting manifests), a candidate delta must fit both
+    /// `maxReadBytes` and `maxStageMillis` under that conservative sum;
+    /// otherwise the turn rebases onto the root or falls back to a standalone
+    /// checkpoint so `candidate()` never skips what was just written.
     private func deltaEnvelope(requestID: CBv2RequestID?, manifest: CBv2CompleteCheckpointManifest)
         -> SSDHybridCheckpointEnvelope? {
         guard config.incrementalCheckpoints, let requestID,
@@ -217,13 +223,24 @@ extension SSDHybridCheckpointStore {
         let ttl = config.ttlSeconds
         let parentTTL = config.ttlMode.refreshesOnHit || ttl <= 0 ? ttl : max(1, ttl - ttl / 2)
         let now = config.nowSeconds()
+        let placeholderTag = Data(count: 32)
         for parent in restored.files {
             guard let chain = index.chain(tag16: parent.tag16, now: now, ttlSeconds: parentTTL),
                 chain.tags.count < SSDCheckpointDeltaLayout.maximumChainFiles,
                 let envelope = try? SSDHybridCheckpointEnvelope(
                     manifest: manifest, lookupKeys: lookupKeys, maximumPlaintextBytes: config.maxReadBytes,
                     parent: parent),
-                chain.bytes + envelope.plaintextBytes <= config.maxReadBytes else { continue }
+                let deltaFileBytes = try? SSDBlockStore.serializedByteCount(
+                    metadata: envelope.metadata(
+                        tag: placeholderTag, identity: identity, createdAt: now,
+                        backendLayout: config.backendLayout))
+            else { continue }
+            let (projectedPlaintext, plaintextOverflow) = chain.bytes.addingReportingOverflow(envelope.plaintextBytes)
+            let (projectedFileBytes, fileOverflow) = chain.bytes.addingReportingOverflow(deltaFileBytes)
+            guard !plaintextOverflow, projectedPlaintext <= config.maxReadBytes,
+                !fileOverflow,
+                SSDPrefixCachePolicy.estimatedStageMillis(bytes: projectedFileBytes) <= config.maxStageMillis
+            else { continue }
             return envelope
         }
         return nil
@@ -284,8 +301,10 @@ extension SSDHybridCheckpointStore {
             {
                 result.outcome = .cacheEntryEvicted; return
             }
-            // An entry past its TTL is not reused, so it is written again.
-            let alreadyDurable = index.freshFileBytes(
+            // An entry past its TTL, or a delta whose parent chain is no longer
+            // fresh and intact, cannot be reused; rewrite it instead of
+            // validating or dropping the replacement.
+            let alreadyDurable = index.chain(
                 tag16: short, now: config.nowSeconds(), ttlSeconds: config.ttlSeconds) != nil
             if alreadyDurable, job.authenticatedFile?.matches(url: url) == true {
                 // This submission already authenticated all bytes during its

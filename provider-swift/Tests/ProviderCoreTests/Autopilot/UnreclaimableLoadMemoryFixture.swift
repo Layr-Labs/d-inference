@@ -37,7 +37,8 @@ struct UnreclaimableLoadMemoryFixture: Sendable {
     static let superID = NemotronSuperServingPolicy.modelID
     static let gemmaID = "gemma-4-26b-qat-4bit"
     static let glmID = GLM5NextCoordinatorServing.catalogModelID
-    static let weightHash = String(repeating: "d", count: 64)
+    /// Registered for every model: the digest of its cached stub snapshot.
+    static let weightHash = ModelLoadingSandbox.stubSnapshotDigest
     static let physicalBytes: UInt64 = 256 << 30
     static let gemmaBytes = UInt64(16.8 * 1_073_741_824)
     static let idleSuperRoomBytes = UInt64(36.8 * 1_073_741_824)
@@ -235,9 +236,7 @@ struct UnreclaimableLoadMemoryFixture: Sendable {
         let snapshot = cache.appendingPathComponent(ModelScanner.cacheDirectoryName(for: id), isDirectory: true)
             .appendingPathComponent("snapshots", isDirectory: true)
             .appendingPathComponent("0000000000000000000000000000000000000000", isDirectory: true)
-        try FileManager.default.createDirectory(at: snapshot, withIntermediateDirectories: true)
-        try Data(#"{"model_type":"gpt_oss"}"#.utf8).write(to: snapshot.appendingPathComponent("config.json"))
-        try Data(repeating: 0x5a, count: 512).write(to: snapshot.appendingPathComponent("model.safetensors"))
+        try ModelLoadingSandbox.writeStubSnapshot(to: snapshot)
     }
 
     private final class EngineRegistry: @unchecked Sendable {

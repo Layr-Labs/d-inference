@@ -32,18 +32,36 @@ struct ModelLoadingSandbox {
             .appendingPathComponent("loaded-models.json")
     }
 
+    static let stubConfig = #"{"model_type":"gpt_oss"}"#
+
     /// A small model folder: a config file and a few bytes of fake weights.
-    func makeSnapshot(
-        _ name: String, config: String = #"{"model_type":"gpt_oss"}"#
-    ) throws -> URL {
+    func makeSnapshot(_ name: String, config: String = Self.stubConfig) throws -> URL {
         let directory = root.appendingPathComponent("snapshots", isDirectory: true)
             .appendingPathComponent(name, isDirectory: true)
+        try Self.writeStubSnapshot(to: directory, config: config)
+        return directory
+    }
+
+    /// Writes the stub model files into `directory`, creating it.
+    static func writeStubSnapshot(to directory: URL, config: String = stubConfig) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try Data(config.utf8).write(to: directory.appendingPathComponent("config.json"))
         try Data(repeating: 0x5a, count: 512)
             .write(to: directory.appendingPathComponent("model.safetensors"))
-        return directory
     }
+
+    /// The weight digest of a stub snapshot with the default config, as a
+    /// load reads it. A fixture that registers it for its models has loads of
+    /// those snapshots pass the pre-load digest check, as on a real machine.
+    static let stubSnapshotDigest: String = {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("stub-snapshot-digest-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        guard (try? writeStubSnapshot(to: directory)) != nil,
+              let digest = WeightHasher.computeHash(snapshotDir: directory)
+        else { preconditionFailure("could not hash a stub snapshot in \(directory.path)") }
+        return digest
+    }()
 
     func remove() {
         try? FileManager.default.removeItem(at: root)

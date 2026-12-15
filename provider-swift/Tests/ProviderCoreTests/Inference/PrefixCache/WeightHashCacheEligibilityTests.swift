@@ -113,22 +113,10 @@ struct WeightHashCacheEligibilityTests {
                      weightHash: weightHash)
     }
 
-    /// Rewrite the weights with other bytes of the same length and put the
-    /// original modification time back. The time is first pinned to a whole
-    /// second, which the file system restores exactly.
-    private func rewriteKeepingSizeAndTime(_ snapshot: URL, with weights: String) throws {
-        let file = snapshot.appendingPathComponent("model.safetensors")
-        let modified = Date(timeIntervalSince1970: 1_700_000_000)
-        try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: file.path)
-        let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
-        let size = try #require(attributes[.size] as? UInt64)
-        #expect(attributes[.modificationDate] as? Date == modified)
-        #expect(UInt64(weights.utf8.count) == size)
-        try Data(weights.utf8).write(to: file)
-        try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: file.path)
-        let after = try FileManager.default.attributesOfItem(atPath: file.path)
-        #expect(after[.size] as? UInt64 == size)
-        #expect(after[.modificationDate] as? Date == modified)
+    /// Same-length bytes over the snapshot's weights, with their time restored.
+    private func rewriteWeightsKeepingSizeAndTime(_ snapshot: URL, with weights: String) throws {
+        try ModelLoadingFixtures.rewriteKeepingSizeAndTime(
+            snapshot.appendingPathComponent("model.safetensors"), with: Data(weights.utf8))
     }
 
     @Test("every capture reads the bytes: a same-size edit with its time restored changes the digest")
@@ -137,7 +125,7 @@ struct WeightHashCacheEligibilityTests {
         defer { try? FileManager.default.removeItem(at: path) }
         let loop = try await makeLoop()
         let before = try #require(try await loop.captureWeightHash(modelId: Self.modelID, modelPath: path))
-        try rewriteKeepingSizeAndTime(path, with: "weights-after!")
+        try rewriteWeightsKeepingSizeAndTime(path, with: "weights-after!")
         let after = try #require(try await loop.captureWeightHash(modelId: Self.modelID, modelPath: path))
         #expect(after != before)
         #expect(after == WeightHasher.computeHash(snapshotDir: path))
@@ -215,7 +203,7 @@ struct WeightHashCacheEligibilityTests {
         defer { try? FileManager.default.removeItem(at: path) }
         let loop = try await makeLoop()
         let pre = try await loop.captureWeightHash(modelId: Self.modelID, modelPath: path)
-        try rewriteKeepingSizeAndTime(path, with: "bbbbbbbbbbbbbb")
+        try rewriteWeightsKeepingSizeAndTime(path, with: "bbbbbbbbbbbbbb")
         let post = try await loop.captureWeightHash(modelId: Self.modelID, modelPath: path)
         #expect(pre != post)
         let newcomer = makeNewcomer()

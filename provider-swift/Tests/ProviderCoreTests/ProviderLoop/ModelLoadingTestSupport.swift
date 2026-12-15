@@ -115,6 +115,25 @@ enum ModelLoadingFixtures {
             availableMemoryGb: gb,
             makeEngine: { _, _ in throw ModelLoadingFixtureError.unexpectedEngineBuild }))
     }
+
+    /// Rewrite `file` with other bytes of the same length and put its
+    /// modification time back, so its name, size and time all match what they
+    /// were. The time is first pinned to a whole second, which the file system
+    /// restores exactly.
+    static func rewriteKeepingSizeAndTime(_ file: URL, with bytes: Data) throws {
+        let fileManager = FileManager.default
+        let modified = Date(timeIntervalSince1970: 1_700_000_000)
+        try fileManager.setAttributes([.modificationDate: modified], ofItemAtPath: file.path)
+        let before = try fileManager.attributesOfItem(atPath: file.path)
+        let size = try #require(before[.size] as? UInt64)
+        #expect(before[.modificationDate] as? Date == modified)
+        #expect(UInt64(bytes.count) == size)
+        try bytes.write(to: file)
+        try fileManager.setAttributes([.modificationDate: modified], ofItemAtPath: file.path)
+        let after = try fileManager.attributesOfItem(atPath: file.path)
+        #expect(after[.size] as? UInt64 == size)
+        #expect(after[.modificationDate] as? Date == modified)
+    }
 }
 
 /// Records the model id the before-load hook sees, then starts shutdown.

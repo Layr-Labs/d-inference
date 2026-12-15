@@ -164,20 +164,12 @@ extension TinyModelLoadTests {
                 #expect(await loop.challengeModelHashes().perModel == [modelID: expectedHash])
                 #expect(await loop.unloadModel(modelID))
 
-                // Same name, size and modification time (pinned to a whole
-                // second, which the file system restores exactly); one byte differs.
+                // Same name, size and modification time; one byte differs.
                 let weights = try checkpoint.resolvedSnapshot().appendingPathComponent("model.safetensors")
                 let original = try Data(contentsOf: weights)
-                let modified = Date(timeIntervalSince1970: 1_700_000_000)
-                try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: weights.path)
-                let attributes = try FileManager.default.attributesOfItem(atPath: weights.path)
                 var edited = original
                 edited[edited.count - 1] ^= 0x01
-                try edited.write(to: weights)
-                try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: weights.path)
-                let after = try FileManager.default.attributesOfItem(atPath: weights.path)
-                #expect(after[.size] as? UInt64 == attributes[.size] as? UInt64)
-                #expect(after[.modificationDate] as? Date == modified)
+                try ModelLoadingFixtures.rewriteKeepingSizeAndTime(weights, with: edited)
 
                 // The reload fails through the ordinary load failure: no slot,
                 // nothing signed, the gate open, and the registration value kept.

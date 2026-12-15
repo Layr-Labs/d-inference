@@ -261,7 +261,6 @@ extension ProviderLoop {
         guard engineV2SlotHooks == nil else { throw MiMoV26ServingLoadError.nativeOwnerMismatch }
         let started = ContinuousClock.now
         try requireNativeMiMoPublication(modelID: modelID, load: load)
-        let reusableSSD = PrefixCachePolicy.isMiMoCompletePrefixEnabled(modelId: modelID)
         let before = try await captureWeightHash(modelId: modelID, modelPath: directory)
         let verificationRequired = try await requireAcceptedWeightDigest(modelId: modelID, preLoadHash: before)
         if let beforeModelLoad { await beforeModelLoad(modelID) }
@@ -291,7 +290,7 @@ extension ProviderLoop {
         let after = try await captureWeightHash(modelId: modelID, modelPath: directory)
         let modelArtifactSHA256 = try await verifiedLoadDigest(
             modelId: modelID, preLoadHash: before, postLoadHash: after, verificationRequired: verificationRequired)
-        let cacheHash = reusableSSD ? modelArtifactSHA256 : nil
+        let cacheHash = PrefixCachePolicy.isMiMoCompletePrefixEnabled(modelId: modelID) ? modelArtifactSHA256 : nil
         let sizing = await container.sizing(modelPath: directory, defaultMaxTokens: Self.schedulerDefaultMaxTokens)
         try requireNativeMiMoPublication(modelID: modelID, load: load)
         clearCacheAfterConfirmedNativeOwnership()

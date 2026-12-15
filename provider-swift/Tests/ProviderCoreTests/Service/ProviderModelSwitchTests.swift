@@ -670,7 +670,7 @@ struct ProviderModelSwitchTests {
     }
 
     @Test(arguments: [false, true])
-    func failedCommitPreservesMatchingHashAndFingerprint(dropConnection: Bool) async throws {
+    func failedCommitPreservesMatchingHash(dropConnection: Bool) async throws {
         let mock = MockCoordinator(acknowledgeModelReplacements: false)
         let url = try await mock.start()
         defer { Task { await mock.shutdown() } }

@@ -48,15 +48,15 @@ extension ProviderLoop {
     /// digests: a model with none is still read in full, and the challenge
     /// reports the digest its slot measured.
     func requireAcceptedWeightDigest(modelId: String, preLoadHash: String?) async throws -> Bool {
-        var accepted = await acceptedWeightDigests(modelId: modelId)
+        let accepted = await acceptedWeightDigests(modelId: modelId)
         if accepted.isEmpty { return false }
         if let preLoadHash {
             if accepted.contains(preLoadHash) { return true }
             if await specDecFunnel.prewarmCatalog(
-                modelId: modelId, timeout: Self.specDecCatalogPrewarmTimeout, forceRefresh: true)
+                modelId: modelId, timeout: Self.specDecCatalogPrewarmTimeout, forceRefresh: true),
+                await acceptedWeightDigests(modelId: modelId).contains(preLoadHash)
             {
-                accepted = await acceptedWeightDigests(modelId: modelId)
-                if accepted.contains(preLoadHash) { return true }
+                return true
             }
         }
         try Task.checkCancellation()

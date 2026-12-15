@@ -392,12 +392,11 @@ extension ProviderLoop {
             // engine build the coordinator's cold-load routing pays for.
             let loadStartedAt = ContinuousClock.now
 
-            // Read the full digest of the weights about to be loaded and check
-            // it against the accepted digests before any weight is read
+            // Read the full digest of the weights on disk and check it against
+            // the accepted digests before any weight is loaded
             // (`requireAcceptedWeightDigest`). The managed GLM load instead
             // SHA-256-verifies every manifest file against the catalog itself
             // (`verifiedGLM5NextWeightHash`).
-            let reusableSSDRequested = PrefixCachePolicy.isEnabled(modelId: modelId)
             var preLoadHash: String?
             var verificationRequired = true
             var glmIdentitiesBeforeLoad: [VerifiedWeightHashStore.FileIdentity]?
@@ -487,7 +486,7 @@ extension ProviderLoop {
                     modelId: modelId, preLoadHash: preLoadHash, postLoadHash: postLoadHash,
                     verificationRequired: verificationRequired, newcomer: newcomer)
             }
-            let cacheEligibleWeightHash = reusableSSDRequested ? modelArtifactSHA256 : nil
+            let cacheEligibleWeightHash = PrefixCachePolicy.isEnabled(modelId: modelId) ? modelArtifactSHA256 : nil
             // Hard-fail without Metal (moved from the legacy scheduler's
             // loadModel): CPU inference is not acceptable, and with no
             // legacy engine left this is a load failure, not a log line.

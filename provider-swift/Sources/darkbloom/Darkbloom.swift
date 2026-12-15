@@ -309,7 +309,8 @@ func attachWeightHashes(to models: [ModelInfo], verifiedWeightHashesFile: URL? =
 
 /// One model's registration hash: a matching verified record for a model the
 /// managed load verifies, otherwise a full hash (recorded for such models).
-/// Record identities are captured before hashing, like the fingerprint.
+/// Record identities are captured before hashing, so a change during the
+/// read leaves a record that no longer matches.
 func registrationWeightHash(
     for model: ModelInfo, snapshotDir: URL, verifiedWeightHashesFile: URL?,
     computeHash: (URL, String) -> String? = { WeightHasher.computeHash(snapshotDir: $0, modelID: $1) }

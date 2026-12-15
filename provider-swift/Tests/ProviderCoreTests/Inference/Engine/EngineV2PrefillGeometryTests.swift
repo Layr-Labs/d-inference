@@ -96,6 +96,17 @@ private func sdkGeometry(stripe: Int?) -> Geometry {
 
 @Suite("Production prefill geometry")
 struct EngineV2PrefillGeometryTests {
+    @Test func qwen4MoEStripePolicySupportsBothReleaseGrids() {
+        #expect(EngineV2Factory.defaultQwen4MoESoloPrefillStripeTokens == 4096)
+        let key = EngineV2Factory.qwen4A3BStripeKey
+        for width in [2048, 4096] {
+            let environment = LaunchAgent.passthroughEnvironment(from: [key: String(width)])
+            #expect(EngineV2Factory.qwen4A3BStripeOverride(
+                modelType: "qwen4_moe_text", environment: environment) == String(width))
+            #expect(EngineV2Factory.qwen4A3BStripeOverride(modelType: "qwen4_exp", environment: environment) == nil)
+        }
+    }
+
     @Test("only Gemma 4 takes the wide chunk by default")
     func gemmaUsesWideChunk() throws {
         #expect(geometry(try geometryGemma4Text()) == wide(stripe: nil))
@@ -468,5 +479,83 @@ struct EngineV2PrefillGeometryEngineTests {
             maxContextLength: 2_048)
         #expect(media.visionChunks == 1)
         #expect(media.prefillChunkTokensMax >= UInt32(span.length))
+    }
+
+    @Test("Qwen4-35B-A3B uses its release stripe for both the grid and step budget")
+    func qwen4MoEWidensStripeAndStepBudget() throws {
+        let stripe = 4096
+        #expect(EngineV2Factory.defaultSoloPrefillStripeTokens == 2048)
+
+        for (label, model) in Qwen4DecodeStepsDefaultTests.loadedTargets(
+            textType: "qwen4_moe_text", topLevelType: "qwen4_moe")
+        {
+            let defaultGeometry = geometry(model)
+            #expect(defaultGeometry == Geometry(
+                prefillChunkTokens: 512, maxBatchedTokensPerStep: stripe,
+                soloPrefillStripeTokens: stripe, bidirectionalMediaPrefillChunkCeiling: nil), "\(label)")
+
+            let key = EngineV2Factory.qwen4A3BStripeKey
+            for width in [2048, 4096, 8192] {
+                let shell = [key: String(width)]
+                let service = LaunchAgent.passthroughEnvironment(from: shell)
+                #expect(geometry(model, shell) == geometry(model, service))
+                #expect(geometry(model, service).soloPrefillStripeTokens == width)
+                #expect(geometry(model, service).maxBatchedTokensPerStep == width)
+            }
+            let equal = [key: "2048", EngineV2Factory.prefillChunkKey: "2048"]
+            let saved = LaunchAgent.passthroughEnvironment(from: equal)
+            #expect(geometry(model, saved) == geometry(model, equal))
+            #expect(geometry(model, saved).soloPrefillStripeTokens == nil)
+            #expect(geometry(model, saved).prefillChunkTokens == 2048)
+            #expect(geometry(model, [key: "0"]).soloPrefillStripeTokens == nil)
+            #expect(geometry(model, [key: "513"]) == defaultGeometry)
+
+            let wide8k = geometry(model, [EngineV2Factory.soloPrefillStripeKey: "8192"])
+            #expect(wide8k == Geometry(
+                prefillChunkTokens: 512, maxBatchedTokensPerStep: 8192,
+                soloPrefillStripeTokens: 8192, bidirectionalMediaPrefillChunkCeiling: nil), "\(label)")
+
+            let narrow2k = geometry(model, [EngineV2Factory.soloPrefillStripeKey: "2048"])
+            #expect(narrow2k == Geometry(
+                prefillChunkTokens: 512, maxBatchedTokensPerStep: 2048,
+                soloPrefillStripeTokens: 2048, bidirectionalMediaPrefillChunkCeiling: nil), "\(label)")
+
+            let stripeOff = geometry(model, [EngineV2Factory.soloPrefillStripeKey: "0"])
+            #expect(stripeOff == Geometry(
+                prefillChunkTokens: 512, maxBatchedTokensPerStep: 2048,
+                soloPrefillStripeTokens: nil, bidirectionalMediaPrefillChunkCeiling: nil), "\(label)")
+
+            // Step budget never clamps below the stripe, and honors an explicit larger budget.
+            #expect(geometry(model, [
+                EngineV2Factory.soloPrefillStripeKey: "8192",
+                EngineV2Factory.stepTokenBudgetKey: "2048",
+            ]).maxBatchedTokensPerStep == 8192, "\(label)")
+            #expect(geometry(model, [
+                EngineV2Factory.stepTokenBudgetKey: "10240",
+            ]).maxBatchedTokensPerStep == 10240, "\(label)")
+        }
+
+        // Flash-Next (`qwen4_exp`) retains the global 2,048-token default stripe and step budget.
+        for (label, model) in Qwen4DecodeStepsDefaultTests.loadedTargets(
+            textType: "qwen4_exp_text", topLevelType: "qwen4_exp")
+        {
+            #expect(geometry(model, [EngineV2Factory.qwen4A3BStripeKey: "8192"]) == geometry(model))
+            #expect(geometry(model) == sdkGeometry(stripe: EngineV2Factory.defaultSoloPrefillStripeTokens),
+                "\(label)")
+        }
+
+        // The paged pool follows both the release stripe and an explicit wider stripe.
+        for (overrides, expected) in [([String: String](), stripe), ([EngineV2Factory.soloPrefillStripeKey: "8192"], 8192)] {
+            let qwen4Text = Qwen4ExpTextModel(Qwen4DecodeStepsDefaultTests.tinyText(modelType: "qwen4_moe_text"))
+            eval(qwen4Text)
+            let prepared = try EngineV2Factory.prepareProductionBackend(
+                model: qwen4Text, kvBytesCapacity: 128 << 20, maxConcurrentRequests: 2,
+                kvBackend: .paged, maxContextLength: 8192,
+                environment: Self.environment.merging(overrides) { _, explicit in explicit })
+            #expect(prepared.kind == .paged)
+            #expect(prepared.schedulerConfig.soloPrefillStripeTokens == expected)
+            #expect(prepared.schedulerConfig.maxBatchedTokensPerStep == expected)
+            #expect(prepared.pagedPoolConfig?.maxPrefillChunk == expected)
+        }
     }
 }

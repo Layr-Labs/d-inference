@@ -548,7 +548,7 @@ struct QwenVLMTargetExtractionTests {
         #expect(prepared.modelCapabilities.requiresNativePagedKV)
         let (backend, _) = try prepared.consume(model: target, maxConcurrentRequests: 2)
         let paged = try #require(backend as? PagedKVBackend)
-        #expect(paged.pool.config.segmentSizeBytes == 64 << 20)
+        #expect(paged.pool.config.segmentSizeBytes == PagedKVBackend.servingSegmentBytes)
         #expect(paged.pool.config.layerDTypes == [.float32])
         #expect(EngineV2.backendCapabilityViolation(
             capabilities: prepared.modelCapabilities, backend: backend) == nil)

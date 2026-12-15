@@ -1,6 +1,6 @@
 # Configuration reference
 
-> Last updated: 2026-12-14
+> Last updated: 2026-12-15
 
 Provider CLI and native-runtime environment variables, compiled defaults and reading symbols. Secrets are named, never valued. Unless specified otherwise, values are read at process start.
 
@@ -608,8 +608,9 @@ and rollback are defined in the [provider configuration reference](../provider/c
 | `DARKBLOOM_CBV2_PAGED_KV_DTYPE` | `float16`, `float32` | unset: observed native per-layer types | `provider-swift/Sources/ProviderCore/Inference/Engine/Factory/EngineV2Factory+BackendPreparation.swift` | Optional assertion for resolved paged storage; a nonempty value must match every measured native layer. Unsupported values or mismatches refuse explicit paged construction. |
 | `DARKBLOOM_CBV2_PREFILL_CHUNK` | positive tokens | family policy: `2048` (`widePrefillChunkTokens`) for Gemma 4, `1024` (`qwen38PrefillChunkTokens`) for Qwen3.8-27B on an M5 Ultra, otherwise the SDK's `512` | `provider-swift/Sources/ProviderCore/Inference/Engine/Factory/EngineV2Factory+Configuration.swift` (`prefillChunkTokens`, `prefillGeometry`) | Plain prefill chunk, including prompt work beside decode rows, for every model except where a family policy replaces it: GLM5Next (`glm5NextServingScheduler`) and Nemotron Super local serving (`DARKBLOOM_NEMOTRON_SUPER_PREFILL_CHUNK`, `NemotronSuperLocalPrefill.Policy.apply`) set their own chunk and step, and calibrated Nemotron models cap the chunk at their calibrated prefill limit (`calibratedPrefillTokenLimit`). Requests with bidirectional media blocks (Gemma 4 images and video) keep `512` whenever the chunk is wider. On Gemma 4 a value that leaves `max(chunk, stripe)` below its largest media block is raised to `1120` (`gemma4MaximumMediaBlockTokens`), because a block rides one chunk. Zero, negative or malformed values restore `512`. The paged pool sizes windowed rings from `max(chunk, stripe)`, so a value above the default stripe raises KV charges. Set it to `512` with `DARKBLOOM_CBV2_STEP_TOKENS=2048` to roll Gemma 4 back. `2048` with `DARKBLOOM_CBV2_STEP_TOKENS=4096` opts GPT-OSS or dense Qwen into the measured wide geometry, which raises their long-context activation peaks above their floors ([prompt geometry](../architecture/inference.md#prompt-geometry)). Forwarded to the LaunchAgent. |
 | `DARKBLOOM_QWEN38_PREFILL_CHUNK` | `0` / `off` / `false` / `no` (trimmed, case-insensitive) | unset: Qwen3.8-27B takes `1024` on an M5 Ultra (other chips keep `512`) | `provider-swift/Sources/ProviderCore/Inference/Engine/Factory/EngineV2Factory+Configuration.swift` (`qwen38PrefillChunkKey`, `usesQwen38PrefillChunk`) | Turns the Qwen3.8-27B builds' (`EigenLabs/Qwen3.8-27B-4bit-mtp`, `EigenLabs/Qwen3.8-27B-4bit`) 1,024-token plain chunk off, back to `512`; any other value keeps it. The step budget stays `2048` either way. An explicit `DARKBLOOM_CBV2_PREFILL_CHUNK` wins over both. Read at engine construction. Forwarded to the LaunchAgent. |
-| `DARKBLOOM_CBV2_STEP_TOKENS` | tokens, at least the plain chunk | twice the plain chunk, at least `2048` | `provider-swift/Sources/ProviderCore/Inference/Engine/Factory/EngineV2Factory+Configuration.swift` (`stepTokenBudget`) | Token budget per scheduler step. Smaller, zero, negative or malformed values restore `2048`, raised to the plain chunk. On Gemma 4 a budget below `1120` is raised to `1120`, because submit validation refuses a media block longer than the step budget. GLM5Next and Nemotron Super local serving replace it with their own budgets. Forwarded to the LaunchAgent. |
-| `DARKBLOOM_CBV2_SOLO_PREFILL_STRIPE` | tokens | engine default: `4096` for dense Qwen3.5/3.8, otherwise `2048` | `provider-swift/Sources/ProviderCore/Inference/Engine/Factory/EngineV2Factory+Configuration.swift` (`soloPrefillStripeTokens`) | Solo-prefill stripe size; arms only above the plain chunk, so the 2,048-token default is off under Gemma 4's 2,048-token chunk. Malformed values and values not above the plain chunk, including zero, disable it. |
+| `DARKBLOOM_CBV2_STEP_TOKENS` | tokens, at least the plain chunk | twice the plain chunk, at least `2048` (for Qwen4-35B-A3B, at least `max(chunk, stripe)` = `4096` by default) | `provider-swift/Sources/ProviderCore/Inference/Engine/Factory/EngineV2Factory+Configuration.swift` (`stepTokenBudget`, `prefillGeometry`) | Token budget per scheduler step. Smaller, zero, negative or malformed values restore `2048`, raised to the plain chunk. On Gemma 4 a budget below `1120` is raised to `1120`, because submit validation refuses a media block longer than the step budget. On Qwen4-35B-A3B (`qwen4_moe`, `qwen4_moe_text`) the budget is at least `max(chunk, stripe)` so the company-invariant fixed prefill grid (`4096` by default, or an explicit `DARKBLOOM_CBV2_SOLO_PREFILL_STRIPE`) is never clamped at `2048`. GLM5Next and Nemotron Super local serving replace it with their own budgets. Forwarded to the LaunchAgent. |
+| `DARKBLOOM_CBV2_SOLO_PREFILL_STRIPE` | tokens | `4096` for dense Qwen3.5/3.8 and Qwen4-35B-A3B, otherwise `2048` | `provider-swift/Sources/ProviderCore/Inference/Engine/Factory/EngineV2Factory+Configuration.swift` (`soloPrefillStripeTokens`) | Global foreground tuning only. Malformed values and widths at or below the plain chunk disable striping. |
+| `DARKBLOOM_QWEN4_A3B_PREFILL_STRIPE` | exact `0`, `2048`, `4096`, `8192` | unset | `provider-swift/Sources/ProviderCore/Inference/Engine/Factory/EngineV2Factory+Configuration.swift` (`qwen4A3BStripeOverride`); `provider-swift/Sources/ProviderCore/Service/LaunchAgent.swift` (`passthroughEnvironment`) | Overrides the global stripe only for `qwen4_moe` and `qwen4_moe_text`. Invalid values are ignored. `0` or a width at or below the plain chunk disables striping. Every accepted override drops reviewed profiles only for these models. Regenerate the plist on start to change or remove it; restart reuses the saved value. |
 | `DARKBLOOM_CBV2_MIXED_PREFILL_CAP` | nonnegative tokens | reviewed profile cap; otherwise uncapped | `provider-swift/Sources/ProviderCore/Inference/Performance/MixedPrefillPolicy.swift` (`resolve`) | Caps prompt tokens in steps that also decode. Positive Gemma caps have a 128-token minimum; `0` defers prefill while decode is active. Does not change the pure-prefill stripe. Foreground/local only. |
 | `DARKBLOOM_CBV2_MIXED_PREFILL_CAP_BY_MODEL` | comma-separated `model-id=tokens` | unset | `provider-swift/Sources/ProviderCore/Inference/Performance/MixedPrefillPolicy.swift` (`resolve`) | Exact model-ID overrides take precedence over the global cap, then the reviewed profile. Same nonnegative parsing and Gemma minimum; malformed entries are ignored. Foreground/local only. |
 | `DARKBLOOM_CBV2_MAX_PARTIAL_PREFILLS` | integer (`0` = unlimited) | `1` | `provider-swift/Sources/ProviderCore/Inference/Engine/Factory/EngineV2Factory+Configuration.swift` | Maximum concurrent partial prefills. |
@@ -892,16 +893,15 @@ setting into it before it scans models, so the memory each model is quoted
 The SDK reads each native Qwen4 kill switch once per process; unset, the fast
 path runs, and the listed value restores the earlier path (`1` for the three
 whose new behaviour removed a rule; exactly `1` or `16` for the two the SDK
-compares to one value, and exact `4` or `5` for
+compares to one value, and exact `2`, `4` or `5` for
 `DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS`). An installed service
 sees only what its plist carries, so `LaunchAgent.passthroughEnvironment`
 forwards these reviewed switches, and only at a restoring value
 (`provider-swift/Sources/ProviderCore/Config/Qwen4KillSwitches.swift`,
 `Qwen4KillSwitches.all`). A value that turns a path on, the diagnostics
 (`DARKBLOOM_QWEN4_MTP_ROUND_LOG`, which writes token IDs, and the profilers),
-the non-exact or experimental opt-ins (`DARKBLOOM_QWEN4_QSA_NAX`,
-`DARKBLOOM_QWEN4_GDN_PIPELINED`, `DARKBLOOM_QWEN4_QSA_INDEXER_NAX`,
-`DARKBLOOM_QWEN4_QMV_MULTI_TOKEN`, `DARKBLOOM_QWEN4_GDN_DEFER_Y`), tuning
+the experimental opt-ins (`DARKBLOOM_QWEN4_QMV_MULTI_TOKEN`,
+`DARKBLOOM_QWEN4_GDN_DEFER_Y`), tuning
 knobs and test-only keys are never forwarded; set them in a foreground process.
 The list follows the SDK's kill-switch page
 (`libs/mlx-swift-lm/docs/qwen4-kill-switches.md`, last synced with
@@ -920,8 +920,10 @@ them.
 | Switch | Restoring value | Notes |
 |---|---|---|
 | `DARKBLOOM_QWEN4_BATCHED_QSA` | `0` | changes capacity: drops reviewed serving profiles |
-| `DARKBLOOM_QWEN4_MULTIROW` | `0`, `false`, `no` or `off` | changes capacity: drops reviewed serving profiles |
+| `DARKBLOOM_QWEN4_MULTIROW` | `0`, `false`, `no` or `off` | Disables exact multirow and limits A3B MTP warm-ups to solo shapes. Changes capacity: drops reviewed serving profiles. |
 | `DARKBLOOM_QWEN4_COMPANY_INVARIANT_PREFILL` | `0`, `false`, `no` or `off` | changes capacity: drops reviewed serving profiles |
+| `DARKBLOOM_QWEN4_PAGED_SEGMENT_MIB` | Exactly `64` | Restores 64 MiB paged KV segments. `PagedKVBackend.segmented` defaults to 512 MiB only for unquantized A3B on M5 with nominal context ≥32,768 and an admitted pool grant ≥512 MiB; otherwise 64 MiB. The service forwards only `64`. Changing allocation granularity drops reviewed serving profiles. |
+| `DARKBLOOM_QWEN4_MIXED_PREFILL_LAYERS` | Exactly `0` | Restores whole-chunk prefill beside decode. Keeps reviewed profiles: chunk width and row limits stay fixed. With SDK layer slicing, `Qwen4ExpTextConfiguration.cbv2Capabilities` defaults to `2` layers per turn for A3B (`qwen4_moe` or `qwen4_moe_text`) with multirow, company-invariant prefill and a 2,048-token grid. In a foreground process, `1`–`39` set the stride, other parsed integers disable slicing, and missing or unparseable values use `2`. SDKs without slicing ignore the key. |
 | `DARKBLOOM_QWEN4_MULTIROW_BANK` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_MULTIROW_DENSE` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_MULTIROW_LAYER_ASYNC` | `0` | - |
@@ -942,7 +944,7 @@ them.
 | `DARKBLOOM_QWEN4_GDN_ROW_STATES` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_CBV2_PAGED_ROWS_SDPA` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_MTP_COHORTS` | `0`, `false`, `no` or `off` | changes capacity: drops reviewed serving profiles |
-| `DARKBLOOM_QWEN4_MTP_ROW_WIDTHS` | `0`, `false`, `no` or `off` | changes capacity: drops reviewed serving profiles |
+| `DARKBLOOM_QWEN4_MTP_ROW_WIDTHS` | `0`, `false`, `no` or `off` | Commits a common width and skips cohort prefolds; solo prefolds remain available. Changes capacity: drops reviewed serving profiles. |
 | `DARKBLOOM_QWEN4_MTP_COHORT_DRAFTS` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_MTP_ORDINARY_HISTORY` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_MTP_CB_OPS` | `0` | - |
@@ -1004,6 +1006,9 @@ them.
 | `DARKBLOOM_QWEN_GDN_FROZEN_TREE_WALK` | `1`, `true`, `yes` or `on` | restores a rule the new path removed, for every target |
 | `DARKBLOOM_QWEN4_HC_PREFILL` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_HC_PREFILL_NAX` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_QSA_NAX` | `0`, `false`, `no` or `off` | A3B prefill on M5; off restores Steel QSA (decode/verify unchanged) |
+| `DARKBLOOM_QWEN4_QSA_INDEXER_NAX` | `0`, `false`, `no` or `off` | A3B prefill on M5; off restores the 8x8 MMA indexer (decode/verify unchanged) |
+| `DARKBLOOM_QWEN4_GDN_PIPELINED` | `0`, `false`, `no` or `off` | A3B prefill on M5; off restores the Kahan recurrence (decode/verify unchanged) |
 | `DARKBLOOM_QWEN4_QSA_PREFILL_STRIDED_KV` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_PREFILL_MIRROR` | `0` | - |
 | `DARKBLOOM_QWEN4_GDN_PACKED` | `0`, `false`, `no` or `off` | read by the SDK prefill lane, not yet integrated |
@@ -1024,7 +1029,7 @@ them.
 | `DARKBLOOM_QWEN4_PAGED_SELECTED_GATHER_BOUND` | `0` | on unless exactly `1` (or an on word for the selected-page read): `0` restores |
 | `DARKBLOOM_QWEN4_QSA_PARALLEL_SCORES` | `0` | on unless exactly `1` (or an on word for the selected-page read): `0` restores |
 | `DARKBLOOM_QWEN4_QSA_PARALLEL_FULL_KV` | `0` | on unless exactly `1` (or an on word for the selected-page read): `0` restores |
-| `DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS` | `4` or `5` | SDK defaults are `4` for Qwen4-35B-A3B (`qwen4_moe`) and `5` for other Qwen4 targets (e.g. Flash-Next). When unset or empty on M5 Max and M5 Ultra, `SDKFeatureDefaults` injects `2` so Qwen4 skips drafts at two or more decode rows while retaining solo speculation and batching (measured on A3B; because the key is process-wide, it also applies to Flash-Next when unset). Other chips use the SDK defaults. Changes capacity: drops reviewed serving profiles; only exact `4` (restoring 0.10.25's A3B cap) or `5` (restoring Flash-Next and other Qwen4 targets) is forwarded as a service override. |
+| `DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS` | `2`, `4` or `5` | SDK default `5` on every chip: A3B can draft through four decode rows; Flash-Next still speculates on one row. `2` restores solo-only MTP and `4` stops drafting at four rows. A child strips a marked `2` inherited from 0.10.26. Every explicit cap, including `5`, drops reviewed serving profiles; leave unset to follow the reviewed default. |
 | `DARKBLOOM_QWEN4_AFFINE_QMM` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_AFFINE_INJECT_PAD` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_AFFINE_QMV` | `0`, `false`, `no` or `off` | - |
@@ -1053,7 +1058,8 @@ them.
 | `DARKBLOOM_QWEN4_SPARSE_SELECT_WIDE` | `0`, `false`, `no` or `off` | opt-in today (off); forwarded at its off value only |
 | `DARKBLOOM_QWEN4_MTP_COHORT_MAX_DEPTH` | `0` | opt-in today (off); forwarded at its off value only |
 | `DARKBLOOM_QWEN4_CPU_PRERAMP` | `0` | opt-in today (off); forwarded at its off value only |
-| `DARKBLOOM_QWEN4_QSA_DECODE_SELECTOR` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_QSA_DECODE_SELECTOR` | `0`, `false`, `no` or `off` | Restores native selection and disables selector V2. |
+| `DARKBLOOM_QWEN4_QSA_SELECTOR_V2` | `0`, `false`, `no` or `off` | Restores the narrow selector. V2 defaults on for A3B on M5 Ultra with the decode selector enabled. |
 | `DARKBLOOM_QWEN4_QSA_FUSED_GATHER` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_QSA_DECODE_CORE` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_QSA_DECODE_QK` | `0`, `false`, `no` or `off` | - |
@@ -1088,7 +1094,8 @@ them.
 | `DARKBLOOM_QWEN4_HC_FOLD` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_QMV_NARROW_TILE` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_SPARSE_ROWS_BATCH` | `0`, `false`, `no` or `off` | - |
-| `DARKBLOOM_QWEN4_SPARSE_ROWS_SELECT_BATCH` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_SPARSE_ROWS_SELECT_BATCH` | `0`, `false`, `no` or `off` | Returns to per-row selection. |
+| `DARKBLOOM_QWEN4_SPARSE_VERIFY_BATCH` | `0`, `false`, `no` or `off` | Keeps sparse batching decode-only. Multi-column verification is off by default; service plists never enable it. |
 | `DARKBLOOM_QWEN4_DENSE_DECODE_READ` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_DENSE_ROWS_READ` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_ASYNC_INDEXER_RELEASE` | `0`, `false`, `no` or `off` | - |
@@ -1096,7 +1103,11 @@ them.
 | `DARKBLOOM_QWEN4_IDLE_WAKE` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_IDLE_WAKE_LONG_BACKOFF` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_IDLE_WAKE_COALESCE` | `0`, `false`, `no` or `off` | - |
-| `DARKBLOOM_QWEN4_QSA_SCORE_TILE` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_QSA_SCORE_TILE` | `0`, `false`, `no` or `off` | Removes the A3B score tile budget cap. Leave enabled to restore only the earlier capped grid. |
+| `DARKBLOOM_QWEN4_QSA_SCORE_BALANCE` | `0`, `false`, `no` or `off` | A3B on M5: restores the earlier capped score grid when `DARKBLOOM_QWEN4_QSA_SCORE_TILE` is enabled. |
+| `DARKBLOOM_QWEN4_QSA_GATHER_V2` | `0`, `false`, `no` or `off` | A3B on M5 Ultra: restores scalar fused gather and page-table planning. Leave `DARKBLOOM_QWEN4_QSA_FUSED_GATHER` enabled. |
+| `DARKBLOOM_QWEN4_MIRROR_BOUNDED` | `0`, `false`, `no` or `off` | A3B on M5 Ultra: restores geometric mirror growth. Leave `DARKBLOOM_QWEN4_PREFILL_MIRROR_GROW` enabled. |
+| `DARKBLOOM_QWEN4_INDEX_CAPACITY_V2` | `0`, `false`, `no` or `off` | A3B on M5 Ultra: restores pooled index doubling, sliced rewind and the earlier assistant trim and single-row evaluation rules. |
 | `DARKBLOOM_QWEN4_PREFILL_GATHER_SCRATCH` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_PREFILL_GATHER_VIEWS` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_PREFILL_STATE_TIE` | `0`, `false`, `no` or `off` | - |
@@ -1109,6 +1120,7 @@ them.
 | `DARKBLOOM_QWEN4_PREFILL_MIRROR_NEEDS_ADMISSION` | `0`, `false`, `no` or `off` | changes capacity (admission pricing): drops reviewed serving profiles |
 | `DARKBLOOM_QWEN4_MTP_BACKLOG_TIGHT` | `0`, `false`, `no` or `off` | changes capacity (admission pricing): drops reviewed serving profiles |
 | `DARKBLOOM_QWEN4_SMALL_LIMIT_THINKING_OFF` | `0`, `false`, `no` or `off` | provider-side: keeps Qwen4-35B-A3B's default thinking for a small output limit (`Qwen4SmallLimitThinkingDefault`) |
+| `DARKBLOOM_QWEN4_PREPARE_MTP_KERNELS` | `0`, `false`, `no` or `off` | Restores lazy compilation for A3B target and MTP head kernels (`prepareConcurrentMTPKernels`, `prepareMTPModuleKernels`). Keeps reviewed serving profiles. |
 
 Provider-read Qwen4 defaults, forwarded by the LaunchAgent at any value
 (`LaunchAgent.inferencePassthroughEnvKeys`, `KillSwitchForwardingTests`):

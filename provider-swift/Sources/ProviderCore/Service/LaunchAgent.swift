@@ -369,6 +369,8 @@ public enum LaunchAgent: Sendable {
     /// `DARKBLOOM_CBV2_PREFILL_CHUNK` / `DARKBLOOM_CBV2_STEP_TOKENS`: `512` and
     /// `2048` roll Gemma 4 back to the SDK prompt geometry; `2048` and `4096`
     /// opt another family into the wide one.
+    /// `DARKBLOOM_QWEN4_A3B_PREFILL_STRIPE`: `2048` restores the narrower
+    /// Qwen4-35B-A3B grid. A step budget alone cannot lower its stripe.
     /// `DARKBLOOM_PREFILL_DEADLINE_MODE`: the operator's `off` / `enforce`
     /// admission-mode control. All must persist in the provider job because
     /// launchd restarts (including watchdog recovery) reuse this plist.
@@ -732,6 +734,7 @@ public enum LaunchAgent: Sendable {
         EngineV2Factory.maxPartialPrefillsKey,
         EngineV2Factory.prefillChunkKey,
         EngineV2Factory.stepTokenBudgetKey,
+        EngineV2Factory.qwen4A3BStripeKey,
         EngineV2Factory.qwen38PrefillChunkKey,
         PrefillDeadlineMode.environmentKey,
         DeadlineAdmissionFixes.environmentKey,
@@ -1161,12 +1164,22 @@ public enum LaunchAgent: Sendable {
                 out[key] = value
             }
         }
+        // Preserve an explicit width even at or below the plain chunk: the
+        // factory disarms that stripe, whereas omission selects the default.
+        let stripeKey = EngineV2Factory.qwen4A3BStripeKey
+        if let raw = out[stripeKey], !EngineV2Factory.reviewedPrefillStripes.contains(raw) {
+            out[stripeKey] = nil
+        }
         if Qwen4NgramResidency.isInjected(in: environment, projectedHere: qwen4ResidencyProjected) {
             out[Qwen4NgramResidency.environmentKey] = nil
         }
         // The reviewed native Qwen4 kill switches, only at a restoring value:
-        // never a diagnostic, an opt-in or a value that turns a path on.
-        out.merge(Qwen4KillSwitches.passthrough(from: environment)) { _, killSwitch in killSwitch }
+        // never a diagnostic, an opt-in, a value that turns a path on, or a
+        // release default injected by this process or a parent.
+        let qwen4Kills = Qwen4KillSwitches.passthrough(from: environment).filter { key, _ in
+            !SDKFeatureDefaults.isInjected(key, in: environment, injected: injected)
+        }
+        out.merge(qwen4Kills) { _, killSwitch in killSwitch }
         // Qwen4's network policy switches only tighten (`Qwen4NetworkPolicy`): each is forwarded only at a
         // value its own parser accepts, never a rejected one.
         out.merge(Qwen4NetworkPolicy.passthrough(from: environment)) { _, policy in policy }

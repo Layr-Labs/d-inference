@@ -137,6 +137,9 @@ struct Qwen4DecodeStepsDefaultTests {
             #expect(rolledBack.decodeStepsBetweenPrefillChunks == 0, "\(label)")
             #expect(Self.scheduler(model, [Self.key: "8"]).decodeStepsBetweenPrefillChunks == 8, "\(label)")
             // Only the interleave differs.
+            #expect(held.prefillChunkSize == 512, "\(label)")
+            #expect(held.soloPrefillStripeTokens == EngineV2Factory.defaultQwen4MoESoloPrefillStripeTokens, "\(label)")
+            #expect(held.maxBatchedTokensPerStep == EngineV2Factory.defaultQwen4MoESoloPrefillStripeTokens, "\(label)")
             #expect(held.prefillChunkSize == rolledBack.prefillChunkSize, "\(label)")
             #expect(held.maxBatchedTokensPerStep == rolledBack.maxBatchedTokensPerStep, "\(label)")
             #expect(held.soloPrefillStripeTokens == rolledBack.soloPrefillStripeTokens, "\(label)")
@@ -150,7 +153,10 @@ struct Qwen4DecodeStepsDefaultTests {
     func loadedFlashNext() {
         for (label, model) in Self.loadedTargets(textType: "qwen4_exp_text", topLevelType: "qwen4_exp") {
             #expect(EngineV2Factory.qwen4ModelType(model) == "qwen4_exp_text", "\(label)")
-            #expect(Self.scheduler(model).decodeStepsBetweenPrefillChunks == 0, "\(label)")
+            let config = Self.scheduler(model)
+            #expect(config.decodeStepsBetweenPrefillChunks == 0, "\(label)")
+            #expect(config.soloPrefillStripeTokens == EngineV2Factory.defaultSoloPrefillStripeTokens, "\(label)")
+            #expect(config.maxBatchedTokensPerStep == CBv2SchedulerConfig().maxBatchedTokensPerStep, "\(label)")
             #expect(Self.scheduler(model, [Self.key: "on"]).decodeStepsBetweenPrefillChunks == 1, "\(label)")
             #expect(Self.scheduler(model, [Self.key: "3"]).decodeStepsBetweenPrefillChunks == 3, "\(label)")
         }

@@ -9,6 +9,24 @@ import Testing
 struct SegmentedProductionGrantTests {
     private let gib: UInt64 = 1 << 30
 
+    @Test func smallA3BGrantKeepsSmallSegmentsAndProviderRetention() throws {
+        let kind = CBv2LayerKind(attention: .full, headDim: 64, kvHeads: 2, queryHeads: 4)
+        for retained in [true, false] {
+            let backend = try EngineV2Factory.makeSegmentedPagedBackend(
+                admittedGrantBytes: 256 << 20, modelType: "qwen4_moe_text",
+                layerKinds: [kind], layerDTypes: [.float16],
+                schedulerConfig: .init(soloPrefillStripeTokens: 4096), maxContextLength: 32_768,
+                maxBufferLength: 256 << 20,
+                environment: [EngineV2Factory.segmentRetentionEnvironmentKey: retained ? "1" : "0"])
+            let config = backend.pool.config
+            #expect(config.segmentSizeBytes == 64 << 20)
+            #expect(config.maxPrefillChunk == 4096)
+            #expect(config.retainedFreeSegmentBytes == (retained ? 32 << 20 : 0))
+            #expect(config.hostZeroedSegments == retained)
+            #expect(backend.pool.bytesMaterialized == 0)
+        }
+    }
+
     @Test func qwenB1NoLongerFailsTheEagerPoolMinimumAndStartsWithoutPages() throws {
         for fleet in try SegmentedFleetGeometry.all().prefix(2) {
             // Before: useful-context cap 32768 * 20480 = 640 MiB was below

@@ -110,15 +110,20 @@ def verify_workflow_source(api, env):
     ref_type = env.get("GITHUB_REF_TYPE")
     ref = env.get("GITHUB_REF")
     if event in ("push", "workflow_dispatch") and ref_type == "branch" and ref == "refs/heads/dev":
-        # A dev push or dev-branch dispatch signs and publishes a dev release
-        # only, never staging or prod. The commit must be GitHub-verified and on
-        # dev ancestry; a dispatched dev release must be the current dev head.
-        if env.get("RELEASE_ENVIRONMENT") != "dev":
-            raise ValueError("Dev branch push releases require environment dev")
+        # A dev push or dev-branch dispatch signs and publishes a dev release,
+        # never staging or prod; a dev-branch dispatch may instead sign a
+        # pen-test release, which goes only to the pen-test's bucket. The
+        # commit must be GitHub-verified and on dev ancestry; a dispatched
+        # release must be the current dev head.
+        environment = env.get("RELEASE_ENVIRONMENT")
+        if environment != "dev" and not (environment == "pentest" and event == "workflow_dispatch"):
+            raise ValueError("Dev branch releases require environment dev, or pentest on a dispatch")
         dev_head = verify_source(api, source, "dev")
         if event == "workflow_dispatch" and source != dev_head:
             raise ValueError("Dispatched dev branch releases must be the current dev commit")
         return source
+    if env.get("RELEASE_ENVIRONMENT") == "pentest":
+        raise ValueError("Pen-test releases require a dispatch on dev")
     master = verify_source(api, source)
     if event == "push" and ref_type == "tag":
         tag = env["GITHUB_REF_NAME"]

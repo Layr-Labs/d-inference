@@ -1497,7 +1497,7 @@ jobs:
       # darkbloom-platform deploy/terraform/pentest: the identity provider and
       # the upload account: names only.
       PENTEST_WIF_PROVIDER: projects/907319144169/locations/global/workloadIdentityPools/pentest-github/providers/github-d-inference-pentest
-      PENTEST_UPLOAD_ACCOUNT: pentest-release-upload@darkbloom-dev.iam.gserviceaccount.com
+      PENTEST_UPLOAD_ACCOUNT: pentest-build@darkbloom-dev.iam.gserviceaccount.com
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:

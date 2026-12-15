@@ -226,7 +226,9 @@ struct LaunchAgentEnvironmentTests {
     }
 
     @Test func prefillStripePersistsReviewedWidthsAndDropsReviewedProfiles() throws {
-        let key = EngineV2Factory.soloPrefillStripeKey
+        let key = EngineV2Factory.qwen4A3BStripeKey
+        let global = EngineV2Factory.soloPrefillStripeKey
+        #expect(LaunchAgent.passthroughEnvironment(from: [global: "2048"])[global] == nil)
         #expect(!WatchdogAgent.passthroughEnvKeys.contains(key))
         for width in ["0", "2048", "4096", "8192"] {
             let plist = LaunchAgent.makeServicePlist(
@@ -234,11 +236,17 @@ struct LaunchAgentEnvironmentTests {
                 logPath: "/test/provider.log", environment: [key: width])
             let forwarded = plist["EnvironmentVariables"] as? [String: String] ?? [:]
             #expect(forwarded == [key: width])
-            #expect(!ServingPerformanceProfiles.runtimeOverridesAreAbsent(forwarded))
+            for type in ["qwen4_moe", "qwen4_moe_text"] {
+                #expect(!ServingPerformanceProfiles.runtimeOverridesAreAbsent(forwarded, modelType: type))
+            }
+            for type in ["qwen4_exp_text", "qwen3_5_text", "gpt_oss"] {
+                #expect(ServingPerformanceProfiles.runtimeOverridesAreAbsent(forwarded, modelType: type))
+            }
         }
         for invalid in ["", "off", "-1", "1", "512", "513", "1024", "16384", String(Int.max),
                         "+2048", "02048", " 2048 ", "2048x", "9223372036854775808"] {
             #expect(LaunchAgent.passthroughEnvironment(from: [key: invalid])[key] == nil, "\(invalid)")
+            #expect(EngineV2Factory.qwen4A3BStripeOverride(modelType: "qwen4_moe", environment: [key: invalid]) == nil)
         }
         let chunk = EngineV2Factory.prefillChunkKey
         let shell = [key: "2048", chunk: "2048"]

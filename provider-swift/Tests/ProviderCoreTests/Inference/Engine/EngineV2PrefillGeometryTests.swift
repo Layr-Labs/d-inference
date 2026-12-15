@@ -99,11 +99,12 @@ struct EngineV2PrefillGeometryTests {
     @Test func qwen4MoEStripePolicySupportsBothReleaseGrids() {
         let stripe = EngineV2Factory.defaultQwen4MoESoloPrefillStripeTokens
         #expect([2048, 4096].contains(stripe))
-        let key = EngineV2Factory.soloPrefillStripeKey
+        let key = EngineV2Factory.qwen4A3BStripeKey
         for width in [2048, 4096] {
             let environment = LaunchAgent.passthroughEnvironment(from: [key: String(width)])
-            #expect(EngineV2Factory.soloPrefillStripeTokens(
-                abovePlainChunk: sdk.prefillChunkSize, environment: environment) == width)
+            #expect(EngineV2Factory.qwen4A3BStripeOverride(
+                modelType: "qwen4_moe_text", environment: environment) == String(width))
+            #expect(EngineV2Factory.qwen4A3BStripeOverride(modelType: "qwen4_exp", environment: environment) == nil)
         }
     }
 

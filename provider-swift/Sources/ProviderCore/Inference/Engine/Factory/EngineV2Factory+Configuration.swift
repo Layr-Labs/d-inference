@@ -10,7 +10,15 @@ import MLXVLM
 
 extension EngineV2Factory {
     public static let soloPrefillStripeKey = "DARKBLOOM_CBV2_SOLO_PREFILL_STRIPE"
+    static let qwen4A3BStripeKey = "DARKBLOOM_QWEN4_A3B_PREFILL_STRIPE"
     static let reviewedPrefillStripes: Set<String> = ["0", "2048", "4096", "8192"]
+
+    static func qwen4A3BStripeOverride(modelType: String?, environment: [String: String]) -> String? {
+        guard let raw = environment[qwen4A3BStripeKey], reviewedPrefillStripes.contains(raw),
+              let type = modelType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              qwen4DecodeStepsDefaultModelTypes.contains(type) else { return nil }
+        return raw
+    }
     /// Largest expert-tile-qualified stripe for the top-8 MoE route.
     public static let defaultSoloPrefillStripeTokens = 2048
     /// Dense recurrent prefill can use a larger stripe without MoE tile limits.
@@ -50,7 +58,8 @@ extension EngineV2Factory {
         model: (any LanguageModel)? = nil,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Int? {
-        guard let raw = environment[soloPrefillStripeKey] else {
+        let scoped = qwen4A3BStripeOverride(modelType: qwen4ModelType(model), environment: environment)
+        guard let raw = scoped ?? environment[soloPrefillStripeKey] else {
             let defaultStripe = defaultSoloPrefillStripeTokens(for: model)
             return defaultStripe > plainChunk ? defaultStripe : nil
         }

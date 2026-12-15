@@ -369,7 +369,7 @@ public enum LaunchAgent: Sendable {
     /// `DARKBLOOM_CBV2_PREFILL_CHUNK` / `DARKBLOOM_CBV2_STEP_TOKENS`: `512` and
     /// `2048` roll Gemma 4 back to the SDK prompt geometry; `2048` and `4096`
     /// opt another family into the wide one.
-    /// `DARKBLOOM_CBV2_SOLO_PREFILL_STRIPE`: `2048` restores the narrower
+    /// `DARKBLOOM_QWEN4_A3B_PREFILL_STRIPE`: `2048` restores the narrower
     /// Qwen4-35B-A3B grid. A step budget alone cannot lower its stripe.
     /// `DARKBLOOM_PREFILL_DEADLINE_MODE`: the operator's `off` / `enforce`
     /// admission-mode control. All must persist in the provider job because
@@ -734,7 +734,7 @@ public enum LaunchAgent: Sendable {
         EngineV2Factory.maxPartialPrefillsKey,
         EngineV2Factory.prefillChunkKey,
         EngineV2Factory.stepTokenBudgetKey,
-        EngineV2Factory.soloPrefillStripeKey,
+        EngineV2Factory.qwen4A3BStripeKey,
         EngineV2Factory.qwen38PrefillChunkKey,
         PrefillDeadlineMode.environmentKey,
         DeadlineAdmissionFixes.environmentKey,
@@ -1166,7 +1166,7 @@ public enum LaunchAgent: Sendable {
         }
         // Preserve an explicit width even at or below the plain chunk: the
         // factory disarms that stripe, whereas omission selects the default.
-        let stripeKey = EngineV2Factory.soloPrefillStripeKey
+        let stripeKey = EngineV2Factory.qwen4A3BStripeKey
         if let raw = out[stripeKey], !EngineV2Factory.reviewedPrefillStripes.contains(raw) {
             out[stripeKey] = nil
         }

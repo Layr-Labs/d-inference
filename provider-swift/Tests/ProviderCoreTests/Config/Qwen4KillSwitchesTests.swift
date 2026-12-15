@@ -10,6 +10,7 @@ import Testing
 @Suite("Qwen4 kill switches in the service")
 struct Qwen4KillSwitchesTests {
     static let capacity: Set<String> = [
+        "DARKBLOOM_QWEN4_PAGED_SEGMENT_MIB",
         "DARKBLOOM_QWEN4_BATCHED_QSA", "DARKBLOOM_QWEN4_MULTIROW", "DARKBLOOM_QWEN4_COMPANY_INVARIANT_PREFILL",
         "DARKBLOOM_QWEN4_MTP_COHORTS", "DARKBLOOM_QWEN4_MTP_ROW_WIDTHS", "DARKBLOOM_QWEN4_MTP_CHAINED_BASELINE",
         "DARKBLOOM_CBV2_MTP_CHAINED_PROBE", "DARKBLOOM_QWEN4_WIDE_PREFILL",
@@ -28,6 +29,7 @@ struct Qwen4KillSwitchesTests {
     /// Switches the SDK compares to one exact value: an inverted-polarity
     /// `1` and a width.
     static let restoreWithExactValue: [String: String] = [
+        "DARKBLOOM_QWEN4_PAGED_SEGMENT_MIB": "64",
         "DARKBLOOM_QWEN4_A3B_PREFILL_TILES": "1", "DARKBLOOM_QWEN4_HC_SPLIT": "16",
     ]
     /// Switches with multiple exact restoring values: `4` restores
@@ -87,7 +89,7 @@ struct Qwen4KillSwitchesTests {
 
     @Test func theListIsReviewed() {
         let keys = Qwen4KillSwitches.all.map(\.key)
-        #expect(keys.count == 198)
+        #expect(keys.count == 199)
         #expect(Set(keys).count == keys.count)
         #expect(Set(Qwen4KillSwitches.all.filter(\.changesCapacity).map(\.key)) == Self.capacity)
         #expect(Set(Qwen4KillSwitches.all.filter { !$0.onByDefault }.map(\.key))

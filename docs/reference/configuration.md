@@ -922,6 +922,7 @@ them.
 | `DARKBLOOM_QWEN4_BATCHED_QSA` | `0` | changes capacity: drops reviewed serving profiles |
 | `DARKBLOOM_QWEN4_MULTIROW` | `0`, `false`, `no` or `off` | Disables exact multirow and limits A3B MTP warm-ups to solo shapes. Changes capacity: drops reviewed serving profiles. |
 | `DARKBLOOM_QWEN4_COMPANY_INVARIANT_PREFILL` | `0`, `false`, `no` or `off` | changes capacity: drops reviewed serving profiles |
+| `DARKBLOOM_QWEN4_PAGED_SEGMENT_MIB` | Exactly `64` | Restores 64 MiB paged KV segments. `PagedKVBackend.segmented` defaults to 512 MiB only for unquantized A3B on M5 with nominal context ≥32,768 and an admitted pool grant ≥512 MiB; otherwise 64 MiB. The service forwards only `64`. Changing allocation granularity drops reviewed serving profiles. |
 | `DARKBLOOM_QWEN4_MIXED_PREFILL_LAYERS` | Exactly `0` | Restores whole-chunk prefill beside decode. Keeps reviewed profiles: chunk width and row limits stay fixed. With SDK layer slicing, `Qwen4ExpTextConfiguration.cbv2Capabilities` defaults to `2` layers per turn for A3B (`qwen4_moe` or `qwen4_moe_text`) with multirow, company-invariant prefill and a 2,048-token grid. In a foreground process, `1`–`39` set the stride, other parsed integers disable slicing, and missing or unparseable values use `2`. SDKs without slicing ignore the key. |
 | `DARKBLOOM_QWEN4_MULTIROW_BANK` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_MULTIROW_DENSE` | `0`, `false`, `no` or `off` | - |
@@ -1005,9 +1006,9 @@ them.
 | `DARKBLOOM_QWEN_GDN_FROZEN_TREE_WALK` | `1`, `true`, `yes` or `on` | restores a rule the new path removed, for every target |
 | `DARKBLOOM_QWEN4_HC_PREFILL` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_HC_PREFILL_NAX` | `0`, `false`, `no` or `off` | - |
-| `DARKBLOOM_QWEN4_QSA_NAX` | `0`, `false`, `no` or `off` | prefill tensor-unit sparse attention on Neural Accelerator GPUs; off restores Steel QSA (decode/verify unchanged) |
-| `DARKBLOOM_QWEN4_QSA_INDEXER_NAX` | `0`, `false`, `no` or `off` | prefill tensor-unit QSA indexer scores on Neural Accelerator GPUs; off restores the 8x8 MMA indexer (decode/verify unchanged) |
-| `DARKBLOOM_QWEN4_GDN_PIPELINED` | `0`, `false`, `no` or `off` | prefill software-pipelined GDN recurrence on Apple Silicon; off restores the Kahan recurrence (decode/verify unchanged) |
+| `DARKBLOOM_QWEN4_QSA_NAX` | `0`, `false`, `no` or `off` | A3B prefill on M5; off restores Steel QSA (decode/verify unchanged) |
+| `DARKBLOOM_QWEN4_QSA_INDEXER_NAX` | `0`, `false`, `no` or `off` | A3B prefill on M5; off restores the 8x8 MMA indexer (decode/verify unchanged) |
+| `DARKBLOOM_QWEN4_GDN_PIPELINED` | `0`, `false`, `no` or `off` | A3B prefill on M5; off restores the Kahan recurrence (decode/verify unchanged) |
 | `DARKBLOOM_QWEN4_QSA_PREFILL_STRIDED_KV` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_PREFILL_MIRROR` | `0` | - |
 | `DARKBLOOM_QWEN4_GDN_PACKED` | `0`, `false`, `no` or `off` | read by the SDK prefill lane, not yet integrated |

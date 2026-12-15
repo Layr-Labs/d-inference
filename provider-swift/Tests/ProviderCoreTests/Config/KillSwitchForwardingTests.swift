@@ -167,6 +167,14 @@ struct KillSwitchForwardingTests {
         }
     }
 
+    @Test func pagedSegmentsOnlyForwardTheSmallSegmentRollback() {
+        let key = "DARKBLOOM_QWEN4_PAGED_SEGMENT_MIB"
+        #expect(Self.forwarded(key, "64") == "64")
+        for value in ["", "0", "off", "064", " 64 ", "128", "512"] {
+            #expect(Self.forwarded(key, value) == nil)
+        }
+    }
+
     @Test func mixedPrefillForwardsOnlyTheWholeChunkRollback() {
         let key = "DARKBLOOM_QWEN4_MIXED_PREFILL_LAYERS"
         #expect(Self.forwarded(key, "0") == "0")

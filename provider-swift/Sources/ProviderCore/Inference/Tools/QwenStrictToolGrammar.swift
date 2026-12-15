@@ -24,15 +24,23 @@ import MLXLMServer
 /// unrecognized prompt boundary, an unverified tokenizer, a cluster pair) is
 /// served exactly as before, never refused.
 ///
-/// A token constraint keeps the engine from drafting with MTP on that row
-/// and, on these engines, on every row of a decode step it shares
-/// (`EngineLoopV2.mtpDraftBatchRows`), as for constrained JSON answers. So by
-/// default the grammar takes the MoE builds (Qwen 3.6, Qwen 3.5 35B), whose
-/// cards' presence penalty keeps them from drafting, and Qwen 3.8 27B, whose
-/// strict calls missing their schemas were its main remaining failure; the
-/// coordinator turns it off for a build by forwarding no `strict` flag
-/// (`EIGENINFERENCE_STRICT_TOOLS_UNMARK_MODELS`). The 9B drafts too, and a Mac
-/// opts it in.
+/// A token constraint keeps an engine from drafting with MTP on that row (and,
+/// on Qwen 3.5/3.6 targets, which lack `ineligibleRowsDecodeBesideSpeculation`,
+/// on every row of a decode step it shares, `EngineLoopV2.mtpDraftBatchRows`)
+/// unless constraint spans / grammar-aware MTP are enabled for that build.
+/// Unconstrained Qwen 3.5/3.6 catalog builds (`Qwen3.5-9B`, `qwen3.5-35b-a3b`,
+/// `qwen3.6-35b-a3b-vl-mtp-mxfp8`) ALREADY draft under their cards' default
+/// `presence_penalty = 1.5` (`SDKFeatureDefaults.penaltyRowBuilds`); however,
+/// in the pinned SDK (`EngineLoopV2.mtpPenaltiesEligible`), constrained rows
+/// with a non-zero presence/frequency penalty remain excluded from MTP, while
+/// zero-penalty constrained rows on `qwen3.6-35b-a3b-vl-mtp-mxfp8` can opt in
+/// to constraint spans and grammar MTP via `DARKBLOOM_QWEN36_MTP_CONSTRAINT_SPANS`
+/// and `DARKBLOOM_QWEN36_MTP_GRAMMAR` (`SDKFeatureDefaults`). By default this
+/// grammar covers the MoE builds (`qwen3_5_moe`) and Qwen 3.8 27B (whose strict
+/// calls missing their schemas were its main remaining failure, and which runs
+/// constraint spans + grammar MTP by default); the coordinator turns it off for
+/// a build by forwarding no `strict` flag (`EIGENINFERENCE_STRICT_TOOLS_UNMARK_MODELS`).
+/// The 9B drafts too, and a Mac opts it in.
 ///
 /// Nemotron 3.5 Lightning (`nemotron_h`, the listing builds only) writes the
 /// same call frame, and its `auto` calls are returned as generated, so a call

@@ -82,9 +82,10 @@ public struct EngineV2SamplingDefaults: Sendable, Equatable {
     /// these exact catalog builds and their `model_type`, with the cards'
     /// presence penalty. Without it qwen3.5-35b-a3b looped under typical and
     /// exact MTP acceptance alike, and Qwen3.5-9B's answers ran on to
-    /// `max_tokens` (`qwen35NineBNoPenaltyDefaults`). A penalty row does not
-    /// speculate; it still stages the prefix checkpoints a speculating row
-    /// stages.
+    /// `max_tokens` (`qwen35NineBNoPenaltyDefaults`). Unconstrained penalty rows
+    /// speculate with exact acceptance on `SDKFeatureDefaults.penaltyRowBuilds`
+    /// (`DARKBLOOM_MTP_PENALTY_ROWS=0` keeps them target-only); non-speculating
+    /// rows still stage the prefix checkpoints a speculating row stages.
     static let qwen35CardDefaults = EngineV2SamplingDefaults(
         temperature: 1.0, topP: 0.95, topK: 20, presencePenalty: 1.5)
     /// Qwen3.5-9B under `DARKBLOOM_QWEN35_9B_PRESENCE_PENALTY=0`: the card's

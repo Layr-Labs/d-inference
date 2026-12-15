@@ -573,6 +573,11 @@ public enum LaunchAgent: Sendable {
     /// default; `1` turns it on, `0` off); tokens are unaffected.
     /// `DARKBLOOM_GEMMA4_MTP_COUPLED`: Gemma 4's coupled drafting (off by
     /// default; `1` turns it on, `0` off); tokens are unaffected.
+    /// `DARKBLOOM_QWEN36_MTP_STOP_STRINGS`, `DARKBLOOM_QWEN36_MTP_CONSTRAINT_SPANS`,
+    /// `DARKBLOOM_QWEN36_MTP_GRAMMAR`: Qwen 3.6 (`qwen3.6-35b-a3b-vl-mtp-mxfp8`)
+    /// per-build MTP opt-in gates (default off pending M5 GPU qualification;
+    /// global `DARKBLOOM_MTP_STOP_STRING_ROWS=0`, `DARKBLOOM_CONSTRAINT_SPANS=0`,
+    /// `DARKBLOOM_CBV2_MTP_GRAMMAR=0` kill switches still win).
     /// `DARKBLOOM_GEMMA_LAYER_SUBMIT`: early layer submission for the Gemma 4
     /// 26B QAT engine on an M5 Ultra only (`GemmaLayerSubmission`), off by
     /// default; an on word sets that engine's stride to 1, `0` is the kill
@@ -868,6 +873,10 @@ public enum LaunchAgent: Sendable {
         Inkling2MTPProfilePolicy.maxDraftKey,
         Inkling2MTPProfilePolicy.coupledKey,
         Gemma4MTPCoupledPolicy.coupledKey,
+        // Qwen 3.6 per-build MTP opt-ins (`SDKFeatureDefaults`, default off).
+        SDKFeatureDefaults.qwen36StopStringMTPKey,
+        SDKFeatureDefaults.qwen36ConstraintSpansKey,
+        SDKFeatureDefaults.qwen36GrammarMTPKey,
         // SDK-read (`CBv2MTPConfig.envLogprobSpeculation`, once per process): rows
         // that request logprobs speculate on the builds that opt in; `0`, `false`,
         // `no` or `off` keeps them target-only.

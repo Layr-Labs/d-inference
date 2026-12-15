@@ -7,10 +7,13 @@
 // `root-unread` (neither the kernel's value nor csrutil answers). Secure Boot, with authenticated root enabled:
 // `secure-boot-retry` (system_profiler fails twice, then reads Full Security), `secure-boot-unread` (it always fails),
 // `secure-boot-downgrade` (it fails once, then reads Permissive Security). Secure Boot is read again on a short
-// schedule. Its own process takes the collector's side effects. Release builds name their products, so none builds or
-// ships it.
+// schedule. Its own process takes the collector's side effects, the environment scrub's included, after turning Core
+// Image's diagnostic off at launch as `darkbloom` does. Release builds name their products, so none builds or ships it.
+import DarkbloomProcessHardening
 import Foundation
 import ProviderCore
+
+CoreImageDiagnostics.disableAtLaunch()
 
 let scenario = CommandLine.arguments.dropFirst().first ?? ""
 let enabledRoot = SecurityCommandResult(terminationStatus: 0, stdout: "Authenticated Root status: enabled\n")

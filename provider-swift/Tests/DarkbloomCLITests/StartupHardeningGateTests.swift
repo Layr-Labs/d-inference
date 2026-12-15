@@ -23,7 +23,8 @@ import Testing
     @Test func cleanProcessRunsEveryCommand() {
         for arguments in [["start", "--foreground"], ["start", "--local", "--here"], ["login"], ["models", "download"],
                           [AppAttestWorkerHost.argument], [NativeServeQualificationCommand.argument], ["cluster", "member-identity"], []] {
-            #expect(StartupHardeningGate.admits(arguments, outcome: Self.clean), "\(arguments)")
+            #expect(StartupHardeningGate.admits(arguments, outcome: Self.clean, coreImageDiagnosticsOff: true),
+                    "\(arguments)")
         }
     }
 
@@ -31,17 +32,34 @@ import Testing
     func otherwiseOnlyDiagnosticsRun(outcome: ProcessStartupHardening.Outcome) {
         #expect(!outcome.isClean)
         #expect(!StartupHardeningGate.allowsSecretReads(outcome))
+        Self.expectOnlyDiagnostics(outcome: outcome, coreImageDiagnosticsOff: true)
+        Self.expectOnlyDiagnostics(outcome: outcome, coreImageDiagnosticsOff: false)
+        let refusal = StartupHardeningGate.refusal(outcome: outcome)
+        #expect(refusal.contains("startup hardening could not be applied; this process will not serve"))
+        #expect(refusal.contains("doctor"))
+    }
+
+    /// A clean process whose Core Image diagnostics could not be turned off
+    /// runs only the diagnostics too, and says why.
+    @Test func coreImageDiagnosticsLeftOnAdmitOnlyDiagnostics() {
+        Self.expectOnlyDiagnostics(outcome: Self.clean, coreImageDiagnosticsOff: false)
+        let refusal = StartupHardeningGate.refusal(outcome: Self.clean)
+        #expect(refusal.contains("Core Image diagnostics could not be turned off; this process will not serve"))
+        #expect(refusal.contains("doctor"))
+    }
+
+    private static func expectOnlyDiagnostics(outcome: ProcessStartupHardening.Outcome, coreImageDiagnosticsOff: Bool) {
         for arguments in [["start", "--foreground"], ["start", "--local", "--here"], ["start"], ["serve"],
                           [AppAttestWorkerHost.argument], [NativeServeQualificationCommand.argument],
                           [AppAttestQualificationCommand.argument], ["--opencode"], ["cluster", "member-identity"],
                           ["login"], ["benchmark"], ["unknown-command"]] {
-            #expect(!StartupHardeningGate.admits(arguments, outcome: outcome), "\(arguments)")
+            #expect(!StartupHardeningGate.admits(arguments, outcome: outcome, coreImageDiagnosticsOff: coreImageDiagnosticsOff),
+                    "\(arguments)")
         }
         for arguments in [["doctor"], ["verify"], ["status"], ["logs"], ["--version"], ["--help"], ["help"], []] {
-            #expect(StartupHardeningGate.admits(arguments, outcome: outcome), "\(arguments)")
+            #expect(StartupHardeningGate.admits(arguments, outcome: outcome, coreImageDiagnosticsOff: coreImageDiagnosticsOff),
+                    "\(arguments)")
         }
-        #expect(StartupHardeningGate.refusal.contains("will not serve"))
-        #expect(StartupHardeningGate.refusal.contains("doctor"))
     }
 
     /// Apple's platform restrictions: the enhanced policy at V1 or later, not

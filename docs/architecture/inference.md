@@ -6933,7 +6933,11 @@ installed owner, driven over the owner-authenticated link control channel, with
 activations and KV hand-offs crossing the cable only on the encrypted,
 authenticated data plane (JACCL over RDMA). Before it reads its data-plane or
 prefix-SSD key, a request or a weight, the worker applies start-up hardening and
-exits 1 if it cannot (`WorkerMain`, `libs/darkbloom-process-hardening/`); its
+exits 1 if it cannot (`WorkerMain`, `libs/darkbloom-process-hardening/`). It
+then holds Core Image's image-writing diagnostic, `CI_PRINT_TREE`, at `0` in its
+own environment, over any value in the user's `com.apple.coreimage`
+preferences, and exits 1 if that does not read back (`CoreImageDiagnostics`):
+rank 0 renders a pair request's Qwen and GLM images through Core Image. Its
 native build links a fixed 8 MiB main-thread stack, independent of the limit it
 is started with (`build-native-worker.sh`, `scripts/check-fixed-stack.sh`). Before
 entering a serving command, `WorkerProcessHardening.applyForServing` scrubs

@@ -13,10 +13,11 @@ struct BootSettingsCollectorFixtureTests {
         return products.appendingPathComponent("boot-settings-collector-fixture").path
     }
 
-    private static func run(_ scenario: String) throws -> [String: Any] {
+    private static func run(_ scenario: String, adding environment: [String: String] = [:]) throws -> [String: Any] {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: fixture())
         process.arguments = [scenario]
+        process.environment = ProcessInfo.processInfo.environment.merging(environment) { _, added in added }
         let output = Pipe()
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
@@ -54,6 +55,13 @@ struct BootSettingsCollectorFixtureTests {
         #expect(registration["sip_configuration"] as? Int == 0)
         #expect(registration["secure_boot"] as? String == "full")
         #expect(Self.askedForAuthenticatedRoot(result))
+    }
+
+    @Test("the helper starts with Core Image's diagnostic set and a variable serving does not use: the collector removes the variable, the override holds, and the registration reports a scrubbed environment")
+    func scrubbedEnvironment() throws {
+        let result = try Self.run("enabled", adding: ["CI_PRINT_TREE": "1", "UNUSED_BY_SERVING": "1"])
+        let registration = try #require(result["registration"] as? [String: Any])
+        #expect(registration["env_scrubbed"] as? Bool == true)
     }
 
     @Test("csrutil says disabled: the loop holds for authenticated root and doesn't register")

@@ -474,7 +474,10 @@ minimum RAM or a padded estimate. See [offloaded-weight admission](https://githu
 Go `PrivacyCapabilities` · Swift `PrivacyCapabilities`. Six required
 booleans: `text_backend_inprocess`, `text_proxy_disabled`, `sip_enabled`,
 `anti_debug_enabled`, `core_dumps_disabled`, `env_scrubbed`. `sip_enabled` is
-true only for Apple's default SIP configuration. Optional boot-settings
+true only for Apple's default SIP configuration. `env_scrubbed` is true only
+when the serving process held Core Image's `CI_PRINT_TREE` at `0` from launch
+and kept no environment variable outside its allowlist
+(`ServingProcessEnvironment`); a registration with no collected posture sends false. Optional boot-settings
 fields follow: `sip_configuration` (`uint32`, the kernel's exact
 `csr_get_active_config` value, 0 = default; omitted when it could not be read),
 `secure_boot` (`full`, `reduced`, `permissive`, or `unknown` when the

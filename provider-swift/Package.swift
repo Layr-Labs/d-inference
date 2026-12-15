@@ -369,7 +369,10 @@ let package = Package(
         // ships it.
         .executableTarget(
             name: "boot-settings-collector-fixture",
-            dependencies: ["ProviderCore"],
+            dependencies: [
+                "ProviderCore",
+                .product(name: "DarkbloomProcessHardening", package: "darkbloom-process-hardening"),
+            ],
             path: "Tests/BootSettingsCollectorFixture"
         ),
 

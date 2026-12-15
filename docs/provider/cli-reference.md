@@ -1164,6 +1164,16 @@ the kernel reported: platform restrictions on (with its level and raw policy),
 relaxed, off (the copy is not signed with them, or the macOS does not apply
 them), or not reported (before macOS 26.4).
 
+Right after it, `darkbloom` and the cluster worker (the two executables that
+render request images) set Core Image's image-writing diagnostic,
+`CI_PRINT_TREE`, to `0` in their own environment, which takes precedence over
+a value stored in the user's `com.apple.coreimage` preferences
+(`libs/darkbloom-process-hardening/Sources/DarkbloomProcessHardening/CoreImageDiagnostics.swift`).
+If that does not read back, `darkbloom` runs only the same diagnostics and the
+cluster worker exits 1. The `Core Image diagnostics` check reports it for the
+`doctor` process, and notes a stored preference that turns the diagnostic on
+for other apps.
+
 `<executable> --report-startup-hardening` (that argument alone) makes any of
 them print its startup record as one JSON line with sorted keys and exit 0
 before it does anything else: `applied`, `clean`, the exception masks found at

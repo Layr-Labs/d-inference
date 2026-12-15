@@ -8,7 +8,9 @@
 ///   - RDMA check: reports Thunderbolt RDMA status for coordinator policy
 ///   - Binary self-hash: SHA-256 of the running executable
 ///   - Core dump disabling: RLIMIT_CORE set to 0
-///   - Environment scrubbing: removes dangerous env vars (DYLD_*, etc.)
+///   - Environment scrubbing: removes dangerous env vars (DYLD_*, etc.), then
+///     keeps only the variables serving uses (`ServingProcessEnvironment`), Core
+///     Image's image-writing diagnostic held off
 ///   - Anti-debug detection: P_TRACED flag, sysctl kern.proc
 ///   - Secure Boot self-report (signed status fields)
 ///   - Hardened Runtime check: codesign entitlement verification
@@ -480,6 +482,7 @@ private func collectPosture(
 
     var antiDebugOk = false
     var coreDumpsOk = false
+    var envScrubbed = false
     var metalCaptureViolation: String?
     if hardenProcess {
         // Anti-debug: PT_DENY_ATTACH + P_TRACED check
@@ -501,6 +504,7 @@ private func collectPosture(
         }
 
         scrubDangerousEnvironment()
+        envScrubbed = ServingProcessEnvironment.scrub()
         do {
             _ = try MetalCaptureGuard.verifyNativeMetalDevice()
         } catch {
@@ -527,7 +531,7 @@ private func collectPosture(
         hardenedRuntimeEnabled: checkHardenedRuntimeEnabled(),
         antiDebugEnabled: antiDebugOk,
         coreDumpsDisabled: coreDumpsOk,
-        envScrubbed: hardenProcess,
+        envScrubbed: envScrubbed,
         bundleSignatureValid: bundleOk,
         binaryHash: selfBinaryHash(),
         bootSecurity: bootSecurity,

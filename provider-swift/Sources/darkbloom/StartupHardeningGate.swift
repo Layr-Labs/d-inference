@@ -3,9 +3,9 @@ import Foundation
 import ProviderCore
 
 /// `main` applies start-up hardening before anything else
-/// (`ProcessStartupHardening`). If it could not be applied, the process runs
-/// only the read-only diagnostics that explain it: no serving, worker, key,
-/// account or model command starts.
+/// (`ProcessStartupHardening`, then `CoreImageDiagnostics`). If either could
+/// not be applied, the process runs only the read-only diagnostics that
+/// explain it: no serving, worker, key, account or model command starts.
 enum StartupHardeningGate {
     static let diagnostics: Set<String> = ["doctor", "verify", "status", "logs", "--version", "--help", "-h", "help"]
 
@@ -13,22 +13,28 @@ enum StartupHardeningGate {
         outcome?.isClean == true
     }
 
-    static func admits(_ arguments: [String], outcome: ProcessStartupHardening.Outcome) -> Bool {
-        guard !outcome.isClean else { return true }
+    /// Every command when start-up hardening and the Core Image override both
+    /// held; otherwise only `diagnostics`.
+    static func admits(_ arguments: [String], outcome: ProcessStartupHardening.Outcome,
+                       coreImageDiagnosticsOff: Bool) -> Bool {
+        if outcome.isClean && coreImageDiagnosticsOff { return true }
         // A bare invocation prints the root help.
         guard let command = arguments.first else { return true }
         return diagnostics.contains(command)
     }
 
-    static var refusal: String {
+    /// What failed first, and where to read more.
+    static func refusal(outcome: ProcessStartupHardening.Outcome) -> String {
         let cli = BuildEnvironment.current.cliName
-        return "\(cli): \(ProcessStartupHardening.Refusal.handlersRemain). Run `\(cli) doctor` for details."
+        let reason = outcome.isClean
+            ? CoreImageDiagnostics.refusal : ProcessStartupHardening.Refusal.handlersRemain.description
+        return "\(cli): \(reason). Run `\(cli) doctor` for details."
     }
 
     /// Exits with the refusal unless `admits`; returns otherwise.
-    static func enforce(_ arguments: [String], outcome: ProcessStartupHardening.Outcome) {
-        guard !admits(arguments, outcome: outcome) else { return }
-        FileHandle.standardError.write(Data((refusal + "\n").utf8))
+    static func enforce(_ arguments: [String], outcome: ProcessStartupHardening.Outcome, coreImageDiagnosticsOff: Bool) {
+        guard !admits(arguments, outcome: outcome, coreImageDiagnosticsOff: coreImageDiagnosticsOff) else { return }
+        FileHandle.standardError.write(Data((refusal(outcome: outcome) + "\n").utf8))
         exit(EXIT_FAILURE)
     }
 
@@ -45,6 +51,26 @@ enum StartupHardeningGate {
         // kernel reported, not why; neither state refuses here.
         return .init(name: "startup hardening", status: .pass,
                      detail: "applied; \(platformRestrictionsDetail(outcome.ipcPolicy))")
+    }
+
+    /// The doctor line for `CoreImageDiagnostics`: whether this command's own
+    /// process turned it off as a serving one does, and whether this user's
+    /// stored preference (which the override takes precedence over) would turn
+    /// it on elsewhere.
+    static func coreImageDiagnosticsCheck(
+        _ off: Bool? = CoreImageDiagnostics.disabledAtLaunch,
+        storedPreference: String? = CoreImageDiagnostics.storedPreference(CoreImageDiagnostics.printTreeKey)
+    ) -> DoctorCheck {
+        let name = "Core Image diagnostics"
+        guard off == true else {
+            return .init(name: name, status: .fail, detail: "could not be turned off; this Mac will not serve")
+        }
+        let key = CoreImageDiagnostics.printTreeKey
+        var detail = "off in Darkbloom's processes (\(key)=\(CoreImageDiagnostics.offValue))"
+        if let storedPreference, storedPreference != CoreImageDiagnostics.offValue {
+            detail += "; the \(CoreImageDiagnostics.preferencesDomain) \(key) preference is set and does not apply to them"
+        }
+        return .init(name: name, status: .pass, detail: detail)
     }
 
     static func platformRestrictionsDetail(_ policy: UInt32?) -> String {

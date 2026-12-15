@@ -1,0 +1,182 @@
+/// The serving process's environment: what it keeps, and whether it can vouch
+/// for it (`SecurityPosture.envScrubbed`, reported as `env_scrubbed`).
+
+import DarkbloomClusterProcess
+import DarkbloomProcessHardening
+import Foundation
+import os
+
+private let envLogger = Logger(subsystem: BuildEnvironment.current.serviceLogSubsystem, category: "security")
+
+/// A release build's serving process keeps only the variables it has a use
+/// for; every other one (library loading, allocator, Objective-C and
+/// framework diagnostics: Core Image's, Metal's and MLX's own) is removed
+/// before it loads a model or connects, so neither it nor a child it starts
+/// reads one:
+///
+/// - the variables launchd and a login session provide (`sessionKeys`);
+/// - the provider's own settings, `DARKBLOOM_*`. A key that
+///   `LaunchAgent.passthroughEnvironment` decides on is kept only at a value
+///   it would carry into the service plist (a Qwen4 kill switch only at a
+///   restoring value, the App Attest worker opt-in only at `1`, and so on),
+///   so a foreground start supports what the installed service does; the
+///   SDK's tensor dumps (`dumpKeys`, debug builds only) are never kept;
+/// - the MLX settings the provider documents or forwards to its cluster
+///   workers (`honouredMLXKeys`);
+/// - the values this process set itself: the Gemma projection, the SDK
+///   defaults and Qwen4 residency it injected or enforced, with their markers;
+/// - `CI_PRINT_TREE`, only at `0` (`CoreImageDiagnostics`).
+public enum ServingProcessEnvironment {
+    /// What launchd gives a LaunchAgent job and a terminal or SSH session
+    /// gives a foreground start, which the provider (its terminal output
+    /// included) and the system tools it runs read.
+    static let sessionKeys: Set<String> = [
+        "HOME", "USER", "LOGNAME", "SHELL", "PATH", "TMPDIR", "PWD", "SHLVL", "_",
+        "LANG", "__CF_USER_TEXT_ENCODING", "XPC_SERVICE_NAME", "XPC_FLAGS", "SSH_AUTH_SOCK",
+        "SSH_CONNECTION", "SSH_CLIENT", "SSH_TTY",
+        "TERM", "COLORTERM", "NO_COLOR", "CLICOLOR", "CI", "TERM_PROGRAM", "TERM_PROGRAM_VERSION",
+        "TERM_SESSION_ID", "COMMAND_MODE", "SECURITYSESSIONID",
+    ]
+
+    /// The locale family (`LC_ALL`, `LC_CTYPE`, ...), alongside `LANG`.
+    static let sessionPrefixes = ["LC_"]
+
+    static let settingsPrefix = "DARKBLOOM_"
+
+    /// The SDK's per-call logits and stage tensors (`Qwen4ExpDecodeProfile`):
+    /// compiled out of a release build, and never kept in case one is not.
+    static let dumpKeys: Set<String> = ["DARKBLOOM_QWEN4_DUMP_DIR", "DARKBLOOM_QWEN4_DUMP_STAGES"]
+
+    /// MLX settings the configuration reference documents for a foreground
+    /// start, and those the serving process forwards to its cluster workers
+    /// (`DistributedInstalledPlan`, `ClusterWorkerEnvironmentGuards`). None
+    /// writes anything; MLX's other variables are removed.
+    static let honouredMLXKeys: Set<String> = Set([
+        "MLX_QUANTIZED_CONSTANT_CACHE", "MLX_GPTOSS_MXFP4_DECODE_FAST_TAIL", "MLX_GPTOSS_MXFP4_PREFILL_TILE",
+        "MLX_COMPILED_DECODE", "MLX_ENABLE_TF32",
+        DistributedInstalledPlan.fastSynchronizationSwitch, DistributedInstalledPlan.eagerFenceCommitSwitch,
+    ] + ClusterWorkerEnvironmentGuards.defaults.map(\.name) + ClusterWorkerEnvironmentGuards.pinnedOnly)
+
+    /// Values the provider sets in its own environment at start, outside
+    /// `SDKFeatureDefaults` and `Qwen4NgramResidency` (which mark theirs): the
+    /// Gemma projection from `provider.toml` (`GemmaOptimizationEnvironment`),
+    /// which overwrites any operator value.
+    static let providerSetKeys: Set<String> = [
+        GemmaOptimizationEnvironment.prefillLayer18Key,
+        GemmaOptimizationEnvironment.weightedUnsortKey,
+        GemmaOptimizationEnvironment.safeR1Key,
+    ]
+
+    /// The names in `environment` this process does not keep, sorted.
+    /// `injected` and `qwen4ResidencyProjected` say what this process set
+    /// itself, and `allowQwen4SSDOffload` whether this build forwards a Qwen4
+    /// residency (as `LaunchAgent.passthroughEnvironment` takes them).
+    static func disallowedKeys(
+        in environment: [String: String],
+        injected: Set<String> = SDKFeatureDefaults.injectedKeys,
+        qwen4ResidencyProjected: Bool = Qwen4NgramResidency.projectedHere,
+        allowQwen4SSDOffload: Bool = !ServiceLaunchCheck.enforcedInThisBuild
+    ) -> [String] {
+        let governed = LaunchAgent.passthroughGovernedKeys
+        let forwarded = LaunchAgent.passthroughEnvironment(
+            from: environment, injected: injected, qwen4ResidencyProjected: qwen4ResidencyProjected,
+            allowQwen4SSDOffload: allowQwen4SSDOffload)
+        let qwen4ResidencyInjected = Qwen4NgramResidency.isInjected(in: environment, projectedHere: qwen4ResidencyProjected)
+        func providerSet(_ key: String, _ value: String) -> Bool {
+            providerSetKeys.contains(key)
+                || key == SDKFeatureDefaults.injectedMarkerKey
+                || SDKFeatureDefaults.isInjected(key, in: environment, injected: injected)
+                || (qwen4ResidencyInjected && qwen4ResidencySet(key, value))
+        }
+        func kept(_ key: String, _ value: String) -> Bool {
+            if key == CoreImageDiagnostics.printTreeKey { return value == CoreImageDiagnostics.offValue }
+            if sessionKeys.contains(key) || sessionPrefixes.contains(where: key.hasPrefix) { return true }
+            if providerSet(key, value) { return true }
+            // At the value the process holds: the forwarder may canonicalize it (the
+            // memory policy), but this process reads the same raw value.
+            if governed.contains(key) { return forwarded[key] != nil }
+            if key.hasPrefix(settingsPrefix) { return !dumpKeys.contains(key) }
+            return honouredMLXKeys.contains(key)
+        }
+        return environment.filter { !kept($0.key, $0.value) }.keys.sorted()
+    }
+
+    /// The values a Qwen4 residency projection sets: the switch and its
+    /// marker, and the named residency only at `memory`, which network serving
+    /// enforces (`Qwen4NgramResidency.enforceMemoryResidencyForNetworkServing`).
+    private static func qwen4ResidencySet(_ key: String, _ value: String) -> Bool {
+        key == Qwen4NgramResidency.environmentKey || key == Qwen4NgramResidency.injectedMarkerKey
+            || (key == Qwen4NgramResidency.residencyEnvironmentKey && value == Qwen4NgramResidency.memory.rawValue)
+    }
+
+    /// Whether the process can report `env_scrubbed`: Core Image's diagnostic
+    /// was turned off at launch and still reads `0` (`overrideHeld`), Core
+    /// Image's effective value is `0` (the environment's, which takes
+    /// precedence over a stored preference), and no disallowed variable
+    /// remains.
+    static func isScrubbed(
+        environment: [String: String],
+        overrideHeld: Bool,
+        preference: (String) -> String?,
+        injected: Set<String>,
+        qwen4ResidencyProjected: Bool
+    ) -> Bool {
+        overrideHeld
+            && CoreImageDiagnostics.setting(environment: environment, preference: preference).isOff
+            && disallowedKeys(in: environment, injected: injected,
+                              qwen4ResidencyProjected: qwen4ResidencyProjected).isEmpty
+    }
+
+    /// The process environment as `scrub` reads and changes it; a test
+    /// passes a dictionary-backed one, never the live process's.
+    struct Variables {
+        var read: () -> [String: String]
+        var unset: (String) -> Void
+        var set: (String, String) -> Void
+
+        static var live: Variables {
+            Variables(read: { ProcessInfo.processInfo.environment },
+                      unset: { _ = unsetenv($0) },
+                      set: { _ = setenv($0, $1, 1) })
+        }
+    }
+
+    /// Removes every disallowed variable from this process, restores
+    /// `CI_PRINT_TREE=0` if it was lost, and returns `isScrubbed` for what is
+    /// left. Run once, by the serving process, before it loads a model or
+    /// connects. Names are logged; values never are.
+    public static func scrub() -> Bool {
+        scrub(.live, overrideApplied: CoreImageDiagnostics.disabledAtLaunch,
+              preference: CoreImageDiagnostics.storedPreference,
+              injected: SDKFeatureDefaults.injectedKeys, qwen4ResidencyProjected: Qwen4NgramResidency.projectedHere)
+    }
+
+    static func scrub(
+        _ variables: Variables,
+        overrideApplied: Bool?,
+        preference: (String) -> String?,
+        injected: Set<String>,
+        qwen4ResidencyProjected: Bool
+    ) -> Bool {
+        let before = variables.read()
+        let overrideHeld = overrideApplied == true
+            && before[CoreImageDiagnostics.printTreeKey] == CoreImageDiagnostics.offValue
+        let removed = disallowedKeys(in: before, injected: injected, qwen4ResidencyProjected: qwen4ResidencyProjected)
+        if !removed.isEmpty {
+            envLogger.notice(
+                "Removing \(removed.count) environment variables serving does not use: \(removed.joined(separator: ", "), privacy: .public)")
+        }
+        removed.forEach(variables.unset)
+        if !overrideHeld {
+            envLogger.error(
+                "\(CoreImageDiagnostics.printTreeKey, privacy: .public) was not held at 0 since launch; env_scrubbed is false")
+            variables.set(CoreImageDiagnostics.printTreeKey, CoreImageDiagnostics.offValue)
+        }
+        let scrubbed = isScrubbed(environment: variables.read(), overrideHeld: overrideHeld, preference: preference,
+                                  injected: injected, qwen4ResidencyProjected: qwen4ResidencyProjected)
+        if overrideHeld, !scrubbed {
+            envLogger.error("The serving environment still holds a variable it does not use; env_scrubbed is false")
+        }
+        return scrubbed
+    }
+}

@@ -165,7 +165,12 @@ built `darkbloom` (daemon, Only me and worker-owner entry points),
 startup, and from source that the hardening is the first statement of all five
 shipped entry points (with the cluster worker and planner).
 `StartupHardeningGateTests` and `DoctorChecksTests` cover the diagnostics-only
-gate and the `startup hardening` doctor line; `ServingHardeningTests` and
+gate and the `startup hardening` and `Core Image diagnostics` doctor lines;
+`ServingProcessEnvironmentTests` covers Core Image's effective value (environment
+only, stored preference only, both, neither; preferences read through an
+injected reader, never the real domain), the serving allowlist, the computed
+`env_scrubbed`, the registration fallback, and a render through the SDK's
+`CIContext` with the override in place that writes no image files; `ServingHardeningTests` and
 `StatusCommandTests` cover the release serving gate and the request tripwire
 from fixed readings, and the status line that names them (the `darkbloom` CLI
 tests link `DarkbloomProcessHardening` for those readings), and
@@ -1903,7 +1908,10 @@ the gate a release build applies to the same reading (`release_hold`,
 report fields: disabled gives an `authenticated_root` hold, enabled and unread
 report `authenticated_root: true`, and root-unread leaves the field out in a
 debug build and holds for `authenticated_root_unread` in a release build. Its
-own process takes the collector's side effects. `BootSecurityServeLoopTests`
+own process takes the collector's side effects: it turns Core Image's diagnostic
+off at launch as `darkbloom` does, and started with `CI_PRINT_TREE=1` and a
+variable serving does not use, it reports `env_scrubbed: true` once the
+collector's live scrub has run. `BootSecurityServeLoopTests`
 runs these results through the real serve loop against the mock
 coordinator (`ProviderLoop.setBootSettingsReadingForTesting`, a seam that exists
 only in debug builds and skips the process-wide hardening steps, so the shared

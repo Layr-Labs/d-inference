@@ -14,6 +14,11 @@ import Foundation
         ProcessStartupHardening.applyAtLaunch()
         ProcessStartupHardening.reportIfRequested()
         ProcessStartupHardening.exitUnlessClean(as: "darkbloom-cluster-worker")
+        // Rank 0 renders a pair request's images through Core Image: its
+        // image-writing diagnostic is off before any image exists
+        // (`CoreImageDiagnostics`).
+        CoreImageDiagnostics.disableAtLaunch()
+        CoreImageDiagnostics.exitUnlessDisabled(as: "darkbloom-cluster-worker")
         // The start-up record's clock (`WorkerOwnerPhases`): from the end of the
         // hardening (which stays the first statement) to the published readiness.
         let phases = WorkerOwnerPhases()

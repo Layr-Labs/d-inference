@@ -303,6 +303,7 @@ func buildDoctorChecks(
     bootSecurity: BootSecuritySnapshot = .live(),
     contention: LocalContentionSnapshot = .live(),
     startupHardening: ProcessStartupHardening.Outcome? = ProcessStartupHardening.outcome,
+    coreImageDiagnosticsOff: Bool? = CoreImageDiagnostics.disabledAtLaunch,
     fanHelperVersion: () -> String? = Fan.runningHelperVersion,
     servesDarkbloom: Bool = true,
     providerLogPermissions: mode_t? = ProviderLogFile.permissions(at: LaunchAgent.logPath())
@@ -411,6 +412,7 @@ func buildDoctorChecks(
         detail: debuggerAttached ? "attached" : "not attached"
     ))
     checks.append(StartupHardeningGate.doctorCheck(startupHardening))
+    checks.append(StartupHardeningGate.coreImageDiagnosticsCheck(coreImageDiagnosticsOff))
     checks.append(providerLogCheck(providerLogPermissions))
 
     if let binaryHash = selfBinaryHash() {

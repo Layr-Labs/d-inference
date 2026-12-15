@@ -1047,6 +1047,19 @@ public enum LaunchAgent: Sendable {
         ServingVolumeCheck.environmentKey,
     ] + inferencePassthroughEnvKeys
 
+    static let naxRowMapKey = "DARKBLOOM_GEMMA4_NAX_ROW_MAP"
+
+    /// Every key `passthroughEnvironment` decides on, whatever its value. A
+    /// serving process keeps one of these only at a value it would forward
+    /// (`ServingProcessEnvironment`).
+    static var passthroughGovernedKeys: Set<String> {
+        Set(passthroughEnvKeys)
+            .union(Qwen4KillSwitches.all.map(\.key))
+            .union([Qwen4NetworkPolicy.tiersKey, Qwen4NetworkPolicy.concurrencyKey, naxRowMapKey,
+                    GemmaOptimizationEnvironment.safeR1Key, AppAttestWorkerSelection.qualificationEnvironment,
+                    SystemMemory.availabilityEnvironmentKey])
+    }
+
     /// Build the daemon `EnvironmentVariables` map from a source environment,
     /// keeping allowlisted, non-empty keys unless a rule below preserves an
     /// explicit empty value. Pure (environment injected)
@@ -1092,9 +1105,8 @@ public enum LaunchAgent: Sendable {
         out.merge(Qwen4NetworkPolicy.passthrough(from: environment)) { _, policy in policy }
         // Explicit empty disables this SDK route; dropping it would restore
         // the unset default. Preserve every supplied value without parsing it.
-        let rowMapKey = "DARKBLOOM_GEMMA4_NAX_ROW_MAP"
-        if let value = environment[rowMapKey] {
-            out[rowMapKey] = value
+        if let value = environment[naxRowMapKey] {
+            out[naxRowMapKey] = value
         }
         // Persist only the worker opt-in, never native diagnostic/fault flags.
         let workerKey = AppAttestWorkerSelection.qualificationEnvironment

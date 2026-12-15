@@ -10,7 +10,11 @@ import ProviderCore
 let processStartupHardening = ProcessStartupHardening.applyAtLaunch()
 ProcessStartupHardening.reportIfRequested()
 PreDyldTrampoline.reexecIfNeeded(inheritedExposingHandler: processStartupHardening.inherited?.exposesProcess == true)
-StartupHardeningGate.enforce(Array(CommandLine.arguments.dropFirst()), outcome: processStartupHardening)
+// Then, before AppKit or any image: Core Image's image-writing diagnostic is
+// off for this process's lifetime (`CoreImageDiagnostics`).
+let coreImageDiagnosticsOff = CoreImageDiagnostics.disableAtLaunch()
+StartupHardeningGate.enforce(Array(CommandLine.arguments.dropFirst()), outcome: processStartupHardening,
+                             coreImageDiagnosticsOff: coreImageDiagnosticsOff)
 // A release build that ignores the SSD prefix-cache test settings refuses a start that sets them
 // (`PrefixCacheTestEnvironmentGate`), rather than serving without them.
 PrefixCacheTestEnvironmentGate.enforce(Array(CommandLine.arguments.dropFirst()))

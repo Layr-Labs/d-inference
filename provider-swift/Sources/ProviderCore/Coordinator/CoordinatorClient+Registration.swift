@@ -10,15 +10,26 @@ import os
 extension CoordinatorClient {
     // MARK: - Registration
 
-    internal func sendRegistration(connection: NWConnection) async throws {
-        let privacyCapabilities = refreshedPrivacyCapabilities ?? config.privacyCapabilities ?? PrivacyCapabilities(
+    /// The refreshed capabilities, else the configured ones, else a fallback
+    /// that claims no serving environment it never checked (`envScrubbed`
+    /// false: that needs `SecurityPosture`).
+    static func registrationPrivacyCapabilities(
+        refreshed: PrivacyCapabilities?, configured: PrivacyCapabilities?,
+        sipEnabled: () -> Bool = SecurityChecks.isSIPEnabled
+    ) -> PrivacyCapabilities {
+        refreshed ?? configured ?? PrivacyCapabilities(
             textBackendInprocess: true,
             textProxyDisabled: true,
-            sipEnabled: SecurityChecks.isSIPEnabled(),
+            sipEnabled: sipEnabled(),
             antiDebugEnabled: true,
             coreDumpsDisabled: true,
-            envScrubbed: true
+            envScrubbed: false
         )
+    }
+
+    internal func sendRegistration(connection: NWConnection) async throws {
+        let privacyCapabilities = Self.registrationPrivacyCapabilities(
+            refreshed: refreshedPrivacyCapabilities, configured: config.privacyCapabilities)
         // Read the live advertised list (startup ∪ prefetched builds) rather
         // than the immutable `config.models`, so a re-registration after a
         // verified prefetch carries the updated set; a Qwen4 build this Mac

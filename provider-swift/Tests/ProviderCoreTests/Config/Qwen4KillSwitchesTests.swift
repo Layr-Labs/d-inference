@@ -30,10 +30,10 @@ struct Qwen4KillSwitchesTests {
     static let restoreWithExactValue: [String: String] = [
         "DARKBLOOM_QWEN4_A3B_PREFILL_TILES": "1", "DARKBLOOM_QWEN4_HC_SPLIT": "16",
     ]
-    /// Switches with target-specific exact restoring values: `4` restores
-    /// Qwen4-35B-A3B (`qwen4_moe`), `5` restores Flash-Next and other Qwen4 targets.
+    /// Switches with multiple exact restoring values: `4` restores
+    /// 0.10.25's c4-off cap, `5` pins the SDK default, and `2` restores 0.10.26's solo-only cap.
     static let restoreWithOneOf: [String: [String]] = [
-        "DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS": ["4", "5"],
+        "DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS": ["4", "5", "2"],
     ]
     /// Added on 2026-12-07 and not on by default for every target: on for
     /// Qwen4-35B-A3B only (an on word reaches every Qwen4 target), the
@@ -88,7 +88,7 @@ struct Qwen4KillSwitchesTests {
 
     @Test func theListIsReviewed() {
         let keys = Qwen4KillSwitches.all.map(\.key)
-        #expect(keys.count == 193)
+        #expect(keys.count == 194)
         #expect(Set(keys).count == keys.count)
         #expect(Set(Qwen4KillSwitches.all.filter(\.changesCapacity).map(\.key)) == Self.capacity)
         #expect(Set(Qwen4KillSwitches.all.filter { !$0.onByDefault }.map(\.key))
@@ -128,7 +128,7 @@ struct Qwen4KillSwitchesTests {
                 #expect(LaunchAgent.passthroughEnvironment(from: [key: candidate], qwen4ResidencyProjected: false)[key]
                     == candidate, "\(key)=\(candidate)")
             }
-            for other in [opposite, "", "2", "4096"] {
+            for other in [opposite, "", "2", "4096"] where !entry.restoringValues.contains(other) {
                 #expect(LaunchAgent.passthroughEnvironment(from: [key: other], qwen4ResidencyProjected: false)[key]
                     == nil, "\(key)=\(other)")
             }
@@ -154,13 +154,13 @@ struct Qwen4KillSwitchesTests {
             #expect(LaunchAgent.passthroughEnvironment(from: [key: value], qwen4ResidencyProjected: false)[key]
                 == nil, "\(key)=\(value)")
         }
-        // Cohort cap forwards exact `4` (A3B default) and `5` (Flash-Next default), and rejects every other value.
+        // Cohort cap forwards exact `4` (0.10.25 c4-off), `5` (SDK default), and `2` (0.10.26 solo-only), and rejects every other value.
         let cohortKey = "DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS"
-        for allowed in ["4", "5"] {
+        for allowed in ["4", "5", "2"] {
             #expect(LaunchAgent.passthroughEnvironment(from: [cohortKey: allowed], qwen4ResidencyProjected: false)[cohortKey]
                 == allowed, "\(cohortKey)=\(allowed)")
         }
-        for rejected in ["", "0", "1", "2", "3", "6", " 4 ", " 5 ", "04", "off", "on", "invalid"] {
+        for rejected in ["", "0", "1", "3", "6", " 2 ", " 4 ", " 5 ", "04", "off", "on", "invalid"] {
             #expect(LaunchAgent.passthroughEnvironment(from: [cohortKey: rejected], qwen4ResidencyProjected: false)[cohortKey]
                 == nil, "\(cohortKey)=\(rejected)")
         }

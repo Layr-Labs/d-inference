@@ -21,7 +21,7 @@ struct SDKChipScopedDefaultsTests {
         }
     }
 
-    @Test func onlyM5UltraAddsGemmaSwitchesToTheSharedQwen4Default() {
+    @Test func onlyM5UltraAddsGemmaSwitches() {
         let scoped = ["DARKBLOOM_GEMMA4_FUSED_NORMS", "DARKBLOOM_GEMMA_LAYER_SUBMIT"]
         #expect(SDKFeatureDefaults.m5UltraOnly == scoped)
         for key in scoped {
@@ -31,46 +31,42 @@ struct SDKChipScopedDefaultsTests {
             #expect(LaunchAgent.passthroughEnvKeys.contains(key), "\(key)")
         }
         #expect(SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M5 Ultra")
-            == SDKFeatureDefaults.onByDefault + scoped + [SDKFeatureDefaults.qwen4CohortRowsKey])
-        #expect(SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M5 Max")
-            == SDKFeatureDefaults.onByDefault + [SDKFeatureDefaults.qwen4CohortRowsKey])
-        for chip in ["Apple M5", "Apple M5 Pro", "Apple M3 Ultra", "Apple M4 Max", "Unknown"] {
+            == SDKFeatureDefaults.onByDefault + scoped)
+        for chip in ["Apple M5 Max", "Apple M5", "Apple M5 Pro", "Apple M3 Ultra", "Apple M4 Max", "Unknown"] {
             #expect(SDKFeatureDefaults.chipScopedOnByDefault(chipName: chip) == SDKFeatureDefaults.onByDefault, "\(chip)")
         }
     }
 
     @Test(arguments: ["Apple M5 Max", "Apple M5 Ultra"])
-    func qwen4DraftsOnlySoloWithoutPersistingTheThreshold(chip: String) {
+    func qwen4CohortRollbackClearsOnlyAParentsMarkedDefault(chip: String) {
         let key = "DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS"
         let defaults = SDKFeatureDefaults.chipScopedOnByDefault(chipName: chip)
-        let plan = SDKFeatureDefaults.plan(onByDefault: defaults, environment: [:])
-        #expect(plan.set[key] == "2")
-        #expect(SDKFeatureDefaults.plan(onByDefault: defaults, environment: [key: ""]).set[key] == "2")
-        #expect(SDKFeatureDefaults.plan(onByDefault: defaults, environment: plan.set).set[key] == "2")
-        #expect(LaunchAgent.passthroughEnvironment(from: plan.set, injected: [])[key] == nil)
-        let other = SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M5 Pro")
-        #expect(SDKFeatureDefaults.plan(onByDefault: other, environment: plan.set).unset.contains(key))
-        #expect(SDKFeatureDefaults.summary(environment: plan.set, injected: Set(plan.injected))?
-            .contains("\(key)=2") == true)
-        for value in ["0", "1", "3", "4", "5", "6", " 4 ", "invalid"] {
-            var overridden = plan.set
-            overridden[key] = value
-            let child = SDKFeatureDefaults.plan(onByDefault: defaults, environment: overridden)
-            #expect(child.set[key] == nil && !child.unset.contains(key))
-            #expect(LaunchAgent.passthroughEnvironment(from: overridden, injected: [])[key]
-                == (["4", "5"].contains(value) ? value : nil), "\(key)=\(value)")
+        #expect(!defaults.contains(key))
+        #expect(SDKFeatureDefaults.injectableKeys.contains(key))
+        // Fresh process: no chip-scoped cohort cap is injected.
+        let fresh = SDKFeatureDefaults.plan(onByDefault: defaults, environment: [:])
+        #expect(fresh.set[key] == nil && !fresh.injected.contains(key))
+        // Child of a 0.10.26 parent carrying the marked `=2` default strips it.
+        let parent = [SDKFeatureDefaults.injectedMarkerKey: key, key: "2"]
+        let child = SDKFeatureDefaults.plan(onByDefault: defaults, environment: parent)
+        #expect(child.unset.contains(key) && child.set[key] == nil)
+        #expect(LaunchAgent.passthroughEnvironment(from: parent, injected: [])[key] == nil)
+        // Explicit operator overrides (`2`, `4`, `5`) win and are forwarded by the service.
+        for value in ["0", "1", "2", "3", "4", "5", "6", " 4 ", "invalid"] {
+            let manual = [key: value]
+            let override = SDKFeatureDefaults.plan(onByDefault: defaults, environment: manual)
+            #expect(override.set[key] == nil && !override.unset.contains(key))
+            #expect(LaunchAgent.passthroughEnvironment(from: manual, injected: [])[key]
+                == (["2", "4", "5"].contains(value) ? value : nil), "\(key)=\(value)")
         }
-        let explicit = SDKFeatureDefaults.plan(onByDefault: defaults, environment: [key: "2"])
-        #expect(!explicit.injected.contains(key) && explicit.set[key] == nil && !explicit.unset.contains(key))
-        #expect(LaunchAgent.passthroughEnvironment(from: [key: "2"], injected: [])[key] == nil)
     }
 
-    @Test func maxChildKeepsQwen4ButClearsInheritedUltraOnlyDefaults() {
+    @Test func maxChildClearsInheritedUltraOnlyDefaults() {
         let ultra = SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M5 Ultra")
         let parent = SDKFeatureDefaults.plan(onByDefault: ultra, environment: [:])
         let maxDefaults = SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M5 Max")
         let child = SDKFeatureDefaults.plan(onByDefault: maxDefaults, environment: parent.set)
-        #expect(child.set[SDKFeatureDefaults.qwen4CohortRowsKey] == "2")
+        #expect(child.set[SDKFeatureDefaults.qwen4CohortRowsKey] == nil)
         #expect(Set(child.unset) == Set(SDKFeatureDefaults.gemmaFusedDecode))
     }
 

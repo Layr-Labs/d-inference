@@ -32,9 +32,9 @@ public enum Qwen4KillSwitches {
         /// Exactly this string, as the SDK compares it (`1` for an
         /// inverted-polarity switch, `16` for a width).
         case exactly(String)
-        /// Exactly one of these strings, when targets have different earlier
-        /// defaults (`4` for Qwen4-35B-A3B `qwen4_moe`, `5` for Flash-Next and
-        /// other Qwen4 targets).
+        /// Exactly one of these strings, when multiple earlier restoring values
+        /// apply across releases or targets (e.g. `4`, `5`, `2` for
+        /// `DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS`).
         case oneOf([String])
     }
 
@@ -57,7 +57,7 @@ public enum Qwen4KillSwitches {
         }
 
         /// The value that restores the earlier path, as tests and docs spell it.
-        /// When targets differ (`.oneOf`), this is the primary (Qwen4-35B-A3B) value.
+        /// When multiple restoring values exist (`.oneOf`), this is the first listed value.
         public var restoringValue: String {
             switch restore {
             case .zero, .offWord: "0"
@@ -228,9 +228,9 @@ public enum Qwen4KillSwitches {
         Switch("DARKBLOOM_QWEN4_PAGED_SELECTED_GATHER_BOUND", .zero),
         Switch("DARKBLOOM_QWEN4_QSA_PARALLEL_SCORES", .zero),
         Switch("DARKBLOOM_QWEN4_QSA_PARALLEL_FULL_KV", .zero),
-        // SDK defaults differ by target: `4` for Qwen4-35B-A3B (`qwen4_moe`),
-        // `5` for Flash-Next and other Qwen4 targets. Both restore 0.10.25.
-        Switch("DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS", .oneOf(["4", "5"]), capacity: true, onByDefault: false),
+        // SDK default is `5` for both Qwen4-35B-A3B (`qwen4_moe`) and Flash-Next.
+        // Forward `4` (0.10.25 c4-off cap), `5` (explicit SDK default), and `2` (0.10.26 solo-only rollback).
+        Switch("DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS", .oneOf(["4", "5", "2"]), capacity: true, onByDefault: false),
         // The Flash-Next stack's earlier kernels, which also run the A3B path.
         Switch("DARKBLOOM_QWEN4_AFFINE_QMM", .offWord),
         Switch("DARKBLOOM_QWEN4_AFFINE_INJECT_PAD", .offWord),
@@ -327,6 +327,10 @@ public enum Qwen4KillSwitches {
         // every call as generated, as in 0.10.24 (`Qwen4AutoCallCheck`, `Qwen4AutoCallRetry`).
         Switch("DARKBLOOM_QWEN4_AUTO_CALL_CHECK", .offWord),
         Switch("DARKBLOOM_QWEN4_AUTO_CALL_RETRY", .offWord),
+        // SDK-read (`Qwen4ExpTextModel.prepareConcurrentMTPKernels`): load-time
+        // pre-warming of bounded Qwen4-35B-A3B MTP and multirow Metal kernels;
+        // `0` restores lazy first-use compilation.
+        Switch("DARKBLOOM_QWEN4_PREPARE_MTP_KERNELS", .offWord),
     ]
 
     static let byKey: [String: Switch] = Dictionary(uniqueKeysWithValues: all.map { ($0.key, $0) })

@@ -1,6 +1,6 @@
 # Configuration reference
 
-> Last updated: 2026-12-14
+> Last updated: 2026-12-15
 
 Provider CLI and native-runtime environment variables, compiled defaults and reading symbols. Secrets are named, never valued. Unless specified otherwise, values are read at process start.
 
@@ -892,7 +892,7 @@ setting into it before it scans models, so the memory each model is quoted
 The SDK reads each native Qwen4 kill switch once per process; unset, the fast
 path runs, and the listed value restores the earlier path (`1` for the three
 whose new behaviour removed a rule; exactly `1` or `16` for the two the SDK
-compares to one value, and exact `4` or `5` for
+compares to one value, and exact `2`, `4` or `5` for
 `DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS`). An installed service
 sees only what its plist carries, so `LaunchAgent.passthroughEnvironment`
 forwards these reviewed switches, and only at a restoring value
@@ -1024,7 +1024,7 @@ them.
 | `DARKBLOOM_QWEN4_PAGED_SELECTED_GATHER_BOUND` | `0` | on unless exactly `1` (or an on word for the selected-page read): `0` restores |
 | `DARKBLOOM_QWEN4_QSA_PARALLEL_SCORES` | `0` | on unless exactly `1` (or an on word for the selected-page read): `0` restores |
 | `DARKBLOOM_QWEN4_QSA_PARALLEL_FULL_KV` | `0` | on unless exactly `1` (or an on word for the selected-page read): `0` restores |
-| `DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS` | `4` or `5` | SDK defaults are `4` for Qwen4-35B-A3B (`qwen4_moe`) and `5` for other Qwen4 targets (e.g. Flash-Next). When unset or empty on M5 Max and M5 Ultra, `SDKFeatureDefaults` injects `2` so Qwen4 skips drafts at two or more decode rows while retaining solo speculation and batching (measured on A3B; because the key is process-wide, it also applies to Flash-Next when unset). Other chips use the SDK defaults. Changes capacity: drops reviewed serving profiles; only exact `4` (restoring 0.10.25's A3B cap) or `5` (restoring Flash-Next and other Qwen4 targets) is forwarded as a service override. |
+| `DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS` | `2`, `4` or `5` | SDK default is `5` for both Qwen4-35B-A3B (`qwen4_moe`) and Flash-Next, enabling concurrent MTP through four decode rows on all chips (unwinding 0.10.26's M5 Max/Ultra `=2` injection while cleanly stripping marked `=2` inherited from a 0.10.26 parent). Changes capacity: drops reviewed serving profiles; exact `2` (0.10.26 solo-only rollback), `4` (0.10.25 c4-off rollback) or `5` (explicit SDK default) is forwarded as a service override. |
 | `DARKBLOOM_QWEN4_AFFINE_QMM` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_AFFINE_INJECT_PAD` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_AFFINE_QMV` | `0`, `false`, `no` or `off` | - |
@@ -1109,6 +1109,7 @@ them.
 | `DARKBLOOM_QWEN4_PREFILL_MIRROR_NEEDS_ADMISSION` | `0`, `false`, `no` or `off` | changes capacity (admission pricing): drops reviewed serving profiles |
 | `DARKBLOOM_QWEN4_MTP_BACKLOG_TIGHT` | `0`, `false`, `no` or `off` | changes capacity (admission pricing): drops reviewed serving profiles |
 | `DARKBLOOM_QWEN4_SMALL_LIMIT_THINKING_OFF` | `0`, `false`, `no` or `off` | provider-side: keeps Qwen4-35B-A3B's default thinking for a small output limit (`Qwen4SmallLimitThinkingDefault`) |
+| `DARKBLOOM_QWEN4_PREPARE_MTP_KERNELS` | `0`, `false`, `no` or `off` | SDK-read (`Qwen4ExpTextModel.prepareConcurrentMTPKernels`): disables load-time Metal kernel pre-warming for Qwen4-35B-A3B MTP and multirow paths, restoring lazy first-use compilation |
 
 Provider-read Qwen4 defaults, forwarded by the LaunchAgent at any value
 (`LaunchAgent.inferencePassthroughEnvKeys`, `KillSwitchForwardingTests`):

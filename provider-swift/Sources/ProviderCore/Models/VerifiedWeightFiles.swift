@@ -10,11 +10,17 @@
 /// later lazy load) instead of reaching the model. Holding the digests costs
 /// 32 bytes per MiB of weights; between loads the files hold no descriptor
 /// and no chunk copies.
+///
+/// Tables read a few rows at a time from a mapping (the Qwen4 per-layer n-gram
+/// tables) also get a SHA-256 of every 4 KiB block of their byte ranges from
+/// the same read, 32 bytes per 4 KiB of table, and each gathered row is
+/// checked against them.
 
 import CryptoKit
 import Darwin
 import Foundation
 import MLX
+import MLXLLM
 import MLXLMCommon
 import ProviderCoreFoundation
 
@@ -58,11 +64,17 @@ final class VerifiedWeightFiles: Sendable {
         let (_, urls) = ModelScanner.collectWeightFiles(in: snapshotDir)
         guard !urls.isEmpty else { return nil }
         let sorted = urls.sorted { $0.path < $1.path }
+        // Taken from the headers before the read; a header changed in between
+        // leaves rows without block digests, and they are then read through
+        // the chunk-checked reader.
+        let tableRanges = (try? Qwen4ExpPLETableRanges.byteRanges(inSnapshot: snapshotDir)) ?? [:]
         let results = MeasuredFiles(count: sorted.count)
         let count = min(max(1, workers), sorted.count)
         DispatchQueue.concurrentPerform(iterations: count) { worker in
             for index in stride(from: worker, to: sorted.count, by: count) {
-                results.store(index: index, try? measure(sorted[index]))
+                let url = sorted[index]
+                let ranges = tableRanges[relativePath(url, in: snapshotDir)] ?? []
+                results.store(index: index, try? measure(url, blockRanges: ranges))
             }
         }
         let measured = results.all.compactMap { $0 }
@@ -84,9 +96,16 @@ final class VerifiedWeightFiles: Sendable {
     }
 
     /// The load reads each file through the descriptor it was measured with.
-    private static func measure(_ url: URL) throws -> MeasuredFile {
-        let measured = try ChunkVerifiedWeightFile.measuring(url: url)
+    private static func measure(_ url: URL, blockRanges: [Range<Int>]) throws -> MeasuredFile {
+        let measured = try ChunkVerifiedWeightFile.measuring(url: url, blockRanges: blockRanges)
         return MeasuredFile(sha256: measured.sha256, reader: measured.file)
+    }
+
+    /// `url`'s path below `directory`, as a safetensors index names it.
+    private static func relativePath(_ url: URL, in directory: URL) -> String {
+        let root = directory.standardizedFileURL.path + "/"
+        let path = url.standardizedFileURL.path
+        return path.hasPrefix(root) ? String(path.dropFirst(root.count)) : url.lastPathComponent
     }
 
     /// The verified file at `url`, and whether `url` lies in this snapshot.
@@ -131,7 +150,7 @@ final class VerifiedWeightFiles: Sendable {
     }
 
     /// A verified reader that records the reads it refuses.
-    private final class RecordingReader: WeightFileSource {
+    private final class RecordingReader: WeightFileDigestSource {
         let reader: ChunkVerifiedWeightFile
         let failures: ReadFailures
         init(reader: ChunkVerifiedWeightFile, failures: ReadFailures) {
@@ -139,6 +158,7 @@ final class VerifiedWeightFiles: Sendable {
             self.failures = failures
         }
         var byteCount: Int { reader.byteCount }
+        var chunkDigests: WeightFileChunkDigests { reader.chunkDigests }
         func read(into buffer: UnsafeMutableRawBufferPointer, at offset: Int) throws {
             do { try reader.read(into: buffer, at: offset) } catch {
                 failures.record(error)

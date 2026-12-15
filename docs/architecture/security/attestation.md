@@ -179,15 +179,34 @@ unverified and reports no digest. GLM-5.3-Flash managed loads verify each
 manifest file against the catalog plan instead, read only bytes that match
 chunk digests from that verification, and install the manifest aggregate.
 Nemotron Super's ModelOpt shards and the MiMo audio sidecar check their reads
-against chunk digests from their own pinned-hash passes too. A cluster pair
-slot reports its pair's artifact identity.
+against chunk digests from their own pinned-hash passes too.
 
-One read is not bound: the Qwen4 per-layer embedding table, when served from
-disk, is memory-mapped and copied row by row on every forward pass, and those
-rows are not checked against chunk digests. A change to that file after the
-verified read reaches later gathers. Code:
+The Qwen4 per-layer embedding table, when served from disk, is memory-mapped
+and copied row by row on every forward pass. The verified read also records
+the SHA-256 of each 4 KiB block of that table's tensors, aligned to the file:
+32 bytes per 4 KiB, about 8 MB per GB of table. Each gather copies every block
+its rows touch from the mapping into process memory, checks it, and only then
+copies the rows out of that copy. A block that no longer matches stops the
+provider process through the gather's existing failure path, so the changed
+row is never served; the next load reads the file again. If the table's
+header changed before the read, its rows have no recorded blocks and are read
+through the chunk-checked file instead.
+
+A cluster pair slot reports its pair's artifact identity. Each member binds its
+own loads and relies on no check by its peer. The worker records the SHA-256 of
+each 1 MiB chunk in the pass that verifies every manifest file
+(`VerifiedCheckpoint`). Every later read through those pinned descriptors reads
+whole chunks and checks them before copying any byte out: tensor payloads, a
+rank's runs of a divided tensor, safetensors headers and indexes. The Qwen
+speculative head, which the SDK loads by path, reads only files measured
+against their manifest entries just before it loads
+(`MeasuredWeightFileSources`); any other file in the model folder is refused
+for that load. GLM-5.3 tensor-parallel loads check reads after their prepared
+pass, such as rank 0's vision tower, against chunk digests from that pass.
+Code:
 `provider-swift/Sources/ProviderCore/ProviderLoop+LoadedWeightVerification.swift`,
-`provider-swift/Sources/ProviderCore/Models/VerifiedWeightFiles.swift`.
+`provider-swift/Sources/ProviderCore/Models/VerifiedWeightFiles.swift`,
+`libs/darkbloom-cluster/Sources/DarkbloomClusterRuntime/Checkpoints/`.
 
 ### Runtime manifest
 

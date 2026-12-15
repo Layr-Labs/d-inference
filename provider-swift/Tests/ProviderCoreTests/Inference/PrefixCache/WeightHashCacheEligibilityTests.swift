@@ -1,5 +1,6 @@
 import Foundation
 import MLX
+import MLXLLM
 import MLXLMCommon
 import MLXNN
 import Testing
@@ -292,6 +293,42 @@ struct WeightHashCacheEligibilityTests {
         #expect(!(await loop.hasVerifiedWeightFilesForTesting(Self.modelID)))
         #expect(try WeightFileSources.source(for: weights) == nil)
         #expect(try WeightFileSources.source(for: added) == nil)
+    }
+
+    @Test("the verified read takes block digests of a snapshot's per-layer n-gram tables")
+    func nGramTableRowsGetBlockDigests() async throws {
+        _ = LiveInferenceFixtures.ensureMetallibColocated()
+        let path = try makeSnapshot("ngram")
+        defer { try? FileManager.default.removeItem(at: path) }
+        let table = "language_model.model.layers.0.ple.ple_embedding.ngram_embedding.shards.0"
+        let shardName = "model-00001-of-00001.safetensors"
+        let shard = path.appendingPathComponent(shardName)
+        try MLX.save(
+            arrays: [
+                "\(table).weight": MLXArray((0 ..< 40_000).map(UInt32.init), [2000, 20]),
+                "\(table).scales": MLXArray.ones([2000, 4], dtype: .bfloat16),
+                "\(table).biases": MLXArray.zeros([2000, 4], dtype: .bfloat16),
+                "model.norm.weight": MLXArray.ones([64]),
+            ], url: shard)
+        let weightMap = [
+            "\(table).weight", "\(table).scales", "\(table).biases", "model.norm.weight",
+        ].reduce(into: [String: String]()) { $0[$1] = shardName }
+        try JSONSerialization.data(withJSONObject: ["weight_map": weightMap])
+            .write(to: path.appendingPathComponent("model.safetensors.index.json"))
+        let ranges = try #require(
+            try Qwen4ExpPLETableRanges.byteRanges(inSnapshot: path)[shardName])
+        #expect(ranges.count == 3)
+
+        let loop = try await makeLoop(modelHash: nil)
+        _ = try await loop.readVerifiedWeights(modelId: Self.modelID, modelPath: path)
+        let source = try #require(
+            try WeightFileSources.source(for: shard) as? any WeightFileDigestSource)
+        for range in ranges { #expect(source.chunkDigests.blocks.covers(range)) }
+        let other = try #require(
+            try WeightFileSources.source(for: path.appendingPathComponent("model.safetensors"))
+                as? any WeightFileDigestSource)
+        #expect(other.chunkDigests.blocks.isEmpty)
+        await loop.dropVerifiedWeights(Self.modelID)
     }
 
     @Test("a snapshot linked into a blob store is bound under every name of its files")

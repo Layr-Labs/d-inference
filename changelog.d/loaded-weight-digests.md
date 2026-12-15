@@ -12,9 +12,18 @@
   head. A weight file changed after the read fails the load (HTTP 503) instead
   of being loaded. The digests take 32 bytes per MiB of weights. GLM-5.3-Flash,
   Nemotron Super ModelOpt shards and the MiMo audio sidecar bind their reads to
-  their own verification passes the same way. The SSD-served Qwen4 per-layer
-  embedding table is the exception: its rows are still copied from a mapped
-  file on each forward pass without a chunk check.
+  their own verification passes the same way.
+- Rows of the SSD-served Qwen4 per-layer embedding table are checked on every
+  gather against digests of 4 KiB blocks taken in that same read (about 8 MB
+  per GB of table). A block that no longer matches stops the provider instead
+  of being served.
+- Two-Mac cluster members bind their loads the same way, each rank on its own:
+  every weight, header and index read is checked against 1 MiB chunk digests
+  from the pass that verifies the pair's manifest. The Qwen speculative head
+  reads only files measured against the manifest just before it loads, and
+  GLM-5.3 tensor-parallel reads after the prepared pass, such as rank 0's
+  vision tower, are checked too. A rank's runs of a divided tensor that lie
+  less than 1 MiB apart are now read together.
 - Attestation challenge answers report each installed model slot's verified
   digest in both `active_model_hash` and `model_hashes`; unloading a model
   removes it from both. Registration still reports cached models' digests.
@@ -23,5 +32,6 @@
   activation).
 - `libs/mlx-swift` moves to `18c80cec` (Layr-Labs/mlx-swift#83, a process-wide
   weight file source for safetensors loads) and `libs/mlx-swift-lm` to
-  `ddec42b0` (Layr-Labs/mlx-swift-lm#609, chunk-checked weight reads). Only
-  Swift sources change, so `mlx.metallib` is unchanged.
+  `a6f21b5b` (Layr-Labs/mlx-swift-lm#609, chunk-checked weight reads and
+  block-checked Qwen4 table gathers). Only Swift sources change, so
+  `mlx.metallib` is unchanged.

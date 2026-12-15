@@ -17,6 +17,8 @@ import os
 extension ProviderLoop {
     // MARK: - Capacity Refresh
 
+    static let coalesceTerminalCapacityKey = "DARKBLOOM_COALESCE_TERMINAL_CAPACITY"
+
     internal func startCapacityRefreshMonitor() {
         capacityRefreshTask?.cancel()
         startServiceAllowanceRefreshMonitor()

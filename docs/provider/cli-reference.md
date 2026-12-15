@@ -4456,6 +4456,11 @@ restart the provider. Per-model entries take precedence over the global value.
 Removing both settings restores exact acceptance. The benchmark default `--mtp-acceptance exact`
 is unchanged; see the [benchmark-only environment rule](../reference/configuration.md#engine-and-scheduler).
 
+To try sending signed completion before the final capacity refresh on a
+single Mac, set `DARKBLOOM_COALESCE_TERMINAL_CAPACITY=1` when starting the
+provider. This is off by default and forwarded to the LaunchAgent. See the
+[scheduler environment reference](../reference/configuration.md#engine-and-scheduler).
+
 For foreground/local mixed-prefill tuning, `DARKBLOOM_CBV2_MIXED_PREFILL_CAP`
 sets a process-wide token cap and `DARKBLOOM_CBV2_MIXED_PREFILL_CAP_BY_MODEL`
 accepts comma-separated exact overrides such as `gemma-4-26b-qat-4bit=128,gpt-oss-20b=256`.

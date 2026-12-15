@@ -54,26 +54,26 @@ class ReleaseResolutionTests(unittest.TestCase):
                 self.assertIn("A dev release requires a push to the dev branch", result.stderr)
                 self.assertEqual(values, {})
 
-    def test_pentest_resolves_only_from_a_master_dispatch(self):
-        # The pen-test lane signs reviewed master source only: a dispatch on
-        # master gives X.Y.Z-pentest.<run number>; every other trigger, a
+    def test_pentest_resolves_only_from_a_dev_dispatch(self):
+        # The pen-test lane takes the dev lane's path: a dispatch on dev gives
+        # X.Y.Z-pentest.<run number>; every other trigger (master included), a
         # version override and a validation build fail closed with no outputs.
-        master = {"GITHUB_REF": "refs/heads/master", "GITHUB_REF_NAME": "master", "RELEASE_ENVIRONMENT": "pentest"}
-        result, values = self.resolve(**master)
+        dev = {"GITHUB_REF": "refs/heads/dev", "GITHUB_REF_NAME": "dev", "RELEASE_ENVIRONMENT": "pentest"}
+        result, values = self.resolve(**dev)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(values, {"environment": "pentest", "version": "0.9.0-pentest.42", "publish": "true"})
         refused = {
+            "master dispatch": dict(dev, GITHUB_REF="refs/heads/master", GITHUB_REF_NAME="master"),
             "master push": dict(branch_push("master"), RELEASE_ENVIRONMENT="pentest"),
             "dev push": dict(branch_push("dev"), RELEASE_ENVIRONMENT="pentest"),
-            "dev dispatch": dict(master, GITHUB_REF="refs/heads/dev", GITHUB_REF_NAME="dev"),
-            "other branch dispatch": dict(master, GITHUB_REF="refs/heads/candidate", GITHUB_REF_NAME="candidate"),
-            "tag": dict(master, GITHUB_EVENT_NAME="push", GITHUB_REF_TYPE="tag", GITHUB_REF="refs/tags/v0.9.0",
+            "other branch dispatch": dict(dev, GITHUB_REF="refs/heads/candidate", GITHUB_REF_NAME="candidate"),
+            "tag": dict(dev, GITHUB_EVENT_NAME="push", GITHUB_REF_TYPE="tag", GITHUB_REF="refs/tags/v0.9.0",
                         GITHUB_REF_NAME="v0.9.0"),
             "pentest tag": {"GITHUB_EVENT_NAME": "push", "GITHUB_REF_TYPE": "tag", "GITHUB_REF": "refs/tags/v0.9.0-pentest.1",
                             "GITHUB_REF_NAME": "v0.9.0-pentest.1", "RELEASE_ENVIRONMENT": "prod"},
-            "version override": dict(master, RELEASE_VERSION_OVERRIDE="0.9.0"),
-            "validation build": dict(master, RELEASE_VALIDATION_ONLY="true"),
-            "no run number": dict(master, GITHUB_RUN_NUMBER=""),
+            "version override": dict(dev, RELEASE_VERSION_OVERRIDE="0.9.0"),
+            "validation build": dict(dev, RELEASE_VALIDATION_ONLY="true"),
+            "no run number": dict(dev, GITHUB_RUN_NUMBER=""),
         }
         for label, overrides in refused.items():
             with self.subTest(trigger=label):
@@ -144,7 +144,7 @@ class ReleaseResolutionTests(unittest.TestCase):
             with self.subTest(dev_dispatch_env=environment):
                 result, values = self.resolve(**dev_dispatch, RELEASE_ENVIRONMENT=environment)
                 self.assertNotEqual(result.returncode, 0)
-                self.assertIn("Dev branch releases publish dev only", result.stderr)
+                self.assertIn("Dev branch releases publish dev or pentest only", result.stderr)
                 self.assertEqual(values, {})
 
     def test_prerelease_versions_carry_the_run_number_and_production_does_not(self):

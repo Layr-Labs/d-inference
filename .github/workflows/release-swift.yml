@@ -14,9 +14,10 @@ name: Release Provider Bundle (Swift)
 #                          main). A master push publishes no dev release.
 #   - workflow_dispatch  -> the chosen environment's lane: a manual staging
 #                          release, a prod recovery of a retained build, or a
-#                          pen-test release (environment pentest: signed
-#                          reviewed master source, uploaded only to the
-#                          pen-test's bucket, no tag, no GitHub release). With
+#                          pen-test release (environment pentest, dispatched
+#                          on dev: dev source signed as a dev release is,
+#                          uploaded only to the pen-test's bucket, no tag, no
+#                          GitHub release). With
 #                          validation_only, the dev lane builds a signed
 #                          validation artifact that it does not publish.
 #
@@ -121,7 +122,7 @@ on:
         # resolve-provider-release.sh refuses prod without a source-matching tag.
         # There is no dev choice: dev releases come from the dev branch
         # (release-dev-branch.yml). validation_only selects the dev lane.
-        # pentest runs only on master (resolve-provider-release.sh).
+        # pentest runs only on dev (resolve-provider-release.sh).
         options: [staging, prod, pentest]
         default: staging
       version_override:
@@ -237,9 +238,9 @@ jobs:
       validation_only: ${{ inputs.validation_only || false }}
     secrets: inherit
 
-  # Manual pen-test release: signs reviewed master source with the real
-  # Developer ID in the existing GitHub environment prod (no new copy of the
-  # signing secrets; its one reviewer approves the run), then uploads only to
+  # Manual pen-test release, dispatched on dev: signs dev source with the real
+  # Developer ID in the GitHub environment dev, as a dev release does (no new
+  # copy of the signing secrets, no approval), then uploads only to
   # the pen-test's bucket (release-provider.yml, job stage-pentest). It makes
   # no tag, no GitHub release and no R2 object, and registers nothing: the
   # pen-test's register Job registers it with the pen-test's own release key.

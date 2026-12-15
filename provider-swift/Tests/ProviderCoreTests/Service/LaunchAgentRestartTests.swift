@@ -225,6 +225,26 @@ struct LaunchAgentEnvironmentTests {
         #expect(PrefillDeadlineMode.resolve(environment: out) == .enforce)
     }
 
+    @Test func prefillStripePersistsCanonicalWidthsAndDropsReviewedProfiles() {
+        let key = EngineV2Factory.soloPrefillStripeKey
+        #expect(!WatchdogAgent.passthroughEnvKeys.contains(key))
+        for width in ["0", "513", "1024", "2048", "4096", "8192"] {
+            let plist = LaunchAgent.makeServicePlist(
+                label: LaunchAgent.label, programArguments: ["/test/darkbloom", "start", "--foreground"],
+                logPath: "/test/provider.log", environment: [key: width])
+            let forwarded = plist["EnvironmentVariables"] as? [String: String] ?? [:]
+            #expect(forwarded == [key: width])
+            #expect(!ServingPerformanceProfiles.runtimeOverridesAreAbsent(forwarded))
+        }
+        for invalid in ["", "off", "-1", "1", "512", "+2048", "02048", " 2048 ", "2048x", "9223372036854775808"] {
+            #expect(LaunchAgent.passthroughEnvironment(from: [key: invalid])[key] == nil, "\(invalid)")
+        }
+        let chunk = EngineV2Factory.prefillChunkKey
+        #expect(LaunchAgent.passthroughEnvironment(from: [key: "2048", chunk: "2048"]) == [chunk: "2048"])
+        #expect(LaunchAgent.passthroughEnvironment(from: [key: "2048"], injected: [key])[key] == nil)
+        #expect(LaunchAgent.passthroughEnvironment(from: [:])[key] == nil)
+    }
+
     @Test func forwardsPrefillGeometryRollbackToProviderJob() {
         // The wide mixed-step chunk is Gemma 4's default; its rollback (and
         // another family's opt-in) only works if it reaches the provider job.

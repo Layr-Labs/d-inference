@@ -273,6 +273,10 @@ public enum Qwen4KillSwitches {
         // Added with the SDK lane merges since 2026-12-04, on for Qwen4-35B-A3B.
         Switch("DARKBLOOM_QWEN4_QSA_DECODE_SELECTOR", .offWord),
         Switch("DARKBLOOM_QWEN4_QSA_SELECTOR_V2", .offWord, onByDefault: false),
+        Switch("DARKBLOOM_QWEN4_QSA_SCORE_BALANCE", .offWord, onByDefault: false),
+        Switch("DARKBLOOM_QWEN4_QSA_GATHER_V2", .offWord, onByDefault: false),
+        Switch("DARKBLOOM_QWEN4_MIRROR_BOUNDED", .offWord, onByDefault: false),
+        Switch("DARKBLOOM_QWEN4_INDEX_CAPACITY_V2", .offWord, onByDefault: false),
         Switch("DARKBLOOM_QWEN4_QSA_FUSED_GATHER", .offWord),
         Switch("DARKBLOOM_QWEN4_QSA_DECODE_CORE", .offWord),
         Switch("DARKBLOOM_QWEN4_QSA_DECODE_QK", .offWord),

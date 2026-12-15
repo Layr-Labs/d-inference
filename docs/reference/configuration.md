@@ -1103,7 +1103,11 @@ them.
 | `DARKBLOOM_QWEN4_IDLE_WAKE` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_IDLE_WAKE_LONG_BACKOFF` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_IDLE_WAKE_COALESCE` | `0`, `false`, `no` or `off` | - |
-| `DARKBLOOM_QWEN4_QSA_SCORE_TILE` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_QSA_SCORE_TILE` | `0`, `false`, `no` or `off` | Removes the A3B score tile budget cap. Leave enabled to restore only the earlier capped grid. |
+| `DARKBLOOM_QWEN4_QSA_SCORE_BALANCE` | `0`, `false`, `no` or `off` | A3B on M5: restores the earlier capped score grid when `DARKBLOOM_QWEN4_QSA_SCORE_TILE` is enabled. |
+| `DARKBLOOM_QWEN4_QSA_GATHER_V2` | `0`, `false`, `no` or `off` | A3B on M5 Ultra: restores scalar fused gather and page-table planning. Leave `DARKBLOOM_QWEN4_QSA_FUSED_GATHER` enabled. |
+| `DARKBLOOM_QWEN4_MIRROR_BOUNDED` | `0`, `false`, `no` or `off` | A3B on M5 Ultra: restores geometric mirror growth. Leave `DARKBLOOM_QWEN4_PREFILL_MIRROR_GROW` enabled. |
+| `DARKBLOOM_QWEN4_INDEX_CAPACITY_V2` | `0`, `false`, `no` or `off` | A3B on M5 Ultra: restores pooled index doubling, sliced rewind and the earlier assistant trim and single-row evaluation rules. |
 | `DARKBLOOM_QWEN4_PREFILL_GATHER_SCRATCH` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_PREFILL_GATHER_VIEWS` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_PREFILL_STATE_TIE` | `0`, `false`, `no` or `off` | - |

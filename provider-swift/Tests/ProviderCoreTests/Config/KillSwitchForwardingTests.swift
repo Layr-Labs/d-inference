@@ -167,8 +167,9 @@ struct KillSwitchForwardingTests {
         }
     }
 
-    @Test func sparseSelectionRollbacksNeverPersistOptIns() {
+    @Test func sparseSelectionAndCacheRollbacksNeverPersistOptIns() {
         for suffix in ["QSA_DECODE_SELECTOR", "QSA_SELECTOR_V2", "SPARSE_ROWS_BATCH",
+                       "QSA_SCORE_BALANCE", "QSA_GATHER_V2", "MIRROR_BOUNDED", "INDEX_CAPACITY_V2",
                        "SPARSE_ROWS_SELECT_BATCH", "SPARSE_VERIFY_BATCH", "QSA_SCORE_TILE", "QSA_TOPK_COMPACT"] {
             let key = "DARKBLOOM_QWEN4_\(suffix)"
             for value in ["0", "false", "no", " OFF "] {

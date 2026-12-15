@@ -42,6 +42,8 @@ struct Qwen4KillSwitchesTests {
     /// per-model defaults, the cohort cap and today's opt-ins.
     static let addedNotOnForEveryTarget: Set<String> = [
         "DARKBLOOM_QWEN4_QSA_SELECTOR_V2", "DARKBLOOM_QWEN4_SPARSE_VERIFY_BATCH",
+        "DARKBLOOM_QWEN4_QSA_SCORE_BALANCE", "DARKBLOOM_QWEN4_QSA_GATHER_V2",
+        "DARKBLOOM_QWEN4_MIRROR_BOUNDED", "DARKBLOOM_QWEN4_INDEX_CAPACITY_V2",
         "DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS", "DARKBLOOM_QWEN4_GDN_VEC_STATE",
         "DARKBLOOM_QWEN4_QSA_POOLED_INCREMENTAL", "DARKBLOOM_QWEN4_MTP_EARLY_DRAFTS", "DARKBLOOM_QWEN4_HC_RPT8",
         "DARKBLOOM_QWEN4_SPARSE_SELECT_WIDE", "DARKBLOOM_QWEN4_MTP_COHORT_MAX_DEPTH", "DARKBLOOM_QWEN4_CPU_PRERAMP",
@@ -90,7 +92,7 @@ struct Qwen4KillSwitchesTests {
 
     @Test func theListIsReviewed() {
         let keys = Qwen4KillSwitches.all.map(\.key)
-        #expect(keys.count == 201)
+        #expect(keys.count == 205)
         #expect(Set(keys).count == keys.count)
         #expect(Set(Qwen4KillSwitches.all.filter(\.changesCapacity).map(\.key)) == Self.capacity)
         #expect(Set(Qwen4KillSwitches.all.filter { !$0.onByDefault }.map(\.key))

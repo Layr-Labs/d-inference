@@ -180,9 +180,13 @@ struct KillSwitchForwardingTests {
             #expect(Self.forwarded(key, other) == nil, "\(key)=\(other)")
         }
         let cohortKey = "DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS"
-        #expect(Qwen4KillSwitches.byKey[cohortKey]?.restoringValues == ["4", "5"])
-        for rejected in ["", "0", "1", "2", "3", "6", " 4 ", " 5 ", "off", "invalid"] {
+        #expect(Qwen4KillSwitches.byKey[cohortKey]?.restoringValues == ["4", "5", "2"])
+        for rejected in ["", "0", "1", "3", "6", " 2 ", " 4 ", " 5 ", "off", "invalid"] {
             #expect(Self.forwarded(cohortKey, rejected) == nil, "\(cohortKey)=\(rejected)")
         }
+        let prepareKey = "DARKBLOOM_QWEN4_PREPARE_MTP_KERNELS"
+        #expect(Self.forwarded(prepareKey, "0") == "0")
+        #expect(Self.forwarded(prepareKey, "off") == "off")
+        #expect(Self.forwarded(prepareKey, "1") == nil)
     }
 }

@@ -1182,8 +1182,12 @@ public enum LaunchAgent: Sendable {
             out[Qwen4NgramResidency.environmentKey] = nil
         }
         // The reviewed native Qwen4 kill switches, only at a restoring value:
-        // never a diagnostic, an opt-in or a value that turns a path on.
-        out.merge(Qwen4KillSwitches.passthrough(from: environment)) { _, killSwitch in killSwitch }
+        // never a diagnostic, an opt-in, a value that turns a path on, or a
+        // release default injected by this process or a parent.
+        let qwen4Kills = Qwen4KillSwitches.passthrough(from: environment).filter { key, _ in
+            !SDKFeatureDefaults.isInjected(key, in: environment, injected: injected)
+        }
+        out.merge(qwen4Kills) { _, killSwitch in killSwitch }
         // Qwen4's network policy switches only tighten (`Qwen4NetworkPolicy`): each is forwarded only at a
         // value its own parser accepts, never a rejected one.
         out.merge(Qwen4NetworkPolicy.passthrough(from: environment)) { _, policy in policy }

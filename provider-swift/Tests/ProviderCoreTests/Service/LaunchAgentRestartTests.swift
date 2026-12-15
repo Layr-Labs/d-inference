@@ -491,15 +491,15 @@ struct LaunchAgentEnvironmentTests {
     }
 
     @Test func forwardsQwen4CohortCapRollbacksOnlyAtTargetDefaults() throws {
-        // SDK defaults are `4` for Qwen4-35B-A3B (`qwen4_moe`) and `5` for other Qwen4 targets
-        // (e.g. Flash-Next). On M5 Max/Ultra, unset injects `2`; only exact `4` and `5` survive
-        // into the service plist so operators can restore 0.10.25 without persisting `2` or tuning.
+        // SDK default is `5` for Qwen4-35B-A3B (`qwen4_moe`) and Flash-Next.
+        // Forward exact `2` (0.10.26 solo-only rollback), `4` (0.10.25 c4-off rollback),
+        // and `5` (explicit SDK default), while dropping parent-injected `=2` and tuning values.
         let key = "DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS"
         #expect(!WatchdogAgent.passthroughEnvKeys.contains(key))
-        for value: String? in [nil, "", "0", "1", "2", "3", "4", "5", "6", " 4 ", " 5 ", "off", "invalid"] {
+        for value: String? in [nil, "", "0", "1", "2", "3", "4", "5", "6", " 2 ", " 4 ", " 5 ", "off", "invalid"] {
             var environment = ["UNRELATED_SECRET": "excluded"]
             environment[key] = value
-            let expected: [String: String] = (value == "4" || value == "5") ? [key: value!] : [:]
+            let expected: [String: String] = (value == "2" || value == "4" || value == "5") ? [key: value!] : [:]
             #expect(LaunchAgent.passthroughEnvironment(from: environment, qwen4ResidencyProjected: false) == expected)
             let plist = LaunchAgent.makeServicePlist(
                 label: LaunchAgent.label,
@@ -511,6 +511,9 @@ struct LaunchAgentEnvironmentTests {
             let forwarded = decoded["EnvironmentVariables"] as? [String: String] ?? [:]
             #expect(forwarded == expected, "\(key)=\(String(describing: value))")
         }
+        // A 0.10.26 parent's injected `=2` must never persist into the service plist.
+        let inheritedParent = [SDKFeatureDefaults.injectedMarkerKey: key, key: "2"]
+        #expect(LaunchAgent.passthroughEnvironment(from: inheritedParent, injected: [], qwen4ResidencyProjected: false)[key] == nil)
     }
 
     @Test func forwardsGemmaRowMappedNAXRollbackWithoutInventingAnOverride() throws {

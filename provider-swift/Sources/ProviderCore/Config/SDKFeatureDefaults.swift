@@ -257,14 +257,13 @@ public enum SDKFeatureDefaults {
     /// identical. On by default on an M5 Ultra only: not measured on other chips.
     static let gemmaFusedDecode: [String] = ["DARKBLOOM_GEMMA4_FUSED_NORMS", "DARKBLOOM_GEMMA_LAYER_SUBMIT"]
 
-    /// The SDK stops drafting at this many decode rows, not at this many
-    /// admitted requests. Keep the solo drafter and the ordinary batch width.
-    /// SDK defaults are `4` for Qwen4-35B-A3B (`qwen4_moe`) and `5` for other
-    /// Qwen4 targets (e.g. Flash-Next). Two Qwen4 A3B streams on M5 Ultra
-    /// measured 138–139 vs 33–44 tok/s each with identical sampled output (and
-    /// M5 Max measured 99.58 vs 41.49 tok/s); because the SDK reads this key
-    /// process-wide once at startup, injecting `2` on M5 Max/Ultra also applies
-    /// to Flash-Next when unset (`=4` restores A3B, `=5` restores Flash-Next).
+    /// Retained in `injectableKeys` so a child spawned by a 0.10.26 parent
+    /// (which injected `=2` on M5 Max/Ultra) strips the inherited value while
+    /// preserving an operator's explicit override. With batched cohort prefold,
+    /// 16-row exact-divisor TileQMV, prefix draft logits, and load-time warmup
+    /// (`mlx-swift-lm` #596), concurrent Qwen4-35B-A3B MTP (`B=1...4`) beats
+    /// plain decode on M5 Max (+14.6% to +38.1% Dec 4; +14.6% to +41.6% Dec 7
+    /// oQ4e) with bit-identical tokens, so no chip caps it below the SDK default.
     static let qwen4CohortRowsKey = "DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS"
 
     static let m5UltraOnly: [String] = gemmaFusedDecode
@@ -273,11 +272,10 @@ public enum SDKFeatureDefaults {
         key == qwen4CohortRowsKey ? "2" : "1"
     }
 
-    /// Max and Ultra share the Qwen4 threshold, but only Ultra gets Gemma's decode switches.
+    /// Only M5 Ultra adds Gemma's decode switches; Qwen4 follows the SDK default (`5`).
     static func chipScopedOnByDefault(chipName: String) -> [String] {
         switch parseChipIdentity(chipName) {
-        case (.m5, .ultra): return onByDefault + m5UltraOnly + [qwen4CohortRowsKey]
-        case (.m5, .max): return onByDefault + [qwen4CohortRowsKey]
+        case (.m5, .ultra): return onByDefault + m5UltraOnly
         default: return onByDefault
         }
     }
@@ -319,8 +317,9 @@ public enum SDKFeatureDefaults {
     static let injectableKeys: Set<String> = Set([
         "DARKBLOOM_GEMMA_SCHEMA_COERCION", NativeReasoningBudget.environmentKey, "DARKBLOOM_GEMMA_REOPENED_THOUGHTS",
         "DARKBLOOM_CBV2_FINISHING_PROMPT_LANE", "DARKBLOOM_CBV2_TOPK_FIRST", "DARKBLOOM_QWEN4_DECODE_TEXT_POSITIONS",
+        // Still recognized when a parent running 0.10.26 (M5 Max/Ultra cohort cap=2)
+        // or a build with the M5 Ultra row-block default passes it marked.
         qwen4CohortRowsKey,
-        // Still recognized when a parent running a build with the M5 Ultra row-block default passes it marked.
         "DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS",
     ]).union(m5UltraOnly)
 

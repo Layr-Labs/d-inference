@@ -298,6 +298,14 @@ integrity, load admission, post-load checks, reslice and failure-unwind ordering
 `EngineV2ServingPreparation` never invents an AR target or assistant for diffusion;
 ordinary MTP upgrade retains its existing target eligibility and object identity.
 
+The [Qwen 3.6 switches](../reference/configuration.md#qwen-36-mtp-and-demanded-checkpoints)
+control autoregressive drafting and paged SSD checkpoints. They do not change
+native block planning or resident prefix reuse. Even with constraint spans and
+grammar drafting enabled, the pinned SDK excludes constrained rows with a
+nonzero presence or frequency penalty (`EngineLoopV2.mtpPenaltiesEligible`).
+For Qwen 3.6, the card's default `presence_penalty` of `1.5` therefore keeps
+constrained rows target-only while unconstrained rows can still draft.
+
 The Qwen4 cohort threshold in `SDKFeatureDefaults` (`DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS`)
 controls autoregressive drafts, not native block width. The SDK defaults are `4`
 for Qwen4-35B-A3B (`qwen4_moe`) and `5` for other Qwen4 targets (such as

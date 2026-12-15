@@ -539,7 +539,8 @@ enum EngineV2SlotFactory {
                     kvBudget: kvBudget,
                     constructionPurpose: constructionPurpose,
                     checkpointPartition: assemblyOverrides.checkpointPartition,
-                    layerSubmissionStride: layerSubmission.stride)
+                    layerSubmissionStride: layerSubmission.stride,
+                    environment: environment)
             }
         }
 

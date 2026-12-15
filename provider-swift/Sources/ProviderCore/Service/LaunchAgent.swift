@@ -578,6 +578,10 @@ public enum LaunchAgent: Sendable {
     /// per-build MTP opt-in gates (default off pending M5 GPU qualification;
     /// global `DARKBLOOM_MTP_STOP_STRING_ROWS=0`, `DARKBLOOM_CONSTRAINT_SPANS=0`,
     /// `DARKBLOOM_CBV2_MTP_GRAMMAR=0` kill switches still win).
+    /// `DARKBLOOM_QWEN36_DEMANDED_SHORT_CHECKPOINT`,
+    /// `DARKBLOOM_QWEN36_DEMANDED_LATEST_CHECKPOINT`: `Qwen35MoEModel` opt-in
+    /// gates for demanded short and end-of-prompt SSD checkpoints
+    /// (`EngineV2Factory`, default off pending M5 GPU qualification).
     /// `DARKBLOOM_GEMMA_LAYER_SUBMIT`: early layer submission for the Gemma 4
     /// 26B QAT engine on an M5 Ultra only (`GemmaLayerSubmission`), off by
     /// default; an on word sets that engine's stride to 1, `0` is the kill
@@ -877,6 +881,9 @@ public enum LaunchAgent: Sendable {
         SDKFeatureDefaults.qwen36StopStringMTPKey,
         SDKFeatureDefaults.qwen36ConstraintSpansKey,
         SDKFeatureDefaults.qwen36GrammarMTPKey,
+        // Qwen 3.6 / Qwen35MoEModel demanded checkpoint opt-ins (`EngineV2Factory`, default off).
+        EngineV2Factory.qwen35MoEDemandedShortCheckpointKey,
+        EngineV2Factory.qwen35MoEDemandedLatestCheckpointKey,
         // SDK-read (`CBv2MTPConfig.envLogprobSpeculation`, once per process): rows
         // that request logprobs speculate on the builds that opt in; `0`, `false`,
         // `no` or `off` keeps them target-only.

@@ -16,8 +16,7 @@ extension EngineV2Factory {
     public static let defaultDenseQwenSoloPrefillStripeTokens = 4096
     /// Qwen4-35B-A3B (`qwen4_moe`, `qwen4_moe_text`) promotes its stripe to a
     /// company-invariant fixed prefill chunk grid (`prefillPartitionIgnoresCompany`).
-    /// 4,096 tokens amortizes MoE expert reads and QSA prefill setup while
-    /// keeping mixed-step pauses bounded.
+    /// This controls both the text grid and the minimum step budget.
     public static let defaultQwen4MoESoloPrefillStripeTokens = 4096
 
     public static let maxPartialPrefillsKey = "DARKBLOOM_CBV2_MAX_PARTIAL_PREFILLS"
@@ -143,7 +142,7 @@ extension EngineV2Factory {
         // fixed prefill chunk grid (`prefillPartitionIgnoresCompany`,
         // `disarmsSoloStripe`), so the scheduler no longer raises its step budget
         // to the stripe at plan time. Keep `maxBatchedTokensPerStep` at least
-        // `max(chunk, stripe)` so the 4,096-token default and explicit
+        // `max(chunk, stripe)` so the model default and explicit
         // `DARKBLOOM_CBV2_SOLO_PREFILL_STRIPE` overrides (e.g. 8,192) widen the
         // step budget instead of clamping at the 2,048-token SDK default.
         if isQwen4MoE(model) {

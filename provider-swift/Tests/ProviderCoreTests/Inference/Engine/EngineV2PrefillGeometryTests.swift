@@ -96,6 +96,17 @@ private func sdkGeometry(stripe: Int?) -> Geometry {
 
 @Suite("Production prefill geometry")
 struct EngineV2PrefillGeometryTests {
+    @Test func qwen4MoEStripePolicySupportsBothReleaseGrids() {
+        let stripe = EngineV2Factory.defaultQwen4MoESoloPrefillStripeTokens
+        #expect([2048, 4096].contains(stripe))
+        let key = EngineV2Factory.soloPrefillStripeKey
+        for width in [2048, 4096] {
+            let environment = LaunchAgent.passthroughEnvironment(from: [key: String(width)])
+            #expect(EngineV2Factory.soloPrefillStripeTokens(
+                abovePlainChunk: sdk.prefillChunkSize, environment: environment) == width)
+        }
+    }
+
     @Test("only Gemma 4 takes the wide chunk by default")
     func gemmaUsesWideChunk() throws {
         #expect(geometry(try geometryGemma4Text()) == wide(stripe: nil))
@@ -470,9 +481,9 @@ struct EngineV2PrefillGeometryEngineTests {
         #expect(media.prefillChunkTokensMax >= UInt32(span.length))
     }
 
-    @Test("Qwen4-35B-A3B defaults to a 4,096-token stripe and step budget, and widens both under env overrides")
+    @Test("Qwen4-35B-A3B uses its release stripe for both the grid and step budget")
     func qwen4MoEWidensStripeAndStepBudget() throws {
-        #expect(EngineV2Factory.defaultQwen4MoESoloPrefillStripeTokens == 4096)
+        let stripe = EngineV2Factory.defaultQwen4MoESoloPrefillStripeTokens
         #expect(EngineV2Factory.defaultSoloPrefillStripeTokens == 2048)
 
         for (label, model) in Qwen4DecodeStepsDefaultTests.loadedTargets(
@@ -480,8 +491,8 @@ struct EngineV2PrefillGeometryEngineTests {
         {
             let defaultGeometry = geometry(model)
             #expect(defaultGeometry == Geometry(
-                prefillChunkTokens: 512, maxBatchedTokensPerStep: 4096,
-                soloPrefillStripeTokens: 4096, bidirectionalMediaPrefillChunkCeiling: nil), "\(label)")
+                prefillChunkTokens: 512, maxBatchedTokensPerStep: stripe,
+                soloPrefillStripeTokens: stripe, bidirectionalMediaPrefillChunkCeiling: nil), "\(label)")
 
             let wide8k = geometry(model, [EngineV2Factory.soloPrefillStripeKey: "8192"])
             #expect(wide8k == Geometry(
@@ -516,8 +527,8 @@ struct EngineV2PrefillGeometryEngineTests {
                 "\(label)")
         }
 
-        // Paged pool sizing follows max(prefillChunkSize, soloPrefillStripeTokens) for both 4096 and 8192.
-        for (overrides, expected) in [([String: String](), 4096), ([EngineV2Factory.soloPrefillStripeKey: "8192"], 8192)] {
+        // The paged pool follows both the release stripe and an explicit wider stripe.
+        for (overrides, expected) in [([String: String](), stripe), ([EngineV2Factory.soloPrefillStripeKey: "8192"], 8192)] {
             let qwen4Text = Qwen4ExpTextModel(Qwen4DecodeStepsDefaultTests.tinyText(modelType: "qwen4_moe_text"))
             eval(qwen4Text)
             let prepared = try EngineV2Factory.prepareProductionBackend(

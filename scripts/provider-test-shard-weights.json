@@ -1499,6 +1499,7 @@
 "ProviderCoreTests.ThroughputSweepRowAggregationTests": 0.0,
 "ProviderCoreTests.ThroughputSweepTilingTests": 0.0,
 "ProviderCoreTests.TinyModelLoadTests": 3.61,
+"ProviderCoreTests.TokenIDBoundsHandlerTests": 0.3,
 "ProviderCoreTests.TokenLogprobBytesGemmaTokenizerTests": 0.0,
 "ProviderCoreTests.TokenLogprobBytesRealTokenizerTests": 0.0,
 "ProviderCoreTests.TokenLogprobBytesTests": 0.001,

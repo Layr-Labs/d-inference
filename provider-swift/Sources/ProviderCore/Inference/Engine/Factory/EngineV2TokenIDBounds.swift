@@ -29,8 +29,9 @@ enum EngineV2TokenIDBounds {
                 "the tokenizer's token ids cannot be read: \(reason)"
             case .negativeTokenID:
                 "the tokenizer assigns a negative token id"
-            case .tokenIDBeyondTable(let largest, let rows):
-                "the tokenizer's largest token id \(largest) is outside the model's \(rows) embedding rows"
+            case .tokenIDBeyondTable(_, let rows):
+                // The id itself is left out, as every refusal leaves ids out.
+                "the tokenizer assigns a token id outside the model's \(rows) embedding rows"
             case .logitsWidth(let width, let rows):
                 "the model's \(width) logits columns do not fit its \(rows) embedding rows"
             }

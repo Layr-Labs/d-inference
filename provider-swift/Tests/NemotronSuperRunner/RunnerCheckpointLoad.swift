@@ -63,9 +63,9 @@ enum RunnerCheckpointLoad {
         let bridge: EngineV2Bridge
         let started = phases.begin("native_load")
         do {
-            bridge = try await transaction.load(configData: configData, source: source, tokenizer: tokenizer,
-                eosTokenIDs: checkpoint.eosTokenIDs, sizing: sizing, kvBytesCapacity: settings.kvCapacityBytes,
-                admissionKVBytes: settings.admissionKVBytes,
+            bridge = try await transaction.load(configData: configData, source: source, modelDirectory: directory,
+                tokenizer: tokenizer, eosTokenIDs: checkpoint.eosTokenIDs, sizing: sizing,
+                kvBytesCapacity: settings.kvCapacityBytes, admissionKVBytes: settings.admissionKVBytes,
                 backendAllowanceBytes: settings.backendAllowanceBytes, environment: settings.engineEnvironment)
             phases.finish("native_load", start: started, outcome: "ok")
             log.emit("load.fit", await fitJSON(transaction, budget: budget, loaded: true).asFields)

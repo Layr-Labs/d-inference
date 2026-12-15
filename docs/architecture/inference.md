@@ -1,6 +1,6 @@
 # Provider inference engine
 
-> Last updated: 2026-12-14
+> Last updated: 2026-12-15
 
 How a chat-completion request is served inside the `darkbloom` provider
 process: one in-process engine (`mlx-swift-lm`
@@ -55,8 +55,14 @@ head width; Gemma 4 states its own) and every id the tokenizer files can
 produce: the `tokenizer.json` vocabulary and added tokens, `added_tokens.json`
 and the `added_tokens_decoder` keys of `tokenizer_config.json`. The load fails
 if an id is negative or reaches the smallest table, or if the logits width is
-zero or wider than that table. Nemotron Super checks the tables and logits
-width only, and the cluster pair's bridge bounds ids to `Int32` only.
+zero or wider than that table. Nemotron Super runs the same check from its
+slot owner, with the directory its tokenizer was loaded from. A cluster pair
+bounds ids by its registered vocabulary: the Mac that serves the pair checks
+its pinned tokenizer against it where it loads that tokenizer
+(`DistributedInstalledModel.requireTokenizerFits`), each rank's worker refuses
+a load whose token embeddings have fewer rows, or whose output head is wider
+(`LayerStageTokenTables`), and the pair's bridge, engine and workers refuse a
+prompt id outside it.
 `EngineV2Bridge.submitTokenized` then refuses a prompt with an id outside
 `0..<tokenIDLimit` with `CBv2TokenIDOutOfRange` before the prefix cache sees
 it, and `EngineV2.submit` checks again at engine admission. The error names
@@ -64,7 +70,9 @@ the position, never the id. Gemma 4 maps a per-layer lookup id outside the
 per-layer table to row 0, and the repetition-penalty window keeps an
 out-of-vocabulary id as an empty slot, so it never changes another row's
 counts. Sources:
-`provider-swift/Sources/ProviderCore/Inference/Engine/Factory/EngineV2TokenIDBounds.swift`
+`provider-swift/Sources/ProviderCore/Inference/Engine/Factory/EngineV2TokenIDBounds.swift`,
+`provider-swift/Sources/ProviderCore/Inference/Distributed/Installed/DistributedInstalledModel.swift`,
+`libs/darkbloom-cluster/Sources/DarkbloomClusterRuntime/Models/LayerStageTokenTables.swift`
 and `libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/CBv2TokenTables.swift`.
 
 Captured metadata travels with `GenerationEvent.logprobs` and

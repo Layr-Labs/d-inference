@@ -32,10 +32,7 @@ struct EngineV2BenchmarkMTPAcceptanceTests {
              "hidden_size_per_layer_input":0,"use_double_wide_mlp":false}
             """.utf8)
         try targetConfig.write(to: targetDirectory.appendingPathComponent("config.json"))
-        // Load checks the tokenizer's ids against the 128-row table.
-        let vocab = (0 ..< 128).map { "\"t\($0)\": \($0)" }.joined(separator: ", ")
-        try Data(#"{"model": {"type": "BPE", "vocab": {\#(vocab)}}, "added_tokens": []}"#.utf8)
-            .write(to: targetDirectory.appendingPathComponent("tokenizer.json"))
+        try writeFixtureTokenizer(ids: 128, to: targetDirectory)
         let target = Gemma4TextModel(try JSONDecoder().decode(
             MLXLLM.Gemma4TextConfiguration.self, from: targetConfig))
         target.update(parameters: ModuleParameters.unflattened(

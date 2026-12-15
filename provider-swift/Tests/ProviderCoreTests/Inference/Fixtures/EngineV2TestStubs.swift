@@ -60,6 +60,15 @@ final class InertStubEngine: CBv2Engine, @unchecked Sendable {
     }
 }
 
+/// Writes a `tokenizer.json` with ids `0..<count` into a fixture model
+/// directory: loading a real engine checks the tokenizer's ids against the
+/// model's token tables.
+func writeFixtureTokenizer(ids count: Int, to directory: URL) throws {
+    let vocab = (0 ..< count).map { "\"t\($0)\": \($0)" }.joined(separator: ", ")
+    try Data(#"{"model": {"type": "BPE", "vocab": {\#(vocab)}}, "added_tokens": []}"#.utf8)
+        .write(to: directory.appendingPathComponent("tokenizer.json"))
+}
+
 /// Minimal tokenizer for stub bridges (never drives generation).
 struct StubBridgeTokenizer: MLXLMCommon.Tokenizer {
     func encode(text: String, addSpecialTokens: Bool) -> [Int] { [] }

@@ -261,6 +261,8 @@ public final class QwenTensorParallelResidentRuntime {
                         }, additionalResidentBytes: futureAssistant, check: checked)
                 }
                 retired = value.model; loadedModel = value.model; shardReceipt = value.receipt; source = value.profile
+                try LayerStageTokenTables.require(model: value.model.model, vocabularySize: admission.profile.vocabularySize,
+                                                  rank: collective.rank)
                 loadedVision = value.vision; loadedVisionInventory = value.visionInventory
                 if let mtpSource, let mtpInventory {
                     guard let requestAllowance = batchMTPBudget?.allowance else {

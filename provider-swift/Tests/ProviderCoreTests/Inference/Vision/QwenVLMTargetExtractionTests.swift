@@ -104,6 +104,9 @@ private func qwenTargetFixtureDirectory(configData: Data) throws -> URL {
         .appendingPathComponent("qwen-target-extraction-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
     try configData.write(to: directory.appendingPathComponent("config.json"))
+    let config = try JSONSerialization.jsonObject(with: configData) as? [String: Any]
+    let vocabularySize = try #require((config?["text_config"] as? [String: Any])?["vocab_size"] as? Int)
+    try writeFixtureTokenizer(ids: vocabularySize, to: directory)
     return directory
 }
 

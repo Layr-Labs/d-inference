@@ -58,7 +58,12 @@ public actor DistributedLocalServer {
         defaultMaxTokens = DistributedEngineFactory.defaultMaxTokens(session.profile)
         self.firstTokenBudgetPolicy = firstTokenBudgetPolicy
         localFirstTokenWait = OwnerMemoryWait.waitsForFirstToken()
-        tokenizerLoader = { TokenizerHandle(try await LocalTokenizerLoader().load(from: $0)) }
+        let vocabularySize = session.model.vocabularySize
+        tokenizerLoader = { directory in
+            let tokenizer = TokenizerHandle(try await LocalTokenizerLoader().load(from: directory))
+            try DistributedInstalledModel.requireTokenizerFits(modelDirectory: directory, vocabularySize: vocabularySize)
+            return tokenizer
+        }
         discovery = publishDiscovery ? .local : nil
         self.observability = observability
         replacementPlanner = batchReplacement

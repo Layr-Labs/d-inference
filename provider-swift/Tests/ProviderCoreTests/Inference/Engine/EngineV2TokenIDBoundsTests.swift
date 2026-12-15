@@ -63,6 +63,40 @@ struct EngineV2TokenIDBoundsTests {
         }
     }
 
+    @Test("Nemotron Super checks the tokenizer files of the directory it loaded from", .timeLimit(.minutes(1)))
+    func nemotronSuperReadsTokenizer() async throws {
+        let budget = GlobalKVCacheBudget(capFraction: 1, activationReserveBytes: 0,
+            memorySnapshot: { .init(total: 8 << 30, active: 0, cache: 0, systemAvailable: .max) })
+        func owner(largestID: Int) async throws -> (NemotronSuperLocalBridgeBuilder.Owner, PendingModelLoadLease) {
+            let directory = try Self.tokenizerDirectory(vocab: largestID)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let (installed, construction, _) = try SuperInstalledFixture().make()
+            let lease = try #require(await budget.claimPendingLoad(requestID: "super-bounds-\(largestID)",
+                weightBytes: UInt64(installed.receipt.payloadBytes), minimumKVBytes: 2 << 30))
+            do {
+                let owner = try await NemotronSuperLocalBridgeBuilder.make(installed: installed,
+                    tokenizer: TokenizerHandle(SuperTokenTextTokenizer()), eosTokenIDs: [],
+                    sizing: .init(weightsBytes: installed.receipt.payloadBytes, fp16KVBytesPerToken: 64,
+                        maxContextLength: 64, defaultMaxTokens: 2),
+                    kvBytesCapacity: 2 << 30, kvBudget: budget, loadLease: lease,
+                    construction: construction, environment: [:], modelDirectory: directory)
+                return (owner, lease)
+            } catch {
+                installed.closeAfterRetirement()
+                #expect(await budget.finishPendingLoad(lease))
+                throw error
+            }
+        }
+        // The fixture's language model has 32 embedding rows.
+        await #expect(throws: EngineV2TokenIDBounds.Refusal.tokenIDBeyondTable(largest: 32, rows: 32)) {
+            _ = try await owner(largestID: 32)
+        }
+        let (accepted, lease) = try await owner(largestID: 31)
+        try await accepted.closeAfterDrain()
+        #expect(await budget.finishPendingLoad(lease))
+        #expect(await budget.outstandingReservedBytes() == 0)
+    }
+
     // MARK: Tokenizer files
 
     @Test("a vocabulary, added tokens and the added-token decoder all count")
@@ -146,6 +180,34 @@ struct EngineV2TokenIDBoundsTests {
         await drain.value
         #expect(engine.ordinarySubmissionCount == 1)
         await bridge.shutdown()
+    }
+
+    // MARK: Cluster pair
+
+    @Test("the cluster pair's bridge bounds ids by the pair's vocabulary before its owner reserves")
+    func clusterBridgeBound() async throws {
+        let owner = DistributedTestOwner()
+        let bridge = try DistributedEngineFactory.makeBridge(owner: owner, expectedIdentity: owner.identity,
+            profile: distributedTestProfile(), tokenizer: TokenizerHandle(DistributedTestTokenizer()), eosTokenIDs: [99])
+        #expect(bridge.tokenIDLimit == 100)
+        await #expect(throws: CBv2TokenIDOutOfRange(position: 1, limit: 100)) {
+            _ = try await bridge.submitTokenized(
+                promptTokens: [5, 100], request: Self.request, requestId: "pair-bounds", firstContentDeadline: nil)
+        }
+        #expect(owner.reserveCount == 0)
+        await bridge.shutdown()
+    }
+
+    @Test("the cluster pair's pinned tokenizer must fit the pair's vocabulary, added tokens included")
+    func clusterTokenizerFit() throws {
+        let fits = try Self.tokenizerDirectory(vocab: 98, addedToken: 99)
+        defer { try? FileManager.default.removeItem(at: fits) }
+        try DistributedInstalledModel.requireTokenizerFits(modelDirectory: fits, vocabularySize: 100)
+        let beyond = try Self.tokenizerDirectory(vocab: 98, addedToken: 100)
+        defer { try? FileManager.default.removeItem(at: beyond) }
+        #expect(throws: ClusterConfigurationError.self) {
+            try DistributedInstalledModel.requireTokenizerFits(modelDirectory: beyond, vocabularySize: 100)
+        }
     }
 
     // MARK: Fixtures

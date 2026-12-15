@@ -8,6 +8,10 @@
   table fails the load. The check runs at every engine construction, so cached
   revisions are checked as well as fresh downloads; manifest hashes alone do
   not show that tokenizer and weights agree.
+- Nemotron Super and cluster pairs check their tokenizers too. The Mac that
+  serves a pair checks its pinned tokenizer against the pair's vocabulary when
+  it loads it, and each rank's worker fails a load whose token embedding has
+  fewer rows than that vocabulary or whose output head is wider.
 - Every tokenized submission is refused before it reaches the engine when a
   prompt id is negative, does not fit `Int32`, or is at or past that table. The
   engine applies the same bound at admission (mlx-swift-lm).

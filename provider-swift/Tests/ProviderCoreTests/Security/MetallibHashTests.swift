@@ -38,6 +38,18 @@ private func sha256(_ data: Data) -> String {
     SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
 }
 
+private final class TestBundleMarker {}
+
+/// The source-matched library `scripts/stage-test-metallib.sh` put beside
+/// this test bundle's executable.
+private func stagedTestMetallib() -> URL? {
+    let bundle = Bundle(for: TestBundleMarker.self)
+    let directory = bundle.executableURL?.deletingLastPathComponent()
+        ?? bundle.bundleURL.appendingPathComponent("Contents/MacOS", isDirectory: true)
+    let library = directory.appendingPathComponent("mlx.metallib")
+    return FileManager.default.fileExists(atPath: library.path) ? library : nil
+}
+
 @Suite("metallib hash + runtime-loader locator", .serialized)
 struct MetallibHashTests {
     @Test("env override cannot replace the colocated runtime metallib")
@@ -229,6 +241,54 @@ struct MetallibHashTests {
         #expect(binder.bind(from: source) == nil)
         #expect(binder.bindingInfo() == nil)
         #expect((MLXArray([2] as [Float]) * 3).asArray(Float.self) == [6])
+    }
+
+    @Test("in a fresh process MLX runs the bound bytes after the file is replaced")
+    func freshProcessRunsTheBoundBytes() async {
+        // A child process: MLX must not have created its library before the bind.
+        await #expect(processExitsWith: .success) {
+            let staged = try #require(stagedTestMetallib(), "stage the test metallib first")
+            let root = try temporaryDirectory("fresh-bind")
+            defer { try? FileManager.default.removeItem(at: root) }
+            let source = root.appendingPathComponent("mlx.metallib")
+            try FileManager.default.copyItem(at: staged, to: source)
+            let expected = sha256(try Data(contentsOf: source))
+
+            #expect(bindRuntimeMetallibForMLX(from: source) == expected)
+            // MLX creates its library at the first GPU operation, after this
+            // write: it must use the bytes it got, not the file.
+            try Data(repeating: 0x5a, count: 4096).write(to: source)
+            let sum = MLXArray([1, 2, 3] as [Float]) + MLXArray([4, 5, 6] as [Float])
+            eval(sum)
+            #expect(sum.asArray(Float.self) == [5, 7, 9])
+            #expect(metallibHash() == expected)
+            #expect(runtimeMetallibBindingInfo()?.sourceURL == source.resolvingSymlinksInPath())
+            // The file no longer holds the bound bytes, so a rebind fails closed.
+            #expect(bindRuntimeMetallibForMLX(from: source) == nil)
+            #expect(metallibHash() == expected)
+        }
+    }
+
+    @Test("in a fresh process MLX stops on refused bound bytes instead of loading a file")
+    func freshProcessRefusedBytesDoNotFallBack() async throws {
+        // The valid staged library beside this executable is a file MLX could load.
+        try #require(stagedTestMetallib() != nil, "stage the test metallib first")
+        let result = try await #require(
+            processExitsWith: .failure, observing: [\.standardOutputContent, \.standardErrorContent]
+        ) {
+            let root = try temporaryDirectory("refused-bind")
+            let source = root.appendingPathComponent("mlx.metallib")
+            try Data(repeating: 0x5a, count: 4096).write(to: source)
+            // A successful exit fails the expectation: the bind must succeed
+            // and the GPU operation must not.
+            guard bindRuntimeMetallibForMLX(from: source) != nil else { exit(EXIT_SUCCESS) }
+            try FileManager.default.removeItem(at: root)
+            eval(MLXArray([1, 2] as [Float]) + 1)
+            exit(EXIT_SUCCESS)
+        }
+        // MLX's default C error handler reports on standard output.
+        let output = String(decoding: result.standardOutputContent + result.standardErrorContent, as: UTF8.self)
+        #expect(output.contains("Can not load metallib from memory"), "\(result.exitStatus) \(output.suffix(400))")
     }
 
     @Test("runtime locator fails closed when loader-visible files are absent")

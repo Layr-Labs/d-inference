@@ -76,7 +76,7 @@ public struct ProcessMetallibImage {
         guard trailing == 0 else { throw ReadError.changedWhileReading }
 
         guard mprotect(region, size, PROT_READ) == 0 else { throw ReadError.memoryUnavailable }
-        let digest = SHA256.hash(bufferPointer: UnsafeRawBufferPointer(start: region, count: size))
+        let digest = SHA256.hash(data: UnsafeRawBufferPointer(start: region, count: size))
         let bytes = NSData(bytesNoCopy: region, length: size) { pointer, length in
             munmap(pointer, length)
         }

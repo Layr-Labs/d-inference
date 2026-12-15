@@ -75,13 +75,13 @@ enum ModelLoadingFixtures {
         maxModelSlots: UInt64 = 3,
         physicalBytes: UInt64 = 64 << 30,
         modelHashes: [String: String] = [:],
-        modelHashFingerprints: [String: String] = [:],
         beforeModelLoad: (@Sendable (String) async -> Void)? = nil,
         hardware: HardwareInfo = ModelLoadingFixtures.defaultHardware,
         runtimeCapabilities: Set<ProviderRuntimeCapability> = [],
         mtpMode: MTPMode = .off,
         localEndpoint: LocalInferenceHTTPConfig? = nil,
-        local: LocalSettings? = nil
+        local: LocalSettings? = nil,
+        attestationSigner: (any AttestationSigner)? = nil
     ) async throws -> ProviderLoop {
         let config = ProviderLoopConfig(
             coordinatorURL: "ws://127.0.0.1:0/ignored",
@@ -96,12 +96,11 @@ enum ModelLoadingFixtures {
             ),
             runtimeCapabilities: runtimeCapabilities,
             modelHashes: modelHashes,
-            modelHashFingerprints: modelHashFingerprints,
             localEndpoint: localEndpoint
         )
         let loop = try ProviderLoop(
             config: config,
-            attestationSigner: nil,
+            attestationSigner: attestationSigner,
             beforeModelLoad: beforeModelLoad,
             kvBudgetForTesting: ScriptedProviderMemory.budget(
                 physicalBytes: physicalBytes, modelIDs: models.map(\.id)))
@@ -155,7 +154,8 @@ extension ProviderLoop {
         weightsBytes: Int = 0,
         modelType: String? = "gpt_oss",
         lastInferenceAt: ContinuousClock.Instant = .now,
-        tokenizer: TokenizerHandle = TokenizerHandle(StubBridgeTokenizer())
+        tokenizer: TokenizerHandle = TokenizerHandle(StubBridgeTokenizer()),
+        verifiedDigest: String? = nil
     ) {
         modelSlots[modelId] = ModelSlot(
             engineV2: bridge,
@@ -164,6 +164,7 @@ extension ProviderLoop {
             sizing: SlotSizingSnapshot(
                 weightsBytes: weightsBytes, fp16KVBytesPerToken: 20_480,
                 maxContextLength: 8192, defaultMaxTokens: 4096),
+            modelArtifactSHA256: verifiedDigest,
             isVLM: false,
             modelType: modelType,
             lastInferenceAt: lastInferenceAt)
@@ -221,8 +222,6 @@ extension ProviderLoop {
     func modelLoadingSetLiveHash(_ modelId: String, _ hash: String?) {
         liveModelHashes[modelId] = hash
     }
-
-    func modelLoadingFingerprint(_ modelId: String) -> String? { modelHashFingerprints[modelId] }
 
     func modelLoadingAdvertise(_ info: ModelInfo) { advertisedModels[info.id] = info }
 

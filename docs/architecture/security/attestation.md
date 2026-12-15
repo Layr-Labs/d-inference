@@ -1,6 +1,6 @@
 # Provider Attestation
 
-> Last updated: 2026-12-09
+> Last updated: 2026-12-14
 
 Provider attestation binds keys and reported runtime identity to an approved
 process. It does not prove model correctness, physical uniqueness, certified
@@ -138,6 +138,35 @@ coordinator and the provider floor require labels, the key still signs
 unlabelled challenge and status bytes for challenges without the field. The
 APNs code-identity reply still signs the bare nonce, whose shape (base64, no
 NUL) differs from every labelled form.
+
+### Loaded weight digests
+
+A challenge answer's `active_model_hash` and `model_hashes` report the digest
+verified for each installed model slot (`ModelSlot.modelArtifactSHA256`), never
+the registration inventory. Unload drops a slot and its digest together, so a
+model that is no longer resident is absent from both fields; a slot whose load
+could not be verified reports an empty value.
+
+Every serving load reads the SHA-256 of all the model's integrity files
+(`WeightHasher.computeHash`) before its container load and again after it.
+Equal names, sizes and modification times never stand in for that read. When
+the model has an accepted digest — the one registered for its resolved
+revision, or the cached catalog entry's `weight_hash` or `aggregate_sha256`,
+refreshed once on a mismatch — the first read must be one of them before any
+weight is loaded. Both reads must then agree. A refusal is an ordinary model
+load failure: the newcomer is released and the request fails with HTTP 503,
+which the coordinator reroutes. Matching reads publish the digest to the
+registration inventory and install it with the slot. A model with no accepted
+digest, such as an off-catalog local model, is still read in full and reports
+what it measured. GLM-5.3-Flash managed loads verify each manifest file against
+the catalog plan instead and install the manifest aggregate. A cluster pair
+slot reports its pair's artifact identity.
+
+The two reads bracket the loader's reads without binding them: MLX reads the
+files separately, so bytes replaced and restored between the two reads are not
+detected, and weights a model reads on first use after its load (on-demand
+components such as a lazily built vision tower) are read after the second
+digest. Code: `provider-swift/Sources/ProviderCore/ProviderLoop+LoadedWeightVerification.swift`.
 
 ### Runtime manifest
 

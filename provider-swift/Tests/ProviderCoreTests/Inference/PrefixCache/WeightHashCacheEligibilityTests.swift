@@ -23,13 +23,41 @@ private struct CacheHashStubProcessor: UserInputProcessor {
     }
 }
 
-@Suite("SSD cache weight-hash eligibility")
+/// A catalog whose cached entry a forced refresh replaces.
+private actor RefreshingCatalog: SpecDecCatalogLooking {
+    private var cached: CatalogModel?
+    private let refreshed: CatalogModel?
+    private(set) var refreshes = 0
+
+    init(cached: CatalogModel?, refreshed: CatalogModel?) {
+        self.cached = cached
+        self.refreshed = refreshed
+    }
+
+    private func entry(_ id: String) -> CatalogModel? { cached?.id == id ? cached : nil }
+
+    func cachedModel(id: String) -> CatalogModel? { entry(id) }
+
+    func model(id: String) async throws -> CatalogModel? { entry(id) }
+
+    func freshModel(id: String) async throws -> CatalogModel? {
+        refreshes += 1
+        cached = refreshed
+        return entry(id)
+    }
+}
+
+// Every serving load reads the full digest before and after its container
+// load (`ProviderLoop+LoadedWeightVerification`). These cases drive that policy
+// with real snapshot files and a stub container; `TinyModelLoadTests` runs it
+// through a real load.
+@Suite("Loaded weight verification")
 struct WeightHashCacheEligibilityTests {
+    private static let modelID = "test/cache-hash-model"
+
     private func makeLoop(
-        modelHash: String = "stale-observable-hash",
-        fingerprint: String = "old-fingerprint"
-    ) throws -> ProviderLoop {
-        let modelID = "test/cache-hash-model"
+        modelHash: String? = "stale-observable-hash", catalog: (any SpecDecCatalogLooking)? = nil
+    ) async throws -> ProviderLoop {
         let config = ProviderLoopConfig(
             coordinatorURL: "ws://127.0.0.1:0/ignored",
             hardware: HardwareInfo(
@@ -43,7 +71,7 @@ struct WeightHashCacheEligibilityTests {
                 gpuCores: 40,
                 memoryBandwidthGbs: 546),
             models: [ModelInfo(
-                id: modelID,
+                id: Self.modelID,
                 modelType: "gpt_oss",
                 sizeBytes: 1,
                 estimatedMemoryGb: 1,
@@ -52,11 +80,11 @@ struct WeightHashCacheEligibilityTests {
                 provider: ProviderSettings(name: "cache-hash-test", memoryReserveGB: 1),
                 backend: BackendSettings(idleTimeoutMins: 0, maxModelSlots: 1),
                 coordinator: CoordinatorSettings(heartbeatIntervalSecs: 60)),
-            modelHashes: [modelID: modelHash],
-            modelHashFingerprints: [modelID: fingerprint])
-        return try ProviderLoop(
-            config: config,
-            attestationSigner: nil)
+            modelHashes: modelHash.map { [Self.modelID: $0] } ?? [:])
+        let loop = try ProviderLoop(config: config, attestationSigner: nil)
+        // No catalog fetch leaves this process unless a case supplies one.
+        await loop.setSpecDecFunnelForTesting(SpecDecArtifactFunnel(resolver: SpecDecResolver(), catalog: catalog))
+        return loop
     }
 
     private func makeSnapshot(_ label: String, weights: String = "weights-before") throws -> URL {
@@ -73,187 +101,204 @@ struct WeightHashCacheEligibilityTests {
     private func makeNewcomer() -> EngineV2NewcomerBox {
         EngineV2NewcomerBox(ModelContainer(
             context: ModelContext(
-                configuration: ModelConfiguration(id: "test/cache-hash-model"),
+                configuration: ModelConfiguration(id: Self.modelID),
                 model: CacheHashStubLanguageModel(),
                 processor: CacheHashStubProcessor(),
                 tokenizer: StubBridgeTokenizer()
             )))
     }
 
-    @Test("matching real artifact hashes publish only after the load bracket closes")
-    func matchingArtifactsPublishAfterValidation() async throws {
-        let modelID = "test/cache-hash-model"
+    private func catalogModel(weightHash: String?) -> CatalogModel {
+        CatalogModel(id: Self.modelID, s3Name: "cache-hash", displayName: "Cache hash", sizeGb: 1,
+                     weightHash: weightHash)
+    }
+
+    /// Rewrite the weights with other bytes of the same length and put the
+    /// original modification time back. The time is first pinned to a whole
+    /// second, which the file system restores exactly.
+    private func rewriteKeepingSizeAndTime(_ snapshot: URL, with weights: String) throws {
+        let file = snapshot.appendingPathComponent("model.safetensors")
+        let modified = Date(timeIntervalSince1970: 1_700_000_000)
+        try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: file.path)
+        let attributes = try FileManager.default.attributesOfItem(atPath: file.path)
+        let size = try #require(attributes[.size] as? UInt64)
+        #expect(attributes[.modificationDate] as? Date == modified)
+        #expect(UInt64(weights.utf8.count) == size)
+        try Data(weights.utf8).write(to: file)
+        try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: file.path)
+        let after = try FileManager.default.attributesOfItem(atPath: file.path)
+        #expect(after[.size] as? UInt64 == size)
+        #expect(after[.modificationDate] as? Date == modified)
+    }
+
+    @Test("every capture reads the bytes: a same-size edit with its time restored changes the digest")
+    func captureReadsBytesNotMetadata() async throws {
+        let path = try makeSnapshot("metadata")
+        defer { try? FileManager.default.removeItem(at: path) }
+        let loop = try await makeLoop()
+        let before = try #require(try await loop.captureWeightHash(modelId: Self.modelID, modelPath: path))
+        try rewriteKeepingSizeAndTime(path, with: "weights-after!")
+        let after = try #require(try await loop.captureWeightHash(modelId: Self.modelID, modelPath: path))
+        #expect(after != before)
+        #expect(after == WeightHasher.computeHash(snapshotDir: path))
+    }
+
+    @Test("the pre-load read must be an accepted digest")
+    func preLoadReadMustBeAccepted() async throws {
+        let path = try makeSnapshot("accepted")
+        defer { try? FileManager.default.removeItem(at: path) }
+        let digest = try #require(WeightHasher.computeHash(snapshotDir: path))
+
+        // The registered digest of the resolved revision is accepted.
+        let registered = try await makeLoop(modelHash: digest)
+        #expect(await registered.acceptedWeightDigests(modelId: Self.modelID) == [digest])
+        #expect(try await registered.requireAcceptedWeightDigest(modelId: Self.modelID, preLoadHash: digest))
+
+        // Another digest, or no readable digest, fails as a recorded load failure.
+        let other = try await makeLoop()
+        for read in [digest, nil] {
+            do {
+                _ = try await other.requireAcceptedWeightDigest(modelId: Self.modelID, preLoadHash: read)
+                Issue.record("an unaccepted read was accepted")
+            } catch {
+                // The ordinary load failure: transient to the coordinator, which reroutes.
+                #expect(ProviderLoop.loadErrorStatusCode(for: error) == 503)
+            }
+            #expect(await other.modelLoadingLastLoadError()?.model == Self.modelID)
+        }
+
+        // A model with no accepted digest is read but not checked here.
+        let unregistered = try await makeLoop(modelHash: nil)
+        #expect(await unregistered.acceptedWeightDigests(modelId: Self.modelID).isEmpty)
+        #expect(try await unregistered.requireAcceptedWeightDigest(modelId: Self.modelID, preLoadHash: digest) == false)
+    }
+
+    @Test("a newer catalog revision is accepted after one catalog refresh")
+    func catalogRefreshAcceptsNewRevision() async throws {
+        let path = try makeSnapshot("catalog")
+        defer { try? FileManager.default.removeItem(at: path) }
+        let digest = try #require(WeightHasher.computeHash(snapshotDir: path))
+        let catalog = RefreshingCatalog(
+            cached: catalogModel(weightHash: "old-catalog-digest"),
+            refreshed: catalogModel(weightHash: digest.uppercased()))
+        let loop = try await makeLoop(catalog: catalog)
+        #expect(await loop.acceptedWeightDigests(modelId: Self.modelID)
+            == ["stale-observable-hash", "old-catalog-digest"])
+        #expect(try await loop.requireAcceptedWeightDigest(modelId: Self.modelID, preLoadHash: digest))
+        #expect(await catalog.refreshes == 1)
+        #expect(await loop.acceptedWeightDigests(modelId: Self.modelID).contains(digest))
+    }
+
+    @Test("matching reads publish only after the load closes")
+    func matchingReadsPublishAfterTheLoad() async throws {
         let path = try makeSnapshot("matching")
         defer { try? FileManager.default.removeItem(at: path) }
-        let loop = try makeLoop()
-        let pre = try await loop.captureWeightHashForTesting(
-            modelId: modelID,
-            modelPath: path,
-            requireFreshCryptographicHash: true)
-        #expect(await loop.liveModelHashForTesting(modelID) == "stale-observable-hash")
-        let post = try await loop.captureWeightHashForTesting(
-            modelId: modelID,
-            modelPath: path,
-            requireFreshCryptographicHash: true)
+        let loop = try await makeLoop()
+        let pre = try await loop.captureWeightHash(modelId: Self.modelID, modelPath: path)
+        #expect(await loop.liveModelHashForTesting(Self.modelID) == "stale-observable-hash")
+        let post = try await loop.captureWeightHash(modelId: Self.modelID, modelPath: path)
         let newcomer = makeNewcomer()
 
-        let accepted = try await loop.finalizeReusableSSDLoadForTesting(
-            modelId: modelID,
-            preLoad: pre,
-            postLoad: post,
-            newcomer: newcomer)
+        let verified = try await loop.finalizeLoadedWeights(
+            modelId: Self.modelID, preLoadHash: pre, postLoadHash: post,
+            verificationRequired: true, newcomer: newcomer)
 
-        #expect(accepted == pre.hash)
-        #expect(accepted == post.hash)
+        #expect(verified != nil)
+        #expect(verified == pre)
         #expect(newcomer.container != nil)
-        #expect(await loop.liveModelHashForTesting(modelID) == accepted)
+        #expect(await loop.liveModelHashForTesting(Self.modelID) == verified)
     }
 
-    @Test("connected Qwen retains fresh bracketing despite an existing metadata hash cache")
-    func recurrentRuntimeAttestationStillHashes() async throws {
-        let modelID = "test/cache-hash-model"
-        let path = try makeSnapshot("qwen-attestation")
-        defer { try? FileManager.default.removeItem(at: path) }
-        try Data(#"{"model_type":"qwen3_5"}"#.utf8)
-            .write(to: path.appendingPathComponent("config.json"))
-        let weights = path.appendingPathComponent("model.safetensors")
-        // A whole-second timestamp survives Foundation's stat/set round trip.
-        let originalDate = Date(timeIntervalSince1970: 1_700_000_000)
-        try FileManager.default.setAttributes([.modificationDate: originalDate], ofItemAtPath: weights.path)
-        let initialLoop = try makeLoop()
-        let initial = try await initialLoop.captureWeightHashForTesting(
-            modelId: modelID, modelPath: path)
-        let priorHash = try #require(initial.hash)
-        let loop = try makeLoop(
-            modelHash: priorHash, fingerprint: try #require(initial.fingerprint))
-        try Data("weights-after!".utf8).write(to: weights)
-        try FileManager.default.setAttributes([.modificationDate: originalDate], ofItemAtPath: weights.path)
-
-        // Confirm this mutation really defeats the ordinary metadata cache.
-        let cached = try await loop.captureWeightHashForTesting(modelId: modelID, modelPath: path)
-        #expect(cached.hash == priorHash)
-        #expect(!cached.recomputed)
-        // Explicit opt-in on this synthetic model keeps fresh reads and delayed
-        // publication, independently of the local configuration probe.
-        let connectedRequiresFresh = PrefixCachePolicy.isEnabled(
-            modelId: modelID, environment: [PrefixCachePolicy.environmentFlag: "1"])
-        let pre = try await loop.captureWeightHashForTesting(
-            modelId: modelID, modelPath: path, requireFreshCryptographicHash: connectedRequiresFresh)
-        let post = try await loop.captureWeightHashForTesting(
-            modelId: modelID, modelPath: path, requireFreshCryptographicHash: connectedRequiresFresh)
-        #expect(pre.recomputed && post.recomputed)
-        #expect(pre.hash != priorHash && pre.hash == post.hash)
-        #expect(await loop.liveModelHashForTesting(modelID) == priorHash)
-        let accepted = try await loop.finalizeReusableSSDLoadForTesting(
-            modelId: modelID, preLoad: pre, postLoad: post, newcomer: makeNewcomer())
-        #expect(accepted == post.hash)
-        #expect(await loop.liveModelHashForTesting(modelID) == accepted)
-    }
-
-    @Test("real artifact replacement aborts and releases before publication")
-    func changedArtifactsAbortLoad() async throws {
-        let modelID = "test/cache-hash-model"
+    @Test("bytes that change during the load fail it and release the container")
+    func changedBytesFailTheLoad() async throws {
         let path = try makeSnapshot("changed", weights: "aaaaaaaaaaaaaa")
         defer { try? FileManager.default.removeItem(at: path) }
-        let weights = path.appendingPathComponent("model.safetensors")
-        let originalDate = try #require(
-            try weights.resourceValues(forKeys: [.contentModificationDateKey])
-                .contentModificationDate)
-        let loop = try makeLoop()
-        let pre = try await loop.captureWeightHashForTesting(
-            modelId: modelID,
-            modelPath: path,
-            requireFreshCryptographicHash: true)
-
-        // Keep the path and byte length stable while replacing the bytes.
-        try Data("bbbbbbbbbbbbbb".utf8).write(to: weights)
-        try FileManager.default.setAttributes(
-            [.modificationDate: originalDate],
-            ofItemAtPath: weights.path)
-        let post = try await loop.captureWeightHashForTesting(
-            modelId: modelID,
-            modelPath: path,
-            requireFreshCryptographicHash: true)
-        #expect(pre.hash != post.hash)
+        let loop = try await makeLoop()
+        let pre = try await loop.captureWeightHash(modelId: Self.modelID, modelPath: path)
+        try rewriteKeepingSizeAndTime(path, with: "bbbbbbbbbbbbbb")
+        let post = try await loop.captureWeightHash(modelId: Self.modelID, modelPath: path)
+        #expect(pre != post)
         let newcomer = makeNewcomer()
 
         await #expect(throws: InferenceError.self) {
-            _ = try await loop.finalizeReusableSSDLoadForTesting(
-                modelId: modelID,
-                preLoad: pre,
-                postLoad: post,
-                newcomer: newcomer)
+            _ = try await loop.finalizeLoadedWeights(
+                modelId: Self.modelID, preLoadHash: pre, postLoadHash: post,
+                verificationRequired: false, newcomer: newcomer)
         }
         #expect(newcomer.container == nil)
-        #expect(await loop.liveModelHashForTesting(modelID) == "stale-observable-hash")
+        #expect(await loop.liveModelHashForTesting(Self.modelID) == "stale-observable-hash")
+        #expect(await loop.modelLoadingLastLoadError()?.model == Self.modelID)
     }
 
-    @Test("unavailable real post-load hash serves cold without publishing")
+    @Test("an unreadable post-load read fails a verified model's load")
+    func unreadableReadFailsVerifiedLoad() async throws {
+        let path = try makeSnapshot("missing-verified")
+        defer { try? FileManager.default.removeItem(at: path) }
+        let loop = try await makeLoop()
+        let pre = try await loop.captureWeightHash(modelId: Self.modelID, modelPath: path)
+        try FileManager.default.removeItem(at: path)
+        let post = try await loop.captureWeightHash(modelId: Self.modelID, modelPath: path)
+        #expect(post == nil)
+        let newcomer = makeNewcomer()
+
+        await #expect(throws: InferenceError.self) {
+            _ = try await loop.finalizeLoadedWeights(
+                modelId: Self.modelID, preLoadHash: pre, postLoadHash: post,
+                verificationRequired: true, newcomer: newcomer)
+        }
+        #expect(newcomer.container == nil)
+        #expect(await loop.liveModelHashForTesting(Self.modelID) == "stale-observable-hash")
+    }
+
+    @Test("an unreadable post-load read of an unverified model serves cold without publishing")
     func unavailablePostHashServesCold() async throws {
-        let modelID = "test/cache-hash-model"
         let path = try makeSnapshot("missing")
         defer { try? FileManager.default.removeItem(at: path) }
-        let loop = try makeLoop()
-        let pre = try await loop.captureWeightHashForTesting(
-            modelId: modelID,
-            modelPath: path,
-            requireFreshCryptographicHash: true)
+        let loop = try await makeLoop()
+        let pre = try await loop.captureWeightHash(modelId: Self.modelID, modelPath: path)
         try FileManager.default.removeItem(at: path)
-        let post = try await loop.captureWeightHashForTesting(
-            modelId: modelID,
-            modelPath: path,
-            requireFreshCryptographicHash: true)
-        #expect(post.hash == nil)
+        let post = try await loop.captureWeightHash(modelId: Self.modelID, modelPath: path)
+        #expect(post == nil)
         let newcomer = makeNewcomer()
 
-        let accepted = try await loop.finalizeReusableSSDLoadForTesting(
-            modelId: modelID,
-            preLoad: pre,
-            postLoad: post,
-            newcomer: newcomer)
+        let verified = try await loop.finalizeLoadedWeights(
+            modelId: Self.modelID, preLoadHash: pre, postLoadHash: post,
+            verificationRequired: false, newcomer: newcomer)
 
-        #expect(accepted == nil)
+        #expect(verified == nil)
         #expect(newcomer.container != nil)
-        #expect(await loop.liveModelHashForTesting(modelID) == nil)
-        #expect(await loop.modelHashForTesting(modelID) == nil)
-        #expect(await loop.isModelAdvertised(modelID))
-        #expect(await loop.advertisedModelWeightHashForTesting(modelID) == nil)
-        #expect(await loop.loadedModelHashesSnapshotForTesting()[modelID] == nil)
+        #expect(await loop.liveModelHashForTesting(Self.modelID) == nil)
+        #expect(await loop.modelHashForTesting(Self.modelID) == nil)
+        #expect(await loop.isModelAdvertised(Self.modelID))
+        #expect(await loop.advertisedModelWeightHashForTesting(Self.modelID) == nil)
+        #expect(await loop.loadedModelHashesSnapshotForTesting()[Self.modelID] == nil)
 
         await loop.installModelSlotForTesting(
-            modelId: modelID,
+            modelId: Self.modelID,
             container: try #require(newcomer.container),
             tokenizer: TokenizerHandle(StubBridgeTokenizer()),
-            engineV2: makeInertStubBridge(modelId: modelID).bridge)
-        #expect(await loop.loadedModelHashesSnapshotForTesting()[modelID] == "")
+            engineV2: makeInertStubBridge(modelId: Self.modelID).bridge)
+        #expect(await loop.loadedModelHashesSnapshotForTesting()[Self.modelID] == "")
     }
 
-    @Test("unavailable real pre-load hash serves cold without publishing")
+    @Test("an unreadable pre-load read of an unverified model serves cold without publishing")
     func unavailablePreHashServesCold() async throws {
-        let modelID = "test/cache-hash-model"
         let path = try makeSnapshot("missing-pre")
         defer { try? FileManager.default.removeItem(at: path) }
-        let loop = try makeLoop()
-        let pre = ProviderLoop.WeightHashSnapshot(
-            fingerprint: nil, hash: nil, recomputed: true)
-        let post = try await loop.captureWeightHashForTesting(
-            modelId: modelID,
-            modelPath: path,
-            requireFreshCryptographicHash: true)
-        #expect(post.hash != nil)
+        let loop = try await makeLoop()
+        let post = try await loop.captureWeightHash(modelId: Self.modelID, modelPath: path)
+        #expect(post != nil)
         let newcomer = makeNewcomer()
 
-        let accepted = try await loop.finalizeReusableSSDLoadForTesting(
-            modelId: modelID,
-            preLoad: pre,
-            postLoad: post,
-            newcomer: newcomer)
+        let verified = try await loop.finalizeLoadedWeights(
+            modelId: Self.modelID, preLoadHash: nil, postLoadHash: post,
+            verificationRequired: false, newcomer: newcomer)
 
-        #expect(accepted == nil)
+        #expect(verified == nil)
         #expect(newcomer.container != nil)
-        #expect(await loop.liveModelHashForTesting(modelID) == nil)
-        #expect(await loop.modelHashForTesting(modelID) == nil)
-        #expect(await loop.isModelAdvertised(modelID))
-        #expect(await loop.advertisedModelWeightHashForTesting(modelID) == nil)
+        #expect(await loop.liveModelHashForTesting(Self.modelID) == nil)
+        #expect(await loop.modelHashForTesting(Self.modelID) == nil)
+        #expect(await loop.isModelAdvertised(Self.modelID))
+        #expect(await loop.advertisedModelWeightHashForTesting(Self.modelID) == nil)
     }
 }

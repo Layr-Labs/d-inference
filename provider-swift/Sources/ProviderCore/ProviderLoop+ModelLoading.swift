@@ -19,169 +19,6 @@ import os
 extension ProviderLoop {
     // MARK: - Model Loading
 
-    /// One immutable observation of the model artifacts on disk. Capture and
-    /// publication are deliberately separate: reusable SSD loads take two fresh
-    /// cryptographic observations around container loading, then publish only
-    /// after both hashes match.
-    struct WeightHashSnapshot: Sendable {
-        let fingerprint: String?
-        let hash: String?
-        let recomputed: Bool
-    }
-
-    /// Capture a hash observation without mutating provider-visible state. The
-    /// expensive SHA-256 read runs off-actor so heartbeats and challenges remain
-    /// responsive. Non-SSD loads may reuse an unchanged fingerprint/hash pair;
-    /// reusable SSD loads always request a fresh cryptographic read.
-    func captureWeightHash(
-        modelId: String,
-        modelPath: URL,
-        requireFreshCryptographicHash: Bool = false
-    ) async throws -> WeightHashSnapshot {
-        if requireFreshCryptographicHash {
-            return try await captureFreshCryptographicWeightHash(
-                modelId: modelId,
-                modelPath: modelPath)
-        }
-        let priorFingerprint = modelHashFingerprints[modelId]
-        let priorHash = SSDPrefixCacheFactory.verifiedWeightHash(liveModelHashes[modelId])
-        let hasher = loadWeightHasher
-        let refresh = await Task.detached(priority: .utility) {
-            () -> WeightHashSnapshot in
-            let fingerprint = WeightHasher.snapshotFingerprint(snapshotDir: modelPath)
-            if let fingerprint, fingerprint == priorFingerprint, priorHash != nil
-            {
-                return WeightHashSnapshot(
-                    fingerprint: fingerprint,
-                    hash: priorHash,
-                    recomputed: false)
-            }
-            return WeightHashSnapshot(
-                fingerprint: fingerprint,
-                hash: SSDPrefixCacheFactory.verifiedWeightHash(hasher(modelPath, modelId)),
-                recomputed: true)
-        }.value
-        try Task.checkCancellation()
-        if isShuttingDown { throw CancellationError() }
-        return refresh
-    }
-
-    /// Read the full cryptographic hash without a redundant metadata-fingerprint
-    /// walk. Callers that already observed a post-load fingerprint can attach it
-    /// so publication keeps the cheap non-SSD reload cache coherent.
-    private func captureFreshCryptographicWeightHash(
-        modelId: String,
-        modelPath: URL,
-        fingerprint: String? = nil
-    ) async throws -> WeightHashSnapshot {
-        let hasher = loadWeightHasher
-        let hash = await Task.detached(priority: .utility) {
-            SSDPrefixCacheFactory.verifiedWeightHash(hasher(modelPath, modelId))
-        }.value
-        try Task.checkCancellation()
-        if isShuttingDown { throw CancellationError() }
-        return WeightHashSnapshot(
-            fingerprint: fingerprint,
-            hash: hash,
-            recomputed: true)
-    }
-
-    /// Publish a trustworthy observation to attestation/registration state.
-    /// Failed observations never replace the last known hash or fingerprint.
-    func publishWeightHash(modelId: String, snapshot: WeightHashSnapshot) async {
-        guard let hash = snapshot.hash else {
-            if snapshot.recomputed {
-                logger.warning("Weight hash recompute failed for \(modelId) — keeping previous value")
-            }
-            return
-        }
-        if let fingerprint = snapshot.fingerprint {
-            modelHashFingerprints[modelId] = fingerprint
-        }
-        if liveModelHashes[modelId] != hash {
-            let previous = liveModelHashes[modelId]?.prefix(16) ?? "unset"
-            logger.info("Weight hash refreshed for \(modelId): \(hash.prefix(16))... (was \(previous))")
-            liveModelHashes[modelId] = hash
-            // Push into the client so a later reconnect re-registers with
-            // current models[].weight_hash (the coordinator's per-model
-            // catalog filter uses the register-time value).
-            if let client = coordinatorClient {
-                await client.updateModelWeightHashes(liveModelHashes)
-            }
-        }
-    }
-
-    /// Remove an unverifiable hash from every live attestation/registration
-    /// view. Cold serving remains available, but neither cache identity nor a
-    /// future reconnect may reuse the daemon-start hash.
-    func markWeightHashUnavailable(modelId: String) async {
-        let previous = liveModelHashes.removeValue(forKey: modelId)
-        modelHashes.removeValue(forKey: modelId)
-        modelHashFingerprints.removeValue(forKey: modelId)
-        if var model = advertisedModels[modelId] {
-            model.weightHash = nil
-            advertisedModels[modelId] = model
-            if autopilotInventoryModels[modelId] != nil { autopilotInventoryModels[modelId] = model }
-        }
-        if let previous {
-            logger.warning(
-                "Weight hash unavailable for \(modelId) — removed stale value \(previous.prefix(16))... and disabled reusable SSD cache")
-        } else {
-            logger.warning(
-                "Weight hash unavailable for \(modelId) — reusable SSD cache disabled")
-        }
-        if let client = coordinatorClient {
-            await client.updateModelWeightHashes(liveModelHashes)
-        }
-    }
-
-    enum ReusableSSDWeightHashDecision: Equatable {
-        case eligible(String)
-        case unavailable
-        case changed
-    }
-
-    static func reusableSSDWeightHashDecision(
-        preLoadHash: String?, postLoadHash: String?
-    ) -> ReusableSSDWeightHashDecision {
-        guard let preLoadHash = SSDPrefixCacheFactory.verifiedWeightHash(preLoadHash),
-            let postLoadHash = SSDPrefixCacheFactory.verifiedWeightHash(postLoadHash)
-        else { return .unavailable }
-        return preLoadHash == postLoadHash
-            ? .eligible(preLoadHash)
-            : .changed
-    }
-
-    /// Complete a reusable SSD load as one fail-closed lifecycle transition.
-    /// A missing observation disables SSD reuse for this load while preserving
-    /// ordinary cold serving. Two available but different hashes prove artifact
-    /// mutation during the load and abort before engine/slot installation.
-    func finalizeReusableSSDLoad(
-        modelId: String,
-        preLoad: WeightHashSnapshot,
-        postLoad: WeightHashSnapshot,
-        newcomer: EngineV2NewcomerBox
-    ) async throws -> String? {
-        switch Self.reusableSSDWeightHashDecision(
-            preLoadHash: preLoad.hash,
-            postLoadHash: postLoad.hash
-        ) {
-        case .eligible(let cacheHash):
-            await publishWeightHash(modelId: modelId, snapshot: postLoad)
-            return cacheHash
-        case .unavailable:
-            await markWeightHashUnavailable(modelId: modelId)
-            return nil
-        case .changed:
-            await newcomer.releaseAfterExternalResources()
-            clearCacheAfterConfirmedNativeOwnership()
-            let message =
-                "Model '\(modelId)' changed while loading reusable SSD cache state — unloaded"
-            recordModelLoadError(model: modelId, message: message)
-            throw InferenceError.modelLoadFailed(message)
-        }
-    }
-
     /// Load `modelId` if it is not already resident.
     ///
     /// `allowEviction` (default true) gates BOTH eviction points — the
@@ -555,31 +392,22 @@ extension ProviderLoop {
             // engine build the coordinator's cold-load routing pays for.
             let loadStartedAt = ContinuousClock.now
 
-            // Re-hash the weights about to be loaded. Refreshing BEFORE the slot
-            // goes active guarantees a challenge arriving mid-serve reports the
-            // hash of the bytes actually loaded — not the disk state at daemon
-            // start. (See `captureWeightHash` for the full rationale.) The
-            // managed GLM load instead SHA-256-verifies every manifest file
-            // itself before serving; its verified digest replaces both
-            // bracketing passes (`verifiedGLM5NextWeightHash`).
+            // Read the full digest of the weights about to be loaded and check
+            // it against the accepted digests before any weight is read
+            // (`requireAcceptedWeightDigest`). The managed GLM load instead
+            // SHA-256-verifies every manifest file against the catalog itself
+            // (`verifiedGLM5NextWeightHash`).
             let reusableSSDRequested = PrefixCachePolicy.isEnabled(modelId: modelId)
-            let artifactIdentityRequired = glmPlan != nil || reusableSSDRequested
-                || ServingPerformanceProfiles.requiresArtifactHash(modelID: modelId)
-                || DeadlinePerformanceProfiles.requiresArtifactHash(modelID: modelId)
-            var preLoadHash: WeightHashSnapshot?
+            var preLoadHash: String?
+            var verificationRequired = true
             var glmIdentitiesBeforeLoad: [VerifiedWeightHashStore.FileIdentity]?
             if let glmPlan {
                 glmIdentitiesBeforeLoad = VerifiedWeightHashStore.fileIdentities(snapshotDir: modelPath)
                 try glmPlan.weights.recheck()
             } else {
-                let observed = try await captureWeightHash(
-                    modelId: modelId,
-                    modelPath: modelPath,
-                    requireFreshCryptographicHash: artifactIdentityRequired)
-                if !artifactIdentityRequired {
-                    await publishWeightHash(modelId: modelId, snapshot: observed)
-                }
-                preLoadHash = observed
+                preLoadHash = try await captureWeightHash(modelId: modelId, modelPath: modelPath)
+                verificationRequired = try await requireAcceptedWeightDigest(
+                    modelId: modelId, preLoadHash: preLoadHash)
             }
 
             if let beforeModelLoad {
@@ -639,60 +467,27 @@ extension ProviderLoop {
             try Task.checkCancellation()
             if isShuttingDown { throw CancellationError() }
 
-            // TOCTOU guard: reusable SSD cache participation or a candidate
-            // serving profile requires fresh cryptographic reads bracketing
-            // the container load. Unlike the old
-            // refresh path, neither observation is published until equality is
-            // established. A missing observation serves cold; an actual mismatch
-            // proves artifact mutation and fails before engine construction or
-            // slot installation.
+            // Read the digest again after the container load. Nothing is
+            // published, and no engine built, until both reads match: the slot
+            // installs with that digest, and the signed challenge reports it.
             let modelArtifactSHA256: String?
-            let cacheEligibleWeightHash: String?
-            if let glmPlan, let glmLoad {
-                let verified = try await verifiedGLM5NextWeightHash(load: glmLoad, plan: glmPlan, modelPath: modelPath)
-                let verifiedArtifact = try await finalizeReusableSSDLoad(
-                    modelId: modelId, preLoad: verified, postLoad: verified, newcomer: newcomer)
+            if let glmPlan {
+                // A GLM plan always runs the managed load above.
+                guard let glmLoad else { throw GLM5NextManagedLoadError.managedLoadRequired }
+                let verified = try await verifiedGLM5NextWeightHash(load: glmLoad, plan: glmPlan)
+                modelArtifactSHA256 = try await finalizeLoadedWeights(
+                    modelId: modelId, preLoadHash: verified, postLoadHash: verified,
+                    verificationRequired: true, newcomer: newcomer)
                 recordVerifiedGLM5NextWeightHash(
                     modelId: modelId, modelPath: modelPath, verified: verified,
                     identitiesBeforeLoad: glmIdentitiesBeforeLoad)
-                modelArtifactSHA256 = verifiedArtifact
-                cacheEligibleWeightHash = reusableSSDRequested ? verifiedArtifact : nil
-            } else if artifactIdentityRequired, let preLoadHash {
-                let postLoadHash = try await captureWeightHash(
-                    modelId: modelId,
-                    modelPath: modelPath,
-                    requireFreshCryptographicHash: true)
-                let verifiedArtifact = try await finalizeReusableSSDLoad(
-                    modelId: modelId,
-                    preLoad: preLoadHash,
-                    postLoad: postLoadHash,
-                    newcomer: newcomer)
-                modelArtifactSHA256 = verifiedArtifact
-                cacheEligibleWeightHash = reusableSSDRequested ? verifiedArtifact : nil
-            } else if let preLoadHash {
-                var loadedArtifactHash = preLoadHash.hash
-                let postLoadFingerprint = await Task.detached(priority: .utility) {
-                    WeightHasher.snapshotFingerprint(snapshotDir: modelPath)
-                }.value
-                try Task.checkCancellation()
-                if preLoadHash.fingerprint == nil
-                    || postLoadFingerprint != preLoadHash.fingerprint
-                {
-                    logger.warning(
-                        "Snapshot fingerprint drifted between hash and load for \(modelId) — recomputing weight hash for the bytes actually loaded")
-                    let postLoadHash = try await captureFreshCryptographicWeightHash(
-                        modelId: modelId,
-                        modelPath: modelPath,
-                        fingerprint: postLoadFingerprint)
-                    await publishWeightHash(modelId: modelId, snapshot: postLoadHash)
-                    loadedArtifactHash = postLoadHash.hash
-                }
-                modelArtifactSHA256 = loadedArtifactHash
-                cacheEligibleWeightHash = nil
             } else {
-                // A GLM plan always runs the managed load above.
-                throw GLM5NextManagedLoadError.managedLoadRequired
+                let postLoadHash = try await captureWeightHash(modelId: modelId, modelPath: modelPath)
+                modelArtifactSHA256 = try await finalizeLoadedWeights(
+                    modelId: modelId, preLoadHash: preLoadHash, postLoadHash: postLoadHash,
+                    verificationRequired: verificationRequired, newcomer: newcomer)
             }
+            let cacheEligibleWeightHash = reusableSSDRequested ? modelArtifactSHA256 : nil
             // Hard-fail without Metal (moved from the legacy scheduler's
             // loadModel): CPU inference is not acceptable, and with no
             // legacy engine left this is a load failure, not a log line.
@@ -1254,18 +1049,6 @@ extension ProviderLoop {
         return true
     }
 
-    /// Weight-hash observations for only the models currently loaded in memory.
-    /// An unavailable hash is represented by an explicit empty value so the
-    /// coordinator clears any registration-time hash instead of retaining stale
-    /// state. Idle/unloaded advertised models remain absent.
-    internal func loadedModelHashesSnapshot() -> [String: String] {
-        var result: [String: String] = [:]
-        for modelId in modelSlots.keys where !modelsUnloading.contains(modelId) {
-            result[modelId] = liveModelHashes[modelId] ?? ""
-        }
-        return result
-    }
-
     internal func syncWarmModelState() {
         publishModelAutopilotSnapshot()
         let loaded = modelSlots.keys.filter { !modelsUnloading.contains($0) }.sorted()
@@ -1276,7 +1059,7 @@ extension ProviderLoop {
         let candidates = currentCandidates.isEmpty ? activeSlots : currentCandidates
         if let mostRecent = candidates.max(by: { $0.value.lastInferenceAt < $1.value.lastInferenceAt }) {
             state.currentModel = mostRecent.key
-            state.currentModelHash = liveModelHashes[mostRecent.key]
+            state.currentModelHash = mostRecent.value.modelArtifactSHA256
         } else {
             state.currentModel = nil
             state.currentModelHash = nil

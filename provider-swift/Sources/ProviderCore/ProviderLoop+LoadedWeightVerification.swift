@@ -1,0 +1,194 @@
+/// ProviderLoop -- verification of the weights a serving load installs.
+///
+/// Every serving load reads the full SHA-256 of the model's integrity files
+/// before and after its container load. A model with accepted digests must
+/// read as one of them, and both reads must match, before its engine is built
+/// or its slot installed. The slot carries the verified digest
+/// (`ModelSlot.modelArtifactSHA256`), and the signed challenge answer reports
+/// slot digests only.
+
+import Foundation
+
+extension ProviderLoop {
+    // MARK: - Capture
+
+    /// The full SHA-256 of the integrity files at `modelPath`, nil when they
+    /// cannot be read. The read runs off-actor so heartbeats and challenges
+    /// stay responsive. File metadata never stands in for it: equal names,
+    /// sizes and modification times do not prove equal bytes.
+    func captureWeightHash(modelId: String, modelPath: URL) async throws -> String? {
+        let hasher = loadWeightHasher
+        let hash = await Task.detached(priority: .utility) {
+            SSDPrefixCacheFactory.verifiedWeightHash(hasher(modelPath, modelId))
+        }.value
+        try Task.checkCancellation()
+        if isShuttingDown { throw CancellationError() }
+        return hash
+    }
+
+    // MARK: - Accepted digests
+
+    /// The digests a serving load of `modelId` may install: the digest
+    /// registered for the resolved revision (the advertised inventory, which a
+    /// revision activation sets to the catalog manifest's aggregate before it
+    /// loads, and the live registration value) and the cached catalog entry's
+    /// digests. Empty when none is known.
+    func acceptedWeightDigests(modelId: String) async -> Set<String> {
+        let registered = [advertisedModels[modelId]?.weightHash, liveModelHashes[modelId]]
+        let catalog = await specDecFunnel.cachedCatalogModel(id: modelId)
+        let candidates = registered + [catalog?.weightHash, catalog?.aggregateSHA256]
+        return Set(candidates.compactMap { SSDPrefixCacheFactory.verifiedWeightHash($0)?.lowercased() })
+    }
+
+    /// Check the pre-load read before any weight is loaded. A model with
+    /// accepted digests must read as one of them; a mismatch refreshes the
+    /// catalog once, since a newer catalog revision may have been installed
+    /// while this process ran. A refusal is recorded and thrown as an ordinary
+    /// load failure. Returns whether the load is verified against accepted
+    /// digests: a model with none is still read in full, and the challenge
+    /// reports the digest its slot measured.
+    func requireAcceptedWeightDigest(modelId: String, preLoadHash: String?) async throws -> Bool {
+        var accepted = await acceptedWeightDigests(modelId: modelId)
+        if accepted.isEmpty { return false }
+        if let preLoadHash {
+            if accepted.contains(preLoadHash) { return true }
+            if await specDecFunnel.prewarmCatalog(
+                modelId: modelId, timeout: Self.specDecCatalogPrewarmTimeout, forceRefresh: true)
+            {
+                accepted = await acceptedWeightDigests(modelId: modelId)
+                if accepted.contains(preLoadHash) { return true }
+            }
+        }
+        try Task.checkCancellation()
+        if isShuttingDown { throw CancellationError() }
+        let message = preLoadHash.map {
+            "Model '\(modelId)' weights (\($0.prefix(16))) match no accepted digest for its revision — not loaded"
+        } ?? "Model '\(modelId)' weights could not be read to verify them — not loaded"
+        recordModelLoadError(model: modelId, message: message)
+        throw InferenceError.modelLoadFailed(message)
+    }
+
+    // MARK: - Post-load verification
+
+    enum LoadWeightHashDecision: Equatable {
+        case matched(String)
+        case unavailable
+        case changed
+    }
+
+    /// Compare the reads taken before and after one container load.
+    static func loadWeightHashDecision(
+        preLoadHash: String?, postLoadHash: String?
+    ) -> LoadWeightHashDecision {
+        guard let preLoadHash = SSDPrefixCacheFactory.verifiedWeightHash(preLoadHash),
+            let postLoadHash = SSDPrefixCacheFactory.verifiedWeightHash(postLoadHash)
+        else { return .unavailable }
+        return preLoadHash == postLoadHash ? .matched(preLoadHash) : .changed
+    }
+
+    /// The digest a completed load installs with its slot. Matching reads
+    /// publish it to the registration inventory. Different reads, or an
+    /// unreadable read of a model verified against accepted digests, are
+    /// recorded and thrown as an ordinary load failure; the caller releases
+    /// what the load took. A model with no accepted digest and an unreadable
+    /// read serves cold, with no digest and no reusable SSD cache.
+    func verifiedLoadDigest(
+        modelId: String, preLoadHash: String?, postLoadHash: String?, verificationRequired: Bool
+    ) async throws -> String? {
+        let message: String
+        switch Self.loadWeightHashDecision(preLoadHash: preLoadHash, postLoadHash: postLoadHash) {
+        case .matched(let hash):
+            await publishWeightHash(modelId: modelId, hash: hash)
+            return hash
+        case .unavailable where !verificationRequired:
+            await markWeightHashUnavailable(modelId: modelId)
+            return nil
+        case .unavailable:
+            message = "Model '\(modelId)' weights could not be read again to verify the load — unloaded"
+        case .changed:
+            message = "Model '\(modelId)' changed on disk while loading — unloaded"
+        }
+        recordModelLoadError(model: modelId, message: message)
+        throw InferenceError.modelLoadFailed(message)
+    }
+
+    /// `verifiedLoadDigest` for a loaded container that is not yet an engine:
+    /// a refusal drops its weights before the error propagates.
+    func finalizeLoadedWeights(
+        modelId: String, preLoadHash: String?, postLoadHash: String?, verificationRequired: Bool,
+        newcomer: EngineV2NewcomerBox
+    ) async throws -> String? {
+        do {
+            return try await verifiedLoadDigest(
+                modelId: modelId, preLoadHash: preLoadHash, postLoadHash: postLoadHash,
+                verificationRequired: verificationRequired)
+        } catch {
+            await newcomer.releaseAfterExternalResources()
+            clearCacheAfterConfirmedNativeOwnership()
+            throw error
+        }
+    }
+
+    // MARK: - Registration inventory
+
+    /// Publish a verified digest to the registration inventory. Unload keeps
+    /// it: the coordinator routes cold requests by the registered value.
+    func publishWeightHash(modelId: String, hash: String) async {
+        guard liveModelHashes[modelId] != hash else { return }
+        let previous = liveModelHashes[modelId]?.prefix(16) ?? "unset"
+        logger.info("Weight hash refreshed for \(modelId): \(hash.prefix(16))... (was \(previous))")
+        liveModelHashes[modelId] = hash
+        // Push into the client so a later reconnect re-registers with
+        // current models[].weight_hash (the coordinator's per-model
+        // catalog filter uses the register-time value).
+        if let client = coordinatorClient {
+            await client.updateModelWeightHashes(liveModelHashes)
+        }
+    }
+
+    /// Remove an unverifiable hash from every live attestation/registration
+    /// view. Cold serving remains available, but neither cache identity nor a
+    /// future reconnect may reuse the daemon-start hash.
+    func markWeightHashUnavailable(modelId: String) async {
+        let previous = liveModelHashes.removeValue(forKey: modelId)
+        modelHashes.removeValue(forKey: modelId)
+        if var model = advertisedModels[modelId] {
+            model.weightHash = nil
+            advertisedModels[modelId] = model
+            if autopilotInventoryModels[modelId] != nil { autopilotInventoryModels[modelId] = model }
+        }
+        if let previous {
+            logger.warning(
+                "Weight hash unavailable for \(modelId) — removed stale value \(previous.prefix(16))... and disabled reusable SSD cache")
+        } else {
+            logger.warning(
+                "Weight hash unavailable for \(modelId) — reusable SSD cache disabled")
+        }
+        if let client = coordinatorClient {
+            await client.updateModelWeightHashes(liveModelHashes)
+        }
+    }
+
+    // MARK: - Signed challenge
+
+    /// Both model-hash fields of a signed challenge answer, read from
+    /// installed slots only. `active` is the current model's slot digest.
+    /// `perModel` holds every slot that is not unloading; a slot whose load
+    /// could not be verified reports an explicit empty value, so the
+    /// coordinator clears any registration-time hash instead of keeping it.
+    /// Unload drops a slot and its digest together.
+    internal func challengeModelHashes() -> (active: String?, perModel: [String: String]) {
+        let active = state.currentModel.flatMap { modelId in
+            modelsUnloading.contains(modelId) ? nil : modelSlots[modelId]?.modelArtifactSHA256
+        }
+        return (active, loadedModelHashesSnapshot())
+    }
+
+    internal func loadedModelHashesSnapshot() -> [String: String] {
+        var result: [String: String] = [:]
+        for (modelId, slot) in modelSlots where !modelsUnloading.contains(modelId) {
+            result[modelId] = slot.modelArtifactSHA256 ?? ""
+        }
+        return result
+    }
+}

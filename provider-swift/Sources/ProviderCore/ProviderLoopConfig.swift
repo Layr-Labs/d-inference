@@ -20,11 +20,6 @@ public struct ProviderLoopConfig: Sendable {
     public let runtimeHashes: RuntimeHashes?
     public let runtimeCapabilities: Set<ProviderRuntimeCapability>
     public let modelHashes: [String: String]
-    /// Snapshot fingerprints captured at the same time as `modelHashes` (see
-    /// `WeightHasher.snapshotFingerprint`). Seeding these lets the first
-    /// `ensureModelLoaded` skip a full re-read of weights that were already
-    /// hashed at startup; without them the first load re-hashes every byte.
-    public let modelHashFingerprints: [String: String]
     /// When set, the provider also serves a local OpenAI-compatible HTTP
     /// endpoint off the SAME loaded models it serves to the coordinator
     /// (unified mode). nil = coordinator-only (the default).
@@ -63,7 +58,6 @@ public struct ProviderLoopConfig: Sendable {
         runtimeHashes: RuntimeHashes? = nil,
         runtimeCapabilities: Set<ProviderRuntimeCapability> = [],
         modelHashes: [String: String] = [:],
-        modelHashFingerprints: [String: String] = [:],
         localEndpoint: LocalInferenceHTTPConfig? = nil,
         configPath: URL? = nil,
         autopilotInventory: [ModelInfo] = [],
@@ -86,7 +80,6 @@ public struct ProviderLoopConfig: Sendable {
         self.runtimeHashes = runtimeHashes
         self.runtimeCapabilities = runtimeCapabilities
         self.modelHashes = modelHashes
-        self.modelHashFingerprints = modelHashFingerprints
         self.localEndpoint = localEndpoint
         self.executionRole = executionRole
         self.clusterMemberStopsOnDisconnect = clusterMemberStopsOnDisconnect

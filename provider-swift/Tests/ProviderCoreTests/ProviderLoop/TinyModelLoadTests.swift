@@ -53,14 +53,16 @@ extension TinyModelLoadTests {
                 #expect(await loop.isModelAdvertised(modelID))
 
                 // Weight hash capture: the hash of the bytes on disk, published
-                // as the live hash, the slot identity and the warm state.
+                // as the live hash, the slot identity, both signed challenge
+                // fields and the warm state.
                 let expectedHash = try #require(WeightHasher.computeHash(snapshotDir: snapshot, modelID: modelID))
                 #expect(await loop.liveModelHashForTesting(modelID) == expectedHash)
-                #expect(await loop.modelLoadingFingerprint(modelID)
-                    == WeightHasher.snapshotFingerprint(snapshotDir: snapshot))
                 #expect(facts.modelArtifactSHA256 == expectedHash)
                 #expect(facts.cacheEligibleWeightHash == nil)
                 #expect(await loop.loadedModelHashesSnapshotForTesting() == [modelID: expectedHash])
+                let signed = await loop.challengeModelHashes()
+                #expect(signed.active == expectedHash)
+                #expect(signed.perModel == [modelID: expectedHash])
                 #expect(await loop.modelLoadingWarmState() == ModelLoadingWarmState(
                     warmModels: [modelID], currentModel: modelID, currentModelHash: expectedHash))
 
@@ -98,14 +100,17 @@ extension TinyModelLoadTests {
                 #expect(await loop.modelLoadingWarmState() == ModelLoadingWarmState(
                     warmModels: [], currentModel: nil, currentModelHash: nil))
                 #expect(await loop.loadedModelHashesSnapshotForTesting().isEmpty)
+                #expect(await loop.challengeModelHashes().active == nil)
+                // The registration value stays for cold routing.
+                #expect(await loop.liveModelHashForTesting(modelID) == expectedHash)
                 #expect(LoadedModelsStore.read(from: sandbox.loadedModelsFile).isEmpty)
                 #expect(await loop.isModelAdvertised(modelID))
                 #expect(!(await loop.unloadModel(modelID)))
             }
         }
 
-        @Test("A reload after unload reuses the unchanged weight hash")
-        func reloadReusesUnchangedHash() async throws {
+        @Test("A cold load and a reload each read and verify the full weights")
+        func reloadReverifiesUnchangedWeights() async throws {
             _ = LiveInferenceFixtures.ensureMetallibColocated()
             let checkpoint = try TinyModelCheckpoint(seed: 11)
             defer { checkpoint.remove() }
@@ -114,30 +119,114 @@ extension TinyModelLoadTests {
 
             try await checkpoint.withModelCache {
                 let modelID = checkpoint.modelID
-                let snapshot = try checkpoint.resolvedSnapshot()
-                let loop = try await ModelLoadingFixtures.makeLoop(
-                    sandbox: sandbox, models: [try checkpoint.scannedModelInfo()])
-                let expectedHash = try #require(WeightHasher.computeHash(snapshotDir: snapshot, modelID: modelID))
+                let (loop, expectedHash) = try await registeredLoop(checkpoint, sandbox: sandbox)
+                let reads = WeightReadCounter()
+                await loop.setLoadWeightHasherForTesting { directory, id in
+                    reads.increment()
+                    return WeightHasher.computeHash(snapshotDir: directory, modelID: id)
+                }
 
                 try await loop.ensureModelLoaded(modelId: modelID)
+                #expect(reads.value == 2)
                 let firstBridge = try #require(await loop.slotBridgeForTesting(modelId: modelID))
                 #expect(await loop.unloadModel(modelID))
 
-                // The files did not change, so the fingerprint matches and the
-                // second load keeps the same hash. The new slot has a new engine.
+                // Unchanged files: the reload reads every byte again, before and
+                // after its load, and installs a new engine with the same digest.
                 try await loop.ensureModelLoaded(modelId: modelID)
+                #expect(reads.value == 4)
                 let secondBridge = try #require(await loop.slotBridgeForTesting(modelId: modelID))
                 #expect(secondBridge !== firstBridge)
                 #expect(await loop.liveModelHashForTesting(modelID) == expectedHash)
                 let facts = try #require(await loop.tinyModelSlotFacts(modelID))
                 #expect(facts.modelArtifactSHA256 == expectedHash)
-                #expect(await loop.modelLoadingResidentIDs() == [modelID])
+                let signed = await loop.challengeModelHashes()
+                #expect(signed.active == expectedHash)
+                #expect(signed.perModel == [modelID: expectedHash])
 
                 #expect(await loop.unloadModel(modelID))
                 #expect(await loop.modelLoadingResidentIDs().isEmpty)
             }
         }
+
+        @Test("A reload after a same-size weight edit with its time restored fails verification")
+        func reloadRefusesEditedWeights() async throws {
+            _ = LiveInferenceFixtures.ensureMetallibColocated()
+            let checkpoint = try TinyModelCheckpoint(seed: 13)
+            defer { checkpoint.remove() }
+            let sandbox = try ModelLoadingSandbox()
+            defer { sandbox.remove() }
+
+            try await checkpoint.withModelCache {
+                let modelID = checkpoint.modelID
+                let (loop, expectedHash) = try await registeredLoop(checkpoint, sandbox: sandbox)
+                try await loop.ensureModelLoaded(modelId: modelID)
+                #expect(await loop.challengeModelHashes().perModel == [modelID: expectedHash])
+                #expect(await loop.unloadModel(modelID))
+
+                // Same name, size and modification time (pinned to a whole
+                // second, which the file system restores exactly); one byte differs.
+                let weights = try checkpoint.resolvedSnapshot().appendingPathComponent("model.safetensors")
+                let original = try Data(contentsOf: weights)
+                let modified = Date(timeIntervalSince1970: 1_700_000_000)
+                try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: weights.path)
+                let attributes = try FileManager.default.attributesOfItem(atPath: weights.path)
+                var edited = original
+                edited[edited.count - 1] ^= 0x01
+                try edited.write(to: weights)
+                try FileManager.default.setAttributes([.modificationDate: modified], ofItemAtPath: weights.path)
+                let after = try FileManager.default.attributesOfItem(atPath: weights.path)
+                #expect(after[.size] as? UInt64 == attributes[.size] as? UInt64)
+                #expect(after[.modificationDate] as? Date == modified)
+
+                // The reload fails through the ordinary load failure: no slot,
+                // nothing signed, the gate open, and the registration value kept.
+                do {
+                    try await loop.ensureModelLoaded(modelId: modelID)
+                    Issue.record("a reload of edited weights installed a slot")
+                } catch {
+                    #expect(ProviderLoop.loadErrorStatusCode(for: error) == 503)
+                }
+                #expect(await loop.modelLoadingResidentIDs().isEmpty)
+                let signed = await loop.challengeModelHashes()
+                #expect(signed.active == nil)
+                #expect(signed.perModel.isEmpty)
+                #expect(await loop.modelLoadingLastLoadError()?.model == modelID)
+                #expect(await loop.liveModelHashForTesting(modelID) == expectedHash)
+                #expect(!(await loop.modelLoadingIsLoadingAny()))
+                #expect(await loop.modelLoadingInFlightIDs().isEmpty)
+                #expect(await loop.outstandingKVReservationBytesForTesting() == 0)
+
+                // With the original bytes back, the next load verifies and serves.
+                try original.write(to: weights)
+                try await loop.ensureModelLoaded(modelId: modelID)
+                #expect(await loop.challengeModelHashes().perModel == [modelID: expectedHash])
+                #expect(await loop.unloadModel(modelID))
+            }
+        }
     }
+}
+
+/// A loop whose model is registered with its startup digest, as
+/// `attachWeightHashes` registers it, and that fetches no catalog.
+private func registeredLoop(
+    _ checkpoint: TinyModelCheckpoint, sandbox: ModelLoadingSandbox
+) async throws -> (ProviderLoop, String) {
+    var info = try checkpoint.scannedModelInfo()
+    let digest = try #require(WeightHasher.computeHash(
+        snapshotDir: try checkpoint.resolvedSnapshot(), modelID: checkpoint.modelID))
+    info.weightHash = digest
+    let loop = try await ModelLoadingFixtures.makeLoop(
+        sandbox: sandbox, models: [info], modelHashes: [checkpoint.modelID: digest])
+    await loop.setSpecDecFunnelForTesting(SpecDecArtifactFunnel(resolver: SpecDecResolver(), catalog: nil))
+    return (loop, digest)
+}
+
+private final class WeightReadCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    var value: Int { lock.withLock { count } }
+    func increment() { lock.withLock { count += 1 } }
 }
 
 private struct TinyModelSlotFacts: Sendable {

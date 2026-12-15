@@ -1,6 +1,6 @@
 # Provider CLI reference
 
-> Last updated: 2026-12-12
+> Last updated: 2026-12-14
 
 Reference for the `darkbloom` command-line tool: every subcommand and flag, the
 files and identifiers it creates, the `provider.toml` keys it reads with their
@@ -936,10 +936,11 @@ Sources: `provider-swift/Sources/ProviderCore/ProviderLoop+ModelSwitch.swift`
 (`drainForModelSwitch`, `cancelModelSwitchAndWait`),
 `provider-swift/Sources/ProviderCore/Service/LifecycleMailbox.swift` (`claimSwitchRequest`).
 
-Validation carries each snapshot's pre-hash fingerprint into the live model
-state. Where load policy permits hash reuse, unchanged snapshots avoid a second
-full weight read; metadata changes and mandatory fresh/SSD checks still rehash.
-Rollback restores the previous hash/fingerprint pair
+Validation registers each snapshot's full weight digest as its live hash. A
+later load still reads the weights in full before and after loading; file
+metadata never stands in for that read
+([loaded weight digests](../architecture/security/attestation.md#loaded-weight-digests)).
+Rollback restores the previous hash
 (`ProviderModelSwitchValidation`,
 `provider-swift/Sources/ProviderCore/Service/ProviderModelSwitchValidation.swift`).
 

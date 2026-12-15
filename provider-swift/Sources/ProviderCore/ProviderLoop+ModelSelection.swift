@@ -12,8 +12,7 @@ extension ProviderLoop {
                 var model = info
                 model.weightHash = liveModelHashes[info.id] ?? info.weightHash
                 return model
-            }.sorted { $0.id < $1.id },
-            fingerprints: modelHashFingerprints)
+            }.sorted { $0.id < $1.id })
         let previouslyPersistedSwitch = hasPersistedModelSwitch
         let previousFilter = operatorModelFilter
         let previousSwitchFilter = enabledModelsAtLastSwitch
@@ -114,7 +113,6 @@ extension ProviderLoop {
             model.weightHash.map { (model.id, $0) }
         })
         liveModelHashes = modelHashes
-        modelHashFingerprints = selection.fingerprints
         if let error = lastModelLoadError, next[error.model] == nil { lastModelLoadError = nil }
         syncWarmModelState()
         await refreshActivationReserve()

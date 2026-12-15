@@ -270,7 +270,7 @@ extension Start {
                     && (!enforced || !Qwen4NetworkPolicy.isFlashNext(modelID: $0.id, modelType: $0.modelType))
             } : []
         let combined = selectedModels + inventory.filter { !selectedIDs.contains($0.id) }
-        let (verified, modelHashes, modelHashFingerprints) = attachWeightHashes(
+        let (verified, modelHashes) = attachWeightHashes(
             to: combined, verifiedWeightHashesFile: VerifiedWeightHashStore.path())
         let models = verified.filter { selectedIDs.contains($0.id) }
         // Saved consent: the Autopilot set is the persisted selection plus
@@ -379,7 +379,6 @@ extension Start {
             runtimeHashes: runtimeHashes,
             runtimeCapabilities: runtimeCapabilities,
             modelHashes: modelHashes,
-            modelHashFingerprints: modelHashFingerprints,
             localEndpoint: localEndpointConfig,
             configPath: snapshot.configPath,
             autopilotInventory: autopilotInventory,

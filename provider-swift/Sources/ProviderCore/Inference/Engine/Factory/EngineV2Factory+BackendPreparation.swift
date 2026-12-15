@@ -467,6 +467,7 @@ extension EngineV2Factory {
             do {
                 let paged = try makeSegmentedPagedBackend(
                     admittedGrantBytes: cappedCapacity - (pagedHybridCache?.maximumBytes ?? 0),
+                    modelType: qwen4ModelType(model),
                     layerKinds: layerKinds,
                     layerDTypes: nativeKVTypes.layerDTypes,
                     schedulerConfig: schedulerConfig,

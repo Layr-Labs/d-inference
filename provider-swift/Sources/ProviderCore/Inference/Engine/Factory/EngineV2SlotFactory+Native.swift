@@ -218,8 +218,11 @@ extension EngineV2SlotFactory {
                 prepared = try await prepareNativeMiMo(container: target, load: load,
                     status: specDecPreparation.status)
             }
+            let tokenTableRowCount = try await target.perform { context in
+                try EngineV2TokenIDBounds.validateLoadedModel(context.model, modelDirectory: modelDirectory)
+            }
             return try await makeNativeMiMoBundle(modelId: modelId, tokenizer: tokenizer, sizing: sizing,
-                prepared: prepared, kvBytesCapacity: kvBytesCapacity,
+                prepared: prepared, tokenTableRowCount: tokenTableRowCount, kvBytesCapacity: kvBytesCapacity,
                 maxConcurrentRequests: maxConcurrentRequests,
                 automaticallySelectConcurrency: automaticallySelectConcurrency,
                 constructionPurpose: constructionPurpose, kvBudget: kvBudget,
@@ -286,6 +289,7 @@ extension EngineV2SlotFactory {
                     configured: UInt64(max(1, maxConcurrentRequests))), sharedBudget: kvBudget,
                 prefixCache: prefix.snapshots, completePrefixCache: prefix.store,
                 retainMemoryPrefixes: prefix.retainMemory, prefillChunkSize: diffusionPrefillChunkSize,
+                modelDirectory: modelDirectory,
                 prefixCacheStatus: .init(modelId: modelId, backend: pageBacked ? .paged : .contiguous,
                     replayStrategy: prefix.store == nil ? .none : .direct,
                     state: prefix.status.state, reason: prefix.status.reason, detail: prefix.status.failure),
@@ -328,7 +332,7 @@ extension EngineV2SlotFactory {
 
     private static func makeNativeMiMoBundle(
         modelId: String, tokenizer: TokenizerHandle, sizing: SlotSizingSnapshot,
-        prepared: MiMoV26ServingPreparation, kvBytesCapacity: Int, maxConcurrentRequests: Int,
+        prepared: MiMoV26ServingPreparation, tokenTableRowCount: Int, kvBytesCapacity: Int, maxConcurrentRequests: Int,
         automaticallySelectConcurrency: Bool, constructionPurpose: EngineV2Factory.ConstructionPurpose,
         kvBudget: GlobalKVCacheBudget?, backend: String, prefillDeadlineMode: PrefillDeadlineMode?,
         environment: [String: String], modelDirectory: URL?, modelArtifactSHA256: String?, weightHash: String?,
@@ -341,7 +345,8 @@ extension EngineV2SlotFactory {
         try EngineV2Factory.validateNativeMiMoPrefillPolicy(environment: environment)
         if backend.lowercased() == "paged" {
             return try await makeNativeMiMoPagedTargetBundle(modelId: modelId, tokenizer: tokenizer,
-                sizing: sizing, prepared: prepared, kvBytesCapacity: kvBytesCapacity,
+                sizing: sizing, prepared: prepared, tokenTableRowCount: tokenTableRowCount,
+                kvBytesCapacity: kvBytesCapacity,
                 maxConcurrentRequests: maxConcurrentRequests,
                 automaticallySelectConcurrency: automaticallySelectConcurrency,
                 constructionPurpose: constructionPurpose, kvBudget: kvBudget,
@@ -496,7 +501,8 @@ extension EngineV2SlotFactory {
                             environment: environment),
                         miMoPrefillMemoryBudget: .init(
                             minimumKVBytes: Int(UnifiedMemoryCap.minimumLoadKVBytes),
-                            targetFixedBytesPerRequest: geometry.targetWindowLogicalBytes))
+                            targetFixedBytesPerRequest: geometry.targetWindowLogicalBytes),
+                        tokenTableRowCount: tokenTableRowCount)
                     // Register immediately; every subsequent validation may throw.
                     try transaction.registerEngine(engine, executionContract: resources.contract)
                     if case .unavailable(let reason)? = engine.resolvedMTPAdmission { throw reason }
@@ -534,6 +540,7 @@ extension EngineV2SlotFactory {
                         prefixCacheStatus: .init(modelId: modelId, backend: .contiguous,
                             replayStrategy: prefix.store == nil ? .none : .direct,
                             state: prefix.status.state, reason: prefix.status.reason, detail: prefix.status.failure),
+                        tokenTableRowCount: tokenTableRowCount,
                         emitTelemetry: emitTelemetry) {
                         .init(engine: engine, fixedRequestBytes: sharedFixed,
                             kvBackendKind: .contiguous, kvBackendFallbackReason: nil,
@@ -585,7 +592,8 @@ extension EngineV2SlotFactory {
     /// tuples may compose; rectangular and media remain explicit refusals.
     private static func makeNativeMiMoPagedTargetBundle(
         modelId: String, tokenizer: TokenizerHandle, sizing: SlotSizingSnapshot,
-        prepared: MiMoV26ServingPreparation, kvBytesCapacity: Int, maxConcurrentRequests: Int,
+        prepared: MiMoV26ServingPreparation, tokenTableRowCount: Int, kvBytesCapacity: Int,
+        maxConcurrentRequests: Int,
         automaticallySelectConcurrency: Bool, constructionPurpose: EngineV2Factory.ConstructionPurpose,
         kvBudget: GlobalKVCacheBudget?, prefillDeadlineMode: PrefillDeadlineMode?,
         environment: [String: String], modelDirectory: URL?, modelArtifactSHA256: String?, weightHash: String?,
@@ -711,7 +719,8 @@ extension EngineV2SlotFactory {
                         mtpDrafter: binding.assistant,
                         mtpConfig: mtpConfiguration,
                         processMemoryOwner: paging.processOwner,
-                        nativeCompletionTracking: true, nativeExecutionContract: resources.contract)
+                        nativeCompletionTracking: true, nativeExecutionContract: resources.contract,
+                        tokenTableRowCount: tokenTableRowCount)
                     try transaction.registerEngine(engine, executionContract: resources.contract)
                     guard engine.nativeCompletionFault == nil, engine.pagedAttentionWorkInactiveReason == nil else {
                         throw MiMoV26ServingLoadError.nativeOwnerMismatch
@@ -744,6 +753,7 @@ extension EngineV2SlotFactory {
                         prefixCacheStatus: .init(modelId: modelId, backend: .paged,
                             replayStrategy: paging.store == nil ? .none : .direct,
                             state: prefix.status.state, reason: prefix.status.reason, detail: prefix.status.failure),
+                        tokenTableRowCount: tokenTableRowCount,
                         emitTelemetry: emitTelemetry) {
                         .init(engine: engine, fixedRequestBytes: engine.resolvedFixedBytesPerRequest,
                             kvBackendKind: .paged, kvBackendFallbackReason: nil,

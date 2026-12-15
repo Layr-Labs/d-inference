@@ -21,6 +21,7 @@ enum DiffusionGemmaProviderBridge {
         prefixCache: DiffusionGemmaResidentPrefixConfiguration? = nil,
         completePrefixCache: SSDHybridCheckpointStore? = nil,
         retainMemoryPrefixes: Bool = true, prefillChunkSize: Int = 512,
+        modelDirectory: URL? = nil,
         prefixCacheStatus: PrefixCacheModelStatus? = nil, pageBacked: Bool = false,
         kvBackendFallbackReason: String? = nil,
         kvQuantization: EngineV2KVQuantizationSelection = .native,
@@ -32,6 +33,8 @@ enum DiffusionGemmaProviderBridge {
             throw CBv2KVError.backendIneligible(reason: "Native paged serving requires process memory admission")
         }
         return try await container.perform(nonSendable: pagedPreflightOverride) { context, pagedPreflightOverride in
+            let tokenTableRowCount = try EngineV2TokenIDBounds.validateLoadedModel(
+                context.model, modelDirectory: modelDirectory)
             let config = context.model.configuration.textConfig
             let embedding = context.model.model.decoder.embedTokens
             let dtype = (embedding as? QuantizedEmbedding)?.scales.dtype ?? embedding.weight.dtype
@@ -94,7 +97,8 @@ enum DiffusionGemmaProviderBridge {
                 kvBackendKind: pageBacked ? .paged : .contiguous, kvQuantization: kvQuantization,
                 pagedPageSize: pageConfig?.pageSize,
                 kvBackendFallbackReason: kvBackendFallbackReason,
-                advertisedContextTokens: config.maxPositionEmbeddings)
+                advertisedContextTokens: config.maxPositionEmbeddings,
+                tokenTableRowCount: tokenTableRowCount)
             return Prepared(bridge: bridge, tokenizer: tokenizer, sizing: sizing)
         }
     }

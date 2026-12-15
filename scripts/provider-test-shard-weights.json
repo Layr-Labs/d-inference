@@ -647,6 +647,7 @@
 "ProviderCoreTests.EngineV2SlotBuildTests": 0.012,
 "ProviderCoreTests.EngineV2SubFloorSwitchTests": 0.0,
 "ProviderCoreTests.EngineV2SupportedSetGateTests": 0.013,
+"ProviderCoreTests.EngineV2TokenIDBoundsTests": 0.05,
 "ProviderCoreTests.EngineV2TranslationTests": 0.001,
 "ProviderCoreTests.EngineV2VisionMLXFaultTests": 0.0,
 "ProviderCoreTests.EngineV2VisionPixelRunTests": 0.001,

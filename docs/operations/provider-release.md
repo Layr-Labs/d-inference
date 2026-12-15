@@ -737,6 +737,13 @@ pen-test's own release key, which stays in the pen-test's Secret Manager. No
 production key signs or registers a pen-test build, so production's catalog
 never holds it.
 
+The pen-test's bucket is private: only the pen-test group and the pen-test
+coordinator can read it. A member of the group copies the bundle with
+`gcloud storage cp` and installs it from that file with
+`DARKBLOOM_BUNDLE_FILE` ([installation](../provider/installation.md)). The
+file gets the same hash and signature checks as a download. The pen-test
+runbook in darkbloom-platform has the commands.
+
 After the test window, revoke the build at the pen-test coordinator (the
 pen-test runbook in darkbloom-platform has the step).
 

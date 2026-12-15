@@ -97,6 +97,49 @@ public enum SDKFeatureDefaults {
         return !qwen4StopStringMTPKilled(environment: environment, processEnvironment: processEnvironment)
     }
 
+    /// Exact catalog model id for Qwen 3.6 35B-A3B (`qwen3_5_moe` +
+    /// `Qwen35InlineMTPAssistant`).
+    static let qwen36CatalogModelID = "qwen3.6-35b-a3b-vl-mtp-mxfp8"
+
+    /// Opt-in (default OFF pending M5 GPU parity/throughput qualification)
+    /// per-build MTP gates for `qwen3.6-35b-a3b-vl-mtp-mxfp8`:
+    /// - `qwen36StopStringMTPKey`: sets `CBv2MTPConfig.stopStringSpeculation`
+    ///   (global `DARKBLOOM_MTP_STOP_STRING_ROWS=0` still wins in the SDK).
+    ///   Works alongside Qwen 3.6's card default `presence_penalty = 1.5` on
+    ///   unconstrained rows (`penaltyRowBuilds` already covers Qwen 3.6).
+    /// - `qwen36ConstraintSpansKey`: sets `CBv2MTPConfig.freeSpanSpeculation`
+    ///   unless global `DARKBLOOM_CONSTRAINT_SPANS` is set (`0` still wins).
+    /// - `qwen36GrammarMTPKey`: sets `CBv2MTPConfig.constrainedSpeculation`
+    ///   where `freeSpanSpeculation` is on and global `DARKBLOOM_CBV2_MTP_GRAMMAR`
+    ///   is unset (`0` still wins). Note: in the pinned SDK (`90b372e05`),
+    ///   `EngineLoopV2.mtpPenaltiesEligible` still excludes constrained rows
+    ///   carrying non-zero presence/frequency penalty, so constrained Qwen 3.6
+    ///   rows draft when `presence_penalty == 0` until the SDK lifts that gate.
+    static let qwen36StopStringMTPKey = "DARKBLOOM_QWEN36_MTP_STOP_STRINGS"
+    static let qwen36ConstraintSpansKey = "DARKBLOOM_QWEN36_MTP_CONSTRAINT_SPANS"
+    static let qwen36GrammarMTPKey = "DARKBLOOM_QWEN36_MTP_GRAMMAR"
+
+    private static let qwen36OptInOnWords: Set<String> = ["1", "true", "yes", "on"]
+
+    /// Whether an explicit Qwen 3.6 opt-in key is enabled for `modelId`.
+    /// Default OFF when unset or empty; only exact `qwen36CatalogModelID`
+    /// matches. Slot `environment` takes precedence over `processEnvironment`
+    /// when non-empty so an explicit slot-level `0`/`off` overrides a process
+    /// opt-in.
+    static func qwen36OptInEnabled(
+        _ key: String, modelId: String,
+        environment: [String: String], processEnvironment: [String: String]
+    ) -> Bool {
+        guard modelId == qwen36CatalogModelID else { return false }
+        for source in [environment, processEnvironment] {
+            if let raw = source[key]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+               !raw.isEmpty {
+                return qwen36OptInOnWords.contains(raw)
+            }
+        }
+        return false
+    }
+
     /// SDK #409 on a native page bank, which has no constraint spans:
     /// GLM-5.3-Flash, measured without them, under both of its ids (the
     /// coordinator's catalog id and the local opt-in's repository).
@@ -348,7 +391,11 @@ public enum SDKFeatureDefaults {
                || ToolArgumentGrammar.covers(modelType: modelType, setting: argumentGrammar)
                // Gemma 4's `auto` tool grammar (`GemmaAutoToolGrammar`, off by
                // default): its thoughts and answers draft, its calls do not.
-               || GemmaAutoToolGrammar.covers(modelType: modelType, enabled: gemmaGrammarSpans) {
+               || GemmaAutoToolGrammar.covers(modelType: modelType, enabled: gemmaGrammarSpans)
+               // Qwen 3.6 explicit opt-in (default OFF until M5 GPU qual).
+               || qwen36OptInEnabled(
+                   qwen36ConstraintSpansKey, modelId: modelId,
+                   environment: environment, processEnvironment: processEnvironment) {
             config.freeSpanSpeculation = true
             on.append(constraintSpansKey)
         }
@@ -358,8 +405,11 @@ public enum SDKFeatureDefaults {
             modelType: modelType, setting: .models(qwen4GrammarMTPModelTypes))
         let qwen4GrammarKilled = qwen4Grammar
             && qwen4GrammarMTPKilled(environment: environment, processEnvironment: processEnvironment)
+        let qwen36Grammar = qwen36OptInEnabled(
+            qwen36GrammarMTPKey, modelId: modelId,
+            environment: environment, processEnvironment: processEnvironment)
         if unset(grammarMTPKey), !qwen4GrammarKilled,
-           (config.freeSpanSpeculation && (matches(grammarBuilds, modelId: modelId) || qwen4Grammar))
+           (config.freeSpanSpeculation && (matches(grammarBuilds, modelId: modelId) || qwen4Grammar || qwen36Grammar))
                || matches(nativeGrammarBuilds, modelId: modelId) {
             config.constrainedSpeculation = true
             on.append(grammarMTPKey)
@@ -380,9 +430,13 @@ public enum SDKFeatureDefaults {
             }
         }
         // Same kill-switch-only shape (`CBv2MTPConfig.effectiveStopStringSpeculation`).
-        // Qwen4-35B-A3B by model type, under its own switch (`qwen4StopStringMTPKey`).
+        // Qwen4-35B-A3B by model type, under its own switch (`qwen4StopStringMTPKey`);
+        // Qwen 3.6 by explicit opt-in (`qwen36StopStringMTPKey`, default OFF).
         if stopStringBuilds.contains(modelId)
-            || qwen4StopStringMTPOn(modelType: modelType, environment: environment, processEnvironment: processEnvironment) {
+            || qwen4StopStringMTPOn(modelType: modelType, environment: environment, processEnvironment: processEnvironment)
+            || qwen36OptInEnabled(
+                qwen36StopStringMTPKey, modelId: modelId,
+                environment: environment, processEnvironment: processEnvironment) {
             config.stopStringSpeculation = true
             if CBv2MTPConfig.envStopStringSpeculation {
                 on.append(MTPStopStringRows.environmentKey)

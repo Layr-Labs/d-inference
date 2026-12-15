@@ -1058,7 +1058,8 @@ them.
 | `DARKBLOOM_QWEN4_SPARSE_SELECT_WIDE` | `0`, `false`, `no` or `off` | opt-in today (off); forwarded at its off value only |
 | `DARKBLOOM_QWEN4_MTP_COHORT_MAX_DEPTH` | `0` | opt-in today (off); forwarded at its off value only |
 | `DARKBLOOM_QWEN4_CPU_PRERAMP` | `0` | opt-in today (off); forwarded at its off value only |
-| `DARKBLOOM_QWEN4_QSA_DECODE_SELECTOR` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_QSA_DECODE_SELECTOR` | `0`, `false`, `no` or `off` | Restores native selection and disables selector V2. |
+| `DARKBLOOM_QWEN4_QSA_SELECTOR_V2` | `0`, `false`, `no` or `off` | Restores the narrow selector. V2 defaults on for A3B on M5 Ultra with the decode selector enabled. |
 | `DARKBLOOM_QWEN4_QSA_FUSED_GATHER` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_QSA_DECODE_CORE` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_QSA_DECODE_QK` | `0`, `false`, `no` or `off` | - |
@@ -1093,7 +1094,8 @@ them.
 | `DARKBLOOM_QWEN4_HC_FOLD` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_QMV_NARROW_TILE` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_SPARSE_ROWS_BATCH` | `0`, `false`, `no` or `off` | - |
-| `DARKBLOOM_QWEN4_SPARSE_ROWS_SELECT_BATCH` | `0`, `false`, `no` or `off` | - |
+| `DARKBLOOM_QWEN4_SPARSE_ROWS_SELECT_BATCH` | `0`, `false`, `no` or `off` | Returns to per-row selection. |
+| `DARKBLOOM_QWEN4_SPARSE_VERIFY_BATCH` | `0`, `false`, `no` or `off` | Keeps sparse batching decode-only. Multi-column verification is off by default; service plists never enable it. |
 | `DARKBLOOM_QWEN4_DENSE_DECODE_READ` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_DENSE_ROWS_READ` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_ASYNC_INDEXER_RELEASE` | `0`, `false`, `no` or `off` | - |

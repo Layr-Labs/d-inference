@@ -272,6 +272,7 @@ public enum Qwen4KillSwitches {
         Switch("DARKBLOOM_QWEN4_CPU_PRERAMP", .zero, onByDefault: false),
         // Added with the SDK lane merges since 2026-12-04, on for Qwen4-35B-A3B.
         Switch("DARKBLOOM_QWEN4_QSA_DECODE_SELECTOR", .offWord),
+        Switch("DARKBLOOM_QWEN4_QSA_SELECTOR_V2", .offWord, onByDefault: false),
         Switch("DARKBLOOM_QWEN4_QSA_FUSED_GATHER", .offWord),
         Switch("DARKBLOOM_QWEN4_QSA_DECODE_CORE", .offWord),
         Switch("DARKBLOOM_QWEN4_QSA_DECODE_QK", .offWord),
@@ -307,6 +308,7 @@ public enum Qwen4KillSwitches {
         Switch("DARKBLOOM_QWEN4_QMV_NARROW_TILE", .offWord, onByDefault: false),
         Switch("DARKBLOOM_QWEN4_SPARSE_ROWS_BATCH", .offWord, onByDefault: false),
         Switch("DARKBLOOM_QWEN4_SPARSE_ROWS_SELECT_BATCH", .offWord, onByDefault: false),
+        Switch("DARKBLOOM_QWEN4_SPARSE_VERIFY_BATCH", .offWord, onByDefault: false),
         Switch("DARKBLOOM_QWEN4_DENSE_DECODE_READ", .offWord, onByDefault: false),
         Switch("DARKBLOOM_QWEN4_DENSE_ROWS_READ", .offWord, onByDefault: false),
         Switch("DARKBLOOM_QWEN4_ASYNC_INDEXER_RELEASE", .offWord, onByDefault: false),

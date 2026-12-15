@@ -167,6 +167,19 @@ struct KillSwitchForwardingTests {
         }
     }
 
+    @Test func sparseSelectionRollbacksNeverPersistOptIns() {
+        for suffix in ["QSA_DECODE_SELECTOR", "QSA_SELECTOR_V2", "SPARSE_ROWS_BATCH",
+                       "SPARSE_ROWS_SELECT_BATCH", "SPARSE_VERIFY_BATCH", "QSA_SCORE_TILE", "QSA_TOPK_COMPACT"] {
+            let key = "DARKBLOOM_QWEN4_\(suffix)"
+            for value in ["0", "false", "no", " OFF "] {
+                #expect(Self.forwarded(key, value) == value, "\(key)=\(value)")
+            }
+            for value in ["1", "true", "yes", "on", "invalid"] {
+                #expect(Self.forwarded(key, value) == nil, "\(key)=\(value)")
+            }
+        }
+    }
+
     @Test func pagedSegmentsOnlyForwardTheSmallSegmentRollback() {
         let key = "DARKBLOOM_QWEN4_PAGED_SEGMENT_MIB"
         #expect(Self.forwarded(key, "64") == "64")

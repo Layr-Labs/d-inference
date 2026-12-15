@@ -10,10 +10,10 @@ import MLX
 /// of those bytes. MLX keeps the bytes for as long as Metal uses them.
 final class WorkerMetallibBinding: @unchecked Sendable {
     private let lock = NSLock()
-    private let install: (NSData) throws -> Void
+    private let install: @Sendable (NSData) throws -> Void
     private var digest: String?
 
-    init(install: @escaping (NSData) throws -> Void = { try GPU.setDefaultLibrary($0) }) {
+    init(install: @escaping @Sendable (NSData) throws -> Void = { try GPU.setDefaultLibrary($0) }) {
         self.install = install
     }
 
@@ -51,12 +51,13 @@ final class WorkerMetallibBinding: @unchecked Sendable {
     }
 
     /// This executable, with symbolic links resolved.
-    static func executableURL() throws -> URL {
+    private static func executableURL() throws -> URL {
         var capacity: UInt32 = 0
         _ = _NSGetExecutablePath(nil, &capacity)
         guard capacity > 1, capacity <= 4096 else { throw WorkerFailure.invalid("Executable path exceeds bound") }
         var bytes = [CChar](repeating: 0, count: Int(capacity))
         guard _NSGetExecutablePath(&bytes, &capacity) == 0 else { throw WorkerFailure.invalid("Cannot resolve executable") }
-        return URL(fileURLWithPath: String(cString: bytes)).resolvingSymlinksInPath()
+        let path = String(decoding: bytes.prefix(while: { $0 != 0 }).map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        return URL(fileURLWithPath: path).resolvingSymlinksInPath()
     }
 }

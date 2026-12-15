@@ -7,9 +7,9 @@ import Foundation
 ///
 /// MLX creates its default library from `bytes` (`GPU.setDefaultLibrary`), so
 /// `sha256` describes the kernels Metal runs whatever happens to the file
-/// later. The bytes live in anonymous pages, not a file mapping, and are
-/// read-only once hashed: a later write to the file, or a stray write in this
-/// process, cannot change them.
+/// later. The bytes live in anonymous pages, not a file mapping, and are made
+/// read-only before they are hashed: a later write to the file, or a stray
+/// write in this process, cannot change them.
 public struct ProcessMetallibImage {
     /// The file the bytes came from, with symbolic links resolved.
     public let sourceURL: URL
@@ -63,15 +63,14 @@ public struct ProcessMetallibImage {
 
         var filled = 0
         while filled < size {
-            let count = Darwin.read(descriptor, region + filled, size - filled)
-            if count < 0, errno == EINTR { continue }
+            let count = readRetryingInterrupts(descriptor, into: region + filled, count: size - filled)
             guard count >= 0 else { throw ReadError.unreadable }
             guard count > 0 else { throw ReadError.changedWhileReading }
             filled += count
         }
+        // A byte past `st_size` means the file grew after `fstat`.
         var extra: UInt8 = 0
-        var trailing: Int
-        repeat { trailing = Darwin.read(descriptor, &extra, 1) } while trailing < 0 && errno == EINTR
+        let trailing = readRetryingInterrupts(descriptor, into: &extra, count: 1)
         guard trailing >= 0 else { throw ReadError.unreadable }
         guard trailing == 0 else { throw ReadError.changedWhileReading }
 
@@ -86,5 +85,14 @@ public struct ProcessMetallibImage {
             bytes: bytes,
             sha256: digest.map { String(format: "%02x", $0) }.joined()
         )
+    }
+
+    /// `read(2)`, retried while a signal interrupts it.
+    private static func readRetryingInterrupts(
+        _ descriptor: Int32, into buffer: UnsafeMutableRawPointer, count: Int
+    ) -> Int {
+        var result: Int
+        repeat { result = Darwin.read(descriptor, buffer, count) } while result < 0 && errno == EINTR
+        return result
     }
 }

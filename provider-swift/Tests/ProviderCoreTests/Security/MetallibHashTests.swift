@@ -1,5 +1,3 @@
-import CryptoKit
-import DarkbloomProcessHardening
 import Foundation
 import MLX
 import Testing
@@ -32,10 +30,6 @@ private func temporaryDirectory(_ name: String) throws -> URL {
         .appendingPathComponent("\(name)-\(UUID().uuidString)", isDirectory: true)
     try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
     return root
-}
-
-private func sha256(_ data: Data) -> String {
-    SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
 }
 
 private final class TestBundleMarker {}
@@ -127,12 +121,12 @@ struct MetallibHashTests {
         let installed = try #require(recorder.libraries.first)
         #expect(recorder.libraries.count == 1)
         #expect(installed as Data == approved)
-        #expect(digest == sha256(installed as Data))
+        #expect(digest == sha256Hex(installed as Data))
 
         try Data("changed-after-bind".utf8).write(to: source)
         #expect(hashFile(atPath: source.path) != digest)
         #expect(installed as Data == approved)
-        #expect(sha256(installed as Data) == digest)
+        #expect(sha256Hex(installed as Data) == digest)
         #expect(binder.bindingInfo()?.digest == digest)
     }
 
@@ -176,7 +170,7 @@ struct MetallibHashTests {
 
         let digest = try #require(binder.bind(from: nil))
         #expect(digest == hashFile(atPath: productionURL.path))
-        #expect(sha256(try #require(recorder.libraries.first) as Data) == digest)
+        #expect(sha256Hex(try #require(recorder.libraries.first) as Data) == digest)
     }
 
     @Test("bound source rejects a different path or changed bytes")
@@ -252,7 +246,7 @@ struct MetallibHashTests {
             defer { try? FileManager.default.removeItem(at: root) }
             let source = root.appendingPathComponent("mlx.metallib")
             try FileManager.default.copyItem(at: staged, to: source)
-            let expected = sha256(try Data(contentsOf: source))
+            let expected = sha256Hex(try Data(contentsOf: source))
 
             #expect(bindRuntimeMetallibForMLX(from: source) == expected)
             // MLX creates its library at the first GPU operation, after this

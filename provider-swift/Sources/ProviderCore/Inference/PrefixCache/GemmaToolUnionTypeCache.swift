@@ -9,14 +9,31 @@ import MLXLMServer
 /// `ToolCallHistoryNullCache` serves its requests; every other request keeps
 /// its context.
 enum GemmaToolUnionTypeCache {
-    /// Whether the request's declared tools get a changed Gemma render type.
-    /// Its tools are a superset of the rendered ones (tool choice only narrows
-    /// them), so this never misses a changed prompt. `declared` are the
-    /// caller's declarations as sent (`ChatTemplateControls.declaredTools`).
+    /// The subset of `request.tools` that `ToolChoicePromptPolicy` actually
+    /// renders into the prompt: none for `tool_choice: "none"`, only the
+    /// named function for a named choice, and every declared tool otherwise.
+    static func renderedTools(for request: OpenAIChatCompletionRequest) -> [OpenAITool]? {
+        guard let tools = request.tools, !tools.isEmpty else { return nil }
+        switch request.toolChoice {
+        case .mode(.none):
+            return nil
+        case .function(let name):
+            guard let selected = tools.first(where: { $0.function.name == name }) else { return nil }
+            return [selected]
+        case nil, .mode(.auto), .mode(.required):
+            return tools
+        }
+    }
+
+    /// Whether the request's rendered tools get a changed Gemma render type.
+    /// `tool_choice: "none"` renders no tools and a named choice renders only
+    /// that tool, so unrendered declarations never force a cold serve.
+    /// `declared` are the caller's declarations as sent
+    /// (`ChatTemplateControls.declaredTools`).
     static func changesRender(
         _ request: OpenAIChatCompletionRequest, modelType: String?, declared: [OpenAITool]? = nil
     ) -> Bool {
-        guard let tools = request.tools, !tools.isEmpty else { return false }
+        guard let tools = renderedTools(for: request) else { return false }
         return ChatTemplateFixes.changesGemmaToolRenderType(
             tools.map { $0.toolSpec() }, context: .init(modelId: request.model, modelType: modelType),
             declared: declared)

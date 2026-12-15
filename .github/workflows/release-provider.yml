@@ -94,12 +94,16 @@ name: Provider Release Lane (reusable)
 # repository variable is 'true'. Apple signing secrets are shared (same cert for
 # all envs), so each environment that signs holds its own copy of them.
 #
-# Repository variables DEV_CLUSTER_RUNTIME_ENABLED, STAGING_CLUSTER_RUNTIME_ENABLED
-# and PROD_CLUSTER_RUNTIME_ENABLED: 'true' sends the final signed app's cluster
-# runtime facts (cluster_runtime) with that environment's release registration
-# (job build-and-release, CLUSTER_RUNTIME_SEND). Every lane computes, shows and
-# retains them either way. Set one only after that environment's coordinator
-# accepts the block (docs/operations/provider-release.md).
+# Repository variables DEV_CLUSTER_RUNTIME_ENABLED, STAGING_CLUSTER_RUNTIME_ENABLED,
+# PROD_CLUSTER_RUNTIME_ENABLED and PENTEST_CLUSTER_RUNTIME_ENABLED: 'true' sends
+# the final signed app's cluster runtime facts (cluster_runtime) with that
+# environment's release registration (job build-and-release,
+# CLUSTER_RUNTIME_SEND). Every lane computes, shows and retains them either way.
+# Set one only after that environment's coordinator accepts the block
+# (docs/operations/provider-release.md). Keep PENTEST_CLUSTER_RUNTIME_ENABLED
+# unset: the facts reader reads each model's config.json anonymously from the
+# environment's model CDN, and the pen-test CDN is a private bucket, so the
+# reader cannot read it.
 
 on:
   workflow_call:
@@ -358,10 +362,12 @@ jobs:
       RELEASE_BUILD_RUN_ID: ${{ needs.resolve-env.outputs.build_run_id }}
       RELEASE_BUILD_RUN_ATTEMPT: ${{ needs.resolve-env.outputs.build_run_attempt }}
       # 'true' only when this run registers a release and the environment's
-      # repository variable (DEV_, STAGING_ or PROD_CLUSTER_RUNTIME_ENABLED) is
-      # set to 'true' (== compares case-insensitively, so 'True' counts too).
-      # A pen-test release follows production's variable, so pair serving at
-      # the pen-test matches production.
+      # repository variable (DEV_, STAGING_, PROD_ or
+      # PENTEST_CLUSTER_RUNTIME_ENABLED) is set to 'true' (== compares
+      # case-insensitively, so 'True' counts too). A pen-test release has its
+      # own variable and does not follow production's: the facts reader reads
+      # each model's config.json anonymously from the model CDN, and the
+      # pen-test CDN is a private bucket, so the facts cannot be computed there.
       # Then the payload carries cluster_runtime and a failure
       # to compute it fails the release before registration; otherwise the
       # payload is unchanged and a failure only warns.
@@ -369,8 +375,8 @@ jobs:
         ${{ needs.resolve-env.outputs.publish == 'true' &&
             ((needs.resolve-env.outputs.environment == 'dev' && vars.DEV_CLUSTER_RUNTIME_ENABLED == 'true') ||
              (needs.resolve-env.outputs.environment == 'staging' && vars.STAGING_CLUSTER_RUNTIME_ENABLED == 'true') ||
-             ((needs.resolve-env.outputs.environment == 'prod' || needs.resolve-env.outputs.environment == 'pentest') &&
-              vars.PROD_CLUSTER_RUNTIME_ENABLED == 'true')) }}
+             (needs.resolve-env.outputs.environment == 'prod' && vars.PROD_CLUSTER_RUNTIME_ENABLED == 'true') ||
+             (needs.resolve-env.outputs.environment == 'pentest' && vars.PENTEST_CLUSTER_RUNTIME_ENABLED == 'true')) }}
 
     steps:
       - name: Resolve release metadata URLs
@@ -1106,7 +1112,6 @@ jobs:
           set -euo pipefail
           FACTS="$RUNNER_TEMP/cluster-runtime/facts"
           VARIABLE="$(echo "$ENV_PREFIX" | tr '[:lower:]' '[:upper:]')_CLUSTER_RUNTIME_ENABLED"
-          [ "$ENV_PREFIX" != pentest ] || VARIABLE=PROD_CLUSTER_RUNTIME_ENABLED
           if [ "$CLUSTER_RUNTIME_SEND" = true ]; then
             SENT="$VARIABLE is true: the release registers with these facts (cluster_runtime) or not at all."
             FAILED="::error::The cluster runtime facts could not be computed; with $VARIABLE true the release stops before registration."
@@ -1490,10 +1495,10 @@ jobs:
     if: ${{ !cancelled() && needs.resolve-env.result == 'success' && needs.build-and-release.result == 'success' && needs.resolve-env.outputs.publish == 'true' && needs.resolve-env.outputs.environment == 'pentest' }}
     runs-on: ubuntu-24.04
     # No environment and no secret. The pen-test's identity provider admits
-    # only a dispatch on master of release-swift.yml calling this workflow
-    # file, and names the principal by this file's job_workflow_ref. The
-    # bucket grants that principal itself (direct Workload Identity
-    # Federation): no service account is impersonated.
+    # only a dispatch on dev (refs/heads/dev) of release-swift.yml calling
+    # this workflow file, and names the principal by this file's
+    # job_workflow_ref. The bucket grants that principal itself (direct
+    # Workload Identity Federation): no service account is impersonated.
     timeout-minutes: 60
     permissions:
       contents: read

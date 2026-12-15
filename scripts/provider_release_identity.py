@@ -21,7 +21,7 @@ RELATIVE_IDENTITY_FILE = "provider-swift/identity/provider-identity.json"
 IDENTITY_FILE = Path(__file__).resolve().parent.parent / RELATIVE_IDENTITY_FILE
 # The build environments: BuildEnvironment in provider-swift. pentest is the
 # pen-test environment (api.pentest.darkbloom.dev), built only by a release
-# dispatch on master (scripts/resolve-provider-release.sh).
+# dispatch on dev (scripts/resolve-provider-release.sh).
 ENVIRONMENTS = {"prod", "dev", "staging", "pentest"}
 
 

@@ -251,9 +251,9 @@ environment or reads a secret.
 | Environment | Lanes | Refs the lane runs on | Secrets it holds |
 |---|---|---|---|
 | `prod-build` | Signing and staging of a production release and of its recovery (`build-and-release`, `stage-release`); no required reviewers | `refs/heads/master`, tags `v*` | None yet: the jobs read the repository-level secrets, as `prod`'s do today. Its own copies, when they move: the five Apple secrets, `PROD_R2_*` and `PROD_COORDINATOR_URL` (or the unprefixed ones), never `PROD_RELEASE_KEY` or `RELEASE_KEY`, which only publication in `prod` uses |
-| `prod` | Publication of a production release and recovery; the signed validation build (`validation_only`); the signing of a pen-test release (`environment=pentest`); `provider-signing-validation.yml` (job `signing`); the desktop release (jobs `sign`, `sign-dmg`, `publish`) | `refs/heads/master`, tags `v*`, tags `desktop-v*` | The five Apple secrets; `PROD_*` or the unprefixed publication secrets |
+| `prod` | Publication of a production release and recovery; the signed validation build (`validation_only`); `provider-signing-validation.yml` (job `signing`); the desktop release (jobs `sign`, `sign-dmg`, `publish`) | `refs/heads/master`, tags `v*`, tags `desktop-v*` | The five Apple secrets; `PROD_*` or the unprefixed publication secrets |
 | `staging` | Staging release | `refs/heads/master` | The five Apple secrets; `STAGING_*` |
-| `dev` | Dev-branch release | `refs/heads/dev` | The five Apple secrets; `DEV_*` |
+| `dev` | Dev-branch release; the signing of a pen-test release (`environment=pentest`) | `refs/heads/dev` | The five Apple secrets; `DEV_*` |
 
 The five Apple secrets are `APPLE_CERTIFICATE_P12`,
 `APPLE_CERTIFICATE_PASSWORD`, `PROVISIONING_PROFILE_BASE64`, `APPLE_ID` and
@@ -804,20 +804,23 @@ every other environment.
 
 A `X.Y.Z-pentest.N` version selects this identity
 (`scripts/provider_release_identity.py`, `scripts/install.sh`). Only a dispatch
-on `master` makes one:
+on `dev` makes one. It follows the path of a dev release: it builds the current
+`dev` commit and signs in the `dev` GitHub environment, with no approval:
 
 ```bash
-gh workflow run release-swift.yml --ref master -f environment=pentest
+gh workflow run release-swift.yml --ref dev -f environment=pentest
 ```
 
+master's source gate (`scripts/provider_release_resume/api.py`) admits
+`pentest` only on a dispatch at the current `dev` commit.
 `scripts/resolve-provider-release.sh` refuses `pentest` on any other trigger,
-with `version_override` or with `validation_only`. The version is
-`ProviderCore.version` plus `-pentest.<run number>`. The lane:
+`master` included, with `version_override` or with `validation_only`. The
+version is `ProviderCore.version` plus `-pentest.<run number>`. The lane:
 
 1. Qualifies the source with SDK 27 (`release-qualify.yml`), as every lane does.
-2. Builds, signs, notarizes and staples the app in the `prod` GitHub
-   environment, after its one approval. No environment holds a new copy of
-   the Apple secrets.
+2. Builds, signs, notarizes and staples the app in the `dev` GitHub
+   environment, as a dev release does. No environment holds a new copy of the
+   Apple secrets.
 3. Uploads the exact signed bundle and its registration body to the pen-test's
    Cloud Storage bucket `darkbloom-pentest-cdn` (job `stage-pentest`):
    `releases/v<version>/artifacts/<bundle SHA-256>/darkbloom-bundle-macos-arm64.tar.gz`

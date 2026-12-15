@@ -87,13 +87,14 @@ struct Qwen4KillSwitchesTests {
 
     @Test func theListIsReviewed() {
         let keys = Qwen4KillSwitches.all.map(\.key)
-        #expect(keys.count == 197)
+        #expect(keys.count == 198)
         #expect(Set(keys).count == keys.count)
         #expect(Set(Qwen4KillSwitches.all.filter(\.changesCapacity).map(\.key)) == Self.capacity)
         #expect(Set(Qwen4KillSwitches.all.filter { !$0.onByDefault }.map(\.key))
             == Self.perModelMTPDefaults.union(Self.restoreWithOne).union(Self.restoreWithExactValue.keys)
                 .union(Self.restoreWithOneOf.keys)
-                .union(["DARKBLOOM_QWEN4_BATCHED_QSA", "DARKBLOOM_QWEN4_PREFILL_MIRROR"])
+                .union(["DARKBLOOM_QWEN4_BATCHED_QSA", "DARKBLOOM_QWEN4_PREFILL_MIRROR",
+                        "DARKBLOOM_QWEN4_MIXED_PREFILL_LAYERS"])
                 .union(Self.addedNotOnForEveryTarget))
         #expect(Set(Qwen4KillSwitches.all.filter { $0.restore == .onWord }.map(\.key)) == Self.restoreWithOne)
         for (key, value) in Self.restoreWithExactValue {

@@ -22,7 +22,7 @@ import Foundation
 public enum Qwen4KillSwitches {
     /// How a switch's restoring value is spelled.
     public enum Restore: Sendable, Equatable {
-        /// Exactly `0`: the SDK compares the raw value.
+        /// Exactly `0`: no aliases or tuning values in the service plist.
         case zero
         /// `0`, `false`, `no` or `off`, trimmed and in any case.
         case offWord
@@ -99,6 +99,9 @@ public enum Qwen4KillSwitches {
         Switch("DARKBLOOM_QWEN4_BATCHED_QSA", .zero, capacity: true, onByDefault: false),
         Switch("DARKBLOOM_QWEN4_MULTIROW", .offWord, capacity: true),
         Switch("DARKBLOOM_QWEN4_COMPANY_INVARIANT_PREFILL", .offWord, capacity: true),
+        // A3B defaults to two layers per mixed turn. Whole-chunk execution
+        // changes when decode resumes, not the token grid or row reservation.
+        Switch("DARKBLOOM_QWEN4_MIXED_PREFILL_LAYERS", .zero, onByDefault: false),
         Switch("DARKBLOOM_QWEN4_MULTIROW_BANK", .offWord),
         Switch("DARKBLOOM_QWEN4_MULTIROW_DENSE", .offWord),
         Switch("DARKBLOOM_QWEN4_MULTIROW_LAYER_ASYNC", .zero),

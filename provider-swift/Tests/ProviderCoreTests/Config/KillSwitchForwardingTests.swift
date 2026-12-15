@@ -167,6 +167,14 @@ struct KillSwitchForwardingTests {
         }
     }
 
+    @Test func mixedPrefillForwardsOnlyTheWholeChunkRollback() {
+        let key = "DARKBLOOM_QWEN4_MIXED_PREFILL_LAYERS"
+        #expect(Self.forwarded(key, "0") == "0")
+        for value in ["", "off", " 0 ", "00", "-1", "1", "2", "39", "40", "invalid"] {
+            #expect(Self.forwarded(key, value) == nil, "\(key)=\(value)")
+        }
+    }
+
     @Test func eachQwen4KillOf20261207IsForwardedAtItsRestoringValueOnly() {
         #expect(Self.qwen4KillsOf20261207.count == 89)
         for (key, value) in Self.qwen4KillsOf20261207 {

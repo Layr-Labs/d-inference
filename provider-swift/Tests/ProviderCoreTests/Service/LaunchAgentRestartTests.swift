@@ -490,6 +490,20 @@ struct LaunchAgentEnvironmentTests {
             environment: LaunchAgent.passthroughEnvironment(from: [:])))
     }
 
+    @Test func servicePlistPreservesMixedPrefillRollbackWithoutPinningLayerCounts() {
+        let key = "DARKBLOOM_QWEN4_MIXED_PREFILL_LAYERS"
+        #expect(!WatchdogAgent.passthroughEnvKeys.contains(key))
+        for value: String? in [nil, "0", "2", "39"] {
+            var environment: [String: String] = [:]
+            environment[key] = value
+            let plist = LaunchAgent.makeServicePlist(
+                label: LaunchAgent.label, programArguments: ["/test/darkbloom", "start", "--foreground"],
+                logPath: "/test/provider.log", environment: environment)
+            let forwarded = plist["EnvironmentVariables"] as? [String: String]
+            #expect(forwarded?[key] == (value == "0" ? "0" : nil))
+        }
+    }
+
     @Test func forwardsQwen4CohortCapRollbacksOnlyAtTargetDefaults() throws {
         // SDK default is `5` for Qwen4-35B-A3B (`qwen4_moe`) and Flash-Next.
         // Forward exact `2` (0.10.26 solo-only rollback), `4` (0.10.25 c4-off rollback),

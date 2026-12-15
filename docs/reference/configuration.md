@@ -921,6 +921,7 @@ them.
 | `DARKBLOOM_QWEN4_BATCHED_QSA` | `0` | changes capacity: drops reviewed serving profiles |
 | `DARKBLOOM_QWEN4_MULTIROW` | `0`, `false`, `no` or `off` | Disables exact multirow and limits A3B MTP warm-ups to solo shapes. Changes capacity: drops reviewed serving profiles. |
 | `DARKBLOOM_QWEN4_COMPANY_INVARIANT_PREFILL` | `0`, `false`, `no` or `off` | changes capacity: drops reviewed serving profiles |
+| `DARKBLOOM_QWEN4_MIXED_PREFILL_LAYERS` | Exactly `0` | Restores whole-chunk prefill beside decode. Keeps reviewed profiles: chunk width and row limits stay fixed. With SDK layer slicing, `Qwen4ExpTextConfiguration.cbv2Capabilities` defaults to `2` layers per turn for A3B (`qwen4_moe` or `qwen4_moe_text`) with multirow, company-invariant prefill and a 2,048-token grid. In a foreground process, `1`–`39` set the stride, other parsed integers disable slicing, and missing or unparseable values use `2`. SDKs without slicing ignore the key. |
 | `DARKBLOOM_QWEN4_MULTIROW_BANK` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_MULTIROW_DENSE` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_MULTIROW_LAYER_ASYNC` | `0` | - |

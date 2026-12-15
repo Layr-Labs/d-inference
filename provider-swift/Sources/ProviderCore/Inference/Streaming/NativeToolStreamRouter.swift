@@ -191,11 +191,13 @@ struct NativeToolStreamRouter {
     static func forEachInklingMessageSlice(_ text: String, _ forward: (String) throws -> Void) rethrows {
         let bytes = text.utf8
         let close = Inkling2OutputChannels.endMessage.utf8
+        let closeCount = close.count
         var start = bytes.startIndex
         for i in bytes.indices where bytes[i] == UInt8(ascii: ">") {
             let end = bytes.index(after: i)
             guard end != bytes.endIndex else { break }
-            guard zip(bytes[..<end].reversed(), close.reversed()).allSatisfy({ $0.0 == $0.1 }) else { continue }
+            guard let markerStart = bytes.index(end, offsetBy: -closeCount, limitedBy: start),
+                  bytes[markerStart..<end].elementsEqual(close) else { continue }
             try forward(String(decoding: bytes[start..<end], as: UTF8.self))
             start = end
         }

@@ -36,5 +36,7 @@ The Gemma checks and reasoning hold are on by default. To disable them individua
 On M5 Max and M5 Ultra, `DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS` defaults to `2`. The installed service
 accepts `5` as an explicit override for the earlier A3B threshold.
 `DARKBLOOM_INKLING_VALIDATE_EVERY_AUTO_CALL=1` enables the later-call check when the existing
-Inkling automatic tool-call check is enabled.
+Inkling automatic tool-call check is enabled. Validation under this opt-in fails closed beyond a
+12-level schema nesting depth or a 20,000-node evaluation budget per call (or on an unresolved
+`$ref`), refusing calls whose arguments cannot be checked within those bounds.
 The optional Gemma schema-reading switches have no effect with the SDK bundled in this candidate.

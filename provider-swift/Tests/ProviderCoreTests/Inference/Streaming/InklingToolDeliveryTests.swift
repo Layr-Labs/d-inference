@@ -298,6 +298,22 @@ extension InklingToolDeliveryTests {
             #expect(result.utf8.elementsEqual(s.utf8))
         }
     }
+
+    @Test func messageSlicingIgnoresProperSuffixesAndSlicesCompleteBoundaries() {
+        func slices(_ text: String) -> [String] {
+            var parts: [String] = []
+            NativeToolStreamRouter.forEachInklingMessageSlice(text) { parts.append($0) }
+            return parts
+        }
+        for prefix in ["> quoted answer", "|> x", "message|> x", "|end_message|> x"] {
+            #expect(slices(prefix) == [prefix])
+        }
+        #expect(slices(Fixture.thought) == [Fixture.thought])
+        #expect(slices(Fixture.thought + Self.good + Fixture.call) == [Fixture.thought, Self.good, Fixture.call])
+        #expect(slices("<|end_message|>> quoted answer") == ["<|end_message|>", "> quoted answer"])
+        let combining = "<|message_model|><|content_text|>é🎵<|end_message|>\u{301}rest"
+        #expect(slices(combining) == ["<|message_model|><|content_text|>é🎵<|end_message|>", "\u{301}rest"])
+    }
 }
 
 extension InklingToolDeliveryTests {

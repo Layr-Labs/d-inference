@@ -328,7 +328,7 @@ tool-history bypass (`ToolCallHistoryNullCache`) no longer applies to
 Qwen4-35B-A3B (`qwen4_moe`, `qwen4_moe_text`), whose native encoder preserves
 JSON `null` in history tool calls exactly.
 `Qwen4SegmentTokenCache` keys tokenized segments by a scoped SHA-256 digest
-with least-recently-used eviction and a 30-minute sliding expiry, and is
+with least-recently-used eviction and a sliding expiry (30 minutes by default), and is
 disabled by `DARKBLOOM_PREFIX_CACHE=0`. Delta checkpoint layouts are listed in
 the [SSD KV cache reference](../reference/ssd-kv-cache.md). None of these change
 native block planning, diffusion canvases or resident prefix reuse.

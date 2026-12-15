@@ -13,7 +13,7 @@ save more SSD checkpoints as changes to an earlier checkpoint instead of writing
   JSON `null` argument. For Gemma 4 and GPT-OSS, an unused tool schema no longer disables
   caching when the request selects a different tool or asks for no tools.
 - **Qwen4 tokenization.** The segment cache uses digests instead of prompt text as keys.
-  It evicts the least recently used entries first and drops entries after 30 minutes of inactivity.
+  It evicts the least recently used entries first. By default, entries expire after 30 minutes of inactivity.
 - **SSD checkpoints.** Delta writes now cover Qwen4 text QSA and native historical attention
   layouts. When a parent is missing or expired, saving the same checkpoint again can rebuild it
   as a standalone copy.

@@ -23,7 +23,7 @@ Prepared on 2026-12-15 over `v0.10.26`; tagging and publication are separate ste
 Qwen4-35B-A3B keeps prefix caching when earlier tool calls contain JSON `null` arguments.
 Gemma 4 and GPT-OSS check only tools rendered in the prompt when deciding whether a schema
 requires bypassing the cache. Qwen4 now keys tokenized segments by digest, evicts the least
-recently used entries first and expires entries after 30 minutes without a hit.
+recently used entries first and, by default, expires entries after 30 minutes without a hit.
 
 The provider can write SSD deltas for Qwen4 text QSA and native historical attention
 checkpoints. If an earlier checkpoint in the chain expired or disappeared, the next donation

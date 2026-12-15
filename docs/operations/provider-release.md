@@ -1209,10 +1209,22 @@ compares the strings case-insensitively, so `True` counts too):
 | `DEV_CLUSTER_RUNTIME_ENABLED` | dev branch (`release-dev-branch.yml`) | The payload is byte for byte the same as without this feature; a failure of the facts step only warns (`continue-on-error`) and the release continues | `prepare --cluster-runtime <file>` adds the block; a failure of the facts step fails the release before staging and registration |
 | `STAGING_CLUSTER_RUNTIME_ENABLED` | staging (`release-swift.yml`, master push) | as above | as above |
 | `PROD_CLUSTER_RUNTIME_ENABLED` | prod (`release-swift.yml`, tag) | as above | as above |
+| `PENTEST_CLUSTER_RUNTIME_ENABLED` | pen-test (`release-swift.yml`, dispatch on `dev` with `environment=pentest`) | as above | as above |
 
 Staging publication is refused today ("Unknown publication environment": no
 staging coordinator yet), so `STAGING_CLUSTER_RUNTIME_ENABLED` takes effect once
-staging publishes. `validate` (in `prepare`, `stage` and `publish`) accepts a valid block in any
+staging publishes.
+
+Keep `PENTEST_CLUSTER_RUNTIME_ENABLED` unset. A pen-test release does not
+follow `PROD_CLUSTER_RUNTIME_ENABLED`. The facts step reads the `config.json`
+of each candidate model from the model CDN of the environment, with no
+credentials. The pen-test CDN (`https://cdn.pentest.darkbloom.dev`) is a
+private bucket that only the pen-test group and the pen-test coordinator can
+read, so the step cannot compute the facts there. With the variable unset, a
+pen-test release registers without `cluster_runtime`, and a failure of the facts
+step only gives a warning. The pen-test does not need pair serving.
+
+`validate` (in `prepare`, `stage` and `publish`) accepts a valid block in any
 environment and refuses an invalid one, and one whose derived IDs
 (`release/<version>/<model>/s<1|2>`, `<approval ID>/grant` for a model with a
 grant, and `<approval ID>/q<n>` for each parity qualification) exceed 128

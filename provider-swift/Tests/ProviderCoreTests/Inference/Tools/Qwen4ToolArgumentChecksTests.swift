@@ -71,8 +71,9 @@ struct Qwen4ToolArgumentChecksTests {
 
     // MARK: controls, unchanged by the Qwen4 checks
 
+    /// Gemma 4 has its own checks (`GemmaToolArgumentChecksTests`); Qwen 3.5 keeps the global switches.
     @Test func otherModelsKeepTheGlobalSwitches() throws {
-        let (prepared, _) = try Self.prepared(modelType: "gemma4", property: Self.dateProperty)
+        let (prepared, _) = try Self.prepared(modelType: "qwen3_5_moe", property: Self.dateProperty)
         try ToolConstraintValidation.$checksFormats.withValue(false) {
             try ToolConstraintValidation.validate([Self.call("next Tuesday")], prepared: prepared, responseStarted: false)
         }

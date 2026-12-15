@@ -32,6 +32,10 @@ public enum Qwen4KillSwitches {
         /// Exactly this string, as the SDK compares it (`1` for an
         /// inverted-polarity switch, `16` for a width).
         case exactly(String)
+        /// Exactly one of these strings, when targets have different earlier
+        /// defaults (`4` for Qwen4-35B-A3B `qwen4_moe`, `5` for Flash-Next and
+        /// other Qwen4 targets).
+        case oneOf([String])
     }
 
     public struct Switch: Sendable, Equatable {
@@ -53,11 +57,23 @@ public enum Qwen4KillSwitches {
         }
 
         /// The value that restores the earlier path, as tests and docs spell it.
+        /// When targets differ (`.oneOf`), this is the primary (Qwen4-35B-A3B) value.
         public var restoringValue: String {
             switch restore {
             case .zero, .offWord: "0"
             case .onWord: "1"
             case .exactly(let value): value
+            case .oneOf(let values): values.first ?? ""
+            }
+        }
+
+        /// Every canonical restoring spelling for this switch.
+        public var restoringValues: [String] {
+            switch restore {
+            case .zero, .offWord: ["0"]
+            case .onWord: ["1"]
+            case .exactly(let value): [value]
+            case .oneOf(let values): values
             }
         }
 
@@ -66,6 +82,7 @@ public enum Qwen4KillSwitches {
             switch restore {
             case .zero: value == "0"
             case .exactly(let restoring): value == restoring
+            case .oneOf(let restoring): restoring.contains(value)
             case .offWord:
                 ["0", "false", "no", "off"].contains(value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
             case .onWord:
@@ -211,7 +228,9 @@ public enum Qwen4KillSwitches {
         Switch("DARKBLOOM_QWEN4_PAGED_SELECTED_GATHER_BOUND", .zero),
         Switch("DARKBLOOM_QWEN4_QSA_PARALLEL_SCORES", .zero),
         Switch("DARKBLOOM_QWEN4_QSA_PARALLEL_FULL_KV", .zero),
-        Switch("DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS", .exactly("5"), capacity: true, onByDefault: false),
+        // SDK defaults differ by target: `4` for Qwen4-35B-A3B (`qwen4_moe`),
+        // `5` for Flash-Next and other Qwen4 targets. Both restore 0.10.25.
+        Switch("DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS", .oneOf(["4", "5"]), capacity: true, onByDefault: false),
         // The Flash-Next stack's earlier kernels, which also run the A3B path.
         Switch("DARKBLOOM_QWEN4_AFFINE_QMM", .offWord),
         Switch("DARKBLOOM_QWEN4_AFFINE_INJECT_PAD", .offWord),

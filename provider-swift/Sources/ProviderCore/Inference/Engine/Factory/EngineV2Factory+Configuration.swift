@@ -211,9 +211,16 @@ extension EngineV2Factory {
     /// Chunk geometry is unchanged and a step without decode rows is never
     /// held, so every request's tokens are unchanged and a request served
     /// alone prefills as before. The first-token deadline projection charges
-    /// every held step.
+    /// every held step. Qwen4-35B-A3B holds one by default (it held two). The
+    /// earlier figures in this comment were measured with two held steps. On a
+    /// bench Mac, beside three decoding requests, one held step brought about
+    /// 7K- and 15K-token prompts their first token 4.2 % and 5.3 % sooner;
+    /// modeled from measured rates, a reply streamed in 500 pieces ran 1.7 %
+    /// slower beside the about 7K-token prompt and at least as fast beside the
+    /// about 15K-token one. With one held step, beside a very long prompt:
+    /// untested (tested prompts were about 7K-15K tokens).
     public static let qwen4DecodeStepsKey = "DARKBLOOM_QWEN4_DECODE_STEPS_BETWEEN_CHUNKS"
-    static let qwen4DefaultDecodeStepsBetweenChunks = 2
+    static let qwen4DefaultDecodeStepsBetweenChunks = 1
     static let qwen4MaximumDecodeStepsBetweenChunks = 64
     /// The types that hold steps when the key is unset: Qwen4-35B-A3B's.
     /// Flash-Next (`qwen4_exp`, `qwen4_exp_text`) keeps a chunk in every step.

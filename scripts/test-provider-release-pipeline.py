@@ -1295,5 +1295,57 @@ class ReleasePipelineTests(unittest.TestCase):
             self.assertNotRegex(caller, r'(?m)^    environment:')
 
 
+    def test_every_release_provider_caller_grants_required_reusable_permissions(self):
+        # GitHub Actions validates caller->reusable permissions statically at
+        # workflow startup across every job in release-provider.yml, even jobs
+        # skipped at runtime (e.g. stage-pentest's id-token: write). Missing a
+        # permission on any caller job causes immediate startup_failure.
+        levels = {'none': 0, 'read': 1, 'write': 2}
+
+        def parse_permissions(block, indent):
+            match = re.search(rf'(?m)^{indent}permissions:\n((?:{indent}  [^\n]+\n)+)', block)
+            if not match:
+                return None
+            perms = {}
+            for raw in match.group(1).splitlines():
+                line = raw.split('#', 1)[0].strip()
+                if not line:
+                    continue
+                scope, level = [part.strip() for part in line.split(':', 1)]
+                perms[scope] = level
+            return perms
+
+        reusable_jobs = re.findall(r'(?m)^  ([A-Za-z0-9_-]+):\n', RELEASE.split('\njobs:\n', 1)[1])
+        required = {}
+        id_token_jobs = []
+        for jname in reusable_jobs:
+            jperms = parse_permissions(job(RELEASE, jname), '    ')
+            self.assertIsNotNone(jperms, f'release-provider.yml job {jname} must declare explicit permissions')
+            for scope, level in jperms.items():
+                if levels[level] > levels[required.get(scope, 'none')]:
+                    required[scope] = level
+                if scope == 'id-token' and level != 'none':
+                    id_token_jobs.append(jname)
+        self.assertEqual(id_token_jobs, ['stage-pentest'])
+        self.assertEqual(required, {'contents': 'write', 'actions': 'read', 'id-token': 'write'})
+
+        for fname, text in (('release-swift.yml', CALLER), ('release-dev-branch.yml', DEV_CALLER)):
+            header, jobs_body = text.split('\njobs:\n', 1)
+            wf_perms = parse_permissions(header, '') or {}
+            for jname in re.findall(r'(?m)^  ([A-Za-z0-9_-]+):\n', jobs_body):
+                jblock = job(text, jname)
+                if 'uses: ./.github/workflows/release-provider.yml' not in jblock:
+                    continue
+                jperms = parse_permissions(jblock, '    ')
+                eff = jperms if jperms is not None else wf_perms
+                for scope, need in required.items():
+                    with self.subTest(caller=fname, job=jname, scope=scope):
+                        self.assertGreaterEqual(
+                            levels.get(eff.get(scope, 'none'), 0),
+                            levels[need],
+                            f'{fname}:{jname} grants {scope}:{eff.get(scope, "none")} < required {need}',
+                        )
+
+
 if __name__ == '__main__':
     unittest.main()

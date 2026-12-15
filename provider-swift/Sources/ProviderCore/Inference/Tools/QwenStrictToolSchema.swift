@@ -453,30 +453,97 @@ struct QwenStrictToolSchema: Sendable {
     /// a deep diamond of them is refused instead of grown.
     static let maximumInlinedNodes = 20_000
 
+    /// A slash remains a separator even when a combining mark follows it.
+    /// Split before unescaping, including an empty final property name.
+    static func inklingPointerParts(_ pointer: String) -> [Substring]? {
+        guard pointer.utf8.count <= 1024, pointer.utf8.starts(with: "#/".utf8),
+              !pointer.utf8.contains(0x25) else { return nil }
+        return pointer.utf8.dropFirst(2).split(separator: 0x2F, omittingEmptySubsequences: false)
+            .map { Substring(String(decoding: $0, as: UTF8.self)) }
+    }
+
+    static func isInklingSchema(_ value: MLXLMCommon.JSONValue) -> Bool {
+        switch value {
+        case .object, .bool: return true
+        default: return false
+        }
+    }
+
+    /// Decode an original RFC 6901 token for both Inkling checks. A decoded
+    /// tilde is data, so `~01` names `~1` and `~~01` is never valid.
+    static func decodeInklingToken(_ token: Substring) -> String? {
+        var scalars = token.unicodeScalars.makeIterator()
+        var result = ""
+        while let scalar = scalars.next() {
+            if scalar != "~" {
+                result.unicodeScalars.append(scalar)
+                continue
+            }
+            guard let code = scalars.next() else { return nil }
+            switch code {
+            case "0": result.append("~")
+            case "1": result.append("/")
+            default: return nil
+            }
+        }
+        return result
+    }
+
     /// Replaces every local `$ref` (`#/...`, a JSON pointer into the tool's
     /// parameters) with a copy of its target, as the coordinator's resolver
     /// does for the builds it lists; the definitions themselves are dropped.
     /// Recursive references, references to other documents and references
     /// with asserting siblings are refused. The validator ignores the render
     /// type the normalizer writes beside a reference, so it is dropped too.
-    static func inlineReferences(_ root: MLXLMCommon.JSONValue, budget: inout Int) throws -> MLXLMCommon.JSONValue {
+    static func inlineReferences(
+        _ root: MLXLMCommon.JSONValue, budget: inout Int, simpleResourceOnly: Bool = false
+    ) throws -> MLXLMCommon.JSONValue {
         var remaining = budget
         defer { budget = remaining }
+        // The opt-in Inkling grammar handles one unambiguous resource only.
+        // Fall back instead of interpreting a nested relative reference at the root.
+        func checkResource(_ node: StrictJSON) throws {
+            if simpleResourceOnly, case .object(let object) = node,
+               object["$id"] != nil || object["id"] != nil || object["$dynamicRef"] != nil
+                    || object["$recursiveRef"] != nil {
+                throw ToolConstraintSchemaError.unsupported("scoped reference")
+            }
+        }
         func target(_ pointer: String) throws -> StrictJSON {
-            guard pointer.hasPrefix("#/"), !pointer.contains("%") else {
-                throw ToolConstraintSchemaError.unsupported("only local $ref pointers are resolved")
+            let parts: [Substring]
+            if simpleResourceOnly {
+                guard let tokens = inklingPointerParts(pointer), tokens.count <= 32 else {
+                    throw ToolConstraintSchemaError.unsupported("invalid local reference")
+                }
+                parts = tokens
+            } else {
+                guard pointer.hasPrefix("#/"), !pointer.contains("%") else {
+                    throw ToolConstraintSchemaError.unsupported("only local $ref pointers are resolved")
+                }
+                parts = pointer.dropFirst(2).split(separator: "/", omittingEmptySubsequences: false)
             }
             var node = root
-            for raw in pointer.dropFirst(2).split(separator: "/", omittingEmptySubsequences: false) {
-                let token = raw.replacingOccurrences(of: "~1", with: "/").replacingOccurrences(of: "~0", with: "~")
+            for raw in parts {
+                try checkResource(node)
+                let token: String
+                if simpleResourceOnly {
+                    guard let decoded = decodeInklingToken(raw) else {
+                        throw ToolConstraintSchemaError.unsupported("reference escape")
+                    }
+                    token = decoded
+                } else {
+                    token = raw.replacingOccurrences(of: "~1", with: "/").replacingOccurrences(of: "~0", with: "~")
+                }
                 switch node {
                 case .object(let object):
-                    guard let next = object[token] else {
+                    guard let index = object.index(forKey: token),
+                          !simpleResourceOnly || object[index].key.utf8.elementsEqual(token.utf8) else {
                         throw ToolConstraintSchemaError.unsupported("$ref target is missing")
                     }
-                    node = next
+                    node = object[index].value
                 case .array(let items):
-                    guard let index = Int(token), items.indices.contains(index) else {
+                    guard let index = Int(token), items.indices.contains(index),
+                          !simpleResourceOnly || String(index) == token else {
                         throw ToolConstraintSchemaError.unsupported("$ref target is missing")
                     }
                     node = items[index]
@@ -484,10 +551,14 @@ struct QwenStrictToolSchema: Sendable {
                     throw ToolConstraintSchemaError.unsupported("$ref target is missing")
                 }
             }
+            if simpleResourceOnly, !isInklingSchema(node) {
+                throw ToolConstraintSchemaError.unsupported("reference target is not a schema")
+            }
             return node
         }
         func schema(_ node: StrictJSON, _ open: [String]) throws -> StrictJSON {
             remaining -= 1
+            try checkResource(node)
             guard remaining > 0, open.count <= 32 else {
                 throw ToolConstraintSchemaError.unsupported("$ref expansion exceeds its bounds")
             }

@@ -1,6 +1,6 @@
 # Native block-generation adapter
 
-> Last updated: 2026-12-09
+> Last updated: 2026-12-14
 
 This page explains the native block engine and its provider bridge boundary.
 DiffusionGemma uses explicit native-container ownership through ordinary slot
@@ -298,7 +298,18 @@ integrity, load admission, post-load checks, reslice and failure-unwind ordering
 `EngineV2ServingPreparation` never invents an AR target or assistant for diffusion;
 ordinary MTP upgrade retains its existing target eligibility and object identity.
 
-The AR first-token forecast does not estimate diffusion convergence.
+The Qwen4 cohort threshold in `SDKFeatureDefaults` (`DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS`)
+controls autoregressive drafts, not native block width. The SDK defaults are `4`
+for Qwen4-35B-A3B (`qwen4_moe`) and `5` for other Qwen4 targets (such as
+Flash-Next). When unset or empty on M5 Max and M5 Ultra, `SDKFeatureDefaults`
+injects `2` so Qwen4 skips drafting when two or more rows decode together
+(measured on A3B; because the key is process-wide, it also applies to Flash-Next
+when unset; explicit service overrides `=4` for A3B and `=5` for Flash-Next
+restore the 0.10.25 thresholds). It does not disable the native block planner or
+limit how many native requests the bridge can admit.
+
+The AR first-token forecast, including the optional fixed-grid finishing
+claim projection, does not estimate diffusion convergence.
 `DiffusionGemmaProviderBridge.make` does not enable that forecast; existing
 absolute-expiry checks remain in place. Native first-block projections and fleet
 routing need separate qualification before serving activation.

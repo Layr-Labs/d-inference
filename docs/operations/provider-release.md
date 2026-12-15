@@ -28,6 +28,29 @@ runs the SDK qualification with no secrets first; then the reusable
 staging and publication chain for one environment. To find the newest dev release, read
 `https://api.dev.darkbloom.dev/v1/releases/latest`.
 
+`ProviderCore.version` is prepared as `0.10.26` over `v0.10.25`. Review the
+[`v0.10.26` changelog entry](../../CHANGELOG.md) and
+[provider release notes](../releases/provider-v0.10.26.md) for Gemma 4 tool-call checks and
+Qwen4-35B-A3B prompt scheduling, the M5 Max and M5 Ultra Qwen4 concurrent decode policy
+(`DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS=2` when unset, measured on A3B and also affecting
+Flash-Next; SDK defaults `4` for A3B `qwen4_moe` and `5` for Flash-Next and other Qwen4
+targets; service rollback `=4` for A3B and `=5` for Flash-Next) and opt-in Inkling
+validation. The candidate SDK pin includes fixed-grid finishing claims in first-token forecasts.
+Confirm the reviewed SDK revision is available from the upstream release history before tagging.
+
+Before tagging `v0.10.26`:
+
+- Require full CI on the final preparation head, including provider and cluster tests, Release Integrity,
+  documentation checks and SDK 27 qualification. Record the run links in the preparation PR.
+- After merge, verify the release commit on `master`, the version, the complete prepared tree and
+  the production build default. Run signed validation on that commit. Stop if validation fails or
+  `master` moves. Only the validated commit may be tagged.
+- Verify the actual build checkout, including each nested library at its immediate parent's pinned
+  revision. Require clean inputs throughout. Compare the signed, notarized artifact's checksum with
+  the published bytes. A failed publication resumes from the retained artifact.
+
+### Previous preparation: v0.10.25
+
 `ProviderCore.version` is prepared as `0.10.25` over `v0.10.24` (`5cd98b408e938839c2c2b4677d3985f3070ff6c3`), with the
 changes listed in the [`v0.10.25` changelog entry](../../CHANGELOG.md) and its release notes
 ([`docs/releases/provider-v0.10.25.md`](../releases/provider-v0.10.25.md)): the serial-number fallback reads the
@@ -804,8 +827,12 @@ with `version_override` or with `validation_only`. The version is
    bucket grants that federated identity itself (direct Workload Identity
    Federation): no service account is impersonated, so no service account's
    IAM changes. The identity may only create objects under `releases/` in
-   that bucket. The Terraform root `pentest` of darkbloom-platform makes the
-   bucket, the provider and the grant.
+   that bucket. Because GitHub Actions checks reusable-workflow permissions
+   statically at startup, every caller of `release-provider.yml`
+   (`release-swift.yml` and `release-dev-branch.yml`) grants `id-token: write`,
+   while every other job inside `release-provider.yml` narrows its job
+   permissions without `id-token`. The Terraform root `pentest` of
+   darkbloom-platform makes the bucket, the provider and the grant.
 
 The lane makes no tag, no GitHub release and no R2 object, and it registers
 nothing (`stage-release` and `publish-release` do not run;

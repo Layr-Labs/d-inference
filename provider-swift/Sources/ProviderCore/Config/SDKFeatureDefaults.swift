@@ -11,7 +11,7 @@ import Darwin
 ///
 /// An operator value always wins: a switch the environment (the shell, or the
 /// LaunchAgent plist, which forwards each key) sets to a non-empty value is the
-/// SDK's to read, so `<KEY>=0` is the kill switch and restores 0.10.12's
+/// SDK's to read. For boolean switches `<KEY>=0` is the kill switch and restores 0.10.12's
 /// behaviour on every model, and `1` turns a switch on for every model. A switch
 /// left unset (or empty) follows this release's evidence, on only where it was
 /// measured in its ON state:
@@ -214,19 +214,28 @@ public enum SDKFeatureDefaults {
     /// identical. On by default on an M5 Ultra only: not measured on other chips.
     static let gemmaFusedDecode: [String] = ["DARKBLOOM_GEMMA4_FUSED_NORMS", "DARKBLOOM_GEMMA_LAYER_SUBMIT"]
 
-    /// Process-wide switches on by default only on an M5 Ultra, the chip they
-    /// were measured on, as `MTPAutomaticVerificationPolicy` scopes Gemma 4's
-    /// draft depth by chip. In this release: Gemma 4's fused decode kernels
-    /// with its layer submission. Any other chip, and an operator's value on
-    /// any chip, keep the SDK's own default.
+    /// The SDK stops drafting at this many decode rows, not at this many
+    /// admitted requests. Keep the solo drafter and the ordinary batch width.
+    /// SDK defaults are `4` for Qwen4-35B-A3B (`qwen4_moe`) and `5` for other
+    /// Qwen4 targets (e.g. Flash-Next). Two Qwen4 A3B streams on M5 Ultra
+    /// measured 138–139 vs 33–44 tok/s each with identical sampled output (and
+    /// M5 Max measured 99.58 vs 41.49 tok/s); because the SDK reads this key
+    /// process-wide once at startup, injecting `2` on M5 Max/Ultra also applies
+    /// to Flash-Next when unset (`=4` restores A3B, `=5` restores Flash-Next).
+    static let qwen4CohortRowsKey = "DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS"
+
     static let m5UltraOnly: [String] = gemmaFusedDecode
 
-    /// `onByDefault` plus the chip-scoped switches for `chipName`
-    /// (`parseChipIdentity`); `m5Ultra` is `m5UltraOnly` unless a test passes one.
-    static func chipScopedOnByDefault(chipName: String, m5Ultra: [String] = SDKFeatureDefaults.m5UltraOnly) -> [String] {
+    private static func defaultValue(for key: String) -> String {
+        key == qwen4CohortRowsKey ? "2" : "1"
+    }
+
+    /// Max and Ultra share the Qwen4 threshold, but only Ultra gets Gemma's decode switches.
+    static func chipScopedOnByDefault(chipName: String) -> [String] {
         switch parseChipIdentity(chipName) {
-        case (.m5, .ultra): return SDKFeatureDefaults.onByDefault + m5Ultra
-        default: return SDKFeatureDefaults.onByDefault
+        case (.m5, .ultra): return onByDefault + m5UltraOnly + [qwen4CohortRowsKey]
+        case (.m5, .max): return onByDefault + [qwen4CohortRowsKey]
+        default: return onByDefault
         }
     }
 
@@ -267,15 +276,16 @@ public enum SDKFeatureDefaults {
     static let injectableKeys: Set<String> = Set([
         "DARKBLOOM_GEMMA_SCHEMA_COERCION", NativeReasoningBudget.environmentKey, "DARKBLOOM_GEMMA_REOPENED_THOUGHTS",
         "DARKBLOOM_CBV2_FINISHING_PROMPT_LANE", "DARKBLOOM_CBV2_TOPK_FIRST", "DARKBLOOM_QWEN4_DECODE_TEXT_POSITIONS",
+        qwen4CohortRowsKey,
         // Still recognized when a parent running a build with the M5 Ultra row-block default passes it marked.
         "DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS",
     ]).union(m5UltraOnly)
 
     /// The keys a parent `darkbloom` injected: named in `environment`'s marker,
-    /// injectable, with the value still `1`.
+    /// injectable, with the release value still present.
     static func inherited(_ environment: [String: String]) -> Set<String> {
         Set((environment[injectedMarkerKey] ?? "").split(separator: ",").map(String.init))
-            .filter { injectableKeys.contains($0) && environment[$0] == "1" }
+            .filter { injectableKeys.contains($0) && environment[$0] == defaultValue(for: $0) }
     }
 
     /// Whether `key`'s value is the release's (this process's, or a parent's
@@ -322,6 +332,7 @@ public enum SDKFeatureDefaults {
         logprobBuilds: Set<String> = logprobRowBuilds,
         logitBiasBuilds: Set<String> = logitBiasRowBuilds,
         inklingGrammarSpans: Bool = InklingAutoToolGrammar.enabled,
+        gemmaGrammarSpans: Bool = GemmaAutoToolGrammar.enabled,
         modelType: String? = nil,
         argumentGrammar: ToolArgumentGrammar.Setting = ToolArgumentGrammar.current
     ) -> [String] {
@@ -334,7 +345,10 @@ public enum SDKFeatureDefaults {
            matches(spansBuilds, modelId: modelId)
                || (inklingGrammarSpans && inklingGrammarSpansBuilds.contains(modelId))
                // A held tool request's reasoning and text draft; its call frames decode target-only.
-               || ToolArgumentGrammar.covers(modelType: modelType, setting: argumentGrammar) {
+               || ToolArgumentGrammar.covers(modelType: modelType, setting: argumentGrammar)
+               // Gemma 4's `auto` tool grammar (`GemmaAutoToolGrammar`, off by
+               // default): its thoughts and answers draft, its calls do not.
+               || GemmaAutoToolGrammar.covers(modelType: modelType, enabled: gemmaGrammarSpans) {
             config.freeSpanSpeculation = true
             on.append(constraintSpansKey)
         }
@@ -405,7 +419,7 @@ public enum SDKFeatureDefaults {
         onByDefault: [String] = onByDefault, environment: [String: String]
     ) -> [String: String] {
         onByDefault.reduce(into: [:]) { out, key in
-            if environment[key]?.isEmpty ?? true { out[key] = "1" }
+            if environment[key]?.isEmpty ?? true { out[key] = defaultValue(for: key) }
         }
     }
 
@@ -418,7 +432,7 @@ public enum SDKFeatureDefaults {
     }
 
     /// A key a parent `darkbloom` injected (named in its marker, value still
-    /// `1`) counts as unset, so this release's list decides it again: re-set
+    /// the release default) counts as unset, so this release's list decides it again: re-set
     /// and recorded as injected if listed, unset if not. Every listed key the
     /// environment leaves unset or empty is turned on; the marker names them.
     static func plan(onByDefault: [String] = onByDefault, environment: [String: String]) -> Plan {
@@ -476,7 +490,8 @@ public enum SDKFeatureDefaults {
                         logprobBuilds: Set<String> = [],
                         logitBiasBuilds: Set<String> = []) -> String? {
         var on = injected.sorted().map { key in
-            key == NativeReasoningBudget.environmentKey
+            if key == qwen4CohortRowsKey { return "\(key)=\(defaultValue(for: key))" }
+            return key == NativeReasoningBudget.environmentKey
                 ? "\(key) (\(reasoningBudgetFamilies.map { "\($0)" }.sorted().joined(separator: ", ")))" : key
         }
         for (key, builds, scope) in [(constraintSpansKey, spansBuilds, ""),

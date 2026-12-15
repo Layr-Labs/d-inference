@@ -62,7 +62,7 @@ struct KillSwitchForwardingTests {
     static let qwen4KillsOf20261207: [String: String] = [
         "DARKBLOOM_QWEN4_MULTIROW_QMV_SPLIT_WINDOW": "0", "DARKBLOOM_QWEN4_QSA_PAGED_SELECTED": "0",
         "DARKBLOOM_QWEN4_PAGED_SELECTED_GATHER_BOUND": "0", "DARKBLOOM_QWEN4_QSA_PARALLEL_SCORES": "0",
-        "DARKBLOOM_QWEN4_QSA_PARALLEL_FULL_KV": "0", "DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS": "5",
+        "DARKBLOOM_QWEN4_QSA_PARALLEL_FULL_KV": "0", "DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS": "4",
         "DARKBLOOM_QWEN4_AFFINE_QMM": "0", "DARKBLOOM_QWEN4_AFFINE_INJECT_PAD": "0",
         "DARKBLOOM_QWEN4_AFFINE_QMV": "0", "DARKBLOOM_QWEN4_GATHER_QMM": "0", "DARKBLOOM_QWEN4_BF16_HIDDEN": "0",
         "DARKBLOOM_QWEN4_FUSE_ELEMENTWISE": "0", "DARKBLOOM_QWEN4_GDN_BLOCKED": "0",
@@ -173,9 +173,16 @@ struct KillSwitchForwardingTests {
             let entry = Qwen4KillSwitches.byKey[key]
             #expect(entry?.restoringValue == value, "\(key)")
             #expect(entry?.changesCapacity == Qwen4KillSwitchesTests.capacity.contains(key), "\(key)")
-            #expect(Self.forwarded(key, value) == value, "\(key)=\(value)")
+            for restoring in entry?.restoringValues ?? [value] {
+                #expect(Self.forwarded(key, restoring) == restoring, "\(key)=\(restoring)")
+            }
             let other = value == "1" ? "0" : "1"
             #expect(Self.forwarded(key, other) == nil, "\(key)=\(other)")
+        }
+        let cohortKey = "DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS"
+        #expect(Qwen4KillSwitches.byKey[cohortKey]?.restoringValues == ["4", "5"])
+        for rejected in ["", "0", "1", "2", "3", "6", " 4 ", " 5 ", "off", "invalid"] {
+            #expect(Self.forwarded(cohortKey, rejected) == nil, "\(cohortKey)=\(rejected)")
         }
     }
 }

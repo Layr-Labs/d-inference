@@ -137,6 +137,7 @@ on:
 permissions:
   contents: write   # gh release create (granted to the reusable workflow)
   actions: read     # download the unsigned artifact from this run
+  id-token: write   # stage-pentest OIDC (required on every release-provider.yml caller; all other jobs narrow it out)
 
 jobs:
   # SDK 27 qualification of the run's one lane (release-qualify.yml), before
@@ -242,10 +243,9 @@ jobs:
   # the pen-test's bucket (release-provider.yml, job stage-pentest). It makes
   # no tag, no GitHub release and no R2 object, and registers nothing: the
   # pen-test's register Job registers it with the pen-test's own release key.
-  # id-token: write reaches only this lane; in release-provider.yml only
-  # stage-pentest asks for a token. contents: write is only what the reusable
-  # workflow's publish-release job declares (a caller must grant what its jobs
-  # declare, as release-dev-branch.yml does); that job never runs for pentest.
+  # In release-provider.yml only stage-pentest asks for an OIDC token (all
+  # other jobs declare narrower permissions without id-token), and every caller
+  # of release-provider.yml must grant the union of its jobs' permissions.
   pentest:
     needs: qualify
     # A resume is prod's only: resolve-provider-release.sh refuses it for pentest.

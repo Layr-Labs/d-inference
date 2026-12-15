@@ -87,13 +87,26 @@ enum InklingAutoToolGrammar {
         // its declared name (`InklingAutoToolFreeArguments`).
         let tools: [CompiledToolSchema]
         var freed = false, widened = false, bounded = false
-        if let compiled = prepared.compiledTools, !compiled.isEmpty {
-            tools = compiled
+        let plan = InklingAutoCallCheck.grammarPlan(prepared, allowFree: freeArguments)
+        if prepared.checksEveryInklingCall && plan == nil { return declined(.schema) }
+        let original = plan?.typed
+        let open = InklingAutoToolFreeArguments.namesOnly(plan?.free ?? [])
+        let exact: [CompiledToolSchema]?
+        if let original, original.isEmpty {
+            exact = []
+        } else if let original {
+            exact = try? ToolConstraintSchemaCompiler.compile(tools: original, mode: .auto)
+        } else {
+            exact = prepared.compiledTools
+        }
+        if let compiled = exact, !compiled.isEmpty || !open.isEmpty {
+            tools = compiled + open
+            freed = !open.isEmpty
         } else if freeArguments || widens || bounds,
-                  let split = InklingAutoToolFreeArguments.split(prepared.tools, widens: widens,
+                  let split = InklingAutoToolFreeArguments.split(original ?? prepared.tools, widens: widens,
                                                                  freesArguments: freeArguments, bounds: bounds) {
-            tools = split.compiled + InklingAutoToolFreeArguments.namesOnly(split.free)
-            freed = !split.free.isEmpty
+            tools = split.compiled + InklingAutoToolFreeArguments.namesOnly(split.free) + open
+            freed = !split.free.isEmpty || !open.isEmpty
             widened = split.widened > 0
             bounded = split.bounded > 0
         } else {

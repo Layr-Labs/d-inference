@@ -301,8 +301,8 @@ ordinary MTP upgrade retains its existing target eligibility and object identity
 The Qwen4 cohort threshold in `SDKFeatureDefaults` (`DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS`)
 controls autoregressive drafts, not native block width. The SDK default is `5`
 for both Qwen4-35B-A3B (`qwen4_moe`) and other Qwen4 targets (such as
-Flash-Next), enabling concurrent speculative drafting through four decode rows
-on all chips; `SDKFeatureDefaults` no longer injects `2` on M5 Max and M5 Ultra
+Flash-Next). A3B can draft through four decode rows on all chips; Flash-Next
+still speculates on only one row. `SDKFeatureDefaults` no longer injects `2` on M5 Max and M5 Ultra
 and strips marked `=2` inherited from a 0.10.26 parent while preserving explicit
 operator overrides (`=2` for 0.10.26 solo-only rollback, `=4` for 0.10.25 c4-off
 rollback, `=5` for the explicit SDK default). It does not disable the native

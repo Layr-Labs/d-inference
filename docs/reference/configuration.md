@@ -920,7 +920,7 @@ them.
 | Switch | Restoring value | Notes |
 |---|---|---|
 | `DARKBLOOM_QWEN4_BATCHED_QSA` | `0` | changes capacity: drops reviewed serving profiles |
-| `DARKBLOOM_QWEN4_MULTIROW` | `0`, `false`, `no` or `off` | changes capacity: drops reviewed serving profiles |
+| `DARKBLOOM_QWEN4_MULTIROW` | `0`, `false`, `no` or `off` | Disables exact multirow and limits A3B MTP warm-ups to solo shapes. Changes capacity: drops reviewed serving profiles. |
 | `DARKBLOOM_QWEN4_COMPANY_INVARIANT_PREFILL` | `0`, `false`, `no` or `off` | changes capacity: drops reviewed serving profiles |
 | `DARKBLOOM_QWEN4_MULTIROW_BANK` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_MULTIROW_DENSE` | `0`, `false`, `no` or `off` | - |
@@ -942,7 +942,7 @@ them.
 | `DARKBLOOM_QWEN4_GDN_ROW_STATES` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_CBV2_PAGED_ROWS_SDPA` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_MTP_COHORTS` | `0`, `false`, `no` or `off` | changes capacity: drops reviewed serving profiles |
-| `DARKBLOOM_QWEN4_MTP_ROW_WIDTHS` | `0`, `false`, `no` or `off` | changes capacity: drops reviewed serving profiles |
+| `DARKBLOOM_QWEN4_MTP_ROW_WIDTHS` | `0`, `false`, `no` or `off` | Commits a common width and skips cohort prefolds; solo prefolds remain available. Changes capacity: drops reviewed serving profiles. |
 | `DARKBLOOM_QWEN4_MTP_COHORT_DRAFTS` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_MTP_ORDINARY_HISTORY` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_MTP_CB_OPS` | `0` | - |
@@ -1024,7 +1024,7 @@ them.
 | `DARKBLOOM_QWEN4_PAGED_SELECTED_GATHER_BOUND` | `0` | on unless exactly `1` (or an on word for the selected-page read): `0` restores |
 | `DARKBLOOM_QWEN4_QSA_PARALLEL_SCORES` | `0` | on unless exactly `1` (or an on word for the selected-page read): `0` restores |
 | `DARKBLOOM_QWEN4_QSA_PARALLEL_FULL_KV` | `0` | on unless exactly `1` (or an on word for the selected-page read): `0` restores |
-| `DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS` | `2`, `4` or `5` | SDK default is `5` for both Qwen4-35B-A3B (`qwen4_moe`) and Flash-Next, enabling concurrent MTP through four decode rows on all chips (unwinding 0.10.26's M5 Max/Ultra `=2` injection while cleanly stripping marked `=2` inherited from a 0.10.26 parent). Changes capacity: drops reviewed serving profiles; exact `2` (0.10.26 solo-only rollback), `4` (0.10.25 c4-off rollback) or `5` (explicit SDK default) is forwarded as a service override. |
+| `DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS` | `2`, `4` or `5` | SDK default `5` on every chip: A3B can draft through four decode rows; Flash-Next still speculates on one row. `2` restores solo-only MTP and `4` stops drafting at four rows. A child strips a marked `2` inherited from 0.10.26. Every explicit cap, including `5`, drops reviewed serving profiles; leave unset to follow the reviewed default. |
 | `DARKBLOOM_QWEN4_AFFINE_QMM` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_AFFINE_INJECT_PAD` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_AFFINE_QMV` | `0`, `false`, `no` or `off` | - |
@@ -1109,7 +1109,7 @@ them.
 | `DARKBLOOM_QWEN4_PREFILL_MIRROR_NEEDS_ADMISSION` | `0`, `false`, `no` or `off` | changes capacity (admission pricing): drops reviewed serving profiles |
 | `DARKBLOOM_QWEN4_MTP_BACKLOG_TIGHT` | `0`, `false`, `no` or `off` | changes capacity (admission pricing): drops reviewed serving profiles |
 | `DARKBLOOM_QWEN4_SMALL_LIMIT_THINKING_OFF` | `0`, `false`, `no` or `off` | provider-side: keeps Qwen4-35B-A3B's default thinking for a small output limit (`Qwen4SmallLimitThinkingDefault`) |
-| `DARKBLOOM_QWEN4_PREPARE_MTP_KERNELS` | `0`, `false`, `no` or `off` | SDK-read (`Qwen4ExpTextModel.prepareConcurrentMTPKernels`): disables load-time Metal kernel pre-warming for Qwen4-35B-A3B MTP and multirow paths, restoring lazy first-use compilation |
+| `DARKBLOOM_QWEN4_PREPARE_MTP_KERNELS` | `0`, `false`, `no` or `off` | Restores lazy compilation for A3B target and MTP head kernels (`prepareConcurrentMTPKernels`, `prepareMTPModuleKernels`). Keeps reviewed serving profiles. |
 
 Provider-read Qwen4 defaults, forwarded by the LaunchAgent at any value
 (`LaunchAgent.inferencePassthroughEnvKeys`, `KillSwitchForwardingTests`):

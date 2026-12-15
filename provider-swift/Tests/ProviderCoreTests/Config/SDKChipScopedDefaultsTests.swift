@@ -51,6 +51,12 @@ struct SDKChipScopedDefaultsTests {
         let child = SDKFeatureDefaults.plan(onByDefault: defaults, environment: parent)
         #expect(child.unset.contains(key) && child.set[key] == nil)
         #expect(LaunchAgent.passthroughEnvironment(from: parent, injected: [])[key] == nil)
+        // A stale marker cannot suppress a value the operator subsequently changed.
+        for value in ["4", "5"] {
+            let changed = [SDKFeatureDefaults.injectedMarkerKey: key, key: value]
+            #expect(!SDKFeatureDefaults.plan(onByDefault: defaults, environment: changed).unset.contains(key))
+            #expect(LaunchAgent.passthroughEnvironment(from: changed, injected: [])[key] == value)
+        }
         // Explicit operator overrides (`2`, `4`, `5`) win and are forwarded by the service.
         for value in ["0", "1", "2", "3", "4", "5", "6", " 4 ", "invalid"] {
             let manual = [key: value]

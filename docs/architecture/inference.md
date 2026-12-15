@@ -71,7 +71,7 @@ per-layer table to row 0, and the repetition-penalty window keeps an
 out-of-vocabulary id as an empty slot, so it never changes another row's
 counts. Sources:
 `provider-swift/Sources/ProviderCore/Inference/Engine/Factory/EngineV2TokenIDBounds.swift`,
-`provider-swift/Sources/ProviderCore/Inference/Distributed/Installed/DistributedInstalledModel.swift`,
+`provider-swift/Sources/ProviderCore/Inference/Distributed/Engine/DistributedInstalledModel+TokenizerFit.swift`,
 `libs/darkbloom-cluster/Sources/DarkbloomClusterRuntime/Models/LayerStageTokenTables.swift`
 and `libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/CBv2TokenTables.swift`.
 

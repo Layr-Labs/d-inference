@@ -500,6 +500,8 @@ public enum LaunchAgent: Sendable {
     /// `DARKBLOOM_QWEN4_DECODE_STEPS_BETWEEN_CHUNKS`: GLM, the Super owner,
     /// Gemma 4 and Qwen4-35B-A3B run decode-only steps between prompt chunks by
     /// default; `0` is each rollback.
+    /// `DARKBLOOM_GPTOSS_DECODE_STEPS_BETWEEN_CHUNKS`: opt-in (`1`...`64`) for
+    /// GPT-OSS; unset or `0` keeps a chunk in every step.
     /// `DARKBLOOM_TTFT_TRACE` (diagnostic) and `DARKBLOOM_LOCAL_HEAD_HOLD_WAKE`:
     /// off by default; an on word logs each streamed local request's first-token
     /// path, and releases a held local response head at its first token.
@@ -804,6 +806,7 @@ public enum LaunchAgent: Sendable {
         NemotronSuperLocalPrefill.decodeStepsKey,
         EngineV2Factory.gemma4DecodeStepsKey,
         EngineV2Factory.qwen4DecodeStepsKey,
+        EngineV2Factory.gptossDecodeStepsKey,
         LocalTTFTTrace.environmentKey,
         LocalHeadHoldWake.environmentKey,
         LifecycleStateWriteGate.environmentKey,

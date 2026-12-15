@@ -571,6 +571,7 @@ public actor ProviderLoop {
     internal var meFirstResumeTimer: Task<Void, Never>?
     internal var meFirstTimerGeneration: UInt64 = 0
     internal var meFirstNowMs: @Sendable () -> Int64 = { Int64(Date().timeIntervalSince1970 * 1_000) }
+    var coalesceTerminalCapacity = ProcessInfo.processInfo.environment[ProviderLoop.coalesceTerminalCapacityKey] == "1"
     /// Test seam, nil in production: replaces the capacity rebuild, which
     /// reads MLX's Metal allocator, so loop tests on a serving Mac never open
     /// the GPU.

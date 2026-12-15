@@ -1038,6 +1038,7 @@ extension ProviderLoop {
         // chunk back from its JSON delta.
         let me = self
         let terminalMemory = terminalMemoryForTesting
+        let refreshOnCleanupOnly = coalesceTerminalCapacity && !isClusterMember
         #if DEBUG
         let usageSealFails = usageSealFailsForTesting
         let blindUsageSigningFails = blindUsageSigningFailsForTesting
@@ -1986,8 +1987,12 @@ extension ProviderLoop {
                     ttftMs: ttftMs)
             }
 
-            // Update state
-            await me.updateAggregateCapacity()
+            // finishInflightRequest always refreshes after removing this task, even
+            // on seal failure. Optionally skip the intermediate, still-inflight
+            // snapshot so a slow peer slot cannot hold up signed usage.
+            if !refreshOnCleanupOnly || cancelledMidStream {
+                await me.updateAggregateCapacity()
+            }
 
             // Send completion
             let seSignStart = SuspendingClock.now

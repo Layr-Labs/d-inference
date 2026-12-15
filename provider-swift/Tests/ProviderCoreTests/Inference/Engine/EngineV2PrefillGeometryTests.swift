@@ -97,8 +97,7 @@ private func sdkGeometry(stripe: Int?) -> Geometry {
 @Suite("Production prefill geometry")
 struct EngineV2PrefillGeometryTests {
     @Test func qwen4MoEStripePolicySupportsBothReleaseGrids() {
-        let stripe = EngineV2Factory.defaultQwen4MoESoloPrefillStripeTokens
-        #expect([2048, 4096].contains(stripe))
+        #expect(EngineV2Factory.defaultQwen4MoESoloPrefillStripeTokens == 4096)
         let key = EngineV2Factory.qwen4A3BStripeKey
         for width in [2048, 4096] {
             let environment = LaunchAgent.passthroughEnvironment(from: [key: String(width)])
@@ -484,7 +483,7 @@ struct EngineV2PrefillGeometryEngineTests {
 
     @Test("Qwen4-35B-A3B uses its release stripe for both the grid and step budget")
     func qwen4MoEWidensStripeAndStepBudget() throws {
-        let stripe = EngineV2Factory.defaultQwen4MoESoloPrefillStripeTokens
+        let stripe = 4096
         #expect(EngineV2Factory.defaultSoloPrefillStripeTokens == 2048)
 
         for (label, model) in Qwen4DecodeStepsDefaultTests.loadedTargets(
@@ -494,6 +493,22 @@ struct EngineV2PrefillGeometryEngineTests {
             #expect(defaultGeometry == Geometry(
                 prefillChunkTokens: 512, maxBatchedTokensPerStep: stripe,
                 soloPrefillStripeTokens: stripe, bidirectionalMediaPrefillChunkCeiling: nil), "\(label)")
+
+            let key = EngineV2Factory.qwen4A3BStripeKey
+            for width in [2048, 4096, 8192] {
+                let shell = [key: String(width)]
+                let service = LaunchAgent.passthroughEnvironment(from: shell)
+                #expect(geometry(model, shell) == geometry(model, service))
+                #expect(geometry(model, service).soloPrefillStripeTokens == width)
+                #expect(geometry(model, service).maxBatchedTokensPerStep == width)
+            }
+            let equal = [key: "2048", EngineV2Factory.prefillChunkKey: "2048"]
+            let saved = LaunchAgent.passthroughEnvironment(from: equal)
+            #expect(geometry(model, saved) == geometry(model, equal))
+            #expect(geometry(model, saved).soloPrefillStripeTokens == nil)
+            #expect(geometry(model, saved).prefillChunkTokens == 2048)
+            #expect(geometry(model, [key: "0"]).soloPrefillStripeTokens == nil)
+            #expect(geometry(model, [key: "513"]) == defaultGeometry)
 
             let wide8k = geometry(model, [EngineV2Factory.soloPrefillStripeKey: "8192"])
             #expect(wide8k == Geometry(
@@ -524,6 +539,7 @@ struct EngineV2PrefillGeometryEngineTests {
         for (label, model) in Qwen4DecodeStepsDefaultTests.loadedTargets(
             textType: "qwen4_exp_text", topLevelType: "qwen4_exp")
         {
+            #expect(geometry(model, [EngineV2Factory.qwen4A3BStripeKey: "8192"]) == geometry(model))
             #expect(geometry(model) == sdkGeometry(stripe: EngineV2Factory.defaultSoloPrefillStripeTokens),
                 "\(label)")
         }

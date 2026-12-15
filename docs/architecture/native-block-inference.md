@@ -1,6 +1,6 @@
 # Native block-generation adapter
 
-> Last updated: 2026-12-14
+> Last updated: 2026-12-15
 
 This page explains the native block engine and its provider bridge boundary.
 DiffusionGemma uses explicit native-container ownership through ordinary slot
@@ -310,6 +310,20 @@ limit how many native requests the bridge can admit.
 
 The AR first-token forecast, including the optional fixed-grid finishing
 claim projection, does not estimate diffusion convergence.
+
+Autoregressive prefix-cache eligibility and SSD checkpoint layout are separate
+from native block planning. The tool-schema cache bypasses
+(`GemmaToolUnionTypeCache`, `GPTOSSToolSchemaCache`) inspect only the tools
+that are rendered into the prompt, so a `tool_choice` of `"none"` or a named
+tool no longer turns caching off because of an unrendered tool. The
+tool-history bypass (`ToolCallHistoryNullCache`) no longer applies to
+Qwen4-35B-A3B (`qwen4_moe`, `qwen4_moe_text`), whose native encoder preserves
+JSON `null` in history tool calls exactly.
+`Qwen4SegmentTokenCache` keys tokenized segments by a scoped SHA-256 digest
+with least-recently-used eviction and a 30-minute sliding expiry, and is
+disabled by `DARKBLOOM_PREFIX_CACHE=0`. Delta checkpoint layouts are listed in
+the [SSD KV cache reference](../reference/ssd-kv-cache.md). None of these change
+native block planning, diffusion canvases or resident prefix reuse.
 `DiffusionGemmaProviderBridge.make` does not enable that forecast; existing
 absolute-expiry checks remain in place. Native first-block projections and fleet
 routing need separate qualification before serving activation.

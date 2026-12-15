@@ -1,35 +1,41 @@
+import CryptoKit
+import DarkbloomProcessHardening
 import Foundation
+import MLX
 import Testing
 @testable import ProviderCore
 
-private final class MetallibBinderRecorder: @unchecked Sendable {
+/// Records what the binder gives MLX, in place of `GPU.setDefaultLibrary`.
+private final class InstalledLibraries: @unchecked Sendable {
     private let lock = NSLock()
-    private var recordedEvents: [String] = []
-    private var recordedLoaderPaths: [String] = []
+    private var installed: [NSData] = []
+    private let failure: (any Error)?
 
-    func event(_ value: String) {
-        lock.lock()
-        recordedEvents.append(value)
-        lock.unlock()
+    init(failure: (any Error)? = nil) {
+        self.failure = failure
     }
 
-    func loaderPath(_ value: String) {
-        lock.lock()
-        recordedLoaderPaths.append(value)
-        lock.unlock()
+    func install(_ library: NSData) throws {
+        try lock.withLock {
+            installed.append(library)
+            if let failure { throw failure }
+        }
     }
 
-    var events: [String] {
-        lock.lock()
-        defer { lock.unlock() }
-        return recordedEvents
-    }
+    var libraries: [NSData] { lock.withLock { installed } }
+}
 
-    var loaderPaths: [String] {
-        lock.lock()
-        defer { lock.unlock() }
-        return recordedLoaderPaths
-    }
+private struct RefusedLibrary: Error {}
+
+private func temporaryDirectory(_ name: String) throws -> URL {
+    let root = FileManager.default.temporaryDirectory
+        .appendingPathComponent("\(name)-\(UUID().uuidString)", isDirectory: true)
+    try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+    return root
+}
+
+private func sha256(_ data: Data) -> String {
+    SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
 }
 
 @Suite("metallib hash + runtime-loader locator", .serialized)
@@ -95,115 +101,134 @@ struct MetallibHashTests {
         )?.path == colocated.path)
     }
 
-    @Test("anonymous runtime snapshot survives post-registration path swap")
-    func boundSnapshotSurvivesSourceSwap() throws {
-        let root = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("mlx-snapshot-\(UUID().uuidString)", isDirectory: true)
+    @Test("MLX gets the bytes that were hashed; a later file change does not reach them")
+    func boundBytesSurviveFileChange() throws {
+        let root = try temporaryDirectory("mlx-bytes")
         defer { try? FileManager.default.removeItem(at: root) }
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let source = root.appendingPathComponent("mlx.metallib")
-        try Data("approved-runtime-bytes".utf8).write(to: source)
-        var namedWriterOpened = false
-        let snapshot = try makeRuntimeMetallibSnapshot(
-            sourceURL: source,
-            onAnonymousReady: { temporaryPath in
-                namedWriterOpened =
-                    FileHandle(forWritingAtPath: temporaryPath) != nil
-            }
-        )
-        #expect(!namedWriterOpened)
-        let approvedDigest = snapshot.digest
-        try Data("swapped-after-registration".utf8).write(to: source)
+        let approved = Data("approved-runtime-bytes".utf8)
+        try approved.write(to: source)
+        let recorder = InstalledLibraries()
+        let binder = RuntimeMetallibBinder(locateDefault: { nil }, install: { try recorder.install($0) })
 
-        #expect(hashFile(atPath: source.path) != approvedDigest)
-        #expect(hashFile(atPath: snapshot.loaderPath) == approvedDigest)
+        let digest = try #require(binder.bind(from: source))
+        let installed = try #require(recorder.libraries.first)
+        #expect(recorder.libraries.count == 1)
+        #expect(installed as Data == approved)
+        #expect(digest == sha256(installed as Data))
+
+        try Data("changed-after-bind".utf8).write(to: source)
+        #expect(hashFile(atPath: source.path) != digest)
+        #expect(installed as Data == approved)
+        #expect(sha256(installed as Data) == digest)
+        #expect(binder.bindingInfo()?.digest == digest)
     }
 
-    @Test("explicit test-bundle URL binds and hashes the anonymous snapshot")
-    func explicitTestBundleURLBinding() throws {
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("explicit-bundle-\(UUID().uuidString)", isDirectory: true)
+    @Test("explicit URL binds without the default locator; a rebind installs nothing")
+    func explicitURLBinding() throws {
+        let root = try temporaryDirectory("explicit-bundle")
         defer { try? FileManager.default.removeItem(at: root) }
         let macOSDirectory = root
-            .appendingPathComponent("ProviderCorePackageTests.xctest", isDirectory: true)
-            .appendingPathComponent("Contents/MacOS", isDirectory: true)
-        try FileManager.default.createDirectory(
-            at: macOSDirectory, withIntermediateDirectories: true)
+            .appendingPathComponent("ProviderCorePackageTests.xctest/Contents/MacOS", isDirectory: true)
+        try FileManager.default.createDirectory(at: macOSDirectory, withIntermediateDirectories: true)
         let explicitURL = macOSDirectory.appendingPathComponent("mlx.metallib")
         try Data("explicit-test-bundle-metallib".utf8).write(to: explicitURL)
-        let recorder = MetallibBinderRecorder()
+        let recorder = InstalledLibraries()
         let binder = RuntimeMetallibBinder(
             locateDefault: {
-                recorder.event("default-locator")
+                Issue.record("an explicit URL must not consult the default locator")
                 return nil
             },
-            setLoaderPath: { recorder.loaderPath($0) }
+            install: { try recorder.install($0) }
         )
 
         let digest = try #require(binder.bind(from: explicitURL))
-        let loaderPath = try #require(recorder.loaderPaths.first)
-        #expect(recorder.events.isEmpty)
-        #expect(recorder.loaderPaths.count == 1)
         #expect(digest == hashFile(atPath: explicitURL.path))
-        #expect(hashFile(atPath: loaderPath) == digest)
         #expect(binder.bindingInfo() == RuntimeMetallibBindingInfo(
             sourceURL: explicitURL.standardizedFileURL.resolvingSymlinksInPath(),
-            loaderPath: loaderPath,
             digest: digest
         ))
 
         #expect(binder.bind(from: explicitURL) == digest)
-        #expect(recorder.loaderPaths.count == 1)
+        #expect(recorder.libraries.count == 1)
     }
 
     @Test("nil bind resolves the production locator")
     func nilBindingUsesProductionLocator() throws {
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("default-bind-\(UUID().uuidString)", isDirectory: true)
+        let root = try temporaryDirectory("default-bind")
         defer { try? FileManager.default.removeItem(at: root) }
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let productionURL = root.appendingPathComponent("mlx.metallib")
         try Data("production-colocated-metallib".utf8).write(to: productionURL)
-        let recorder = MetallibBinderRecorder()
-        let binder = RuntimeMetallibBinder(
-            locateDefault: {
-                recorder.event("default-locator")
-                return productionURL
-            },
-            setLoaderPath: { recorder.loaderPath($0) }
-        )
+        let recorder = InstalledLibraries()
+        let binder = RuntimeMetallibBinder(locateDefault: { productionURL }, install: { try recorder.install($0) })
 
         let digest = try #require(binder.bind(from: nil))
-        #expect(recorder.events == ["default-locator"])
         #expect(digest == hashFile(atPath: productionURL.path))
-        #expect(hashFile(atPath: try #require(recorder.loaderPaths.first)) == digest)
+        #expect(sha256(try #require(recorder.libraries.first) as Data) == digest)
     }
 
-    @Test("bound source rejects a different path or changed digest")
+    @Test("bound source rejects a different path or changed bytes")
     func conflictingBindingFailsClosed() throws {
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("conflicting-bind-\(UUID().uuidString)", isDirectory: true)
+        let root = try temporaryDirectory("conflicting-bind")
         defer { try? FileManager.default.removeItem(at: root) }
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let firstURL = root.appendingPathComponent("first.metallib")
         let secondURL = root.appendingPathComponent("second.metallib")
-        try Data("first-approved-bytes".utf8).write(to: firstURL)
+        let first = Data("first-approved-bytes".utf8)
+        try first.write(to: firstURL)
         try Data("second-approved-bytes".utf8).write(to: secondURL)
-        let recorder = MetallibBinderRecorder()
-        let binder = RuntimeMetallibBinder(
-            locateDefault: { nil },
-            setLoaderPath: { recorder.loaderPath($0) }
-        )
+        let recorder = InstalledLibraries()
+        let binder = RuntimeMetallibBinder(locateDefault: { nil }, install: { try recorder.install($0) })
 
         let firstDigest = try #require(binder.bind(from: firstURL))
-        let retainedLoaderPath = try #require(recorder.loaderPaths.first)
         #expect(binder.bind(from: secondURL) == nil)
 
         try Data("mutated-after-bind".utf8).write(to: firstURL)
         #expect(binder.bind(from: firstURL) == nil)
-        #expect(recorder.loaderPaths.count == 1)
+        #expect(recorder.libraries.count == 1)
+        #expect(recorder.libraries.first as Data? == first)
         #expect(binder.bindingInfo()?.digest == firstDigest)
-        #expect(hashFile(atPath: retainedLoaderPath) == firstDigest)
+    }
+
+    @Test("a refused install or an unreadable source binds nothing")
+    func failedBindingLeavesNothingBound() throws {
+        let root = try temporaryDirectory("refused-bind")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("mlx.metallib")
+        try Data("library".utf8).write(to: source)
+
+        let refusing = InstalledLibraries(failure: RefusedLibrary())
+        let refused = RuntimeMetallibBinder(locateDefault: { nil }, install: { try refusing.install($0) })
+        #expect(refused.bind(from: source) == nil)
+        #expect(refused.bindingInfo() == nil)
+        #expect(refusing.libraries.count == 1)
+
+        let recorder = InstalledLibraries()
+        let binder = RuntimeMetallibBinder(locateDefault: { nil }, install: { try recorder.install($0) })
+        let empty = root.appendingPathComponent("empty.metallib")
+        try Data().write(to: empty)
+        for unusable in [root.appendingPathComponent("missing.metallib"), empty, root] {
+            #expect(binder.bind(from: unusable) == nil)
+        }
+        #expect(binder.bind(from: nil) == nil)
+        #expect(recorder.libraries.isEmpty)
+        #expect(binder.bindingInfo() == nil)
+    }
+
+    @Test("after the first GPU operation MLX refuses the bytes and nothing is bound")
+    func lateBindingFailsClosed() throws {
+        // The first GPU operation makes MLX create its default library.
+        let sum = MLXArray([1, 2, 3] as [Float]) + MLXArray([4, 5, 6] as [Float])
+        eval(sum)
+        #expect(sum.asArray(Float.self) == [5, 7, 9])
+        let root = try temporaryDirectory("late-bind")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("mlx.metallib")
+        try Data(repeating: 0x5a, count: 4096).write(to: source)
+        let binder = RuntimeMetallibBinder(locateDefault: { nil }, install: { try GPU.setDefaultLibrary($0) })
+
+        #expect(binder.bind(from: source) == nil)
+        #expect(binder.bindingInfo() == nil)
+        #expect((MLXArray([2] as [Float]) * 3).asArray(Float.self) == [6])
     }
 
     @Test("runtime locator fails closed when loader-visible files are absent")
@@ -217,173 +242,5 @@ struct MetallibHashTests {
             executableURL: executable,
             fileExists: { _ in false }
         ) == nil)
-    }
-}
-
-/// Debug builds' snapshot directory (`privateDirectory: false`).
-@Suite("runtime metallib temporary directory", .serialized)
-struct RuntimeMetallibTemporaryDirectoryTests {
-    @Test("explicit TMPDIR is used and the snapshot is anonymous before copying")
-    func explicitDirectory() throws {
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("metallib temp \(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let source = root.appendingPathComponent("source.metallib")
-        try Data("approved source".utf8).write(to: source)
-        for directory in [root.path, root.path + "/"] {
-            var selectedPath: String?
-            let snapshot = try makeRuntimeMetallibSnapshot(
-                sourceURL: source, environment: ["TMPDIR": directory], privateDirectory: false,
-                onAnonymousReady: { path in
-                    selectedPath = path
-                    #expect(!FileManager.default.fileExists(atPath: path))
-                    #expect(FileHandle(forWritingAtPath: path) == nil)
-                })
-            let selected = try #require(selectedPath)
-            #expect(URL(fileURLWithPath: selected).deletingLastPathComponent().path == root.path)
-            #expect(hashFile(atPath: snapshot.loaderPath) == snapshot.digest)
-            #expect(snapshot.digest == hashFile(atPath: source.path))
-        }
-    }
-
-    @Test("invalid or missing explicit TMPDIR fails without fallback")
-    func invalidDirectory() throws {
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("metallib-invalid-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        defer { try? FileManager.default.removeItem(at: root) }
-        let source = root.appendingPathComponent("source.metallib")
-        try Data("source".utf8).write(to: source)
-        for directory in ["", "relative", "/invalid\0suffix"] {
-            #expect(throws: RuntimeMetallibBindingError.invalidTemporaryDirectory) {
-                try makeRuntimeMetallibSnapshot(sourceURL: source, environment: ["TMPDIR": directory],
-                                                privateDirectory: false)
-            }
-        }
-        #expect(throws: RuntimeMetallibBindingError.snapshotCreateFailed) {
-            try makeRuntimeMetallibSnapshot(
-                sourceURL: source, environment: ["TMPDIR": root.appendingPathComponent("missing").path],
-                privateDirectory: false)
-        }
-        #expect(throws: RuntimeMetallibBindingError.snapshotCreateFailed) {
-            try makeRuntimeMetallibSnapshot(sourceURL: source, environment: ["TMPDIR": source.path],
-                                            privateDirectory: false)
-        }
-    }
-
-    @Test("absent TMPDIR preserves Foundation's default")
-    func defaultDirectory() throws {
-        let source = FileManager.default.temporaryDirectory.appendingPathComponent("metallib-default-\(UUID().uuidString)")
-        try Data("source".utf8).write(to: source)
-        defer { try? FileManager.default.removeItem(at: source) }
-        var selectedPath: String?
-        _ = try makeRuntimeMetallibSnapshot(sourceURL: source, environment: [:], privateDirectory: false,
-                                            onAnonymousReady: { selectedPath = $0 })
-        let selected = try #require(selectedPath)
-        #expect(URL(fileURLWithPath: selected).deletingLastPathComponent().path == URL(fileURLWithPath: NSTemporaryDirectory()).path)
-    }
-}
-
-/// Release builds keep the snapshot out of any directory the launch
-/// environment names (`makeRuntimeMetallibSnapshot(privateDirectory: true)`).
-@Suite("runtime metallib private snapshot directory", .serialized)
-struct RuntimeMetallibPrivateDirectoryTests {
-    private static func makeRoot() throws -> URL {
-        let root = FileManager.default.temporaryDirectory
-            .appendingPathComponent("metallib-private-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        return root
-    }
-
-    private static func permissions(_ path: String) throws -> Int {
-        try #require(FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? NSNumber).intValue
-    }
-
-    @Test("TMPDIR is ignored; the snapshot is anonymous in an owner-only directory")
-    func ignoresTMPDIR() throws {
-        let root = try Self.makeRoot()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let elsewhere = root.appendingPathComponent("environment-tmp", isDirectory: true)
-        try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
-        let userTemporary = root.appendingPathComponent("user-tmp", isDirectory: true)
-        try FileManager.default.createDirectory(at: userTemporary, withIntermediateDirectories: true)
-        let source = root.appendingPathComponent("source.metallib")
-        try Data("approved runtime bytes".utf8).write(to: source)
-
-        var selectedPath: String?
-        let snapshot = try makeRuntimeMetallibSnapshot(
-            sourceURL: source, environment: ["TMPDIR": elsewhere.path],
-            privateDirectory: true, userTemporaryDirectory: { userTemporary.path },
-            onAnonymousReady: { path in
-                selectedPath = path
-                #expect(!FileManager.default.fileExists(atPath: path))
-                #expect(FileHandle(forWritingAtPath: path) == nil)
-            })
-        let selected = try #require(selectedPath)
-        let directory = userTemporary.appendingPathComponent(privateMetallibSnapshotDirectoryName)
-        #expect(URL(fileURLWithPath: selected).deletingLastPathComponent().path == directory.path)
-        #expect(try Self.permissions(directory.path) == 0o700)
-        #expect(try FileManager.default.contentsOfDirectory(atPath: elsewhere.path).isEmpty)
-        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
-        #expect(snapshot.digest == hashFile(atPath: source.path))
-        #expect(hashFile(atPath: snapshot.loaderPath) == snapshot.digest)
-    }
-
-    @Test("an existing directory of this user's is narrowed to 0700 and reused")
-    func narrowsExistingDirectory() throws {
-        let root = try Self.makeRoot()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let directory = root.appendingPathComponent(privateMetallibSnapshotDirectoryName)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
-                                                attributes: [.posixPermissions: 0o755])
-        let source = root.appendingPathComponent("source.metallib")
-        try Data("source".utf8).write(to: source)
-        let snapshot = try makeRuntimeMetallibSnapshot(
-            sourceURL: source, environment: [:], privateDirectory: true, userTemporaryDirectory: { root.path })
-        #expect(try Self.permissions(directory.path) == 0o700)
-        #expect(hashFile(atPath: snapshot.loaderPath) == snapshot.digest)
-    }
-
-    @Test("a symbolic link in place of the directory is refused, not followed")
-    func refusesSymbolicLinkDirectory() throws {
-        let root = try Self.makeRoot()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let target = root.appendingPathComponent("target", isDirectory: true)
-        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true,
-                                                attributes: [.posixPermissions: 0o700])
-        try FileManager.default.createSymbolicLink(
-            at: root.appendingPathComponent(privateMetallibSnapshotDirectoryName), withDestinationURL: target)
-        let source = root.appendingPathComponent("source.metallib")
-        try Data("source".utf8).write(to: source)
-        #expect(throws: RuntimeMetallibBindingError.invalidTemporaryDirectory) {
-            try makeRuntimeMetallibSnapshot(
-                sourceURL: source, environment: [:], privateDirectory: true, userTemporaryDirectory: { root.path })
-        }
-        #expect(try FileManager.default.contentsOfDirectory(atPath: target.path).isEmpty)
-    }
-
-    @Test("an unset, relative or missing user temporary directory fails without fallback")
-    func invalidUserTemporaryDirectory() throws {
-        let root = try Self.makeRoot()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let source = root.appendingPathComponent("source.metallib")
-        try Data("source".utf8).write(to: source)
-        for directory in [nil, "", "relative", root.appendingPathComponent("missing").path] as [String?] {
-            #expect(throws: RuntimeMetallibBindingError.invalidTemporaryDirectory) {
-                try makeRuntimeMetallibSnapshot(
-                    sourceURL: source, environment: ["TMPDIR": root.path], privateDirectory: true,
-                    userTemporaryDirectory: { directory })
-            }
-        }
-    }
-
-    @Test("the system's per-user temporary directory is an existing directory of this user's")
-    func systemUserTemporaryDirectory() throws {
-        let directory = try #require(darwinUserTemporaryDirectory())
-        #expect(directory.hasPrefix("/"))
-        let attributes = try FileManager.default.attributesOfItem(atPath: directory)
-        #expect(attributes[.type] as? FileAttributeType == .typeDirectory)
-        #expect((attributes[.ownerAccountID] as? NSNumber)?.uint32Value == geteuid())
     }
 }

@@ -169,14 +169,12 @@ enum GLM5NextWorkerQualification {
             executable = URL(fileURLWithPath: String(cString: bytes)).resolvingSymlinksInPath().path
             library = URL(fileURLWithPath: executable).deletingLastPathComponent().appendingPathComponent("mlx.metallib").path
             stamps = try [Self.stamp(executable), Self.stamp(library)]
+            // MLX creates its default library from the bytes `WorkerMain` bound,
+            // so the receipt names their digest, not the file's current bytes.
             guard try WorkerCapabilityInput.hash(executable, maximumBytes: 1 << 30, deadline: deadline) == expected.binarySHA256,
-                  try WorkerCapabilityInput.hash(library, maximumBytes: 1 << 30, deadline: deadline) == expected.metallibSHA256,
-                  let device = MTLCopyAllDevices().first ?? MTLCreateSystemDefaultDevice() else {
+                  WorkerMetallibBinding.process.sha256 == expected.metallibSHA256 else {
                 throw invalid("Executable/Metal library identity differs from measured environment")
             }
-            // Require the first native library search location to be loadable;
-            // fallback bundle/default libraries cannot silently satisfy this receipt.
-            _ = try device.makeLibrary(URL: URL(fileURLWithPath: library))
             try check()
         }
         func check() throws {

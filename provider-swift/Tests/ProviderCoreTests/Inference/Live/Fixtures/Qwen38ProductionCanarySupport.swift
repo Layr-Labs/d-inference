@@ -157,7 +157,6 @@ enum Qwen38ProductionCanary {
                 + " status=\(status)"
                 + " requested_metallib=\(requestedMetallib?.path ?? "none")"
                 + " bound_metallib=\(binding?.sourceURL.path ?? "none")"
-                + " loader_path=\(binding?.loaderPath ?? "none")"
                 + " metallib_hash=\(binding?.digest ?? "none")"
                 + " nax=\(capabilities.contains(.mlxNAX))"
                 + " detail=\(detail)"

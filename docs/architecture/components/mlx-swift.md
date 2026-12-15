@@ -1,6 +1,6 @@
 # MLX stack: the three pinned submodules and the metallib
 
-> Last updated: 2026-10-09
+> Last updated: 2026-12-15
 
 What the provider links from `libs/`, at which commits, what each submodule
 contributes, how the Metal kernel library (`mlx.metallib`) is built from the
@@ -125,8 +125,8 @@ ship as a separate `mlx.metallib` that must match the compiled C++ exactly.
 flowchart LR
     S[libs/mlx-swift/Source/Cmlx/mlx] -- cmake, deployment target MLX_METALLIB_DEPLOYMENT_TARGET --> M[mlx.metallib beside the binary]
     M -- locateRuntimeMetallib --> C[mlx.metallib, then Resources/mlx.metallib]
-    C -- makeRuntimeMetallibSnapshot: copy to unlinked fd + SHA-256 --> A[/dev/fd/N snapshot]
-    A -- darkbloom_mlx_set_metallib_path --> MLX[MLX loader, before the first GPU op]
+    C -- ProcessMetallibImage.read: one read into read-only memory + SHA-256 --> A[provider-owned bytes]
+    A -- GPU.setDefaultLibrary --> MLX[newLibraryWithData, before the first GPU op]
     A -- digest --> H[template_hashes.mlx_metallib in RuntimeHashes]
 ```
 
@@ -143,15 +143,25 @@ flowchart LR
   `locateRuntimeMetallib` mirrors exactly that order relative to the running
   executable and ignores `MLX_METALLIB_PATH`, which MLX does not read
   (`provider-swift/Sources/ProviderCore/Security/BinaryHasher.swift`).
-- **Pin.** `bindRuntimeMetallibForMLX` copies the located file into an
-  unlinked open descriptor while hashing it (`makeRuntimeMetallibSnapshot`) and
-  points MLX at `/dev/fd/N` through `darkbloom_mlx_set_metallib_path`
-  (`provider-swift/Sources/ProviderMetallibControl/ProviderMetallibControl.cpp`).
+- **Pin.** `bindRuntimeMetallibForMLX` reads the located file once into
+  anonymous memory, makes it read-only and hashes it
+  (`ProcessMetallibImage`,
+  `libs/darkbloom-process-hardening/Sources/DarkbloomProcessHardening/ProcessMetallibImage.swift`),
+  then gives MLX those bytes through `GPU.setDefaultLibrary`, which the
+  mlx-swift fork wraps over the core's `mlx_metal_set_metallib_data`
+  (`provider-swift/Sources/ProviderCore/Security/RuntimeMetallibBinding.swift`).
+  MLX creates the default library with `newLibraryWithData:error:` from them and
+  never reads a metallib file; if Metal refuses the bytes, no file is loaded.
   `ServeRuntimePreparer` and `StartCommand` do this before any Metal probe
   (`provider-swift/Sources/darkbloom/ServeRuntimePreparer.swift`); rebinding
-  with a different source or different bytes fails closed
-  (`RuntimeMetallibBindingError`).
-- **Report.** The snapshot digest is added to the runtime hashes as
+  with a different source, or when the file no longer holds the bound bytes,
+  fails closed, and so does a first bind after MLX created its library. The
+  cluster worker binds its colocated metallib the same way right after its
+  serving gate (`WorkerMetallibBinding`,
+  `libs/darkbloom-cluster-worker/Sources/DarkbloomClusterWorker/Startup/WorkerMetallibBinding.swift`).
+  Metal keeps the bytes for the life of the library: about 220 MB of anonymous
+  resident memory per process.
+- **Report.** The digest of the bound bytes is added to the runtime hashes as
   `template_hashes["mlx_metallib"]` (`augmentRuntimeHashesWithMetallib`,
   `provider-swift/Sources/ProviderCore/ProviderLoop+Serve.swift`).
 
@@ -162,12 +172,12 @@ flowchart LR
    entry — `provider-swift/Package.swift`.
 2. The metallib is compiled from the same tree the `Cmlx` target compiles —
    `scripts/fetch-metallib.sh` (`MLX_SRC`).
-3. MLX loads only the anonymous snapshot bound before the first GPU
-   operation; replacing the colocated file afterwards cannot change loaded
-   kernels — `BinaryHasher.swift` (`makeRuntimeMetallibSnapshot`,
-   `bindRuntimeMetallibForMLX`).
-4. The digest the coordinator sees describes the inode MLX loaded, not a
-   pathname — `BinaryHasher.swift` (`RuntimeMetallibSnapshot`),
+3. MLX creates its default library only from the bytes bound before the
+   first GPU operation; changing the colocated file afterwards cannot change
+   loaded kernels — `RuntimeMetallibBinding.swift` (`bindRuntimeMetallibForMLX`),
+   `ProcessMetallibImage.swift`.
+4. The digest the coordinator sees is of the bytes Metal got, not of a
+   pathname — `RuntimeMetallibBinding.swift` (`metallibHash`),
    `ProviderLoop+Serve.swift`.
 5. Generation never runs through an upstream `MLXLMServer` engine —
    `MultiModelBatchSchedulerEngine.swift` implements `MLXServerEngine` over
@@ -181,7 +191,7 @@ flowchart LR
 | `fetch-metallib.sh` fails on a missing `_nax` symbol | Built with a deployment target below the `MLX_METALLIB_DEPLOYMENT_TARGET` default or an SDK without Metal 4 | `scripts/fetch-metallib.sh` (`COMPLETENESS_CONTRACT`) |
 | Bumping `libs/mlx` changes nothing | The compiled core is `libs/mlx-swift/Source/Cmlx/mlx`, a different gitlink | `AGENTS.md`, `scripts/fetch-metallib.sh` |
 | Qwen 3.5 load fails with `.unsupportedTokenizer("TokenizersBackend")` | `swift-transformers` below `1.3.0` | `provider-swift/Package.swift` |
-| Metallib rebind refused | Second bind with a different source or digest | `BinaryHasher.swift` (`RuntimeMetallibBindingError`) |
+| Metallib bind refused | Second bind with a different source or changed file, a first bind after MLX created its library, or an unreadable, empty or oversized file | `RuntimeMetallibBinding.swift` (`RuntimeMetallibBinder`), `ProcessMetallibImage.swift` (`ReadError`) |
 
 ## Code map
 
@@ -190,7 +200,8 @@ flowchart LR
 | Package graph, pins as path dependencies | `provider-swift/Package.swift`, `provider-swift/Package.resolved` |
 | Submodule declarations | `.gitmodules` (superproject), `libs/mlx-swift/.gitmodules` (nested `mlx`, `mlx-c`) |
 | Metallib build | `scripts/fetch-metallib.sh` |
-| Metallib locate / snapshot / bind / hash | `provider-swift/Sources/ProviderCore/Security/BinaryHasher.swift`, `provider-swift/Sources/ProviderMetallibControl/ProviderMetallibControl.cpp` |
+| Metallib locate / read / bind / hash | `provider-swift/Sources/ProviderCore/Security/BinaryHasher.swift` (`locateRuntimeMetallib`), `provider-swift/Sources/ProviderCore/Security/RuntimeMetallibBinding.swift`, `libs/darkbloom-process-hardening/Sources/DarkbloomProcessHardening/ProcessMetallibImage.swift`, `libs/mlx-swift/Source/MLX/GPU+Metal.swift` (`setDefaultLibrary`) |
+| Worker metallib binding | `libs/darkbloom-cluster-worker/Sources/DarkbloomClusterWorker/Startup/WorkerMetallibBinding.swift` |
 | Bind before first GPU op | `provider-swift/Sources/darkbloom/ServeRuntimePreparer.swift`, `provider-swift/Sources/darkbloom/Start/StartCommand.swift` |
 | Digest on the wire | `provider-swift/Sources/ProviderCore/ProviderLoop+Serve.swift` (`augmentRuntimeHashesWithMetallib`) |
 | `MLXLMServer` contracts used | `provider-swift/Sources/ProviderCore/Inference/Engine/Scheduler/MultiModelBatchSchedulerEngine.swift`, `libs/mlx-swift-lm/Libraries/MLXLMServer/` |

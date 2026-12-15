@@ -1,6 +1,6 @@
 # Configuration reference
 
-> Last updated: 2026-12-09
+> Last updated: 2026-12-15
 
 Provider CLI and native-runtime environment variables, compiled defaults and reading symbols. Secrets are named, never valued. Unless specified otherwise, values are read at process start.
 
@@ -111,30 +111,25 @@ The Models page reads which models the network registered from the daemon state
 file (`registered_models`), not from configuration. It has no setting. See
 [model registration](desktop-control.md) in the desktop API.
 
-## Runtime metallib snapshots
+## Runtime metallib binding
 
-The provider creates an anonymous snapshot before binding the runtime metallib.
-It copies the metallib in 1 MiB chunks, releasing each chunk before the next
-read, then hashes the written snapshot through its open descriptor, the bytes
-MLX loads; a snapshot whose read-back bytes differ from the copied bytes is
-refused. A release build ignores `TMPDIR`: it creates the snapshot in an
-owner-only (0700) `darkbloom-mlx-metallib` directory under the per-user
-temporary directory the system reports (`confstr(_CS_DARWIN_USER_TEMP_DIR)`),
-opened without following symbolic links. The variable below applies to debug
-builds only.
+Before the first GPU operation the provider reads the runtime `mlx.metallib`
+(beside the executable, then `Resources/mlx.metallib`) once into anonymous
+memory that it owns, makes that memory read-only and hashes it. MLX then
+creates its default Metal library from those same bytes (`GPU.setDefaultLibrary`,
+which uses `newLibraryWithData:error:`), not from a file, so the reported
+`mlx_metallib` digest is the digest of the kernels Metal runs. A later change
+to the file cannot change them. The cluster worker binds the `mlx.metallib`
+beside it the same way before any GPU work.
 
-| Variable | Default / accepted values | Consumer |
-|---|---|---|
-| `TMPDIR` | Debug builds only. When absent, Foundation's temporary directory. When present, an absolute path without NUL bytes to an existing writable directory; invalid or inaccessible values fail snapshot creation without fallback. Read when creating the snapshot. | `provider-swift/Sources/ProviderCore/Security/BinaryHasher.swift` (`makeRuntimeMetallibSnapshot`) |
-
-In a debug build, set `TMPDIR` in the environment of the process that serves inference. A shell
-export applies to `darkbloom start --local --here` (and, in a debug build, `darkbloom start --foreground`).
-For background `darkbloom start`, it applies to the invoking CLI's startup
-snapshot, but is not copied into the installed provider's launchd environment:
-`TMPDIR` is not in `LaunchAgent.passthroughEnvKeys`
-(`provider-swift/Sources/ProviderCore/Service/LaunchAgent.swift`,
-`passthroughEnvironment`). See [LaunchAgent environment passthrough](../provider/cli-reference.md#launchagent-environment-passthrough).
-This setting does not grant sandbox permissions or change snapshot binding checks.
+The binding refuses a source that is not a regular file, is empty, is larger
+than 1 GiB, or changes size while it is read. A first bind after MLX has
+already created its library is refused, because those bytes are unknown; a
+rebind must name the same file, still holding the bound bytes. No environment
+variable or temporary directory takes part: `TMPDIR` does not affect the
+binding. Metal keeps the bytes for the life of the library, so the provider and
+the worker each hold the whole metallib (about 220 MB) as anonymous resident
+memory instead of file-backed pages.
 
 ## Provider drain deadline
 

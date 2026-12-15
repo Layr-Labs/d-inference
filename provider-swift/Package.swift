@@ -183,12 +183,6 @@ let package = Package(
             path: "Sources/ProviderCoreFoundation"
         ),
 
-        .target(
-            name: "ProviderMetallibControl",
-            path: "Sources/ProviderMetallibControl",
-            publicHeadersPath: "include"
-        ),
-
         // `sandbox_check` on this process, called through its variadic C
         // prototype (`ProcessSandbox`).
         .target(
@@ -219,7 +213,6 @@ let package = Package(
                 "ProviderAppAttest",
                 "ProviderBuildEnvironment",
                 "ProviderCoreFoundation",
-                "ProviderMetallibControl",
                 "ProviderSandboxCheck",
                 .product(name: "DarkbloomProcessHardening", package: "darkbloom-process-hardening"),
                 .product(name: "DarkbloomClusterProtocol", package: "darkbloom-cluster"),

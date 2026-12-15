@@ -36,10 +36,12 @@ import Foundation
             try servingGate.requireAtStart()
             try WorkerProcessHardening.applyForServing(enforced: servingGate.enforced)
             if arguments.first == "--glm-calibration-quote" {
+                try WorkerMetallibBinding.bindProcess()
                 try GLM5NextCalibrationQuoteCommand.run(arguments: Array(arguments.dropFirst()))
                 Darwin.exit(0)
             }
             if arguments.first == "--glm-calibrate" {
+                try WorkerMetallibBinding.bindProcess()
                 try GLM5NextCalibrationCommand.run(arguments: Array(arguments.dropFirst()))
                 // Observations never prove retirement or permit process reuse.
                 ProcessForcedExit.finish(status: 0, reason: "glm-calibration-process-exit-only")
@@ -80,6 +82,9 @@ import Foundation
             let qualification = try WorkerQualificationGate.admit(
                 permitted: configuration.qualificationSwitchesPermitted, environment: environment)
             let stageResidency = try qualification.stageResidencyRequested(environment: environment)
+            // After the configuration refusals, before any GPU work: MLX creates
+            // its default library from the bytes read and hashed here.
+            try WorkerMetallibBinding.bindProcess()
             let deadline = configuration.load.deadlineUptimeNanoseconds
             phases.mark("configure")
             // Fixed before any native initialization and before any other

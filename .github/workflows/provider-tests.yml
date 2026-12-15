@@ -1018,7 +1018,8 @@ jobs:
         run: python3 scripts/ci-resource-sampler.py start "$RUNNER_TEMP/resource-samples"
       # The worker package's own request lifecycle tests (WorkerTests,
       # WorkerLaneTests: the coordinator over its real pipes with a fake
-      # runtime, CPU only), which no other job runs: among them D6's no-exit
+      # runtime, CPU only) and its metallib binding tests (a recorded install,
+      # no GPU), which no other job runs: among them D6's no-exit
       # path, a running request ended alone for a rank's memory while the
       # worker serves the next. They need no test products, so shard 6, the
       # shortest runtime shard, builds and runs them (a debug build of their

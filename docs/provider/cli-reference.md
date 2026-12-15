@@ -1,6 +1,6 @@
 # Provider CLI reference
 
-> Last updated: 2026-12-12
+> Last updated: 2026-12-15
 
 Reference for the `darkbloom` command-line tool: every subcommand and flag, the
 files and identifiers it creates, the `provider.toml` keys it reads with their
@@ -4516,10 +4516,9 @@ creating the LaunchAgent environment. Its exact `0` rollback reaches background
 jobs as well as foreground/local serving. It is a process-environment setting,
 not a new CLI flag.
 
-For sandboxed foreground/local startup, `TMPDIR` selects the anonymous runtime
-metallib snapshot directory. It is not forwarded to the background provider;
-see [runtime metallib snapshots](../reference/configuration.md#runtime-metallib-snapshots)
-for accepted paths, failure behavior, and serving-process scope.
+The runtime metallib is read into memory at startup, not copied to a
+temporary directory, so `TMPDIR` does not affect it; see
+[runtime metallib binding](../reference/configuration.md#runtime-metallib-binding).
 
 The [MiMo candidate controls](../reference/configuration.md#native-mimo-v26-candidate)
 are process-scoped settings, not new CLI subcommands or release switches. Native

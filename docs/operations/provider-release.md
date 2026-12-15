@@ -722,8 +722,12 @@ with `version_override` or with `validation_only`. The version is
    bucket grants that federated identity itself (direct Workload Identity
    Federation): no service account is impersonated, so no service account's
    IAM changes. The identity may only create objects under `releases/` in
-   that bucket. The Terraform root `pentest` of darkbloom-platform makes the
-   bucket, the provider and the grant.
+   that bucket. Because GitHub Actions checks reusable-workflow permissions
+   statically at startup, every caller of `release-provider.yml`
+   (`release-swift.yml` and `release-dev-branch.yml`) grants `id-token: write`,
+   while every other job inside `release-provider.yml` narrows its job
+   permissions without `id-token`. The Terraform root `pentest` of
+   darkbloom-platform makes the bucket, the provider and the grant.
 
 The lane makes no tag, no GitHub release and no R2 object, and it registers
 nothing (`stage-release` and `publish-release` do not run;

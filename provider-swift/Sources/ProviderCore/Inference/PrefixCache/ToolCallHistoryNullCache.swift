@@ -17,13 +17,18 @@ enum ToolCallHistoryNullCache {
     }
 
     /// Whether `modelType` renders history through the shared chat-template
-    /// sanitizer. GLM-5.3, MiMo, Flint and the managed Nemotron Super owner
-    /// build their own history and already kept these nulls, so their prompts
-    /// did not change.
+    /// sanitizer. GLM-5.3, MiMo, Flint, Qwen4-35B-A3B (`qwen4_moe` /
+    /// `qwen4_moe_text`, which have their own native-encoder / Transformers
+    /// prompt contract and always preserved tool-call nulls) and the managed
+    /// Nemotron Super owner build their own history and already kept these
+    /// nulls, so their prompts did not change.
     static func rendersThroughSharedSanitizer(modelType: String?, managedSuper: Bool) -> Bool {
-        !managedSuper && !GLM5NextPromptPolicy.applies(modelType: modelType)
+        let normalizedType = modelType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let isQwen4MoE = normalizedType.map(PromptContractIdentity.qwen4MoEModelTypes.contains) ?? false
+        return !managedSuper && !GLM5NextPromptPolicy.applies(modelType: modelType)
             && !MiMoV26TemplateFix.applies(to: .init(modelType: modelType))
-            && modelType != "flint"
+            && normalizedType != "flint"
+            && !isQwen4MoE
     }
 
     /// The cache context `request` is served with: `planned`, or one without a

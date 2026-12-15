@@ -1268,23 +1268,26 @@ class ReleasePipelineTests(unittest.TestCase):
                 .replace('steps.pick.outputs.publish', 'publish').replace('&&', 'and').replace('||', 'or')
             return eval(python, {'__builtins__': {}}, {'environment': environment_name, 'publish': publish})
 
-        # dev for a dev-branch release, staging for staging, and prod for a
+        # dev for a dev-branch release and a pen-test release, staging for staging, and prod for a
         # production release, the validation build and anything unexpected.
         expression = folded('deployment')
         self.assertEqual(expression,
                          "${{ (steps.pick.outputs.environment == 'dev' && steps.pick.outputs.publish == 'true' && 'dev') || "
+                         "(steps.pick.outputs.environment == 'pentest' && steps.pick.outputs.publish == 'true' && 'dev') || "
                          "(steps.pick.outputs.environment == 'staging' && 'staging') || 'prod' }}")
-        table = {('dev', 'true'): 'dev', ('dev', 'false'): 'prod', ('staging', 'true'): 'staging',
+        table = {('dev', 'true'): 'dev', ('dev', 'false'): 'prod', ('pentest', 'true'): 'dev',
+                 ('pentest', 'false'): 'prod', ('staging', 'true'): 'staging',
                  ('staging', 'false'): 'staging', ('prod', 'true'): 'prod', ('prod', 'false'): 'prod',
                  ('', ''): 'prod', ('other', 'true'): 'prod', ('dev', ''): 'prod'}
         for (environment_name, publish), expected in table.items():
             with self.subTest(environment=environment_name, publish=publish):
                 self.assertEqual(evaluate(expression, environment_name, publish), expected)
         # The build environment: prod-build only for a publishing production
-        # lane; dev, staging, the validation build and anything unexpected as
-        # their deployment environment.
+        # lane; dev, a pen-test release (dev), staging, the validation build
+        # and anything unexpected as their deployment environment.
         build_expression = folded('build_environment')
-        table = {('dev', 'true'): 'dev', ('dev', 'false'): 'prod', ('staging', 'true'): 'staging',
+        table = {('dev', 'true'): 'dev', ('dev', 'false'): 'prod', ('pentest', 'true'): 'dev',
+                 ('pentest', 'false'): 'prod', ('staging', 'true'): 'staging',
                  ('staging', 'false'): 'staging', ('prod', 'true'): 'prod-build', ('prod', 'false'): 'prod',
                  ('', ''): 'prod', ('other', 'true'): 'prod', ('dev', ''): 'prod', ('prod', ''): 'prod'}
         for (environment_name, publish), expected in table.items():

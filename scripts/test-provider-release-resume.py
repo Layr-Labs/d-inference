@@ -172,6 +172,27 @@ class RecoveryTests(unittest.TestCase):
             with self.subTest(dispatch_env=environment), \
                     self.assertRaisesRegex(ValueError, "require environment dev"):
                 verify_workflow_source(FakeAPI(), dict(dev_dispatch_head, RELEASE_ENVIRONMENT=environment))
+        # A pen-test release takes the dev lane's path: a dispatch at the
+        # current dev head is admitted; a dev push, an earlier dev commit, an
+        # unverified commit, and a pen-test release from master, a tag or any
+        # other branch are refused.
+        pentest = dict(dev_dispatch_head, RELEASE_ENVIRONMENT="pentest")
+        self.assertEqual(verify_workflow_source(FakeAPI(), pentest), "f" * 40)
+        with self.assertRaisesRegex(ValueError, "require environment dev"):
+            verify_workflow_source(FakeAPI(), dict(env, RELEASE_ENVIRONMENT="pentest"))
+        with self.assertRaisesRegex(ValueError, "current dev commit"):
+            verify_workflow_source(FakeAPI(), dict(dev_dispatch, RELEASE_ENVIRONMENT="pentest"))
+        api = FakeAPI()
+        api.commit["commit"]["verification"].update(verified=False)
+        with self.assertRaisesRegex(ValueError, "not verified"):
+            verify_workflow_source(api, pentest)
+        for overrides in ({"GITHUB_REF": "refs/heads/master", "GITHUB_REF_NAME": "master", "GITHUB_SHA": "d" * 40},
+                          {"GITHUB_REF": "refs/heads/master", "GITHUB_REF_NAME": "master", "GITHUB_EVENT_NAME": "push"},
+                          {"GITHUB_REF": "refs/heads/candidate", "GITHUB_REF_NAME": "candidate"},
+                          {"GITHUB_EVENT_NAME": "push", "GITHUB_REF_TYPE": "tag", "GITHUB_REF": "refs/tags/v0.9.13",
+                           "GITHUB_REF_NAME": "v0.9.13", "GITHUB_SHA": SHA}):
+            with self.subTest(pentest=overrides), self.assertRaisesRegex(ValueError, "dispatch on dev"):
+                verify_workflow_source(FakeAPI(), dict(pentest, **overrides))
         # Dev from any other branch or trigger is refused: another branch push,
         # schedule directly calling release-provider, and a pull request.
         for key, value, message in [("GITHUB_REF", "refs/heads/candidate", "require master or dev"),

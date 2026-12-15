@@ -102,11 +102,12 @@ struct ToolCallHistoryNullCacheTests {
         #expect(served.context == unplanned)
     }
 
-    /// GLM-5.3, MiMo, Flint and the managed Nemotron Super owner build their
-    /// own history and already rendered these nulls; their prompts are
-    /// unchanged, so they keep the plan.
+    /// GLM-5.3, MiMo, Flint, Qwen4-35B-A3B (`qwen4_moe` / `qwen4_moe_text`) and
+    /// the managed Nemotron Super owner build their own history and already
+    /// rendered these nulls; their prompts are unchanged, so they keep the plan.
     @Test("families whose history rendering did not change keep the plan",
           arguments: [("glm5_next", false), ("glm5_next_mtp", false), ("mimo_v2", false), ("flint", false),
+                      ("qwen4_moe", false), ("qwen4_moe_text", false), (" QWEN4_MOE ", false),
                       ("nemotron_h", true)] as [(String, Bool)])
     func unchangedFamiliesKeepThePlan(modelType: String, managedSuper: Bool) throws {
         let served = ToolCallHistoryNullCache.servingContext(

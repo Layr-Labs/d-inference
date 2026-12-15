@@ -289,6 +289,7 @@ extension ProviderLoop {
                 kvBackendKind: newBridge.kvBackendKind,
                 pagedPoolBytes: await newBridge.kvBackendPoolBytes(),
                 activationReserveBytes: resolvedActivationReserveBytes,
+                configReserveBytes: resolvedConfigReserveBytes,
                 measuredHeadroomBytes: engineV2SlotHooks?.measuredKVHeadroomBytes)
             // Scripted hook engines are not concrete EngineV2 instances and
             // cannot expose MTP metrics; their prepared bundle status is the
@@ -333,6 +334,7 @@ extension ProviderLoop {
                     kvBackendKind: newBridge.kvBackendKind,
                     pagedPoolBytes: await newBridge.kvBackendPoolBytes(),
                     activationReserveBytes: resolvedActivationReserveBytes,
+                    configReserveBytes: resolvedConfigReserveBytes,
                     measuredHeadroomBytes: engineV2SlotHooks?.measuredKVHeadroomBytes)
             }
             if !postBuildServeable {

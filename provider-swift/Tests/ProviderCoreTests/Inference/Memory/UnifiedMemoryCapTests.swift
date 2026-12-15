@@ -393,6 +393,24 @@ private let gib: UInt64 = 1024 * 1024 * 1024
         measuredLiveKVHeadroomBytes: UnifiedMemoryCap.minimumLoadKVBytes))
 }
 
+@Test func liveHeadroomHonorsOperatorConfigReserve() {
+    // The post-load probe and the runtime KV gate must carve the same operator
+    // reserve: with configReserveBytes 4 GiB on a 16 GiB box the effective cap
+    // is 12 GiB instead of the 14 GiB hard cap, so the same live usage leaves
+    // 2 GiB less headroom (the probe overstated this case by 2.0 GiB).
+    let phys = 16 * gib
+    let without = UnifiedMemoryCap.liveKVHeadroomBytes(
+        physicalBytes: phys, mlxUsedBytes: 9 * gib,
+        systemAvailableBytes: .max, activationReserveBytes: 3 * gib,
+        configReserveBytes: 0)
+    let with = UnifiedMemoryCap.liveKVHeadroomBytes(
+        physicalBytes: phys, mlxUsedBytes: 9 * gib,
+        systemAvailableBytes: .max, activationReserveBytes: 3 * gib,
+        configReserveBytes: 4 * gib)
+    #expect(without == 2 * gib)
+    #expect(with == 0)
+}
+
 @Test func kvBudgetSaturatesOnMaxOperands() {
     // .max weights must clamp the KV budget to 0, not underflow/trap.
     #expect(UnifiedMemoryCap.kvBudgetBytes(

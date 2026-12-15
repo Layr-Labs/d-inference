@@ -134,7 +134,8 @@ extension ProviderLoop {
         clearCacheAfterConfirmedNativeOwnership()
         guard KVHeadroomProbe.postBuildServeable(kvBackendKind: owner.bridge.kvBackendKind,
             pagedPoolBytes: await owner.bridge.kvBackendPoolBytes(),
-            activationReserveBytes: resolvedActivationReserveBytes)
+            activationReserveBytes: resolvedActivationReserveBytes,
+            configReserveBytes: resolvedConfigReserveBytes)
         else {
             throw InferenceError.modelLoadFailed(
                 "Model '\(modelID)' loaded but left insufficient KV headroom under the memory cap — unloaded")

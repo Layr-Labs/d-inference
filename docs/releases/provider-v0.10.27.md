@@ -4,11 +4,16 @@
 The GitHub release notes of provider v0.10.27 (scripts/provider_release_notes.py publishes this file).
 -->
 
+Qwen4-35B-A3B can again draft speculative tokens for concurrent replies on M5 Max and M5 Ultra.
 Qwen4-35B-A3B, Gemma 4 and GPT-OSS can reuse more prompts with tools. The provider can also
 save more SSD checkpoints as changes to an earlier checkpoint instead of writing a full copy.
 
 ## What changed
 
+- **Concurrent Qwen4 replies.** The provider no longer sets a solo-only threshold on M5 Max
+  and M5 Ultra. On every chip, Qwen4-35B-A3B can draft with one through four rows decoding
+  together. The SDK batches draft preparation and warms kernels at model load by default.
+  Flash-Next still drafts on just one row. The threshold does not limit request batching.
 - **Tool prompts.** Qwen4-35B-A3B keeps prefix caching when a previous tool call contains a
   JSON `null` argument. For Gemma 4 and GPT-OSS, an unused tool schema no longer disables
   caching when the request selects a different tool or asks for no tools.
@@ -17,9 +22,21 @@ save more SSD checkpoints as changes to an earlier checkpoint instead of writing
 - **SSD checkpoints.** Delta writes now cover Qwen4 text QSA and native historical attention
   layouts. When a parent is missing or expired, saving the same checkpoint again can rebuild it
   as a standalone copy.
-<!-- Concurrent Qwen4 MTP: complete after integrating the reviewed SDK pin from #2991. -->
 
 ## Operator controls
+
+Leave `DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS` unset for the reviewed default. A child process
+discards the marked `2` injected by a 0.10.26 parent but keeps an explicit operator setting.
+The installed service accepts these overrides:
+
+- `2` restores 0.10.26's solo-only drafting on M5 Max and M5 Ultra. `4` stops drafting at
+  four rows, as in 0.10.25. `5` explicitly selects the new SDK threshold. Any explicit value,
+  including `5`, drops reviewed serving profiles.
+- `DARKBLOOM_QWEN4_MULTIROW=0` disables exact multirow execution and limits warm-up to solo
+  shapes. `DARKBLOOM_QWEN4_MTP_ROW_WIDTHS=0` uses a common width and skips preparing draft
+  windows across rows. Both overrides drop reviewed serving profiles.
+- `DARKBLOOM_QWEN4_PREPARE_MTP_KERNELS=0` restores compilation on first use and keeps reviewed
+  serving profiles.
 
 `DARKBLOOM_PREFIX_CACHE=0` now disables the Qwen4 segment cache as well. The LaunchAgent
 forwards the six new switches below. **All six are off by default.**

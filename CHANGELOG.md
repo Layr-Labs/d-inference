@@ -14,9 +14,23 @@ Prepared on 2026-12-15 over `v0.10.26`; tagging and publication are separate ste
 
 ### Upgrade and rollout notes
 
+- Qwen4-35B-A3B can again draft speculative tokens for concurrent replies on M5 Max and
+  M5 Ultra. Set `DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS=2` to restore solo-only drafting.
 - Prefix caching now stays eligible for more tool prompts. `DARKBLOOM_PREFIX_CACHE=0`
   also disables the Qwen4 segment token cache.
 - The five Qwen 3.6 controls and the single-Mac capacity option below are all off by default.
+
+### Concurrent Qwen4-35B-A3B speculative decoding
+
+The SDK batches draft preparation across rows and prepares kernels at load time. The default
+threshold is now `5` on every chip: one through four decoding rows can draft. Flash-Next
+still drafts on one row only. Children discard a marked `2` inherited from a 0.10.26 parent
+but keep explicit operator settings.
+
+`DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS=4` stops drafting at four rows; `5` explicitly selects
+the new threshold. Leave it unset to keep reviewed serving profiles. `DARKBLOOM_QWEN4_MULTIROW=0`
+disables exact multirow execution, `DARKBLOOM_QWEN4_MTP_ROW_WIDTHS=0` uses a common width
+without cohort prefolding, and `DARKBLOOM_QWEN4_PREPARE_MTP_KERNELS=0` restores lazy compilation.
 
 ### Reuse more tool prompts and SSD checkpoints
 

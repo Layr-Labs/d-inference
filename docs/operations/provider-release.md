@@ -30,13 +30,16 @@ staging and publication chain for one environment. To find the newest dev releas
 
 `ProviderCore.version` is prepared as `0.10.27` over `v0.10.26` (`c7a5f6dacce9985dc2007ed45b4bfaa4a3e5b15d`).
 Review the [changelog](../../CHANGELOG.md) and [provider release notes](../releases/provider-v0.10.27.md)
-for prefix caching, SSD checkpoints and the default-off Qwen 3.6 and single-Mac capacity controls.
+for concurrent Qwen4-35B-A3B drafting, prefix caching, SSD checkpoints and the default-off
+Qwen 3.6 and single-Mac capacity controls.
 
 Before tagging `v0.10.27`:
 
 - Require full CI on the final preparation head, including provider and cluster tests, documentation,
   Release Integrity and SDK 27 qualification. Record the runs and M5 Ultra qualification in the PR.
-- Confirm the reviewed SDK pin is available upstream. Verify the merged `master` tree, all nested
+- After [SDK #596](https://github.com/Layr-Labs/mlx-swift-lm/pull/596) passes CI and the owner
+  approves its merge, replace the draft pin with the merged `main` revision and rerun full CI.
+  Verify the merged provider `master` tree, all nested
   library pins, `ProviderCore.version`, the `prod` build default and an empty fragment queue.
 - Run signed validation on that exact `master` commit. Stop if validation fails or `master` moves.
   Obtain separate approval for tagging and publication. Verify the signed artifact checksum against

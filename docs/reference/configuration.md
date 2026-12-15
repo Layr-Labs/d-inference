@@ -891,8 +891,9 @@ setting into it before it scans models, so the memory each model is quoted
 
 The SDK reads each native Qwen4 kill switch once per process; unset, the fast
 path runs, and the listed value restores the earlier path (`1` for the three
-whose new behaviour removed a rule; exactly `1`, `16` or `5` for the three the
-SDK compares to one value). An installed service
+whose new behaviour removed a rule; exactly `1` or `16` for the two the SDK
+compares to one value, and exact `4` or `5` for
+`DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS`). An installed service
 sees only what its plist carries, so `LaunchAgent.passthroughEnvironment`
 forwards these reviewed switches, and only at a restoring value
 (`provider-swift/Sources/ProviderCore/Config/Qwen4KillSwitches.swift`,
@@ -1023,7 +1024,7 @@ them.
 | `DARKBLOOM_QWEN4_PAGED_SELECTED_GATHER_BOUND` | `0` | on unless exactly `1` (or an on word for the selected-page read): `0` restores |
 | `DARKBLOOM_QWEN4_QSA_PARALLEL_SCORES` | `0` | on unless exactly `1` (or an on word for the selected-page read): `0` restores |
 | `DARKBLOOM_QWEN4_QSA_PARALLEL_FULL_KV` | `0` | on unless exactly `1` (or an on word for the selected-page read): `0` restores |
-| `DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS` | `5` | `SDKFeatureDefaults` sets `2` on M5 Max and M5 Ultra when unset or empty: Qwen4 skips drafts at two or more decode rows, retaining solo speculation and batching. Other chips use the SDK default. Changes capacity: drops reviewed serving profiles; only `5` is forwarded as a service override and restores the earlier A3B cohort cap. |
+| `DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS` | `4` or `5` | SDK defaults are `4` for Qwen4-35B-A3B (`qwen4_moe`) and `5` for other Qwen4 targets (e.g. Flash-Next). When unset or empty on M5 Max and M5 Ultra, `SDKFeatureDefaults` injects `2` so Qwen4 skips drafts at two or more decode rows while retaining solo speculation and batching (measured on A3B; because the key is process-wide, it also applies to Flash-Next when unset). Other chips use the SDK defaults. Changes capacity: drops reviewed serving profiles; only exact `4` (restoring 0.10.25's A3B cap) or `5` (restoring Flash-Next and other Qwen4 targets) is forwarded as a service override. |
 | `DARKBLOOM_QWEN4_AFFINE_QMM` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_AFFINE_INJECT_PAD` | `0`, `false`, `no` or `off` | - |
 | `DARKBLOOM_QWEN4_AFFINE_QMV` | `0`, `false`, `no` or `off` | - |

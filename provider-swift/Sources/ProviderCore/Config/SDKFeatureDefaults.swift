@@ -216,8 +216,12 @@ public enum SDKFeatureDefaults {
 
     /// The SDK stops drafting at this many decode rows, not at this many
     /// admitted requests. Keep the solo drafter and the ordinary batch width.
-    /// Two Qwen4 A3B streams on M5 Ultra measured 138–139 vs 33–44 tok/s
-    /// each with identical sampled output. The SDK reads this once at startup.
+    /// SDK defaults are `4` for Qwen4-35B-A3B (`qwen4_moe`) and `5` for other
+    /// Qwen4 targets (e.g. Flash-Next). Two Qwen4 A3B streams on M5 Ultra
+    /// measured 138–139 vs 33–44 tok/s each with identical sampled output (and
+    /// M5 Max measured 99.58 vs 41.49 tok/s); because the SDK reads this key
+    /// process-wide once at startup, injecting `2` on M5 Max/Ultra also applies
+    /// to Flash-Next when unset (`=4` restores A3B, `=5` restores Flash-Next).
     static let qwen4CohortRowsKey = "DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS"
 
     static let m5UltraOnly: [String] = gemmaFusedDecode

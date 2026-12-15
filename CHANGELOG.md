@@ -17,6 +17,11 @@ Prepared on 2026-12-12, updated on 2026-12-14; tagging and publication are separ
 - Gemma 4 checks more tool arguments before sending a response. Waiting for a complete call can delay the first byte.
 - Qwen4-35B-A3B now holds one decode-only step between prompt chunks. Set
   `DARKBLOOM_QWEN4_DECODE_STEPS_BETWEEN_CHUNKS=2` to restore two.
+- On M5 Max and M5 Ultra, `DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS` defaults to `2` when unset
+  (measured on Qwen4-35B-A3B; also applies to Flash-Next). Other chips keep the SDK defaults
+  (`4` for Qwen4-35B-A3B `qwen4_moe`, `5` for Flash-Next and other Qwen4 targets). Set
+  `DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS=4` to restore 0.10.25 for A3B or `=5` for Flash-Next;
+  the installed service forwards both values.
 - The SDK now accounts for finishing claims in first-token forecasts when the optional
   fixed-grid policy is enabled. It remains off by default. Coordinator updates ship separately.
 
@@ -26,7 +31,7 @@ Set `DARKBLOOM_INKLING_VALIDATE_EVERY_AUTO_CALL=1` on a provider receiving origi
 
 ### Keep Qwen4 speculative decoding for solo streams on M5 Max and M5 Ultra
 
-On M5 Max and M5 Ultra, Qwen4 now skips speculative drafts when two or more rows decode together. Requests still batch together, and a single decoding row remains eligible for speculation.
+On M5 Max and M5 Ultra, `SDKFeatureDefaults` now injects `DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS=2` when unset or empty so Qwen4 skips speculative drafts when two or more rows decode together. Requests still batch together, and a single decoding row remains eligible for speculation. This was measured on Qwen4-35B-A3B (`qwen4_moe`, whose SDK default is `4`), and because the switch is process-wide it also applies to Flash-Next (whose SDK default is `5`) when unset. `Qwen4KillSwitches` forwards exact service overrides `4` (restoring 0.10.25 for A3B) and `5` (restoring Flash-Next and other Qwen4 targets).
 
 ### An opt-in sampler grammar for Gemma 4 `auto` tool calls
 

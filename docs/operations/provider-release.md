@@ -31,7 +31,10 @@ staging and publication chain for one environment. To find the newest dev releas
 `ProviderCore.version` is prepared as `0.10.26` over `v0.10.25`. Review the
 [`v0.10.26` changelog entry](../../CHANGELOG.md) and
 [provider release notes](../releases/provider-v0.10.26.md) for Gemma 4 tool-call checks and
-Qwen4-35B-A3B prompt scheduling, the M5 Max and M5 Ultra concurrent decode policy and opt-in Inkling
+Qwen4-35B-A3B prompt scheduling, the M5 Max and M5 Ultra Qwen4 concurrent decode policy
+(`DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS=2` when unset, measured on A3B and also affecting
+Flash-Next; SDK defaults `4` for A3B `qwen4_moe` and `5` for Flash-Next and other Qwen4
+targets; service rollback `=4` for A3B and `=5` for Flash-Next) and opt-in Inkling
 validation. The candidate SDK pin includes fixed-grid finishing claims in first-token forecasts.
 Confirm the reviewed SDK revision is available from the upstream release history before tagging.
 

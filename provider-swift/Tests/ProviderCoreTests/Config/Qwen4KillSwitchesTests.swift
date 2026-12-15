@@ -29,8 +29,11 @@ struct Qwen4KillSwitchesTests {
     /// `1` and a width.
     static let restoreWithExactValue: [String: String] = [
         "DARKBLOOM_QWEN4_A3B_PREFILL_TILES": "1", "DARKBLOOM_QWEN4_HC_SPLIT": "16",
-        // The earlier A3B cohort cap (added on 2026-12-07).
-        "DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS": "5",
+    ]
+    /// Switches with target-specific exact restoring values: `4` restores
+    /// Qwen4-35B-A3B (`qwen4_moe`), `5` restores Flash-Next and other Qwen4 targets.
+    static let restoreWithOneOf: [String: [String]] = [
+        "DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS": ["4", "5"],
     ]
     /// Added on 2026-12-07 and not on by default for every target: on for
     /// Qwen4-35B-A3B only (an on word reaches every Qwen4 target), the
@@ -90,11 +93,18 @@ struct Qwen4KillSwitchesTests {
         #expect(Set(Qwen4KillSwitches.all.filter(\.changesCapacity).map(\.key)) == Self.capacity)
         #expect(Set(Qwen4KillSwitches.all.filter { !$0.onByDefault }.map(\.key))
             == Self.perModelMTPDefaults.union(Self.restoreWithOne).union(Self.restoreWithExactValue.keys)
+                .union(Self.restoreWithOneOf.keys)
                 .union(["DARKBLOOM_QWEN4_BATCHED_QSA", "DARKBLOOM_QWEN4_PREFILL_MIRROR"])
                 .union(Self.addedNotOnForEveryTarget))
         #expect(Set(Qwen4KillSwitches.all.filter { $0.restore == .onWord }.map(\.key)) == Self.restoreWithOne)
         for (key, value) in Self.restoreWithExactValue {
             #expect(Qwen4KillSwitches.byKey[key]?.restore == .exactly(value), "\(key)")
+        }
+        #expect(Set(Qwen4KillSwitches.all.compactMap {
+            if case .oneOf = $0.restore { $0.key } else { nil }
+        }) == Set(Self.restoreWithOneOf.keys))
+        for (key, values) in Self.restoreWithOneOf {
+            #expect(Qwen4KillSwitches.byKey[key]?.restore == .oneOf(values), "\(key)")
         }
         for key in Self.onForA3BRestoreWithZero {
             let entry = Qwen4KillSwitches.byKey[key]
@@ -114,8 +124,10 @@ struct Qwen4KillSwitchesTests {
             let key = entry.key
             let restoring = entry.restoringValue
             let opposite = restoring == "1" ? "0" : "1"
-            #expect(LaunchAgent.passthroughEnvironment(from: [key: restoring], qwen4ResidencyProjected: false)[key]
-                == restoring, "\(key)=\(restoring)")
+            for candidate in entry.restoringValues {
+                #expect(LaunchAgent.passthroughEnvironment(from: [key: candidate], qwen4ResidencyProjected: false)[key]
+                    == candidate, "\(key)=\(candidate)")
+            }
             for other in [opposite, "", "2", "4096"] {
                 #expect(LaunchAgent.passthroughEnvironment(from: [key: other], qwen4ResidencyProjected: false)[key]
                     == nil, "\(key)=\(other)")
@@ -142,6 +154,16 @@ struct Qwen4KillSwitchesTests {
             #expect(LaunchAgent.passthroughEnvironment(from: [key: value], qwen4ResidencyProjected: false)[key]
                 == nil, "\(key)=\(value)")
         }
+        // Cohort cap forwards exact `4` (A3B default) and `5` (Flash-Next default), and rejects every other value.
+        let cohortKey = "DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS"
+        for allowed in ["4", "5"] {
+            #expect(LaunchAgent.passthroughEnvironment(from: [cohortKey: allowed], qwen4ResidencyProjected: false)[cohortKey]
+                == allowed, "\(cohortKey)=\(allowed)")
+        }
+        for rejected in ["", "0", "1", "2", "3", "6", " 4 ", " 5 ", "04", "off", "on", "invalid"] {
+            #expect(LaunchAgent.passthroughEnvironment(from: [cohortKey: rejected], qwen4ResidencyProjected: false)[cohortKey]
+                == nil, "\(cohortKey)=\(rejected)")
+        }
         for key in Self.neverForwarded {
             for value in ["0", "1", "off"] {
                 #expect(LaunchAgent.passthroughEnvironment(from: [key: value], qwen4ResidencyProjected: false)[key]
@@ -161,10 +183,11 @@ struct Qwen4KillSwitchesTests {
     @Test func kernelSwitchesKeepReviewedProfilesAndCapacitySwitchesDropThem() {
         for entry in Qwen4KillSwitches.all where entry.key.hasPrefix("DARKBLOOM_QWEN4_")
             || entry.key.hasPrefix("DARKBLOOM_CBV2_") {
-            let restoring = entry.restoringValue
-            let restored = ServingPerformanceProfiles.runtimeOverridesAreAbsent([entry.key: restoring])
-            #expect(restored == !entry.changesCapacity, "\(entry.key)=\(restoring)")
-            let opposite = restoring == "1" ? "0" : "1"
+            for restoring in entry.restoringValues {
+                let restored = ServingPerformanceProfiles.runtimeOverridesAreAbsent([entry.key: restoring])
+                #expect(restored == !entry.changesCapacity, "\(entry.key)=\(restoring)")
+            }
+            let opposite = entry.restoringValue == "1" ? "0" : "1"
             let other = ServingPerformanceProfiles.runtimeOverridesAreAbsent([entry.key: opposite])
             #expect(other == (!entry.changesCapacity && entry.onByDefault), "\(entry.key)=\(opposite)")
         }

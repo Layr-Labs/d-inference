@@ -20,7 +20,8 @@ chunk of a long prompt sooner when other requests are generating replies.
   decode-only step instead of two. This can shorten the wait for the first token of a long prompt
   at the cost of slower streaming for a reply already in progress. It does not change concurrency limits.
 - **Concurrent Qwen4 replies on M5 Max and M5 Ultra.** When two or more rows decode together, the provider
-  skips speculative drafts. A single decoding row can still use speculative decoding.
+  skips speculative drafts. A single decoding row can still use speculative decoding. This was measured on
+  Qwen4-35B-A3B (`qwen4_moe`) and also applies to Flash-Next when unset because the threshold is process-wide.
 - **Inkling 2 automatic tool calls.** Providers receiving original tool declarations can check
   later calls even after reasoning or an earlier call has streamed. A later violation ends the
   stream with an error. This check is off by default.
@@ -33,8 +34,10 @@ chunk of a long prompt sooner when other requests are generating replies.
 The Gemma checks and reasoning hold are on by default. To disable them individually, set
 `DARKBLOOM_GEMMA_TOOL_ARGUMENT_CHECKS=0` or `DARKBLOOM_GEMMA_TOOL_REASONING_HOLD=0`.
 `DARKBLOOM_QWEN4_DECODE_STEPS_BETWEEN_CHUNKS=2` restores the previous scheduling interval.
-On M5 Max and M5 Ultra, `DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS` defaults to `2`. The installed service
-accepts `5` as an explicit override for the earlier A3B threshold.
+On M5 Max and M5 Ultra, `DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS` defaults to `2` when unset (measured on
+Qwen4-35B-A3B; also applies to Flash-Next). Other chips keep the SDK defaults (`4` for Qwen4-35B-A3B
+`qwen4_moe`, `5` for Flash-Next and other Qwen4 targets). The installed service forwards exact overrides
+`4` (restoring 0.10.25's A3B threshold) and `5` (restoring Flash-Next and other Qwen4 targets).
 `DARKBLOOM_INKLING_VALIDATE_EVERY_AUTO_CALL=1` enables the later-call check when the existing
 Inkling automatic tool-call check is enabled. Validation under this opt-in fails closed beyond a
 12-level schema nesting depth or a 20,000-node evaluation budget per call (or on an unresolved

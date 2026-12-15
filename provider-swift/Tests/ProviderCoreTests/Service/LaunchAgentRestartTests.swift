@@ -490,6 +490,29 @@ struct LaunchAgentEnvironmentTests {
             environment: LaunchAgent.passthroughEnvironment(from: [:])))
     }
 
+    @Test func forwardsQwen4CohortCapRollbacksOnlyAtTargetDefaults() throws {
+        // SDK defaults are `4` for Qwen4-35B-A3B (`qwen4_moe`) and `5` for other Qwen4 targets
+        // (e.g. Flash-Next). On M5 Max/Ultra, unset injects `2`; only exact `4` and `5` survive
+        // into the service plist so operators can restore 0.10.25 without persisting `2` or tuning.
+        let key = "DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS"
+        #expect(!WatchdogAgent.passthroughEnvKeys.contains(key))
+        for value: String? in [nil, "", "0", "1", "2", "3", "4", "5", "6", " 4 ", " 5 ", "off", "invalid"] {
+            var environment = ["UNRELATED_SECRET": "excluded"]
+            environment[key] = value
+            let expected: [String: String] = (value == "4" || value == "5") ? [key: value!] : [:]
+            #expect(LaunchAgent.passthroughEnvironment(from: environment, qwen4ResidencyProjected: false) == expected)
+            let plist = LaunchAgent.makeServicePlist(
+                label: LaunchAgent.label,
+                programArguments: ["/test/darkbloom", "start", "--foreground"],
+                logPath: "/test/provider.log", environment: environment)
+            let encoded = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+            let decoded = try #require(
+                try PropertyListSerialization.propertyList(from: encoded, format: nil) as? [String: Any])
+            let forwarded = decoded["EnvironmentVariables"] as? [String: String] ?? [:]
+            #expect(forwarded == expected, "\(key)=\(String(describing: value))")
+        }
+    }
+
     @Test func forwardsGemmaRowMappedNAXRollbackWithoutInventingAnOverride() throws {
         let key = "DARKBLOOM_GEMMA4_NAX_ROW_MAP"
         #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key))

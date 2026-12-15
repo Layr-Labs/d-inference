@@ -1,6 +1,6 @@
 # Provider inference engine
 
-> Last updated: 2026-12-12
+> Last updated: 2026-12-15
 
 How a chat-completion request is served inside the `darkbloom` provider
 process: one in-process engine (`mlx-swift-lm`
@@ -7398,6 +7398,22 @@ evidence, not a change to the normal final-row contract or the near-tie rule
    `provider-swift/Sources/ProviderCore/Inference/Engine/InferenceRefusalReason.swift`
    (`init(promptRefusal:)`). The lines are listed in the
    [CLI reference](../provider/cli-reference.md#refusal-lines).
+11. Each non-NAX MLX kernel that keeps data in a threadgroup array zeroes the
+   whole array before the threadgroup exits, after its last use and between
+   two barriers. The kernel guards its work and its stores instead of letting
+   some threads return early, so every thread reaches the clear; a return
+   before the clear exits the whole threadgroup before it uses threadgroup
+   memory. The paged attention partition pass, `PagedQuantizedTransfers`,
+   `PagedQuantizedSelectedGather` and `PagedRowsVectorSDPA` clear their arrays
+   the same way, with the shared helper that other mlx-swift-lm custom kernels
+   can prepend to their headers. The clears do not change outputs. The NAX
+   kernels, which run only on M5-class GPUs, are outside this rule, and so are
+   the model-specific mlx-swift-lm custom kernels outside the paged backend,
+   which are not yet changed —
+   `libs/mlx-swift/Source/Cmlx/mlx/mlx/backend/metal/kernels/utils.h`
+   (`clear_threadgroup_memory`),
+   `libs/mlx-swift-lm/Libraries/MLXLMCommon/ThreadgroupScratch.swift`
+   (`threadgroup_clear`, `threadgroup_zero_span`).
 
 ## Failure modes
 

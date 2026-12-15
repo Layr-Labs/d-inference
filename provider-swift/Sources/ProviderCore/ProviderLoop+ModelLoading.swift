@@ -246,6 +246,10 @@ extension ProviderLoop {
         // No suspension separates this fence from taking the load gate.
         if let refusal = addonHoldLoadRefusal(for: modelId) { throw refusal }
         isLoadingAny = true
+        // Only the gate holder registers verified weight files (every
+        // `readVerifiedWeights` call runs below); a load that installs no slot
+        // keeps none. A waiter that gives up earlier must not drop them.
+        defer { if modelSlots[modelId] == nil { dropVerifiedWeights(modelId) } }
         transitionGenerations.begin(.modelLoading)
         let deviceActivity = kvBudget.serviceBudget.beginUnboundedActivity()
         var retainGLMActivity = false
@@ -392,21 +396,20 @@ extension ProviderLoop {
             // engine build the coordinator's cold-load routing pays for.
             let loadStartedAt = ContinuousClock.now
 
-            // Read the full digest of the weights on disk and check it against
-            // the accepted digests before any weight is loaded
-            // (`requireAcceptedWeightDigest`). The managed GLM load instead
+            // Read the weights on disk in full, check the digest against the
+            // accepted digests and register the files, before any weight is
+            // loaded: the load reads only bytes that match this read
+            // (`readVerifiedWeights`). The managed GLM load instead
             // SHA-256-verifies every manifest file against the catalog itself
+            // and reads only bytes that match that verification
             // (`verifiedGLM5NextWeightHash`).
-            var preLoadHash: String?
-            var verificationRequired = true
+            var verifiedDigest: String?
             var glmIdentitiesBeforeLoad: [VerifiedWeightHashStore.FileIdentity]?
             if let glmPlan {
                 glmIdentitiesBeforeLoad = VerifiedWeightHashStore.fileIdentities(snapshotDir: modelPath)
                 try glmPlan.weights.recheck()
             } else {
-                preLoadHash = try await captureWeightHash(modelId: modelId, modelPath: modelPath)
-                verificationRequired = try await requireAcceptedWeightDigest(
-                    modelId: modelId, preLoadHash: preLoadHash)
+                verifiedDigest = try await readVerifiedWeights(modelId: modelId, modelPath: modelPath)
             }
 
             if let beforeModelLoad {
@@ -436,7 +439,7 @@ extension ProviderLoop {
             // bind `borrow()` to a long-lived local — that would keep the
             // weights alive past `release()`.
             try checkAutopilotLoadOwnership(autopilotCommandId)
-            let vaultedArtifacts = try VerifiedModelArtifacts.capture(from: modelPath)
+            let vaultedArtifacts = try VerifiedModelArtifacts.captureVerified(from: modelPath)
             let modelConfiguration = try vaultedArtifacts.parseConfigJSON()
             let requireVerifiedArtifacts = ServiceLaunchCheck.enforcedInThisBuild
             let newcomer: EngineV2NewcomerBox
@@ -466,25 +469,19 @@ extension ProviderLoop {
             try Task.checkCancellation()
             if isShuttingDown { throw CancellationError() }
 
-            // Read the digest again after the container load. Nothing is
-            // published, and no engine built, until both reads match: the slot
-            // installs with that digest, and the signed challenge reports it.
+            // The container holds only verified bytes: publish their digest.
+            // The slot installs with it, and the signed challenge reports it.
             let modelArtifactSHA256: String?
             if let glmPlan {
                 // A GLM plan always runs the managed load above.
                 guard let glmLoad else { throw GLM5NextManagedLoadError.managedLoadRequired }
                 let verified = try await verifiedGLM5NextWeightHash(load: glmLoad, plan: glmPlan)
-                modelArtifactSHA256 = try await finalizeLoadedWeights(
-                    modelId: modelId, preLoadHash: verified, postLoadHash: verified,
-                    verificationRequired: true, newcomer: newcomer)
+                modelArtifactSHA256 = await publishLoadedWeights(modelId: modelId, digest: verified)
                 recordVerifiedGLM5NextWeightHash(
                     modelId: modelId, modelPath: modelPath, verified: verified,
                     identitiesBeforeLoad: glmIdentitiesBeforeLoad)
             } else {
-                let postLoadHash = try await captureWeightHash(modelId: modelId, modelPath: modelPath)
-                modelArtifactSHA256 = try await finalizeLoadedWeights(
-                    modelId: modelId, preLoadHash: preLoadHash, postLoadHash: postLoadHash,
-                    verificationRequired: verificationRequired, newcomer: newcomer)
+                modelArtifactSHA256 = await publishLoadedWeights(modelId: modelId, digest: verifiedDigest)
             }
             let cacheEligibleWeightHash = PrefixCachePolicy.isEnabled(modelId: modelId) ? modelArtifactSHA256 : nil
             // Hard-fail without Metal (moved from the legacy scheduler's
@@ -813,7 +810,7 @@ extension ProviderLoop {
             // Keep the load gate through cleanup and survivor-grant restoration.
             if let nativeLoad {
                 await finishNativeMiMoLoadFailure(modelID: modelId, load: nativeLoad, error: error)
-                throw error
+                throw verifiedWeightReadFailure(modelId) ?? error
             }
             if glmPlan != nil, GLM5NextLoadFunnel.isUnproven(error) {
                 // Keep the real pending lease, loading marker, ownership and
@@ -828,12 +825,13 @@ extension ProviderLoop {
                 throw error
             }
             if glmPlan != nil, let glmNewcomer { await glmNewcomer.releaseAfterExternalResources() }
-            let loadError: any Error = (error as? GLM5NextManagedLoadError).map { glmError -> any Error in
-                let message = "Model '\(modelId)' (glm5_next) failed to load: "
-                    + GLM5NextCoordinatorServing.describe(glmError)
-                recordModelLoadError(model: modelId, message: message)
-                return InferenceError.modelLoadFailed(message)
-            } ?? error
+            let loadError: any Error = verifiedWeightReadFailure(modelId)
+                ?? (error as? GLM5NextManagedLoadError).map { glmError -> any Error in
+                    let message = "Model '\(modelId)' (glm5_next) failed to load: "
+                        + GLM5NextCoordinatorServing.describe(glmError)
+                    recordModelLoadError(model: modelId, message: message)
+                    return InferenceError.modelLoadFailed(message)
+                } ?? error
             // Only this generation's lease can retire its pending allocation.
             if let pendingLoad {
                 await kvBudget.finishPendingLoad(pendingLoad)
@@ -1007,6 +1005,7 @@ extension ProviderLoop {
         // Drops the slot's container and MTP drafter references with the
         // target (the drafter is slot-owned — plan D5 teardown).
         modelSlots.removeValue(forKey: modelId)
+        dropVerifiedWeights(modelId)
         let regrowth = UUID()
         pendingSurvivorRegrowth[regrowth] = modelId
         modelsUnloading.remove(modelId)

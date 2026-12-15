@@ -937,8 +937,8 @@ Sources: `provider-swift/Sources/ProviderCore/ProviderLoop+ModelSwitch.swift`
 `provider-swift/Sources/ProviderCore/Service/LifecycleMailbox.swift` (`claimSwitchRequest`).
 
 Validation registers each snapshot's full weight digest as its live hash. A
-later load still reads the weights in full before and after loading; file
-metadata never stands in for that read
+later load still reads the weights in full before loading them, and loads only
+bytes that match that read; file metadata never stands in for it
 ([loaded weight digests](../architecture/security/attestation.md#loaded-weight-digests)).
 Rollback restores the previous hash
 (`ProviderModelSwitchValidation`,

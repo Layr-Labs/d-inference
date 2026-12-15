@@ -1,29 +1,52 @@
 /// ProviderLoop -- verification of the weights a serving load installs.
 ///
-/// Every serving load reads the full SHA-256 of the model's integrity files
-/// before and after its container load. A model with accepted digests must
-/// read as one of them, and both reads must match, before its engine is built
-/// or its slot installed. The slot carries the verified digest
-/// (`ModelSlot.modelArtifactSHA256`), and the signed challenge answer reports
-/// slot digests only.
+/// Every serving load reads its model's integrity files in full once, before
+/// any weight is loaded (`VerifiedWeightFiles`). A model with accepted digests
+/// must read as one of them. The read stays registered for the model until it
+/// unloads: the load, and every later load of its parts (a lazily built
+/// vision tower, an MTP head), reads those files only through chunk digests of
+/// the bytes that were hashed, so the slot's digest is the digest of what the
+/// model holds. The slot carries it (`ModelSlot.modelArtifactSHA256`), and
+/// the signed challenge answer reports slot digests only.
 
 import Foundation
 
 extension ProviderLoop {
-    // MARK: - Capture
+    // MARK: - Verified read
 
-    /// The full SHA-256 of the integrity files at `modelPath`, nil when they
-    /// cannot be read. The read runs off-actor so heartbeats and challenges
-    /// stay responsive. File metadata never stands in for it: equal names,
-    /// sizes and modification times do not prove equal bytes.
-    func captureWeightHash(modelId: String, modelPath: URL) async throws -> String? {
-        let hasher = loadWeightHasher
-        let hash = await Task.detached(priority: .utility) {
-            SSDPrefixCacheFactory.verifiedWeightHash(hasher(modelPath, modelId))
-        }.value
+    /// Read every integrity file at `modelPath` off-actor, so heartbeats and
+    /// challenges stay responsive, check the digest against the accepted
+    /// digests (`requireAcceptedWeightDigest`) and register the files for
+    /// `modelId`. File metadata never stands in for the read: equal names,
+    /// sizes and modification times do not prove equal bytes. Returns the
+    /// digest; nil only for a model with no accepted digest whose files could
+    /// not be read, which loads unverified and serves with no digest.
+    func readVerifiedWeights(modelId: String, modelPath: URL) async throws -> String? {
+        let reader = loadWeightReader
+        let files = await Task.detached(priority: .utility) { reader(modelPath, modelId) }.value
         try Task.checkCancellation()
         if isShuttingDown { throw CancellationError() }
-        return hash
+        let digest = SSDPrefixCacheFactory.verifiedWeightHash(files?.digest)
+        try await requireAcceptedWeightDigest(modelId: modelId, preLoadHash: digest)
+        verifiedWeightFiles[modelId] = files.map { VerifiedWeightRegistry.shared.register($0) }
+        if let digest { logger.info("Weights of \(modelId) read and verified: \(digest.prefix(16))") }
+        return digest
+    }
+
+    /// Drop `modelId`'s verified weight files: on unload, and after a load
+    /// that installed no slot.
+    func dropVerifiedWeights(_ modelId: String) {
+        verifiedWeightFiles.removeValue(forKey: modelId)
+    }
+
+    /// The ordinary load failure, recorded, for a load whose verified files
+    /// refused a read; nil when they refused none.
+    func verifiedWeightReadFailure(_ modelId: String) -> InferenceError? {
+        guard let failure = verifiedWeightFiles[modelId]?.files.readFailure else { return nil }
+        logger.error("Weights of \(modelId) refused a read: \(failure)")
+        let message = "Model '\(modelId)' weights no longer match the bytes verified for its load — not loaded"
+        recordModelLoadError(model: modelId, message: message)
+        return .modelLoadFailed(message)
     }
 
     // MARK: - Accepted digests
@@ -44,19 +67,17 @@ extension ProviderLoop {
     /// accepted digests must read as one of them; a mismatch refreshes the
     /// catalog once, since a newer catalog revision may have been installed
     /// while this process ran. A refusal is recorded and thrown as an ordinary
-    /// load failure. Returns whether the load is verified against accepted
-    /// digests: a model with none is still read in full, and the challenge
-    /// reports the digest its slot measured.
-    func requireAcceptedWeightDigest(modelId: String, preLoadHash: String?) async throws -> Bool {
+    /// load failure. A model with no accepted digest passes.
+    func requireAcceptedWeightDigest(modelId: String, preLoadHash: String?) async throws {
         let accepted = await acceptedWeightDigests(modelId: modelId)
-        if accepted.isEmpty { return false }
+        if accepted.isEmpty { return }
         if let preLoadHash {
-            if accepted.contains(preLoadHash) { return true }
+            if accepted.contains(preLoadHash) { return }
             if await specDecFunnel.prewarmCatalog(
                 modelId: modelId, timeout: Self.specDecCatalogPrewarmTimeout, forceRefresh: true),
                 await acceptedWeightDigests(modelId: modelId).contains(preLoadHash)
             {
-                return true
+                return
             }
         }
         try Task.checkCancellation()
@@ -68,7 +89,24 @@ extension ProviderLoop {
         throw InferenceError.modelLoadFailed(message)
     }
 
-    // MARK: - Post-load verification
+    // MARK: - Completed load
+
+    /// The digest a completed load installs with its slot, published to the
+    /// registration inventory. A load with no digest clears every stale value
+    /// instead: it serves cold, with no digest and no reusable SSD cache. The
+    /// files stay registered but release their descriptors and verified chunk
+    /// copies until a later read (a lazily built part) needs them.
+    func publishLoadedWeights(modelId: String, digest: String?) async -> String? {
+        verifiedWeightFiles[modelId]?.files.releaseUntilNextRead()
+        guard let digest else {
+            await markWeightHashUnavailable(modelId: modelId)
+            return nil
+        }
+        await publishWeightHash(modelId: modelId, hash: digest)
+        return digest
+    }
+
+    // MARK: - Bracketing reads
 
     enum LoadWeightHashDecision: Equatable {
         case matched(String)
@@ -76,7 +114,8 @@ extension ProviderLoop {
         case changed
     }
 
-    /// Compare the reads taken before and after one container load.
+    /// Compare full reads taken before and after one container load: how the
+    /// standalone server, which registers no verified files, checks its loads.
     static func loadWeightHashDecision(
         preLoadHash: String?, postLoadHash: String?
     ) -> LoadWeightHashDecision {
@@ -84,49 +123,6 @@ extension ProviderLoop {
             let postLoadHash = SSDPrefixCacheFactory.verifiedWeightHash(postLoadHash)
         else { return .unavailable }
         return preLoadHash == postLoadHash ? .matched(preLoadHash) : .changed
-    }
-
-    /// The digest a completed load installs with its slot. Matching reads
-    /// publish it to the registration inventory. Different reads, or an
-    /// unreadable read of a model verified against accepted digests, are
-    /// recorded and thrown as an ordinary load failure; the caller releases
-    /// what the load took. A model with no accepted digest and an unreadable
-    /// read serves cold, with no digest and no reusable SSD cache.
-    func verifiedLoadDigest(
-        modelId: String, preLoadHash: String?, postLoadHash: String?, verificationRequired: Bool
-    ) async throws -> String? {
-        let message: String
-        switch Self.loadWeightHashDecision(preLoadHash: preLoadHash, postLoadHash: postLoadHash) {
-        case .matched(let hash):
-            await publishWeightHash(modelId: modelId, hash: hash)
-            return hash
-        case .unavailable where !verificationRequired:
-            await markWeightHashUnavailable(modelId: modelId)
-            return nil
-        case .unavailable:
-            message = "Model '\(modelId)' weights could not be read again to verify the load — unloaded"
-        case .changed:
-            message = "Model '\(modelId)' changed on disk while loading — unloaded"
-        }
-        recordModelLoadError(model: modelId, message: message)
-        throw InferenceError.modelLoadFailed(message)
-    }
-
-    /// `verifiedLoadDigest` for a loaded container that is not yet an engine:
-    /// a refusal drops its weights before the error propagates.
-    func finalizeLoadedWeights(
-        modelId: String, preLoadHash: String?, postLoadHash: String?, verificationRequired: Bool,
-        newcomer: EngineV2NewcomerBox
-    ) async throws -> String? {
-        do {
-            return try await verifiedLoadDigest(
-                modelId: modelId, preLoadHash: preLoadHash, postLoadHash: postLoadHash,
-                verificationRequired: verificationRequired)
-        } catch {
-            await newcomer.releaseAfterExternalResources()
-            clearCacheAfterConfirmedNativeOwnership()
-            throw error
-        }
     }
 
     // MARK: - Registration inventory

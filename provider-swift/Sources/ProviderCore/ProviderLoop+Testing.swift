@@ -211,10 +211,16 @@ extension ProviderLoop {
         verifiedWeightHashesFile = url
     }
 
-    /// Test seam: observe or replace the full weight read behind load-time
-    /// hash captures.
-    func setLoadWeightHasherForTesting(_ hasher: @escaping @Sendable (URL, String) -> String?) {
-        loadWeightHasher = hasher
+    /// Test seam: observe or replace the full weight read of a serving load.
+    func setLoadWeightReaderForTesting(
+        _ reader: @escaping @Sendable (URL, String) -> VerifiedWeightFiles?
+    ) {
+        loadWeightReader = reader
+    }
+
+    /// Whether `modelId`'s verified weight files are registered.
+    func hasVerifiedWeightFilesForTesting(_ modelId: String) -> Bool {
+        verifiedWeightFiles[modelId] != nil
     }
 
     /// Test seam: the `DARKBLOOM_TTFT_COLD_LOAD_RELEASE` choice, read at init.

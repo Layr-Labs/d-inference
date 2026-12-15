@@ -1587,11 +1587,11 @@ checkpoints survive restarts within the store's TTL, and the coordinator's
 repeat hint gates their writes as for every other model. A durable checkpoint
 outlives the process, so its identity rests on this load: every shard was
 staged against its pinned SHA-256, and the prompt contract hashes the prompt
-files the load read. Every load reads the artifact digest in full before and
-after its weights, and a load whose two reads differ is refused
-([loaded weight digests](security/attestation.md#loaded-weight-digests)). One
-whose post-load read is unavailable, possible only for a model with no
-accepted digest, is refused when it holds a durable store. With the bank the slot advertises a resident
+files the load read. Every load reads the artifact digest in full before its
+weights and then reads only bytes that match that read
+([loaded weight digests](security/attestation.md#loaded-weight-digests)); one
+whose read is unavailable, possible only for a model with no accepted digest,
+publishes no digest. With the bank the slot advertises a resident
 capability (`prefix_cache_memory_models`), and such a load advertises nothing.
 Either way the coordinator can send the slot a cache scope, in the frame or in
 the sealed body's `_darkbloom_cache`

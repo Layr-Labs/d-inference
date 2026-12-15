@@ -147,26 +147,47 @@ the registration inventory. Unload drops a slot and its digest together, so a
 model that is no longer resident is absent from both fields; a slot whose load
 could not be verified reports an empty value.
 
-Every serving load reads the SHA-256 of all the model's integrity files
-(`WeightHasher.computeHash`) before its container load and again after it.
-Equal names, sizes and modification times never stand in for that read. When
-the model has an accepted digest — the one registered for its resolved
-revision, or the cached catalog entry's `weight_hash` or `aggregate_sha256`,
-refreshed once on a mismatch — the first read must be one of them before any
-weight is loaded. Both reads must then agree. A refusal is an ordinary model
-load failure: the newcomer is released and the request fails with HTTP 503,
-which the coordinator reroutes. Matching reads publish the digest to the
-registration inventory and install it with the slot. A model with no accepted
-digest, such as an off-catalog local model, is still read in full and reports
-what it measured. GLM-5.3-Flash managed loads verify each manifest file against
-the catalog plan instead and install the manifest aggregate. A cluster pair
+Every serving load reads all the model's integrity files in full once, before
+any weight is loaded (`VerifiedWeightFiles`). The read gives each file's
+SHA-256, combined exactly as `WeightHasher.computeHash` combines them, and the
+SHA-256 of each 1 MiB chunk. Equal names, sizes and modification times never
+stand in for that read. When the model has an accepted digest — the one
+registered for its resolved revision, or the cached catalog entry's
+`weight_hash` or `aggregate_sha256`, refreshed once on a mismatch — the read
+must be one of them before any weight is loaded.
+
+The files then stay registered for the model until it unloads
+(`VerifiedWeightRegistry`). MLX's safetensors loads and the loaders' own reads
+of weight, index and configuration files go through it (`WeightFileSources` in
+the MLX fork): each chunk is read into process memory and must match its digest
+before any of its bytes are used, and the tokenizer and configuration bytes the
+load captures must match their files' digests. A file changed after the read
+fails the read that would load it, whether during the load or later, when a
+model loads a part on first use (a lazily built vision tower, an MTP head). An
+integrity file added to the snapshot after the read is refused. A refused read
+during a load is an ordinary model load failure: the newcomer is released and
+the request fails with HTTP 503, which the coordinator reroutes. A completed
+load publishes the digest to the registration inventory and installs it with
+the slot. The chunk digests take 32 bytes per MiB of weights. Each file is read
+through the descriptor it was measured with; that descriptor and verified
+copies of the few chunks that consecutive reads share are kept only until the
+load completes, and a later read reopens the file and checks it again.
+
+A model with no accepted digest, such as an off-catalog local model, is still
+read in full and reports what it measured; if its files cannot be read, it loads
+unverified and reports no digest. GLM-5.3-Flash managed loads verify each
+manifest file against the catalog plan instead, read only bytes that match
+chunk digests from that verification, and install the manifest aggregate.
+Nemotron Super's ModelOpt shards and the MiMo audio sidecar check their reads
+against chunk digests from their own pinned-hash passes too. A cluster pair
 slot reports its pair's artifact identity.
 
-The two reads bracket the loader's reads without binding them: MLX reads the
-files separately, so bytes replaced and restored between the two reads are not
-detected, and weights a model reads on first use after its load (on-demand
-components such as a lazily built vision tower) are read after the second
-digest. Code: `provider-swift/Sources/ProviderCore/ProviderLoop+LoadedWeightVerification.swift`.
+One read is not bound: the Qwen4 per-layer embedding table, when served from
+disk, is memory-mapped and copied row by row on every forward pass, and those
+rows are not checked against chunk digests. A change to that file after the
+verified read reaches later gathers. Code:
+`provider-swift/Sources/ProviderCore/ProviderLoop+LoadedWeightVerification.swift`,
+`provider-swift/Sources/ProviderCore/Models/VerifiedWeightFiles.swift`.
 
 ### Runtime manifest
 

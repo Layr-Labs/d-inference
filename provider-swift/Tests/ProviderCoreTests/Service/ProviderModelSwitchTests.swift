@@ -178,12 +178,12 @@ struct ProviderModelSwitchTests {
         // bytes again rather than trusting it.
         let verifiedHash = try #require(WeightHasher.computeHash(snapshotDir: snapshot, modelID: "new-model"))
         #expect(await loop.liveModelHashForTesting("new-model") == verifiedHash)
-        #expect(try await loop.captureWeightHash(modelId: "new-model", modelPath: snapshot) == verifiedHash)
+        #expect(VerifiedWeightFiles.read(snapshotDir: snapshot)?.digest == verifiedHash)
 
         try Data(repeating: 0x62, count: 2048).write(to: snapshot.appendingPathComponent("model.safetensors"))
         let updatedHash = try #require(WeightHasher.computeHash(snapshotDir: snapshot, modelID: "new-model"))
         #expect(updatedHash != verifiedHash)
-        #expect(try await loop.captureWeightHash(modelId: "new-model", modelPath: snapshot) == updatedHash)
+        #expect(VerifiedWeightFiles.read(snapshotDir: snapshot)?.digest == updatedHash)
     }
 
     /// A committed switch saves `enabled_models` and applies it, so the daemon
@@ -535,7 +535,7 @@ struct ProviderModelSwitchTests {
         #expect(await loop.liveModelHashForTesting("new-model") == originalHash)
         let updatedHash = try #require(WeightHasher.computeHash(snapshotDir: snapshot, modelID: "new-model"))
         #expect(updatedHash != originalHash)
-        #expect(try await loop.captureWeightHash(modelId: "new-model", modelPath: snapshot) == updatedHash)
+        #expect(VerifiedWeightFiles.read(snapshotDir: snapshot)?.digest == updatedHash)
     }
 
     @Test(arguments: ["during-ack", "after-ack", "disconnected"])
@@ -723,7 +723,7 @@ struct ProviderModelSwitchTests {
         #expect(busy.contains(.draining) == dropConnection)
         let expectedHash = dropConnection ? newHash : oldHash
         let expectedSnapshot = dropConnection ? newSnapshot : oldSnapshot
-        #expect(try await loop.captureWeightHash(modelId: "old-model", modelPath: expectedSnapshot) == expectedHash)
+        #expect(VerifiedWeightFiles.read(snapshotDir: expectedSnapshot)?.digest == expectedHash)
         #expect(await loop.liveModelHashForTesting("old-model") == expectedHash)
         #expect(await client.currentAdvertisedModels().first?.weightHash == expectedHash)
     }

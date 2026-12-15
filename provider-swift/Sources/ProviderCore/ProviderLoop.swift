@@ -596,8 +596,13 @@ public actor ProviderLoop {
     /// IO-only seams keep validation on real scanner/hash paths in lifecycle tests.
     internal var modelSwitchSnapshotResolver: @Sendable (String) -> URL? = { ModelScanner.resolveLocalPath(modelID: $0) }
     internal var modelSwitchWeightHasher: @Sendable (URL, String) -> String? = { WeightHasher.computeHash(snapshotDir: $0, modelID: $1) }
-    /// The full weight read behind load-time hash captures (`captureWeightHash`).
-    internal var loadWeightHasher: @Sendable (URL, String) -> String? = { WeightHasher.computeHash(snapshotDir: $0, modelID: $1) }
+    /// The full weight read of a serving load (`readVerifiedWeights`).
+    internal var loadWeightReader: @Sendable (URL, String) -> VerifiedWeightFiles? = { directory, _ in
+        VerifiedWeightFiles.read(snapshotDir: directory)
+    }
+    /// The verified weight files each loading or loaded model reads through,
+    /// registered from its pre-load read until it unloads or its load fails.
+    internal var verifiedWeightFiles: [String: VerifiedWeightRegistry.Registration] = [:]
     /// Invalidates prefetch work begun before an operator replaced the set.
     internal var modelSelectionRevision: UInt64 = 0
     internal var modelAdvertisementsInFlight = 0

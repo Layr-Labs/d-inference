@@ -198,9 +198,9 @@ struct GLM5NextProviderLoopTests {
         try await GLM5NextProviderLoopHost.with { loop, fixture in
             let id = GLM5NextProviderLoopHost.modelID
             let reads = LoadHashReads()
-            await loop.setLoadWeightHasherForTesting { directory, model in
+            await loop.setLoadWeightReaderForTesting { directory, _ in
                 reads.record()
-                return WeightHasher.computeHash(snapshotDir: directory, modelID: model)
+                return VerifiedWeightFiles.read(snapshotDir: directory)
             }
             let records = FileManager.default.temporaryDirectory
                 .appendingPathComponent("verified-weights-\(UUID()).json")

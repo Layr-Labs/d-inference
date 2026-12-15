@@ -180,7 +180,7 @@ The native connected loader and standalone load-hash policy use the same
 MiMo-specific activation decision, so an opt-out does not request fresh hash
 reads solely for cache construction. Independent attestation and artifact
 verification still apply, and the connected loader reads the full weight digest
-around every load
+before every load and binds the load's reads to it
 ([loaded weight digests](security/attestation.md#loaded-weight-digests)).
 
 A sampled MiMo request (temperature above 0, the catalog default) never
@@ -589,8 +589,8 @@ never use them.
 Standalone loading retains the pre/post weight-load hash bracket for dense
 Qwen complete-checkpoint eligibility. Only a known configuration lacking both
 attention and complete-checkpoint reuse skips the SSD-only bracket. Unknown
-configurations retain it; the connected provider brackets every load
-([loaded weight digests](security/attestation.md#loaded-weight-digests)).
+configurations retain it; the connected provider verifies the bytes every load
+reads ([loaded weight digests](security/attestation.md#loaded-weight-digests)).
 The verified aggregate passes through slot construction without a new model
 hash (`PrefixCachePolicy+LoadHash.swift`, `StandaloneServer.swift`).
 

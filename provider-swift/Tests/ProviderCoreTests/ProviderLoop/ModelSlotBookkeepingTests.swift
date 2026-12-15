@@ -276,7 +276,7 @@ struct ModelSlotBookkeepingTests {
         await loop.beginShutdownForTesting()
 
         await #expect(throws: CancellationError.self) {
-            _ = try await loop.captureWeightHash(modelId: id, modelPath: directory)
+            _ = try await loop.readVerifiedWeights(modelId: id, modelPath: directory)
         }
         #expect(await loop.liveModelHashForTesting(id) == nil)
     }

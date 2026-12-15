@@ -37,6 +37,8 @@ public struct VerifiedModelArtifacts: Sendable {
         "chat_template.jinja", "chat_template.json",
         "preprocessor_config.json",
     ]
+    /// The files `capture(from:)` reads, when present.
+    public static var artifactNames: [String] { names }
     private static let defaultMaximumFileBytes = 64 * 1024 * 1024
     private let files: [String: Data]
     private let maximumFileBytes: Int

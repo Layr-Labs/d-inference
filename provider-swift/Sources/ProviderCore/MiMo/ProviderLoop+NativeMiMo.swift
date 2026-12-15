@@ -261,14 +261,13 @@ extension ProviderLoop {
         guard engineV2SlotHooks == nil else { throw MiMoV26ServingLoadError.nativeOwnerMismatch }
         let started = ContinuousClock.now
         try requireNativeMiMoPublication(modelID: modelID, load: load)
-        let before = try await captureWeightHash(modelId: modelID, modelPath: directory)
-        let verificationRequired = try await requireAcceptedWeightDigest(modelId: modelID, preLoadHash: before)
+        let verifiedDigest = try await readVerifiedWeights(modelId: modelID, modelPath: directory)
         if let beforeModelLoad { await beforeModelLoad(modelID) }
         try Task.checkCancellation()
         try requireNativeMiMoPublication(modelID: modelID, load: load)
         _ = try GPUEnforcement.requireMetal()
         MLXMemoryGuard.configureOnce()
-        let vaultedArtifacts = try VerifiedModelArtifacts.capture(from: directory)
+        let vaultedArtifacts = try VerifiedModelArtifacts.captureVerified(from: directory)
         let requireVerifiedArtifacts = ServiceLaunchCheck.enforcedInThisBuild
         let container = try await ModelContainerLoading.loadServingContainer(
             from: directory, modelID: modelID, nativeMiMoLoad: load,
@@ -287,9 +286,7 @@ extension ProviderLoop {
         }
         try Task.checkCancellation()
         try requireNativeMiMoPublication(modelID: modelID, load: load)
-        let after = try await captureWeightHash(modelId: modelID, modelPath: directory)
-        let modelArtifactSHA256 = try await verifiedLoadDigest(
-            modelId: modelID, preLoadHash: before, postLoadHash: after, verificationRequired: verificationRequired)
+        let modelArtifactSHA256 = await publishLoadedWeights(modelId: modelID, digest: verifiedDigest)
         let cacheHash = PrefixCachePolicy.isMiMoCompletePrefixEnabled(modelId: modelID) ? modelArtifactSHA256 : nil
         let sizing = await container.sizing(modelPath: directory, defaultMaxTokens: Self.schedulerDefaultMaxTokens)
         try requireNativeMiMoPublication(modelID: modelID, load: load)
@@ -543,6 +540,7 @@ extension ProviderLoop {
         }
         if modelSlots[modelID].flatMap({ Self.nativeMiMoLoad(in: $0.modelContainer) }) === load {
             modelSlots.removeValue(forKey: modelID)
+            dropVerifiedWeights(modelID)
         }
         nativeMiMoCandidates.removeValue(forKey: modelID)
         let result = await transaction.retire()
@@ -558,6 +556,7 @@ extension ProviderLoop {
         defer { pendingSurvivorRegrowth.removeValue(forKey: regrowth) }
         if modelSlots[modelID].flatMap({ Self.nativeMiMoLoad(in: $0.modelContainer) }) === load {
             modelSlots.removeValue(forKey: modelID)
+            dropVerifiedWeights(modelID)
         }
         nativeMiMoCandidates.removeValue(forKey: modelID)
         if let bridge, await engineV2Runtime.bridge(forModel: modelID) === bridge {

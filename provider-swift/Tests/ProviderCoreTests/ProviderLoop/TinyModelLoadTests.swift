@@ -109,7 +109,7 @@ extension TinyModelLoadTests {
             }
         }
 
-        @Test("A cold load and a reload each read and verify the full weights")
+        @Test("A cold load and a reload each read and verify the full weights once")
         func reloadReverifiesUnchangedWeights() async throws {
             _ = LiveInferenceFixtures.ensureMetallibColocated()
             let checkpoint = try TinyModelCheckpoint(seed: 11)
@@ -121,20 +121,22 @@ extension TinyModelLoadTests {
                 let modelID = checkpoint.modelID
                 let (loop, expectedHash) = try await registeredLoop(checkpoint, sandbox: sandbox)
                 let reads = WeightReadCounter()
-                await loop.setLoadWeightHasherForTesting { directory, id in
+                await loop.setLoadWeightReaderForTesting { directory, _ in
                     reads.increment()
-                    return WeightHasher.computeHash(snapshotDir: directory, modelID: id)
+                    return VerifiedWeightFiles.read(snapshotDir: directory)
                 }
 
                 try await loop.ensureModelLoaded(modelId: modelID)
-                #expect(reads.value == 2)
+                #expect(reads.value == 1)
+                #expect(await loop.hasVerifiedWeightFilesForTesting(modelID))
                 let firstBridge = try #require(await loop.slotBridgeForTesting(modelId: modelID))
                 #expect(await loop.unloadModel(modelID))
 
-                // Unchanged files: the reload reads every byte again, before and
-                // after its load, and installs a new engine with the same digest.
+                // Unchanged files: the reload reads every byte again and installs
+                // a new engine with the same digest.
+                #expect(!(await loop.hasVerifiedWeightFilesForTesting(modelID)))
                 try await loop.ensureModelLoaded(modelId: modelID)
-                #expect(reads.value == 4)
+                #expect(reads.value == 2)
                 let secondBridge = try #require(await loop.slotBridgeForTesting(modelId: modelID))
                 #expect(secondBridge !== firstBridge)
                 #expect(await loop.liveModelHashForTesting(modelID) == expectedHash)
@@ -196,20 +198,132 @@ extension TinyModelLoadTests {
                 #expect(await loop.unloadModel(modelID))
             }
         }
+
+        @Test("Weights changed after the verified read fail the load that reads them")
+        func editAfterTheVerifiedReadFailsTheLoad() async throws {
+            _ = LiveInferenceFixtures.ensureMetallibColocated()
+            let checkpoint = try TinyModelCheckpoint(seed: 17)
+            defer { checkpoint.remove() }
+            let sandbox = try ModelLoadingSandbox()
+            defer { sandbox.remove() }
+
+            try await checkpoint.withModelCache {
+                let modelID = checkpoint.modelID
+                let weights = try checkpoint.resolvedSnapshot().appendingPathComponent("model.safetensors")
+                let original = try Data(contentsOf: weights)
+                // Between the verified read and the container load, once: one
+                // tensor byte differs, with the same name, size and time.
+                let edits = WeightReadCounter()
+                let (loop, expectedHash) = try await registeredLoop(checkpoint, sandbox: sandbox) { _ in
+                    guard edits.value == 0 else { return }
+                    edits.increment()
+                    var edited = original
+                    edited[edited.count - 1] ^= 0x01
+                    try? ModelLoadingFixtures.rewriteKeepingSizeAndTime(weights, with: edited)
+                }
+
+                // The read before the edit matched the accepted digest; the
+                // load reads the edited bytes only through it, and fails
+                // through the ordinary load failure.
+                do {
+                    try await loop.ensureModelLoaded(modelId: modelID)
+                    Issue.record("a load of weights edited after their verified read installed a slot")
+                } catch {
+                    #expect(ProviderLoop.loadErrorStatusCode(for: error) == 503)
+                }
+                #expect(edits.value == 1)
+                #expect(await loop.modelLoadingResidentIDs().isEmpty)
+                #expect(!(await loop.hasVerifiedWeightFilesForTesting(modelID)))
+                let signed = await loop.challengeModelHashes()
+                #expect(signed.active == nil)
+                #expect(signed.perModel.isEmpty)
+                #expect(await loop.modelLoadingLastLoadError()?.model == modelID)
+                #expect(!(await loop.modelLoadingIsLoadingAny()))
+                #expect(await loop.outstandingKVReservationBytesForTesting() == 0)
+
+                // The edited bytes no longer match the accepted digest: the
+                // next load refuses them before loading anything.
+                await #expect(throws: (any Error).self) {
+                    try await loop.ensureModelLoaded(modelId: modelID)
+                }
+
+                // With the original bytes back, the next load verifies and serves.
+                try original.write(to: weights)
+                try await loop.ensureModelLoaded(modelId: modelID)
+                #expect(await loop.challengeModelHashes().perModel == [modelID: expectedHash])
+                #expect(await loop.hasVerifiedWeightFilesForTesting(modelID))
+                #expect(await loop.unloadModel(modelID))
+                #expect(!(await loop.hasVerifiedWeightFilesForTesting(modelID)))
+            }
+        }
+
+        @Test("A load of the same model that gives up at the gate keeps the gate holder's verified files")
+        func aWaiterThatGivesUpKeepsTheLoadersVerifiedFiles() async throws {
+            _ = LiveInferenceFixtures.ensureMetallibColocated()
+            let checkpoint = try TinyModelCheckpoint(seed: 19)
+            defer { checkpoint.remove() }
+            let sandbox = try ModelLoadingSandbox()
+            defer { sandbox.remove() }
+
+            try await checkpoint.withModelCache {
+                let modelID = checkpoint.modelID
+                let parked = ParkedLoad()
+                // Once the gate holder has registered its verified files, the
+                // parked load of the same model is cancelled, woken and gone
+                // before the holder reads any weight.
+                let (loop, expectedHash) = try await registeredLoop(checkpoint, sandbox: sandbox) { _ in
+                    guard let (loop, waiter) = parked.take() else { return }
+                    waiter.cancel()
+                    await loop.releaseLoadGateWaiters()
+                    _ = await waiter.result
+                }
+                await loop.holdLoadGateForTest()
+                let waiter = Task { try await loop.ensureModelLoaded(modelId: modelID) }
+                var attempts = 0
+                while await loop.loadGateWaiterCountForTest == 0, attempts < 500 {
+                    attempts += 1
+                    try await Task.sleep(for: .milliseconds(10))
+                }
+                #expect(await loop.loadGateWaiterCountForTest == 1)
+                parked.set(loop: loop, waiter: waiter)
+                await loop.reopenLoadGateLeavingWaitersForTest()
+
+                try await loop.ensureModelLoaded(modelId: modelID)
+                await #expect(throws: CancellationError.self) { try await waiter.value }
+                #expect(await loop.challengeModelHashes().perModel == [modelID: expectedHash])
+                #expect(await loop.hasVerifiedWeightFilesForTesting(modelID))
+                #expect(await loop.unloadModel(modelID))
+            }
+        }
+    }
+}
+
+/// A load parked at the load gate, for the gate holder's hook to cancel.
+private final class ParkedLoad: @unchecked Sendable {
+    private let lock = NSLock()
+    private var pending: (ProviderLoop, Task<Void, any Error>)?
+    func set(loop: ProviderLoop, waiter: Task<Void, any Error>) { lock.withLock { pending = (loop, waiter) } }
+    func take() -> (ProviderLoop, Task<Void, any Error>)? {
+        lock.withLock {
+            defer { pending = nil }
+            return pending
+        }
     }
 }
 
 /// A loop whose model is registered with its startup digest, as
 /// `attachWeightHashes` registers it, and that fetches no catalog.
 private func registeredLoop(
-    _ checkpoint: TinyModelCheckpoint, sandbox: ModelLoadingSandbox
+    _ checkpoint: TinyModelCheckpoint, sandbox: ModelLoadingSandbox,
+    beforeModelLoad: (@Sendable (String) async -> Void)? = nil
 ) async throws -> (ProviderLoop, String) {
     var info = try checkpoint.scannedModelInfo()
     let digest = try #require(WeightHasher.computeHash(
         snapshotDir: try checkpoint.resolvedSnapshot(), modelID: checkpoint.modelID))
     info.weightHash = digest
     let loop = try await ModelLoadingFixtures.makeLoop(
-        sandbox: sandbox, models: [info], modelHashes: [checkpoint.modelID: digest])
+        sandbox: sandbox, models: [info], modelHashes: [checkpoint.modelID: digest],
+        beforeModelLoad: beforeModelLoad)
     await loop.setSpecDecFunnelForTesting(SpecDecArtifactFunnel(resolver: SpecDecResolver(), catalog: nil))
     return (loop, digest)
 }
@@ -230,6 +344,11 @@ private struct TinyModelSlotFacts: Sendable {
 }
 
 private extension ProviderLoop {
+    func holdLoadGateForTest() { isLoadingAny = true }
+    /// Opens the gate for the next load without waking the loads parked on it.
+    func reopenLoadGateLeavingWaitersForTest() { isLoadingAny = false }
+    var loadGateWaiterCountForTest: Int { loadGateWaiters.count }
+
     func tinyModelSlotFacts(_ modelId: String) -> TinyModelSlotFacts? {
         guard let slot = modelSlots[modelId] else { return nil }
         return TinyModelSlotFacts(

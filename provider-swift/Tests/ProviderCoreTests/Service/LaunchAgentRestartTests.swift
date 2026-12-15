@@ -51,6 +51,52 @@ struct LaunchAgentRestartTests {
 
 @Suite("LaunchAgent environment passthrough")
 struct LaunchAgentEnvironmentTests {
+    @Test func exactGemmaQuotaSurvivesOnlySingleMacPlistRegeneration() throws {
+        let binary = "/test/darkbloom"
+        let model = "gemma-4-26b-qat-4bit"
+        let key = MixedPrefillPolicy.modelKey
+        let entry = "\(model)=1024"
+        let service = LaunchAgent.serviceProgramArguments(
+            binaryPath: binary, coordinatorURL: "wss://c", models: [model], configPath: nil)
+        let local = LaunchAgent.localProgramArguments(
+            binaryPath: binary, models: [model], configPath: nil, port: 8080, bind: "127.0.0.1", noAuth: false)
+        let member = LaunchAgent.clusterMemberProgramArguments(
+            binaryPath: binary, coordinatorURL: "wss://c", configPath: nil)
+        func regenerated(_ argv: [String], _ source: [String: String]) throws -> [String: String]? {
+            let plist = LaunchAgent.makeServicePlist(
+                label: LaunchAgent.label, programArguments: argv, logPath: "/test/provider.log", environment: source)
+            let data = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+            let decoded = try #require(try PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any])
+            return decoded["EnvironmentVariables"] as? [String: String]
+        }
+
+        let source = [key: entry, "UNRELATED_SECRET": "excluded"]
+        #expect(LaunchAgent.passthroughEnvironment(from: source).isEmpty)
+        for argv in [service, local] {
+            let daemon = try #require(try regenerated(argv, source))
+            #expect(daemon == [key: entry])
+            #expect(MixedPrefillPolicy.resolve(modelID: model, profile: nil, environment: daemon) == 1024)
+            #expect(MixedPrefillPolicy.resolve(modelID: "gemma-4-26b", profile: nil, environment: daemon) == nil)
+            #expect(!ServingPerformanceProfiles.runtimeOverridesAreAbsent(daemon))
+            #expect(try regenerated(argv, [:]) == nil)
+            #expect(try regenerated(argv, ["DARKBLOOM_PREFIX_CACHE": "0"]) == ["DARKBLOOM_PREFIX_CACHE": "0"])
+        }
+        for argv in [member, service + ["--distributed"], local + ["--distributed=pair"], [binary, "stop"]] {
+            #expect(try regenerated(argv, source) == nil)
+        }
+        for value in ["", "\(model)=0", "\(model)=512", "\(model)=01024", "\(model)=+1024", "other=1024",
+                      " \(entry)", "\(entry)\n", "\(entry),", "\(entry),\(entry)", "\(entry),other=512"] {
+            #expect(try regenerated(service, [key: value]) == nil)
+        }
+        let global = MixedPrefillPolicy.globalKey
+        let both = [key: entry, global: "256"]
+        #expect(MixedPrefillPolicy.resolve(modelID: model, profile: nil, environment: both) == 1024)
+        #expect(try regenerated(service, both) == nil)
+        #expect(try regenerated(service, [global: "1024"]) == nil)
+        #expect(try regenerated(service, [key: entry, global: ""]) == nil)
+        #expect(try regenerated(service, [key: entry, SDKFeatureDefaults.injectedMarkerKey: key]) == nil)
+    }
+
     @Test func workerOptInSurvivesDaemonPlistWithoutDiagnosticFlags() throws {
         let key = AppAttestWorkerSelection.qualificationEnvironment
         for value: String? in [nil, "", "0", "true", "yes", " 1 ", "1"] {

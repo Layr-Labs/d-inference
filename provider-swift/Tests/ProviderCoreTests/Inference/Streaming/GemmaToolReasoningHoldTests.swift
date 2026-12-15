@@ -8,11 +8,11 @@ import Testing
 
 @testable import ProviderCore
 
-/// With `DARKBLOOM_GEMMA_TOOL_REASONING_HOLD` on (off by default), a Gemma 4
+/// With `DARKBLOOM_GEMMA_TOOL_REASONING_HOLD` on (the default), a Gemma 4
 /// `auto` tool request holds its thought, which reaches the stream as answer
 /// text, until the first byte past it (`InklingToolReasoningHold`,
 /// `Mode.gemmaThoughtText`), so `GemmaAutoCallCheck` can still refuse a call
-/// that follows it.
+/// that follows it and `GemmaAutoCallRetry` serve it once more.
 @Suite("Gemma auto tool request: thought held until the first byte past it")
 struct GemmaToolReasoningHoldTests {
     typealias Hold = InklingToolReasoningHold
@@ -25,13 +25,13 @@ struct GemmaToolReasoningHoldTests {
             logprobs: logprobs, enabled: enabled)
     }
 
-    @Test func theSwitchIsOffUnlessSetOnAndReachesTheLaunchdJob() {
+    @Test func theSwitchIsOnUnlessSetOffAndReachesTheLaunchdJob() {
         #expect(Hold.gemmaEnvironmentKey == "DARKBLOOM_GEMMA_TOOL_REASONING_HOLD")
-        for (raw, on) in [(nil, false), ("", false), ("0", false), ("off", false), ("no", false), ("1", true),
-                          (" On ", true), ("true", true), ("YES", true)] as [(String?, Bool)] {
-            #expect(InklingAutoCallRetry.isEnabled(raw) == on, "\(raw ?? "unset")")
+        for (raw, on) in [(nil, true), ("", true), ("0", false), ("off", false), ("no", false), (" False ", false),
+                          ("1", true), (" On ", true), ("true", true), ("YES", true)] as [(String?, Bool)] {
+            #expect(InklingToolHeartbeatHold.isEnabled(raw) == on, "\(raw ?? "unset")")
         }
-        if ProcessInfo.processInfo.environment[Hold.gemmaEnvironmentKey] == nil { #expect(!Hold.gemmaEnabled) }
+        if ProcessInfo.processInfo.environment[Hold.gemmaEnvironmentKey] == nil { #expect(Hold.gemmaEnabled) }
         #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(Hold.gemmaEnvironmentKey))
         #expect(LaunchAgent.passthroughEnvironment(from: [Hold.gemmaEnvironmentKey: "0"])[Hold.gemmaEnvironmentKey]
             == "0")
@@ -179,13 +179,54 @@ struct GemmaToolReasoningHoldTests {
         #expect(before.count <= 1)
         #expect(before.allSatisfy { $0.hasPrefix("content:") && $0.contains("The user wants the weather.") })
 
-        // Off the coordinator path, or with the switch off (the default),
-        // nothing is held: the thought starts the response, and the call
-        // leaves as generated, as in 0.10.20.
+        // Off the coordinator path, or with the switch off (`0`), nothing is
+        // held: the thought starts the response, and the call leaves as
+        // generated, as in 0.10.25.
         for (coordinator, enabled) in [(false, true), (true, false)] {
             let unheld = try await Self.serve(thought + [missing], coordinator: coordinator, enabled: enabled)
             #expect(unheld.error == nil)
             #expect(unheld.events.last == "call:get_weather")
         }
+    }
+
+    /// A held Gemma 4 thought leaves at most 5 s after the stream starts, with
+    /// or without a first-content deadline (4 s before it when that is
+    /// sooner), so a refusal at its end and the same-Mac retry still fit
+    /// OpenRouter's no-byte cut; Inkling 2 and Qwen4 keep `fallbackHold`.
+    @Test func aGemmaThoughtIsHeldAtMostFiveSeconds() {
+        #expect(Hold.gemmaFallbackHold == .seconds(5))
+        #expect(Hold.gemmaFallbackHold < Hold.fallbackHold)
+        #expect(Hold.fallback(for: .gemmaThoughtText) == .seconds(5))
+        #expect(Hold.fallback(for: .inklingReasoning) == Hold.fallbackHold)
+        let start = ContinuousClock.now
+        #expect(Hold.releaseAt(start: start, deadline: nil, fallback: Hold.gemmaFallbackHold) == start + .seconds(5))
+        #expect(Hold.releaseAt(start: start, deadline: nil) == start + Hold.fallbackHold)
+    }
+
+    /// A thinking-first call that breaks a schema Gemma's grammar can hold:
+    /// the thought is held, the call refused with nothing sent, and the
+    /// refusal is one the same-Mac retry serves, whose response is the
+    /// retry's alone (`GemmaAutoCallRetry`).
+    @Test func aThinkingFirstBreakingCallIsHeldRefusedAndRetriedOnTheSameMac() async throws {
+        let thought = ["<|channel>thought\nThe user wants", " the weather.<channel|>"]
+        let typeMiss = #"<|tool_call>call:get_weather{location:<|"|>Paris<|"|>,days:<|"|>three<|"|>}<tool_call|>"#
+        let refused = try await Self.serve(thought + [typeMiss], coordinator: true)
+        #expect(refused.events.isEmpty, "nothing left: not the thought, not the call")
+        let error = try #require(refused.error)
+        guard case .toolChoiceViolation? = error as? MultiModelBatchSchedulerEngineError else {
+            Issue.record("expected a tool_choice violation, got \(error)"); return
+        }
+        #expect(InklingAutoCallRetry.isRetryable(error))
+        let request = try GemmaAutoCallCheckTests.request()
+        let prepared = try GemmaAutoCallCheckTests.prepared(request, checked: true)
+        #expect(GemmaAutoCallRetry.admits(prepared: prepared, request: request, modelType: "gemma4",
+            logprobs: false, enabled: true, checked: true))
+        let retried = MLXServerGenerationEvent.content("framed call")
+        let spliced = InklingAutoCallRetry.splice(
+            first: GemmaAutoCallRetryTests.events([], failing: error),
+            retryable: InklingAutoCallRetry.isRetryable) { GemmaAutoCallRetryTests.events([retried]) }
+        var received: [MLXServerGenerationEvent] = []
+        for try await event in spliced { received.append(event) }
+        #expect(received == [retried])
     }
 }

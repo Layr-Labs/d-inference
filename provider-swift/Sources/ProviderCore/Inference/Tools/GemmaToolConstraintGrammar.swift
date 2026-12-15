@@ -267,11 +267,7 @@ struct GemmaByteNFABuilder {
     }
 
     private mutating func gemmaString(_ value: String) throws -> Fragment {
-        let structuralMarkers = [
-            "<|\"|>", "<escape>", "<|tool_call>", "<tool_call|>",
-            "<start_function_call>", "<end_function_call>",
-        ]
-        guard !structuralMarkers.contains(where: value.contains) else {
+        guard !GemmaGrammarText.structuralMarkers.contains(where: value.contains) else {
             throw ToolConstraintSchemaError.unsupported(
                 "string enum/const contains a Gemma parser delimiter")
         }
@@ -354,8 +350,10 @@ struct GemmaByteNFABuilder {
     }
 
     /// Repeating valid UTF-8 scalar bytes, excluding ASCII controls and `<`
-    /// (reserved as the Gemma quote-marker opener).
+    /// (reserved as the Gemma quote-marker opener); with `GemmaGrammarText`
+    /// on, `wideUTF8StringContent`.
     private mutating func utf8StringContent() -> Fragment {
+        if GemmaGrammarText.enabled { return wideUTF8StringContent() }
         let start = node()
         let end = node()
         nodes[start].permissiveStringLoop = true
@@ -389,6 +387,91 @@ struct GemmaByteNFABuilder {
             0xF4 ... 0xF4, 0x80 ... 0x8F, 0x80 ... 0xBF, 0x80 ... 0xBF,
         ])
         return .init(start: start, end: end)
+    }
+
+    /// `GemmaGrammarText`'s free string: valid UTF-8 scalar bytes, tab, line
+    /// feed and carriage return, and `<` wherever it does not spell one of
+    /// `GemmaGrammarText.refusedSpellings` (the structural markers and every
+    /// Gemma 4 added token's spelling).
+    ///
+    /// Every marker starts with `<` and holds no other `<`, so the content is
+    /// one loop state with no pending `<` (the only state flagged as a
+    /// permissive string loop, whose string-safe tokens hold no `<`) and a
+    /// trie of the markers' proper prefixes. A byte that would complete a
+    /// marker has no edge; `<` restarts the trie; any other byte returns to
+    /// the loop. Every trie state may end the string, and the closing quote
+    /// marker that follows cannot overlap the text before it (no marker has
+    /// `<` past its first byte), so the content's first full quote marker is
+    /// the one that closes it. The UTF-8 continuation states are shared.
+    private mutating func wideUTF8StringContent() -> Fragment {
+        let loop = node()
+        let end = node()
+        nodes[loop].permissiveStringLoop = true
+        epsilon(loop, end)
+
+        // Shared continuation states: `one` expects one more continuation
+        // byte, `two` two more; the rest guard the first continuation byte of
+        // E0, ED, F0, F1-F3 and F4 sequences.
+        let one = node(), two = node()
+        let e0 = node(), ed = node(), f0 = node(), f1 = node(), f4 = node()
+        edge(one, 0x80 ... 0xBF, loop)
+        edge(two, 0x80 ... 0xBF, one)
+        edge(e0, 0xA0 ... 0xBF, one)
+        edge(ed, 0x80 ... 0x9F, one)
+        edge(f0, 0x90 ... 0xBF, two)
+        edge(f1, 0x80 ... 0xBF, two)
+        edge(f4, 0x80 ... 0x8F, two)
+
+        /// The edges from `state` for every byte that is not `<` and not in
+        /// `except`, back to the loop (or into a UTF-8 sequence that ends there).
+        func plain(_ builder: inout GemmaByteNFABuilder, from state: Int, except: Set<UInt8>) {
+            let ranges: [(ClosedRange<UInt8>, Int)] = [
+                (0x09 ... 0x0A, loop), (0x0D ... 0x0D, loop), (0x20 ... 0x3B, loop), (0x3D ... 0x7E, loop),
+                (0xC2 ... 0xDF, one), (0xE0 ... 0xE0, e0), (0xE1 ... 0xEC, two), (0xED ... 0xED, ed),
+                (0xEE ... 0xEF, two), (0xF0 ... 0xF0, f0), (0xF1 ... 0xF3, f1), (0xF4 ... 0xF4, f4),
+            ]
+            for (range, destination) in ranges {
+                var low: Int?
+                for value in Int(range.lowerBound) ... Int(range.upperBound) {
+                    if except.contains(UInt8(value)) {
+                        if let start = low { builder.edge(state, UInt8(start) ... UInt8(value - 1), destination) }
+                        low = nil
+                    } else if low == nil {
+                        low = value
+                    }
+                }
+                if let start = low { builder.edge(state, UInt8(start) ... range.upperBound, destination) }
+            }
+        }
+        plain(&self, from: loop, except: [])
+
+        let markers = GemmaGrammarText.refusedSpellings.map { Array($0.utf8) }
+        let full = Set(markers)
+        var prefixes: [[UInt8]: Int] = [:]
+        for marker in markers {
+            for length in 1 ..< marker.count where prefixes[Array(marker.prefix(length))] == nil {
+                let state = node()
+                epsilon(state, end)
+                prefixes[Array(marker.prefix(length))] = state
+            }
+        }
+        let opener = prefixes[[0x3C]]!
+        edge(loop, 0x3C ... 0x3C, opener)
+        for (prefix, state) in prefixes {
+            var handled: Set<UInt8> = [0x3C]
+            for marker in markers where marker.count > prefix.count && Array(marker.prefix(prefix.count)) == prefix {
+                let byte = marker[prefix.count]
+                handled.insert(byte)
+                // The byte that completes a marker has no edge: the content
+                // cannot spell it, even were that marker a prefix of another.
+                if !full.contains(prefix + [byte]), let next = prefixes[prefix + [byte]] {
+                    edge(state, byte ... byte, next)
+                }
+            }
+            edge(state, 0x3C ... 0x3C, opener)
+            plain(&self, from: state, except: handled)
+        }
+        return .init(start: loop, end: end)
     }
 
     private static func numberString(_ value: Double) -> String {

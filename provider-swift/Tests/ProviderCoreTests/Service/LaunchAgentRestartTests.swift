@@ -225,10 +225,10 @@ struct LaunchAgentEnvironmentTests {
         #expect(PrefillDeadlineMode.resolve(environment: out) == .enforce)
     }
 
-    @Test func prefillStripePersistsCanonicalWidthsAndDropsReviewedProfiles() {
+    @Test func prefillStripePersistsReviewedWidthsAndDropsReviewedProfiles() throws {
         let key = EngineV2Factory.soloPrefillStripeKey
         #expect(!WatchdogAgent.passthroughEnvKeys.contains(key))
-        for width in ["0", "513", "1024", "2048", "4096", "8192"] {
+        for width in ["0", "2048", "4096", "8192"] {
             let plist = LaunchAgent.makeServicePlist(
                 label: LaunchAgent.label, programArguments: ["/test/darkbloom", "start", "--foreground"],
                 logPath: "/test/provider.log", environment: [key: width])
@@ -236,11 +236,27 @@ struct LaunchAgentEnvironmentTests {
             #expect(forwarded == [key: width])
             #expect(!ServingPerformanceProfiles.runtimeOverridesAreAbsent(forwarded))
         }
-        for invalid in ["", "off", "-1", "1", "512", "+2048", "02048", " 2048 ", "2048x", "9223372036854775808"] {
+        for invalid in ["", "off", "-1", "1", "512", "513", "1024", "16384", String(Int.max),
+                        "+2048", "02048", " 2048 ", "2048x", "9223372036854775808"] {
             #expect(LaunchAgent.passthroughEnvironment(from: [key: invalid])[key] == nil, "\(invalid)")
         }
         let chunk = EngineV2Factory.prefillChunkKey
-        #expect(LaunchAgent.passthroughEnvironment(from: [key: "2048", chunk: "2048"]) == [chunk: "2048"])
+        let shell = [key: "2048", chunk: "2048"]
+        let path = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: path) }
+        func regenerate(_ environment: [String: String]) throws -> [String: String] {
+            let plist = LaunchAgent.makeServicePlist(label: LaunchAgent.label,
+                programArguments: ["/test/darkbloom"], logPath: "/test/provider.log", environment: environment)
+            try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0).write(to: path)
+            try LaunchAgent.refreshTerminationAllowance(at: path)
+            let saved = try #require(PropertyListSerialization.propertyList(
+                from: Data(contentsOf: path), format: nil) as? [String: Any])
+            return saved["EnvironmentVariables"] as? [String: String] ?? [:]
+        }
+        let saved = try regenerate(shell)
+        #expect(saved == shell)
+        #expect(try regenerate([key: "4096"]) == [key: "4096"])
+        #expect(try regenerate([:])[key] == nil)
         #expect(LaunchAgent.passthroughEnvironment(from: [key: "2048"], injected: [key])[key] == nil)
         #expect(LaunchAgent.passthroughEnvironment(from: [:])[key] == nil)
     }

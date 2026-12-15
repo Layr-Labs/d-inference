@@ -10,6 +10,7 @@ import MLXVLM
 
 extension EngineV2Factory {
     public static let soloPrefillStripeKey = "DARKBLOOM_CBV2_SOLO_PREFILL_STRIPE"
+    static let reviewedPrefillStripes: Set<String> = ["0", "2048", "4096", "8192"]
     /// Largest expert-tile-qualified stripe for the top-8 MoE route.
     public static let defaultSoloPrefillStripeTokens = 2048
     /// Dense recurrent prefill can use a larger stripe without MoE tile limits.

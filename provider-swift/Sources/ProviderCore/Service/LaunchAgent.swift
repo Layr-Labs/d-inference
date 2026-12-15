@@ -1164,14 +1164,11 @@ public enum LaunchAgent: Sendable {
                 out[key] = value
             }
         }
-        // Validate against the chunk the service will actually inherit. A3B
-        // uses the SDK plain chunk unless overridden. Only exact `0` persists
-        // a disabled stripe; malformed values must not silently disable it.
+        // Preserve an explicit width even at or below the plain chunk: the
+        // factory disarms that stripe, whereas omission selects the default.
         let stripeKey = EngineV2Factory.soloPrefillStripeKey
-        if let raw = out[stripeKey], raw != "0" {
-            let chunk = EngineV2Factory.prefillChunkTokens(model: nil, environment: out)
-            let stripe = EngineV2Factory.soloPrefillStripeTokens(abovePlainChunk: chunk, environment: out)
-            if stripe.map(String.init) != raw { out[stripeKey] = nil }
+        if let raw = out[stripeKey], !EngineV2Factory.reviewedPrefillStripes.contains(raw) {
+            out[stripeKey] = nil
         }
         if Qwen4NgramResidency.isInjected(in: environment, projectedHere: qwen4ResidencyProjected) {
             out[Qwen4NgramResidency.environmentKey] = nil

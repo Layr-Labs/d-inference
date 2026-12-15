@@ -281,7 +281,37 @@ struct EngineV2PrefillGeometryTests {
         // Chunk geometry is unchanged.
         #expect(geometry(gemma, [key: "4"]) == geometry(gemma))
         // Other families keep a chunk in every step, whatever the key says.
-        let others: [any LanguageModel] = [try geometryGPTOSS(), try geometryDenseQwen(), try geometryMoEQwen()]
+        let others: [any LanguageModel] = [try geometryDenseQwen(), try geometryMoEQwen()]
+        for model in others {
+            #expect(steps(model) == 0)
+            #expect(steps(model, [key: "4"]) == 0)
+        }
+    }
+
+    @Test("GPT-OSS decode steps are opt-in; unset, 0 or any bad value keeps a chunk in every step")
+    func gptossDecodeStepsBetweenChunks() throws {
+        let key = EngineV2Factory.gptossDecodeStepsKey
+        #expect(key == "DARKBLOOM_GPTOSS_DECODE_STEPS_BETWEEN_CHUNKS")
+        #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key))
+        func steps(_ model: any LanguageModel, _ environment: [String: String] = [:]) -> Int {
+            EngineV2Factory.productionSchedulerConfig(
+                maxConcurrentRequests: 8, model: model, environment: environment
+            ).decodeStepsBetweenPrefillChunks
+        }
+        let gptoss = try geometryGPTOSS()
+        #expect(steps(gptoss) == 0)
+        let cases = [
+            ("0", 0), ("1", 1), ("4", 4), (" 64 ", 64), ("", 0), (" ", 0), ("65", 0), ("-1", 0),
+            ("off", 0), ("two", 0),
+        ]
+        for (raw, expected) in cases {
+            #expect(steps(gptoss, [key: raw]) == expected, "\(raw)")
+        }
+        // Chunk geometry is unchanged, and Gemma 4's key does not move GPT-OSS.
+        #expect(geometry(gptoss, [key: "4"]) == geometry(gptoss))
+        #expect(steps(gptoss, [EngineV2Factory.gemma4DecodeStepsKey: "0"]) == 0)
+        // Other families keep a chunk in every step, whatever the key says.
+        let others: [any LanguageModel] = [try geometryDenseQwen(), try geometryMoEQwen()]
         for model in others {
             #expect(steps(model) == 0)
             #expect(steps(model, [key: "4"]) == 0)

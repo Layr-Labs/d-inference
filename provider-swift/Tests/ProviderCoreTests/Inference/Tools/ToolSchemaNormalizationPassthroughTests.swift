@@ -49,6 +49,21 @@ struct ToolSchemaNormalizationPassthroughTests {
         }
     }
 
+    @Test func passthroughStaysOptInUnlessExactlyOne() {
+        #expect(!ToolSchemaNormalization.isPassthroughEnabled(nil))
+        #expect(!ToolSchemaNormalization.isPassthroughEnabled(""))
+        #expect(!ToolSchemaNormalization.isPassthroughEnabled("0"))
+        #expect(!ToolSchemaNormalization.isPassthroughEnabled("true"))
+        #expect(ToolSchemaNormalization.isPassthroughEnabled("1"))
+    }
+
+    @Test func oneRewrittenSchemaReEncodesTheWholeBody() {
+        let mixed = Data((#"{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"f","parameters":"# + typedSchemas[0] + #"}},{"type":"function","function":{"name":"g","parameters":"# + repairedSchemas[0] + "}}]}").utf8)
+        let output = normalized(mixed, passthrough: true)
+        #expect(output != mixed)
+        #expect(!ToolSchemaNormalization.sameJSON(parse(output), parse(mixed)))
+    }
+
     @Test func offReEncodesTypedSchemasAsBefore() {
         // The body's spacing and `1.0` never survive JSONSerialization, so an
         // unchanged result can only be the passthrough.

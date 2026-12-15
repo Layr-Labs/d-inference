@@ -500,6 +500,8 @@ public enum LaunchAgent: Sendable {
     /// `DARKBLOOM_QWEN4_DECODE_STEPS_BETWEEN_CHUNKS`: GLM, the Super owner,
     /// Gemma 4 and Qwen4-35B-A3B run decode-only steps between prompt chunks by
     /// default; `0` is each rollback.
+    /// `DARKBLOOM_GPTOSS_DECODE_STEPS_BETWEEN_CHUNKS`: opt-in (`1`...`64`) for
+    /// GPT-OSS; unset or `0` keeps a chunk in every step.
     /// `DARKBLOOM_TTFT_TRACE` (diagnostic) and `DARKBLOOM_LOCAL_HEAD_HOLD_WAKE`:
     /// off by default; an on word logs each streamed local request's first-token
     /// path, and releases a held local response head at its first token.
@@ -649,8 +651,10 @@ public enum LaunchAgent: Sendable {
     /// typeless `enum` / `const` holding null compiles for a forced tool
     /// choice as the type its values share (`TypelessNullToolSchemas`).
     /// `DARKBLOOM_TOOL_SCHEMA_PASSTHROUGH`: off unless exactly `1`; then a body
-    /// whose tool schemas the ingress repair leaves the same JSON keeps the
-    /// caller's bytes instead of a re-encode (`ToolSchemaNormalization`).
+    /// whose tool schemas the ingress repair leaves unchanged (tracked
+    /// intrinsically, not by comparing JSON) keeps the caller's bytes instead
+    /// of a re-encode (`ToolSchemaNormalization`). An explicit empty value is
+    /// forwarded and means off, matching foreground.
     /// `DARKBLOOM_GEMMA_TOOL_REASONING_HOLD`: a Gemma 4 `auto` request with tools
     /// holds its thought until the first byte past it by default
     /// (`InklingToolReasoningHold.Mode.gemmaThoughtText`); an off word streams
@@ -804,6 +808,7 @@ public enum LaunchAgent: Sendable {
         NemotronSuperLocalPrefill.decodeStepsKey,
         EngineV2Factory.gemma4DecodeStepsKey,
         EngineV2Factory.qwen4DecodeStepsKey,
+        EngineV2Factory.gptossDecodeStepsKey,
         LocalTTFTTrace.environmentKey,
         LocalHeadHoldWake.environmentKey,
         LifecycleStateWriteGate.environmentKey,
@@ -1188,6 +1193,12 @@ public enum LaunchAgent: Sendable {
         let rowMapKey = "DARKBLOOM_GEMMA4_NAX_ROW_MAP"
         if let value = environment[rowMapKey] {
             out[rowMapKey] = value
+        }
+        // Explicit empty means off in the foreground parser too; preserve every
+        // supplied value so the installed service matches it.
+        let schemaPassthroughKey = ToolSchemaNormalization.passthroughEnvironmentKey
+        if let value = environment[schemaPassthroughKey] {
+            out[schemaPassthroughKey] = value
         }
         // Persist only the worker opt-in, never native diagnostic/fault flags.
         let workerKey = AppAttestWorkerSelection.qualificationEnvironment

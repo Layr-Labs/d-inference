@@ -117,7 +117,7 @@ struct VisionTowerHeadFactorTests {
 
     @Test("MLX's fused head dims cost one N² plane")
     func fusedHeadDimsCostOnePlane() {
-        for headDim in [64, 80, 128] {
+        for headDim in [64, 72, 80, 96, 128] {
             let heads = 16
             #expect(
                 VisionTowerBudget.attentionHeadFactor(
@@ -126,12 +126,20 @@ struct VisionTowerHeadFactorTests {
         }
     }
 
+    @Test("Qwen's 72- and 96-dim heads fuse and cost one N² plane")
+    func qwenFusedHeadDimsCostOnePlane() {
+        // Qwen3-VL's shipping vision tower: hidden 1152 / 16 heads = 72, which
+        // Qwen3VLVision pads to 80 before fused SDPA. Hidden 1536 / 16 = 96 is
+        // fused directly.
+        #expect(VisionTowerBudget.attentionHeadFactor(hiddenSize: 1152, numHeads: 16) == 1)
+        #expect(VisionTowerBudget.attentionHeadFactor(hiddenSize: 1536, numHeads: 16) == 1)
+    }
+
     @Test("a head dim MLX cannot fuse costs one plane PER HEAD")
     func fallbackHeadDimsCostAPlanePerHead() {
-        // Qwen3-VL's shipping vision tower: hidden 1152 / 16 heads = 72, which
-        // is not in {64, 80, 128}, so MLX materializes [1, 16, N, N].
-        #expect(VisionTowerBudget.attentionHeadFactor(hiddenSize: 1152, numHeads: 16) == 16)
-        #expect(VisionTowerBudget.attentionHeadFactor(hiddenSize: 1536, numHeads: 16) == 16)
+        // Hidden 1728 / 16 heads = 108, which is not in {64, 72, 80, 96, 128},
+        // so MLX materializes [1, 16, N, N].
+        #expect(VisionTowerBudget.attentionHeadFactor(hiddenSize: 1728, numHeads: 16) == 16)
     }
 
     @Test("a nonsensical config fails closed, never open")
@@ -248,7 +256,8 @@ struct VisionTowerBudgetIncidentTests {
 
         // 512² / 16² = 1,024 spatial patches; temporal patch size 2 packs
         // eight sampled frames into t=4, so N <= 4,096. Qwen's 72-dim heads
-        // take the 16-plane fallback: 4,096² × 16 × 2 bytes = 512 MiB.
+        // now fuse (one plane: 4,096² × 2 bytes = 32 MiB); this synthetic
+        // bound keeps the worst-case 16-plane fallback at 512 MiB.
         let patches = (Qwen3VLProcessor.maxVideoFrames / 2)
             * (Qwen3VLProcessor.maxVideoFramePixels / (16 * 16))
         #expect(patches == 4_096)

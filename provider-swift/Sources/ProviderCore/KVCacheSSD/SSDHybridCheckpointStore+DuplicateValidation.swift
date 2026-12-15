@@ -43,7 +43,10 @@ extension SSDHybridCheckpointStore {
                         stored.tensors == incoming.tensors,
                         stored.attentionLayers == incoming.attentionLayers,
                         let metadata,
-                        metadata.parentCommitment == nil || self.index.chain(tag16: Data(job.tag.prefix(16))) != nil
+                        metadata.parentCommitment == nil
+                            || self.index.chain(tag16: Data(job.tag.prefix(16)),
+                                                now: self.config.nowSeconds(),
+                                                ttlSeconds: self.config.ttlSeconds) != nil
                     else { throw CBv2CompleteCheckpointError.incompatibleCheckpoint }
                     // A delta's chunk sizes are authenticated metadata; its chain resolved above.
                     if metadata.parentCommitment != nil { return isDelta = true }

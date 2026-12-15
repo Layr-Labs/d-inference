@@ -171,8 +171,9 @@ extension SSDHybridCheckpointStore {
         let localRepeat = writeDemand.observe(short, now: config.nowSeconds())
         let demand = donationWritePolicy(requestID: requestID, localRepeat: localRepeat,
                                         checkpointPosition: manifest.position)
-        // An entry past its TTL is written again, so it is admitted as new.
-        if index.freshFileBytes(tag16: short, now: config.nowSeconds(), ttlSeconds: config.ttlSeconds) == nil {
+        // An entry past its TTL, or a delta whose parent chain expired or was
+        // evicted, cannot be reused; admit its replacement as a fresh write.
+        if index.chain(tag16: short, now: config.nowSeconds(), ttlSeconds: config.ttlSeconds) == nil {
             // Demand gate first: a fleet-novel checkpoint is skipped before any
             // budget is charged (`SSDHybridCheckpointStore+DemandAdmission`).
             // The tag was recorded above, so a local second sighting qualifies.
@@ -284,8 +285,10 @@ extension SSDHybridCheckpointStore {
             {
                 result.outcome = .cacheEntryEvicted; return
             }
-            // An entry past its TTL is not reused, so it is written again.
-            let alreadyDurable = index.freshFileBytes(
+            // An entry past its TTL, or a delta whose parent chain is no longer
+            // fresh and intact, cannot be reused; rewrite it instead of
+            // validating or dropping the replacement.
+            let alreadyDurable = index.chain(
                 tag16: short, now: config.nowSeconds(), ttlSeconds: config.ttlSeconds) != nil
             if alreadyDurable, job.authenticatedFile?.matches(url: url) == true {
                 // This submission already authenticated all bytes during its

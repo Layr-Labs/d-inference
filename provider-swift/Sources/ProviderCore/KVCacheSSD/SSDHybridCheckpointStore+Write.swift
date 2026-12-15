@@ -210,7 +210,12 @@ extension SSDHybridCheckpointStore {
     /// extends the restored file, or the chain's root once the chain is full.
     /// Every link must be within its TTL. Under a fixed TTL a child is reused
     /// only until its oldest link expires, so a chain with less than half a
-    /// TTL left gets a full checkpoint instead.
+    /// TTL left gets a full checkpoint instead. Because `SSDBlockIndex.chain`
+    /// sums raw on-disk file bytes across links (preserving header-only scans
+    /// without decrypting manifests), a candidate delta must fit both
+    /// `maxReadBytes` and `maxStageMillis` under that conservative sum;
+    /// otherwise the turn rebases onto the root or falls back to a standalone
+    /// checkpoint so `candidate()` never skips what was just written.
     private func deltaEnvelope(requestID: CBv2RequestID?, manifest: CBv2CompleteCheckpointManifest)
         -> SSDHybridCheckpointEnvelope? {
         guard config.incrementalCheckpoints, let requestID,
@@ -218,13 +223,24 @@ extension SSDHybridCheckpointStore {
         let ttl = config.ttlSeconds
         let parentTTL = config.ttlMode.refreshesOnHit || ttl <= 0 ? ttl : max(1, ttl - ttl / 2)
         let now = config.nowSeconds()
+        let placeholderTag = Data(count: 32)
         for parent in restored.files {
             guard let chain = index.chain(tag16: parent.tag16, now: now, ttlSeconds: parentTTL),
                 chain.tags.count < SSDCheckpointDeltaLayout.maximumChainFiles,
                 let envelope = try? SSDHybridCheckpointEnvelope(
                     manifest: manifest, lookupKeys: lookupKeys, maximumPlaintextBytes: config.maxReadBytes,
                     parent: parent),
-                chain.bytes + envelope.plaintextBytes <= config.maxReadBytes else { continue }
+                let deltaFileBytes = try? SSDBlockStore.serializedByteCount(
+                    metadata: envelope.metadata(
+                        tag: placeholderTag, identity: identity, createdAt: now,
+                        backendLayout: config.backendLayout))
+            else { continue }
+            let (projectedPlaintext, plaintextOverflow) = chain.bytes.addingReportingOverflow(envelope.plaintextBytes)
+            let (projectedFileBytes, fileOverflow) = chain.bytes.addingReportingOverflow(deltaFileBytes)
+            guard !plaintextOverflow, projectedPlaintext <= config.maxReadBytes,
+                !fileOverflow,
+                SSDPrefixCachePolicy.estimatedStageMillis(bytes: projectedFileBytes) <= config.maxStageMillis
+            else { continue }
             return envelope
         }
         return nil

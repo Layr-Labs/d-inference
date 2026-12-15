@@ -52,15 +52,17 @@ struct SDKChipScopedDefaultsTests {
         #expect(SDKFeatureDefaults.plan(onByDefault: other, environment: plan.set).unset.contains(key))
         #expect(SDKFeatureDefaults.summary(environment: plan.set, injected: Set(plan.injected))?
             .contains("\(key)=2") == true)
-        for value in ["0", "4", "5"] {
+        for value in ["0", "1", "3", "4", "5", "6", " 4 ", "invalid"] {
             var overridden = plan.set
             overridden[key] = value
             let child = SDKFeatureDefaults.plan(onByDefault: defaults, environment: overridden)
             #expect(child.set[key] == nil && !child.unset.contains(key))
-            #expect(LaunchAgent.passthroughEnvironment(from: overridden, injected: [])[key] == (value == "5" ? value : nil))
+            #expect(LaunchAgent.passthroughEnvironment(from: overridden, injected: [])[key]
+                == (["4", "5"].contains(value) ? value : nil), "\(key)=\(value)")
         }
         let explicit = SDKFeatureDefaults.plan(onByDefault: defaults, environment: [key: "2"])
         #expect(!explicit.injected.contains(key) && explicit.set[key] == nil && !explicit.unset.contains(key))
+        #expect(LaunchAgent.passthroughEnvironment(from: [key: "2"], injected: [])[key] == nil)
     }
 
     @Test func maxChildKeepsQwen4ButClearsInheritedUltraOnlyDefaults() {

@@ -1,6 +1,6 @@
 # Release A Provider Version
 
-> Last updated: 2026-12-14
+> Last updated: 2026-12-15
 
 Build, sign, notarize and publish an explicitly authorized provider artifact.
 The pipeline registers its exact official identity through the external platform
@@ -27,6 +27,22 @@ runs the SDK qualification with no secrets first; then the reusable
 `.github/workflows/release-provider.yml` runs the resolve, build, signing, R2
 staging and publication chain for one environment. To find the newest dev release, read
 `https://api.dev.darkbloom.dev/v1/releases/latest`.
+
+`ProviderCore.version` is prepared as `0.10.27` over `v0.10.26` (`c7a5f6dacce9985dc2007ed45b4bfaa4a3e5b15d`).
+Review the [changelog](../../CHANGELOG.md) and [provider release notes](../releases/provider-v0.10.27.md)
+for prefix caching, SSD checkpoints and the default-off Qwen 3.6 and single-Mac capacity controls.
+
+Before tagging `v0.10.27`:
+
+- Require full CI on the final preparation head, including provider and cluster tests, documentation,
+  Release Integrity and SDK 27 qualification. Record the runs and M5 Ultra qualification in the PR.
+- Confirm the reviewed SDK pin is available upstream. Verify the merged `master` tree, all nested
+  library pins, `ProviderCore.version`, the `prod` build default and an empty fragment queue.
+- Run signed validation on that exact `master` commit. Stop if validation fails or `master` moves.
+  Obtain separate approval for tagging and publication. Verify the signed artifact checksum against
+  the published bytes and resume any failed publication from the retained artifact.
+
+### Previous preparation: v0.10.26
 
 `ProviderCore.version` is prepared as `0.10.26` over `v0.10.25`. Review the
 [`v0.10.26` changelog entry](../../CHANGELOG.md) and

@@ -8,6 +8,42 @@ or console deployment, feature activation, model promotion or hardware
 qualification. Sections marked historical retain the original candidate's
 qualification, opt-in and deployment limits rather than claiming activation.
 
+## v0.10.27 — candidate (unpublished)
+
+Prepared on 2026-12-15 over `v0.10.26`; tagging and publication are separate steps.
+
+### Upgrade and rollout notes
+
+- Prefix caching now stays eligible for more tool prompts. `DARKBLOOM_PREFIX_CACHE=0`
+  also disables the Qwen4 segment token cache.
+- The five Qwen 3.6 controls and the single-Mac capacity option below are all off by default.
+
+### Reuse more tool prompts and SSD checkpoints
+
+Qwen4-35B-A3B keeps prefix caching when earlier tool calls contain JSON `null` arguments.
+Gemma 4 and GPT-OSS check only tools rendered in the prompt when deciding whether a schema
+requires bypassing the cache. Qwen4 now keys tokenized segments by digest, evicts the least
+recently used entries first and expires entries after 30 minutes without a hit.
+
+The provider can write SSD deltas for Qwen4 text QSA and native historical attention
+checkpoints. If an earlier checkpoint in the chain expired or disappeared, the next donation
+can replace the unusable chain with a standalone checkpoint.
+
+### Optional Qwen 3.6 drafting and checkpoints
+
+All five switches default off. `DARKBLOOM_QWEN36_MTP_STOP_STRINGS` allows speculative
+drafting with stop strings. `DARKBLOOM_QWEN36_MTP_CONSTRAINT_SPANS` allows drafting in free
+spans of constrained replies; `DARKBLOOM_QWEN36_MTP_GRAMMAR` also allows grammar-aware
+drafting with spans enabled. `DARKBLOOM_QWEN36_DEMANDED_SHORT_CHECKPOINT` and
+`DARKBLOOM_QWEN36_DEMANDED_LATEST_CHECKPOINT` let eligible solo prompts with repeat demand
+save an interior or near-end SSD checkpoint, respectively.
+
+### Optional single-Mac capacity refresh coalescing
+
+`DARKBLOOM_COALESCE_TERMINAL_CAPACITY=1` (off by default) lets a single Mac finish a
+non-cancelled coordinator stream without waiting for a duplicate capacity refresh.
+A heartbeat may show the previous snapshot until request cleanup refreshes capacity.
+
 ## v0.10.26 — candidate (unpublished)
 
 Prepared on 2026-12-12, updated on 2026-12-14; tagging and publication are separate steps.

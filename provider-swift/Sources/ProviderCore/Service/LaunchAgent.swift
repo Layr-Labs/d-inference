@@ -651,8 +651,10 @@ public enum LaunchAgent: Sendable {
     /// typeless `enum` / `const` holding null compiles for a forced tool
     /// choice as the type its values share (`TypelessNullToolSchemas`).
     /// `DARKBLOOM_TOOL_SCHEMA_PASSTHROUGH`: off unless exactly `1`; then a body
-    /// whose tool schemas the ingress repair leaves the same JSON keeps the
-    /// caller's bytes instead of a re-encode (`ToolSchemaNormalization`).
+    /// whose tool schemas the ingress repair leaves unchanged (tracked
+    /// intrinsically, not by comparing JSON) keeps the caller's bytes instead
+    /// of a re-encode (`ToolSchemaNormalization`). An explicit empty value is
+    /// forwarded and means off, matching foreground.
     /// `DARKBLOOM_GEMMA_TOOL_REASONING_HOLD`: a Gemma 4 `auto` request with tools
     /// holds its thought until the first byte past it by default
     /// (`InklingToolReasoningHold.Mode.gemmaThoughtText`); an off word streams
@@ -1191,6 +1193,12 @@ public enum LaunchAgent: Sendable {
         let rowMapKey = "DARKBLOOM_GEMMA4_NAX_ROW_MAP"
         if let value = environment[rowMapKey] {
             out[rowMapKey] = value
+        }
+        // Explicit empty means off in the foreground parser too; preserve every
+        // supplied value so the installed service matches it.
+        let schemaPassthroughKey = ToolSchemaNormalization.passthroughEnvironmentKey
+        if let value = environment[schemaPassthroughKey] {
+            out[schemaPassthroughKey] = value
         }
         // Persist only the worker opt-in, never native diagnostic/fault flags.
         let workerKey = AppAttestWorkerSelection.qualificationEnvironment

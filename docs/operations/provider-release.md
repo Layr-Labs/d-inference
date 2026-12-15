@@ -1,6 +1,6 @@
 # Release A Provider Version
 
-> Last updated: 2026-12-14
+> Last updated: 2026-12-15
 
 Build, sign, notarize and publish an explicitly authorized provider artifact.
 The pipeline registers its exact official identity through the external platform
@@ -823,14 +823,16 @@ with `version_override` or with `validation_only`. The version is
    `releases/v<version>/artifacts/<bundle SHA-256>/darkbloom-bundle-macos-arm64.tar.gz`
    and `releases/v<version>/registration.json`. The job holds no secret. It
    gets a short-lived GitHub OIDC token, which the pen-test's identity
-   provider `github-d-inference-pentest` exchanges for the account
-   `pentest-release-upload`. That account may only create objects under
-   `releases/` in that bucket. Because GitHub Actions checks reusable-workflow
-   permissions statically at startup, every caller of `release-provider.yml`
+   provider `github-d-inference-pentest` exchanges for a federated token. The
+   bucket grants that federated identity itself (direct Workload Identity
+   Federation): no service account is impersonated, so no service account's
+   IAM changes. The identity may only create objects under `releases/` in
+   that bucket. Because GitHub Actions checks reusable-workflow permissions
+   statically at startup, every caller of `release-provider.yml`
    (`release-swift.yml` and `release-dev-branch.yml`) grants `id-token: write`,
    while every other job inside `release-provider.yml` narrows its job
    permissions without `id-token`. The Terraform root `pentest` of
-   darkbloom-platform makes the bucket, the provider and the account.
+   darkbloom-platform makes the bucket, the provider and the grant.
 
 The lane makes no tag, no GitHub release and no R2 object, and it registers
 nothing (`stage-release` and `publish-release` do not run;

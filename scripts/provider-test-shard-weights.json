@@ -558,6 +558,7 @@
 "ProviderCoreTests.DistributedInstalledLanesTests": 0.001,
 "ProviderCoreTests.DistributedInstalledLaunchConstraintTests": 0.907,
 "ProviderCoreTests.DistributedInstalledMetadataHelperSignatureTests": 0.855,
+"ProviderCoreTests.DistributedInstalledWorkerMetallibTests": 0.003,
 "ProviderCoreTests.DistributedLogprobAdmissionTests": 0.002,
 "ProviderCoreTests.DistributedMiMoImageRefusalTests": 0.0,
 "ProviderCoreTests.DistributedPairMeasurementTests": 0.509,

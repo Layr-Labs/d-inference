@@ -113,7 +113,11 @@ public struct NativePairMemberInstallation: Sendable {
             identity: identity, profile: profile, rank: rank, executionPlanSHA256: executionPlanSHA256)
         self.policy = policy; self.rank = rank; self.clusterID = clusterID
         self.identity = identity; self.profile = profile
-        localOwner = try .init(installedDarkbloom: installedOwner, batchLanes: batchLanes); self.ownerSHA256 = ownerSHA256
+        // The owner hands the metallib digest this member verifies (and
+        // registers) to the native worker, which refuses to start unless the
+        // bytes it gave MLX have that digest.
+        localOwner = try .init(installedDarkbloom: installedOwner, batchLanes: batchLanes,
+            workerMetallibSHA256: NativePairMemberPolicy.hex(runtime.metallib)); self.ownerSHA256 = ownerSHA256
         artifacts = [nativeExecutable, metallib, resourceLibrary]; self.chip = chip; self.leaseDirectory = leaseDirectory
         self.machineLock = machineLock
         self.ownerServesCommittedStart = ownerServesCommittedStart; self.bootstrap = bootstrap

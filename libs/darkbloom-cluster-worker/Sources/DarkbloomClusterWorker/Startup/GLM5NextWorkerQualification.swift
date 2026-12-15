@@ -92,8 +92,10 @@ enum GLM5NextWorkerQualification {
         return total
     }
 
+    /// `boundMetallibSHA256`: the digest of the bytes MLX creates its default
+    /// library from (`WorkerMetallibBinding`), nil before binding.
     static func prepare(path: String, configuration: WorkerConfiguration,
-                        credential: ClusterDataPlaneCredential) throws -> Prepared {
+                        credential: ClusterDataPlaneCredential, boundMetallibSHA256: String?) throws -> Prepared {
         let load = configuration.load
         let deadline = configuration.startupDeadlineUptimeNanoseconds ?? load.deadlineUptimeNanoseconds
         let data = try WorkerCapabilityInput.read(path, maximumBytes: 256 << 10, deadline: deadline)
@@ -104,7 +106,8 @@ enum GLM5NextWorkerQualification {
               p.environment.binarySHA256 == load.identity.peers[load.rank].buildSHA256 else {
             throw invalid("Qualification document differs from worker launch")
         }
-        let environment = try LiveEnvironment(expected: p.environment, deadline: deadline)
+        let environment = try LiveEnvironment(expected: p.environment, boundMetallibSHA256: boundMetallibSHA256,
+            deadline: deadline)
         let digest = try hash(p.environment)
         let config = try WorkerCapabilityInput.read(load.modelDirectory.appendingPathComponent("config.json").path,
             maximumBytes: 32 << 20, deadline: deadline)
@@ -159,7 +162,10 @@ enum GLM5NextWorkerQualification {
         let library: String
         let stamps: [[Int64]]
 
-        init(expected: Environment, deadline: UInt64) throws {
+        /// `boundMetallibSHA256` is the digest of the bytes MLX creates its
+        /// default library from, so the receipt names them, not the file's
+        /// current bytes.
+        init(expected: Environment, boundMetallibSHA256: String?, deadline: UInt64) throws {
             self.expected = expected
             var capacity: UInt32 = 0
             _ = _NSGetExecutablePath(nil, &capacity)
@@ -169,10 +175,8 @@ enum GLM5NextWorkerQualification {
             executable = URL(fileURLWithPath: String(cString: bytes)).resolvingSymlinksInPath().path
             library = URL(fileURLWithPath: executable).deletingLastPathComponent().appendingPathComponent("mlx.metallib").path
             stamps = try [Self.stamp(executable), Self.stamp(library)]
-            // MLX creates its default library from the bytes `WorkerMain` bound,
-            // so the receipt names their digest, not the file's current bytes.
             guard try WorkerCapabilityInput.hash(executable, maximumBytes: 1 << 30, deadline: deadline) == expected.binarySHA256,
-                  WorkerMetallibBinding.process.sha256 == expected.metallibSHA256 else {
+                  boundMetallibSHA256 == expected.metallibSHA256 else {
                 throw invalid("Executable/Metal library identity differs from measured environment")
             }
             try check()

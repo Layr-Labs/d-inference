@@ -38,4 +38,28 @@ final class ClusterLocalOwnerDecodeSwitchTests: XCTestCase {
                 glmDecodeSwitches: refused), "\(refused)")
         }
     }
+
+    /// The worker metallib digest a member checked reaches the owner child
+    /// under its one name, only when given, and only as a lowercase SHA-256.
+    func testWorkerMetallibDigestReachesTheOwnerChildOnlyWhenValid() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("owner-metallib-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("darkbloom")
+        try Data("#!/bin/sh\n".utf8).write(to: file)
+        XCTAssertEqual(chmod(file.path, 0o755), 0)
+        let owner = URL(fileURLWithPath: file.resolvingSymlinksInPath().path)
+
+        let digest = String(repeating: "0123456789abcdef", count: 4)
+        let launch = try ClusterLocalOwnerConfiguration(installedDarkbloom: owner, workerMetallibSHA256: digest).launch()
+        XCTAssertEqual(launch.environment[ClusterWorkerMetallibDigest.environmentName], digest)
+        XCTAssertEqual(launch.arguments, ["cluster", "worker-owner", "--stdio"])
+        XCTAssertNil(try ClusterLocalOwnerConfiguration(installedDarkbloom: owner).launch()
+            .environment[ClusterWorkerMetallibDigest.environmentName])
+        for refused in [digest.uppercased(), String(digest.dropLast()), "--metallib-sha256"] {
+            XCTAssertThrowsError(try ClusterLocalOwnerConfiguration(installedDarkbloom: owner,
+                workerMetallibSHA256: refused), refused)
+        }
+    }
 }

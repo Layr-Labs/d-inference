@@ -158,7 +158,10 @@ flowchart LR
   fails closed, and so does a first bind after MLX created its library. The
   cluster worker binds its colocated metallib the same way right after its
   serving gate (`WorkerMetallibBinding`,
-  `libs/darkbloom-cluster-worker/Sources/DarkbloomClusterWorker/Startup/WorkerMetallibBinding.swift`).
+  `libs/darkbloom-cluster-worker/Sources/DarkbloomClusterWorker/Startup/WorkerMetallibBinding.swift`)
+  and refuses to start unless their digest equals the `--metallib-sha256` its
+  owner passes (the library the owner and member verified; see
+  [runtime metallib binding](../../reference/configuration.md#runtime-metallib-binding)).
   Metal keeps the bytes for the life of the library: about 220 MB of anonymous
   resident memory per process.
 - **Report.** The digest of the bound bytes is added to the runtime hashes as

@@ -1,3 +1,4 @@
+import DarkbloomClusterProtocol
 import DarkbloomProcessHardening
 import Darwin
 import Foundation
@@ -20,9 +21,30 @@ final class WorkerMetallibBinding: @unchecked Sendable {
     /// The process's binding, made by `WorkerMain` before any GPU work.
     static let process = WorkerMetallibBinding()
 
-    /// Binds the process's library from the `mlx.metallib` beside this executable.
-    static func bindProcess() throws {
+    /// Binds the process's library from the `mlx.metallib` beside this
+    /// executable and returns the digest of the bytes MLX got.
+    @discardableResult
+    static func bindProcess() throws -> String {
         try process.bind(executableURL: executableURL())
+    }
+
+    /// Compares the digest of the bytes MLX got with the one the launcher
+    /// checked (`--metallib-sha256`) and returns the line reporting the result.
+    /// A difference always refuses. The installed owner always passes the
+    /// digest, so a release worker (`required`) refuses to start without one;
+    /// a local build started by hand may omit it and then runs its own bound
+    /// bytes, whose digest the returned line names.
+    static func requireLaunchDigest(bound: String, expected: String?, required: Bool) throws -> String {
+        guard let expected else {
+            guard !required else {
+                throw WorkerFailure.invalid("A release worker needs the metallib digest its launcher checked (\(ClusterWorkerMetallibDigest.argument))")
+            }
+            return "darkbloom-metallib-v1 sha256=\(bound) launcher=none"
+        }
+        guard expected == bound else {
+            throw WorkerFailure.invalid("The worker's metallib bytes differ from the digest its launcher checked")
+        }
+        return "darkbloom-metallib-v1 sha256=\(bound) launcher=matched"
     }
 
     /// SHA-256 of the bytes MLX creates its default library from, or nil

@@ -695,6 +695,12 @@ final class EndpointBox: @unchecked Sendable {
         // the credential itself is its first input line, never an argument.
         let keyed=try plan.nativeArguments(binding:binding,deadline:deadline,startupDeadline:nil,attachment:attachment,dataPlane:true)
         try require(keyed==Array(legacy.dropLast(8))+["--data-plane","encrypted_v1"]+attachment.workerArguments,"a keyed launch must add exactly the data-plane argument")
+        // The verified library digest the worker compares with the bytes it gives MLX: one canonical argument pair.
+        let library=String(repeating:"0123456789abcdef",count:4)
+        let checked=try plan.nativeArguments(binding:binding,deadline:deadline,startupDeadline:nil,attachment:attachment,metallibSHA256:library)
+        try require(checked==Array(legacy.dropLast(8))+[ClusterWorkerMetallibDigest.argument,library]+attachment.workerArguments,
+            "a launch with a verified library must add exactly its digest argument")
+        try rejected{_ = try plan.nativeArguments(binding:binding,deadline:deadline,startupDeadline:nil,attachment:attachment,metallibSHA256:library.uppercased())}
         // A startup may outlast the first lease grant (the lease is renewed
         // during the load), but not the protocol's hour; a first grant is at
         // most one lease grant away.

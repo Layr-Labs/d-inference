@@ -27,6 +27,9 @@ struct DistributedInstalledWorkerFeatures: Sendable, Equatable {
     var acceptsGLMImageCandidate = false
     var acceptsTensorAssistantPolicy = false
     var acceptsTensorAssistantCohort = false
+    /// The worker compares the digest of the `mlx.metallib` bytes it gives MLX
+    /// with `--metallib-sha256`; detected from that argument's name.
+    var acceptsMetallibDigest = false
 
     /// `executable` was just hashed against its pin; the caller re-checks that
     /// it did not change after this read.
@@ -59,7 +62,8 @@ struct DistributedInstalledWorkerFeatures: Sendable, Equatable {
             acceptsTensorAssistantPolicy: contains(ClusterQwenTensorAssistantPolicy.schemaName)
                 && contains(ClusterQwenTensorAssistantPolicy.inventoryArgument),
             acceptsTensorAssistantCohort: contains(ClusterQwenTensorAssistantPolicy.verificationArgument)
-                && contains(ClusterQwenTensorAssistantPolicy.Verification.admittedCohort.rawValue))
+                && contains(ClusterQwenTensorAssistantPolicy.Verification.admittedCohort.rawValue),
+            acceptsMetallibDigest: contains(ClusterWorkerMetallibDigest.argument))
         try executable.requireUnchanged()
         try DistributedInstalledFiles.check(deadline)
         return result

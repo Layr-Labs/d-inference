@@ -7,6 +7,11 @@
   kernels Metal runs; a later change to the file cannot change them.
 - The cluster worker binds the `mlx.metallib` beside it the same way, before
   any GPU work; the GLM qualification receipt names the bound digest.
+- The installed owner passes the worker the digest of the library it verified
+  (`--metallib-sha256`), which under a pair member must equal the digest the
+  member checked and registers. The worker refuses to start when its bound
+  bytes have another digest, and a release-signed worker refuses to start
+  without one.
 - If Metal refuses the bytes, MLX loads no file. A first bind after MLX
   created its library is refused. `TMPDIR` no longer takes part: no temporary
   snapshot file is written.

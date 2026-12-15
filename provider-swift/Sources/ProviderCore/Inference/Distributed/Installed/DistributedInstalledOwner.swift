@@ -144,8 +144,9 @@ public enum DistributedInstalledOwner {
             })
     }
 
-    /// The native rank's launch: arguments, the fixed environment (never a
-    /// secret) and its input's first lines, the data-plane credential (S16)
+    /// The native rank's launch: arguments (with the verified library digest
+    /// the worker compares with the bytes it gives MLX), the fixed environment
+    /// (never a secret) and its input's first lines, the data-plane credential (S16)
     /// and then the prefix-SSD key bound to this epoch and rank. Those lines
     /// are written only to a child whose running image is the verified worker.
     static func nativeLaunch(prepared: DistributedInstalledPreparation, binding: ClusterOwnerBinding, deadline: UInt64,
@@ -160,7 +161,8 @@ public enum DistributedInstalledOwner {
         }
         return .init(executable: URL(fileURLWithPath: plan.localPeer.workerExecutable),
             arguments: try plan.nativeArguments(binding: binding, deadline: deadline, startupDeadline: startupDeadline,
-                attachment: attachment, dataPlane: dataPlaneTrust != nil, prefixSSDKey: prefixSSDKey != nil),
+                attachment: attachment, dataPlane: dataPlaneTrust != nil, prefixSSDKey: prefixSSDKey != nil,
+                metallibSHA256: prepared.validation.workerMetallibDigest(ownerEnvironment: ownerEnvironment)),
             environment: plan.nativeEnvironment(matrix: prepared.matrixURL, ownerEnvironment: ownerEnvironment),
             initialInput: input.isEmpty ? nil : input,
             verifyLaunched: try prepared.validation.workerExecutable.launchVerifier(.worker))

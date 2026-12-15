@@ -11,6 +11,10 @@ struct WorkerConfiguration {
     let evidenceDirectory: String?
     /// When named by the owner, the worker ends itself here unless it is ready.
     let startupDeadlineUptimeNanoseconds: UInt64?
+    /// `--metallib-sha256`: the digest of the `mlx.metallib` the launcher
+    /// checked. The worker compares it with the bytes it gave MLX
+    /// (`WorkerMetallibBinding.requireLaunchDigest`).
+    let expectedMetallibSHA256: String?
     /// How the two ranks divide a request (`--generation-mode`); the pipeline
     /// when the argument is absent. Both ranks must be started with the same
     /// mode, and it must be one the registered model's resident row lists.
@@ -63,7 +67,8 @@ struct WorkerConfiguration {
         let optionalNames: Set<String> = ["--prefill-schedule", "--evidence-directory", "--startup-deadline-uptime-nanoseconds",
             "--generation-mode", "--qualification-switches", "--keep-warm", "--mtp-depth", "--data-plane",
             "--prefix-ssd-key", "--tensor-shares", "--glm-qualification", "--runtime-profile",
-            ClusterQwenTensorAssistantPolicy.inventoryArgument, ClusterQwenTensorAssistantPolicy.verificationArgument]
+            ClusterQwenTensorAssistantPolicy.inventoryArgument, ClusterQwenTensorAssistantPolicy.verificationArgument,
+            ClusterWorkerMetallibDigest.argument]
         let bootstrapCounts = [0, WorkerBootstrapConfiguration.names.count, WorkerBootstrapConfiguration.names.count + 1]
         let counts = bootstrapCounts.map { names.count + $0 }.flatMap { required in
             (0...optionalNames.count).map { (required + $0) * 2 }
@@ -242,6 +247,10 @@ struct WorkerConfiguration {
             }
         }
         evidenceDirectory = fields["--evidence-directory"]
+        if let digest = fields[ClusterWorkerMetallibDigest.argument], !ClusterWorkerMetallibDigest.isValid(digest) {
+            throw WorkerFailure.invalid("Worker SHA256 must be lowercase hexadecimal")
+        }
+        expectedMetallibSHA256 = fields[ClusterWorkerMetallibDigest.argument]
         let peers = try (0...1).map { index -> ClusterWorkerPeer in
             let label = fields["--peer\(index)-id"]!
             guard label.utf8.count <= 128, label.utf8.allSatisfy({ (33...126).contains($0) }) else {

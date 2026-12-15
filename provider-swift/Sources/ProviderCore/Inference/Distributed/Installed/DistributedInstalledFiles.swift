@@ -40,8 +40,9 @@ enum DistributedInstalledFiles {
 
         /// `requireUnchanged`, then the bytes read and hashed again. For an
         /// input a launch does not bind to its verified bytes, such as the
-        /// metallib a native worker maps itself: an executable's launch
-        /// verifier checks the running image, nothing checks the shader's.
+        /// metallib a native worker reads itself: an executable's launch
+        /// verifier checks the running image; the worker compares the digest
+        /// of the library bytes it read with the one its launcher passes.
         func requireSameBytes(maximumBytes: Int, deadline: UInt64) throws {
             try requireUnchanged()
             let again = try DistributedInstalledFiles.digest(url, maximumBytes: maximumBytes, deadline: deadline)

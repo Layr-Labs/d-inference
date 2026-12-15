@@ -2004,7 +2004,8 @@ worker coordinator over its real pipes with a fake runtime, in a debug build
 with `DARKBLOOM_WORKER_TEST_JOBS` jobs, 4 by default and in CI), among them
 a running request that a rank's memory refused ending alone while the worker
 serves the next, and `WorkerMetallibBindingTests` (the worker's read-once
-metallib binding with a recorded install in place of MLX's, no GPU). They need
+metallib binding with a recorded install in place of MLX's, and its comparison
+with the launcher's `--metallib-sha256`, no GPU). They need
 no test products, so the shard starts them in the
 background (`scripts/ci-background-step.py`) while it waits for the cluster
 build, builds them in `DARKBLOOM_WORKER_TEST_SCRATCH` outside the checkout,

@@ -353,9 +353,12 @@ and carries the SDK-resolved policy through its retention-carrying constructor.
 A fresh demand past one full segment then uses full segments plus one tail
 padded to `maximumUsablePages / 64` usable pages, cutting long-context segment
 count and gather binding passes without changing tokens or arithmetic. Padded
-tail ranges are charged at padded size; checkpoint import and provider storage
-identity (`CompleteCheckpointStorageIdentity`) reject the other layout. M5
-throughput and peak-memory qualification are unrun.
+tail ranges are charged at padded size. The paged checkpoint storage plan carries
+the pool's policy and `PagedKVGroup.planImport` rejects a mismatched staging
+layout as defense in depth (normal EngineV2 imports derive plan and pool from
+one config), while provider storage identity (`CompleteCheckpointStorageIdentity`)
+binds `storage.segmentTailPolicy` only when non-parent and refuses cross-layout
+restore. M5 throughput and peak-memory qualification are unrun.
 
 Encrypted imports distinguish process-owned native destinations from the older
 provider-held reservation path through `SSDCheckpointImportPlan`. Provider host

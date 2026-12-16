@@ -19,6 +19,8 @@
 - Provider checkpoint storage identity adds `storage.segmentTailPolicy` only
   when the non-parent policy is selected, so the parent fingerprint is
   unchanged and checkpoints written under one layout never restore under the
-  other. Opt-in geometry overrides drop reviewed serving profiles.
-  `DARKBLOOM_QWEN4_PAGED_SEGMENT_TAIL` is forwarded inertly until the pinned SDK
-  contains the opt-in. M5 throughput and peak-memory qualification unrun.
+  other. The SDK's paged storage plan is built from the same pool policy and
+  `PagedKVGroup.planImport` rejects a mismatched staging layout as defense in
+  depth. Opt-in geometry overrides drop reviewed serving profiles. This branch
+  pins the SDK head containing the opt-in. M5 throughput and peak-memory
+  qualification unrun.

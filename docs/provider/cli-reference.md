@@ -4547,7 +4547,12 @@ no release or catalog command.
 provider plist's `EnvironmentVariables`
 (`provider-swift/Sources/ProviderCore/Service/LaunchAgent.swift`,
 `passthroughEnvKeys` + `inferencePassthroughEnvKeys`,
-`passthroughEnvironment`). Every other variable — including `PATH` and all the
+`passthroughEnvironment`). Their allowlists, per-switch value rules and the
+watchdog mirror live in
+`provider-swift/Sources/ProviderCore/Service/LaunchAgentForwardingRegistry.swift`
+(`LaunchAgentForwardingRegistry`); see the
+[forwarding registry reference](../reference/configuration.md#launchagent-forwarding-registry).
+Every other variable — including `PATH` and all the
 media, remaining SSD-prefix and memory-cap tunables — reaches the engine only under
 `darkbloom start --local` (`--here`) or, in a debug build, `darkbloom start --foreground`. The `DARKBLOOM_PREFIX_CACHE` switch
 defaults to enabled for the exact Qwen, Nemotron Lightning and Bonsai 2 artifacts,

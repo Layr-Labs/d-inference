@@ -79,6 +79,30 @@ enum SSDPrefixCachePolicy {
         CacheStorage.dailyWriteBytes(settings: CacheStorage.settings, environment: environment)
     }
 
+    /// Default OFF: share one in-process write-budget token bucket across every
+    /// SSD cache store writing to the same root (up to three model slots per
+    /// provider). Off keeps each store's own full-day bucket byte-identical to
+    /// the parent behavior.
+    static let sharedWriteBudgetFlag = "DARKBLOOM_PREFIX_CACHE_SSD_SHARED_WRITE_BUDGET"
+
+    static func sharedWriteBudget(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        isOptedIn(sharedWriteBudgetFlag, environment: environment)
+    }
+
+    /// Default ON (correctness): admission reserves the serialized on-disk size
+    /// the writer charges (header, framing and authentication tags included)
+    /// instead of the smaller plaintext payload size. A negative value restores
+    /// the plaintext-bytes admission.
+    static let exactBudgetAdmissionFlag = "DARKBLOOM_PREFIX_CACHE_SSD_EXACT_BUDGET_ADMISSION"
+
+    static func exactBudgetAdmission(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        !isOptedOut(exactBudgetAdmissionFlag, environment: environment)
+    }
+
     static func environmentMaxWriteBytesPerDay(environment: [String: String]) -> Int {
         guard let raw = environment[writeCapEnvironmentFlag],
             let gb = Double(raw.trimmingCharacters(in: .whitespaces)),

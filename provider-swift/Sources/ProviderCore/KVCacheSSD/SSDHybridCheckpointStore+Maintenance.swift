@@ -120,12 +120,25 @@ extension SSDHybridCheckpointStore: SSDEvictableStore, DurablePrefixCacheEvidenc
     }
 
     func scanOnDisk() {
-        guard hasSafeRoot else { return }
+        let shouldScan = lock.withLock { () -> Bool in
+            guard !closed else { return false }
+            scanReady = false
+            scanFailed = false
+            return true
+        }
+        guard shouldScan else { return }
+        guard hasSafeRoot else {
+            markScanFailed()
+            return
+        }
         SSDBlockStore.sweepStaleTempFiles(under: config.root)
         let manager = FileManager.default
         guard let fanouts = try? manager.contentsOfDirectory(
             at: config.root, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])
-        else { return }
+        else {
+            markScanFailed()
+            return
+        }
         let now = config.nowSeconds()
         // Pair each delta's commitment with its parent once every header is seen.
         var commitments: [String: Data] = [:], parents: [Data: String] = [:]
@@ -134,7 +147,10 @@ extension SSDHybridCheckpointStore: SSDEvictableStore, DurablePrefixCacheEvidenc
                 let files = try? manager.contentsOfDirectory(
                     at: fanout, includingPropertiesForKeys: [.fileSizeKey, .contentModificationDateKey],
                     options: [.skipsHiddenFiles])
-            else { index.removeAll(); return }
+            else {
+                markScanFailed()
+                return
+            }
             for file in files where file.pathExtension == SSDBlockStore.fileExtension {
                 if isClosed { return }
                 // Scan inserts must obey the same file/index commit boundary.
@@ -142,7 +158,10 @@ extension SSDHybridCheckpointStore: SSDEvictableStore, DurablePrefixCacheEvidenc
                 defer { access.release() }
                 guard SSDBlockStore.isSafeBlockURL(file, modelRoot: config.root),
                     let tag = SSDPrefixCache.hexDecode(file.deletingPathExtension().lastPathComponent)
-                else { index.removeAll(); return }
+                else {
+                    markScanFailed()
+                    return
+                }
                 guard let header = try? SSDBlockStore.readHeaderOnly(
                     from: file, maximumMetadataBytes: 1 << 20, maximumWrappedDEKBytes: 60),
                     case let metadata = header.metadata, let fullTag = SSDPrefixCache.hexDecode(metadata.lookupTag),
@@ -168,7 +187,21 @@ extension SSDHybridCheckpointStore: SSDEvictableStore, DurablePrefixCacheEvidenc
         }
         // An unpaired delta stays unusable and ages out like any untouched file.
         for (tag, commitment) in parents { commitments[commitment].map { index.setParent(tag16: tag, parent: $0) } }
-        lock.withLock { if !closed { scanReady = true } }
+        lock.withLock {
+            if !closed {
+                scanReady = true
+                scanFailed = false
+            }
+        }
+    }
+
+    private func markScanFailed() {
+        index.removeAll()
+        lock.withLock {
+            guard !closed else { return }
+            scanReady = false
+            scanFailed = true
+        }
     }
 
     func prefixCacheV2Capability() -> PrefixCacheV2Capability? {
@@ -176,7 +209,7 @@ extension SSDHybridCheckpointStore: SSDEvictableStore, DurablePrefixCacheEvidenc
     }
 
     private func capabilityLocked() -> PrefixCacheV2Capability? {
-        guard !closed, scanReady, let epoch = config.epochStore?.current else { return nil }
+        guard !closed, !scanFailed, scanReady, let epoch = config.epochStore?.current else { return nil }
         return PrefixCacheV2Capability(
             modelId: config.modelId, modelAggregateHash: identity.modelAggregateHash,
             promptContractId: identity.promptContractID, blockHashVersion: CBv2BlockHasher.version,
@@ -187,12 +220,13 @@ extension SSDHybridCheckpointStore: SSDEvictableStore, DurablePrefixCacheEvidenc
     func prefixCacheAdvertisement(base: PrefixCacheModelStatus)
         -> (capability: PrefixCacheV2Capability?, status: PrefixCacheModelStatus) {
         lock.withLock {
-            let ready = !closed && scanReady
+            let failed = scanFailed
+            let ready = !closed && !failed && scanReady
                 && (config.epochStore == nil || config.epochStore?.current != nil)
             return (capabilityLocked(), PrefixCacheModelStatus(
                 modelId: base.modelId, backend: base.backend, replayStrategy: base.replayStrategy,
-                state: closed ? .error : (ready ? .ready : .pending),
-                reason: closed ? .cacheInitFailed : (ready ? .ready : .scanPending),
+                state: closed ? .error : (failed ? .error : (ready ? .ready : .pending)),
+                reason: closed ? .cacheInitFailed : (failed ? .scanFailed : (ready ? .ready : .scanPending)),
                 detail: closed ? .cacheClosed : nil))
         }
     }
@@ -239,12 +273,19 @@ extension SSDHybridCheckpointStore: SSDEvictableStore, DurablePrefixCacheEvidenc
         let delivery = lock.withLock { () -> (ReadyReceipt, PrefixCacheReadyResult)? in
             guard !closed, let proof = readyReceipts[requestID],
                 epochMatches(proof.epoch) else { return nil }
-            var anchors = proof.anchors
+            // Announce the full currently durable anchor set for this prompt
+            // chain, not only the boundary this request just wrote. The
+            // coordinator refreshes holders from each ReadyV2 receipt, so
+            // lower durable anchors would otherwise expire as `ttl` while the
+            // deeper ones stayed fresh. `positions` are already durable in the
+            // index before publication; the scan is bounded to the wire limit.
+            var anchors: [PrefixCacheAnchor] = []
             var maximumFileBytes = 0
-            for position in positions where position > 0 && position % PrefixCachePolicy.blockSize == 0 {
-                let offset = position / PrefixCachePolicy.blockSize - 1
-                guard proof.hashes.indices.contains(offset) else { continue }
+            for offset in proof.hashes.indices {
+                let position = (offset + 1) * PrefixCachePolicy.blockSize
+                guard position > 0 else { continue }
                 let tag = Data(proof.tags[offset].prefix(16))
+                guard index.contains(tag16: tag) else { continue }
                 let url = SSDBlockStore.fileURL(root: config.root, tag16Hex: tag.hexString)
                 // Only a chain every later stage would accept is advertised.
                 guard SSDBlockStore.indexedBlockFileStatus(at: url, under: config.root) == .regular,
@@ -253,16 +294,23 @@ extension SSDHybridCheckpointStore: SSDEvictableStore, DurablePrefixCacheEvidenc
                     SSDPrefixCachePolicy.estimatedStageMillis(bytes: size) <= config.maxStageMillis
                 else { continue }
                 maximumFileBytes = max(maximumFileBytes, size)
-                let anchor = PrefixCacheAnchor(chainHash: proof.hashes[offset].hexString, tokenCount: UInt64(position))
-                if !anchors.contains(anchor) { anchors.append(anchor) }
+                anchors.append(PrefixCacheAnchor(
+                    chainHash: proof.hashes[offset].hexString, tokenCount: UInt64(position)))
             }
-            guard anchors != proof.anchors, let latest = anchors.max(by: { $0.tokenCount < $1.tokenCount }) else { return nil }
-            proof.anchors = anchors.sorted { $0.tokenCount < $1.tokenCount }
+            guard !anchors.isEmpty else { return nil }
+            if anchors.count > 16 {
+                // Preserve the earliest shared checkpoint and the deepest 15
+                // within the coordinator's 16-anchor explicit-checkpoint bound.
+                anchors = Array(anchors.prefix(1)) + Array(anchors.suffix(15))
+            }
+            guard anchors != proof.announcedAnchors, let latest = anchors.last else { return nil }
+            proof.announcedAnchors = anchors
+            proof.anchors = anchors
             return (proof, PrefixCacheReadyResult(
                 readyTokens: Int(latest.tokenCount), requiredRecomputeTokens: 0,
                 expectedPrefillTokensSaved: Int(latest.tokenCount), tier: .ssd,
                 stageMs: stageCost.estimatedMilliseconds(bytes: maximumFileBytes),
-                finalAnchor: latest, readyAnchors: proof.anchors))
+                finalAnchor: latest, readyAnchors: anchors))
         }
         if let delivery { delivery.0.callback(delivery.1) }
     }

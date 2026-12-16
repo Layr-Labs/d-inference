@@ -186,11 +186,16 @@ public final class EngineV2RequestUsageSignal: @unchecked Sendable {
                         actualCachedTokens: matched,
                         actualPrefillTokensSaved: saved)
                 } else {
+                    let tier = engineTier ?? unresolvedTier
                     _lookupResult = PrefixCacheLookupResult(
                         outcome: .hit,
-                        tier: engineTier ?? unresolvedTier,
+                        tier: tier,
                         cachedTokens: matched,
-                        prefillTokensSaved: saved)
+                        prefillTokensSaved: saved,
+                        // An SSD hit still carries a nonnegative stage floor
+                        // so checkpoint receipts reach the coordinator and
+                        // refresh holders; the sequencer enforces >= 1 ms.
+                        stageMs: tier == .ssd ? 0.0 : nil)
                 }
             case .miss:
                 if let stage = _stageResult {

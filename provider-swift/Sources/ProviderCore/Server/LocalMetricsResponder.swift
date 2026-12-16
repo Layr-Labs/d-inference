@@ -181,7 +181,8 @@ where Inner.Context == BasicRequestContext {
             upstream: await service.prometheusMetrics(),
             mtp: MTPPrometheusRenderer.render(await mtpSlots()) + GLM5NextLoadFaultState.diagnosticMetrics
                 + RequestCachePolicyCounters.shared.prometheusMetrics
-                + MemoryOnlyCheckpointPool.shared.prometheusMetrics)
+                + MemoryOnlyCheckpointPool.shared.prometheusMetrics
+                + SSDWriteAdmissionMetrics.shared.prometheusMetrics)
         return Response(
             status: .ok,
             headers: [.contentType: "text/plain; charset=utf-8"],

@@ -9,6 +9,19 @@ import Testing
 struct SegmentedProductionGrantTests {
     private let gib: UInt64 = 1 << 30
 
+    @Test func retentionUsesSelectedSegmentAndAdmittedGrant() throws {
+        let kind = CBv2LayerKind(attention: .full, headDim: 64, kvHeads: 2, queryHeads: 4)
+        let backend = try EngineV2Factory.makeSegmentedPagedBackend(
+            admittedGrantBytes: 2 << 30, modelType: "qwen4_moe", layerKinds: [kind], layerDTypes: [.float16],
+            schedulerConfig: .init(), maxContextLength: 32_768, maxBufferLength: 1 << 30, environment: [:])
+        let config = backend.pool.config
+        let target = try #require(config.segmentSizeBytes)
+        #expect(config.retainedFreeSegmentBytes == PagedKVPoolConfig.retentionAllowance(
+            admittedGrantBytes: 2 << 30, segmentBytes: target, modelType: "qwen4_moe"))
+        #expect(config.retainedFreeSegmentBytes <= 512 << 20)
+        #expect(backend.pool.bytesMaterialized == 0)
+    }
+
     @Test func smallA3BGrantKeepsSmallSegmentsAndProviderRetention() throws {
         let kind = CBv2LayerKind(attention: .full, headDim: 64, kvHeads: 2, queryHeads: 4)
         for retained in [true, false] {

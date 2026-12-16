@@ -52,16 +52,12 @@ extension EngineV2Factory {
                 layerDTypes: layerDTypes,
                 quantization: quantization,
                 nativeLayerIndices: nativeLayerIndices,
-                retainedFreeSegmentBytes: min(retainedFreeSegmentCapBytes, admittedGrantBytes / 8),
+                retainedFreeSegmentBytes: PagedKVPoolConfig.retentionAllowance(
+                    admittedGrantBytes: admittedGrantBytes, segmentBytes: segmentBytes, modelType: modelType),
                 hostZeroedSegments: environment[segmentHostZerosEnvironmentKey] != "0"),
             slabCommitment: .atFirstAdmission,
             residentPrefixCache: residentPrefixCache)
     }
-
-    /// Free segment backing a pool may keep across requests, so admission
-    /// reuses evaluated KV segments instead of allocating, filling and fencing
-    /// new ones each time (bounded to an eighth of the slot grant).
-    static let retainedFreeSegmentCapBytes = 2 << 30
 
     /// `DARKBLOOM_TTFT_SEGMENT_RETENTION=0` restores release-time segment
     /// retirement and the per-segment device zero fill plus stream fence;

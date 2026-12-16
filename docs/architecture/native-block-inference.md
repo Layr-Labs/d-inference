@@ -337,6 +337,18 @@ native block planning, diffusion canvases or resident prefix reuse.
 absolute-expiry checks remain in place. Native first-block projections and fleet
 routing need separate qualification before serving activation.
 
+### Qwen4 serving boundaries
+
+Normal paged A3B serving uses complete SSD checkpoints when eligible. It
+does not host the hybrid RAM bank: `PrefixCachePolicy.hybridConfig` leaves
+`permitsPagedStorage` false, including with memory caching enabled.
+`EngineV2Factory` also leaves the short and latest demanded minima unset for
+A3B. The SDK's authenticated fixed grid does not enable extra cuts. Enabling
+either feature needs provider memory and partition qualification first.
+Where both banks are active, the bridge compares saved work before staging;
+only engine adoption earns a hit. Independent tier proofs precede one terminal.
+Changing builds or assistant codecs cold-misses existing checkpoints.
+
 ## Native liveness and actual retirement
 
 `CBv2NativeBlockEngine` uses the shared monotonic admission, prefill, generation,

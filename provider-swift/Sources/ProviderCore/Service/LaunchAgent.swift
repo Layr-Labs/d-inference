@@ -408,10 +408,10 @@ public enum LaunchAgent: Sendable {
     /// `DARKBLOOM_PREFIX_CACHE_PARALLEL_STAGE`: checkpoint restores read
     /// and authenticate chunks ahead of the copy by default; the rollback to
     /// the sequential stage must reach the job.
-    /// `DARKBLOOM_PREFIX_CACHE_SSD_DUPLICATE_IDENTITY_CACHE`: a repeated
-    /// un-staged durable duplicate reuses a previous validation's metadata-only
-    /// identity proof by default; the rollback to reauthenticating every
-    /// duplicate must reach the job.
+    /// `DARKBLOOM_PREFIX_CACHE_SSD_DUPLICATE_IDENTITY_CACHE`: off by default;
+    /// an affirmative value lets a repeated un-staged durable duplicate reuse a
+    /// previous validation's metadata-only identity proof, and the opt-in must
+    /// reach the job to apply to an installed provider.
     /// `DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION`: a donor's
     /// terminal follows its complete-checkpoint write by default; the opt-in
     /// to answer first must reach the job to apply to an installed provider.

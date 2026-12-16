@@ -72,9 +72,20 @@ extension SSDHybridCheckpointStore {
         try checkWrite(job)
         if cachesIdentity, let authenticatedFile {
             let tag16 = Data(job.tag.prefix(16))
-            recordValidatedDurableFile(
-                tag16: tag16, identity: authenticatedFile, epoch: job.epoch,
-                parentChain: isDelta ? index.chain(tag16: tag16)?.tags : nil)
+            if isDelta {
+                // A delta is cacheable only with the parent chain that was
+                // present at authentication; a chain removed during the read
+                // must not become a chainless cached entry.
+                if let parentChain = index.chain(tag16: tag16)?.tags {
+                    recordValidatedDurableFile(
+                        tag16: tag16, identity: authenticatedFile, epoch: job.epoch,
+                        isDelta: true, parentChain: parentChain)
+                }
+            } else {
+                recordValidatedDurableFile(
+                    tag16: tag16, identity: authenticatedFile, epoch: job.epoch,
+                    isDelta: false, parentChain: nil)
+            }
         }
     }
 
@@ -86,18 +97,20 @@ extension SSDHybridCheckpointStore {
         guard config.duplicateIdentityCache else { return nil }
         let cached = lock.withLock { validatedDurableFiles[tag16] }
         guard let cached, cached.epoch == epoch else { return nil }
-        if let parentChain = cached.parentChain,
-            index.chain(tag16: tag16, now: now, ttlSeconds: config.ttlSeconds)?.tags != parentChain
-        {
-            return nil
+        if cached.isDelta {
+            guard let parentChain = cached.parentChain,
+                let fresh = index.chain(tag16: tag16, now: now, ttlSeconds: config.ttlSeconds)?.tags,
+                fresh == parentChain
+            else { return nil }
         }
         return cached.identity
     }
 
     func recordValidatedDurableFile(
-        tag16: Data, identity: SSDAuthenticatedFileIdentity, epoch: String?, parentChain: [Data]?
+        tag16: Data, identity: SSDAuthenticatedFileIdentity, epoch: String?, isDelta: Bool,
+        parentChain: [Data]?
     ) {
-        guard config.duplicateIdentityCache else { return }
+        guard config.duplicateIdentityCache, !isDelta || parentChain != nil else { return }
         let epochIsCurrent = epochMatches(epoch)
         lock.withLock {
             guard !closed, epochIsCurrent else { return }
@@ -108,7 +121,7 @@ extension SSDHybridCheckpointStore {
                 validatedDurableFiles.removeValue(forKey: oldest)
             }
             validatedDurableFiles[tag16] = ValidatedDurableFile(
-                epoch: epoch, identity: identity, parentChain: parentChain)
+                epoch: epoch, identity: identity, isDelta: isDelta, parentChain: parentChain)
         }
     }
 

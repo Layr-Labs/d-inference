@@ -266,16 +266,16 @@ enum SSDPrefixCachePolicy {
         !isOptedOut(parallelStageFlag, environment: environment)
     }
 
-    /// A later un-staged duplicate donation of a durable complete checkpoint
-    /// reuses the metadata-only identity proof recorded by a previous full
-    /// validation of the unchanged file; a negative value reauthenticates
-    /// every duplicate.
+    /// Opt-in. A later un-staged duplicate donation of a durable complete
+    /// checkpoint reuses the metadata-only identity proof recorded by a
+    /// previous full validation of the unchanged file; off (the default)
+    /// reauthenticates every duplicate.
     static let duplicateIdentityCacheFlag = "DARKBLOOM_PREFIX_CACHE_SSD_DUPLICATE_IDENTITY_CACHE"
 
     static func duplicateIdentityCache(
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Bool {
-        !isOptedOut(duplicateIdentityCacheFlag, environment: environment)
+        isOptedIn(duplicateIdentityCacheFlag, environment: environment)
     }
 
     /// Deliver a donor's response before its complete checkpoint is durable

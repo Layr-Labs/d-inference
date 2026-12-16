@@ -509,15 +509,15 @@ struct LaunchAgentEnvironmentTests {
             environment: LaunchAgent.passthroughEnvironment(from: [:])))
     }
 
-    @Test func forwardsDuplicateIdentityCacheRollbackToProviderJob() {
-        // The duplicate identity cache is on by default. launchd does not
-        // inherit the shell, so the provider job reauthenticates every
-        // duplicate only if its plist carries the rollback; the watchdog never
+    @Test func forwardsDuplicateIdentityCacheOptInToProviderJob() {
+        // The duplicate identity cache is off by default. launchd does not
+        // inherit the shell, so an installed provider reuses validated
+        // identities only if its plist carries the opt-in; the watchdog never
         // writes the cache.
         let key = SSDPrefixCachePolicy.duplicateIdentityCacheFlag
         #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key))
         #expect(!WatchdogAgent.passthroughEnvKeys.contains(key))
-        for value: String? in [nil, "", "0", " OFF ", "false", "no", "1", "typo"] {
+        for value: String? in [nil, "", "0", " OFF ", "false", "no", "1", "true", "yes", " ON ", "typo"] {
             var foreground = ["UNRELATED_SECRET": "excluded"]
             foreground[key] = value
             let plist = LaunchAgent.makeServicePlist(
@@ -528,11 +528,12 @@ struct LaunchAgentEnvironmentTests {
             #expect(SSDPrefixCachePolicy.duplicateIdentityCache(environment: launchd)
                 == SSDPrefixCachePolicy.duplicateIdentityCache(environment: foreground))
         }
-        let rollback = LaunchAgent.passthroughEnvironment(from: [key: "0"])
-        #expect(rollback == [key: "0"])
-        #expect(!SSDPrefixCachePolicy.duplicateIdentityCache(environment: rollback))
-        #expect(SSDPrefixCachePolicy.duplicateIdentityCache(
+        let optIn = LaunchAgent.passthroughEnvironment(from: [key: "1"])
+        #expect(optIn == [key: "1"])
+        #expect(SSDPrefixCachePolicy.duplicateIdentityCache(environment: optIn))
+        #expect(!SSDPrefixCachePolicy.duplicateIdentityCache(
             environment: LaunchAgent.passthroughEnvironment(from: [:])))
+        #expect(!SSDPrefixCachePolicy.duplicateIdentityCache(environment: [key: "0"]))
     }
 
     @Test func forwardsTerminalBeforePublicationOptInToProviderJob() {

@@ -95,6 +95,40 @@ struct SSDCheckpointDeltaTests {
         #expect(await f.budget.outstandingReservedBytes() == 0)
     }
 
+    @Test("an opted-in delta duplicate caches its parent chain and revalidates when the parent leaves the index")
+    func duplicateDeltaIdentityCache() async throws {
+        let f = try SSDHybridCheckpointTestFixture(tokenCount: 1025)
+        defer { f.remove() }
+        let store = try f.makeStore(incrementalCheckpoints: true, duplicateIdentityCache: true)
+        defer { store.close() }
+        try await Self.turn(f, store, id: 1, restores: nil, donates: 256)
+        try await Self.turn(f, store, id: 2, restores: 256, donates: 512)
+        #expect(store.stats().deltaFilesWritten == 1)
+
+        let readsBefore = store.stats().filesRead
+        let bytesBefore = store.stats().donationReadBytes
+        #expect(try await f.donate(store, receipt: 31, position: 512) == [512])
+        #expect(store.stats().filesRead == readsBefore + 1)
+        #expect(store.stats().donationReadBytes > bytesBefore)
+        let validatedBytes = store.stats().donationReadBytes
+
+        #expect(try await f.donate(store, receipt: 32, position: 512) == [512])
+        #expect(store.stats().filesRead == readsBefore + 1)
+        #expect(store.stats().donationReadBytes == validatedBytes)
+
+        let chain = store.hashes(tokens: f.tokens, scope: "tenant-a")
+        let parentTag = Data(store.lookupKeys.checkpointTag(
+            chainHash: chain[0], cacheSalt: "tenant-a").prefix(16))
+        #expect(store.index.remove(tag16: parentTag) > 0)
+        #expect(try await f.donate(store, receipt: 33, position: 512).isEmpty)
+        #expect(store.stats().filesRead == readsBefore + 2)
+        #expect(store.stats().donationReadBytes > validatedBytes)
+        #expect(store.stats().corruptDropped == 1)
+        #expect(!FileManager.default.fileExists(atPath: f.file(store, position: 512).path))
+        await store.closeAndWait()
+        #expect(await f.budget.outstandingReservedBytes() == 0)
+    }
+
     @Test("an untaken stage or the flag off writes complete files; a corrupt parent leaves its chain unusable")
     func completeAndCorrupt() async throws {
         for incremental in [true, false] {

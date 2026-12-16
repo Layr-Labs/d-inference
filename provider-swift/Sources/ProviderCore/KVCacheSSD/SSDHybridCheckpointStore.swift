@@ -10,6 +10,7 @@ public final class SSDHybridCheckpointStore: CBv2NativeCompletePrefixCache, CBv2
     struct ValidatedDurableFile {
         let epoch: String?
         let identity: SSDAuthenticatedFileIdentity
+        let isDelta: Bool
         let parentChain: [Data]?
     }
 
@@ -38,9 +39,9 @@ public final class SSDHybridCheckpointStore: CBv2NativeCompletePrefixCache, CBv2
         var stageNow: @Sendable () -> ContinuousClock.Instant = { .now }
         /// Where `memory_only` receipts go instead of this store's files.
         var memoryOnlyTier: MemoryOnlyCheckpointTier? = nil
-        /// Reuse a fully validated durable file's metadata-only identity proof
-        /// for a later un-staged duplicate; off restores full reauthentication.
-        var duplicateIdentityCache = true
+        /// Opt-in: reuse a fully validated durable file's metadata-only identity
+        /// proof for a later un-staged duplicate; false keeps full reauthentication.
+        var duplicateIdentityCache = false
     }
 
     public let identity: CBv2CompleteCheckpointIdentity

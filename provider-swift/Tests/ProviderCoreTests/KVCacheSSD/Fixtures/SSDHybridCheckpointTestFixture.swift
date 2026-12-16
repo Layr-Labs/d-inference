@@ -70,7 +70,7 @@ final class SSDHybridCheckpointTestFixture: @unchecked Sendable {
                    keyFingerprint: String = "fixture-key", incrementalCheckpoints: Bool = false,
                    parallelStage: Bool = true, ttlMode: SSDPrefixCachePolicy.TTLMode = .sliding,
                    memoryOnlyTier: MemoryOnlyCheckpointTier? = nil,
-                   duplicateIdentityCache: Bool = true,
+                   duplicateIdentityCache: Bool = false,
                    writeNowSeconds: @escaping @Sendable () -> Double = { Date().timeIntervalSince1970 }) throws -> SSDHybridCheckpointStore {
         let epochStore: SSDCacheEpochStore? = epoch ? try .init(root: modelRoot, binding: .init(
             modelId: "fixture-model", modelAggregateHash: identity.modelAggregateHash,

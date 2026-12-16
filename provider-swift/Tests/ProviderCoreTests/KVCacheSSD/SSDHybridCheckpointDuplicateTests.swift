@@ -47,11 +47,11 @@ struct SSDHybridCheckpointDuplicateTests {
         #expect(await fixture.budget.outstandingReservedBytes() == 0)
     }
 
-    @Test("a repeated un-staged duplicate reuses a validated durable identity until the file changes")
+    @Test("opted-in duplicate identity cache reuses a validated durable identity until the file changes")
     func validatedDuplicateIdentityCache() async throws {
         let fixture = try SSDHybridCheckpointTestFixture(tokenCount: 4097)
         defer { fixture.remove() }
-        let store = try fixture.makeStore()
+        let store = try fixture.makeStore(duplicateIdentityCache: true)
         defer { store.close() }
         let position = 2048
         #expect(try await fixture.donate(store, position: position, chunkSize: 512) == [position])
@@ -84,11 +84,11 @@ struct SSDHybridCheckpointDuplicateTests {
         #expect(await fixture.budget.outstandingReservedBytes() == 0)
     }
 
-    @Test("the duplicate identity cache rollback reauthenticates every un-staged duplicate")
-    func duplicateIdentityCacheRollback() async throws {
+    @Test("default duplicate identity cache stays off and reauthenticates every un-staged duplicate")
+    func duplicateIdentityCacheDefaultsOff() async throws {
         let fixture = try SSDHybridCheckpointTestFixture(tokenCount: 4097)
         defer { fixture.remove() }
-        let store = try fixture.makeStore(duplicateIdentityCache: false)
+        let store = try fixture.makeStore()
         defer { store.close() }
         let position = 2048
         #expect(try await fixture.donate(store, position: position, chunkSize: 512) == [position])

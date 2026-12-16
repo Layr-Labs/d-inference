@@ -98,10 +98,16 @@ collects new GPU measurements or changes runtime behavior.
   stripe value even if it matches the default, but only for a loaded
   `qwen4_moe` or `qwen4_moe_text` target. The global foreground stripe and
   `DARKBLOOM_QWEN4_PAGED_SEGMENT_MIB` change scheduler or allocation geometry
-  and invalidate reviewed profiles process-wide. Any `DARKBLOOM_GEMMA4_*` or
-  `DARKBLOOM_GEMMA_*` override does too (including the default-off T3-CB
-  Gemma 4 CBv2 decode switches forwarded by `LaunchAgent`), as do
-  `DARKBLOOM_CBV2_*` and `DARKBLOOM_QWEN4_*`.
+  and invalidate reviewed profiles process-wide. Gemma 4 switches follow the
+  same rule as `Qwen4KillSwitches` through `Gemma4KillSwitches`: kernel,
+  fusion, scheduling and default-off switches at their restoring or default
+  value keep a profile, while on values, geometry/capacity overrides and
+  unknown `DARKBLOOM_GEMMA4_*` / `DARKBLOOM_GEMMA_*` keys drop it. Release
+  defaults injected by `SDKFeatureDefaults` are ignored rather than treated as
+  operator overrides, as are provider-config projections such as
+  `DARKBLOOM_GEMMA4_PREFILL_CHUNK_EVAL`. `DARKBLOOM_CERTIFIED_TOKENS=0`
+  changes the decode path and drops a profile; `DARKBLOOM_CBV2_*` and
+  `DARKBLOOM_QWEN4_*` keep their existing classification.
 - Include SSD prefix staging in any future cooled-profile qualification. A
   request's own staging advances the whole-Mac activity epoch and invalidates
   its earlier quiescence proof; current admission then uses ordinary rates.

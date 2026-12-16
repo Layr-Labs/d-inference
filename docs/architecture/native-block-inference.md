@@ -415,13 +415,18 @@ block planner or limit how many native requests the bridge can admit.
 
 Gemma 4's default-off CBv2 decode tuning switches
 (`DARKBLOOM_GEMMA4_CBV2_BATCH_DECODE_SCOPE`, `_MTP_ROW_WIDTHS`,
-`_PARALLEL_ARGMAX`, `_IDLE_WAKE`, `DARKBLOOM_CBV2_STEP_HOTPATH`) are
-forwarded by `LaunchAgent.inferencePassthroughEnvKeys` at the operator's
-value and change no provider default, scheduler geometry or native block
-planning. `ServingPerformanceProfiles.runtimeOverridesAreAbsent` treats any
-`DARKBLOOM_GEMMA4_*` or `DARKBLOOM_GEMMA_*` override as runtime tuning, so a
-reviewed profile is not borrowed while one is set, matching the
-`DARKBLOOM_CBV2_*` and `DARKBLOOM_QWEN4_*` prefixes.
+`_PARALLEL_ARGMAX`, `_IDLE_WAKE` with `_LONG_BACKOFF`/`_COALESCE`, and the
+shared `DARKBLOOM_CBV2_STEP_HOTPATH`) are forwarded by
+`LaunchAgent.inferencePassthroughEnvKeys` at the operator's value and change
+no provider default, scheduler geometry or native block planning. Inside the
+SDK they do change MTP accepted-prefix width, decode projection arithmetic,
+argmax reduction selection or idle-wake timing. The T3-LM certified-head
+opt-in/rollback, T3-KER group32 opt-in and T3-CB switches are forwarded at
+their exact values. `ServingPerformanceProfiles.runtimeOverridesAreAbsent`
+classifies Gemma switches like Qwen4's: kernel, fusion, scheduling and
+default-off switches at their restoring/default values keep a reviewed
+profile; on values, geometry/capacity overrides and unknown Gemma keys drop
+it, while `SDKFeatureDefaults`-injected release defaults are ignored.
 
 The AR first-token forecast, including the optional fixed-grid finishing
 claim projection, does not estimate diffusion convergence.

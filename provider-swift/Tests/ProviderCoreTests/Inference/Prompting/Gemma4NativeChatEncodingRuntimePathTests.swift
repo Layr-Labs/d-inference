@@ -130,6 +130,7 @@ struct Gemma4NativeChatEncodingRuntimePathTests {
         }
         #expect(recorder.referenceCalls == 0, "disabled state must skip native serving and sampled verification")
         #expect(recorder.nativeTokensCalls == 0)
+        #expect(recorder.disableCalls == 0, "load-time self-check failure starts disabled without a runtime disable")
         // Contract identity note: `PromptContractIdentity.compute(modelDirectory:)`
         // is derived from the environment and the raw template hash alone; it
         // does not run this loader self-check, so it still names
@@ -153,6 +154,7 @@ struct Gemma4NativeChatEncodingRuntimePathTests {
             messages: first.messages, tools: first.tools, additionalContext: nil)
         #expect(served == expected, "a first-four mismatch must fall back to swift-jinja tokens")
         #expect(recorder.referenceCalls == 1)
+        #expect(recorder.disableCalls == 1)
         for index in 0..<5 {
             let input = try Self.prompt("Later \(index)")
             let expected = try off.applyChatTemplate(
@@ -181,8 +183,8 @@ struct Gemma4NativeChatEncodingRuntimePathTests {
             messages: first.messages, tools: first.tools, additionalContext: nil) == expected)
         let sawShadowCall = await Self.waitUntil { recorder.nativeTokensCalls >= 1 }
         #expect(sawShadowCall)
-        // Let the background comparison record the mismatch and disable the state.
-        try? await Task.sleep(nanoseconds: 100_000_000)
+        let sawDisable = await Self.waitUntil { recorder.disableCalls == 1 }
+        #expect(sawDisable, "background shadow comparison must disable the state after a mismatch")
         #expect(recorder.nativeTokensCalls == 1)
         #expect(recorder.referenceCalls == 0, "shadow mode compares off-path, never through the synchronous reference")
         for index in 0..<3 {
@@ -191,9 +193,9 @@ struct Gemma4NativeChatEncodingRuntimePathTests {
                 messages: input.messages, tools: input.tools, additionalContext: nil)
             #expect(try shadow.applyChatTemplate(
                 messages: input.messages, tools: input.tools, additionalContext: nil) == expected)
-            try? await Task.sleep(nanoseconds: 30_000_000)
         }
         #expect(recorder.nativeTokensCalls == 1, "shadow mismatch must stop further comparisons")
+        #expect(recorder.disableCalls == 1)
         #expect(recorder.selfCheckCalls == 1)
         #expect(recorder.templatesSeenBySelfCheck == [.qat])
     }
@@ -227,17 +229,17 @@ struct Gemma4NativeChatEncodingRuntimePathTests {
             messages: fifth.messages, tools: fifth.tools, additionalContext: nil) == expectedFifth)
         let sawBackgroundCall = await Self.waitUntil { recorder.referenceCalls >= 5 }
         #expect(sawBackgroundCall)
-        // Let the background verification observe the mismatch and disable the route.
-        try? await Task.sleep(nanoseconds: 100_000_000)
+        let sawDisable = await Self.waitUntil { recorder.disableCalls == 1 }
+        #expect(sawDisable, "background verification must disable the route after a mismatch")
         for index in 5..<8 {
             let input = try Self.prompt("After background disable \(index)")
             let expected = try off.applyChatTemplate(
                 messages: input.messages, tools: input.tools, additionalContext: nil)
             #expect(try on.applyChatTemplate(
                 messages: input.messages, tools: input.tools, additionalContext: nil) == expected)
-            try? await Task.sleep(nanoseconds: 30_000_000)
         }
         #expect(recorder.referenceCalls == 5, "background mismatch must disable the native route")
+        #expect(recorder.disableCalls == 1)
         #expect(recorder.nativeTokensCalls == 0)
         #expect(recorder.selfCheckCalls == 1)
     }
@@ -310,6 +312,7 @@ struct Gemma4NativeChatEncodingRuntimePathTests {
             #expect(recorder.selfCheckCalls == 0, "\(mode): self-check must not run")
             #expect(recorder.referenceCalls == 0, "\(mode): reference must not run")
             #expect(recorder.nativeTokensCalls == 0, "\(mode): native tokens must not run")
+            #expect(recorder.disableCalls == 0, "\(mode): disable callback must not run")
         }
     }
 }
@@ -320,6 +323,7 @@ private final class HookRecorder: @unchecked Sendable {
     private var _selfCheckCalls = 0
     private var _nativeTokensCalls = 0
     private var _referenceCalls = 0
+    private var _disableCalls = 0
     private var _templatesSeenBySelfCheck: [Gemma4NativeChatEncoder.ServedTemplate] = []
     private var _selfCheck: @Sendable (Gemma4NativeChatHooks.SelfCheckRequest) -> Bool = { _ in true }
     private var _nativeTokens: @Sendable (Gemma4NativeChatHooks.RuntimeRequest) -> [Int]? =
@@ -330,6 +334,7 @@ private final class HookRecorder: @unchecked Sendable {
     var selfCheckCalls: Int { lock.withLock { _selfCheckCalls } }
     var nativeTokensCalls: Int { lock.withLock { _nativeTokensCalls } }
     var referenceCalls: Int { lock.withLock { _referenceCalls } }
+    var disableCalls: Int { lock.withLock { _disableCalls } }
     var templatesSeenBySelfCheck: [Gemma4NativeChatEncoder.ServedTemplate] {
         lock.withLock { _templatesSeenBySelfCheck }
     }
@@ -373,6 +378,9 @@ private final class HookRecorder: @unchecked Sendable {
                     return _reference
                 }
                 return implementation(request)
+            },
+            didDisable: { [self] in
+                lock.withLock { _disableCalls += 1 }
             })
     }
 }

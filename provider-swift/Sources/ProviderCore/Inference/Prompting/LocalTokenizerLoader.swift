@@ -119,20 +119,30 @@ final class Gemma4NativeChatState: @unchecked Sendable {
     private let lock = NSLock()
     private var disabled: Bool
     private var served = 0
+    private let onDisable: (@Sendable () -> Void)?
 
     init(
         mode: PromptContractIdentity.Gemma4NativeEncoderMode, bosToken: String?,
-        verificationInterval: Int, disabled: Bool = false
+        verificationInterval: Int, disabled: Bool = false,
+        onDisable: (@Sendable () -> Void)? = nil
     ) {
         self.mode = mode
         self.bosToken = bosToken
         self.verificationInterval = verificationInterval
         self.disabled = disabled
+        self.onDisable = onDisable
     }
 
     var isDisabled: Bool { lock.withLock { disabled } }
 
-    func disable() { lock.withLock { disabled = true } }
+    func disable() {
+        let changed = lock.withLock { () -> Bool in
+            if disabled { return false }
+            disabled = true
+            return true
+        }
+        if changed { onDisable?() }
+    }
 
     /// Records one served prompt (native in `on` mode, swift-jinja in `shadow`
     /// mode) and returns whether it is sampled for comparison.
@@ -290,6 +300,20 @@ struct Gemma4NativeChatHooks: Sendable {
     let selfCheck: @Sendable (SelfCheckRequest) -> Bool
     let nativeTokens: @Sendable (RuntimeRequest) -> [Int]?
     let reference: @Sendable (RuntimeRequest) -> Result<[Int], Error>
+    /// Runs once when the bridge disables the native route after a mismatch.
+    let didDisable: @Sendable () -> Void
+
+    init(
+        selfCheck: @escaping @Sendable (SelfCheckRequest) -> Bool,
+        nativeTokens: @escaping @Sendable (RuntimeRequest) -> [Int]?,
+        reference: @escaping @Sendable (RuntimeRequest) -> Result<[Int], Error>,
+        didDisable: @escaping @Sendable () -> Void = {}
+    ) {
+        self.selfCheck = selfCheck
+        self.nativeTokens = nativeTokens
+        self.reference = reference
+        self.didDisable = didDisable
+    }
 
     static let live = Gemma4NativeChatHooks(
         selfCheck: { request in
@@ -381,7 +405,7 @@ private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer,
             gemma4NativeState = Gemma4NativeChatState(
                 mode: nativeMode, bosToken: gemma4BosToken,
                 verificationInterval: Gemma4NativeChatEncoding.verificationInterval(environment: environment),
-                disabled: !passed)
+                disabled: !passed, onDisable: gemma4Hooks.didDisable)
             gemma4Template = nativeTemplate
         } else {
             gemma4NativeMode = .off

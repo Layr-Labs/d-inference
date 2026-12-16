@@ -508,6 +508,68 @@ struct Gemma4NativeChatEncodingParityTests {
         }
     }
 
+    /// A non-mapping element inside `tool_calls` that a following tool message
+    /// scans, or a non-mapping message supplied through `additionalContext`,
+    /// makes swift-jinja throw at `.get(...)`; the native renderer must
+    /// decline too (bridge falls back to the template) rather than serve a
+    /// different prompt.
+    @Test func nativeDeclinesNonMappingMessagesAndToolCallElementsWhereTemplateThrows() throws {
+        let call: [String: any Sendable] = [
+            "id": "call_raw", "type": "function",
+            "function": ["name": "lookup", "arguments": [String: any Sendable]()] as [String: any Sendable],
+        ]
+        let toolCallMessages = sanitizeJinjaMessages([
+            ["role": "user", "content": "q"],
+            [
+                "role": "assistant", "content": "",
+                "tool_calls": [call, "not-a-mapping"] as [any Sendable],
+            ],
+            [
+                "role": "tool", "tool_call_id": "call_raw", "name": "lookup",
+                "content": "ok",
+            ],
+        ])
+        let badOverrideMessages: [any Sendable] = [
+            ["role": "user", "content": "q"] as [String: any Sendable], 7,
+        ]
+        let variants: [(Gemma4NativeChatEncoder.ServedTemplate, URL)] = [
+            (.qat, Self.templateURL), (.nonQAT, Self.nonQATTemplateURL),
+        ]
+        for (variant, url) in variants {
+            let template = try Self.compiledTemplate(url: url)
+            #expect(throws: (any Error).self) {
+                _ = try Self.renderJinja(
+                    template: template, messages: toolCallMessages, tools: nil,
+                    additionalContext: nil, bosToken: Self.defaultBOSToken)
+            }
+            #expect(throws: Gemma4NativeChatEncoderError.self) {
+                _ = try Self.renderNative(
+                    messages: toolCallMessages, tools: nil,
+                    additionalContext: nil, bosToken: Self.defaultBOSToken, template: variant)
+            }
+            let overrideContext: [String: any Sendable] = ["messages": badOverrideMessages]
+            #expect(throws: (any Error).self) {
+                _ = try Self.renderJinja(
+                    template: template, messages: [["role": "user", "content": "base"]],
+                    tools: nil, additionalContext: overrideContext,
+                    bosToken: Self.defaultBOSToken)
+            }
+            #expect(throws: Gemma4NativeChatEncoderError.self) {
+                _ = try Self.renderNative(
+                    messages: [["role": "user", "content": "base"]], tools: nil,
+                    additionalContext: overrideContext, bosToken: Self.defaultBOSToken,
+                    template: variant)
+            }
+            let nonArrayOverride: [String: any Sendable] = ["messages": "not-an-array"]
+            #expect(throws: Gemma4NativeChatEncoderError.self) {
+                _ = try Self.renderNative(
+                    messages: [["role": "user", "content": "base"]], tools: nil,
+                    additionalContext: nonArrayOverride, bosToken: Self.defaultBOSToken,
+                    template: variant)
+            }
+        }
+    }
+
     /// A tool message whose `content` is an array with a non-mapping item
     /// makes swift-jinja throw at `part.get('type')`; the native renderer must
     /// decline too (bridge falls back to the template) rather than serve a

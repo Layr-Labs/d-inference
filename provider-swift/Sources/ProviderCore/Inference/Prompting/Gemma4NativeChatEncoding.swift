@@ -81,6 +81,9 @@ enum Gemma4NativeChatEncoder {
         }
         let effectiveMessages: GValue
         if let override = context["messages"] {
+            guard override.isArray else {
+                throw Gemma4NativeChatEncoderError.unsupported("messages is not an array")
+            }
             effectiveMessages = override
         } else {
             effectiveMessages = try GValue(any: messages)
@@ -610,6 +613,9 @@ private struct Renderer {
 
         // 4. Message loop.
         for (index, message) in loopMessages.enumerated() {
+            guard message.isObject else {
+                throw Gemma4NativeChatEncoderError.unsupported("message is not an object")
+            }
             let messageRole = message.subscriptKey("role")
             if messageRole.equalsString("tool") { continue }
             previous = .none
@@ -701,6 +707,10 @@ private struct Renderer {
                     var toolName = follow.getKey("name")
                     if toolName == .undefined { toolName = .string("unknown") }
                     for call in calls {
+                        guard call.isObject else {
+                            throw Gemma4NativeChatEncoderError.unsupported(
+                                "tool_calls element is not an object")
+                        }
                         if call.getKey("id").isEquivalent(to: follow.getKey("tool_call_id")) {
                             toolName = call.subscriptKey("function").subscriptKey("name")
                         }

@@ -548,10 +548,17 @@ public enum LaunchAgent: Sendable {
     /// `DARKBLOOM_CBV2_STEP_HOTPATH` (SDK-read, once per process, all default
     /// off): T3-CB's Gemma 4 CBv2 decode scaling opt-ins and the shared CBv2
     /// step metadata cache; an on value enables each, unset keeps the parent.
-    /// `DARKBLOOM_GEMMA4_CERTIFIED_HEAD` (default off) and
-    /// `DARKBLOOM_CERTIFIED_TOKENS` (default on; an off word restores the
-    /// parent decoding for every model): T3-LM's Gemma certified-head opt-in
-    /// and the seam-wide certified-token rollback.
+    /// `DARKBLOOM_GEMMA4_CERTIFIED_HEAD` (default off; T3-LM's Gemma
+    /// certified-head opt-in), its default-off sub-switches
+    /// `DARKBLOOM_GEMMA4_CERTIFIED_HEAD_MULTI_ROW` and
+    /// `DARKBLOOM_GEMMA4_CERTIFIED_HEAD_TEMPERATURE` (O1-LM's certified-head
+    /// v2 opt-ins under that gate: they extend certification to multi-row
+    /// decode steps and temperature-only sampled rows; unset or off serves
+    /// those requests through the unchanged full projection, and the
+    /// `DARKBLOOM_GEMMA4_CERTIFIED_HEAD_FORCE_FALLBACK` key used by tests and
+    /// benchmarks stays out), and `DARKBLOOM_CERTIFIED_TOKENS` (default on; an off word
+    /// restores the parent decoding for every model): the Gemma certified-head
+    /// opt-in, its sub-switches, and the seam-wide certified-token rollback.
     /// `DARKBLOOM_GEMMA4_NAX_GROUP32`: T3-KER's opt-in for the Gemma 4
     /// row-mapped NAX group32 tile; unset or `0` keeps the parent kernel.
     /// `DARKBLOOM_GEMMA4_FUSED_NORMS` (SDK-read, once per process): exact `1`
@@ -868,10 +875,14 @@ public enum LaunchAgent: Sendable {
         "DARKBLOOM_GEMMA4_IDLE_WAKE_LONG_BACKOFF",
         "DARKBLOOM_GEMMA4_IDLE_WAKE_COALESCE",
         "DARKBLOOM_CBV2_STEP_HOTPATH",
-        // T3-LM certified-head opt-in and seam-wide rollback (the test-only
-        // `DARKBLOOM_GEMMA4_CERTIFIED_HEAD_FORCE_FALLBACK` stays out), plus
-        // T3-KER's row-mapped NAX group32 opt-in.
+        // T3-LM certified-head opt-in, O1-LM's certified-head v2 sub-switches
+        // (`MULTI_ROW` / `TEMPERATURE`) and the seam-wide rollback (the
+        // `DARKBLOOM_GEMMA4_CERTIFIED_HEAD_FORCE_FALLBACK` key used by tests
+        // and benchmarks stays out), plus T3-KER's row-mapped NAX group32
+        // opt-in.
         "DARKBLOOM_GEMMA4_CERTIFIED_HEAD",
+        "DARKBLOOM_GEMMA4_CERTIFIED_HEAD_MULTI_ROW",
+        "DARKBLOOM_GEMMA4_CERTIFIED_HEAD_TEMPERATURE",
         "DARKBLOOM_CERTIFIED_TOKENS",
         "DARKBLOOM_GEMMA4_NAX_GROUP32",
         "DARKBLOOM_GEMMA4_FUSED_NORMS",

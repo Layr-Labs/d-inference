@@ -19,6 +19,8 @@ struct SDKGemma4ConcurrentDecodeSwitchTests {
     ]
     static let forwardedCrossBranchKeys = [
         "DARKBLOOM_GEMMA4_CERTIFIED_HEAD",
+        "DARKBLOOM_GEMMA4_CERTIFIED_HEAD_MULTI_ROW",
+        "DARKBLOOM_GEMMA4_CERTIFIED_HEAD_TEMPERATURE",
         "DARKBLOOM_CERTIFIED_TOKENS",
         "DARKBLOOM_GEMMA4_NAX_GROUP32",
     ]
@@ -44,16 +46,38 @@ struct SDKGemma4ConcurrentDecodeSwitchTests {
 
     @Test func certifiedHeadForceFallbackStaysOutOfTheService() throws {
         let testOnly = "DARKBLOOM_GEMMA4_CERTIFIED_HEAD_FORCE_FALLBACK"
+        let subSwitches = [
+            "DARKBLOOM_GEMMA4_CERTIFIED_HEAD_MULTI_ROW": "on",
+            "DARKBLOOM_GEMMA4_CERTIFIED_HEAD_TEMPERATURE": "true",
+        ]
         #expect(!LaunchAgent.inferencePassthroughEnvKeys.contains(testOnly))
         #expect(LaunchAgent.passthroughEnvironment(from: [testOnly: "1"])[testOnly] == nil)
+        #expect(!Gemma4KillSwitches.all.contains { $0.key == testOnly })
+        var requested = [testOnly: "1", "DARKBLOOM_GEMMA4_CERTIFIED_HEAD": "1"]
+        for (key, value) in subSwitches {
+            requested[key] = value
+            #expect(Gemma4KillSwitches.byKey[key]?.restore == .offWord, "\(key)")
+            #expect(LaunchAgent.passthroughEnvironment(from: [key: ""])[key] == nil, "\(key)=empty")
+            #expect(SDKFeatureDefaults.plan(environment: [:]).set[key] == nil, "\(key) default")
+        }
         let plist = LaunchAgent.makeServicePlist(
             label: LaunchAgent.label,
             programArguments: ["/usr/local/bin/darkbloom", "start", "--foreground"],
             logPath: "/tmp/darkbloom-t3cb.log",
-            environment: [testOnly: "1", "DARKBLOOM_GEMMA4_CERTIFIED_HEAD": "1"])
+            environment: requested)
         let environment = try #require(plist["EnvironmentVariables"] as? [String: String])
         #expect(environment[testOnly] == nil)
         #expect(environment["DARKBLOOM_GEMMA4_CERTIFIED_HEAD"] == "1")
+        for (key, value) in subSwitches {
+            #expect(environment[key] == value, "\(key) plist")
+            let emptyPlist = LaunchAgent.makeServicePlist(
+                label: LaunchAgent.label,
+                programArguments: ["/usr/local/bin/darkbloom", "start", "--foreground"],
+                logPath: "/tmp/darkbloom-t3cb.log",
+                environment: [key: ""])
+            let emptyEnvironment = emptyPlist["EnvironmentVariables"] as? [String: String]
+            #expect(emptyEnvironment?[key] == nil, "\(key)=empty plist")
+        }
     }
 
     @Test func theProviderSetsNoDefault() {
@@ -106,9 +130,24 @@ struct SDKGemma4ConcurrentDecodeSwitchTests {
         // On values and geometry/capacity switches drop the profile.
         for key in ["DARKBLOOM_GEMMA4_FUSED_NORMS", "DARKBLOOM_GEMMA4_NAX_GROUP32",
                     "DARKBLOOM_GEMMA_LAYER_SUBMIT", "DARKBLOOM_GEMMA4_MTP_COUPLED",
-                    "DARKBLOOM_GEMMA4_CERTIFIED_HEAD"] {
+                    "DARKBLOOM_GEMMA4_CERTIFIED_HEAD",
+                    "DARKBLOOM_GEMMA4_CERTIFIED_HEAD_MULTI_ROW",
+                    "DARKBLOOM_GEMMA4_CERTIFIED_HEAD_TEMPERATURE"] {
             #expect(ServingPerformanceProfiles.runtimeOverridesAreAbsent([key: "0"]), "\(key)=0")
             #expect(!ServingPerformanceProfiles.runtimeOverridesAreAbsent([key: "1"]), "\(key)=1")
+        }
+        for key in ["DARKBLOOM_GEMMA4_CERTIFIED_HEAD_MULTI_ROW",
+                    "DARKBLOOM_GEMMA4_CERTIFIED_HEAD_TEMPERATURE"] {
+            for value in ["0", "off", "false", "no", " OFF "] {
+                #expect(
+                    ServingPerformanceProfiles.runtimeOverridesAreAbsent([key: value]),
+                    "\(key)=\(value)")
+            }
+            for value in ["1", "on", "true", "yes", "2"] {
+                #expect(
+                    !ServingPerformanceProfiles.runtimeOverridesAreAbsent([key: value]),
+                    "\(key)=\(value)")
+            }
         }
         #expect(!ServingPerformanceProfiles.runtimeOverridesAreAbsent([
             "DARKBLOOM_GEMMA_NATIVE_ROWS_BEFORE_ASSISTANT": "1"]))

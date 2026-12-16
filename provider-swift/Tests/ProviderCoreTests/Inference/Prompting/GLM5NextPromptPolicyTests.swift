@@ -54,6 +54,16 @@ struct GLM5NextPromptPolicyTests {
             prepared: prepared, request: request, modelType: "glm5_next", templateControls: controls)
     }
 
+    /// The same normalization after a direct `JSONDecoder` request decode,
+    /// without `ProviderLoop.decodeOpenAIRequest`'s ingress marker strip.
+    private func directlyDecodedInput(_ body: Data) throws -> ProviderPromptContractPipeline.NormalizedInput {
+        let request = try JSONDecoder().decode(OpenAIChatCompletionRequest.self, from: body)
+        let controls = ProviderLoop.extractChatTemplateControls(from: body)
+        let prepared = try ToolChoicePromptPolicy.prepare(request, modelType: "glm5_next")
+        return try ProviderPromptContractPipeline.normalizedInput(
+            prepared: prepared, request: request, modelType: "glm5_next", templateControls: controls)
+    }
+
     /// Official upstream template: the golden rendering authority, never a
     /// loadable identity under the pinned Swift-Jinja.
     private static let officialTemplateSHA256 = "0c4099f3382d6c92700dfb99725025360966fd73032f0ecf32377c0d9e6309c5"
@@ -885,6 +895,38 @@ struct GLM5NextPromptPolicyTests {
         cleared["messages"] = (cleared["messages"] as? [Any] ?? []) + [["role": "user", "content": "Thanks"]]
         let clearedRender = try render(normalized(JSONSerialization.data(withJSONObject: cleared)), with: template)
         #expect(!clearedRender.contains(thought) && clearedRender.contains("<|assistant|><think></think><tool_call>"))
+    }
+
+    /// A marker-only system turn is dropped from the request, and from the
+    /// captured returned reasoning aligned with it, on a directly decoded
+    /// request both with automatic and required tool choice. Without aligned
+    /// capture, the dropped system turn shifted every later index and the
+    /// assistant reasoning was omitted.
+    @Test(arguments: [false, true])
+    func markerOnlySystemKeepsReturnedReasoningOnDirectDecode(required: Bool) throws {
+        let template = try shippedTemplate()
+        let thought = Self.returnedThought
+        let controls = required ? #"{"tool_choice":"required"}"# : "{}"
+        let textDetail: [String: Any] = ["type": "reasoning.text", "text": thought]
+        for spelling: [String: Any] in [
+            ["reasoning": thought],
+            ["reasoning_details": [textDetail]],
+        ] {
+            let clean = try normalized(returnedReasoningConversation(
+                assistant: ["reasoning_content": thought], controls: controls))
+            let expected = try render(clean, with: template)
+            var marked = try #require(JSONSerialization.jsonObject(with: returnedReasoningConversation(
+                assistant: spelling, controls: controls)) as? [String: Any])
+            let messages = try #require(marked["messages"] as? [Any])
+            marked["messages"] = [["role": "system", "content": "\n\n<total_tokens>9 tokens left</total_tokens>"]] + messages
+            let input = try directlyDecodedInput(JSONSerialization.data(withJSONObject: marked))
+            let assistant = try #require(input.messages.first { $0["role"] as? String == "assistant" })
+            #expect(assistant["reasoning_content"] as? String == thought)
+            let rendered = try render(input, with: template)
+            #expect(rendered == expected)
+            #expect(rendered.contains("<|assistant|><think>\(thought)</think><tool_call>"))
+            #expect(!rendered.contains("<total_tokens>"))
+        }
     }
 
     /// OpenRouter's `reasoning-content-return` request shapes: the returned

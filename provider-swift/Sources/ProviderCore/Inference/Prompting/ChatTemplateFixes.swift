@@ -86,9 +86,9 @@ enum ChatTemplateFixes {
             else { return message }
             var message = message
             if let text = message["content"] as? String {
+                if ClientBudgetMarkers.dropsMarkerOnlyMessage(role: role, content: text) { return nil }
                 let stripped = ClientBudgetMarkers.strip(text)
                 guard stripped != text else { return message }
-                if stripped.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return nil }
                 message["content"] = stripped
             } else if let parts = message["content"] as? [any Sendable] {
                 var changed = false
@@ -118,9 +118,9 @@ enum ChatTemplateFixes {
             var message = message
             switch message.content {
             case .text(let text):
+                if ClientBudgetMarkers.dropsMarkerOnlyMessage(role: "system", content: text) { return nil }
                 let stripped = ClientBudgetMarkers.strip(text)
                 guard stripped != text else { return message }
-                if stripped.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return nil }
                 message.content = .text(stripped)
             case .parts(let parts):
                 message.content = .parts(parts.map { part in

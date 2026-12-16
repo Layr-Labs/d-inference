@@ -11,6 +11,14 @@ enum ClientBudgetMarkers {
     private static let prefix = Array("<total_tokens>".utf8)
     private static let suffix = Array(" tokens left</total_tokens>".utf8)
 
+    /// A system/developer message whose string content is whitespace-only
+    /// after a marker was removed; such a turn is dropped after stripping.
+    static func dropsMarkerOnlyMessage(role: String, content: String) -> Bool {
+        guard role == "system" || role == "developer" else { return false }
+        let stripped = strip(content)
+        return stripped != content && stripped.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     /// Remove every `\n{0,2}<total_tokens>\d+ tokens left</total_tokens>` match.
     static func strip(_ text: String) -> String {
         guard text.contains("<total_tokens>") else { return text }

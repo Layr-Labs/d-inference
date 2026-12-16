@@ -273,6 +273,54 @@ struct MediaOnEveryRoleTests {
         #expect(parts.last?["text"] == "\n\nDo not call any tool. Answer the user directly without emitting a tool call.")
     }
 
+    /// The GLM media entry drops a marker-only system turn before aligning the
+    /// returned reasoning capture, with and without a required tool choice.
+    @Test func glmMarkerOnlySystemKeepsReturnedReasoningWithMedia() async throws {
+        let thought = "The image is solid red; describe it."
+        let image = try Self.imageURL(.red)
+        for required in [false, true] {
+            var body: [String: Any] = [
+                "model": "vision-model",
+                "messages": [
+                    ["role": "system", "content": "\n\n<total_tokens>9 tokens left</total_tokens>"],
+                    ["role": "user", "content": [
+                        Self.text("What is this?"), Self.image(image),
+                    ]],
+                    ["role": "assistant", "content": "A red image.", "reasoning": thought],
+                    ["role": "user", "content": "Describe it again."],
+                ],
+            ]
+            if required {
+                body["tool_choice"] = "required"
+                body["tools"] = [["type": "function", "function": [
+                    "name": "probe", "parameters": ["type": "object", "properties": [:]],
+                ]]]
+            }
+            let data = try JSONSerialization.data(withJSONObject: body)
+            let request = try JSONDecoder().decode(OpenAIChatCompletionRequest.self, from: data)
+            let input = try await EngineV2VisionPrefill.glm5NextUserInput(
+                request: request,
+                controls: ProviderLoop.extractChatTemplateControls(from: data))
+            #expect(input.images.count == 1)
+            guard case .messages(let messages) = input.prompt else {
+                Issue.record("messages expected")
+                continue
+            }
+            let assistant = try #require(messages.first { $0["role"] as? String == "assistant" })
+            #expect(assistant["reasoning_content"] as? String == thought)
+            let hasMarker = messages.contains { message in
+                guard let content = message["content"] as? String else { return false }
+                return content.contains("<total_tokens>")
+            }
+            #expect(!hasMarker)
+            let hasImage = messages.contains { message in
+                guard let parts = message["content"] as? [[String: String]] else { return false }
+                return parts.contains { $0["type"] == "image" }
+            }
+            #expect(hasImage)
+        }
+    }
+
     /// `DARKBLOOM_MEDIA_ON_EVERY_ROLE` is this change's switch: an installed
     /// service must receive it.
     @Test func everyRoleSwitchIsForwardedToTheService() {

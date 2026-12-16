@@ -773,6 +773,9 @@ public enum LaunchAgent: Sendable {
         EngineV2VisionPrefill.mediaPrepStreamEnvironmentKey,
         EngineV2VisionPrefill.gemmaMediaPrepStreamEnvironmentKey,
         SystemMemory.availabilityEnvironmentKey,
+        // Off by default; an explicit on word enables the unified per-category
+        // memory accounting and class ceiling budget on the process ledger.
+        UnifiedMemoryBudgetSwitch.environmentKey,
         MiMoV26WiredResidency.environmentFlag,
         GLM5NextWiredResidency.environmentFlag,
         Qwen4WiredResidency.environmentKey,

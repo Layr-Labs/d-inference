@@ -421,7 +421,10 @@ trust_boundaries:
       variables, DARKBLOOM_* settings under the LaunchAgent's value rules, the
       documented MLX settings and the values the provider set itself), so
       Objective-C, Core Image, ImageIO, other Metal and MLX variables do not
-      reach it or its children. Core Image's and ImageIO's settings that write,
+      reach it or its children. A release build also removes the settings that
+      write request content (logits, token IDs, error text) whether or not it
+      reads them, and a cluster worker it starts gets only the environment its
+      owner builds, which never holds one. Core Image's and ImageIO's settings that write,
       print, capture or change what is decoded or rendered (CI_PRINT_TREE,
       IIO_SAVEINPUTDATA and others; Core Image also reads its settings from the
       com.apple.coreimage preferences) are held at 0 in darkbloom and the

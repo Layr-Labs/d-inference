@@ -19,8 +19,10 @@ private let envLogger = Logger(subsystem: BuildEnvironment.current.serviceLogSub
 ///   `LaunchAgent.passthroughEnvironment` decides on is kept only at a value
 ///   it would carry into the service plist (a Qwen4 kill switch only at a
 ///   restoring value, the App Attest worker opt-in only at `1`, and so on),
-///   so a foreground start supports what the installed service does; the
-///   SDK's tensor dumps (`dumpKeys`, debug builds only) are never kept;
+///   so a foreground start supports what the installed service does. A
+///   setting that writes request content (`requestDataKeys`) is kept only by
+///   a build that does not enforce the serving gate, for diagnosis, and
+///   `env_scrubbed` is false while one is set;
 /// - the MLX settings the provider documents or forwards to its cluster
 ///   workers (`honouredMLXKeys`);
 /// - the values this process set itself: the Gemma projection, the SDK
@@ -44,9 +46,44 @@ public enum ServingProcessEnvironment {
 
     static let settingsPrefix = "DARKBLOOM_"
 
-    /// The SDK's per-call logits and stage tensors (`Qwen4ExpDecodeProfile`):
-    /// compiled out of a release build, and never kept in case one is not.
-    static let dumpKeys: Set<String> = ["DARKBLOOM_QWEN4_DUMP_DIR", "DARKBLOOM_QWEN4_DUMP_STAGES"]
+    /// The settings that write request content (logits, token IDs, error text)
+    /// to a file or the log. A build that enforces the serving gate removes
+    /// them from a serving environment (`removesRequestDataSettings`), whether
+    /// or not it reads them; every build reports `env_scrubbed` false while one
+    /// is set (`requestDataSettings`):
+    /// - `DARKBLOOM_QWEN4_DUMP_DIR` and `DARKBLOOM_QWEN4_DUMP_STAGES`: the SDK's
+    ///   per-call logits and stage tensors (`Qwen4ExpDecodeProfile`), compiled
+    ///   out of a release build;
+    /// - `DARKBLOOM_QWEN4_MTP_ROUND_LOG`: the SDK's drafted token IDs on stderr,
+    ///   refused by a release build;
+    /// - `DARKBLOOM_DEBUG_LOCAL_ERRORS`: the local API's error text on stderr,
+    ///   compiled out of a release build;
+    /// - `DARKBLOOM_CLUSTER_BATCH_LOGIT_DIRECTORY` and
+    ///   `DARKBLOOM_CLUSTER_MIMO_STEP_EVIDENCE`: a cluster worker's logits and
+    ///   top token IDs, which it honours only when started with
+    ///   `--qualification-switches yes`. The provider never reads them, and a
+    ///   worker it starts gets the environment the owner builds
+    ///   (`DistributedInstalledPlan.nativeEnvironment`), which never holds one.
+    static let requestDataKeys: Set<String> = [
+        "DARKBLOOM_QWEN4_DUMP_DIR", "DARKBLOOM_QWEN4_DUMP_STAGES", "DARKBLOOM_QWEN4_MTP_ROUND_LOG",
+        "DARKBLOOM_DEBUG_LOCAL_ERRORS", "DARKBLOOM_CLUSTER_BATCH_LOGIT_DIRECTORY",
+        "DARKBLOOM_CLUSTER_MIMO_STEP_EVIDENCE",
+    ]
+
+    /// Tests stand in for a build that enforces the serving gate (`true`) or
+    /// one that does not (`false`).
+    @TaskLocal static var removesRequestDataSettingsForTesting: Bool?
+
+    /// Whether this build removes `requestDataKeys` from a serving environment:
+    /// one that enforces the serving gate does.
+    static var removesRequestDataSettings: Bool {
+        removesRequestDataSettingsForTesting ?? ServiceLaunchCheck.enforcedInThisBuild
+    }
+
+    /// The settings in `environment` that write request content, sorted.
+    static func requestDataSettings(in environment: [String: String]) -> [String] {
+        requestDataKeys.filter { environment[$0] != nil }.sorted()
+    }
 
     /// MLX settings the configuration reference documents for a foreground
     /// start, and those the serving process forwards to its cluster workers
@@ -70,13 +107,15 @@ public enum ServingProcessEnvironment {
 
     /// The names in `environment` this process does not keep, sorted.
     /// `injected` and `qwen4ResidencyProjected` say what this process set
-    /// itself, and `allowQwen4SSDOffload` whether this build forwards a Qwen4
-    /// residency (as `LaunchAgent.passthroughEnvironment` takes them).
+    /// itself, `allowQwen4SSDOffload` whether this build forwards a Qwen4
+    /// residency (as `LaunchAgent.passthroughEnvironment` takes them), and
+    /// `removesRequestData` whether it removes `requestDataKeys`.
     static func disallowedKeys(
         in environment: [String: String],
         injected: Set<String> = SDKFeatureDefaults.injectedKeys,
         qwen4ResidencyProjected: Bool = Qwen4NgramResidency.projectedHere,
-        allowQwen4SSDOffload: Bool = !ServiceLaunchCheck.enforcedInThisBuild
+        allowQwen4SSDOffload: Bool = !ServiceLaunchCheck.enforcedInThisBuild,
+        removesRequestData: Bool = removesRequestDataSettings
     ) -> [String] {
         let governed = LaunchAgent.passthroughGovernedKeys
         let forwarded = LaunchAgent.passthroughEnvironment(
@@ -90,13 +129,15 @@ public enum ServingProcessEnvironment {
                 || (qwen4ResidencyInjected && qwen4ResidencySet(key, value))
         }
         func kept(_ key: String, _ value: String) -> Bool {
+            // First, so no rule below (a forwarded or provider-set value) keeps one.
+            if requestDataKeys.contains(key) { return !removesRequestData }
             if CoreImageDiagnostics.pinnedKeys.contains(key) { return value == CoreImageDiagnostics.offValue }
             if sessionKeys.contains(key) || sessionPrefixes.contains(where: key.hasPrefix) { return true }
             if providerSet(key, value) { return true }
             // At the value the process holds: the forwarder may canonicalize it (the
             // memory policy), but this process reads the same raw value.
             if governed.contains(key) { return forwarded[key] != nil }
-            if key.hasPrefix(settingsPrefix) { return !dumpKeys.contains(key) }
+            if key.hasPrefix(settingsPrefix) { return true }
             return honouredMLXKeys.contains(key)
         }
         return environment.filter { !kept($0.key, $0.value) }.keys.sorted()
@@ -114,7 +155,7 @@ public enum ServingProcessEnvironment {
     /// ImageIO's settings were turned off at launch (`overrideHeld`) and still
     /// are, none that cannot be pinned is stored as a preference
     /// (`storedSettings`, `CoreImageDiagnostics.violations`), and no disallowed
-    /// variable remains.
+    /// variable or setting that writes request content remains.
     static func isScrubbed(
         environment: [String: String],
         overrideHeld: Bool,
@@ -126,6 +167,7 @@ public enum ServingProcessEnvironment {
             && CoreImageDiagnostics.violations(in: environment, stored: storedSettings).isEmpty
             && disallowedKeys(in: environment, injected: injected,
                               qwen4ResidencyProjected: qwen4ResidencyProjected).isEmpty
+            && requestDataSettings(in: environment).isEmpty
     }
 
     /// The process environment as `scrubAtLaunch` and `scrub` read and change
@@ -222,6 +264,11 @@ public enum ServingProcessEnvironment {
         let after = variables.read()
         if !disallowedKeys(in: after, injected: injected, qwen4ResidencyProjected: qwen4ResidencyProjected).isEmpty {
             envLogger.error("The serving environment still holds a variable it does not use; env_scrubbed is false")
+        }
+        let requestData = requestDataSettings(in: after)
+        if !requestData.isEmpty {
+            envLogger.error(
+                "The serving environment holds settings that write request content: \(requestData.joined(separator: ", "), privacy: .public); env_scrubbed is false")
         }
         return scrubbedAtLaunch == true && lost.isEmpty
             && isScrubbed(environment: after, overrideHeld: overrideApplied == true,

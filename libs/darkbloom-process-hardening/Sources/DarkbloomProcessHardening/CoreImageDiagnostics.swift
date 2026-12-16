@@ -228,9 +228,12 @@ public enum CoreImageDiagnostics {
     /// on, empty when it may be. A pinned setting is on when Core Image's
     /// order (`setting`) finds a value other than `0`; in a process that
     /// pinned them at launch, the environment's `0` answers without a
-    /// preference read. Any other Core Image or ImageIO variable, and any
-    /// stored setting (`stored`), is on. Read afresh each time, so a
-    /// preference stored after launch refuses the next image. A caller logs
+    /// preference read. A setting that cannot be pinned (`unpinnedKeys`) is
+    /// on while the environment sets it, and any stored setting (`stored`) is
+    /// on. Other `CI_*` and `IIO_*` names are not Core Image's or ImageIO's
+    /// (a CI runner's own `CI_RESOURCE_SAMPLES`, say): the launch removes them
+    /// with the rest, and they decide nothing here. Read afresh each time, so
+    /// a preference stored after launch refuses the next image. A caller logs
     /// the names and refuses the image without naming them.
     public static func requestImageViolations(
         environment: [String: String] = ProcessInfo.processInfo.environment,
@@ -240,7 +243,7 @@ public enum CoreImageDiagnostics {
         let on = pinnedKeys.filter { key in
             setting(key, environment: environment, preference: preference).value.map { $0 != offValue } ?? false
         }
-        return Set(on + unpinnedVariables(in: environment) + stored()).sorted()
+        return Set(on + unpinnedKeys.filter { environment[$0] != nil } + stored()).sorted()
     }
 
     /// A cluster member's refusal of a request image for

@@ -479,8 +479,8 @@ when the serving process reduced its environment to its allowlist at launch,
 before MLX read it, held Core Image's and ImageIO's diagnostics (such as
 `CI_PRINT_TREE`) at `0` since, has no Core Image or ImageIO setting that cannot
 be held off stored as a preference, and kept no environment variable outside the
-allowlist (`ServingProcessEnvironment`); a registration with no collected posture
-sends false. Optional boot-settings
+allowlist and no setting that writes request content (`ServingProcessEnvironment`);
+a registration with no collected posture sends false. Optional boot-settings
 fields follow: `sip_configuration` (`uint32`, the kernel's exact
 `csr_get_active_config` value, 0 = default; omitted when it could not be read),
 `secure_boot` (`full`, `reduced`, `permissive`, or `unknown` when the

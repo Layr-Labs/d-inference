@@ -170,7 +170,9 @@ gate and the `startup hardening` and `Core Image diagnostics` doctor lines;
 only, stored preference only, both, neither; preferences read through an
 injected reader, never the real domain), which Core Image and ImageIO settings
 are held at `0` and which are refused when stored, the per-image refusal, the
-serving allowlist, the launch scrub, the computed `env_scrubbed`, the
+serving allowlist, the launch scrub, the settings that write request content
+(removed where the serving gate is enforced, never in a cluster worker's
+environment), the computed `env_scrubbed`, the
 registration fallback, a decode that saves no copy of its input, and a render
 through the SDK's
 `CIContext` with the override in place that writes no image files; `ServingHardeningTests` and

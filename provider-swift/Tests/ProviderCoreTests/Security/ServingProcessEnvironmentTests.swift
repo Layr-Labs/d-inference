@@ -1,4 +1,5 @@
 import CoreImage
+import DarkbloomClusterRuntime
 import DarkbloomProcessHardening
 import Foundation
 import ImageIO
@@ -147,6 +148,9 @@ struct ServingProcessEnvironmentTests {
         on["IIO_SAVEINPUTDATA"] = "1"
         on["CI_LOG_FILE"] = "/tmp/ci.log"
         #expect(violations(on) == ["CI_LOG_FILE", "IIO_SAVEINPUTDATA"])
+        // A CI runner's own `CI_*` names are not Core Image's; they refuse nothing.
+        #expect(violations(Self.held.merging(["CI_RESOURCE_SAMPLES": "/tmp/samples", "CI_ACTIONS_CACHE": "off"]) { _, new in new })
+            == [])
         // Not pinned (a process that never ran `disableAtLaunch`): off unless something turns it on.
         #expect(violations(Self.launchd) == [])
         #expect(violations(Self.launchd, preferences: ["CI_PRINT_TREE": Self.dump, "CI_NO_RENDER": "0"]) == ["CI_PRINT_TREE"])
@@ -179,7 +183,7 @@ struct ServingProcessEnvironmentTests {
             "MTL_SHADER_VALIDATION", "METAL_LOAD_INTERPOSER", "MLX_RESIDENCY_DEBUG", "MLX_CPU_CACHE_DIR",
             "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH", "MallocStackLogging", "NSZombieEnabled",
             "OBJC_DEBUG_POOL_ALLOCATION", "CFNETWORK_DIAGNOSTICS", "CFFIXED_USER_HOME", "SOME_OTHER_TOOL",
-            "MLX_RING_VERBOSE", "MLX_DISABLE_COMPILE", "DARKBLOOM_QWEN4_DUMP_DIR", "DARKBLOOM_QWEN4_DUMP_STAGES",
+            "MLX_RING_VERBOSE", "MLX_DISABLE_COMPILE",
         ]
         for key in removed { environment[key] = "1" }
         #expect(Self.disallowed(environment) == removed.sorted())
@@ -208,6 +212,70 @@ struct ServingProcessEnvironmentTests {
             }
         }
         #expect(Self.disallowed(Self.pinned) == [])
+    }
+
+    /// A setting that writes request content is removed by a build that
+    /// enforces the serving gate and kept for diagnosis by one that does not;
+    /// in either, `env_scrubbed` is false while one is set.
+    @Test func settingsThatWriteRequestContentAreRemovedWhereTheServingGateIsEnforced() {
+        func disallowed(_ environment: [String: String], enforced: Bool) -> [String] {
+            ServingProcessEnvironment.disallowedKeys(in: environment, injected: [], qwen4ResidencyProjected: false,
+                                                     removesRequestData: enforced)
+        }
+        for key in ServingProcessEnvironment.requestDataKeys {
+            let environment = Self.held.merging([key: "1"]) { _, new in new }
+            #expect(disallowed(environment, enforced: true) == [key], "\(key)")
+            #expect(disallowed(environment, enforced: false) == [], "\(key)")
+            #expect(ServingProcessEnvironment.requestDataSettings(in: environment) == [key])
+            #expect(!ServingProcessEnvironment.isScrubbed(environment: environment, overrideHeld: true, storedSettings: [],
+                                                          injected: [], qwen4ResidencyProjected: false), "\(key)")
+        }
+        // Every one at once, through the launch scrub and the posture check, in each kind of build.
+        #expect(Set(Self.requestContentSettings.keys) == ServingProcessEnvironment.requestDataKeys)
+        let writers = Self.held.merging(Self.requestContentSettings) { _, new in new }
+        for enforced in [true, false] {
+            ServingProcessEnvironment.$removesRequestDataSettingsForTesting.withValue(enforced) {
+                let fake = FakeVariables(writers)
+                #expect(fake.scrubAtLaunch(), "enforced: \(enforced)")
+                #expect(fake.values == (enforced ? Self.held : writers), "enforced: \(enforced)")
+                #expect(fake.scrub(overrideApplied: true) == enforced, "enforced: \(enforced)")
+            }
+        }
+    }
+
+    /// Every setting that writes request content, each at a value that turns it on.
+    static let requestContentSettings: [String: String] = [
+        "DARKBLOOM_QWEN4_DUMP_DIR": "/private/tmp/requests", "DARKBLOOM_QWEN4_DUMP_STAGES": "0",
+        "DARKBLOOM_QWEN4_MTP_ROUND_LOG": "1", "DARKBLOOM_DEBUG_LOCAL_ERRORS": "1",
+        QwenResidentQualificationSwitches.batchLogitDirectoryEnvironmentName: "/private/tmp/requests",
+        MiMoResidentRuntime.stepEvidenceEnvironmentName: "on",
+    ]
+
+    /// The cluster worker's two, as its runtime spells them.
+    @Test func theClusterWorkersRequestContentSettingsAreListed() {
+        #expect(ServingProcessEnvironment.requestDataKeys.isSuperset(of: [
+            QwenResidentQualificationSwitches.batchLogitDirectoryEnvironmentName,
+            MiMoResidentRuntime.stepEvidenceEnvironmentName,
+        ]))
+    }
+
+    /// A cluster worker the provider starts never gets a setting that writes
+    /// request content, even from an owner whose own environment holds every
+    /// one: the owner builds the worker's environment from its plan.
+    @Test func aClusterWorkersEnvironmentNeverCarriesASettingThatWritesRequestContent() throws {
+        let shapes: [ClusterApprovalMacs.Shape] = [
+            .pipeline, .qwen27TensorParallel(assistant: nil, lanes: 8), .gemma4TensorParallel(lanes: 8),
+        ]
+        for shape in shapes {
+            let macs = try ClusterApprovalMacs(coordinatorURL: "ws://127.0.0.1:9/ws/provider", shape: shape)
+            for mac in macs.macs {
+                let plan = try DistributedInstalledPlan(saved: try macs.saved(mac), paths: mac.paths)
+                let worker = plan.nativeEnvironment(matrix: URL(fileURLWithPath: "/fixture/matrix.json"),
+                                                    ownerEnvironment: Self.requestContentSettings)
+                #expect(!worker.isEmpty)
+                #expect(ServingProcessEnvironment.requestDataSettings(in: worker) == [], "\(shape) rank \(mac.rank)")
+            }
+        }
     }
 
     /// What the installed service carries, a foreground start keeps, under the

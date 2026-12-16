@@ -289,10 +289,14 @@ exits; both check again before each request image and refuse it if a setting
 has been stored since. Next, a serving start's environment is reduced to what
 serving uses (`ServingProcessEnvironment.scrubAtLaunch`), before the SDK
 defaults or MLX read it: MLX keeps some settings, such as its GPU
-architecture, from their first read. When the serving process collects its
-posture, it checks again and computes `env_scrubbed`: true only when the
-launch scrub ran, every pinned setting held, none that cannot be pinned is
-stored and nothing disallowed remains.
+architecture, from their first read. A setting that writes request content
+(logits, token IDs or error text: `ServingProcessEnvironment.requestDataKeys`)
+is removed there by a release build, whether or not that build reads it; a
+debug build keeps it for diagnosis. A cluster worker the provider starts gets
+only the environment its owner builds, which never holds one. When the serving
+process collects its posture, it checks again and computes `env_scrubbed`: true
+only when the launch scrub ran, every pinned setting held, none that cannot be
+pinned is stored and nothing disallowed or writing request content remains.
 
 Release network serving requires a verified app bundle and a native Metal
 device. `MetalCaptureGuard` checks the Objective-C class for wrapper names and

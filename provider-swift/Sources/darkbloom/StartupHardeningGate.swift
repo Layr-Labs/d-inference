@@ -46,6 +46,15 @@ enum StartupHardeningGate {
         ["start", NativeServeQualificationCommand.argument].contains(arguments.first)
     }
 
+    /// Scrubs the environment of a process that serves (`scrubsServingEnvironment`)
+    /// and leaves any other command's alone. `main` calls it before the SDK
+    /// defaults read an operator's value, so a value the scrub removes is never
+    /// one the defaults deferred to.
+    static func scrubServingEnvironmentAtLaunch(_ arguments: [String]) {
+        guard scrubsServingEnvironment(arguments) else { return }
+        ServingProcessEnvironment.scrubAtLaunch()
+    }
+
     /// Exits with the refusal unless `admits`; returns otherwise.
     static func enforce(_ arguments: [String], outcome: ProcessStartupHardening.Outcome, coreImageDiagnosticsOff: Bool,
                         storedCoreImageSettings: [String]) {

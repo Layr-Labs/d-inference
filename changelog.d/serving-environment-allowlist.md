@@ -21,8 +21,13 @@
   other Metal and MLX variables are removed as the process starts, before the
   SDK or MLX reads one (MLX keeps some, such as its GPU architecture, from
   their first read).
+- A release serving start also removes every setting that writes request
+  content (logits, token IDs or error text), whether or not the build reads
+  it: the SDK's tensor dumps and drafted-token log, the local API's error
+  text, and a cluster worker's logit directory and step evidence. A debug
+  build keeps them for diagnosis.
 - `env_scrubbed` is computed: true only when the environment was scrubbed at
   launch, every Core Image and ImageIO setting was held at `0` since, none
   that cannot be held off is stored as a preference and nothing outside the
-  allowlist remains. A registration without a collected posture now reports
-  it false.
+  allowlist, and no setting that writes request content, remains. A
+  registration without a collected posture now reports it false.

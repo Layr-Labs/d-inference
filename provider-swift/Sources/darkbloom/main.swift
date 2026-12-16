@@ -19,9 +19,7 @@ StartupHardeningGate.enforce(Array(CommandLine.arguments.dropFirst()), outcome: 
                              storedCoreImageSettings: CoreImageDiagnostics.storedSettings())
 // A serving start keeps only the variables serving uses, before the SDK
 // defaults below or any MLX code reads one (`ServingProcessEnvironment`).
-if StartupHardeningGate.scrubsServingEnvironment(Darkbloom.commandLineArguments) {
-    ServingProcessEnvironment.scrubAtLaunch()
-}
+StartupHardeningGate.scrubServingEnvironmentAtLaunch(Darkbloom.commandLineArguments)
 // A release build that ignores the SSD prefix-cache test settings refuses a start that sets them
 // (`PrefixCacheTestEnvironmentGate`), rather than serving without them.
 PrefixCacheTestEnvironmentGate.enforce(Array(CommandLine.arguments.dropFirst()))

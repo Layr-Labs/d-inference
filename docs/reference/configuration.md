@@ -13,7 +13,7 @@ latest default branch of [darkbloom-platform](https://github.com/Layr-Labs/darkb
 
 | Variable / field | Default / behavior | Consumer |
 |---|---|---|
-| `DARKBLOOM_COMPACT_FRAMING` | Unset/off: the provider registers and sends `inference_response_chunk` as JSON text. `1`: the provider offers `register.chunk_framing_protocol: 1` and, only after a coordinator with `EIGENINFERENCE_COMPACT_FRAMING=1` answers with `compact_framing`, sends the chunk as a v1 binary WebSocket frame ([protocol messages](protocol-messages.md#compact-binary-chunk-framing)). Rollback: unset restores JSON byte for byte; a coordinator of an earlier build never grants it | `provider-swift/Sources/ProviderCore/Protocol/CompactChunkFraming.swift` (`providerOptIn`, `offeredProtocol`), `Coordinator/CoordinatorClient.swift` (`chunkFraming`), `Coordinator/ChunkFrameWriter.swift` |
+| `DARKBLOOM_COMPACT_FRAMING` | Unset/off: the provider registers and sends `inference_response_chunk` as JSON text. `1`: the provider offers `register.chunk_framing_protocol: 1` and, only after a coordinator with `EIGENINFERENCE_COMPACT_FRAMING=1` answers with `compact_framing`, sends the chunk as a v1 binary WebSocket frame ([protocol messages](protocol-messages.md#compact-binary-chunk-framing)). Rollback: unset restores JSON byte for byte; a coordinator of an earlier build never grants it. Forwarded to the LaunchAgent | `provider-swift/Sources/ProviderCore/Protocol/CompactChunkFraming.swift` (`providerOptIn`, `offeredProtocol`), `Coordinator/CoordinatorClient.swift` (`chunkFraming`), `Coordinator/ChunkFrameWriter.swift` |
 
 ## Local GLM qualification
 

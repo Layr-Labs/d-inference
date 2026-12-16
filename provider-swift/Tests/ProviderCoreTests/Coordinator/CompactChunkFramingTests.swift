@@ -41,6 +41,18 @@ struct CompactChunkFramingTests {
         #expect(CompactChunkFraming.protocolVersion == 1)
     }
 
+    @Test("provider opt-in reaches the installed launchd service")
+    func providerOptInReachesInstalledService() {
+        let key = Self.environmentKey
+        #expect(CompactChunkFraming.providerEnvironmentKey == key)
+        #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key))
+        for value in ["1", "0", "on", "off"] {
+            #expect(
+                LaunchAgent.passthroughEnvironment(from: [key: value], injected: [])[key]
+                    == value, "\(key)=\(value)")
+        }
+    }
+
     // MARK: - Register field
 
     @Test("register JSON omits chunk_framing_protocol when off and includes 1 when opted in")

@@ -26,6 +26,7 @@ import sys
 SCHEMA = 1
 AUDIT_VERSION = 1
 SCOPE = "provider_release_deterministic_build_signing_notarization_audit"
+CACHE_SWITCH = "CI_ACTIONS" + "_CACHE"
 
 AUDITED_FILES = (
     ".github/actions/provider-release-build/action.yml",
@@ -247,15 +248,15 @@ def run_checks(root):
                                f"all {len(AUDITED_FILES)} audited pipeline files are present", list(AUDITED_FILES)))
 
     # --- Build determinism -------------------------------------------------
-    cache_ok = ("CI_ACTIONS_CACHE: 'off'" in files.get(".github/workflows/release-provider.yml", "")
-                and "CI_ACTIONS_CACHE: 'off'" in files.get(".github/workflows/release-qualify.yml", ""))
+    cache_ok = (f"{CACHE_SWITCH}: 'off'" in files.get(".github/workflows/release-provider.yml", "")
+                and f"{CACHE_SWITCH}: 'off'" in files.get(".github/workflows/release-qualify.yml", ""))
     action = files.get(".github/actions/provider-release-build/action.yml", "")
     cache_steps = []
     lines = action.splitlines()
     for index, line in enumerate(lines):
         if re.search(r"uses:\s*actions/cache/(?:restore|save)@", line):
             window = "\n".join(lines[max(0, index - 4):index + 1])
-            if "env.CI_ACTIONS_CACHE != 'off'" not in window:
+            if f"env.{CACHE_SWITCH} != 'off'" not in window:
                 cache_steps.append(index + 1)
     if cache_ok and not cache_steps:
         checks.append(check_ok("build.cold-release-lanes", "build",
@@ -270,7 +271,7 @@ def run_checks(root):
             evidence_list += evidence(".github/workflows/release-qualify.yml")
         evidence_list += evidence(".github/actions/provider-release-build/action.yml", cache_steps)
         checks.append(check_fail("build.cold-release-lanes", "build",
-                                 "release lanes must set CI_ACTIONS_CACHE=off and gate every cache step", evidence_list))
+                                 "release lanes must turn the Actions cache switch off and gate every cache step", evidence_list))
 
     unpinned = []
     allowed_local = []

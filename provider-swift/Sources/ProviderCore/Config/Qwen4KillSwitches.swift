@@ -8,7 +8,8 @@ import Foundation
 /// fast path runs; the listed value restores the earlier path (`0` for most;
 /// `1` for the few whose new behaviour is a removal, `Restore.onWord`). An installed
 /// service sees only what its plist forwards, so `LaunchAgent.passthroughEnvironment`
-/// forwards these switches, and only with a restoring value (`restores`):
+/// forwards these switches at restoring values (`restores`) and the explicit
+/// bounded storage overrides below. Outside those overrides,
 /// a value that turns something on, a diagnostic (token-logging round logs,
 /// profilers), an experimental opt-in and a test-only key are
 /// never written into the plist.
@@ -95,6 +96,17 @@ public enum Qwen4KillSwitches {
     /// than the provider's pin (the configuration reference marks them);
     /// forwarding them to an older SDK is inert.
     public static let all: [Switch] = [
+        Switch("DARKBLOOM_QWEN4_CHECKPOINT_GRID", .offWord, onByDefault: false),
+        Switch("DARKBLOOM_QWEN4_CHECKPOINT_DUAL_TIER", .offWord, onByDefault: false),
+        Switch("DARKBLOOM_QWEN4_MTP_RESTORE_HOST", .offWord, onByDefault: false),
+        Switch("DARKBLOOM_QWEN4_MTP_SHORT_PRIME", .offWord, onByDefault: false),
+        Switch("DARKBLOOM_QWEN4_MTP_TAIL_V2", .offWord, onByDefault: false),
+        Switch("DARKBLOOM_QWEN4_MTP_TRIM_BACKLOG", .offWord, onByDefault: false),
+        Switch("DARKBLOOM_QWEN4_RETAIN_SEGMENT_MIB", .zero, onByDefault: false),
+        Switch("DARKBLOOM_CBV2_AUX_VM_PAGES", .zero, onByDefault: false),
+        Switch("DARKBLOOM_CBV2_LEAF_FIRST", .zero, onByDefault: false),
+        Switch("DARKBLOOM_CBV2_MANIFEST_BOUNDS", .zero, onByDefault: false),
+        Switch("DARKBLOOM_CBV2_RETAIN_CACHED_PREFIX", .zero, onByDefault: false),
         // Exact multirow and batching.
         Switch("DARKBLOOM_QWEN4_BATCHED_QSA", .zero, capacity: true, onByDefault: false),
         Switch("DARKBLOOM_QWEN4_MULTIROW", .offWord, capacity: true),
@@ -355,7 +367,17 @@ public enum Qwen4KillSwitches {
     public static func passthrough(from environment: [String: String]) -> [String: String] {
         var out: [String: String] = [:]
         for entry in all {
-            if let value = environment[entry.key], entry.restores(value) { out[entry.key] = value }
+            guard let value = environment[entry.key] else { continue }
+            // Overrides are not restores: they still drop a reviewed serving profile.
+            switch entry.key {
+            case "DARKBLOOM_QWEN4_RETAIN_SEGMENT_MIB":
+                if let mib = Int(value), (0...512).contains(mib), String(mib) == value { out[entry.key] = value }
+            case "DARKBLOOM_CBV2_AUX_VM_PAGES", "DARKBLOOM_CBV2_LEAF_FIRST",
+                 "DARKBLOOM_CBV2_MANIFEST_BOUNDS", "DARKBLOOM_CBV2_RETAIN_CACHED_PREFIX":
+                if value == "0" || value == "1" { out[entry.key] = value }
+            default:
+                if entry.restores(value) { out[entry.key] = value }
+            }
         }
         return out
     }

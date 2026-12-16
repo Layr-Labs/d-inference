@@ -41,6 +41,11 @@ struct Qwen4KillSwitchesTests {
     /// Qwen4-35B-A3B only (an on word reaches every Qwen4 target), the
     /// per-model defaults, the cohort cap and today's opt-ins.
     static let addedNotOnForEveryTarget: Set<String> = [
+        "DARKBLOOM_QWEN4_CHECKPOINT_GRID", "DARKBLOOM_QWEN4_CHECKPOINT_DUAL_TIER",
+        "DARKBLOOM_QWEN4_MTP_RESTORE_HOST", "DARKBLOOM_QWEN4_MTP_SHORT_PRIME",
+        "DARKBLOOM_QWEN4_MTP_TAIL_V2", "DARKBLOOM_QWEN4_MTP_TRIM_BACKLOG",
+        "DARKBLOOM_QWEN4_RETAIN_SEGMENT_MIB", "DARKBLOOM_CBV2_AUX_VM_PAGES",
+        "DARKBLOOM_CBV2_LEAF_FIRST", "DARKBLOOM_CBV2_MANIFEST_BOUNDS", "DARKBLOOM_CBV2_RETAIN_CACHED_PREFIX",
         "DARKBLOOM_QWEN4_QSA_SELECTOR_V2", "DARKBLOOM_QWEN4_SPARSE_VERIFY_BATCH",
         "DARKBLOOM_QWEN4_QSA_SCORE_BALANCE", "DARKBLOOM_QWEN4_QSA_GATHER_V2",
         "DARKBLOOM_QWEN4_MIRROR_BOUNDED", "DARKBLOOM_QWEN4_INDEX_CAPACITY_V2",
@@ -92,7 +97,7 @@ struct Qwen4KillSwitchesTests {
 
     @Test func theListIsReviewed() {
         let keys = Qwen4KillSwitches.all.map(\.key)
-        #expect(keys.count == 205)
+        #expect(keys.count == 216)
         #expect(Set(keys).count == keys.count)
         #expect(Set(Qwen4KillSwitches.all.filter(\.changesCapacity).map(\.key)) == Self.capacity)
         #expect(Set(Qwen4KillSwitches.all.filter { !$0.onByDefault }.map(\.key))
@@ -124,6 +129,21 @@ struct Qwen4KillSwitchesTests {
         for key in Self.neverForwarded { #expect(!keys.contains(key), "\(key)") }
     }
 
+    @Test func storageOverridesAreExact() {
+        for key in ["DARKBLOOM_CBV2_AUX_VM_PAGES", "DARKBLOOM_CBV2_LEAF_FIRST",
+                    "DARKBLOOM_CBV2_MANIFEST_BOUNDS", "DARKBLOOM_CBV2_RETAIN_CACHED_PREFIX"] {
+            for value in ["0", "1", "on", " 1", "false", "2"] {
+                let forwarded = LaunchAgent.passthroughEnvironment(from: [key: value])[key]
+                #expect(forwarded == (["0", "1"].contains(value) ? value : nil))
+            }
+        }
+        let key = "DARKBLOOM_QWEN4_RETAIN_SEGMENT_MIB"
+        for value in ["0", "1", "256", "512", "513", "-1", " 1", "01"] {
+            let forwarded = LaunchAgent.passthroughEnvironment(from: [key: value])[key]
+            #expect(forwarded == (["0", "1", "256", "512"].contains(value) ? value : nil))
+        }
+    }
+
     @Test func restoringValuesAreForwardedAndNothingElse() {
         for entry in Qwen4KillSwitches.all {
             let key = entry.key
@@ -134,6 +154,9 @@ struct Qwen4KillSwitchesTests {
                     == candidate, "\(key)=\(candidate)")
             }
             for other in [opposite, "", "2", "4096"] where !entry.restoringValues.contains(other) {
+                if key == "DARKBLOOM_QWEN4_RETAIN_SEGMENT_MIB", ["1", "2"].contains(other) { continue }
+                if ["DARKBLOOM_CBV2_AUX_VM_PAGES", "DARKBLOOM_CBV2_LEAF_FIRST", "DARKBLOOM_CBV2_MANIFEST_BOUNDS",
+                    "DARKBLOOM_CBV2_RETAIN_CACHED_PREFIX"].contains(key), other == "1" { continue }
                 #expect(LaunchAgent.passthroughEnvironment(from: [key: other], qwen4ResidencyProjected: false)[key]
                     == nil, "\(key)=\(other)")
             }

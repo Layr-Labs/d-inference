@@ -933,9 +933,10 @@ whose new behaviour removed a rule; exactly `1` or `16` for the two the SDK
 compares to one value, and exact `2`, `4` or `5` for
 `DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS`). An installed service
 sees only what its plist carries, so `LaunchAgent.passthroughEnvironment`
-forwards these reviewed switches, and only at a restoring value
+forwards these reviewed switches at a restoring value or one of the bounded
+storage overrides below
 (`provider-swift/Sources/ProviderCore/Config/Qwen4KillSwitches.swift`,
-`Qwen4KillSwitches.all`). A value that turns a path on, the diagnostics
+`Qwen4KillSwitches.all`). Outside those overrides, values that turn a path on, the diagnostics
 (`DARKBLOOM_QWEN4_MTP_ROUND_LOG`, which writes token IDs, and the profilers),
 the experimental opt-ins (`DARKBLOOM_QWEN4_QMV_MULTI_TOKEN`,
 `DARKBLOOM_QWEN4_GDN_DEFER_Y`), tuning
@@ -956,6 +957,17 @@ them.
 
 | Switch | Restoring value | Notes |
 |---|---|---|
+| `DARKBLOOM_QWEN4_CHECKPOINT_GRID` | `0`, `false`, `no`, `off` | Disable authenticated grid manifests on company-invariant A3B/M5. Ordinary fixed-grid scheduling still applies. |
+| `DARKBLOOM_QWEN4_CHECKPOINT_DUAL_TIER` | `0`, `false`, `no`, `off` | Durable-only when both banks exist. Does not enable a paged RAM bank. |
+| `DARKBLOOM_QWEN4_MTP_RESTORE_HOST` | `0`, `false`, `no`, `off` | Restore empty host history at adoption. |
+| `DARKBLOOM_QWEN4_MTP_SHORT_PRIME` | `0`, `false`, `no`, `off` | Restore 4,096 pairs instead of 512 on A3B/M5. Explicit prime count wins. |
+| `DARKBLOOM_QWEN4_MTP_TAIL_V2` | `0`, `false`, `no`, `off` | Use full v1 history and disable live trimming. |
+| `DARKBLOOM_QWEN4_MTP_TRIM_BACKLOG` | `0`, `false`, `no`, `off` | Keep the cold backlog until v2 capture or replay. These six off words are trimmed and case-insensitive. |
+| `DARKBLOOM_QWEN4_RETAIN_SEGMENT_MIB` | Exact `0`; override `1`–`512` | Canonical decimal. Zero restores min(2 GiB, initial grant/8). For A3B/M5 512 MiB pools the target (default 512 MiB) can raise this to at most grant/4 and 2 GiB. The retention master switch still wins. |
+| `DARKBLOOM_CBV2_AUX_VM_PAGES` | Exact `0` or `1` | Copied zeros or opt into aligned auxiliary VM pages. Defaults on for qualified A3B/M5 geometry. |
+| `DARKBLOOM_CBV2_LEAF_FIRST` | Exact `0` or `1` | LRU or opt into leaf-first eviction. Defaults on for A3B/M5. |
+| `DARKBLOOM_CBV2_MANIFEST_BOUNDS` | Exact `0` or `1` | Exact encoding or opt into bounds with exact fallback. Defaults on for qualified A3B/M5 geometry. |
+| `DARKBLOOM_CBV2_RETAIN_CACHED_PREFIX` | Exact `0` or `1` | Off by default. Keep idle indexed segments committed within the shared retention budget. Load pressure asks engines to release once and resamples; a re-adopted page earns no credit. |
 | `DARKBLOOM_QWEN4_BATCHED_QSA` | `0` | changes capacity: drops reviewed serving profiles |
 | `DARKBLOOM_QWEN4_MULTIROW` | `0`, `false`, `no` or `off` | Disables exact multirow and limits A3B MTP warm-ups to solo shapes. Changes capacity: drops reviewed serving profiles. |
 | `DARKBLOOM_QWEN4_COMPANY_INVARIANT_PREFILL` | `0`, `false`, `no` or `off` | changes capacity: drops reviewed serving profiles |

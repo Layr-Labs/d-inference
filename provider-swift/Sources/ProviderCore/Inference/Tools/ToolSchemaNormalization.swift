@@ -41,19 +41,55 @@ enum ToolSchemaNormalization {
     /// traversal. Above this we skip normalization, bounding the cost on the
     /// (already size-capped) inference path.
     static let maxNormalizationBytes = 4 * 1024 * 1024
-    /// Upper bound on schema nodes normalized per request. Each positional
-    /// `{}` or boolean becomes a two-key map, so a few MiB of them rewrite to
-    /// tens of MiB and hundreds of MiB of objects; past this many nodes the
-    /// body is left unchanged, as an oversized one is. Real tool sets are a
-    /// small fraction of it.
+    /// Upper bound on schema nodes one normalization call visits per request.
+    /// Each positional `{}` or boolean becomes a two-key map, so a few MiB of
+    /// them rewrite to tens of MiB and hundreds of MiB of objects; past this
+    /// many nodes the body is left unchanged, as an oversized one is. Real
+    /// tool sets are a small fraction of it.
     static let maxNormalizedNodes = 100_000
+    /// Deepest schema level a pass walks, the root at 0. Ingress refuses a
+    /// body nested past ``JSONNestingLimit/maximumDepth`` JSON levels, and
+    /// each schema level is at least one of them, so no admitted request
+    /// reaches it; a caller that skipped ingress is refused here instead.
+    static let maxSchemaDepth = JSONNestingLimit.maximumDepth
+    /// Longest local `$ref` the schema walks follow. Following one costs its
+    /// length, and one `$defs` entry can be reached from every property, so
+    /// a longer pointer is left unresolved; real ones are a few dozen bytes.
+    static let maxReferenceBytes = 1_024
 
-    private struct NodeBudgetExceeded: Error {}
+    struct NodeBudgetExceeded: Error {}
+
+    /// The work one normalization call may do over a request's tool schemas:
+    /// ``maxNormalizedNodes`` in all, shared by every tool and every pass of
+    /// the call, so neither the number of tools nor the number of passes
+    /// multiplies it. Every node a pass visits and every member of a `type`
+    /// list is charged. A walk deeper than ``maxSchemaDepth`` is refused
+    /// before it goes further.
+    struct NodeBudget {
+        private(set) var remaining: Int
+
+        init(nodes: Int = ToolSchemaNormalization.maxNormalizedNodes) {
+            remaining = nodes
+        }
+
+        var isSpent: Bool { remaining < 0 }
+
+        mutating func charge(_ count: Int = 1) throws {
+            remaining -= count
+            guard remaining >= 0 else { throw NodeBudgetExceeded() }
+        }
+
+        /// Charges one node at `depth` schema levels below the root.
+        mutating func visit(depth: Int) throws {
+            guard depth <= ToolSchemaNormalization.maxSchemaDepth else { throw NodeBudgetExceeded() }
+            try charge()
+        }
+    }
 
     /// Return `data` with default `type`s injected into tool parameter schemas.
     /// Fast-paths out (returns the input unchanged) when the body carries no
     /// `tools`, when it isn't a JSON object we can repair, or when it is past
-    /// ``maxNormalizationBytes`` or its schemas past ``maxNormalizedNodes``.
+    /// ``maxNormalizationBytes`` or its schemas past one ``NodeBudget``.
     static func ensureParameterTypes(in data: Data) -> Data {
         // Bound the work: skip the round-trip for oversized bodies (see the constant).
         guard data.count <= maxNormalizationBytes else { return data }
@@ -64,7 +100,7 @@ enum ToolSchemaNormalization {
         else {
             return data
         }
-        var budget = maxNormalizedNodes
+        var budget = NodeBudget()
         let normalizedTools: [Any]
         do {
             normalizedTools = try tools.map { tool in
@@ -72,7 +108,7 @@ enum ToolSchemaNormalization {
                       var function = toolDict["function"] as? [String: Any],
                       let parameters = function["parameters"]
                 else { return tool }
-                function["parameters"] = try injectTypes(parameters, positional: false, budget: &budget)
+                function["parameters"] = try injectDefaultTypes(parameters, budget: &budget)
                 toolDict["function"] = function
                 return toolDict
             }
@@ -100,35 +136,38 @@ enum ToolSchemaNormalization {
     /// become render-safe string schemas carrying their original semantic
     /// value, and maps are guaranteed a string `type`.
     ///
-    /// `budget` is the nodes left to the request, shared by its schemas as in
-    /// ``ensureParameterTypes(in:)`` (start from ``maxNormalizedNodes``): a
-    /// schema that spends the rest is returned unchanged, as is every schema
-    /// after it.
-    static func injectDefaultTypes(_ node: Any, budget: inout Int) -> Any {
-        (try? injectTypes(node, positional: false, budget: &budget)) ?? node
-    }
-
-    /// One tool's `parameters` through the repair, nil past `budget`. With
-    /// `writesRenderTypes` false the walk writes a type only where the node
-    /// declares exactly one (`singleTypeOfList`, `singleInferredType`): a
-    /// `type` list of two or more types stays a list, a union of several
+    /// `budget` is shared by every schema and pass of the caller's call
+    /// (``NodeBudget``); the walk throws ``NodeBudgetExceeded`` once it is
+    /// spent or a schema nests past ``maxSchemaDepth``, and the caller then
+    /// leaves that schema, and every one the budget no longer covers, as it
+    /// was given.
+    ///
+    /// With `writesRenderTypes` false the walk writes a type only where the
+    /// node declares exactly one (`singleTypeOfList`, `singleInferredType`):
+    /// a `type` list of two or more types stays a list, a union of several
     /// types, a `{}`, a `$ref` or an annotation-only node stays typeless, and
     /// a positional boolean becomes `{}`. Every other step is the repair's.
     /// On a schema the repair already typed those steps have nothing to do,
     /// so both settings give the same tree.
-    static func repairedParameters(_ node: Any, writesRenderTypes: Bool, budget: inout Int) -> Any? {
-        try? injectTypes(node, positional: false, writesRenderTypes: writesRenderTypes, budget: &budget)
+    static func injectDefaultTypes(
+        _ node: Any, writesRenderTypes: Bool = true, budget: inout NodeBudget
+    ) throws -> Any {
+        try injectTypes(node, positional: false, writesRenderTypes: writesRenderTypes, depth: 0, budget: &budget)
     }
 
-    /// Traversal core behind ``injectDefaultTypes(_:budget:)``; `positional` reports
-    /// whether `node` sits in a schema-positional slot (see the mirror note
-    /// above). Arrays keep positionality for their members (tuple-form
-    /// `items`, `prefixItems`, union member lists).
+    /// Traversal core behind ``injectDefaultTypes(_:writesRenderTypes:budget:)``;
+    /// `positional` reports whether `node` sits in a schema-positional slot
+    /// (see the mirror note above). Arrays keep positionality for their
+    /// members (tuple-form `items`, `prefixItems`, union member lists).
     private static func injectTypes(
-        _ node: Any, positional: Bool, writesRenderTypes: Bool = true, budget: inout Int
+        _ node: Any, positional: Bool, writesRenderTypes: Bool, depth: Int, budget: inout NodeBudget
     ) throws -> Any {
-        budget -= 1
-        guard budget >= 0 else { throw NodeBudgetExceeded() }
+        try budget.visit(depth: depth)
+        func child(_ value: Any, positional: Bool = true) throws -> Any {
+            try injectTypes(
+                value, positional: positional, writesRenderTypes: writesRenderTypes, depth: depth + 1,
+                budget: &budget)
+        }
         if positional, isJSONBoolean(node) {
             guard writesRenderTypes else { return [String: Any]() }
             return [
@@ -137,9 +176,7 @@ enum ToolSchemaNormalization {
             ] as [String: Any]
         }
         if let arr = node as? [Any] {
-            return try arr.map {
-                try injectTypes($0, positional: positional, writesRenderTypes: writesRenderTypes, budget: &budget)
-            }
+            return try arr.map { try child($0, positional: positional) }
         }
         guard var dict = node as? [String: Any] else { return node }
         // An EMPTY positional map is the `{}` "anything" schema — semantically
@@ -156,19 +193,14 @@ enum ToolSchemaNormalization {
 
         for key in ["properties", "patternProperties"] {
             if let props = dict[key] as? [String: Any] {
-                dict[key] = try props.mapValues {
-                    try injectTypes($0, positional: true, writesRenderTypes: writesRenderTypes, budget: &budget)
-                }
+                dict[key] = try props.mapValues { try child($0) }
             }
         }
         if let items = dict["items"] {
-            dict["items"] = try injectTypes(
-                items, positional: true, writesRenderTypes: writesRenderTypes, budget: &budget)
+            dict["items"] = try child(items)
         }
         if let prefix = dict["prefixItems"] as? [Any] {
-            dict["prefixItems"] = try prefix.map {
-                try injectTypes($0, positional: true, writesRenderTypes: writesRenderTypes, budget: &budget)
-            }
+            dict["prefixItems"] = try prefix.map { try child($0) }
         }
         // additionalProperties may itself be a schema (map-shaped params, e.g.
         // {"additionalProperties":{"type":"string"}}) — recurse so its inner schema
@@ -176,14 +208,11 @@ enum ToolSchemaNormalization {
         // standard allow/deny-all switch; templates never subscript it) — only
         // the MAP-valued form is schema-positional.
         if let addl = dict["additionalProperties"], addl is [String: Any] {
-            dict["additionalProperties"] = try injectTypes(
-                addl, positional: true, writesRenderTypes: writesRenderTypes, budget: &budget)
+            dict["additionalProperties"] = try child(addl)
         }
         for key in ["anyOf", "oneOf", "allOf"] {
             if let variants = dict[key] as? [Any] {
-                dict[key] = try variants.map {
-                    try injectTypes($0, positional: true, writesRenderTypes: writesRenderTypes, budget: &budget)
-                }
+                dict[key] = try variants.map { try child($0) }
             }
         }
         if positional, writesRenderTypes,
@@ -222,6 +251,13 @@ enum ToolSchemaNormalization {
         // gemma template natively renders the standard `nullable` key, so
         // collapsing away a "null" member sets it to true. An explicit false
         // cannot override the union's null member without changing semantics.
+        //
+        // Each member of a `type` list is read here and may become a union
+        // branch below, so the list is charged one node per member before
+        // it is read.
+        if let list = dict["type"] as? [Any] {
+            try budget.charge(list.count)
+        }
         if let t = dict["type"], !(t is String),
             writesRenderTypes || singleTypeOfList(t) != nil
         {
@@ -245,10 +281,8 @@ enum ToolSchemaNormalization {
             // would change them); that pathological shape stays knowingly
             // narrowed to the first member. Mirrors: null member → `nullable`
             // (above), concrete members → `anyOf` (here).
-            var concrete = [String]()
-            for member in members where member != "null" && !concrete.contains(member) {
-                concrete.append(member)
-            }
+            var seen = Set<String>()
+            let concrete = members.filter { $0 != "null" && seen.insert($0).inserted }
             if concrete.count >= 2,
                 dict["anyOf"] == nil, dict["oneOf"] == nil, dict["allOf"] == nil
             {

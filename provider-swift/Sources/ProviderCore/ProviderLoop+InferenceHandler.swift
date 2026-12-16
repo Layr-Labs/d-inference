@@ -358,6 +358,13 @@ extension ProviderLoop {
         {
             return
         }
+        if rejectIfPressureShedding(
+            requestId: requestId,
+            send: send,
+            lookupReceiptFinalizer: lookupReceiptFinalizer)
+        {
+            return
+        }
 
         // 1. Decrypt the request body. Both `ciphertext` and
         // `senderPublicKey` are already base64-decoded by CoordinatorClient,
@@ -726,6 +733,13 @@ extension ProviderLoop {
         // or the request is counted in `hasInflightWork` before any drain
         // snapshot can miss it.
         if rejectIfDraining(
+            requestId: requestId,
+            send: send,
+            lookupReceiptFinalizer: lookupReceiptFinalizer)
+        {
+            return
+        }
+        if rejectIfPressureShedding(
             requestId: requestId,
             send: send,
             lookupReceiptFinalizer: lookupReceiptFinalizer)

@@ -461,6 +461,19 @@ final class PromptTokenCache: @unchecked Sendable {
         return tokens
     }
 
+    /// The token IDs for an already rendered prompt (a native renderer's
+    /// output): same piecewise encode and background verification as the
+    /// template render path, or nil when the cache is inactive.
+    func applyChatTemplate(
+        rendered: String, messages: [[String: any Sendable]], tools: [[String: any Sendable]]?,
+        additionalContext: [String: any Sendable]?, scope: String
+    ) -> [Int]? {
+        guard isActive else { return nil }
+        let tokens = encode(rendered, scope: scope)
+        scheduleVerification(messages: messages, tools: tools, additionalContext: additionalContext, tokens: tokens)
+        return tokens
+    }
+
     /// Piecewise `encode(text:addSpecialTokens: false)` of a rendered prompt.
     func encode(_ rendered: String, scope: String) -> [Int] {
         var text = rendered

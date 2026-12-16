@@ -447,6 +447,8 @@ public enum LaunchAgent: Sendable {
     /// default; `off` stops advertising it and renders version 1 everywhere.
     /// `DARKBLOOM_QWEN_JSON_SCHEMA_REWRITE`: Qwen JSON answers constrain client
     /// schemas outside the subset by default; `off` restores their decline.
+    /// `DARKBLOOM_QWEN_JSON_SCHEMA_REWRITE_VALIDATE_WIDENED`: widened Qwen
+    /// answers are checked against the caller's schema when `1`, off by default.
     /// `DARKBLOOM_QWEN_JSON_WHITESPACE_CAP` / `DARKBLOOM_QWEN_JSON_TOOL_FREE_CHOICES`:
     /// Qwen JSON answers cap whitespace outside strings and end a closed value
     /// with its terminator, and a request with a tool-free `tool_choice` is
@@ -540,6 +542,16 @@ public enum LaunchAgent: Sendable {
     /// `DARKBLOOM_GEMMA4_COMPILED_FEEDFORWARD_SORTED` (SDK-read, once per
     /// process): that trace also covers decode and verification steps of 8 to
     /// 16 rows; `0` keeps those rows eager. Outputs are the same.
+    /// `DARKBLOOM_GEMMA4_CBV2_BATCH_DECODE_SCOPE`,
+    /// `DARKBLOOM_GEMMA4_MTP_ROW_WIDTHS`, `DARKBLOOM_GEMMA4_PARALLEL_ARGMAX`,
+    /// `DARKBLOOM_GEMMA4_IDLE_WAKE` (`_LONG_BACKOFF`, `_COALESCE`) and
+    /// `DARKBLOOM_CBV2_STEP_HOTPATH` (SDK-read, once per process, all default
+    /// off): T3-CB's Gemma 4 CBv2 decode scaling opt-ins and the shared CBv2
+    /// step metadata cache; an on value enables each, unset keeps the parent.
+    /// `DARKBLOOM_CERTIFIED_TOKENS` (default on; an off word restores the
+    /// parent decoding for every model): the seam-wide certified-token rollback.
+    /// `DARKBLOOM_GEMMA4_NAX_GROUP32`: T3-KER's opt-in for the Gemma 4
+    /// row-mapped NAX group32 tile; unset or `0` keeps the parent kernel.
     /// `DARKBLOOM_GEMMA4_FUSED_NORMS` (SDK-read, once per process): exact `1`
     /// opts Gemma 4's decode-shaped forwards into the checked M5 kernels (norm
     /// chains, paged attention prologue, expert routing, GeGLU, expert sum);
@@ -834,6 +846,7 @@ public enum LaunchAgent: Sendable {
         ToolStreamPreparation.streamGLMToolCallsEnvironmentKey,
         JSONAnswerPolicy.familiesEnvironmentKey,
         QwenJSONSchemaRewrite.environmentKey,
+        QwenJSONSchemaRewrite.validateWidenedEnvironmentKey,
         JSONAnswerPolicy.qwenWhitespaceCapEnvironmentKey,
         JSONAnswerPolicy.qwenToolFreeChoicesEnvironmentKey,
         JSONAnswerPolicy.qwenAnswerReserveEnvironmentKey,
@@ -846,6 +859,17 @@ public enum LaunchAgent: Sendable {
         "DARKBLOOM_GEMMA4_CB_OPS",
         "DARKBLOOM_GEMMA4_COMPILED_FEEDFORWARD",
         "DARKBLOOM_GEMMA4_COMPILED_FEEDFORWARD_SORTED",
+        "DARKBLOOM_GEMMA4_CBV2_BATCH_DECODE_SCOPE",
+        "DARKBLOOM_GEMMA4_MTP_ROW_WIDTHS",
+        "DARKBLOOM_GEMMA4_PARALLEL_ARGMAX",
+        "DARKBLOOM_GEMMA4_IDLE_WAKE",
+        "DARKBLOOM_GEMMA4_IDLE_WAKE_LONG_BACKOFF",
+        "DARKBLOOM_GEMMA4_IDLE_WAKE_COALESCE",
+        "DARKBLOOM_CBV2_STEP_HOTPATH",
+        // Seam-wide certified-token rollback, plus T3-KER's row-mapped NAX
+        // group32 opt-in.
+        "DARKBLOOM_CERTIFIED_TOKENS",
+        "DARKBLOOM_GEMMA4_NAX_GROUP32",
         "DARKBLOOM_GEMMA4_FUSED_NORMS",
         "DARKBLOOM_GEMMA4_FUSED_ATTENTION_PROLOGUE",
         "DARKBLOOM_GEMMA4_FUSED_ROUTING",
@@ -1115,6 +1139,10 @@ public enum LaunchAgent: Sendable {
         MediaIngest.qwenVideoTokensEnvironmentKey,
         MediaIngest.qwen4MoEVideoBudgetEnvironmentKey,
         Qwen4NativeChatEncoding.environmentKey,
+        // Gemma 4's native non-Jinja chat encoder is opt-in; unset or off keeps
+        // the template route (`Gemma4NativeChatEncoding`).
+        PromptContractIdentity.gemma4NativeEncoderEnvironmentKey,
+        Gemma4NativeChatEncoding.verifyEnvironmentKey,
         Qwen4SegmentTokenCache.environmentKey,
         Qwen4ImageReservation.environmentKey,
         MediaIngest.qwen4ImageMaxTokensKey,
@@ -1125,6 +1153,26 @@ public enum LaunchAgent: Sendable {
         DecodeRateIdleAge.environmentKey,
         // The sub-floor rule's off switch (`EngineV2Bridge.subFloorRefusalKey`).
         EngineV2Bridge.subFloorRefusalKey,
+        // Track 2 compact binary chunk framing opt-in (default off).
+        CompactChunkFraming.providerEnvironmentKey,
+        // Track 4 prefix-cache provider switches (all default off; forwarded at
+        // their exact value so the provider parser owns semantics): heartbeat
+        // advertisement coalescing, media pre-media block keys, root-shared
+        // write-budget bucket, serialized-byte budget admission, full ReadyV2
+        // anchor publication and the SSD hit stage-time floor.
+        PrefixCacheAdvertisementCoalescer.environmentFlag,
+        EngineV2MediaPrefixCacheKeys.environmentKey,
+        SSDPrefixCachePolicy.sharedWriteBudgetFlag,
+        SSDPrefixCachePolicy.exactBudgetAdmissionFlag,
+        SSDPrefixCachePolicy.readyFullAnchorsFlag,
+        SSDPrefixCachePolicy.ssdHitStageFloorFlag,
+        // Track 4 MLX SDK prefix-cache switches read by the linked SDK in this
+        // process. Exact values survive into the installed service; the SDK
+        // parsers own their affirmative-value semantics.
+        "DARKBLOOM_PREFIX_MEDIA_BLOCK_KEYS",
+        "DARKBLOOM_PREFIX_REQUIRE_TENANT_SALT",
+        "DARKBLOOM_PREFIX_SHARED_MEDIA_PREFIX",
+        "DARKBLOOM_PREFIX_RECURRENT_PROMPT_END",
     ] + MiMoV26DecodeDefaults.environmentKeys + MiMoV26DecodeDefaults.verifyEnvironmentKeys
 
     static let passthroughEnvKeys = [
@@ -1148,6 +1196,9 @@ public enum LaunchAgent: Sendable {
         ClusterJournalAutoRecover.environmentKey,
         ClusterUpdateReplanGuard.environmentKey,
         ServingVolumeCheck.environmentKey,
+        // Provider pressure/drain signalling + predictive shedding opt-in / rollback.
+        ProviderPressureSignals.environmentKey,
+        ProviderPressureSignals.alternateEnvironmentKey,
     ] + inferencePassthroughEnvKeys
 
     /// Build the daemon `EnvironmentVariables` map from a source environment,

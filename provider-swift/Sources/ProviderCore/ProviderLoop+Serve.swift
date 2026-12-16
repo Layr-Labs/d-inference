@@ -288,6 +288,9 @@ extension ProviderLoop {
         // A registration wait that began before the client existed keeps
         // the client's first reconnects inside it as well.
         await coordinator.setMemberRegistrationDeadline(memberRegistrationWaitDeadline)
+        // Publish the pressure capability + first snapshot before the first
+        // registration so the coordinator sees pressure_protocol=1 at connect.
+        configurePressureSignals()
         let (events, sendFn) = await coordinator.start()
         if Task.isCancelled || servingDrain.refusingForServiceChange {
             guard await shutdownBeforeRegistration() else {

@@ -1,6 +1,6 @@
 # KV cache layouts and prefix caching
 
-> Last updated: 2026-12-04
+> Last updated: 2026-12-16
 
 How the provider lays out a request's KV cache, how it decides whether a
 previously computed prefix can be reused, and where reusable state lives:
@@ -288,6 +288,14 @@ golden cases and on tool fixtures, and compute the same contract.
 `Qwen4PromptContractIdentityTests` pins the new contracts and every other
 family's unchanged one.
 
+Gemma 4 (`gemma4`, `gemma4_text`) keeps the shared renderer while off or in
+`shadow`: its opt-in native chat encoder (`DARKBLOOM_GEMMA4_NATIVE_ENCODER`,
+default `off`; `shadow` compares off-path, `on` serves it; gated on the served
+template's sha256 `94899c0f…`) renders the same token IDs as the served
+template. Its prompt contract keeps the shared `rendererVersion` in every mode:
+the native render is byte-identical to the served template (same token IDs), so
+off, `shadow` and `on` keep the same contract identity and planning behavior.
+
 Each ordinary COMPLETE donation hashes only through its validated checkpoint
 position, bounded by the same backend lookup maximum. Earlier retained windows
 therefore avoid hashing the donor's unused suffix while preserving the exact
@@ -546,12 +554,15 @@ flowchart LR
   expired and swept every 60 s, or every TTL when that is shorter. A donation of
   a prefix already held copies nothing (`duplicate`), so a fixed TTL counts from
   the first store. Least recently used entries make room for new ones.
-- **Not attached** to GLM-5.3-Flash, DiffusionGemma, native MiMo, Nemotron Super,
-  pairs, or a slot built with `DARKBLOOM_PREFIX_CACHE_MEMORY=1`
-  (`MemoryOnlyPrefixCachePolicy.attachesTier`). That opt-in's
-  resident tiers have no TTL, so a `memory_only` request runs there with its
-  prefix cache off. `memory_only` requests also skip the prompt-token piece
-  cache. Settings:
+- **Not attached** where a slot does not offer the tier: GLM-5.3-Flash and
+  Nemotron Super pass `excludedModel` and a slot built with
+  `DARKBLOOM_PREFIX_CACHE_MEMORY=1` is excluded by
+  `MemoryOnlyPrefixCachePolicy.attachesTier`; DiffusionGemma, native MiMo and
+  pairs do not build this complete-checkpoint RAM tier through their slot
+  paths, and `memoryOnlyTierAvailable` also requires a single-Mac
+  non-distributed EngineV2 text request. That opt-in's resident tiers have no
+  TTL, so a `memory_only` request runs there with its prefix cache off.
+  `memory_only` requests also skip the prompt-token piece cache. Settings:
   [configuration reference](../reference/configuration.md#ram-only-prefix-tier-for-memory_only-requests).
 
 ### Prompt-derived memory that is not a cache

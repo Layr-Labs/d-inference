@@ -1,6 +1,6 @@
 # Model registry format
 
-> Last updated: 2026-12-04
+> Last updated: 2026-12-16
 
 Exact shapes for everything the model registry stores or accepts: the
 `manifest.json` a publisher uploads to R2, the registration and admin requests,
@@ -52,6 +52,14 @@ load, so a request can ask for
 [Transformers' tool JSON](../architecture/inference.md#tool-json-as-transformers-renders-it)
 (`provider-swift/Sources/ProviderCoreFoundation/HFTemplateFilters.swift`); the
 file, its hash and the prompt contract stay the same.
+
+Gemma 4's opt-in native chat encoder (`gemma4`, `gemma4_text`; default `off`,
+`DARKBLOOM_GEMMA4_NATIVE_ENCODER=shadow` compares off-path, `=on` serves it,
+gated on this template's sha256 `94899c0f…`) renders the same token IDs without
+swift-jinja; the file and its hash stay the same, and the prompt contract
+renderer stays the shared `swift-jinja-request-date-compatible-v4` in every
+mode (the native render is byte-identical with the same token IDs). Every other
+model type, template or unsupported prompt falls back to the template route.
 
 A `qwen4_moe` (Qwen4-35B-A3B) artifact must carry `tokenizer.json` and
 `chat_template.jinja` at its root: its upstream tokenizer is remote code, and

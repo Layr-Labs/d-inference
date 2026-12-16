@@ -270,9 +270,11 @@ extension ProviderLoop {
     /// Enter the `.draining` phase: new requests are refused (503 reroute /
     /// local queue-full) while in-flight work finishes ahead of the commit +
     /// hot-swap.
-    internal func beginUpdateDraining() {
+    internal func beginUpdateDraining(deadlineMs: Int64? = nil) {
         updatePhase = .draining
-        beginServingDrain(owner: .update)
+        let drainDeadline = deadlineMs ?? Int64(
+            (Date().timeIntervalSince1970 + Double(Self.updateDrainTimeout.components.seconds)) * 1000)
+        beginServingDrain(owner: .update, deadlineMs: drainDeadline)
         // Quote path mirror (routing v2): while draining, capacity quotes
         // refuse with `slot_state` exactly like the live admission gate.
         state.refusingNewWork = true

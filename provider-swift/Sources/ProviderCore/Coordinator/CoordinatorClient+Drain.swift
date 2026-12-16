@@ -8,12 +8,20 @@ extension CoordinatorClient {
     /// FIFO barrier behind all queued terminals. The coordinator acknowledges
     /// only after processing them and fencing its final dispatch handoff.
     /// A dropped connection/unsupported coordinator never counts as a drain.
-    public func acknowledgeDrain(timeout: Duration) async -> Bool {
-        await prepareModelSwitch(timeout: timeout) != nil
+    public func acknowledgeDrain(
+        timeout: Duration,
+        reason: ProviderDrainReason? = nil,
+        deadlineMs: Int64? = nil
+    ) async -> Bool {
+        await prepareModelSwitch(timeout: timeout, reason: reason, deadlineMs: deadlineMs) != nil
     }
 
     /// Returns a connection-scoped settled barrier for an inventory replacement.
-    public func prepareModelSwitch(timeout: Duration) async -> String? {
+    public func prepareModelSwitch(
+        timeout: Duration,
+        reason: ProviderDrainReason? = nil,
+        deadlineMs: Int64? = nil
+    ) async -> String? {
         guard hasRegisteredConnection(), let connection = nwConnection else { return nil }
         acknowledgedSwitchDrain = nil
         let id = UUID().uuidString
@@ -23,7 +31,14 @@ extension CoordinatorClient {
             drainAcknowledgements.removeValue(forKey: id)?.finish()
         }
         chunkSender.flush()
-        outboundRouter.yield(.drainBarrier(id))
+        if reason != nil || deadlineMs != nil {
+            outboundRouter.yield(.drainBarrierNotice(ProviderDrainNotice(
+                requestId: id,
+                drainReason: reason,
+                drainDeadlineMs: deadlineMs)))
+        } else {
+            outboundRouter.yield(.drainBarrier(id))
+        }
         let acknowledged = await withTaskGroup(of: Bool.self) { group in
             group.addTask {
                 for await result in stream { return result }

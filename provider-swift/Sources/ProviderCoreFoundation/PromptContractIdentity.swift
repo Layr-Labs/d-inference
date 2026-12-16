@@ -33,15 +33,58 @@ public enum PromptContractIdentity {
         return !["0", "false", "no", "off"].contains(raw ?? "")
     }
 
+    /// The Gemma 4 model types whose chat template may render natively.
+    public static let gemma4NativeEncoderModelTypes: Set<String> = ["gemma4", "gemma4_text"]
+    /// The Gemma 4 native chat encoder's switch (`Gemma4NativeChatEncoding` in
+    /// ProviderCore): `off` (default), `shadow` (serve swift-jinja, compare
+    /// native off-path) or `on` (serve native with fallback and shadow checks).
+    public static let gemma4NativeEncoderEnvironmentKey = "DARKBLOOM_GEMMA4_NATIVE_ENCODER"
+
+    public enum Gemma4NativeEncoderMode: String, Sendable, Equatable {
+        case off
+        case shadow
+        case on
+    }
+
+    /// `off` unless the trimmed, case-insensitive value is `shadow` or one of
+    /// `on`, `1`, `true`, `yes`. Unknown values stay off.
+    public static func gemma4NativeEncoderMode(
+        environment: [String: String]
+    ) -> Gemma4NativeEncoderMode {
+        let raw = environment[gemma4NativeEncoderEnvironmentKey]?
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+        switch raw {
+        case "shadow": return .shadow
+        case "on", "1", "true", "yes": return .on
+        default: return .off
+        }
+    }
+
+    /// Whether `gemma4` / `gemma4_text` prompts are served by the native
+    /// encoder (`on`; `shadow` and `off` serve swift-jinja).
+    public static func gemma4NativeChatEncoderEnabled(environment: [String: String]) -> Bool {
+        gemma4NativeEncoderMode(environment: environment) == .on
+    }
+
     /// The renderer component of the contract of a model of `modelType`:
     /// `rendererVersion` for every family but Qwen4-35B-A3B's
     /// (`qwen4MoEModelTypes`), which gets its own.
     public static func renderer(
         modelType: String?, environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> String {
-        guard let type = modelType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-              qwen4MoEModelTypes.contains(type) else { return rendererVersion }
-        return qwen4NativeEncoderEnabled(environment: environment) ? qwen4NativeEncoderRenderer : qwen4TemplateRenderer
+        guard let type = modelType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else {
+            return rendererVersion
+        }
+        if qwen4MoEModelTypes.contains(type) {
+            return qwen4NativeEncoderEnabled(environment: environment)
+                ? qwen4NativeEncoderRenderer : qwen4TemplateRenderer
+        }
+        // Gemma 4's native encoder renders the served template byte for byte
+        // and produces the same token IDs; its prompt contract stays the shared
+        // template renderer. An env-only native name could not prove the
+        // tokenizer self-check passed, and a byte-identical prompt leaves the
+        // coordinator's template-rendered plan valid.
+        return rendererVersion
     }
 
     public enum Error: Swift.Error, Equatable {

@@ -263,8 +263,10 @@ and never opens the database, so each selection runs once. Until
 gave each later slot 15 s less work; the processes of a shard now start
 together, so each selection gets the same share. Replaying four dev runs'
 measured seconds through both plans, the longest shard ends 15 to 35 s
-sooner. Without `PROVIDER_TEST_PROCESSES` (the release qualification lane), a shard
-runs one selection, as before:
+sooner. SDK 27 release qualification also sets `PROVIDER_TEST_PROCESSES=3`:
+its five shards run the same 15 selections, three at the same time on the
+12x32 qualification lane. Without `PROVIDER_TEST_PROCESSES` (default 1), a shard
+runs one serial selection, as before:
 
 | Class | Process | Suites |
 |---|---|---|
@@ -1417,12 +1419,16 @@ Release SDK qualification uses SDK 27.2 / Swift 6.4.2 (Xcode 27.2, the
 [`release` toolchain](build.md#sdk-27-release-builds-and-caches)) and runs before
 optimized compilation, in `release-qualify.yml`. The `qualify-sdk-shard` jobs
 run the provider suite in five shards on separate Macs, with the shard plan of
-CI (`scripts/provider-test-shards.py`). The shards run on Darkbloom Sandboxes
+CI (`scripts/provider-test-shards.py`). Each shard runs three of the 15
+selections at the same time (`PROVIDER_TEST_PROCESSES=3`), as the CI provider
+shards do, on the 12x32 qualification lane. The shards run on Darkbloom Sandboxes
 when the plane grants lane `release-qualify`
 ([Release qualification on Darkbloom](build.md#release-qualification-on-darkbloom)).
-Shard 2 also runs Prompt Parity, and the last shard runs the isolated processes
-and the audio gate. The `qualify-sdk` job runs after every shard passes. It
-audits the executed counts of each shard against the full suite list. Each
+Shard 1 also runs the parallel class and Prompt Parity (the action computes the
+parity shard with `scripts/provider-test-shards.py parity-job`), and the last
+shard runs the isolated processes and the audio gate. The `qualify-sdk` job
+runs after every shard passes. It audits the executed counts of each shard
+against the full suite list. Each
 caller's release call needs the caller's job `qualify`, which calls
 `release-qualify.yml`. So the build and signing start only after `qualify-sdk`
 passed, or on a resume. GPU suites retain serial execution and exclusive-process isolation.

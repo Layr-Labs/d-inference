@@ -60,10 +60,12 @@ runs:
         fi
         index=${BASH_REMATCH[1]}
         total=${BASH_REMATCH[2]}
-        # Prompt Parity runs in shard 2 (PARITY_SHARD in
-        # scripts/provider-test-shards.py, as in ci.yml); the last shard runs
-        # the isolated processes (scripts/run-provider-tests.sh) and the audio gate.
-        parity_shard=$(( total < 2 ? total : 2 ))
+        # Prompt Parity runs in the shard holding selection PARITY_SHARD
+        # (scripts/provider-test-shards.py, as in ci.yml), which follows
+        # PROVIDER_TEST_PROCESSES: shard 2 with one process, shard 1 with three.
+        # The last shard runs the isolated processes
+        # (scripts/run-provider-tests.sh) and the audio gate.
+        parity_shard=$(python3 scripts/provider-test-shards.py parity-job "$total")
         {
           echo "index=$index"
           if [ "$index" = "$total" ]; then echo last=true; else echo last=false; fi
@@ -250,8 +252,9 @@ runs:
         export MIMO_PROMPT_REFERENCE_VECTORS="$GITHUB_WORKSPACE/fixtures/prompt-contract/mimo-v26-additional20.json"
         export MIMO_V26_SERIAL_LOAD_FIXTURES="$RUNNER_TEMP/mimo-sdk-provider-fixtures"
         export MIMO_V26_WIRED_METADATA_FIXTURE="$RUNNER_TEMP/mimo-sdk-provider-fixtures/tiny-bf16"
-        # A shard runs only its selection; the last shard also runs the
-        # isolated processes. Each selection writes its executed counts here.
+        # A shard runs its selections at the same time (PROVIDER_TEST_PROCESSES
+        # from the caller); the last shard also runs the isolated processes.
+        # Each selection writes its executed counts here.
         if [ -n "$QUALIFICATION_SHARD" ]; then
           export PROVIDER_TEST_SHARD="$QUALIFICATION_SHARD"
           export PROVIDER_TEST_REPORT_DIR="$RUNNER_TEMP/provider-sdk-shard"

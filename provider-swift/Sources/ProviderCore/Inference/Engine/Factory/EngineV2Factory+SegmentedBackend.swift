@@ -27,11 +27,13 @@ extension EngineV2Factory {
         let chunk = max(schedulerConfig.prefillChunkSize, schedulerConfig.soloPrefillStripeTokens ?? 0)
         let length = max(1, maxContextLength ?? 8192)
         var segmentBytes = PagedKVBackend.servingSegmentBytes
+        var segmentTailPolicy: PagedKVSegmentTailPolicy = .powerOfTwo
         if !retention || modelType != nil {
             // Only the SDK knows the model, device and storage gates. Its
             // constructor does not yet accept the provider's retention policy.
             // The validated pool is empty until admission; reuse it directly
-            // when no retention is requested, otherwise carry its target over.
+            // when no retention is requested, otherwise carry its target and
+            // tail policy over.
             let backend = try PagedKVBackend.segmented(
                 admittedGrantBytes: admittedGrantBytes, layerKinds: layerKinds, layerDTypes: layerDTypes,
                 maxPrefillChunk: chunk, nominalMaxSequenceLength: length, maxBufferLength: maxBufferLength,
@@ -39,8 +41,34 @@ extension EngineV2Factory {
                 residentPrefixCache: residentPrefixCache, modelType: modelType)
             if !retention { return backend }
             segmentBytes = backend.pool.config.segmentSizeBytes ?? segmentBytes
+            segmentTailPolicy = backend.pool.config.segmentTailPolicy
         }
-        return try PagedKVBackend(
+        return try makeRetainedSegmentedPagedBackend(
+            admittedGrantBytes: admittedGrantBytes, layerKinds: layerKinds, layerDTypes: layerDTypes,
+            chunk: chunk, length: length, maxBufferLength: maxBufferLength,
+            quantization: quantization, nativeLayerIndices: nativeLayerIndices,
+            residentPrefixCache: residentPrefixCache, segmentBytes: segmentBytes,
+            segmentTailPolicy: segmentTailPolicy, environment: environment)
+    }
+
+    /// The retention-carrying constructor, with the SDK-resolved segment target
+    /// and tail policy already in hand. Kept separate so tests can exercise both
+    /// tail policies without depending on the host GPU's qualification.
+    static func makeRetainedSegmentedPagedBackend(
+        admittedGrantBytes: Int,
+        layerKinds: [CBv2LayerKind],
+        layerDTypes: [DType],
+        chunk: Int,
+        length: Int,
+        maxBufferLength: Int,
+        quantization: PagedKVQuantizationConfig?,
+        nativeLayerIndices: Set<Int>,
+        residentPrefixCache: CBv2PagedPrefixCacheConfig?,
+        segmentBytes: Int,
+        segmentTailPolicy: PagedKVSegmentTailPolicy,
+        environment: [String: String]
+    ) throws -> PagedKVBackend {
+        try PagedKVBackend(
             layerKinds: layerKinds,
             config: PagedKVPoolConfig(
                 capacityBytes: admittedGrantBytes,
@@ -53,7 +81,8 @@ extension EngineV2Factory {
                 quantization: quantization,
                 nativeLayerIndices: nativeLayerIndices,
                 retainedFreeSegmentBytes: min(retainedFreeSegmentCapBytes, admittedGrantBytes / 8),
-                hostZeroedSegments: environment[segmentHostZerosEnvironmentKey] != "0"),
+                hostZeroedSegments: environment[segmentHostZerosEnvironmentKey] != "0",
+                segmentTailPolicy: segmentTailPolicy),
             slabCommitment: .atFirstAdmission,
             residentPrefixCache: residentPrefixCache)
     }

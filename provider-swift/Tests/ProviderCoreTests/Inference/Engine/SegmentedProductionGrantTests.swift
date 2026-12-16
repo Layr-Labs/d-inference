@@ -295,4 +295,58 @@ extension SegmentedProductionGrantTests {
             admission.closeProcessMemoryOwner()
         }
     }
+
+    @Test func segmentTailPolicyIsExactDefaultOffOptIn() {
+        let key = PagedKVBackend.segmentTailEnvironmentKey
+        #expect(key == "DARKBLOOM_QWEN4_PAGED_SEGMENT_TAIL")
+        func policy(
+            _ model: String? = "qwen4_moe_text", length: Int = 131_072,
+            gpu: String = "Apple M5 Ultra", grant: Int = 1 << 30,
+            segment: Int = 512 << 20, environment: [String: String]
+        ) -> PagedKVSegmentTailPolicy {
+            PagedKVBackend.segmentTailPolicy(
+                modelType: model, maxLength: length, grant: grant,
+                segmentSizeBytes: segment, gpu: gpu, environment: environment)
+        }
+        #expect(policy(environment: [:]) == .powerOfTwo)
+        #expect(policy(environment: [key: "1"]) == .boundedQuantum)
+        for value in ["0", "true", "yes", "512", " 1", "1 ", ""] {
+            #expect(policy(environment: [key: value]) == .powerOfTwo, "value \(value)")
+        }
+        #expect(policy("qwen4_moe", environment: [key: "1"]) == .boundedQuantum)
+        for model in [nil, "gemma4", "qwen3_5", "qwen4_exp", "qwen4_exp_text", "glm5"] {
+            #expect(policy(model, environment: [key: "1"]) == .powerOfTwo, "\(model ?? "nil")")
+        }
+        #expect(policy(gpu: "Apple M4", environment: [key: "1"]) == .powerOfTwo)
+        #expect(policy(length: 32_767, environment: [key: "1"]) == .powerOfTwo)
+        #expect(policy(length: 32_768, environment: [key: "1"]) == .boundedQuantum)
+        #expect(policy(grant: (512 << 20) - 1, environment: [key: "1"]) == .powerOfTwo)
+        #expect(policy(segment: 64 << 20, environment: [key: "1"]) == .powerOfTwo)
+    }
+
+    @Test func retainedSegmentedConstructorCarriesTailPolicyAndLaunchAgentForwardsExactValue() throws {
+        let kind = CBv2LayerKind(attention: .full, headDim: 64, kvHeads: 2, queryHeads: 4)
+        for (policy, segment) in [
+            (PagedKVSegmentTailPolicy.powerOfTwo, 64 << 20),
+            (.boundedQuantum, 512 << 20),
+        ] {
+            let backend = try EngineV2Factory.makeRetainedSegmentedPagedBackend(
+                admittedGrantBytes: 1 << 30, layerKinds: [kind], layerDTypes: [.float16],
+                chunk: 4096, length: 131_072, maxBufferLength: 1 << 30,
+                quantization: nil, nativeLayerIndices: [], residentPrefixCache: nil,
+                segmentBytes: segment, segmentTailPolicy: policy,
+                environment: [EngineV2Factory.segmentHostZerosEnvironmentKey: "0"])
+            #expect(backend.pool.config.segmentSizeBytes == segment)
+            #expect(backend.pool.config.segmentTailPolicy == policy)
+            #expect(backend.pool.bytesMaterialized == 0)
+        }
+        let key = PagedKVBackend.segmentTailEnvironmentKey
+        for value in ["1", "0", "true"] {
+            #expect(
+                LaunchAgent.passthroughEnvironment(from: [key: value], injected: [])[key] == value)
+        }
+        #expect(LaunchAgent.passthroughEnvironment(from: [:], injected: [])[key] == nil)
+        #expect(LaunchAgent.passthroughEnvironment(from: [key: ""], injected: [])[key] == nil)
+        #expect(LaunchAgent.passthroughEnvironment(from: [key: "1"], injected: [key])[key] == nil)
+    }
 }

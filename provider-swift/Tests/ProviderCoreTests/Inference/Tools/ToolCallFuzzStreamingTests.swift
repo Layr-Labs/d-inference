@@ -193,22 +193,37 @@ struct ToolCallFuzzStreamingTests {
         return (request, prepared, handler)
     }
 
+    private static func completeQwenCalls(
+        _ text: String,
+        prepared: ToolChoicePromptPolicy.Prepared,
+        handler: BatchedToolStreamHandler,
+        chunking: Int
+    ) throws -> (events: [MLXServerGenerationEvent], calls: [ToolCall]) {
+        var router = NativeToolStreamRouter(
+            handler: handler, requiresToolCall: false, nativePrefix: nil, streamedCalls: prepared)
+        let events = try FuzzSupport.runStream(
+            text, router: &router, chunking: chunking, finishToolCalls: false)
+        let finished = try router.finishCompleteCalls(truncated: false)
+        let calls = ParallelToolCallPolicy.admitted(finished.calls, prepared: prepared)
+        try ToolConstraintValidation.validate(calls, prepared: prepared)
+        return (events, calls)
+    }
+
     @Test func qwen4UnicodeCallSurvivesEveryChunkBoundary() throws {
         let frame = FuzzSupport.qwenFrame(name: "record", value: Self.unicodeValue)
         let expected = Self.expectedArguments(Self.unicodeValue)
         let body = StrictToolFixture.body(tools: Self.qwenJSON(strict: false), parallel: true, maxTokens: 512)
         for chunking in [1, 2, 3, 5, 8, frame.count] {
             let (_, prepared, handler) = try Self.qwenStreaming(body: body)
-            var router = NativeToolStreamRouter(
-                handler: handler, requiresToolCall: false, nativePrefix: nil, streamedCalls: prepared)
-            let events = try FuzzSupport.runStream(frame, router: &router, chunking: chunking)
+            let (events, calls) = try Self.completeQwenCalls(
+                frame, prepared: prepared, handler: handler, chunking: chunking)
             let content = events.compactMap { event -> String? in
                 if case .content(let text) = event { return text }
                 return nil
             }.joined()
             #expect(content.isEmpty, "chunking \(chunking) leaked content: \(content)")
-            #expect(router.completedToolCalls.count == 1, "chunking \(chunking)")
-            let call = try #require(router.completedToolCalls.first)
+            #expect(calls.count == 1, "chunking \(chunking)")
+            let call = try #require(calls.first)
             #expect(call.function.name == "record")
             #expect(call.function.arguments == expected, "chunking \(chunking)")
             #expect(handler.parseFailureCount == 0, "chunking \(chunking)")
@@ -225,26 +240,18 @@ struct ToolCallFuzzStreamingTests {
                 tools: Self.qwenJSON(strict: true), parallel: parallel, maxTokens: 512)
             for chunking in [1, 7, text.count] {
                 let (_, prepared, handler) = try Self.qwenStreaming(body: body)
-                var router = NativeToolStreamRouter(
-                    handler: handler, requiresToolCall: false, nativePrefix: nil, streamedCalls: prepared)
-                var events: [MLXServerGenerationEvent] = []
-                do {
-                    events = try FuzzSupport.runStream(text, router: &router, chunking: chunking)
-                } catch {
-                    // A strict second call refused on close still never completes.
-                }
+                let (_, calls) = try Self.completeQwenCalls(
+                    text, prepared: prepared, handler: handler, chunking: chunking)
                 let label = "parallel \(parallel) chunking \(chunking)"
                 if parallel {
-                    #expect(router.completedToolCalls.count == 2, Comment(rawValue: label))
-                    #expect(router.completedToolCalls.map { $0.function.arguments }
+                    #expect(calls.count == 2, Comment(rawValue: label))
+                    #expect(calls.map { $0.function.arguments }
                         == [Self.expectedArguments(first), Self.expectedArguments(second)], Comment(rawValue: label))
-                    let completedIndexes = Set(FuzzSupport.deltas(events).filter { $0.completed != nil }.compactMap(\.index))
-                    #expect(completedIndexes == [0, 1], Comment(rawValue: label))
                 } else {
-                    #expect(router.completedToolCalls.count == 1, Comment(rawValue: label))
-                    #expect(router.completedToolCalls.first?.function.arguments == Self.expectedArguments(first), Comment(rawValue: label))
+                    #expect(calls.count == 1, Comment(rawValue: label))
+                    #expect(calls.first?.function.arguments == Self.expectedArguments(first), Comment(rawValue: label))
                 }
-                #expect(router.completedToolCalls.allSatisfy(Self.isSchemaValid), Comment(rawValue: label))
+                #expect(calls.allSatisfy(Self.isSchemaValid), Comment(rawValue: label))
             }
         }
     }

@@ -249,13 +249,16 @@ func checkHardenedRuntimeEnabled(runner: SecurityCommandRunner) -> Bool {
 /// `flags=0x10000(runtime,library-validation)`.
 func hardenedRuntimeFlag(in output: String) -> Bool {
     for line in output.components(separatedBy: .newlines) {
-        guard let start = line.range(of: "flags=")?.upperBound,
-              let open = line[start...].firstIndex(of: "("),
-              let close = line[open...].firstIndex(of: ")") else { continue }
-        let names = line[line.index(after: open)..<close]
+        let trimmed = line.trimmingCharacters(in: .whitespaces)
+        guard trimmed.hasPrefix("CodeDirectory "),
+              let start = trimmed.range(of: "flags=")?.upperBound,
+              trimmed[start...].hasPrefix("0x"),
+              let open = trimmed[start...].firstIndex(of: "("),
+              let close = trimmed[open...].firstIndex(of: ")") else { continue }
+        let names = trimmed[trimmed.index(after: open)..<close]
             .split(separator: ",")
             .map { $0.trimmingCharacters(in: .whitespaces) }
-        return names.contains("runtime")
+        if names.contains("runtime") { return true }
     }
     return false
 }

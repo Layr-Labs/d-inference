@@ -80,7 +80,7 @@ struct SecurityCommandRunnerTests {
             #expect(Array(arguments.prefix(2)) == ["--display", "--verbose"])
             #expect(arguments.count == 3)
             return SecurityCommandResult(terminationStatus: 0, stderr: """
-                Executable=/Users/someone/runtime/Fake.app/Contents/MacOS/fake
+                Executable=/Users/someone/runtime/flags=0x10000(runtime)/Fake.app/Contents/MacOS/fake
                 CodeDirectory v=20400 size=270 flags=0x2(adhoc) hashes=2+3 location=embedded
                 """)
         }

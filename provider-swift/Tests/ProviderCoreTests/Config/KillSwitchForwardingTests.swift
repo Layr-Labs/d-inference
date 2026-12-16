@@ -129,6 +129,8 @@ struct KillSwitchForwardingTests {
         "DARKBLOOM_PREFIX_REQUIRE_TENANT_SALT",
         "DARKBLOOM_PREFIX_SHARED_MEDIA_PREFIX",
         "DARKBLOOM_PREFIX_RECURRENT_PROMPT_END",
+        // Provider wire fast path (default off; `1` opts in; byte-exact).
+        "DARKBLOOM_PROVIDER_WIRE_FAST_PATH",
     ]
 
     @Test func eachOptInIsForwardedOn() {

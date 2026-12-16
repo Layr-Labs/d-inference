@@ -226,16 +226,13 @@ private enum GValue: Equatable {
             }
             return
         }
-        if value is NSNull {
-            self = .null
-            return
-        }
+        // Same cast order as pinned swift-jinja's `Value(any:)`: String,
+        // Int, Double, Float, Bool. NSNumber numbers from JSON bridge to Int
+        // first (0/1/1.0 -> .int, 0.5 -> .double); Swift Bool stays boolean
+        // because it does not bridge to Int. Testing `as? Bool` before Int
+        // turned production NSNumber 0/1 tool arguments into true/false.
         if let text = value as? String {
             self = .string(text)
-            return
-        }
-        if let flag = value as? Bool {
-            self = .boolean(flag)
             return
         }
         if let number = value as? Int {
@@ -250,13 +247,8 @@ private enum GValue: Equatable {
             self = .double(Double(number))
             return
         }
-        if let number = value as? NSNumber {
-            if CFGetTypeID(number) == CFBooleanGetTypeID() {
-                self = .boolean(number.boolValue)
-            } else {
-                let type = String(cString: number.objCType)
-                self = (type == "f" || type == "d") ? .double(number.doubleValue) : .int(number.intValue)
-            }
+        if let flag = value as? Bool {
+            self = .boolean(flag)
             return
         }
         if let dictionary = value as? [String: any Sendable] {
@@ -780,11 +772,18 @@ private struct Renderer {
         return text.uppercased()
     }
 
+    private func checkDepth(_ depth: Int) throws {
+        if depth > Gemma4NativeChatEncoder.maximumDepth {
+            throw Gemma4NativeChatEncoderError.unsupported("schema nesting exceeds limit")
+        }
+    }
+
     /// `format_argument(argument, escape_keys)` from the normalized template
     /// (`argument is none` renders `null`).
     private mutating func appendFormatArgument(
         _ argument: GValue, escapeKeys: Bool, depth: Int
     ) throws {
+        try checkDepth(depth)
         switch argument {
         case .null:
             append("null")
@@ -828,6 +827,7 @@ private struct Renderer {
     private mutating func appendToolResponseBlock(
         toolName: GValue, response: GValue, depth: Int
     ) throws {
+        try checkDepth(depth)
         append("<|tool_response>")
         if response.isObject {
             append("response:")

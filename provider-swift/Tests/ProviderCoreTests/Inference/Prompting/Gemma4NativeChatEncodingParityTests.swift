@@ -77,17 +77,16 @@ struct Gemma4NativeChatEncodingParityTests {
         let bosToken: String
     }
 
-    /// JSONSerialization -> `any Sendable`, preserving booleans as Swift Bool
-    /// and integers/doubles distinctly so Jinja renders the same values the
-    /// request path does.
+    /// JSONSerialization -> production `decodeToolCallArguments`/`asSendable`
+    /// dynamic types: JSON booleans become Swift `Bool`, JSON numbers stay
+    /// `NSNumber` (so 0/1/1.0 reach swift-jinja as NSNumber, which its
+    /// `Value(any:)` casts to Int before Bool, exactly like the request path).
     private static func convertValue(_ value: Any) -> any Sendable {
         if value is NSNull { return NSNull() }
         if let string = value as? String { return string }
         if let number = value as? NSNumber {
             if CFGetTypeID(number) == CFBooleanGetTypeID() { return number.boolValue }
-            let objCType = String(cString: number.objCType)
-            if objCType == "f" || objCType == "d" { return number.doubleValue }
-            return number.intValue
+            return number
         }
         if let array = value as? [Any] {
             return array.map { convertValue($0) } as [any Sendable]
@@ -347,5 +346,52 @@ struct Gemma4NativeChatEncodingParityTests {
         if failures.isEmpty {
             #expect(compared == caseCount)
         }
+    }
+
+    @Test func nsnumberProductionDynamicTypesRenderByteForByte() throws {
+        let template = try Self.compiledTemplate()
+        // Raw JSON object as `decodeToolCallArguments` returns it: JSON numbers
+        // are NSNumber, JSON booleans are Swift Bool (pinned SDK asSendable).
+        let raw = #"{"zero":0,"one":1,"two":2,"half":0.5,"zeroF":0.0,"oneF":1.0,"truth":true,"false":false,"nested":[0,1,1.0,0.5,true,false],"object":{"one":1,"zero":0}}"#
+        let decoded = try #require(
+            JSONSerialization.jsonObject(with: Data(raw.utf8), options: [.fragmentsAllowed]) as? [String: Any])
+        let arguments = Self.convertDictionary(decoded)
+        #expect(arguments["zero"] is NSNumber)
+        #expect(arguments["one"] is NSNumber)
+        #expect(arguments["half"] is NSNumber)
+        #expect(arguments["truth"] is Bool)
+        #expect(arguments["false"] is Bool)
+        let call: [String: any Sendable] = [
+            "id": "call_numbers", "type": "function",
+            "function": [
+                "name": "lookup",
+                "arguments": arguments,
+            ] as [String: any Sendable],
+        ]
+        let messages: [[String: any Sendable]] = [
+            ["role": "user", "content": "Repeat the numbers."],
+            [
+                "role": "assistant", "content": "",
+                "tool_calls": [call] as [any Sendable],
+            ],
+            [
+                "role": "tool", "tool_call_id": "call_numbers", "name": "lookup",
+                "content": #"{"value":"ok"}"#,
+            ],
+        ]
+        let sanitizedMessages = sanitizeJinjaMessages(messages)
+        let expected = try Self.renderJinja(
+            template: template, messages: sanitizedMessages, tools: nil,
+            additionalContext: nil, bosToken: Self.defaultBOSToken)
+        let actual = try Self.renderNative(
+            messages: sanitizedMessages, tools: nil,
+            additionalContext: nil, bosToken: Self.defaultBOSToken)
+        #expect(Array(expected.utf8) == Array(actual.utf8), "\(Self.firstDifference(expected: expected, native: actual))")
+        #expect(actual.contains("one:1"), "NSNumber 1 must render as 1, not true")
+        #expect(actual.contains("zero:0"), "NSNumber 0 must render as 0, not false")
+        #expect(actual.contains("oneF:1"), "NSNumber 1.0 casts to Int 1 in swift-jinja")
+        #expect(actual.contains("half:0.5"))
+        #expect(actual.contains("truth:true"))
+        #expect(actual.contains("false:false"))
     }
 }

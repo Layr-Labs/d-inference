@@ -71,6 +71,30 @@ struct Gemma4NativeChatEncodingIntegrationTests {
         [flagKey: value, "DARKBLOOM_TTFT_PROMPT_CACHE": "0"]
     }
 
+    private static let fixContext = ChatTemplateFixContext(modelType: "gemma4")
+
+    /// The production chokepoint normalizes/sanitizes messages and tools
+    /// (`ChatTemplateFixes.normalizeMessages` / `normalizeTools`) before the
+    /// tokenizer bridge; raw `NSNull` would make swift-jinja throw in `off`
+    /// mode. Exercise the bridge with those production types.
+    private static func normalized(
+        _ prompt: (id: String, messages: [[String: any Sendable]], tools: [[String: any Sendable]]?, context: [String: any Sendable]?)
+    ) throws -> (messages: [[String: any Sendable]], tools: [[String: any Sendable]]?) {
+        (
+            try ChatTemplateFixes.normalizeMessages(prompt.messages, context: fixContext),
+            ChatTemplateFixes.normalizeTools(prompt.tools, context: fixContext)
+        )
+    }
+
+    private static func normalizedMessages(
+        _ messages: [[String: any Sendable]], tools: [[String: any Sendable]]? = nil
+    ) throws -> (messages: [[String: any Sendable]], tools: [[String: any Sendable]]?) {
+        (
+            try ChatTemplateFixes.normalizeMessages(messages, context: fixContext),
+            ChatTemplateFixes.normalizeTools(tools, context: fixContext)
+        )
+    }
+
     private static func prompts() -> [(id: String, messages: [[String: any Sendable]], tools: [[String: any Sendable]]?, context: [String: any Sendable]?)] {
         let tool: [String: any Sendable] = [
             "type": "function",
@@ -168,21 +192,22 @@ struct Gemma4NativeChatEncodingIntegrationTests {
         let scoped = try #require(on as? any PromptTokenCaching)
         let prompts = Self.prompts()
         for prompt in prompts {
+            let input = try Self.normalized(prompt)
             let expected = try off.applyChatTemplate(
-                messages: prompt.messages, tools: prompt.tools, additionalContext: prompt.context)
+                messages: input.messages, tools: input.tools, additionalContext: prompt.context)
             #expect(!expected.isEmpty)
             #expect(try unset.applyChatTemplate(
-                messages: prompt.messages, tools: prompt.tools, additionalContext: prompt.context) == expected,
+                messages: input.messages, tools: input.tools, additionalContext: prompt.context) == expected,
                 "\(prompt.id): unset differs from off")
             #expect(try shadow.applyChatTemplate(
-                messages: prompt.messages, tools: prompt.tools, additionalContext: prompt.context) == expected,
+                messages: input.messages, tools: input.tools, additionalContext: prompt.context) == expected,
                 "\(prompt.id): shadow differs from off")
             #expect(try on.applyChatTemplate(
-                messages: prompt.messages, tools: prompt.tools, additionalContext: prompt.context) == expected,
+                messages: input.messages, tools: input.tools, additionalContext: prompt.context) == expected,
                 "\(prompt.id): on differs from off")
             let scope = "gemma4-native-token-parity-\(prompt.id)"
             #expect(try scoped.applyChatTemplate(
-                messages: prompt.messages, tools: prompt.tools, additionalContext: prompt.context,
+                messages: input.messages, tools: input.tools, additionalContext: prompt.context,
                 promptCacheScope: scope) == expected,
                 "\(prompt.id): on scoped differs from off")
         }
@@ -195,10 +220,11 @@ struct Gemma4NativeChatEncodingIntegrationTests {
         let off = try await LocalTokenizerLoader(environment: Self.environment("off")).load(from: directory)
         let on = try await LocalTokenizerLoader(environment: Self.environment("on")).load(from: directory)
         for prompt in Self.prompts() {
+            let input = try Self.normalized(prompt)
             let expected = try off.applyChatTemplate(
-                messages: prompt.messages, tools: prompt.tools, additionalContext: prompt.context)
+                messages: input.messages, tools: input.tools, additionalContext: prompt.context)
             #expect(try on.applyChatTemplate(
-                messages: prompt.messages, tools: prompt.tools, additionalContext: prompt.context) == expected,
+                messages: input.messages, tools: input.tools, additionalContext: prompt.context) == expected,
                 "\(prompt.id): changed-template fallback differs")
         }
     }
@@ -218,7 +244,119 @@ struct Gemma4NativeChatEncodingIntegrationTests {
                 "tool_calls": ["not": "an-array"] as [String: any Sendable],
             ],
         ]
-        let expected = try off.applyChatTemplate(messages: odd, tools: nil, additionalContext: nil)
-        #expect(try on.applyChatTemplate(messages: odd, tools: nil, additionalContext: nil) == expected)
+        let input = try Self.normalizedMessages(odd)
+        let expected = try off.applyChatTemplate(messages: input.messages, tools: input.tools, additionalContext: nil)
+        #expect(try on.applyChatTemplate(messages: input.messages, tools: input.tools, additionalContext: nil) == expected)
+    }
+
+    @Test func productionNSNumberToolArgumentsMatchAcrossModes() async throws {
+        let directory = try Self.tokenizerDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let off = try await LocalTokenizerLoader(environment: Self.environment("off")).load(from: directory)
+        let on = try await LocalTokenizerLoader(environment: Self.environment("on")).load(from: directory)
+        // Production `decodeToolCallArguments` returns JSON numbers as NSNumber
+        // (0/1/1.0 stay numbers, not booleans) and JSON booleans as Swift Bool.
+        let rawArguments = #"{"limit":1,"offset":0,"ratio":0.5,"zeroF":0.0,"oneF":1.0,"truth":true,"false":false}"#
+        let arguments = try #require(decodeToolCallArguments(rawArguments) as? [String: any Sendable])
+        #expect(arguments["limit"] is NSNumber)
+        #expect(arguments["offset"] is NSNumber)
+        #expect(arguments["truth"] is Bool)
+        let messages: [[String: any Sendable]] = [
+            ["role": "user", "content": "Run with numbers."],
+            [
+                "role": "assistant", "content": "",
+                "tool_calls": [[
+                    "id": "call_numbers", "type": "function",
+                    "function": [
+                        "name": "lookup", "arguments": arguments,
+                    ] as [String: any Sendable],
+                ] as [String: any Sendable]] as [any Sendable],
+            ],
+            [
+                "role": "tool", "tool_call_id": "call_numbers", "name": "lookup",
+                "content": #"{"value":"ok"}"#,
+            ],
+        ]
+        let input = try Self.normalizedMessages(messages)
+        let expected = try off.applyChatTemplate(
+            messages: input.messages, tools: input.tools, additionalContext: nil)
+        let actual = try on.applyChatTemplate(
+            messages: input.messages, tools: input.tools, additionalContext: nil)
+        #expect(actual == expected, "NSNumber tool arguments must render identically in off/on")
+    }
+
+    @Test func promptTokenCacheScopedNativePathMatchesTemplate() async throws {
+        let directory = try Self.tokenizerDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cachedEnvironment: (String) -> [String: String] = { mode in
+            [
+                flagKey: mode,
+                "DARKBLOOM_TTFT_PROMPT_CACHE": "1",
+                "DARKBLOOM_TTFT_PROMPT_CACHE_VERIFY": "0",
+            ]
+        }
+        let off = try await LocalTokenizerLoader(environment: cachedEnvironment("off")).load(from: directory)
+        let on = try await LocalTokenizerLoader(environment: cachedEnvironment("on")).load(from: directory)
+        let scoped = try #require(on as? any PromptTokenCaching)
+        #expect(scoped.promptTokenCache?.isActive == true)
+        for prompt in Self.prompts() {
+            let input = try Self.normalized(prompt)
+            let expected = try off.applyChatTemplate(
+                messages: input.messages, tools: input.tools, additionalContext: prompt.context)
+            let scope = "gemma4-native-cache-\(prompt.id)"
+            let first = try scoped.applyChatTemplate(
+                messages: input.messages, tools: input.tools, additionalContext: prompt.context,
+                promptCacheScope: scope)
+            let second = try scoped.applyChatTemplate(
+                messages: input.messages, tools: input.tools, additionalContext: prompt.context,
+                promptCacheScope: scope)
+            #expect(first == expected, "\(prompt.id): cached native path differs from off")
+            #expect(second == expected, "\(prompt.id): cached native repeat differs from off")
+        }
+    }
+
+    @Test func contractIdentityNamesNativeRendererOnlyForPinnedTemplate() async throws {
+        let pinnedDirectory = try Self.tokenizerDirectory()
+        let mutatedDirectory = try Self.tokenizerDirectory(
+            template: try String(contentsOf: Self.templateURL, encoding: .utf8) + "\n")
+        defer {
+            try? FileManager.default.removeItem(at: pinnedDirectory)
+            try? FileManager.default.removeItem(at: mutatedDirectory)
+        }
+        let on = [flagKey: "on"]
+        let pinnedOff = try PromptContractIdentity.compute(modelDirectory: pinnedDirectory, environment: [:])
+        let pinnedOn = try PromptContractIdentity.compute(modelDirectory: pinnedDirectory, environment: on)
+        #expect(pinnedOn != pinnedOff, "on with the pinned template must change the contract renderer")
+        let mutatedOff = try PromptContractIdentity.compute(modelDirectory: mutatedDirectory, environment: [:])
+        let mutatedOn = try PromptContractIdentity.compute(modelDirectory: mutatedDirectory, environment: on)
+        #expect(mutatedOn == mutatedOff, "mutated template must keep the shared swift-jinja renderer")
+        #expect(PromptContractIdentity.renderer(
+            modelType: "gemma4", templateSHA256: PromptContractIdentity.gemma4NativeEncoderTemplateSHA256,
+            environment: on) == PromptContractIdentity.gemma4NativeEncoderRenderer)
+        #expect(PromptContractIdentity.renderer(
+            modelType: "gemma4", templateSHA256: nil, environment: on)
+            == PromptContractIdentity.rendererVersion)
+        #expect(PromptContractIdentity.renderer(
+            modelType: "gemma4", templateSHA256: String(repeating: "0", count: 64), environment: on)
+            == PromptContractIdentity.rendererVersion)
+    }
+
+    @Test func nativeStateSamplingAndDisable() {
+        let zero = Gemma4NativeChatState(
+            mode: .on, bosToken: "<bos>", verificationInterval: 0)
+        for _ in 0..<6 {
+            #expect(!zero.recordServed().sample, "VERIFY=0 disables sampled checks including the first four")
+        }
+        let interval = Gemma4NativeChatState(
+            mode: .on, bosToken: "<bos>", verificationInterval: 3)
+        #expect(interval.recordServed().sample)
+        #expect(interval.recordServed().sample)
+        #expect(interval.recordServed().sample)
+        #expect(!interval.recordServed().sample)
+        #expect(!interval.recordServed().sample)
+        #expect(interval.recordServed().sample)
+        interval.disable()
+        #expect(interval.isDisabled)
+        #expect(!interval.recordServed().sample)
     }
 }

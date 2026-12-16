@@ -49,20 +49,33 @@ struct Gemma4NativeChatEncodingFlagTests {
         #expect(Gemma4NativeChatEncoding.verificationInterval(environment: [Self.verifyKey: "fast"]) == 256)
     }
 
-    @Test func rendererIdentityChangesOnlyWhileOn() {
+    @Test func rendererIdentityChangesOnlyWhileOnWithPinnedTemplate() {
+        let pinned = PromptContractIdentity.gemma4NativeEncoderTemplateSHA256
+        #expect(pinned == "94899c0f917d93f6fe81c95744d1e8ddab2d21d39228d2e4aec1fb2a25bff413")
         for type in ["gemma4", "gemma4_text"] {
-            #expect(PromptContractIdentity.renderer(modelType: type, environment: [:])
+            #expect(PromptContractIdentity.renderer(modelType: type, templateSHA256: pinned, environment: [:])
                 == PromptContractIdentity.rendererVersion)
-            #expect(PromptContractIdentity.renderer(modelType: type, environment: [Self.key: "off"])
+            #expect(PromptContractIdentity.renderer(
+                modelType: type, templateSHA256: pinned, environment: [Self.key: "off"])
                 == PromptContractIdentity.rendererVersion)
-            #expect(PromptContractIdentity.renderer(modelType: type, environment: [Self.key: "shadow"])
+            #expect(PromptContractIdentity.renderer(
+                modelType: type, templateSHA256: pinned, environment: [Self.key: "shadow"])
                 == PromptContractIdentity.rendererVersion)
-            #expect(PromptContractIdentity.renderer(modelType: type, environment: [Self.key: "on"])
+            #expect(PromptContractIdentity.renderer(
+                modelType: type, templateSHA256: pinned, environment: [Self.key: "on"])
                 == PromptContractIdentity.gemma4NativeEncoderRenderer)
+            // Environment alone never claims native: the pinned template hash is
+            // required, so an unpinned/mutated artifact stays on swift-jinja.
+            #expect(PromptContractIdentity.renderer(modelType: type, environment: [Self.key: "on"])
+                == PromptContractIdentity.rendererVersion)
+            #expect(PromptContractIdentity.renderer(
+                modelType: type, templateSHA256: String(repeating: "a", count: 64),
+                environment: [Self.key: "on"]) == PromptContractIdentity.rendererVersion)
         }
         for type in ["gemma4_vision", "diffusion_gemma", "qwen3_5"] {
             for environment in [[:], [Self.key: "on"], [Self.key: "0"]] {
-                #expect(PromptContractIdentity.renderer(modelType: type, environment: environment)
+                #expect(PromptContractIdentity.renderer(
+                    modelType: type, templateSHA256: pinned, environment: environment)
                     == PromptContractIdentity.rendererVersion, "\(type)")
             }
         }

@@ -57,7 +57,8 @@ Gemma 4's opt-in native chat encoder (`gemma4`, `gemma4_text`; default `off`,
 `DARKBLOOM_GEMMA4_NATIVE_ENCODER=shadow` compares off-path, `=on` serves it,
 gated on this template's sha256 `94899c0f…`) renders the same token IDs without
 swift-jinja; the file and its hash stay the same, the prompt contract renderer
-switches to `gemma4-native-encoder-v1` only while `on` (`off`/`shadow` keep the
+switches to `gemma4-native-encoder-v1` only while `on` with that pinned sha256
+(`off`/`shadow`, an unpinned/mutated or missing standalone template keep the
 shared renderer version), and every other model type, template or unsupported
 prompt falls back to the template route.
 

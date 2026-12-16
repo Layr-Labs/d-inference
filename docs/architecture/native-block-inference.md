@@ -222,6 +222,9 @@ I/O stays separately charged; no second global reservation is taken for native
 destinations already covered by engine admission. The consumed ticket's lease
 survives until the borrowing request drops its buffers, including during shutdown.
 Storage selection also binds the native checkpoint numerical fingerprint.
+`PrefixCachePolicy` includes forwarded inference settings from both the process
+and slot so rolling back a kernel cannot restore its unqualified KV bytes.
+Media stream placement is excluded, and MiMo switches remain model-scoped.
 
 The process ledger's memory-only tier release path follows the same ownership:
 `GlobalKVCacheBudget.yieldMemoryOnlyTier` returns whether unpinned eviction

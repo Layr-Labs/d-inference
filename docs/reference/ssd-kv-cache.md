@@ -139,6 +139,11 @@ not a change to authentication, encryption, retention or cache identity
 (`SSDNoFollowIO.swift`, `openRegularFileForReading`, `touchRegularFile`;
 `SSDCacheEpochStore.swift`, `readRecord`).
 
+`SSDPrefixCacheFactory` binds a digest of inference settings to the attention
+block layout epoch. Changing or removing a kernel override invalidates old
+blocks on restart. Complete checkpoints bind the same settings through their
+numerics fingerprint (`PrefixCachePolicy+CheckpointIdentity.swift`).
+
 A disk observer sees the lookup tag, the weight hash, the layout epoch, block
 shape descriptors and `createdAt`; never raw chain hashes, token ids or counts,
 scope values, or request ids (`SSDBlockStore.swift` header). A delta checkpoint

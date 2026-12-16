@@ -1194,7 +1194,10 @@ rules applied to these signals.
    SSD remains restricted to exact resolved paged backends —
    `PrefixCachePolicy.swift`, `EngineV2SlotFactory+CompletePrefixCache.swift`.
 2. Complete SSD identity binds verified model/template and loaded build/numerics;
-   missing identity disables reuse — `PrefixCachePolicy+CheckpointIdentity.swift`.
+   missing identity disables reuse. Both complete and attention-only SSD caches
+   bind process and slot overrides separately. The inference forwarding inventory
+   is conservative: a new control can cause a cold start even when the model
+   does not use it — `PrefixCachePolicy+CheckpointIdentity.swift`.
 3. Attention-only snapshots cannot restore recurrent state. Only an accepted
    typed complete codec can do so — `EngineV2.swift`,
    `libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/Prefix/CompleteCheckpointCodec.swift`.

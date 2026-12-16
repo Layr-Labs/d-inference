@@ -271,8 +271,9 @@ enum SSDPrefixCacheFactory {
             #endif
             return nil
         }
-        let layoutEpoch = SSDBlockStore.layoutEpoch(
-            blockSize: blockSize, layerKinds: layerKinds)
+        let layoutEpoch = PrefixCachePolicy.attentionCheckpointEpoch(
+            layout: SSDBlockStore.layoutEpoch(blockSize: blockSize, layerKinds: layerKinds),
+            environment: environment, processEnvironment: ProcessInfo.processInfo.environment)
         let keyFingerprint = HMAC<SHA256>.authenticationCode(
             for: Data("darkbloom-cache-epoch-key-binding-v1".utf8),
             using: kekKey

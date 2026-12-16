@@ -362,8 +362,7 @@ public enum Qwen4KillSwitches {
     static let byKey: [String: Switch] = Dictionary(uniqueKeysWithValues: all.map { ($0.key, $0) })
 
     /// The switches `environment` throws, with the values it throws them to,
-    /// for the service plist. Unlisted keys and values that do not restore
-    /// are left out.
+    /// for the service plist. Only restores and bounded storage overrides pass.
     public static func passthrough(from environment: [String: String]) -> [String: String] {
         var out: [String: String] = [:]
         for entry in all {

@@ -6,6 +6,19 @@ import Testing
 
 @Suite("Resident prefix routing evidence")
 struct ResidentPrefixCacheEvidenceTests {
+    @Test func dualTierRequiresQualifiedDeviceAndModelAndHonorsRollback() {
+        let model = "qwen4-35b-a3b"
+        let key = "DARKBLOOM_QWEN4_CHECKPOINT_DUAL_TIER"
+        for gpu in ["Apple M5", "Apple M5 Pro", "Apple M5 Max", "Apple M5 Ultra"] {
+            #expect(EngineV2Bridge.dualTierEligible(modelID: model, gpu: gpu, environment: [:]))
+            for word in ["0", "false", "no", " OFF "] {
+                #expect(!EngineV2Bridge.dualTierEligible(modelID: model, gpu: gpu, environment: [key: word]))
+            }
+        }
+        #expect(!EngineV2Bridge.dualTierEligible(modelID: model, gpu: "Apple M4 Max", environment: [key: "1"]))
+        #expect(!EngineV2Bridge.dualTierEligible(modelID: "unknown", gpu: "Apple M5", environment: [key: "1"]))
+    }
+
     private final class Messages: @unchecked Sendable {
         let lock = NSLock()
         var values: [OutboundMessage] = []

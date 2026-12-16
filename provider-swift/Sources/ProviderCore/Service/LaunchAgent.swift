@@ -1191,9 +1191,8 @@ public enum LaunchAgent: Sendable {
         if Qwen4NgramResidency.isInjected(in: environment, projectedHere: qwen4ResidencyProjected) {
             out[Qwen4NgramResidency.environmentKey] = nil
         }
-        // The reviewed native Qwen4 kill switches, only at a restoring value:
-        // never a diagnostic, an opt-in, a value that turns a path on, or a
-        // release default injected by this process or a parent.
+        // Reviewed restores and bounded storage overrides only. Do not persist
+        // a release default injected by this process or a parent.
         let qwen4Kills = Qwen4KillSwitches.passthrough(from: environment).filter { key, _ in
             !SDKFeatureDefaults.isInjected(key, in: environment, injected: injected)
         }

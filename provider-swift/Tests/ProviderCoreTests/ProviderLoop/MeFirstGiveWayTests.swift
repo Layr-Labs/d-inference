@@ -301,7 +301,8 @@ struct ProviderTerminalCapacityTests {
             direct.open()
             await h.loop.blockCapacityRefresh(direct)
             await h.loop.updateAggregateCapacity()
-            #expect(await h.loop.capacityPublishedTicketForTesting == h.loop.capacitySnapshotTicket)
+            let latest = await h.loop.capacitySnapshotTicket
+            #expect(await h.loop.capacityPublishedTicketForTesting == latest)
         }
         let expected = await h.loop.capacityPublishedTicketForTesting
         gate.open()
@@ -317,6 +318,23 @@ struct ProviderTerminalCapacityTests {
         let admit = ProviderLoop.coalesceAdmitCapacityKey
         #expect(LaunchAgent.passthroughEnvironment(from: [:])[admit] == nil)
         #expect(LaunchAgent.passthroughEnvironment(from: [admit: "1"])[admit] == "1")
+    }
+
+    @Test(arguments: [false, true])
+    func admitSamplingOnlyReturnsEarlyWhenEnabled(enabled: Bool) async throws {
+        let h = try await MeFirstGiveWayTests.harness(meFirst: false)
+        let gate = GiveWayGate()
+        defer { gate.open() }
+        await h.loop.configureAdmitCapacity(enabled)
+        await h.loop.blockCapacityRefresh(gate)
+        let refresh = Task { await h.loop.refreshAdmittedCapacity() }
+        try #require(await eventually { gate.isWaiting })
+        let drain = await h.loop.coalescedCapacityUpdateTask
+        #expect((drain != nil) == enabled)
+        gate.open()
+        await refresh.value
+        await drain?.value
+        await h.remove()
     }
 
     @Test(arguments: [false, true])
@@ -359,6 +377,7 @@ struct ProviderTerminalCapacityTests {
 }
 
 private extension ProviderLoop {
+    func configureAdmitCapacity(_ enabled: Bool) { coalesceAdmitCapacity = enabled }
     func configureTerminalCapacity(_ enabled: Bool) { coalesceTerminalCapacity = enabled }
     func blockCapacityRefresh(_ gate: GiveWayGate) { capacityRebuildForTesting = { await gate.wait() } }
 }

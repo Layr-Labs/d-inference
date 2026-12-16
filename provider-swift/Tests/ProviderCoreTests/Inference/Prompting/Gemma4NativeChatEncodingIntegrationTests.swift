@@ -181,6 +181,8 @@ struct Gemma4NativeChatEncodingIntegrationTests {
                     ] as [String: any Sendable]], "tool_responses": [[
                         "name": "lookup", "response": ["z": "last", "a": 1] as [String: any Sendable],
                     ] as [String: any Sendable]]],
+                    ["role": "tool", "tool_call_id": "call_3", "name": "lookup",
+                     "content": "legacy response is rendered inline"],
                     ["role": "assistant", "content": "Done."],
                 ], [tool], ["enable_thinking": false, "add_generation_prompt": false]
             ),
@@ -403,7 +405,7 @@ struct Gemma4NativeChatEncodingIntegrationTests {
         #expect(interval.recordServed().sample)
         #expect(interval.recordServed().sample)
         #expect(interval.recordServed().sample)
-        #expect(!interval.recordServed().sample)
+        #expect(interval.recordServed().sample)
         #expect(!interval.recordServed().sample)
         #expect(interval.recordServed().sample)
         interval.disable()

@@ -36,10 +36,19 @@ extension ProviderLoop {
 
     /// `decodeOpenAIRequest` plus the body extensions, equal to the separate
     /// calls. When the repairs leave the body untouched (requests without
-    /// tools or legacy function calls), one parse serves the strict request
-    /// and every extension instead of five.
-    internal static func decodeInboundChatRequest(_ data: Data) throws -> InboundChatRequest {
-        let repaired = try repairedRequestBody(data)
+    /// tools or legacy function calls, or tool requests whose schemas already
+    /// carry explicit types under `ToolSchemaNormalization.passthroughEnabled`),
+    /// one parse serves the strict request and every extension instead of five.
+    ///
+    /// Pass `nestingAlreadyChecked: true` only when the caller already ran
+    /// `JSONNestingLimit.refuses(data)` on the exact same bytes (e.g.
+    /// `ProviderLoop.handleInferenceRequest`), avoiding a duplicate full-body
+    /// byte scan on the admission hot path.
+    internal static func decodeInboundChatRequest(
+        _ data: Data,
+        nestingAlreadyChecked: Bool = false
+    ) throws -> InboundChatRequest {
+        let repaired = try repairedRequestBody(data, nestingAlreadyChecked: nestingAlreadyChecked)
         if repaired == data,
             let decoded = try? JSONDecoder().decode(InboundChatRequest.self, from: data)
         {
@@ -63,10 +72,17 @@ extension ProviderLoop {
         return request
     }
 
-    private static func repairedRequestBody(_ data: Data, modelType: String? = nil) throws -> Data {
+    private static func repairedRequestBody(
+        _ data: Data,
+        modelType: String? = nil,
+        nestingAlreadyChecked: Bool = false
+    ) throws -> Data {
         // Every parse below recurses per JSON level; refuse a body that could
-        // exhaust the caller's task stack before one runs.
-        guard !JSONNestingLimit.refuses(data) else { throw JSONNestingLimit.refusal }
+        // exhaust the caller's task stack before one runs (skipped when the
+        // admission handler already checked the exact same bytes).
+        if !nestingAlreadyChecked {
+            guard !JSONNestingLimit.refuses(data) else { throw JSONNestingLimit.refusal }
+        }
         // Inject default `type`s into tool parameter schemas so a Gemma-style
         // chat template's `{{ value['type'] | upper }}` can't crash on a typeless
         // property (DAR-130). No-op for requests without tools.

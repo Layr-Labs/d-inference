@@ -13,10 +13,10 @@
 // stops at the first non-tool message (later iterations only skip), and the
 // last final assistant message is located once.
 //
-// Only the prompt token cache renders through the rewritten template, and it
-// compares that render with the unchanged template at load and in sampled
-// background checks (`PromptTokenCache`). `DARKBLOOM_TTFT_TEMPLATE_LOOPS=0`
-// keeps the template as served.
+// Both `PromptTokenCache` and unscoped/cold `LocalTokenizerLoader` renders use
+// the rewritten template when enabled; `PromptTokenCache` still compares its
+// render with the unchanged template at load and in sampled background checks.
+// `DARKBLOOM_TTFT_TEMPLATE_LOOPS=0` keeps the template as served.
 
 import Foundation
 
@@ -59,6 +59,16 @@ enum ChatTemplateLoopRewrites {
             applied.append(rewrite.name)
         }
         return (result, applied)
+    }
+
+    /// Returns the linear-time rewritten template when `DARKBLOOM_TTFT_TEMPLATE_LOOPS`
+    /// is enabled and any rewrite matches; otherwise returns `template` unchanged.
+    static func rewriteIfEnabled(
+        _ template: String,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> String {
+        guard isEnabled(environment: environment) else { return template }
+        return apply(to: template).template
     }
 
     static let all = [gemma4PreviousTurnRole, gemma4ToolResponseScan, gptOSSFutureFinalScan]

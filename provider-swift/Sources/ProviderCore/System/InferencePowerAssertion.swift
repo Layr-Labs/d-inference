@@ -8,14 +8,17 @@ import IOKit.pwr_mgt
 /// being interrupted by normal idle sleep.
 final class InferencePowerAssertion {
     private let reason: String
+    private let coveredByProcessActivity: Bool
     private var retainCount = 0
     private var assertionID: UInt32 = 0
     private let createAssertion: (String) -> UInt32?
     private let destroyAssertion: (UInt32) -> Void
 
-    init(reason: String, createAssertion: ((String) -> UInt32?)? = nil,
+    init(reason: String, coveredByProcessActivity: Bool = false,
+         createAssertion: ((String) -> UInt32?)? = nil,
          destroyAssertion: ((UInt32) -> Void)? = nil) {
         self.reason = reason
+        self.coveredByProcessActivity = coveredByProcessActivity
         self.createAssertion = createAssertion ?? Self.createSystemAssertion
         self.destroyAssertion = destroyAssertion ?? Self.destroySystemAssertion
     }
@@ -24,13 +27,28 @@ final class InferencePowerAssertion {
 
     func acquire() {
         retainCount += 1
-        _ = ensureAcquired()
+        if !coveredByProcessActivity {
+            _ = ensureAcquired()
+        }
     }
+
+    /// Hot-path retain for requests already protected by a process-lifetime
+    /// idle-sleep assertion (`ProcessInfo.beginActivity(.idleSystemSleepDisabled)`
+    /// in `ProviderLoop.serve()`). Tracks active retain count without paying a
+    /// synchronous `IOPMAssertionCreateWithName` Mach IPC round-trip per idle→active
+    /// transition.
+    func acquireCoveredByProcessActivity() {
+        retainCount += 1
+    }
+
+    /// Current number of active owners retained on this assertion.
+    var activeRetainCount: Int { retainCount }
 
     /// Retry a failed system acquisition without retaining another owner.
     @discardableResult
     func ensureAcquired() -> Bool {
         guard retainCount > 0 else { return false }
+        if coveredByProcessActivity { return true }
         if assertionID == 0 { assertionID = createAssertion(reason) ?? 0 }
         return assertionID != 0
     }

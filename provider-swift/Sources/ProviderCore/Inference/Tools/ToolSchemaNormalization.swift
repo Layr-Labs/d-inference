@@ -18,7 +18,32 @@ enum ToolSchemaNormalization {
         "x-darkbloom-original-boolean-schema"
     static let metadataProtocolVersion = 1
 
+    private static let originalBooleanSchemaKeyBytes = Data(originalBooleanSchemaKey.utf8)
+    private static let toolsKeyBytes = Data("\"tools\"".utf8)
+    /// Every character of `originalBooleanSchemaKey` and `"tools"` is ASCII
+    /// (`U+002D..U+007A`), so any JSON `\uXXXX`-escaped spelling must contain
+    /// the byte sequence `\u00`.
+    private static let asciiUnicodeEscapePrefixBytes = Data("\\u00".utf8)
+
     static func containsReservedMetadata(in data: Data) -> Bool {
+        // Cheap UTF-8 byte-substring prefilter so requests without the reserved
+        // metadata key (and without ASCII `\u00` JSON escapes that could spell
+        // it) never invoke `JSONSerialization.jsonObject`. Fall through on any
+        // NUL byte or UTF-16/UTF-32 BOM so standalone callers passing non-UTF-8
+        // JSON accepted by `JSONSerialization` can never bypass validation.
+        let hasNonUTF8EncodingSignal = data.contains(0)
+            || (data.count >= 2 && (
+                (data[data.startIndex] == 0xFE && data[data.index(after: data.startIndex)] == 0xFF)
+                || (data[data.startIndex] == 0xFF && data[data.index(after: data.startIndex)] == 0xFE)))
+        let hasLiteralKeyAndTools =
+            data.range(of: originalBooleanSchemaKeyBytes) != nil
+            && data.range(of: toolsKeyBytes) != nil
+        guard hasNonUTF8EncodingSignal
+            || hasLiteralKeyAndTools
+            || data.range(of: asciiUnicodeEscapePrefixBytes) != nil
+        else {
+            return false
+        }
         guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
             let tools = root["tools"] as? [Any]
         else {
@@ -48,12 +73,13 @@ enum ToolSchemaNormalization {
     /// small fraction of it.
     static let maxNormalizedNodes = 100_000
 
-    /// `DARKBLOOM_TOOL_SCHEMA_PASSTHROUGH`: with it on, a body whose tool
+    /// `DARKBLOOM_TOOL_SCHEMA_PASSTHROUGH`: on by default. A body whose tool
     /// schemas the repair leaves as they were (already typed, the common case)
     /// is returned as the caller's own bytes instead of re-encoded, so the
-    /// decode that follows reads the same JSON without a second serialization
-    /// of the whole body. A body the repair changes is re-encoded as before.
-    /// Off unless exactly `1`. Read once per process.
+    /// decode that follows reads the same JSON on the single-parse
+    /// `InboundChatRequest` fast path without a second serialization of the
+    /// whole body. A body the repair changes is re-encoded as before.
+    /// Set to `0`, `false`, `no`, or `off` to disable. Read once per process.
     static let passthroughEnvironmentKey = "DARKBLOOM_TOOL_SCHEMA_PASSTHROUGH"
     static let passthroughEnabled = isPassthroughEnabled(
         ProcessInfo.processInfo.environment[passthroughEnvironmentKey])
@@ -61,7 +87,11 @@ enum ToolSchemaNormalization {
     /// One task's passthrough setting in tests; nil reads `passthroughEnabled`.
     @TaskLocal static var passthroughOverride: Bool?
 
-    static func isPassthroughEnabled(_ value: String?) -> Bool { value == "1" }
+    static func isPassthroughEnabled(_ value: String?) -> Bool {
+        guard let value else { return true }
+        let normalized = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return !["0", "false", "no", "off"].contains(normalized)
+    }
 
     private struct NodeBudgetExceeded: Error {}
 
@@ -76,7 +106,7 @@ enum ToolSchemaNormalization {
         // Bound the work: skip the round-trip for oversized bodies (see the constant).
         guard data.count <= maxNormalizationBytes else { return data }
         // Cheap gate: only pay the JSON round-trip for requests that carry tools.
-        guard data.range(of: Data("\"tools\"".utf8)) != nil else { return data }
+        guard data.range(of: toolsKeyBytes) != nil else { return data }
         guard var root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let tools = root["tools"] as? [Any]
         else {

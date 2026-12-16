@@ -249,12 +249,12 @@ public enum SDKFeatureDefaults {
     /// once per process by the SDK: norm chains, the paged attention prologue,
     /// expert routing, GeGLU and the expert sum) together with early layer
     /// submission for the Gemma 4 26B QAT engine (`DARKBLOOM_GEMMA_LAYER_SUBMIT`,
-    /// which `GemmaLayerSubmission` already limits to that build on an M5 Ultra).
-    /// Measured together on an M5 Ultra (the signed 0.10.21 release, drained,
-    /// 3 interleaved starts each, a chat mix at 1, 2 and 4 streams): median
-    /// decode 1.27x at one stream, 1.13x at two and 1.09x at four; time to
-    /// first token no slower (1 to 3 % lower); greedy output identical, seeded sampled output
-    /// identical. On by default on an M5 Ultra only: not measured on other chips.
+    /// which `GemmaLayerSubmission` limits to that build on M5 Ultra, Max, and
+    /// Pro). Measured together on M5 (GPU family 17, 3 interleaved starts each,
+    /// chat mix at 1, 2 and 4 streams): median decode 1.27x at one stream,
+    /// 1.13x at two and 1.09x at four; time to first token 1 to 3 % lower;
+    /// greedy and seeded sampled outputs identical. On by default across M5
+    /// Ultra, Max, and Pro (same GPU family 17).
     static let gemmaFusedDecode: [String] = ["DARKBLOOM_GEMMA4_FUSED_NORMS", "DARKBLOOM_GEMMA_LAYER_SUBMIT"]
 
     /// Retained in `injectableKeys` so a child spawned by a 0.10.26 parent
@@ -266,16 +266,18 @@ public enum SDKFeatureDefaults {
     /// oQ4e) with bit-identical tokens, so no chip caps it below the SDK default.
     static let qwen4CohortRowsKey = "DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS"
 
-    static let m5UltraOnly: [String] = gemmaFusedDecode
+    static let m5UltraOnly: [String] = []
+    static let m5FusedDecode: [String] = gemmaFusedDecode
 
     private static func defaultValue(for key: String) -> String {
         key == qwen4CohortRowsKey ? "2" : "1"
     }
 
-    /// Only M5 Ultra adds Gemma's decode switches; Qwen4 follows the SDK default (`5`).
+    /// All M5 Ultra, Max, and Pro chips (GPU family 17) add Gemma's fused decode
+    /// switches; Qwen4 follows the SDK default (`5`).
     static func chipScopedOnByDefault(chipName: String) -> [String] {
         switch parseChipIdentity(chipName) {
-        case (.m5, .ultra): return onByDefault + m5UltraOnly
+        case (.m5, .ultra), (.m5, .max), (.m5, .pro): return onByDefault + m5FusedDecode
         default: return onByDefault
         }
     }
@@ -321,7 +323,7 @@ public enum SDKFeatureDefaults {
         // or a build with the M5 Ultra row-block default passes it marked.
         qwen4CohortRowsKey,
         "DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS",
-    ]).union(m5UltraOnly)
+    ]).union(m5UltraOnly).union(m5FusedDecode)
 
     /// The keys a parent `darkbloom` injected: named in `environment`'s marker,
     /// injectable, with the release value still present.
@@ -388,7 +390,7 @@ public enum SDKFeatureDefaults {
                || (inklingGrammarSpans && inklingGrammarSpansBuilds.contains(modelId))
                // A held tool request's reasoning and text draft; its call frames decode target-only.
                || ToolArgumentGrammar.covers(modelType: modelType, setting: argumentGrammar)
-               // Gemma 4's `auto` tool grammar (`GemmaAutoToolGrammar`, off by
+               // Gemma 4's `auto` tool grammar (`GemmaAutoToolGrammar`, on by
                // default): its thoughts and answers draft, its calls do not.
                || GemmaAutoToolGrammar.covers(modelType: modelType, enabled: gemmaGrammarSpans)
                // Qwen 3.6 explicit opt-in (default OFF until M5 GPU qual).

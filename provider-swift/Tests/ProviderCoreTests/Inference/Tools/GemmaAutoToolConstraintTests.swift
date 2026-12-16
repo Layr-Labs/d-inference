@@ -71,15 +71,15 @@ struct GemmaAutoToolConstraintTests {
 
     static func ascii(_ text: String) -> [Int] { text.utf8.map(Int.init) }
 
-    @Test func theSwitchIsOffUnlessSetOnAndReachesTheLaunchdJob() {
+    @Test func theSwitchIsOnUnlessSetOffAndReachesTheLaunchdJob() {
         #expect(GemmaAutoToolGrammar.environmentKey == "DARKBLOOM_GEMMA_AUTO_TOOL_GRAMMAR")
         #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(GemmaAutoToolGrammar.environmentKey))
-        for (raw, on) in [(nil, false), ("", false), ("0", false), ("off", false), ("1", true), (" On ", true),
-                          ("true", true), ("YES", true)] as [(String?, Bool)] {
-            #expect(InklingAutoToolGrammar.isEnabled(raw) == on, "\(raw ?? "unset")")
+        for (raw, on) in [(nil, true), ("", true), ("0", false), ("off", false), ("no", false), (" False ", false),
+                          ("1", true), (" On ", true), ("true", true), ("YES", true)] as [(String?, Bool)] {
+            #expect(GemmaAutoToolGrammar.isEnabled(raw) == on, "\(raw ?? "unset")")
         }
         if ProcessInfo.processInfo.environment[GemmaAutoToolGrammar.environmentKey] == nil {
-            #expect(!GemmaAutoToolGrammar.enabled)
+            #expect(GemmaAutoToolGrammar.enabled)
         }
         for modelType in ["gemma4", "gemma4_text"] {
             #expect(GemmaAutoToolGrammar.covers(modelType: modelType, enabled: true), "\(modelType)")
@@ -88,6 +88,78 @@ struct GemmaAutoToolConstraintTests {
         for other in ["diffusion_gemma", "qwen4_moe", Inkling2ModelIdentity.modelType] {
             #expect(!GemmaAutoToolGrammar.covers(modelType: other, enabled: true), "\(other)")
         }
+    }
+
+    @Test func coveredAutoRequestsStreamToolCallDeltasWhileDeclinedRequestsWithhold() throws {
+        var (coveredReq, coveredPrepared) = try Self.request()
+        coveredReq.streamToolCallDeltas = true
+        coveredPrepared.clientStreams = true
+        coveredPrepared.validatesAutoCallsBeforeStart = true
+        let context = ChatTemplateFixContext(modelId: coveredReq.model, modelType: "gemma4_text")
+        #expect(GemmaAutoToolGrammar.coversRequest(prepared: coveredPrepared, request: coveredReq, context: context))
+        let coveredHandler = try #require(try ToolStreamPreparation.makeHandler(
+            request: coveredReq, prepared: coveredPrepared, modelType: "gemma4_text",
+            streamToolCalls: true, gemmaAutoToolGrammar: true))
+        #expect(coveredHandler.streamsCalls)
+
+        let disabledHandler = try #require(try ToolStreamPreparation.makeHandler(
+            request: coveredReq, prepared: coveredPrepared, modelType: "gemma4_text",
+            streamToolCalls: true, gemmaAutoToolGrammar: false))
+        #expect(!disabledHandler.streamsCalls)
+
+        var (declinedReq, declinedPrepared) = try Self.request(property: #"{"type":"string","format":"date"}"#)
+        declinedReq.streamToolCallDeltas = true
+        declinedPrepared.clientStreams = true
+        declinedPrepared.validatesAutoCallsBeforeStart = true
+        #expect(!GemmaAutoToolGrammar.coversRequest(prepared: declinedPrepared, request: declinedReq, context: context))
+        let declinedHandler = try #require(try ToolStreamPreparation.makeHandler(
+            request: declinedReq, prepared: declinedPrepared, modelType: "gemma4_text",
+            streamToolCalls: true, gemmaAutoToolGrammar: true))
+        #expect(!declinedHandler.streamsCalls)
+    }
+
+    @Test func compiledGemmaToolConstraintLRUCacheReusesImmutableSeedWithFreshInstances() throws {
+        ToolConstraintFactory.resetConstraintCachesForTesting()
+        let (reqA, prepA) = try Self.request(choice: "auto")
+        let first = try #require(GemmaAutoToolGrammar.constraint(
+            prepared: prepA, request: reqA, tokenizer: Self.tokenizer, modelType: "gemma4_text",
+            maxTokens: 1024, stopTokenIDs: [Self.eos], logprobs: false, runsTokenConstraints: true, enabled: true))
+        let second = try #require(GemmaAutoToolGrammar.constraint(
+            prepared: prepA, request: reqA, tokenizer: Self.tokenizer, modelType: "gemma4_text",
+            maxTokens: 2048, stopTokenIDs: [Self.eos], logprobs: false, runsTokenConstraints: true, enabled: true))
+        #expect(first !== second)
+        #expect(first.maxTokens == 1024)
+        #expect(second.maxTokens == 2048)
+        let afterAuto = ToolConstraintFactory.constraintCacheStatsForTesting
+        #expect(afterAuto.toolMisses == 1 && afterAuto.toolHits == 1)
+        // Exact budget validation still refuses a request whose maxTokens cannot
+        // complete the envelope even when the immutable seed is already cached.
+        #expect(GemmaAutoToolGrammar.constraint(
+            prepared: prepA, request: reqA, tokenizer: Self.tokenizer, modelType: "gemma4_text",
+            maxTokens: 1, stopTokenIDs: [Self.eos], logprobs: false, runsTokenConstraints: true, enabled: true) == nil)
+
+        // Forced tool calls also reuse the compiled seed while returning fresh
+        // isolated instances (no shared mutable state or lock contention).
+        let (forcedReq, forcedPrep) = try Self.request(choice: "required")
+        let forced1 = try #require(try ToolConstraintFactory.make(
+            prepared: forcedPrep, request: forcedReq, tokenizer: Self.tokenizer,
+            modelContext: .init(modelId: forcedReq.model, modelType: "gemma4_text"),
+            defaultMaxTokens: 128, stopTokenIDs: [Self.eos]) as? GemmaToolCallTokenConstraint)
+        let forced2 = try #require(try ToolConstraintFactory.make(
+            prepared: forcedPrep, request: forcedReq, tokenizer: Self.tokenizer,
+            modelContext: .init(modelId: forcedReq.model, modelType: "gemma4_text"),
+            defaultMaxTokens: 128, stopTokenIDs: [Self.eos]) as? GemmaToolCallTokenConstraint)
+        #expect(forced1 !== forced2)
+        let afterForced = ToolConstraintFactory.constraintCacheStatsForTesting
+        #expect(afterForced.toolHits >= 2)
+        // Distinct tokenizer handle identity must miss and compile fresh.
+        let otherTokenizer = TokenizerHandle(GemmaCallTokensTokenizer(), toolConstraintContractVerified: true)
+        let beforeOther = ToolConstraintFactory.constraintCacheStatsForTesting.toolMisses
+        _ = try #require(try ToolConstraintFactory.make(
+            prepared: forcedPrep, request: forcedReq, tokenizer: otherTokenizer,
+            modelContext: .init(modelId: forcedReq.model, modelType: "gemma4_text"),
+            defaultMaxTokens: 128, stopTokenIDs: [Self.eos]) as? GemmaToolCallTokenConstraint)
+        #expect(ToolConstraintFactory.constraintCacheStatsForTesting.toolMisses == beforeOther + 1)
     }
 
     /// The thought and the answer are free (unmasked) spans; the opener enters

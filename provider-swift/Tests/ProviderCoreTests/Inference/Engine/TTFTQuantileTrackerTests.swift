@@ -189,3 +189,82 @@ import Testing
     #expect(tracker.estimate(
         model: "org/m", warm: true, promptBucket: 512, batchBucket: 0) == nil)
 }
+
+@Test func cacheTiersNeverPolluteEachOther() throws {
+    let tracker = TTFTQuantileTracker()
+    // Warm RAM hits (~50ms), SSD hits (~200ms), and cold prefills (~800ms)
+    // for the same model and prompt size must stay strictly partitioned.
+    for _ in 0..<8 {
+        tracker.record(
+            model: "org/gemma4", warm: true, promptTokens: 4096, cachedTokens: 3800,
+            activeRequestsAtDispatch: 0, cacheTier: .ramHit, ttftMs: 50)
+        tracker.record(
+            model: "org/gemma4", warm: true, promptTokens: 4096, cachedTokens: 3800,
+            activeRequestsAtDispatch: 0, cacheTier: .ssdHit, ttftMs: 200)
+        tracker.record(
+            model: "org/gemma4", warm: true, promptTokens: 4096, cachedTokens: 0,
+            activeRequestsAtDispatch: 0, cacheTier: .cold, ttftMs: 800)
+    }
+
+    // Cold quote (default `.cold` tier) sees ONLY the 800ms cold prefill distribution.
+    let cold = try #require(tracker.estimate(
+        model: "org/gemma4", warm: true, promptBucket: 4096, batchBucket: 0))
+    #expect(cold.confidence == .high)
+    #expect(cold.p50Ms == 800)
+    #expect(cold.p90Ms == 800)
+
+    // RAM and SSD hits bucket by computed delta tokens (4096 - 3800 = 296 -> 512 bucket).
+    let ram = try #require(tracker.estimate(
+        model: "org/gemma4", warm: true, promptBucket: 512, batchBucket: 0, cacheTier: .ramHit))
+    #expect(ram.confidence == .high)
+    #expect(ram.p50Ms == 50)
+
+    let ssd = try #require(tracker.estimate(
+        model: "org/gemma4", warm: true, promptBucket: 512, batchBucket: 0, cacheTier: .ssdHit))
+    #expect(ssd.confidence == .high)
+    #expect(ssd.p50Ms == 200)
+
+    // Even fallback tiers stay partitioned by cache tier: a cold-only tracker
+    // never answers a `.ramHit` probe, and a RAM-hit-only tracker never deflates
+    // a `.cold` probe.
+    let ramOnly = TTFTQuantileTracker()
+    for _ in 0..<8 {
+        ramOnly.record(
+            model: "org/gemma4", warm: true, promptTokens: 4096, cachedTokens: 4000,
+            activeRequestsAtDispatch: 0, cacheTier: .ramHit, ttftMs: 45)
+    }
+    #expect(ramOnly.estimate(
+        model: "org/gemma4", warm: true, promptBucket: 4096, batchBucket: 0, cacheTier: .cold) == nil)
+}
+
+@Test func cacheTierClassificationMapsLookupAndFallback() {
+    let ramLookup = PrefixCacheLookupResult(outcome: .hit, tier: .memory, cachedTokens: 1024)
+    let ssdLookup = PrefixCacheLookupResult(outcome: .hit, tier: .ssd, cachedTokens: 1024)
+    let missLookup = PrefixCacheLookupResult(outcome: .missAbsent, tier: .ssd, cachedTokens: 0)
+
+    #expect(TTFTQuantileTracker.cacheTier(for: ramLookup) == .ramHit)
+    #expect(TTFTQuantileTracker.cacheTier(for: ssdLookup) == .ssdHit)
+    #expect(TTFTQuantileTracker.cacheTier(for: missLookup) == .cold)
+    #expect(TTFTQuantileTracker.cacheTier(for: nil, fallbackCachedTokens: 512) == .ramHit)
+    #expect(TTFTQuantileTracker.cacheTier(for: nil, fallbackCachedTokens: 0) == .cold)
+}
+
+@Test func wireFirstContentTimingUsesWireEmitTimeAndTracksWithheldSeparately() {
+    let dispatch = ContinuousClock.Instant.now
+    let withheldAt = dispatch.advanced(by: .milliseconds(200))
+    let wireAt = dispatch.advanced(by: .milliseconds(1200))
+
+    let held = ProviderLoop.wireFirstContentTiming(
+        dispatchReceivedAt: dispatch,
+        firstWireContentAt: wireAt,
+        firstWithheldOutputAt: withheldAt)
+    #expect(abs(held.wireElapsedMs - 1200.0) < 0.01)
+    #expect(abs(held.withheldMs - 1000.0) < 0.01)
+
+    let unheld = ProviderLoop.wireFirstContentTiming(
+        dispatchReceivedAt: dispatch,
+        firstWireContentAt: withheldAt,
+        firstWithheldOutputAt: nil)
+    #expect(abs(unheld.wireElapsedMs - 200.0) < 0.01)
+    #expect(unheld.withheldMs == 0)
+}

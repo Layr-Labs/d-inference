@@ -34,9 +34,9 @@ final class ChunkSender: @unchecked Sendable {
     /// down on disconnect, so a dropped chunk is correct, never resurrected on a
     /// later connection).
     @discardableResult
-    func sendChunk(_ message: OutboundMessage) -> Bool {
+    func sendChunk(_ message: OutboundMessage, flushImmediately: Bool = false) -> Bool {
         guard let frame = encode(message) else { return false }
-        batcher.enqueue(frame)
+        batcher.enqueue(frame, flushImmediately: flushImmediately)
         return true
     }
 

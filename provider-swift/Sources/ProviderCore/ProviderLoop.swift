@@ -84,8 +84,8 @@ public final class SendHandle: @unchecked Sendable {
     /// NWConnection via the ChunkSender (no actor hop, no AsyncStream, no
     /// cooperative-pool scheduling gap). Falls back to the control path when no
     /// direct sender is wired (tests) or encoding fails.
-    public func sendChunk(_ message: OutboundMessage) {
-        if let chunkSender, chunkSender.sendChunk(message) {
+    public func sendChunk(_ message: OutboundMessage, flushImmediately: Bool = false) {
+        if let chunkSender, chunkSender.sendChunk(message, flushImmediately: flushImmediately) {
             return
         }
         fn(message)

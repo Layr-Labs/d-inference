@@ -54,6 +54,23 @@ struct GemmaJSONAnswerPolicyTests {
         #expect((try make(unbounded) as? GemmaJSONAnswerConstraint)?.maxTokens == 100)
     }
 
+    @Test func compiledGemmaJSONAnswerLRUCacheReusesImmutableFormatWithFreshConstraints() throws {
+        ToolConstraintFactory.resetConstraintCachesForTesting()
+        let request = try Self.request(format: F.schemaFormat(F.schema))
+        let first = try #require(try make(request, thinking: false) as? GemmaJSONAnswerConstraint)
+        let second = try #require(try make(request, thinking: false) as? GemmaJSONAnswerConstraint)
+        // Fresh per-request constraint instances prevent state-cap (`nodes`) poisoning
+        // across requests while still hitting the compiled immutable format cache.
+        #expect(first !== second)
+        let stats = ToolConstraintFactory.constraintCacheStatsForTesting
+        #expect(stats.jsonMisses == 1 && stats.jsonHits == 1)
+        // Different prompt phase still hits the compiled format cache and constructs
+        // an independent constraint starting in `.opening`.
+        let thinking = try #require(try make(request, thinking: true) as? GemmaJSONAnswerConstraint)
+        #expect(thinking !== first && thinking.initialPhase == .opening)
+        #expect(ToolConstraintFactory.constraintCacheStatsForTesting.jsonHits == 2)
+    }
+
     @Test func theSwitchRestoresPromptOnlyAnswers() throws {
         for (value, on) in [(nil, true), ("", true), ("1", true), ("on", true), ("off", false), (" OFF ", false),
                             ("0", false), ("false", false), ("no", false)] as [(String?, Bool)] {

@@ -1143,6 +1143,7 @@ public enum LaunchAgent: Sendable {
         // the template route (`Gemma4NativeChatEncoding`).
         PromptContractIdentity.gemma4NativeEncoderEnvironmentKey,
         Gemma4NativeChatEncoding.verifyEnvironmentKey,
+        Gemma4NativeChatEncoding.fastRenderEnvironmentKey,
         Qwen4SegmentTokenCache.environmentKey,
         Qwen4ImageReservation.environmentKey,
         MediaIngest.qwen4ImageMaxTokensKey,

@@ -130,6 +130,7 @@ public struct ClusterCandidateRecovery: Sendable {
         defer { session.release() }
         do {
             try session.recover(now: now)
+            try reconcile(session, now: now, log: { _ in })
             var state = try session.readState()
             guard state.candidate?.release.version == version else { return .notCandidate }
             Self.issueLaunch(&state, now: now)

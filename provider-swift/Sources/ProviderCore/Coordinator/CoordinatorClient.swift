@@ -199,7 +199,8 @@ public actor CoordinatorClient {
         reconnectPolicy: CoordinatorReconnectPolicy = CoordinatorReconnectPolicy(),
         linkLiveness: CoordinatorLinkLiveness = CoordinatorLinkLiveness(),
         inboundBacklog: CoordinatorInboundBacklog = CoordinatorInboundBacklog(),
-        compactChunkFramingOptIn: Bool = CompactChunkFraming.providerOptIn()
+        compactChunkFramingOptIn: Bool = CompactChunkFraming.providerOptIn(),
+        wireFastPathOptIn: Bool = ProviderWireFastPath.isEnabled()
     ) {
         self.config = config
         self.ordinaryServingModelIDs = Set(config.models.map(\.id))
@@ -237,7 +238,29 @@ public actor CoordinatorClient {
             return nil
         }
         let encode: @Sendable (OutboundMessage) -> Data?
-        if compactChunkFramingOptIn {
+        if wireFastPathOptIn {
+            if compactChunkFramingOptIn {
+                encode = { message in
+                    do {
+                        if case .inferenceChunk = message, framing.isNegotiated {
+                            return try CoordinatorClientCodec.encodeOutboundMessage(
+                                message, compactChunkFraming: true, wireFastPath: true)
+                        }
+                        return try CoordinatorClientCodec.encodeOutboundMessage(message, wireFastPath: true)
+                    } catch {
+                        return reportEncodeFailure()
+                    }
+                }
+            } else {
+                encode = { message in
+                    do {
+                        return try CoordinatorClientCodec.encodeOutboundMessage(message, wireFastPath: true)
+                    } catch {
+                        return reportEncodeFailure()
+                    }
+                }
+            }
+        } else if compactChunkFramingOptIn {
             encode = { message in
                 do {
                     if case .inferenceChunk = message, framing.isNegotiated {

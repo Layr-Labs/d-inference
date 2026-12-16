@@ -1,0 +1,3 @@
+### Provider encrypted frame fast path (opt-in, byte-exact)
+
+- `DARKBLOOM_PROVIDER_WIRE_FAST_PATH=1` selects an allocation-reduced seal and encode path for encrypted `inference_response_chunk` frames: one padding-and-plaintext buffer, request-lifetime shared-key and nonce buffers (the key copy zeroed on release), a precomputed base64 public key, raw `nonce ‖ box` digest updates without a base64 round trip, and a direct sorted-key JSON writer for the chunk envelope with fallback to the standard encoder for fields whose escaping could differ. Wire bytes, nonces, tags, frame numbering and compact binary framing negotiation are unchanged. Off by default; unset restores the parent path byte for byte; forwarded by the LaunchAgent.

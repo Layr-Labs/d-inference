@@ -233,6 +233,36 @@ public struct NodeKeyPair: Sendable {
         )
     }
 
+    /// Fast-path variant of ``encryptPayloadFast(sharedKey:plaintext:nonce:)``
+    /// whose key, plaintext and nonce buffers and base64 public key are
+    /// supplied by ``ResponseFrameSealer``. Emits the same wire payload as the
+    /// parent method: `base64(nonce ‖ tag ‖ encrypted_data)`. The caller owns
+    /// and zeroes `sharedKeyBytes` and `plaintextBytes`.
+    func encryptPayloadFastPrepared(
+        sharedKeyBytes: Bytes,
+        plaintextBytes: Bytes,
+        nonce: Bytes,
+        ephemeralPublicKeyBase64: String,
+        digest: inout SHA256?
+    ) throws -> EncryptedPayload {
+        guard sharedKeyBytes.count == 32, nonce.count == naclNonceSize else {
+            throw CryptoError.encryptionFailed
+        }
+        guard let sealed = sodium.secretBox.seal(
+            message: plaintextBytes, secretKey: sharedKeyBytes, nonce: nonce
+        ) else {
+            throw CryptoError.encryptionFailed
+        }
+        var raw = Data(capacity: nonce.count + sealed.count)
+        raw.append(contentsOf: nonce)
+        raw.append(contentsOf: sealed)
+        digest?.update(data: raw)
+        return EncryptedPayload(
+            ephemeralPublicKey: ephemeralPublicKeyBase64,
+            ciphertext: raw.base64EncodedString()
+        )
+    }
+
     // MARK: - EncryptedPayload helpers
 
     /// Decrypt an `EncryptedPayload` (the wire type used in WebSocket messages).

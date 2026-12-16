@@ -365,6 +365,15 @@ extension ProviderLoop {
         {
             return
         }
+        // W2-56 OOM containment (default off): one additive gate; the helper
+        // returns false before touching state when the controller is absent.
+        if rejectIfOOMContainment(
+            requestId: requestId,
+            send: send,
+            lookupReceiptFinalizer: lookupReceiptFinalizer)
+        {
+            return
+        }
 
         // 1. Decrypt the request body. Both `ciphertext` and
         // `senderPublicKey` are already base64-decoded by CoordinatorClient,
@@ -740,6 +749,15 @@ extension ProviderLoop {
             return
         }
         if rejectIfPressureShedding(
+            requestId: requestId,
+            send: send,
+            lookupReceiptFinalizer: lookupReceiptFinalizer)
+        {
+            return
+        }
+        // W2-56 OOM containment (default off): one additive gate; the helper
+        // returns false before touching state when the controller is absent.
+        if rejectIfOOMContainment(
             requestId: requestId,
             send: send,
             lookupReceiptFinalizer: lookupReceiptFinalizer)

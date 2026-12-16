@@ -1199,6 +1199,9 @@ public enum LaunchAgent: Sendable {
         // Provider pressure/drain signalling + predictive shedding opt-in / rollback.
         ProviderPressureSignals.environmentKey,
         ProviderPressureSignals.alternateEnvironmentKey,
+        // W2-56 default-off OOM detection/containment switch (exact value keeps
+        // the parent path when off; follows the existing forwarding registry).
+        OOMContainment.environmentKey,
     ] + inferencePassthroughEnvKeys
 
     /// Build the daemon `EnvironmentVariables` map from a source environment,

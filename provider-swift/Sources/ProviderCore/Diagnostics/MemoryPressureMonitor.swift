@@ -45,6 +45,8 @@ public final class MemoryPressureMonitor: @unchecked Sendable {
     private let onLevel: (@Sendable (MemoryPressureLevel) -> Void)?
     private let queue: DispatchQueue
     private var source: DispatchSourceMemoryPressure?
+    /// Owning default-off OOM-containment controller (nil on the parent path).
+    internal var oomContainment: OOMContainmentController?
 
     public init(
         queue: DispatchQueue = DispatchQueue(label: "dev.darkbloom.memory-pressure"),
@@ -73,6 +75,7 @@ public final class MemoryPressureMonitor: @unchecked Sendable {
     public func cancel() {
         source?.cancel()
         source = nil
+        oomContainment?.stop(graceful: true)
     }
 
     /// Testable core: apply the policy for a level and invoke the injected

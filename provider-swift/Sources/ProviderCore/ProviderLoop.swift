@@ -1113,6 +1113,9 @@ public actor ProviderLoop {
     internal var coalescedCapacityUpdateTask: Task<Void, Never>?
     internal var coalescedCapacityUpdatePending = false
     internal var coalescedCapacityUpdateGeneration: UInt64 = 0
+    // All refreshes, including cleanup, tick and member snapshots, share this clock.
+    var capacitySnapshotTicket: UInt64 = 0
+    var capacityPublishedTicketForTesting: UInt64?
     /// Rebuild capacity on shared service acquisition/retirement, independently
     /// of slot counters and the periodic capacity monitor.
     internal var serviceAllowanceRefreshTask: Task<Void, Never>?

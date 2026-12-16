@@ -105,7 +105,7 @@ extension ProviderLoop {
     }
 
     internal func scheduleAggregateCapacityUpdate() {
-        guard !state.refusingNewWork else { return }
+        guard !isShuttingDown, !state.refusingNewWork else { return }
         coalescedCapacityUpdatePending = true
         guard coalescedCapacityUpdateTask == nil else { return }
         coalescedCapacityUpdateGeneration &+= 1
@@ -117,7 +117,7 @@ extension ProviderLoop {
     }
 
     private func drainCoalescedAggregateCapacityUpdates(generation: UInt64) async {
-        while coalescedCapacityUpdatePending && !Task.isCancelled && !state.refusingNewWork
+        while coalescedCapacityUpdatePending && !Task.isCancelled && !isShuttingDown && !state.refusingNewWork
             && coalescedCapacityUpdateGeneration == generation
         {
             coalescedCapacityUpdatePending = false
@@ -128,13 +128,34 @@ extension ProviderLoop {
         }
     }
 
+    func invalidateCapacityRefreshes() {
+        capacitySnapshotTicket &+= 1
+        coalescedCapacityUpdateGeneration &+= 1
+        coalescedCapacityUpdateTask?.cancel()
+        coalescedCapacityUpdateTask = nil
+        coalescedCapacityUpdatePending = false
+        trailingHeartbeatTask?.cancel()
+        trailingHeartbeatTask = nil
+    }
+
+    func ownsCapacitySnapshot(_ ticket: UInt64) -> Bool {
+        ticket == capacitySnapshotTicket && !isShuttingDown
+    }
+
     /// `attempt`: internal retry counter for the stale-snapshot guard below;
     /// callers use the default.
     internal func updateAggregateCapacity(attempt: Int = 0) async {
         // A member's capacity is its pair slot or nothing; it samples no
         // local memory (the pair's memory is on its owners).
         if isClusterMember { await refreshClusterPairCapacity(); return }
-        if let rebuild = capacityRebuildForTesting { await rebuild(); return }
+        guard !isShuttingDown else { return }
+        capacitySnapshotTicket &+= 1
+        let ticket = capacitySnapshotTicket
+        if let rebuild = capacityRebuildForTesting {
+            await rebuild()
+            if ownsCapacitySnapshot(ticket) { capacityPublishedTicketForTesting = ticket }
+            return
+        }
         // Reserve epoch at entry: the hops below (engine summary, KV
         // outstanding) are actor suspensions, and a reserve push landing
         // across them (a verified prefetch raising the floor, a retirement
@@ -196,6 +217,7 @@ extension ProviderLoop {
                         forGiB: loopConfig.config.provider.memoryReserveGB),
                     physicalBytes: engineV2SlotHooks?.physicalMemoryBytes
                         ?? ProcessInfo.processInfo.physicalMemory))
+            guard ownsCapacitySnapshot(ticket) else { return }
             allSlots.append(contentsOf: engineV2.slots)
             totalActive += engineV2.activeRequests
         }
@@ -386,6 +408,7 @@ extension ProviderLoop {
         for (_, slot) in modelSlots {
             let bridge = slot.engineV2
             postures.append(bridge.slotPosture(await bridge.mtpStatusSnapshot()))
+            guard ownsCapacitySnapshot(ticket) else { return }
         }
         lastLiveSlotPostures = postures
 
@@ -438,7 +461,7 @@ extension ProviderLoop {
     /// timer), and rebuilding here would re-enter the materiality check.
     internal func fireTrailingEventHeartbeat() async {
         trailingHeartbeatTask = nil
-        guard capacityHeartbeatThrottle.takeScheduledSend(now: .now) else { return }
+        guard !isShuttingDown, capacityHeartbeatThrottle.takeScheduledSend(now: .now) else { return }
         await coordinatorClient?.sendEventHeartbeat()
     }
 

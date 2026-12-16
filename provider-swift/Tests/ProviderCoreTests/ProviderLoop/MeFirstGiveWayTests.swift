@@ -285,6 +285,31 @@ struct MeFirstGiveWayTests {
 
 @Suite(.serialized)
 struct ProviderTerminalCapacityTests {
+    @Test(arguments: [false, true])
+    func suspendedAdmitCannotOverwriteCleanupOrShutdown(shutdown: Bool) async throws {
+        let h = try await MeFirstGiveWayTests.harness(meFirst: false)
+        let gate = GiveWayGate()
+        defer { gate.open() }
+        await h.loop.blockCapacityRefresh(gate)
+        await h.loop.scheduleAggregateCapacityUpdate()
+        let drain = try #require(await h.loop.coalescedCapacityUpdateTask)
+        try #require(await eventually { gate.isWaiting })
+        if shutdown {
+            await h.loop.invalidateCapacityRefreshes()
+        } else {
+            let direct = GiveWayGate()
+            direct.open()
+            await h.loop.blockCapacityRefresh(direct)
+            await h.loop.updateAggregateCapacity()
+            #expect(await h.loop.capacityPublishedTicketForTesting == h.loop.capacitySnapshotTicket)
+        }
+        let expected = await h.loop.capacityPublishedTicketForTesting
+        gate.open()
+        await drain.value
+        #expect(await h.loop.capacityPublishedTicketForTesting == expected)
+        await h.remove()
+    }
+
     @Test func daemonForwardsExplicitOptIn() {
         let key = ProviderLoop.coalesceTerminalCapacityKey
         #expect(LaunchAgent.passthroughEnvironment(from: [:])[key] == nil)

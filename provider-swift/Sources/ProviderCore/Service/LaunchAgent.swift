@@ -1114,6 +1114,11 @@ public enum LaunchAgent: Sendable {
         DecodeRateIdleAge.environmentKey,
         // The sub-floor rule's off switch (`EngineV2Bridge.subFloorRefusalKey`).
         EngineV2Bridge.subFloorRefusalKey,
+        // Qwen4-35B-A3B's near-prompt-end demanded checkpoint cut under its
+        // fixed prefill grid (`EngineV2Factory.qwen4NearEndCheckpointKey`);
+        // off unless `1`, `true`, `yes` or `on`, until cold-vs-warm parity is
+        // qualified.
+        EngineV2Factory.qwen4NearEndCheckpointKey,
     ] + MiMoV26DecodeDefaults.environmentKeys + MiMoV26DecodeDefaults.verifyEnvironmentKeys
 
     static let passthroughEnvKeys = [

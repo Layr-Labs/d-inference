@@ -73,6 +73,27 @@ struct SecurityCommandRunnerTests {
         #expect(checkMDMEnrollment(runner: unavailable) == .checkFailed)
     }
 
+    @Test("Hardened runtime reads the flags field, not the executable path")
+    func hardenedRuntimeFlagsField() {
+        let runner = SecurityCommandRunner { path, arguments in
+            #expect(path == "/usr/bin/codesign")
+            #expect(Array(arguments.prefix(2)) == ["--display", "--verbose"])
+            #expect(arguments.count == 3)
+            return SecurityCommandResult(terminationStatus: 0, stderr: """
+                Executable=/Users/someone/runtime/Fake.app/Contents/MacOS/fake
+                CodeDirectory v=20400 size=270 flags=0x2(adhoc) hashes=2+3 location=embedded
+                """)
+        }
+        #expect(!checkHardenedRuntimeEnabled(runner: runner))
+        let hardened = SecurityCommandRunner { _, _ in
+            SecurityCommandResult(terminationStatus: 0, stderr: """
+                Executable=/Users/someone/Fake.app/Contents/MacOS/fake
+                CodeDirectory v=20400 size=270 flags=0x10002(adhoc,runtime) hashes=2+3 location=embedded
+                """)
+        }
+        #expect(checkHardenedRuntimeEnabled(runner: hardened))
+    }
+
     @Test("The challenge reply's reads give up on a child that never exits and report not confirmed")
     func neverExitingChild() {
         // Every command becomes a real child that never exits, under a 1 s bound.

@@ -1,6 +1,6 @@
 # Provider trust with App Attest
 
-> Last updated: 2026-12-09
+> Last updated: 2026-12-16
 
 Qualified App Attest is the only provider authorization path. This explanation separates App Attest authorization from the shared dispatch checks, from the legacy evidence fields that remain, and from claims App Attest does not prove. The [authorization reference](../../reference/provider-authorization.md) owns configuration, deadlines and migration procedures.
 
@@ -287,7 +287,7 @@ off (observe-only) by default at that revision.
 
 Platform security, signed-artifact qualification and physical SIP/boot transitions need adversarial evidence on supported hardware. Synthetic tests establish code behavior, not resistance to every host compromise. The [encryption explanation](encryption.md) owns the plaintext and key-lifetime model; attestation does not alter it.
 
-In a release build, an app bundle that fails `verifyBundleSignature` (`SecurityHardening.swift`) keeps Darkbloom serving off like a boot-security refusal (`SecurityPosture.servingRefusals`, hold kind `bundle_signature`, shown by `status` and `doctor`), and the registration's `privacy_capabilities` reports the result as `bundle_signature`; a debug build only logs the failure. `verifyBundleSignature` waits for `codesign` with no time limit, so a stuck child holds up that check. The exit comes from `ProcessExitObserver`, which does not run the calling thread's run loop. `checkMDMEnrollment` reads `profiles status` through `SecurityCommandRunner.live`, also without a time limit.
+In a release build, an app bundle that fails `verifyBundleSignature` (`SecurityHardening.swift`) keeps Darkbloom serving off like a boot-security refusal (`SecurityPosture.servingRefusals`, hold kind `bundle_signature`, shown by `status` and `doctor`), and the registration's `privacy_capabilities` reports the result as `bundle_signature`; a debug build only logs the failure. `verifyBundleSignature` runs `codesign --verify --strict -R=<DarkbloomSigningIdentity.requirement>`, so a modified bundle or one re-signed ad-hoc or with another certificate fails, not only an unsigned one; `codesign --display --verbose` hardened-runtime detection reads the `flags=...(...)` field of the CodeDirectory line, not a substring of the executable path. `verifyBundleSignature` waits for `codesign` with no time limit, so a stuck child holds up that check. The exit comes from `ProcessExitObserver`, which does not run the calling thread's run loop. `checkMDMEnrollment` reads `profiles status` through `SecurityCommandRunner.live`, also without a time limit.
 
 A build made with SDK 27.2 must not compare Dates with `>=` or `<=`. SDK 27.2
 back-deploys those two operators as weak imports, and pre-release macOS 27.2
@@ -307,6 +307,7 @@ same thresholds. The release build refuses a binary that imports either symbol
 | Proof and bounded authorization | [coordinator/appattest/verify.go](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/appattest/verify.go), `authorization.go`, `service/authorization_identity.go`, `service/authorizer.go` |
 | Binding and final socket handoff | [coordinator/registry/inference_authorization.go](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/registry/inference_authorization.go); [coordinator/internal/inference/providerwire/provider_frame_handoff.go](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/internal/inference/providerwire/provider_frame_handoff.go) (`WriteDeferred`) |
 | Provider endpoint custody and transcript | `provider-swift/Sources/ProviderCore/ProviderLoop+AppAttestShadow.swift`; `provider-swift/Sources/ProviderAppAttest/ShadowProtocol.swift` |
+| Shadow request validation | `provider-swift/Sources/ProviderAppAttest/AppAttestShadowClient.swift` requires canonical standard base64 for the 44-character session and 32-byte endpoint key and a lowercase-hex 64-character account scope, matching `WorkerRequestValidation` |
 | Boot settings serving gate | `provider-swift/Sources/ProviderCore/Security/BootSecurity.swift` (`BootSecuritySnapshot.servingRefusals`); `provider-swift/Sources/ProviderCore/ProviderLoop+BootSecurityHold.swift` (`holdWithoutDarkbloomServing`) |
 | Canonical risk register | [Threat model](../../threat-model.yaml), especially `TB-002`, `TB-009`, `TB-011`, `T-052`–`T-058` and `T-076` |
 

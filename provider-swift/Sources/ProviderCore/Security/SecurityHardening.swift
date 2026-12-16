@@ -20,6 +20,7 @@
 /// guarantee that its memory cannot be read.
 
 import CryptoKit
+import DarkbloomSigningIdentity
 import Darwin
 import Foundation
 import os
@@ -231,8 +232,10 @@ func checkHardenedRuntimeEnabled(runner: SecurityCommandRunner) -> Bool {
         return false
     }
 
-    // Look for "flags=0x10000(runtime)" which indicates hardened runtime
-    let hasRuntime = output.contains("runtime")
+    // codesign writes "CodeDirectory ... flags=0x10000(runtime) ..." to
+    // stderr. Read the flag names inside that flags field, never the whole
+    // output: an executable path containing "runtime" is not the flag.
+    let hasRuntime = hardenedRuntimeFlag(in: output)
     if hasRuntime {
         logger.info("Hardened Runtime is enabled")
     } else {
@@ -241,13 +244,31 @@ func checkHardenedRuntimeEnabled(runner: SecurityCommandRunner) -> Bool {
     return hasRuntime
 }
 
+/// Whether a flags field in `codesign --display --verbose` output names the
+/// hardened runtime, e.g. `flags=0x10000(runtime)` or
+/// `flags=0x10000(runtime,library-validation)`.
+func hardenedRuntimeFlag(in output: String) -> Bool {
+    for line in output.components(separatedBy: .newlines) {
+        guard let start = line.range(of: "flags=")?.upperBound,
+              let open = line[start...].firstIndex(of: "("),
+              let close = line[open...].firstIndex(of: ")") else { continue }
+        let names = line[line.index(after: open)..<close]
+            .split(separator: ",")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+        return names.contains("runtime")
+    }
+    return false
+}
+
 // MARK: - Bundle Signature Verification
 
 /// Verify the app bundle's code signature using macOS codesign.
 ///
 /// If the binary is running from within a .app bundle, verify the
-/// bundle's code signature is valid. A modified bundle (any file changed)
-/// will fail this check.
+/// bundle's code signature is valid and satisfies Darkbloom's designated
+/// requirement (Developer ID team and pinned signing certificate). A modified
+/// bundle (any file changed) or one re-signed with another certificate,
+/// ad-hoc included, fails this check.
 ///
 /// Returns if the signature is valid or we're not in a bundle; throws
 /// `bundleSignatureInvalid` if it is invalid or `codesign` could not check it.
@@ -278,9 +299,10 @@ func verifyBundleSignature(executable: String?, codesign: String) throws {
 
     logger.info("Verifying app bundle signature: \(bundlePath, privacy: .public)")
 
+    let requirement = DarkbloomSigningIdentity.requirement(identifier: DarkbloomCodeSignature.bundleIdentifier)
     let process = Process()
     process.executableURL = URL(fileURLWithPath: codesign)
-    process.arguments = ["--verify", "--verbose=0", bundlePath]
+    process.arguments = ["--verify", "--strict", "--verbose=0", "-R=\(requirement)", bundlePath]
 
     let errPipe = Pipe()
     process.standardOutput = FileHandle.nullDevice

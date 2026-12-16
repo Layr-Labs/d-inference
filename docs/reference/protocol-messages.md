@@ -1,6 +1,6 @@
 # Provider ↔ coordinator protocol messages
 
-> Last updated: 2026-12-09
+> Last updated: 2026-12-16
 
 Every JSON frame on the provider WebSocket (`GET /ws/provider`), with the Go
 type, the Swift type, and the presence rule for each field. Go is the canon in
@@ -354,6 +354,7 @@ connection, first.
 | `response_padding` | `int` | `Int?` | opt | `1`: the provider pads the response chunks of an `inference_request` that carries `response_padding: 1` ([response padding](#response-chunk-padding); `ResponseFramePadding`, `provider-swift/Sources/ProviderCore/Crypto/ResponseFramePadding.swift`). Older providers omit it; older coordinators ignore it |
 | `sealed_cache_scope` | `int` | `Int?` | opt | `1`: the provider reads the attempt's cache scope from the sealed `_darkbloom_cache` copy, and a release build serves the prefix cache only from it ([below](#sealed-cache-scope)). A coordinator sends such a provider the copy alone. Older providers omit it; older coordinators ignore it |
 | `attestation_signing_protocol` | `int` | `Int?` | opt | `1` (`AttestationSigningProtocol.advertised`): the provider signs its [`attestation_response`](#attestation_response) signatures behind purpose labels when a challenge asks for them (`signing_protocol`). Fixed for the connection. Older providers omit it; older coordinators ignore it |
+| `chunk_framing_protocol` | `int` | `Int?` | opt | `1` (`CompactChunkFraming.protocolVersion`): the provider offers compact binary [`inference_response_chunk`](#inference_response_chunk) frames, sent only with `DARKBLOOM_COMPACT_FRAMING=1` (`CompactChunkFraming.offeredProtocol`, `provider-swift/Sources/ProviderCore/Protocol/CompactChunkFraming.swift`). The coordinator grants it with `compact_framing` only when its own `EIGENINFERENCE_COMPACT_FRAMING=1` is on. Omitted by default and by older providers; with either switch off the JSON chunk frame is byte-for-byte unchanged |
 | `blind_protocol` | `int` | `Int?` | opt | `1`: the provider serves [blind requests](#blind-requests). Sent only when the build pins a coordinator request-signing key for blind requests that has not expired, the Mac has its Secure Enclave signer, serves alone (never as a cluster member) and its posture holds SIP on, Secure Boot full, debugger attachment denied and core dumps off (`ProviderLoop.blindRequestRegistration`, `provider-swift/Sources/ProviderCore/ProviderLoop+BlindRequest.swift`). Omitted otherwise, and by older providers |
 | `request_signing` | `ProviderRequestSigning` | `ProviderRequestSigning?` | opt | `{"keys":[{"kid":…,"expires_at_ms":…}]}`: the coordinator request-signing keys the build pins for blind requests that have not expired by the Mac's clock (`kid` is the RFC 7638 thumbprint, unpadded base64url). Sent beside `blind_protocol` only. A hint: a peer that changes it can only cause refusals (`provider-swift/Sources/ProviderCore/Protocol/ProviderRequestSigning.swift`) |
 | `apns_device_token` | `string` | `String?` | opt | hex APNs token for the `E_K(nonce)` code-identity push |
@@ -971,6 +972,29 @@ Go `InferenceResponseChunkMessage` · Swift `InferenceResponseChunk`.
 | `data` | `string` | `String` | opt | SSE chunk text; empty when E2E encryption is active |
 | `encrypted_data` | `*EncryptedPayload` | `EncryptedPayload?` | opt | [`EncryptedPayload`](#encryptedpayload); padded when the request asked ([below](#response-chunk-padding)) |
 
+#### Compact binary chunk framing
+
+Default off and negotiated per connection. With `DARKBLOOM_COMPACT_FRAMING=1`
+the provider offers `register.chunk_framing_protocol: 1`; a coordinator with
+`EIGENINFERENCE_COMPACT_FRAMING=1` that accepts the registration sends
+[`compact_framing`](#compact_framing), and the provider then sends each
+`inference_response_chunk` as one WebSocket binary message
+(`ChunkFrameWriter` binary context) with these bytes:
+
+1. `0xDA` (magic), `0x01` (version), `0x01` (frame type
+   `inference_response_chunk`).
+2. Four fields in order, each a uvarint (`binary.PutUvarint`) length followed
+   by that many UTF-8 bytes: `request_id`, `data`, `ephemeral_public_key`,
+   `ciphertext` (both empty when `encrypted_data` is absent).
+
+The semantics equal the JSON message above. The provider falls back to JSON on
+every reconnect until granted again; a coordinator that never grants it gets
+JSON. The provider-side encoder/decoder and negotiation state live in
+`provider-swift/Sources/ProviderCore/Protocol/CompactChunkFraming.swift`; the
+coordinator decoder is `darkbloom-platform:coordinator/internal/chunkframing`,
+which also sniffs the `0xDA 0x01 0x01` header so split-shape sessions (which
+lose the WebSocket message type) accept the binary frame only after the grant.
+
 #### Response chunk padding
 
 For an `inference_request` with `response_padding: 1` (never a blind one), the
@@ -1397,6 +1421,23 @@ nonce).
 | `execution_role` | string | `ProviderExecutionRole` | req | exactly `cluster_member` |
 | `member_registration_nonce` | string | String | req | exact nonce from this connection's registration |
 | `provider_id` | string | String | req | nonempty, at most 128 UTF-8 bytes |
+
+### `compact_framing`
+
+Go `CompactFramingMessage` (`darkbloom-platform:coordinator/protocol/messages.go`,
+`TypeCompactFraming`) · Swift `CoordinatorMessage.compactFraming`. Sent once per
+connection as a JSON text frame after `register` is accepted, only when the
+coordinator has `EIGENINFERENCE_COMPACT_FRAMING=1` and the provider offered
+`chunk_framing_protocol >= 1`. On the grant the provider switches
+`inference_response_chunk` to [compact binary frames](#compact-binary-chunk-framing)
+on that connection; a connection teardown resets it to JSON. Old providers
+never offer the field, so they never receive this message type; a new provider
+against an old coordinator gets no grant and keeps sending JSON.
+
+| JSON key | Go | Swift | Presence | Notes |
+|---|---|---|---|---|
+| `type` | string | String | req | exactly `compact_framing` |
+| `protocol` | `int` | `Int` | req | `1` |
 
 ### `inference_request`
 

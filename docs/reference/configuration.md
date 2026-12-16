@@ -1,6 +1,6 @@
 # Configuration reference
 
-> Last updated: 2026-12-15
+> Last updated: 2026-12-16
 
 Provider CLI and native-runtime environment variables, compiled defaults and reading symbols. Secrets are named, never valued. Unless specified otherwise, values are read at process start.
 
@@ -8,6 +8,12 @@ Coordinator, console and admin settings belong to the [platform configuration re
 Pinned platform links on this page are immutable evidence snapshots, not claims
 about current platform behavior. For current settings and behavior, consult the
 latest default branch of [darkbloom-platform](https://github.com/Layr-Labs/darkbloom-platform).
+
+## Provider WebSocket transport
+
+| Variable / field | Default / behavior | Consumer |
+|---|---|---|
+| `DARKBLOOM_COMPACT_FRAMING` | Unset/off: the provider registers and sends `inference_response_chunk` as JSON text. `1`: the provider offers `register.chunk_framing_protocol: 1` and, only after a coordinator with `EIGENINFERENCE_COMPACT_FRAMING=1` answers with `compact_framing`, sends the chunk as a v1 binary WebSocket frame ([protocol messages](protocol-messages.md#compact-binary-chunk-framing)). Rollback: unset restores JSON byte for byte; a coordinator of an earlier build never grants it | `provider-swift/Sources/ProviderCore/Protocol/CompactChunkFraming.swift` (`providerOptIn`, `offeredProtocol`), `Coordinator/CoordinatorClient.swift` (`chunkFraming`), `Coordinator/ChunkFrameWriter.swift` |
 
 ## Local GLM qualification
 

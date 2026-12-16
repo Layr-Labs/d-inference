@@ -162,6 +162,9 @@ extension CoordinatorClient {
             // quote snapshot is dropped with it so quotes never answer from a
             // session the new coordinator connection has not seen.
             self.sessionRegistered = false
+            // Compact chunk framing is per connection: a reconnect starts on
+            // JSON text until the coordinator grants binary framing again.
+            self.chunkFraming.reset()
             // One negotiation per connection: a late prior acknowledgment must
             // never open the next connection's member wait.
             self.memberNegotiation = nil

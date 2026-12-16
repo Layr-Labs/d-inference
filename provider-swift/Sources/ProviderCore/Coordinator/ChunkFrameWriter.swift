@@ -19,6 +19,13 @@
 //     serialized on ChunkBatcher's queue, so the context is never used
 //     concurrently.
 //
+// Compact binary framing (contract B): once the coordinator grants it on this
+// connection, the chunk encoder emits v1 binary frames instead of JSON text.
+// The writer keeps a pre-allocated binary metadata/context beside the text pair
+// and picks the opcode per frame from the frame's own header, so a batch that
+// straddles a negotiation or teardown boundary still puts every frame on the
+// wire with the opcode its bytes were encoded for.
+//
 // One writer is created per WebSocket session (in `connectAndRun`) and captured
 // by the batcher's sink closure; it dies with the session.
 
@@ -36,6 +43,8 @@ final class ChunkFrameWriter: @unchecked Sendable {
     // Opt 3: allocated once, reused for every chunk on this connection.
     private let textMetadata: NWProtocolWebSocket.Metadata
     private let textContext: NWConnection.ContentContext
+    private let binaryMetadata: NWProtocolWebSocket.Metadata
+    private let binaryContext: NWConnection.ContentContext
 
     init(connection: NWConnection, logger: CoordinatorWSLogger) {
         self.connection = connection
@@ -46,6 +55,18 @@ final class ChunkFrameWriter: @unchecked Sendable {
             identifier: "chunk",
             metadata: [metadata]
         )
+        let binary = NWProtocolWebSocket.Metadata(opcode: .binary)
+        self.binaryMetadata = binary
+        self.binaryContext = NWConnection.ContentContext(
+            identifier: "chunk-binary",
+            metadata: [binary]
+        )
+    }
+
+    /// WebSocket opcode for an encoded chunk frame: the compact v1 binary
+    /// header selects `.binary`; JSON text selects `.text`.
+    static func opcode(for frame: Data) -> NWProtocolWebSocket.Opcode {
+        CompactChunkFraming.isCompactChunkFrame(frame) ? .binary : .text
     }
 
     /// Write a batch of frames inside a single `NWConnection.batch {}`.
@@ -56,10 +77,13 @@ final class ChunkFrameWriter: @unchecked Sendable {
     /// and control path fail identically.
     func write(_ frames: [Data]) {
         let connection = self.connection
-        let context = self.textContext
+        let textContext = self.textContext
+        let binaryContext = self.binaryContext
         let logger = self.logger
         connection.batch {
             for frame in frames {
+                let context = CompactChunkFraming.isCompactChunkFrame(frame)
+                    ? binaryContext : textContext
                 connection.send(
                     content: frame,
                     contentContext: context,

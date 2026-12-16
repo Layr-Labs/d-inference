@@ -88,6 +88,18 @@ struct PrefixCacheReceiptTests {
         #expect(signal.prefixCacheHitTokens == 4096)
     }
 
+    @Test func inconsistentAdoptionCannotCreditUsage() {
+        for (matched, saved) in [(256, 0), (256, 257), (512, 512), (1024, 512)] {
+            let signal = EngineV2RequestUsageSignal()
+            signal.record(stageResult: .init(disposition: .staged(matchedTokens: 256,
+                expectedPrefillTokensSaved: 256, shortenedByCorruption: false), stageMs: 2))
+            signal.record(usage: .init(promptTokens: 768, completionTokens: 1, prefixCacheOutcome: .hit,
+                prefixCacheTier: .snapshot, prefixCacheMatchedTokens: matched, prefixCachePrefillTokensSaved: saved))
+            #expect(signal.prefixCacheHitTokens == 0)
+            #expect(signal.lookupResult?.cachedTokens == 0)
+        }
+    }
+
     @Test("a staged match whose adoption failed reports no cached tokens")
     func failedAdoptionReportsNoCachedTokens() throws {
         let signal = EngineV2RequestUsageSignal()

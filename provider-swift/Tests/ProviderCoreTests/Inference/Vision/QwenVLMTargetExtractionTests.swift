@@ -883,11 +883,9 @@ struct QwenVLMTargetExtractionTests {
             let hasResidentBank = cacheEnabled && memoryEnabled
             #expect(engine.capacity().kvBytesCapacity == slotBytes - (hasResidentBank ? residentBytes : 0))
             #expect((engine.hybridPrefixCache != nil) == hasResidentBank)
-            // When the resident L1 bank is enabled alongside complete SSD L2,
-            // EngineV2 checks L1 ahead of L2 and emits `.memory` evidence on
-            // L1 hits and publications.
-            #expect((bridge.residentPrefixCacheEvidence != nil) == hasResidentBank)
-            #expect((bridge.residentPrefixCacheEvidenceSequencer != nil) == hasResidentBank)
+            // Qwen 3.5 with a complete store uses durable-only lookup.
+            #expect(bridge.residentPrefixCacheEvidence == nil)
+            #expect(bridge.residentPrefixCacheEvidenceSequencer == nil)
             if cacheEnabled {
                 let store = try #require(bridge.ssdHybridCheckpointStore)
                 let engineStore = try #require(engine.completePrefixCache)

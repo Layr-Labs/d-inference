@@ -1,4 +1,5 @@
 import Foundation
+import MLXLMCommon
 import Testing
 
 @testable import ProviderCore
@@ -46,6 +47,66 @@ struct PrefixCacheEvidenceSequencerTests {
         weak var value: PrefixCacheEvidenceSequencer?
 
         init(_ value: PrefixCacheEvidenceSequencer?) { self.value = value }
+    }
+
+    @Test(arguments: ["cold", "tie", "deeper", "evicted", "noSpace"])
+    func dualTierLookupBarrier(scenario: String) async throws {
+        let capability = capability()
+        let pause = Pause()
+        let memory = PrefixCacheEvidenceSequencer(tier: .memory) {
+            pause.pauseOnce()
+            return capability
+        }
+        let ssd = PrefixCacheEvidenceSequencer { capability }
+        defer { memory.shutdown(); ssd.shutdown(); pause.resume.signal() }
+        let messages = Messages()
+        let callbacks = try #require(EngineV2Bridge.evidenceCallbacks(memory: memory, durable: ssd,
+            requestID: "r", nonce: "n", send: SendHandle(messages.append)))
+        let signal = EngineV2RequestUsageSignal(onLookupResolved: callbacks.lookup, onCacheReady: callbacks.ready)
+        let hashes = [Data(repeating: 1, count: 32), Data(repeating: 2, count: 32)]
+        let anchors = [PrefixCacheAnchor(chainHash: String(repeating: "01", count: 32), tokenCount: 256),
+                       PrefixCacheAnchor(chainHash: String(repeating: "02", count: 32), tokenCount: 512)]
+        let proof = ResidentPrefixCachePromptProof(anchors: anchors)
+        signal.recordResidentPrompt(proof, skippedSSDPrompt: anchors.last)
+        let l1 = scenario == "tie"
+        let l2 = scenario == "deeper" || scenario == "evicted"
+        if l1 || scenario == "deeper" { signal.recordResidentPrefixCandidate() }
+        if !l1 {
+            signal.record(stageResult: .init(disposition: l2 ? .staged(matchedTokens: 512,
+                expectedPrefillTokensSaved: 512, shortenedByCorruption: false) : .missAbsent,
+                stageMs: 2, chainHashes: hashes, blockSize: 256))
+        }
+        pause.arm()
+        signal.recordResidentPublication(checkpointTokens: [256, 512])
+        try #require(await pause.waitUntilEntered())
+        if scenario != "noSpace" {
+            callbacks.ready(.init(readyTokens: 512, requiredRecomputeTokens: 0, expectedPrefillTokensSaved: 512,
+                tier: .ssd, stageMs: 2, finalAnchor: anchors.last, readyAnchors: anchors))
+        }
+        let matched = l1 ? 256 : l2 ? 512 : 0
+        signal.record(usage: .init(promptTokens: 513, completionTokens: 1,
+            prefixCacheOutcome: matched > 0 ? .hit : .miss, prefixCacheTier: l1 ? .resident : l2 ? .snapshot : nil,
+            prefixCacheMatchedTokens: matched, prefixCachePrefillTokensSaved: matched))
+        callbacks.terminal(terminal())
+        callbacks.terminal(terminal())
+        await waitForMessages(messages, count: scenario == "noSpace" ? 1 : 2)
+        #expect(!messageKinds(messages.snapshot).contains("error:r"))
+        pause.resume.signal()
+        await waitForMessages(messages, count: scenario == "noSpace" ? 4 : 5)
+        let kinds = messageKinds(messages.snapshot)
+        #expect(kinds.last == "error:r")
+        #expect(kinds.filter { $0 == "error:r" }.count == 1)
+        var outcomes: [PrefixCacheTier: PrefixCacheLookupOutcome] = [:]
+        var publications: [PrefixCacheTier] = []
+        for message in messages.snapshot {
+            if case .prefixCacheLookupV2(let value) = message, let tier = value.tier { outcomes[tier] = value.outcome }
+            if case .prefixCacheReadyV2(let value) = message { publications.append(value.tier) }
+        }
+        #expect(outcomes[.memory] == (l1 ? .hit : scenario == "deeper" ? .skippedPolicy : .missAbsent))
+        #expect(outcomes[.ssd] == (l2 ? .hit : l1 ? .skippedPolicy : .missAbsent))
+        #expect(publications.contains(.memory))
+        #expect(publications.contains(.ssd) == (scenario != "noSpace"))
+        #expect(signal.lookupResult?.cachedTokens == matched)
     }
 
     @Test("closed cache still forwards completion and error exactly once", arguments: [false, true])
@@ -292,6 +353,11 @@ struct PrefixCacheEvidenceSequencerTests {
         unmeasuredCallbacks.terminal(terminal(requestID: "nil-stage", completed: true))
         await waitForMessages(unmeasuredMessages, count: 1)
         #expect(messageKinds(unmeasuredMessages.snapshot) == ["complete:nil-stage"])
+        for invalid in [-1.0, .nan, .infinity, -.infinity] {
+            #expect(PrefixCacheLookupResult(outcome: .hit, tier: .ssd, stageMs: invalid).stageMs == nil)
+            #expect(PrefixCacheReadyResult(readyTokens: 2048, requiredRecomputeTokens: 0,
+                expectedPrefillTokensSaved: 2048, tier: .ssd, stageMs: invalid).stageMs == nil)
+        }
     }
 
     private func makeSequencer() -> PrefixCacheEvidenceSequencer {

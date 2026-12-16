@@ -7,6 +7,7 @@
 
 import Foundation
 import MLXLMCommon
+import Metal
 import ProviderCoreFoundation
 
 /// Bridges one `CBv2Engine` (one loaded model) to the provider's
@@ -700,16 +701,15 @@ public actor EngineV2Bridge {
         self.prefixCacheEvidenceSequencer = durableSource.map {
             PrefixCacheEvidenceSequencer(source: $0)
         }
-        // `EngineV2.resolvePrefixLookup` checks the resident L1 bank ahead of
-        // the durable L2 complete-checkpoint store and adopts L1 whenever its
-        // match is at least as deep as L2. Advertise resident memory evidence
-        // whenever `hybridPrefixCache` is hosted so L1 hits and publications
-        // emit `.memory` receipts alongside L2 `.ssd` receipts.
+        // A configured bank may be dormant when the SDK selects durable-only
+        // lookup. Do not advertise that bank or let a peek suppress SSD staging.
+        let live = engine as? EngineV2
+        let activeBank = live?.hybridPrefixCache != nil && (live?.completePrefixCache == nil
+            || Self.dualTierEligible(modelID: modelId, gpu: MTLCreateSystemDefaultDevice()?.name ?? "",
+                environment: ProcessInfo.processInfo.environment))
         // A distributed engine's prefix caches live on its peers; it reports
         // the frontiers both hold, so it may advertise the memory tier too.
-        let residentEvidence = engine is DistributedCBv2Engine ? residentPrefixCacheEvidence
-            : (engine as? EngineV2)?.hybridPrefixCache == nil
-            ? nil : residentPrefixCacheEvidence
+        let residentEvidence = engine is DistributedCBv2Engine || activeBank ? residentPrefixCacheEvidence : nil
         self.residentPrefixCacheEvidence = residentEvidence
         self.residentPrefixCacheEvidenceSequencer = residentEvidence.map { evidence in
             PrefixCacheEvidenceSequencer(tier: .memory, capabilityProvider: { [weak evidence] in

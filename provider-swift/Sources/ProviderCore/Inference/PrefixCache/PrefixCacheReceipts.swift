@@ -3,6 +3,26 @@ import Foundation
 /// Provider-side result used to build both the lookup receipt and terminal
 /// usage. A lookup is final only after the engine resolves adoption.
 public struct PrefixCacheLookupResult: Sendable, Equatable {
+    /// Routing only. The non-adopting tier cannot carry a match or any usage.
+    struct NonAdoption: Sendable, Equatable {
+        let tier: PrefixCacheTier
+        let outcome: PrefixCacheLookupOutcome
+        let prompt: PrefixCacheAnchor
+        let stageMs: Double?
+
+        init?(_ result: PrefixCacheLookupResult) {
+            guard result.outcome != .hit, let tier = result.tier, let prompt = result.promptAnchor else { return nil }
+            self.tier = tier
+            self.outcome = result.outcome
+            self.prompt = prompt
+            self.stageMs = result.stageMs
+        }
+
+        var lookup: PrefixCacheLookupResult {
+            .init(outcome: outcome, tier: tier, stageMs: stageMs, promptAnchor: prompt)
+        }
+    }
+    var otherTier: NonAdoption?
     public let outcome: PrefixCacheLookupOutcome
     public let tier: PrefixCacheTier?
     public let cachedTokens: Int

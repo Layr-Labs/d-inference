@@ -35,6 +35,7 @@ public final class EngineV2RequestUsageSignal: @unchecked Sendable {
     private var terminalObservationPending = false
     private var terminalWaiters: [CheckedContinuation<Void, Never>] = []
     private var residentProof: ResidentPrefixCachePromptProof?
+    private var skippedSSDPrompt: PrefixCacheAnchor?
     private let onLookupResolved: (@Sendable (PrefixCacheLookupResult) -> Void)?
     let onCacheReady: (@Sendable (PrefixCacheReadyResult) -> Void)?
 
@@ -87,6 +88,7 @@ public final class EngineV2RequestUsageSignal: @unchecked Sendable {
             _lookupResult = nil
             _residentCandidateSeen = false
             residentProof = nil
+            skippedSSDPrompt = nil
             _prefixCacheHitTokens = nil
             _resolvedPrefixCacheHitTokens = nil
             _prefixCachePrefillTokensSaved = nil
@@ -143,14 +145,13 @@ public final class EngineV2RequestUsageSignal: @unchecked Sendable {
         fallbackTier: PrefixCacheTier = .memory
     ) {
         let resolved: PrefixCacheLookupResult? = lock.withLock {
-            // `prefixCacheHitTokens` is the pre-v1 compatibility alias. Old
-            // scripted engines may set only that field, so let it raise (never
-            // lower) the richer counts.
-            let matched = max(0, usage.prefixCacheMatchedTokens, usage.prefixCacheHitTokens)
-            let saved = max(0, usage.prefixCachePrefillTokensSaved, usage.prefixCacheHitTokens)
-            let engineOutcome: CBv2PrefixCacheOutcome =
-                usage.prefixCacheOutcome == .disabled && usage.prefixCacheHitTokens > 0
-                ? .hit : usage.prefixCacheOutcome
+            // The compatibility alias represents saved work, not an independent
+            // match. Only an adopted, internally consistent span can earn credit.
+            let legacy = usage.prefixCacheOutcome == .disabled && usage.prefixCacheHitTokens > 0
+                && usage.prefixCacheMatchedTokens == 0 && usage.prefixCachePrefillTokensSaved == 0
+            let matched = legacy ? usage.prefixCacheHitTokens : usage.prefixCacheMatchedTokens
+            let saved = legacy ? matched : usage.prefixCachePrefillTokensSaved
+            var engineOutcome: CBv2PrefixCacheOutcome = legacy ? .hit : usage.prefixCacheOutcome
             // EngineV2 reports the tier that ACTUALLY won adoption. This is
             // essential when resident L1 and staged SSD L2 both match: SSD
             // may have completed its pre-submit read, but a zero-copy L1 win
@@ -161,14 +162,20 @@ public final class EngineV2RequestUsageSignal: @unchecked Sendable {
             case .snapshot: .ssd
             case nil: nil
             }
+            let invalidStage = engineTier == .ssd && _stageResult.map {
+                $0.tier != .ssd || $0.stagedTokens < matched || !$0.stageMs.isFinite || $0.stageMs < 0
+            } == true
+            if engineOutcome == .hit && (saved <= 0 || saved > matched || matched > usage.promptTokens || invalidStage) {
+                engineOutcome = .adoptionFailed
+            }
             // Client-facing `cached_tokens` (standalone server usage and the
             // provider SSE splice) means prompt tokens actually reused. A
             // matched checkpoint whose adoption failed or was skipped reused
             // nothing; the resolved lookup below reports it the same way.
             let measuredHitTokens = engineOutcome == .hit ? matched : 0
-            _prefixCacheHitTokens = measuredHitTokens
+            _prefixCacheHitTokens = _cacheDisabled ? 0 : measuredHitTokens
             _resolvedPrefixCacheHitTokens = measuredHitTokens
-            _prefixCachePrefillTokensSaved = saved
+            _prefixCachePrefillTokensSaved = !_cacheDisabled && engineOutcome == .hit ? saved : 0
             if _cacheDisabled { return nil }
             let unresolvedTier: PrefixCacheTier =
                 _residentCandidateSeen ? .memory : fallbackTier
@@ -213,7 +220,19 @@ public final class EngineV2RequestUsageSignal: @unchecked Sendable {
                 _lookupResult = resolved
                 _resolvedPrefixCacheHitTokens = resolved.cachedTokens
             }
-            guard !didEmitLookup, let result = _lookupResult else { return nil }
+            guard !didEmitLookup, var result = _lookupResult else { return nil }
+            if result.tier == .ssd, let residentProof {
+                // A shorter resident candidate losing to SSD is not a miss.
+                let missed = engineOutcome == .miss || (engineTier == .ssd && !_residentCandidateSeen)
+                result.otherTier = .init(residentProof.resolve(.init(
+                    outcome: missed ? .missAbsent : .skippedPolicy, tier: .memory)))
+            } else if result.tier == .memory {
+                if let stage = _stageResult, stage.tier == .ssd {
+                    result.otherTier = .init(stage.resolved(failure: .policy))
+                } else if let skippedSSDPrompt {
+                    result.otherTier = .init(.init(outcome: .skippedPolicy, tier: .ssd, promptAnchor: skippedSSDPrompt))
+                }
+            }
             didEmitLookup = true
             return result
         }
@@ -226,7 +245,7 @@ public final class EngineV2RequestUsageSignal: @unchecked Sendable {
         let tokens = max(0, prefixCacheHitTokens)
         record(
             usage: CBv2Usage(
-                promptTokens: 0,
+                promptTokens: tokens,
                 completionTokens: 0,
                 prefixCacheHitTokens: tokens,
                 prefixCacheOutcome: tokens > 0 ? .hit : .miss,
@@ -238,8 +257,11 @@ public final class EngineV2RequestUsageSignal: @unchecked Sendable {
         lock.withLock { _stageResult = stageResult }
     }
 
-    func recordResidentPrompt(_ proof: ResidentPrefixCachePromptProof) {
-        lock.withLock { residentProof = proof }
+    func recordResidentPrompt(_ proof: ResidentPrefixCachePromptProof, skippedSSDPrompt: PrefixCacheAnchor? = nil) {
+        lock.withLock {
+            residentProof = proof
+            self.skippedSSDPrompt = skippedSSDPrompt
+        }
     }
 
     func recordResidentPublication(checkpointTokens: [Int]) {

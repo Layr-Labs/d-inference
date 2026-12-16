@@ -89,6 +89,7 @@ actor PrefixCacheEvidenceSequencer {
         nonce: String,
         send: SendHandle,
         forwardTerminal: Bool = true,
+        terminalSend: SendHandle? = nil,
         readyBoundaryMode: String? = nil
     ) -> PrefixCacheV2EvidenceCallbacks? {
         guard enqueueGate.isOpen, let capability = capabilityProvider() else { return nil }
@@ -115,12 +116,12 @@ actor PrefixCacheEvidenceSequencer {
             terminal: { [weak self] message in
                 guard terminalGate.claim() else { return }
                 if let self {
-                    self.enqueue(.terminal(context, message, send))
+                    self.enqueue(.terminal(context, message, terminalSend ?? send))
                 } else if context.forwardTerminal {
                     // Accepted commands retain the sequencer until they have
                     // drained, so deallocation means there is no queued proof
                     // left for this direct fallback to overtake.
-                    send.send(message)
+                    (terminalSend ?? send).send(message)
                 }
             })
     }

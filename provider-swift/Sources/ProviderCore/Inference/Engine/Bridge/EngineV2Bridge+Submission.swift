@@ -580,7 +580,7 @@ extension EngineV2Bridge {
             throw MultiModelBatchSchedulerEngineError.generationFailed("Native block engine configuration is invalid")
         }
         let residentPrefixCandidate: CBv2ResidentPrefixCandidate? =
-            imageCacheEnabled && multimodal == nil
+            imageCacheEnabled && multimodal == nil && (ssdHybridCheckpointStore == nil || residentPrefixCacheEvidence != nil)
             ? ownedEngine?.residentPrefixCandidate(for: cbv2Request) : nil
         if residentPrefixCandidate != nil {
             usageSignal?.recordResidentPrefixCandidate()
@@ -646,7 +646,9 @@ extension EngineV2Bridge {
                     tokens: promptTokens, scope: imageBoundCacheScope,
                     precomputedChainHashes: reusableChain)
                 {
-                    usageSignal.recordResidentPrompt(proof)
+                    // Only reuse an anchor when contract, scope and block geometry match.
+                    usageSignal.recordResidentPrompt(proof,
+                        skippedSSDPrompt: reusableChain == nil ? nil : proof.anchors.last)
                     evidence.register(receiptID: receiptID, signal: usageSignal)
                 }
             }

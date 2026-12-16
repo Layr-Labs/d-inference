@@ -62,7 +62,9 @@ struct SecurityCommandRunnerTests {
         // These diagnostic probes inspect output even when the tool exits nonzero.
         #expect(checkRDMADisabled(runner: result(status: 1, stdout: "disabled\n")))
         #expect(!checkRDMADisabled(runner: result(status: 0, stdout: "enabled")))
-        #expect(checkHardenedRuntimeEnabled(runner: result(status: 1, stderr: "flags=0x10000(runtime)")))
+        #expect(checkHardenedRuntimeEnabled(runner: result(status: 1, stderr: """
+            CodeDirectory v=20400 size=270 flags=0x10000(runtime) hashes=2+3 location=embedded
+            """)))
         #expect(!checkHardenedRuntimeEnabled(runner: result(status: 0, stdout: "runtime")))
         #expect(systemVolumeHash(runner: result(status: 1,
             stdout: "APFS Snapshot Name: com.apple.os.update-ABC123\n")) == "ABC123")
@@ -71,6 +73,27 @@ struct SecurityCommandRunnerTests {
         #expect(!checkHardenedRuntimeEnabled(runner: unavailable))
         #expect(systemVolumeHash(runner: unavailable) == nil)
         #expect(checkMDMEnrollment(runner: unavailable) == .checkFailed)
+    }
+
+    @Test("Hardened runtime reads the flags field, not the executable path")
+    func hardenedRuntimeFlagsField() {
+        let runner = SecurityCommandRunner { path, arguments in
+            #expect(path == "/usr/bin/codesign")
+            #expect(Array(arguments.prefix(2)) == ["--display", "--verbose"])
+            #expect(arguments.count == 3)
+            return SecurityCommandResult(terminationStatus: 0, stderr: """
+                Executable=/Users/someone/runtime/flags=0x10000(runtime)/Fake.app/Contents/MacOS/fake
+                CodeDirectory v=20400 size=270 flags=0x2(adhoc) hashes=2+3 location=embedded
+                """)
+        }
+        #expect(!checkHardenedRuntimeEnabled(runner: runner))
+        let hardened = SecurityCommandRunner { _, _ in
+            SecurityCommandResult(terminationStatus: 0, stderr: """
+                Executable=/Users/someone/Fake.app/Contents/MacOS/fake
+                CodeDirectory v=20400 size=270 flags=0x10002(adhoc,runtime) hashes=2+3 location=embedded
+                """)
+        }
+        #expect(checkHardenedRuntimeEnabled(runner: hardened))
     }
 
     @Test("The challenge reply's reads give up on a child that never exits and report not confirmed")

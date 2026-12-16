@@ -614,3 +614,7 @@ Adversarial CPU-only coverage lives in
 - [Provider inference engine](inference.md)
 - [Hardware and memory safeguards](hardware-support.md)
 - [Prefix-cache contracts](prefix-cache.md)
+
+## Prompt token carry and incremental detokenization core (default off)
+
+The provider's serving path (`MultiModelBatchSchedulerEngine` through `ProviderPromptContractPipeline.tokenizeMeasured`) accepts the coordinator's sealed `_darkbloom_prompt_tokens` carry only when `DARKBLOOM_PROMPT_TOKEN_CARRY=1` is set (read once per process, forwarded by the LaunchAgent registry, ignored for blind requests and Qwen4/Gemma 4 native renderer routes). `PromptTokenCache` renders the prompt as before and `PromptTokenCarryResolution` uses the carried IDs only when the loaded model's prompt contract matches `prompt_contract_id`, the rendered prompt's SHA-256 verifies, every ID exists in the loaded vocabulary, and the first 4 carried prompts of each tokenizer/template match local tokenization; otherwise it falls back to the unchanged scoped piece cache and stock tokenizer and schedules background verification. Unsetting the switch ignores the member byte for byte. The standalone `IncrementalDetokenizationCore` decodes byte-level BPE pieces incrementally, holding back only an incomplete trailing UTF-8 scalar and matching batch decode's replacement behavior; it is a verified pure core in this repository and is not yet wired into the engine's `DetokenizerV2` in the mlx-swift-lm submodule.

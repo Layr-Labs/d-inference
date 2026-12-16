@@ -1,0 +1,4 @@
+### Teacher-forced KV quantization quality gate
+
+- `darkbloom benchmark --kv-quality-gate-reference <native.json> --kv-quality-gate-candidate <quantized.json>` evaluates a native and a quantized teacher-forced report pair without loading a model, config or weights. It binds matching model aggregate, input hash, executable, metallib, paged backend, checkpoint precision, KV capacity, Gemma settings, forward activity and per-position forced contexts, rechecks report controls, and evaluates mean and worst-position NLL drift, top-1 agreement, first divergence, and forced-token/matched-argmax logit, log-sum-exp and top-two-margin errors against strict quality-neutral thresholds.
+- Exit status is 0 only for PASS, 1 for a threshold FAIL, and 2 for INCONCLUSIVE or invalid input. The gate is evaluation tooling only: live KV precision stays native by default and per-model quantized profiles are not enabled by this change.

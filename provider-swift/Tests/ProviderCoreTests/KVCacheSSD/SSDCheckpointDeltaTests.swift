@@ -95,6 +95,51 @@ struct SSDCheckpointDeltaTests {
         #expect(await f.budget.outstandingReservedBytes() == 0)
     }
 
+    @Test("a cached delta proof expires with its parent and a fresh donation rewrites a standalone checkpoint")
+    func duplicateDeltaIdentityCache() async throws {
+        try await Device.withDefaultDevice(.cpu) {
+            let f = try SSDHybridCheckpointTestFixture(tokenCount: 1025)
+            defer { f.remove() }
+            let store = try f.makeStore(incrementalCheckpoints: true, duplicateIdentityCache: true)
+            defer { store.close() }
+            try await Self.turn(f, store, id: 1, restores: nil, donates: 256)
+            try await Self.turn(f, store, id: 2, restores: 256, donates: 512)
+            #expect(store.stats().deltaFilesWritten == 1)
+
+            let readsBefore = store.stats().filesRead
+            let bytesBefore = store.stats().donationReadBytes
+            #expect(try await f.donate(store, receipt: 31, position: 512) == [512])
+            #expect(store.stats().filesRead == readsBefore + 1)
+            #expect(store.stats().donationReadBytes > bytesBefore)
+            let validatedBytes = store.stats().donationReadBytes
+
+            #expect(try await f.donate(store, receipt: 32, position: 512) == [512])
+            #expect(store.stats().filesRead == readsBefore + 1)
+            #expect(store.stats().donationReadBytes == validatedBytes)
+
+            let chain = store.hashes(tokens: f.tokens, scope: "tenant-a")
+            let parentTag = Data(store.lookupKeys.checkpointTag(
+                chainHash: chain[0], cacheSalt: "tenant-a").prefix(16))
+            let childTag = Data(store.lookupKeys.checkpointTag(
+                chainHash: chain[1], cacheSalt: "tenant-a").prefix(16))
+            let epoch = store.config.epochStore?.current
+            #expect(store.validatedDurableFile(tag16: childTag, epoch: epoch, now: store.config.nowSeconds()) != nil)
+            #expect(store.index.remove(tag16: parentTag) > 0)
+            #expect(store.validatedDurableFile(tag16: childTag, epoch: epoch, now: store.config.nowSeconds()) == nil)
+            // The release writer treats an orphan as a fresh write, not a
+            // corrupt duplicate. Prove the new file needs no parent bytes.
+            let writes = store.stats().filesWritten
+            #expect(try await Self.turn(f, store, id: 33, restores: nil, donates: 512) == [512])
+            #expect(store.stats().filesWritten == writes + 1)
+            #expect(store.stats().filesRead == readsBefore + 1)
+            #expect(store.stats().donationReadBytes == validatedBytes)
+            #expect(store.stats().corruptDropped == 0)
+            try Self.expectExact(f, store, position: 512, files: 1)
+            await store.closeAndWait()
+            #expect(await f.budget.outstandingReservedBytes() == 0)
+        }
+    }
+
     @Test("an untaken stage or the flag off writes complete files; a corrupt parent leaves its chain unusable")
     func completeAndCorrupt() async throws {
         for incremental in [true, false] {

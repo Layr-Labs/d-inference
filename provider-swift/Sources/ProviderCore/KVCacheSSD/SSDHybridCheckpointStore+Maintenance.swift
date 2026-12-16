@@ -34,6 +34,7 @@ extension SSDHybridCheckpointStore: SSDEvictableStore, DurablePrefixCacheEvidenc
                     unusedSince: unusedSince)
             }
         }
+        if !result.removed.isEmpty { forgetAllValidatedDurableFiles() }
         if result.externalChange { reconcileExternalRemovals() }
         return result
     }
@@ -42,28 +43,34 @@ extension SSDHybridCheckpointStore: SSDEvictableStore, DurablePrefixCacheEvidenc
         performIndexReconciliation {
             SSDOwnedEntryRetirement.reconcileMissingEntries(root: config.root, index: index)
         }
+        forgetAllValidatedDurableFiles()
     }
 
     /// Forget one entry whose file a reader found already gone. Index-only,
     /// and rechecked under the removal lock so a checkpoint rewritten at the
     /// same tag since the failed read keeps its entry.
     func forgetMissing(_ tag: Data) {
+        var missing = false
         performIndexReconciliation {
             let url = SSDBlockStore.fileURL(root: self.config.root, tag16Hex: tag.hexString)
             guard SSDBlockStore.indexedBlockFileStatus(at: url, under: self.config.root) != .regular
             else { return }
             _ = self.index.remove(tag16: tag)
+            missing = true
         }
+        if missing { forgetValidatedDurableFile(tag16: tag) }
     }
 
     func performExternalDestructiveChange(_ body: () -> Void) -> Bool {
         // Whole-root callers do not know this store's index. Reconcile before
         // the removal barrier lifts so a reader queued on a removed file sees
         // its index entry gone at the post-acquire recheck.
+        var missingTags: [Data] = []
         let completed: Void? = performIndexedRemoval {
             body()
-            self.dropIndexEntriesWithoutFiles()
+            missingTags = self.dropIndexEntriesWithoutFiles()
         }
+        if completed != nil { missingTags.forEach { forgetValidatedDurableFile(tag16: $0) } }
         return completed != nil
     }
 
@@ -97,13 +104,16 @@ extension SSDHybridCheckpointStore: SSDEvictableStore, DurablePrefixCacheEvidenc
         removalLock.withLock(body)
     }
 
-    private func dropIndexEntriesWithoutFiles() {
+    private func dropIndexEntriesWithoutFiles() -> [Data] {
+        var missing: [Data] = []
         for tag in index.allTags() {
             let url = SSDBlockStore.fileURL(root: config.root, tag16Hex: tag.hexString)
             if SSDBlockStore.indexedBlockFileStatus(at: url, under: config.root) != .regular {
                 _ = index.remove(tag16: tag)
+                missing.append(tag)
             }
         }
+        return missing
     }
 
     func removeCorrupt(_ tag: Data) {
@@ -117,10 +127,12 @@ extension SSDHybridCheckpointStore: SSDEvictableStore, DurablePrefixCacheEvidenc
             _ = SSDBlockStore.removeItemIfSafe(at: url, under: self.config.root)
             _ = self.index.remove(tag16: tag)
         }
+        forgetValidatedDurableFile(tag16: tag)
     }
 
     func scanOnDisk() {
         guard hasSafeRoot else { return }
+        forgetAllValidatedDurableFiles()
         SSDBlockStore.sweepStaleTempFiles(under: config.root)
         let manager = FileManager.default
         guard let fanouts = try? manager.contentsOfDirectory(

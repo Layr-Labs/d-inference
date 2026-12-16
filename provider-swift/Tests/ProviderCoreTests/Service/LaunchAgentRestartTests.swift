@@ -509,6 +509,33 @@ struct LaunchAgentEnvironmentTests {
             environment: LaunchAgent.passthroughEnvironment(from: [:])))
     }
 
+    @Test func forwardsDuplicateIdentityCacheOptInToProviderJob() {
+        // The duplicate identity cache is off by default. launchd does not
+        // inherit the shell, so an installed provider reuses validated
+        // identities only if its plist carries the opt-in; the watchdog never
+        // writes the cache.
+        let key = SSDPrefixCachePolicy.duplicateIdentityCacheFlag
+        #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key))
+        #expect(!WatchdogAgent.passthroughEnvKeys.contains(key))
+        for value: String? in [nil, "", "0", " OFF ", "false", "no", "1", "true", "yes", " ON ", "typo"] {
+            var foreground = ["UNRELATED_SECRET": "excluded"]
+            foreground[key] = value
+            let plist = LaunchAgent.makeServicePlist(
+                label: LaunchAgent.label, programArguments: ["/test/darkbloom", "start", "--foreground"],
+                logPath: "/test/provider.log", environment: foreground)
+            let launchd = plist["EnvironmentVariables"] as? [String: String] ?? [:]
+            #expect(launchd["UNRELATED_SECRET"] == nil)
+            #expect(SSDPrefixCachePolicy.duplicateIdentityCache(environment: launchd)
+                == SSDPrefixCachePolicy.duplicateIdentityCache(environment: foreground))
+        }
+        let optIn = LaunchAgent.passthroughEnvironment(from: [key: "1"])
+        #expect(optIn == [key: "1"])
+        #expect(SSDPrefixCachePolicy.duplicateIdentityCache(environment: optIn))
+        #expect(!SSDPrefixCachePolicy.duplicateIdentityCache(
+            environment: LaunchAgent.passthroughEnvironment(from: [:])))
+        #expect(!SSDPrefixCachePolicy.duplicateIdentityCache(environment: [key: "0"]))
+    }
+
     @Test func forwardsTerminalBeforePublicationOptInToProviderJob() {
         // The early terminal is off by default. launchd does not inherit the
         // shell, so an installed provider takes the opt-in only if its plist

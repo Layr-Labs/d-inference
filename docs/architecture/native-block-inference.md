@@ -580,6 +580,18 @@ Where both banks are active, the bridge compares saved work before staging;
 only engine adoption earns a hit. Independent tier proofs precede one terminal.
 Changing builds or assistant codecs cold-misses existing checkpoints.
 
+### Client budget markers
+
+`ChatTemplateFixes.normalizeMessages` (dictionary and typed overloads) strips
+Claude Code's `\n{0,2}<total_tokens>\d+ tokens left</total_tokens>` marker from
+system and developer content before family normalization, through
+`ClientBudgetMarkers.strip`. A system message is dropped only when a removed
+marker leaves it whitespace-only; messages without a matched marker, including
+empty or whitespace-only system messages, and user, assistant and tool content
+are unchanged. The coordinator prompt sidecar mirrors the strip before family
+dispatch and caller-JSON capture, and both sides use
+`darkbloom-request-normalization-v10` for these prompts.
+
 ## Native liveness and actual retirement
 
 `CBv2NativeBlockEngine` uses the shared monotonic admission, prefill, generation,

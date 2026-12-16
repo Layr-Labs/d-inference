@@ -845,7 +845,7 @@ registers `sealed_cache_scope` so the coordinator sends it the sealed copy
 A coordinator request whose earlier tool call carries a JSON null in its
 arguments is served without that context. The shared chat-template path
 renders the null, while the prompt contract the coordinator plans and counts
-with (normalization v9) renders the call without it, so the provider's prompt
+with (normalization v10) renders the call without it, so the provider's prompt
 anchor would not match the plan. Once the slot's model type is known, the
 handler replaces the planned context with one without scope or receipt nonce:
 no lookup or ready receipt, no cached-token usage, no checkpoint write. The
@@ -862,7 +862,7 @@ A Gemma 4 request is served cold the same way when its declared tools carry a
 parameter whose `string`-first union of `string` and one other scalar type now
 renders as that other type, or a parameter declared without a type that now
 renders untyped (`Gemma4ToolSchemaEnforcement` invariants 7 and 8), while
-normalization v9 renders `STRING`. The check runs the shared tool path once
+normalization v10 renders `STRING`. The check runs the shared tool path once
 more on the declared tools, a superset of the rendered ones, and reports
 whether invariant 7 or 8 changed a render type
 (`ChatTemplateFixes.changesGemmaToolRenderType`,
@@ -870,7 +870,7 @@ whether invariant 7 or 8 changed a render type
 its counter is `promptCacheSkippedToolUnionType`.
 
 A GPT-OSS request is served cold the same way when one of its declared tools
-renders differently from the repaired declaration normalization v9 renders:
+renders differently from the repaired declaration normalization v10 renders:
 a `type` list, a union of several types or a node without a type, which
 GPT-OSS now renders as written (`GPTOSSToolSchemaRender.changesRender`,
 `provider-swift/Sources/ProviderCore/Inference/PrefixCache/GPTOSSToolSchemaCache.swift`);

@@ -1,6 +1,6 @@
 # Native block-generation adapter
 
-> Last updated: 2026-12-15
+> Last updated: 2026-12-16
 
 This page explains the native block engine and its provider bridge boundary.
 DiffusionGemma uses explicit native-container ownership through ordinary slot
@@ -222,6 +222,20 @@ I/O stays separately charged; no second global reservation is taken for native
 destinations already covered by engine admission. The consumed ticket's lease
 survives until the borrowing request drops its buffers, including during shutdown.
 Storage selection also binds the native checkpoint numerical fingerprint.
+
+Qwen4-35B-A3B slots with a paged complete-checkpoint store can opt into the
+near-prompt-end demanded checkpoint cut with `DARKBLOOM_QWEN4_NEAR_END_CHECKPOINT`
+(`EngineV2Factory.qwen4NearEndCheckpointEnabled`; affirmative `1`, `true`, `yes`
+or `on`, trimmed and case-insensitive; default off).
+`EngineV2Factory.demandedLatestCheckpointMinimumTokens` receives the environment
+threaded through `EngineV2SlotFactory` and `EngineV2Factory+Production.swift`,
+and returns the store floor for `qwen4_moe` and `qwen4_moe_text` only on a paged
+store in an accepted layout; dense Qwen keeps its existing return and other
+models, layouts and backends keep nil. The LaunchAgent forwards the key at its
+exact value to installed services. The cut changes the Qwen4 prefill partition,
+so cold-versus-warm token parity with and without MTP is a pending hardware
+qualification before enabling; unset or an off value preserves the parent
+partition and checkpoint placement.
 
 Explicit selection does not qualify the full rollout: native fused batching,
 media/long-context/resize matrices, signed restarts and actual transport still

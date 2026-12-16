@@ -144,11 +144,27 @@ struct WorkerCodeIdentity: Sendable, Equatable {
             throw AppAttestWorkerError.unauthenticatedPeer
         }
         let entitlements = values[kSecCodeInfoEntitlementsDict as String] as? [String: Any] ?? [:]
-        for key in ["get-task-allow", "com.apple.security.get-task-allow", "com.apple.security.cs.disable-library-validation",
-                    "com.apple.security.cs.allow-dyld-environment-variables", "com.apple.security.cs.allow-unsigned-executable-memory",
-                    "com.apple.security.cs.allow-jit"] where (entitlements[key] as? NSNumber)?.boolValue == true {
+        guard allowsHardenedServingEntitlements(entitlements) else {
             throw AppAttestWorkerError.unauthenticatedPeer
         }
         return values
+    }
+
+    /// Entitlements that would let another process inspect or alter this
+    /// hardened worker, load unsigned code, or make memory executable. The
+    /// signed worker must carry none of them for code measurement to mean
+    /// anything; a boolean value of false is treated as absent.
+    static func allowsHardenedServingEntitlements(_ entitlements: [String: Any]) -> Bool {
+        let disallowed = ["get-task-allow", "com.apple.security.get-task-allow",
+                          "com.apple.security.cs.disable-library-validation",
+                          "com.apple.security.cs.allow-dyld-environment-variables",
+                          "com.apple.security.cs.allow-unsigned-executable-memory",
+                          "com.apple.security.cs.allow-jit",
+                          "com.apple.security.cs.disable-executable-page-protection",
+                          "com.apple.security.cs.debugger"]
+        for key in disallowed where (entitlements[key] as? NSNumber)?.boolValue == true {
+            return false
+        }
+        return true
     }
 }

@@ -277,6 +277,23 @@ enum SSDPrefixCachePolicy {
         isOptedIn(terminalBeforePublicationFlag, environment: environment)
     }
 
+    /// Terminal generated-token complete checkpoints, shared with the SDK's
+    /// `CBv2TerminalGeneratedCheckpoint` (default off). `1`, `true`, `yes` or
+    /// `on` (trimmed, any case) enable; unset, empty or anything else is off.
+    /// When off, the provider write path and ready evidence stay unchanged.
+    static let terminalGeneratedCheckpointFlag = "DARKBLOOM_PREFIX_CHECKPOINT_GENERATED"
+
+    static func terminalGeneratedCheckpoint(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        guard
+            let value = environment[terminalGeneratedCheckpointFlag]?
+                .trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+            !value.isEmpty
+        else { return false }
+        return ["1", "true", "yes", "on"].contains(value)
+    }
+
     static func strictFsync(
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Bool {

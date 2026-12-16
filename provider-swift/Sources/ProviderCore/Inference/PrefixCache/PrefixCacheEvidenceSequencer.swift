@@ -45,6 +45,7 @@ actor PrefixCacheEvidenceSequencer {
     private static let maxStageMs = 600_000.0
 
     private let receiptTier: PrefixCacheTier
+    private let terminalGeneratedEnabled: Bool
     private let capabilityProvider: @Sendable () -> PrefixCacheV2Capability?
     private let sequenceProvider: (@Sendable (String) -> UInt64?)?
     private nonisolated let enqueueGate = PrefixCacheEvidenceEnqueueGate()
@@ -58,8 +59,12 @@ actor PrefixCacheEvidenceSequencer {
         self.init(source: cache)
     }
 
-    init(source: any DurablePrefixCacheEvidenceSource) {
+    init(
+        source: any DurablePrefixCacheEvidenceSource,
+        terminalGeneratedEnabled: Bool = SSDPrefixCachePolicy.terminalGeneratedCheckpoint()
+    ) {
         self.receiptTier = .ssd
+        self.terminalGeneratedEnabled = terminalGeneratedEnabled
         self.capabilityProvider = { [weak source] in
             source?.prefixCacheV2Capability()
         }
@@ -70,9 +75,11 @@ actor PrefixCacheEvidenceSequencer {
 
     init(
         tier: PrefixCacheTier = .ssd,
+        terminalGeneratedEnabled: Bool = SSDPrefixCachePolicy.terminalGeneratedCheckpoint(),
         capabilityProvider: @escaping @Sendable () -> PrefixCacheV2Capability?
     ) {
         self.receiptTier = tier
+        self.terminalGeneratedEnabled = terminalGeneratedEnabled
         self.capabilityProvider = capabilityProvider
         self.sequenceProvider = nil
     }
@@ -303,12 +310,22 @@ actor PrefixCacheEvidenceSequencer {
                 || (result.requiredRecomputeTokens == 0 && (result.stageMs ?? 0) > 0)
         else { return }
         let anchors: [PrefixCacheAnchor]
+        let advertisedFinal: PrefixCacheAnchor
         if explicitCheckpoints {
-            // More anchors than the wire carries is not a reason to withhold
-            // the receipt: keep the deepest 16, which end at the final anchor.
-            anchors = Array(result.readyAnchors.suffix(16))
-            guard !anchors.isEmpty,
-                anchors.last == finalAnchor,
+            // Generated-terminal anchors sit past the lookup prompt. Until
+            // the coordinator protocol can verify generated-prefix anchors,
+            // advertise only prompt-bounded anchors so one terminal position
+            // cannot discard the prompt receipt. More anchors than the wire
+            // carries keeps the deepest 16, which end at the advertised final.
+            let listed =
+                terminalGeneratedEnabled
+                ? result.readyAnchors.filter {
+                    $0.tokenCount <= state.promptAnchor.tokenCount
+                }
+                : result.readyAnchors
+            anchors = Array(listed.suffix(16))
+            guard !anchors.isEmpty, let last = anchors.last,
+                terminalGeneratedEnabled || last == finalAnchor,
                 anchors.allSatisfy({
                     valid(anchor: $0, capability: context.capability)
                         && $0.tokenCount <= state.promptAnchor.tokenCount
@@ -317,10 +334,20 @@ actor PrefixCacheEvidenceSequencer {
                     pair.0.tokenCount < pair.1.tokenCount
                 })
             else { return }
+            advertisedFinal = terminalGeneratedEnabled ? last : finalAnchor
         } else {
+            if terminalGeneratedEnabled {
+                guard finalAnchor.tokenCount <= state.promptAnchor.tokenCount else { return }
+            }
             anchors = finalAnchor == state.promptAnchor
                 ? [state.promptAnchor] : [state.promptAnchor, finalAnchor]
+            advertisedFinal = finalAnchor
         }
+        let readyTokens = Int(advertisedFinal.tokenCount)
+        guard !terminalGeneratedEnabled
+            || (readyTokens > state.highestReadyTokens
+                && result.requiredRecomputeTokens <= readyTokens)
+        else { return }
         guard let sequence = takeSequence(expectedEpoch: context.capability.cacheEpoch) else { return }
         send.send(.prefixCacheReadyV2(ProviderMessage.PrefixCacheReadyV2(
             requestId: context.requestID,
@@ -333,9 +360,10 @@ actor PrefixCacheEvidenceSequencer {
             tier: result.tier,
             readyAnchors: anchors,
             requiredRecomputeTokens: UInt64(result.requiredRecomputeTokens),
-            expectedPrefillTokensSaved: UInt64(result.expectedPrefillTokensSaved),
+            expectedPrefillTokensSaved: UInt64(
+                readyTokens - result.requiredRecomputeTokens),
             stageMs: result.stageMs)))
-        state.highestReadyTokens = Int(finalAnchor.tokenCount)
+        state.highestReadyTokens = readyTokens
         state.pendingReady = nil
         requests[context.nonce] = state
     }

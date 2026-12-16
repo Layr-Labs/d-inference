@@ -215,6 +215,27 @@ extension SSDHybridCheckpointStore: SSDEvictableStore, DurablePrefixCacheEvidenc
         lock.withLock { if !closed { readyReceipts[requestID] = proof } }
     }
 
+    /// Extend a registered receipt's proof chain to the donation's confirmed
+    /// token vector, which includes the token after the deepest terminal
+    /// generated-token checkpoint. The terminal block hash is absent from the
+    /// prompt-only chain, so `publishReady` would skip it. Ignore a vector that
+    /// is not longer than the registered chain or does not extend its prompt
+    /// hashes.
+    func extendReadyReceipt(requestID: CBv2RequestID?, tokens: [Int], cacheScope: String) {
+        guard config.terminalGeneratedCheckpoint, let requestID else { return }
+        let chain = hashes(tokens: tokens, scope: cacheScope)
+        guard !chain.isEmpty else { return }
+        let tags = chain.map { lookupKeys.checkpointTag(chainHash: $0, cacheSalt: cacheScope) }
+        lock.withLock {
+            guard !closed, let proof = readyReceipts[requestID],
+                chain.count > proof.hashes.count,
+                chain.starts(with: proof.hashes)
+            else { return }
+            proof.hashes = chain
+            proof.tags = tags
+        }
+    }
+
     func discardReadyReceipt(requestID: CBv2RequestID) {
         lock.withLock {
             readyReceipts.removeValue(forKey: requestID)

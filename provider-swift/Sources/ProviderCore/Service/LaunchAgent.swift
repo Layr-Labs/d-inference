@@ -895,6 +895,11 @@ public enum LaunchAgent: Sendable {
         // prefill chunk boundaries take a prefix checkpoint: `all` (the default),
         // `last` or a whole number n.
         "DARKBLOOM_PREFIX_CHECKPOINT_STRIDE",
+        // SDK-read (`CBv2TerminalGeneratedCheckpoint.enabled`, once per process)
+        // and provider-read (store build and evidence sequencer): opt-in terminal
+        // generated-token complete checkpoints and their ready-receipt proof
+        // chain; `1`, `true`, `yes` or `on` (trimmed, any case) enable.
+        "DARKBLOOM_PREFIX_CHECKPOINT_GENERATED",
         // SDK-read (`LogitsPipelineV2.topKFirstEnabled`, once per process): a
         // sampled row whose top-k is at most 1,024 sorts only its top-k
         // candidates; on by default (`SDKFeatureDefaults`), `0` turns it off.

@@ -349,4 +349,105 @@ extension SegmentedProductionGrantTests {
         #expect(LaunchAgent.passthroughEnvironment(from: [key: ""], injected: [])[key] == nil)
         #expect(LaunchAgent.passthroughEnvironment(from: [key: "1"], injected: [key])[key] == nil)
     }
+
+    @Test func realSegmentedFactoryRetentionCarriesResolvedTailPolicy() throws {
+        let kind = CBv2LayerKind(attention: .full, headDim: 64, kvHeads: 2, queryHeads: 4)
+        let tailKey = PagedKVBackend.segmentTailEnvironmentKey
+        let retentionKey = EngineV2Factory.segmentRetentionEnvironmentKey
+        func backend(
+            device: String, environment: [String: String], modelType: String? = "qwen4_moe_text"
+        ) throws -> PagedKVBackend {
+            try EngineV2Factory.makeSegmentedPagedBackend(
+                admittedGrantBytes: 1 << 30, modelType: modelType,
+                layerKinds: [kind], layerDTypes: [.float16],
+                schedulerConfig: .init(soloPrefillStripeTokens: 4096), maxContextLength: 131_072,
+                maxBufferLength: 1 << 30, environment: environment, deviceName: device)
+        }
+        let bounded = try backend(
+            device: "Apple M5 Ultra",
+            environment: [tailKey: "1", retentionKey: "1"])
+        #expect(bounded.pool.config.segmentSizeBytes == 512 << 20)
+        #expect(bounded.pool.config.segmentTailPolicy == .boundedQuantum)
+        #expect(bounded.pool.config.retainedFreeSegmentBytes == 128 << 20)
+        #expect(bounded.pool.config.hostZeroedSegments)
+        #expect(bounded.pool.bytesMaterialized == 0)
+
+        let parent = try backend(
+            device: "Apple M5 Ultra",
+            environment: [tailKey: "0", retentionKey: "1"])
+        #expect(parent.pool.config.segmentSizeBytes == 512 << 20)
+        #expect(parent.pool.config.segmentTailPolicy == .powerOfTwo)
+        #expect(parent.pool.config.retainedFreeSegmentBytes == 128 << 20)
+
+        let unretained = try backend(
+            device: "Apple M5 Ultra",
+            environment: [tailKey: "1", retentionKey: "0"])
+        #expect(unretained.pool.config.segmentSizeBytes == 512 << 20)
+        #expect(unretained.pool.config.segmentTailPolicy == .boundedQuantum)
+        #expect(unretained.pool.config.retainedFreeSegmentBytes == 0)
+
+        let unqualified = try backend(
+            device: "Apple M3 Ultra",
+            environment: [tailKey: "1", retentionKey: "1"])
+        #expect(unqualified.pool.config.segmentSizeBytes == 64 << 20)
+        #expect(unqualified.pool.config.segmentTailPolicy == .powerOfTwo)
+        #expect(unqualified.pool.config.retainedFreeSegmentBytes == 128 << 20)
+    }
+
+    @Test func completeCheckpointStorageIdentityBindsTailPolicyAndKeepsParentFingerprintByteIdentical()
+        throws
+    {
+        let dtypes: [DType] = [.float16]
+        var config = PagedKVPoolConfig(
+            capacityBytes: 1 << 30, maxPrefillChunk: 4096, maxBufferLength: 1 << 30,
+            segmentSizeBytes: 512 << 20, layerDTypes: dtypes)
+        #expect(config.segmentTailPolicy == .powerOfTwo)
+        let parent = try #require(
+            CompleteCheckpointStorageIdentity(
+                kind: .paged, layerDTypes: dtypes, pagedConfig: config))
+        let expectedParentFields: [String: String] = [
+            "storage.backend": EngineV2KVBackendKind.paged.rawValue,
+            "storage.quantization": "native",
+            "storage.dtype.0": EngineV2Factory.pagedPoolDTypeName(dtypes[0]),
+            "storage.layerCount": "1",
+            "storage.pageSize": String(config.pageSize),
+            "storage.nativeOwnerIndices": "",
+            "storage.segmentBytes": String(512 << 20),
+            "storage.maximumBufferBytes": String(1 << 30),
+            "storage.layout": CBv2CompleteCheckpointManifest.pagedLayout,
+        ]
+        #expect(parent.fingerprintFields == expectedParentFields)
+        #expect(parent.fingerprintFields["storage.segmentTailPolicy"] == nil)
+
+        config.segmentTailPolicy = .boundedQuantum
+        let bounded = try #require(
+            CompleteCheckpointStorageIdentity(
+                kind: .paged, layerDTypes: dtypes, pagedConfig: config))
+        var expectedBoundedFields = expectedParentFields
+        expectedBoundedFields["storage.segmentTailPolicy"] =
+            PagedKVSegmentTailPolicy.boundedQuantum.rawValue
+        #expect(bounded.fingerprintFields == expectedBoundedFields)
+
+        let mtp = CBv2MTPConfig(
+            enabled: false, maxDraftTokens: 3, maxSpeculativeBatch: 2,
+            verificationMode: .serialTarget, maxAutomaticRectangularTokens: 0)
+        func identity(_ storage: CompleteCheckpointStorageIdentity)
+            -> CBv2CompleteCheckpointIdentity?
+        {
+            PrefixCachePolicy.completeCheckpointIdentity(
+                modelAggregateHash: String(repeating: "a", count: 64),
+                promptContractID: String(repeating: "b", count: 64),
+                binaryHash: String(repeating: "c", count: 64),
+                loadedMetallibHash: String(repeating: "d", count: 64),
+                osVersion: "macOS test", mtpConfig: mtp, assistantCodecID: nil,
+                environment: [:], processEnvironment: [:], storage: storage)
+        }
+        let parentIdentity = try #require(identity(parent))
+        let boundedIdentity = try #require(identity(bounded))
+        #expect(parentIdentity.buildID == "88c9623a8221860d9a11b5e211e87973ee1c6b2c9ed404df1271a5ca5661ab58")
+        #expect(parentIdentity.numericsFingerprint == "01311c7957a02abb83e35f3b77a3aac0836ba0623dccaa1268eb5839e5da7524")
+        #expect(boundedIdentity.buildID == parentIdentity.buildID)
+        #expect(boundedIdentity.numericsFingerprint == "b2656b28c97781b8c0224c7f160b5429d3d3605f46bf263f145c834505d6a4de")
+        #expect(parentIdentity.numericsFingerprint != boundedIdentity.numericsFingerprint)
+    }
 }

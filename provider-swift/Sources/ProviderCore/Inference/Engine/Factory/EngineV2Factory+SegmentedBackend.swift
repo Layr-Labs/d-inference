@@ -21,7 +21,8 @@ extension EngineV2Factory {
         quantization: PagedKVQuantizationConfig? = nil,
         nativeLayerIndices: Set<Int> = [],
         residentPrefixCache: CBv2PagedPrefixCacheConfig? = nil,
-        environment: [String: String] = ProcessInfo.processInfo.environment
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        deviceName: String? = nil
     ) throws -> PagedKVBackend {
         let retention = segmentRetentionEnabled(environment: environment)
         let chunk = max(schedulerConfig.prefillChunkSize, schedulerConfig.soloPrefillStripeTokens ?? 0)
@@ -38,7 +39,8 @@ extension EngineV2Factory {
                 admittedGrantBytes: admittedGrantBytes, layerKinds: layerKinds, layerDTypes: layerDTypes,
                 maxPrefillChunk: chunk, nominalMaxSequenceLength: length, maxBufferLength: maxBufferLength,
                 quantization: quantization, nativeLayerIndices: nativeLayerIndices,
-                residentPrefixCache: residentPrefixCache, modelType: modelType)
+                residentPrefixCache: residentPrefixCache, modelType: modelType,
+                environment: environment, gpuName: deviceName)
             if !retention { return backend }
             segmentBytes = backend.pool.config.segmentSizeBytes ?? segmentBytes
             segmentTailPolicy = backend.pool.config.segmentTailPolicy

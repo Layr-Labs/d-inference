@@ -1159,14 +1159,24 @@ public enum LaunchAgent: Sendable {
         EngineV2Bridge.subFloorRefusalKey,
         // Track 2 compact binary chunk framing opt-in (default off).
         CompactChunkFraming.providerEnvironmentKey,
-        // Track 4 prefix-cache provider switches: heartbeat advertisement
-        // coalescing and media pre-media block keys (default off), root-shared
-        // write-budget bucket (default off), serialized-byte budget admission
-        // rollback (default on).
+        // Track 4 prefix-cache provider switches (all default off; forwarded at
+        // their exact value so the provider parser owns semantics): heartbeat
+        // advertisement coalescing, media pre-media block keys, root-shared
+        // write-budget bucket, serialized-byte budget admission, full ReadyV2
+        // anchor publication and the SSD hit stage-time floor.
         PrefixCacheAdvertisementCoalescer.environmentFlag,
         EngineV2MediaPrefixCacheKeys.environmentKey,
         SSDPrefixCachePolicy.sharedWriteBudgetFlag,
         SSDPrefixCachePolicy.exactBudgetAdmissionFlag,
+        SSDPrefixCachePolicy.readyFullAnchorsFlag,
+        SSDPrefixCachePolicy.ssdHitStageFloorFlag,
+        // Track 4 MLX SDK prefix-cache switches read by the linked SDK in this
+        // process. Exact values survive into the installed service; the SDK
+        // parsers own their affirmative-value semantics.
+        "DARKBLOOM_PREFIX_MEDIA_BLOCK_KEYS",
+        "DARKBLOOM_PREFIX_REQUIRE_TENANT_SALT",
+        "DARKBLOOM_PREFIX_SHARED_MEDIA_PREFIX",
+        "DARKBLOOM_PREFIX_RECURRENT_PROMPT_END",
     ] + MiMoV26DecodeDefaults.environmentKeys + MiMoV26DecodeDefaults.verifyEnvironmentKeys
 
     static let passthroughEnvKeys = [

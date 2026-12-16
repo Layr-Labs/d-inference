@@ -32,10 +32,12 @@ public final class SSDHybridCheckpointStore: CBv2NativeCompletePrefixCache, CBv2
         var stageNow: @Sendable () -> ContinuousClock.Instant = { .now }
         /// Where `memory_only` receipts go instead of this store's files.
         var memoryOnlyTier: MemoryOnlyCheckpointTier? = nil
-        /// Reserve serialized on-disk bytes at advisory admission (default on;
-        /// negative `DARKBLOOM_PREFIX_CACHE_SSD_EXACT_BUDGET_ADMISSION` restores
-        /// plaintext-byte admission).
-        var exactBudgetAdmission = true
+        /// Reserve serialized on-disk bytes at advisory admission (default off;
+        /// `DARKBLOOM_PREFIX_CACHE_SSD_EXACT_BUDGET_ADMISSION` opts in).
+        var exactBudgetAdmission = false
+        /// Announce the full fresh durable anchor set on `publishReady` (default
+        /// off; `DARKBLOOM_PREFIX_CACHE_READY_FULL_ANCHORS` opts in).
+        var fullReadyAnchors = false
     }
 
     public let identity: CBv2CompleteCheckpointIdentity

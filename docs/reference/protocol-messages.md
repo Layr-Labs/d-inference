@@ -587,10 +587,12 @@ With `DARKBLOOM_PREFIX_CACHE_ADVERT_COALESCE` on (default off; provider
 advertisement equals the snapshot last sent on that connection omits all five
 `prefix_cache_*` keys together. The first heartbeat after registration, any
 changed snapshot and at least every 60 seconds send them in full; registration
-never coalesces. A coordinator that supports coalescing retains the
-connection's previous snapshot on omission; older coordinators do not, so keep
-the switch off against them. With the switch off (default) every heartbeat
-carries the full advertisement exactly as before.
+never coalesces. The provider records a send only after the transport confirms
+the frame was written, so a failed write leaves the next heartbeat full. A
+coordinator that supports coalescing retains the connection's previous snapshot
+on omission; older coordinators do not, so keep the switch off against them.
+With the switch off (default) every heartbeat carries the full advertisement
+exactly as before.
 | `apns_device_token`, `apns_environment` | `string` | `String?` | opt | late or rotated APNs token so the coordinator can re-arm a code challenge without a reconnect; the token alone never grants `CodeAttested` |
 | `busy_reason`, `busy_since_ms`, `busy_addon` | — | `ProviderBusy?` | opt | Only beside `status: draining` while an add-on holds the provider or the owner pause is on; [add-on hold busy fields](#add-on-hold-busy-fields) |
 | `pressure_protocol` | `int` | `Int?` | opt | `1` only while the `pressure-signals` beta is on; omitted when off and by older providers. Older coordinators ignore it |
@@ -1400,12 +1402,19 @@ Go `PrefixCacheReadyV2Message` · Swift `PrefixCacheReadyV2`. SSD requires durab
 settlement. Without `ready_boundary_mode`, the first SSD anchor must be the
 input-prompt floor. With `ready_boundary_mode=checkpoint`, only supplied committed
 input checkpoints are accepted, with zero recompute and positive `stage_ms`.
-The provider's SSD complete store announces its full currently fresh durable
-anchor set for the prompt chain (each indexed, safe, fresh and within read-byte
-and stage-time caps), ascending with the deepest as `finalAnchor`; when more
-than 16 are fresh it keeps the earliest checkpoint plus the deepest 15, and an
-unchanged set is not re-sent within one request (`SSDHybridCheckpointStore+Maintenance.swift`,
-`publishReady`).
+By default the provider's SSD complete store announces only the boundaries the
+request committed (`positions`), matching the parent behavior. With
+`DARKBLOOM_PREFIX_CACHE_READY_FULL_ANCHORS` (default off, opt-in) it announces
+the full currently fresh durable anchor set for the prompt chain (each
+indexed, safe, fresh and within read-byte and stage-time caps), ascending with
+the deepest as `finalAnchor`; when more than 16 are fresh it keeps the earliest
+checkpoint plus the deepest 15, and an unchanged set is not re-sent within one
+request (`SSDHybridCheckpointStore+Maintenance.swift`, `publishReady`,
+`parentReady`). With the flag on, unchanged lower anchors may still be
+re-announced across requests; this is not a ReadyDedupe implementation. With
+the `DARKBLOOM_PREFIX_CACHE_SSD_HIT_STAGE_FLOOR` opt-in (default off), an
+unmeasured SSD hit is sent at the conservative `>= 1.0` ms floor; off drops it
+as in the parent.
 Memory requires a published resident checkpoint and its own live
 capability. Every explicit checkpoint must match an input boundary in the nonce-bound
 coordinator plan; a shorter actual checkpoint is valid even when the longest

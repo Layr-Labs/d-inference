@@ -133,23 +133,31 @@ final class SSDWriteSharedBudgetRegistry: @unchecked Sendable {
 
     private struct Key: Hashable {
         let root: String
+        let ledgerRoot: String?
         let capBytesPerDay: Int
+        let clockID: String
     }
 
     private let lock = NSLock()
     private var accounts: [Key: SSDWriteRootBudget] = [:]
 
+    /// `clockID` distinguishes clocks in tests; production slots share the
+    /// default system clock and must pass consistent `writeBudget` arguments
+    /// for the same root/cap to share one account. A different ledger presence
+    /// or ledger root yields a distinct account.
     func account(
         root: URL,
         capBytesPerDay: Int,
         repeatReserveFraction: Double,
         writeBudget: SSDWriteBudget?,
-        nowSeconds: @escaping @Sendable () -> Double = { Date().timeIntervalSince1970 }
+        nowSeconds: @escaping @Sendable () -> Double = { Date().timeIntervalSince1970 },
+        clockID: String = "system"
     ) -> SSDWriteRootBudget {
-        let ledgerRoot = writeBudget?.rootURL ?? root
         let key = Key(
-            root: ledgerRoot.standardizedFileURL.path,
-            capBytesPerDay: max(0, capBytesPerDay))
+            root: root.standardizedFileURL.path,
+            ledgerRoot: writeBudget?.rootURL.standardizedFileURL.path,
+            capBytesPerDay: max(0, capBytesPerDay),
+            clockID: clockID)
         let account: SSDWriteRootBudget = lock.withLock {
             if let existing = accounts[key] {
                 existing.raiseNovelReserve(repeatReserveFraction)

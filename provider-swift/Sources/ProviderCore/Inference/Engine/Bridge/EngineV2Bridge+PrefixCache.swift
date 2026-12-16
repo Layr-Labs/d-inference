@@ -44,13 +44,13 @@ extension EngineV2Bridge {
     /// `DARKBLOOM_PREFIX_CACHE_MEDIA_PREFIX_KEYS`; returns nil before any
     /// geometry or array work unless the shared-tier policy and switch allow
     /// it. `cacheSalt` is the original authenticated tenant scope, never the
-    /// media-bound `checkpointCacheSalt`; pre-media blocks hash byte-identically
-    /// to `darkbloom-block-chain-v1` under that tenant scope, while blocks at
-    /// or after the first media span stay on the parent media-bound scope
-    /// until the shared `darkbloom-block-chain-v2-media` SDK chain consumes
-    /// the ordered `MediaContentKey`s. Adopting the plan still requires the
-    /// mlx SDK's per-block/extra-key keying and the provider stores' lookup
-    /// paths.
+    /// media-bound `checkpointCacheSalt`; a nil/empty salt fails closed;
+    /// pre-media blocks hash byte-identically to `darkbloom-block-chain-v1`
+    /// under that tenant scope, while blocks at or after the first media span
+    /// stay on the parent media-bound scope. This is unwired derivation, not
+    /// interoperable with T4-MLX's landed v2 media chain or T4-PLAT's keys;
+    /// do not enable with the SDK media flag until the shared contract and
+    /// golden vectors land and store lookup paths adopt it.
     nonisolated func mediaPrefixCacheKeyPlan(
         for prepared: EngineV2VisionPrefill.PreparedSubmission,
         cacheSalt: String?,

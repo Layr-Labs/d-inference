@@ -247,6 +247,22 @@ struct Track4PrefixCacheAdvertCoalescingTests {
         }
     }
 
+    @Test("a failed transport (no recordHeartbeatSent) keeps sending the full advertisement")
+    func failedTransportKeepsFullAdvertisement() {
+        var coalescer = PrefixCacheAdvertisementCoalescer(enabled: true, reannounceInterval: .seconds(60))
+        let value = snapshot()
+        let start = ContinuousClock.now
+        #expect(coalescer.decision(for: value, at: start) == .send)
+        // The frame was built and attempted, but transport failed before
+        // onWritten: the baseline was not recorded, so the next heartbeat is
+        // still full rather than omitted until the 60 s refresh.
+        #expect(coalescer.decision(for: value, at: start.advanced(by: .seconds(1))) == .send)
+        #expect(coalescer.decision(for: value, at: start.advanced(by: .seconds(2))) == .send)
+
+        coalescer.recordHeartbeatSent(value, at: start.advanced(by: .seconds(2)))
+        #expect(coalescer.decision(for: value, at: start.advanced(by: .seconds(3))) == .omit)
+    }
+
     @Test("a heartbeat carrying no advertisement omits all five prefix-cache wire keys")
     func omittedFrameWireShape() throws {
         let heartbeat = ProviderMessage.heartbeat(ProviderMessage.Heartbeat(

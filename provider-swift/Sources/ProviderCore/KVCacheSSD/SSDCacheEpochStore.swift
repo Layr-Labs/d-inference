@@ -20,6 +20,14 @@ final class SSDCacheEpochStore: @unchecked Sendable {
         func current(root: String) -> String? {
             lock.withLock { epochByRoot[root] }
         }
+
+        /// Clears only the generation the caller owned; a concurrent
+        /// initialization/rotation publishing a newer epoch is never clobbered.
+        func clearIfCurrent(root: String, epoch: String) {
+            lock.withLock {
+                if epochByRoot[root] == epoch { epochByRoot[root] = nil }
+            }
+        }
     }
 
     struct Binding: Codable, Equatable, Sendable {
@@ -190,9 +198,9 @@ final class SSDCacheEpochStore: @unchecked Sendable {
                 guard epoch == ownedEpoch else { return }
                 epoch = nil
                 // A rotation or fresh initialization may have published a
-                // newer epoch after this read; never clear that generation.
-                guard Self.epochs.current(root: rootKey) == ownedEpoch else { return }
-                Self.epochs.publish(root: rootKey, epoch: nil)
+                // newer epoch after this read; clear only our own generation
+                // atomically so it is never clobbered.
+                Self.epochs.clearIfCurrent(root: rootKey, epoch: ownedEpoch)
             }
             return nil
         }
@@ -281,7 +289,7 @@ final class SSDCacheEpochStore: @unchecked Sendable {
             // record refutes ownership. Failed parent opens and status probes
             // carry typed POSIX failures and take the retryable branch below.
             epoch = nil
-            Self.epochs.publish(root: rootKey, epoch: nil)
+            Self.epochs.clearIfCurrent(root: rootKey, epoch: ownedEpoch)
             return false
         } catch {
             // The open or read itself failed, so the record was not read.
@@ -303,7 +311,7 @@ final class SSDCacheEpochStore: @unchecked Sendable {
             record.nextSequence < UInt64.max
         else {
             epoch = nil
-            Self.epochs.publish(root: rootKey, epoch: nil)
+            Self.epochs.clearIfCurrent(root: rootKey, epoch: ownedEpoch)
             return false
         }
         return true

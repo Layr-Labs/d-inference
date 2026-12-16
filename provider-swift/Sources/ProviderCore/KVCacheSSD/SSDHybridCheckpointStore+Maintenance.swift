@@ -264,6 +264,38 @@ extension SSDHybridCheckpointStore: SSDEvictableStore, DurablePrefixCacheEvidenc
         discardReadyReceipt(requestID: requestID)
     }
 
+    /// Parent behavior (default): announce only the boundaries this request
+    /// committed or previously announced, accumulated in `proof.anchors`.
+    private func parentReady(
+        _ proof: ReadyReceipt, positions: [Int], now: Int64, fileCap: Int
+    ) -> (ReadyReceipt, PrefixCacheReadyResult)? {
+        var anchors = proof.anchors
+        var maximumFileBytes = 0
+        for position in positions where position > 0 && position % PrefixCachePolicy.blockSize == 0 {
+            let offset = position / PrefixCachePolicy.blockSize - 1
+            guard proof.hashes.indices.contains(offset) else { continue }
+            let tag = Data(proof.tags[offset].prefix(16))
+            let url = SSDBlockStore.fileURL(root: config.root, tag16Hex: tag.hexString)
+            // Only a chain every later stage would accept is advertised.
+            guard SSDBlockStore.indexedBlockFileStatus(at: url, under: config.root) == .regular,
+                let size = index.chain(tag16: tag, now: now, ttlSeconds: config.ttlSeconds)?.bytes,
+                size <= fileCap,
+                SSDPrefixCachePolicy.estimatedStageMillis(bytes: size) <= config.maxStageMillis
+            else { continue }
+            maximumFileBytes = max(maximumFileBytes, size)
+            let anchor = PrefixCacheAnchor(chainHash: proof.hashes[offset].hexString, tokenCount: UInt64(position))
+            if !anchors.contains(anchor) { anchors.append(anchor) }
+        }
+        guard anchors != proof.anchors, let latest = anchors.max(by: { $0.tokenCount < $1.tokenCount })
+        else { return nil }
+        proof.anchors = anchors.sorted { $0.tokenCount < $1.tokenCount }
+        return (proof, PrefixCacheReadyResult(
+            readyTokens: Int(latest.tokenCount), requiredRecomputeTokens: 0,
+            expectedPrefillTokensSaved: Int(latest.tokenCount), tier: .ssd,
+            stageMs: stageCost.estimatedMilliseconds(bytes: maximumFileBytes),
+            finalAnchor: latest, readyAnchors: proof.anchors))
+    }
+
     /// Called by the engine's handler after durable commit AND donor release.
     func publishReady(requestID: CBv2RequestID, positions: [Int]) {
         guard !MemoryOnlyReceipt.refusesTierAccess(requestID) else { return }
@@ -273,12 +305,14 @@ extension SSDHybridCheckpointStore: SSDEvictableStore, DurablePrefixCacheEvidenc
         let delivery = lock.withLock { () -> (ReadyReceipt, PrefixCacheReadyResult)? in
             guard !closed, let proof = readyReceipts[requestID],
                 epochMatches(proof.epoch) else { return nil }
-            // Announce the full currently durable anchor set for this prompt
-            // chain, not only the boundary this request just wrote. The
-            // coordinator refreshes holders from each ReadyV2 receipt, so
-            // lower durable anchors would otherwise expire as `ttl` while the
-            // deeper ones stayed fresh. `positions` are already durable in the
-            // index before publication; the scan is bounded to the wire limit.
+            guard !positions.isEmpty else { return nil }
+            if !config.fullReadyAnchors {
+                return parentReady(proof, positions: positions, now: now, fileCap: fileCap)
+            }
+            // Opt-in: announce the full currently durable anchor set for this
+            // prompt chain, not only the boundary this request just wrote.
+            // `positions` are already durable in the index before publication;
+            // the scan is bounded to the wire limit.
             var anchors: [PrefixCacheAnchor] = []
             var maximumFileBytes = 0
             for offset in proof.hashes.indices {

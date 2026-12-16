@@ -219,7 +219,7 @@ extension EngineV2SlotFactory {
                     status: specDecPreparation.status)
             }
             let tokenTableRowCount = try await target.perform { context in
-                try EngineV2TokenIDBounds.validateLoadedModel(context.model, modelDirectory: modelDirectory)
+                try EngineV2TokenIDBounds.validateLoadedModel(context.model, tokenizer: tokenizer.inner)
             }
             return try await makeNativeMiMoBundle(modelId: modelId, tokenizer: tokenizer, sizing: sizing,
                 prepared: prepared, tokenTableRowCount: tokenTableRowCount, kvBytesCapacity: kvBytesCapacity,
@@ -289,7 +289,6 @@ extension EngineV2SlotFactory {
                     configured: UInt64(max(1, maxConcurrentRequests))), sharedBudget: kvBudget,
                 prefixCache: prefix.snapshots, completePrefixCache: prefix.store,
                 retainMemoryPrefixes: prefix.retainMemory, prefillChunkSize: diffusionPrefillChunkSize,
-                modelDirectory: modelDirectory,
                 prefixCacheStatus: .init(modelId: modelId, backend: pageBacked ? .paged : .contiguous,
                     replayStrategy: prefix.store == nil ? .none : .direct,
                     state: prefix.status.state, reason: prefix.status.reason, detail: prefix.status.failure),

@@ -21,7 +21,6 @@ enum DiffusionGemmaProviderBridge {
         prefixCache: DiffusionGemmaResidentPrefixConfiguration? = nil,
         completePrefixCache: SSDHybridCheckpointStore? = nil,
         retainMemoryPrefixes: Bool = true, prefillChunkSize: Int = 512,
-        modelDirectory: URL? = nil,
         prefixCacheStatus: PrefixCacheModelStatus? = nil, pageBacked: Bool = false,
         kvBackendFallbackReason: String? = nil,
         kvQuantization: EngineV2KVQuantizationSelection = .native,
@@ -34,7 +33,7 @@ enum DiffusionGemmaProviderBridge {
         }
         return try await container.perform(nonSendable: pagedPreflightOverride) { context, pagedPreflightOverride in
             let tokenTableRowCount = try EngineV2TokenIDBounds.validateLoadedModel(
-                context.model, modelDirectory: modelDirectory)
+                context.model, tokenizer: context.tokenizer)
             let config = context.model.configuration.textConfig
             let embedding = context.model.model.decoder.embedTokens
             let dtype = (embedding as? QuantizedEmbedding)?.scales.dtype ?? embedding.weight.dtype

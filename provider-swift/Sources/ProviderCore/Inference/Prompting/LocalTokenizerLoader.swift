@@ -45,13 +45,17 @@ public struct LocalTokenizerLoader: TokenizerLoader, Sendable {
         let templateURL = directory.appendingPathComponent("chat_template.jinja")
         let template = FileManager.default.fileExists(atPath: templateURL.path)
             ? try String(contentsOf: templateURL, encoding: .utf8) : nil
+        let configFiles = try Self.configFiles(
+            configJSON: Self.optionalFile("config.json", in: directory), directory: directory)
         if let inputs = try DiffusionGemmaTokenizerConfiguration.load(from: directory) {
             return try bridgeDiffusion(config: .init(inputs.configurationDictionary()),
-                                       data: .init(inputs.dataDictionary()), template: template, modelType: modelType)
+                                       data: .init(inputs.dataDictionary()), template: template, modelType: modelType,
+                                       configFiles: configFiles)
         }
         let hub = LanguageModelConfigurationFromHub(modelFolder: directory)
         guard let config = try await hub.tokenizerConfig else { throw Tokenizers.TokenizerError.missingConfig }
-        return try bridge(config: config, data: await hub.tokenizerData, template: template, modelType: modelType)
+        return try bridge(config: config, data: await hub.tokenizerData, template: template, modelType: modelType,
+                          configFiles: configFiles)
     }
 
     public func load(from verified: VerifiedModelArtifacts) async throws -> any MLXLMCommon.Tokenizer {
@@ -70,6 +74,8 @@ public struct LocalTokenizerLoader: TokenizerLoader, Sendable {
         let jsonTemplate = try verified.bytes(for: "chat_template.json").flatMap {
             try TemplateRenderCheck.parseChatTemplateJSON(data: $0, artifactName: "chat_template.json")
         }
+        let configFiles = try Self.configFiles(
+            configJSON: verified.requiredBytes(for: "config.json"), directory: diffusionDirectory)
         if modelType == "diffusion_gemma" {
             guard let diffusionDirectory else { throw VerifiedModelArtifacts.Failure.unverifiedDiskLoadForbidden }
             try verified.verifyMatchesDirectory(diffusionDirectory)
@@ -80,7 +86,7 @@ public struct LocalTokenizerLoader: TokenizerLoader, Sendable {
                 config: .init(inputs.configurationDictionary()),
                 data: .init(inputs.dataDictionary()),
                 template: jinjaTemplate ?? jsonTemplate?.primaryTemplateString,
-                modelType: modelType)
+                modelType: modelType, configFiles: configFiles)
         }
         func fields(_ name: String) throws -> [NSString: Any] {
             guard let parsed = try JSONSerialization.jsonObject(with: verified.requiredBytes(for: name))
@@ -95,19 +101,40 @@ public struct LocalTokenizerLoader: TokenizerLoader, Sendable {
             config: Config(tokenizerConfigFields),
             data: Config(try fields("tokenizer.json")),
             template: jinjaTemplate,
-            modelType: modelType)
+            modelType: modelType,
+            configFiles: configFiles)
+    }
+
+    /// The config files whose token ids bound the model's tables beside the
+    /// tokenizer's: `config.json` as given, and `generation_config.json` from
+    /// `directory`, where the provider reads it.
+    private static func configFiles(configJSON: Data?, directory: URL?) throws -> [(name: String, data: Data)] {
+        let generation = try directory.flatMap { try optionalFile("generation_config.json", in: $0) }
+        return [("config.json", configJSON), ("generation_config.json", generation)]
+            .compactMap { name, data in data.map { (name, $0) } }
+    }
+
+    private static func optionalFile(_ name: String, in directory: URL) throws -> Data? {
+        let url = directory.appendingPathComponent(name)
+        return FileManager.default.fileExists(atPath: url.path) ? try Data(contentsOf: url) : nil
     }
 
     private func bridgeDiffusion(
-        config: Config, data: Config, template: String?, modelType: String?
+        config: Config, data: Config, template: String?, modelType: String?,
+        configFiles: [(name: String, data: Data)]
     ) throws -> LocalTokenizerBridge {
-        try LocalTokenizerBridge(PreTrainedTokenizer(tokenizerConfig: config, tokenizerData: data),
-                                 chatTemplate: template, modelType: modelType,
-                                 promptCacheConfigurations: nil, environment: environment)
+        let ids = try TokenIDs(config: config, data: data, configFiles: configFiles)
+        return try LocalTokenizerBridge(PreTrainedTokenizer(tokenizerConfig: config, tokenizerData: data),
+                                        chatTemplate: template, modelType: modelType, tokenIDs: ids,
+                                        promptCacheConfigurations: nil, environment: environment)
     }
 
-    private func bridge(config: Config, data: Config, template: String?, modelType: String?) throws -> LocalTokenizerBridge {
+    private func bridge(
+        config: Config, data: Config, template: String?, modelType: String?,
+        configFiles: [(name: String, data: Data)]
+    ) throws -> LocalTokenizerBridge {
         let config = Qwen4CompatTokenizer.resolvingTokenizerClass(Self.resolvingDecodeCleanup(config), modelType: modelType)
+        let ids = try TokenIDs(config: config, data: data, configFiles: configFiles)
         let upstream = try PreTrainedTokenizer(tokenizerConfig: config, tokenizerData: data)
         let segments = Qwen4NativeChatEncoding.applies(modelType: modelType)
             ? try Qwen4NativeChatEncoding.segmentTokenizer(structure: upstream, tokenizerConfig: config, tokenizerData: data)
@@ -115,7 +142,7 @@ public struct LocalTokenizerLoader: TokenizerLoader, Sendable {
         let configurations: PromptTokenCache.Configurations? =
             segments == nil && PromptTokenCachePolicy.isEnabled(environment: environment)
             ? .init(tokenizerConfig: config, tokenizerData: data) : nil
-        return LocalTokenizerBridge(upstream, chatTemplate: template, modelType: modelType,
+        return LocalTokenizerBridge(upstream, chatTemplate: template, modelType: modelType, tokenIDs: ids,
                                     promptCacheConfigurations: configurations, environment: environment,
                                     qwen4Segments: segments)
     }
@@ -133,13 +160,31 @@ public struct LocalTokenizerLoader: TokenizerLoader, Sendable {
     }
 }
 
+/// The ids a tokenizer's files and its model's config files assign, read from the
+/// same parsed `Config` objects the tokenizer is built from.
+private struct TokenIDs {
+    let assigned: Result<ClosedRange<Int>?, EngineV2TokenIDBounds.Refusal>
+    /// The ids a unigram tokenizer can decode; nil when it looks ids up.
+    let unigramPieces: Range<Int>?
+
+    /// Build before the tokenizer: construction indexes a unigram's unknown piece unchecked.
+    init(config: Config, data: Config, configFiles: [(name: String, data: Data)]) throws {
+        unigramPieces = try EngineV2TokenIDBounds.unigramPieceIDs(tokenizerData: data)
+        assigned = EngineV2TokenIDBounds.assignedTokenIDs(
+            tokenizerConfig: config, tokenizerData: data, configFiles: configFiles)
+    }
+}
+
 /// Adapter that satisfies `MLXLMCommon.Tokenizer` by forwarding to the
 /// `swift-transformers` Tokenizer. The underlying type is a class instance
 /// from a third-party library that doesn't conform to `Sendable`; we wrap
 /// it as `@unchecked Sendable` because every concrete tokenizer in the
 /// library is internally thread-safe (read-only after construction).
-private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer, PromptTokenCaching {
+private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer, PromptTokenCaching,
+    EngineV2AssignedTokenIDs
+{
     private let upstream: any Tokenizers.Tokenizer
+    private let tokenIDs: TokenIDs
     private let chatTemplate: String?
     private let modelType: String?
     /// Nemotron's filters, which every render uses.
@@ -157,11 +202,12 @@ private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer,
     private let qwen4SegmentCache: Qwen4SegmentTokenCache?
 
     init(
-        _ upstream: any Tokenizers.Tokenizer, chatTemplate: String?, modelType: String?,
+        _ upstream: any Tokenizers.Tokenizer, chatTemplate: String?, modelType: String?, tokenIDs: TokenIDs,
         promptCacheConfigurations: PromptTokenCache.Configurations?, environment: [String: String],
         qwen4Segments: Qwen4DualSegmentTokenizer? = nil
     ) {
         self.upstream = upstream
+        self.tokenIDs = tokenIDs
         self.qwen4Segments = qwen4Segments
         self.qwen4SegmentCache = qwen4Segments != nil && Qwen4SegmentTokenCache.enabledInProcess
             ? Qwen4SegmentTokenCache() : nil
@@ -192,11 +238,20 @@ private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer,
         upstream.encode(text: text, addSpecialTokens: addSpecialTokens)
     }
 
+    var assignedTokenIDs: Result<ClosedRange<Int>?, EngineV2TokenIDBounds.Refusal>? { tokenIDs.assigned }
+
+    /// A unigram tokenizer indexes its pieces without a check, and the logits can be
+    /// wider than its vocabulary: an id it does not hold decodes to nothing.
+    private func decodable(_ tokenIds: [Int]) -> [Int] {
+        tokenIDs.unigramPieces.map { pieces in tokenIds.filter(pieces.contains) } ?? tokenIds
+    }
+
     /// swift-transformers' `ByteFallbackDecoder` releases `<0xHH>` tokens only when a later
     /// token arrives, so a decode ending in them drops them and shows nothing pending: Gemma 4
     /// lost a reply's last character outside its vocabulary, and `DetokenizerV2` could restart
     /// its segment inside one. A partial run reads as U+FFFD, which `DetokenizerV2` holds back.
     func decode(tokenIds: [Int], skipSpecialTokens: Bool) -> String {
+        let tokenIds = decodable(tokenIds)
         let text = upstream.decode(tokens: tokenIds, skipSpecialTokens: skipSpecialTokens)
         guard !heldBackBytes.isEmpty else { return text }
         var bytes: [UInt8] = []
@@ -234,7 +289,7 @@ private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer,
     }
 
     func convertIdToToken(_ id: Int) -> String? {
-        upstream.convertIdToToken(id)
+        decodable([id]).isEmpty ? nil : upstream.convertIdToToken(id)
     }
 
     var bosToken: String? { upstream.bosToken }

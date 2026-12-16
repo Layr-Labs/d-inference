@@ -106,7 +106,7 @@ actor NemotronSuperLocalLoad {
     /// for want of memory once the weights are installed, the installation
     /// and any head are kept and the narrower configurations left are asked
     /// for the rest of their claims, beside them, in the same way.
-    func load(configData: Data, source: ModelOptCheckpointSource, modelDirectory: URL,
+    func load(configData: Data, source: ModelOptCheckpointSource,
         tokenizer: TokenizerHandle, eosTokenIDs: Set<Int>, sizing: SlotSizingSnapshot,
         kvBytesCapacity: Int, admissionKVBytes: Int? = nil, backendAllowanceBytes: Int,
         modelID: String = NemotronSuperLocalBinding.modelID,
@@ -122,8 +122,7 @@ actor NemotronSuperLocalLoad {
             backendAllowanceBytes: backendAllowanceBytes, modelID: modelID, environment: environment,
             physicalBytes: physicalBytes, routingIdentity: routingIdentity,
             checkpointQuantizationConfig: checkpointQuantizationConfig,
-            checkpointQuantizationConfigByModel: checkpointQuantizationConfigByModel,
-            modelDirectory: modelDirectory)
+            checkpointQuantizationConfigByModel: checkpointQuantizationConfigByModel)
     }
 
     /// `routingIdentity` is what the owner's prefix checkpoints are bound to
@@ -139,8 +138,7 @@ actor NemotronSuperLocalLoad {
         checkpointQuantizationConfig: String = "balanced",
         checkpointQuantizationConfigByModel: [String: String] = [:],
         completeCheckpointIdentity: CBv2CompleteCheckpointIdentity? = nil,
-        engineShutdownTimeout: TimeInterval? = nil,
-        modelDirectory: URL? = nil
+        engineShutdownTimeout: TimeInterval? = nil
     ) async throws -> EngineV2Bridge {
         guard phase == .idle else { throw Failure.invalidState }
         phase = .loading
@@ -229,7 +227,7 @@ actor NemotronSuperLocalLoad {
                         checkpointQuantizationConfig: checkpointQuantizationConfig,
                         checkpointQuantizationConfigByModel: checkpointQuantizationConfigByModel,
                         completeCheckpointIdentity: completeCheckpointIdentity,
-                        engineShutdownTimeout: engineShutdownTimeout, modelDirectory: modelDirectory)
+                        engineShutdownTimeout: engineShutdownTimeout)
                     break
                 } catch let refusal where Self.isMemoryRefusal(refusal) {
                     // Any bridge the builder built has retired and its own

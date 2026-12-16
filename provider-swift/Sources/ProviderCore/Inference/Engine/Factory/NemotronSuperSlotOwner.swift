@@ -159,8 +159,7 @@ struct NemotronSuperSlotLoader: Sendable {
         let transaction = NemotronSuperLocalLoad(budget: request.budget)
         do {
             let bridge = try await transaction.load(configData: configData,
-                source: checkpoint.source, modelDirectory: request.directory,
-                tokenizer: tokenizer, eosTokenIDs: eosTokenIDs,
+                source: checkpoint.source, tokenizer: tokenizer, eosTokenIDs: eosTokenIDs,
                 sizing: sizing, kvBytesCapacity: request.kvBytesCapacity,
                 admissionKVBytes: request.admissionKVBytes,
                 backendAllowanceBytes: NemotronSuperServingPolicy.backendAllowanceBytes,

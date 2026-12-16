@@ -595,8 +595,6 @@ enum NemotronSuperLocalBridgeBuilder {
     /// effective profile of `NemotronSuperLocalPrefixCache.checkpointPrecision`:
     /// native unless the per-model table (`checkpointQuantizationConfigByModel`)
     /// or `DARKBLOOM_CBV2_CHECKPOINT_QUANTIZATION` selects a profile.
-    /// `modelDirectory`, where `tokenizer` was loaded from, has its tokenizer
-    /// ids checked against the loaded tables; nil checks only the tables and logits width.
     /// Test seam: `completeCheckpointIdentity` replaces the store's runtime
     /// disk identity (binary, metallib and numerics), which a test process
     /// cannot compute; `engineShutdownTimeout` replaces the engine's shutdown
@@ -616,7 +614,6 @@ enum NemotronSuperLocalBridgeBuilder {
         checkpointQuantizationConfigByModel: [String: String] = [:],
         completeCheckpointIdentity: CBv2CompleteCheckpointIdentity? = nil,
         engineShutdownTimeout: TimeInterval? = nil,
-        modelDirectory: URL? = nil,
         isolation: isolated (any Actor)? = #isolation
     ) async throws -> Owner {
         let leaseWeightBytes = leaseShares.map { $0.total ?? -1 } ?? installed.receipt.payloadBytes
@@ -694,7 +691,7 @@ enum NemotronSuperLocalBridgeBuilder {
         let store = complete?.cache, storeQuantization = complete?.checkpointQuantization
         let bridge = try installed.withNativeSetup(construction: construction) { _ in
             let tokenTableRowCount = try EngineV2TokenIDBounds.validateLoadedModel(
-                assembly.target, modelDirectory: modelDirectory)
+                assembly.target, tokenizer: tokenizer.inner)
             return try EngineV2Factory.makeBridge(
                 modelId: modelID, tokenizer: tokenizer,
                 eosTokenIds: eosTokenIDs, defaultMaxTokens: sizing.defaultMaxTokens,

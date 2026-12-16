@@ -60,9 +60,9 @@ public actor DistributedLocalServer {
         localFirstTokenWait = OwnerMemoryWait.waitsForFirstToken()
         let vocabularySize = session.model.vocabularySize
         tokenizerLoader = { directory in
-            let tokenizer = TokenizerHandle(try await LocalTokenizerLoader().load(from: directory))
-            try DistributedInstalledModel.requireTokenizerFits(modelDirectory: directory, vocabularySize: vocabularySize)
-            return tokenizer
+            let loaded = try await LocalTokenizerLoader().load(from: directory)
+            try DistributedInstalledModel.requireTokenizerFits(loaded, vocabularySize: vocabularySize)
+            return TokenizerHandle(loaded)
         }
         discovery = publishDiscovery ? .local : nil
         self.observability = observability

@@ -275,7 +275,7 @@ enum EngineV2SlotFactory {
         // tokenizer and the logits must fit them before anything is served. A
         // scripted engine runs no weights, so it has no tables to fit.
         let tokenTableRowCount: Int? = try makeEngineOverride != nil ? nil
-            : EngineV2TokenIDBounds.validateLoadedModel(servingModel, modelDirectory: modelDirectory)
+            : EngineV2TokenIDBounds.validateLoadedModel(servingModel, tokenizer: tokenizer.inner)
         // Flint's decoded configuration validates the artifact context bound.
         // Keep backend sizing and pre-submit admission on that same authority,
         // even when the generic sizing snapshot is absent or stale.

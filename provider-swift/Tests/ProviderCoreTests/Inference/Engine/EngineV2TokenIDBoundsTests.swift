@@ -1,4 +1,5 @@
 import Foundation
+import Hub
 import MLX
 import MLXLMCommon
 import MLXNN
@@ -51,35 +52,36 @@ struct EngineV2TokenIDBoundsTests {
 
     @Test("the loaded model's own tables are checked: 129 logits over 128 rows is refused")
     func loadedModel() throws {
-        let directory = try Self.tokenizerDirectory(vocab: 127)
-        defer { try? FileManager.default.removeItem(at: directory) }
-        #expect(try EngineV2TokenIDBounds.validateLoadedModel(TinyTables(head: 128), modelDirectory: directory) == 128)
-        #expect(try EngineV2TokenIDBounds.validateLoadedModel(TinyTables(head: nil), modelDirectory: nil) == 128)
+        let stated = StatedIDs(ids: 0 ... 127)
+        #expect(try EngineV2TokenIDBounds.validateLoadedModel(TinyTables(head: 128), tokenizer: stated) == 128)
+        #expect(try EngineV2TokenIDBounds.validateLoadedModel(TinyTables(head: nil), tokenizer: nil) == 128)
         #expect(throws: EngineV2TokenIDBounds.Refusal.logitsWidth(width: 129, rows: 128)) {
-            try EngineV2TokenIDBounds.validateLoadedModel(TinyTables(head: 129), modelDirectory: directory)
+            try EngineV2TokenIDBounds.validateLoadedModel(TinyTables(head: 129), tokenizer: stated)
         }
         #expect(throws: EngineV2TokenIDBounds.Refusal.noTokenTable) {
-            try EngineV2TokenIDBounds.validateLoadedModel(Linear(4, 4), modelDirectory: directory)
+            try EngineV2TokenIDBounds.validateLoadedModel(Linear(4, 4), tokenizer: stated)
+        }
+        #expect(throws: EngineV2TokenIDBounds.Refusal.tokenIDBeyondTable(largest: 128, rows: 128)) {
+            try EngineV2TokenIDBounds.validateLoadedModel(TinyTables(head: nil), tokenizer: StatedIDs(ids: 0 ... 128))
         }
     }
 
-    @Test("Nemotron Super checks the tokenizer files of the directory it loaded from", .timeLimit(.minutes(1)))
-    func nemotronSuperReadsTokenizer() async throws {
+    @Test("Nemotron Super checks the ids its tokenizer states", .timeLimit(.minutes(1)))
+    func nemotronSuperChecksTokenizer() async throws {
         let budget = GlobalKVCacheBudget(capFraction: 1, activationReserveBytes: 0,
             memorySnapshot: { .init(total: 8 << 30, active: 0, cache: 0, systemAvailable: .max) })
         func owner(largestID: Int) async throws -> (NemotronSuperLocalBridgeBuilder.Owner, PendingModelLoadLease) {
-            let directory = try Self.tokenizerDirectory(vocab: largestID)
-            defer { try? FileManager.default.removeItem(at: directory) }
             let (installed, construction, _) = try SuperInstalledFixture().make()
             let lease = try #require(await budget.claimPendingLoad(requestID: "super-bounds-\(largestID)",
                 weightBytes: UInt64(installed.receipt.payloadBytes), minimumKVBytes: 2 << 30))
             do {
                 let owner = try await NemotronSuperLocalBridgeBuilder.make(installed: installed,
-                    tokenizer: TokenizerHandle(SuperTokenTextTokenizer()), eosTokenIDs: [],
+                    tokenizer: TokenizerHandle(StatedIDs(SuperTokenTextTokenizer(), ids: 0 ... largestID)),
+                    eosTokenIDs: [],
                     sizing: .init(weightsBytes: installed.receipt.payloadBytes, fp16KVBytesPerToken: 64,
                         maxContextLength: 64, defaultMaxTokens: 2),
                     kvBytesCapacity: 2 << 30, kvBudget: budget, loadLease: lease,
-                    construction: construction, environment: [:], modelDirectory: directory)
+                    construction: construction, environment: [:])
                 return (owner, lease)
             } catch {
                 installed.closeAfterRetirement()
@@ -97,51 +99,100 @@ struct EngineV2TokenIDBoundsTests {
         #expect(await budget.outstandingReservedBytes() == 0)
     }
 
-    // MARK: Tokenizer files
+    // MARK: Tokenizer files, as the loaded tokenizer reads them
 
     @Test("a vocabulary, added tokens and the added-token decoder all count")
-    func tokenizerIDs() throws {
-        let plain = try Self.tokenizerDirectory(vocab: 127)
-        defer { try? FileManager.default.removeItem(at: plain) }
-        #expect(try EngineV2TokenIDBounds.tokenizerIDs(modelDirectory: plain) == 0 ... 127)
-
-        let added = try Self.tokenizerDirectory(vocab: 100, addedToken: 128)
-        defer { try? FileManager.default.removeItem(at: added) }
-        #expect(try EngineV2TokenIDBounds.tokenizerIDs(modelDirectory: added) == 0 ... 128)
+    func tokenizerIDs() async throws {
+        #expect(try await Self.assigned(Self.bpe(largest: 127)) == 0 ... 127)
+        let added = try await Self.loaded(Self.bpe(largest: 100, added: Self.addedToken(128)))
+        #expect(try Self.assigned(added) == 0 ... 128)
         #expect(throws: EngineV2TokenIDBounds.Refusal.tokenIDBeyondTable(largest: 128, rows: 128)) {
-            try EngineV2TokenIDBounds.validateLoadedModel(TinyTables(head: nil), modelDirectory: added)
+            try EngineV2TokenIDBounds.validateLoadedModel(TinyTables(head: nil), tokenizer: added)
         }
-
-        let addedFile = try Self.tokenizerDirectory(vocab: 100, extraFiles: ["added_tokens.json": #"{"<x>": 128}"#])
-        defer { try? FileManager.default.removeItem(at: addedFile) }
-        #expect(try EngineV2TokenIDBounds.tokenizerIDs(modelDirectory: addedFile) == 0 ... 128)
-
-        let decoder = try Self.tokenizerDirectory(
-            vocab: 100, extraFiles: ["tokenizer_config.json": #"{"added_tokens_decoder": {"-1": {}}}"#])
-        defer { try? FileManager.default.removeItem(at: decoder) }
-        #expect(try EngineV2TokenIDBounds.tokenizerIDs(modelDirectory: decoder) == -1 ... 100)
+        let decoder = try await Self.assigned(Self.bpe(largest: 100),
+            tokenizerConfig: #"{"tokenizer_class": "GPT2Tokenizer", "added_tokens_decoder": {"130": {}}}"#)
+        #expect(decoder == 0 ... 130)
     }
 
-    @Test("a unigram vocabulary lists its pieces in id order")
-    func unigram() throws {
-        let directory = try Self.directory(files: [
-            "tokenizer.json": #"{"model": {"type": "Unigram", "vocab": [["a", 0.0], ["b", -1.0], ["c", -2.0]]}}"#,
-        ])
-        defer { try? FileManager.default.removeItem(at: directory) }
-        #expect(try EngineV2TokenIDBounds.tokenizerIDs(modelDirectory: directory) == 0 ... 2)
+    @Test("added tokens under the camelCase key the runtime reads first are the ones checked")
+    func camelCaseAddedTokens() async throws {
+        let tokenizer = try await Self.loaded(Self.bpe(largest: 100, added: "[]",
+            extra: #", "addedTokens": \#(Self.addedToken(200))"#))
+        #expect(tokenizer.convertTokenToId("<x>") == 200)
+        #expect(try Self.assigned(tokenizer) == 0 ... 200)
+        #expect(throws: EngineV2TokenIDBounds.Refusal.tokenIDBeyondTable(largest: 200, rows: 128)) {
+            try EngineV2TokenIDBounds.validateLoadedModel(TinyTables(head: nil), tokenizer: tokenizer)
+        }
     }
 
-    @Test("a missing or malformed tokenizer is refused")
-    func unreadable() throws {
-        let missing = try Self.directory(files: [:])
-        defer { try? FileManager.default.removeItem(at: missing) }
-        #expect(throws: EngineV2TokenIDBounds.Refusal.unreadableTokenizer("tokenizer.json is missing")) {
-            try EngineV2TokenIDBounds.tokenizerIDs(modelDirectory: missing)
+    @Test("Qwen4's data tokenizer clears added tokens under both spellings the runtime reads")
+    func qwen4DataTokenizerClearsBothSpellings() {
+        let data = Qwen4NativeChatEncoding.dataTokenizerData(Config([
+            "addedTokens": [["id": 200, "content": "<x>"]], "added_tokens": [["id": 201, "content": "<y>"]],
+        ] as [NSString: Any]))
+        #expect(data["addedTokens"].array()?.isEmpty == true)
+        #expect(data["added_tokens"].array()?.isEmpty == true)
+    }
+
+    @Test("a unigram tokenizer decodes nothing for an id past its pieces, and refuses an unknown piece past them")
+    func unigram() async throws {
+        let tokenizer = try await Self.loaded(Self.unigram(unknown: 0),
+            tokenizerConfig: #"{"tokenizer_class": "T5Tokenizer"}"#)
+        #expect(try Self.assigned(tokenizer) == 0 ... 2)
+        // Logits wider than the vocabulary can sample ids 3 and up.
+        #expect(tokenizer.decode(tokenIds: [1, 2, 3, 1 << 20, -1], skipSpecialTokens: false)
+            == tokenizer.decode(tokenIds: [1, 2], skipSpecialTokens: false))
+        #expect(tokenizer.convertIdToToken(3) == nil)
+        await #expect(throws: EngineV2TokenIDBounds.Refusal.unreadableTokenizer(
+            "the unknown piece is outside the vocabulary")) {
+            _ = try await Self.loaded(Self.unigram(unknown: 3), tokenizerConfig: #"{"tokenizer_class": "T5Tokenizer"}"#)
         }
-        let fractional = try Self.directory(files: ["tokenizer.json": #"{"model": {"vocab": {"a": 1.5}}}"#])
-        defer { try? FileManager.default.removeItem(at: fractional) }
+    }
+
+    @Test("a non-integer tokenizer id is refused")
+    func unreadable() async throws {
+        let fractional = try await Self.loaded(#"{"model": {"type": "BPE", "vocab": {"a": 1.5}, "merges": []}}"#)
         #expect(throws: EngineV2TokenIDBounds.Refusal.unreadableTokenizer("a token id is not an integer")) {
-            try EngineV2TokenIDBounds.tokenizerIDs(modelDirectory: fractional)
+            try EngineV2TokenIDBounds.validateLoadedModel(TinyTables(head: nil), tokenizer: fractional)
+        }
+    }
+
+    // MARK: Config files
+
+    @Test("config token ids are read at any depth and in arrays, by key suffix")
+    func configTokenIDs() throws {
+        let config = #"""
+            {"pad_token_id": null, "eos_token_id": [1, 7], "vocab_size": 999999,
+             "text_config": {"image_token_index": 9, "layers": [{"sep_token_id": 40}]},
+             "suppress_tokens": [500000], "forced_decoder_ids": [[1, 2]], "begin_token_ids": []}
+            """#
+        #expect(try EngineV2TokenIDBounds.configTokenIDs(Data(config.utf8), file: "config.json") == 1 ... 40)
+        #expect(try EngineV2TokenIDBounds.configTokenIDs(Data(#"{"a": 1}"#.utf8), file: "config.json") == nil)
+    }
+
+    @Test("a config token id that is not a non-negative Int32 integer is refused",
+          arguments: ["-1", "1.5", "1.0", "1e3", "true", #""1""#, "{}", "[1, null]", "[[1]]", "2147483648",
+                     "18446744073709551615", "99999999999999999999999"])
+    func configTokenIDRefused(value: String) {
+        #expect(throws: EngineV2TokenIDBounds.Refusal.invalidConfigTokenID(
+            "config.json text_config.pad_token_id is not a non-negative Int32 integer")) {
+            try EngineV2TokenIDBounds.configTokenIDs(
+                Data(#"{"text_config": {"pad_token_id": \#(value)}}"#.utf8), file: "config.json")
+        }
+    }
+
+    @Test("the tokenizer states config.json's and generation_config.json's token ids too")
+    func loadedConfigTokenIDs() async throws {
+        let config = try await Self.loaded(Self.bpe(largest: 100),
+            config: #"{"text_config": {"pad_token_id": 300}}"#)
+        #expect(throws: EngineV2TokenIDBounds.Refusal.tokenIDBeyondTable(largest: 300, rows: 128)) {
+            try EngineV2TokenIDBounds.validateLoadedModel(TinyTables(head: nil), tokenizer: config)
+        }
+        let generation = try await Self.loaded(Self.bpe(largest: 100),
+            extraFiles: ["generation_config.json": #"{"eos_token_id": [1, -1]}"#])
+        #expect(throws: EngineV2TokenIDBounds.Refusal.invalidConfigTokenID(
+            "generation_config.json eos_token_id is not a non-negative Int32 integer")) {
+            try EngineV2TokenIDBounds.validateLoadedModel(TinyTables(head: nil), tokenizer: generation)
         }
     }
 
@@ -199,14 +250,20 @@ struct EngineV2TokenIDBoundsTests {
     }
 
     @Test("the cluster pair's pinned tokenizer must fit the pair's vocabulary, added tokens included")
-    func clusterTokenizerFit() throws {
-        let fits = try Self.tokenizerDirectory(vocab: 98, addedToken: 99)
-        defer { try? FileManager.default.removeItem(at: fits) }
-        try DistributedInstalledModel.requireTokenizerFits(modelDirectory: fits, vocabularySize: 100)
-        let beyond = try Self.tokenizerDirectory(vocab: 98, addedToken: 100)
-        defer { try? FileManager.default.removeItem(at: beyond) }
+    func clusterTokenizerFit() async throws {
+        let fits = try await Self.loaded(Self.bpe(largest: 98, added: Self.addedToken(99)))
+        try DistributedInstalledModel.requireTokenizerFits(fits, vocabularySize: 100)
+        let beyond = try await Self.loaded(Self.bpe(largest: 98, added: Self.addedToken(100)))
         #expect(throws: ClusterConfigurationError.self) {
-            try DistributedInstalledModel.requireTokenizerFits(modelDirectory: beyond, vocabularySize: 100)
+            try DistributedInstalledModel.requireTokenizerFits(beyond, vocabularySize: 100)
+        }
+        #expect(throws: ClusterConfigurationError.self) {
+            try DistributedInstalledModel.requireTokenizerFits(DistributedTestTokenizer(), vocabularySize: 100)
+        }
+        // A wrapper over a tokenizer that states nothing states nothing too.
+        #expect(throws: ClusterConfigurationError.self) {
+            try DistributedInstalledModel.requireTokenizerFits(
+                GLM5NextThinkingTokenizer(base: GLMVisibilityTokenizer()), vocabularySize: 100)
         }
     }
 
@@ -222,14 +279,41 @@ struct EngineV2TokenIDBoundsTests {
             tokenTableRowCount: rows)
     }
 
-    private static func tokenizerDirectory(
-        vocab largest: Int, addedToken: Int? = nil, extraFiles: [String: String] = [:]
-    ) throws -> URL {
+    private static func bpe(largest: Int, added: String = "[]", extra: String = "") -> String {
         let vocab = (0 ... largest).map { "\"t\($0)\": \($0)" }.joined(separator: ", ")
-        let added = addedToken.map { #"[{"id": \#($0), "content": "<x>", "special": true}]"# } ?? "[]"
+        return #"{"model": {"type": "BPE", "vocab": {\#(vocab)}, "merges": []}, "added_tokens": \#(added)\#(extra)}"#
+    }
+
+    private static func unigram(unknown: Int) -> String {
+        #"{"model": {"type": "Unigram", "unk_id": \#(unknown), "vocab": [["<unk>", 0.0], ["a", -1.0], ["b", -2.0]]}}"#
+    }
+
+    private static func addedToken(_ id: Int) -> String {
+        #"[{"id": \#(id), "content": "<x>", "special": true}]"#
+    }
+
+    /// `tokenizerJSON` loaded as the provider loads every tokenizer.
+    private static func loaded(
+        _ tokenizerJSON: String, tokenizerConfig: String = #"{"tokenizer_class": "GPT2Tokenizer"}"#,
+        config: String = "{}", extraFiles: [String: String] = [:]
+    ) async throws -> any MLXLMCommon.Tokenizer {
         var files = extraFiles
-        files["tokenizer.json"] = #"{"model": {"type": "BPE", "vocab": {\#(vocab)}}, "added_tokens": \#(added)}"#
-        return try directory(files: files)
+        files["tokenizer.json"] = tokenizerJSON
+        files["tokenizer_config.json"] = tokenizerConfig
+        files["config.json"] = config
+        let directory = try directory(files: files)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        return try await LocalTokenizerLoader(environment: [:]).load(from: directory)
+    }
+
+    private static func assigned(
+        _ tokenizerJSON: String, tokenizerConfig: String = #"{"tokenizer_class": "GPT2Tokenizer"}"#
+    ) async throws -> ClosedRange<Int>? {
+        try assigned(await loaded(tokenizerJSON, tokenizerConfig: tokenizerConfig))
+    }
+
+    private static func assigned(_ tokenizer: any MLXLMCommon.Tokenizer) throws -> ClosedRange<Int>? {
+        try #require((tokenizer as? any EngineV2AssignedTokenIDs)?.assignedTokenIDs).get()
     }
 
     private static func directory(files: [String: String]) throws -> URL {
@@ -252,5 +336,32 @@ private final class TinyTables: Module {
         _embedTokens.wrappedValue = Embedding(embeddingCount: 128, dimensions: 4)
         _perLayer.wrappedValue = Embedding(embeddingCount: 16, dimensions: 4)
         _lmHead.wrappedValue = head.map { Linear(4, $0, bias: false) }
+    }
+}
+
+/// A tokenizer that states `ids`, as the provider's loaded tokenizers do.
+private struct StatedIDs: MLXLMCommon.Tokenizer, EngineV2AssignedTokenIDs {
+    let base: any MLXLMCommon.Tokenizer
+    let ids: ClosedRange<Int>
+
+    init(_ base: any MLXLMCommon.Tokenizer = StubBridgeTokenizer(), ids: ClosedRange<Int>) {
+        self.base = base
+        self.ids = ids
+    }
+
+    var assignedTokenIDs: Result<ClosedRange<Int>?, EngineV2TokenIDBounds.Refusal>? { .success(ids) }
+    func encode(text: String, addSpecialTokens: Bool) -> [Int] { base.encode(text: text, addSpecialTokens: addSpecialTokens) }
+    func decode(tokenIds: [Int], skipSpecialTokens: Bool) -> String {
+        base.decode(tokenIds: tokenIds, skipSpecialTokens: skipSpecialTokens)
+    }
+    func convertTokenToId(_ token: String) -> Int? { base.convertTokenToId(token) }
+    func convertIdToToken(_ id: Int) -> String? { base.convertIdToToken(id) }
+    var bosToken: String? { base.bosToken }
+    var eosToken: String? { base.eosToken }
+    var unknownToken: String? { base.unknownToken }
+    func applyChatTemplate(
+        messages: [[String: any Sendable]], tools: [[String: any Sendable]]?, additionalContext: [String: any Sendable]?
+    ) throws -> [Int] {
+        try base.applyChatTemplate(messages: messages, tools: tools, additionalContext: additionalContext)
     }
 }

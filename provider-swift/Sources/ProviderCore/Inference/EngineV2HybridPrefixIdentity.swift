@@ -369,14 +369,18 @@ extension EngineV2VisionPrefill.PreparedSubmission {
 /// hashed immediately and never logged, retained, cached or persisted by this
 /// type.
 ///
-/// A deterministic content address is tenant-independent; callers must apply
-/// the existing tenant scope/HMAC (`cacheSalt` in the block hasher, or the
-/// SSD lookup-key HMAC) wherever the key is persisted or shared. `key` returns
-/// nil while `DARKBLOOM_PREFIX_CACHE_MEDIA_PREFIX_KEYS` is off, so the ingest
-/// path runs unchanged by default. The plan is unwired; descriptor capture in
-/// media ingest and store lookup adoption remain open.
+/// A deterministic content address is tenant-independent and must never be
+/// persisted or shared unscoped. `tenantScopedKey` is the tenant-scoped shared
+/// media key derivation: HMAC-SHA256 keyed by the tenant salt over
+/// `darkbloom.media-content-key.tenant.v1` followed directly by the 32-byte raw
+/// content key (no length prefix between them), failing closed on nil/empty
+/// salt. Both `key` and `tenantScopedKey` return nil while
+/// `DARKBLOOM_PREFIX_CACHE_MEDIA_PREFIX_KEYS` is off, so the ingest path runs
+/// unchanged by default. The plan is unwired; descriptor capture in media
+/// ingest and store lookup adoption remain open.
 enum EngineV2MediaContentKey {
     static let domain = "darkbloom.media-content.v1"
+    static let tenantScopedDomain = "darkbloom.media-content-key.tenant.v1"
 
     struct Descriptor: Sendable, Equatable {
         let kind: String
@@ -395,6 +399,24 @@ enum EngineV2MediaContentKey {
     ) -> Data? {
         guard EngineV2MediaPrefixCacheKeys.isEnabled(environment: environment) else { return nil }
         return underlyingKey(descriptor)
+    }
+
+    /// Shared/persisted media key: HMAC-SHA256 under the tenant salt over
+    /// `tenantScopedDomain` followed directly by the 32-byte raw content key.
+    /// Nil while the switch is off, on nil/empty `tenantSalt`, or on an
+    /// invalid descriptor.
+    static func tenantScopedKey(
+        _ descriptor: Descriptor, tenantSalt: String?,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Data? {
+        guard EngineV2MediaPrefixCacheKeys.isEnabled(environment: environment),
+            let tenantSalt, !tenantSalt.isEmpty,
+            let rawKey = underlyingKey(descriptor)
+        else { return nil }
+        var message = Data(tenantScopedDomain.utf8)
+        message.append(rawKey)
+        return Data(HMAC<SHA256>.authenticationCode(
+            for: message, using: SymmetricKey(data: Data(tenantSalt.utf8))))
     }
 
     private static let maximumKindBytes = 64

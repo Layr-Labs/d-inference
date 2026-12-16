@@ -379,6 +379,27 @@ extension AppAttestShadowTests {
         let counts=await service.counts(); XCTAssertEqual(counts,[2,0,0])
     }
 
+    func testNonCanonicalSessionAccountAndEndpointKeyAreRejected() async {
+        var bits = Array(session)
+        bits[bits.count - 2] = "B"
+        let nonCanonicalSession = String(bits)
+        XCTAssertEqual(Data(base64Encoded: nonCanonicalSession)?.count, 32)
+        XCTAssertNotEqual(nonCanonicalSession, Data(base64Encoded: nonCanonicalSession)?.base64EncodedString())
+        let service = FakeService()
+        let client = AppAttestShadowClient(scope: "test", service: service, storage: MemoryKeys())
+        var badSession = request("prepare")
+        badSession.session = nonCanonicalSession
+        let sessionReply = await client.respond(to: badSession, publicKey: publicKey)
+        XCTAssertEqual(sessionReply.result, "invalid_request")
+        let nonCanonicalKey = String(bits)
+        let keyReply = await client.respond(to: request("prepare"), publicKey: nonCanonicalKey)
+        XCTAssertEqual(keyReply.result, "invalid_request")
+        let upperReply = await client.respond(to: request("prepare", account: String(repeating: "A", count: 64)), publicKey: publicKey)
+        XCTAssertEqual(upperReply.result, "invalid_request")
+        let counts = await service.counts()
+        XCTAssertEqual(counts, [0, 0, 0])
+    }
+
     func testCallbackDeadlineHandlesMissingAndDuplicateCallbacks() async throws {
         do {
             let _: String = try await CallbackDeadline.call(seconds:0.01) { _ in }

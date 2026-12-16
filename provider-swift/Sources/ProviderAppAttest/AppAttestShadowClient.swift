@@ -144,7 +144,8 @@ public actor AppAttestShadowClient {
 
     private func keyScope(for request: AppAttestShadowPayload, environment: String) -> String? {
         guard ["production", "development"].contains(environment) else { return nil }
-        guard let account = request.accountScope, account.utf8.count == 64 else { return nil }
+        guard let account = request.accountScope, account.utf8.count == 64,
+              account.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) }) else { return nil }
         return scope + ":" + environment + ":account:" + account
     }
 
@@ -177,9 +178,9 @@ public actor AppAttestShadowClient {
         do {
             // Only protocol 3 (the version this provider registers) is served.
             guard request.protocolVersion == 3,
-                  request.session.utf8.count == 44, Data(base64Encoded: request.session)?.count == 32,
+                  WorkerRequestValidation.canonical32(request.session),
                   let environment = request.environment, ["production", "development"].contains(environment),
-                  Data(base64Encoded: publicKey)?.count == 32 else { throw ShadowFailure.invalidRequest }
+                  WorkerRequestValidation.canonical32(publicKey) else { throw ShadowFailure.invalidRequest }
             try Task.checkCancellation()
             if request.action == "prepare" {
                 try await service.checkAvailability(environment: environment)

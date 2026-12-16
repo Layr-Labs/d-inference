@@ -570,7 +570,11 @@ The planner's reclaim-before-evict, KV-slack-before-eviction, LRU victim and
 anti-thrash rules and the mapped loader's range, ownership and fallback
 contracts are in [Hardware support and the provider memory model](hardware-support.md#co-resident-model-memory-opt-in).
 No native block or generation dispatch path changes, and outputs are unchanged
-when either switch is off.
+when either switch is off. Modeled co-residency trace receipts and the UNRUN
+256 GiB hardware canary receipt template live in
+[hardware support](hardware-support.md#co-residency-hardware-simulator-and-canary-proof);
+they are simulator evidence only and do not qualify either switch on real
+hardware.
 
 ## Code map
 

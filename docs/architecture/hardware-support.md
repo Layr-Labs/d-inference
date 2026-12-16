@@ -1797,3 +1797,36 @@ in `Libraries/MLXLMCommon/MappedSafetensorsIndex.swift` and the MLX wrapper in
 `MappedWeightLoading.swift`. GPU byte-identity and page-reuse qualification
 remain separate; unit tests cover the header scanner and kernel tests cover the
 mapped/stock parity path.
+
+
+### Co-residency hardware simulator and canary proof
+
+`CoResidencySimulator` (`provider-swift/Sources/ProviderCore/Inference/Memory/CoResidencySimulator.swift`)
+is a pure, Foundation-only deterministic trace simulator that replays modeled
+Mac memory profiles against the real `CoResidencyMemoryPlanner` and the parent
+LRU path. It emits modeled receipts for five scenarios across 96 GiB, 128 GiB,
+256 GiB and 512 GiB profiles with two KV backing arms: capacity-backed (grant
+pages are physical, so a shrink releases pages) and demand-backed (only
+in-flight/retained pages are physical, so a shrink releases nothing). Those two
+arms bracket the unproven physical effect of `updateKVBytesCapacity`; the
+receipts are **modeled only**, never hardware evidence and never a reason to
+enable either switch.
+
+Run the simulator standalone (it compiles only the planner + simulator, no full
+SwiftPM build):
+
+```
+scripts/co-residency-simulator/run.sh selftest
+scripts/co-residency-simulator/run.sh receipts --out docs/reports/data/co-residency-simulation-w2-20
+scripts/co-residency-simulator/run.sh summary
+```
+
+Modeled receipts and the **UNRUN** hardware canary receipt template are in
+`docs/reports/data/co-residency-simulation-w2-20/`; the template lists every
+required hardware measurement (including
+`updateKVBytesCapacityPhysicalReleaseBytes`, exact token-array parity across
+arms, swap/load/refusal/latency counters, peak MLX/RSS bytes and the rollback
+drill) and `CoResidencySimulator.validateCanaryTemplate` refuses a `COMPLETE`
+receipt with any empty field. The 256 GiB T3-HW canary remains UNRUN; do not
+enable `DARKBLOOM_CORESIDENCY_MM` or `DARKBLOOM_MMAP_WEIGHTS` from modeled
+numbers.

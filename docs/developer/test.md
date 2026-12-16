@@ -1,6 +1,6 @@
 # Test Provider And Native Contracts
 
-> Last updated: 2026-12-04
+> Last updated: 2026-12-16
 
 Run isolated Swift, native-resource, public-fixture and landing tests here.
 Backend integration and cross-implementation qualification are platform-owned.
@@ -1705,6 +1705,14 @@ repository copies the file byte-for-byte and records the source revision and
 SHA-256 in the commit. A provider change to the rendered prompt, such as the
 Qwen JSON `response_format` thinking default, lands with the regenerated
 vectors and must pass `scripts/verify-prompt-parity.sh` before review.
+
+`fixtures/prompt-contract/v1/contract_vectors.json` and
+`production_vectors.json` move to `darkbloom-request-normalization-v10` with the
+Claude Code budget-marker strip; `contract_vectors.json` keeps v9 as
+`legacy_v9_prompt_contract_id` and `scripts/prepare-prompt-fixtures.py` computes
+contracts under v10. The checked-in corpus carries no marker, so only contract
+IDs and contract-seeded block hashes change. `ClaudeCodeBudgetMarkerTests`
+covers marker stripping and the no-marker preservation contract.
 
 `fixtures/prompt-contract/v1/gemma4_prompt_contract_vectors.json` (22 cases) is
 this repository's: Transformers' chat-template render (jinja2 with Transformers'

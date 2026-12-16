@@ -1,6 +1,6 @@
 # Provider Model Registry Boundary
 
-> Last updated: 2026-12-09
+> Last updated: 2026-12-16
 
 Providers discover model identity through external registry manifests, then
 download and verify model bytes locally. The database and catalog API are owned
@@ -36,7 +36,10 @@ compiles and feeds each template exactly as the serving tokenizer does: the
 same tool-argument null rewrites (`renderingToolArgumentNulls`), normalization
 and message sanitizer (`sanitizeMessageForJinja`), so "renders at discovery"
 stays "renders at request time". Neither changes the prompt contract ID, which
-hashes the artifact files and the declared normalization version.
+hashes the artifact files and the declared normalization version
+(`darkbloom-request-normalization-v10`). That version covers the Claude Code
+budget-marker strip in `ChatTemplateFixes.normalizeMessages`, mirrored by the
+coordinator prompt sidecar.
 
 Foreground downloads (`darkbloom models download` and the `darkbloom start`
 picker) show one progress line for the whole model, never a line per file:

@@ -113,6 +113,8 @@ struct PrefixCacheCheckpointIdentityTests {
         "DARKBLOOM_GEMMA4_PREFILL_TAIL_ROWS",
         "DARKBLOOM_DIFFUSION_KERNEL_PROFILE",
         "DARKBLOOM_QWEN_MTP_MAX_DRAFT",
+        "DARKBLOOM_QWEN36_DEMANDED_SHORT_CHECKPOINT",
+        "DARKBLOOM_QWEN36_DEMANDED_LATEST_CHECKPOINT",
         "DARKBLOOM_QWEN4_BF16_HIDDEN",
         "DARKBLOOM_QWEN4_PLE_SSD_OFFLOAD",
         "DARKBLOOM_QWEN4_GATHER_QMM",
@@ -159,6 +161,7 @@ struct PrefixCacheCheckpointIdentityTests {
             #expect(enabled.modelAggregateHash == disabled.modelAggregateHash)
             #expect(enabled.numericsFingerprint != disabled.numericsFingerprint)
             #expect(namespace(enabled) != namespace(disabled))
+            #expect(namespace(enabled) != namespace(base))
             #expect(namespace(base) != namespace(disabled))
             #expect(try configured(rollback) == disabled)
         }

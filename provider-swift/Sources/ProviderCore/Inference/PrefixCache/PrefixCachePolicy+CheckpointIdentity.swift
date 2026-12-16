@@ -46,6 +46,7 @@ extension PrefixCachePolicy {
                 key.hasPrefix("MLX_") || key.hasPrefix("DARKBLOOM_CBV2_")
                     || key.hasPrefix("DARKBLOOM_QWEN_") || key.hasPrefix("DARKBLOOM_MTP_")
                     || key.hasPrefix("DARKBLOOM_QWEN4_")
+                    || key.hasPrefix("DARKBLOOM_QWEN36_DEMANDED_")
                     || key.hasPrefix("DARKBLOOM_NEMOTRON35_")
                     || key.hasPrefix("DARKBLOOM_GPTOSS_") || key.hasPrefix("DARKBLOOM_GEMMA4_")
                     || key.hasPrefix("DARKBLOOM_DIFFUSION_") {

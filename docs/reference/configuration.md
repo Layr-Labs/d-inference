@@ -1,6 +1,6 @@
 # Configuration reference
 
-> Last updated: 2026-12-15
+> Last updated: 2026-12-16
 
 Provider CLI and native-runtime environment variables, compiled defaults and reading symbols. Secrets are named, never valued. Unless specified otherwise, values are read at process start.
 
@@ -814,7 +814,9 @@ the process value. `DARKBLOOM_CBV2_MTP=0` disables all drafting.
 | `DARKBLOOM_QWEN36_DEMANDED_SHORT_CHECKPOINT` | off | Captures a 256-token-aligned interior checkpoint for a solo 1,025–2,047-token prompt with repeat demand. | `DARKBLOOM_PREFIX_CACHE=0` |
 | `DARKBLOOM_QWEN36_DEMANDED_LATEST_CHECKPOINT` | off | Captures the deepest eligible 256-token boundary at least 64 tokens before the end of a solo prompt with repeat demand. | `DARKBLOOM_PREFIX_CACHE=0` |
 
-The checkpoint switches apply by model type (`Qwen35MoEModel`).
+The checkpoint switches apply by model type (`Qwen35MoEModel`). Both slot
+and process values enter `PrefixCachePolicy`'s checkpoint fingerprint;
+changing or removing either setting cold-misses the prior namespace.
 `EngineV2Factory` requires recurrent state and a paged SSD checkpoint store
 with a minimum of at least 1,024 tokens aligned to 256 tokens. Qualify each
 `DARKBLOOM_QWEN36_DEMANDED_*` switch with an isolated

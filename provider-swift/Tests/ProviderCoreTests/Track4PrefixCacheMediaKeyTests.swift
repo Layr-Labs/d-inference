@@ -6,11 +6,11 @@ import Testing
 
 @testable import ProviderCore
 
-/// Track 4 multimodal pre-media prefix keys and the shared media content
-/// descriptor. Default OFF keeps the parent media-bound key path unchanged;
-/// ON derives pre-media text keys byte-identical to the v1 block chain and a
-/// tenant-independent content key, while ZDR (`memory_only`) never uses the
-/// shared key space.
+/// Track 4 multimodal pre-media prefix keys and the provider-internal media
+/// content descriptor proposal (not a cross-repo agreed format). Default OFF
+/// keeps the parent media-bound key path unchanged; ON derives pre-media text
+/// keys byte-identical to the v1 block chain and a tenant-independent content
+/// key, while ZDR (`memory_only`) never uses the shared key space.
 @Suite("Track 4 prefix cache multimodal pre-media keys")
 struct Track4PrefixCacheMediaKeyTests {
     private let contract = String(repeating: "b", count: 64)
@@ -176,11 +176,18 @@ struct Track4PrefixCacheMediaKeyTests {
         #expect(otherTenant.prefixScope == "tenant-b")
         #expect(otherTenant.prefixChainHashes(tokens: prompt, promptContractID: contract) != baselineHash)
 
-        let noTenant = try makePlan(cacheSalt: nil)
-        #expect(noTenant.prefixScope == "")
-        #expect(noTenant.prefixChainHashes(tokens: prompt, promptContractID: contract)
-            == CBv2BlockHasher(blockSize: 4, promptContractID: contract, scopeID: "")
-                .chainHashes(tokens: prompt, maxBlocks: 2))
+        // Nil or empty tenant salt fails closed instead of entering an
+        // unscoped shared namespace, even when the SDK require-salt flag is off.
+        for salt in [nil, ""] as [String?] {
+            #expect(throws: EngineV2HybridPrefixIdentityBuilder.Failure.missingTenantSalt) {
+                try EngineV2MediaPrefixCacheKeys.plan(
+                    spans: [CBv2ImageSpan(tokenOffset: 8, length: 2)], spanKinds: [.image],
+                    embeddings: [embedding([1, 2, 3, 4], spanLength: 2)], deepstackEmbeddings: [],
+                    attention: .causal, positionState: positions(length: 12),
+                    cacheSalt: salt, promptContractID: contract, blockSize: 4,
+                    environment: enabled)
+            }
+        }
 
         let otherContract = try makePlan()
         #expect(otherContract.prefixChainHashes(tokens: prompt, promptContractID: String(repeating: "d", count: 64))
@@ -215,12 +222,12 @@ struct Track4PrefixCacheMediaKeyTests {
         #expect(changedPrefix.prefixChainHashes(tokens: prompt, promptContractID: contract) == baselineHash)
     }
 
-    @Test("shared media content key is default off and hashes the documented binary framing")
+    @Test("provider-internal media content key is default off and hashes the documented binary framing")
     func mediaContentKey() throws {
         #expect(EngineV2MediaContentKey.domain == "darkbloom.media-content.v1")
         let descriptor = EngineV2MediaContentKey.Descriptor(
             kind: "image", uprightWidth: 2, uprightHeight: 3, frames: 1,
-            samplerConfig: "bilinear", canonicalUprightRGB8: Data([1, 2, 3, 4, 5, 6]))
+            samplerConfig: "bilinear", canonicalUprightRGB8: Data((0 ..< 18).map { UInt8($0) }))
         #expect(EngineV2MediaContentKey.key(descriptor, environment: [:]) == nil)
         #expect(EngineV2MediaContentKey.key(descriptor, environment: [
             EngineV2MediaPrefixCacheKeys.environmentKey: "0",
@@ -229,7 +236,7 @@ struct Track4PrefixCacheMediaKeyTests {
         #expect(key.count == 32)
         #expect(EngineV2MediaContentKey.key(descriptor, environment: enabled) == key)
 
-        // Independent oracle for the agreed framing:
+        // Independent oracle for the provider-internal proposal framing:
         // domain || u32be(len(kind)) || kind || u32be(w) || u32be(h) || u32be(frames)
         // || u32be(len(sampler)) || sampler || SHA256(raster)
         var input = Data("darkbloom.media-content.v1".utf8)
@@ -240,35 +247,48 @@ struct Track4PrefixCacheMediaKeyTests {
         input.append(Data(SHA256.hash(data: descriptor.canonicalUprightRGB8)))
         #expect(Data(SHA256.hash(data: input)) == key)
 
+        func raster(width: Int, height: Int, frames: Int = 1, seed: UInt8 = 1) -> Data {
+            Data((0 ..< (width * height * frames * 3)).map { UInt8(truncatingIfNeeded: $0 &+ Int(seed)) })
+        }
         let variants: [EngineV2MediaContentKey.Descriptor] = [
             .init(kind: "video", uprightWidth: 2, uprightHeight: 3, frames: 1,
-                  samplerConfig: "bilinear", canonicalUprightRGB8: Data([1, 2, 3, 4, 5, 6])),
+                  samplerConfig: "bilinear", canonicalUprightRGB8: raster(width: 2, height: 3)),
             .init(kind: "image", uprightWidth: 4, uprightHeight: 3, frames: 1,
-                  samplerConfig: "bilinear", canonicalUprightRGB8: Data([1, 2, 3, 4, 5, 6])),
+                  samplerConfig: "bilinear", canonicalUprightRGB8: raster(width: 4, height: 3)),
             .init(kind: "image", uprightWidth: 2, uprightHeight: 9, frames: 1,
-                  samplerConfig: "bilinear", canonicalUprightRGB8: Data([1, 2, 3, 4, 5, 6])),
+                  samplerConfig: "bilinear", canonicalUprightRGB8: raster(width: 2, height: 9)),
             .init(kind: "image", uprightWidth: 2, uprightHeight: 3, frames: 2,
-                  samplerConfig: "bilinear", canonicalUprightRGB8: Data([1, 2, 3, 4, 5, 6])),
+                  samplerConfig: "bilinear", canonicalUprightRGB8: raster(width: 2, height: 3, frames: 2)),
             .init(kind: "image", uprightWidth: 2, uprightHeight: 3, frames: 1,
-                  samplerConfig: "nearest", canonicalUprightRGB8: Data([1, 2, 3, 4, 5, 6])),
+                  samplerConfig: "nearest", canonicalUprightRGB8: raster(width: 2, height: 3)),
             .init(kind: "image", uprightWidth: 2, uprightHeight: 3, frames: 1,
-                  samplerConfig: "bilinear", canonicalUprightRGB8: Data([1, 2, 3, 4, 5, 7])),
+                  samplerConfig: "bilinear", canonicalUprightRGB8: raster(width: 2, height: 3, seed: 2)),
         ]
         for variant in variants {
             #expect(EngineV2MediaContentKey.key(variant, environment: enabled) != key)
         }
-        // Invalid geometry refuses rather than hashing a malformed descriptor.
+        // Invalid geometry, malformed raster length and unbounded metadata
+        // refuse rather than hashing a malformed descriptor.
         for invalid in [
             EngineV2MediaContentKey.Descriptor(kind: "", uprightWidth: 1, uprightHeight: 1, frames: 1,
-                samplerConfig: "", canonicalUprightRGB8: Data([1])),
+                samplerConfig: "", canonicalUprightRGB8: Data([1, 2, 3])),
             EngineV2MediaContentKey.Descriptor(kind: "image", uprightWidth: 0, uprightHeight: 1, frames: 1,
-                samplerConfig: "", canonicalUprightRGB8: Data([1])),
+                samplerConfig: "", canonicalUprightRGB8: Data([1, 2, 3])),
             EngineV2MediaContentKey.Descriptor(kind: "image", uprightWidth: 1, uprightHeight: 0, frames: 1,
-                samplerConfig: "", canonicalUprightRGB8: Data([1])),
+                samplerConfig: "", canonicalUprightRGB8: Data([1, 2, 3])),
             EngineV2MediaContentKey.Descriptor(kind: "image", uprightWidth: 1, uprightHeight: 1, frames: 0,
-                samplerConfig: "", canonicalUprightRGB8: Data([1])),
+                samplerConfig: "", canonicalUprightRGB8: Data([1, 2, 3])),
             EngineV2MediaContentKey.Descriptor(kind: "image", uprightWidth: 1, uprightHeight: 1, frames: 1,
                 samplerConfig: "", canonicalUprightRGB8: Data()),
+            // Wrong raster byte count for 2x3x1 RGB8 (needs 18).
+            EngineV2MediaContentKey.Descriptor(kind: "image", uprightWidth: 2, uprightHeight: 3, frames: 1,
+                samplerConfig: "bilinear", canonicalUprightRGB8: Data([1, 2, 3, 4, 5, 6])),
+            EngineV2MediaContentKey.Descriptor(kind: String(repeating: "k", count: 65),
+                uprightWidth: 1, uprightHeight: 1, frames: 1,
+                samplerConfig: "", canonicalUprightRGB8: Data([1, 2, 3])),
+            EngineV2MediaContentKey.Descriptor(kind: "image",
+                uprightWidth: 1, uprightHeight: 1, frames: 1,
+                samplerConfig: String(repeating: "s", count: 4097), canonicalUprightRGB8: Data([1, 2, 3])),
         ] {
             #expect(EngineV2MediaContentKey.key(invalid, environment: enabled) == nil)
         }

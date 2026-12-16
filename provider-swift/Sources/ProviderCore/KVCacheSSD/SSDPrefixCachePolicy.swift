@@ -91,16 +91,41 @@ enum SSDPrefixCachePolicy {
         isOptedIn(sharedWriteBudgetFlag, environment: environment)
     }
 
-    /// Default ON (correctness): admission reserves the serialized on-disk size
-    /// the writer charges (header, framing and authentication tags included)
-    /// instead of the smaller plaintext payload size. A negative value restores
-    /// the plaintext-bytes admission.
+    /// Default OFF: when on, complete-checkpoint advisory admission reserves
+    /// the serialized on-disk size the writer charges (header, framing and
+    /// authentication tags included) instead of the smaller plaintext payload
+    /// size. Off keeps the parent plaintext-byte admission.
     static let exactBudgetAdmissionFlag = "DARKBLOOM_PREFIX_CACHE_SSD_EXACT_BUDGET_ADMISSION"
 
     static func exactBudgetAdmission(
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Bool {
-        !isOptedOut(exactBudgetAdmissionFlag, environment: environment)
+        isOptedIn(exactBudgetAdmissionFlag, environment: environment)
+    }
+
+    /// Default OFF: when on, complete-checkpoint `publishReady` announces the
+    /// full currently fresh durable anchor set for the prompt chain (bounded
+    /// to 16) instead of only the boundaries this request just wrote. Off
+    /// keeps the parent `positions`-driven behavior.
+    static let readyFullAnchorsFlag = "DARKBLOOM_PREFIX_CACHE_READY_FULL_ANCHORS"
+
+    static func readyFullAnchors(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        isOptedIn(readyFullAnchorsFlag, environment: environment)
+    }
+
+    /// Default OFF: when on, an SSD lookup hit that reaches the provider
+    /// without an engine-measured stage time stamps `0.0` ms so the sequencer
+    /// emits it at its conservative `>= 1.0` ms floor and refreshes the
+    /// coordinator holder. Off keeps the parent behavior (unmeasured SSD
+    /// checkpoint hits are dropped by the sequencer).
+    static let ssdHitStageFloorFlag = "DARKBLOOM_PREFIX_CACHE_SSD_HIT_STAGE_FLOOR"
+
+    static func ssdHitStageFloor(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        isOptedIn(ssdHitStageFloorFlag, environment: environment)
     }
 
     static func environmentMaxWriteBytesPerDay(environment: [String: String]) -> Int {

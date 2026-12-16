@@ -20,7 +20,7 @@ struct KillSwitchForwardingTests {
         "DARKBLOOM_CONTENDED_PREFILL_ADMISSION", "DARKBLOOM_PROVIDER_SCALAR_MARKERS",
         "DARKBLOOM_SEED_ANY_INTEGER", "DARKBLOOM_MAX_COMPLETION_TOKENS", "DARKBLOOM_CONTEXT_REFUSAL_AS_PAIR",
         "DARKBLOOM_REASONING_TOKENS_FROM_IDS", "DARKBLOOM_SUPER_STOP_SCOPE",
-        "DARKBLOOM_NATIVE_BLOCK_STOP_SCOPE", "DARKBLOOM_LOCAL_NONCOMPLIANCE_CODE", "DARKBLOOM_PREFIX_CACHE_SSD_EXACT_BUDGET_ADMISSION",
+        "DARKBLOOM_NATIVE_BLOCK_STOP_SCOPE", "DARKBLOOM_LOCAL_NONCOMPLIANCE_CODE",
         // On for Qwen4-35B-A3B only; `0` holds no model's calls.
         "DARKBLOOM_TOOL_ARGUMENT_GRAMMAR", "DARKBLOOM_QWEN_TOOL_WHITESPACE_CAP",
         "DARKBLOOM_QWEN_VALUE_CLOSE_FAST_MASK", "DARKBLOOM_QWEN_VALUE_CLOSE_GRAMMAR",
@@ -121,6 +121,14 @@ struct KillSwitchForwardingTests {
         "DARKBLOOM_PREFIX_CACHE_ADVERT_COALESCE",
         "DARKBLOOM_PREFIX_CACHE_MEDIA_PREFIX_KEYS",
         "DARKBLOOM_PREFIX_CACHE_SSD_SHARED_WRITE_BUDGET",
+        "DARKBLOOM_PREFIX_CACHE_SSD_EXACT_BUDGET_ADMISSION",
+        "DARKBLOOM_PREFIX_CACHE_READY_FULL_ANCHORS",
+        "DARKBLOOM_PREFIX_CACHE_SSD_HIT_STAGE_FLOOR",
+        // Track 4 MLX SDK prefix-cache switches forwarded verbatim.
+        "DARKBLOOM_PREFIX_MEDIA_BLOCK_KEYS",
+        "DARKBLOOM_PREFIX_REQUIRE_TENANT_SALT",
+        "DARKBLOOM_PREFIX_SHARED_MEDIA_PREFIX",
+        "DARKBLOOM_PREFIX_RECURRENT_PROMPT_END",
     ]
 
     @Test func eachOptInIsForwardedOn() {
@@ -128,6 +136,18 @@ struct KillSwitchForwardingTests {
             #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key), "\(key)")
             let forwarded = Self.forwarded(key, "1")
             #expect(forwarded == "1", "\(key)")
+        }
+    }
+
+    @Test func mlxPrefixCacheSwitchesForwardExactValues() {
+        for key in [
+            "DARKBLOOM_PREFIX_MEDIA_BLOCK_KEYS", "DARKBLOOM_PREFIX_REQUIRE_TENANT_SALT",
+            "DARKBLOOM_PREFIX_SHARED_MEDIA_PREFIX", "DARKBLOOM_PREFIX_RECURRENT_PROMPT_END",
+        ] {
+            #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key), "\(key)")
+            for value in ["1", "true", "on", "0"] {
+                #expect(Self.forwarded(key, value) == value, "\(key)=\(value)")
+            }
         }
     }
 

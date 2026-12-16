@@ -102,9 +102,47 @@ struct Track4PrefixCacheWriteBudgetTests {
         #expect(SSDPrefixCachePolicy.sharedWriteBudget(environment: [shared: "1"]))
         let exact = SSDPrefixCachePolicy.exactBudgetAdmissionFlag
         #expect(exact == "DARKBLOOM_PREFIX_CACHE_SSD_EXACT_BUDGET_ADMISSION")
-        #expect(SSDPrefixCachePolicy.exactBudgetAdmission(environment: [:]))
-        for value in ["0", "false", "no", "off"] {
+        // Opt-in only: unset/negative/other values keep parent plaintext admission.
+        #expect(!SSDPrefixCachePolicy.exactBudgetAdmission(environment: [:]))
+        for value in ["0", "false", "no", "off", "-1"] {
             #expect(!SSDPrefixCachePolicy.exactBudgetAdmission(environment: [exact: value]), "\(value)")
         }
+        for value in ["1", "true", "TRUE", "yes", "on"] {
+            #expect(SSDPrefixCachePolicy.exactBudgetAdmission(environment: [exact: value]), "\(value)")
+        }
+        let fullAnchors = SSDPrefixCachePolicy.readyFullAnchorsFlag
+        #expect(fullAnchors == "DARKBLOOM_PREFIX_CACHE_READY_FULL_ANCHORS")
+        #expect(!SSDPrefixCachePolicy.readyFullAnchors(environment: [:]))
+        #expect(SSDPrefixCachePolicy.readyFullAnchors(environment: [fullAnchors: "1"]))
+        let stageFloor = SSDPrefixCachePolicy.ssdHitStageFloorFlag
+        #expect(stageFloor == "DARKBLOOM_PREFIX_CACHE_SSD_HIT_STAGE_FLOOR")
+        #expect(!SSDPrefixCachePolicy.ssdHitStageFloor(environment: [:]))
+        #expect(SSDPrefixCachePolicy.ssdHitStageFloor(environment: [stageFloor: "1"]))
+    }
+
+    @Test("a later ledger or clock identity never reuses an account without it")
+    func registryKeyIncludesLedgerAndClock() throws {
+        let dir = root("registry-ledger")
+        defer {
+            SSDWriteSharedBudgetRegistry.shared.resetForTesting()
+            try? FileManager.default.removeItem(at: dir)
+        }
+        let registry = SSDWriteSharedBudgetRegistry.shared
+        let withoutLedger = registry.account(
+            root: dir, capBytesPerDay: 100, repeatReserveFraction: 0, writeBudget: nil,
+            nowSeconds: { 1_000 }, clockID: "clock-a")
+        let ledger = try SSDWriteBudget(root: dir)
+        let withLedger = registry.account(
+            root: dir, capBytesPerDay: 100, repeatReserveFraction: 0, writeBudget: ledger,
+            nowSeconds: { 1_000 }, clockID: "clock-a")
+        #expect(withoutLedger !== withLedger)
+        // The real-ledger account is bound to the durable ledger: with the
+        // ledger cap already filled, even a fresh full token bucket is denied.
+        #expect(ledger.admit(bytes: 100, capBytesPerDay: 100, now: 1_000, consume: true))
+        #expect(withLedger.consume(bytes: 1, repeated: true) == .rateLimited)
+        let otherClock = registry.account(
+            root: dir, capBytesPerDay: 100, repeatReserveFraction: 0, writeBudget: ledger,
+            nowSeconds: { 1_000 }, clockID: "clock-b")
+        #expect(otherClock !== withLedger)
     }
 }

@@ -1,4 +1,5 @@
 import Foundation
+import MLXLMCommon
 import Testing
 
 @testable import ProviderCore
@@ -85,6 +86,43 @@ struct Track4PrefixCacheReceiptStateTests {
             if case .prefixCacheLookupV2(let lookup) = message { return lookup }
             return nil
         }
+    }
+
+    @Test("an unmeasured SSD hit stamps the stage floor only when the opt-in is on")
+    func unmeasuredSSDHitStageFloorIsOptIn() throws {
+        let usage = CBv2Usage(
+            promptTokens: 600,
+            completionTokens: 1,
+            prefixCacheOutcome: .hit,
+            prefixCacheTier: .snapshot,
+            prefixCacheMatchedTokens: 256,
+            prefixCachePrefillTokensSaved: 256)
+        let off = EngineV2RequestUsageSignal(ssdHitStageFloor: false)
+        off.record(usage: usage)
+        #expect(off.lookupResult?.outcome == .hit)
+        #expect(off.lookupResult?.tier == .ssd)
+        #expect(off.lookupResult?.stageMs == nil)
+
+        let on = EngineV2RequestUsageSignal(ssdHitStageFloor: true)
+        on.record(usage: usage)
+        #expect(on.lookupResult?.stageMs == 0.0)
+        #expect(on.lookupResult?.tier == .ssd)
+
+        // A measured stage result always wins regardless of the opt-in.
+        let measured = EngineV2RequestUsageSignal(ssdHitStageFloor: false)
+        measured.record(usage: CBv2Usage(
+            promptTokens: 600, completionTokens: 1,
+            prefixCacheOutcome: .hit, prefixCacheTier: .snapshot,
+            prefixCacheMatchedTokens: 256, prefixCachePrefillTokensSaved: 256))
+        measured.record(stageResult: SSDPrefixCacheStageResult(
+            disposition: .staged(
+                matchedTokens: 256, expectedPrefillTokensSaved: 256, shortenedByCorruption: false),
+            stageMs: 2.5, tier: .ssd))
+        measured.record(usage: CBv2Usage(
+            promptTokens: 600, completionTokens: 1,
+            prefixCacheOutcome: .hit, prefixCacheTier: .snapshot,
+            prefixCacheMatchedTokens: 256, prefixCachePrefillTokensSaved: 256))
+        #expect(measured.lookupResult?.stageMs == 2.5)
     }
 
     @Test("epoch rotation drops stale receipts and restarts sequences with the advertised epoch")

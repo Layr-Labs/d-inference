@@ -37,6 +37,11 @@ public final class EngineV2RequestUsageSignal: @unchecked Sendable {
     private var residentProof: ResidentPrefixCachePromptProof?
     private let onLookupResolved: (@Sendable (PrefixCacheLookupResult) -> Void)?
     let onCacheReady: (@Sendable (PrefixCacheReadyResult) -> Void)?
+    /// Opt-in (`DARKBLOOM_PREFIX_CACHE_SSD_HIT_STAGE_FLOOR`): stamp an
+    /// unmeasured SSD hit with `0.0` ms so the sequencer emits it at its
+    /// conservative `>= 1.0` ms floor; off keeps the parent behavior and drops
+    /// unmeasured SSD checkpoint hits.
+    private let ssdHitStageFloor: Bool
 
     /// The scheduler ended this response at an identical repeated call
     /// (`InklingRepeatCallGuard`): the row's cancelled terminal is then a
@@ -58,10 +63,12 @@ public final class EngineV2RequestUsageSignal: @unchecked Sendable {
 
     public init(
         onLookupResolved: (@Sendable (PrefixCacheLookupResult) -> Void)? = nil,
-        onCacheReady: (@Sendable (PrefixCacheReadyResult) -> Void)? = nil
+        onCacheReady: (@Sendable (PrefixCacheReadyResult) -> Void)? = nil,
+        ssdHitStageFloor: Bool? = nil
     ) {
         self.onLookupResolved = onLookupResolved
         self.onCacheReady = onCacheReady
+        self.ssdHitStageFloor = ssdHitStageFloor ?? SSDPrefixCachePolicy.ssdHitStageFloor()
     }
 
     func beginTerminalObservation() {
@@ -192,10 +199,11 @@ public final class EngineV2RequestUsageSignal: @unchecked Sendable {
                         tier: tier,
                         cachedTokens: matched,
                         prefillTokensSaved: saved,
-                        // An SSD hit still carries a nonnegative stage floor
-                        // so checkpoint receipts reach the coordinator and
-                        // refresh holders; the sequencer enforces >= 1 ms.
-                        stageMs: tier == .ssd ? 0.0 : nil)
+                        // Opt-in only: an unmeasured SSD hit carries a
+                        // nonnegative stage floor so its receipt reaches the
+                        // coordinator; the sequencer enforces >= 1 ms. Off
+                        // keeps the parent nil (receipt dropped).
+                        stageMs: tier == .ssd && ssdHitStageFloor ? 0.0 : nil)
                 }
             case .miss:
                 if let stage = _stageResult {

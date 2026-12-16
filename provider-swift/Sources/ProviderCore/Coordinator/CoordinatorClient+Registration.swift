@@ -94,7 +94,7 @@ extension CoordinatorClient {
     /// this send actually contained. Every heartbeat send (the baseline timer
     /// and the event heartbeats) builds its frame here; nil means it sends
     /// nothing: a cluster member's frame that failed to encode.
-    func buildHeartbeatFrame() -> (json: String, capacitySeq: UInt64?)? {
+    func buildHeartbeatFrame() -> (json: String, capacitySeq: UInt64?, onWritten: (@Sendable () -> Void)?)? {
         let isActive = state.inferenceActive
         let activeModel = state.currentModel
         let warmModels = state.warmModels
@@ -191,10 +191,19 @@ extension CoordinatorClient {
             guard let json = String(data: data, encoding: .utf8) else {
                 throw CoordinatorError.encodingFailed
             }
+            // Record the coalescer baseline only after the transport confirms
+            // the frame was handed off; a failed write leaves the next
+            // heartbeat free to send the full advertisement again.
+            let onWritten: (@Sendable () -> Void)?
             if let coalescedPrefixCache, coalescedPrefixCache.decision == .send {
-                state.recordPrefixCacheHeartbeatSent(coalescedPrefixCache.snapshot, at: heartbeatNow)
+                let snapshot = coalescedPrefixCache.snapshot
+                let state = state
+                let sentAt = heartbeatNow
+                onWritten = { state.recordPrefixCacheHeartbeatSent(snapshot, at: sentAt) }
+            } else {
+                onWritten = nil
             }
-            return (json, capacity?.capacitySeq)
+            return (json, capacity?.capacitySeq, onWritten)
         } catch {
             recordEncodeFailure("heartbeat", error)
             // A cluster member sends nothing; its next heartbeat covers it.
@@ -209,7 +218,7 @@ extension CoordinatorClient {
             // It carries the status computed above — a draining box must not
             // announce itself idle just because its capacity payload failed to
             // encode, or the coordinator keeps routing to it.
-            return ("{\"type\":\"heartbeat\",\"status\":\"\(status.rawValue)\",\"stats\":{\"requests_served\":0,\"tokens_generated\":0},\"system_metrics\":{\"memory_pressure\":0,\"cpu_usage\":0,\"thermal_state\":\"nominal\"}}", nil)
+            return ("{\"type\":\"heartbeat\",\"status\":\"\(status.rawValue)\",\"stats\":{\"requests_served\":0,\"tokens_generated\":0},\"system_metrics\":{\"memory_pressure\":0,\"cpu_usage\":0,\"thermal_state\":\"nominal\"}}", nil, nil)
         }
     }
 
@@ -230,7 +239,7 @@ extension CoordinatorClient {
     /// it applied, and treats an older frame as liveness only.
     func sendBaselineHeartbeat(on connection: NWConnection) {
         guard let frame = buildHeartbeatFrame() else { return }
-        sendTextFrame(frame.json, on: connection, identifier: "heartbeat")
+        sendTextFrame(frame.json, on: connection, identifier: "heartbeat", onWritten: frame.onWritten)
     }
 
     /// Returns the capacity sequence stamped into this exact heartbeat so a
@@ -238,7 +247,7 @@ extension CoordinatorClient {
     func sendEventHeartbeatWithCapacitySeq() -> UInt64? {
         guard sessionRegistered, let connection = nwConnection,
               let frame = buildHeartbeatFrame() else { return nil }
-        sendTextFrame(frame.json, on: connection, identifier: "heartbeat")
+        sendTextFrame(frame.json, on: connection, identifier: "heartbeat", onWritten: frame.onWritten)
         return frame.capacitySeq
     }
 

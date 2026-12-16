@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 import Testing
 
@@ -72,5 +73,22 @@ struct Track4PrefixCacheEpochTests {
         #expect(store.takeNextSequence(expectedEpoch: epoch) == nil)
         #expect(store.current == nil)
         #expect(store.takeNextSequence(expectedEpoch: epoch) == nil)
+    }
+
+    @Test("a transient record read failure refuses one sequence and keeps ownership")
+    func transientReadFailureKeepsOwnership() throws {
+        let root = temporaryRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = try SSDCacheEpochStore(root: root, binding: binding())
+        let epoch = try #require(store.current)
+        #expect(store.takeNextSequence(expectedEpoch: epoch) == 1)
+        let record = root.appendingPathComponent("cache-epoch.json")
+        #expect(chmod(record.path, 0) == 0)
+        defer { _ = chmod(record.path, 0o644) }
+        #expect(store.takeNextSequence(expectedEpoch: epoch) == nil)
+        #expect(store.current == epoch)
+        #expect(chmod(record.path, 0o644) == 0)
+        #expect(store.takeNextSequence(expectedEpoch: epoch) == 2)
+        #expect(store.current == epoch)
     }
 }

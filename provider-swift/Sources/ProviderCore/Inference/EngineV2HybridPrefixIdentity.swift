@@ -7,7 +7,7 @@ import MLXLMCommon
 /// ordinary chain; this commits every evaluated out-of-band input that can
 /// change recurrent state. It never logs or persists media plaintext.
 enum EngineV2HybridPrefixIdentityBuilder {
-    enum Failure: Error, Equatable { case invalidGeometry }
+    enum Failure: Error, Equatable { case invalidGeometry, missingTenantSalt }
     private static let domain = "darkbloom.engine-v2.media-prefix.v1"
     private static let canonicalDomain = "darkbloom.engine-v2.media-prefix.qwen4-linear-tail.v2"
 
@@ -126,29 +126,31 @@ enum EngineV2HybridPrefixIdentityBuilder {
 /// The engine's cached checkpoint identity is bound to the whole media set
 /// (`CBv2Request.checkpointCacheSalt == hybridPrefixIdentity.binding(cacheSalt:)`
 /// and `CBv2BlockHasher` folds that scope into every block), so a changed
-/// image changes the salt of pre-media text blocks too. Shared format agreed
-/// with T4-PLAT/T4-MLX: the media-aware block chain version
-/// `"darkbloom-block-chain-v2-media"` keeps blocks strictly before the first
-/// media span byte-identical to `"darkbloom-block-chain-v1"` (same
-/// promptContractID, original tenant scope verbatim as `scopeID`, same
-/// tokens/index/parent) and folds the ordered `MediaContentKey`s into blocks
-/// at or after the first media span. This plan:
-/// * exposes `prefixChainHashes` as the v1 hasher with the original tenant
-///   `cacheSalt ?? ""` scope, so pre-media block keys and lookup tags match
-///   the parent v1 chain byte-for-byte;
-/// * keeps every block containing or following a media span on the parent
-///   media-bound `mediaBoundScope` until T4-MLX's v2 chain consumes the
-///   ordered `MediaContentKey`s;
-/// * carries the ordered evaluated-embedding chunk addresses and the shared
-///   pixel-descriptor derivation, never pixels or plaintext.
+/// image changes the salt of pre-media text blocks too.
 ///
-/// The plan is provider-side derivation only: adopting it requires the mlx
-/// SDK's v2 per-block keying and the provider stores' lookup paths to consume
-/// the prefix chain; nothing here changes `cacheSalt`/`checkpointCacheSalt`
-/// or `promptContractID`.
+/// PROPOSAL ONLY — not a shared/agreed format: this provider-side derivation
+/// is not interoperable with T4-MLX's landed media chain (`mediaDomain`
+/// `darkbloom.prefix-block-chain.v2.media` plus its 36-byte extra key) or
+/// T4-PLAT's HMAC media prefix keys. No shared golden vectors or negotiated
+/// contract exist yet; the version label `darkbloom-block-chain-v2-media` here
+/// names the proposal and must be aligned by the owners before enabling this
+/// together with the SDK media flag. The provider plan:
+/// * exposes `prefixChainHashes` as the v1 hasher with the original tenant
+///   `cacheSalt` scope (nil/empty salt fails closed), so pre-media block keys
+///   and lookup tags match the parent v1 chain byte-for-byte;
+/// * keeps every block containing or following a media span on the parent
+///   media-bound `mediaBoundScope` — post-media keys do NOT match the SDK v2
+///   chain;
+/// * carries ordered evaluated-embedding chunk digests and a provider-internal
+///   content-descriptor proposal, never pixels or plaintext.
+///
+/// The plan is unwired derivation only: no production caller uses it and the
+/// store lookup paths are unchanged. With the flag off every entry point
+/// returns nil before inspecting inputs; nothing here changes
+/// `cacheSalt`/`checkpointCacheSalt` or `promptContractID`.
 enum EngineV2MediaPrefixCacheKeys {
     static let environmentKey = "DARKBLOOM_PREFIX_CACHE_MEDIA_PREFIX_KEYS"
-    /// Shared version name for the media-aware block chain (T4-MLX/T4-PLAT).
+    /// Proposed version label (not agreed with T4-MLX/T4-PLAT).
     static let mediaBlockChainVersion = "darkbloom-block-chain-v2-media"
     private static let chunkDomain = "darkbloom.media-embedding-chunk.v1"
 
@@ -175,6 +177,11 @@ enum EngineV2MediaPrefixCacheKeys {
         guard blockSize > 0, !promptContractID.isEmpty else {
             throw EngineV2HybridPrefixIdentityBuilder.Failure.invalidGeometry
         }
+        // Media prefix keys are shared-cache scoped: nil or empty tenant salt
+        // fails closed instead of falling into a legacy unscoped namespace.
+        guard let cacheSalt, !cacheSalt.isEmpty else {
+            throw EngineV2HybridPrefixIdentityBuilder.Failure.missingTenantSalt
+        }
         let firstMediaTokenOffset = spans.map(\.tokenOffset).min() ?? 0
         // Integer floor division: block i covers [i*blockSize, (i+1)*blockSize).
         // A block ending exactly at the first media offset is wholly pre-media;
@@ -193,8 +200,8 @@ enum EngineV2MediaPrefixCacheKeys {
             positionDigest = positions.finalize()
         }
         // Parent v1 chain scope verbatim: pre-media blocks must hash exactly as
-        // darkbloom-block-chain-v1 (`CBv2BlockHasher` scopeID = cacheSalt ?? "").
-        let prefixScope = cacheSalt ?? ""
+        // darkbloom-block-chain-v1 (`CBv2BlockHasher` scopeID = tenant salt).
+        let prefixScope = cacheSalt
         let chunks = try mediaChunkDigests(
             spans: spans, spanKinds: spanKinds, embeddings: embeddings,
             deepstackEmbeddings: deepstackEmbeddings, positionState: positionState)
@@ -210,9 +217,10 @@ enum EngineV2MediaPrefixCacheKeys {
     /// Deterministic provider-side content address of each evaluated media
     /// chunk: span kind, placement, evaluated embedding, every DeepStack level
     /// and, when the request carries positions, that span's prompt-position
-    /// rows. Distinct from the shared pixel `MediaContentKey` below (this one
-    /// is model-bound and available after evaluation; that one is canonical
-    /// raster content at ingest). Never retains or logs pixels or tensor
+    /// rows. Separate from the provider-internal `EngineV2MediaContentKey`
+    /// proposal below (this one is model-bound and available after evaluation;
+    /// that one is canonical raster content at ingest) and not interoperable
+    /// with T4-MLX's landed media chain. Never retains or logs pixels or tensor
     /// plaintext beyond the digest.
     static func mediaChunkDigests(
         spans: [CBv2ImageSpan], spanKinds: [EngineV2VisionPrefill.SpanKind],
@@ -279,11 +287,11 @@ struct MediaPrefixBlockKeyPlan: Sendable, Equatable {
     /// Whole blocks wholly before the first media span.
     let prefixBlockCount: Int
     let prefixTokenCount: Int
-    /// Original authenticated tenant scope (`cacheSalt ?? ""`) used verbatim
-    /// as the v1 `CBv2BlockHasher.scopeID` for pre-media blocks.
+    /// Original authenticated non-empty tenant scope (`cacheSalt`) used
+    /// verbatim as the v1 `CBv2BlockHasher.scopeID` for pre-media blocks.
     let prefixScope: String
-    /// 1 for `.causal`, 2 for `.bidirectionalSpans`; metadata for the v2
-    /// media chain, not folded into the v1 pre-media block hashes.
+    /// 1 for `.causal`, 2 for `.bidirectionalSpans`; plan metadata only, not
+    /// folded into the v1 pre-media block hashes.
     let attentionContract: UInt8
     /// Digest of the pre-media prompt-position slice for audit/v2 binding;
     /// nil when the request has no out-of-band positions.
@@ -311,8 +319,9 @@ struct MediaPrefixBlockKeyPlan: Sendable, Equatable {
 
     /// One full block hash under the scope selected by `blockIndex`. Pre-media
     /// blocks match v1 byte-for-byte; blocks at/after the first media span use
-    /// the parent media-bound scope until the v2 media chain consumes the
-    /// ordered media keys.
+    /// the parent media-bound scope. This is NOT the T4-MLX v2 media chain and
+    /// must not be enabled alongside its media flag until the shared contract
+    /// and golden vectors land.
     func blockHash(
         parent: Data?, blockTokens: ArraySlice<Int>, blockIndex: Int,
         mediaBoundScope: String, promptContractID: String
@@ -340,8 +349,11 @@ extension EngineV2VisionPrefill.PreparedSubmission {
     }
 }
 
-/// Shared media content descriptor and deterministic content-addressed key
-/// (T4-PLAT/T4-MLX format):
+/// Provider-internal media content descriptor proposal — NOT the T4-PLAT /
+/// T4-MLX format and not a shared contract: T4-PLAT uses its HMAC media-prefix
+/// keys and T4-MLX's landed chain uses a different media domain and extra key.
+/// No shared golden vectors exist; coordinate through the owners before using
+/// this descriptor cross-repo. Proposal:
 ///
 ///     MediaContentKey = SHA256("darkbloom.media-content.v1"
 ///                              ‖ kind ‖ upright width ‖ height
@@ -350,18 +362,19 @@ extension EngineV2VisionPrefill.PreparedSubmission {
 ///
 /// Binary framing (u32 big-endian, matching the block hasher's network-order
 /// integers and length-prefixed strings): raw domain bytes; u32be byte length
-/// + `kind` UTF-8; u32be upright width; u32be upright height; u32be frame
-/// count; u32be byte length + `samplerConfig` UTF-8; 32 raw bytes of
-/// SHA256(canonical upright RGB8 raster). The raster is hashed immediately
-/// and never logged, retained, cached or persisted by this type.
+/// + `kind` UTF-8 (bounded to 64 bytes); u32be upright width; u32be upright
+/// height; u32be frame count; u32be byte length + `samplerConfig` UTF-8
+/// (bounded to 4096 bytes); 32 raw bytes of SHA256(canonical upright RGB8
+/// raster). The raster length must equal width * height * frames * 3; it is
+/// hashed immediately and never logged, retained, cached or persisted by this
+/// type.
 ///
 /// A deterministic content address is tenant-independent; callers must apply
 /// the existing tenant scope/HMAC (`cacheSalt` in the block hasher, or the
 /// SSD lookup-key HMAC) wherever the key is persisted or shared. `key` returns
 /// nil while `DARKBLOOM_PREFIX_CACHE_MEDIA_PREFIX_KEYS` is off, so the ingest
-/// path runs unchanged by default. Wiring descriptor capture into media ingest
-/// (VisionPrefill/media preparation, outside this file's ownership) is the
-/// remaining non-SDK integration step.
+/// path runs unchanged by default. The plan is unwired; descriptor capture in
+/// media ingest and store lookup adoption remain open.
 enum EngineV2MediaContentKey {
     static let domain = "darkbloom.media-content.v1"
 
@@ -384,6 +397,9 @@ enum EngineV2MediaContentKey {
         return underlyingKey(descriptor)
     }
 
+    private static let maximumKindBytes = 64
+    private static let maximumSamplerConfigBytes = 4096
+
     /// Raw derivation behind the default-off `key` entry point.
     private static func underlyingKey(_ descriptor: Descriptor) -> Data? {
         guard descriptor.uprightWidth > 0, descriptor.uprightHeight > 0,
@@ -395,8 +411,16 @@ enum EngineV2MediaContentKey {
         else { return nil }
         let kindBytes = Data(descriptor.kind.utf8)
         let samplerBytes = Data(descriptor.samplerConfig.utf8)
-        guard UInt64(kindBytes.count) <= UInt64(UInt32.max),
-            UInt64(samplerBytes.count) <= UInt64(UInt32.max)
+        guard kindBytes.count <= maximumKindBytes,
+            samplerBytes.count <= maximumSamplerConfigBytes
+        else { return nil }
+        let (pixels, pixelsOverflow) = UInt64(descriptor.uprightWidth)
+            .multipliedReportingOverflow(by: UInt64(descriptor.uprightHeight))
+        let (framePixels, frameOverflow) = pixels
+            .multipliedReportingOverflow(by: UInt64(descriptor.frames))
+        let (expectedBytes, byteOverflow) = framePixels.multipliedReportingOverflow(by: 3)
+        guard !pixelsOverflow, !frameOverflow, !byteOverflow,
+            expectedBytes == UInt64(descriptor.canonicalUprightRGB8.count)
         else { return nil }
         var input = Data()
         input.append(Data(domain.utf8))

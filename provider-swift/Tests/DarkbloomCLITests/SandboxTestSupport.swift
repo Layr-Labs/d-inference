@@ -139,7 +139,9 @@ enum FakeSandboxAddon {
     }
 }
 
-/// A fake `install.sh`: it records its arguments, installs a fake add-on into
+/// A fake add-on installer, the command of the release setup verified
+/// (`FakeSandboxRelease`): run as `install --manifest <file> --server <url>
+/// <options>`, it records those, installs a fake add-on into
 /// `DARKBLOOM_SANDBOX_ROOT`, prints `events` and exits with `exitStatus`.
 enum FakeSandboxInstaller {
     /// A first install as add-on 1.0.1 reports it with `--json-progress`
@@ -166,6 +168,17 @@ enum FakeSandboxInstaller {
         #"{"accepting":false,"console_url":"https://api-sandbox.darkbloom.dev/macs/0b7d4e2a-91c3-4f6e-8a25-7c1d3e9f4b60","event":"summary","host_id":"0b7d4e2a-91c3-4f6e-8a25-7c1d3e9f4b60","ok":true,"schema":1,"slots":{"linux":{"automatic":true,"count":1,"limit":"cores"},"macos":{"automatic":true,"count":1,"limit":"cores"}},"state":"downloading_images","status_command":"/Users/ada/DarkbloomSandbox/darkbloom-sandbox status --json"}"#,
     ]
 
+    /// `events` as the app's installer writes them given `--manifest`: setup
+    /// reports stage 1 and the start of stage 2 itself.
+    static let appEvents = Array(events.dropFirst(4))
+
+    /// The events setup renders for a first install of `FakeSandboxRelease`
+    /// from `server`: its own for stages 1 and 2, then `appEvents`.
+    static func renderedEvents(server: String = "https://sandbox.invalid") -> [String] {
+        Array(events[0..<3]) + [stage("verifying_release", "progress", FakeSandboxRelease.verified(server: server))]
+            + appEvents
+    }
+
     /// The `plan` event as add-on 1.1.1 writes it for `--plan --json-progress`;
     /// by default for a 16-core, 128 GB Mac running inference with 157 GiB
     /// free on a 1858 GiB volume.
@@ -181,41 +194,39 @@ enum FakeSandboxInstaller {
             + #""memory_kept_bytes":\#(gib(32)),"provider_memory_bytes":\#(gib(32))\#(extra)}"#
     }
 
-    /// `plan` lines make it an installer with plan mode (add-on 1.1.1): with
-    /// `--plan` it records its arguments, prints them, installs nothing and
-    /// exits with `planExitStatus`. Without, the script never names `--plan`.
-    /// `planStandardError` goes to stderr in plan mode. `workDisks` makes it
-    /// name `--disk`, as a release with work disks does.
-    static func script(events: [String] = events, plan: [String]? = nil, planExitStatus: Int32 = 0,
+    /// With `--plan` it records its options, prints the `plan` lines (none:
+    /// a plan run that reports no plan), installs nothing and exits with
+    /// `planExitStatus`; `planStandardError` goes to stderr then. It refuses
+    /// to run without the bootstrap's `install --manifest <file> --server
+    /// <url>`, whose manifest and server it keeps (`manifest-seen`,
+    /// `bootstrap-arguments`).
+    static func script(events: [String] = appEvents, plan: [String] = [], planExitStatus: Int32 = 0,
                        planStandardError: String? = nil,
                        addonStatus: String = SandboxFixtures.downloading, standardError: String? = nil,
-                       exitStatus: Int32 = 0, jsonProgress: Bool = true, workDisks: Bool = false) -> String {
-        let header = (jsonProgress ? "# Understands --json-progress." : "# An installer from before progress events.")
-            + (workDisks ? " Takes \(SandboxInstaller.diskOption) (work disks)." : "")
-        let plain = jsonProgress ? "" : "echo '==> Darkbloom Sandbox 1.0.0 downloaded and checked'"
-        let planMode = plan.map { lines in
-            """
-            if [ "${1:-}" = \(SandboxInstaller.planOption) ]; then
-            printf '%s\\n' "$@" > "$root/plan-arguments"
-            \(lines.map { "printf '%s\\n' \(quoted($0))" }.joined(separator: "\n"))
-            \(planStandardError.map { "echo \(quoted($0)) >&2" } ?? "")
-            exit \(planExitStatus)
-            fi
-            """
-        } ?? ""
-        return """
+                       exitStatus: Int32 = 0) -> String {
+        """
         #!/bin/sh
-        \(header)
         set -eu
         root="$DARKBLOOM_SANDBOX_ROOT"
         mkdir -p "$root"
-        \(planMode)
+        if [ "${1:-}" != install ] || [ "${2:-}" != --manifest ] || [ ! -f "${3:-}" ] || [ "${4:-}" != --server ]; then
+        echo "expected install --manifest <file> --server <url>" >&2
+        exit 64
+        fi
+        printf '%s\\n' "$1" "$2" "$4" "$5" > "$root/bootstrap-arguments"
+        cp "$3" "$root/manifest-seen"
+        shift 5
+        if [ "${1:-}" = \(SandboxInstaller.planOption) ]; then
+        printf '%s\\n' "$@" > "$root/plan-arguments"
+        \(plan.map { "printf '%s\\n' \(quoted($0))" }.joined(separator: "\n"))
+        \(planStandardError.map { "echo \(quoted($0)) >&2" } ?? "")
+        exit \(planExitStatus)
+        fi
         printf '%s\\n' "$@" > "$root/installer-arguments"
         cat > "$root/darkbloom-sandbox" <<'ADDON'
         \(FakeSandboxAddon.script(.current(status: addonStatus)))
         ADDON
         chmod 755 "$root/darkbloom-sandbox"
-        \(plain)
         \(events.map { "printf '%s\\n' \(quoted($0))" }.joined(separator: "\n"))
         \(standardError.map { "echo \(quoted($0)) >&2" } ?? "")
         exit \(exitStatus)

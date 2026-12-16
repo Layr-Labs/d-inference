@@ -30,6 +30,19 @@ enum SandboxHostProbe {
             desktopSession: ownsConsole())
     }
 
+    /// This Mac in one line, as the add-on's installer reports stage 1: chip,
+    /// cores, memory, macOS and the user setup runs as.
+    static func summary() -> String {
+        let version = ProcessInfo.processInfo.operatingSystemVersion
+        let macOS = version.patchVersion == 0
+            ? "\(version.majorVersion).\(version.minorVersion)"
+            : "\(version.majorVersion).\(version.minorVersion).\(version.patchVersion)"
+        let cores = sysctlInteger("hw.ncpu") ?? Int64(ProcessInfo.processInfo.processorCount)
+        let memory = sysctlInteger("hw.memsize") ?? Int64(ProcessInfo.processInfo.physicalMemory)
+        return "\(sysctlString("machdep.cpu.brand_string") ?? "an unknown chip"), \(cores) cores, "
+            + "\(memory >> 30) GB memory, macOS \(macOS); logged in as \(NSUserName())"
+    }
+
     /// The console (the logged-in desktop) belongs to this user, as the
     /// add-on's installer requires.
     static func ownsConsole() -> Bool {

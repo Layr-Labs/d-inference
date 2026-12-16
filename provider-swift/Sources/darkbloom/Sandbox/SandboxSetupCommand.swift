@@ -9,16 +9,19 @@ extension Sandbox {
             abstract: "Check this Mac, then install the add-on and enroll this Mac. Safe to run again.",
             discussion: """
             Checks that Darkbloom approved your account from the Darkbloom Sandbox waitlist (and offers to \
-            join it) and checks this Mac. It then downloads the add-on's installer from the Darkbloom Sandbox \
-            service over HTTPS and asks it for the add-on's plan: how many jobs this Mac can run at a time and \
-            the disk they take. It explains what changes and asks before installing anything. The installer \
-            then verifies the release, installs it in ~/DarkbloomSandbox, and enrolls this Mac once you approve \
-            it in your browser.
+            join it) and checks this Mac. It then downloads the add-on release from the Darkbloom Sandbox \
+            service and verifies it before it runs anything from it: the release's signature under the release \
+            keys this CLI pins, its version, the archive's size and SHA-256, and the app's Developer ID signature \
+            and build. It asks the app's installer for the add-on's plan: how many jobs this Mac can run at a \
+            time and the disk they take. It explains what changes and asks before installing anything. The \
+            installer then installs the add-on in ~/DarkbloomSandbox, and enrolls this Mac once you approve it \
+            in your browser.
 
             Running it again reports the current state, continues an unfinished setup, repairs or updates \
             the add-on, or applies new slot counts or work disks. On a Mac that is set up, it asks the \
             installer's plan again and offers the add-on's slot counts when they differ from the installed \
-            ones; with --yes or without a terminal it applies them only when they add slots and remove none.
+            ones; with --yes or without a terminal it applies them only when they add slots and remove none. \
+            It never installs a release older than the add-on on this Mac.
 
             With --disk, the VM images and jobs go on that drive instead of the internal disk; the add-on, \
             its settings and logs stay in ~/DarkbloomSandbox. Without --disk, at a prompt, setup lists the \
@@ -49,11 +52,11 @@ extension Sandbox {
         @Flag(help: "Wait until the VM images are downloaded and this Mac is ready for jobs.")
         var waitReady = false
 
-        @Option(help: "The Darkbloom Sandbox service to download the installer from (https).")
+        @Option(help: "The Darkbloom Sandbox service to download the add-on release from (https).")
         var server = Sandbox.defaultServer
 
         mutating func validate() throws {
-            guard SandboxInstaller.scriptURL(server: server) != nil else {
+            guard SandboxBootstrap.serviceURL(server: server) != nil else {
                 throw ValidationError("--server must be an https URL, such as \(Sandbox.defaultServer)")
             }
             if let linuxSlots, !(0...SandboxEligibility.maximumLinuxSlots).contains(linuxSlots) {
@@ -164,6 +167,10 @@ struct SandboxSetupFlow {
     /// The coordinator's waitlists; a first setup requires the account to be
     /// approved from the Darkbloom Sandbox waitlist.
     var waitlist: FeatureWaitlistAccess = .live()
+    /// Downloads and verifies the add-on release whose installer setup runs.
+    var bootstrap = SandboxBootstrap()
+    /// Stage 1's result line: this Mac's chip, cores, memory, macOS and user.
+    var describeMac: @Sendable () -> String = SandboxHostProbe.summary
 
     private var cli: String { Sandbox.cli }
 
@@ -180,15 +187,14 @@ struct SandboxSetupFlow {
                 print(DoctorTerminalStyle.heading("Checking the work disks", color: color))
                 try checkWorkDisks(options.disks)
             }
-            try await withInstaller { try await install($0, script: $1, options: options) }
+            try await withRelease { try await install($0, options: options) }
         case .fresh:
             try await requireApproval()
             let eligibility = try await checkMac()
-            try await withInstaller { installer, script in
-                let chosen = try chooseWorkDisk(script: script)
-                guard try await sizeAndConfirm(eligibility, installer: installer, script: script, options: chosen)
-                else { return }
-                try await install(installer, script: script, options: chosen)
+            try await withRelease { release in
+                let chosen = try chooseWorkDisk()
+                guard try await sizeAndConfirm(eligibility, release: release, options: chosen) else { return }
+                try await install(release, options: chosen)
             }
         }
     }
@@ -206,11 +212,11 @@ struct SandboxSetupFlow {
         print("To put the VM images and jobs on an external drive: \(cli) sandbox setup --disk /Volumes/<name>")
     }
 
-    /// Reports the install, then asks the installer's `--plan` how many jobs
-    /// this Mac fits now and offers what differs. Changes nothing unless the
-    /// owner agrees, or, without a prompt, the plan only adds slots. Skipped
-    /// while jobs run: the installer changes slots only while none does, and
-    /// their disk would shrink the plan.
+    /// Reports the install, then asks the verified release's installer
+    /// (`--plan`) how many jobs this Mac fits now and offers what differs.
+    /// Changes nothing unless the owner agrees, or, without a prompt, the plan
+    /// only adds slots. Skipped while jobs run: the installer changes slots
+    /// only while none does, and their disk would shrink the plan.
     private func reportAndRecheckSizing(_ status: SandboxAddonStatus) async throws {
         print("Darkbloom Sandbox is already set up on this Mac.")
         print("")
@@ -222,13 +228,12 @@ struct SandboxSetupFlow {
                 + "`\(cli) sandbox setup` again once they finish; `\(cli) sandbox pause` keeps new ones from starting.")
             return
         }
-        try await withInstaller(ifUnavailable: { failure in
+        let note = "Checking how many jobs this Mac fits now…"
+        try await withRelease(note: note, ifUnavailable: { failure in
             printChangeHints(status)
             print("Could not check whether this Mac now fits other slot counts: \(failure)")
-        }) { installer, script in
-            let plan = try await withTransientNote("Checking how many jobs this Mac fits now…") {
-                try await requestAddonPlan(installer, script: script, options: options)
-            }
+        }) { release in
+            let plan = try await withTransientNote(note) { try await requestAddonPlan(release, options: options) }
             // The same counts (or no plan to compare) keep today's report exactly.
             guard let plan, let change = SandboxSlotChange(installed: status, plan: plan) else {
                 printChangeHints(status)
@@ -236,7 +241,7 @@ struct SandboxSetupFlow {
             }
             guard offer(change, plan: plan) else { return }
             print("")
-            try await install(installer, script: script, options: change.applying(to: options))
+            try await install(release, options: change.applying(to: options))
         }
     }
 
@@ -358,14 +363,12 @@ struct SandboxSetupFlow {
         return true
     }
 
-    /// Without `--disk`, at a prompt, and from a release with work disks:
-    /// lists the external drives that could take the VM images and jobs and
-    /// asks which one to use. Enter (or no drive to offer) keeps the internal
-    /// disk. Returns the options with the chosen drive, checked.
-    private func chooseWorkDisk(script: Data) throws -> SandboxSetupOptions {
-        guard options.disks.isEmpty, !confirmed, interactiveInput, SandboxInstaller.supportsDisks(script) else {
-            return options
-        }
+    /// Without `--disk` and at a prompt: lists the external drives that could
+    /// take the VM images and jobs and asks which one to use. Enter (or no
+    /// drive to offer) keeps the internal disk. Returns the options with the
+    /// chosen drive, checked.
+    private func chooseWorkDisk() throws -> SandboxSetupOptions {
+        guard options.disks.isEmpty, !confirmed, interactiveInput else { return options }
         let drives = workDiskCandidates()
         guard !drives.isEmpty else { return options }
         print("")
@@ -394,16 +397,16 @@ struct SandboxSetupFlow {
     /// Prints the add-on's plan (else the fallback estimate) and the
     /// trade-off, then asks. False when the owner declines; throws when no job
     /// fits.
-    private func sizeAndConfirm(_ eligibility: SandboxEligibility, installer: URL, script: Data,
+    private func sizeAndConfirm(_ eligibility: SandboxEligibility, release: SandboxBootstrap.Prepared,
                                 options: SandboxSetupOptions) async throws -> Bool {
-        let reportedPlan = try await requestAddonPlan(installer, script: script, options: options)
+        let reportedPlan = try await requestAddonPlan(release, options: options)
         let plan: SandboxSizingPlan
         if let reportedPlan {
             plan = reportedPlan
         } else {
             printChecks([SandboxEligibility.Check(
                 level: .info, name: "Sizing",
-                detail: "this installer reports no plan (add-on 1.1.1 and later do); the CLI estimated the lines below")])
+                detail: "the add-on's installer reported no plan; the CLI estimated the lines below")])
             plan = eligibility.estimatedPlan(linuxRequested: options.linuxSlots, macOSRequested: options.macOSSlots)
         }
         printChecks(plan.checks)
@@ -436,19 +439,18 @@ struct SandboxSetupFlow {
         }
     }
 
-    /// The add-on's own plan from `install.sh --plan`, which verifies the
-    /// release and sizes this Mac without installing anything. Nil, for the
-    /// fallback, from an installer without plan mode (it names no `--plan`),
-    /// a failed run or one without a `plan` event.
-    private func requestAddonPlan(_ installer: URL, script: Data, options: SandboxSetupOptions) async throws
+    /// The add-on's own plan from the verified release's `install --plan`,
+    /// which checks the release again and sizes this Mac without installing
+    /// anything. Nil, for the fallback, from a failed run or one without a
+    /// `plan` event.
+    private func requestAddonPlan(_ release: SandboxBootstrap.Prepared, options: SandboxSetupOptions) async throws
         -> SandboxSizingPlan?
     {
-        guard SandboxInstaller.supportsPlan(script) else { return nil }
         let output = SandboxOutputTail()
         let errors = SandboxOutputTail()
         let exit = try await SandboxChildProcess.run(
-            Self.shell, [installer.path] + SandboxInstaller.planArguments(options),
-            currentDirectory: installer.deletingLastPathComponent(), closeStandardInput: true,
+            release.installer, SandboxInstaller.bootstrapArguments(release) + SandboxInstaller.planArguments(options),
+            currentDirectory: release.directory, closeStandardInput: true,
             standardOutput: .tail(output), standardError: .tail(errors))
         // Ctrl-C or a signal stops setup; it never goes on to install.
         if exit.interrupted || exit.signal != nil {
@@ -487,49 +489,36 @@ struct SandboxSetupFlow {
 
     // MARK: - Install
 
-    /// Downloads the installer into a new owner-only directory for `body`,
-    /// then removes it. A failed download goes to `ifUnavailable` when given,
-    /// else fails setup.
-    private func withInstaller(ifUnavailable: ((SandboxInstaller.Failure) -> Void)? = nil,
-                               _ body: (_ installer: URL, _ script: Data) async throws -> Void) async throws {
-        guard let url = SandboxInstaller.scriptURL(server: options.server) else {
+    /// Downloads and verifies the release (`SandboxBootstrap`) into a new
+    /// owner-only directory for `body`, then removes it. Nothing from a
+    /// release that fails a check runs: the failure goes to `ifUnavailable`
+    /// when given, else fails setup. `note` shows on a terminal meanwhile.
+    private func withRelease(note: String = "Downloading and verifying the add-on release…",
+                             ifUnavailable: ((SandboxBootstrap.Failure) -> Void)? = nil,
+                             _ body: (SandboxBootstrap.Prepared) async throws -> Void) async throws {
+        guard let server = SandboxBootstrap.serviceURL(server: options.server) else {
             throw ValidationError("--server must be an https URL, such as \(Sandbox.defaultServer)")
         }
-        let script: Data
+        let release: SandboxBootstrap.Prepared
         do {
-            script = try await SandboxInstaller.download(url)
-        } catch let failure as SandboxInstaller.Failure {
+            release = try await withTransientNote(note) {
+                try await bootstrap.prepare(server: server, installed: addon.installedVersion)
+            }
+        } catch let failure as SandboxBootstrap.Failure {
             if let ifUnavailable { return ifUnavailable(failure) }
-            printError("\(failure) Check this Mac's connection, then run `\(cli) sandbox setup` again.")
-            throw ExitCode.failure
+            printError(failure.isDownload
+                ? "\(failure) Check this Mac's connection, then run `\(cli) sandbox setup` again."
+                : "\(failure) Nothing changed.")
+            throw ExitCode(failure.exitStatus)
         }
-        guard options.disks.isEmpty || SandboxInstaller.supportsDisks(script) else {
-            printError("The add-on release that \(options.server) offers does not support --disk: work disks need "
-                + "add-on \(SandboxWorkDisk.minimumAddonVersion) or later. Nothing changed. Run "
-                + "`\(cli) sandbox setup` without --disk, or with it once that release is available.")
-            throw ExitCode.failure
-        }
-        let installer = try SandboxInstaller.stage(script)
-        defer { try? FileManager.default.removeItem(at: installer.deletingLastPathComponent()) }
-        try await body(installer, script)
+        defer { release.remove() }
+        try await body(release)
     }
 
-    private func install(_ installer: URL, script: Data, options: SandboxSetupOptions) async throws {
-        let jsonProgress = SandboxInstaller.supportsJSONProgress(script)
-        let arguments = [installer.path] + SandboxInstaller.arguments(options, jsonProgress: jsonProgress)
-        let directory = installer.deletingLastPathComponent()
+    private func install(_ release: SandboxBootstrap.Prepared, options: SandboxSetupOptions) async throws {
         print("")
-        let exit: SandboxChildProcess.Exit
-        var summary: SandboxInstallerEvent?
-        var waitsInBackground = false
-        if jsonProgress {
-            (exit, summary, waitsInBackground) = try await runWithProgress(arguments, directory: directory)
-        } else {
-            print("This version of the installer does not report its steps to the CLI; its own output follows.")
-            if options.noBrowser || options.waitReady { print("It does not support --no-browser or --wait-ready.") }
-            print("")
-            exit = try await SandboxChildProcess.run(Self.shell, arguments, currentDirectory: directory)
-        }
+        let (exit, summary, waitsInBackground) = try await runWithProgress(
+            release, SandboxInstaller.bootstrapArguments(release) + SandboxInstaller.arguments(options))
         guard exit.succeeded else {
             print("")
             print(Self.advice(exit, waitsInBackground: waitsInBackground))
@@ -537,8 +526,6 @@ struct SandboxSetupFlow {
         }
         printSummary(installer: summary)
     }
-
-    static let shell = URL(fileURLWithPath: "/bin/sh")
 
     /// What a failed or stopped installer means for the owner, by its exit
     /// status. A stop while this Mac waits for approval in the background
@@ -564,13 +551,15 @@ struct SandboxSetupFlow {
         }
     }
 
-    /// Runs a `--json-progress` installer and renders its events. Returns its
-    /// exit, its `summary` event and whether this Mac waits for approval in
-    /// the background.
-    private func runWithProgress(_ arguments: [String], directory: URL) async throws
+    /// Runs the release's installer with `--json-progress` and renders its
+    /// events after setup's own for stages 1 and 2 (`bootstrapEvents`).
+    /// Returns its exit, its `summary` event and whether this Mac waits for
+    /// approval in the background.
+    private func runWithProgress(_ release: SandboxBootstrap.Prepared, _ arguments: [String]) async throws
         -> (exit: SandboxChildProcess.Exit, summary: SandboxInstallerEvent?, waitsInBackground: Bool)
     {
         let renderer = SandboxSetupRenderer(interactive: terminal, color: color)
+        bootstrapEvents(release).forEach { renderer.handle(.event($0)) }
         let errors = SandboxOutputTail()
         let spinner: Task<Void, Never>? = terminal ? Task {
             while !Task.isCancelled {
@@ -581,7 +570,7 @@ struct SandboxSetupFlow {
         // Also when the installer cannot even be launched.
         defer { spinner?.cancel() }
         let exit = try await SandboxChildProcess.run(
-            Self.shell, arguments, currentDirectory: directory, closeStandardInput: true,
+            release.installer, arguments, currentDirectory: release.directory, closeStandardInput: true,
             standardOutput: .lines { line in
                 if let output = SandboxInstallerOutput(line: line) { renderer.handle(output) }
             },
@@ -597,6 +586,24 @@ struct SandboxSetupFlow {
             renderer.finish(.failed(status: exit.status, errors: errors.lastLines(5)))
         }
         return (exit, renderer.summary, renderer.waitsInBackground)
+    }
+
+    /// Stages 1 and 2 as far as setup took them: this Mac, and the release it
+    /// downloaded and verified. Given `--manifest`, the installer reports the
+    /// rest of stage 2 (the signature under the keys the app pins) and the
+    /// stages after it.
+    private func bootstrapEvents(_ prepared: SandboxBootstrap.Prepared) -> [SandboxInstallerEvent] {
+        let release = prepared.release
+        return [
+            SandboxInstallerEvent(kind: .stage, stage: "checking_mac", status: .started, message: "Checking this Mac"),
+            SandboxInstallerEvent(kind: .stage, stage: "checking_mac", status: .done, message: describeMac()),
+            SandboxInstallerEvent(kind: .stage, stage: "verifying_release", status: .started,
+                                  message: "Verifying release"),
+            SandboxInstallerEvent(kind: .stage, stage: "verifying_release", status: .progress, message:
+                "Downloaded \(release.version) from \(prepared.server): its manifest is signed with "
+                    + "\(release.keyID), the archive matches it, and the app is that build, signed by Darkbloom "
+                    + "(Developer ID team \(SandboxRelease.teamID))"),
+        ]
     }
 
     // MARK: - Summary

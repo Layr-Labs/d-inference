@@ -4,7 +4,8 @@ import ProviderCore
 /// The Darkbloom Sandbox add-on as this CLI sees it. DarkbloomSandbox.app is a
 /// separate, closed-source app; its installer links the app's command at
 /// `~/DarkbloomSandbox/darkbloom-sandbox`. The CLI runs that command and
-/// reads the agent's log; it never reads or writes the add-on's other files.
+/// reads the agent's log and the installed app's version
+/// (`installedVersion`); it never reads or writes the add-on's other files.
 struct SandboxAddon: Sendable {
     /// Tests only, though every build reads it: the add-on's install root.
     static let rootOverrideVariable = "DARKBLOOM_SANDBOX_ROOT"
@@ -15,6 +16,16 @@ struct SandboxAddon: Sendable {
     var agentLog: URL { root.appendingPathComponent("agent/agent.log") }
     /// The command exists and is executable (a dangling link is not).
     var isInstalled: Bool { FileManager.default.isExecutableFile(atPath: command.path) }
+    /// The installed app's version (`app/DarkbloomSandbox.app`'s
+    /// `CFBundleShortVersionString`), which setup never installs a release
+    /// below; nil without an app or a release version.
+    var installedVersion: SandboxReleaseVersion? {
+        let info = root.appendingPathComponent("app/\(SandboxBootstrap.appName)/Contents/Info.plist")
+        guard let data = try? Data(contentsOf: info),
+              let plist = try? PropertyListSerialization.propertyList(from: data, format: nil) as? [String: Any],
+              let version = plist["CFBundleShortVersionString"] as? String else { return nil }
+        return SandboxReleaseVersion(version)
+    }
 
     static func live(
         environment: [String: String] = ProcessInfo.processInfo.environment,

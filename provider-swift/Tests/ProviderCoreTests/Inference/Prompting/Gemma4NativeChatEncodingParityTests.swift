@@ -30,7 +30,7 @@
 //
 // Pure CPU: no model weights, no GPU, no tokenization. 1,164 deterministic
 // cases live in `Fixtures/Gemma4/parity_corpus.json` (generator:
-// `~/.capy/work/o1-chat/sub-a/generate_parity_corpus_v2.py`); every case is
+// `scripts/generate_gemma4_parity_corpus_v2.py`); every case is
 // rendered through both pinned templates and requires byte-for-byte equality.
 
 import CoreFoundation

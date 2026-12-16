@@ -883,7 +883,8 @@ Gemma 4's opt-in native chat encoder has CPU-only suites:
 turns, content parts, thinking, tool calls/results, tool schemas, Unicode/long
 inputs, BOS, fuzz, template-edge and VLM/media shapes; all 815 Wave-1 cases are
 preserved unchanged, and the expanded corpus adds 179 `template_edges` and 170
-`vlm_media` cases) through both swift-jinja with the served templates
+`vlm_media` cases; regenerated deterministically by
+`scripts/generate_gemma4_parity_corpus_v2.py`) through both swift-jinja with the served templates
 (`Fixtures/Gemma4/chat_template.jinja`, qat sha256 `94899c0f…`, 16,934 B, and
 `Fixtures/Gemma4/chat_template_nonqat.jinja`, non-qat sha256 `85a08664…`,
 16,448 B) and `Gemma4NativeChatEncoder` (`.qat`/`.nonQAT`), requiring
@@ -899,13 +900,14 @@ verification mismatch, `VERIFY=0` and off/unknown modes (no new environment
 keys; LaunchAgent forwarding unchanged); `Gemma4NativeChatEncodingFlagTests`
 pins the default-off switch, LaunchAgent forwarding and prompt-contract
 renderer identity for both pinned template hashes;
-`Gemma4NativeChatEncodingBenchmarkTests` logs medians/p95, speedup and a
-retained-heap allocation proxy (`malloc_zone_statistics` on the default zone)
-for simple/tool/long-history prompts, a multimodal/VLM content-part prompt, a
-~10–30 KB production-shaped long agentic prompt, the second pinned template,
-and the off/shadow/on production token path on a synthetic tokenizer. Timings
-and allocation figures are lab measurements on whatever host runs the suite;
-no wall-clock threshold is asserted.
+`Gemma4NativeChatEncodingBenchmarkTests` logs medians (and means) for the
+simple/tool/long-history prompts, medians/p95 and speedup for a multimodal/VLM
+content-part prompt, a ~10–30 KB production-shaped long agentic prompt, the
+second pinned template and the off/shadow/on production token path on a
+synthetic tokenizer, and a retained-heap allocation proxy
+(`malloc_zone_statistics` on the default zone) for the production-shaped
+prompts and token path. Timings and allocation figures are lab measurements on
+whatever host runs the suite; no wall-clock threshold is asserted.
 
 ```bash
 swift test --filter 'Gemma4NativeChatEncodingParityTests|Gemma4NativeChatEncodingIntegrationTests|Gemma4NativeChatEncodingRuntimePathTests|Gemma4NativeChatEncodingFlagTests|Gemma4NativeChatEncodingBenchmarkTests'

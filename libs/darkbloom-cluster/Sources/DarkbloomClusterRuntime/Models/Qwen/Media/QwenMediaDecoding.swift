@@ -102,6 +102,7 @@ enum QwenMediaDecoding {
         return count.partialValue
     }
     static func image(_ data: Data, expectedPixels: Int) throws -> (image: CIImage, pixels: Int) {
+        try requireImageDiagnosticsOff()
         // Where the in-process type policy is on, this member checks for itself
         // whatever its leader admitted.
         guard InProcessImageTypes.refusal(for: data) == nil else {

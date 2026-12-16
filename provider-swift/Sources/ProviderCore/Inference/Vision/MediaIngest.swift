@@ -20,12 +20,16 @@ import AVFoundation
 import CoreGraphics
 import CoreImage
 import DarkbloomClusterProtocol
+import DarkbloomProcessHardening
 import Foundation
 import ImageIO
 import Jinja
 import MLXLMCommon
 import MLXLMServer
 import MLXVLM
+import os
+
+private let mediaLogger = Logger(subsystem: BuildEnvironment.current.serviceLogSubsystem, category: "media")
 
 /// Namespace for media ingest: decode, caps, validation, projections.
 /// Static helpers; holds no state.
@@ -975,15 +979,34 @@ public enum MediaIngest {
     /// every build today), admits only an image type that ImageIO decodes in
     /// this process. Bytes ImageIO recognizes no type in fail as undecodable; a
     /// recognized type outside the set is unsupported media. Called before any
-    /// raster is decoded, wherever encoded image bytes are admitted for decoding.
+    /// raster is decoded, wherever encoded image bytes are admitted for decoding,
+    /// and so first refuses every request image while a Core Image or ImageIO
+    /// diagnostic is on (`requireImageDiagnosticsOff`).
     static func requireInProcessImageType(
         _ data: Data, enforced: Bool = InProcessImageTypes.enforcedInThisBuild
     ) throws {
+        try requireImageDiagnosticsOff()
         switch InProcessImageTypes.refusal(for: data, enforced: enforced) {
         case nil: return
         case .unrecognized: throw MediaError.imageDecodeFailed
         case .notDecodedInProcess: throw MediaError.unsupportedMedia(InProcessImageTypes.refusalDetail)
         }
+    }
+
+    /// Refuses a request image, before ImageIO reads it, while a Core Image or
+    /// ImageIO setting that writes, prints or changes what is decoded or
+    /// rendered is on (`CoreImageDiagnostics.requestImageViolations`, read
+    /// afresh for each image). That is this Mac's state, not the request's: the
+    /// refusal is the retryable `mediaMemoryUnavailable`, so the coordinator
+    /// can place the request elsewhere. The setting names are logged here,
+    /// never sent.
+    static func requireImageDiagnosticsOff(
+        violations: () -> [String] = { CoreImageDiagnostics.requestImageViolations() }
+    ) throws {
+        let names = violations()
+        guard !names.isEmpty else { return }
+        mediaLogger.error("Refusing a request image while \(names.joined(separator: ", "), privacy: .public) is on")
+        throw MultiModelBatchSchedulerEngineError.mediaMemoryUnavailable
     }
 
     /// `oriented()` (and some ImageIO decodes) can leave a non-zero origin.

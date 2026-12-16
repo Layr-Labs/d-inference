@@ -10,7 +10,16 @@ import ProviderCore
 let processStartupHardening = ProcessStartupHardening.applyAtLaunch()
 ProcessStartupHardening.reportIfRequested()
 PreDyldTrampoline.reexecIfNeeded(inheritedExposingHandler: processStartupHardening.inherited?.exposesProcess == true)
-StartupHardeningGate.enforce(Array(CommandLine.arguments.dropFirst()), outcome: processStartupHardening)
+// Then, before AppKit or any image: Core Image's and ImageIO's diagnostics are
+// off for this process's lifetime, and none that cannot be held off is stored
+// as a preference (`CoreImageDiagnostics`).
+let coreImageDiagnosticsOff = CoreImageDiagnostics.disableAtLaunch()
+StartupHardeningGate.enforce(Array(CommandLine.arguments.dropFirst()), outcome: processStartupHardening,
+                             coreImageDiagnosticsOff: coreImageDiagnosticsOff,
+                             storedCoreImageSettings: CoreImageDiagnostics.storedSettings())
+// A serving start keeps only the variables serving uses, before the SDK
+// defaults below or any MLX code reads one (`ServingProcessEnvironment`).
+StartupHardeningGate.scrubServingEnvironmentAtLaunch(Darkbloom.commandLineArguments)
 // A release build that ignores the SSD prefix-cache test settings refuses a start that sets them
 // (`PrefixCacheTestEnvironmentGate`), rather than serving without them.
 PrefixCacheTestEnvironmentGate.enforce(Array(CommandLine.arguments.dropFirst()))

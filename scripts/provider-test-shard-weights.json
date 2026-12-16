@@ -1445,6 +1445,7 @@
 "ProviderCoreTests.ServiceReservationLifetimeTests": 0.0,
 "ProviderCoreTests.ServiceReservationRequestProtocolTests": 0.001,
 "ProviderCoreTests.ServingHardeningTests": 0.001,
+"ProviderCoreTests.ServingProcessEnvironmentTests": 0.5,
 "ProviderCoreTests.ServingReadinessTests": 0.007,
 "ProviderCoreTests.ServingVolumeCheckTests": 11.758,
 "ProviderCoreTests.SignedReleaseIdentityTests": 0.002,

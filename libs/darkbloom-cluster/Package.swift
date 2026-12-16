@@ -26,6 +26,8 @@ let package = Package(
         // does, so a default here would link the FoundationModels adapter and
         // xgrammar into the provider binary.
         .package(path: "../mlx-swift-lm", traits: []),
+        // Core Image's and ImageIO's diagnostics, checked before a request image is decoded.
+        .package(path: "../darkbloom-process-hardening"),
     ],
     targets: [
         .target(name: "DarkbloomClusterSecurity", dependencies: ["DarkbloomClusterBootstrap"]),
@@ -52,6 +54,7 @@ let package = Package(
             .product(name: "MLXVLM", package: "mlx-swift-lm"),
             .product(name: "MLXLMCommon", package: "mlx-swift-lm"),
             .product(name: "Cmlx", package: "mlx-swift"),
+            .product(name: "DarkbloomProcessHardening", package: "darkbloom-process-hardening"),
         ]),
         // `Inputs` holds fixtures the tests read by path (`#filePath`), not bundle resources.
         .testTarget(name: "DarkbloomClusterRuntimeTests", dependencies: ["DarkbloomClusterRuntime", "DarkbloomClusterProtocol", "DarkbloomClusterPlacement"],

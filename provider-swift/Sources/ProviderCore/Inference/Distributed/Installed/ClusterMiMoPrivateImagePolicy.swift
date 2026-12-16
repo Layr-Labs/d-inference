@@ -9,6 +9,9 @@ enum ClusterMiMoPrivateImagePolicy {
             throw ClusterConfigurationError.invalid("Image candidate is private and unqualified; start the installed local-only cluster API")
         }
     }
+    /// The worker requires `--qualification-switches yes` for the candidate:
+    /// the flag is its private opt-in. Its runtime still refuses every switch
+    /// that writes request content (`MiMoResidentAdmission.refuseRequestContentSwitches`).
     static func launchArguments(_ capability:ClusterRuntimeCapability,keyed:Bool,startupGuard:Bool) throws -> [String] {
         guard capability.hasPrivateImages else { return [] }
         guard keyed,startupGuard else {

@@ -21,6 +21,7 @@ struct DoctorChecksTests {
         bootSecurity: BootSecuritySnapshot = .init(macOSMajorVersion: 26, sip: .enabled),
         contention: LocalContentionSnapshot = .empty,
         startupHardening: ProcessStartupHardening.Outcome? = StartupHardeningGateTests.clean,
+        coreImageDiagnosticsOff: Bool? = true,
         fanHelperVersion: String? = nil,
         servesDarkbloom: Bool = true,
         providerLogPermissions: mode_t? = 0o600
@@ -41,6 +42,7 @@ struct DoctorChecksTests {
             bootSecurity: bootSecurity,
             contention: contention,
             startupHardening: startupHardening,
+            coreImageDiagnosticsOff: coreImageDiagnosticsOff,
             fanHelperVersion: { fanHelperVersion },
             servesDarkbloom: servesDarkbloom,
             providerLogPermissions: providerLogPermissions
@@ -79,13 +81,37 @@ struct DoctorChecksTests {
         }
     }
 
+    @Test("doctor fails when this process could not turn Core Image diagnostics off")
+    func coreImageDiagnostics() {
+        #expect(check(checks(), "Core Image diagnostics")?.status == .pass)
+        for off in [false, nil] as [Bool?] {
+            let line = check(checks(coreImageDiagnosticsOff: off), "Core Image diagnostics")
+            #expect(line?.status == .fail)
+            #expect(line?.detail.contains("will not serve") == true)
+        }
+        let unset = StartupHardeningGate.coreImageDiagnosticsCheck(true, storedPreference: nil, storedSettings: [])
+        #expect(unset.status == .pass)
+        #expect(unset.detail == "off in Darkbloom's processes (CI_PRINT_TREE=0)")
+        #expect(StartupHardeningGate.coreImageDiagnosticsCheck(true, storedPreference: "0", storedSettings: []).detail
+            == unset.detail)
+        let stored = StartupHardeningGate.coreImageDiagnosticsCheck(true, storedPreference: "7 png dump-outputs",
+                                                                    storedSettings: [])
+        #expect(stored.status == .pass, "the override takes precedence over the stored preference")
+        #expect(stored.detail.contains("com.apple.coreimage CI_PRINT_TREE preference is set"))
+        let unpinnable = StartupHardeningGate.coreImageDiagnosticsCheck(true, storedPreference: nil,
+                                                                        storedSettings: ["CI_FILTERS_DIR"])
+        #expect(unpinnable.status == .fail, "a stored setting that cannot be held off")
+        #expect(unpinnable.detail.contains("CI_FILTERS_DIR"))
+        #expect(unpinnable.detail.contains("will not serve"))
+    }
+
     @Test("check backbone includes local posture, Secure Boot included")
     func stableBackbone() {
         #expect(checks(hardware: hardware).map(\.name) == [
             "hardware", "metal gpu", "config", "huggingface cache", "local mlx models",
             "macos", "sip", "secure boot", "process sandbox", "rdma", "authenticated root", "hardened runtime",
             "debugger",
-            "startup hardening", "provider log", "binary hash", "competing inference",
+            "startup hardening", "Core Image diagnostics", "provider log", "binary hash", "competing inference",
         ])
     }
 

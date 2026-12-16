@@ -10,7 +10,11 @@ extension SSDHybridCheckpointStore {
         let incoming = job.source.manifest
         var metadata: SSDBlockMetadata?
         var storedEnvelope: SSDHybridCheckpointEnvelope?
+        var authenticatedFile: SSDAuthenticatedFileIdentity?
         var isDelta = false
+        let cachesIdentity = config.duplicateIdentityCache
+        let onAuthenticatedFile: ((SSDAuthenticatedFileIdentity) -> Void)? =
+            cachesIdentity ? { authenticatedFile = $0 } : nil
         statsBox.update { $0.filesRead += 1 }
         try SSDBlockStore.readStreaming(
             from: url, kekKey: kekKey,
@@ -20,7 +24,8 @@ extension SSDHybridCheckpointStore {
             checkCancellation: { try self.checkWrite(job) },
             onBytesRead: { count in
                 self.statsBox.update { $0.bytesRead += count; $0.donationReadBytes += count }
-            }, validateMetadata: { header in
+            }, onAuthenticatedFile: onAuthenticatedFile,
+            validateMetadata: { header in
                 guard header.lookupTag == job.tag.hexString,
                     header.weightHash == self.identity.modelAggregateHash,
                     header.layoutEpoch == SSDHybridCheckpointEnvelope.layoutEpoch(
@@ -65,5 +70,57 @@ extension SSDHybridCheckpointStore {
         // an authenticated manifest alone is not durable checkpoint evidence.
         guard storedEnvelope != nil || isDelta else { throw CBv2CompleteCheckpointError.incompleteTransfer }
         try checkWrite(job)
+        if cachesIdentity, let authenticatedFile {
+            let tag16 = Data(job.tag.prefix(16))
+            recordValidatedDurableFile(
+                tag16: tag16, identity: authenticatedFile, epoch: job.epoch,
+                parentChain: isDelta ? index.chain(tag16: tag16)?.tags : nil)
+        }
     }
+
+    /// A file whose full authentication succeeded since its last change: a
+    /// matching metadata-only identity proof answers a later un-staged
+    /// duplicate without decrypting it again. Read attribution never populates
+    /// this cache; only `validateDurableCheckpoint` does.
+    func validatedDurableFile(tag16: Data, epoch: String?, now: Int64) -> SSDAuthenticatedFileIdentity? {
+        guard config.duplicateIdentityCache else { return nil }
+        let cached = lock.withLock { validatedDurableFiles[tag16] }
+        guard let cached, cached.epoch == epoch else { return nil }
+        if let parentChain = cached.parentChain,
+            index.chain(tag16: tag16, now: now, ttlSeconds: config.ttlSeconds)?.tags != parentChain
+        {
+            return nil
+        }
+        return cached.identity
+    }
+
+    func recordValidatedDurableFile(
+        tag16: Data, identity: SSDAuthenticatedFileIdentity, epoch: String?, parentChain: [Data]?
+    ) {
+        guard config.duplicateIdentityCache else { return }
+        let epochIsCurrent = epochMatches(epoch)
+        lock.withLock {
+            guard !closed, epochIsCurrent else { return }
+            if validatedDurableFiles.count >= Self.maximumValidatedDurableFiles,
+                validatedDurableFiles[tag16] == nil,
+                let oldest = validatedDurableFiles.keys.first
+            {
+                validatedDurableFiles.removeValue(forKey: oldest)
+            }
+            validatedDurableFiles[tag16] = ValidatedDurableFile(
+                epoch: epoch, identity: identity, parentChain: parentChain)
+        }
+    }
+
+    func forgetValidatedDurableFile(tag16: Data) {
+        guard config.duplicateIdentityCache else { return }
+        lock.withLock { _ = validatedDurableFiles.removeValue(forKey: tag16) }
+    }
+
+    func forgetAllValidatedDurableFiles() {
+        guard config.duplicateIdentityCache else { return }
+        lock.withLock { validatedDurableFiles.removeAll() }
+    }
+
+    static let maximumValidatedDurableFiles = 128
 }

@@ -7,6 +7,12 @@ import MLXLMCommon
 /// Durable complete checkpoints. Idle state is an opaque index; imported
 /// tensors exist only while a matching request owns a charged stage ticket.
 public final class SSDHybridCheckpointStore: CBv2NativeCompletePrefixCache, CBv2NativeBlockPrefixCache, @unchecked Sendable {
+    struct ValidatedDurableFile {
+        let epoch: String?
+        let identity: SSDAuthenticatedFileIdentity
+        let parentChain: [Data]?
+    }
+
     struct Config: Sendable {
         let modelId: String
         let identity: CBv2CompleteCheckpointIdentity
@@ -32,6 +38,9 @@ public final class SSDHybridCheckpointStore: CBv2NativeCompletePrefixCache, CBv2
         var stageNow: @Sendable () -> ContinuousClock.Instant = { .now }
         /// Where `memory_only` receipts go instead of this store's files.
         var memoryOnlyTier: MemoryOnlyCheckpointTier? = nil
+        /// Reuse a fully validated durable file's metadata-only identity proof
+        /// for a later un-staged duplicate; off restores full reauthentication.
+        var duplicateIdentityCache = true
     }
 
     public let identity: CBv2CompleteCheckpointIdentity
@@ -72,6 +81,7 @@ public final class SSDHybridCheckpointStore: CBv2NativeCompletePrefixCache, CBv2
     var writing: Set<Data> = []
     var readyReceipts: [CBv2RequestID: ReadyReceipt] = [:]
     var authenticatedReceipts: [CBv2RequestID: (epoch: String?, files: [Data: SSDAuthenticatedFileIdentity])] = [:]
+    var validatedDurableFiles: [Data: ValidatedDurableFile] = [:]
     /// What each stage restored (leaf, root); deltas need the engine to consume it.
     var restoredCheckpoints: [CBv2RequestID: (files: [SSDHybridCheckpointEnvelope.Parent], consumed: Bool)] = [:]
     var pipeline: BoundedSingleConsumerPipeline<WriteJob>!
@@ -245,6 +255,7 @@ public final class SSDHybridCheckpointStore: CBv2NativeCompletePrefixCache, CBv2
             reading.removeAll()
             readyReceipts.removeAll()
             authenticatedReceipts.removeAll()
+            validatedDurableFiles.removeAll()
             restoredCheckpoints.removeAll()
             let retiring = Array(stages.values)
             stages.removeAll()

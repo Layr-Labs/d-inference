@@ -312,6 +312,14 @@ extension SSDHybridCheckpointStore {
             if alreadyDurable, job.authenticatedFile?.matches(url: url) == true {
                 // This submission already authenticated all bytes during its
                 // stage. Identity and epoch remain unchanged; no second read.
+            } else if alreadyDurable, config.duplicateIdentityCache,
+                validatedDurableFile(tag16: short, epoch: job.epoch, now: config.nowSeconds())?
+                    .matches(url: url) == true
+            {
+                // A previous duplicate donation fully authenticated this
+                // unchanged file; its metadata-only proof still matches, so
+                // no second decrypt. Any touch, replacement or removal forces
+                // validation again.
             } else if alreadyDurable {
                 authenticatingExistingFile = true
                 // A ready receipt must never rely on an advisory index entry.

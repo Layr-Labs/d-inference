@@ -560,6 +560,51 @@ struct PressureSignalsTests {
         #expect(legacyDecoded.pressureShedRefusals == nil)
     }
 
+    // MARK: - Drain barrier extras on wire
+
+    @Test("update drain barrier carries drain_reason and deadline only when enabled")
+    func updateDrainBarrierCarriesNoticeOnlyWhenEnabled() async throws {
+        for enabled in [false, true] {
+            let mock = MockCoordinator()
+            let url = try await mock.start().mockProviderWebSocketURL()
+            let loop = try makePressureLoop(enabled: enabled)
+            let client = CoordinatorClient(
+                config: CoordinatorClientConfig(
+                    url: url, hardware: pressureTestHardware(), models: [],
+                    backendName: "mlx-swift", heartbeatInterval: 3_600, publicKey: "cHVibGlj"),
+                stats: AtomicProviderStats(), state: await loop.state, liveAPNsToken: { nil })
+            let (events, _) = await client.start()
+            defer {
+                Task {
+                    await client.shutdown()
+                    await mock.shutdown()
+                }
+            }
+            for await event in events { if case .connected = event { break } }
+            await loop.setCoordinatorClientForTesting(client)
+            let reader = Task {
+                for await event in events {
+                    if case .drainAck(let id) = event { await client.completeDrainAcknowledgement(id) }
+                }
+            }
+            defer { reader.cancel() }
+
+            await loop.beginUpdateDraining(deadlineMs: 1_800_000_000_000)
+            #expect(await loop.waitForSafeDisconnect(timeout: .seconds(3), reason: "test"))
+            let captured = try #require(try await mock.waitForSnapshot(timeout: .seconds(5)) {
+                !$0.drainBarriers.isEmpty
+            })
+            #expect(captured.drainBarriers.count == 1)
+            if enabled {
+                let notice = try #require(captured.drainBarrierNotices.first)
+                #expect(notice.drainReason == .update)
+                #expect(notice.drainDeadlineMs == 1_800_000_000_000)
+            } else {
+                #expect(captured.drainBarrierNotices.isEmpty)
+            }
+        }
+    }
+
     // MARK: - Event heartbeat on wire
 
     @Test("thermal and memory transitions emit event heartbeats through the mock coordinator")

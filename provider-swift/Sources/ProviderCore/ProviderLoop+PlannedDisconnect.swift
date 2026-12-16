@@ -18,7 +18,11 @@ extension ProviderLoop {
         guard remaining > .zero else { return false }
         let generation = connectionGeneration
         disconnectBarrierPending = true
-        let acknowledged = await client.acknowledgeDrain(timeout: remaining)
+        let notice = pressureDrainNoticeArguments()
+        let acknowledged = await client.acknowledgeDrain(
+            timeout: remaining,
+            reason: notice?.reason,
+            deadlineMs: notice?.deadlineMs)
         return acknowledged && generation == connectionGeneration && !Task.isCancelled
     }
 

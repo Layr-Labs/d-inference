@@ -82,7 +82,11 @@ extension ProviderLoop {
         if let client = coordinatorClient {
             await client.sendEventHeartbeat()
             if !request.force && request.timeoutSeconds > 0 {
-                _ = await client.acknowledgeDrain(timeout: .seconds(min(10, request.timeoutSeconds)))
+                let notice = pressureDrainNoticeArguments()
+                _ = await client.acknowledgeDrain(
+                    timeout: .seconds(min(10, request.timeoutSeconds)),
+                    reason: notice?.reason,
+                    deadlineMs: notice?.deadlineMs)
             }
         }
 
@@ -115,7 +119,11 @@ extension ProviderLoop {
         // coordinator acknowledgement follows all terminal/usage messages.
         var acknowledged = false
         if !Task.isCancelled, lifecycleRemaining == 0, let client = coordinatorClient, ContinuousClock.now < finishDeadline {
-            acknowledged = await client.acknowledgeDrain(timeout: ContinuousClock.now.duration(to: finishDeadline))
+            let notice = pressureDrainNoticeArguments()
+            acknowledged = await client.acknowledgeDrain(
+                timeout: ContinuousClock.now.duration(to: finishDeadline),
+                reason: notice?.reason,
+                deadlineMs: notice?.deadlineMs)
         }
         // Without a registered session there is no coordinator to acknowledge:
         // a disconnect already cancelled accepted work and outbound messages

@@ -284,8 +284,8 @@ Only `state` is always encoded inside `pressure`; every other key is omitted
 when nil. An older coordinator ignores the object, and a newer provider
 decoding a frame without it (or with a malformed object) decodes `pressure` as
 absent without failing the frame. Closed enums decode fail-open: an unknown
-`state` or `thermal` folds to `nominal`, an unknown `memory_pressure` folds to
-`normal`, and an unknown `drain_reason` or `shed_reason` becomes absent.
+`state` folds to `nominal`, an unknown `thermal` or `memory_pressure` becomes
+absent, and an unknown `drain_reason` or `shed_reason` becomes absent.
 
 The existing `provider_drain` frame keeps its legacy `request_id`-only shape
 (`ProviderMessage.drainBarrier`). A provider with a reason or deadline to

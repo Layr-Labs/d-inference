@@ -32,6 +32,7 @@ import NIOCore
 /// lifetime of the mock; tests inspect a snapshot after each interaction.
 public struct CapturedMessages: Sendable {
     public var drainBarriers: [String] = []
+    public var drainBarrierNotices: [ProviderDrainNotice] = []
     public var appAttestShadow: [AppAttestShadowPayload] = []
     public var appAttestResume: [AppAttestResumeResponse] = []
     public var registers: [ProviderMessage.Register] = []
@@ -735,7 +736,9 @@ public final class MockCoordinator: @unchecked Sendable {
         lock.withLock {
             switch parsed {
             case .drainBarrier(let id): captured.drainBarriers.append(id)
-            case .drainBarrierNotice(let notice): captured.drainBarriers.append(notice.requestId)
+            case .drainBarrierNotice(let notice):
+                captured.drainBarriers.append(notice.requestId)
+                captured.drainBarrierNotices.append(notice)
             case .appAttestShadow(let p): captured.appAttestShadow.append(p)
             case .appAttestResume(let p): captured.appAttestResume.append(p)
             case .register(let r):

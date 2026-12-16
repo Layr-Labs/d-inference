@@ -288,6 +288,14 @@ golden cases and on tool fixtures, and compute the same contract.
 `Qwen4PromptContractIdentityTests` pins the new contracts and every other
 family's unchanged one.
 
+Gemma 4 contract 2 is template-shaped: with
+`DARKBLOOM_GEMMA_PROMPT_CONTRACT_V2_TEMPLATE_GATE` on (default off), only a
+tokenizer serving the qat template (`94899c0f…`) renders contract 2; the
+non-qat template (`85a08664…`) and unknown templates stay on contract 1 so the
+non-qat template's string-only system rendering keeps the system prompt. The
+coordinator allowlist must remain qat-only until the platform sidecar carries
+the served template hash.
+
 Gemma 4 (`gemma4`, `gemma4_text`) keeps the shared renderer while off or in
 `shadow`: its opt-in native chat encoder (`DARKBLOOM_GEMMA4_NATIVE_ENCODER`,
 default `off`; `shadow` compares off-path, `on` serves it; gated on the served

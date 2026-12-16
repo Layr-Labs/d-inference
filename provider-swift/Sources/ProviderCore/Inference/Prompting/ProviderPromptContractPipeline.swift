@@ -106,7 +106,9 @@ enum ProviderPromptContractPipeline {
         promptCacheScope: String? = nil
     ) throws -> [Int] {
         let input = try templateInput(prepared: prepared, request: request,
-            modelType: modelType, templateControls: templateControls)
+            modelType: modelType, templateControls: templateControls,
+            servedTemplateSHA256: (tokenizer as? any GemmaPromptContractTemplateReporting)?
+                .servedChatTemplateSHA256)
         if let promptCacheScope, let caching = tokenizer as? any PromptTokenCaching {
             return try caching.applyChatTemplate(messages: input.messages,
                 tools: input.tools, additionalContext: input.additionalContext,
@@ -122,10 +124,12 @@ enum ProviderPromptContractPipeline {
         prepared: ToolChoicePromptPolicy.Prepared,
         request: OpenAIChatCompletionRequest,
         modelType: String?,
-        templateControls: ChatTemplateControls
+        templateControls: ChatTemplateControls,
+        servedTemplateSHA256: String? = nil
     ) throws -> NormalizedInput {
         let input = try normalizedInput(prepared: prepared, request: request,
-            modelType: modelType, templateControls: templateControls)
+            modelType: modelType, templateControls: templateControls,
+            servedTemplateSHA256: servedTemplateSHA256)
         let ordered = TemplateJSONOrder.apply(messages: input.messages, tools: input.tools,
             additionalContext: input.additionalContext, request: request,
             evidence: templateControls.templateJSON, modelType: modelType)
@@ -156,7 +160,9 @@ enum ProviderPromptContractPipeline {
         }
         let started = ContinuousClock.now
         let input = try templateInput(prepared: prepared, request: request,
-            modelType: modelType, templateControls: templateControls)
+            modelType: modelType, templateControls: templateControls,
+            servedTemplateSHA256: (tokenizer as? any GemmaPromptContractTemplateReporting)?
+                .servedChatTemplateSHA256)
         let normalized = ContinuousClock.now
         let tokens: [Int]
         if let promptCacheScope, let caching = tokenizer as? any PromptTokenCaching {
@@ -182,7 +188,8 @@ enum ProviderPromptContractPipeline {
         request: OpenAIChatCompletionRequest,
         modelType: String?,
         templateControls: ChatTemplateControls,
-        preserveMiMoMediaParts: Bool = false
+        preserveMiMoMediaParts: Bool = false,
+        servedTemplateSHA256: String? = nil
     ) throws -> NormalizedInput {
         try validateNativeControls(templateControls, modelType: modelType)
         try FlintRequestPolicy.validate(request, controls: templateControls, modelType: modelType)
@@ -207,7 +214,8 @@ enum ProviderPromptContractPipeline {
             throw MultiModelBatchSchedulerEngineError.multimodalRejected("native media owner required")
         }
         let gemmaParts = !preserveMiMoMediaParts && GemmaPromptContract.rendersParts(
-            request, modelType: modelType, controls: templateControls)
+            request, modelType: modelType, controls: templateControls,
+            servedTemplateSHA256: servedTemplateSHA256)
         let inklingParts = !preserveMiMoMediaParts && Inkling2PromptContract.applies(modelType: modelType)
         let messages = prepared.messages.map { message in
             var value = message.templateMessageDict()

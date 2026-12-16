@@ -169,10 +169,14 @@ extension ProviderLoop {
     ) -> Int {
         guard let request = try? templateControls.rawMiMoTools.restoring(request, modelType: modelType),
             let prepared = try? ToolChoicePromptPolicy.prepare(request, modelType: modelType) else { return 0 }
+        let servedTemplateSHA256 = (tokenizer.inner as? any GemmaPromptContractTemplateReporting)?
+            .servedChatTemplateSHA256
         if modelType == "mimo_v2" || GLM5NextPromptPolicy.applies(modelType: modelType)
             || ((TemplateJSONOrder.asks(templateControls.templateJSON)
                 || TemplateJSONOrder.rendersCallerArguments(modelType: modelType)) && !MediaIngest.hasMedia(request))
-            || GemmaPromptContract.rendersParts(request, modelType: modelType, controls: templateControls) {
+            || GemmaPromptContract.rendersParts(
+                request, modelType: modelType, controls: templateControls,
+                servedTemplateSHA256: servedTemplateSHA256) {
             return (try? ProviderPromptContractPipeline.tokenize(
                 prepared: prepared, request: request, tokenizer: tokenizer.inner,
                 modelType: modelType, templateControls: templateControls).count) ?? 0

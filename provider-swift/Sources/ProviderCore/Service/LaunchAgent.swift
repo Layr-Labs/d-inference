@@ -777,6 +777,7 @@ public enum LaunchAgent: Sendable {
         GemmaJSONAnswerPolicy.environmentKey,
         MediaJSONAnswers.environmentKey,
         GemmaPromptContract.environmentKey,
+        GemmaPromptContract.templateGateEnvironmentKey,
         PromptTokenCachePolicy.environmentKey,
         PromptTokenCachePolicy.capacityEnvironmentKey,
         PromptTokenCachePolicy.verifyEnvironmentKey,

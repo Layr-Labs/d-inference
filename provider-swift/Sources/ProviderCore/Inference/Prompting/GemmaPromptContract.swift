@@ -32,10 +32,26 @@
 import Foundation
 import MLXLMServer
 
+/// A tokenizer bridge that reports the raw SHA-256 of the served
+/// `chat_template.jinja`, so Gemma 4 contract 2 can be gated on the qat
+/// template artifact rather than model type alone.
+protocol GemmaPromptContractTemplateReporting {
+    var servedChatTemplateSHA256: String? { get }
+}
+
 enum GemmaPromptContract {
     static let environmentKey = "DARKBLOOM_GEMMA_PROMPT_CONTRACT_V2"
+    /// Default off: when on, contract 2 renders only when the tokenizer reports
+    /// the qat template sha256; non-qat and unknown templates stay contract 1.
+    static let templateGateEnvironmentKey = "DARKBLOOM_GEMMA_PROMPT_CONTRACT_V2_TEMPLATE_GATE"
     /// On unless `off`, `0`, `false` or `no`. Read once at launch.
     static let enabled = isEnabled(ProcessInfo.processInfo.environment[environmentKey])
+    /// Off unless `on`, `1`, `true` or `yes`. Read once at launch.
+    static let templateGateInProcess = isTemplateGateEnabled(
+        ProcessInfo.processInfo.environment[templateGateEnvironmentKey])
+    /// Tests only (nil: the process's setting).
+    @TaskLocal static var templateGateOverride: Bool?
+    static var templateGateActive: Bool { templateGateOverride ?? templateGateInProcess }
     static let partsVersion = 2
 
     private static let modelTypes: Set<String> = ["gemma4", "gemma4_text"]
@@ -46,6 +62,12 @@ enum GemmaPromptContract {
         return !["off", "0", "false", "no"].contains(value)
     }
 
+    static func isTemplateGateEnabled(_ value: String?) -> Bool {
+        guard let value = value?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !value.isEmpty else { return false }
+        return ["on", "1", "true", "yes"].contains(value)
+    }
+
     /// The registration's `gemma_prompt_contract`: nil when only version 1 renders.
     static var advertisedVersion: Int? { advertisedVersion(enabled: enabled) }
 
@@ -53,14 +75,19 @@ enum GemmaPromptContract {
         enabled ? partsVersion : nil
     }
 
-    /// Whether `request` renders version 2: the coordinator asked for it, and
-    /// it is a Gemma 4 text request.
+    /// Whether `request` renders version 2: the coordinator asked for it, it
+    /// is a Gemma 4 text request, and when the default-off template gate is on
+    /// the tokenizer reports the qat served template (`94899c0f...`). With the
+    /// gate off this is the parent model-type-only behavior byte for byte.
     static func rendersParts(
-        _ request: OpenAIChatCompletionRequest, modelType: String?, controls: ChatTemplateControls
+        _ request: OpenAIChatCompletionRequest, modelType: String?, controls: ChatTemplateControls,
+        servedTemplateSHA256: String? = nil
     ) -> Bool {
         guard controls.gemmaPromptContract == partsVersion, let modelType,
               modelTypes.contains(modelType.lowercased()) else { return false }
-        return !MediaIngest.hasMedia(request)
+        guard !MediaIngest.hasMedia(request) else { return false }
+        guard templateGateActive else { return true }
+        return servedTemplateSHA256?.lowercased() == Gemma4ToolConstraintContract.pinnedTemplateSHA256
     }
 
     /// The version 2 template content of `message`: a system message's string

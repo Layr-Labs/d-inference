@@ -61,6 +61,13 @@ renderer stays the shared `swift-jinja-request-date-compatible-v4` in every
 mode (the native render is byte-identical with the same token IDs). Every other
 model type, template or unsupported prompt falls back to the template route.
 
+Gemma 4 contract 2 assumes the qat template (`94899c0f…`): with
+`DARKBLOOM_GEMMA_PROMPT_CONTRACT_V2_TEMPLATE_GATE` on (default off), a tokenizer
+whose served `chat_template.jinja` is the non-qat template (`85a08664…`, the
+26B/8-bit manifests) or any unknown hash stays on contract 1, preserving its
+system string content; the coordinator allowlist must also keep non-qat builds
+out until the platform/sidecar is template-aware.
+
 A `qwen4_moe` (Qwen4-35B-A3B) artifact must carry `tokenizer.json` and
 `chat_template.jinja` at its root: its upstream tokenizer is remote code, and
 discovery skips a snapshot without them

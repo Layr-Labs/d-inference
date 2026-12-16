@@ -180,6 +180,119 @@ struct GemmaPromptContractTests {
         #expect(try served(contract1) == 2)
     }
 
+    @Test func templateGateDefaultsOffAndIsForwardedToTheLaunchdJob() {
+        let key = GemmaPromptContract.templateGateEnvironmentKey
+        #expect(key == "DARKBLOOM_GEMMA_PROMPT_CONTRACT_V2_TEMPLATE_GATE")
+        for value in [nil, "", " ", "off", "0", "false", "no", " OFF ", "unknown", "enabled"] {
+            #expect(!GemmaPromptContract.isTemplateGateEnabled(value), "\(value ?? "nil")")
+        }
+        for value in ["on", "ON", "1", "true", "TRUE", "yes", " on\n"] {
+            #expect(GemmaPromptContract.isTemplateGateEnabled(value), "\(value)")
+        }
+        #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key))
+        #expect(!WatchdogAgent.passthroughEnvKeys.contains(key))
+        #expect(LaunchAgent.passthroughEnvironment(from: [key: "on"])[key] == "on")
+        #expect(LaunchAgent.passthroughEnvironment(from: [:])[key] == nil)
+    }
+
+    @Test func templateGateRequiresTheQatServedTemplateWhenEnabled() throws {
+        let body = try Self.body([["role": "system", "content": Self.system],
+                                  ["role": "user", "content": Self.question]])
+        let request = try ProviderLoop.decodeOpenAIRequest(body)
+        let asked = ChatTemplateControls().askingGemmaPromptContract(2, enabled: true)
+        let qat = Gemma4ToolConstraintContract.pinnedTemplateSHA256
+        let nonqat = "85a08664d16d8f3be4416c92427b3ac10df1024ac566cc0b4bc3bab409393f98"
+        GemmaPromptContract.$templateGateOverride.withValue(true) {
+            #expect(GemmaPromptContract.rendersParts(
+                request, modelType: "gemma4", controls: asked, servedTemplateSHA256: qat))
+            #expect(GemmaPromptContract.rendersParts(
+                request, modelType: "gemma4_text", controls: asked, servedTemplateSHA256: qat))
+            #expect(!GemmaPromptContract.rendersParts(
+                request, modelType: "gemma4", controls: asked, servedTemplateSHA256: nonqat))
+            #expect(!GemmaPromptContract.rendersParts(
+                request, modelType: "gemma4", controls: asked, servedTemplateSHA256: nil))
+            #expect(!GemmaPromptContract.rendersParts(
+                request, modelType: "gemma4", controls: asked,
+                servedTemplateSHA256: String(repeating: "0", count: 64)))
+            #expect(!GemmaPromptContract.rendersParts(
+                request, modelType: "gemma4", controls: ChatTemplateControls(),
+                servedTemplateSHA256: qat))
+        }
+        GemmaPromptContract.$templateGateOverride.withValue(false) {
+            // Parent model-type-only behavior when the default-off gate is off.
+            #expect(GemmaPromptContract.rendersParts(
+                request, modelType: "gemma4", controls: asked, servedTemplateSHA256: nonqat))
+            #expect(GemmaPromptContract.rendersParts(
+                request, modelType: "gemma4", controls: asked, servedTemplateSHA256: nil))
+        }
+    }
+
+    @Test func templateGateKeepsNonQatContract2OnContract1StringSystem() throws {
+        let body = try Self.body([["role": "system", "content": Self.system],
+                                  ["role": "user", "content": Self.question]])
+        let request = try ProviderLoop.decodeOpenAIRequest(body)
+        let prepared = try ToolChoicePromptPolicy.prepare(request, modelType: "gemma4")
+        let asked = ChatTemplateControls().askingGemmaPromptContract(2, enabled: true)
+        let qat = Gemma4ToolConstraintContract.pinnedTemplateSHA256
+        let nonqat = "85a08664d16d8f3be4416c92427b3ac10df1024ac566cc0b4bc3bab409393f98"
+        func normalized(_ hash: String?) throws -> [[String: any Sendable]] {
+            try ProviderPromptContractPipeline.normalizedInput(
+                prepared: prepared, request: request, modelType: "gemma4",
+                templateControls: asked, servedTemplateSHA256: hash).messages
+        }
+        try GemmaPromptContract.$templateGateOverride.withValue(true) {
+            let qatMessages = try normalized(qat)
+            #expect(Self.texts(qatMessages[0]["content"]) == [Self.system])
+            let nonQatMessages = try normalized(nonqat)
+            #expect(nonQatMessages[0]["content"] as? String == Self.system)
+            #expect(Self.texts(nonQatMessages[0]["content"]) == nil)
+            let missingMessages = try normalized(nil)
+            #expect(missingMessages[0]["content"] as? String == Self.system)
+        }
+        try GemmaPromptContract.$templateGateOverride.withValue(false) {
+            let parentMessages = try normalized(nonqat)
+            #expect(Self.texts(parentMessages[0]["content"]) == [Self.system])
+        }
+    }
+
+    @Test func templateGateAppliesToTokenizerServingAndPromptTokenFloor() throws {
+        let body = try Self.body([["role": "system", "content": Self.system],
+                                  ["role": "user", "content": Self.question]])
+        let request = try ProviderLoop.decodeOpenAIRequest(body)
+        let prepared = try ToolChoicePromptPolicy.prepare(request, modelType: "gemma4")
+        let asked = ChatTemplateControls().askingGemmaPromptContract(2, enabled: true)
+        let nonqat = "85a08664d16d8f3be4416c92427b3ac10df1024ac566cc0b4bc3bab409393f98"
+        func served(_ tokenizer: PartsCountingTokenizer) throws -> Int {
+            try ProviderPromptContractPipeline.tokenize(
+                prepared: prepared, request: request, tokenizer: tokenizer,
+                modelType: "gemma4", templateControls: asked).count
+        }
+        func floor(_ tokenizer: PartsCountingTokenizer) -> Int {
+            ProviderLoop.promptTokenFloor(
+                request: request, tokenizer: TokenizerHandle(tokenizer),
+                modelType: "gemma4", templateControls: asked)
+        }
+        let qatTokenizer = PartsCountingTokenizer()
+        let nonQatTokenizer = PartsCountingTokenizer(servedChatTemplateSHA256: nonqat)
+        let unreportedTokenizer = PartsCountingTokenizer(servedChatTemplateSHA256: nil)
+        try GemmaPromptContract.$templateGateOverride.withValue(true) {
+            let qatCount = try served(qatTokenizer)
+            let nonQatCount = try served(nonQatTokenizer)
+            let unreportedCount = try served(unreportedTokenizer)
+            #expect(qatCount == 3)
+            #expect(nonQatCount == 2)
+            #expect(unreportedCount == 2)
+            #expect(floor(qatTokenizer) == 3)
+            #expect(floor(nonQatTokenizer) == 2)
+            #expect(floor(unreportedTokenizer) == 2)
+        }
+        try GemmaPromptContract.$templateGateOverride.withValue(false) {
+            let parentCount = try served(nonQatTokenizer)
+            #expect(parentCount == 3)
+            #expect(floor(nonQatTokenizer) == 3)
+        }
+    }
+
     @Test func theSwitchIsOnUnlessTurnedOffAndDecidesTheAdvertisement() {
         for value in [nil, "", "on", "1", "true", "yes"] {
             #expect(GemmaPromptContract.isEnabled(value), "\(value ?? "nil")")
@@ -196,6 +309,9 @@ struct GemmaPromptContractTests {
         #expect(key == "DARKBLOOM_GEMMA_PROMPT_CONTRACT_V2")
         #expect(LaunchAgent.passthroughEnvironment(from: [key: "off"])[key] == "off")
         #expect(LaunchAgent.passthroughEnvironment(from: [:])[key] == nil)
+        let gate = GemmaPromptContract.templateGateEnvironmentKey
+        #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(gate))
+        #expect(LaunchAgent.passthroughEnvironment(from: [gate: "on"])[gate] == "on")
     }
 
     @Test func theRegistrationAdvertisesContract2() throws {
@@ -282,7 +398,11 @@ struct GemmaPromptContractTests {
 }
 
 /// One token per message, plus one per text part of list content.
-private struct PartsCountingTokenizer: MLXLMCommon.Tokenizer {
+private struct PartsCountingTokenizer: MLXLMCommon.Tokenizer, GemmaPromptContractTemplateReporting {
+    let servedChatTemplateSHA256: String?
+    init(servedChatTemplateSHA256: String? = Gemma4ToolConstraintContract.pinnedTemplateSHA256) {
+        self.servedChatTemplateSHA256 = servedChatTemplateSHA256
+    }
     func encode(text: String, addSpecialTokens: Bool) -> [Int] { [] }
     func decode(tokenIds: [Int], skipSpecialTokens: Bool) -> String { "" }
     func convertTokenToId(_ token: String) -> Int? { nil }

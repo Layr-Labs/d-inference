@@ -10,6 +10,7 @@
 ///
 /// Used by ProviderLoop and the engine/model factories.
 
+import CryptoKit
 import Foundation
 import Hub
 import MLXLMCommon
@@ -283,9 +284,13 @@ private enum Gemma4NativeOracle {
 /// from a third-party library that doesn't conform to `Sendable`; we wrap
 /// it as `@unchecked Sendable` because every concrete tokenizer in the
 /// library is internally thread-safe (read-only after construction).
-private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer, PromptTokenCaching {
+private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer, PromptTokenCaching,
+    GemmaPromptContractTemplateReporting
+{
     private let upstream: any Tokenizers.Tokenizer
     private let chatTemplate: String?
+    /// Raw served template SHA-256, reported for the contract-2 template gate.
+    let servedChatTemplateSHA256: String?
     private let modelType: String?
     /// Nemotron's filters, which every render uses.
     private let nemotronFilters: [String: any Sendable]?
@@ -320,6 +325,9 @@ private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer,
         self.qwen4Segments = qwen4Segments
         self.gemma4BosToken = gemma4BosToken
         self.gemma4OracleHooks = gemma4OracleHooks
+        self.servedChatTemplateSHA256 = chatTemplate.map {
+            SHA256.hash(data: Data($0.utf8)).map { String(format: "%02x", $0) }.joined()
+        }
         let normalizedTemplate = chatTemplate.map {
             HFTemplateFilters.bindingFilters(
                 in: NemotronTemplateFilters.bindingFilters(

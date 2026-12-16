@@ -429,6 +429,18 @@ with the switch off none of the native renderer runs. See
 | Native/AR ownership through load and retirement | `provider-swift/Sources/ProviderCore/Inference/Engine/Factory/ProviderModelContainer.swift`, `ProviderModelContainer` |
 | Shared slot preparation dispatch | `provider-swift/Sources/ProviderCore/Inference/Engine/Factory/EngineV2SlotFactory+Native.swift`, `EngineV2ServingPreparation` |
 | Literal-template/context bridge | `provider-swift/Sources/ProviderCore/Inference/Prompting/LocalTokenizerLoader.swift`, `LocalTokenizerBridge.applyChatTemplate` |
+Gemma 4 prompt contract 2 (`GemmaPromptContract.rendersParts`) turns system
+string content into a text-parts array. The qat template (`94899c0f…`) renders
+that array, but the non-qat 26B/8-bit template (`85a08664…`) renders system
+content with a string-only `trim` and drops an array. With
+`DARKBLOOM_GEMMA_PROMPT_CONTRACT_V2_TEMPLATE_GATE` on (default off), the
+pipeline and `promptTokenFloor` gate contract 2 on the tokenizer-reported raw
+template hash matching the qat artifact (`LocalTokenizerBridge.servedChatTemplateSHA256`);
+non-qat/unknown/unreported tokenizers stay on contract 1 (system string preserved).
+The gate is off by default so parent behavior is restored byte for byte; the
+coordinator `EIGENINFERENCE_GEMMA_PROMPT_CONTRACT_V2_MODELS` allowlist must stay
+qat-only until the platform and prompt sidecar are template-aware.
+
 | Gemma 4 native chat renderer (opt-in) | `provider-swift/Sources/ProviderCore/Inference/Prompting/Gemma4NativeChatEncoding.swift`, `Gemma4NativeChatEncoder` |
 | Native media ingest/tower boundary | `provider-swift/Sources/ProviderCore/Inference/Vision/EngineV2DiffusionVisionPrefill.swift`, `prepareDiffusion` |
 | Variable-grid media and chunk-safe embeddings | `libs/mlx-swift-lm/Libraries/MLXVLM/DiffusionGemmaProcessor.swift`, `prepare`; `libs/mlx-swift-lm/Libraries/MLXVLM/DiffusionGemmaVisualEmbeddings.swift`, `chunkLength` |

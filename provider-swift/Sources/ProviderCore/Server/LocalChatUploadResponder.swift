@@ -380,8 +380,13 @@ where Inner.Context == BasicRequestContext {
         let logprobs: EngineV2LogprobsChannel?
         if let rawService = serviceForRawChat?(raw, item.request, channel) {
             requestService = rawService
-            logprobs = ProviderLoop.extractLogprobsSpec(from: raw) != nil ? channel : nil
-        } else if let serviceForLogprobs, let spec = ProviderLoop.extractLogprobsSpec(from: raw) {
+            logprobs =
+                (item.templateControls.logprobsRequested
+                    && ProviderLoop.extractLogprobsSpec(from: raw) != nil)
+                ? channel : nil
+        } else if item.templateControls.logprobsRequested, let serviceForLogprobs,
+            let spec = ProviderLoop.extractLogprobsSpec(from: raw)
+        {
             await resolveReasoningParser(&item)
             let plumbing = EngineV2LogprobsPlumbing(topLogprobs: spec.topLogprobs)
             requestService = serviceForLogprobs(item.templateControls, plumbing)

@@ -580,6 +580,22 @@ struct LaunchAgentEnvironmentTests {
         #expect(LaunchAgent.passthroughEnvironment(from: inheritedParent, injected: [], qwen4ResidencyProjected: false)[key] == nil)
     }
 
+    @Test func forwardsToolSchemaPassthroughExplicitValueIncludingEmpty() {
+        let key = ToolSchemaNormalization.passthroughEnvironmentKey
+        #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key))
+        for value: String? in [nil, "", "0", "1", "off", " 1 "] {
+            var environment = ["UNRELATED_SECRET": "excluded"]
+            environment[key] = value
+            let expected = value.map { [key: $0] } ?? [:]
+            let forwarded = LaunchAgent.passthroughEnvironment(from: environment)
+            #expect(forwarded == expected, "\(String(describing: value))")
+            #expect(
+                ToolSchemaNormalization.isPassthroughEnabled(forwarded[key])
+                    == ToolSchemaNormalization.isPassthroughEnabled(value),
+                "\(String(describing: value))")
+        }
+    }
+
     @Test func forwardsGemmaRowMappedNAXRollbackWithoutInventingAnOverride() throws {
         let key = "DARKBLOOM_GEMMA4_NAX_ROW_MAP"
         #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key))

@@ -4987,7 +4987,8 @@ applies the same limits ([direct mode](../provider/direct-mode.md)).
 
 Tool-schema normalization (`ToolSchemaNormalization.ensureParameterTypes`)
 re-uses the caller's bytes without re-serializing when schemas already carry
-explicit types (`DARKBLOOM_TOOL_SCHEMA_PASSTHROUGH`, on by default; disable
+explicit types (`DARKBLOOM_TOOL_SCHEMA_PASSTHROUGH`, on by default; exact
+`1` selects intrinsic tracking instead of structural comparison; disable
 with `0`/`false`/`no`/`off`), keeping unmodified tool requests on the
 combined `InboundChatRequest` decode path (schema repair still parses JSON); `ProviderLoop.handleInferenceRequest`
 also passes `nestingAlreadyChecked: true` to `decodeInboundChatRequest` after

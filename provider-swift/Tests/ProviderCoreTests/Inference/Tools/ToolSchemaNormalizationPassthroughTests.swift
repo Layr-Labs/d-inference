@@ -150,6 +150,25 @@ struct ToolSchemaNormalizationPassthroughTests {
         }
     }
 
+    @Test func oneRewrittenSchemaReEncodesTheWholeBody() {
+        let mixed = Data((#"{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"f","parameters":"# + typedSchemas[0] + #"}},{"type":"function","function":{"name":"g","parameters":"# + repairedSchemas[0] + "}}]}").utf8)
+        let output = normalized(mixed, passthrough: true)
+        #expect(output != mixed)
+        #expect(!ToolSchemaNormalization.sameJSON(parse(output), parse(mixed)))
+    }
+
+    @Test func intrinsicTrackingRetainsTheStructuralPathsNumericGuard() {
+        let unsafe = ["9007199254740993.0", "-0.0", "1e2", "0.25"].map { numericEnum($0) }
+        for schema in typedSchemas + repairedSchemas + unsafe {
+            let input = body(schema)
+            let baseline = ToolSchemaNormalization.ensureParameterTypes(in: input)
+            let tracked = ToolSchemaNormalization.ensureParameterTypes(in: input, intrinsicTracking: true)
+            #expect((baseline == input) == typedSchemas.contains(schema))
+            #expect((tracked == input) == (baseline == input))
+            #expect(ToolSchemaNormalization.sameJSON(parse(tracked), parse(baseline)))
+        }
+    }
+
     @Test func offReEncodesTypedSchemasAsBefore() {
         // The body's spacing and `1.0` never survive JSONSerialization, so an
         // unchanged result can only be the passthrough.

@@ -108,6 +108,13 @@ enum ToolSchemaNormalization {
     /// whose tools the repair leaves the same JSON (``sameJSON(_:_:)``) can
     /// skip serialization if the original number literals are also safe.
     static func ensureParameterTypes(in data: Data) -> Data {
+        ensureParameterTypes(in: data, intrinsicTracking: intrinsicTracking)
+    }
+
+    // Only an explicit `1` substitutes rewrite tracking for structural comparison.
+    private static let intrinsicTracking = ProcessInfo.processInfo.environment[passthroughEnvironmentKey] == "1"
+
+    static func ensureParameterTypes(in data: Data, intrinsicTracking: Bool) -> Data {
         // Bound the work: skip the round-trip for oversized bodies (see the constant).
         guard data.count <= maxNormalizationBytes else { return data }
         // Cheap gate: only pay the JSON round-trip for requests that carry tools.
@@ -118,6 +125,7 @@ enum ToolSchemaNormalization {
             return data
         }
         var budget = maxNormalizedNodes
+        var rewritten = false
         let normalizedTools: [Any]
         do {
             normalizedTools = try tools.map { tool in
@@ -125,14 +133,16 @@ enum ToolSchemaNormalization {
                       var function = toolDict["function"] as? [String: Any],
                       let parameters = function["parameters"]
                 else { return tool }
-                function["parameters"] = try injectTypes(parameters, positional: false, budget: &budget)
+                function["parameters"] = try injectTypes(
+                    parameters, positional: false, budget: &budget, changed: &rewritten)
                 toolDict["function"] = function
                 return toolDict
             }
         } catch {
             return data
         }
-        if passthroughOverride ?? passthroughEnabled, sameJSON(tools, normalizedTools),
+        if passthroughOverride ?? passthroughEnabled,
+            intrinsicTracking ? !rewritten : sameJSON(tools, normalizedTools),
             hasSafeNumberLiterals(data) {
             return data
         }
@@ -231,7 +241,8 @@ enum ToolSchemaNormalization {
     /// schema that spends the rest is returned unchanged, as is every schema
     /// after it.
     static func injectDefaultTypes(_ node: Any, budget: inout Int) -> Any {
-        (try? injectTypes(node, positional: false, budget: &budget)) ?? node
+        var changed = false
+        return (try? injectTypes(node, positional: false, budget: &budget, changed: &changed)) ?? node
     }
 
     /// One tool's `parameters` through the repair, nil past `budget`. With
@@ -243,7 +254,10 @@ enum ToolSchemaNormalization {
     /// On a schema the repair already typed those steps have nothing to do,
     /// so both settings give the same tree.
     static func repairedParameters(_ node: Any, writesRenderTypes: Bool, budget: inout Int) -> Any? {
-        try? injectTypes(node, positional: false, writesRenderTypes: writesRenderTypes, budget: &budget)
+        var changed = false
+        return try? injectTypes(
+            node, positional: false, writesRenderTypes: writesRenderTypes,
+            budget: &budget, changed: &changed)
     }
 
     /// Traversal core behind ``injectDefaultTypes(_:budget:)``; `positional` reports
@@ -251,11 +265,13 @@ enum ToolSchemaNormalization {
     /// above). Arrays keep positionality for their members (tuple-form
     /// `items`, `prefixItems`, union member lists).
     private static func injectTypes(
-        _ node: Any, positional: Bool, writesRenderTypes: Bool = true, budget: inout Int
+        _ node: Any, positional: Bool, writesRenderTypes: Bool = true,
+        budget: inout Int, changed: inout Bool
     ) throws -> Any {
         budget -= 1
         guard budget >= 0 else { throw NodeBudgetExceeded() }
         if positional, isJSONBoolean(node) {
+            changed = true
             guard writesRenderTypes else { return [String: Any]() }
             return [
                 "type": "string",
@@ -264,7 +280,9 @@ enum ToolSchemaNormalization {
         }
         if let arr = node as? [Any] {
             return try arr.map {
-                try injectTypes($0, positional: positional, writesRenderTypes: writesRenderTypes, budget: &budget)
+                try injectTypes(
+                    $0, positional: positional, writesRenderTypes: writesRenderTypes,
+                    budget: &budget, changed: &changed)
             }
         }
         guard var dict = node as? [String: Any] else { return node }
@@ -274,6 +292,7 @@ enum ToolSchemaNormalization {
         // so auto validation restores allow-all semantics instead of
         // enforcing the synthetic string type.
         if positional, dict.isEmpty, writesRenderTypes {
+            changed = true
             return [
                 "type": "string",
                 originalBooleanSchemaKey: true,
@@ -283,17 +302,22 @@ enum ToolSchemaNormalization {
         for key in ["properties", "patternProperties"] {
             if let props = dict[key] as? [String: Any] {
                 dict[key] = try props.mapValues {
-                    try injectTypes($0, positional: true, writesRenderTypes: writesRenderTypes, budget: &budget)
+                    try injectTypes(
+                        $0, positional: true, writesRenderTypes: writesRenderTypes,
+                        budget: &budget, changed: &changed)
                 }
             }
         }
         if let items = dict["items"] {
             dict["items"] = try injectTypes(
-                items, positional: true, writesRenderTypes: writesRenderTypes, budget: &budget)
+                items, positional: true, writesRenderTypes: writesRenderTypes,
+                budget: &budget, changed: &changed)
         }
         if let prefix = dict["prefixItems"] as? [Any] {
             dict["prefixItems"] = try prefix.map {
-                try injectTypes($0, positional: true, writesRenderTypes: writesRenderTypes, budget: &budget)
+                try injectTypes(
+                    $0, positional: true, writesRenderTypes: writesRenderTypes,
+                    budget: &budget, changed: &changed)
             }
         }
         // additionalProperties may itself be a schema (map-shaped params, e.g.
@@ -303,18 +327,22 @@ enum ToolSchemaNormalization {
         // the MAP-valued form is schema-positional.
         if let addl = dict["additionalProperties"], addl is [String: Any] {
             dict["additionalProperties"] = try injectTypes(
-                addl, positional: true, writesRenderTypes: writesRenderTypes, budget: &budget)
+                addl, positional: true, writesRenderTypes: writesRenderTypes,
+                budget: &budget, changed: &changed)
         }
         for key in ["anyOf", "oneOf", "allOf"] {
             if let variants = dict[key] as? [Any] {
                 dict[key] = try variants.map {
-                    try injectTypes($0, positional: true, writesRenderTypes: writesRenderTypes, budget: &budget)
+                    try injectTypes(
+                        $0, positional: true, writesRenderTypes: writesRenderTypes,
+                        budget: &budget, changed: &changed)
                 }
             }
         }
         if positional, writesRenderTypes,
             let constant = constantMarkedCombinator(dict)
         {
+            changed = true
             var replacement = constant.annotations
             replacement["type"] = "string"
             replacement[originalBooleanSchemaKey] = constant.accepts
@@ -325,6 +353,7 @@ enum ToolSchemaNormalization {
             dict["nullable"] as? Bool != true
         {
             dict["nullable"] = true
+            changed = true
         }
         // A typeless node whose const/enum admits null beside a concrete
         // value keeps null validity through the standard `nullable` key,
@@ -335,6 +364,7 @@ enum ToolSchemaNormalization {
             dict["nullable"] as? Bool != true
         {
             dict["nullable"] = true
+            changed = true
         }
 
         // A type that is PRESENT but not a string crashes `| upper` just like a
@@ -351,6 +381,7 @@ enum ToolSchemaNormalization {
         if let t = dict["type"], !(t is String),
             writesRenderTypes || singleTypeOfList(t) != nil
         {
+            changed = true
             let members =
                 (t as? [Any])?.compactMap { ($0 as? String)?.lowercased() } ?? []
             if members.contains("null"), members.contains(where: { $0 != "null" }),
@@ -387,7 +418,11 @@ enum ToolSchemaNormalization {
         // always filled; a non-positional map (a tool schema root) still needs
         // marker-key evidence before we invent one.
         if dict["type"] == nil, positional || looksLikeSchemaNode(dict) {
-            dict["type"] = writesRenderTypes ? inferredType(for: dict) : singleInferredType(for: dict)
+            let injected = writesRenderTypes ? inferredType(for: dict) : singleInferredType(for: dict)
+            if let injected {
+                dict["type"] = injected
+                changed = true
+            }
         }
 
         // An OBJECT-typed schema node must carry a mapping `properties` —
@@ -401,6 +436,7 @@ enum ToolSchemaNormalization {
         if let t = dict["type"] as? String, t.uppercased() == "OBJECT",
             !(dict["properties"] is [String: Any]) {
             dict["properties"] = [String: Any]()
+            changed = true
         }
         return dict
     }

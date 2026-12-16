@@ -25,13 +25,15 @@ public enum KVHeadroomProbe {
     /// admits at the serving-set floor is unloaded here against the larger
     /// flat one — the admit-then-fail churn #653 removes.
     public static func measuredLiveKVHeadroomBytes(
-        activationReserveBytes: UInt64? = nil
+        activationReserveBytes: UInt64? = nil,
+        configReserveBytes: UInt64 = 0
     ) -> UInt64 {
         let mlxUsed = UInt64(max(0, MLX.GPU.activeMemory)) + UInt64(max(0, MLX.GPU.cacheMemory))
         return UnifiedMemoryCap.liveKVHeadroomBytes(
             mlxUsedBytes: mlxUsed,
             systemAvailableBytes: SystemMemory.availableBytes() ?? .max,
-            activationReserveBytes: activationReserveBytes)
+            activationReserveBytes: activationReserveBytes,
+            configReserveBytes: configReserveBytes)
     }
 
     /// Post-load guard: true iff the freshly-loaded model leaves at least
@@ -42,11 +44,13 @@ public enum KVHeadroomProbe {
     /// BEFORE probing, or transient load buffers false-reject a serveable
     /// model.
     public static func hasServeableKVHeadroom(
-        activationReserveBytes: UInt64? = nil
+        activationReserveBytes: UInt64? = nil,
+        configReserveBytes: UInt64 = 0
     ) -> Bool {
         UnifiedMemoryCap.loadIsServeable(
             measuredLiveKVHeadroomBytes: measuredLiveKVHeadroomBytes(
-                activationReserveBytes: activationReserveBytes))
+                activationReserveBytes: activationReserveBytes,
+                configReserveBytes: configReserveBytes))
     }
 
     /// Post-BRIDGE serveable-KV verdict for a freshly-built slot.
@@ -71,10 +75,13 @@ public enum KVHeadroomProbe {
         kvBackendKind: EngineV2KVBackendKind,
         pagedPoolBytes: UInt64,
         activationReserveBytes: UInt64? = nil,
+        configReserveBytes: UInt64 = 0,
         measuredHeadroomBytes: @autoclosure () -> UInt64? = nil
     ) -> Bool {
         let measured = measuredHeadroomBytes()
-            ?? measuredLiveKVHeadroomBytes(activationReserveBytes: activationReserveBytes)
+            ?? measuredLiveKVHeadroomBytes(
+                activationReserveBytes: activationReserveBytes,
+                configReserveBytes: configReserveBytes)
         switch kvBackendKind {
         case .paged:
             return pagedPoolBytes >= UnifiedMemoryCap.minimumLoadKVBytes

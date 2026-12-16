@@ -210,6 +210,10 @@ extension EngineV2Factory {
         model is Gemma4Model || model is Gemma4TextModel || model is MLXVLM.Gemma4
     }
 
+    static func isGPTOSS(_ model: (any LanguageModel)?) -> Bool {
+        model is GPTOSSModel
+    }
+
     /// Decode-only steps after each Gemma 4 prompt chunk while other requests
     /// decode (`CBv2SchedulerConfig.decodeStepsBetweenPrefillChunks`). A step
     /// that carries a 2,048-token chunk (`widePrefillChunkTokens`) is far longer
@@ -308,6 +312,33 @@ extension EngineV2Factory {
         return steps
     }
 
+    /// Opt-in decode-only steps after each GPT-OSS prompt chunk while other
+    /// requests decode (`CBv2SchedulerConfig.decodeStepsBetweenPrefillChunks`).
+    /// GPT-OSS keeps the SDK's 512-token chunk beside decode rows; a chunk step
+    /// is longer than a decode step, so without held steps every decoding row
+    /// waits a whole chunk per prompt chunk. Chunk geometry is unchanged, and
+    /// a step without decode rows is never held, so a request served alone
+    /// prefills as before. Off by default (0) until GPT-OSS held-step and
+    /// deadline-admission measurements exist.
+    public static let gptossDecodeStepsKey = "DARKBLOOM_GPTOSS_DECODE_STEPS_BETWEEN_CHUNKS"
+    static let gptossDefaultDecodeStepsBetweenChunks = 0
+    static let gptossMaximumDecodeStepsBetweenChunks = 64
+
+    /// `gptossDecodeStepsKey`, `0`…`gptossMaximumDecodeStepsBetweenChunks`
+    /// (surrounding spaces ignored); unset, blank or `0` selects the default 0
+    /// (a chunk in every step); 1…64 opts in; any other value, an off word
+    /// included, also selects 0.
+    static func gptossDecodeStepsBetweenChunks(environment: [String: String]) -> Int {
+        guard let raw = environment[gptossDecodeStepsKey]?.trimmingCharacters(in: .whitespaces),
+            !raw.isEmpty
+        else {
+            return gptossDefaultDecodeStepsBetweenChunks
+        }
+        guard let steps = Int(raw), (0 ... gptossMaximumDecodeStepsBetweenChunks).contains(steps)
+        else { return 0 }
+        return steps
+    }
+
     /// Inkling 2's plain chunk, and so its prefill grid. With MLX's own prefill
     /// products (the SDK default) its prefill bits depend on the chunk
     /// partition, so the engine keeps a fixed chunk grid of the scheduler's
@@ -397,6 +428,9 @@ extension EngineV2Factory {
         if let qwen4Type = qwen4ModelType(model) {
             config.decodeStepsBetweenPrefillChunks = qwen4DecodeStepsBetweenChunks(
                 modelType: qwen4Type, environment: environment)
+        }
+        if isGPTOSS(model) {
+            config.decodeStepsBetweenPrefillChunks = gptossDecodeStepsBetweenChunks(environment: environment)
         }
         if let limit = calibratedPrefillTokenLimit(model: model) {
             // Calibrated W4A4/FP8 workspace is a hard execution bound, not a

@@ -47,6 +47,7 @@ lives inside this one hardened process. The authoritative provider version is
 | Crypto | X25519 node keypair; NaCl Box via `swift-sodium` for the coordinator wire | `provider-swift/Sources/ProviderCore/Crypto/NodeKeyPair.swift` |
 | Service management | launchd agents for the provider and the crash-recovery watchdog (`io.darkbloom.watchdog`), env allowlist (`passthroughEnvKeys`), daemon state file, sleep prevention | `provider-swift/Sources/ProviderCore/Service/LaunchAgent.swift`, `provider-swift/Sources/ProviderCore/Service/WatchdogAgent.swift`, `provider-swift/Sources/ProviderCore/Service/DaemonStateFile.swift`, `provider-swift/Sources/ProviderCore/Service/ProcessLifecycle.swift` |
 | Pressure and drain signals | Optional `pressure-signals` beta samples thermal, memory and queue pressure into `ProviderPressureSignal`; publishes `pressure_protocol: 1` and `pressure` on `register`/`heartbeat`, extends `provider_drain` with reason/deadline, and sheds new coordinator work early (503 draining + `retry_after_ms`) without cancelling active requests. Off by default; config-backed with optional process env override / rollback | `provider-swift/Sources/ProviderCore/Protocol/ProviderPressureSignal.swift`, `provider-swift/Sources/ProviderCore/ProviderLoop+PressureSignals.swift`, `provider-swift/Sources/ProviderCore/Config/BetaFeatures.swift` |
+| Admission/backpressure/cancellation control | Opt-in bounded waiting ledger for coordinator requests (`DARKBLOOM_PROVIDER_ADMISSION_CONTROL=1`, default off): high/low watermarks (24/12 requests, 192/96 MiB under 32-request/256 MiB caps) shed arrivals with retryable 429 `queue_full` + `retry_after_ms`; a 15 s queue timeout refuses a still-waiting request and releases its reservation; cancels settle waiting tickets at once and skip their admission handler; low-cardinality `/metrics`. Off creates no controller and keeps the parent path byte-identical | `provider-swift/Sources/ProviderCore/ProviderAdmissionControl.swift`, `provider-swift/Sources/ProviderCore/ProviderLoop+AdmissionControl.swift` |
 | Hardware and telemetry | Chip identity, memory, thermal state; request profiles and telemetry allowlists | `provider-swift/Sources/ProviderCore/Hardware/`, `provider-swift/Sources/ProviderCore/Telemetry/` — [`../telemetry.md`](../telemetry.md) |
 
 ```mermaid
@@ -114,6 +115,18 @@ released, and is never queued. Unlike a `draining` refusal, the coordinator
 spends a capacity retry on it and counts it against this Mac's capacity for
 the model. The reader never waits for room, so cancels, challenges and trust
 updates keep flowing.
+
+With `DARKBLOOM_PROVIDER_ADMISSION_CONTROL=1` (default off), arrivals also pass
+through `ProviderAdmissionController` (`ProviderAdmissionControl.swift`,
+`ProviderLoop+AdmissionControl.swift`): a bounded waiting ledger with 24/12
+request and 192/96 MiB high/low hysteresis watermarks under 32-request/256 MiB
+caps sheds new work on arrival with retryable capacity 429 `queue_full` +
+`retry_after_ms`; a request still waiting for its FIFO turn after 15 s is
+refused with the same 429 and releases its service reservation; a coordinator
+cancel settles a waiting ticket immediately (freeing its capacity) and skips
+its admission handler at its turn; disconnect settles all waiting tickets the
+same way. Off creates no controller, so the parent path, cancellation timing
+and `/metrics` body are byte-for-byte unchanged.
 
 - **In-process inference.** The MLX stack is linked into the `darkbloom`
   binary; there is no Python interpreter and no inference subprocess. Runtime verification can launch a child for paged-kernel preflight

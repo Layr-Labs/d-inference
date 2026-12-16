@@ -197,17 +197,20 @@ where Inner.Context == BasicRequestContext {
     let service: MLXOpenAIService
     let mtpSlots: @Sendable () async -> [MTPSlotMetricsSample]
     let pressureSample: @Sendable () async -> PressureMetricsSample?
+    let admissionMetricsSample: @Sendable () async -> ProviderAdmissionMetricsSnapshot?
 
     init(
         inner: Inner,
         service: MLXOpenAIService,
         mtpSlots: @escaping @Sendable () async -> [MTPSlotMetricsSample],
-        pressureSample: @escaping @Sendable () async -> PressureMetricsSample? = { nil }
+        pressureSample: @escaping @Sendable () async -> PressureMetricsSample? = { nil },
+        admissionMetricsSample: @escaping @Sendable () async -> ProviderAdmissionMetricsSnapshot? = { nil }
     ) {
         self.inner = inner
         self.service = service
         self.mtpSlots = mtpSlots
         self.pressureSample = pressureSample
+        self.admissionMetricsSample = admissionMetricsSample
     }
 
     public func respond(to request: Request, context: Context) async throws -> Response {
@@ -220,7 +223,8 @@ where Inner.Context == BasicRequestContext {
                 + RequestCachePolicyCounters.shared.prometheusMetrics
                 + MemoryOnlyCheckpointPool.shared.prometheusMetrics
                 + SSDWriteAdmissionMetrics.shared.prometheusMetrics
-                + PressurePrometheusRenderer.render(await pressureSample()))
+                + PressurePrometheusRenderer.render(await pressureSample())
+                + ProviderAdmissionPrometheusRenderer.render(await admissionMetricsSample()))
         return Response(
             status: .ok,
             headers: [.contentType: "text/plain; charset=utf-8"],

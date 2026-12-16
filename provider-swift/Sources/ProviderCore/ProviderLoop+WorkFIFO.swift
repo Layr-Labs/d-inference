@@ -206,6 +206,7 @@ extension ProviderLoop {
     /// waits for `handleCancellation`, which takes it on every path.
     func routeCoordinatorCancel(_ requestId: String, reason: CoordinatorCancelReason? = nil) {
         if let reason { coordinatorCancelReasons[requestId] = reason }
+        _ = cancelWaitingAdmissionControl(requestId: requestId)
         if deferCancelForReleasedAdmission(requestId) { return }
         if unreturnedCoordinatorAdmissions[requestId] != nil {
             cancelsAwaitingAdmission.insert(requestId)

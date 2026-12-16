@@ -1,6 +1,6 @@
 # Desktop control API
 
-> Last updated: 2026-11-30
+> Last updated: 2026-12-09
 
 The Electron app controls the Swift CLI/backend through its authenticated local
 API. The backend owns provider operations, configuration, model state, credentials,
@@ -58,6 +58,12 @@ Every route requires `Authorization: Bearer <token>`. Browser `Origin` requests
 and non-loopback authorities are rejected. The Electron main process reads
 discovery and exposes a fixed preload bridge; the renderer receives no management
 credential (`desktop-app/src/main/backend.ts`, `Backend`; `DesktopHTTP.authorized`).
+Before copying or serializing a renderer action, the main process accepts only the
+actions the app sends, with each one's own fields and types, and refuses one whose
+strings and lists cannot fit in the 16 KiB action body; it also posts no body over
+16 KiB by exact UTF-8 size (`desktop-app/src/main/security.ts`, `rendererAction`).
+The runtime still validates every value. The main process counts each control-API
+answer's bytes as they arrive and cancels it past 4 MB.
 
 | Method and route | Result / behavior | Owner |
 |---|---|---|

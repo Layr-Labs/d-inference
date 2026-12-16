@@ -1,5 +1,6 @@
 import CoreImage
 import Foundation
+import Jinja
 import MLXLMCommon
 import MLXLMServer
 import MLXVLM
@@ -30,6 +31,23 @@ struct MediaOnEveryRoleTests {
 
     private static func image(_ url: String) -> [String: Any] { ["type": "image_url", "image_url": ["url": url]] }
     private static func text(_ s: String) -> [String: Any] { ["type": "text", "text": s] }
+
+    private static func field(_ message: [String: any Sendable], _ key: String) -> String? {
+        if case .string(let text)? = message[key] as? Jinja.Value { return text }
+        return message[key] as? String
+    }
+
+    private static func contentText(_ message: [String: any Sendable]) -> String {
+        if let value = message["content"] as? Jinja.Value {
+            if case .string(let text) = value { return text }
+            return value.description
+        }
+        if let text = message["content"] as? String { return text }
+        if let parts = message["content"] as? [[String: String]] {
+            return parts.compactMap { $0["text"] }.joined(separator: "\n")
+        }
+        return String(describing: message["content"])
+    }
 
     /// A system image (red), an assistant image (green), a tool-result image
     /// (blue) after an assistant tool call, and a user image (white).
@@ -306,12 +324,10 @@ struct MediaOnEveryRoleTests {
                 Issue.record("messages expected")
                 continue
             }
-            let assistant = try #require(messages.first { $0["role"] as? String == "assistant" })
-            #expect(assistant["reasoning_content"] as? String == thought)
-            let hasMarker = messages.contains { message in
-                guard let content = message["content"] as? String else { return false }
-                return content.contains("<total_tokens>")
-            }
+            let assistant = try #require(messages.first { Self.field($0, "role") == "assistant" })
+            #expect(Self.field(assistant, "reasoning_content") == thought)
+            #expect(messages.contains { Self.contentText($0).contains("What is this?") })
+            let hasMarker = messages.contains { Self.contentText($0).contains("<total_tokens>") }
             #expect(!hasMarker)
             let hasImage = messages.contains { message in
                 guard let parts = message["content"] as? [[String: String]] else { return false }

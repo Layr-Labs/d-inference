@@ -920,8 +920,12 @@ struct GLM5NextPromptPolicyTests {
             let messages = try #require(marked["messages"] as? [Any])
             marked["messages"] = [["role": "system", "content": "\n\n<total_tokens>9 tokens left</total_tokens>"]] + messages
             let input = try directlyDecodedInput(JSONSerialization.data(withJSONObject: marked))
-            let assistant = try #require(input.messages.first { $0["role"] as? String == "assistant" })
-            #expect(assistant["reasoning_content"] as? String == thought)
+            func field(_ message: [String: any Sendable], _ key: String) -> String? {
+                if case .string(let text)? = message[key] as? Jinja.Value { return text }
+                return message[key] as? String
+            }
+            let assistant = try #require(input.messages.first { field($0, "role") == "assistant" })
+            #expect(field(assistant, "reasoning_content") == thought)
             let rendered = try render(input, with: template)
             #expect(rendered == expected)
             #expect(rendered.contains("<|assistant|><think>\(thought)</think><tool_call>"))

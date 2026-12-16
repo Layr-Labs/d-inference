@@ -17,7 +17,7 @@ import CryptoKit
 import Foundation
 
 /// The sealed `_darkbloom_prompt_tokens` member of a request body.
-struct SealedPromptTokenCarry: Sendable, Equatable {
+public struct SealedPromptTokenCarry: Sendable, Equatable {
     static let protocolVersion = 1
     static let maxTokenID = 1 << 24
     static let memberKey = "_darkbloom_prompt_tokens"

@@ -34,8 +34,9 @@ struct NemotronSuperRequestPlan: Sendable {
     /// requests leave it false, so a client-sent marker is refused.
     init(body: Data, formatted: OpenAIChatCompletionRequest? = nil,
          modelID: String = NemotronSuperLocalBinding.modelID, trustsSchemaMetadata: Bool = false) throws {
-        let decoded = try formatted ?? OpenAIResponseFormatSupport.preparedRequest(
+        let source = try formatted ?? OpenAIResponseFormatSupport.preparedRequest(
             ProviderLoop.decodeOpenAIRequest(body))
+        let decoded = ChatTemplateFixes.droppingClientBudgetMarkers(source)
         let contentParts = decoded.messages.reduce(0) { count, message in
             guard case .parts(let parts) = message.content else { return count }
             return count + parts.count

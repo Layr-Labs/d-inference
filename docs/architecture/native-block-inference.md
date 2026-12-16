@@ -328,6 +328,22 @@ claim projection, does not estimate diffusion convergence.
 absolute-expiry checks remain in place. Native first-block projections and fleet
 routing need separate qualification before serving activation.
 
+### Client budget markers
+
+Provider request preparation strips Claude Code's
+`\n{0,2}<total_tokens>\d+ tokens left</total_tokens>` marker from system and
+developer content through `ClientBudgetMarkers.strip` before response-format
+and tool-choice instructions and before family normalization. Inbound decoded
+requests, local requests reaching the scheduler, `ChatTemplateFixes.normalizeMessages`
+(dictionary and typed overloads), `ToolChoicePromptPolicy.prepare`, GLM-5.3
+text/media/cluster paths and Nemotron 3.5 Super's request plan apply the same
+guard. A system message is dropped only when a removed marker leaves it
+whitespace-only; messages without a matched marker, including empty or
+whitespace-only system messages, and user, assistant and tool content are
+unchanged. The coordinator prompt sidecar mirrors the strip before family
+dispatch and caller-JSON capture, and both sides use
+`darkbloom-request-normalization-v10` for these prompts.
+
 ## Native liveness and actual retirement
 
 `CBv2NativeBlockEngine` uses the shared monotonic admission, prefill, generation,

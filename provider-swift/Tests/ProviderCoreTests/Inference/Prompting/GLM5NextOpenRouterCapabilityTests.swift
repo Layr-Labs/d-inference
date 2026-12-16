@@ -314,6 +314,43 @@ struct GLM5NextOpenRouterCapabilityTests {
         }
     }
 
+    /// A marker-only system turn is dropped before the JSON instruction is
+    /// inserted, while the returned reasoning on the following assistant turn
+    /// still renders like `reasoning_content`.
+    @Test func jsonModeMarkerOnlySystemKeepsReturnedReasoning() async throws {
+        let thought = "Austin is sunny at 75F; answer with one object."
+        func prompt(markerOnlySystem: Bool, reasoning: [String: Any]) async throws -> String {
+            var assistant: [String: Any] = ["role": "assistant", "content": Self.austin]
+            assistant.merge(reasoning) { _, added in added }
+            var messages: [[String: Any]] = [
+                ["role": "user", "content": "Weather in Austin as JSON."], assistant,
+                ["role": "user", "content": "Again, as one JSON object."],
+            ]
+            if markerOnlySystem {
+                messages.insert(["role": "system",
+                    "content": "\n\n<total_tokens>9 tokens left</total_tokens>"], at: 0)
+            }
+            var body = Self.jsonObjectBody()
+            body["messages"] = messages
+            let prompts = PromptCapture()
+            let served = try await serve(body, output: ["Done.</think>", Self.austin], prompts: prompts)
+            #expect(served.error == nil && served.content == Self.austin)
+            return try #require(prompts.prompts.first)
+        }
+        let expected = try await prompt(
+            markerOnlySystem: false, reasoning: ["reasoning_content": thought])
+        for returned: [String: Any] in [
+            ["reasoning": thought],
+            ["reasoning_details": [["type": "reasoning.text", "text": thought]]],
+        ] {
+            let marked = try await prompt(markerOnlySystem: true, reasoning: returned)
+            #expect(marked == expected)
+            #expect(marked.contains("<think>\(thought)</think>"))
+            #expect(marked.contains("<|system|>You must respond with a single valid JSON object."))
+            #expect(!marked.contains("<total_tokens>"))
+        }
+    }
+
     /// Nothing unvalidated reaches the client: prose, a schema violation or a
     /// truncated value is a typed 422 after the streamed reasoning, with no
     /// content frame. Errors never quote output.

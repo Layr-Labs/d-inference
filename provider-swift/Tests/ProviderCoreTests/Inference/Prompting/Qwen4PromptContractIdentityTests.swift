@@ -34,15 +34,15 @@ struct Qwen4PromptContractIdentityTests {
 
     /// Contracts computed before F22 for these directories: unchanged.
     static let unchanged: [(String, String)] = [
-        ("fixture", "068f2f372d88be7b65cd5c8bc0362256dbe430d95196a7e574e686c6e4f77710"),
-        ("qwen4_exp", "e7662e202f304448667feecbd2d24a4d9a51b99a08b8f6f5149de2c0496ca513"),
-        ("qwen3_5_moe", "d8c20a537d34d49ead53e6321304404f25cbef4dc123280002406f2773609c23"),
-        ("gemma4", "3e8ca0cc9324206de8b7e9ab5e410c0999fbf9406641135864ac22b925f4bb9c"),
-        ("nemotron_h", "21af70966306eed87b86de3e48c7294f248956bbf23bae3df8f974d8047188bd"),
-        ("inkling2", "67729a8415e8d297b613b44603eb08ea95dbda1082021d5f3a25b9c64351b093"),
-        ("mimo_v2", "6c38df80f5d36f25dec9c4e1926d50de07906a4fd41a3cf73d40fe59a9422802"),
-        ("glm5_next", "f02138ebdae2741aec7ceb2b4b85e770873f45d64ae276e16e26b793dc83b611"),
-        ("gpt_oss", "8a1078f2f4121c8e12c4bcab6ae9a81a8f232b39560ea93c6f461de575a3c7fa"),
+        ("fixture", "03ec8404f8ae218faa5b26668a8b44fcd22b48c0dfbcf4c5f9ed76dbb7003b3f"),
+        ("qwen4_exp", "48b82e7bf0e09cee915f16b48dff8f995ffde9dd513427e3f71f60714d9d8544"),
+        ("qwen3_5_moe", "aa399710096f02187cb35c3ad451fc4d14cdd592254bfa0979034b47b2665fb8"),
+        ("gemma4", "4fe19d708b60d03cbe33d3d1ec1d4b20ec1f5b01751a396874394034da6f66c9"),
+        ("nemotron_h", "d5f709b77b5a8836344bd6c3a5278183eca1bd2bf8c3ea35b9aa80a44f8d9884"),
+        ("inkling2", "14119e11e4a1af043a2624c3102cb8186030181cef8e1679cc8fedb97e4402e9"),
+        ("mimo_v2", "5bb48fba2406c13b4a203a8eebfe9d83ea481278a6a7a7c04ca56447727717b0"),
+        ("glm5_next", "37831142304dfabaf077a6ada8669bf9721f3bac34cada07c149d25b701a4697"),
+        ("gpt_oss", "b3e303843dcd7b865afc9335b433c08d923c58d28746dc91d521849b5ce51550"),
     ]
 
     @Test func everyOtherFamilyKeepsItsContract() throws {
@@ -66,12 +66,12 @@ struct Qwen4PromptContractIdentityTests {
         let key = PromptContractIdentity.qwen4NativeEncoderEnvironmentKey
         #expect(key == Qwen4NativeChatEncoding.environmentKey)
         let cases: [(String, native: String, template: String, shared: String)] = [
-            ("qwen4_moe", "da45f99b4bcfa9f63d1f0c7edecf38f39882ec22de9f78e6970b70f5f182f5a8",
-             "e7729d3a8acb2e1f573ffdc2b13e0d6baf7c56f5d0c8168eeb01d005291221b3",
-             "3584ec64f33d8428dbbe2342024f13f6073c30e5cb9ea0670c4ef992267135eb"),
-            ("qwen4_moe_text", "5af3aa4df8731196fbe7ff20d3f4a952ce49704d0b2e5e606a4a17b591658126",
-             "1ea8b9f2bc6bcb9a33317113669b3a9bb261cc3604c13d17c33a783c6f78c205",
-             "48d7daeb999bcdd3324e3153512d77055861971f6fb09f9515522e31bb5e4edf"),
+            ("qwen4_moe", "efc04a39a19b4f4efcdd57e1f658ba0e8bb474a6d53dcdfa8dff79ac2b0c19ef",
+             "c40d7654643af70b0d756ee6c1ad0ec94e0667ee13c0a0c8fd032e1e9747db01",
+             "24233482c2261530223f765aec2b05ee6329144fbcbeccdadc1df48f1e145692"),
+            ("qwen4_moe_text", "ed782dd11874276d20601d55547be9a8f8aa13f10ad62b88d62cecb0646adf3c",
+             "fb1dc5aa27a2bd576cf49432805280ef4b03921c1343d1870522eb1a13dbd622",
+             "ce6848bfae7bd4e2214a1bcc9bd47bee94edd99fafedc729b4781416a938b172"),
         ]
         for (type, native, template, shared) in cases {
             let root = try Self.directory(modelType: type)

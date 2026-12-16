@@ -1,6 +1,6 @@
 # Native block-generation adapter
 
-> Last updated: 2026-12-15
+> Last updated: 2026-12-16
 
 This page explains the native block engine and its provider bridge boundary.
 DiffusionGemma uses explicit native-container ownership through ordinary slot
@@ -390,6 +390,31 @@ See `provider-swift/Sources/ProviderCore/Inference/Engine/Factory/EngineV2Factor
 and `EngineV2Factory+DiffusionBenchmarkIterations.swift`, and
 `provider-swift/Sources/ProviderBenchmark/ModelBenchmarkNativeDiffusion.swift`.
 
+## Gemma 4 native chat encoding
+
+Gemma 4's served chat template (`chat_template.jinja`, sha256 `94899c0f…`) is
+the only template route for its text prompts. With the tri-state
+`DARKBLOOM_GEMMA4_NATIVE_ENCODER` flag (default `off`; `shadow` serves
+swift-jinja and compares the native render off-path; `on` serves it) and only
+for `gemma4` and `gemma4_text` artifacts whose served template hashes to that
+artifact, the tokenizer bridge (`LocalTokenizerBridge`) renders prompts with
+`Gemma4NativeChatEncoder` instead of swift-jinja: the same system/tool block,
+message loop, tool-call and tool-response formatting, thinking channels,
+multimodal placeholders (`<|image|>`, `<|audio|>`, `<|video|>`),
+`strip_thinking` and generation-prompt suffix, byte-for-byte identical to the
+template render (815-case parity suite). The prompt token cache still encodes
+the rendered prompt piecewise when a scope is present. A load-time token-array
+self-check compares fixed probes against swift-jinja before `on` serves any
+prompt; the first 4 prompts and every `DARKBLOOM_GEMMA4_NATIVE_ENCODER_VERIFY`
+(256) prompts are compared (synchronous for the first 4 in `on`, background
+after, off-path in `shadow`); a disagreement disables the native route for that
+tokenizer. Any other model type, template hash, unknown input shape or renderer
+error falls back to the unchanged swift-jinja route (`TemplateRenderStack`);
+with the switch off none of the native renderer runs. While `on`, the prompt
+contract renderer is `gemma4-native-encoder-v1`; `off` and `shadow` keep the
+shared renderer version. See
+[configuration](../reference/configuration.md#memory-and-media-budgets).
+
 ## Code map
 
 | Concern | Implementation |
@@ -401,6 +426,7 @@ and `EngineV2Factory+DiffusionBenchmarkIterations.swift`, and
 | Native/AR ownership through load and retirement | `provider-swift/Sources/ProviderCore/Inference/Engine/Factory/ProviderModelContainer.swift`, `ProviderModelContainer` |
 | Shared slot preparation dispatch | `provider-swift/Sources/ProviderCore/Inference/Engine/Factory/EngineV2SlotFactory+Native.swift`, `EngineV2ServingPreparation` |
 | Literal-template/context bridge | `provider-swift/Sources/ProviderCore/Inference/Prompting/LocalTokenizerLoader.swift`, `LocalTokenizerBridge.applyChatTemplate` |
+| Gemma 4 native chat renderer (opt-in) | `provider-swift/Sources/ProviderCore/Inference/Prompting/Gemma4NativeChatEncoding.swift`, `Gemma4NativeChatEncoder` |
 | Native media ingest/tower boundary | `provider-swift/Sources/ProviderCore/Inference/Vision/EngineV2DiffusionVisionPrefill.swift`, `prepareDiffusion` |
 | Variable-grid media and chunk-safe embeddings | `libs/mlx-swift-lm/Libraries/MLXVLM/DiffusionGemmaProcessor.swift`, `prepare`; `libs/mlx-swift-lm/Libraries/MLXVLM/DiffusionGemmaVisualEmbeddings.swift`, `chunkLength` |
 | Typed native/AR encrypted transfer | `provider-swift/Sources/ProviderCore/KVCacheSSD/SSDCheckpointTransfer.swift`, `SSDCheckpointImportPlan`; `SSDHybridCheckpointStore+Read.swift`, `stageNativeBlock` |

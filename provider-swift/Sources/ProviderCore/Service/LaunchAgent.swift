@@ -1115,6 +1115,10 @@ public enum LaunchAgent: Sendable {
         MediaIngest.qwenVideoTokensEnvironmentKey,
         MediaIngest.qwen4MoEVideoBudgetEnvironmentKey,
         Qwen4NativeChatEncoding.environmentKey,
+        // Gemma 4's native non-Jinja chat encoder is opt-in; unset or off keeps
+        // the template route (`Gemma4NativeChatEncoding`).
+        PromptContractIdentity.gemma4NativeEncoderEnvironmentKey,
+        Gemma4NativeChatEncoding.verifyEnvironmentKey,
         Qwen4SegmentTokenCache.environmentKey,
         Qwen4ImageReservation.environmentKey,
         MediaIngest.qwen4ImageMaxTokensKey,

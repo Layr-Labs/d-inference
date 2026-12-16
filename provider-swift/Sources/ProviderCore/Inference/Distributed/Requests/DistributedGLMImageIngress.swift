@@ -25,9 +25,10 @@ struct DistributedGLMImageIngress: Sendable {
             throw DistributedEngineError.invalidConfiguration("GLM native media markers differ")
         }
     }
-    func prepare(request: OpenAIChatCompletionRequest, controls: ChatTemplateControls,
+    func prepare(request rawRequest: OpenAIChatCompletionRequest, controls: ChatTemplateControls,
                  tokenizer: any Tokenizer, maximumPromptTokens: Int,
                  maximumOutputTokens: Int) throws -> (tokens: [Int], wire: Data) {
+        let request = ChatTemplateFixes.droppingClientBudgetMarkers(rawRequest)
         guard maximumOutputTokens > 0, !MediaIngest.hasVideo(request) else { throw bad("GLM video input is not qualified") }
         var textRequest = request
         for index in request.messages.indices {

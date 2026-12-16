@@ -180,12 +180,15 @@ enum ProviderPromptContractPipeline {
     /// the existing history/result ordering before URLs become owned pixels,
     /// never rendered as prompt text or repaired as tool arguments.
     static func normalizedInput(
-        prepared: ToolChoicePromptPolicy.Prepared,
-        request: OpenAIChatCompletionRequest,
+        prepared input: ToolChoicePromptPolicy.Prepared,
+        request rawRequest: OpenAIChatCompletionRequest,
         modelType: String?,
         templateControls: ChatTemplateControls,
         preserveMiMoMediaParts: Bool = false
     ) throws -> NormalizedInput {
+        let request = ChatTemplateFixes.droppingClientBudgetMarkers(rawRequest)
+        var prepared = input
+        prepared.messages = ChatTemplateFixes.droppingClientBudgetMarkers(prepared.messages)
         try validateNativeControls(templateControls, modelType: modelType)
         try FlintRequestPolicy.validate(request, controls: templateControls, modelType: modelType)
         if GLM5NextPromptPolicy.applies(modelType: modelType) {

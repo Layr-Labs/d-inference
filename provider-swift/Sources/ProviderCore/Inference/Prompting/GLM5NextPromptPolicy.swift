@@ -444,10 +444,13 @@ enum GLM5NextPromptPolicy {
     /// normalizes a text-only copy through it, then restores symbolic media
     /// parts in its own owned preparation.
     static func normalizedTextInput(
-        request: OpenAIChatCompletionRequest,
-        prepared: ToolChoicePromptPolicy.Prepared,
+        request rawRequest: OpenAIChatCompletionRequest,
+        prepared input: ToolChoicePromptPolicy.Prepared,
         controls: ChatTemplateControls
     ) throws -> ProviderPromptContractPipeline.NormalizedInput {
+        let request = ChatTemplateFixes.droppingClientBudgetMarkers(rawRequest)
+        var prepared = input
+        prepared.messages = ChatTemplateFixes.droppingClientBudgetMarkers(prepared.messages)
         let context = try additionalContext(request: request, controls: controls)
         // Neither mode is constrained here. Required/named choice renders the
         // forcing instruction already in `prepared.messages`, and a JSON

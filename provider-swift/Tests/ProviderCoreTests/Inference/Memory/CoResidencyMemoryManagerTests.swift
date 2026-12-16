@@ -113,10 +113,10 @@ struct CoResidencyMemoryManagerTests {
     @Test("reclaimable pools yield before any KV shrink or eviction")
     func reclaimsBeforeEvicting() {
         // Required: 10 weights + 6 activation + 1 min KV = 17 GiB.
-        // Available: 20 - 4 reserve - 4 outstanding = 12 GiB (short by 5).
-        // Releasing cache (3) + host tier (2) = 5 GiB: enough, no eviction.
+        // Available: 21 - 4 reserve - 5 outstanding = 12 GiB (short by 5).
+        // Releasing the 5 GiB host tier lowers committed bytes to 17: enough, no eviction.
         let snapshot = Self.snapshot(
-            totalGb: 128, systemAvailableGb: 17, activeGb: 0, cacheGb: 0,
+            totalGb: 128, systemAvailableGb: 21, activeGb: 0, cacheGb: 0,
             reserveGb: 4, activationGb: 6, minimumKVGb: 1, outstandingGb: 5,
             reclaimableHostGb: 5)
         let victim = Self.resident("resident-a", weightsGb: 40, kvGrantGb: 4)
@@ -351,6 +351,56 @@ struct CoResidencyMemoryManagerTests {
         #expect(residual == 0)
         #expect(actions == [.shrinkKV(
             modelId: "incumbent", fromBytes: 8 * Self.gib, toBytes: 3 * Self.gib)])
+    }
+
+    @Test("allowEviction false never emits a KV shrink")
+    func allowEvictionFalseNeverShrinks() {
+        let snapshot = Self.snapshot(
+            totalGb: 128, systemAvailableGb: 16, reserveGb: 4,
+            activationGb: 6, minimumKVGb: 1)
+        let resident = Self.resident(
+            "elastic", weightsGb: 40, kvGrantGb: 10, kvFloorGb: 1, usedAgo: 5)
+        let decision = CoResidencyMemoryPlanner.plan(
+            snapshot: snapshot, residents: [resident],
+            request: Self.request("preload", weightsGb: 10, allowEviction: false))
+        guard case .refuse(let refusal, _, _) = decision else {
+            Issue.record("expected evictionDisabled refusal, got \(decision)")
+            return
+        }
+        #expect(refusal.reason == .evictionDisabled)
+    }
+
+    @Test("retained-only reclaim is selected when mlxFree binds and avoids eviction")
+    func retainedKVReclaimSelectedWhenMLXFreeBinds() {
+        let snapshot = CoResidencyMemoryPlanner.Snapshot(
+            totalBytes: 128 * Self.gib, systemAvailableBytes: 110 * Self.gib,
+            activeBytes: 100 * Self.gib, cacheBytes: 0, reserveBytes: 4 * Self.gib,
+            activationReserveBytes: 6 * Self.gib, minimumKVBytes: Self.gib,
+            outstandingReservationBytes: 0, reclaimableHostBytes: 0,
+            reclaimableRetainedKVBytes: 20 * Self.gib)
+        let victim = Self.resident(
+            "victim", weightsGb: 10, kvGrantGb: 4, kvFloorGb: 4, usedAgo: 5)
+        let decision = CoResidencyMemoryPlanner.plan(
+            snapshot: snapshot, residents: [victim],
+            request: Self.request("newcomer", weightsGb: 20))
+        guard case .execute(let actions, _, _, _) = decision else {
+            Issue.record("expected release plan, got \(decision)")
+            return
+        }
+        #expect(actions == [CoResidencyMemoryPlanner.Action.releaseReclaimableMemory])
+    }
+
+    @Test("released host bytes are credited once in the reclaim projection")
+    func releasedHostBytesCreditedOnce() {
+        let snapshot = CoResidencyMemoryPlanner.Snapshot(
+            totalBytes: 128 * Self.gib, systemAvailableBytes: 70 * Self.gib,
+            activeBytes: 20 * Self.gib, cacheBytes: 0, reserveBytes: 4 * Self.gib,
+            activationReserveBytes: 6 * Self.gib, minimumKVBytes: Self.gib,
+            outstandingReservationBytes: 10 * Self.gib, reclaimableHostBytes: 10 * Self.gib,
+            reclaimableRetainedKVBytes: 0)
+        #expect(
+            CoResidencyMemoryPlanner.availableBytes(snapshot, releasingReclaimable: true)
+                == 66 * Self.gib)
     }
 
     @Test("a zero window disables the anti-thrash guard")

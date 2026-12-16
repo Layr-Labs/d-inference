@@ -64,7 +64,10 @@ extension ProviderLoop {
                     isEvictable: exclusions[modelId] == nil))
         }
         let evictedAgo: Double? = recentUnloads.reversed()
-            .first { $0.model == targetModelId }
+            .first {
+                $0.model == targetModelId
+                    && $0.cause == ResidencyUnloadCause.memory.rawValue
+            }
             .map { max(0, nowDate.timeIntervalSince1970 - $0.at) }
         let request = CoResidencyMemoryPlanner.Request(
             modelId: targetModelId,
@@ -87,8 +90,17 @@ extension ProviderLoop {
         waitForQwen4Retirement: Bool = false, targetModelId: String = ""
     ) async throws {
         var didShrink = false
+        var releaseAttempted = false
+        var shrinkExhausted = false
+        var iterations = 0
         do {
             while true {
+                iterations += 1
+                guard iterations <= 512 else {
+                    if didShrink { await resliceGrowSurvivors() }
+                    throw InferenceError.modelLoadFailed(
+                        "Insufficient memory for '\(targetModelId)' after bounded co-residency actions")
+                }
                 try Task.checkCancellation()
                 if isShuttingDown { throw CancellationError() }
                 let available = await availableMemoryGb()
@@ -102,8 +114,33 @@ extension ProviderLoop {
                 let inputs = await coResidencyInputs(
                     weightsGb: weightsGb, allowEviction: allowEviction,
                     targetModelId: targetModelId)
+                var snapshot = inputs.snapshot
+                if releaseAttempted {
+                    snapshot = CoResidencyMemoryPlanner.Snapshot(
+                        totalBytes: snapshot.totalBytes,
+                        systemAvailableBytes: snapshot.systemAvailableBytes,
+                        activeBytes: snapshot.activeBytes, cacheBytes: 0,
+                        reserveBytes: snapshot.reserveBytes,
+                        activationReserveBytes: snapshot.activationReserveBytes,
+                        minimumKVBytes: snapshot.minimumKVBytes,
+                        outstandingReservationBytes: snapshot.outstandingReservationBytes,
+                        reclaimableHostBytes: 0, reclaimableRetainedKVBytes: 0)
+                }
+                var residents = inputs.residents
+                if shrinkExhausted {
+                    residents = residents.map { resident in
+                        CoResidencyMemoryPlanner.Resident(
+                            modelId: resident.modelId,
+                            weightsBytes: resident.weightsBytes,
+                            kvGrantBytes: resident.kvFloorBytes,
+                            kvFloorBytes: resident.kvFloorBytes,
+                            loadedAgoSeconds: resident.loadedAgoSeconds,
+                            usedAgoSeconds: resident.usedAgoSeconds,
+                            isEvictable: resident.isEvictable)
+                    }
+                }
                 let decision = CoResidencyMemoryPlanner.plan(
-                    snapshot: inputs.snapshot, residents: inputs.residents,
+                    snapshot: snapshot, residents: residents,
                     request: inputs.request, configuration: inputs.configuration)
                 switch decision {
                 case .admit:
@@ -115,6 +152,8 @@ extension ProviderLoop {
                     }
                     switch first {
                     case .releaseReclaimableMemory:
+                        if releaseAttempted { continue }
+                        releaseAttempted = true
                         await releaseReclaimableMemoryForLoad()
                         continue
                     case .shrinkKV:
@@ -125,7 +164,11 @@ extension ProviderLoop {
                             }
                             return nil
                         }
-                        if await applyCoResidencyKVShrinks(shrinks) { didShrink = true }
+                        if await applyCoResidencyKVShrinks(shrinks) {
+                            didShrink = true
+                        } else {
+                            shrinkExhausted = true
+                        }
                         continue
                     case .evict(let modelId):
                         guard modelSlots[modelId] != nil,
@@ -174,7 +217,8 @@ extension ProviderLoop {
             let clamped = max(min(target, current), min(floor, current))
             if clamped < current {
                 await slot.engineV2.updateKVBytesCapacity(clamped)
-                changed = true
+                let after = await slot.engineV2.resliceAdmissionBytesClaim()
+                if after < current { changed = true }
             }
         }
         return changed

@@ -111,6 +111,33 @@ struct CoResidencyMemoryLoopTests {
         }
     }
 
+    @Test("switch on ignores a non-memory unload for the anti-thrash window")
+    func switchOnIgnoresIdleTimeoutUnload() async throws {
+        try await Self.withSwitch("1") {
+            let sandbox = try ModelLoadingSandbox()
+            defer { sandbox.remove() }
+            let loop = try await ModelLoadingFixtures.makeLoop(sandbox: sandbox)
+            await ModelLoadingFixtures.setAvailableMemory(loop, gb: 1)
+            let stub = makeInertStubBridge(modelId: "idle-resident", kvBytesCapacity: Self.gib)
+            await loop.modelLoadingInstallSlot(
+                "idle-resident", bridge: stub.bridge, weightsBytes: 120 * Self.gib)
+            await loop.noteResidencyUnload(
+                "returning", cause: .idleTimeout, at: Date().addingTimeInterval(-12))
+
+            do {
+                try await loop.evictUntilAvailable(
+                    weightsGb: 100, targetModelId: "returning")
+                Issue.record("expected the insufficient-memory refusal after the eviction")
+            } catch let InferenceError.modelLoadFailed(message) {
+                #expect(message.hasPrefix("Insufficient memory"))
+                #expect(!message.contains("anti-thrash"))
+            }
+
+            #expect(await loop.modelLoadingResidentIDs().isEmpty)
+            #expect(stub.engine.shutdownCalls == 1)
+        }
+    }
+
     @Test("switch on shrinks survivor KV slack toward its floor before evicting")
     func switchOnShrinksKVBeforeEvicting() async throws {
         try await Self.withSwitch("1") {

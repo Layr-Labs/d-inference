@@ -210,18 +210,19 @@ public enum CoResidencyMemoryPlanner {
         _ snapshot: Snapshot, releasingReclaimable: Bool = false
     ) -> UInt64 {
         let cache = releasingReclaimable ? 0 : snapshot.cacheBytes
-        let mlxUsed = saturatingAdd(snapshot.activeBytes, cache)
+        let releasedRetainedKV = releasingReclaimable
+            ? min(snapshot.reclaimableRetainedKVBytes, snapshot.activeBytes) : 0
+        let activeBytes = releasingReclaimable
+            ? snapshot.activeBytes - releasedRetainedKV : snapshot.activeBytes
+        let mlxUsed = saturatingAdd(activeBytes, cache)
         let mlxFree = snapshot.totalBytes > mlxUsed
             ? snapshot.totalBytes - mlxUsed : 0
+        // RAM-only host bytes are a ledger commitment: releasing them lowers
+        // outstanding commitments once, never OS availability as well.
         let releasedHost = releasingReclaimable
             ? min(snapshot.reclaimableHostBytes, snapshot.outstandingReservationBytes)
             : 0
-        let releasedRetainedKV = releasingReclaimable
-            ? snapshot.reclaimableRetainedKVBytes : 0
-        let systemAvailable = saturatingAdd(
-            snapshot.systemAvailableBytes,
-            saturatingAdd(releasedHost, releasedRetainedKV))
-        let realFree = min(mlxFree, systemAvailable)
+        let realFree = min(mlxFree, snapshot.systemAvailableBytes)
         let outstanding = snapshot.outstandingReservationBytes - releasedHost
         let committed = saturatingAdd(snapshot.reserveBytes, outstanding)
         return realFree > committed ? realFree - committed : 0
@@ -273,7 +274,7 @@ public enum CoResidencyMemoryPlanner {
         // 2. Shrink survivor KV slack toward floors before evicting weights.
         //    Idle/evictable residents give up slack first; an unknown floor
         //    (kvFloorBytes > kvGrantBytes) is never touched.
-        if configuration.preshrinkKVBeforeEviction, projected < required {
+        if request.allowEviction, configuration.preshrinkKVBeforeEviction, projected < required {
             let shortfall = required - projected
             var remaining = shortfall
             let shrinkOrder = residents.sorted { lhs, rhs in

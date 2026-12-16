@@ -1761,15 +1761,16 @@ unmaterialized ledger commitments — and plans one action per iteration:
 2. **Arbitrate weights against KV slack.** Shrink an over-provisioned survivor's
    KV grant toward its serviceability floor, under the engine's existing
    re-slice gate and with the grant clamped at or above that floor, before any
-   model is unloaded. Unknown floors keep the grant untouched. If a later step
+   model is unloaded, only when eviction is allowed. Unknown floors keep the
+   grant untouched; a preload (`allowEviction: false`) never shrinks survivors. If a later step
    needs to give up or fails, the interrupted re-slice is restored and survivors
    grow back.
 3. **Evict by least-recent use.** Choose the least recently used evictable
    resident (ties: most recently loaded first, then model id), never one
    protected by an eviction exclusion, and only after checking that removing it
    makes the load fit. If no victim makes it feasible, refuse without evicting.
-4. **Refuse ping-pong swaps.** If the target itself was evicted within the
-   previous 30 s and meeting this load would require another eviction, refuse
+4. **Refuse ping-pong swaps.** If the target itself was unloaded for memory
+   within the previous 30 s and meeting this load would require another eviction, refuse
    with a retry hint instead of swapping models again. A load that is satisfied
    by reclaiming or shrinking does not trip the guard. `allowEviction: false`
    always refuses without unloading.
@@ -1783,12 +1784,14 @@ and its provider integration is `ProviderLoop+CoResidency.swift`.
 `DARKBLOOM_MMAP_WEIGHTS` replaces the stock loader only for checkpoints the
 mapped path can represent. Each shard's header is read and validated against the
 file size, only tensors the caller's `isRead` filter accepts are mapped, and
-adjacent read tensors are merged into page-aligned ranges under 8 GiB. Tensors
+adjacent read tensors are merged into page-aligned ranges split at about 1 GiB
+(never over Int32.max). Tensors
 are zero-copy views over `MLXArray(rawPointer:)`; ownership is released when
 MLX frees the array, and ownerless mappings park in a bounded LRU (64 ranges,
 64 GiB) keyed by path, offset, length and stat fingerprint for warm re-entry.
-Malformed headers, zero-byte tensors, oversized ranges and mapping failures
-return `nil` so the stock loader runs unchanged. The pure header scanner lives
+Malformed headers (including huge header lengths rejected before narrowing),
+zero-byte tensors, tensors or ranges beyond Int32.max MLX shape limits, and
+mapping failures return `nil` so the stock loader runs unchanged. The pure header scanner lives
 in `Libraries/MLXLMCommon/MappedSafetensorsIndex.swift` and the MLX wrapper in
 `MappedWeightLoading.swift`. GPU byte-identity and page-reuse qualification
 remain separate; unit tests cover the header scanner and kernel tests cover the

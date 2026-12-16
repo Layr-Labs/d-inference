@@ -723,6 +723,36 @@ public enum LaunchAgent: Sendable {
     /// `DARKBLOOM_DECODE_RATE_IDLE_MAX_AGE_SECONDS`: an idle slot stops publishing
     /// a decode rate older than this (1,800 s by default); `0`, `false`, `no` or
     /// `off` publishes the last rate however old, as 0.10.17 did.
+    /// The wave-4 SDK switches (mlx-swift-lm PRs #612-#618) are forwarded at
+    /// the operator's exact value; the provider injects no default for them.
+    /// `DARKBLOOM_QWEN35_A3B_ROW_OWNED_ROUTER` (SDK-read, once per process): on
+    /// by default for Qwen3.5 A3B E256/K8 BF16 normalized rows 1...16; an off
+    /// word (`0`, `false`, `no`, `off`) restores the stock finalizer.
+    /// `DARKBLOOM_QWEN4_MOE_NAX_GATEUP_BM128` (SDK-read, once per process): an
+    /// on word opts Qwen4 NAX gate/up prompt windows of at least 1,024 tokens
+    /// into 128-row tiles; unset or an off word keeps the 64-row schedule.
+    /// `DARKBLOOM_QWEN3VL_FUSED_SDPA_72` (SDK-read, once per process): an on
+    /// word dispatches Qwen3VL vision head dim 72 to fused SDPA; unset or an
+    /// off word keeps the zero-pad-to-80 path.
+    /// `DARKBLOOM_GLM5NEXT_ABSORBED_VALUE_BF16` (SDK-read, once per process):
+    /// an on word runs the GLM5Next absorbed value GEMM in the projection input
+    /// dtype when the dtypes match; unset or an off word keeps FP32.
+    /// `DARKBLOOM_DEEPSEEK_V4_SPARSE_GATHER_1D` (SDK-read, once per process):
+    /// an on word runs the flattened 1-D sparse pooled gather; unset or an off
+    /// word keeps the parent tiled `takeAlong`.
+    /// `DARKBLOOM_DEEPSEEK_INDEXER_NAX` (SDK-read, once per process): an on word
+    /// runs the M5 tensor-unit prefill indexer score kernel; unset or an off
+    /// word keeps the FP32 reference scores.
+    /// `DARKBLOOM_RESIDUAL_RMS_NORM_M4` (SDK-read, once per process): exact `1`
+    /// adds GPU family 16 to the measured residual RMSNorm families; unset or
+    /// any other value leaves M4 on the unfused ops.
+    /// `DARKBLOOM_GEMMA4_MTP_BATCHED_ATTENTION` (SDK-read, once per process): an
+    /// on word runs Gemma4 paged full-attention MTP verify in one multi-query
+    /// pass; unset or an off word keeps the per-column dispatches.
+    /// `DARKBLOOM_NEMOTRON35_MTP_BATCHED_ATTENTION` and
+    /// `DARKBLOOM_PAGED_MTP_MULTI_QUERY` (SDK-read, once per process): the
+    /// shared paged MTP batched-columns and multi-query paths default on for
+    /// every drafter that opts in; exact `0` restores the per-column rows.
     static let inferencePassthroughEnvKeys = [
         Qwen35TemplateFix.forcedThinkingEnvironmentKey,
         HarmonyFinalHeaderFilter.commentaryEnvironmentKey,
@@ -1126,6 +1156,19 @@ public enum LaunchAgent: Sendable {
         // off unless `1`, `true`, `yes` or `on`, until cold-vs-warm parity is
         // qualified.
         EngineV2Factory.qwen4NearEndCheckpointKey,
+        // Wave-4 SDK switches (mlx-swift-lm PRs #612-#618): the operator's exact
+        // value, no provider default. Default-on keys take their off words;
+        // default-off opt-ins take their on words.
+        "DARKBLOOM_QWEN35_A3B_ROW_OWNED_ROUTER",
+        "DARKBLOOM_QWEN4_MOE_NAX_GATEUP_BM128",
+        "DARKBLOOM_QWEN3VL_FUSED_SDPA_72",
+        "DARKBLOOM_GLM5NEXT_ABSORBED_VALUE_BF16",
+        "DARKBLOOM_DEEPSEEK_V4_SPARSE_GATHER_1D",
+        "DARKBLOOM_DEEPSEEK_INDEXER_NAX",
+        "DARKBLOOM_RESIDUAL_RMS_NORM_M4",
+        "DARKBLOOM_GEMMA4_MTP_BATCHED_ATTENTION",
+        "DARKBLOOM_NEMOTRON35_MTP_BATCHED_ATTENTION",
+        "DARKBLOOM_PAGED_MTP_MULTI_QUERY",
     ] + MiMoV26DecodeDefaults.environmentKeys + MiMoV26DecodeDefaults.verifyEnvironmentKeys
 
     static let passthroughEnvKeys = [

@@ -1135,6 +1135,41 @@ Provider-read Qwen4 defaults, forwarded by the LaunchAgent at any value
 | `DARKBLOOM_QWEN_VALUE_CLOSE_FAST_MASK` | `0`, `false`, `no`, `off`, `none` or `disabled` | the full simulation of every piece while a held Qwen4-35B-A3B text value's close is pending (same mask, slower); other families always have it unless set to `1` |
 | `DARKBLOOM_QWEN_VALUE_CLOSE_GRAMMAR` | `0`, `false`, `no`, `off`, `none` or `disabled` | a held Qwen4-35B-A3B text value closes at its first `</parameter>` (F31's grammar half off); other families already do unless set to `1` |
 
+### Wave-4 SDK switches in the service
+
+The switches read by the wave-4 SDK changes (mlx-swift-lm PRs #612–#618) are
+forwarded by `LaunchAgent.inferencePassthroughEnvKeys` at the operator's exact
+value; the provider injects no default and changes no serving profile rule.
+Each is read once per process by the SDK. Default-off opt-ins need the
+forwarded on value to run in an installed service; default-on paths need the
+forwarded off value to roll back. Setting `DARKBLOOM_QWEN4_MOE_NAX_GATEUP_BM128`
+drops reviewed serving profiles under the existing `DARKBLOOM_QWEN4_*` rule in
+`ServingPerformanceProfiles.runtimeOverridesAreAbsent`.
+
+| Variable | Values / default | Category | Read in | Effect |
+|---|---|---|---|---|
+| `DARKBLOOM_QWEN35_A3B_ROW_OWNED_ROUTER` | On when unset or any value other than an off word (`0`, `false`, `no`, `off`, trimmed, case-insensitive); an off word restores the stock finalizer | Default-on kill switch | `libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen35A3BOptimization.swift` (`Qwen35A3BRowOwnedRouter.flag`, `enabled`, `qwen35A3BGuardedRouterFinalizer`) | Production Qwen3.5 A3B (`qwen3_5_moe`) E256/K8 BF16 normalized rows 1...16 use the row-owned router finalizer; wider prefill rows, other dtypes and non-normalized routes stay stock. Other models and models outside the guards are unchanged. |
+| `DARKBLOOM_QWEN4_MOE_NAX_GATEUP_BM128` | `1`, `true`, `yes`, `on` opt in; unset or any other value keeps 64-row tiles | Opt-in geometry override | `libs/mlx-swift-lm/Libraries/MLXLMCommon/Qwen4ExpNAXGateUp.swift` (`wideGateUpEnvironmentFlag`, `wideGateUpEnabled`, `gateUpOptions`); `libs/mlx-swift-lm/Libraries/MLXLLM/Models/Qwen4ExpSparseMoePrefill.swift` | Qwen4 NAX gate/up projection uses 128-row tiles for prompt windows of at least 1,024 tokens when the base schedule is 64 rows; down projection and narrow windows keep 64 rows. Enabling changes prefill tile geometry; unset or an off word restores the parent schedule. |
+| `DARKBLOOM_QWEN3VL_FUSED_SDPA_72` | `1`, `true`, `yes`, `on` opt in; unset or any other value pads 72 to 80 | Opt-in kernel dispatch | `libs/mlx-swift-lm/Libraries/MLXVLM/Models/Qwen3VL.swift` (`Qwen3VLVisionFusedSDPA.flag`, `enabled`) | Qwen3VL vision tower head dim 72 dispatches the external fused SDPA kernel directly instead of zero-padding to 80. Unset or an off word keeps the parent padded path. |
+| `DARKBLOOM_GLM5NEXT_ABSORBED_VALUE_BF16` | `1`, `true`, `yes`, `on` opt in; unset or any other value keeps FP32 | Opt-in kernel dtype | `libs/mlx-swift-lm/Libraries/MLXLLM/Models/GLM5NextAbsorbedAttention.swift` (`GLM5NextAbsorbedValueGEMM.flag`, `enabled`, `applies`) | Paged GLM5Next absorbed attention runs the value GEMM in the projection input dtype when `q.dtype == projections.inputDType`; the score GEMM stays FP32. Dense FP32 checkpoints and unset/off keep the parent FP32 value GEMM. |
+| `DARKBLOOM_DEEPSEEK_V4_SPARSE_GATHER_1D` | `1`, `true`, `yes`, `on` opt in; unset or any other value keeps the tiled path | Opt-in gather | `libs/mlx-swift-lm/Libraries/MLXLLM/Models/DeepseekV4.swift` (`DeepseekV4SparsePooledGather.flag`, `enabled`) | DeepSeek-V4 sparse pooled attention flattens `pooled` and gathers with one 1-D `take`; unset or an off word restores the parent tiled-index `takeAlong` path. Off until hardware qualification. |
+| `DARKBLOOM_DEEPSEEK_INDEXER_NAX` | `1`, `true`, `yes`, `on` opt in; unset or any other value keeps the FP32 reference | Opt-in kernel (non-bitwise) | `libs/mlx-swift-lm/Libraries/MLXLLM/Models/DeepseekV4.swift` (`Indexer.naxIndexScoreKey`, `naxIndexScoreOptIn`, `naxIndexScores`) | DeepSeek-V4 prefill indexer scores dispatch the M5 tensor-unit kernel on qualifying geometry; head-sum order is tensor-core order, so top-k near ties can change. Unset or an off word keeps the exact FP32 reference path. Off pending quality/user parity. |
+| `DARKBLOOM_RESIDUAL_RMS_NORM_M4` | Exact `1` enables GPU family 16; unset or any other value keeps measured families `[15, 17]` | Opt-in kernel (GPU family) | `libs/mlx-swift-lm/Libraries/MLXLMCommon/ResidualRMSNorm.swift` (`ResidualRMSNorm.m4OptInKey`, `families`, `verifiedFamilies`) | Adds M4 (`applegpu_g16*`) to residual RMSNorm's measured byte-parity families; other chips are unchanged. `DARKBLOOM_RESIDUAL_RMS_NORM=0` remains the SDK master kill (not forwarded by the LaunchAgent). Off by default pending M4 parity. |
+| `DARKBLOOM_GEMMA4_MTP_BATCHED_ATTENTION` | `1`, `true`, `yes`, `on` opt in; unset or any other value keeps per-column attention | Opt-in kernel path | `libs/mlx-swift-lm/Libraries/MLXLLM/Models/Gemma4CBv2MTPDrafter.swift` (`batchedAttentionKey`, `batchedAttentionOptIn`) | Gemma4 paged full-attention MTP verify (head dim 512, GQA 8) uses one multi-query pass; sliding-window layers keep per-column attention. Unset or an off word restores the parent per-column path. The shared path is also gated by the two keys below. |
+| `DARKBLOOM_NEMOTRON35_MTP_BATCHED_ATTENTION` | On when unset or any value other than `0`; exact `0` restores per-column rows | Shared default-on kill switch | `libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/Paged/PagedSegmentAttention.swift` (`PagedMTPBatchedColumns.enabled`) | Gates the shared paged MTP batched-columns path for every drafter that opts in, including Gemma4 and NemotronH35. Unset keeps the shared default; exact `0` restores the per-column rows. |
+| `DARKBLOOM_PAGED_MTP_MULTI_QUERY` | On when unset or any value other than `0`; exact `0` falls back to per-column rows | Shared default-on kill switch | `libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/Paged/PagedSegmentAttention.swift` (`PagedMultiQueryAttention.enabled`) | Gates the shared one-pass multi-query kernel over batched MTP verify columns. Unset keeps the shared default; exact `0` uses `PagedMTPBatchedColumns`' per-column rows. |
+
+The switches those PRs also read were already forwarded: `DARKBLOOM_QWEN_MTP_BATCHED_ATTENTION`,
+`DARKBLOOM_CBV2_FINISHING_PROMPT_LANE_ON_GRID`, `DARKBLOOM_QWEN4_DECODE_TEXT_POSITIONS`,
+`DARKBLOOM_PREFIX_CHECKPOINT_STRIDE`, `DARKBLOOM_PREFIX_CACHE_MEMORY` and
+`DARKBLOOM_STREAM_FAILURE_CLASS` by the passthrough list;
+`DARKBLOOM_QWEN4_LAYER_ASYNC`, `DARKBLOOM_QWEN4_PREFILL_GATHER_VIEWS`,
+`DARKBLOOM_CBV2_PAGED_ROWS_SDPA`, `DARKBLOOM_QWEN4_QSA_INDEXER_NAX`,
+`DARKBLOOM_QWEN4_QSA_DECODE_QK` and `DARKBLOOM_RESPONSES_TEXT_FORMAT` at their
+restoring values in `Qwen4KillSwitches`; and `DARKBLOOM_QWEN4_NEAR_END_CHECKPOINT`
+by the provider's own `EngineV2Factory.qwen4NearEndCheckpointKey`.
+`DARKBLOOM_QWEN4_MOE_NAX_BM` remains build-time and is ignored.
+
 ### Native Flash-Next candidate
 
 These controls belong to the [private candidate contract](qwen4-next-support.md),

@@ -553,10 +553,10 @@ public enum LaunchAgent: Sendable {
     /// `DARKBLOOM_GEMMA4_CERTIFIED_HEAD_MULTI_ROW` and
     /// `DARKBLOOM_GEMMA4_CERTIFIED_HEAD_TEMPERATURE` (O1-LM's certified-head
     /// v2 opt-ins under that gate: they extend certification to multi-row
-    /// decode steps and temperature-only sampled rows; unset or off keeps the
-    /// corresponding offers on the unchanged full projection, and the
-    /// test/bench-only `DARKBLOOM_GEMMA4_CERTIFIED_HEAD_FORCE_FALLBACK` stays
-    /// out), and `DARKBLOOM_CERTIFIED_TOKENS` (default on; an off word
+    /// decode steps and temperature-only sampled rows; unset or off serves
+    /// those requests through the unchanged full projection, and the
+    /// `DARKBLOOM_GEMMA4_CERTIFIED_HEAD_FORCE_FALLBACK` key used by tests and
+    /// benchmarks stays out), and `DARKBLOOM_CERTIFIED_TOKENS` (default on; an off word
     /// restores the parent decoding for every model): the Gemma certified-head
     /// opt-in, its sub-switches, and the seam-wide certified-token rollback.
     /// `DARKBLOOM_GEMMA4_NAX_GROUP32`: T3-KER's opt-in for the Gemma 4
@@ -877,8 +877,9 @@ public enum LaunchAgent: Sendable {
         "DARKBLOOM_CBV2_STEP_HOTPATH",
         // T3-LM certified-head opt-in, O1-LM's certified-head v2 sub-switches
         // (`MULTI_ROW` / `TEMPERATURE`) and the seam-wide rollback (the
-        // test/bench-only `DARKBLOOM_GEMMA4_CERTIFIED_HEAD_FORCE_FALLBACK`
-        // stays out), plus T3-KER's row-mapped NAX group32 opt-in.
+        // `DARKBLOOM_GEMMA4_CERTIFIED_HEAD_FORCE_FALLBACK` key used by tests
+        // and benchmarks stays out), plus T3-KER's row-mapped NAX group32
+        // opt-in.
         "DARKBLOOM_GEMMA4_CERTIFIED_HEAD",
         "DARKBLOOM_GEMMA4_CERTIFIED_HEAD_MULTI_ROW",
         "DARKBLOOM_GEMMA4_CERTIFIED_HEAD_TEMPERATURE",

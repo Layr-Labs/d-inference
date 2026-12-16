@@ -384,7 +384,7 @@ struct ToolCallFuzzGemmaSchemaTests {
                     "properties": [
                         "arr": [
                             "type": "array",
-                            "items": ["type": 7] as [String: any Sendable],
+                            "items": ["type": [7, "string"] as [any Sendable]] as [String: any Sendable],
                         ] as [String: any Sendable],
                     ] as [String: any Sendable],
                 ] as [String: any Sendable],

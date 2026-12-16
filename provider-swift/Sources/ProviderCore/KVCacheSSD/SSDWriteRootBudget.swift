@@ -126,8 +126,9 @@ final class SSDWriteRootBudget: @unchecked Sendable {
 }
 
 /// Process-wide registry of root-shared write-budget accounts. Keyed by the
-/// standardized ledger root and daily cap; a fresh process starts every
-/// account full, as the parent per-store limiter does.
+/// standardized root, the ledger root presence/value, daily cap and clock ID;
+/// a fresh process starts every account full, as the parent per-store limiter
+/// does.
 final class SSDWriteSharedBudgetRegistry: @unchecked Sendable {
     static let shared = SSDWriteSharedBudgetRegistry()
 

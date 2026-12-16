@@ -38,6 +38,9 @@ final class MemoryOnlyCheckpointTier: @unchecked Sendable {
     /// Out-of-band request IDs seen at stage time. A donation carrying one is
     /// refused even when its manifest has no media identity; bounded so a
     /// refused request that never donates cannot grow state without limit.
+    /// The provider stages every `memory_only` request before capture, so the
+    /// ID is present in time; a direct caller that donates without staging is
+    /// outside that ordering and must not pass out-of-band request fields.
     private var outOfBandRequests: Set<CBv2RequestID> = []
     private var outOfBandRequestOrder: [CBv2RequestID] = []
     private static let maxRememberedOutOfBandRequests = 256

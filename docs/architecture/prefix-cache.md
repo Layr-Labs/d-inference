@@ -1,6 +1,6 @@
 # KV cache layouts and prefix caching
 
-> Last updated: 2026-12-04
+> Last updated: 2026-12-16
 
 How the provider lays out a request's KV cache, how it decides whether a
 previously computed prefix can be reused, and where reusable state lives:
@@ -546,12 +546,15 @@ flowchart LR
   expired and swept every 60 s, or every TTL when that is shorter. A donation of
   a prefix already held copies nothing (`duplicate`), so a fixed TTL counts from
   the first store. Least recently used entries make room for new ones.
-- **Not attached** to GLM-5.3-Flash, DiffusionGemma, native MiMo, Nemotron Super,
-  pairs, or a slot built with `DARKBLOOM_PREFIX_CACHE_MEMORY=1`
-  (`MemoryOnlyPrefixCachePolicy.attachesTier`). That opt-in's
-  resident tiers have no TTL, so a `memory_only` request runs there with its
-  prefix cache off. `memory_only` requests also skip the prompt-token piece
-  cache. Settings:
+- **Not attached** where a slot does not offer the tier: GLM-5.3-Flash and
+  Nemotron Super pass `excludedModel` and a slot built with
+  `DARKBLOOM_PREFIX_CACHE_MEMORY=1` is excluded by
+  `MemoryOnlyPrefixCachePolicy.attachesTier`; DiffusionGemma, native MiMo and
+  pairs do not build this complete-checkpoint RAM tier through their slot
+  paths, and `memoryOnlyTierAvailable` also requires a single-Mac
+  non-distributed EngineV2 text request. That opt-in's resident tiers have no
+  TTL, so a `memory_only` request runs there with its prefix cache off.
+  `memory_only` requests also skip the prompt-token piece cache. Settings:
   [configuration reference](../reference/configuration.md#ram-only-prefix-tier-for-memory_only-requests).
 
 ### Prompt-derived memory that is not a cache

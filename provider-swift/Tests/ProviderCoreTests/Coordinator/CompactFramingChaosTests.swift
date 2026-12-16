@@ -101,7 +101,7 @@ struct CompactFramingChaosTests {
         let rejected = [
             "", "0", "true", "TRUE", "True", "t", "yes", "on", "2", "01",
             "+1", "1.0", "1\n0", "1 1", "\t\t", " 1 1 ", "\u{FEFF}1", "1\u{FEFF}",
-            "\u{180E}1",
+            "\u{180E}1", "\u{200B}1", "1\u{200B}",
         ]
         for value in rejected {
             let environment = [Self.environmentKey: value]
@@ -517,6 +517,7 @@ struct CompactFramingChaosTests {
         client.chunkSender.flush()
         let afterReset = recorder.snapshot()
         #expect(afterReset.count == 6)
+        guard afterReset.count == 6 else { return }
         #expect(Array(afterReset[4...5]) == jsonFramesBefore)
         #expect(afterReset[4].first == UInt8(ascii: "{"))
         #expect(ChunkFrameWriter.opcode(for: afterReset[4]) == .text)

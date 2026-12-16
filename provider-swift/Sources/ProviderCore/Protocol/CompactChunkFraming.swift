@@ -17,11 +17,24 @@ public enum CompactChunkFraming {
     /// Maximum encoded binary chunk frame size, matching the Go coordinator.
     public static let maxFrameBytes = 10 * 1024 * 1024
 
-    /// Provider opt-in flag: strictly `DARKBLOOM_COMPACT_FRAMING=1`.
+    /// Go `unicode.IsSpace` white space, the exact set Go's
+    /// `strings.TrimSpace` trims. Invisible non-whitespace such as U+200B is not
+    /// trimmed, matching the coordinator's env parsing.
+    private static let goWhitespace: CharacterSet = {
+        var set = CharacterSet()
+        set.insert(charactersIn:
+            "\u{0009}\u{000A}\u{000B}\u{000C}\u{000D}\u{0020}\u{0085}\u{00A0}\u{1680}" +
+            "\u{2000}\u{2001}\u{2002}\u{2003}\u{2004}\u{2005}\u{2006}\u{2007}" +
+            "\u{2008}\u{2009}\u{200A}\u{2028}\u{2029}\u{202F}\u{205F}\u{3000}")
+        return set
+    }()
+
+    /// Provider opt-in flag: strictly `DARKBLOOM_COMPACT_FRAMING=1` after
+    /// trimming only Go `unicode.IsSpace` white space.
     public static func providerOptIn(
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Bool {
-        environment[providerEnvironmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines) == "1"
+        environment[providerEnvironmentKey]?.trimmingCharacters(in: Self.goWhitespace) == "1"
     }
 
     /// Protocol version to advertise in `register`, or nil when not offering.

@@ -122,6 +122,71 @@ extension PairingCheck {
         expect((try? ClusterPairingMessage.decode(try! decision.encoded())) == nil, "a short tag is refused")
         var refused = ClusterPairingMessage(kind: .refused); refused.reason = "locked_out"; refused.retryAfterEpochSeconds = 5
         expect((try? ClusterPairingMessage.decode(try! refused.encoded())) != nil, "a refusal with a retry time decodes")
+        // Version 2: no generation in the answer or the reveal (the code never covers one); each proof signs its own.
+        var reveal = ClusterPairingMessage(kind: .reveal); reveal.nonce = Data(repeating: 2, count: 32); reveal.attestation = Data([1])
+        expect((try? ClusterPairingMessage.decode(try! reveal.encoded())) != nil, "a reveal of the nonce and attestation decodes")
+        reveal.knownGeneration = 1
+        expect((try? ClusterPairingMessage.decode(try! reveal.encoded())) == nil, "a reveal carrying a generation is refused")
+        var proof = ClusterPairingMessage(kind: .proof); proof.signature = Data(repeating: 1, count: 64)
+        expect((try? ClusterPairingMessage.decode(try! proof.encoded())) == nil, "a proof without its generation is refused")
+        proof.knownGeneration = 3
+        expect((try? ClusterPairingMessage.decode(try! proof.encoded())) != nil, "a proof with its generation decodes")
+        var answer = ClusterPairingMessage(kind: .answer)
+        answer.version = 2; answer.name = "Mac"; answer.interface = "en7"; answer.identityKey = identity.identityPublicKey
+        answer.ephemeralKey = Data(repeating: 9, count: 32); answer.nonce = Data(repeating: 2, count: 32)
+        answer.attestation = Data([1]); answer.clusterID = "pair-1"
+        expect((try? ClusterPairingMessage.decode(try! answer.encoded())) != nil, "an answer without a generation decodes")
+        answer.knownGeneration = 1
+        expect((try? ClusterPairingMessage.decode(try! answer.encoded())) == nil, "an answer carrying a generation is refused")
+    }
+
+    /// The connector commits to every value it puts into the code before it sees the listener's nonce, and nothing
+    /// either end sends after the other's nonce enters the code: neither can try value after value until the two
+    /// screens agree.
+    static func ceremonyCommitment() {
+        let identity = SoftwareIdentity()
+        let base = (key: identity.identityPublicKey, ephemeral: Data(repeating: 9, count: 32), name: "Mac", interface: "en6",
+                    attestation: Data("attestation".utf8), nonce: Data(repeating: 4, count: 32))
+        func commit(name: String? = nil, interface: String? = nil, attestation: Data? = nil, nonce: Data? = nil) -> Data {
+            ClusterPairingDerivation.commitment(identityKey: base.key, ephemeralKey: base.ephemeral, name: name ?? base.name,
+                interface: interface ?? base.interface, attestation: attestation ?? base.attestation, nonce: nonce ?? base.nonce)
+        }
+        let committed = commit()
+        expect(commit(attestation: Data("other attestation".utf8)) != committed, "the commitment covers the attestation")
+        expect(commit(name: "Other Mac") != committed && commit(interface: "en7") != committed, "and the name and interface")
+        expect(commit(nonce: Data(repeating: 5, count: 32)) != committed, "and the nonce")
+
+        // A connector that sends another attestation (valid for its keys) in its reveal than the one it committed to.
+        let a = SoftwareIdentity(), b = SoftwareIdentity()
+        var connectorEphemeral: Data?
+        var swapAttestation = Plan()
+        swapAttestation.tamper = { message, from in
+            var changed = message
+            if message.kind == .offer { connectorEphemeral = message.ephemeralKey }
+            if message.kind == .reveal, from == .connector, let ephemeral = connectorEphemeral {
+                changed.attestation = try! TestAttestation.make(b, ephemeral: ephemeral)
+                expect(changed.attestation != message.attestation, "a fresh attestation differs from the committed one")
+            }
+            return changed
+        }
+        let swapped = runInMemory(TestPairing.participant(a), TestPairing.participant(b), plan: swapAttestation)
+        expectEqual(swapped.failures[.listener], .commitmentMismatch, "an attestation outside the commitment is refused")
+        expect(swapped.codes.isEmpty, "before any code is shown")
+
+        // The generations are not in the code: each is bound to the transcript by its proof's signature instead.
+        var changeGeneration = Plan()
+        changeGeneration.tamper = { message, from in
+            var changed = message
+            if message.kind == .proof, from == .connector { changed.knownGeneration = (message.knownGeneration ?? 0) + 7 }
+            return changed
+        }
+        let regenerated = runInMemory(TestPairing.participant(a), TestPairing.participant(b, generation: 2), plan: changeGeneration)
+        expectEqual(regenerated.failures[.listener], .proofInvalid, "a generation changed after the proof was signed is refused")
+        expect(regenerated.codes[.listener] == nil, "the listener shows no code")
+        let a2 = SoftwareIdentity(), b2 = SoftwareIdentity()
+        let low = runInMemory(TestPairing.participant(a2, generation: 1), TestPairing.participant(b2, generation: 2))
+        expectEqual(low.outcomes[.listener]?.generation, 3, "the signed generations still set the roster's")
+        expectEqual(low.outcomes[.connector]?.generation, 3, "on both Macs")
     }
 
     static func ceremonyBothConfirm() {
@@ -247,11 +312,15 @@ extension PairingCheck {
         var decision = ClusterPairingMessage(kind: .decision); decision.accept = true; decision.tag = Data(repeating: 0, count: 32)
         let steps = listener.receive(decision)
         expect(steps.contains { if case .failed(.unexpectedMessage) = $0 { return true }; return false }, "a decision before an offer is refused")
-        // A newer protocol version.
-        var version = Plan()
-        version.tamper = { message, _ in var changed = message; if message.kind == .offer { changed.version = 2 }; return changed }
-        expectEqual(runInMemory(TestPairing.participant(a), TestPairing.participant(b), plan: version).failures[.listener], .unsupportedVersion,
-                    "another protocol version is refused")
+        // Another protocol version, older or newer: the listener refuses the offer and says why, and nothing is shown.
+        for other in [ClusterPairingPolicy.protocolVersion - 1, ClusterPairingPolicy.protocolVersion + 1] {
+            var version = Plan()
+            version.tamper = { message, _ in var changed = message; if message.kind == .offer { changed.version = other }; return changed }
+            let mismatched = runInMemory(TestPairing.participant(a), TestPairing.participant(b), plan: version)
+            expectEqual(mismatched.failures[.listener], .unsupportedVersion, "a version \(other) offer is refused")
+            expectEqual(mismatched.failures[.connector], .unsupportedVersion, "the connector learns the other Mac runs another version")
+            expect(mismatched.codes.isEmpty && mismatched.persisted.isEmpty, "no code is shown and nothing is stored")
+        }
     }
 
     static func ceremonyDeclines() {

@@ -385,6 +385,7 @@
 "ProviderCoreTests.ClusterApprovalTensorAssistantTests": 1.423,
 "ProviderCoreTests.ClusterApprovalTensorSharesTests": 1.14,
 "ProviderCoreTests.ClusterApprovalWatchTests": 6.74,
+"ProviderCoreTests.ClusterBoundedFetchTests": 1.5,
 "ProviderCoreTests.ClusterCacheOwnershipTests": 0.001,
 "ProviderCoreTests.ClusterChipAgnosticGrantTests": 0.027,
 "ProviderCoreTests.ClusterConfigurationTests": 0.005,

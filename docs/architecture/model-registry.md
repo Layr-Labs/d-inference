@@ -38,8 +38,9 @@ and message sanitizer (`sanitizeMessageForJinja`), so "renders at discovery"
 stays "renders at request time". Neither changes the prompt contract ID, which
 hashes the artifact files and the declared normalization version
 (`darkbloom-request-normalization-v10`). That version covers the Claude Code
-budget-marker strip in `ChatTemplateFixes.normalizeMessages`, mirrored by the
-coordinator prompt sidecar.
+budget-marker strip in provider request preparation and
+`ChatTemplateFixes.normalizeMessages`, mirrored by the coordinator prompt
+sidecar.
 
 Foreground downloads (`darkbloom models download` and the `darkbloom start`
 picker) show one progress line for the whole model, never a line per file:

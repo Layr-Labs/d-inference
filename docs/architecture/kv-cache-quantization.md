@@ -350,7 +350,7 @@ before the exact recent band, pending tokens and page padding:
 
 The historical [live-packed qualification](../reports/2026-10-09-runtime-kv-quantization.md)
 measured `balanced` only, not `k8v4`/`k8v8`: long-retrieval TTFT was 2.15x to
-10.77x slower while committed paged KV fell 68.8% to 84.4% and observed peak
+10.77x slower while committed paged KV fell 68.7% to 84.4% and observed peak
 KV fell 35.9% to 69.7%, with whole-process MLX peaks moving modestly because
 weights dominate. Its nine matched native/balanced score pairs had top-1
 agreement 71.65% to 97.25% and mean NLL deltas -0.194485 to +0.165784 on

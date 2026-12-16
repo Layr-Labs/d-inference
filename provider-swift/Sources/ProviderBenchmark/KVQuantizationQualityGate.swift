@@ -126,6 +126,8 @@ public enum KVQuantizationQualityGate {
     private struct ReportInput: Decodable {
         let modelID: String
         let expectedModelAggregateSHA256: String
+        let promptTokens: [Int]
+        let continuation: [Int]
     }
 
     private struct GemmaOptimizations: Decodable, Equatable {
@@ -385,40 +387,71 @@ public enum KVQuantizationQualityGate {
         let count = snapshot.records.count
         reject(!(1...256).contains(count), "has \(count) scored tokens, expected 1...256")
         guard count > 0 else { return }
+        let promptTokens = report.input.promptTokens
+        let continuation = report.input.continuation
+        reject(
+            !(1...32_768).contains(promptTokens.count),
+            "input promptTokens count is out of bounds")
+        reject(
+            !(1...256).contains(continuation.count),
+            "input continuation count is out of bounds")
+        reject(
+            continuation.count != count,
+            "input continuation count differs from scored tokens")
+        guard (1...32_768).contains(promptTokens.count), continuation.count == count else {
+            return
+        }
+        let promptLength = promptTokens.count
+        let vocabulary = snapshot.records[0].vocabularySize
+        reject(!(2...1_048_576).contains(vocabulary), "vocabularySize is out of bounds")
+        reject(
+            promptTokens.contains { $0 < 0 || $0 >= vocabulary },
+            "input promptTokens are out of bounds")
+        reject(
+            continuation.contains { $0 < 0 || $0 >= vocabulary },
+            "input continuation is out of bounds")
         reject(report.plainTop1.count != count, "plainTop1 count differs from scored tokens")
         reject(snapshot.top1.count != count, "diagnostic top1 count differs from scored tokens")
+        guard snapshot.top1.count == count, report.plainTop1.count == count else { return }
+        reject(
+            snapshot.top1.contains { $0 < 0 || $0 >= vocabulary },
+            "top1 is out of bounds")
         reject(report.repeatedDiagnostic != snapshot, "does not repeat diagnostic records bit for bit")
         reject(report.plainTop1 != snapshot.top1, "plain and diagnostic top1 differ")
         for (index, record) in snapshot.records.enumerated() {
             reject(record.index != index, "record \(index) has index \(record.index)")
             reject(
-                record.contextLength != snapshot.records[0].contextLength + index,
+                record.contextLength != promptLength + index,
                 "record \(index) has discontinuous contextLength")
             reject(
-                record.vocabularySize != snapshot.records[0].vocabularySize,
+                record.forcedToken != continuation[index],
+                "record \(index) forcedToken differs from input continuation")
+            reject(
+                record.vocabularySize != vocabulary,
                 "record \(index) has a different vocabularySize")
             reject(
                 record.logitDType != snapshot.records[0].logitDType,
                 "record \(index) has a different logitDType")
             reject(
-                record.vocabularySize < 2 || record.vocabularySize > 1_048_576,
-                "vocabularySize is out of bounds")
-            reject(
-                record.forcedToken < 0 || record.forcedToken >= record.vocabularySize,
+                record.forcedToken < 0 || record.forcedToken >= vocabulary,
                 "forcedToken is out of bounds")
+            reject(
+                record.argMaxID < 0 || record.argMaxID >= vocabulary,
+                "argMaxID is out of bounds")
             reject(
                 record.topTwoIDs.count != 2 || record.topTwoValueBits.count != 2,
                 "topTwo geometry is invalid")
             reject(
-                record.topTwoIDs.contains { $0 < 0 || $0 >= record.vocabularySize },
+                record.topTwoIDs.contains { $0 < 0 || $0 >= vocabulary },
                 "topTwoIDs are out of bounds")
+            if record.topTwoIDs.count == 2 {
+                reject(record.topTwoIDs[0] == record.topTwoIDs[1], "topTwoIDs are not distinct")
+            }
             reject(
                 record.argMaxID != snapshot.top1[index], "independent diagnostic argmax differs from top1")
             reject(!record.isFinite, "contains nonfinite score evidence")
+            validateConsistency(record, reject: reject)
         }
-        let promptLength = snapshot.records[0].contextLength
-        reject(promptLength < 1 || promptLength > 32_768, "prompt contextLength is out of bounds")
-        reject(snapshot.records[0].forcedToken < 0, "forcedToken is negative")
         reject(report.activity.count != 3, "activity has \(report.activity.count) entries")
         if let first = report.activity.first {
             reject(first.prefillChunks <= 0, "prefill activity is not positive")
@@ -435,6 +468,46 @@ public enum KVQuantizationQualityGate {
             return
         }
         reject(abs(reportedMean - mean) > 1e-9, "meanForcedTokenNLL differs from record NLL values")
+    }
+
+    private static func validateConsistency(
+        _ record: Record, reject: (Bool, String) -> Void
+    ) {
+        let argMaxValue = Float(bitPattern: record.argMaxValueBits)
+        let forcedValue = Float(bitPattern: record.forcedTokenValueBits)
+        let logSumExp = Float(bitPattern: record.logSumExpBits)
+        let forcedLogProbability = Float(bitPattern: record.forcedLogProbabilityBits)
+        let nll = Float(bitPattern: record.nllBits)
+        let margin = Float(bitPattern: record.topTwoMarginBits)
+        reject(nll < 0, "has negative NLL")
+        guard record.topTwoValueBits.count == 2 else { return }
+        let topTwo = record.topTwoValueBits.map { Float(bitPattern: $0) }
+        reject(
+            !close(argMaxValue, topTwo[0]),
+            "argMax value differs from topTwo[0]")
+        reject(
+            topTwo[1] > topTwo[0] && !close(topTwo[0], topTwo[1]),
+            "topTwo values are not ordered descending")
+        reject(
+            !close(margin, topTwo[0] - topTwo[1]),
+            "topTwo margin differs from topTwo values")
+        reject(
+            !close(forcedLogProbability, forcedValue - logSumExp),
+            "forced log probability differs from logit normalizer")
+        reject(
+            !close(nll, logSumExp - forcedValue),
+            "NLL differs from logit normalizer")
+        reject(
+            !close(nll, -forcedLogProbability),
+            "NLL differs from forced log probability")
+        reject(
+            logSumExp < argMaxValue && !close(logSumExp, argMaxValue),
+            "log-sum-exp is below argmax logit")
+    }
+
+    private static func close(_ lhs: Float, _ rhs: Float) -> Bool {
+        lhs.isFinite && rhs.isFinite
+            && abs(lhs - rhs) <= 1e-5 * max(1, abs(lhs), abs(rhs))
     }
 
     private static func validatePair(

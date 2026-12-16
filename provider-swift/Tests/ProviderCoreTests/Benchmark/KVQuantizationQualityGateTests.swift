@@ -11,8 +11,10 @@ struct KVQuantizationQualityGateTests {
         var argMaxLogit: Float = 3
         var forcedLogit: Float = 2
         var logSumExp: Float = 4
-        var nll: Float = 2
-        var topTwoMargin: Float = 1
+        var nll: Float? = nil
+        var forcedLogProbability: Float? = nil
+        var topTwoMargin: Float? = nil
+        var topTwoValues: [Float]? = nil
         var topTwoIDs: [Int] = [5, 2]
         var nanCount: Int = 0
         var infiniteCount: Int = 0
@@ -23,7 +25,12 @@ struct KVQuantizationQualityGateTests {
     }
 
     private func record(_ spec: RecordSpec, index: Int, promptLength: Int = 2) -> [String: Any] {
-        [
+        let nll = spec.nll ?? (spec.logSumExp - spec.forcedLogit)
+        let topTwoValues =
+            spec.topTwoValues
+            ?? [spec.argMaxLogit, spec.argMaxLogit - (spec.topTwoMargin ?? 1)]
+        let margin = spec.topTwoMargin ?? (topTwoValues[0] - topTwoValues[1])
+        return [
             "index": index,
             "contextLength": promptLength + index,
             "forcedToken": spec.forcedToken,
@@ -32,14 +39,12 @@ struct KVQuantizationQualityGateTests {
             "argMaxID": spec.argMaxID,
             "topTwoIDs": spec.topTwoIDs,
             "argMaxValueBits": spec.argMaxLogit.bitPattern,
-            "topTwoValueBits": [
-                spec.argMaxLogit.bitPattern, (spec.argMaxLogit - spec.topTwoMargin).bitPattern,
-            ],
+            "topTwoValueBits": topTwoValues.map(\.bitPattern),
             "forcedTokenValueBits": spec.forcedLogit.bitPattern,
             "logSumExpBits": spec.logSumExp.bitPattern,
-            "forcedLogProbabilityBits": Float(-spec.nll).bitPattern,
-            "nllBits": spec.nll.bitPattern,
-            "topTwoMarginBits": spec.topTwoMargin.bitPattern,
+            "forcedLogProbabilityBits": (spec.forcedLogProbability ?? -nll).bitPattern,
+            "nllBits": nll.bitPattern,
+            "topTwoMarginBits": margin.bitPattern,
             "nanCount": spec.nanCount,
             "infiniteCount": spec.infiniteCount,
         ]
@@ -70,7 +75,8 @@ struct KVQuantizationQualityGateTests {
         scope: String = "ordinary_teacher_forced_scores", gemmaPrefill: Bool = true,
         gemmaWeighted: Bool = true, repeated: [String: Any]? = nil, plainTop1: [Int]? = nil,
         activity: [[String: Int]]? = nil, meanNLL: Double? = nil,
-        expectedModelHash: String? = nil
+        expectedModelHash: String? = nil, promptTokens: [Int]? = nil,
+        continuation: [Int]? = nil
     ) -> [String: Any] {
         let primary = snapshot(records, top1: top1)
         let mean =
@@ -88,8 +94,8 @@ struct KVQuantizationQualityGateTests {
             "input": [
                 "modelID": modelID,
                 "expectedModelAggregateSHA256": expectedModelHash ?? modelHash ?? hex("b"),
-                "promptTokens": [1, 0],
-                "continuation": records.compactMap { $0["forcedToken"] as? Int },
+                "promptTokens": promptTokens ?? [1, 0],
+                "continuation": continuation ?? records.compactMap { $0["forcedToken"] as? Int },
             ],
             "inputSHA256": inputSHA ?? hex("a"),
             "verifiedModelAggregateSHA256": modelHash ?? hex("b"),
@@ -173,7 +179,7 @@ struct KVQuantizationQualityGateTests {
             record($0.element, index: $0.offset)
         }
         var specs = defaultSpecs()
-        specs[1].nll = 2.02
+        specs[1].logSumExp = 4.53
         specs[1].forcedLogit = 2.51
         let candidateRecords = specs.enumerated().map { record($0.element, index: $0.offset) }
         let reference = report(records: referenceRecords)
@@ -222,10 +228,9 @@ struct KVQuantizationQualityGateTests {
         var specs = defaultSpecs()
         specs[1].argMaxID = 8
         specs[1].argMaxLogit = 4.5
-        specs[1].forcedLogit = 2.7
+        specs[1].forcedLogit = 2.15
         specs[1].logSumExp = 4.65
         specs[1].topTwoMargin = 1.1
-        specs[1].nll = 2.5
         let candidateRecords = specs.enumerated().map { record($0.element, index: $0.offset) }
         let reference = report(records: referenceRecords)
         let candidate = report(kvQuantization: "balanced", records: candidateRecords)
@@ -239,7 +244,7 @@ struct KVQuantizationQualityGateTests {
         #expect(metrics.argMaxMatchedTokens == 2)
         #expect(abs(metrics.meanNLLDelta - 0.5 / 3.0) < 1e-6)
         #expect(abs(metrics.maximumPositionNLLIncrease - 0.5) < 1e-6)
-        #expect(abs(metrics.maximumForcedTokenLogitError - 0.2) < 1e-5)
+        #expect(abs(metrics.maximumForcedTokenLogitError - 0.35) < 1e-5)
         #expect(abs(metrics.maximumLogSumExpError - 0.15) < 1e-5)
         #expect(abs(metrics.maximumTopTwoMarginError - 0.1) < 1e-5)
         #expect(result.reasons.contains { $0.contains("top1 agreement") })
@@ -391,6 +396,158 @@ struct KVQuantizationQualityGateTests {
         let argMaxResult = try evaluate(baseReference, wrongArgMax)
         #expect(argMaxResult.verdict == .inconclusive)
         #expect(argMaxResult.reasons.contains { $0.contains("independent diagnostic argmax differs from top1") })
+    }
+
+    @Test func malformedReportsAndInputsAreInconclusiveWithoutTrapping() throws {
+        let baseRecords = defaultSpecs().enumerated().map { record($0.element, index: $0.offset) }
+        let baseReference = report(records: baseRecords)
+        var malformed: [(String, [String: Any], [String: Any])] = []
+
+        let twoRecords = Array(defaultSpecs().prefix(2)).enumerated().map {
+            record($0.element, index: $0.offset)
+        }
+        var overflowRecords = twoRecords
+        overflowRecords[0]["contextLength"] = Int.max
+        overflowRecords[1]["contextLength"] = Int.max
+        malformed.append(
+            (
+                "contextLength-overflow",
+                report(kvQuantization: "k8v8", records: overflowRecords), baseReference
+            ))
+
+        var specs = defaultSpecs()
+        specs[1].argMaxID = 99
+        specs[1].topTwoIDs = [99, 2]
+        malformed.append(
+            (
+                "out-of-vocabulary-argmax",
+                report(
+                    kvQuantization: "k8v8",
+                    records: specs.enumerated().map { record($0.element, index: $0.offset) }),
+                baseReference
+            ))
+
+        specs = defaultSpecs()
+        specs[0].nll = -1
+        malformed.append(
+            (
+                "negative-nll",
+                report(
+                    kvQuantization: "k8v8",
+                    records: specs.enumerated().map { record($0.element, index: $0.offset) }),
+                baseReference
+            ))
+
+        specs = defaultSpecs()
+        specs[0].forcedLogProbability = 1
+        malformed.append(
+            (
+                "inconsistent-forced-log-probability",
+                report(
+                    kvQuantization: "k8v8",
+                    records: specs.enumerated().map { record($0.element, index: $0.offset) }),
+                baseReference
+            ))
+
+        specs = defaultSpecs()
+        specs[0].nll = 2.5
+        malformed.append(
+            (
+                "inconsistent-nll",
+                report(
+                    kvQuantization: "k8v8",
+                    records: specs.enumerated().map { record($0.element, index: $0.offset) }),
+                baseReference
+            ))
+
+        specs = defaultSpecs()
+        specs[0].topTwoValues = [3, 2]
+        specs[0].topTwoMargin = 1.5
+        malformed.append(
+            (
+                "inconsistent-top-two-margin",
+                report(
+                    kvQuantization: "k8v8",
+                    records: specs.enumerated().map { record($0.element, index: $0.offset) }),
+                baseReference
+            ))
+
+        specs = defaultSpecs()
+        specs[0].topTwoValues = [3.5, 2.5]
+        malformed.append(
+            (
+                "inconsistent-argmax-value",
+                report(
+                    kvQuantization: "k8v8",
+                    records: specs.enumerated().map { record($0.element, index: $0.offset) }),
+                baseReference
+            ))
+
+        specs = defaultSpecs()
+        specs[0].logSumExp = 2.5
+        malformed.append(
+            (
+                "log-sum-exp-below-argmax",
+                report(
+                    kvQuantization: "k8v8",
+                    records: specs.enumerated().map { record($0.element, index: $0.offset) }),
+                baseReference
+            ))
+
+        specs = defaultSpecs()
+        specs[0].topTwoIDs = [5, 5]
+        malformed.append(
+            (
+                "duplicate-top-two-ids",
+                report(
+                    kvQuantization: "k8v8",
+                    records: specs.enumerated().map { record($0.element, index: $0.offset) }),
+                baseReference
+            ))
+
+        malformed.append(
+            (
+                "input-continuation-mismatch",
+                report(kvQuantization: "k8v8", records: baseRecords, continuation: [2, 3, 5]),
+                baseReference
+            ))
+        malformed.append(
+            (
+                "input-prompt-length-mismatch",
+                report(kvQuantization: "k8v8", records: baseRecords, promptTokens: [1]),
+                baseReference
+            ))
+        malformed.append(
+            (
+                "input-prompt-token-out-of-vocabulary",
+                report(kvQuantization: "k8v8", records: baseRecords, promptTokens: [1, 99]),
+                baseReference
+            ))
+        malformed.append(
+            (
+                "input-continuation-token-out-of-vocabulary",
+                report(kvQuantization: "k8v8", records: baseRecords, continuation: [2, 3, 99]),
+                baseReference
+            ))
+        malformed.append(
+            (
+                "input-empty-prompt",
+                report(kvQuantization: "k8v8", records: baseRecords, promptTokens: []),
+                baseReference
+            ))
+        malformed.append(
+            (
+                "short-top1-array",
+                report(kvQuantization: "k8v8", records: baseRecords, top1: [5]),
+                baseReference
+            ))
+
+        for (name, candidate, reference) in malformed {
+            let result = try evaluate(reference, candidate)
+            #expect(result.verdict == .inconclusive, Comment(rawValue: name))
+            #expect(result.metrics == nil, Comment(rawValue: name))
+            #expect(!result.reasons.isEmpty, Comment(rawValue: name))
+        }
     }
 
     @Test func malformedAndBoundedFilesFailClosed() throws {

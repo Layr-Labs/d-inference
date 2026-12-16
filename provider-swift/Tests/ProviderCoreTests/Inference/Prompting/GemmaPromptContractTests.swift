@@ -267,6 +267,11 @@ struct GemmaPromptContractTests {
                 prepared: prepared, request: request, tokenizer: tokenizer,
                 modelType: "gemma4", templateControls: asked).count
         }
+        func servedMeasured(_ tokenizer: PartsCountingTokenizer) throws -> [Int] {
+            try ProviderPromptContractPipeline.tokenizeMeasured(
+                prepared: prepared, request: request, tokenizer: tokenizer,
+                modelType: "gemma4", templateControls: asked).tokens
+        }
         func floor(_ tokenizer: PartsCountingTokenizer) -> Int {
             ProviderLoop.promptTokenFloor(
                 request: request, tokenizer: TokenizerHandle(tokenizer),
@@ -282,6 +287,9 @@ struct GemmaPromptContractTests {
             #expect(qatCount == 3)
             #expect(nonQatCount == 2)
             #expect(unreportedCount == 2)
+            #expect(try servedMeasured(qatTokenizer).count == qatCount)
+            #expect(try servedMeasured(nonQatTokenizer).count == nonQatCount)
+            #expect(try servedMeasured(unreportedTokenizer).count == unreportedCount)
             #expect(floor(qatTokenizer) == 3)
             #expect(floor(nonQatTokenizer) == 2)
             #expect(floor(unreportedTokenizer) == 2)
@@ -289,6 +297,7 @@ struct GemmaPromptContractTests {
         try GemmaPromptContract.$templateGateOverride.withValue(false) {
             let parentCount = try served(nonQatTokenizer)
             #expect(parentCount == 3)
+            #expect(try servedMeasured(nonQatTokenizer).count == parentCount)
             #expect(floor(nonQatTokenizer) == 3)
         }
     }

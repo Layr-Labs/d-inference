@@ -148,6 +148,9 @@ public final class SSDHybridCheckpointStore: CBv2NativeCompletePrefixCache, CBv2
                 guard let self else { job.finish([]); return }
                 await self.write(job)
             })
+        if config.completeWriteQueueMaxBytes != nil {
+            SSDWriteAdmissionMetrics.shared.markCompleteWriteQueueConfigured()
+        }
         diskBudget.register(self)
     }
 

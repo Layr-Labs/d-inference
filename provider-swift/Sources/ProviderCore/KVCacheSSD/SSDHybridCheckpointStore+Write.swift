@@ -208,6 +208,8 @@ extension SSDHybridCheckpointStore {
         }
         var queuedBytes: Int?
         var refusalLimit: SSDCompleteWriteQueueRefusalLimit?
+        let donorBytes: Int? = config.completeWriteQueueMaxBytes == nil ? nil
+            : Self.fullDonorBytes(manifest: manifest, envelope: envelope)
         let refusal: PrefixCacheDonationOutcome? = lock.withLock {
             guard !closed else { return .cacheClosed }
             guard let cap = config.completeWriteQueueMaxBytes else {
@@ -233,7 +235,12 @@ extension SSDHybridCheckpointStore {
             } else {
                 hostBytes = 0
             }
-            let (jobBytes, jobOverflow) = envelope.fullDonorBytes.addingReportingOverflow(hostBytes)
+            guard let donorBytes else {
+                writeQueueByteRefusals += 1
+                refusalLimit = .bytes
+                return .writeQueueFull
+            }
+            let (jobBytes, jobOverflow) = donorBytes.addingReportingOverflow(hostBytes)
             let (total, totalOverflow) = queuedWriteBytes.addingReportingOverflow(jobBytes)
             guard !jobOverflow, !totalOverflow, total <= cap else {
                 writeQueueByteRefusals += 1
@@ -260,6 +267,23 @@ extension SSDHybridCheckpointStore {
             authenticatedFile: alreadyAuthenticated, settlement: settlement,
             hostReservation: hostReservation, stats: statsBox,
             queuedBytes: queuedBytes, completion: completion))
+    }
+
+    /// Full donor state charged against the optional queued-byte cap: every
+    /// checkpoint tensor's logical bytes plus the stored manifest, even for a
+    /// delta envelope that stores only part of the state on disk. Nil on
+    /// integer overflow (a byte-cap refusal).
+    private static func fullDonorBytes(
+        manifest: CBv2CompleteCheckpointManifest, envelope: SSDHybridCheckpointEnvelope
+    ) -> Int? {
+        var sum = 0
+        for tensor in manifest.tensors {
+            let (next, overflow) = sum.addingReportingOverflow(tensor.byteCount)
+            guard !overflow else { return nil }
+            sum = next
+        }
+        let (total, overflow) = sum.addingReportingOverflow(envelope.manifestBytes.count)
+        return overflow ? nil : total
     }
 
     /// A request that consumed a restore shares its rows byte for byte, so it
@@ -474,15 +498,20 @@ extension SSDHybridCheckpointStore {
     }
 
     func settle(_ job: WriteJob, positions: [Int], outcome: PrefixCacheDonationOutcome = .cacheClosed) {
-        lock.withLock {
-            if writing.remove(Data(job.tag.prefix(16))) != nil, let queuedBytes = job.queuedBytes {
-                queuedWriteBytes = max(0, queuedWriteBytes - queuedBytes)
-            }
+        let releasedBytes: Int? = lock.withLock { () -> Int? in
+            guard writing.remove(Data(job.tag.prefix(16))) != nil else { return nil }
+            return job.queuedBytes
         }
         if positions.isEmpty { statsBox.update { $0.writesDropped += 1 } }
         // The engine owns the later post-release ready notification. It must
         // first release the donor's backend and checkpoint aliases.
         job.finish(positions, outcome: outcome)
+        // Release the queued-byte charge only after the donor and its host
+        // reservation are closed, so a new donation cannot spend those bytes
+        // while the old donor still holds its export buffers.
+        if let releasedBytes {
+            lock.withLock { queuedWriteBytes = max(0, queuedWriteBytes - releasedBytes) }
+        }
     }
 
     func checkWrite(_ job: WriteJob) throws {

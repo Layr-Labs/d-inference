@@ -36,7 +36,8 @@ a separate disk. These commands affect cache payloads; use
    `DARKBLOOM_PREFIX_CACHE_SSD_EXACT_BUDGET_ADMISSION=1` to reserve serialized
    on-disk bytes at complete-checkpoint admission instead of the parent
    plaintext-byte estimate (default off). `DARKBLOOM_PREFIX_CACHE_SSD_COMPLETE_WRITE_QUEUE_MAX_MB=<MiB>`
-   (positive integer, default off) caps queued bytes of unsettled
+   (positive decimal integer MiB, digits only without sign or leading zero,
+   default off) caps queued bytes of unsettled
    complete-checkpoint writes, including the one being written: full donor
    tensor bytes plus stored manifest bytes (not delta payload) plus the 20 MiB
    host I/O reservation when present; overflow settles `write_queue_full`
@@ -57,7 +58,9 @@ a separate disk. These commands affect cache payloads; use
    complete-checkpoint queue refusals at
    `darkbloom_ssd_complete_write_queue_refusals_total{limit="jobs"|"bytes"}`
    with fixed `jobs` (the 6-job count gate) and `bytes` (the opt-in queued-byte
-   cap) labels only, recorded only while the queued-byte cap is configured.
+   cap) labels only, recorded only while the queued-byte cap is configured; the
+   family is emitted only after a store configures the cap and is omitted when
+   off.
 
    ```sh
    darkbloom cache set --daily-write-gb 100

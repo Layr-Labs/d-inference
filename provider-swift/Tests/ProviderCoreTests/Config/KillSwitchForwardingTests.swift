@@ -124,6 +124,7 @@ struct KillSwitchForwardingTests {
         "DARKBLOOM_PREFIX_CACHE_SSD_EXACT_BUDGET_ADMISSION",
         "DARKBLOOM_PREFIX_CACHE_READY_FULL_ANCHORS",
         "DARKBLOOM_PREFIX_CACHE_SSD_HIT_STAGE_FLOOR",
+        "DARKBLOOM_PREFIX_CACHE_SSD_COMPLETE_WRITE_QUEUE_MAX_MB",
         // Track 4 MLX SDK prefix-cache switches forwarded verbatim.
         "DARKBLOOM_PREFIX_MEDIA_BLOCK_KEYS",
         "DARKBLOOM_PREFIX_REQUIRE_TENANT_SALT",
@@ -147,6 +148,7 @@ struct KillSwitchForwardingTests {
             "DARKBLOOM_PREFIX_CACHE_SSD_EXACT_BUDGET_ADMISSION",
             "DARKBLOOM_PREFIX_CACHE_READY_FULL_ANCHORS",
             "DARKBLOOM_PREFIX_CACHE_SSD_HIT_STAGE_FLOOR",
+            "DARKBLOOM_PREFIX_CACHE_SSD_COMPLETE_WRITE_QUEUE_MAX_MB",
         ] {
             #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key), "\(key)")
             for value in ["0", "false", "off", "on", "unexpected", " 0 "] {

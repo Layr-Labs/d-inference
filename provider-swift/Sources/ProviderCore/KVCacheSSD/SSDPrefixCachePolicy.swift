@@ -376,8 +376,12 @@ enum SSDPrefixCachePolicy {
     static func completeWriteQueueMaxBytes(
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Int? {
-        guard let raw = environment[completeWriteQueueMaxMBFlag],
-            let mb = Int(raw.trimmingCharacters(in: .whitespaces)), mb > 0
+        guard let raw = environment[completeWriteQueueMaxMBFlag] else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty,
+            trimmed.utf8.allSatisfy({ $0 >= 48 && $0 <= 57 }),
+            trimmed.utf8.first != 48,
+            let mb = Int(trimmed), mb > 0
         else { return nil }
         let (bytes, overflow) = mb.multipliedReportingOverflow(by: 1_048_576)
         return overflow ? nil : bytes

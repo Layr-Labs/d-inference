@@ -22,7 +22,10 @@ struct CompleteCheckpointQueuedByteCapTests {
         let envelope = try SSDHybridCheckpointEnvelope(
             manifest: manifest, lookupKeys: SSDLookupKeys(kek: f.key),
             maximumPlaintextBytes: 64 << 20)
-        return envelope.fullDonorBytes + (host ? SSDHybridCheckpointStore.ioScratchBytes : 0)
+        // Independent oracle: sum the logical tensor byte counts from the
+        // manifest instead of asking the production envelope for its charge.
+        let tensorBytes = manifest.tensors.reduce(0) { $0 + $1.byteCount }
+        return tensorBytes + envelope.manifestBytes.count + (host ? SSDHybridCheckpointStore.ioScratchBytes : 0)
     }
 
     private static func outcomeCount(
@@ -36,7 +39,7 @@ struct CompleteCheckpointQueuedByteCapTests {
         let key = SSDPrefixCachePolicy.completeWriteQueueMaxMBFlag
         #expect(key == "DARKBLOOM_PREFIX_CACHE_SSD_COMPLETE_WRITE_QUEUE_MAX_MB")
         #expect(SSDPrefixCachePolicy.completeWriteQueueMaxBytes(environment: [:]) == nil)
-        for value in ["", " ", "0", " 0 ", "+0", "-1", "-200", "abc", "1.5", "1MB"] {
+        for value in ["", " ", "0", " 0 ", "+0", "+5", "007", " 007 ", "-1", "-200", "abc", "1.5", "1MB"] {
             #expect(SSDPrefixCachePolicy.completeWriteQueueMaxBytes(environment: [key: value]) == nil, "\(value)")
         }
         #expect(SSDPrefixCachePolicy.completeWriteQueueMaxBytes(environment: [key: "1"]) == 1_048_576)
@@ -47,6 +50,34 @@ struct CompleteCheckpointQueuedByteCapTests {
         let maxMB = Int.max / 1_048_576
         #expect(SSDPrefixCachePolicy.completeWriteQueueMaxBytes(environment: [key: "\(maxMB)"]) == maxMB * 1_048_576)
         #expect(SSDPrefixCachePolicy.completeWriteQueueMaxBytes(environment: [key: "\(maxMB + 1)"]) == nil)
+    }
+
+    @Test("queue refusal metric family is absent while the cap is off and latched once configured")
+    func metricsEmissionOffParity() {
+        let metrics = SSDWriteAdmissionMetrics()
+        let parentText = metrics.prometheusMetrics
+        #expect(parentText.contains("darkbloom_ssd_write_budget_admissions_total"))
+        #expect(!parentText.contains("darkbloom_ssd_complete_write_queue_refusals_total"))
+        // Recording a refusal latches configuration too (e.g. a direct caller).
+        let direct = SSDWriteAdmissionMetrics()
+        direct.recordCompleteWriteQueueRefusal(.jobs)
+        #expect(direct.prometheusMetrics.contains(
+            "darkbloom_ssd_complete_write_queue_refusals_total{limit=\"jobs\"} 1"))
+        #expect(direct.prometheusMetrics.contains(
+            "darkbloom_ssd_complete_write_queue_refusals_total{limit=\"bytes\"} 0"))
+        // Explicit configuration emits both zero families before any refusal.
+        metrics.markCompleteWriteQueueConfigured()
+        let enabled = metrics.prometheusMetrics
+        #expect(enabled.contains("darkbloom_ssd_complete_write_queue_refusals_total{limit=\"jobs\"} 0"))
+        #expect(enabled.contains("darkbloom_ssd_complete_write_queue_refusals_total{limit=\"bytes\"} 0"))
+        metrics.recordCompleteWriteQueueRefusal(.bytes, count: 2)
+        let recorded = metrics.prometheusMetrics
+        #expect(recorded.contains("darkbloom_ssd_complete_write_queue_refusals_total{limit=\"jobs\"} 0"))
+        #expect(recorded.contains("darkbloom_ssd_complete_write_queue_refusals_total{limit=\"bytes\"} 2"))
+        // Reset returns to exact parent output (family omitted).
+        metrics.reset()
+        #expect(metrics.completeWriteQueueRefusalSnapshot().isEmpty)
+        #expect(!metrics.prometheusMetrics.contains("darkbloom_ssd_complete_write_queue_refusals_total"))
     }
 
     @Test("queued-byte cap off keeps the parent count gate and leaves queue stats at zero")
@@ -82,6 +113,7 @@ struct CompleteCheckpointQueuedByteCapTests {
         #expect(throws: CBv2CompleteCheckpointError.closed) {
             try refused.readSegment(tensorIndex: 0, byteOffset: 0, maximumBytes: 8)
         }
+        #expect(store.config.completeWriteQueueMaxBytes == nil)
         #expect(store.stats().writeQueueBytesInUse == 0)
         #expect(store.stats().peakWriteQueueBytes == 0)
         #expect(store.stats().writeQueueByteRefusals == 0)
@@ -331,6 +363,14 @@ struct CompleteCheckpointQueuedByteCapTests {
         defer { f.remove() }
         let outcomes = PrefixCacheDonationTelemetry()
         let fullBytes = try Self.donorBytes(f, position: 512, host: false)
+        let parentManifest = try f.manifest(position: 256)
+        let childManifest = try f.manifest(position: 512)
+        let deltaEnvelope = try SSDHybridCheckpointEnvelope(
+            manifest: childManifest, lookupKeys: SSDLookupKeys(kek: f.key),
+            maximumPlaintextBytes: 64 << 20,
+            parent: .init(tag16: Data(count: 16), manifest: parentManifest, commitment: "test-parent"))
+        #expect(deltaEnvelope.delta != nil)
+        #expect(deltaEnvelope.plaintextBytes < fullBytes)
         let store = try f.makeStore(
             donationRecorder: outcomes, incrementalCheckpoints: true,
             completeWriteQueueMaxBytes: fullBytes)

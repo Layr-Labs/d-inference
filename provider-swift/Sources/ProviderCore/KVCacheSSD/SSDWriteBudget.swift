@@ -30,6 +30,7 @@ final class SSDWriteAdmissionMetrics: @unchecked Sendable {
     private let lock = NSLock()
     private var counts: [SSDWriteBudgetDenialReason: UInt64] = [:]
     private var completeWriteQueueRefusals: [SSDCompleteWriteQueueRefusalLimit: UInt64] = [:]
+    private var completeWriteQueueConfigured = false
 
     func record(_ reason: SSDWriteBudgetDenialReason, count: UInt64 = 1) {
         lock.withLock {
@@ -42,10 +43,18 @@ final class SSDWriteAdmissionMetrics: @unchecked Sendable {
         lock.withLock { counts }
     }
 
+    /// Latches that a complete-checkpoint store configured the queued-byte
+    /// cap, so the queue-refusal metric family appears only when opted in.
+    /// With the cap off the Prometheus output stays byte-identical to parent.
+    func markCompleteWriteQueueConfigured() {
+        lock.withLock { completeWriteQueueConfigured = true }
+    }
+
     /// Records one refusal of the optional complete-checkpoint queued-byte
     /// cap, split by the fixed `jobs`/`bytes` limit that refused.
     func recordCompleteWriteQueueRefusal(_ limit: SSDCompleteWriteQueueRefusalLimit, count: UInt64 = 1) {
         lock.withLock {
+            completeWriteQueueConfigured = true
             let current = completeWriteQueueRefusals[limit, default: 0]
             completeWriteQueueRefusals[limit] = current > .max - count ? .max : current + count
         }
@@ -59,6 +68,7 @@ final class SSDWriteAdmissionMetrics: @unchecked Sendable {
         lock.withLock {
             counts.removeAll(keepingCapacity: true)
             completeWriteQueueRefusals.removeAll(keepingCapacity: true)
+            completeWriteQueueConfigured = false
         }
     }
 
@@ -69,11 +79,14 @@ final class SSDWriteAdmissionMetrics: @unchecked Sendable {
         for reason in SSDWriteBudgetDenialReason.allCases {
             text += "darkbloom_ssd_write_budget_admissions_total{reason=\"\(reason.rawValue)\"} \(snapshot[reason] ?? 0)\n"
         }
-        let queueSnapshot = completeWriteQueueRefusalSnapshot()
-        text += "# HELP darkbloom_ssd_complete_write_queue_refusals_total Complete-checkpoint write-queue refusals by fixed limit while the queued-byte cap is configured.\n"
-        text += "# TYPE darkbloom_ssd_complete_write_queue_refusals_total counter\n"
-        for limit in SSDCompleteWriteQueueRefusalLimit.allCases {
-            text += "darkbloom_ssd_complete_write_queue_refusals_total{limit=\"\(limit.rawValue)\"} \(queueSnapshot[limit] ?? 0)\n"
+        text += lock.withLock { () -> String in
+            guard completeWriteQueueConfigured else { return "" }
+            var text = "# HELP darkbloom_ssd_complete_write_queue_refusals_total Complete-checkpoint write-queue refusals by fixed limit while the queued-byte cap is configured.\n"
+            text += "# TYPE darkbloom_ssd_complete_write_queue_refusals_total counter\n"
+            for limit in SSDCompleteWriteQueueRefusalLimit.allCases {
+                text += "darkbloom_ssd_complete_write_queue_refusals_total{limit=\"\(limit.rawValue)\"} \(completeWriteQueueRefusals[limit] ?? 0)\n"
+            }
+            return text
         }
         return text
     }

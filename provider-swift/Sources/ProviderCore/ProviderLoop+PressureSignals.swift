@@ -323,6 +323,13 @@ extension ProviderLoop {
         _ = refreshPressureSignal(announce: false)
     }
 
+    /// Outbound `provider_drain` extras for the current drain. Nil while the
+    /// feature is off so the barrier stays the legacy request-id-only frame.
+    internal func pressureDrainNoticeArguments() -> (reason: ProviderDrainReason?, deadlineMs: Int64?)? {
+        guard pressureSignalsEnabled else { return nil }
+        return (drainReasonForPressure(), pressureDrainDeadlineMs)
+    }
+
     internal func setPressureInputsForTesting(_ make: (() -> ProviderPressurePolicy.Inputs)?) {
         pressureInputsForTesting = make
     }

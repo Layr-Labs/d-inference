@@ -206,8 +206,9 @@ public enum BetaFeatures {
             when set, 0 restoring the legacy path). When on, register and heartbeat \
             advertise pressure_protocol=1 and carry an additive bounded pressure object; \
             thermal/memory transitions trigger an event heartbeat; critical thermal, \
-            critical/warning memory pressure or queue overload can refuse new \
-            coordinator work before it is accepted while active requests always finish. \
+            critical memory pressure or queue overload can refuse new coordinator \
+            work before it is accepted (serious thermal and warning memory are \
+            reported as elevated only) while active requests always finish. \
             Older coordinators ignore the optional fields. Remove the key or set false \
             and restart to restore the parent behaviour byte for byte.
             """,

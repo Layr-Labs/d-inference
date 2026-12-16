@@ -397,6 +397,12 @@ When a model unloads, the models that stay regrow into the freed KV budget as
 |---|---|---|
 | `[backend] regrow_idle_unload` | `false` (an absent key reads as `false`; written only when `true`) | On: when the re-slice's split would leave a survivor below min(floor, previous grant) and the survivors' minimum grants exceed the durable fleet KV budget (the budget without MTP staging or a native MiMo retirement), a regrow unloads the least recently used idle survivor, never a busy one or the last one. Off: no model is unloaded; the survivors keep at least min(floor, previous grant) where those minimums fit the budget, and otherwise the re-slice's split stands and the shortfall is logged. Coordinator serving and Only me read it at start, and each regrow reads it once (`provider-swift/Sources/ProviderCore/Config/ProviderConfig.swift`, `BackendSettings`; `ProviderLoop.resliceGrowSurvivorsLocked`, `StandaloneServer.resliceGrowSurvivors`). |
 
+### Model load/unload/hot-swap planner
+
+| Variable | Values / default | Consumer and effect |
+|---|---|---|
+| `DARKBLOOM_MODEL_HOTSWAP_ARCH` | `1`, `on`, `true`, `yes` (trimmed, case-insensitive) enable; unset, empty, `0`, `false`, `no`, `off` or any other value disable - default off | `provider-swift/Sources/ProviderCore/Inference/Memory/ModelHotSwapPlanner.swift` (`ModelHotSwapSwitch`), `ProviderLoop+ModelHotSwap.swift` (`applyModelSelectionHotSwap`), gate at the top of `ProviderLoop+ModelSelection.swift` (`applyModelSelection`). On, a selection change is planned before the first unload: target cap is checked before any retirement, survivors require a matching non-empty weight hash, retiring slots unload largest-footprint first, and a retirement failure before publication schedules restoration of previously resident models. The same Foundation-only planner also defines LRU load-admission eviction with feasibility-before-eviction and zero-gap or retire-first single-model swap plans, exercised by `ModelHotSwapSimulator` and tests; `evictUntilAvailable` and same-ID revision loading stay on their parent paths. Off restores the parent selection path byte for byte. Forwarded to the launchd provider job at the operator's exact value. See [the architecture](../architecture/model-hot-swap.md). |
+
 ### Provider availability
 
 Weekly availability lives in `provider.toml`; command behavior and presets are

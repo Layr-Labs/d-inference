@@ -412,10 +412,10 @@ struct SSDCheckpointDeltaExtendedTests {
             fileBytes: writtenSizes.reduce(0, +))
 
         func replay(parallel: Bool) throws -> (reconstructed: [Data], plans: [[SSDChunkPrefetcher.Planned]], bytesRead: Int) {
-            var bytesRead = 0
+            let bytesRead = ReadCounter()
             var opened = try store.openChain(
                 candidate, promptTokens: tokens, tracksIdentity: true, check: {},
-                beforeRead: { _ in }, countRead: { bytesRead += $0 }, blame: { _ in })
+                beforeRead: { _ in }, countRead: { bytesRead.add($0) }, blame: { _ in })
             let steps = SSDCheckpointDeltaLayout.steps(
                 root: opened[0].link.manifest, deltas: opened.compactMap(\.envelope.delta))
             let plans = SSDHybridCheckpointStore.chunkPlans(
@@ -428,7 +428,7 @@ struct SSDCheckpointDeltaExtendedTests {
                 reconstructed[tensor].append(data)
             }
             #expect(authID != nil)
-            return (reconstructed, plans, bytesRead)
+            return (reconstructed, plans, bytesRead.total)
         }
 
         let parallelResult = try replay(parallel: true)
@@ -541,6 +541,13 @@ struct SSDCheckpointDeltaExtendedTests {
         #expect(Set(qwenReplay.plans[1].filter(\.skip).map(\.index)) == [5, 6, 9, 12])
         #expect(qwenReplay.plans[2].allSatisfy { !$0.skip })
         #expect(qwenReplay.parallelBytesRead == qwenReplay.sequentialBytesRead)
+    }
+
+    private final class ReadCounter: @unchecked Sendable {
+        private let lock = NSLock()
+        private var bytes = 0
+        func add(_ count: Int) { lock.withLock { bytes += count } }
+        var total: Int { lock.withLock { bytes } }
     }
 
     private final class ReadyPublications: @unchecked Sendable {

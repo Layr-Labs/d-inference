@@ -609,8 +609,20 @@ Adversarial CPU-only coverage lives in
 `ToolCallFuzzArgumentsTests.swift` and
 `QwenJSONSchemaRewriteWidenedValidationTests.swift`.
 
+## Two-Mac layer-stage serving prototype (unwired)
+
+The offline ARCH-05 module in `libs/darkbloom-cluster/Sources/DarkbloomClusterStageServing`
+(`StageGeometry`, `StageHandoffEncoder`, `StageServingSession`) and its
+`arch05-stage-lab` receipt prototype layer-cut activation/state handoff,
+stage-aware scheduling and solo fallback for Qwen4-35B-A3B and Gemma 4 26B. It is
+default-off and not imported by any provider or worker runtime, so the native
+block engine and existing pair paths are unchanged. Details, modeled evidence,
+rollback boundaries and the two-Mac proof/canary plan are in
+[two-Mac layer-stage serving](two-mac-layer-stage-serving.md).
+
 ## Related
 
 - [Provider inference engine](inference.md)
+- [Two-Mac layer-stage serving prototype](two-mac-layer-stage-serving.md)
 - [Hardware and memory safeguards](hardware-support.md)
 - [Prefix-cache contracts](prefix-cache.md)

@@ -15,6 +15,11 @@ let package = Package(
         .library(name: "DarkbloomClusterRemote", targets: ["DarkbloomClusterRemote"]),
         .library(name: "DarkbloomClusterRuntime", targets: ["DarkbloomClusterRuntime"]),
         .library(name: "DarkbloomClusterPlacement", targets: ["DarkbloomClusterPlacement"]),
+        // ARCH-05 prototype, default-off and not yet imported by the provider:
+        // stage geometry, segmented activation/KV hand-off, stage-aware
+        // scheduling, solo fallback and the stage-split exactness oracle.
+        .library(name: "DarkbloomClusterStageServing", targets: ["DarkbloomClusterStageServing"]),
+        .executable(name: "arch05-stage-lab", targets: ["StageLab"]),
     ],
     dependencies: [
         // Pinned Darkbloom MLX build (same submodule the provider compiles);
@@ -35,6 +40,9 @@ let package = Package(
         // estimate and the planner. Foundation only, so the provider can plan
         // without linking the MLX runtime.
         .target(name: "DarkbloomClusterPlacement", dependencies: ["DarkbloomClusterProtocol"]),
+        // Foundation and CryptoKit only: no MLX, no provider linkage. Nothing
+        // in the provider or worker imports this target at this stage.
+        .target(name: "DarkbloomClusterStageServing"),
         .target(name: "DarkbloomClusterProcess", dependencies: ["DarkbloomClusterProtocol"]),
         .target(name: "DarkbloomClusterRemote", dependencies: ["DarkbloomClusterProtocol", "DarkbloomClusterProcess", "DarkbloomClusterBootstrap", "DarkbloomClusterSecurity"]),
         // Staged subset: the model-free closure plus tensor-level
@@ -56,6 +64,10 @@ let package = Package(
         // `Inputs` holds fixtures the tests read by path (`#filePath`), not bundle resources.
         .testTarget(name: "DarkbloomClusterRuntimeTests", dependencies: ["DarkbloomClusterRuntime", "DarkbloomClusterProtocol", "DarkbloomClusterPlacement"],
                     exclude: ["Inputs"]),
+        .testTarget(name: "DarkbloomClusterStageServingTests", dependencies: ["DarkbloomClusterStageServing"]),
+        // Offline receipt generator for the ARCH-05 stage-serving prototype:
+        //   swift run arch05-stage-lab
+        .executableTarget(name: "StageLab", dependencies: ["DarkbloomClusterStageServing"], path: "Sources/StageLab"),
         // Transport discovery + contract check (single process). Run manually:
         //   swift run cluster-loopback-check
         .executableTarget(name: "cluster-loopback-check", dependencies: [

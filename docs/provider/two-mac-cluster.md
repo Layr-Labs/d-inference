@@ -1,6 +1,6 @@
 # Two Macs as one provider (guided setup)
 
-> Last updated: 2026-11-22
+> Last updated: 2026-12-16
 
 Two Apple Silicon Macs joined by one Thunderbolt 5 cable serve a model together:
 each Mac holds part of its layers, and the pair serves as one provider. Setting
@@ -2213,6 +2213,9 @@ and they must match.
   ([how the split is chosen](#how-the-split-is-chosen)).
 - A member cannot yet download a catalog model itself (the leader downloads and
   copies).
+- Layer-stage lookahead scheduling and activation handoff are only an offline
+  prototype; they are not wired into the pair or Qwen4 cluster serving
+  ([prototype and qualification plan](../architecture/two-mac-layer-stage-serving.md)).
 
 ## Developer notes
 

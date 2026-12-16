@@ -120,13 +120,15 @@ extension EngineV2Bridge {
             preemption = shapeWarmupPreemption(requireNominalPosture: requireNominalPosture)
             if preemption != nil { break }
             guard remainingSeconds() >= 1 else { outcome = "budget"; break }
-            // Both probes render one prompt, so the repeat has the first run's
-            // shapes. Each retry of a cell renders an example that neither the
+            // Both probes use the same prompt, so the repeat has the first run's
+            // shapes. Each retry of a cell uses an example that neither the
             // probe nor another cell of this pass uses.
             let variant = probing ? cells.count : index + earlyStops * (cells.count + 1)
-            guard let tokens = try? modelCalibrationPrompt(targetTokens: cell.promptTokens,
-                variant: variant) else { outcome = "refused"; break }
-            // Sizing a long prompt takes several template renders; the cell gets what is left.
+            let tokens = shapeWarmupPrompt(targetTokens: cell.promptTokens, variant: variant)
+            preemption = shapeWarmupPreemption(requireNominalPosture: requireNominalPosture)
+            if preemption != nil { break }
+            guard !tokens.isEmpty else { outcome = "refused"; break }
+            // Seed encoding shares the cell budget.
             let cellSeconds = remainingSeconds()
             guard cellSeconds >= 1 else { outcome = "budget"; break }
             let stepStarted = clock.now
@@ -192,7 +194,7 @@ extension EngineV2Bridge {
     /// cells: once per loaded engine, on private engines with their own
     /// scratch pools, while this slot admits nothing (the startup preload runs
     /// before the provider registers or its local API opens). Its prompts are
-    /// drawn from one rendered calibration prompt; nothing is persisted.
+    /// drawn from one short tokenized passage; nothing is persisted.
     private func runInkling2DepthWarmupIfDue(width: Int) async {
         guard modelCalibration.shapeWarmupPlan == .inkling2, !modelCalibration.inkling2DepthWarmupFinished,
             let runner = modelCalibration.inkling2DepthWarmup, Inkling2DepthWarmup.enabled(),
@@ -204,9 +206,8 @@ extension EngineV2Bridge {
         let cells = Inkling2DepthWarmup.plan(servedRows: min(width, runner.servedRows),
             speculativeRows: runner.speculativeRows, drafterAvailable: runner.drafterAvailable,
             contextTokens: context)
-        guard let base = try? modelCalibrationPrompt(
-            targetTokens: Inkling2DepthWarmup.longPromptTokens, variant: cells.count + 1), !base.isEmpty
-        else {
+        let base = shapeWarmupPrompt(targetTokens: Inkling2DepthWarmup.longPromptTokens, variant: cells.count + 1)
+        guard !base.isEmpty else {
             Self.shapeWarmupLogger.info("Inkling 2 depth warmup \(modelId): refused 0/\(cells.count) cells (prompt)")
             return
         }

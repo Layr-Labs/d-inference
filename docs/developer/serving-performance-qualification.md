@@ -39,6 +39,11 @@ prediction-error envelope.
 
 ## Verify local evidence
 
+For a startup-warmup comparison, match the initial shader cache, model and
+serving width. Record listener-ready time, completed warmup cells and the first
+long request's TTFT. The excluded shape cells use repeated IDs from a short
+encoding; any measured calibration rate still uses complete templated prompts.
+
 Keep [automatic startup calibration](../architecture/inference.md#model-startup-calibration)
 separate from profile qualification. `ModelCalibrationPolicy.startup` collects
 bounded, uncached solo measurements on the loaded engine without requiring customer work;

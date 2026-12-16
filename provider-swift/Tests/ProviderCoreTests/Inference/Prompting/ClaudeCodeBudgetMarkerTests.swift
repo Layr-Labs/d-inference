@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 import MLXLMServer
 
@@ -166,5 +167,66 @@ struct ClaudeCodeBudgetMarkerTests {
         #expect(normalized.count == 2)
         #expect(normalized[0].content.text == "Policy.")
         #expect(normalized[1].content.text == "hi")
+    }
+
+    @Test("markers are stripped before GLM-5.3 normalizedInput validation")
+    func glmNormalizedInputStripsMarkers() throws {
+        func messages(_ body: String) throws -> [[String: any Sendable]] {
+            let data = Data(body.utf8)
+            let request = try ProviderLoop.decodeOpenAIRequest(data, modelType: "glm5_next")
+            let prepared = try ToolChoicePromptPolicy.prepare(request, modelType: "glm5_next")
+            return try ProviderPromptContractPipeline.normalizedInput(
+                prepared: prepared, request: request, modelType: "glm5_next",
+                templateControls: ProviderLoop.extractChatTemplateControls(from: data)).messages
+        }
+        let marked = try messages(
+            #"{"model":"fixture-glm5-not-registered","messages":[{"role":"system","content":"Policy.\n\n<total_tokens>42 tokens left</total_tokens>"},{"role":"user","content":"hi"}]}"#)
+        #expect(marked.count == 2)
+        #expect(marked[0]["content"] as? String == "Policy.")
+        let markerOnly = try messages(
+            #"{"model":"fixture-glm5-not-registered","messages":[{"role":"system","content":"\n\n<total_tokens>7 tokens left</total_tokens>"},{"role":"user","content":"hi"}]}"#)
+        #expect(markerOnly.count == 1)
+        #expect(markerOnly[0]["role"] as? String == "user")
+        #expect(markerOnly[0]["content"] as? String == "hi")
+        let parts = try messages(
+            #"{"model":"fixture-glm5-not-registered","messages":[{"role":"system","content":[{"type":"text","text":"Policy."},{"type":"text","text":"<total_tokens>5 tokens left</total_tokens>"}]},{"role":"user","content":"hi"}]}"#)
+        #expect(parts.count == 2)
+        #expect(parts[0]["content"] as? String == "Policy.")
+        let required = try messages(
+            #"{"model":"fixture-glm5-not-registered","messages":[{"role":"system","content":"<total_tokens>7 tokens left</total_tokens>"},{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"probe","parameters":{"type":"object","properties":{}}}}],"tool_choice":"required"}"#)
+        #expect(required.count == 2)
+        let instruction = try #require(required[0]["content"] as? String)
+        #expect(instruction.hasPrefix("Call the declared function 'probe' now."))
+        #expect(!instruction.hasPrefix("\n"))
+    }
+
+    @Test("markers are stripped before tool-choice and response-format preparation")
+    func stripsBeforeInstructionPreparation() throws {
+        let tool = #"{"type":"function","function":{"name":"probe","parameters":{"type":"object","properties":{}}}}"#
+        func prepared(_ body: String) throws -> ToolChoicePromptPolicy.Prepared {
+            let data = Data(body.utf8)
+            let decoded = try ProviderLoop.decodeOpenAIRequest(data)
+            let formatted = try OpenAIResponseFormatSupport.preparedRequest(decoded)
+            return try MultiModelBatchSchedulerEngine.servingToolPolicy(
+                formatted, modelType: "qwen3_5_moe",
+                controls: ProviderLoop.extractChatTemplateControls(from: data),
+                allowInternalSchemaMetadata: false, glm5PairPostValidation: false)
+        }
+        let messages = #"{"role":"system","content":"\n\n<total_tokens>7 tokens left</total_tokens>"},{"role":"user","content":"hi"}"#
+        let prefix = #"{"model":"DarkBloom/Qwen3.8-Flash-Next-Q4-mtp","messages":["# + messages
+            + #"],"tools":["# + tool + #"],"tool_choice":"required""#
+        let required = try prepared(prefix + "}")
+        #expect(required.messages.count == 2)
+        #expect(required.messages[0].role == .system)
+        #expect(required.messages[0].content.text.hasPrefix("Call the declared function 'probe' now."))
+        #expect(!required.messages[0].content.text.hasPrefix("\n"))
+        let json = try prepared(prefix + #","response_format":{"type":"json_object"}}"#)
+        #expect(json.messages.count == 2)
+        #expect(json.messages[0].role == .system)
+        let text = json.messages[0].content.text
+        #expect(text.hasPrefix("You must respond with a single valid JSON object."))
+        #expect(text.contains("\n\nCall the declared function 'probe' now."))
+        #expect(!text.hasPrefix("\n"))
+        #expect(json.messages[1].role == .user)
     }
 }

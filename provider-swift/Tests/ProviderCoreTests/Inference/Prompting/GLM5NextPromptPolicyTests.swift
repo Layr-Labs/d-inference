@@ -1371,6 +1371,31 @@ struct GLM5NextPromptPolicyTests {
         #expect(GLM5NextPromptPolicy.$referenceToolHistoryForTesting.withValue(true) { GLM5NextPromptPolicy.referenceToolHistory })
         #expect(!GLM5NextPromptPolicy.$referenceToolHistoryForTesting.withValue(false) { GLM5NextPromptPolicy.referenceToolHistory })
     }
+
+    @Test func clientBudgetMarkersStripBeforeGLMRender() throws {
+        let template = try shippedTemplate()
+        let corpus = try goldens()
+        let systemCase = try #require(corpus.cases.first { $0.id == "low-unicode-escapes" })
+        var request = try #require(
+            JSONSerialization.jsonObject(with: JSONEncoder().encode(systemCase.request)) as? [String: Any])
+        var messages = try #require(request["messages"] as? [[String: Any]])
+        let original = try #require(messages[0]["content"] as? String)
+        messages[0]["content"] = original + "\n\n<total_tokens>42 tokens left</total_tokens>"
+        request["messages"] = messages
+        let marked = try normalized(JSONSerialization.data(withJSONObject: request))
+        #expect(try render(marked, with: template) == systemCase.rendered)
+        let plainCase = try #require(corpus.cases.first { $0.id == "plain-default" })
+        let markerOnly = Data(
+            #"{"model":"fixture-glm5-not-registered","messages":[{"role":"system","content":"\n\n<total_tokens>7 tokens left</total_tokens>"},{"role":"user","content":"Hello."}]}"#.utf8)
+        #expect(try render(try normalized(markerOnly), with: template) == plainCase.rendered)
+        let parts = Data(
+            #"{"model":"fixture-glm5-not-registered","messages":[{"role":"system","content":[{"type":"text","text":"Keep literal text."},{"type":"text","text":"<total_tokens>5 tokens left</total_tokens>"}]},{"role":"user","content":"hi"}]}"#.utf8)
+        let cleanParts = Data(
+            #"{"model":"fixture-glm5-not-registered","messages":[{"role":"system","content":[{"type":"text","text":"Keep literal text."},{"type":"text","text":""}]},{"role":"user","content":"hi"}]}"#.utf8)
+        let partsRender = try render(try normalized(parts), with: template)
+        #expect(partsRender == (try render(try normalized(cleanParts), with: template)))
+        #expect(!partsRender.contains("<total_tokens>"))
+    }
 }
 
 /// A tokenizer whose rendered generation prompt ends with an open `<think>`.

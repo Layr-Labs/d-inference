@@ -717,8 +717,8 @@ public enum LaunchAgent: Sendable {
     /// `0` keeps each image at the checkpoint's own size (the default).
     /// `DARKBLOOM_QWEN4_DECODE_TEXT_POSITIONS`: Qwen4-35B-A3B requests that
     /// carry positions pass them to their decode steps in the text form (SDK
-    /// `EngineLoopV2.qwen4DecodeTextPositions`, read once per process); off
-    /// pending positioned verification parity. Forward operator values only.
+    /// `EngineLoopV2.qwen4DecodeTextPositions`, read once per process); on
+    /// by provider default. Forward operator `0` to restore broadcast positions.
     /// The SDK's native Qwen4 kill switches (`Qwen4KillSwitches.all`) are
     /// forwarded by `passthroughEnvironment` only at a restoring value.
     /// `DARKBLOOM_LOCAL_MEMORY_WAIT_SECONDS`: a bound on how long the owner's

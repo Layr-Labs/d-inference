@@ -3,21 +3,21 @@ import Testing
 @testable import ProviderCore
 
 /// Qwen4's decode text-positions switch (`DARKBLOOM_QWEN4_DECODE_TEXT_POSITIONS`,
-/// read once per process by the SDK): on by default through
-/// `SDKFeatureDefaults`, `0` turns it off, and an operator's value reaches the
-/// installed service while the release's own `1` never is written there. It
+/// read once per process by the SDK): off unless the operator enables it.
+/// A previous release's injected `1` must not be persisted. It
 /// is not a reviewed kill switch, whose forwarding keeps only restoring values.
 @Suite("Qwen4 decode text positions switch")
 struct Qwen4DecodeTextPositionsSwitchTests {
     static let key = "DARKBLOOM_QWEN4_DECODE_TEXT_POSITIONS"
 
-    /// The ONE default-on test: unset, and an EMPTY value (counted as unset),
-    /// both get the SDK's on word set explicitly by the release.
-    @Test func onByDefaultWhenUnsetOrEmpty() {
-        #expect(SDKFeatureDefaults.onByDefault.contains(Self.key))
+    @Test func respectsSDKDefaultAndClearsOldParentInjection() {
+        #expect(!SDKFeatureDefaults.onByDefault.contains(Self.key))
         #expect(SDKFeatureDefaults.injectableKeys.contains(Self.key))
-        #expect(SDKFeatureDefaults.plan(environment: [:]).set[Self.key] == "1")
-        #expect(SDKFeatureDefaults.plan(environment: [Self.key: ""]).set[Self.key] == "1")
+        #expect(SDKFeatureDefaults.plan(environment: [:]).set[Self.key] == nil)
+        #expect(SDKFeatureDefaults.plan(environment: [Self.key: ""]).set[Self.key] == nil)
+        let old = [Self.key: "1", SDKFeatureDefaults.injectedMarkerKey: Self.key]
+        #expect(SDKFeatureDefaults.plan(environment: old).unset.contains(Self.key))
+        #expect(LaunchAgent.passthroughEnvironment(from: old, injected: [])[Self.key] == nil)
     }
 
     /// An EMPTY value is never written into a service plist (the LaunchAgent

@@ -88,6 +88,8 @@ public enum Gemma4KillSwitches {
         Switch("DARKBLOOM_GEMMA4_DECODE_STEPS_BETWEEN_CHUNKS", .oneOf(["0", "2"])),
         Switch("DARKBLOOM_GEMMA4_MTP_COUPLED", .offWord),
         Switch("DARKBLOOM_GEMMA4_CERTIFIED_HEAD", .offWord),
+        Switch("DARKBLOOM_GEMMA4_CERTIFIED_HEAD_MULTI_ROW", .offWord),
+        Switch("DARKBLOOM_GEMMA4_CERTIFIED_HEAD_TEMPERATURE", .offWord),
         // Provider-side MTP admission; capacity changes drop the profile.
         Switch("DARKBLOOM_GEMMA_NATIVE_ROWS_BEFORE_ASSISTANT", .offWord, capacity: true, onByDefault: true),
         // Provider-side Gemma prompt/parser switches (pinned to providerVersion).

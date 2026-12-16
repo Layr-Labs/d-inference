@@ -416,8 +416,9 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
 
     /// One serving attempt of `streamChatCompletion`: the request with its usage signal.
     private func streamChatCompletionAttempt(
-        request: OpenAIChatCompletionRequest, requestUsage: EngineV2RequestUsageSignal
+        request rawRequest: OpenAIChatCompletionRequest, requestUsage: EngineV2RequestUsageSignal
     ) async throws -> AsyncThrowingStream<MLXServerGenerationEvent, Error> {
+        let request = ChatTemplateFixes.droppingClientBudgetMarkers(rawRequest)
         // Capture before acquisition and tokenization consume the budget.
         // Preparation can run on another task, so the value is passed
         // explicitly instead of being read from the task-local again.

@@ -110,7 +110,7 @@ enum ChatTemplateFixes {
         }
     }
 
-    private static func droppingClientBudgetMarkers(
+    static func droppingClientBudgetMarkers(
         _ messages: [OpenAIChatMessage]
     ) -> [OpenAIChatMessage] {
         messages.compactMap { message in
@@ -134,6 +134,16 @@ enum ChatTemplateFixes {
             }
             return message
         }
+    }
+
+    /// Strip the marker from a decoded request before family preparation and
+    /// before tool-choice or response-format instructions are assembled.
+    static func droppingClientBudgetMarkers(
+        _ request: OpenAIChatCompletionRequest
+    ) -> OpenAIChatCompletionRequest {
+        var request = request
+        request.messages = droppingClientBudgetMarkers(request.messages)
+        return request
     }
 
     /// `declared` are the caller's tool declarations as sent, before ingress

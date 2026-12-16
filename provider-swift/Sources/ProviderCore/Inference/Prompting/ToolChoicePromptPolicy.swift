@@ -4,7 +4,7 @@ import MLXLMServer
 
 enum ToolChoicePromptPolicy {
     struct Prepared: Sendable {
-        let messages: [OpenAIChatMessage]
+        var messages: [OpenAIChatMessage]
         let tools: [OpenAITool]?
         let mode: ToolConstraintMode
         let compiledTools: [CompiledToolSchema]?
@@ -157,11 +157,12 @@ enum ToolChoicePromptPolicy {
     }
 
     static func prepare(
-        _ request: OpenAIChatCompletionRequest,
+        _ rawRequest: OpenAIChatCompletionRequest,
         modelType: String? = nil,
         allowInternalSchemaMetadata: Bool = true,
         glm5PairPostValidation: Bool = false
     ) throws -> Prepared {
+        let request = ChatTemplateFixes.droppingClientBudgetMarkers(rawRequest)
         let responseFormat = try FlintResponseFormat.resolve(request, modelType: modelType)
         var choice = try prepareToolChoice(
             request, modelType: modelType, allowInternalSchemaMetadata: allowInternalSchemaMetadata)

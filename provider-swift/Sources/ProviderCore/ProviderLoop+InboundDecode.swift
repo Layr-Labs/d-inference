@@ -31,7 +31,7 @@ extension ProviderLoop {
         _ data: Data,
         modelType: String? = nil
     ) throws -> OpenAIChatCompletionRequest {
-        try checkedToolCallArguments(decodeRepairedOpenAIRequest(repairedRequestBody(data, modelType: modelType)))
+        try checkedInboundRequest(decodeRepairedOpenAIRequest(repairedRequestBody(data, modelType: modelType)))
     }
 
     /// `decodeOpenAIRequest` plus the body extensions, equal to the separate
@@ -44,23 +44,23 @@ extension ProviderLoop {
             let decoded = try? JSONDecoder().decode(InboundChatRequest.self, from: data)
         {
             return InboundChatRequest(
-                request: try checkedToolCallArguments(decoded.request),
+                request: try checkedInboundRequest(decoded.request),
                 extensions: decoded.extensions.capturingTemplateJSON(from: data))
         }
         // The extensions always come from the original bytes, like the
         // per-field extractors; the request keeps the strict and repair paths.
         return InboundChatRequest(
-            request: try checkedToolCallArguments(decodeRepairedOpenAIRequest(repaired)),
+            request: try checkedInboundRequest(decodeRepairedOpenAIRequest(repaired)),
             extensions: InboundChatExtensions(from: data).capturingTemplateJSON(from: data))
     }
 
-    private static func checkedToolCallArguments(
+    private static func checkedInboundRequest(
         _ request: OpenAIChatCompletionRequest
     ) throws -> OpenAIChatCompletionRequest {
         guard !JSONNestingLimit.refusesToolCallArguments(in: request.messages) else {
             throw JSONNestingLimit.argumentsRefusal
         }
-        return request
+        return ChatTemplateFixes.droppingClientBudgetMarkers(request)
     }
 
     private static func repairedRequestBody(_ data: Data, modelType: String? = nil) throws -> Data {
@@ -167,7 +167,8 @@ extension ProviderLoop {
         modelType: String?,
         templateControls: ChatTemplateControls
     ) -> Int {
-        guard let request = try? templateControls.rawMiMoTools.restoring(request, modelType: modelType),
+        let strippedRequest = ChatTemplateFixes.droppingClientBudgetMarkers(request)
+        guard let request = try? templateControls.rawMiMoTools.restoring(strippedRequest, modelType: modelType),
             let prepared = try? ToolChoicePromptPolicy.prepare(request, modelType: modelType) else { return 0 }
         if modelType == "mimo_v2" || GLM5NextPromptPolicy.applies(modelType: modelType)
             || ((TemplateJSONOrder.asks(templateControls.templateJSON)

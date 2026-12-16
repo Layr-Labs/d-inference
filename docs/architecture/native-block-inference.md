@@ -417,16 +417,16 @@ prompt; the first 4 prompts and every `DARKBLOOM_GEMMA4_NATIVE_ENCODER_VERIFY`
 after, off-path in `shadow`); a disagreement disables the native route for that
 tokenizer in `on`, and stops shadow comparisons in `shadow`. `VERIFY=0`
 disables all sampled comparisons, including the first 4; the load-time
-self-check still runs. The self-check and runtime comparison are injectable
-for tests through `Gemma4NativeChatHooks` (`LocalTokenizerLoader(environment:
-gemma4Hooks:)`; production uses `.live`); this adds no environment keys and
-the LaunchAgent forwarding is unchanged. The contract renderer names
-`gemma4-native-encoder-v1` only while `on` with either pinned template sha256.
-Any other model type, template hash, unknown input shape or renderer error
-falls back to the unchanged swift-jinja route (`TemplateRenderStack`); with the
-switch off none of the native renderer runs. While `on`, the prompt contract
-renderer is `gemma4-native-encoder-v1`; `off` and `shadow` keep the shared
-renderer version.
+self-check still runs. The self-check, shadow native comparison and runtime
+reference are injectable for tests through `Gemma4NativeOracleHooks`
+(`LocalTokenizerLoader(environment:gemma4OracleHooks:)`; production passes
+nil); this adds no environment keys and the LaunchAgent forwarding is
+unchanged. The prompt contract renderer stays `swift-jinja-request-date-compatible-v4`
+in every mode: the native render is byte-identical to the served template
+(same token IDs), so an environment flag or unverified self-check never claims
+a different contract identity. Any other model type, template hash, unknown
+input shape or renderer error falls back to the unchanged swift-jinja route
+(`TemplateRenderStack`); with the switch off none of the native renderer runs.
 
 The CPU-only `Gemma4NativeChatEncodingBenchmarkTests` suite logs, without any
 wall-clock threshold: render timings for the simple/tool/long-history prompts,

@@ -267,7 +267,7 @@ struct Gemma4NativeChatEncodingParityTests {
         #expect(Gemma4NativeChatEncoder.supportsTemplate(nonQATSource))
         #expect(Gemma4NativeChatEncoder.template(for: nonQATSource + "\n") == nil)
         #expect(!Gemma4NativeChatEncoder.supportsTemplate(nonQATSource + "\n"))
-        #expect(PromptContractIdentity.gemma4NativeEncoderTemplateSHA256s
+        #expect(Gemma4NativeChatEncoder.supportedTemplateSHA256s
             == Set([Self.templateSHA256, Self.nonQATTemplateSHA256]))
         // The two pinned artifacts are distinct templates with distinct output.
         let qatTemplate = try Self.compiledTemplate(url: Self.templateURL)

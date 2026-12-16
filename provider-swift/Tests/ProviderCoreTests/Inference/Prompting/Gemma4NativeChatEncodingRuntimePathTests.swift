@@ -1,7 +1,7 @@
 // Copyright © 2026 Eigen Labs.
 //
 // CPU-only runtime-path tests for `Gemma4NativeChatEncoding`'s injectable
-// hooks (`Gemma4NativeChatHooks`): load-time self-check failure, synchronous
+// hooks (`Gemma4NativeOracleHooks`): load-time self-check failure, synchronous
 // first-four verification mismatch, shadow mismatch, background sampled
 // verification mismatch, `VERIFY=0`, and off/unknown modes never touching the
 // hooks. Each test uses the synthetic Gemma tokenizer directory carrying the
@@ -12,6 +12,7 @@ import Crypto
 import Foundation
 import MLXLMCommon
 import Testing
+import Tokenizers
 
 @testable import ProviderCore
 
@@ -111,13 +112,12 @@ struct Gemma4NativeChatEncodingRuntimePathTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let off = try await Self.baselineOff(directory)
         let recorder = HookRecorder()
-        recorder.setSelfCheck { _ in false }
+        recorder.setSelfCheck { _, _, _ in false }
         let on = try await LocalTokenizerLoader(
-            environment: Self.environment("on", verify: "1"), gemma4Hooks: recorder.hooks()
+            environment: Self.environment("on", verify: "1"), gemma4OracleHooks: recorder.hooks()
         ).load(from: directory)
         let scoped = try #require(on as? any PromptTokenCaching)
         #expect(recorder.selfCheckCalls == 1)
-        #expect(recorder.templatesSeenBySelfCheck == [.qat])
         for index in 0..<5 {
             let input = try Self.prompt("Self-check fallback \(index)")
             let expected = try off.applyChatTemplate(
@@ -131,11 +131,8 @@ struct Gemma4NativeChatEncodingRuntimePathTests {
         #expect(recorder.referenceCalls == 0, "disabled state must skip native serving and sampled verification")
         #expect(recorder.nativeTokensCalls == 0)
         #expect(recorder.disableCalls == 0, "load-time self-check failure starts disabled without a runtime disable")
-        // Contract identity note: `PromptContractIdentity.compute(modelDirectory:)`
-        // is derived from the environment and the raw template hash alone; it
-        // does not run this loader self-check, so it still names
-        // `gemma4-native-encoder-v1` for the pinned template under `on` even
-        // though this tokenizer serves swift-jinja.
+        // Prompt contract identity stays the shared template renderer in every
+        // mode; a loader self-check cannot change it.
     }
 
     @Test func synchronousFirstFourMismatchFallsBackAndDisablesRoute() async throws {
@@ -143,9 +140,9 @@ struct Gemma4NativeChatEncodingRuntimePathTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let off = try await Self.baselineOff(directory)
         let recorder = HookRecorder()
-        recorder.setReference { _ in .success([10_000, 10_001]) }
+        recorder.setReference { _, _, _, _, _ in .success([10_000, 10_001]) }
         let on = try await LocalTokenizerLoader(
-            environment: Self.environment("on", verify: "1"), gemma4Hooks: recorder.hooks()
+            environment: Self.environment("on", verify: "1"), gemma4OracleHooks: recorder.hooks()
         ).load(from: directory)
         let first = try Self.prompt("First prompt")
         let expected = try off.applyChatTemplate(
@@ -172,9 +169,9 @@ struct Gemma4NativeChatEncodingRuntimePathTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let off = try await Self.baselineOff(directory)
         let recorder = HookRecorder()
-        recorder.setNativeTokens { _ in [10_000] }
+        recorder.setNativeTokens { _, _, _, _, _, _ in [10_000] }
         let shadow = try await LocalTokenizerLoader(
-            environment: Self.environment("shadow", verify: "1"), gemma4Hooks: recorder.hooks()
+            environment: Self.environment("shadow", verify: "1"), gemma4OracleHooks: recorder.hooks()
         ).load(from: directory)
         let first = try Self.prompt("Shadow first")
         let expected = try off.applyChatTemplate(
@@ -197,7 +194,6 @@ struct Gemma4NativeChatEncodingRuntimePathTests {
         #expect(recorder.nativeTokensCalls == 1, "shadow mismatch must stop further comparisons")
         #expect(recorder.disableCalls == 1)
         #expect(recorder.selfCheckCalls == 1)
-        #expect(recorder.templatesSeenBySelfCheck == [.qat])
     }
 
     @Test func backgroundSampledVerificationMismatchDisablesRoute() async throws {
@@ -205,14 +201,19 @@ struct Gemma4NativeChatEncodingRuntimePathTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let off = try await Self.baselineOff(directory)
         let recorder = HookRecorder()
-        recorder.setReference { request in
+        recorder.setReference { messages, tools, additionalContext, _, upstream in
             if recorder.referenceCalls >= 5 {
                 return .success([10_000])
             }
-            return Gemma4NativeChatHooks.live.reference(request)
+            return Result {
+                let rendered = try Gemma4NativeChatEncoder.render(
+                    messages: messages, tools: tools, additionalContext: additionalContext,
+                    bosToken: "<bos>")
+                return upstream.encode(text: rendered, addSpecialTokens: false)
+            }
         }
         let on = try await LocalTokenizerLoader(
-            environment: Self.environment("on", verify: "1"), gemma4Hooks: recorder.hooks()
+            environment: Self.environment("on", verify: "1"), gemma4OracleHooks: recorder.hooks()
         ).load(from: directory)
         for index in 0..<4 {
             let input = try Self.prompt("Sync verify \(index)")
@@ -250,7 +251,7 @@ struct Gemma4NativeChatEncodingRuntimePathTests {
         let off = try await Self.baselineOff(directory)
         let onRecorder = HookRecorder()
         let on = try await LocalTokenizerLoader(
-            environment: Self.environment("on", verify: "0"), gemma4Hooks: onRecorder.hooks()
+            environment: Self.environment("on", verify: "0"), gemma4OracleHooks: onRecorder.hooks()
         ).load(from: directory)
         let scoped = try #require(on as? any PromptTokenCaching)
         for index in 0..<6 {
@@ -274,7 +275,7 @@ struct Gemma4NativeChatEncodingRuntimePathTests {
 
         let shadowRecorder = HookRecorder()
         let shadow = try await LocalTokenizerLoader(
-            environment: Self.environment("shadow", verify: "0"), gemma4Hooks: shadowRecorder.hooks()
+            environment: Self.environment("shadow", verify: "0"), gemma4OracleHooks: shadowRecorder.hooks()
         ).load(from: directory)
         for index in 0..<3 {
             let input = try Self.prompt("Shadow verify zero \(index)")
@@ -295,7 +296,7 @@ struct Gemma4NativeChatEncodingRuntimePathTests {
         for mode in ["off", "0", "false", "enabled", "bogus", "", " "] {
             let recorder = HookRecorder()
             let tokenizer = try await LocalTokenizerLoader(
-                environment: Self.environment(mode, verify: "1"), gemma4Hooks: recorder.hooks()
+                environment: Self.environment(mode, verify: "1"), gemma4OracleHooks: recorder.hooks()
             ).load(from: directory)
             let scoped = try #require(tokenizer as? any PromptTokenCaching)
             #expect(recorder.selfCheckCalls == 0, "\(mode)")
@@ -324,60 +325,68 @@ private final class HookRecorder: @unchecked Sendable {
     private var _nativeTokensCalls = 0
     private var _referenceCalls = 0
     private var _disableCalls = 0
-    private var _templatesSeenBySelfCheck: [Gemma4NativeChatEncoder.ServedTemplate] = []
-    private var _selfCheck: @Sendable (Gemma4NativeChatHooks.SelfCheckRequest) -> Bool = { _ in true }
-    private var _nativeTokens: @Sendable (Gemma4NativeChatHooks.RuntimeRequest) -> [Int]? =
-        Gemma4NativeChatHooks.live.nativeTokens
-    private var _reference: @Sendable (Gemma4NativeChatHooks.RuntimeRequest) -> Result<[Int], Error> =
-        Gemma4NativeChatHooks.live.reference
+    private var _selfCheck: @Sendable (any Tokenizers.Tokenizer, String, String?) -> Bool = { _, _, _ in true }
+    private var _nativeTokens: Gemma4NativeOracleHooks.NativeTokens?
+    private var _reference: Gemma4NativeOracleHooks.Reference?
 
     var selfCheckCalls: Int { lock.withLock { _selfCheckCalls } }
     var nativeTokensCalls: Int { lock.withLock { _nativeTokensCalls } }
     var referenceCalls: Int { lock.withLock { _referenceCalls } }
     var disableCalls: Int { lock.withLock { _disableCalls } }
-    var templatesSeenBySelfCheck: [Gemma4NativeChatEncoder.ServedTemplate] {
-        lock.withLock { _templatesSeenBySelfCheck }
-    }
 
-    func setSelfCheck(_ implementation: @escaping @Sendable (Gemma4NativeChatHooks.SelfCheckRequest) -> Bool) {
+    func setSelfCheck(_ implementation: @escaping @Sendable (any Tokenizers.Tokenizer, String, String?) -> Bool) {
         lock.withLock { _selfCheck = implementation }
     }
 
-    func setNativeTokens(
-        _ implementation: @escaping @Sendable (Gemma4NativeChatHooks.RuntimeRequest) -> [Int]?
-    ) {
+    func setNativeTokens(_ implementation: @escaping Gemma4NativeOracleHooks.NativeTokens) {
         lock.withLock { _nativeTokens = implementation }
     }
 
-    func setReference(
-        _ implementation: @escaping @Sendable (Gemma4NativeChatHooks.RuntimeRequest) -> Result<[Int], Error>
-    ) {
+    func setReference(_ implementation: @escaping Gemma4NativeOracleHooks.Reference) {
         lock.withLock { _reference = implementation }
     }
 
-    func hooks() -> Gemma4NativeChatHooks {
-        Gemma4NativeChatHooks(
-            selfCheck: { [self] request in
-                let implementation = lock.withLock { () -> @Sendable (Gemma4NativeChatHooks.SelfCheckRequest) -> Bool in
+    func hooks() -> Gemma4NativeOracleHooks {
+        Gemma4NativeOracleHooks(
+            selfCheck: { [self] upstream, template, bosToken in
+                let implementation = lock.withLock {
+                    () -> @Sendable (any Tokenizers.Tokenizer, String, String?) -> Bool in
                     _selfCheckCalls += 1
-                    _templatesSeenBySelfCheck.append(request.servedTemplate)
                     return _selfCheck
                 }
-                return implementation(request)
+                return implementation(upstream, template, bosToken)
             },
-            nativeTokens: { [self] request in
-                let implementation = lock.withLock { () -> @Sendable (Gemma4NativeChatHooks.RuntimeRequest) -> [Int]? in
-                    _nativeTokensCalls += 1
-                    return _nativeTokens
-                }
-                return implementation(request)
-            },
-            reference: { [self] request in
-                let implementation = lock.withLock { () -> @Sendable (Gemma4NativeChatHooks.RuntimeRequest) -> Result<[Int], Error> in
+            reference: { [self] messages, tools, additionalContext, template, upstream in
+                let implementation = lock.withLock {
+                    () -> Gemma4NativeOracleHooks.Reference? in
                     _referenceCalls += 1
                     return _reference
                 }
-                return implementation(request)
+                if let implementation {
+                    return implementation(messages, tools, additionalContext, template, upstream)
+                }
+                return Result {
+                    try upstream.applyChatTemplate(
+                        messages: messages, chatTemplate: .literal(template),
+                        addGenerationPrompt: true, truncation: false, maxLength: nil,
+                        tools: tools, additionalContext: additionalContext)
+                }
+            },
+            nativeTokens: { [self] messages, tools, additionalContext, bosToken, servedTemplate, upstream in
+                let implementation = lock.withLock {
+                    () -> Gemma4NativeOracleHooks.NativeTokens? in
+                    _nativeTokensCalls += 1
+                    return _nativeTokens
+                }
+                if let implementation {
+                    return implementation(
+                        messages, tools, additionalContext, bosToken, servedTemplate, upstream)
+                }
+                guard let rendered = try? Gemma4NativeChatEncoder.render(
+                    messages: messages, tools: tools, additionalContext: additionalContext,
+                    bosToken: bosToken, template: servedTemplate)
+                else { return nil }
+                return upstream.encode(text: rendered, addSpecialTokens: false)
             },
             didDisable: { [self] in
                 lock.withLock { _disableCalls += 1 }

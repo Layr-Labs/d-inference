@@ -330,7 +330,7 @@ struct Gemma4NativeChatEncodingIntegrationTests {
         }
     }
 
-    @Test func contractIdentityNamesNativeRendererOnlyForPinnedTemplate() async throws {
+    @Test func contractIdentityStaysSharedAcrossModesAndTemplates() async throws {
         let pinnedDirectory = try Self.tokenizerDirectory()
         let mutatedDirectory = try Self.tokenizerDirectory(
             template: try String(contentsOf: Self.templateURL, encoding: .utf8) + "\n")
@@ -341,19 +341,65 @@ struct Gemma4NativeChatEncodingIntegrationTests {
         let on = [Self.flagKey: "on"]
         let pinnedOff = try PromptContractIdentity.compute(modelDirectory: pinnedDirectory, environment: [:])
         let pinnedOn = try PromptContractIdentity.compute(modelDirectory: pinnedDirectory, environment: on)
-        #expect(pinnedOn != pinnedOff, "on with the pinned template must change the contract renderer")
+        #expect(pinnedOn == pinnedOff, "native on must keep the shared template contract identity")
         let mutatedOff = try PromptContractIdentity.compute(modelDirectory: mutatedDirectory, environment: [:])
         let mutatedOn = try PromptContractIdentity.compute(modelDirectory: mutatedDirectory, environment: on)
-        #expect(mutatedOn == mutatedOff, "mutated template must keep the shared swift-jinja renderer")
-        #expect(PromptContractIdentity.renderer(
-            modelType: "gemma4", templateSHA256: PromptContractIdentity.gemma4NativeEncoderTemplateSHA256,
-            environment: on) == PromptContractIdentity.gemma4NativeEncoderRenderer)
-        #expect(PromptContractIdentity.renderer(
-            modelType: "gemma4", templateSHA256: nil, environment: on)
-            == PromptContractIdentity.rendererVersion)
-        #expect(PromptContractIdentity.renderer(
-            modelType: "gemma4", templateSHA256: String(repeating: "0", count: 64), environment: on)
-            == PromptContractIdentity.rendererVersion)
+        #expect(mutatedOn == mutatedOff, "mutated template keeps the shared renderer")
+        for type in ["gemma4", "gemma4_text"] {
+            for environment in [[:], [Self.flagKey: "off"], [Self.flagKey: "shadow"], [Self.flagKey: "on"]] {
+                #expect(PromptContractIdentity.renderer(modelType: type, environment: environment)
+                    == PromptContractIdentity.rendererVersion)
+            }
+        }
+    }
+
+    @Test func selfCheckFailureDisablesNativeServingAndKeepsTemplateTokens() async throws {
+        let directory = try Self.tokenizerDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let off = try await LocalTokenizerLoader(environment: Self.environment("off")).load(from: directory)
+        let selfChecks = Counter()
+        let hooks = Gemma4NativeOracleHooks(selfCheck: { _, _, _ in
+            selfChecks.increment()
+            return false
+        })
+        let on = try await LocalTokenizerLoader(
+            environment: Self.environment("on"), gemma4OracleHooks: hooks).load(from: directory)
+        #expect(selfChecks.count == 1, "load-time self-check runs once for eligible on mode")
+        for prompt in Self.prompts() {
+            let input = try Self.normalized(prompt)
+            let expected = try off.applyChatTemplate(
+                messages: input.messages, tools: input.tools, additionalContext: prompt.context)
+            #expect(try on.applyChatTemplate(
+                messages: input.messages, tools: input.tools, additionalContext: prompt.context) == expected,
+                "\(prompt.id): self-check failure must fall back to swift-jinja")
+        }
+        let pinnedOff = try PromptContractIdentity.compute(modelDirectory: directory, environment: [:])
+        let pinnedOn = try PromptContractIdentity.compute(
+            modelDirectory: directory, environment: [Self.flagKey: "on"])
+        #expect(pinnedOn == pinnedOff, "self-check failure cannot change the contract renderer")
+    }
+
+    @Test func runtimeVerificationMismatchFallsBackAndDisablesNative() async throws {
+        let directory = try Self.tokenizerDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let off = try await LocalTokenizerLoader(environment: Self.environment("off")).load(from: directory)
+        let references = Counter()
+        let hooks = Gemma4NativeOracleHooks(reference: { _, _, _, _, _ in
+            references.increment()
+            return .success([999_999])
+        })
+        let on = try await LocalTokenizerLoader(
+            environment: Self.environment("on"), gemma4OracleHooks: hooks).load(from: directory)
+        let prompts = Array(Self.prompts().prefix(2))
+        for prompt in prompts {
+            let input = try Self.normalized(prompt)
+            let expected = try off.applyChatTemplate(
+                messages: input.messages, tools: input.tools, additionalContext: prompt.context)
+            #expect(try on.applyChatTemplate(
+                messages: input.messages, tools: input.tools, additionalContext: prompt.context) == expected,
+                "\(prompt.id): verification mismatch must fall back to swift-jinja")
+        }
+        #expect(references.count == 1, "mismatch disables native for later prompts")
     }
 
     /// Prompts valid under both served templates: the non-qat template trims a
@@ -386,7 +432,7 @@ struct Gemma4NativeChatEncodingIntegrationTests {
         #expect(Gemma4NativeChatEncoder.supportsTemplate(
             try String(contentsOf: Self.templateURL, encoding: .utf8)))
         #expect(Gemma4NativeChatEncoder.template(for: source + "\n") == nil)
-        #expect(PromptContractIdentity.gemma4NativeEncoderTemplateSHA256s == Set([
+        #expect(Gemma4NativeChatEncoder.supportedTemplateSHA256s == Set([
             Self.templateSHA256, Self.nonQATTemplatesHA256,
         ]))
         let directory = try Self.tokenizerDirectory(template: source)
@@ -416,8 +462,8 @@ struct Gemma4NativeChatEncodingIntegrationTests {
                 promptCacheScope: "gemma4-native-nonqat-\(prompt.id)") == expected,
                 "\(prompt.id): non-qat on scoped differs from off")
         }
-        // Contract identity allows both served hashes under `on`, and keeps the
-        // shared renderer under unset/off/shadow.
+        // The native render is byte-identical with the same token IDs, so every
+        // mode and both served templates keep the shared contract renderer.
         let onEnvironment = [Self.flagKey: "on"]
         let offContract = try PromptContractIdentity.compute(modelDirectory: directory, environment: [:])
         let shadowContract = try PromptContractIdentity.compute(
@@ -425,30 +471,15 @@ struct Gemma4NativeChatEncodingIntegrationTests {
         let offFlagContract = try PromptContractIdentity.compute(
             modelDirectory: directory, environment: [Self.flagKey: "off"])
         let onContract = try PromptContractIdentity.compute(modelDirectory: directory, environment: onEnvironment)
-        #expect(onContract != offContract, "non-qat template under on must name the native renderer")
+        #expect(onContract == offContract, "non-qat template under on keeps the shared contract identity")
         #expect(shadowContract == offContract)
         #expect(offFlagContract == offContract)
-        for hash in [Self.templateSHA256, Self.nonQATTemplatesHA256] {
-            for type in ["gemma4", "gemma4_text"] {
-                #expect(PromptContractIdentity.renderer(
-                    modelType: type, templateSHA256: hash, environment: onEnvironment)
-                    == PromptContractIdentity.gemma4NativeEncoderRenderer, "\(type) \(hash)")
-                #expect(PromptContractIdentity.renderer(
-                    modelType: type, templateSHA256: hash, environment: [Self.flagKey: "shadow"])
-                    == PromptContractIdentity.rendererVersion, "\(type) \(hash)")
-                #expect(PromptContractIdentity.renderer(
-                    modelType: type, templateSHA256: hash, environment: [Self.flagKey: "off"])
-                    == PromptContractIdentity.rendererVersion, "\(type) \(hash)")
-                #expect(PromptContractIdentity.renderer(modelType: type, templateSHA256: hash, environment: [:])
-                    == PromptContractIdentity.rendererVersion, "\(type) \(hash)")
+        for type in ["gemma4", "gemma4_text", "gemma4_vision"] {
+            for environment in [[:], [Self.flagKey: "off"], [Self.flagKey: "shadow"], onEnvironment] {
+                #expect(PromptContractIdentity.renderer(modelType: type, environment: environment)
+                    == PromptContractIdentity.rendererVersion, "\(type)")
             }
         }
-        #expect(PromptContractIdentity.renderer(
-            modelType: "gemma4", templateSHA256: String(repeating: "b", count: 64),
-            environment: onEnvironment) == PromptContractIdentity.rendererVersion)
-        #expect(PromptContractIdentity.renderer(
-            modelType: "gemma4_vision", templateSHA256: Self.nonQATTemplatesHA256,
-            environment: onEnvironment) == PromptContractIdentity.rendererVersion)
     }
 
     @Test func explicitTemplateOverloadSelectsThePassedTemplateVariant() async throws {
@@ -518,4 +549,13 @@ struct Gemma4NativeChatEncodingIntegrationTests {
         #expect(interval.isDisabled)
         #expect(!interval.recordServed().sample)
     }
+}
+
+
+private final class Counter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+
+    func increment() { lock.withLock { value += 1 } }
+    var count: Int { lock.withLock { value } }
 }

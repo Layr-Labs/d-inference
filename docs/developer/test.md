@@ -894,12 +894,12 @@ responses, thinking, turns and media placeholders (`<|image|>`, `<|audio|>`,
 VLM processor. `Gemma4NativeChatEncodingIntegrationTests` loads a synthetic
 Gemma tokenizer directory through `LocalTokenizerLoader` and requires identical
 token arrays for `off`, `shadow` and `on`; `Gemma4NativeChatEncodingRuntimePathTests`
-drives the injectable `Gemma4NativeChatHooks` seams to exercise load-time
+drives the injectable `Gemma4NativeOracleHooks` seams to exercise load-time
 self-check failure, first-four synchronous mismatch, shadow/background
 verification mismatch, `VERIFY=0` and off/unknown modes (no new environment
 keys; LaunchAgent forwarding unchanged); `Gemma4NativeChatEncodingFlagTests`
-pins the default-off switch, LaunchAgent forwarding and prompt-contract
-renderer identity for both pinned template hashes;
+pins the default-off switch, LaunchAgent forwarding and the shared
+prompt-contract renderer in every mode;
 `Gemma4NativeChatEncodingBenchmarkTests` logs medians (and means) for the
 simple/tool/long-history prompts, medians/p95 and speedup for a multimodal/VLM
 content-part prompt, a ~10–30 KB production-shaped long agentic prompt, the

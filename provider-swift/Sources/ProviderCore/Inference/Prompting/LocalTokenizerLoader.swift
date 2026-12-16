@@ -20,17 +20,16 @@ public struct LocalTokenizerLoader: TokenizerLoader, Sendable {
     /// The environment the prompt token cache reads its settings from
     /// (`PromptTokenCachePolicy`).
     private let environment: [String: String]
-    private let gemma4Hooks: Gemma4NativeChatHooks
+    private let gemma4OracleHooks: Gemma4NativeOracleHooks?
 
     public init(environment: [String: String] = ProcessInfo.processInfo.environment) {
-        self.init(environment: environment, gemma4Hooks: .live)
+        self.environment = environment
+        self.gemma4OracleHooks = nil
     }
 
-    /// Test seam for the Gemma 4 native encoder's load-time self-check and
-    /// runtime token-array verification; production keeps `.live`.
-    init(environment: [String: String], gemma4Hooks: Gemma4NativeChatHooks) {
+    init(environment: [String: String], gemma4OracleHooks: Gemma4NativeOracleHooks) {
         self.environment = environment
-        self.gemma4Hooks = gemma4Hooks
+        self.gemma4OracleHooks = gemma4OracleHooks
     }
 
     public func load(from directory: URL) async throws -> any MLXLMCommon.Tokenizer {
@@ -81,7 +80,8 @@ public struct LocalTokenizerLoader: TokenizerLoader, Sendable {
         return LocalTokenizerBridge(
             upstream, chatTemplate: chatTemplate, modelType: modelType,
             promptCacheConfigurations: qwen4Segments == nil ? configurations : nil, environment: environment,
-            qwen4Segments: qwen4Segments, gemma4BosToken: gemma4BosToken, gemma4Hooks: gemma4Hooks)
+            qwen4Segments: qwen4Segments, gemma4BosToken: gemma4BosToken,
+            gemma4OracleHooks: gemma4OracleHooks)
     }
 
     /// swift-transformers reads an absent `clean_up_tokenization_spaces` as true; Python
@@ -274,65 +274,35 @@ private enum Gemma4NativeOracle {
     }
 }
 
-/// Injectable seams for the Gemma 4 native encoder's token-array oracle: the
-/// load-time self-check and the runtime reference/native comparison. `.live`
-/// runs the unchanged swift-jinja reference and native tokenizer; tests swap
-/// closures to force self-check failure or token-array disagreements without
-/// environment keys.
-struct Gemma4NativeChatHooks: Sendable {
-    struct SelfCheckRequest: @unchecked Sendable {
-        let upstream: any Tokenizers.Tokenizer
-        let template: String
-        let bosToken: String?
-        let servedTemplate: Gemma4NativeChatEncoder.ServedTemplate
-    }
+/// Test-only seams for the Gemma 4 load-time self-check, shadow native
+/// comparison, and verification reference; production passes nil.
+final class Gemma4NativeOracleHooks: @unchecked Sendable {
+    typealias Reference = (
+        [[String: any Sendable]], [[String: any Sendable]]?, [String: any Sendable]?, String,
+        any Tokenizers.Tokenizer
+    ) -> Result<[Int], Error>
+    typealias NativeTokens = (
+        [[String: any Sendable]], [[String: any Sendable]]?, [String: any Sendable]?, String?,
+        Gemma4NativeChatEncoder.ServedTemplate, any Tokenizers.Tokenizer
+    ) -> [Int]?
 
-    struct RuntimeRequest: @unchecked Sendable {
-        let upstream: any Tokenizers.Tokenizer
-        let messages: [[String: any Sendable]]
-        let tools: [[String: any Sendable]]?
-        let additionalContext: [String: any Sendable]?
-        let template: String
-        let bosToken: String?
-        let servedTemplate: Gemma4NativeChatEncoder.ServedTemplate
-    }
-
-    let selfCheck: @Sendable (SelfCheckRequest) -> Bool
-    let nativeTokens: @Sendable (RuntimeRequest) -> [Int]?
-    let reference: @Sendable (RuntimeRequest) -> Result<[Int], Error>
+    var selfCheck: ((any Tokenizers.Tokenizer, String, String?) -> Bool)?
+    var reference: Reference?
+    var nativeTokens: NativeTokens?
     /// Runs once when the bridge disables the native route after a mismatch.
-    let didDisable: @Sendable () -> Void
+    var didDisable: (@Sendable () -> Void)?
 
     init(
-        selfCheck: @escaping @Sendable (SelfCheckRequest) -> Bool,
-        nativeTokens: @escaping @Sendable (RuntimeRequest) -> [Int]?,
-        reference: @escaping @Sendable (RuntimeRequest) -> Result<[Int], Error>,
-        didDisable: @escaping @Sendable () -> Void = {}
+        selfCheck: ((any Tokenizers.Tokenizer, String, String?) -> Bool)? = nil,
+        reference: Reference? = nil,
+        nativeTokens: NativeTokens? = nil,
+        didDisable: (@Sendable () -> Void)? = nil
     ) {
         self.selfCheck = selfCheck
-        self.nativeTokens = nativeTokens
         self.reference = reference
+        self.nativeTokens = nativeTokens
         self.didDisable = didDisable
     }
-
-    static let live = Gemma4NativeChatHooks(
-        selfCheck: { request in
-            Gemma4NativeOracle.selfCheck(
-                upstream: request.upstream, template: request.template,
-                bosToken: request.bosToken, servedTemplate: request.servedTemplate)
-        },
-        nativeTokens: { request in
-            Gemma4NativeOracle.nativeTokens(
-                messages: request.messages, tools: request.tools,
-                additionalContext: request.additionalContext, bosToken: request.bosToken,
-                template: request.servedTemplate, upstream: request.upstream)
-        },
-        reference: { request in
-            Gemma4NativeOracle.reference(
-                messages: request.messages, tools: request.tools,
-                additionalContext: request.additionalContext, template: request.template,
-                upstream: request.upstream)
-        })
 }
 
 /// Adapter that satisfies `MLXLMCommon.Tokenizer` by forwarding to the
@@ -368,18 +338,18 @@ private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer,
     /// The served template variant selected from the raw `chat_template.jinja`
     /// (`nil` when off or the raw hash is not pinned).
     private let gemma4Template: Gemma4NativeChatEncoder.ServedTemplate?
-    private let gemma4Hooks: Gemma4NativeChatHooks
+    private let gemma4OracleHooks: Gemma4NativeOracleHooks?
 
     init(
         _ upstream: any Tokenizers.Tokenizer, chatTemplate: String?, modelType: String?,
         promptCacheConfigurations: PromptTokenCache.Configurations?, environment: [String: String],
         qwen4Segments: Qwen4DualSegmentTokenizer? = nil, gemma4BosToken: String? = nil,
-        gemma4Hooks: Gemma4NativeChatHooks = .live
+        gemma4OracleHooks: Gemma4NativeOracleHooks? = nil
     ) {
         self.upstream = upstream
         self.qwen4Segments = qwen4Segments
         self.gemma4BosToken = gemma4BosToken
-        self.gemma4Hooks = gemma4Hooks
+        self.gemma4OracleHooks = gemma4OracleHooks
         let normalizedTemplate = chatTemplate.map {
             HFTemplateFilters.bindingFilters(
                 in: NemotronTemplateFilters.bindingFilters(
@@ -392,10 +362,11 @@ private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer,
             nativeTemplate = chatTemplate.flatMap(Gemma4NativeChatEncoder.template(for:))
         }
         if let nativeTemplate, let normalizedTemplate {
-            let passed = gemma4Hooks.selfCheck(
-                Gemma4NativeChatHooks.SelfCheckRequest(
+            let passed = gemma4OracleHooks?.selfCheck?(
+                upstream, normalizedTemplate, gemma4BosToken)
+                ?? Gemma4NativeOracle.selfCheck(
                     upstream: upstream, template: normalizedTemplate, bosToken: gemma4BosToken,
-                    servedTemplate: nativeTemplate))
+                    servedTemplate: nativeTemplate)
             if !passed {
                 ProviderLogger(
                     subsystem: BuildEnvironment.current.serviceLogSubsystem, category: "gemma4-native-chat"
@@ -405,7 +376,7 @@ private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer,
             gemma4NativeState = Gemma4NativeChatState(
                 mode: nativeMode, bosToken: gemma4BosToken,
                 verificationInterval: Gemma4NativeChatEncoding.verificationInterval(environment: environment),
-                disabled: !passed, onDisable: gemma4Hooks.didDisable)
+                disabled: !passed, onDisable: gemma4OracleHooks?.didDisable)
             gemma4Template = nativeTemplate
         } else {
             gemma4NativeMode = .off
@@ -545,10 +516,8 @@ private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer,
         guard sample.sample else { return tokens }
         if sample.index <= Gemma4NativeChatEncoding.verifiedFirstPrompts {
             guard let template = chatTemplate else { return tokens }
-            let hooks = gemma4Hooks
-            switch hooks.reference(Gemma4NativeChatHooks.RuntimeRequest(
-                upstream: upstream, messages: messages, tools: tools, additionalContext: context,
-                template: template, bosToken: gemma4BosToken, servedTemplate: servedTemplate))
+            switch oracleReference(
+                messages: messages, tools: tools, additionalContext: context, template: template)
             {
             case .success(let expected) where expected == tokens:
                 return tokens
@@ -561,8 +530,7 @@ private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer,
             }
         }
         scheduleGemma4NativeVerify(
-            messages: messages, tools: tools, context: context, nativeTokens: tokens, state: state,
-            servedTemplate: servedTemplate)
+            messages: messages, tools: tools, context: context, nativeTokens: tokens, state: state)
         return tokens
     }
 
@@ -573,15 +541,16 @@ private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer,
         context: [String: any Sendable]?, servedTokens: [Int]
     ) {
         guard gemma4NativeMode == .shadow, let state = gemma4NativeState, !state.isDisabled,
-            state.verificationInterval > 0, let servedTemplate = gemma4Template, let template = chatTemplate
+            state.verificationInterval > 0, let servedTemplate = gemma4Template
         else { return }
         guard state.recordServed().sample else { return }
-        let hooks = gemma4Hooks
-        let request = Gemma4NativeChatHooks.RuntimeRequest(
-            upstream: upstream, messages: messages, tools: tools, additionalContext: context,
-            template: template, bosToken: gemma4BosToken, servedTemplate: servedTemplate)
+        let bosToken = gemma4BosToken
+        let bridge = self
         Task.detached(priority: .background) {
-            guard let native = hooks.nativeTokens(request) else { return }
+            guard let native = bridge.oracleNativeTokens(
+                messages: messages, tools: tools, additionalContext: context, bosToken: bosToken,
+                servedTemplate: servedTemplate, upstream: bridge.upstream)
+            else { return }
             if native != servedTokens {
                 state.disable()
                 ProviderLogger(
@@ -591,21 +560,44 @@ private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer,
         }
     }
 
+    private func oracleReference(
+        messages: [[String: any Sendable]], tools: [[String: any Sendable]]?,
+        additionalContext: [String: any Sendable]?, template: String
+    ) -> Result<[Int], Error> {
+        if let override = gemma4OracleHooks?.reference {
+            return override(messages, tools, additionalContext, template, upstream)
+        }
+        return Gemma4NativeOracle.reference(
+            messages: messages, tools: tools, additionalContext: additionalContext, template: template,
+            upstream: upstream)
+    }
+
+    private func oracleNativeTokens(
+        messages: [[String: any Sendable]], tools: [[String: any Sendable]]?,
+        additionalContext: [String: any Sendable]?, bosToken: String?,
+        servedTemplate: Gemma4NativeChatEncoder.ServedTemplate, upstream: any Tokenizers.Tokenizer
+    ) -> [Int]? {
+        if let override = gemma4OracleHooks?.nativeTokens {
+            return override(messages, tools, additionalContext, bosToken, servedTemplate, upstream)
+        }
+        return Gemma4NativeOracle.nativeTokens(
+            messages: messages, tools: tools, additionalContext: additionalContext, bosToken: bosToken,
+            template: servedTemplate, upstream: upstream)
+    }
+
     /// `on` mode sampled background verification: disable the native route for
     /// this tokenizer if swift-jinja disagrees with the served token array.
     private func scheduleGemma4NativeVerify(
         messages: [[String: any Sendable]], tools: [[String: any Sendable]]?,
-        context: [String: any Sendable]?, nativeTokens: [Int], state: Gemma4NativeChatState,
-        servedTemplate: Gemma4NativeChatEncoder.ServedTemplate
+        context: [String: any Sendable]?, nativeTokens: [Int], state: Gemma4NativeChatState
     ) {
         guard let template = chatTemplate else { return }
-        let hooks = gemma4Hooks
-        let request = Gemma4NativeChatHooks.RuntimeRequest(
-            upstream: upstream, messages: messages, tools: tools, additionalContext: context,
-            template: template, bosToken: gemma4BosToken, servedTemplate: servedTemplate)
+        let bridge = self
         Task.detached(priority: .background) {
             guard !state.isDisabled else { return }
-            switch hooks.reference(request) {
+            switch bridge.oracleReference(
+                messages: messages, tools: tools, additionalContext: context, template: template)
+            {
             case .success(let expected) where expected == nativeTokens:
                 return
             default:

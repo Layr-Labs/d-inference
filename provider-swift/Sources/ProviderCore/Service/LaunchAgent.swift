@@ -768,6 +768,8 @@ public enum LaunchAgent: Sendable {
         DeadlineRateFloor.environmentKey,
         NativePrefillEvidence.environmentKey,
         GlobalKVCacheBudget.idleCacheSweepEnvironmentKey,
+        CoResidencyMemoryPolicy.environmentKey,
+        CoResidencyMemoryPolicy.mmapWeightsEnvironmentKey,
         EngineV2Factory.segmentRetentionEnvironmentKey,
         EngineV2Factory.segmentHostZerosEnvironmentKey,
         EngineV2VisionPrefill.mediaPrepStreamEnvironmentKey,

@@ -1,6 +1,6 @@
 # Darkbloom Provider Documentation
 
-> Last updated: 2026-11-18
+> Last updated: 2026-12-04
 
 This repository documents the Swift provider, local native inference and
 landing. Backend, console and admin source, development and operating guides
@@ -48,7 +48,6 @@ attestation, full-model GPU qualification or service cutover.
 - [Provider/native evidence and original archives](reports/README.md)
 - [Design records](design/README.md) and [historical-source navigation](developer/historical-references.md)
 - [Machine-readable provider threat model](threat-model.yaml)
-- [Documentation rules](AGENTS.md)
 - [Published privacy policy](legal/privacy-policy.md) and [terms](legal/terms-of-service.md)
 
 Frozen records are retained unchanged or retired with their inbound dependency

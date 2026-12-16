@@ -1,8 +1,8 @@
 # Contributing To Darkbloom Provider
 
 Contribute provider-local Swift/native code, model support, landing improvements,
-tests and documentation here. Read [AGENTS.md](AGENTS.md) and
-[documentation rules](docs/AGENTS.md) before changing ownership-sensitive files.
+tests and documentation here. Read [AGENTS.md](AGENTS.md) before changing
+ownership-sensitive files.
 
 ## Choose The Repository
 
@@ -49,8 +49,7 @@ are separate checks.
 
 ## Code And Review
 
-Follow the clean-code, modularity, native safety and independent refactor-pass
-requirements in [AGENTS.md](AGENTS.md). Keep public contracts stable, helpers
+Keep public contracts stable, helpers
 cohesive, errors actionable and resource ownership explicit. Swift has no
 repository-enforced formatter. Landing uses its own ESLint configuration.
 Do not include generated binaries, secrets or unrelated changes.
@@ -80,7 +79,7 @@ Ordinary PRs add one uniquely named Markdown file under
 [`changelog.d/`](changelog.d/README.md); they do **not** edit or regenerate
 [`CHANGELOG.md`](CHANGELOG.md). Different files remove the shared insertion
 point that made unrelated PRs conflict. Fragments do not replace the canonical
-documentation required by [`docs/AGENTS.md`](docs/AGENTS.md).
+documentation a source change requires (`make docs-impact-check`).
 
 1. Choose a descriptive kebab-case name, optionally prefixed with the issue or
    PR number, such as `1402-coordinator-env-retirement.md`. Start with

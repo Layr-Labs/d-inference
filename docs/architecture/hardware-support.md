@@ -1757,7 +1757,8 @@ unmaterialized ledger commitments — and plans one action per iteration:
 
 1. **Release reclaimable memory first.** Drop the MLX buffer cache, the RAM-only
    prefix tier and retained KV segments, then re-sample. These are not resident
-   weights or a survivor's serviceable KV.
+   weights or a survivor's serviceable KV. A refusal that would be returned
+   while this release is pending instead executes the release once and replans.
 2. **Arbitrate weights against KV slack.** Shrink an over-provisioned survivor's
    KV grant toward its serviceability floor, under the engine's existing
    re-slice gate and with the grant clamped at or above that floor, before any

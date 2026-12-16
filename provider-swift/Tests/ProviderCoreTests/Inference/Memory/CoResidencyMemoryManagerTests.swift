@@ -373,6 +373,57 @@ struct CoResidencyMemoryManagerTests {
         #expect(actions.first == .releaseReclaimableMemory)
     }
 
+    private static func releasingSnapshot() -> CoResidencyMemoryPlanner.Snapshot {
+        CoResidencyMemoryPlanner.Snapshot(
+            totalBytes: 128 * gib, systemAvailableBytes: 10 * gib,
+            activeBytes: 20 * gib, cacheBytes: 5 * gib, reserveBytes: 4 * gib,
+            activationReserveBytes: 6 * gib, minimumKVBytes: gib,
+            outstandingReservationBytes: 0, reclaimableHostBytes: 0,
+            reclaimableRetainedKVBytes: 0)
+    }
+
+    private static func expectReleaseBeforeRefusal(
+        _ decision: CoResidencyMemoryPlanner.Decision,
+        expectedResidual: UInt64,
+        _ label: String
+    ) {
+        guard case .execute(let actions, _, _, let residual) = decision else {
+            Issue.record("\(label): expected release execute, got \(decision)")
+            return
+        }
+        #expect(actions == [.releaseReclaimableMemory])
+        #expect(residual == expectedResidual)
+    }
+
+    @Test("refusal with no evictable resident executes the pending release first")
+    func refusalWithNoEvictableRunsReleaseFirst() {
+        let decision = CoResidencyMemoryPlanner.plan(
+            snapshot: Self.releasingSnapshot(), residents: [],
+            request: Self.request("newcomer", weightsGb: 10))
+        Self.expectReleaseBeforeRefusal(decision, expectedResidual: 11 * Self.gib, "E")
+    }
+
+    @Test("refusal with only protected residents executes the pending release first")
+    func refusalWithProtectedResidentsRunsReleaseFirst() {
+        let protected = Self.resident(
+            "pinned", weightsGb: 40, kvGrantGb: 4, kvFloorGb: 4,
+            usedAgo: 5, evictable: false)
+        let decision = CoResidencyMemoryPlanner.plan(
+            snapshot: Self.releasingSnapshot(), residents: [protected],
+            request: Self.request("newcomer", weightsGb: 10))
+        Self.expectReleaseBeforeRefusal(decision, expectedResidual: 11 * Self.gib, "E2")
+    }
+
+    @Test("anti-thrash refusal executes the pending release before refusing")
+    func antiThrashRefusalRunsReleaseFirst() {
+        let victim = Self.resident(
+            "victim", weightsGb: 40, kvGrantGb: 4, kvFloorGb: 4, usedAgo: 5)
+        let decision = CoResidencyMemoryPlanner.plan(
+            snapshot: Self.releasingSnapshot(), residents: [victim],
+            request: Self.request("returning", weightsGb: 10, evictedAgo: 5))
+        Self.expectReleaseBeforeRefusal(decision, expectedResidual: 11 * Self.gib, "E3")
+    }
+
     @Test("allowEviction false never emits a KV shrink")
     func allowEvictionFalseNeverShrinks() {
         let snapshot = Self.snapshot(

@@ -345,7 +345,14 @@ public enum CoResidencyMemoryPlanner {
         if evictable.isEmpty || saturatingAdd(projected, reclaimableWeights) < required {
             // Feasibility is checked against what the box could reach by
             // evicting every idle resident; never unload a useful model for
-            // one that still will not fit.
+            // one that still will not fit. A pending release still runs once
+            // before any refusal so the caller replans on the post-release view.
+            if actions.first == .releaseReclaimableMemory {
+                return .execute(
+                    actions: [.releaseReclaimableMemory],
+                    availableBytes: available, requiredBytes: required,
+                    residualShortfallBytes: residual)
+            }
             return .refuse(
                 Refusal(reason: .insufficientMemory),
                 availableBytes: available, requiredBytes: required)
@@ -366,11 +373,17 @@ public enum CoResidencyMemoryPlanner {
         // 4. Anti-thrash: a model evicted moments ago that can only return by
         //    evicting another resident would ping-pong the box (full weight
         //    reload + hash + engine build each way). Refuse before any
-        //    eviction or shrink side effect.
+        //    eviction or shrink side effect; a pending release runs once first.
         let window = configuration.antiThrashWindowSeconds
         if window > 0, let evictedAgo = request.lastEvictedAgoSeconds,
             evictedAgo >= 0, evictedAgo < window
         {
+            if actions.first == .releaseReclaimableMemory {
+                return .execute(
+                    actions: [.releaseReclaimableMemory],
+                    availableBytes: available, requiredBytes: required,
+                    residualShortfallBytes: residual)
+            }
             return .refuse(
                 Refusal(
                     reason: .wouldThrash,

@@ -1085,7 +1085,8 @@ checks it.
 The release ships the two-Mac cluster's helpers inside the app:
 `Darkbloom.app/Contents/Helpers/darkbloom-cluster-worker` (the rank a cluster
 member launches) and `darkbloom-cluster-plan` (the placement tool), with the
-`mlx.metallib` and `pagedattention.metal` they load beside themselves. On the
+`mlx.metallib` the worker loads beside itself and `pagedattention.metal`, the
+copy of the paged-attention source built into the worker. On the
 release lane `.github/actions/provider-release-build/action.yml` builds them
 with `scripts/build-cluster-helpers.sh` against the same source-matched Metal
 library as the provider and checks the copy is byte-identical;

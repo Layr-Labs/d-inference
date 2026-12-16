@@ -1,6 +1,6 @@
 # Provider Attestation
 
-> Last updated: 2026-12-09
+> Last updated: 2026-12-15
 
 Provider attestation binds keys and reported runtime identity to an approved
 process. It does not prove model correctness, physical uniqueness, certified
@@ -141,10 +141,11 @@ NUL) differs from every labelled form.
 
 ### Runtime manifest
 
-`provider-swift/Sources/ProviderCore/Security/BinaryHasher.swift` measures the
-runtime using an anonymous source-matched metallib snapshot. Preserve the
-documented snapshot validation and environment rules in the
-[configuration reference](../../reference/configuration.md#runtime-metallib-snapshots).
+`provider-swift/Sources/ProviderCore/Security/RuntimeMetallibBinding.swift`
+measures the runtime metallib as the bytes MLX creates its default library
+from: the provider reads the source-matched file once, hashes that memory and
+gives MLX the same bytes. Preserve the binding rules in the
+[configuration reference](../../reference/configuration.md#runtime-metallib-binding).
 File hashes alone do not prove the executed model's output.
 
 ### Flag — SIP and Secure Boot

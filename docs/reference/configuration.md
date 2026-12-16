@@ -1,6 +1,6 @@
 # Configuration reference
 
-> Last updated: 2026-12-09
+> Last updated: 2026-12-15
 
 Provider CLI and native-runtime environment variables, compiled defaults and reading symbols. Secrets are named, never valued. Unless specified otherwise, values are read at process start.
 
@@ -111,30 +111,59 @@ The Models page reads which models the network registered from the daemon state
 file (`registered_models`), not from configuration. It has no setting. See
 [model registration](desktop-control.md) in the desktop API.
 
-## Runtime metallib snapshots
+## Runtime metallib binding
 
-The provider creates an anonymous snapshot before binding the runtime metallib.
-It copies the metallib in 1 MiB chunks, releasing each chunk before the next
-read, then hashes the written snapshot through its open descriptor, the bytes
-MLX loads; a snapshot whose read-back bytes differ from the copied bytes is
-refused. A release build ignores `TMPDIR`: it creates the snapshot in an
-owner-only (0700) `darkbloom-mlx-metallib` directory under the per-user
-temporary directory the system reports (`confstr(_CS_DARWIN_USER_TEMP_DIR)`),
-opened without following symbolic links. The variable below applies to debug
-builds only.
+Before the first GPU operation the provider reads the runtime `mlx.metallib`
+(beside the executable, then `Resources/mlx.metallib`) once into anonymous
+memory that it owns, makes that memory read-only and hashes it. MLX then
+creates its default Metal library from those same bytes (`GPU.setDefaultLibrary`,
+which uses `newLibraryWithData:error:`), not from a file, so the reported
+`mlx_metallib` digest is the digest of the kernels Metal runs. A later change
+to the file cannot change them. The cluster worker binds the `mlx.metallib`
+beside it the same way before any GPU work.
 
-| Variable | Default / accepted values | Consumer |
-|---|---|---|
-| `TMPDIR` | Debug builds only. When absent, Foundation's temporary directory. When present, an absolute path without NUL bytes to an existing writable directory; invalid or inaccessible values fail snapshot creation without fallback. Read when creating the snapshot. | `provider-swift/Sources/ProviderCore/Security/BinaryHasher.swift` (`makeRuntimeMetallibSnapshot`) |
+The other GPU code compiled at run time, the paged-attention kernels and the
+native Qwen4 kernel preambles that `MLXFast.metalKernel` compiles, comes from
+Metal sources built into each binary (MLXLMCommon's `EmbeddedMetalSources`,
+generated from the `.metal` files by
+`libs/mlx-swift-lm/scripts/embed-metal-sources.py`, whose `--check` fails when
+the generated file is stale). No process reads a kernel source from a file, and
+nothing searches the working directory, the directory of `argv[0]` or other
+bundles for one. The `.metal` files still ship, in
+`Contents/Resources/mlx-swift-lm_MLXLMCommon.bundle` and as
+`Contents/Helpers/pagedattention.metal` beside the worker, as the copies that
+release checks and members hash.
 
-In a debug build, set `TMPDIR` in the environment of the process that serves inference. A shell
-export applies to `darkbloom start --local --here` (and, in a debug build, `darkbloom start --foreground`).
-For background `darkbloom start`, it applies to the invoking CLI's startup
-snapshot, but is not copied into the installed provider's launchd environment:
-`TMPDIR` is not in `LaunchAgent.passthroughEnvKeys`
-(`provider-swift/Sources/ProviderCore/Service/LaunchAgent.swift`,
-`passthroughEnvironment`). See [LaunchAgent environment passthrough](../provider/cli-reference.md#launchagent-environment-passthrough).
-This setting does not grant sandbox permissions or change snapshot binding checks.
+The worker then compares what it runs with the digests its launcher checked,
+and refuses to start when one differs: `--metallib-sha256 <hex>` with its bound
+metallib bytes, and `--resource-library-sha256 <hex>` with the paged-attention
+source built into it. The installed owner passes the digests of the
+`mlx.metallib` and `pagedattention.metal` beside the worker it verified. A
+member that starts the owner puts the digests it checked and registers
+(`metallib_sha256`, `resource_library_sha256`) in the owner's
+`DARKBLOOM_CLUSTER_WORKER_METALLIB_SHA256` and
+`DARKBLOOM_CLUSTER_WORKER_RESOURCE_LIBRARY_SHA256`, and the owner refuses to
+launch unless each is the same. A provider signed by the project's team refuses
+to launch an installed worker that cannot compare both digests, such as the
+worker of an earlier release, and a release-signed worker refuses to start
+without both. A development worker started by hand without them runs what it
+has and writes `darkbloom-metallib-v1 sha256=<hex> launcher=none` and
+`darkbloom-resource-library-v1 sha256=<hex> launcher=none` to its standard error
+(`launcher=matched` when a value was given and matched).
+
+These checks cover what a process gives Metal: its bound metallib bytes and
+the Metal sources built into its binary. They do not cover Metal's own per-user
+cache of compiled GPU code, which Metal reuses across processes of the same
+macOS user.
+
+The binding refuses a source that is not a regular file, is empty, is larger
+than 1 GiB, or changes size while it is read. A first bind after MLX has
+already created its library is refused, because those bytes are unknown; a
+rebind must name the same file, still holding the bound bytes. No environment
+variable or temporary directory takes part: `TMPDIR` does not affect the
+binding. Metal keeps the bytes for the life of the library, so the provider and
+the worker each hold the whole metallib (about 220 MB) as anonymous resident
+memory instead of file-backed pages.
 
 ## Provider drain deadline
 
@@ -1580,7 +1609,7 @@ runtime digest, and the provider computes no facts for it
 | `schema` | `darkbloom_cluster_runtime_v2` |
 | `native_runtime_sha256` | SHA-256 of the signed `Contents/Helpers/darkbloom-cluster-worker` |
 | `metallib_sha256` | SHA-256 of `Contents/Helpers/mlx.metallib` |
-| `resource_library_sha256` | SHA-256 of `Contents/Helpers/pagedattention.metal` |
+| `resource_library_sha256` | SHA-256 of `Contents/Helpers/pagedattention.metal`, the shipped copy of the paged-attention source built into the worker; the worker refuses to start when its built-in source has another digest |
 | `placement_policy_sha256` | SHA-256 of the signed `Contents/Helpers/darkbloom-cluster-plan` |
 | `models` | 1 to 64 entries, sorted by `model` in byte order, unique |
 | `models[].model` | the catalog model ID the manifest names (`model_id`); 1 to 128 printable ASCII bytes |
@@ -1827,7 +1856,7 @@ in its development deployment (DevNet); see the coordinator's documentation in
 | Canonical bytes | Domain `darkbloom/coordinator-cluster-model-approval/v1` and a zero byte, then the cluster approval's layout without the placement digest and the six runtime digests: `id`, `model`, `generation`, `artifact_sha256`, bytes `1, 1, schedule`, frame, plaintext, records, cumulative, `not_after` (nanoseconds), member bounds, usable bytes, grant lease terms, numerics classes. Their SHA-256 is the `policy_sha256` the member registers. Two golden vectors are pinned in `ClusterModelApprovalTests` and in the coordinator's tests | `ClusterRuntimeApproval.canonicalPolicy`; `provider-swift/Sources/ProviderCore/Coordinator/NativePairMemberPolicy.swift` (`modelDomain`) |
 | Plan runtime block | The member's plan for a model approval carries `runtime`: `native_runtime_sha256` (the saved setup's `capability.runtimeBinarySHA256`), `capability_sha256` (the setup's `capabilitySHA256`), `resource_policy_sha256` (`DistributedInstalledNativeStart.resourcePolicySHA256` of the capability) and `profile_sha256` (`capability.profileFingerprint`). A plan for a build-pinned entry has none. The block is part of the plan, so both members must register the same one | `DistributedInstalledNativeStart.runtimeBlock`; `provider-swift/Sources/ProviderCore/Protocol/ClusterRosterRegistration.swift` (`ClusterPlan.runtime`) |
 | Metallib and resource library | Hashed once when the member builds its registration. The metallib digest also gives the device profile's numerics class. A model approval that lists numerics classes is in effect pinned to one metallib, because each class contains the first 8 hex characters of the metallib digest (`ClusterMemberDeviceProfile.numericsClass`); an empty list admits any class | `ClusterMemberPreparation.nativeMemberInstallation` |
-| Start | The start's worker, capability, resource-policy and profile digests must equal the member's own block; the artifact, schedule and limits must equal the entry's. At prepare, the worker hashes to the setup's pin and the metallib and resource library to the digests taken at registration; before the committed launch, the metallib and resource library are hashed again. The owner admits the start against the same block from its own setup | `NativePairMemberPolicy.require`, `NativePairMemberInstallation` (`requireStart`, `verifyInstalledFiles`), `DistributedInstalledOwner.memberAuthorizer` |
+| Start | The start's worker, capability, resource-policy and profile digests must equal the member's own block; the artifact, schedule and limits must equal the entry's. At prepare, the worker hashes to the setup's pin and the metallib and resource library to the digests taken at registration; before the committed launch, the metallib and resource library are hashed again, and the member hands its owner those digests for the worker to compare with the metallib bytes it binds and the paged-attention source built into it ([runtime metallib binding](#runtime-metallib-binding)). The owner admits the start against the same block from its own setup | `NativePairMemberPolicy.require`, `NativePairMemberInstallation` (`requireStart`, `verifyInstalledFiles`), `DistributedInstalledOwner.memberAuthorizer` |
 
 ### Guided link setup
 

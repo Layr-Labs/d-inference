@@ -445,8 +445,9 @@ Which processes open sockets on the link decides what needs the approvals:
 
 The release ships `darkbloom-cluster-worker` and the placement tool
 `darkbloom-cluster-plan` inside `Darkbloom.app/Contents/Helpers`, with the
-`mlx.metallib` (the same bytes as `Contents/MacOS/mlx.metallib`) and
-`pagedattention.metal` they load beside themselves. The release build makes
+`mlx.metallib` (the same bytes as `Contents/MacOS/mlx.metallib`) the worker
+loads beside itself and `pagedattention.metal`, the copy of the paged-attention
+source built into the worker, whose digest members register. The release build makes
 them with `scripts/build-cluster-helpers.sh` (the worker package's native
 build: macOS 26.2, real JACCL, the source-matched metallib), the packaging
 check (`provider-signing-validation.py cluster-helpers`) refuses an app without

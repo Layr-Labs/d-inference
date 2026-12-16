@@ -113,7 +113,13 @@ public struct NativePairMemberInstallation: Sendable {
             identity: identity, profile: profile, rank: rank, executionPlanSHA256: executionPlanSHA256)
         self.policy = policy; self.rank = rank; self.clusterID = clusterID
         self.identity = identity; self.profile = profile
-        localOwner = try .init(installedDarkbloom: installedOwner, batchLanes: batchLanes); self.ownerSHA256 = ownerSHA256
+        // The owner hands the digests this member verifies (and registers) to
+        // the native worker, which refuses to start unless the metallib bytes it
+        // gave MLX and the paged-attention source built into it have them.
+        localOwner = try .init(installedDarkbloom: installedOwner, batchLanes: batchLanes,
+            workerLaunchDigests: [.metallib: NativePairMemberPolicy.hex(runtime.metallib),
+                                  .resourceLibrary: NativePairMemberPolicy.hex(runtime.resourceLibrary)])
+        self.ownerSHA256 = ownerSHA256
         artifacts = [nativeExecutable, metallib, resourceLibrary]; self.chip = chip; self.leaseDirectory = leaseDirectory
         self.machineLock = machineLock
         self.ownerServesCommittedStart = ownerServesCommittedStart; self.bootstrap = bootstrap
@@ -159,8 +165,9 @@ public struct NativePairMemberInstallation: Sendable {
     /// the owner and native executable by their metadata, as each runs under a
     /// launch verifier that binds its running image to verified bytes (this
     /// member's for the owner, the owner's for its native worker); then the
-    /// metallib and resource library, which the native worker maps itself,
-    /// hashed again.
+    /// metallib the native worker reads itself and the resource library (the
+    /// shipped copy of the source built into it), hashed again: the worker
+    /// compares what it runs with their digests.
     func requireUnchanged(_ files: [DistributedInstalledFiles.Identity], deadline: UInt64) throws {
         let executables = files.prefix(2), mappedInputs = files.dropFirst(2)
         for file in executables { try file.requireUnchanged() }

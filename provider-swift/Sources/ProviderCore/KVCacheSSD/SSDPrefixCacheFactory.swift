@@ -124,7 +124,8 @@ enum SSDPrefixCacheFactory {
             budgetBytes: {
                 PrefixCachePolicy.ssdDiskBudgetBytes(
                     environment: ProcessInfo.processInfo.environment,
-                    freeBytes: PrefixCachePolicy.volumeFreeBytes(at: root))
+                    freeBytes: PrefixCachePolicy.volumeFreeBytes(at: root),
+                    existingCacheBytes: SSDWholeRootMaintainer.shared.existingBytes(under: root))
             })
     }
 
@@ -347,10 +348,11 @@ enum SSDPrefixCacheFactory {
             maxWriteBytesPerDay: maxWriteBytesPerDay,
             writeBudget: writeBudget,
             strictFsync: SSDPrefixCachePolicy.strictFsync(environment: environment),
-            diskBudgetBytes: { [dir] in
+            diskBudgetBytes: { [wholeRoot, dir] in
                 PrefixCachePolicy.ssdDiskBudgetBytes(
                     environment: ProcessInfo.processInfo.environment,
-                    freeBytes: PrefixCachePolicy.volumeFreeBytes(at: dir))
+                    freeBytes: PrefixCachePolicy.volumeFreeBytes(at: dir),
+                    existingCacheBytes: SSDWholeRootMaintainer.shared.existingBytes(under: wholeRoot))
             },
             maintainWholeRoot: { [wholeRoot, dir] in
                 _ = SSDWholeRootMaintainer.shared.maintain(
@@ -360,13 +362,14 @@ enum SSDPrefixCacheFactory {
                     nowSeconds: Int64(Date().timeIntervalSince1970),
                     budgetBytes: PrefixCachePolicy.ssdDiskBudgetBytes(
                         environment: ProcessInfo.processInfo.environment,
-                        freeBytes: PrefixCachePolicy.volumeFreeBytes(at: dir)))
+                        freeBytes: PrefixCachePolicy.volumeFreeBytes(at: dir),
+                        existingCacheBytes: SSDWholeRootMaintainer.shared.existingBytes(under: wholeRoot)))
             })
         cache.startBackgroundTasks()
         startWholeRootMaintenance(environment: environment)
         #if canImport(os)
         logger.info(
-            "ssd prefix cache active for \(modelId, privacy: .public) at \(dir.path, privacy: .public): strategy \(prefixReuseCapability.strategy?.rawValue ?? "none", privacy: .public), backend \(prefixReuseCapability.backend.rawValue, privacy: .public), ttl \(config.ttlSeconds)s sliding, box-wide disk budget \(PrefixCachePolicy.ssdDiskBudgetBytes(environment: environment, freeBytes: PrefixCachePolicy.volumeFreeBytes(at: dir))) B, replay bound \(config.adoptionBoundTokens) tok — HMAC-keyed names (T-041 leak #2 closed), no memory carve")
+            "ssd prefix cache active for \(modelId, privacy: .public) at \(dir.path, privacy: .public): strategy \(prefixReuseCapability.strategy?.rawValue ?? "none", privacy: .public), backend \(prefixReuseCapability.backend.rawValue, privacy: .public), ttl \(config.ttlSeconds)s sliding, box-wide disk budget \(PrefixCachePolicy.ssdDiskBudgetBytes(environment: environment, freeBytes: PrefixCachePolicy.volumeFreeBytes(at: dir), existingCacheBytes: SSDWholeRootMaintainer.shared.existingBytes(under: wholeRoot))) B, replay bound \(config.adoptionBoundTokens) tok — HMAC-keyed names (T-041 leak #2 closed), no memory carve")
         #endif
         return cache
     }

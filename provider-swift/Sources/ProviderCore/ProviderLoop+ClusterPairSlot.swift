@@ -388,6 +388,12 @@ extension ProviderLoop {
         state.backendCapacity = BackendCapacity(slots: slots, gpuMemoryActiveGb: 0,
             gpuMemoryPeakGb: 0, gpuMemoryCacheGb: 0,
             totalMemoryGb: Double(loopConfig.hardware.memoryGb), freeForLoadGb: 0)
+        let pairModelID = clusterPairSlot?.modelID
+        let prefixSlots = modelSlots.compactMap { modelId, slot -> (String, EngineV2Bridge)? in
+            guard modelId == pairModelID else { return nil }
+            return (modelId, slot.engineV2)
+        }
+        publishPrefixCacheSnapshot(prefixSlots)
         state.inferenceActive = summary.activeRequests > 0
         scheduleEventHeartbeatIfMaterial()
         writeDaemonState()

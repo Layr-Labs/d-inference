@@ -1,0 +1,8 @@
+### Provider SSD checkpoint maintenance, memory-only restore pinning and cluster-pair prefix snapshot
+
+- Complete-checkpoint writes run whole-root maintenance at most once per 5 seconds per root across all stores in the process; per-write disk-budget enforcement, the periodic 60-second sweep and startup passes are unchanged.
+- Complete checkpoints on Macs with at least 128 GiB of memory use a 16 GiB stage byte cap under the existing 15-second cap; 48 to 128 GiB keeps 7 GiB and smaller Macs keep the 1 GiB default. `DARKBLOOM_PREFIX_CACHE_SSD_MAX_STAGE_MB` and `_MS` still override both tiers. The 400K Qwen4 checkpoint fit is arithmetic only; hardware restore qualification is pending.
+- The automatic box-wide SSD disk budget is half of free space plus tracked existing cache bytes under the maintained root (published block files plus live non-stale temp files; a write not yet on disk is not counted). `DARKBLOOM_PREFIX_CACHE_DISK_GB` and the 20 GiB unknown-space fallback are unchanged.
+- Memory-only checkpoint lookups pin their entry until the restore finishes; TTL, least-recently-used and refused-charge eviction skip pinned entries, and an expired pinned entry stays until its last pin ends.
+- A settled donation skips re-reading and decrypting blocks when the store is closed, the request has no ready receipt, or the block-count bound already fits the highest ready token frontier; the donated outcome is unchanged.
+- Cluster pair members publish their pair slot's prefix-cache snapshot (resident memory evidence, statuses and runtime-identity availability) at protocol v2 on capacity refresh and clear it on retirement. This requires the paired coordinator-side registration validation for cluster member cache eligibility.

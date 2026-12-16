@@ -77,40 +77,13 @@ struct CompactChunkFramingGoldenTests {
         let malformed: [Malformed]
     }
 
-    private static func fixtureURL() -> URL? {
-        let bundleCandidates: [String?] = [
-            "Fixtures/Protocol",
-            "Fixtures",
-            nil,
-        ]
-        for subdirectory in bundleCandidates {
-            if let url = Bundle.module.url(
-                forResource: "compact_chunk_frames",
-                withExtension: "json",
-                subdirectory: subdirectory),
-               FileManager.default.fileExists(atPath: url.path) {
-                return url
-            }
-        }
-        let here = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-        let sourceCandidates = [
-            "Fixtures/compact_chunk_frames.json",
-            "../Fixtures/Protocol/compact_chunk_frames.json",
-            "../Fixtures/compact_chunk_frames.json",
-        ]
-        for relative in sourceCandidates {
-            let url = here.appendingPathComponent(relative)
-            if FileManager.default.fileExists(atPath: url.path) {
-                return url
-            }
-        }
-        return nil
+    private static func fixtureURL() throws -> URL {
+        try #require(Bundle.module.url(
+            forResource: "compact_chunk_frames", withExtension: "json", subdirectory: "Fixtures/Protocol"))
     }
 
     private func loadFixture() throws -> Fixture {
-        let url = try #require(
-            Self.fixtureURL(),
-            "compact_chunk_frames.json golden fixture not found in bundle or Protocol/Fixtures")
+        let url = try Self.fixtureURL()
         return try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url))
     }
 

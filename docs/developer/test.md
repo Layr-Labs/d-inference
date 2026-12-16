@@ -1,6 +1,6 @@
 # Test Provider And Native Contracts
 
-> Last updated: 2026-12-04
+> Last updated: 2026-12-16
 
 Run isolated Swift, native-resource, public-fixture and landing tests here.
 Backend integration and cross-implementation qualification are platform-owned.
@@ -1631,6 +1631,15 @@ copied byte for byte from the coordinator's test data (darkbloom-platform,
 `testdata/toolschema_refs`) at their version 1; `ToolSchemaRefResolutionTests` pins the local API's resolution to
 them, and `ToolSchemaRefResolutionSafetyTests` covers hostile shapes on a
 512 KiB stack.
+
+`provider-swift/Tests/ProviderCoreTests/Fixtures/Protocol/compact_chunk_frames.json`
+is the canonical B2 compact binary chunk framing golden fixture
+(`darkbloom.wire.golden.v1`), byte-identical to darkbloom-platform's
+`coordinator/tests/internal/chunkframing/testdata/golden_chunk_frames.json`.
+`CompactChunkFramingGoldenTests` loads it through `Bundle.module`,
+`CompactFramingChaosTests` covers opt-in parsing, negotiation, grant fences
+and sender reset, and `provider-swift/Tests/test_protocol_fixture_resources.py`
+pins the digest and bundle loader.
 
 `provider-swift/Tests/ProviderCoreTests/Fixtures/GPTOSS/` holds GPT-OSS's
 served chat template and its Apache-2.0 license, unmodified and hash-pinned (see

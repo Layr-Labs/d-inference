@@ -998,6 +998,10 @@ JSON. The provider-side encoder/decoder and negotiation state live in
 coordinator decoder is `darkbloom-platform:coordinator/internal/chunkframing`,
 which also sniffs the `0xDA 0x01 0x01` header so split-shape sessions (which
 lose the WebSocket message type) accept the binary frame only after the grant.
+The shared cross-language golden vectors are
+[compact_chunk_frames.json](../../provider-swift/Tests/ProviderCoreTests/Fixtures/Protocol/compact_chunk_frames.json);
+`CompactChunkFramingGoldenTests` loads them through `Bundle.module` and
+`CompactFramingChaosTests` covers the negotiation and reset paths.
 
 #### Response chunk padding
 
@@ -2175,6 +2179,7 @@ backend-capacity heartbeat. See [autopilot architecture](../architecture/model-a
 | Autopilot command/state and saved consent | [coordinator/tests/protocol/model_autopilot_test.go](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/tests/protocol/model_autopilot_test.go); `provider-swift/Tests/ProviderCoreTests/Autopilot/ModelAutopilotTests.swift`, `AutopilotSnapshotCodingTests.swift`, `AutopilotInventoryTests.swift` in the same directory |
 | Go ↔ Swift key pinning | [coordinator/tests/api/inference/provider_wire_test.go](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/tests/api/inference/provider_wire_test.go); `provider-swift/Tests/ProviderCoreTests/Protocol/ProtocolTests.swift`, `CapacityQuoteProtocolTests.swift` |
 | `profile` fixture | [profiler_wire_fixture.json](../../provider-swift/Tests/ProviderCoreTests/Fixtures/Protocol/profiler_wire_fixture.json) — written by Go, loaded by Swift |
+| Compact binary chunk framing | [compact_chunk_frames.json](../../provider-swift/Tests/ProviderCoreTests/Fixtures/Protocol/compact_chunk_frames.json) — canonical cross-language B2 golden vectors shared byte-for-byte with darkbloom-platform `coordinator/tests/internal/chunkframing/testdata/golden_chunk_frames.json`, loaded through `Bundle.module` by `CompactChunkFramingGoldenTests.swift`; `CompactFramingChaosTests.swift` pins opt-in parsing, negotiation, grant fences and sender reset; `provider-swift/Tests/test_protocol_fixture_resources.py` pins the digest and bundle loader |
 
 ## Related
 

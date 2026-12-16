@@ -22,6 +22,11 @@ SHA256 = {
     "process_memory_wire": "7eb6c13f7028535900e6b4ad7dae71268d9cc4dd65374508b5444ce4c58ff84e",
     "profiler_wire_fixture": "244bae582cafbf15d284a33c81449184ca70dc8e13806f5665402043e355c893",
 }
+# Cross-language compact binary chunk framing fixture shared with
+# darkbloom-platform coordinator/tests/internal/chunkframing/testdata.
+CROSS_LANGUAGE_SHA256 = {
+    "compact_chunk_frames": "3288dda10d1e2ca9cb8e52ac0326b990974d43ee765a4390c242a7963d2b065b",
+}
 LOADERS = {
     "Protocol/ServingPerformanceProfileWireTests.swift": [
         "performance_capacity_wire_fixture", "calibrated_capacity_wire_fixture"],
@@ -32,17 +37,30 @@ LOADERS = {
     "Inference/Performance/Deadline/DeadlineDecisionFixtureTests.swift": ["calibrated_deadline_decisions"],
     "Inference/Memory/ProcessMemoryTelemetryTests.swift": ["process_memory_wire"],
     "Inference/Performance/CoordinatorDecodeRateDecayTests.swift": ["coordinator_features_wire"],
+    "Protocol/CompactChunkFramingGoldenTests.swift": ["compact_chunk_frames"],
 }
 
 
 class ProtocolFixtureResourcesTests(unittest.TestCase):
     def test_original_fixture_bytes_are_preserved(self):
-        self.assertEqual({path.stem for path in FIXTURES.glob("*.json")}, set(SHA256))
+        self.assertEqual(
+            {path.stem for path in FIXTURES.glob("*.json")},
+            set(SHA256) | set(CROSS_LANGUAGE_SHA256))
         for name, digest in SHA256.items():
             with self.subTest(fixture=name):
                 data = (FIXTURES / (name + ".json")).read_bytes()
                 self.assertEqual(hashlib.sha256(data).hexdigest(), digest)
                 json.loads(data)
+
+    def test_compact_chunk_frames_fixture_is_pinned(self):
+        data = (FIXTURES / "compact_chunk_frames.json").read_bytes()
+        self.assertEqual(
+            hashlib.sha256(data).hexdigest(),
+            CROSS_LANGUAGE_SHA256["compact_chunk_frames"])
+        fixture = json.loads(data)
+        self.assertEqual(fixture["schema"], "darkbloom.wire.golden.v1")
+        self.assertEqual(fixture["contract"], "B2")
+        self.assertEqual(fixture["header_hex"], "da0101")
 
     def test_loaders_require_the_copied_bundle_resources(self):
         manifest = (ROOT / "provider-swift/Package.swift").read_text()

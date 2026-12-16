@@ -166,6 +166,7 @@ extension ProviderLoop {
         guard servingDrain.owner == .modelSwitch, !isShuttingDown, !Task.isCancelled else { return false }
         if requestID != nil && (drainID == nil || outboundSend == nil || coordinatorClient == nil) { return false }
         servingDrain.resumeModelSwitch()
+        clearPressureDrainState()
         lifecycleStatus = .init()
         localResponseTracker.setAccepting(true)
         state.refusingNewWork = false

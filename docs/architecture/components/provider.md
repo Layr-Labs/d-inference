@@ -1,6 +1,6 @@
 # Provider process
 
-> Last updated: 2026-11-26
+> Last updated: 2026-12-16
 
 The provider is the Apple Silicon Mac that decrypts prompts and runs inference.
 It ships as one Swift package (`provider-swift/`) producing the `darkbloom` CLI,
@@ -46,6 +46,7 @@ lives inside this one hardened process. The authoritative provider version is
 | Security and identity | Secure Enclave P-256 identity, attestation blob, APNs code-identity, anti-debug, environment scrub, SIP/boot checks | `provider-swift/Sources/ProviderCore/Security/`, `provider-swift/Sources/ProviderCore/Apns/APNsBridge.swift` — [`../security/attestation.md`](../security/attestation.md) |
 | Crypto | X25519 node keypair; NaCl Box via `swift-sodium` for the coordinator wire | `provider-swift/Sources/ProviderCore/Crypto/NodeKeyPair.swift` |
 | Service management | launchd agents for the provider and the crash-recovery watchdog (`io.darkbloom.watchdog`), env allowlist (`passthroughEnvKeys`), daemon state file, sleep prevention | `provider-swift/Sources/ProviderCore/Service/LaunchAgent.swift`, `provider-swift/Sources/ProviderCore/Service/WatchdogAgent.swift`, `provider-swift/Sources/ProviderCore/Service/DaemonStateFile.swift`, `provider-swift/Sources/ProviderCore/Service/ProcessLifecycle.swift` |
+| Pressure and drain signals | Optional `pressure-signals` beta samples thermal, memory and queue pressure into `ProviderPressureSignal`; publishes `pressure_protocol: 1` and `pressure` on `register`/`heartbeat`, extends `provider_drain` with reason/deadline, and sheds new coordinator work early (503 draining + `retry_after_ms`) without cancelling active requests. Off by default; config-backed with optional process env override / rollback | `provider-swift/Sources/ProviderCore/Protocol/ProviderPressureSignal.swift`, `provider-swift/Sources/ProviderCore/ProviderLoop+PressureSignals.swift`, `provider-swift/Sources/ProviderCore/Config/BetaFeatures.swift` |
 | Hardware and telemetry | Chip identity, memory, thermal state; request profiles and telemetry allowlists | `provider-swift/Sources/ProviderCore/Hardware/`, `provider-swift/Sources/ProviderCore/Telemetry/` — [`../telemetry.md`](../telemetry.md) |
 
 ```mermaid

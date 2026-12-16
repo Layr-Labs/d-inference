@@ -46,7 +46,9 @@ extension CoordinatorClient {
             appAttestResumeNonce: nwConnection === connection ? appAttestResumeNonce : nil,
             // A hold survives reconnects: the fresh session must not look
             // routable until its first heartbeat.
-            busy: state.busy
+            busy: state.busy,
+            pressureProtocol: state.pressureProtocol,
+            pressure: state.pressure
         )
         let jsonData = try ProviderProtocolCodec.encodeProviderMessage(registration)
         guard let jsonString = String(data: jsonData, encoding: .utf8) else {
@@ -164,6 +166,10 @@ extension CoordinatorClient {
         // Busy fields explain a draining status; never send them beside a
         // routable one.
         let busy = status == .draining ? state.busy : nil
+        // Pressure/drain fields are nil with the feature off (byte-identical
+        // heartbeat); when enabled they ride every heartbeat and registration.
+        let pressureProtocol = state.pressureProtocol
+        let pressure = pressureProtocol == nil ? nil : state.pressure
         let message = CoordinatorClientCodec.heartbeatMessage(
             status: status,
             activeModel: activeModel,
@@ -183,7 +189,9 @@ extension CoordinatorClient {
             // S16: a member's current session and its data-plane protection.
             clusterSession: nativePairMember?.sessionStatus,
             busy: busy,
-            coordinatorConnectionCheck: coordinatorConnectionReport.value?.rawValue
+            coordinatorConnectionCheck: coordinatorConnectionReport.value?.rawValue,
+            pressureProtocol: pressureProtocol,
+            pressure: pressure
         )
 
         do {

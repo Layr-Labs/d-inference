@@ -246,6 +246,60 @@ before #709 both Macs lose it for the pause plus the idle minutes
 ([owner pause](../architecture/owner-pause.md#pairs)).
 
 
+## Pressure and drain signals
+
+`ProviderPressureSignal` (`provider-swift/Sources/ProviderCore/Protocol/ProviderPressureSignal.swift`)
+is an optional, additive snapshot carried as `pressure` on `register` and
+`heartbeat`. The same optional `pressure_protocol` key (`1`,
+`ProviderPressureSignal.protocolVersion`) is emitted on both frames only while
+the config-backed `pressure-signals` beta is enabled (`[provider]
+pressure_signals = true`; see [`../reference/configuration.md`](configuration.md)
+and [`../provider/beta-features.md`](../provider/beta-features.md)). With the
+feature off (the default), no pressure keys are written and legacy frames stay
+byte-for-byte identical. `DARKBLOOM_PROVIDER_PRESSURE_PROTOCOL` (primary) and
+`DARKBLOOM_PROVIDER_PRESSURE_SIGNALS` (alias) explicitly override the config for
+one process: `1`/`true`/`on`/`yes` enable, `0`/`false`/`no`/`off` disable, and
+unset or unknown defers to `[provider] pressure_signals`; both are on the
+LaunchAgent passthrough list.
+
+| JSON key | Swift | Presence | Meaning |
+|---|---|---|---|
+| `state` | `ProviderPressureState` | req in object | Closed: `nominal`, `elevated`, `shedding`, `draining` |
+| `drain_reason` | `ProviderDrainReason?` | opt | Closed: `update`, `lifecycle`, `owner`, `addon`, `thermal`, `memory`, `overload`, `unknown`; unknown values fold to nil |
+| `admit_after_ms` | `Int64?` | opt | Predicted delay before this provider admits new work; bounded `[0, 600000]` |
+| `shed_fraction` | `Double?` | opt | Planned share of new work to divert; `0...1` |
+| `queue_depth` | `Int?` | opt | Queued work at observation |
+| `queue_limit` | `Int?` | opt | Queue bound at observation |
+| `inflight` | `Int?` | opt | Accepted work in flight at observation |
+| `effective_concurrency` | `Int?` | opt | Effective serving width at observation |
+| `thermal` | `ProviderThermalState?` | opt | Closed: `nominal`, `fair`, `serious`, `critical` |
+| `memory_pressure` | `ProviderMemoryPressure?` | opt | Closed: `normal`, `warning`, `critical` |
+| `accepting_new_work` | `Bool?` | opt | Whether new work is admitted now; `false` while draining or shedding |
+| `drain_deadline_ms` | `Int64?` | opt | Unix milliseconds by which draining or the pressure deadline ends |
+| `available_slots` | `Int?` | opt | Free serving slots at observation |
+| `observed_at_ms` | `Int64?` | opt | Unix milliseconds when the sample was observed |
+| `seq` | `UInt64?` | opt | Per-connection monotonic sequence |
+
+Only `state` is always encoded inside `pressure`; every other key is omitted
+when nil. An older coordinator ignores the object, and a newer provider
+decoding a frame without it (or with a malformed object) decodes `pressure` as
+absent without failing the frame. Closed enums decode fail-open: an unknown
+`state` or `thermal` folds to `nominal`, an unknown `memory_pressure` folds to
+`normal`, and an unknown `drain_reason` or `shed_reason` becomes absent.
+
+The existing `provider_drain` frame keeps its legacy `request_id`-only shape
+(`ProviderMessage.drainBarrier`). A provider with a reason or deadline to
+publish sends the same frame with optional top-level `drain_reason` and
+`drain_deadline_ms` (`ProviderMessage.drainBarrierNotice(ProviderDrainNotice)`);
+a frame with neither extra field decodes as the legacy barrier. On
+`inference_error`, optional `retry_after_ms` and `shed_reason` describe a
+pressure/overload refusal; older coordinators ignore them.
+
+Rolling-upgrade compatibility: 0.10.26/0.10.27 providers omit every added key
+and 0.10.26/0.10.27-era coordinators ignore unknown keys, so no negotiation is
+required and no existing frame changes meaning. The provider only refuses new
+work for pressure while the flag is on, and never cancels active requests.
+
 ## Close codes and the reconnect wait
 
 The provider reads the code of a WebSocket close frame from the coordinator side
@@ -366,6 +420,8 @@ connection, first.
 | `cluster_models` | `[]ModelInfo` | `[ModelInfo]?` | opt | separate cluster inventory for the member role; invalid on a solo registration; old coordinators ignore it and see no routable model |
 | `cluster_membership` | `*ClusterMembership` | `ClusterMembership?` | opt | member role only (a solo registration carrying it is refused, and the provider never encodes it for one). `cluster_id`: the saved cluster label, 1–128 of `A–Z a–z 0–9 - . _`, not starting with `-`; `rank`: `0` leader or `1` follower; `policy_sha256`: 64 lowercase hex, SHA-256 of the canonical coordinator runtime policy the member installed. A claim the pair selector matches against a second member of the same account and the operator's approval catalog; it grants nothing. A member that omits it is acknowledged and never paired (`darkbloom-platform:coordinator/protocol/execution_role.go`, `ClusterMembership.Validate`; [pair formation](cluster-control-protocol.md#pair-formation)). The provider sends it only when its saved setup carries a pair approval, and derives it from the installed member control, so `policy_sha256` is the digest of exactly the policy bytes that control requires in a prepare frame (`provider-swift/Sources/ProviderCore/Protocol/ClusterMembership.swift`, `ClusterMembership`; `provider-swift/Sources/ProviderCore/Coordinator/NativePairMemberInstallation.swift`, `membership`). Each plan of a roster registration's `plans[]` names its generation `mode` (omitted is `pipeline_v1`) and that mode's `cuts`: none for `tensor_parallel_v1`, one fewer than `members` for every other mode (`provider-swift/Sources/ProviderCore/Protocol/ClusterRosterRegistration.swift`, `ClusterPlan.cutCount`; `darkbloom-platform:coordinator/protocol/cluster_generation_mode.go`, `ClusterPlanModeCutCount`). The provider does not encode `tensor_parallel_shares` yet, so a setup with unequal tensor-parallel shares is refused at registration (`provider-swift/Sources/ProviderCore/Coordinator/NativePairMemberRoster.swift`, `NativePairMemberRoster`). A plan for a model approval also carries `runtime`, exactly `native_runtime_sha256`, `capability_sha256`, `resource_policy_sha256` and `profile_sha256` (64 lowercase hex, nonzero), from the member's own saved setup; it is left out of a plan for a build-pinned approval and is part of the plan both members must register byte for byte (`ClusterPlan.runtime`, `samePlacement`; [model approvals](configuration.md#model-approvals)) |
 | `busy_reason`, `busy_since_ms`, `busy_addon` | — | `ProviderBusy?` | opt | Present only while an add-on holds the provider or the owner pause is on; [add-on hold busy fields](#add-on-hold-busy-fields) |
+| `pressure_protocol` | `int` | `Int?` | opt | `1` (`ProviderPressureSignal.protocolVersion`) only while the `pressure-signals` beta is on; omitted when off and by older providers. Older coordinators ignore it ([pressure and drain signals](#pressure-and-drain-signals)) |
+| `pressure` | `*ProviderPressureSignal` | `ProviderPressureSignal?` | opt | Optional pressure/drain snapshot; omitted while off or unpublished. Older coordinators ignore it ([pressure and drain signals](#pressure-and-drain-signals)) |
 
 An attested registration is encoded by the raw-attestation encoder, not the
 Codable one (`provider-swift/Sources/ProviderCore/Protocol/ProtocolCodec.swift`,
@@ -537,6 +593,8 @@ the switch off against them. With the switch off (default) every heartbeat
 carries the full advertisement exactly as before.
 | `apns_device_token`, `apns_environment` | `string` | `String?` | opt | late or rotated APNs token so the coordinator can re-arm a code challenge without a reconnect; the token alone never grants `CodeAttested` |
 | `busy_reason`, `busy_since_ms`, `busy_addon` | — | `ProviderBusy?` | opt | Only beside `status: draining` while an add-on holds the provider or the owner pause is on; [add-on hold busy fields](#add-on-hold-busy-fields) |
+| `pressure_protocol` | `int` | `Int?` | opt | `1` only while the `pressure-signals` beta is on; omitted when off and by older providers. Older coordinators ignore it |
+| `pressure` | `*ProviderPressureSignal` | `ProviderPressureSignal?` | opt | Optional pressure/drain snapshot, omitted while off or unpublished; [pressure and drain signals](#pressure-and-drain-signals) |
 | `coordinator_connection_check` | `string` | `String?` | opt | How this connection compares with the build's coordinator host and certificate authorities: `matches`, `host_differs`, `certificate_differs` or `host_and_certificate_differ` (`CoordinatorServerPin.Report`, [encryption.md → Coordinator connection](../architecture/security/encryption.md#coordinator-connection)). Recorded during the TLS handshake; omitted for a connection without TLS or one a debug build pins to a local test certificate. A release build refuses a connection that differs, so its heartbeats carry only `matches`; a debug build continues and reports the difference |
 
 #### `stats`
@@ -1078,6 +1136,8 @@ these fields: [../architecture/request-outcome-observability.md](https://github.
 | `rejection_reason` | `CapacityRejectionReason` | `CapacityRejectionReason?` | opt | routing-v2 enriched rejection; enum shared with [`capacity_quote`](#capacity_quote) |
 | `available_token_budget` | `*int64` | `Int64?` | ptr | **an explicit zero is encoded** (busy slot, zero free tokens); nil/absent = legacy frame |
 | `feasible_after_ms` | `int64` | `Int64?` | opt | duration forecast, never a wall clock; Swift omits 0 |
+| `retry_after_ms` | `int64` | `Int64?` | opt | advisory wait before retrying a pressure/overload shed; Swift omits nil; older coordinators ignore it |
+| `shed_reason` | `string` | `ProviderDrainReason?` | opt | why a pressure/overload shed refused the request: the `drain_reason` vocabulary (`thermal`, `memory`, `overload`, …); omitted on other errors and ignored by older coordinators |
 | `capacity_seq` | `uint64` | `UInt64?` | opt | the snapshot the gate decided from; Swift omits 0 |
 | `profile` | `json.RawMessage` | `InferenceProfile?` | opt | same contract as `inference_complete`; the sanitizer passes it through as opaque bytes |
 | `tool_check` | — (not yet read) | `ToolNoncomplianceCheck?` | opt | only beside `error_reason` `tool_noncompliance`: the check that failed, closed (`provider-swift/Sources/ProviderCore/Inference/Engine/InferenceFailure.swift`): `undeclared_name`, `schema`, `malformed`, `diverged`, `unterminated`, `parallel`, `response_format`, `forced_choice`, `native_output`, `other`. Names the check only, never the tool or its arguments. Also on the provider's local failure log line. Today's coordinator ignores the key (`sanitizeProviderInferenceError` copies named fields only); keeping it on the route row is a coordinator change |

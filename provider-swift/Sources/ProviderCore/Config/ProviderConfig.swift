@@ -31,19 +31,26 @@ public struct ProviderSettings: Sendable, Equatable, Codable {
     /// waits. 0 disables jitter. Manual (`darkbloom update`) and startup updates
     /// are never jittered. Set `update_jitter_seconds` under `[provider]`.
     public var updateJitterSeconds: UInt64
+    /// Opt-in provider-side pressure/drain signalling and predictive shedding
+    /// (`pressure_signals`, beta id `pressure-signals`). Default false: with
+    /// the switch off no pressure fields, capability bytes, event heartbeats
+    /// or shedding run and the parent wire/admission path is byte-identical.
+    public var pressureSignals: Bool
 
     public init(
         name: String,
         memoryReserveGB: UInt64 = 4,
         autoUpdate: Bool = true,
         autoRestart: Bool = true,
-        updateJitterSeconds: UInt64 = 300
+        updateJitterSeconds: UInt64 = 300,
+        pressureSignals: Bool = false
     ) {
         self.name = name
         self.memoryReserveGB = memoryReserveGB
         self.autoUpdate = autoUpdate
         self.autoRestart = autoRestart
         self.updateJitterSeconds = updateJitterSeconds
+        self.pressureSignals = pressureSignals
     }
 
     enum CodingKeys: String, CodingKey {
@@ -52,6 +59,7 @@ public struct ProviderSettings: Sendable, Equatable, Codable {
         case autoUpdate = "auto_update"
         case autoRestart = "auto_restart"
         case updateJitterSeconds = "update_jitter_seconds"
+        case pressureSignals = "pressure_signals"
     }
 
     public init(from decoder: Decoder) throws {
@@ -61,6 +69,7 @@ public struct ProviderSettings: Sendable, Equatable, Codable {
         self.autoUpdate = try container.decodeIfPresent(Bool.self, forKey: .autoUpdate) ?? true
         self.autoRestart = try container.decodeIfPresent(Bool.self, forKey: .autoRestart) ?? true
         self.updateJitterSeconds = try container.decodeIfPresent(UInt64.self, forKey: .updateJitterSeconds) ?? 300
+        self.pressureSignals = try container.decodeIfPresent(Bool.self, forKey: .pressureSignals) ?? false
     }
 }
 /// Operator policy for multi-token prediction.

@@ -184,6 +184,10 @@ public struct PrefixCacheAnchor: Codable, Sendable, Equatable {
 
 public enum ProviderMessage: Sendable, Equatable {
     case drainBarrier(String)
+    /// `provider_drain` with optional `drain_reason` / `drain_deadline_ms`.
+    /// Legacy senders keep `.drainBarrier(requestId)`, whose wire bytes are
+    /// unchanged.
+    case drainBarrierNotice(ProviderDrainNotice)
     case register(Register)
     case heartbeat(Heartbeat)
     case inferenceAccepted(InferenceAccepted)
@@ -264,6 +268,14 @@ public enum ProviderMessage: Sendable, Equatable {
         /// is excluded from routing before its first heartbeat. Omitted
         /// otherwise; older coordinators ignore it.
         public var busy: ProviderBusy?
+        /// Pressure-signal protocol version this provider speaks
+        /// (`ProviderPressureSignal.protocolVersion`); omitted unless the
+        /// feature is on, so legacy registrations stay byte-identical and old
+        /// coordinators ignore it.
+        public var pressureProtocol: Int?
+        /// Latest pressure/drain snapshot published at registration; omitted
+        /// when none is published.
+        public var pressure: ProviderPressureSignal?
         /// This provider seals a response's terminal fields inside its usage
         /// on every connection (`SealedTerminalFields`); omitted by older
         /// providers.
@@ -331,10 +343,14 @@ public enum ProviderMessage: Sendable, Equatable {
             blindProtocol: Int? = nil,
             requestSigning: ProviderRequestSigning? = nil,
             attestationSigningProtocol: Int? = nil,
-            chunkFramingProtocol: Int? = nil
+            chunkFramingProtocol: Int? = nil,
+            pressureProtocol: Int? = nil,
+            pressure: ProviderPressureSignal? = nil
         ) {
             self.attestationSigningProtocol = attestationSigningProtocol
             self.chunkFramingProtocol = chunkFramingProtocol
+            self.pressureProtocol = pressureProtocol
+            self.pressure = pressure
             self.gemmaPromptContract = gemmaPromptContract
             self.terminalFieldsSealed = terminalFieldsSealed
             self.responsePadding = responsePadding
@@ -418,6 +434,12 @@ public enum ProviderMessage: Sendable, Equatable {
         /// Omitted until the comparison ends, and when none runs (a connection
         /// without TLS, or a debug build pinned to a local test coordinator).
         public var coordinatorConnectionCheck: String?
+        /// Pressure-signal protocol version this heartbeat speaks
+        /// (`ProviderPressureSignal.protocolVersion`); omitted unless enabled.
+        public var pressureProtocol: Int?
+        /// Latest pressure/drain snapshot for this heartbeat; omitted when no
+        /// pressure signal is published so legacy heartbeats stay byte-identical.
+        public var pressure: ProviderPressureSignal?
 
         public init(
             status: ProviderStatus,
@@ -437,8 +459,12 @@ public enum ProviderMessage: Sendable, Equatable {
             modelAutopilot: ModelAutopilotSnapshot? = nil,
             clusterSession: ClusterSessionStatus? = nil,
             busy: ProviderBusy? = nil,
-            coordinatorConnectionCheck: String? = nil
+            coordinatorConnectionCheck: String? = nil,
+            pressureProtocol: Int? = nil,
+            pressure: ProviderPressureSignal? = nil
         ) {
+            self.pressureProtocol = pressureProtocol
+            self.pressure = pressure
             self.clusterSession = clusterSession
             self.busy = busy
             self.coordinatorConnectionCheck = coordinatorConnectionCheck
@@ -578,11 +604,20 @@ public enum ProviderMessage: Sendable, Equatable {
         /// The signed refusal of a blind request (`blind_refused`). Omitted on
         /// the wire when nil.
         public let blindRefusal: SignedBlindStatement?
+        /// Advisory delay before retrying a pressure/overload shed. Omitted on
+        /// the wire when nil so legacy frames stay byte-identical.
+        public let retryAfterMs: Int64?
+        /// Why a pressure/overload shed refused the request (closed
+        /// `ProviderDrainReason` vocabulary, e.g. `thermal`, `memory_pressure`).
+        /// Omitted on the wire when nil.
+        public let shedReason: ProviderDrainReason?
 
         public init(
             requestId: String,
             failure: InferenceFailure,
-            profile: InferenceProfile? = nil
+            profile: InferenceProfile? = nil,
+            retryAfterMs: Int64? = nil,
+            shedReason: ProviderDrainReason? = nil
         ) {
             self.requestId = requestId
             self.failureCode = failure.code
@@ -598,6 +633,8 @@ public enum ProviderMessage: Sendable, Equatable {
             self.toolCheck = failure.toolCheck
             self.refusalReason = failure.refusal
             self.blindRefusal = failure.blindRefusal
+            self.retryAfterMs = retryAfterMs
+            self.shedReason = shedReason
         }
 
         /// Decoder-only compatibility path. Discards the legacy free-form
@@ -617,7 +654,9 @@ public enum ProviderMessage: Sendable, Equatable {
             profile: InferenceProfile?,
             toolCheck: ToolNoncomplianceCheck?,
             refusalReason: InferenceRefusalReason?,
-            blindRefusal: SignedBlindStatement?
+            blindRefusal: SignedBlindStatement?,
+            retryAfterMs: Int64?,
+            shedReason: ProviderDrainReason?
         ) {
             self.requestId = decodedRequestId
             self.failureCode = failureCode
@@ -633,6 +672,8 @@ public enum ProviderMessage: Sendable, Equatable {
             self.toolCheck = toolCheck
             self.refusalReason = refusalReason
             self.blindRefusal = blindRefusal
+            self.retryAfterMs = retryAfterMs
+            self.shedReason = shedReason
         }
     }
 
@@ -1072,6 +1113,12 @@ extension ProviderMessage: Codable {
         case busyReason = "busy_reason"
         case busySinceMs = "busy_since_ms"
         case busyAddon = "busy_addon"
+        // Register + Heartbeat (pressure/drain signals)
+        case pressureProtocol = "pressure_protocol"
+        case pressure
+        // ProviderDrain extras
+        case drainReason = "drain_reason"
+        case drainDeadlineMs = "drain_deadline_ms"
         // Common
         case requestId = "request_id"
         // InferenceResponseChunk
@@ -1091,6 +1138,8 @@ extension ProviderMessage: Codable {
         case errorReason = "error_reason"
         case terminalCause = "terminal_cause"
         case attemptUsage = "attempt_usage"
+        case retryAfterMs = "retry_after_ms"
+        case shedReason = "shed_reason"
         // Enriched capacity rejection (InferenceError) + CapacityQuote
         case rejectionReason = "rejection_reason"
         case availableTokenBudget = "available_token_budget"
@@ -1148,6 +1197,11 @@ extension ProviderMessage: Codable {
         case .drainBarrier(let id):
             try container.encode(TypeValue.drainBarrier, forKey: .type)
             try container.encode(id, forKey: .requestId)
+        case .drainBarrierNotice(let notice):
+            try container.encode(TypeValue.drainBarrier, forKey: .type)
+            try container.encode(notice.requestId, forKey: .requestId)
+            try container.encodeIfPresent(notice.drainReason, forKey: .drainReason)
+            try container.encodeIfPresent(notice.drainDeadlineMs, forKey: .drainDeadlineMs)
         case .modelAutopilotStatus(let status):
             try status.encode(to: encoder)
             try container.encode(TypeValue.modelAutopilotStatus, forKey: .type)
@@ -1215,6 +1269,8 @@ extension ProviderMessage: Codable {
                 try container.encode(version, forKey: .chunkFramingProtocol)
             }
             try Self.encodeBusy(r.busy, into: &container)
+            try container.encodeIfPresent(r.pressureProtocol, forKey: .pressureProtocol)
+            try Self.encodePressure(r.pressure, into: &container)
 
         case .heartbeat(let h):
             try container.encode(TypeValue.heartbeat, forKey: .type)
@@ -1244,6 +1300,8 @@ extension ProviderMessage: Codable {
             try container.encodeIfPresent(h.clusterSession, forKey: .clusterSession)
             try Self.encodeBusy(h.busy, into: &container)
             try container.encodeIfPresent(h.coordinatorConnectionCheck, forKey: .coordinatorConnectionCheck)
+            try container.encodeIfPresent(h.pressureProtocol, forKey: .pressureProtocol)
+            try Self.encodePressure(h.pressure, into: &container)
 
         case .serviceReservationReleased(let id):
             try container.encode(TypeValue.serviceReservationReleased, forKey: .type)
@@ -1307,6 +1365,8 @@ extension ProviderMessage: Codable {
             try container.encodeIfPresent(e.refusalReason?.rawValue, forKey: .refusalReason)
             try container.encodeIfPresent(e.refusalReason?.clientMessage, forKey: .refusalMessage)
             try container.encodeIfPresent(e.blindRefusal, forKey: .blindRefusal)
+            try container.encodeIfPresent(e.retryAfterMs, forKey: .retryAfterMs)
+            try container.encodeIfPresent(e.shedReason?.rawValue, forKey: .shedReason)
 
         case .attestationResponse(let a):
             try container.encode(TypeValue.attestationResponse, forKey: .type)
@@ -1455,7 +1515,18 @@ extension ProviderMessage: Codable {
 
         switch type {
         case .drainBarrier:
-            self = .drainBarrier(try container.decode(String.self, forKey: .requestId))
+            let requestId = try container.decode(String.self, forKey: .requestId)
+            let drainReason = (try container.decodeIfPresent(String.self, forKey: .drainReason))
+                .flatMap(ProviderDrainReason.init(rawValue:))
+            let drainDeadlineMs = try container.decodeIfPresent(Int64.self, forKey: .drainDeadlineMs)
+            if drainReason != nil || drainDeadlineMs != nil {
+                self = .drainBarrierNotice(ProviderDrainNotice(
+                    requestId: requestId,
+                    drainReason: drainReason,
+                    drainDeadlineMs: drainDeadlineMs))
+            } else {
+                self = .drainBarrier(requestId)
+            }
         case .modelAutopilotStatus:
             self = .modelAutopilotStatus(try ModelAutopilotStatus(from: decoder))
 
@@ -1511,7 +1582,10 @@ extension ProviderMessage: Codable {
                 attestationSigningProtocol: try container.decodeIfPresent(
                     Int.self, forKey: .attestationSigningProtocol),
                 chunkFramingProtocol: try container.decodeIfPresent(
-                    Int.self, forKey: .chunkFramingProtocol)
+                    Int.self, forKey: .chunkFramingProtocol),
+                pressureProtocol: try container.decodeIfPresent(
+                    Int.self, forKey: .pressureProtocol),
+                pressure: Self.decodePressure(from: container)
             ))
 
         case .heartbeat:
@@ -1540,7 +1614,10 @@ extension ProviderMessage: Codable {
                 clusterSession: try container.decodeIfPresent(ClusterSessionStatus.self, forKey: .clusterSession),
                 busy: try Self.decodeBusy(from: container),
                 coordinatorConnectionCheck: try container.decodeIfPresent(
-                    String.self, forKey: .coordinatorConnectionCheck)
+                    String.self, forKey: .coordinatorConnectionCheck),
+                pressureProtocol: try container.decodeIfPresent(
+                    Int.self, forKey: .pressureProtocol),
+                pressure: Self.decodePressure(from: container)
             ))
 
         case .serviceReservationReleased:
@@ -1611,7 +1688,11 @@ extension ProviderMessage: Codable {
                 refusalReason: (try container.decodeIfPresent(String.self, forKey: .refusalReason))
                     .flatMap(InferenceRefusalReason.init(rawValue:)),
                 blindRefusal: (try? container.decodeIfPresent(SignedBlindStatement.self, forKey: .blindRefusal))
-                    .flatMap { $0 }
+                    .flatMap { $0 },
+                retryAfterMs: try container.decodeIfPresent(
+                    Int64.self, forKey: .retryAfterMs),
+                shedReason: (try container.decodeIfPresent(String.self, forKey: .shedReason))
+                    .flatMap(ProviderDrainReason.init(rawValue:))
             ))
 
         case .attestationResponse:

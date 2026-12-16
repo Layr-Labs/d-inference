@@ -35,7 +35,9 @@ extension CoordinatorClient {
         let message = ProviderMessage.inferenceError(ProviderMessage.InferenceError(
             requestId: requestId,
             failure: failure,
-            profile: profile
+            profile: profile,
+            retryAfterMs: failure.retryAfterMs,
+            shedReason: failure.shedReason
         ))
         do {
             let data = try ProviderProtocolCodec.encodeProviderMessage(message)

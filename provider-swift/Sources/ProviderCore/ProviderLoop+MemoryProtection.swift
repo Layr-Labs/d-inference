@@ -59,6 +59,7 @@ extension ProviderLoop {
         // so a crash before this point re-scans the same reports next launch.
         OOMDetector.saveLastScan(now, at: lastScanURL)
 
+        let pressureSignalsOn = ProviderPressureSignals.isEnabled(config: loopConfig.config)
         let monitor = MemoryPressureMonitor(
             clearCache: { [nativeMiMoRegistry, memoryOnlyPool = kvBudget.memoryOnlyPool] in
                 // Host memory, so no native owner needs to agree first.
@@ -90,8 +91,10 @@ extension ProviderLoop {
             },
             // Profiler: remember the last level for the heartbeat's
             // `backend_capacity.telemetry.memory_pressure_level`.
-            onLevel: { [lastMemoryPressureLevel] level in
+            onLevel: { [weak self, lastMemoryPressureLevel] level in
                 lastMemoryPressureLevel.value = level
+                guard pressureSignalsOn, let self else { return }
+                Task { await self.refreshPressureSignal() }
             })
         monitor.start()
         self.memoryPressureMonitor = monitor

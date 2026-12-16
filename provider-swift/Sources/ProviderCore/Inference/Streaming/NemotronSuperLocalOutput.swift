@@ -58,7 +58,9 @@ struct NemotronSuperLocalOutput {
         let allowed = plan.toolPolicy.allowedToolNames
         handler = offersNoTools ? nil : BatchedToolStreamHandler(format: .nemotron,
             tools: plan.toolPolicy.tools?.map { $0.toolSpec() },
-            streaming: streamsCalls ? ToolCallStreamingOptions(exposesName: { allowed.contains($0) }) : nil)
+            streaming: streamsCalls ? ToolCallStreamingOptions(exposesName: {
+                ToolConstraintValidation.allowsDeclaredName($0, in: allowed)
+            }) : nil)
         if streamsCalls {
             callRouter = NativeToolStreamRouter(handler: handler, requiresToolCall: plan.toolPolicy.requiresToolCall,
                 nativePrefix: nil, streamedCalls: plan.toolPolicy)

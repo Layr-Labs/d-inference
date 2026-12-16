@@ -124,7 +124,7 @@ final class Qwen4NativeToolConstraint: CBv2TokenConstraint, @unchecked Sendable 
             self.mode = .required
             names = allowedToolNames
         case .named(let name):
-            guard allowedToolNames.contains(name) else {
+            guard ToolConstraintValidation.allowsDeclaredName(name, in: allowedToolNames) else {
                 throw ToolConstraintSchemaError.invalid("Native Qwen4 framing names an undeclared function")
             }
             self.mode = .named

@@ -652,6 +652,16 @@ public enum LaunchAgent: Sendable {
     /// `DARKBLOOM_TOOL_ARGUMENT_FORMATS`: off by default; an on word makes the
     /// tool-call check assert a string argument's `format` (date-time, date,
     /// time, email, uuid, ipv4, uri) as OpenRouter's validator does.
+    /// `DARKBLOOM_GRAMMAR_STRICT_UNICODE`: off by default; an on word makes
+    /// emitted tool-call names ASCII-only and scalar-identity exact, compares
+    /// compiled-schema property names and string enums by scalar identity, and
+    /// keeps the Flint JSON string lexer to well-formed UTF-8.
+    /// `DARKBLOOM_TOOL_SCHEMA_REF_UNION_TYPES`: off by default; an on word
+    /// infers a `$ref` target's type from union branch array types and
+    /// literal/object/array keywords.
+    /// `DARKBLOOM_TOOL_SCHEMA_UNION_SIBLING_TYPE`: off by default; an on word
+    /// enforces a sibling `type` beside `anyOf`/`oneOf` conjunctively when no
+    /// branch types the value.
     /// `DARKBLOOM_GEMMA_TOOL_ARGUMENT_CHECKS`: a Gemma 4 request's tool-call
     /// checks assert `format` and a non-literal `pattern` by default, whatever
     /// the two global switches say (`GemmaToolArgumentChecks`); an off word
@@ -1041,6 +1051,9 @@ public enum LaunchAgent: Sendable {
         GemmaAutoCallCheck.frameAtLimitKey,
         ToolArgumentNulls.environmentKey,
         ToolConstraintValidation.formatsEnvironmentKey,
+        ToolConstraintValidation.strictUnicodeEnvironmentKey,
+        ToolConstraintValidation.unionSiblingTypeEnvironmentKey,
+        ToolSchemaRefResolution.refUnionTypesEnvironmentKey,
         TypelessNullToolSchemas.environmentKey,
         ToolSchemaNormalization.passthroughEnvironmentKey,
         // The broad schema check's verdicts are pass/fail/undecided and only a

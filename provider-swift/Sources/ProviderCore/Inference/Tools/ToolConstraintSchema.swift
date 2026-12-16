@@ -472,7 +472,10 @@ enum ToolConstraintSchemaCompiler {
             }
             var names = Set<String>()
             for value in values {
-                guard case .string(let name) = value, rawProperties[name] != nil else {
+                guard case .string(let name) = value,
+                      !ToolConstraintValidation.exactUnicode
+                          || ToolChoicePromptPolicy.isValidFunctionName(name),
+                      rawProperties[name] != nil else {
                     throw ToolConstraintSchemaError.invalid(
                         "\(path).required contains an undeclared property")
                 }

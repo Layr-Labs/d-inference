@@ -31,6 +31,26 @@ enum ToolConstraintValidation {
     static let formatsEnvironmentKey = "DARKBLOOM_TOOL_ARGUMENT_FORMATS"
     @TaskLocal static var checksFormats = InklingAutoCallRetry.isEnabled(
         ProcessInfo.processInfo.environment[formatsEnvironmentKey])
+    /// `DARKBLOOM_GRAMMAR_STRICT_UNICODE`: off unless `1`, `on`, `true` or
+    /// `yes` (trimmed, any letter case). On, an emitted call name must be an
+    /// ASCII tool identifier (`isValidFunctionName`) and match by Unicode
+    /// scalar identity, the compiled subset validator compares property names
+    /// and string enums by scalar identity, and the Flint JSON string/key
+    /// lexer admits only well-formed UTF-8. Off, Swift String canonical
+    /// equivalence and the parent permissive lexer stay exactly as before.
+    /// Read once per process; tests set `exactUnicode`.
+    static let strictUnicodeEnvironmentKey = "DARKBLOOM_GRAMMAR_STRICT_UNICODE"
+    @TaskLocal static var exactUnicode = InklingAutoCallRetry.isEnabled(
+        ProcessInfo.processInfo.environment[strictUnicodeEnvironmentKey])
+    /// `DARKBLOOM_TOOL_SCHEMA_UNION_SIBLING_TYPE`: off unless `1`, `on`,
+    /// `true` or `yes` (trimmed, any letter case). On, the broad validator
+    /// enforces a sibling `type` beside `anyOf`/`oneOf` conjunctively as
+    /// Draft-7 does when no branch types the value and it is not a render
+    /// hint; off keeps the parent union repair heuristic unchanged. Read once
+    /// per process; tests set `enforcesUnionSiblingType`.
+    static let unionSiblingTypeEnvironmentKey = "DARKBLOOM_TOOL_SCHEMA_UNION_SIBLING_TYPE"
+    @TaskLocal static var enforcesUnionSiblingType = InklingAutoCallRetry.isEnabled(
+        ProcessInfo.processInfo.environment[unionSiblingTypeEnvironmentKey])
     private static let maxFormatInputBytes = 4 * 1024
     private static let maxSafePatternBytes = 128
     private static let maxSafePatternCount = 32
@@ -78,7 +98,7 @@ enum ToolConstraintValidation {
                     row.noteRefusal(formatAlone: formatAlone)
                 }
                 let chosen = calls.count == 1 ? calls[0].function.name : nil
-                row.noteRefusedFunction(chosen.flatMap { prepared.allowedToolNames.contains($0) ? $0 : nil })
+                row.noteRefusedFunction(chosen.flatMap { allowsDeclaredName($0, in: prepared.allowedToolNames) ? $0 : nil })
             }
             throw failure
         }
@@ -108,6 +128,10 @@ enum ToolConstraintValidation {
         if !prepared.allowsParallelCalls, calls.count > 1 {
             throw violation(ToolNoncomplianceCheck.parallelViolation)
         }
+        if exactUnicode,
+           !calls.allSatisfy({ ToolChoicePromptPolicy.isValidFunctionName($0.function.name) }) {
+            throw violation(ToolNoncomplianceCheck.undeclaredNameViolation)
+        }
         switch prepared.mode {
         case .none:
             guard calls.isEmpty else {
@@ -119,7 +143,7 @@ enum ToolConstraintValidation {
             }
         case .named(let expected):
             guard !calls.isEmpty,
-                calls.allSatisfy({ $0.function.name == expected })
+                calls.allSatisfy({ sameCallName($0.function.name, expected) })
             else {
                 throw violation("model did not emit the named tool call")
             }
@@ -134,7 +158,7 @@ enum ToolConstraintValidation {
             throw violation(ToolNoncomplianceCheck.undeclaredNameViolation)
         }
         let allowed = prepared.allowedToolNames
-        guard calls.allSatisfy({ allowed.contains($0.function.name) }) else {
+        guard calls.allSatisfy({ allowsDeclaredName($0.function.name, in: allowed) }) else {
             throw violation(ToolNoncomplianceCheck.undeclaredNameViolation)
         }
         // Both attempts need the bounded resolver even if only the rendered
@@ -242,9 +266,10 @@ enum ToolConstraintValidation {
     /// a schema that still does not inline is checked as written, blind to
     /// its references. Telemetry only: it refuses nothing.
     static func breaksDeclaration(_ call: ToolCall, prepared: ToolChoicePromptPolicy.Prepared) -> Bool {
-        guard prepared.allowedToolNames.contains(call.function.name),
+        guard (exactUnicode ? ToolChoicePromptPolicy.isValidFunctionName(call.function.name) : true),
+            prepared.allowedToolNames.contains(call.function.name),
             let tool = (prepared.declaredTools ?? prepared.tools)?
-                .first(where: { $0.function.name == call.function.name })
+                .first(where: { sameCallName($0.function.name, call.function.name) })
         else { return true }
         guard let declared = tool.function.parameters else { return false }
         return !withArgumentChecks(of: prepared) {
@@ -450,6 +475,24 @@ enum ToolConstraintValidation {
         if value == .null { return schema.nullable }
         switch (schema, value) {
         case (.object(let properties, let allowsAdditional, _), .object(let object)):
+            if exactUnicode {
+                let byName = Dictionary(
+                    properties.map { (unicodeScalarIdentity($0.name), $0) },
+                    uniquingKeysWith: { first, _ in first })
+                let present = Set(object.keys.map(unicodeScalarIdentity))
+                for property in properties
+                where property.required && !present.contains(unicodeScalarIdentity(property.name)) {
+                    return false
+                }
+                for (name, value) in object {
+                    guard let property = byName[unicodeScalarIdentity(name)] else {
+                        if !allowsAdditional { return false }
+                        continue
+                    }
+                    if !validate(value, against: property.schema) { return false }
+                }
+                return true
+            }
             let byName = Dictionary(
                 uniqueKeysWithValues: properties.map { ($0.name, $0) })
             for property in properties where property.required && object[property.name] == nil {
@@ -472,7 +515,11 @@ enum ToolConstraintValidation {
             else { return false }
             return values.allSatisfy { validate($0, against: items) }
         case (.string(let allowed, _), .string(let value)):
-            return allowed?.contains(value) ?? true
+            guard let allowed else { return true }
+            if exactUnicode {
+                return allowed.contains { unicodeScalarIdentity($0) == unicodeScalarIdentity(value) }
+            }
+            return allowed.contains(value)
         case (.boolean(let allowed, _), .bool(let value)):
             return allowed?.contains(value) ?? true
         case (.integer(let allowed, _), .int(let value)):
@@ -866,7 +913,8 @@ enum ToolConstraintValidation {
         let renderHint = value != .null && QwenParserLiteralReading.rendersSiblingType(object)
         // An authored type restricts a finite choice or a union. Keep the
         // existing repair heuristic for render hints on every other path.
-        if work?.authored == true || (!unionAsserted && !finiteMatched && !refBearing && !renderHint) {
+        if work?.authored == true
+            || (!unionAsserted || enforcesUnionSiblingType) && !finiteMatched && !refBearing && !renderHint {
             let types = schemaTypes(object["type"])
             if !types.isEmpty,
                 !types.contains(where: { matches(value, type: $0) })
@@ -1264,6 +1312,22 @@ enum ToolConstraintValidation {
 
     private static func unicodeScalarIdentity(_ value: String) -> [UInt32] {
         value.unicodeScalars.map(\.value)
+    }
+
+    /// Tool identifiers compare by byte when the strict switch is on; the
+    /// parent path keeps Swift String canonical equivalence.
+    static func sameCallName(_ lhs: String, _ rhs: String) -> Bool {
+        exactUnicode ? unicodeScalarIdentity(lhs) == unicodeScalarIdentity(rhs) : lhs == rhs
+    }
+
+    /// Whether an emitted name is one of the declared names. With the strict
+    /// switch on, it must be a valid ASCII tool identifier and match a declared
+    /// name by scalar identity, so a Kelvin-equivalent alias is refused at
+    /// every streaming/recovery exposure gate too.
+    static func allowsDeclaredName(_ name: String, in allowed: Set<String>) -> Bool {
+        guard exactUnicode else { return allowed.contains(name) }
+        guard ToolChoicePromptPolicy.isValidFunctionName(name) else { return false }
+        return allowed.contains { unicodeScalarIdentity($0) == unicodeScalarIdentity(name) }
     }
 
     private static func countWithinBounds(

@@ -259,6 +259,6 @@ enum ToolStreamPreparation {
     /// unless the parser rejects the frame and returns it as text.
     private static func streamingOptions(_ prepared: ToolChoicePromptPolicy.Prepared) -> ToolCallStreamingOptions {
         let allowed = prepared.allowedToolNames
-        return ToolCallStreamingOptions(exposesName: { allowed.contains($0) })
+        return ToolCallStreamingOptions(exposesName: { ToolConstraintValidation.allowsDeclaredName($0, in: allowed) })
     }
 }

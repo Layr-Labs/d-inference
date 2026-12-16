@@ -169,7 +169,7 @@ struct GPTOSSToolCallRecovery: Sendable {
         guard let opener = frame.range(of: messageMarker, options: forwards) else { return nil }
         let head = frame[..<opener.lowerBound]
         let name = String(head.prefix { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" || $0 == "." })
-        guard !name.isEmpty, prepared.allowedToolNames.contains(name),
+        guard !name.isEmpty, ToolConstraintValidation.allowsDeclaredName(name, in: prepared.allowedToolNames),
               isCallHeaderRest(head.dropFirst(name.count)),
               let arguments = jsonObject(frame[opener.upperBound...]) else { return nil }
         let call = ToolCall(function: .init(name: name, arguments: arguments))

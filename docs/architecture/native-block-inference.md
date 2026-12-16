@@ -433,11 +433,27 @@ request boundary:
   (`format` needs `DARKBLOOM_TOOL_ARGUMENT_FORMATS`, non-literal `pattern`
   needs `DARKBLOOM_TOOL_PATTERN_REGEX`), and truncated or non-JSON content is
   refused. See [configuration](../reference/configuration.md).
+- `DARKBLOOM_GRAMMAR_STRICT_UNICODE` (default off;
+  `ToolConstraintValidation.swift`, `exactUnicode`, and
+  `FlintJSONContentAutomaton.swift`, `FlintJSONState.StringEscape.utf8`)
+  requires emitted call names to be ASCII tool identifiers matched by Unicode
+  scalar identity, compares compiled-subset property names, required names and
+  string enums by scalar identity as the broad validator already does, and
+  keeps the Flint JSON string/key lexer to well-formed UTF-8.
+- `DARKBLOOM_TOOL_SCHEMA_REF_UNION_TYPES` (default off;
+  `ToolSchemaRefResolution.swift`, `refUnionTypes`) infers a `$ref` target's
+  type from union branch array types, `const`/`enum` kinds and object/array
+  keywords instead of falling back to `object`.
+- `DARKBLOOM_TOOL_SCHEMA_UNION_SIBLING_TYPE` (default off;
+  `ToolConstraintValidation.swift`, `enforcesUnionSiblingType`) enforces a
+  sibling `type` beside `anyOf`/`oneOf` conjunctively when no branch types
+  the value, keeping render-hint, finite-match and reference exemptions.
 
 Adversarial CPU-only coverage lives in
 `provider-swift/Tests/ProviderCoreTests/Inference/Tools/ToolCallFuzzGemmaSchemaTests.swift`,
 `ToolCallFuzzGrammarTests.swift`, `ToolCallFuzzStreamingTests.swift`,
-`ToolCallFuzzArgumentsTests.swift` and
+`ToolCallFuzzArgumentsTests.swift`, `ToolCallFuzzModelFamiliesTests.swift`,
+`ToolCallFuzzStrictUnicodeTests.swift` and
 `QwenJSONSchemaRewriteWidenedValidationTests.swift`.
 
 ## Related

@@ -149,6 +149,16 @@ struct ToolSchemaRefPolicy: Sendable, Equatable {
 }
 
 enum ToolSchemaRefResolution {
+    /// `DARKBLOOM_TOOL_SCHEMA_REF_UNION_TYPES`: off unless `1`, `on`, `true`
+    /// or `yes` (trimmed, any letter case). On, a `$ref` target's type is
+    /// inferred from a union branch's array `type`, `const`, `enum`,
+    /// object or array keywords instead of falling through to `object`. Off,
+    /// the parent inference is unchanged. Read once per process; tests set
+    /// `refUnionTypes`.
+    static let refUnionTypesEnvironmentKey = "DARKBLOOM_TOOL_SCHEMA_REF_UNION_TYPES"
+    @TaskLocal static var refUnionTypes = InklingAutoCallRetry.isEnabled(
+        ProcessInfo.processInfo.environment[refUnionTypesEnvironmentKey])
+
     /// Bounds of an inline, decided from the schema alone so the result is
     /// idempotent: a schema root inlines all of its non-recursive references
     /// or none, within `maxNodes` JSON values (objects, arrays and scalars;
@@ -706,11 +716,37 @@ enum ToolSchemaRefResolution {
                     if type.lowercased() != "null" { return (type, true, consulted) }
                     continue
                 }
-                if let type = member["type"], !(type is NSNull) { continue }
+                if let types = member["type"] as? [Any] {
+                    if refUnionTypes {
+                        for case let type as String in types where type.lowercased() != "null" {
+                            return (type, true, consulted)
+                        }
+                    }
+                    continue
+                }
+                if member["type"] != nil, !(member["type"] is NSNull) { continue }
                 if let ref = refOf(member) {
                     let found = refType(pointers, ref, work, seen)
                     consulted = max(consulted, found.hops)
                     if found.type.lowercased() != "null" { return (found.type, found.exact, consulted) }
+                }
+                guard refUnionTypes, member["type"] == nil else { continue }
+                if ["properties", "patternProperties", "additionalProperties"].contains(where: { member[$0] != nil }) {
+                    return ("object", true, consulted)
+                }
+                if ["items", "prefixItems"].contains(where: { member[$0] != nil }) {
+                    return ("array", true, consulted)
+                }
+                var memberValues: [Any] = []
+                if let constant = member["const"] {
+                    memberValues = [constant]
+                } else if let enumerated = member["enum"] as? [Any] {
+                    memberValues = enumerated
+                }
+                guard work.spendLookups(memberValues.count / 64) else { return ("object", false, consulted) }
+                let memberKinds = Set(memberValues.map(jsonKind)).subtracting(["null"])
+                if memberKinds.count == 1, let kind = memberKinds.first {
+                    return (kind, true, consulted)
                 }
             }
         }

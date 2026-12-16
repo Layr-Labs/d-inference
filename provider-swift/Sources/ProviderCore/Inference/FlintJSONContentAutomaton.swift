@@ -638,6 +638,9 @@ struct FlintJSONState: Hashable {
         /// The low surrogate a high one needs: `\`, `u`, `D`, then C-F, then
         /// two hex digits.
         case lowBackslash, lowU, lowD, lowDigit, lowHex(Int8)
+        /// `FlintJSONState.exactUnicode`: a multi-byte UTF-8 scalar's remaining
+        /// continuation bytes; the next byte must lie in `low...high`.
+        case utf8(remaining: Int8, low: UInt8, high: UInt8)
     }
     enum NumberPart: Hashable { case sign, zero, integer, dot, fraction, exponentMark, exponentSign, exponent }
 
@@ -892,7 +895,25 @@ struct FlintJSONState: Hashable {
                 return true
             }
             if byte == 92 { lexer = .string(key: key, escape: .backslash) }
-            return byte >= 0x20
+            if byte < 0x20 { return false }
+            if byte < 0x80 || !ToolConstraintValidation.exactUnicode { return true }
+            switch byte {
+            case 0xC2...0xDF: lexer = .string(key: key, escape: .utf8(remaining: 1, low: 0x80, high: 0xBF))
+            case 0xE0: lexer = .string(key: key, escape: .utf8(remaining: 2, low: 0xA0, high: 0xBF))
+            case 0xE1...0xEC, 0xEE...0xEF: lexer = .string(key: key, escape: .utf8(remaining: 2, low: 0x80, high: 0xBF))
+            case 0xED: lexer = .string(key: key, escape: .utf8(remaining: 2, low: 0x80, high: 0x9F))
+            case 0xF0: lexer = .string(key: key, escape: .utf8(remaining: 3, low: 0x90, high: 0xBF))
+            case 0xF1...0xF3: lexer = .string(key: key, escape: .utf8(remaining: 3, low: 0x80, high: 0xBF))
+            case 0xF4: lexer = .string(key: key, escape: .utf8(remaining: 3, low: 0x80, high: 0x8F))
+            default: return false
+            }
+            return true
+        case .utf8(let remaining, let low, let high):
+            guard byte >= low, byte <= high else { return false }
+            lexer = remaining == 1
+                ? .string(key: key, escape: .none)
+                : .string(key: key, escape: .utf8(remaining: remaining - 1, low: 0x80, high: 0xBF))
+            return true
         case .backslash:
             if byte == 117 { lexer = .string(key: key, escape: .hex(4)); return true }
             guard [34, 92, 47, 98, 102, 110, 114, 116].contains(byte) else { return false }

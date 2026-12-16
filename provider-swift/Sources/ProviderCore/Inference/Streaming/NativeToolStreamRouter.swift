@@ -141,7 +141,7 @@ struct NativeToolStreamRouter {
         self.nativeMiMoRequiresConstraint = nativeMiMoRequiresConstraint
         self.rejectMiMoThought = nativeMiMoChannels && !nativeMiMoThinkingEnabled
         if streamsGLMCalls, handler?.format == .glm5, let allowed = streamedCalls?.allowedToolNames {
-            glmCalls = GLM5ToolCallStream(tools: tools, exposesName: { allowed.contains($0) })
+            glmCalls = GLM5ToolCallStream(tools: tools, exposesName: { ToolConstraintValidation.allowsDeclaredName($0, in: allowed) })
         } else {
             glmCalls = nil
         }
@@ -896,7 +896,8 @@ struct NativeToolStreamRouter {
     /// not run (a cluster pair, a native-tracked engine, a declined request).
     /// With `DARKBLOOM_HARMONY_AUTO_TOOL_GRAMMAR` off, calls leave as generated.
     private func refuseUndeclaredHarmonyCall(_ call: ToolCall) throws {
-        guard let prepared = harmonyAutoChoice, !prepared.allowedToolNames.contains(call.function.name) else { return }
+        guard let prepared = harmonyAutoChoice,
+            !ToolConstraintValidation.allowsDeclaredName(call.function.name, in: prepared.allowedToolNames) else { return }
         throw MultiModelBatchSchedulerEngineError.toolChoiceViolation(ToolNoncomplianceCheck.undeclaredNameViolation)
     }
 
@@ -915,7 +916,7 @@ struct NativeToolStreamRouter {
         for name in harmonyRecipients.recipients(closedBy: text) {
             harmonyCallHeaders += 1
             if !prepared.allowsParallelCalls, harmonyCallHeaders > 1 { continue }
-            guard !prepared.allowedToolNames.contains(name) else { continue }
+            guard !ToolConstraintValidation.allowsDeclaredName(name, in: prepared.allowedToolNames) else { continue }
             throw MultiModelBatchSchedulerEngineError.toolChoiceViolation(ToolNoncomplianceCheck.undeclaredNameViolation)
         }
     }

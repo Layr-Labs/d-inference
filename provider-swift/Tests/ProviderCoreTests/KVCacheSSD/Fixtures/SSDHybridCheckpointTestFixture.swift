@@ -8,7 +8,7 @@ final class SSDHybridCheckpointTestFixture: @unchecked Sendable {
     let root: URL
     let modelRoot: URL
     let key = SymmetricKey(size: .bits256)
-    let identity = CBv2CompleteCheckpointIdentity(modelAggregateHash: "fixture-weights", promptContractID: "fixture-template", buildID: "fixture-build", numericsFingerprint: "fixture-numerics")
+    let identity: CBv2CompleteCheckpointIdentity
     let tokens: [Int]
     let codec: CBv2CompleteCheckpointCodec
     let budget: GlobalKVCacheBudget
@@ -19,7 +19,10 @@ final class SSDHybridCheckpointTestFixture: @unchecked Sendable {
     }
 
     init(sharedPaged: Bool = false, paged: Bool = false, budget: GlobalKVCacheBudget? = nil,
-         tokenCount: Int = 513) throws {
+         tokenCount: Int = 513, identity: CBv2CompleteCheckpointIdentity? = nil) throws {
+        self.identity = identity ?? CBv2CompleteCheckpointIdentity(
+            modelAggregateHash: "fixture-weights", promptContractID: "fixture-template",
+            buildID: "fixture-build", numericsFingerprint: "fixture-numerics")
         _ = LiveInferenceFixtures.ensureMetallibColocated()
         tokens = (0..<tokenCount).map { $0 % 31 }
         self.sharedPaged = sharedPaged
@@ -71,14 +74,16 @@ final class SSDHybridCheckpointTestFixture: @unchecked Sendable {
                    parallelStage: Bool = true, ttlMode: SSDPrefixCachePolicy.TTLMode = .sliding,
                    memoryOnlyTier: MemoryOnlyCheckpointTier? = nil,
                    terminalGeneratedCheckpoint: Bool = false,
+                   identity overrideIdentity: CBv2CompleteCheckpointIdentity? = nil,
                    writeNowSeconds: @escaping @Sendable () -> Double = { Date().timeIntervalSince1970 }) throws -> SSDHybridCheckpointStore {
+        let storeIdentity = overrideIdentity ?? identity
         let epochStore: SSDCacheEpochStore? = epoch ? try .init(root: modelRoot, binding: .init(
-            modelId: "fixture-model", modelAggregateHash: identity.modelAggregateHash,
-            promptContractId: identity.promptContractID, blockHashVersion: CBv2BlockHasher.version,
+            modelId: "fixture-model", modelAggregateHash: storeIdentity.modelAggregateHash,
+            promptContractId: storeIdentity.promptContractID, blockHashVersion: CBv2BlockHasher.version,
             blockSize: PrefixCachePolicy.blockSize, layoutEpoch: SSDHybridCheckpointEnvelope.layoutEpoch(
-                identity: identity, backendLayout: backendLayout),
+                identity: storeIdentity, backendLayout: backendLayout),
             keyFingerprint: keyFingerprint)) : nil
-        let store = SSDHybridCheckpointStore(config: .init(modelId: "fixture-model", identity: identity,
+        let store = SSDHybridCheckpointStore(config: .init(modelId: "fixture-model", identity: storeIdentity,
             backendLayout: backendLayout,
             root: modelRoot, dedicatedRoot: root, epochStore: epochStore, maxReadBytes: readCap,
             maxStageMillis: 1000, minEffectiveTokens: 256, ttlSeconds: 3600, ttlMode: ttlMode, strictFsync: false,

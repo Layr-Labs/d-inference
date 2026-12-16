@@ -85,6 +85,47 @@ struct TerminalGeneratedCheckpointReceiptTests {
         #expect(recorder.snapshot.isEmpty)
     }
 
+    private func identity(
+        terminalGenerated: Bool
+    ) throws -> CBv2CompleteCheckpointIdentity {
+        try #require(
+            PrefixCachePolicy.completeCheckpointIdentity(
+                modelAggregateHash: String(repeating: "a", count: 64),
+                promptContractID: String(repeating: "b", count: 64),
+                binaryHash: String(repeating: "c", count: 64),
+                loadedMetallibHash: String(repeating: "d", count: 64),
+                osVersion: "test", mtpConfig: .init(enabled: false), assistantCodecID: "codec",
+                environment: terminalGenerated
+                    ? ["DARKBLOOM_PREFIX_CHECKPOINT_GENERATED": "1"] : [:],
+                processEnvironment: [:]))
+    }
+
+    @Test("a switch-off store refuses a terminal file written under switch-on identity")
+    func switchOffIdentityRefusesSwitchOnTerminalFile() async throws {
+        let onIdentity = try identity(terminalGenerated: true)
+        let offIdentity = try identity(terminalGenerated: false)
+        #expect(onIdentity.numericsFingerprint != offIdentity.numericsFingerprint)
+        let f = try SSDHybridCheckpointTestFixture(tokenCount: 513, identity: onIdentity)
+        defer { f.remove() }
+        let writer = try f.makeStore(terminalGeneratedCheckpoint: true)
+        let source = try f.source(position: 512)
+        let positions = await withCheckedContinuation { continuation in
+            writer.donate(
+                source, requestID: .init(73), tokens: f.tokens, cacheSalt: "tenant-a"
+            ) { continuation.resume(returning: $0) }
+        }
+        #expect(positions == [512])
+        await writer.closeAndWait()
+        let reader = try f.makeStore(
+            epoch: false, terminalGeneratedCheckpoint: false, identity: offIdentity)
+        let result = await reader.stage(
+            requestID: .init(74), request: f.request(), reserveReadScratch: f.reserveReadScratch,
+            makeImportPlan: f.plan)
+        #expect(!result.staged)
+        #expect(reader.stats().stagedBytesInUse == 0)
+        await reader.closeAndWait()
+    }
+
     @Test("with the switch off the store writes the terminal file but leaves the prompt proof unchanged")
     func switchOffLeavesPromptProofUnchanged() async throws {
         let f = try SSDHybridCheckpointTestFixture(tokenCount: 513)

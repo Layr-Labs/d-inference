@@ -175,6 +175,22 @@ struct PrefixCacheCheckpointIdentityTests {
         #expect(identity(process: ["HOME": "/different/home"]) == identity())
     }
 
+    @Test("Terminal generated checkpoints bind their switch to identity without changing switch-off")
+    func terminalGeneratedCheckpointIdentity() throws {
+        let key = "DARKBLOOM_PREFIX_CHECKPOINT_GENERATED"
+        let base = try #require(identity())
+        let slotOn = try #require(identity(environment: [key: "1"]))
+        let processOn = try #require(identity(process: [key: "1"]))
+        #expect(base.numericsFingerprint != slotOn.numericsFingerprint)
+        #expect(base.numericsFingerprint != processOn.numericsFingerprint)
+        #expect(slotOn.numericsFingerprint == processOn.numericsFingerprint)
+        for off in ["0", "false", "off", "no", "bogus"] {
+            #expect(identity(environment: [key: off]) == base)
+            #expect(identity(process: [key: off]) == base)
+        }
+        #expect(identity() == base)
+    }
+
     @Test("Media-preparation stream switches keep every checkpoint namespace", arguments: [
         EngineV2VisionPrefill.gemmaMediaPrepStreamEnvironmentKey,
         EngineV2VisionPrefill.mediaPrepStreamEnvironmentKey,

@@ -261,9 +261,11 @@ extension ProviderLoop {
     /// state (read by every heartbeat/registration), optionally firing an
     /// event heartbeat when the state, thermal or memory transition is material.
     @discardableResult
-    internal func refreshPressureSignal(announce: Bool = true) -> ProviderPressureSignal? {
+    internal func refreshPressureSignal(
+        announce: Bool = true, inputs override: ProviderPressurePolicy.Inputs? = nil
+    ) -> ProviderPressureSignal? {
         guard pressureSignalsEnabled else { return nil }
-        let inputs = currentPressureInputs()
+        let inputs = override ?? currentPressureInputs()
         var signal = ProviderPressurePolicy.evaluate(inputs)
         pressureSignalSeq &+= 1
         signal.seq = pressureSignalSeq
@@ -314,7 +316,12 @@ extension ProviderLoop {
     internal func publishPressureDrainState(deadlineMs: Int64?) {
         guard pressureSignalsEnabled else { return }
         pressureDrainDeadlineMs = deadlineMs
-        _ = refreshPressureSignal(announce: true)
+        var inputs = currentPressureInputs()
+        let draining = servingDrain.refusing || ownerPausesPublic || isShuttingDown
+        inputs.draining = draining
+        inputs.drainReason = drainReasonForPressure()
+        inputs.drainDeadlineMs = draining ? deadlineMs : nil
+        _ = refreshPressureSignal(announce: true, inputs: inputs)
     }
 
     internal func clearPressureDrainState() {

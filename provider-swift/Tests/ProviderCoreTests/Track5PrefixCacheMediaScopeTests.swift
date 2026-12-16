@@ -173,12 +173,11 @@ struct Track5PrefixCacheMediaScopeTests {
         #expect(scopedKey.count == 32)
 
         // Malformed raster byte counts for a 2x3x1 RGB8 raster (18 bytes).
-        let raster = validRaster(width: 2, height: 3, frames: 1)
         for count in [0, 6, 17, 19, 36] {
             let descriptor = EngineV2MediaContentKey.Descriptor(
                 kind: "image", uprightWidth: 2, uprightHeight: 3, frames: 1,
                 samplerConfig: "bilinear",
-                canonicalUprightRGB8: Data(raster.prefix(count)))
+                canonicalUprightRGB8: Data(repeating: 0, count: count))
             #expect(EngineV2MediaContentKey.key(descriptor, environment: enabled) == nil,
                 "raster count \(count)")
             #expect(EngineV2MediaContentKey.tenantScopedKey(

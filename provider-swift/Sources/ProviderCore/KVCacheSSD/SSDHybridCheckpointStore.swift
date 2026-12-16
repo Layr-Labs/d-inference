@@ -32,6 +32,9 @@ public final class SSDHybridCheckpointStore: CBv2NativeCompletePrefixCache, CBv2
         var stageNow: @Sendable () -> ContinuousClock.Instant = { .now }
         /// Where `memory_only` receipts go instead of this store's files.
         var memoryOnlyTier: MemoryOnlyCheckpointTier? = nil
+        /// `DARKBLOOM_PREFIX_CHECKPOINT_GENERATED`: extend a ready receipt's
+        /// proof chain to a terminal donation's extended token vector.
+        var terminalGeneratedCheckpoint = false
     }
 
     public let identity: CBv2CompleteCheckpointIdentity
@@ -82,8 +85,8 @@ public final class SSDHybridCheckpointStore: CBv2NativeCompletePrefixCache, CBv2
 
     final class ReadyReceipt {
         let callback: @Sendable (PrefixCacheReadyResult) -> Void
-        let hashes: [Data]
-        let tags: [Data]
+        var hashes: [Data]
+        var tags: [Data]
         let epoch: String?
         var anchors: [PrefixCacheAnchor] = []
         init(hashes: [Data], tags: [Data], epoch: String?,

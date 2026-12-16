@@ -325,6 +325,23 @@ restarts. Their results are not signed-runtime or hosted-routing evidence.
 separately exercises the ordinary provider handler and actual encrypted WebSocket
 traffic with a fixture coordinator and tenant, not production identity approval.
 
+## Provider prefill fairness gate (default off)
+
+`DARKBLOOM_PROVIDER_SCHED_FAIRNESS` adds an opt-in admission gate at the
+`EngineV2Bridge.submitTokenizedAttempt` submission boundary
+(`EngineV2Bridge+SchedulingFairness.swift`, `ProviderSchedulingFairness.swift`).
+With the switch off, `schedulingFairness` is nil and the parent path runs
+unchanged. On, interactive and standard prompts bypass the gate; long prompts
+take a bounded FIFO lane (`DARKBLOOM_PROVIDER_SCHED_FAIRNESS_MAX_LONG_PREFILLS`,
+default 1) whose permit releases at the first token, terminal end, refusal or
+cancellation. Owner local requests, loop-exit continuations and calibration
+probes bypass, and cancellation/shutdown wake queued waiters. The gate changes
+admission order and overlap only: tokens, sampling, KV accounting and engine
+numerics stay identical. It composes with the SDK scheduler's own mixed-step
+fairness (mlx-swift-lm `CBv2MixedStepPromptChunkTests`) and coordinator
+shared-Mac routing rather than replacing either. See the
+[design record](../design/provider-scheduling-fairness.md).
+
 ## Page-backed serving admission
 
 For the native family, explicit `engine_v2_kv_backend = "paged"` selects segmented

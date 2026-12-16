@@ -1,6 +1,6 @@
 # Provider Design Records
 
-> Last updated: 2026-10-23
+> Last updated: 2026-12-16
 
 Retained bodies and evidence remain unchanged; status is historical, not a rollout claim. Retired dependent records are indexed in the [record archive](../reports/README.md#retired-original-records).
 
@@ -14,6 +14,7 @@ Retained bodies and evidence remain unchanged; status is historical, not a rollo
 - [KV-cache lookup shadowing on small-window hybrid models](kv-cache-lookup-shadowing.md)
 - [MDM-optional provider authorization](mdm-optional-provider-authorization.md)
 - [Native inference with independently quantized checkpoints](https://github.com/Layr-Labs/d-inference/blob/f35743857cb2fd9d408617e9f9da884ad166e8e2/docs/design/native-inference-quantized-checkpoints.md) (archived original; depends on retired backend documentation)
+- [Provider prefill/decode scheduling fairness](provider-scheduling-fairness.md)
 - [Runtime KV compression with artifact-qualified precision fallbacks](runtime-kv-compression.md)
 - [Should we move to Paged Attention instead of optimizing AttentionV1?](paged-attention-for-prefill.md)
 - [Migration Plan: Contiguous → Paged KV, and B=4 → B=8](paged-kv-migration.md)

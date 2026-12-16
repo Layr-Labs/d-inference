@@ -1,0 +1,6 @@
+### Terminal generated-token checkpoint ready receipts and opt-in switch
+
+- Add `DARKBLOOM_PREFIX_CHECKPOINT_GENERATED` (default off; `1`, `true`, `yes` or `on`, trimmed, any case) to the provider LaunchAgent passthrough and the provider parser, matching the SDK switch. With it off, prompt checkpoint writes and ready receipts are unchanged.
+- Complete-checkpoint ready receipts can extend their hash and tag chain to a terminal generated-token donation's confirmed token vector: the vector must be longer than the prompt-only chain and start with it, and the write guard still requires `manifest.position < tokens.count`, so the terminal 256-token block resolves in `publishReady`.
+- The explicit complete-checkpoint evidence receipt now advertises only anchors at or below the lookup prompt anchor and recalculates `expectedPrefillTokensSaved` from the advertised final anchor, so a terminal anchor past the prompt does not discard the prompt receipt. Terminal anchors stay provider-local until the coordinator protocol can verify generated-prefix anchors.
+- Qualification is pending before enabling the switch in serving: Qwen4 decode-vs-prefill parity, MTP assistant checkpoint continuity (MTP decode steps remain excluded) and verbatim-render adoption.

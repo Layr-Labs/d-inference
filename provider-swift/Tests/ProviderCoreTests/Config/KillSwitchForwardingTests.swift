@@ -124,6 +124,8 @@ struct KillSwitchForwardingTests {
         "DARKBLOOM_PREFIX_CACHE_SSD_EXACT_BUDGET_ADMISSION",
         "DARKBLOOM_PREFIX_CACHE_READY_FULL_ANCHORS",
         "DARKBLOOM_PREFIX_CACHE_SSD_HIT_STAGE_FLOOR",
+        // Gemma 4's native encoder fast renderer is opt-in.
+        "DARKBLOOM_GEMMA4_NATIVE_ENCODER_FAST_RENDER",
         // Track 4 MLX SDK prefix-cache switches forwarded verbatim.
         "DARKBLOOM_PREFIX_MEDIA_BLOCK_KEYS",
         "DARKBLOOM_PREFIX_REQUIRE_TENANT_SALT",

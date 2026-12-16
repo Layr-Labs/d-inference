@@ -52,8 +52,13 @@ enum Gemma4NativeChatEncoder {
         messages: [[String: any Sendable]],
         tools: [[String: any Sendable]]?,
         additionalContext: [String: any Sendable]?,
-        bosToken: String? = nil
+        bosToken: String? = nil,
+        fastRender: Bool = Gemma4NativeChatEncoding.fastRenderInProcess
     ) throws -> String {
+        if fastRender {
+            return try Gemma4NativeChatFastEncoder.render(
+                messages: messages, tools: tools, additionalContext: additionalContext, bosToken: bosToken)
+        }
         var context: [String: GValue] = [:]
         if let additionalContext {
             context.reserveCapacity(additionalContext.count)
@@ -103,9 +108,20 @@ enum Gemma4NativeChatEncoding {
     static let verifyEnvironmentKey = "DARKBLOOM_GEMMA4_NATIVE_ENCODER_VERIFY"
     static let defaultVerificationInterval = 256
     static let verifiedFirstPrompts = 4
+    /// Opt-in allocation/latency-reduced native renderer path; unset or off
+    /// keeps the parent renderer byte for byte (`Gemma4NativeChatEncoder.render`).
+    static let fastRenderEnvironmentKey = "DARKBLOOM_GEMMA4_NATIVE_ENCODER_FAST_RENDER"
 
     /// Read once at process start, like `Qwen4NativeChatEncoding`.
     static let modeInProcess = mode(environment: ProcessInfo.processInfo.environment)
+    static let fastRenderInProcess = fastRenderEnabled(environment: ProcessInfo.processInfo.environment)
+
+    static func fastRenderEnabled(environment: [String: String]) -> Bool {
+        guard let raw = environment[fastRenderEnvironmentKey]?
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        else { return false }
+        return raw == "1" || raw == "true" || raw == "yes" || raw == "on"
+    }
 
     static func mode(
         environment: [String: String]

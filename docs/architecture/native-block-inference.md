@@ -408,7 +408,10 @@ self-check compares fixed probes against swift-jinja before `on` serves any
 prompt; the first 4 prompts and every `DARKBLOOM_GEMMA4_NATIVE_ENCODER_VERIFY`
 (256) prompts are compared (synchronous for the first 4 in `on`, background
 after, off-path in `shadow`); a disagreement disables the native route for that
-tokenizer. Any other model type, template hash, unknown input shape or renderer
+tokenizer in `on`, and stops shadow comparisons in `shadow`. `VERIFY=0`
+disables all sampled comparisons, including the first 4; the load-time
+self-check still runs. The contract renderer names `gemma4-native-encoder-v1`
+only while `on` with the pinned template sha256. Any other model type, template hash, unknown input shape or renderer
 error falls back to the unchanged swift-jinja route (`TemplateRenderStack`);
 with the switch off none of the native renderer runs. While `on`, the prompt
 contract renderer is `gemma4-native-encoder-v1`; `off` and `shadow` keep the

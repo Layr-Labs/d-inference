@@ -104,7 +104,7 @@ public struct LocalTokenizerLoader: TokenizerLoader, Sendable {
 
 /// Tracks Gemma 4 native chat encoder sampling and disables the native route
 /// for this tokenizer after a mismatch (`Gemma4NativeChatEncoding`).
-private final class Gemma4NativeChatState: @unchecked Sendable {
+final class Gemma4NativeChatState: @unchecked Sendable {
     let mode: PromptContractIdentity.Gemma4NativeEncoderMode
     let bosToken: String?
     let verificationInterval: Int
@@ -405,18 +405,23 @@ private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer,
             return try Qwen4NativeChatEncoding.tokens(
                 messages: messages, tools: tools, additionalContext: additionalContext, tokenizer: qwen4Segments)
         }
-        let context = effectiveContext(additionalContext)
-        if let tokens = try gemma4NativeTokens(
-            messages: messages, tools: tools, context: context, scope: nil)
-        {
-            return tokens
+        if gemma4NativeMode != .off {
+            let context = effectiveContext(additionalContext)
+            if let tokens = try gemma4NativeTokens(
+                messages: messages, tools: tools, context: context, scope: nil)
+            {
+                return tokens
+            }
+            let served = try TemplateRenderStack.run {
+                try renderedTokens(messages: messages, tools: tools, additionalContext: additionalContext)
+            }
+            scheduleGemma4ShadowCompare(
+                messages: messages, tools: tools, context: context, servedTokens: served)
+            return served
         }
-        let served = try TemplateRenderStack.run {
+        return try TemplateRenderStack.run {
             try renderedTokens(messages: messages, tools: tools, additionalContext: additionalContext)
         }
-        scheduleGemma4ShadowCompare(
-            messages: messages, tools: tools, context: context, servedTokens: served)
-        return served
     }
 
     /// Gemma 4's native route for `on` mode: nil when off, shadow, disabled,
@@ -483,9 +488,10 @@ private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer,
                 upstream: bridge.upstream)
             else { return }
             if native != servedTokens {
+                state.disable()
                 ProviderLogger(
                     subsystem: BuildEnvironment.current.serviceLogSubsystem, category: "gemma4-native-chat"
-                ).error("Gemma 4 native chat encoder shadow mismatch against swift-jinja")
+                ).error("Gemma 4 native chat encoder shadow mismatch against swift-jinja; comparisons disabled for this tokenizer")
             }
         }
     }
@@ -571,10 +577,12 @@ private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer,
                 tokenizer: qwen4Segments)
         }
         let context = effectiveContext(additionalContext)
-        if let tokens = try gemma4NativeTokens(
-            messages: messages, tools: tools, context: context, scope: promptCacheScope)
-        {
-            return tokens
+        if gemma4NativeMode != .off {
+            if let tokens = try gemma4NativeTokens(
+                messages: messages, tools: tools, context: context, scope: promptCacheScope)
+            {
+                return tokens
+            }
         }
         let served = try TemplateRenderStack.run {
             if let promptTokenCache, let tokens = promptTokenCache.applyChatTemplate(
@@ -585,8 +593,10 @@ private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer,
             }
             return try renderedTokens(messages: messages, tools: tools, additionalContext: additionalContext)
         }
-        scheduleGemma4ShadowCompare(
-            messages: messages, tools: tools, context: context, servedTokens: served)
+        if gemma4NativeMode != .off {
+            scheduleGemma4ShadowCompare(
+                messages: messages, tools: tools, context: context, servedTokens: served)
+        }
         return served
     }
 

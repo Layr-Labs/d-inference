@@ -604,6 +604,20 @@ private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer,
         additionalContext: [String: any Sendable]?,
         promptCacheScope: String
     ) throws -> [Int] {
+        try applyChatTemplate(
+            messages: messages, tools: tools, additionalContext: additionalContext,
+            promptCacheScope: promptCacheScope, carriedPromptTokens: nil)
+    }
+
+    /// Scoped render + tokenize; a carried token array that verifies the
+    /// rendered prompt's SHA-256 skips tokenization.
+    func applyChatTemplate(
+        messages: [[String: any Sendable]],
+        tools: [[String: any Sendable]]?,
+        additionalContext: [String: any Sendable]?,
+        promptCacheScope: String,
+        carriedPromptTokens: SealedPromptTokenCarry?
+    ) throws -> [Int] {
         if let qwen4Segments {
             // Native non-Jinja encoder: skip the 16 MiB TemplateRenderStack OS
             // thread spawn & semaphore wait on every prompt.
@@ -625,11 +639,12 @@ private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer,
             }
         }
         let served = try TemplateRenderStack.run {
-            if let promptTokenCache, let tokens = promptTokenCache.applyChatTemplate(
+            if let promptTokenCache, let resolved = promptTokenCache.applyChatTemplate(
                 messages: messages, tools: tools,
-                additionalContext: context, scope: promptCacheScope)
+                additionalContext: context, scope: promptCacheScope,
+                carried: carriedPromptTokens)
             {
-                return tokens
+                return resolved.tokens
             }
             return try renderedTokens(messages: messages, tools: tools, additionalContext: additionalContext)
         }

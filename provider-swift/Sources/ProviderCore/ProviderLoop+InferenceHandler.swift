@@ -1279,7 +1279,9 @@ extension ProviderLoop {
                     guard let me else { throw MultiModelBatchSchedulerEngineError.modelNotLoaded(modelID) }
                     return try await me.nativeMiMoConsumerLease(modelID: modelID, entry: entry)
                 },
-                promptWork: servedPromptWork
+                promptWork: servedPromptWork,
+                promptTokenCarry: PromptTokenCarryPolicy.enabledInProcess
+                    && blindFrame == nil ? inbound.extensions.promptTokenCarry : nil
             )
             }
 

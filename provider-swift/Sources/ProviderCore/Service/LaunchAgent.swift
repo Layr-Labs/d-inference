@@ -784,6 +784,7 @@ public enum LaunchAgent: Sendable {
         FollowUpCheckpointAdmission.environmentKey,
         SSDPrefixCachePolicy.ttlModeEnvironmentFlag,
         RequestCachePolicy.localServingEnvironmentKey,
+        PromptTokenCarryPolicy.environmentKey,
         "DARKBLOOM_TTFT_GDN_BLOCKED",
         EngineV2SlotFactory.mimoRectangularVerifyEnvironmentKey,
         GemmaJSONAnswerPolicy.environmentKey,

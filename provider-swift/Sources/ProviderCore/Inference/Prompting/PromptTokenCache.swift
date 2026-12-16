@@ -372,6 +372,26 @@ protocol PromptTokenCaching {
         messages: [[String: any Sendable]], tools: [[String: any Sendable]]?,
         additionalContext: [String: any Sendable]?, promptCacheScope: String
     ) throws -> [Int]
+
+    /// Scoped render + tokenize that may use a verified carried token array.
+    func applyChatTemplate(
+        messages: [[String: any Sendable]], tools: [[String: any Sendable]]?,
+        additionalContext: [String: any Sendable]?, promptCacheScope: String,
+        carriedPromptTokens: SealedPromptTokenCarry?
+    ) throws -> [Int]
+}
+
+extension PromptTokenCaching {
+    /// Conformers without a carry-aware path ignore the carry.
+    func applyChatTemplate(
+        messages: [[String: any Sendable]], tools: [[String: any Sendable]]?,
+        additionalContext: [String: any Sendable]?, promptCacheScope: String,
+        carriedPromptTokens: SealedPromptTokenCarry?
+    ) throws -> [Int] {
+        try applyChatTemplate(
+            messages: messages, tools: tools, additionalContext: additionalContext,
+            promptCacheScope: promptCacheScope)
+    }
 }
 
 /// Renders a chat template the way `PreTrainedTokenizer.applyChatTemplate`
@@ -454,11 +474,28 @@ final class PromptTokenCache: @unchecked Sendable {
         messages: [[String: any Sendable]], tools: [[String: any Sendable]]?,
         additionalContext: [String: any Sendable]?, scope: String
     ) -> [Int]? {
+        applyChatTemplate(
+            messages: messages, tools: tools, additionalContext: additionalContext, scope: scope,
+            carried: nil)?.tokens
+    }
+
+    /// Render the prompt and either use a carried token array that verifies its
+    /// SHA-256, or encode locally exactly as before. `servedCarried` reports
+    /// which path produced the IDs.
+    func applyChatTemplate(
+        messages: [[String: any Sendable]], tools: [[String: any Sendable]]?,
+        additionalContext: [String: any Sendable]?, scope: String,
+        carried: SealedPromptTokenCarry?
+    ) -> (tokens: [Int], servedCarried: Bool)? {
         guard isActive, let rendered = try? render(messages: messages, tools: tools, additionalContext: additionalContext)
         else { return nil }
-        let tokens = encode(rendered, scope: scope)
-        scheduleVerification(messages: messages, tools: tools, additionalContext: additionalContext, tokens: tokens)
-        return tokens
+        let resolved = PromptTokenCarryResolution.resolve(
+            renderedPrompt: rendered, carried: carried
+        ) { encode(rendered, scope: scope) }
+        scheduleVerification(
+            messages: messages, tools: tools, additionalContext: additionalContext,
+            tokens: resolved.tokens)
+        return resolved
     }
 
     /// The token IDs for an already rendered prompt (a native renderer's

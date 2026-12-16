@@ -39,7 +39,7 @@ struct ToolCallFuzzGrammarTests {
                 #expect(handler.parseFailureCount == 0, "Gemma parser failed: \(label)")
                 #expect(calls.count == 1, "Gemma parser call count: \(label)")
                 if let call = calls.first {
-                    #expect(call.function.name == "fuzz_tool", label)
+                    #expect(call.function.name == "fuzz_tool", Comment(rawValue: label))
                     #expect(ToolConstraintValidation.satisfies(
                         .object(call.function.arguments), jsonSchema: shape.jsonSchema),
                         "Gemma parser produced schema-invalid arguments: \(label)")
@@ -80,7 +80,7 @@ struct ToolCallFuzzGrammarTests {
                     frame, request: request, prepared: prepared)
                 #expect(calls.count == 1, "Qwen4 parser call count: \(label)")
                 if let call = calls.first {
-                    #expect(call.function.name == "fuzz_tool", label)
+                    #expect(call.function.name == "fuzz_tool", Comment(rawValue: label))
                     #expect(ToolConstraintValidation.satisfies(
                         .object(call.function.arguments), jsonSchema: shape.jsonSchema),
                         "Qwen4 parser produced schema-invalid arguments: \(label)")

@@ -1,6 +1,6 @@
 # Native block-generation adapter
 
-> Last updated: 2026-12-15
+> Last updated: 2026-12-16
 
 This page explains the native block engine and its provider bridge boundary.
 DiffusionGemma uses explicit native-container ownership through ordinary slot
@@ -222,6 +222,14 @@ I/O stays separately charged; no second global reservation is taken for native
 destinations already covered by engine admission. The consumed ticket's lease
 survives until the borrowing request drops its buffers, including during shutdown.
 Storage selection also binds the native checkpoint numerical fingerprint.
+
+The process ledger's memory-only tier release path follows the same ownership:
+`GlobalKVCacheBudget.yieldMemoryOnlyTier` returns whether unpinned eviction
+covered a refused charge's shortfall, and a memory-only restore pins its entry
+until the restore finishes (`MemoryOnlyCheckpointTier.stage`,
+`MemoryOnlyCheckpointPool.endUse`). A pinned entry stays charged and wired, so
+the ledger does not treat it as reclaimable during an in-flight restore; see
+[the RAM-only tier](prefix-cache.md#ram-only-tier-for-memory_only-requests).
 
 Explicit selection does not qualify the full rollout: native fused batching,
 media/long-context/resize matrices, signed restarts and actual transport still

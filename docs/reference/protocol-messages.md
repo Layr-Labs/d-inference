@@ -1,6 +1,6 @@
 # Provider ↔ coordinator protocol messages
 
-> Last updated: 2026-12-09
+> Last updated: 2026-12-16
 
 Every JSON frame on the provider WebSocket (`GET /ws/provider`), with the Go
 type, the Swift type, and the presence rule for each field. Go is the canon in
@@ -496,7 +496,7 @@ false) and `developer_mode` (`bool`, AMFI Developer Mode; reported only). Like
 |---|---|
 | `PrefixCacheV2Capability` | Required: `model_id`, `model_aggregate_hash`, `prompt_contract_id`, `block_hash_version` (`string`); `block_size` (`uint32`); `cache_epoch` (`string`); `enabled`, `ready` (`bool`). Optional `ready_boundary_mode` (`string`): absent/empty retains legacy SSD coverage; `checkpoint` permits only explicitly committed input endpoints. Unknown values are rejected; the field is invalid on resident capabilities. [coordinator/registry/cache_capabilities_v2.go](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/registry/cache_capabilities_v2.go), `validatePrefixCacheCapability` / `validateMemoryPrefixCacheCapabilities` |
 | `PrefixCacheModelStatus` | `model_id`; `backend` ∈ {`contiguous`, `paged`, `unknown`}; `replay_strategy` ∈ {`direct`, `frozen_full`, `tail_replay`, `none`, `unknown`}; `state` ∈ {`ready`, `pending`, `disabled`, `error`}; `reason` ∈ {`ready`, `config_disabled`, `weight_hash_unavailable`, `runtime_identity_unavailable`, `unsupported_layout`, `unsupported_backend`, `paged_hybrid_unsupported`, `scan_pending`, `scan_failed`, `disk_unavailable`, `cache_init_failed`}; optional `detail`, only behind `state` `error` and omitted otherwise, ∈ `SSDPrefixCacheConstructionFailure` raw values (`missing_weight_hash`, `unsupported_plan`, `unsafe_path`, `key_unavailable`, `ephemeral_key_unavailable`, `block_contract_mismatch`, `epoch_unavailable`, `prompt_contract_unavailable`, `identity_unavailable`, `layout_unavailable`, `write_budget_unavailable`, `cache_closed`). Coordinators that predate `detail` ignore it. Enums validated at the coordinator boundary; Swift `PrefixCacheStatusBackend` / `ReplayStrategy` / `State` / `Reason` (`Messages.swift`), `SSDPrefixCacheConstructionFailure` (`KVCacheSSD/SSDPrefixCacheFactory.swift`) |
-| `PrefixCacheDonationOutcomeCount` | `outcome` ∈ {`donated`, `below_effective_token_floor`, `no_complete_block`, `lossy_snapshot` (pre-0.8.0 compat), `incomplete_layer_state`, `stage_size_exceeded`, `write_rate_limited`, `write_priority_limited`, `write_queue_full`, `already_durable`, `already_queued`, `cache_closed`, `disk_unavailable`, `write_failed`, `host_memory_unavailable`, `cache_epoch_changed`, `cache_maintenance_busy`, `disk_space_insufficient`, `unsafe_cache_root`, `write_io_failed`, `existing_cache_unreadable`, `cache_entry_evicted`, `skipped_novel`}; `count` (`uint64`, monotonic per process). `cache_maintenance_busy` is emitted only by providers older than the per-file eviction change. Unknown future outcomes are ignored individually by older coordinators. [coordinator/registry/cache_eligibility.go](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/registry/cache_eligibility.go), `PrefixCacheDonationOutcomes`; Swift `PrefixCacheDonationOutcome` (`Messages.swift`). |
+| `PrefixCacheDonationOutcomeCount` | The wire outcome stays the fixed vocabulary; finer SSD write-budget denial reasons (`token_bucket_exhausted`, `priority_limited`, `ledger_cap_exhausted`, `ledger_contended`, `ledger_unavailable`) are provider-local `/metrics` only. `outcome` ∈ {`donated`, `below_effective_token_floor`, `no_complete_block`, `lossy_snapshot` (pre-0.8.0 compat), `incomplete_layer_state`, `stage_size_exceeded`, `write_rate_limited`, `write_priority_limited`, `write_queue_full`, `already_durable`, `already_queued`, `cache_closed`, `disk_unavailable`, `write_failed`, `host_memory_unavailable`, `cache_epoch_changed`, `cache_maintenance_busy`, `disk_space_insufficient`, `unsafe_cache_root`, `write_io_failed`, `existing_cache_unreadable`, `cache_entry_evicted`, `skipped_novel`}; `count` (`uint64`, monotonic per process). `cache_maintenance_busy` is emitted only by providers older than the per-file eviction change. Unknown future outcomes are ignored individually by older coordinators. [coordinator/registry/cache_eligibility.go](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/registry/cache_eligibility.go), `PrefixCacheDonationOutcomes`; Swift `PrefixCacheDonationOutcome` (`Messages.swift`). |
 | `PrefixCacheAnchor` | `chain_hash` (lowercase SHA-256 hex), `token_count` (block-aligned `int`) |
 
 ### `heartbeat`
@@ -520,10 +520,20 @@ the sinks of each field are in [telemetry-inventory.md](https://github.com/Layr-
 | `system_metrics` | `SystemMetrics` | `SystemMetrics` | req | `memory_pressure` (`float64`, 0–1), `cpu_usage` (`float64`, 0–1), `thermal_state` ∈ {`nominal`, `fair`, `serious`, `critical`} |
 | `model_autopilot` | `*ModelAutopilotState` | `ModelAutopilotSnapshot?` | opt | Explicit consent and resident ownership; [state object](#model_autopilot-state). Missing state does not grant consent; scheduling/reconciliation requires a fresh paired backend-capacity snapshot |
 | `backend_capacity` | `*BackendCapacity` | `BackendCapacity?` | opt | nil on old providers; [`backend_capacity`](#backend_capacity) |
-| `prefix_cache_protocol` | `int` | `Int?` | opt | Swift omits nil/0 |
-| `prefix_cache_v2_models` | `*[]PrefixCacheV2Capability` | `[…]?` | ptr | omitted (old provider) vs authoritative `[]` (v2 provider clearing its live set) |
+| `prefix_cache_protocol` | `int` | `Int?` | opt | Swift omits nil/0. Coalescing (below) omits this together with the four further `prefix_cache_*` keys |
+| `prefix_cache_v2_models` | `*[]PrefixCacheV2Capability` | `[…]?` | ptr | omitted (old provider) vs authoritative `[]` (v2 provider clearing its live set); coalesced heartbeat omission (below) when all five keys are absent means unchanged |
 | `prefix_cache_memory_models` | `*[]PrefixCacheV2Capability` | `[…]?` | ptr | omitted preserves resident inventory; `[]` clears it; protocol downgrade clears it; `UpdatePrefixCacheSnapshot`, [coordinator/registry/cache_snapshot.go](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/registry/cache_snapshot.go) |
-| `prefix_cache_statuses`, `prefix_cache_donation_outcomes` | `*[]…` | `[…]?` | ptr | same pointer rule |
+| `prefix_cache_statuses`, `prefix_cache_donation_outcomes` | `*[]…` | `[…]?` | ptr | same pointer rule; a complete-checkpoint store whose startup scan fails reports `error` / `scan_failed` (`SSDHybridCheckpointStore+Maintenance.swift`, `markScanFailed`) |
+
+With `DARKBLOOM_PREFIX_CACHE_ADVERT_COALESCE` on (default off; provider
+[configuration](configuration.md#ssd-prefix-cache)), a heartbeat whose
+advertisement equals the snapshot last sent on that connection omits all five
+`prefix_cache_*` keys together. The first heartbeat after registration, any
+changed snapshot and at least every 60 seconds send them in full; registration
+never coalesces. A coordinator that supports coalescing retains the
+connection's previous snapshot on omission; older coordinators do not, so keep
+the switch off against them. With the switch off (default) every heartbeat
+carries the full advertisement exactly as before.
 | `apns_device_token`, `apns_environment` | `string` | `String?` | opt | late or rotated APNs token so the coordinator can re-arm a code challenge without a reconnect; the token alone never grants `CodeAttested` |
 | `busy_reason`, `busy_since_ms`, `busy_addon` | — | `ProviderBusy?` | opt | Only beside `status: draining` while an add-on holds the provider or the owner pause is on; [add-on hold busy fields](#add-on-hold-busy-fields) |
 | `coordinator_connection_check` | `string` | `String?` | opt | How this connection compares with the build's coordinator host and certificate authorities: `matches`, `host_differs`, `certificate_differs` or `host_and_certificate_differ` (`CoordinatorServerPin.Report`, [encryption.md → Coordinator connection](../architecture/security/encryption.md#coordinator-connection)). Recorded during the TLS handshake; omitted for a connection without TLS or one a debug build pins to a local test certificate. A release build refuses a connection that differs, so its heartbeats carry only `matches`; a debug build continues and reports the difference |
@@ -1302,6 +1312,12 @@ Go `PrefixCacheReadyV2Message` · Swift `PrefixCacheReadyV2`. SSD requires durab
 settlement. Without `ready_boundary_mode`, the first SSD anchor must be the
 input-prompt floor. With `ready_boundary_mode=checkpoint`, only supplied committed
 input checkpoints are accepted, with zero recompute and positive `stage_ms`.
+The provider's SSD complete store announces its full currently fresh durable
+anchor set for the prompt chain (each indexed, safe, fresh and within read-byte
+and stage-time caps), ascending with the deepest as `finalAnchor`; when more
+than 16 are fresh it keeps the earliest checkpoint plus the deepest 15, and an
+unchanged set is not re-sent within one request (`SSDHybridCheckpointStore+Maintenance.swift`,
+`publishReady`).
 Memory requires a published resident checkpoint and its own live
 capability. Every explicit checkpoint must match an input boundary in the nonce-bound
 coordinator plan; a shorter actual checkpoint is valid even when the longest
@@ -1329,7 +1345,13 @@ Memory holder lifetime is `min(configured TTL, 30s)` (`receiptTTL`,
 [coordinator/registry/cache_tiers.go](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/registry/cache_tiers.go)). `stage_ms = 0` means no external disk
 staging for resident KV. Sequences increase independently per tier/model/epoch;
 nonce, connection, model/hash/contract, epoch, order, and replay checks still
-apply. Repeated ready anchors cannot refresh expired evidence. Resident LRU
+apply. Within one epoch the provider keeps its sequence increasing across a
+same-epoch capability change or a transient store withdrawal; only a new epoch
+restarts it at 1, and the capability is revalidated after sequence allocation
+before a receipt is sent (`PrefixCacheEvidenceSequencer.swift`). An SSD lookup
+hit with no engine-measured stage time keeps a nonnegative stage and floors to
+`1.0` ms so its receipt is not dropped (`EngineV2RequestUsageSignal.swift`).
+Repeated ready anchors cannot refresh expired evidence. Resident LRU
 removal, and routine owned retirement in active SSD stores, use bounded TTL and
 verified-miss invalidation; there is no per-anchor
 eviction frame. Unload/reconnect replaces the capability snapshot.

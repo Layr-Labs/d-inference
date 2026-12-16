@@ -218,7 +218,7 @@ final class MemoryOnlyCheckpointTier: @unchecked Sendable {
             return result(.skippedPolicy)
         }
         guard !Task.isCancelled, !isClosed, request.prefixCacheEnabled,
-            request.multimodal == nil, request.positionState == nil
+            !Self.hasOutOfBandInput(request)
         else {
             pool.recordLookup(.skipped)
             return result(.skippedPolicy)
@@ -270,6 +270,16 @@ final class MemoryOnlyCheckpointTier: @unchecked Sendable {
 
     private enum RestoreFailure: Error { case capacity, incompatible, policy }
 
+    /// The RAM-only tier keys text-only requests; any out-of-band media,
+    /// position or cluster-media input needs shared-tier media binding and is
+    /// refused here (ZDR: a memory_only media request keeps its cache off).
+    private static func hasOutOfBandInput(_ request: CBv2Request) -> Bool {
+        request.multimodal != nil || request.positionState != nil
+            || request.hybridPrefixIdentity != nil || request.mimoClusterImages != nil
+            || request.clusterStillImages != nil || request.clusterGLMMedia != nil
+            || request.clusterQwenMedia != nil
+    }
+
     private func restore(
         _ entry: MemoryOnlyCheckpointPool.Entry, requestID: CBv2RequestID, request: CBv2Request,
         reserveReadScratch: @Sendable () throws -> CBv2CompleteCheckpointIOLease,
@@ -292,6 +302,7 @@ final class MemoryOnlyCheckpointTier: @unchecked Sendable {
         guard (try? manifest.validateStructure()) != nil,
             manifest.identity == config.identity, manifest.backendLayout == config.backendLayout,
             manifest.cacheSalt == request.checkpointCacheSalt, manifest.position < request.promptTokens.count,
+            manifest.mediaIdentity == nil, !Self.hasOutOfBandInput(request),
             request.promptTokens.starts(with: manifest.prefixTokens)
         else { throw RestoreFailure.incompatible }
         let plan: CBv2CompleteCheckpointImportPlan
@@ -362,6 +373,7 @@ final class MemoryOnlyCheckpointTier: @unchecked Sendable {
         guard let staged else { return nil }
         guard !isClosed, case .autoregressive(let value) = staged,
             value.manifest.identity == config.identity, value.manifest.cacheSalt == cacheSalt,
+            value.manifest.mediaIdentity == nil,
             value.maximumSequenceLength == maximumSequenceLength,
             value.manifest.position < tokens.count, tokens.starts(with: value.manifest.prefixTokens)
         else {

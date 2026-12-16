@@ -1,6 +1,6 @@
 # Set provider cache writes and storage
 
-> Last updated: 2026-12-03
+> Last updated: 2026-12-16
 
 Set a persistent write limit and optionally store encrypted inference caches on
 a separate disk. These commands affect cache payloads; use
@@ -30,7 +30,15 @@ a separate disk. These commands affect cache payloads; use
    window. `0` means unlimited. Failed writes consume their reservation;
    metadata writes and the drive's internal write amplification are additional.
    The [accounting reference](../reference/ssd-kv-cache.md#size-and-eviction-rules)
-   defines the window and disk-space safeguards.
+   defines the window and disk-space safeguards. The ledger is root-wide across
+   all model slots; set `DARKBLOOM_PREFIX_CACHE_SSD_SHARED_WRITE_BUDGET=1` to
+   also share one in-process admission bucket per root (default off), and
+   `DARKBLOOM_PREFIX_CACHE_SSD_EXACT_BUDGET_ADMISSION=0` to restore plaintext-byte
+   admission instead of the default serialized-byte reservation. Denials are
+   counted at `GET /metrics` as
+   `darkbloom_ssd_write_budget_admissions_total{reason="..."}` with fixed
+   reasons (`admitted`, `token_bucket_exhausted`, `priority_limited`,
+   `ledger_cap_exhausted`, `ledger_contended`, `ledger_unavailable`).
 
    ```sh
    darkbloom cache set --daily-write-gb 100

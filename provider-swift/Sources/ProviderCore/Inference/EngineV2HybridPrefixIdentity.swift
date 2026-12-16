@@ -88,7 +88,7 @@ enum EngineV2HybridPrefixIdentityBuilder {
             decodeDelta: state.decodeDeltas[0])
     }
 
-    private struct Encoder {
+    fileprivate struct Encoder {
         private var hasher = SHA256()
         mutating func append(_ value: String) {
             let data = Data(value.utf8)
@@ -113,5 +113,309 @@ enum EngineV2HybridPrefixIdentityBuilder {
             append(UInt64(bytes.count)); hasher.update(data: bytes)
         }
         mutating func finalize() -> Data { Data(hasher.finalize()) }
+    }
+}
+
+/// `DARKBLOOM_PREFIX_CACHE_MEDIA_PREFIX_KEYS` (default OFF; explicit
+/// `1`/`true`/`yes`/`on` enables): provider-side per-block key derivation for
+/// the text/system blocks that precede the first media span of a multimodal
+/// prompt, plus the shared `MediaContentKey` descriptor derivation. With the
+/// switch off every entry point returns nil before touching any array or
+/// bytes, so the parent media cache keys remain byte-identical.
+///
+/// The engine's cached checkpoint identity is bound to the whole media set
+/// (`CBv2Request.checkpointCacheSalt == hybridPrefixIdentity.binding(cacheSalt:)`
+/// and `CBv2BlockHasher` folds that scope into every block), so a changed
+/// image changes the salt of pre-media text blocks too. Shared format agreed
+/// with T4-PLAT/T4-MLX: the media-aware block chain version
+/// `"darkbloom-block-chain-v2-media"` keeps blocks strictly before the first
+/// media span byte-identical to `"darkbloom-block-chain-v1"` (same
+/// promptContractID, original tenant scope verbatim as `scopeID`, same
+/// tokens/index/parent) and folds the ordered `MediaContentKey`s into blocks
+/// at or after the first media span. This plan:
+/// * exposes `prefixChainHashes` as the v1 hasher with the original tenant
+///   `cacheSalt ?? ""` scope, so pre-media block keys and lookup tags match
+///   the parent v1 chain byte-for-byte;
+/// * keeps every block containing or following a media span on the parent
+///   media-bound `mediaBoundScope` until T4-MLX's v2 chain consumes the
+///   ordered `MediaContentKey`s;
+/// * carries the ordered evaluated-embedding chunk addresses and the shared
+///   pixel-descriptor derivation, never pixels or plaintext.
+///
+/// The plan is provider-side derivation only: adopting it requires the mlx
+/// SDK's v2 per-block keying and the provider stores' lookup paths to consume
+/// the prefix chain; nothing here changes `cacheSalt`/`checkpointCacheSalt`
+/// or `promptContractID`.
+enum EngineV2MediaPrefixCacheKeys {
+    static let environmentKey = "DARKBLOOM_PREFIX_CACHE_MEDIA_PREFIX_KEYS"
+    /// Shared version name for the media-aware block chain (T4-MLX/T4-PLAT).
+    static let mediaBlockChainVersion = "darkbloom-block-chain-v2-media"
+    private static let chunkDomain = "darkbloom.media-embedding-chunk.v1"
+
+    /// Unset, empty, or any non-affirmative value is off.
+    static func isEnabled(environment: [String: String] = ProcessInfo.processInfo.environment) -> Bool {
+        guard let raw = environment[environmentKey]?
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        else { return false }
+        return ["1", "true", "yes", "on"].contains(raw)
+    }
+
+    static func plan(
+        spans: [CBv2ImageSpan], spanKinds: [EngineV2VisionPrefill.SpanKind],
+        embeddings: [MLXArray], deepstackEmbeddings: [[MLXArray]],
+        attention: CBv2MultimodalAttention, positionState: CBv2PositionState?,
+        cacheSalt: String?, promptContractID: String,
+        blockSize: Int = PrefixCachePolicy.blockSize,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) throws -> MediaPrefixBlockKeyPlan? {
+        guard isEnabled(environment: environment) else { return nil }
+        try validateGeometry(
+            spans: spans, spanKinds: spanKinds, embeddings: embeddings,
+            deepstackEmbeddings: deepstackEmbeddings)
+        guard blockSize > 0, !promptContractID.isEmpty else {
+            throw EngineV2HybridPrefixIdentityBuilder.Failure.invalidGeometry
+        }
+        let firstMediaTokenOffset = spans.map(\.tokenOffset).min() ?? 0
+        // Integer floor division: block i covers [i*blockSize, (i+1)*blockSize).
+        // A block ending exactly at the first media offset is wholly pre-media;
+        // a block holding the first media token is not.
+        let prefixBlockCount = firstMediaTokenOffset / blockSize
+        guard prefixBlockCount > 0 else { return nil }
+        let prefixTokenCount = prefixBlockCount * blockSize
+        var positionDigest: Data?
+        if let positionState {
+            guard positionState.axisCount > 0, positionState.promptLength >= prefixTokenCount else {
+                return nil
+            }
+            var positions = EngineV2HybridPrefixIdentityBuilder.Encoder()
+            positions.append(UInt64(positionState.axisCount))
+            positions.append(positionState.promptSlice(0 ..< prefixTokenCount))
+            positionDigest = positions.finalize()
+        }
+        // Parent v1 chain scope verbatim: pre-media blocks must hash exactly as
+        // darkbloom-block-chain-v1 (`CBv2BlockHasher` scopeID = cacheSalt ?? "").
+        let prefixScope = cacheSalt ?? ""
+        let chunks = try mediaChunkDigests(
+            spans: spans, spanKinds: spanKinds, embeddings: embeddings,
+            deepstackEmbeddings: deepstackEmbeddings, positionState: positionState)
+        return MediaPrefixBlockKeyPlan(
+            blockSize: blockSize, firstMediaTokenOffset: firstMediaTokenOffset,
+            prefixBlockCount: prefixBlockCount, prefixTokenCount: prefixTokenCount,
+            prefixScope: prefixScope,
+            attentionContract: attention == .causal ? 1 : 2,
+            preMediaPositionDigest: positionDigest,
+            mediaChunkDigests: chunks)
+    }
+
+    /// Deterministic provider-side content address of each evaluated media
+    /// chunk: span kind, placement, evaluated embedding, every DeepStack level
+    /// and, when the request carries positions, that span's prompt-position
+    /// rows. Distinct from the shared pixel `MediaContentKey` below (this one
+    /// is model-bound and available after evaluation; that one is canonical
+    /// raster content at ingest). Never retains or logs pixels or tensor
+    /// plaintext beyond the digest.
+    static func mediaChunkDigests(
+        spans: [CBv2ImageSpan], spanKinds: [EngineV2VisionPrefill.SpanKind],
+        embeddings: [MLXArray], deepstackEmbeddings: [[MLXArray]],
+        positionState: CBv2PositionState? = nil
+    ) throws -> [Data] {
+        try validateGeometry(
+            spans: spans, spanKinds: spanKinds, embeddings: embeddings,
+            deepstackEmbeddings: deepstackEmbeddings)
+        var result: [Data] = []
+        result.reserveCapacity(spans.count)
+        for index in spans.indices {
+            var chunk = EngineV2HybridPrefixIdentityBuilder.Encoder()
+            chunk.append(chunkDomain)
+            chunk.append(UInt64(spanKinds[index] == .image ? 1 : 2))
+            chunk.append(spans[index].tokenOffset)
+            chunk.append(spans[index].length)
+            chunk.append(embeddings[index])
+            chunk.append(UInt64(deepstackEmbeddings.count))
+            for level in deepstackEmbeddings { chunk.append(level[index]) }
+            if let positionState {
+                let (end, overflow) = spans[index].tokenOffset
+                    .addingReportingOverflow(spans[index].length)
+                guard !overflow, end <= positionState.promptLength else {
+                    throw EngineV2HybridPrefixIdentityBuilder.Failure.invalidGeometry
+                }
+                chunk.append(UInt64(1))
+                chunk.append(positionState.promptSlice(spans[index].tokenOffset ..< end))
+            } else {
+                chunk.append(UInt64(0))
+            }
+            result.append(chunk.finalize())
+        }
+        return result
+    }
+
+    private static func validateGeometry(
+        spans: [CBv2ImageSpan], spanKinds: [EngineV2VisionPrefill.SpanKind],
+        embeddings: [MLXArray], deepstackEmbeddings: [[MLXArray]]
+    ) throws {
+        guard !spans.isEmpty, spans.count == spanKinds.count,
+            spans.count == embeddings.count,
+            deepstackEmbeddings.allSatisfy({ $0.count == spans.count }),
+            spans.allSatisfy({ $0.tokenOffset >= 0 && $0.length > 0 })
+        else { throw EngineV2HybridPrefixIdentityBuilder.Failure.invalidGeometry }
+        for index in spans.indices {
+            let array = embeddings[index]
+            guard array.ndim == 3, array.dim(0) == 1,
+                array.dim(1) == spans[index].length, array.dim(2) > 0,
+                deepstackEmbeddings.allSatisfy({ level in
+                    let value = level[index]
+                    return value.shape == array.shape
+                })
+            else { throw EngineV2HybridPrefixIdentityBuilder.Failure.invalidGeometry }
+        }
+    }
+}
+
+/// Per-block key plan for one media prompt. `prefixChainHashes` and `blockHash`
+/// derive provider-side keys without mutating the request's media-bound scope.
+struct MediaPrefixBlockKeyPlan: Sendable, Equatable {
+    let blockSize: Int
+    let firstMediaTokenOffset: Int
+    /// Whole blocks wholly before the first media span.
+    let prefixBlockCount: Int
+    let prefixTokenCount: Int
+    /// Original authenticated tenant scope (`cacheSalt ?? ""`) used verbatim
+    /// as the v1 `CBv2BlockHasher.scopeID` for pre-media blocks.
+    let prefixScope: String
+    /// 1 for `.causal`, 2 for `.bidirectionalSpans`; metadata for the v2
+    /// media chain, not folded into the v1 pre-media block hashes.
+    let attentionContract: UInt8
+    /// Digest of the pre-media prompt-position slice for audit/v2 binding;
+    /// nil when the request has no out-of-band positions.
+    let preMediaPositionDigest: Data?
+    /// Evaluated-embedding chunk addresses, in span order.
+    let mediaChunkDigests: [Data]
+
+    /// The salt for block `blockIndex`: the pre-media prefix scope before the
+    /// first media span, the parent media-bound scope at and after it.
+    func scope(blockIndex: Int, mediaBoundScope: String) -> String {
+        precondition(blockIndex >= 0)
+        return blockIndex < prefixBlockCount ? prefixScope : mediaBoundScope
+    }
+
+    /// Chain hashes for the pre-media blocks only, byte-identical to
+    /// `darkbloom-block-chain-v1` for the same promptContractID, tenant scope
+    /// and tokens; media content never changes them. Empty when the prompt has
+    /// fewer tokens than the whole pre-media prefix.
+    func prefixChainHashes(tokens: [Int], promptContractID: String) -> [Data] {
+        guard tokens.count >= prefixTokenCount, prefixBlockCount > 0 else { return [] }
+        let hasher = CBv2BlockHasher(
+            blockSize: blockSize, promptContractID: promptContractID, scopeID: prefixScope)
+        return hasher.chainHashes(tokens: tokens, maxBlocks: prefixBlockCount)
+    }
+
+    /// One full block hash under the scope selected by `blockIndex`. Pre-media
+    /// blocks match v1 byte-for-byte; blocks at/after the first media span use
+    /// the parent media-bound scope until the v2 media chain consumes the
+    /// ordered media keys.
+    func blockHash(
+        parent: Data?, blockTokens: ArraySlice<Int>, blockIndex: Int,
+        mediaBoundScope: String, promptContractID: String
+    ) -> Data {
+        let hasher = CBv2BlockHasher(
+            blockSize: blockSize, promptContractID: promptContractID,
+            scopeID: scope(blockIndex: blockIndex, mediaBoundScope: mediaBoundScope))
+        return hasher.blockHash(parent: parent, blockTokens: blockTokens, blockIndex: blockIndex)
+    }
+}
+
+extension EngineV2VisionPrefill.PreparedSubmission {
+    /// Provider-side pre-media prefix key plan. Nil while the switch is off.
+    func mediaPrefixCacheKeyPlan(
+        cacheSalt: String?, promptContractID: String,
+        blockSize: Int = PrefixCachePolicy.blockSize,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) throws -> MediaPrefixBlockKeyPlan? {
+        try EngineV2MediaPrefixCacheKeys.plan(
+            spans: spans, spanKinds: spanKinds, embeddings: embeddings,
+            deepstackEmbeddings: deepstackEmbeddings, attention: attention,
+            positionState: positionState, cacheSalt: cacheSalt,
+            promptContractID: promptContractID, blockSize: blockSize,
+            environment: environment)
+    }
+}
+
+/// Shared media content descriptor and deterministic content-addressed key
+/// (T4-PLAT/T4-MLX format):
+///
+///     MediaContentKey = SHA256("darkbloom.media-content.v1"
+///                              ‖ kind ‖ upright width ‖ height
+///                              ‖ frames/sampler cfg
+///                              ‖ SHA256(canonical upright RGB8 raster))
+///
+/// Binary framing (u32 big-endian, matching the block hasher's network-order
+/// integers and length-prefixed strings): raw domain bytes; u32be byte length
+/// + `kind` UTF-8; u32be upright width; u32be upright height; u32be frame
+/// count; u32be byte length + `samplerConfig` UTF-8; 32 raw bytes of
+/// SHA256(canonical upright RGB8 raster). The raster is hashed immediately
+/// and never logged, retained, cached or persisted by this type.
+///
+/// A deterministic content address is tenant-independent; callers must apply
+/// the existing tenant scope/HMAC (`cacheSalt` in the block hasher, or the
+/// SSD lookup-key HMAC) wherever the key is persisted or shared. `key` returns
+/// nil while `DARKBLOOM_PREFIX_CACHE_MEDIA_PREFIX_KEYS` is off, so the ingest
+/// path runs unchanged by default. Wiring descriptor capture into media ingest
+/// (VisionPrefill/media preparation, outside this file's ownership) is the
+/// remaining non-SDK integration step.
+enum EngineV2MediaContentKey {
+    static let domain = "darkbloom.media-content.v1"
+
+    struct Descriptor: Sendable, Equatable {
+        let kind: String
+        let uprightWidth: Int
+        let uprightHeight: Int
+        let frames: Int
+        let samplerConfig: String
+        /// Canonical upright RGB8 raster bytes (all frames). Hashed, never
+        /// retained or logged.
+        let canonicalUprightRGB8: Data
+    }
+
+    static func key(
+        _ descriptor: Descriptor,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Data? {
+        guard EngineV2MediaPrefixCacheKeys.isEnabled(environment: environment) else { return nil }
+        return underlyingKey(descriptor)
+    }
+
+    /// Raw derivation behind the default-off `key` entry point.
+    private static func underlyingKey(_ descriptor: Descriptor) -> Data? {
+        guard descriptor.uprightWidth > 0, descriptor.uprightHeight > 0,
+            descriptor.frames > 0,
+            UInt64(descriptor.uprightWidth) <= UInt64(UInt32.max),
+            UInt64(descriptor.uprightHeight) <= UInt64(UInt32.max),
+            UInt64(descriptor.frames) <= UInt64(UInt32.max),
+            !descriptor.kind.isEmpty, !descriptor.canonicalUprightRGB8.isEmpty
+        else { return nil }
+        let kindBytes = Data(descriptor.kind.utf8)
+        let samplerBytes = Data(descriptor.samplerConfig.utf8)
+        guard UInt64(kindBytes.count) <= UInt64(UInt32.max),
+            UInt64(samplerBytes.count) <= UInt64(UInt32.max)
+        else { return nil }
+        var input = Data()
+        input.append(Data(domain.utf8))
+        appendLengthPrefixed(kindBytes, to: &input)
+        appendUInt32(UInt32(descriptor.uprightWidth), to: &input)
+        appendUInt32(UInt32(descriptor.uprightHeight), to: &input)
+        appendUInt32(UInt32(descriptor.frames), to: &input)
+        appendLengthPrefixed(samplerBytes, to: &input)
+        input.append(Data(SHA256.hash(data: descriptor.canonicalUprightRGB8)))
+        return Data(SHA256.hash(data: input))
+    }
+
+    private static func appendLengthPrefixed(_ value: Data, to output: inout Data) {
+        appendUInt32(UInt32(value.count), to: &output)
+        output.append(value)
+    }
+
+    private static func appendUInt32(_ value: UInt32, to output: inout Data) {
+        var bigEndian = value.bigEndian
+        withUnsafeBytes(of: &bigEndian) { output.append(contentsOf: $0) }
     }
 }

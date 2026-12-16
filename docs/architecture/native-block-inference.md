@@ -1,6 +1,6 @@
 # Native block-generation adapter
 
-> Last updated: 2026-12-15
+> Last updated: 2026-12-16
 
 This page explains the native block engine and its provider bridge boundary.
 DiffusionGemma uses explicit native-container ownership through ordinary slot
@@ -154,6 +154,96 @@ The bridge therefore does not publish fixed-block holder anchors for these
 entries; actual native skipped-prefill usage still reaches API/accounting.
 Text/Qwen4 holder advertisement is unchanged. Coordinator media-aware routing
 hints need their own explicit compatible contract and qualification.
+
+### Pre-media multimodal prefix keys and media content descriptor (default off)
+
+`DARKBLOOM_PREFIX_CACHE_MEDIA_PREFIX_KEYS` (default off, forwarded by the
+LaunchAgent) adds provider-side derivations behind
+`EngineV2MediaPrefixCacheKeys` and `EngineV2MediaContentKey`
+(`provider-swift/Sources/ProviderCore/Inference/EngineV2HybridPrefixIdentity.swift`).
+Off returns nil before inspecting any array or bytes, leaving the parent
+media-bound keys and ingest path unchanged; rollback is unset or `0`.
+
+- Pre-media blocks: whole blocks strictly before `firstMediaTokenOffset`
+  (integer floor division) hash with the parent v1 `CBv2BlockHasher`, original
+  tenant `cacheSalt ?? ""` verbatim as `scopeID`, and the same prompt contract
+  and tokens. The media-bound checkpoint salt is no longer folded into those
+  blocks, so changed media does not invalidate earlier text/system blocks.
+  Blocks holding or following the first media span keep the caller's
+  media-bound scope until the SDK's media-aware block chain
+  (`darkbloom-block-chain-v2-media`, agreed with T4-MLX/T4-PLAT) consumes the
+  ordered content keys. The plan also carries the attention contract and a
+  pre-media position digest; pre-media position rows are metadata for the v2
+  chain, not folded into v1 token block hashes.
+- Shared content key: `EngineV2MediaContentKey.key` derives
+  `SHA256("darkbloom.media-content.v1" || framing)` over kind, upright
+  width/height, frame count, sampler configuration and the SHA-256 of the
+  canonical upright RGB8 raster. The raster is hashed immediately and never
+  logged, retained or persisted; the content address is tenant-independent, so
+  callers apply the existing tenant scope/HMAC where it is stored or shared.
+  `plan` carries ordered evaluated-embedding chunk addresses separately.
+- Adoption boundary: these are derivations only. Using them requires the SDK's
+  v2 per-block keying and the provider stores' lookup paths to consume the
+  prefix chain; `cacheSalt` and `checkpointCacheSalt` are unchanged.
+- ZDR: `PrefixCacheSubmissionPolicy.allowsMediaPrefixCacheKeys` is true only
+  for the shared SSD tier, so `memory_only` requests never derive or use these
+  keys. `MemoryOnlyCheckpointTier` refuses requests with out-of-band media,
+  position or hybrid-media identity, leaving a `memory_only` media request
+  with its cache off.
+
+### Prefix-cache advertisement coalescing and scan-failure status
+
+`DARKBLOOM_PREFIX_CACHE_ADVERT_COALESCE` (default off, forwarded by the
+LaunchAgent) coalesces the five `prefix_cache_*` heartbeat fields through
+`PrefixCacheAdvertisementCoalescer`
+(`provider-swift/Sources/ProviderCore/Inference/PrefixCache/PrefixCacheAdvertisementCoalescer.swift`).
+Off sends the full advertisement on every heartbeat byte for byte as before.
+On: the first heartbeat on a connection, the first heartbeat after
+registration, any changed snapshot and at least every 60 s send all five fields;
+an unchanged snapshot omits all five on that connection. Registration itself is
+never coalesced, and `resetCapacitySession` clears the connection baseline.
+Rollback is unset or `0`. The coordinator must retain the connection's last
+snapshot when all five keys are absent.
+
+A complete-checkpoint `SSDHybridCheckpointStore.scanOnDisk` failure clears the
+index, advertises no capability and reports `error` / `scan_failed` instead of
+pending or ready with a partial index (`SSDHybridCheckpointStore+Maintenance.swift`,
+`markScanFailed`).
+
+### SSD write budget, ReadyV2 anchors and receipt sequencing
+
+- Shared write bucket: `DARKBLOOM_PREFIX_CACHE_SSD_SHARED_WRITE_BUDGET`
+  (default off, forwarded by the LaunchAgent) makes
+  `SSDWriteSharedBudgetRegistry` hand one `SSDWriteRootBudget` per ledger root
+  and cap to every store on that root (up to three slots), adopting the largest
+  requested novel reserve; off keeps each store's own `SSDWriteRateLimiter`
+  bucket byte-identical to the parent (`SSDWriteRootBudget.swift`).
+- Exact admission: `DARKBLOOM_PREFIX_CACHE_SSD_EXACT_BUDGET_ADMISSION`
+  (default on; a negative value rolls back, forwarded by the LaunchAgent) makes
+  complete-checkpoint advisory admission reserve
+  `SSDBlockStore.serializedByteCount` instead of `envelope.plaintextBytes`, so
+  the advisory check and authoritative charge agree on serialized size
+  (`SSDHybridCheckpointStore+Write.swift`, `Config.exactBudgetAdmission`).
+- Denial outcomes: `SSDWriteBudget.admitDetailed` returns
+  `admitted`/`budgetExhausted`/`contended`/`unavailable` and
+  `SSDWriteAdmissionMetrics` counts fixed labels exposed at local `/metrics` as
+  `darkbloom_ssd_write_budget_admissions_total{reason=...}`. The coordinator
+  wire outcome is unchanged (`write_rate_limited` still covers ledger denials).
+- ReadyV2 anchors: `SSDHybridCheckpointStore.publishReady` announces the full
+  currently fresh durable anchor set for the prompt chain (indexed, safe file,
+  fresh chain within read-byte and stage-time caps), ascending with the deepest
+  as `finalAnchor`. More than 16 fresh anchors keeps the earliest checkpoint
+  plus the deepest 15; an unchanged bounded set is not re-sent within a request
+  (`ReadyReceipt.announcedAnchors`).
+- Receipt sequencing and epoch: `PrefixCacheEvidenceSequencer` restarts its
+  sequence at 1 only when the cache epoch changes and revalidates the live
+  capability after sequence allocation before emission; same-epoch capability
+  changes and transient withdrawals keep the sequence increasing.
+  `SSDCacheEpochStore` refuses an out-of-range persisted `nextSequence` by
+  rebuilding the epoch, keeps ownership across a transient read/write failure,
+  and disowns a record that was read and is malformed or foreign so the
+  capability withdraws. An SSD lookup hit with no measured stage carries `0`
+  and floors to `>= 1.0` ms (`EngineV2RequestUsageSignal.swift`).
 
 ## Native durable transport boundary
 

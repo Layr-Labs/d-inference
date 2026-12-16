@@ -24,5 +24,10 @@ struct PrefixCacheSubmissionPolicy: Sendable, Equatable {
     /// Stage and donation use the slot's RAM-only tier.
     var usesMemoryOnlyTier: Bool { !usesSSDTier && memoryOnlyTierAvailable }
 
+    /// Media pre-span prefix keys live in the shared cache-key space, which
+    /// only the SSD tier uses. A `memory_only` request never derives or uses
+    /// them.
+    var allowsMediaPrefixCacheKeys: Bool { usesSSDTier }
+
     func cacheEnabled(_ requested: Bool) -> Bool { requested && (usesSSDTier || usesMemoryOnlyTier) }
 }

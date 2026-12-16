@@ -73,7 +73,19 @@ struct SSDCheckpointDeltaLayout {
                     deltaSpec = (axis: 2, offset: 0)
                 case .assistantHidden, .assistantTokens:
                     guard new.shape.count >= 2 else { return nil }
-                    deltaSpec = (axis: 1, offset: -1)
+                    // V2 stores shifted pairs in a moving window. Replace the
+                    // entire window from the first delta, even before it fills.
+                    if let codec = child.assistantCodecID, codec.hasPrefix("qwen4-hc-residual-tail-v2:"),
+                        !codec.hasSuffix(":all") {
+                        guard let raw = codec.split(separator: ":").last, let limit = Int(raw), limit > 0,
+                            old.shape[1] == min(limit, parent.position - 1),
+                            new.shape[1] == min(limit, child.position - 1),
+                            old.shape.indices.allSatisfy({ $0 == 1 || old.shape[$0] == new.shape[$0] })
+                        else { return nil }
+                        deltaSpec = nil
+                    } else {
+                        deltaSpec = (axis: 1, offset: -1)
+                    }
                 case .indexKeys:
                     // Qwen4 QSA indexer keys: [1, position, headDim], strictly append-only.
                     guard new.shape.count == 3 else { return nil }

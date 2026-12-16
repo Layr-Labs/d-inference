@@ -501,13 +501,14 @@ struct SSDCheckpointDeltaExtendedTests {
         #expect(histReplay.parallelBytesRead == histReplay.sequentialBytesRead)
 
         // 2. Qwen4 QSA (pagedLayout) with growing leaf-replaced pooledIndexKeys (4 -> 8 -> 12 pooled blocks).
-        let qwenTokens = (0..<769).map { ($0 * 11 + 5) % 50_000 }
-        func qwenManifest(_ position: Int) throws -> CBv2CompleteCheckpointManifest {
+        let qwenTokens = (0..<2049).map { ($0 * 11 + 5) % 50_000 }
+        func qwenManifest(_ position: Int, bounded: Bool = false) throws -> CBv2CompleteCheckpointManifest {
+            let pairs = bounded ? min(512, position - 1) : position - 1
             let pooledBlocks = position / 64
             return CBv2CompleteCheckpointManifest(
                 identity: Self.identity, position: position, chunkSize: 256,
                 prefixTokens: Array(qwenTokens.prefix(position)), cacheSalt: "tenant-qwen4-par",
-                assistantCodecID: "qwen4-hc-residual-history-v1:rectangular",
+                assistantCodecID: bounded ? "qwen4-hc-residual-tail-v2:rectangular:512" : "qwen4-hc-residual-history-v1:rectangular",
                 tensors: [
                     try .init(role: .keys, layer: 0, shape: [1, 2, position, 64], dtype: .bfloat16),
                     try .init(role: .values, layer: 0, shape: [1, 2, position, 64], dtype: .bfloat16),
@@ -516,14 +517,27 @@ struct SSDCheckpointDeltaExtendedTests {
                     try .init(role: .indexKeys, layer: 0, shape: [1, position, 32], dtype: .bfloat16),
                     try .init(role: .indexPositions, layer: 0, shape: [1, position], dtype: .int32),
                     try .init(role: .pooledIndexKeys, layer: 0, shape: [1, pooledBlocks, 32], dtype: .bfloat16),
-                    try .init(role: .assistantHidden, shape: [1, position - 1, 64], dtype: .bfloat16),
-                    try .init(role: .assistantTokens, shape: [1, position - 1], dtype: .int32),
+                    try .init(role: .assistantHidden, shape: [1, pairs, 64], dtype: .bfloat16),
+                    try .init(role: .assistantTokens, shape: [1, pairs], dtype: .int32),
                     try .init(role: .assistantFrontier, shape: [1, 1, 64], dtype: .bfloat16),
                 ],
                 backendLayout: CBv2CompleteCheckpointManifest.pagedLayout)
         }
 
-        let qwenManifests = try [256, 512, 768].map(qwenManifest)
+        let bounded = try [512, 1024, 2048].map { try qwenManifest($0, bounded: true) }
+        for (parent, child) in zip(bounded, bounded.dropFirst()) {
+            let layout = try #require(SSDCheckpointDeltaLayout(parent: parent, child: child))
+            #expect(layout.tensors[7].rows == nil && layout.tensors[8].rows == nil)
+        }
+        let tails = bounded.map { m in
+            m.tensors.enumerated().map { idx, desc in
+                Self.tensorBytes(descriptor: desc, position: m.position, seed: UInt32(idx + 41), prefixTokens: m.prefixTokens)
+            }
+        }
+        _ = try await Self.verifyStoreParallelAndSequentialReplay(
+            tokens: qwenTokens, manifests: bounded, tensorData: tails,
+            backendLayout: CBv2CompleteCheckpointManifest.pagedLayout, scope: "tenant-qwen4-par")
+        let qwenManifests = try [256, 512, 768].map { try qwenManifest($0) }
         let qwenData = qwenManifests.map { m in
             m.tensors.enumerated().map { idx, desc in
                 Self.tensorBytes(descriptor: desc, position: m.position, seed: UInt32(idx + 41), prefixTokens: m.prefixTokens)

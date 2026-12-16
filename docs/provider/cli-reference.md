@@ -1,6 +1,6 @@
 # Provider CLI reference
 
-> Last updated: 2026-12-12
+> Last updated: 2026-12-16
 
 Reference for the `darkbloom` command-line tool: every subcommand and flag, the
 files and identifiers it creates, the `provider.toml` keys it reads with their
@@ -2327,7 +2327,8 @@ Set up and manage [Darkbloom Sandbox](./sandboxes.md) on this Mac: approved
 GitHub Actions jobs in Linux and macOS VMs, run by the separately installed,
 closed-source add-on `DarkbloomSandbox.app` in `~/DarkbloomSandbox`. Every
 subcommand runs the add-on's own command; only `setup` contacts the sandbox
-service, to download the add-on's installer. Code:
+service, to download the add-on release, which it verifies before it runs
+anything from it. Code:
 `provider-swift/Sources/darkbloom/Sandbox/SandboxCommand.swift` (`Sandbox`).
 
 ```bash
@@ -2346,9 +2347,9 @@ darkbloom sandbox uninstall [--yes]
 | `setup --yes`, `-y` | `false` | Skip the confirmation |
 | `setup --no-browser` | `false` | The installer does not open the approval page; open the printed link |
 | `setup --linux-slots <n>`, `--macos-slots <n>` | what fits the Mac | Jobs at a time: Linux `0`–`16`, macOS `0`–`2`; both `0` is refused. The plan and the install take a chosen count as it is; setup shows it as `(your choice)` |
-| `setup --disk <volume>` | none: the internal disk | Repeatable. A work disk for the VM images and jobs, such as `/Volumes/FastSSD`; `~` keeps the internal disk as well. Setup makes each path absolute, checks it (see [Setup](#setup)) and passes it on in order. Needs an add-on release with work disks (1.2.0 or later). The add-on, its settings and logs stay in `~/DarkbloomSandbox` |
+| `setup --disk <volume>` | none: the internal disk | Repeatable. A work disk for the VM images and jobs, such as `/Volumes/FastSSD`; `~` keeps the internal disk as well. Setup makes each path absolute, checks it (see [Setup](#setup)) and passes it on in order. Every release setup installs takes it. The add-on, its settings and logs stay in `~/DarkbloomSandbox` |
 | `setup --wait-ready` | `false` | The installer waits until the images are downloaded and the Mac takes jobs |
-| `setup --server <url>` | `https://api-sandbox.darkbloom.dev` | Where `install.sh` comes from: an `https` URL without credentials, query or fragment |
+| `setup --server <url>` | `https://api-sandbox.darkbloom.dev` | Where the add-on release comes from: an `https` URL without credentials, query or fragment. Its releases must still verify under the release keys the CLI pins |
 | `pause` | — | `darkbloom-sandbox pause`: running jobs finish, no new jobs; then prints how many still run |
 | `resume` | — | `darkbloom-sandbox resume` |
 | `logs` | `-n 50` | `tail` of `~/DarkbloomSandbox/agent/agent.log`; `-f`/`--follow` runs `tail -F`; `-l` is the same as `-n`/`--lines` |
@@ -2400,40 +2401,74 @@ darkbloom sandbox uninstall [--yes]
    not a disk image)
    (`provider-swift/Sources/darkbloom/Sandbox/SandboxWorkDisk.swift`,
    `SandboxWorkDisk`).
-3. **Download.** Downloads `<server>/install.sh` over HTTPS: a redirect is
-   followed only to another `https` URL, and the response must be HTTP 200 over
-   `https`, at most 1 MiB, with a `#!` first line naming a shell. The script is
-   written as a `0600` file in a new `0700` directory, run with `/bin/sh` for
-   the plan and the install, and removed afterwards. The installer verifies the
-   add-on release before it installs it; the CLI does not verify the script
-   beyond TLS (`provider-swift/Sources/darkbloom/Sandbox/SandboxInstaller.swift`,
-   `SandboxInstaller`). With `--disk`, a script that does not name `--disk`
-   comes from a release without work disks: setup says that work disks need
-   add-on 1.2.0 or later and stops, changing nothing.
+3. **Download and verify.** Setup runs nothing from the service until the
+   release passes every check below
+   (`provider-swift/Sources/darkbloom/Sandbox/SandboxBootstrap.swift`,
+   `SandboxBootstrap`). A failed check prints why and that nothing changed,
+   and exits `1` (`2` for macOS).
+   - **Manifest.** `GET <server>/v1/addon/install`, the release the service
+     names for new Macs; on `404`, `GET <server>/v1/addon/release`, the newest.
+     `409` (releases held) stops setup. A response must be HTTP 200 over
+     `https`, after redirects only to `https`, and at most 48 KiB. The
+     manifest is a signed `addon_release` document: its Ed25519 signature over
+     `darkbloom.sandbox.v1`, `addon_release`, its key ID and the payload bytes,
+     separated by NUL bytes, must verify under a release key the CLI pins, and
+     its payload, decoded strictly, must name the bundle `io.darkbloom.sandbox`
+     and the team `SLDQ2GJ6TL`
+     (`provider-swift/Sources/darkbloom/Sandbox/SandboxRelease.swift`,
+     `SandboxRelease`). The keys are a rotation list in the add-on's
+     `release-keys.json` format, by key-ID prefix: production's
+     (`prod-addon-release-<n>`, `prod-k8s-addon-release-<n>`) in every build,
+     development's as well in dev and staging builds
+     (`provider-swift/Sources/darkbloom/Sandbox/SandboxReleaseKeys.swift`,
+     `SandboxReleaseKeys`). A build that pins no key refuses setup.
+   - **Version.** The release must be 1.3.8 or later, the oldest the sandbox
+     service places jobs on, and not older than the add-on app installed in
+     `~/DarkbloomSandbox/app`. When it is older, setup takes the newest
+     release only if that is the installed version, and otherwise stops. This
+     Mac's macOS must be at least the release's `minimum_macos`.
+   - **Archive.** `GET <server>/v1/addon/releases/<version>/DarkbloomSandbox.zip`,
+     redirects only to `https`, is streamed into a `0600` file in a new `0700`
+     directory. A byte past the manifest's size stops the download, and the
+     size and SHA-256 must equal the manifest's before `ditto` unpacks it.
+   - **App.** `DarkbloomSandbox.app` must pass a strict check of its code
+     signature and nested code against the add-on's designated requirement
+     (Developer ID, identifier `io.darkbloom.sandbox`, team `SLDQ2GJ6TL`;
+     `provider-swift/Sources/ProviderCore/Addon/AddonPeerPolicy.swift`,
+     `AddonPeerPolicy.sandbox`), its main executable must be
+     `Contents/MacOS/darkbloom-sandbox`, and its SHA-256 code directory hash
+     must be the manifest's agent build (`SandboxAppSignature`).
+
+   The plan and the install then run the app's own installer,
+   `DarkbloomSandbox.app/Contents/MacOS/darkbloom-sandbox install --manifest
+   <the verified manifest> --server <server>`, which verifies the manifest
+   again under the keys the app pins
+   (`provider-swift/Sources/darkbloom/Sandbox/SandboxInstaller.swift`,
+   `SandboxInstaller`). The directory is removed when setup ends.
+
    **Drive choice.** On a first setup without `--disk`, at a prompt and
-   without `--yes`, a script that names `--disk` makes setup list the drives
-   that can take the VM images and jobs, under `Where the VM images and jobs
-   go`: `1) This Mac's internal disk`, then one line per drive with its free
-   space, and a note when its ownership is off. A drive is listed when it is
-   mounted at its own `/Volumes/<name>`, shows in Finder, is local, writable
-   and APFS, and has room for its floor (a tenth of the drive, 50 to 100 GiB)
-   plus a Linux job and its images (34 GiB). Setup asks `Choose 1-N [1]:`;
+   without `--yes`, setup lists the drives that can take the VM images and
+   jobs, under `Where the VM images and jobs go`:
+   `1) This Mac's internal disk`, then one line per drive with its free space,
+   and a note when its ownership is off. A drive is listed when it is mounted
+   at its own `/Volumes/<name>`, shows in Finder, is local, writable and APFS,
+   and has room for its floor (a tenth of the drive, 50 to 100 GiB) plus a
+   Linux job and its images (34 GiB). Setup asks `Choose 1-N [1]:`;
    Enter or the end of input keeps the internal disk, and any other answer
    that is not a listed number asks again. A chosen drive gets the `Work disk`
    check above (with the ownership offer) and goes to the plan and the install
    as one `--disk`. The plan's lines then follow under `The add-on's plan for
    this Mac`.
-4. **Plan.** A script that names `--plan` (add-on 1.1.1 and later) runs with
-   `--plan --json-progress` and the owner's slot options, without `--yes` and
-   with stdin closed. It verifies the release, runs the add-on's own checks and
-   sizing, installs nothing and prints one
-   [`plan` event](#installer-progress-events). The CLI prints the plan's CPU,
-   memory and disk lines, such as `Disk: 157 GiB free; 100 GiB stays free for
-   you; Linux images 4 GiB + 30 GiB per Linux job; macOS images 46 GiB + 40 GiB
-   per macOS job`, then a verdict and the jobs this Mac can run at a time
-   (`SandboxSizingPlan`). Ctrl-C or a signal during the plan stops setup. An
-   installer without plan mode, a failed plan or a run without a `plan` event
-   gets the CLI's fallback estimate instead, after an `[INFO] Sizing` line
+4. **Plan.** The app's installer runs with `--plan --json-progress` and the
+   owner's slot options, without `--yes` and with stdin closed. It checks the
+   release again, runs the add-on's own checks and sizing, installs nothing
+   and prints one [`plan` event](#installer-progress-events). The CLI prints
+   the plan's CPU, memory and disk lines, such as `Disk: 157 GiB free; 100 GiB
+   stays free for you; Linux images 4 GiB + 30 GiB per Linux job; macOS images
+   46 GiB + 40 GiB per macOS job`, then a verdict and the jobs this Mac can run
+   at a time (`SandboxSizingPlan`). Ctrl-C or a signal during the plan stops
+   setup. A failed plan or a run without a `plan` event gets the CLI's
+   fallback estimate instead, after an `[INFO] Sizing` line
    (`SandboxEligibility.estimatedPlan`). The add-on's rules as of 1.1.1, which
    the fallback repeats:
 
@@ -2475,12 +2510,11 @@ darkbloom sandbox uninstall [--yes]
    pays its price minus a 10% fee into the Darkbloom balance, the VM images and
    the one browser approval, then asks `[y/N]`. `--yes` skips it; without a
    terminal and without `--yes`, setup stops before installing.
-6. **Install.** A script that names `--json-progress` runs with
-   `--json-progress --yes` and the owner's `--no-browser`, `--wait-ready` and
-   slot options and each `--disk <path>`, with stdin closed, and its stages render as
-   [progress events](#installer-progress-events). Any other script is an older
-   installer: it runs with the terminal and only the slot options, and the CLI
-   says so.
+6. **Install.** The app's installer runs with `--json-progress --yes` and the
+   owner's `--no-browser`, `--wait-ready` and slot options and each
+   `--disk <path>`, with stdin closed. Setup renders its own lines for the
+   first two stages (this Mac, and the release it verified), then the
+   installer's stages as [progress events](#installer-progress-events).
 7. **Summarize.** Reads `status --json` again: the state, the jobs at a time and
    the next commands.
 
@@ -2505,14 +2539,14 @@ Rerunning `setup` decides from the add-on's answer
 | `stopped`, `error`, no answer within 10 s, a failed status, an add-on older than `status --json` | Runs the installer again to repair or update the add-on |
 | `ready`, `running`, `paused`, `downloading_images`, `updating`, an unknown state | Reports the state, then checks the plan again (below); with `--linux-slots`, `--macos-slots` or `--disk` it runs the installer to apply them, without the plan, after the `Work disk` lines. The report offers `--disk` only when the add-on's `status --json` has a `disks` member |
 
-On a Mac that is set up, after the report, setup downloads the installer and
-runs its plan as for a first setup, which changes nothing, and compares the
-plan's `linux_slots` and `macos_slots` with the installed `slots.linux.total`
-and `slots.macos.total` (`SandboxSlotChange`):
+On a Mac that is set up, after the report, setup downloads and verifies the
+release and runs its installer's plan as for a first setup, which changes
+nothing, and compares the plan's `linux_slots` and `macos_slots` with the
+installed `slots.linux.total` and `slots.macos.total` (`SandboxSlotChange`):
 
 | Case | `setup` |
 |---|---|
-| Same counts, no plan (an installer without `--plan`, a failed plan), a plan without a job, no `slots` in the status, or a failed download | Today's report exactly: the state, then `To change how many jobs run at a time: darkbloom sandbox setup --linux-slots <n> --macos-slots <n>`, without the free-space line; a failed download adds why it could not check |
+| Same counts, no plan (a failed plan, or a run without a `plan` event), a plan without a job, no `slots` in the status, or a release that could not be downloaded or failed a check | Today's report exactly: the state, then `To change how many jobs run at a time: darkbloom sandbox setup --linux-slots <n> --macos-slots <n>`, without the free-space line; a release that could not be used adds why it could not check |
 | `jobs_running` above `0` | No plan: the add-on's installer refuses a slot change while jobs run (exit `4`; the CLI never passes `--force`), and their disk would shrink the plan. Setup says to run it again once they finish |
 | Different counts, at a terminal | The plan's CPU, memory and disk lines and the free-space line when it applies, then `This Mac now fits <L> Linux + <M> macOS (installed: <l> Linux + <m> macOS). If a job is running, the installer refuses and changes nothing. Apply? [Y/n]`. Yes or an empty answer runs the installer with the plan's counts as `--linux-slots` and `--macos-slots`; no prints the command that applies it |
 | Different counts, `--yes` or no terminal | The same lines, then `This Mac now fits …` without the question. Applies the plan only when it adds slots and removes none; otherwise prints `Not applied` and the command that applies it, and exits `0` |

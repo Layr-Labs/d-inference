@@ -1,6 +1,6 @@
 # Host Darkbloom Sandbox CI jobs
 
-> Last updated: 2026-11-03
+> Last updated: 2026-12-16
 
 How to let this Mac run Darkbloom Sandbox jobs, approved GitHub Actions jobs in
 Linux and macOS virtual machines, beside the inference provider: set it up,
@@ -46,15 +46,17 @@ into your Darkbloom balance.
    darkbloom sandbox setup
    ```
 
-   Setup checks this Mac, then downloads the add-on's installer and asks it for
-   the add-on's own plan. The installer verifies the release and runs the
-   add-on's checks and sizing without installing anything. Setup prints the
-   cores, memory and disk that plan counts and how many Linux and macOS jobs
-   this Mac can run at a time, then what changes, and asks. If no job fits, it
-   says how much disk one Linux job and one macOS job would need, and stops.
-   Nothing is installed before you answer `y`. The installer then installs the
-   add-on in `~/DarkbloomSandbox`. The plan needs add-on 1.1.1 or later. With an
-   older installer, setup prints `[INFO] Sizing` and estimates with the same
+   Setup checks this Mac, then downloads the add-on release and verifies it
+   before it runs anything from it: the release's signature under the release
+   keys the CLI pins, its version, the archive's size and SHA-256, and the
+   app's Developer ID signature and build. It then asks the app's installer for
+   the add-on's own plan: the add-on's checks and sizing, without installing
+   anything. Setup prints the cores, memory and disk that plan counts and how
+   many Linux and macOS jobs this Mac can run at a time, then what changes, and
+   asks. If no job fits, it says how much disk one Linux job and one macOS job
+   would need, and stops. Nothing is installed before you answer `y`. The
+   installer then installs the add-on in `~/DarkbloomSandbox`. If the plan run
+   reports no plan, setup prints `[INFO] Sizing` and estimates with the same
    rules.
    To choose the number of jobs, add `--linux-slots <n>` and `--macos-slots <n>`;
    `--macos-slots 1` keeps one of macOS's two macOS VMs for your own use.
@@ -77,8 +79,7 @@ into your Darkbloom balance.
 
 If the internal disk is what limits this Mac, or to spare it the wear, give the
 jobs another drive. The VM images and the jobs then use that drive. The add-on,
-its settings and its logs stay in `~/DarkbloomSandbox`. This needs add-on 1.2.0
-or later; with an earlier release setup says so and changes nothing.
+its settings and its logs stay in `~/DarkbloomSandbox`.
 
 1. Use a Thunderbolt or USB4 NVMe SSD that stays connected and powered. A job
    on a drive that goes away is stopped and is not paid.
@@ -139,16 +140,16 @@ Uninstalling ends running jobs, which are not paid: pause first and uninstall
 once they finish. Running `setup` again at any time is safe: it reports the
 state, continues an unfinished setup or repairs the add-on.
 
-On a Mac that is set up, `setup` also asks the installer for the add-on's plan
-again. When the plan fits other job counts, for example after you freed disk,
-setup shows them beside the installed ones and asks `[Y/n]`. Yes reinstalls
-with the plan's counts and restarts the add-on. The installer does not wait
-for jobs: if one is running, it refuses and changes nothing, and setup says to
-run it again when the job finishes. With `--yes` or without a terminal, setup
-applies the plan only when it adds jobs and removes none; otherwise it prints
-the command that applies it. When the counts match, setup reports as before.
-While jobs run, setup skips the check. The
-[CLI reference](./cli-reference.md#setup) has the details.
+On a Mac that is set up, `setup` also asks the installer of the verified
+release for the add-on's plan again. When the plan fits other job counts, for
+example after you freed disk, setup shows them beside the installed ones and
+asks `[Y/n]`. Yes reinstalls with the plan's counts and restarts the add-on.
+The installer does not wait for jobs: if one is running, it refuses and
+changes nothing, and setup says to run it again when the job finishes. With
+`--yes` or without a terminal, setup applies the plan only when it adds jobs
+and removes none; otherwise it prints the command that applies it. When the
+counts match, setup reports as before. While jobs run, setup skips the check.
+The [CLI reference](./cli-reference.md#setup) has the details.
 
 ## Troubleshooting
 
@@ -164,6 +165,15 @@ While jobs run, setup skips the check. The
   Setup could not learn whether your account is approved, so it checked and
   installed nothing. Fix the reason it names, such as this Mac's connection,
   then run setup again.
+- **`The add-on release from … is not signed with a Darkbloom Sandbox release
+  key this CLI pins`**, **`The downloaded add-on archive does not match its
+  signed release manifest`** or **`The downloaded app is not the signed
+  release's`** (setup exits 1). The release failed a check, so setup ran
+  nothing from it and changed nothing. Update `darkbloom` and run setup again;
+  if it persists, contact Darkbloom.
+- **`This Mac runs add-on X, newer than Y`** (setup exits 1). Setup does not
+  install a release older than the add-on on this Mac. Run setup again once
+  the service offers that release or a newer one.
 - **`Free up N GiB of disk for one Linux job`.** No job fits in the free disk.
   The disk rules are under [Prerequisites](#prerequisites). Free the space it
   names, then run setup again.
@@ -189,8 +199,6 @@ While jobs run, setup skips the check. The
   once its images are checked.
 - **`[FAIL] Work disk: … is not APFS`** or **`is not a mounted drive`.** Format
   the drive as APFS in Disk Utility, or connect it, then run setup again.
-- **`work disks need add-on 1.2.0 or later`.** The add-on release on offer
-  cannot use other drives yet. Run setup without `--disk`.
 - **`[WARN] Network`, `Power` or `Sleep`.** These do not block setup, but a
   sleeping, unplugged or dropped Mac loses its running jobs, and lost jobs are
   not paid. Follow the `↳ fix:` line.

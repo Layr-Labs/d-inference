@@ -2,8 +2,8 @@ import Darwin
 import Foundation
 import ProviderCore
 
-/// One stdout line of `install.sh --json-progress` (schema 1): a JSON event,
-/// or any other text, which is shown as it is.
+/// One stdout line of the add-on installer's `--json-progress` (schema 1): a
+/// JSON event, or any other text, which is shown as it is.
 enum SandboxInstallerOutput: Equatable, Sendable {
     case event(SandboxInstallerEvent)
     case text(String)
@@ -129,8 +129,8 @@ struct SandboxInstallerEvent: Equatable, Sendable {
 }
 
 /// The add-on's own slot plan: the one `{"schema":1,"event":"plan",…}` line
-/// that `install.sh --plan --json-progress` (add-on 1.1.1 and later) prints
-/// once it has verified the release and run the add-on's checks and sizing,
+/// that the add-on installer's `--plan --json-progress` (add-on 1.1.1 and
+/// later) prints once it has verified the release and run the add-on's checks and sizing,
 /// installing nothing. Disk: the floor stays free, a platform's first slot
 /// costs its VM images and one job's disk, each further slot one job's disk.
 struct SandboxSizingPlan: Equatable, Sendable {

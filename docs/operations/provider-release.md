@@ -1,6 +1,6 @@
 # Release A Provider Version
 
-> Last updated: 2026-12-15
+> Last updated: 2026-12-16
 
 Build, sign, notarize and publish an explicitly authorized provider artifact.
 The pipeline registers its exact official identity through the external platform
@@ -1574,6 +1574,40 @@ When a chain carries no pinned key itself (a short chain ending at an
 intermediate), its top certificate's issuer must be a pinned root. Do not move
 the coordinators to an issuer whose root is not pinned until the fleet runs a
 release that pins it; the rotation plan is in the encryption document.
+
+## Darkbloom Sandbox Add-on Release Keys
+
+`darkbloom sandbox setup` installs only add-on releases whose manifest verifies
+under a key in `SandboxReleaseKeys`
+(`provider-swift/Sources/darkbloom/Sandbox/SandboxReleaseKeys.swift`). A
+release whose `production` list pins no admitted key refuses every
+setup, and the test `SandboxReleaseKeysTests` ("production's add-on release
+keys are pinned") fails. The list is in the add-on's own format, a JSON object
+of key ID to the 64-hex Ed25519 public key, with 1 to 16 entries. Production
+key IDs are `prod-addon-release-<n>` and `prod-k8s-addon-release-<n>`; dev and
+staging builds also read `development` (`dev-addon-release-<n>`,
+`dev-k8s-addon-release-<n>`, `dev-vm-addon-release-<n>`).
+
+1. Take the list from a production add-on release, never from a test or
+   fixture: unpack the release's `DarkbloomSandbox.zip` in an empty directory,
+   accept the app with `codesign --verify --deep --strict` against the team's
+   Developer ID requirement, then copy
+   `DarkbloomSandbox.app/Contents/Resources/release-keys.json` as it is. Keep
+   only production key IDs; compare each key with the add-on release key's
+   public key in Cloud KMS.
+2. Replace `{}` in `production` with that list. A key that any test or fixture
+   uses, or a published test vector (`SandboxReleaseKeys.publishedTestKeys`),
+   makes setup refuse and the test fail.
+3. Pin a new key in a CLI release before the first add-on release signed with
+   it is offered. Keep a key listed while a release it signed can still be
+   offered.
+4. Before the first release with a filled list, run
+   `SandboxAppSignature.check` once against a real production add-on release
+   and compare its hash with `codesign -dvvv`'s `CandidateCDHashFull sha256`.
+   Confirm that production's `/v1/addon/install` names release 1.3.8 or later.
+5. Fill `development` the same way from a development add-on release when dev
+   and staging builds must install from a development sandbox service with
+   `--server`. With `{}` they install production's releases only.
 
 ## Recovery
 

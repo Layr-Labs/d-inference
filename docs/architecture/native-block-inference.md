@@ -341,9 +341,13 @@ routing need separate qualification before serving activation.
 
 With no thinking control or reasoning budget, Qwen4 MoE text requests with
 `logprobs: true` or an output limit of 1–1,024 default to answer-first even
-when planned. These defaults match the native planner. A local rollback
-that changes the prompt drops the plan's scope, receipt nonce and demand. Explicit controls,
-media and JSON defaults retain their earlier precedence.
+when planned. The native planner takes the smaller of `max_tokens` and a
+positive `max_completion_tokens`, or the sole supplied limit. With
+`DARKBLOOM_MAX_COMPLETION_TOKENS=0`, the provider ignores the alias for
+generation but still checks the planner's limit. `ChatTemplateControls.compatiblePlan`
+drops scope, receipt nonce and demand if the limits differ or a thinking
+rollback changes the prompt. Explicit controls, media and JSON defaults
+retain their earlier precedence.
 
 Normal paged A3B serving uses complete SSD checkpoints when eligible. It
 does not host the hybrid RAM bank: `PrefixCachePolicy.hybridConfig` leaves

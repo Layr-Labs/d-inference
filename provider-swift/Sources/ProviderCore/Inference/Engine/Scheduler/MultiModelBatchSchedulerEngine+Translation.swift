@@ -201,12 +201,19 @@ public struct ChatTemplateControls: Sendable, Equatable {
     /// The native planner always applies both defaults. When a local rollback
     /// changes the prompt, serve without the plan or its receipt identity.
     func compatiblePlan(_ plan: RemotePrefixCacheContext, for request: OpenAIChatCompletionRequest,
-                        modelType: String?) -> RemotePrefixCacheContext {
-        guard plan.cacheEnabled || plan.receiptNonce != nil,
-              !usesProviderAnswerFirst(request, modelType: modelType),
+                        modelType: String?, maxCompletionTokens: Int? = nil) -> RemotePrefixCacheContext {
+        guard plan.cacheEnabled || plan.receiptNonce != nil, let modelType,
+              Qwen4SmallLimitThinkingDefault.modelTypes.contains(modelType) else { return plan }
+        // The RC always folds in the positive alias. Taking the minimum again
+        // is idempotent when decode already applied it, and recovers it on rollback.
+        let plannerLimit = MaxCompletionTokens.effectiveLimit(
+            maxTokens: request.maxTokens, maxCompletionTokens: maxCompletionTokens)
+        let cold = RemotePrefixCacheContext(cacheScope: nil, cacheReceiptNonce: nil)
+        guard plannerLimit == request.maxTokens else { return cold }
+        guard !usesProviderAnswerFirst(request, modelType: modelType),
               usesProviderAnswerFirst(request, modelType: modelType, planner: true),
               !MediaIngest.hasMedia(request) else { return plan }
-        return RemotePrefixCacheContext(cacheScope: nil, cacheReceiptNonce: nil)
+        return cold
     }
 
     func usesProviderAnswerFirst(_ request: OpenAIChatCompletionRequest, modelType: String?,

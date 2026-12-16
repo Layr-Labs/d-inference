@@ -913,7 +913,8 @@ extension ProviderLoop {
             rejectInvalidRequest(refusal)
             return
         }
-        let compatiblePlan = templateControls.compatiblePlan(plannedCache, for: chatRequest, modelType: modelType)
+        let compatiblePlan = templateControls.compatiblePlan(plannedCache, for: chatRequest, modelType: modelType,
+            maxCompletionTokens: inbound.extensions.maxCompletionTokens)
         let (historyNullContext, historyNullServedCold) = ToolCallHistoryNullCache.servingContext(
             compatiblePlan, for: chatRequest, modelType: modelType,
             managedSuper: slot.modelContainer.nemotronSuper != nil)

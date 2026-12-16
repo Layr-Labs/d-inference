@@ -62,7 +62,9 @@ struct SecurityCommandRunnerTests {
         // These diagnostic probes inspect output even when the tool exits nonzero.
         #expect(checkRDMADisabled(runner: result(status: 1, stdout: "disabled\n")))
         #expect(!checkRDMADisabled(runner: result(status: 0, stdout: "enabled")))
-        #expect(checkHardenedRuntimeEnabled(runner: result(status: 1, stderr: "flags=0x10000(runtime)")))
+        #expect(checkHardenedRuntimeEnabled(runner: result(status: 1, stderr: """
+            CodeDirectory v=20400 size=270 flags=0x10000(runtime) hashes=2+3 location=embedded
+            """)))
         #expect(!checkHardenedRuntimeEnabled(runner: result(status: 0, stdout: "runtime")))
         #expect(systemVolumeHash(runner: result(status: 1,
             stdout: "APFS Snapshot Name: com.apple.os.update-ABC123\n")) == "ABC123")

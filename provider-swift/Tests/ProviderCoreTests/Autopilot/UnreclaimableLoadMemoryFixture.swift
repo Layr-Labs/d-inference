@@ -79,7 +79,9 @@ struct UnreclaimableLoadMemoryFixture: Sendable {
             .appendingPathComponent("unreclaimable-load-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let modelCache = root.appendingPathComponent("hub", isDirectory: true)
-        for id in [superID, gemmaID, glmID] { try makeCachedSnapshot(id, in: modelCache) }
+        let snapshots = try Dictionary(uniqueKeysWithValues: [superID, gemmaID, glmID].map {
+            ($0, try makeCachedSnapshot($0, in: modelCache))
+        })
         let superDirectory = try #require(ModelScanner.resolveLocalPath(modelID: superID,
             environment: [:], configuredDirectory: modelCache.path))
 
@@ -113,6 +115,7 @@ struct UnreclaimableLoadMemoryFixture: Sendable {
                 configPath: configPath,
                 autopilotInventory: [model(glmID)]),
             attestationSigner: nil, kvBudgetForTesting: budget)
+        try await ModelLoadingFixtures.publishCatalogManifests(snapshots, on: loop)
         await loop.setDaemonStateFileForTesting(root.appendingPathComponent("daemon-state.json"))
         let loadedModels = root.appendingPathComponent("loaded-models.json")
         if let persistedLoadedModels { LoadedModelsStore.write(persistedLoadedModels, to: loadedModels) }
@@ -232,11 +235,12 @@ struct UnreclaimableLoadMemoryFixture: Sendable {
         try? FileManager.default.removeItem(at: root)
     }
 
-    private static func makeCachedSnapshot(_ id: String, in cache: URL) throws {
+    private static func makeCachedSnapshot(_ id: String, in cache: URL) throws -> URL {
         let snapshot = cache.appendingPathComponent(ModelScanner.cacheDirectoryName(for: id), isDirectory: true)
             .appendingPathComponent("snapshots", isDirectory: true)
             .appendingPathComponent("0000000000000000000000000000000000000000", isDirectory: true)
         try ModelLoadingSandbox.writeStubSnapshot(to: snapshot)
+        return snapshot
     }
 
     private final class EngineRegistry: @unchecked Sendable {

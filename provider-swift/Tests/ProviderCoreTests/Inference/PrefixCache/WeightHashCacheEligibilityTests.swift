@@ -528,7 +528,7 @@ struct WeightHashCacheEligibilityTests {
         #expect(try quantizationBits(weightFileContents(of: config)) == 4)
     }
 
-    @Test("the verified files must carry their catalog names; without the manifest the load serves no digest")
+    @Test("the verified files must carry their catalog names; unchecked names refuse a model with an accepted digest")
     func catalogNamesBindTheDigest() async throws {
         let path = try makeSnapshot("names")
         defer { try? FileManager.default.removeItem(at: path) }
@@ -546,11 +546,28 @@ struct WeightHashCacheEligibilityTests {
             _ = try await refused.readVerifiedWeights(modelId: Self.modelID, modelPath: path)
         }
 
-        // No catalog answer: the files still load verified, with no digest.
+        // No catalog answer, for a model with no accepted digest: the files still load verified, with no digest.
         let unreachable = try await makeLoop(modelHash: nil, catalog: ManifestCatalog(manifest, reachable: false))
         #expect(try await unreachable.readVerifiedWeights(modelId: Self.modelID, modelPath: path) == nil)
         #expect(await unreachable.hasVerifiedWeightFilesForTesting(Self.modelID))
         await unreachable.dropVerifiedWeights(Self.modelID)
+
+        // A model with an accepted digest is routed by it, so names that cannot be checked refuse its load:
+        // with no catalog answer, or with another revision's manifest.
+        let other = try makeSnapshot("names-other", weights: "weights-after")
+        defer { try? FileManager.default.removeItem(at: other) }
+        let otherRevision = try catalogManifest(for: other)
+        for catalog in [ManifestCatalog(manifest, reachable: false), ManifestCatalog(otherRevision)] {
+            let pinned = try await makeLoop(modelHash: manifest.aggregateSHA256, catalog: catalog)
+            await #expect(throws: InferenceError.self) {
+                _ = try await pinned.readVerifiedWeights(modelId: Self.modelID, modelPath: path)
+            }
+            #expect(await !pinned.hasVerifiedWeightFilesForTesting(Self.modelID))
+            #expect(await pinned.modelLoadingLastLoadError()?.model == Self.modelID)
+        }
+        let pinned = try await makeLoop(modelHash: manifest.aggregateSHA256, catalog: ManifestCatalog(manifest))
+        #expect(try await pinned.readVerifiedWeights(modelId: Self.modelID, modelPath: path) == manifest.aggregateSHA256)
+        await pinned.dropVerifiedWeights(Self.modelID)
 
         // A catalog that keeps no manifest for the model leaves the digest as before.
         let unlisted = try await makeLoop(modelHash: nil, catalog: ManifestCatalog(nil))

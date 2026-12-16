@@ -162,9 +162,12 @@ for the model, the load fetches it from the coordinator (pinned connection,
 cached per model while its aggregate is unchanged). The read's files must be
 exactly the manifest's, each under the same path below the snapshot with the
 same size and SHA-256. Any difference fails the load. When the manifest cannot
-be fetched, or names another revision, the files still load verified but the
-slot reports no digest. A model the catalog keeps no manifest for, such as one
-registered by digest alone or an off-catalog local model, keeps its digest.
+be fetched within 10 s, or names another revision, a model with an accepted
+digest is not loaded: the coordinator routes to it by the digest it registered
+and skips an empty challenge value, so a load whose names are unchecked must
+not serve. A model with no accepted digest loads verified and reports no
+digest. A model the catalog keeps no manifest for, such as one registered by
+digest alone or an off-catalog local model, keeps its digest.
 
 The files then stay registered for the model until it unloads
 (`VerifiedWeightRegistry`). MLX's safetensors loads and the loaders' own reads

@@ -21,7 +21,8 @@
   bytes too.
 - When the catalog keeps a manifest for the model, the read's file names,
   sizes and digests must match it before the load reports its digest. If the
-  manifest cannot be fetched, the model loads verified but reports no digest.
+  manifest cannot be fetched or is another revision's, a model with an
+  accepted digest is not loaded; one with none loads with no digest.
 - Rows of the SSD-served Qwen4 per-layer embedding table are checked on every
   gather against digests of 4 KiB blocks taken in that same read (about 8 MB
   per GB of table). A block that no longer matches stops the provider instead

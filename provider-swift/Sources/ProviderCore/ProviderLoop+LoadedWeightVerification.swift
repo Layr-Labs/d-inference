@@ -22,7 +22,7 @@ extension ProviderLoop {
     /// `modelId`. File metadata never stands in for the read: equal names,
     /// sizes and modification times do not prove equal bytes. Returns the
     /// digest; nil for a model with no accepted digest whose files could not
-    /// be read, or whose names could not be checked against its catalog
+    /// be read or whose names could not be checked against its catalog
     /// manifest (`catalogNamedWeightDigest`): it serves with no digest.
     func readVerifiedWeights(modelId: String, modelPath: URL) async throws -> String? {
         let reader = loadWeightReader
@@ -39,10 +39,13 @@ extension ProviderLoop {
 
     /// The read's digest once each file has the name, size and digest the
     /// catalog manifest of that digest lists, and no other file was read. A
-    /// mismatch is refused as an ordinary load failure. Nil when the manifest
-    /// cannot be fetched: the files are not known to carry their catalog
-    /// names, so the load serves with no digest. A model the catalog keeps no
-    /// manifest for (one registered by digest alone) keeps its digest.
+    /// mismatch is refused as an ordinary load failure. A model the catalog
+    /// keeps no manifest for (one registered by digest alone) keeps its digest.
+    /// When the manifest cannot be fetched, or is another revision's, a model
+    /// with accepted digests is refused: the coordinator keeps routing to it
+    /// by its registered digest, which a load with unchecked names must not
+    /// answer for. A model with none serves with no digest, as one whose files
+    /// could not be read does.
     func catalogNamedWeightDigest(modelId: String, files: VerifiedWeightFiles?) async throws -> String? {
         guard let files, let digest = SSDPrefixCacheFactory.verifiedWeightHash(files.digest) else { return nil }
         let manifest: ModelManifest
@@ -52,14 +55,12 @@ extension ProviderLoop {
         case .absent:
             return digest
         case .unavailable:
-            logger.warning("Catalog manifest of \(modelId) unavailable: its file names are unchecked, so it serves with no digest")
-            return nil
+            return try await uncheckedCatalogNames(modelId: modelId, reason: "its catalog manifest could not be fetched")
         case .manifest(let fetched):
             manifest = fetched
         }
         guard manifest.modelID == modelId, manifest.aggregateSHA256.lowercased() == digest.lowercased() else {
-            logger.warning("Catalog manifest of \(modelId) names another revision: it serves with no digest")
-            return nil
+            return try await uncheckedCatalogNames(modelId: modelId, reason: "its catalog manifest is another revision's")
         }
         if let name = Self.catalogNameMismatch(files.entries, manifest: manifest) {
             let message = "Model '\(modelId)' file \(name) does not match its catalog manifest — not loaded"
@@ -67,6 +68,18 @@ extension ProviderLoop {
             throw InferenceError.modelLoadFailed(message)
         }
         return digest
+    }
+
+    /// A load whose file names cannot be checked: refused, and recorded, for a
+    /// model with accepted digests; otherwise nil, so it serves with no digest.
+    private func uncheckedCatalogNames(modelId: String, reason: String) async throws -> String? {
+        guard await acceptedWeightDigests(modelId: modelId).isEmpty else {
+            let message = "Model '\(modelId)' file names could not be checked: \(reason) — not loaded"
+            recordModelLoadError(model: modelId, message: message)
+            throw InferenceError.modelLoadFailed(message)
+        }
+        logger.warning("File names of \(modelId) are unchecked (\(reason)): it serves with no digest")
+        return nil
     }
 
     static let catalogManifestTimeout: Duration = .seconds(10)
@@ -221,9 +234,10 @@ extension ProviderLoop {
 
     /// Both model-hash fields of a signed challenge answer, read from
     /// installed slots only. `active` is the current model's slot digest.
-    /// `perModel` holds every slot that is not unloading; a slot whose load
-    /// could not be verified reports an explicit empty value, so the
-    /// coordinator clears any registration-time hash instead of keeping it.
+    /// `perModel` holds every slot that is not unloading; a slot with no
+    /// digest reports an explicit empty value. Only a model with no accepted
+    /// digest installs such a slot (`catalogNamedWeightDigest`): the
+    /// coordinator skips an empty value and keeps the hash it registered.
     /// Unload drops a slot and its digest together.
     internal func challengeModelHashes() -> (active: String?, perModel: [String: String]) {
         let active = state.currentModel.flatMap { modelId in

@@ -106,7 +106,8 @@ actor ManifestCatalog: SpecDecCatalogLooking {
 
 enum ModelLoadingFixtures {
     /// Gives `loop` a catalog that publishes each model's manifest as its
-    /// snapshot is now, so a verified load reports its digest.
+    /// snapshot is now, so a verified load reports its digest. A model with an
+    /// accepted digest does not load without its manifest.
     static func publishCatalogManifests(_ snapshots: [String: URL], on loop: ProviderLoop) async throws {
         let manifests = try snapshots.map { try catalogManifest(modelID: $0.key, snapshot: $0.value) }
         await loop.setSpecDecFunnelForTesting(

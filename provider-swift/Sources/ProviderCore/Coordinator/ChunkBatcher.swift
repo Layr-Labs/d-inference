@@ -40,7 +40,16 @@ final class ChunkBatcher: @unchecked Sendable {
     /// lets a handful coalesce while keeping latency bounded.
     static let flushThresholdBytes = 1400
 
+    /// Window after a completed flush during which subsequent frames coalesce
+    /// across one dispatch turn. Frames arriving on an idle wire (first chunk
+    /// of a response or solo decode chunks separated by > 2 ms) flush
+    /// immediately on the first queue turn instead of paying an extra
+    /// `queue.async` scheduling hop. Concurrent multi-request decode bursts
+    /// arriving within 2 ms of a flush still coalesce into one batched write.
+    static let burstCoalesceWindow: Duration = .milliseconds(2)
+
     private let queue: DispatchQueue
+    private let now: @Sendable () -> ContinuousClock.Instant
 
     // Touched only on `queue`.
     private var sink: (@Sendable ([Data]) -> Void)?
@@ -56,11 +65,16 @@ final class ChunkBatcher: @unchecked Sendable {
     }()
     private var pendingBytes = 0
     private var flushScheduled = false
+    private var lastFlushCompletedAt: ContinuousClock.Instant?
 
-    init(label: String = "dev.darkbloom.coordinator.chunks") {
+    init(
+        label: String = "dev.darkbloom.coordinator.chunks",
+        now: @escaping @Sendable () -> ContinuousClock.Instant = { .now }
+    ) {
         // A dedicated, non-QoS-pinned serial queue. Deliberately NOT a target
         // of the cooperative pool — that separation is the whole optimization.
         self.queue = DispatchQueue(label: label)
+        self.now = now
     }
 
     // MARK: - Connection lifecycle
@@ -72,6 +86,7 @@ final class ChunkBatcher: @unchecked Sendable {
         queue.async {
             self.boundConnection = connection
             self.sink = sink
+            self.lastFlushCompletedAt = nil
         }
     }
 
@@ -87,22 +102,45 @@ final class ChunkBatcher: @unchecked Sendable {
             self.sink = nil
             self.pending.removeAll(keepingCapacity: true)
             self.pendingBytes = 0
+            self.lastFlushCompletedAt = nil
         }
     }
 
     // MARK: - Hot path
 
-    /// Enqueue one pre-encoded text frame for direct delivery. Coalesces with
-    /// other frames that land in the same dispatch turn; flushes immediately
-    /// once the byte threshold is crossed.
-    func enqueue(_ frame: Data) {
+    /// Enqueue one pre-encoded text frame for direct delivery.
+    ///
+    /// - First content chunk / idle wire (`lastFlushCompletedAt == nil`, idle
+    ///   for at least ``burstCoalesceWindow``, or `flushImmediately == true`):
+    ///   flushes immediately on this serial-queue turn with zero extra
+    ///   `queue.async` scheduling hop.
+    /// - Subsequent decode chunks arriving during a burst (within
+    ///   ``burstCoalesceWindow`` of the previous flush): coalesces across one
+    ///   dispatch turn so concurrent frames from the same decode step share
+    ///   one batched TCP write, flushing early once ``flushThresholdBytes`` is
+    ///   reached.
+    func enqueue(_ frame: Data, flushImmediately: Bool = false) {
         queue.async {
             // A deferred flush can run after the next connection binds. Drop
             // disconnected frames here so they cannot enter that session.
             guard self.sink != nil else { return }
+            let wasEmpty = self.pending.isEmpty
             self.pending.append(frame)
             self.pendingBytes += frame.count
-            if self.pendingBytes >= Self.flushThresholdBytes {
+            let idleForImmediateFlush: Bool
+            if flushImmediately || self.pendingBytes >= Self.flushThresholdBytes {
+                idleForImmediateFlush = true
+            } else if wasEmpty && !self.flushScheduled {
+                if let lastFlush = self.lastFlushCompletedAt {
+                    idleForImmediateFlush = (self.now() - lastFlush) >= Self.burstCoalesceWindow
+                } else {
+                    idleForImmediateFlush = true
+                }
+            } else {
+                idleForImmediateFlush = false
+            }
+
+            if idleForImmediateFlush {
                 self.flushPendingOnQueue()
             } else if !self.flushScheduled {
                 // Defer to the next dispatch turn so concurrent enqueues from
@@ -142,6 +180,7 @@ final class ChunkBatcher: @unchecked Sendable {
         pending.removeAll(keepingCapacity: true)
         pendingBytes = 0
         sink(frames)
+        lastFlushCompletedAt = now()
     }
 
     // MARK: - Test seam

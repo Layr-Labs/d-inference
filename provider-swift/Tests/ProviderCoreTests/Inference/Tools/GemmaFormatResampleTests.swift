@@ -167,7 +167,8 @@ struct GemmaFormatResampleTests {
         let request = try GemmaAutoCallCheckTests.request()
         let prepared = try GemmaAutoCallCheckTests.prepared(request, checked: true)
         let handler = try ToolStreamPreparation.makeHandler(
-            request: request, prepared: prepared, modelType: "gemma4", streamToolCalls: true)
+            request: request, prepared: prepared, modelType: "gemma4", streamToolCalls: true,
+            gemmaAutoToolGrammar: false)
         let upstream = AsyncStream<GenerationEvent>.makeStream()
         for chunk in text { upstream.continuation.yield(.chunk(chunk)) }
         upstream.continuation.yield(.info(promptTokens: 9, completionTokens: 30, tokensPerSecond: 0,

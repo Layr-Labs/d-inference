@@ -89,11 +89,59 @@ extension PrefixCachePolicy {
         return requested && isEnabled(modelId: modelId, environment: environment)
     }
 
-    /// One explicit opt-in covers both resident tiers. A byte-budget override
-    /// alone cannot keep prompt state in RAM between requests.
-    static func isMemoryEnabled(environment: [String: String]) -> Bool {
+    /// Whether the operator explicitly set `DARKBLOOM_PREFIX_CACHE_MEMORY` to a
+    /// non-empty value (distinct from the default-ON state when unset).
+    static func hasExplicitMemoryOverride(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        !(environment[memoryEnvironmentFlag]?
+            .trimmingCharacters(in: .whitespaces).isEmpty ?? true)
+    }
+
+    /// Explicit opt-in gate for models whose resident RAM bank replaces durable
+    /// SSD checkpoints rather than layering L1 ahead of SSD L2 (e.g. Nemotron
+    /// Super's 16 GiB bank): returns true only when `DARKBLOOM_PREFIX_CACHE_MEMORY`
+    /// is explicitly affirmative and the global cache switch is not disabled.
+    static func isExplicitMemoryEnabled(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
         isGloballyEnabled(environment: environment)
             && environmentEnabled(environment[memoryEnvironmentFlag], defaultValue: false)
+    }
+
+    /// Resident L1 RAM prefix caching defaults ON when the global cache switch
+    /// is enabled, covering both copy-free paged resident blocks and the
+    /// recurrent RAM bank (keeping `DARKBLOOM_PREFIX_CACHE_MEMORY=0` as kill
+    /// switch). Keeping this unified gate on ensures `MemoryOnlyPrefixCachePolicy`
+    /// withholds its RAM-only tier when resident L1 is active, so `memory_only`
+    /// (ZDR) requests run with prefix caching disabled and never enter shared
+    /// resident L1 pages or banks.
+    static func isMemoryEnabled(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        isGloballyEnabled(environment: environment)
+            && environmentEnabled(environment[memoryEnvironmentFlag], defaultValue: true)
+    }
+
+    /// Model-scoped resident L1 gate for the copy-free unified paged block
+    /// index (`residentConfig`). An explicit `DARKBLOOM_PREFIX_CACHE_MEMORY`
+    /// value always wins (subject to `isGloballyEnabled`); when unset or empty,
+    /// resident L1 defaults ON for qualified unified paged release models
+    /// (`isEnabled(modelId:environment:)` or `.paged` auto backend policy) and
+    /// stays off for unqualified/unknown artifacts unless explicitly opted in.
+    static func isMemoryEnabled(
+        modelId: String,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        guard isGloballyEnabled(environment: environment) else { return false }
+        if let raw = environment[memoryEnvironmentFlag]?
+            .trimmingCharacters(in: .whitespaces).lowercased(),
+            !raw.isEmpty
+        {
+            return ["1", "true", "yes", "on"].contains(raw)
+        }
+        return isEnabled(modelId: modelId, environment: environment)
+            || EngineV2KVBackendPolicy.preferredBackend(selection: .auto, modelID: modelId) == .paged
     }
 
     private static func environmentEnabled(_ value: String?, defaultValue: Bool) -> Bool {

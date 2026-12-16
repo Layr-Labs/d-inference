@@ -8,8 +8,17 @@ prefix-cache tier (`provider-swift/Sources/ProviderCore/KVCacheSSD/`). For how
 attention snapshots and complete recurrent checkpoints differ, and which slots
 can use them by default, read
 [`../architecture/prefix-cache.md`](../architecture/prefix-cache.md).
-Resident paged blocks and recurrent checkpoints use separate eligibility and
-lifetime rules; this reference's capability and status tables describe SSD.
+Resident paged blocks and recurrent checkpoints layer as an in-RAM L1 tier ahead
+of SSD L2 by default for qualified unified paged models (`DARKBLOOM_PREFIX_CACHE_MEMORY`
+defaults ON; set `=0` to disable L1 and restore SSD-only plus the `memory_only`
+RAM-only tier). Nemotron Super keeps its durable SSD checkpoints by default unless
+`DARKBLOOM_PREFIX_CACHE_MEMORY=1` is set explicitly. While resident L1 is active,
+`MemoryOnlyPrefixCachePolicy` keeps its tier unattached so `memory_only` (ZDR)
+requests run with prefix caching off and never enter shared resident L1 pages or
+banks. Heartbeat SSD cache observations default to a 15 s refresh interval
+(`EngineV2Bridge+SSDPrefixCache.swift`, overrideable via
+`DARKBLOOM_PREFIX_CACHE_STATS_INTERVAL_SECS`); this reference's capability and
+status tables describe SSD.
 
 ## Paths
 

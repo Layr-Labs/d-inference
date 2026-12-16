@@ -1,7 +1,8 @@
 // Copyright © 2026 Eigen Labs.
 //
-// Production prefix-cache policy. Encrypted SSD defaults on for exact qualified artifacts;
-// retaining resident KV between requests requires an explicit local opt-in.
+// Production prefix-cache policy. Encrypted SSD and unified resident L1 RAM
+// default on for qualified release artifacts (`DARKBLOOM_PREFIX_CACHE_MEMORY=0`
+// disables resident L1 while keeping SSD L2 and the `memory_only` RAM tier).
 
 import Foundation
 import MLXLMCommon
@@ -35,7 +36,7 @@ enum PrefixCachePolicy {
         promptContractID: String?,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> CBv2PagedPrefixCacheConfig? {
-        guard isMemoryEnabled(environment: environment),
+        guard isMemoryEnabled(modelId: modelId, environment: environment),
             let promptContractID = promptContractID?
                 .trimmingCharacters(in: .whitespacesAndNewlines),
             !promptContractID.isEmpty

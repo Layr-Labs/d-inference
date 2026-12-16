@@ -45,7 +45,8 @@ struct GemmaAutoCallCheckTests {
         var prepared = try Self.prepared(request, checked: checked)
         prepared.settlesGemmaFrameAtLimit = settleAtLimit
         let handler = try ToolStreamPreparation.makeHandler(
-            request: request, prepared: prepared, modelType: "gemma4", streamToolCalls: true)
+            request: request, prepared: prepared, modelType: "gemma4", streamToolCalls: true,
+            gemmaAutoToolGrammar: false)
         let upstream = AsyncStream<GenerationEvent>.makeStream()
         for chunk in text { upstream.continuation.yield(.chunk(chunk)) }
         upstream.continuation.yield(.info(promptTokens: 9, completionTokens: 12, tokensPerSecond: 0,
@@ -98,15 +99,16 @@ struct GemmaAutoCallCheckTests {
         #expect(!GemmaAutoCallCheck.applies(modelType: nil, enabled: true))
     }
 
-    @Test func checkedAutoCallsLeaveWholeAndForcedCallsStillStream() throws {
-        func streams(_ request: OpenAIChatCompletionRequest, checked: Bool) throws -> Bool {
+    @Test func checkedAutoCallsLeaveWholeWithoutAutoGrammarAndStreamWhenCovered() throws {
+        func streams(_ request: OpenAIChatCompletionRequest, checked: Bool, autoGrammar: Bool) throws -> Bool {
             try ToolStreamPreparation.makeHandler(request: request,
                 prepared: Self.prepared(request, checked: checked), modelType: "gemma4",
-                streamToolCalls: true)?.streamsCalls == true
+                streamToolCalls: true, gemmaAutoToolGrammar: autoGrammar)?.streamsCalls == true
         }
-        #expect(try streams(Self.request(), checked: false))
-        #expect(try !streams(Self.request(), checked: true))
-        #expect(try streams(Self.request(choice: "required"), checked: true))
+        #expect(try streams(Self.request(), checked: false, autoGrammar: false))
+        #expect(try !streams(Self.request(), checked: true, autoGrammar: false))
+        #expect(try streams(Self.request(), checked: true, autoGrammar: true))
+        #expect(try streams(Self.request(choice: "required"), checked: true, autoGrammar: false))
     }
 
     @Test func aBreakingCallIsRefusedBeforeTheResponseStartsAndReturnedAfter() throws {

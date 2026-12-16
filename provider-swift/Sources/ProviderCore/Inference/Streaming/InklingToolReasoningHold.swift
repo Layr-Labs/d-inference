@@ -84,15 +84,15 @@ enum InklingToolReasoningHold {
     /// `DARKBLOOM_GEMMA_TOOL_REASONING_HOLD`: Gemma 4 `auto` tool requests hold
     /// their thought the same way (`Mode.gemmaThoughtText`, `appliesToGemma`),
     /// so `GemmaAutoCallCheck` can refuse a call that follows it and
-    /// `GemmaAutoCallRetry` serve it once more on the same Mac. Without the
-    /// hold, a thought starts the response, so a call after it leaves unchecked
-    /// and OpenRouter counts a schema miss against the endpoint. On unless `0`,
-    /// `off`, `false` or `no` (trimmed, any letter case; the off words of
-    /// `InklingToolHeartbeatHold`), which stream the thought at once, as in
-    /// 0.10.25: a held thought moves its response's first byte to the end of
-    /// the thought, bounded as `releaseAt` bounds it. Read once per process.
+    /// `GemmaAutoCallRetry` serve it once more on the same Mac. Off by default
+    /// (unset or any other value streams the thought at once, matching Inkling 2
+    /// and Qwen4, since `GemmaAutoToolGrammar` holds `auto` calls in the sampler
+    /// without delaying the response's first byte by 50–5,000 ms); `1`, `on`,
+    /// `true` or `yes` (trimmed, any letter case; the opt-in words of
+    /// `InklingAutoCallRetry`) restores the hold, bounded as `releaseAt` bounds
+    /// it. Read once per process.
     static let gemmaEnvironmentKey = "DARKBLOOM_GEMMA_TOOL_REASONING_HOLD"
-    static let gemmaEnabled = InklingToolHeartbeatHold.isEnabled(ProcessInfo.processInfo.environment[gemmaEnvironmentKey])
+    static let gemmaEnabled = InklingAutoCallRetry.isEnabled(ProcessInfo.processInfo.environment[gemmaEnvironmentKey])
     private static let gemmaModelTypes: Set<String> = ["gemma4", "gemma4_text"]
 
     /// Whether `modelType` writes its thought as Gemma 4 answer text.

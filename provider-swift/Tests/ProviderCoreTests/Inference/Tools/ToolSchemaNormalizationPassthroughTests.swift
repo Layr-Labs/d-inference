@@ -114,9 +114,12 @@ struct ToolSchemaNormalizationPassthroughTests {
         #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(ToolSchemaNormalization.passthroughEnvironmentKey))
     }
 
-    @Test func switchReadsExactlyOne() {
-        #expect(ToolSchemaNormalization.isPassthroughEnabled("1"))
-        for value in [nil, "", "0", "true", "on", " 1", "yes"] as [String?] {
+    @Test func switchDefaultsOnAndHonorsKillSwitchWords() {
+        #expect(ToolSchemaNormalization.passthroughEnabled)
+        for value in [nil, "", "1", "true", "on", "yes", " 1 "] as [String?] {
+            #expect(ToolSchemaNormalization.isPassthroughEnabled(value), "\(String(describing: value))")
+        }
+        for value in ["0", "false", "no", "off", " 0 ", "FALSE", "Off"] as [String?] {
             #expect(!ToolSchemaNormalization.isPassthroughEnabled(value), "\(String(describing: value))")
         }
     }

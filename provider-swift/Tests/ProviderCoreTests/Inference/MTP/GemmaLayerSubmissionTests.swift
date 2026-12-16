@@ -43,8 +43,11 @@ struct GemmaLayerSubmissionTests {
         }
     }
 
-    @Test func onlyAnM5Ultra() {
-        for chip in ["Apple M5 Max", "Apple M5 Pro", "Apple M5", "Apple M3 Ultra", "Apple M4 Max", "Unknown"] {
+    @Test func m5UltraMaxAndProOnly() {
+        for chip in ["Apple M5 Ultra", "Apple M5 Max", "Apple M5 Pro"] {
+            #expect(Self.stride([Self.key: "1"], chip: chip, onByDefault: true) == 1, "\(chip)")
+        }
+        for chip in ["Apple M5", "Apple M3 Ultra", "Apple M4 Max", "Unknown"] {
             #expect(Self.stride([Self.key: "1"], chip: chip, onByDefault: true) == nil, "\(chip)")
         }
     }

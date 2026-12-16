@@ -91,6 +91,11 @@ public struct LocalTokenizerLoader: TokenizerLoader, Sendable {
 private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer, PromptTokenCaching {
     private let upstream: any Tokenizers.Tokenizer
     private let chatTemplate: String?
+    /// Linear-time rewritten form of `chatTemplate` (`ChatTemplateLoopRewrites`)
+    /// used on unscoped/cold renders so requests with `promptCacheScope == nil`
+    /// never revert to O(M²) quadratic Gemma 4 / GPT-OSS Jinja loops.
+    private let linearChatTemplate: String?
+    private let environment: [String: String]
     private let modelType: String?
     /// Nemotron's filters, which every render uses.
     private let nemotronFilters: [String: any Sendable]?
@@ -112,6 +117,7 @@ private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer,
         qwen4Segments: Qwen4DualSegmentTokenizer? = nil
     ) {
         self.upstream = upstream
+        self.environment = environment
         self.qwen4Segments = qwen4Segments
         self.qwen4SegmentCache = qwen4Segments != nil
             && Qwen4SegmentTokenCache.enabledInProcess
@@ -137,6 +143,29 @@ private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer,
                 environment: environment)
         } else {
             promptTokenCache = nil
+        }
+        if let template = self.chatTemplate, ChatTemplateLoopRewrites.isEnabled(environment: environment) {
+            let rewrite = ChatTemplateLoopRewrites.apply(to: template)
+            if !rewrite.applied.isEmpty {
+                if let promptTokenCache {
+                    // Respect PromptTokenCache's load-time self-check; runtime
+                    // renders also verify `promptTokenCache.isActive` so any
+                    // background verification failure reverts to `chatTemplate`.
+                    linearChatTemplate = promptTokenCache.templateLoopRewrites.isEmpty ? nil : rewrite.template
+                } else {
+                    // When PromptTokenCache is unavailable/disabled, run an exact
+                    // load-time self-check comparing token IDs before admitting
+                    // the rewritten template for unscoped renders.
+                    let checkContext = nemotronFilters ?? transformersBinding
+                    linearChatTemplate = Self.loopRewriteSelfCheckPasses(
+                        upstream: upstream, original: template, rewritten: rewrite.template,
+                        additionalContext: checkContext) ? rewrite.template : nil
+                }
+            } else {
+                linearChatTemplate = nil
+            }
+        } else {
+            linearChatTemplate = nil
         }
     }
 
@@ -193,6 +222,80 @@ private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer,
     var eosToken: String? { upstream.eosToken }
     var unknownToken: String? { upstream.unknownToken }
 
+    /// Runs `body` on the 16 MiB `TemplateRenderStack` worker pool whenever
+    /// tool schemas or tool-call/tool-response messages are present (both can
+    /// recurse deeply in Jinja macros such as Gemma 4's `format_parameters` and
+    /// `format_argument` up to `JSONNestingLimit` = 64 levels); skips the stack
+    /// hop on plain message-only prompts.
+    private func withRenderStackIfNeeded<Value>(
+        messages: [[String: any Sendable]],
+        tools: [[String: any Sendable]]?,
+        _ body: () throws -> Value
+    ) throws -> Value {
+        let hasTools = tools?.isEmpty == false
+        let hasToolMessages = !hasTools && messages.contains { message in
+            if message["tool_calls"] != nil { return true }
+            return (message["role"] as? String) == "tool"
+        }
+        guard hasTools || hasToolMessages else {
+            return try body()
+        }
+        return try TemplateRenderStack.run(body)
+    }
+
+    /// Exact load-time self-check used when `PromptTokenCache` is nil: verifies
+    /// the linear-time rewrite produces identical token IDs to the original
+    /// template on a multi-turn tool-call conversation before admitting it.
+    private static func loopRewriteSelfCheckPasses(
+        upstream: any Tokenizers.Tokenizer,
+        original: String,
+        rewritten: String,
+        additionalContext: [String: any Sendable]?
+    ) -> Bool {
+        let sampleMessages: [[String: any Sendable]] = [
+            ["role": "system", "content": "Be concise."],
+            ["role": "user", "content": "Check weather."],
+            [
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [[
+                    "id": "call_1",
+                    "type": "function",
+                    "function": [
+                        "name": "get_weather",
+                        "arguments": ["city": "Paris"] as [String: any Sendable],
+                    ] as [String: any Sendable],
+                ] as [String: any Sendable]],
+            ],
+            ["role": "tool", "tool_call_id": "call_1", "content": "Sunny"],
+            ["role": "assistant", "content": "It is sunny."],
+            ["role": "user", "content": "Thanks."],
+        ]
+        return TemplateRenderStack.run {
+            guard let expected = try? upstream.applyChatTemplate(
+                messages: sampleMessages,
+                chatTemplate: .literal(original),
+                addGenerationPrompt: true,
+                truncation: false,
+                maxLength: nil,
+                tools: nil,
+                additionalContext: additionalContext
+            ),
+            let actual = try? upstream.applyChatTemplate(
+                messages: sampleMessages,
+                chatTemplate: .literal(rewritten),
+                addGenerationPrompt: true,
+                truncation: false,
+                maxLength: nil,
+                tools: nil,
+                additionalContext: additionalContext
+            ) else {
+                return false
+            }
+            return expected == actual
+        }
+    }
+
     func applyChatTemplate(
         messages: [[String: any Sendable]],
         tools: [[String: any Sendable]]?,
@@ -204,13 +307,13 @@ private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer,
             return try Qwen4NativeChatEncoding.tokens(
                 messages: messages, tools: tools, additionalContext: additionalContext, tokenizer: qwen4Segments)
         }
-        return try TemplateRenderStack.run {
+        return try withRenderStackIfNeeded(messages: messages, tools: tools) {
             try renderedTokens(messages: messages, tools: tools, additionalContext: additionalContext)
         }
     }
 
-    /// The template's tokens, rendered on the calling thread: every caller is already on the render stack
-    /// (`TemplateRenderStack`), which a template that recurses over a nested tool schema needs.
+    /// The template's tokens, rendered on the calling thread (already on the
+    /// `TemplateRenderStack` worker pool whenever tools or tool messages are present).
     private func renderedTokens(
         messages: [[String: any Sendable]],
         tools: [[String: any Sendable]]?,
@@ -222,11 +325,15 @@ private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer,
                 messages: messages, tools: tools, additionalContext: additionalContext, tokenizer: qwen4Segments)
         }
         let effectiveContext = effectiveContext(additionalContext)
+        // If PromptTokenCache's background verification later disabled reuse,
+        // revert unscoped renders to the unmodified `chatTemplate` as well.
+        let useLinearTemplate = promptTokenCache == nil || promptTokenCache?.isActive == true
+        let activeTemplate = (useLinearTemplate ? linearChatTemplate : nil) ?? chatTemplate
         do {
-            if let chatTemplate {
+            if let template = activeTemplate {
                 return try upstream.applyChatTemplate(
                     messages: messages,
-                    chatTemplate: .literal(chatTemplate),
+                    chatTemplate: .literal(template),
                     addGenerationPrompt: true,
                     truncation: false,
                     maxLength: nil,
@@ -264,7 +371,7 @@ private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer,
                 messages: messages, tools: tools, additionalContext: additionalContext,
                 tokenizer: qwen4Segments)
         }
-        return try TemplateRenderStack.run {
+        return try withRenderStackIfNeeded(messages: messages, tools: tools) {
             if let promptTokenCache, let tokens = promptTokenCache.applyChatTemplate(
                 messages: messages, tools: tools,
                 additionalContext: effectiveContext(additionalContext), scope: promptCacheScope)
@@ -298,10 +405,11 @@ private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer,
         tools: [[String: any Sendable]]?, additionalContext: [String: any Sendable]?
     ) throws -> [Int] {
         do {
-            return try TemplateRenderStack.run {
+            let normalized = normalizeSwiftJinjaTemplate(renderingToolArgumentNulls(chatTemplate))
+            return try withRenderStackIfNeeded(messages: messages, tools: tools) {
                 try upstream.applyChatTemplate(
                     messages: messages,
-                    chatTemplate: .literal(normalizeSwiftJinjaTemplate(renderingToolArgumentNulls(chatTemplate))),
+                    chatTemplate: .literal(normalized),
                     addGenerationPrompt: true, truncation: false, maxLength: nil,
                     tools: tools, additionalContext: additionalContext)
             }

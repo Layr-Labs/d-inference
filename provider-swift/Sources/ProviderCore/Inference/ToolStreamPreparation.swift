@@ -156,7 +156,8 @@ enum ToolStreamPreparation {
         modelType: String?,
         streamToolCalls: Bool = streamsToolCallsByDefault,
         streamForcedToolCalls: ForcedCalls = streamsForcedToolCallsByDefault,
-        streamNativeToolCalls: Bool = streamsNativeToolCallsByDefault
+        streamNativeToolCalls: Bool = streamsNativeToolCallsByDefault,
+        gemmaAutoToolGrammar: Bool = false
     ) throws -> BatchedToolStreamHandler? {
         let isMiMo = modelType == "mimo_v2"
         if Inkling2PromptContract.applies(modelType: modelType) {
@@ -189,16 +190,19 @@ enum ToolStreamPreparation {
             strictGemma: modelType == "diffusion_gemma",
             streaming: streamToolCalls && exposesCallsWhileGenerated(request: request, prepared: prepared,
                 context: context, strategy: strategy, format: format, forced: streamForcedToolCalls,
-                native: streamNativeToolCalls)
+                native: streamNativeToolCalls, gemmaAutoToolGrammar: gemmaAutoToolGrammar)
                 ? streamingOptions(prepared) : nil)
     }
 
     /// `auto` calls are exposed before they close, unless the request checks
     /// them before the response starts (`GemmaAutoCallCheck`): those leave
-    /// whole, checked. Forced (`required`/named) calls are exposed before they
-    /// close too when the client itself streams, on Gemma 4
-    /// (`.gemmaGrammar`), Qwen 3.5–3.8 (`.structuredPostValidation`, the
-    /// `qwen3_5` and `qwen3_5_moe` types) and GPT-OSS (`.harmonyFraming`).
+    /// whole, checked — except when `GemmaAutoToolGrammar` covers the Gemma 4
+    /// request on a streaming client, in which case the sampler guarantees the
+    /// declared name and compiled schema once `<|tool_call>` opens so deltas
+    /// stream immediately without waiting for EOS. Forced (`required`/named)
+    /// calls are exposed before they close too when the client itself streams,
+    /// on Gemma 4 (`.gemmaGrammar`), Qwen 3.5–3.8 (`.structuredPostValidation`,
+    /// the `qwen3_5` and `qwen3_5_moe` types) and GPT-OSS (`.harmonyFraming`).
     /// Each forced call is still checked in full when its frame closes, and
     /// one that fails after it started is refused (`FailedStreamedCallPolicy`
     /// does not apply to forced calls), never finished. Without it a long
@@ -225,7 +229,8 @@ enum ToolStreamPreparation {
         strategy: ToolChoiceEnforcementPolicy.Strategy,
         format: ToolCallFormat,
         forced: ForcedCalls,
-        native: Bool
+        native: Bool,
+        gemmaAutoToolGrammar: Bool
     ) -> Bool {
         guard request.streamToolCallDeltas else { return false }
         if ToolChoiceEnforcementPolicy.usesNativeTextChannels(context) || format == .mimoV2 || format == .nemotron {
@@ -238,7 +243,11 @@ enum ToolStreamPreparation {
             }
         }
         switch prepared.mode {
-        case .auto: return !prepared.validatesAutoCallsBeforeStart
+        case .auto:
+            if !prepared.validatesAutoCallsBeforeStart { return true }
+            return prepared.clientStreams && gemmaAutoToolGrammar
+                && GemmaAutoToolGrammar.coversRequest(
+                    prepared: prepared, request: request, context: context, enabled: true)
         case .required, .named:
             guard prepared.clientStreams else { return false }
             switch strategy {

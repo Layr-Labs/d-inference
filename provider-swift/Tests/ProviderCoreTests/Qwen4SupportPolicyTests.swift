@@ -14,7 +14,9 @@ struct Qwen4SupportPolicyTests {
         #expect(EngineV2KVBackendPolicy.preferredBackend(
             selection: .auto, modelID: owned) == .paged)
         #expect(PrefixCachePolicy.isEnabled(modelId: owned, environment: [:]))
-        #expect(!PrefixCachePolicy.isMemoryEnabled(environment: [:]))
+        #expect(PrefixCachePolicy.isMemoryEnabled(environment: [:]))
+        #expect(!PrefixCachePolicy.isMemoryEnabled(
+            environment: [PrefixCachePolicy.memoryEnvironmentFlag: "0"]))
         #expect(!PrefixCachePolicy.isEnabled(
             modelId: owned, environment: [PrefixCachePolicy.environmentFlag: "0"]))
 

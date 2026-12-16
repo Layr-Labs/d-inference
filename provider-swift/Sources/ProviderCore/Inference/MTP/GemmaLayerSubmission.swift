@@ -2,15 +2,15 @@ import Foundation
 import Logging
 import MLXLMCommon
 
-/// Early layer submission for Gemma 4 26B QAT on an M5 Ultra
+/// Early layer submission for Gemma 4 26B QAT on M5 Ultra, Max, and Pro
 /// (`CBv2EngineLoopConfig.layerSubmissionStride`).
 ///
 /// The SDK's own switch, `DARKBLOOM_CBV2_LAYER_SUBMIT`, is process-wide: every
 /// CBv2 engine in the process reads it. This one sets the stride on the exact
-/// catalog Gemma 4 26B QAT build only, on an M5 Ultra only (the chip it was
-/// measured on), through that engine's own loop configuration. A co-resident
-/// Inkling 2 or Qwen engine keeps the SDK default, and nothing is written to
-/// the process environment.
+/// catalog Gemma 4 26B QAT build only, on M5 Ultra, Max, and Pro (GPU family
+/// 17), through that engine's own loop configuration. A co-resident Inkling 2
+/// or Qwen engine keeps the SDK default, and nothing is written to the process
+/// environment.
 ///
 /// `DARKBLOOM_GEMMA_LAYER_SUBMIT`: unset or empty follows `onByDefault`;
 /// `0`, `false`, `no` or `off` (trimmed, any case) is the kill switch; any
@@ -42,8 +42,11 @@ enum GemmaLayerSubmission {
         guard modelID == MTPAcceptancePolicy.gemmaQATModelID else {
             return Decision(stride: nil, reason: "not the Gemma 4 26B QAT build")
         }
-        guard case (.m5, .ultra) = parseChipIdentity(MTPAutomaticVerificationPolicy.resolvedChipName(chipName)) else {
-            return Decision(stride: nil, reason: "not an M5 Ultra")
+        switch parseChipIdentity(MTPAutomaticVerificationPolicy.resolvedChipName(chipName)) {
+        case (.m5, .ultra), (.m5, .max), (.m5, .pro):
+            break
+        default:
+            return Decision(stride: nil, reason: "not an M5 Ultra, Max, or Pro")
         }
         if let raw = environment[sdkEnvironmentKey], !raw.isEmpty {
             return Decision(stride: nil, reason: "\(sdkEnvironmentKey) is set by the operator")

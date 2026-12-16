@@ -259,6 +259,7 @@ public final class ProviderState: @unchecked Sendable {
     private var _prefixCacheMemorySources: [String: ResidentPrefixCacheEvidence] = [:]
     private var _prefixCacheStatuses: [PrefixCacheModelStatus] = []
     private var _prefixCacheRuntimeIdentityAvailable = true
+    private var _prefixCacheAdvertisementCoalescer = PrefixCacheAdvertisementCoalescer.fromProcessEnvironment
     private var _publishedCapacity: BackendCapacity? = nil
     private var _capacitySeq: UInt64 = 0
     private var _refusingNewWork = false
@@ -503,7 +504,46 @@ public final class ProviderState: @unchecked Sendable {
         lock.withLock {
             _capacitySeq = 0
             _publishedCapacity = nil
+            _prefixCacheAdvertisementCoalescer.resetForNewConnection()
         }
+    }
+
+    /// nil when `DARKBLOOM_PREFIX_CACHE_ADVERT_COALESCE` is off: the caller
+    /// sends the full advertisement exactly as before.
+    func prefixCacheHeartbeatAdvertisement(
+        at now: ContinuousClock.Instant = .now
+    ) -> (
+        snapshot: PrefixCacheAdvertisementCoalescer.Snapshot,
+        decision: PrefixCacheAdvertisementCoalescer.Decision
+    )? {
+        guard lock.withLock({ _prefixCacheAdvertisementCoalescer.isEnabled }) else { return nil }
+        let snapshot = PrefixCacheAdvertisementCoalescer.Snapshot(prefixCacheV2Advertisement())
+        let decision = lock.withLock {
+            _prefixCacheAdvertisementCoalescer.decision(for: snapshot, at: now)
+        }
+        return (snapshot, decision)
+    }
+
+    func recordPrefixCacheHeartbeatSent(
+        _ snapshot: PrefixCacheAdvertisementCoalescer.Snapshot,
+        at now: ContinuousClock.Instant
+    ) {
+        lock.withLock { _prefixCacheAdvertisementCoalescer.recordHeartbeatSent(snapshot, at: now) }
+    }
+
+    func recordPrefixCacheRegistrationSent(
+        _ advertisement: (
+            protocolVersion: Int,
+            models: [PrefixCacheV2Capability],
+            memoryModels: [PrefixCacheV2Capability],
+            statuses: [PrefixCacheModelStatus],
+            donationOutcomes: [PrefixCacheDonationOutcomeCount]
+        ),
+        at now: ContinuousClock.Instant = .now
+    ) {
+        guard lock.withLock({ _prefixCacheAdvertisementCoalescer.isEnabled }) else { return }
+        let snapshot = PrefixCacheAdvertisementCoalescer.Snapshot(advertisement)
+        lock.withLock { _prefixCacheAdvertisementCoalescer.noteRegistrationSent(snapshot, at: now) }
     }
 
     func setPrefixCacheSnapshot(

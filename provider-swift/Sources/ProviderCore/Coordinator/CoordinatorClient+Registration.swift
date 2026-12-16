@@ -79,6 +79,7 @@ extension CoordinatorClient {
             // pair's, so the set stays unknown rather than empty.
             state.registeredModelIDs = config.executionRole == .solo ? Set(sent.models.map(\.id)) : nil
         }
+        state.recordPrefixCacheRegistrationSent(prefixCache)
     }
 
     // MARK: - Heartbeat
@@ -103,7 +104,35 @@ extension CoordinatorClient {
         // event-triggered sends — so seq is dense, monotonic, and the
         // published snapshot is exactly what the coordinator last saw.
         let (capacity, modelAutopilot) = state.modelAutopilotHeartbeat()
-        let prefixCache = state.prefixCacheV2Advertisement()
+        let heartbeatNow = ContinuousClock.now
+        let coalescedPrefixCache = state.prefixCacheHeartbeatAdvertisement(at: heartbeatNow)
+        let prefixCacheProtocol: Int?
+        let prefixCacheV2Models: [PrefixCacheV2Capability]?
+        let prefixCacheMemoryModels: [PrefixCacheV2Capability]?
+        let prefixCacheStatuses: [PrefixCacheModelStatus]?
+        let prefixCacheDonationOutcomes: [PrefixCacheDonationOutcomeCount]?
+        if let coalescedPrefixCache {
+            if coalescedPrefixCache.decision == .send {
+                prefixCacheProtocol = coalescedPrefixCache.snapshot.protocolVersion
+                prefixCacheV2Models = coalescedPrefixCache.snapshot.models
+                prefixCacheMemoryModels = coalescedPrefixCache.snapshot.memoryModels
+                prefixCacheStatuses = coalescedPrefixCache.snapshot.statuses
+                prefixCacheDonationOutcomes = coalescedPrefixCache.snapshot.donationOutcomes
+            } else {
+                prefixCacheProtocol = nil
+                prefixCacheV2Models = nil
+                prefixCacheMemoryModels = nil
+                prefixCacheStatuses = nil
+                prefixCacheDonationOutcomes = nil
+            }
+        } else {
+            let prefixCache = state.prefixCacheV2Advertisement()
+            prefixCacheProtocol = prefixCache.protocolVersion
+            prefixCacheV2Models = prefixCache.protocolVersion == 2 ? prefixCache.models : nil
+            prefixCacheMemoryModels = prefixCache.protocolVersion == 2 ? prefixCache.memoryModels : nil
+            prefixCacheStatuses = prefixCache.statuses
+            prefixCacheDonationOutcomes = prefixCache.donationOutcomes
+        }
         let metrics = SystemMetricsCollector.collect(cpuCores: config.hardware.cpuCores.total)
 
         // Carry the APNs device token in every heartbeat (W5 Fix 2) so the
@@ -144,13 +173,11 @@ extension CoordinatorClient {
             backendCapacity: capacity,
             apnsDeviceToken: effectiveToken,
             apnsEnvironment: effectiveEnv,
-            prefixCacheProtocol: prefixCache.protocolVersion,
-            prefixCacheV2Models: prefixCache.protocolVersion == 2
-                ? prefixCache.models : nil,
-            prefixCacheMemoryModels: prefixCache.protocolVersion == 2
-                ? prefixCache.memoryModels : nil,
-            prefixCacheStatuses: prefixCache.statuses,
-            prefixCacheDonationOutcomes: prefixCache.donationOutcomes,
+            prefixCacheProtocol: prefixCacheProtocol,
+            prefixCacheV2Models: prefixCacheV2Models,
+            prefixCacheMemoryModels: prefixCacheMemoryModels,
+            prefixCacheStatuses: prefixCacheStatuses,
+            prefixCacheDonationOutcomes: prefixCacheDonationOutcomes,
             idleUnloadMins: config.idleUnloadMins,
             modelAutopilot: modelAutopilot,
             // S16: a member's current session and its data-plane protection.
@@ -163,6 +190,9 @@ extension CoordinatorClient {
             let data = try ProviderProtocolCodec.encodeProviderMessage(message)
             guard let json = String(data: data, encoding: .utf8) else {
                 throw CoordinatorError.encodingFailed
+            }
+            if let coalescedPrefixCache, coalescedPrefixCache.decision == .send {
+                state.recordPrefixCacheHeartbeatSent(coalescedPrefixCache.snapshot, at: heartbeatNow)
             }
             return (json, capacity?.capacitySeq)
         } catch {

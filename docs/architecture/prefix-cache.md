@@ -741,7 +741,19 @@ the earlier uniform-chunk rule and the small-chunk engine fixtures valid), at
 or above the store's 1,024-token floor, so a donor prefilled in 512-token
 chunks retains 1,024 first. The durable path skips the prompt end itself
 because export needs a token after the checkpoint; the resident
-bank keeps that endpoint, since a longer next turn restores it. The rule rests on the
+bank keeps that endpoint, since a longer next turn restores it. With
+`DARKBLOOM_PREFIX_CHECKPOINT_GENERATED` on (default off), a plain decode step
+ending on a 256-token boundary past the prompt stages a terminal checkpoint
+beside the prompt-retained captures, and a natural `stop`/`length` donation
+publishes the request's full confirmed token vector including the last sampled
+token, so the terminal position is below `tokens.count` and its block is in the
+chain hash. The provider extends the request's ready-receipt proof chain when
+that vector's chain is longer and starts with the prompt chain, and advertises
+only anchors at or below the prompt until the coordinator protocol can verify
+generated-prefix anchors; the terminal file still resolves provider-locally
+when the next turn re-renders the reply verbatim. MTP decode steps, decode-vs-
+prefill parity and verbatim-render adoption remain qualification gates before
+enabling it. The rule rests on the
 [native-checkpoint chunk-partition parity measurement](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/docs/reports/2026-09-27-qwen-chunk-partition-parity.md):
 on dense Qwen3.5-9B the recurrent state at a boundary is bit-identical under
 every partition tried and a restore continues token-exactly under any

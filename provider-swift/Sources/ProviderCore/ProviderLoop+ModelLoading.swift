@@ -517,7 +517,8 @@ extension ProviderLoop {
                 } else {
                     try await evictUntilAvailable(
                         weightsGb: targetWeightsGb, allowEviction: allowEviction,
-                        waitForQwen4Retirement: Qwen4SupportPolicy.isQwen4ModelType(modelInfo.modelType))
+                        waitForQwen4Retirement: Qwen4SupportPolicy.isQwen4ModelType(modelInfo.modelType),
+                        targetModelId: modelId)
                 }
             } catch let InferenceError.modelLoadFailed(message) {
                 // Record for diagnostics so `doctor` shows the operator the exact
@@ -1465,8 +1466,15 @@ extension ProviderLoop {
     /// guard then rejects (accepted-then-503). Resolve the headroom live.
     internal func evictUntilAvailable(
         weightsGb: Double, allowEviction: Bool = true,
-        waitForQwen4Retirement: Bool = false
+        waitForQwen4Retirement: Bool = false, targetModelId: String = ""
     ) async throws {
+        if CoResidencyMemoryPolicy.isEnabled() {
+            try await evictUntilAvailableWithCoResidency(
+                weightsGb: weightsGb, allowEviction: allowEviction,
+                waitForQwen4Retirement: waitForQwen4Retirement,
+                targetModelId: targetModelId)
+            return
+        }
         // Busy engines keep the MLX buffer pool (idle-gated sweep) and their
         // retained free KV segments, so drop both once before unloading a
         // resident model for room. Retained segments are eviction credit

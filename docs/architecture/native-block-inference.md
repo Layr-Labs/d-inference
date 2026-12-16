@@ -558,6 +558,20 @@ error falls back to the unchanged swift-jinja route (`TemplateRenderStack`);
 with the switch off none of the native renderer runs. See
 [configuration](../reference/configuration.md#memory-and-media-budgets).
 
+## Co-resident model memory and lazy weights (opt-in)
+
+Provider inference adds two off-by-default switches that leave the parent path
+unchanged when unset or off: `DARKBLOOM_CORESIDENCY_MM` for load-time
+multi-model memory arbitration and `DARKBLOOM_MMAP_WEIGHTS` for the SDK's
+memory-mapped weight loader. Both are forwarded through the LaunchAgent
+passthrough list and documented in the
+[configuration reference](../reference/configuration.md#memory-and-media-budgets).
+The planner's reclaim-before-evict, KV-slack-before-eviction, LRU victim and
+anti-thrash rules and the mapped loader's range, ownership and fallback
+contracts are in [Hardware support and the provider memory model](hardware-support.md#co-resident-model-memory-opt-in).
+No native block or generation dispatch path changes, and outputs are unchanged
+when either switch is off.
+
 ## Code map
 
 | Concern | Implementation |

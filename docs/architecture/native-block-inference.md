@@ -448,9 +448,9 @@ shared `DARKBLOOM_CBV2_STEP_HOTPATH`) are forwarded by
 `LaunchAgent.inferencePassthroughEnvKeys` at the operator's value and change
 no provider default, scheduler geometry or native block planning. Inside the
 SDK they do change MTP accepted-prefix width, decode projection arithmetic,
-argmax reduction selection or idle-wake timing. The T3-LM certified-head
-opt-in/rollback, T3-KER group32 opt-in and T3-CB switches are forwarded at
-their exact values. `ServingPerformanceProfiles.runtimeOverridesAreAbsent`
+argmax reduction selection or idle-wake timing. The seam-wide certified-token
+rollback, T3-KER group32 opt-in and T3-CB switches are forwarded at their exact
+values. `ServingPerformanceProfiles.runtimeOverridesAreAbsent`
 classifies Gemma switches like Qwen4's: kernel, fusion, scheduling and
 default-off switches at their restoring/default values keep a reviewed
 profile; on values, geometry/capacity overrides and unknown Gemma keys drop

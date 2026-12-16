@@ -18,7 +18,6 @@ struct SDKGemma4ConcurrentDecodeSwitchTests {
         "DARKBLOOM_CBV2_STEP_HOTPATH",
     ]
     static let forwardedCrossBranchKeys = [
-        "DARKBLOOM_GEMMA4_CERTIFIED_HEAD",
         "DARKBLOOM_CERTIFIED_TOKENS",
         "DARKBLOOM_GEMMA4_NAX_GROUP32",
     ]
@@ -40,20 +39,6 @@ struct SDKGemma4ConcurrentDecodeSwitchTests {
             let environment = plist["EnvironmentVariables"] as? [String: String]
             #expect(environment?[key] == "1", "\(key) plist")
         }
-    }
-
-    @Test func certifiedHeadForceFallbackStaysOutOfTheService() throws {
-        let testOnly = "DARKBLOOM_GEMMA4_CERTIFIED_HEAD_FORCE_FALLBACK"
-        #expect(!LaunchAgent.inferencePassthroughEnvKeys.contains(testOnly))
-        #expect(LaunchAgent.passthroughEnvironment(from: [testOnly: "1"])[testOnly] == nil)
-        let plist = LaunchAgent.makeServicePlist(
-            label: LaunchAgent.label,
-            programArguments: ["/usr/local/bin/darkbloom", "start", "--foreground"],
-            logPath: "/tmp/darkbloom-t3cb.log",
-            environment: [testOnly: "1", "DARKBLOOM_GEMMA4_CERTIFIED_HEAD": "1"])
-        let environment = try #require(plist["EnvironmentVariables"] as? [String: String])
-        #expect(environment[testOnly] == nil)
-        #expect(environment["DARKBLOOM_GEMMA4_CERTIFIED_HEAD"] == "1")
     }
 
     @Test func theProviderSetsNoDefault() {
@@ -105,8 +90,7 @@ struct SDKGemma4ConcurrentDecodeSwitchTests {
 
         // On values and geometry/capacity switches drop the profile.
         for key in ["DARKBLOOM_GEMMA4_FUSED_NORMS", "DARKBLOOM_GEMMA4_NAX_GROUP32",
-                    "DARKBLOOM_GEMMA_LAYER_SUBMIT", "DARKBLOOM_GEMMA4_MTP_COUPLED",
-                    "DARKBLOOM_GEMMA4_CERTIFIED_HEAD"] {
+                    "DARKBLOOM_GEMMA_LAYER_SUBMIT", "DARKBLOOM_GEMMA4_MTP_COUPLED"] {
             #expect(ServingPerformanceProfiles.runtimeOverridesAreAbsent([key: "0"]), "\(key)=0")
             #expect(!ServingPerformanceProfiles.runtimeOverridesAreAbsent([key: "1"]), "\(key)=1")
         }

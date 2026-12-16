@@ -8,11 +8,11 @@ import os
 
 private let envLogger = Logger(subsystem: BuildEnvironment.current.serviceLogSubsystem, category: "security")
 
-/// A release build's serving process keeps only the variables it has a use
-/// for; every other one (library loading, allocator, Objective-C and
-/// framework diagnostics: Core Image's, Metal's and MLX's own) is removed
-/// before it loads a model or connects, so neither it nor a child it starts
-/// reads one:
+/// A serving process keeps only the variables it has a use for; every other
+/// one (library loading, allocator, Objective-C and framework diagnostics:
+/// Core Image's, ImageIO's, Metal's and MLX's own) is removed as it starts,
+/// before the SDK, Core Image, MLX or an engine reads the environment
+/// (`scrubAtLaunch`), so neither it nor a child it starts reads one:
 ///
 /// - the variables launchd and a login session provide (`sessionKeys`);
 /// - the provider's own settings, `DARKBLOOM_*`. A key that
@@ -25,7 +25,8 @@ private let envLogger = Logger(subsystem: BuildEnvironment.current.serviceLogSub
 ///   workers (`honouredMLXKeys`);
 /// - the values this process set itself: the Gemma projection, the SDK
 ///   defaults and Qwen4 residency it injected or enforced, with their markers;
-/// - `CI_PRINT_TREE`, only at `0` (`CoreImageDiagnostics`).
+/// - the Core Image and ImageIO settings held at `0`, only at `0`
+///   (`CoreImageDiagnostics.pinnedKeys`).
 public enum ServingProcessEnvironment {
     /// What launchd gives a LaunchAgent job and a terminal or SSH session
     /// gives a foreground start, which the provider (its terminal output
@@ -89,7 +90,7 @@ public enum ServingProcessEnvironment {
                 || (qwen4ResidencyInjected && qwen4ResidencySet(key, value))
         }
         func kept(_ key: String, _ value: String) -> Bool {
-            if key == CoreImageDiagnostics.printTreeKey { return value == CoreImageDiagnostics.offValue }
+            if CoreImageDiagnostics.pinnedKeys.contains(key) { return value == CoreImageDiagnostics.offValue }
             if sessionKeys.contains(key) || sessionPrefixes.contains(where: key.hasPrefix) { return true }
             if providerSet(key, value) { return true }
             // At the value the process holds: the forwarder may canonicalize it (the
@@ -109,26 +110,26 @@ public enum ServingProcessEnvironment {
             || (key == Qwen4NgramResidency.residencyEnvironmentKey && value == Qwen4NgramResidency.memory.rawValue)
     }
 
-    /// Whether the process can report `env_scrubbed`: Core Image's diagnostic
-    /// was turned off at launch and still reads `0` (`overrideHeld`), Core
-    /// Image's effective value is `0` (the environment's, which takes
-    /// precedence over a stored preference), and no disallowed variable
-    /// remains.
+    /// Whether the process can report `env_scrubbed`: Core Image's and
+    /// ImageIO's settings were turned off at launch (`overrideHeld`) and still
+    /// are, none that cannot be pinned is stored as a preference
+    /// (`storedSettings`, `CoreImageDiagnostics.violations`), and no disallowed
+    /// variable remains.
     static func isScrubbed(
         environment: [String: String],
         overrideHeld: Bool,
-        preference: (String) -> String?,
+        storedSettings: [String],
         injected: Set<String>,
         qwen4ResidencyProjected: Bool
     ) -> Bool {
         overrideHeld
-            && CoreImageDiagnostics.setting(environment: environment, preference: preference).isOff
+            && CoreImageDiagnostics.violations(in: environment, stored: storedSettings).isEmpty
             && disallowedKeys(in: environment, injected: injected,
                               qwen4ResidencyProjected: qwen4ResidencyProjected).isEmpty
     }
 
-    /// The process environment as `scrub` reads and changes it; a test
-    /// passes a dictionary-backed one, never the live process's.
+    /// The process environment as `scrubAtLaunch` and `scrub` read and change
+    /// it; a test passes a dictionary-backed one, never the live process's.
     struct Variables {
         var read: () -> [String: String]
         var unset: (String) -> Void
@@ -141,42 +142,90 @@ public enum ServingProcessEnvironment {
         }
     }
 
-    /// Removes every disallowed variable from this process, restores
-    /// `CI_PRINT_TREE=0` if it was lost, and returns `isScrubbed` for what is
-    /// left. Run once, by the serving process, before it loads a model or
-    /// connects. Names are logged; values never are.
-    public static func scrub() -> Bool {
-        scrub(.live, overrideApplied: CoreImageDiagnostics.disabledAtLaunch,
-              preference: CoreImageDiagnostics.storedPreference,
-              injected: SDKFeatureDefaults.injectedKeys, qwen4ResidencyProjected: Qwen4NgramResidency.projectedHere)
+    /// Removes every disallowed variable as a serving start begins (`main`,
+    /// right after `CoreImageDiagnostics.disableAtLaunch()`), before the SDK
+    /// defaults, Core Image, MLX or an engine reads the environment: MLX keeps
+    /// some settings from their first read for the process's lifetime (the GPU
+    /// architecture among them), so a later removal comes too late. `scrub()`
+    /// reports `env_scrubbed` only for a process that ran this. Runs once.
+    public static func scrubAtLaunch() {
+        lock.lock()
+        defer { lock.unlock() }
+        guard launchRecord == nil else { return }
+        launchRecord = scrubAtLaunch(.live, injected: SDKFeatureDefaults.injectedKeys,
+                                     qwen4ResidencyProjected: Qwen4NgramResidency.projectedHere)
     }
 
-    static func scrub(
-        _ variables: Variables,
-        overrideApplied: Bool?,
-        preference: (String) -> String?,
-        injected: Set<String>,
-        qwen4ResidencyProjected: Bool
-    ) -> Bool {
-        let before = variables.read()
-        let overrideHeld = overrideApplied == true
-            && before[CoreImageDiagnostics.printTreeKey] == CoreImageDiagnostics.offValue
-        let removed = disallowedKeys(in: before, injected: injected, qwen4ResidencyProjected: qwen4ResidencyProjected)
+    /// Whether, after the removal, nothing disallowed is left.
+    static func scrubAtLaunch(_ variables: Variables, injected: Set<String>, qwen4ResidencyProjected: Bool) -> Bool {
+        removeDisallowed(variables, injected: injected, qwen4ResidencyProjected: qwen4ResidencyProjected)
+        return disallowedKeys(in: variables.read(), injected: injected,
+                              qwen4ResidencyProjected: qwen4ResidencyProjected).isEmpty
+    }
+
+    /// Removes every disallowed variable, logging their names.
+    private static func removeDisallowed(_ variables: Variables, injected: Set<String>, qwen4ResidencyProjected: Bool) {
+        let removed = disallowedKeys(in: variables.read(), injected: injected,
+                                     qwen4ResidencyProjected: qwen4ResidencyProjected)
         if !removed.isEmpty {
             envLogger.notice(
                 "Removing \(removed.count) environment variables serving does not use: \(removed.joined(separator: ", "), privacy: .public)")
         }
         removed.forEach(variables.unset)
-        if !overrideHeld {
-            envLogger.error(
-                "\(CoreImageDiagnostics.printTreeKey, privacy: .public) was not held at 0 since launch; env_scrubbed is false")
-            variables.set(CoreImageDiagnostics.printTreeKey, CoreImageDiagnostics.offValue)
+    }
+
+    /// Whether `scrubAtLaunch()` ran and left nothing disallowed; nil when it
+    /// has not run.
+    public static var scrubbedAtLaunch: Bool? {
+        lock.lock()
+        defer { lock.unlock() }
+        return launchRecord
+    }
+
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var launchRecord: Bool?
+
+    /// Checks the environment again when the serving process collects its
+    /// posture: removes any disallowed variable set since launch (only this
+    /// process's own code can set one), restores a Core Image or ImageIO
+    /// setting that lost its `0`, and returns `isScrubbed` for what is left:
+    /// false unless the environment was scrubbed at launch and every setting
+    /// stayed at `0`. Names are logged; values never are.
+    public static func scrub() -> Bool {
+        scrub(.live, scrubbedAtLaunch: scrubbedAtLaunch, overrideApplied: CoreImageDiagnostics.disabledAtLaunch,
+              storedSettings: CoreImageDiagnostics.storedSettings(),
+              injected: SDKFeatureDefaults.injectedKeys, qwen4ResidencyProjected: Qwen4NgramResidency.projectedHere)
+    }
+
+    static func scrub(
+        _ variables: Variables,
+        scrubbedAtLaunch: Bool?,
+        overrideApplied: Bool?,
+        storedSettings: [String],
+        injected: Set<String>,
+        qwen4ResidencyProjected: Bool
+    ) -> Bool {
+        let before = variables.read()
+        let lost = CoreImageDiagnostics.pinnedKeys.filter { before[$0] != CoreImageDiagnostics.offValue }
+        removeDisallowed(variables, injected: injected, qwen4ResidencyProjected: qwen4ResidencyProjected)
+        if overrideApplied != true || !lost.isEmpty {
+            envLogger.error("Core Image and ImageIO settings were not held at 0 since launch; env_scrubbed is false")
+            lost.forEach { variables.set($0, CoreImageDiagnostics.offValue) }
         }
-        let scrubbed = isScrubbed(environment: variables.read(), overrideHeld: overrideHeld, preference: preference,
-                                  injected: injected, qwen4ResidencyProjected: qwen4ResidencyProjected)
-        if overrideHeld, !scrubbed {
+        if scrubbedAtLaunch != true {
+            envLogger.error("The serving environment was not scrubbed at launch; env_scrubbed is false")
+        }
+        if !storedSettings.isEmpty {
+            envLogger.error(
+                "Core Image or ImageIO settings are stored as preferences: \(storedSettings.joined(separator: ", "), privacy: .public); env_scrubbed is false")
+        }
+        let after = variables.read()
+        if !disallowedKeys(in: after, injected: injected, qwen4ResidencyProjected: qwen4ResidencyProjected).isEmpty {
             envLogger.error("The serving environment still holds a variable it does not use; env_scrubbed is false")
         }
-        return scrubbed
+        return scrubbedAtLaunch == true && lost.isEmpty
+            && isScrubbed(environment: after, overrideHeld: overrideApplied == true,
+                          storedSettings: storedSettings, injected: injected,
+                          qwen4ResidencyProjected: qwen4ResidencyProjected)
     }
 }

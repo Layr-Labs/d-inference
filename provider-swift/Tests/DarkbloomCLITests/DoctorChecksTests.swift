@@ -89,13 +89,20 @@ struct DoctorChecksTests {
             #expect(line?.status == .fail)
             #expect(line?.detail.contains("will not serve") == true)
         }
-        let unset = StartupHardeningGate.coreImageDiagnosticsCheck(true, storedPreference: nil)
+        let unset = StartupHardeningGate.coreImageDiagnosticsCheck(true, storedPreference: nil, storedSettings: [])
         #expect(unset.status == .pass)
         #expect(unset.detail == "off in Darkbloom's processes (CI_PRINT_TREE=0)")
-        #expect(StartupHardeningGate.coreImageDiagnosticsCheck(true, storedPreference: "0").detail == unset.detail)
-        let stored = StartupHardeningGate.coreImageDiagnosticsCheck(true, storedPreference: "7 png dump-outputs")
+        #expect(StartupHardeningGate.coreImageDiagnosticsCheck(true, storedPreference: "0", storedSettings: []).detail
+            == unset.detail)
+        let stored = StartupHardeningGate.coreImageDiagnosticsCheck(true, storedPreference: "7 png dump-outputs",
+                                                                    storedSettings: [])
         #expect(stored.status == .pass, "the override takes precedence over the stored preference")
         #expect(stored.detail.contains("com.apple.coreimage CI_PRINT_TREE preference is set"))
+        let unpinnable = StartupHardeningGate.coreImageDiagnosticsCheck(true, storedPreference: nil,
+                                                                        storedSettings: ["CI_FILTERS_DIR"])
+        #expect(unpinnable.status == .fail, "a stored setting that cannot be held off")
+        #expect(unpinnable.detail.contains("CI_FILTERS_DIR"))
+        #expect(unpinnable.detail.contains("will not serve"))
     }
 
     @Test("check backbone includes local posture, Secure Boot included")

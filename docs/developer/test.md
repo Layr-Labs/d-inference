@@ -168,8 +168,11 @@ shipped entry points (with the cluster worker and planner).
 gate and the `startup hardening` and `Core Image diagnostics` doctor lines;
 `ServingProcessEnvironmentTests` covers Core Image's effective value (environment
 only, stored preference only, both, neither; preferences read through an
-injected reader, never the real domain), the serving allowlist, the computed
-`env_scrubbed`, the registration fallback, and a render through the SDK's
+injected reader, never the real domain), which Core Image and ImageIO settings
+are held at `0` and which are refused when stored, the per-image refusal, the
+serving allowlist, the launch scrub, the computed `env_scrubbed`, the
+registration fallback, a decode that saves no copy of its input, and a render
+through the SDK's
 `CIContext` with the override in place that writes no image files; `ServingHardeningTests` and
 `StatusCommandTests` cover the release serving gate and the request tripwire
 from fixed readings, and the status line that names them (the `darkbloom` CLI
@@ -1908,10 +1911,10 @@ the gate a release build applies to the same reading (`release_hold`,
 report fields: disabled gives an `authenticated_root` hold, enabled and unread
 report `authenticated_root: true`, and root-unread leaves the field out in a
 debug build and holds for `authenticated_root_unread` in a release build. Its
-own process takes the collector's side effects: it turns Core Image's diagnostic
-off at launch as `darkbloom` does, and started with `CI_PRINT_TREE=1` and a
-variable serving does not use, it reports `env_scrubbed: true` once the
-collector's live scrub has run. `BootSecurityServeLoopTests`
+own process takes the collector's side effects: it turns Core Image's and
+ImageIO's diagnostics off and scrubs its environment at launch as `darkbloom
+start` does, and started with `CI_PRINT_TREE=1` and a variable serving does not
+use, it reports `env_scrubbed: true` once the collector's live check has run. `BootSecurityServeLoopTests`
 runs these results through the real serve loop against the mock
 coordinator (`ProviderLoop.setBootSettingsReadingForTesting`, a seam that exists
 only in debug builds and skips the process-wide hardening steps, so the shared

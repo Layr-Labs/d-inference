@@ -44,21 +44,51 @@ import Testing
     @Test func coreImageDiagnosticsLeftOnAdmitOnlyDiagnostics() {
         Self.expectOnlyDiagnostics(outcome: Self.clean, coreImageDiagnosticsOff: false)
         let refusal = StartupHardeningGate.refusal(outcome: Self.clean)
-        #expect(refusal.contains("Core Image diagnostics could not be turned off; this process will not serve"))
+        #expect(refusal.contains("Core Image and ImageIO diagnostics could not be turned off; this process will not serve"))
         #expect(refusal.contains("doctor"))
     }
 
-    private static func expectOnlyDiagnostics(outcome: ProcessStartupHardening.Outcome, coreImageDiagnosticsOff: Bool) {
+    /// So does one in which a Core Image or ImageIO setting that cannot be
+    /// held off is stored as a preference; the refusal names it.
+    @Test func aStoredCoreImageSettingAdmitsOnlyDiagnostics() {
+        Self.expectOnlyDiagnostics(outcome: Self.clean, coreImageDiagnosticsOff: true,
+                                   storedCoreImageSettings: ["CI_FILTERS_DIR"])
+        let refusal = StartupHardeningGate.refusal(outcome: Self.clean, coreImageDiagnosticsOff: true,
+                                                   storedCoreImageSettings: ["CI_FILTERS_DIR", "CI_LOG_FILE"])
+        #expect(refusal.contains("(CI_FILTERS_DIR, CI_LOG_FILE)"))
+        #expect(refusal.contains("will not serve"))
+        #expect(StartupHardeningGate.refusal(outcome: Self.handlerLeft, coreImageDiagnosticsOff: true,
+                                             storedCoreImageSettings: ["CI_LOG_FILE"])
+            .contains("startup hardening could not be applied"), "what failed first")
+    }
+
+    /// The commands whose process serves have their environment scrubbed at
+    /// launch, before MLX reads it; no other command's is.
+    @Test func servingCommandsScrubTheirEnvironmentAtLaunch() {
+        for arguments in [["start"], ["start", "--foreground"], ["start", "--local", "--here"],
+                          [NativeServeQualificationCommand.argument], Darkbloom.expandingToolShortcuts(["--opencode"])] {
+            #expect(StartupHardeningGate.scrubsServingEnvironment(arguments), "\(arguments)")
+        }
+        for arguments in [["doctor"], ["benchmark"], ["cluster", "worker-owner"], ["models", "download"],
+                          [AppAttestWorkerHost.argument], []] {
+            #expect(!StartupHardeningGate.scrubsServingEnvironment(arguments), "\(arguments)")
+        }
+    }
+
+    private static func expectOnlyDiagnostics(outcome: ProcessStartupHardening.Outcome, coreImageDiagnosticsOff: Bool,
+                                              storedCoreImageSettings: [String] = []) {
+        func admits(_ arguments: [String]) -> Bool {
+            StartupHardeningGate.admits(arguments, outcome: outcome, coreImageDiagnosticsOff: coreImageDiagnosticsOff,
+                                        storedCoreImageSettings: storedCoreImageSettings)
+        }
         for arguments in [["start", "--foreground"], ["start", "--local", "--here"], ["start"], ["serve"],
                           [AppAttestWorkerHost.argument], [NativeServeQualificationCommand.argument],
                           [AppAttestQualificationCommand.argument], ["--opencode"], ["cluster", "member-identity"],
                           ["login"], ["benchmark"], ["unknown-command"]] {
-            #expect(!StartupHardeningGate.admits(arguments, outcome: outcome, coreImageDiagnosticsOff: coreImageDiagnosticsOff),
-                    "\(arguments)")
+            #expect(!admits(arguments), "\(arguments)")
         }
         for arguments in [["doctor"], ["verify"], ["status"], ["logs"], ["--version"], ["--help"], ["help"], []] {
-            #expect(StartupHardeningGate.admits(arguments, outcome: outcome, coreImageDiagnosticsOff: coreImageDiagnosticsOff),
-                    "\(arguments)")
+            #expect(admits(arguments), "\(arguments)")
         }
     }
 

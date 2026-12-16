@@ -14,8 +14,9 @@ import Foundation
         ProcessStartupHardening.applyAtLaunch()
         ProcessStartupHardening.reportIfRequested()
         ProcessStartupHardening.exitUnlessClean(as: "darkbloom-cluster-worker")
-        // Rank 0 renders a pair request's images through Core Image: its
-        // image-writing diagnostic is off before any image exists
+        // Rank 0 decodes and renders a pair request's images through ImageIO
+        // and Core Image: their diagnostics are off before any image exists,
+        // and the worker exits while one that cannot be held off is stored
         // (`CoreImageDiagnostics`).
         CoreImageDiagnostics.disableAtLaunch()
         CoreImageDiagnostics.exitUnlessDisabled(as: "darkbloom-cluster-worker")

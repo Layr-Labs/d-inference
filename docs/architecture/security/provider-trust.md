@@ -275,14 +275,24 @@ exposing handler observed before it remains a serving refusal. The sanitized
 environment applies to dyld on the second exec.
 
 Then, before AppKit starts or any image exists, `darkbloom` and the cluster
-worker set Core Image's image-writing diagnostic `CI_PRINT_TREE` to `0` and
-check that it reads back (`CoreImageDiagnostics`); the process's value takes
-precedence over the user's `com.apple.coreimage` preference. If it does not
-hold, `darkbloom` runs only its read-only diagnostics and the worker exits.
-Before a release serving process loads a model or connects,
-`ServingProcessEnvironment` removes every variable serving has no use for and
-computes `env_scrubbed`: true only when the override held, Core Image's
-effective value is `0` and nothing disallowed remains.
+worker hold Core Image's and ImageIO's diagnostics off (`CoreImageDiagnostics`).
+Each setting that writes, prints, captures or changes what they decode or
+render (`CI_PRINT_TREE`, `IIO_SAVEINPUTDATA`, `CI_NO_RENDER` and others) is set
+to `0` and must read back; Core Image takes the environment's value over a
+stored preference. Every other `CI_*` and `IIO_*` variable is removed. A
+setting that cannot be held off, because `0` is no off value for it (a log
+file, or `CI_FILTERS_DIR`, a directory Core Image loads filters from), must
+not be stored in the `com.apple.coreimage` or `com.apple.ImageIO` preferences
+(the user's, the host's, a global or a configuration profile's). If any of
+this fails, `darkbloom` runs only its read-only diagnostics and the worker
+exits; both check again before each request image and refuse it if a setting
+has been stored since. Next, a serving start's environment is reduced to what
+serving uses (`ServingProcessEnvironment.scrubAtLaunch`), before the SDK
+defaults or MLX read it: MLX keeps some settings, such as its GPU
+architecture, from their first read. When the serving process collects its
+posture, it checks again and computes `env_scrubbed`: true only when the
+launch scrub ran, every pinned setting held, none that cannot be pinned is
+stored and nothing disallowed remains.
 
 Release network serving requires a verified app bundle and a native Metal
 device. `MetalCaptureGuard` checks the Objective-C class for wrapper names and

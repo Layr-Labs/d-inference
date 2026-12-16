@@ -1,15 +1,17 @@
 import CoreImage
 import DarkbloomProcessHardening
 import Foundation
+import ImageIO
+import MLXLMCommon
 import MLXVLM
 import Testing
 @testable import ProviderCore
 
 /// The serving process keeps only the variables it uses, holds Core Image's
-/// image-writing diagnostic at `0`, and reports `env_scrubbed` from what it
+/// and ImageIO's diagnostics at `0`, and reports `env_scrubbed` from what it
 /// finds rather than from having tried. Every case here reads a dictionary;
-/// none changes this test process's environment except to set
-/// `CI_PRINT_TREE=0`, as `darkbloom` itself does.
+/// none changes this test process's environment except to hold those
+/// settings at `0`, as `darkbloom` itself does.
 @Suite("Serving environment")
 struct ServingProcessEnvironmentTests {
     static let dump = "7 png dump-intermediates dump-outputs"
@@ -19,6 +21,13 @@ struct ServingProcessEnvironmentTests {
         "XPC_FLAGS": "0x0", "__CF_USER_TEXT_ENCODING": "0x1F5:0x0:0x0", "SSH_AUTH_SOCK": "/private/tmp/listeners",
         "LANG": "en_US.UTF-8", "LC_ALL": "C",
     ]
+
+    /// Every Core Image and ImageIO setting held at `0`, as at launch.
+    static let pinned = Dictionary(uniqueKeysWithValues: CoreImageDiagnostics.pinnedKeys.map { ($0, "0") })
+
+    /// `launchd` with those settings held at `0`: a serving process's
+    /// environment after launch.
+    static let held = launchd.merging(pinned) { _, new in new }
 
     /// No stored preference.
     static func noPreference(_: String) -> String? { nil }
@@ -79,6 +88,77 @@ struct ServingProcessEnvironmentTests {
         }
     }
 
+    // MARK: - Core Image's and ImageIO's other settings
+
+    /// Every setting checked: the ones held at `0` and the ones that must not
+    /// be stored are distinct, and a path or directory (where `0` would be a
+    /// file name) is never held at `0`.
+    @Test func everySettingIsPinnedOrRefusedWhenStored() {
+        let pinned = Set(CoreImageDiagnostics.pinnedKeys)
+        let unpinned = Set(CoreImageDiagnostics.unpinnedKeys)
+        #expect(pinned.isDisjoint(with: unpinned))
+        #expect(pinned.union(unpinned).allSatisfy(CoreImageDiagnostics.isSettingName))
+        for key in ["CI_PRINT_TREE", "CI_PRINT_PROGRAM", "CI_PRINT_TIME", "CI_ENABLE_METAL_CAPTURE", "CI_NO_CM",
+                    "CI_NO_RENDER", "IIO_SAVEINPUTDATA"] {
+            #expect(pinned.contains(key), "\(key)")
+        }
+        for key in ["CI_SAVE_IMAGES", "CI_LOG_FILE", "CI_FILTERS_DIR", "CI_HARVEST_BIN_ARCHIVE_ABSOLUTE_PATH",
+                    "CI_HARVEST_BIN_ARCHIVE_FOLDER_NAME", "CI_CCPORTRAIT_PATH", "CI_SDOF_LUT"] {
+            #expect(unpinned.contains(key), "\(key)")
+        }
+    }
+
+    @Test func violationsNameEveryLostPinUnpinnedVariableAndStoredSetting() {
+        #expect(CoreImageDiagnostics.violations(in: Self.held, stored: []) == [])
+        #expect(CoreImageDiagnostics.violations(in: Self.launchd, stored: []) == CoreImageDiagnostics.pinnedKeys.sorted())
+        var changed = Self.held
+        changed["CI_NO_RENDER"] = "1"
+        changed["IIO_SAVEINPUTDATA"] = nil
+        changed["CI_FILTERS_DIR"] = "/tmp/filters"
+        changed["CI"] = "true"
+        #expect(CoreImageDiagnostics.violations(in: changed, stored: ["CI_LOG_FILE", "CI_FILTERS_DIR"])
+            == ["CI_FILTERS_DIR", "CI_LOG_FILE", "CI_NO_RENDER", "IIO_SAVEINPUTDATA"])
+    }
+
+    /// A stored setting is refused whether this macOS's list names it or only
+    /// Core Image's or ImageIO's own preference file does; a pinned one is not.
+    @Test func storedSettingsAreTheUnpinnedOnesFound() {
+        let stored: Set<String> = ["CI_LOG_FILE", "CI_PRINT_TREE", "CI_FILTERS_DIR", "CI_NEW_SETTING", "IIO_NEW_SETTING"]
+        let found = CoreImageDiagnostics.storedSettings(
+            isStored: { stored.contains($0) },
+            storedNames: { ["CI_NEW_SETTING", "IIO_NEW_SETTING", "CI_PRINT_TREE", "AppleLanguages"] })
+        #expect(found == ["CI_FILTERS_DIR", "CI_LOG_FILE", "CI_NEW_SETTING", "IIO_NEW_SETTING"])
+        #expect(CoreImageDiagnostics.storedSettings(isStored: { _ in false }, storedNames: { ["CI_NEW_SETTING"] }) == [])
+    }
+
+    /// Each request image is checked afresh, before ImageIO reads it, and
+    /// refused as this Mac's state (retryable elsewhere); the answer names no
+    /// setting.
+    @Test func aRequestImageIsRefusedWhileADiagnosticIsOn() throws {
+        func violations(_ environment: [String: String], preferences: [String: String] = [:],
+                        stored: [String] = []) -> [String] {
+            CoreImageDiagnostics.requestImageViolations(environment: environment, preference: Preferences(preferences).read,
+                                                        stored: { stored })
+        }
+        #expect(violations(Self.held) == [])
+        #expect(violations(Self.held, preferences: ["CI_PRINT_TREE": Self.dump]) == [], "the process's 0 wins")
+        #expect(violations(Self.held, stored: ["CI_FILTERS_DIR"]) == ["CI_FILTERS_DIR"])
+        var on = Self.held
+        on["IIO_SAVEINPUTDATA"] = "1"
+        on["CI_LOG_FILE"] = "/tmp/ci.log"
+        #expect(violations(on) == ["CI_LOG_FILE", "IIO_SAVEINPUTDATA"])
+        // Not pinned (a process that never ran `disableAtLaunch`): off unless something turns it on.
+        #expect(violations(Self.launchd) == [])
+        #expect(violations(Self.launchd, preferences: ["CI_PRINT_TREE": Self.dump, "CI_NO_RENDER": "0"]) == ["CI_PRINT_TREE"])
+        try MediaIngest.requireImageDiagnosticsOff(violations: { [] })
+        #expect(throws: MultiModelBatchSchedulerEngineError.mediaMemoryUnavailable) {
+            try MediaIngest.requireImageDiagnosticsOff(violations: { ["CI_LOG_FILE"] })
+        }
+        #expect(ProviderLoop.mapInferenceErrorToStatus(MultiModelBatchSchedulerEngineError.mediaMemoryUnavailable) == 503)
+        #expect(MultiModelBatchSchedulerEngineError.mediaMemoryUnavailable.errorDescription
+            == "Media preparation is temporarily unavailable on this provider")
+    }
+
     // MARK: - The allowlist
 
     @Test func launchdAndSessionVariablesAreKept() {
@@ -92,7 +172,9 @@ struct ServingProcessEnvironmentTests {
     @Test func diagnosticsLoaderAndUnknownVariablesAreRemoved() {
         var environment = Self.launchd
         let removed = [
-            "CI_PRINT_PROGRAM", "CI_SAVE_IMAGES", "CI_LOG_FILE", "CI_ENABLE_METAL_CAPTURE",
+            "CI_PRINT_PROGRAM", "CI_SAVE_IMAGES", "CI_LOG_FILE", "CI_ENABLE_METAL_CAPTURE", "CI_FILTERS_DIR",
+            "CI_HARVEST_BIN_ARCHIVE_ABSOLUTE_PATH", "CI_NO_CM", "IIO_SAVEINPUTDATA", "IIO_DEBUG_METADATA",
+            "MLX_METAL_GPU_ARCH", "GLM53_KDA_PIPELINED",
             "MTL_CAPTURE_ENABLED", "METAL_CAPTURE_ENABLED", "MTL_DEBUG_LAYER", "METAL_DEVICE_WRAPPER_TYPE",
             "MTL_SHADER_VALIDATION", "METAL_LOAD_INTERPOSER", "MLX_RESIDENCY_DEBUG", "MLX_CPU_CACHE_DIR",
             "DYLD_INSERT_LIBRARIES", "DYLD_LIBRARY_PATH", "MallocStackLogging", "NSZombieEnabled",
@@ -119,10 +201,13 @@ struct ServingProcessEnvironmentTests {
         #expect(Self.disallowed(kept) == [])
     }
 
-    @Test func printTreeIsKeptOnlyAtZero() {
-        for (value, kept) in [("0", true), (Self.dump, false), ("", false), ("1", false)] {
-            #expect(Self.disallowed(["CI_PRINT_TREE": value]) == (kept ? [] : ["CI_PRINT_TREE"]), "\(value)")
+    @Test func coreImageAndImageIOSettingsAreKeptOnlyAtZero() {
+        for key in CoreImageDiagnostics.pinnedKeys {
+            for (value, kept) in [("0", true), (Self.dump, false), ("", false), ("1", false)] {
+                #expect(Self.disallowed([key: value]) == (kept ? [] : [key]), "\(key)=\(value)")
+            }
         }
+        #expect(Self.disallowed(Self.pinned) == [])
     }
 
     /// What the installed service carries, a foreground start keeps, under the
@@ -209,56 +294,91 @@ struct ServingProcessEnvironmentTests {
     // MARK: - The posture
 
     @Test func scrubbedWhenTheOverrideHeldAndNothingElseRemains() {
-        var environment = Self.launchd
-        environment["CI_PRINT_TREE"] = "0"
-        let preferences = Preferences(["CI_PRINT_TREE": Self.dump])
-        #expect(ServingProcessEnvironment.isScrubbed(environment: environment, overrideHeld: true, preference: preferences.read,
-                                              injected: [], qwen4ResidencyProjected: false))
-        #expect(preferences.asked.isEmpty, "the process's 0 takes precedence over the stored preference")
+        #expect(ServingProcessEnvironment.isScrubbed(environment: Self.held, overrideHeld: true, storedSettings: [],
+                                                     injected: [], qwen4ResidencyProjected: false))
+        // A stored preference for a pinned setting is not one: the process's 0 takes precedence.
+        #expect(CoreImageDiagnostics.storedSettings(isStored: { _ in true }, storedNames: { ["CI_PRINT_TREE"] })
+            .allSatisfy { !CoreImageDiagnostics.pinnedKeys.contains($0) })
     }
 
     @Test func notScrubbedWhenTheOverrideFailedWasLostOrSomethingRemains() {
-        var held = Self.launchd
-        held["CI_PRINT_TREE"] = "0"
-        func scrubbed(_ environment: [String: String], overrideHeld: Bool = true,
-                      preference: [String: String] = [:]) -> Bool {
+        func scrubbed(_ environment: [String: String], overrideHeld: Bool = true, stored: [String] = []) -> Bool {
             ServingProcessEnvironment.isScrubbed(environment: environment, overrideHeld: overrideHeld,
-                                          preference: Preferences(preference).read, injected: [],
-                                          qwen4ResidencyProjected: false)
+                                                 storedSettings: stored, injected: [], qwen4ResidencyProjected: false)
         }
-        #expect(!scrubbed(held, overrideHeld: false), "the override failed at launch")
-        #expect(!scrubbed(Self.launchd), "the override was lost; nothing is stored")
-        #expect(!scrubbed(Self.launchd, preference: ["CI_PRINT_TREE": Self.dump]), "lost, and the preference dumps")
-        var dumping = Self.launchd
+        #expect(!scrubbed(Self.held, overrideHeld: false), "the override failed at launch")
+        #expect(!scrubbed(Self.launchd), "the override was lost")
+        for key in CoreImageDiagnostics.pinnedKeys {
+            var lost = Self.held
+            lost[key] = nil
+            #expect(!scrubbed(lost), "\(key) lost")
+        }
+        var dumping = Self.held
         dumping["CI_PRINT_TREE"] = Self.dump
         #expect(!scrubbed(dumping), "the environment dumps")
-        var leftOver = held
+        #expect(!scrubbed(Self.held, stored: ["CI_FILTERS_DIR"]), "a setting that cannot be pinned is stored")
+        var leftOver = Self.held
         leftOver["MTL_CAPTURE_ENABLED"] = "1"
         #expect(!scrubbed(leftOver), "a disallowed variable remains")
+        var unpinned = Self.held
+        unpinned["CI_LOG_FILE"] = "/tmp/ci.log"
+        #expect(!scrubbed(unpinned), "a Core Image setting that cannot be pinned is in the environment")
     }
 
-    /// A dictionary-backed environment `scrub` reads and changes.
+    /// A dictionary-backed environment `scrubAtLaunch` and `scrub` read and change.
     final class FakeVariables {
         var values: [String: String]
         var unsetFails: Set<String> = []
         init(_ values: [String: String]) { self.values = values }
 
-        /// `scrub` over these values, with no stored preference and nothing
-        /// this process set.
-        func scrub(overrideApplied: Bool?) -> Bool {
-            let variables = ServingProcessEnvironment.Variables(
+        var variables: ServingProcessEnvironment.Variables {
+            ServingProcessEnvironment.Variables(
                 read: { self.values },
                 unset: { if !self.unsetFails.contains($0) { self.values[$0] = nil } },
                 set: { self.values[$0] = $1 })
-            return ServingProcessEnvironment.scrub(variables, overrideApplied: overrideApplied,
-                                                   preference: ServingProcessEnvironmentTests.noPreference,
-                                                   injected: [], qwen4ResidencyProjected: false)
+        }
+
+        /// `scrub` over these values, with nothing this process set.
+        func scrub(overrideApplied: Bool?, scrubbedAtLaunch: Bool? = true, stored: [String] = []) -> Bool {
+            ServingProcessEnvironment.scrub(variables, scrubbedAtLaunch: scrubbedAtLaunch,
+                                            overrideApplied: overrideApplied, storedSettings: stored,
+                                            injected: [], qwen4ResidencyProjected: false)
+        }
+
+        /// `scrubAtLaunch` over these values, with nothing this process set.
+        func scrubAtLaunch() -> Bool {
+            ServingProcessEnvironment.scrubAtLaunch(variables, injected: [], qwen4ResidencyProjected: false)
         }
     }
 
+    /// At launch, before MLX reads one, what serving does not use is removed:
+    /// MLX's cached architecture override, model debugging switches and Core
+    /// Image's unpinned settings among them.
+    @Test func theLaunchScrubRemovesWhatServingDoesNotUse() {
+        let start = Self.held.merging(["DARKBLOOM_PREFIX_CACHE": "0", "MLX_ENABLE_TF32": "1"]) { _, new in new }
+        let fake = FakeVariables(start.merging(["MLX_METAL_GPU_ARCH": "applegpu_g17s", "GLM53_KDA_PIPELINED": "1",
+                                                "CI_FILTERS_DIR": "/tmp/filters", "IIO_DEBUG_METADATA": "1",
+                                                "DYLD_INSERT_LIBRARIES": "/tmp/x.dylib"]) { _, new in new })
+        #expect(fake.scrubAtLaunch())
+        #expect(fake.values == start)
+        let stuck = FakeVariables(start.merging(["MLX_METAL_GPU_ARCH": "applegpu_g17s"]) { _, new in new })
+        stuck.unsetFails = ["MLX_METAL_GPU_ARCH"]
+        #expect(!stuck.scrubAtLaunch(), "a variable that could not be removed")
+    }
+
+    /// `env_scrubbed` holds only for a process whose environment was scrubbed
+    /// at launch, before MLX read it, and in which nothing that cannot be
+    /// pinned is stored.
+    @Test func scrubReportsFalseWithoutTheLaunchScrubOrWithAStoredSetting() {
+        for scrubbedAtLaunch in [false, nil] as [Bool?] {
+            #expect(!FakeVariables(Self.held).scrub(overrideApplied: true, scrubbedAtLaunch: scrubbedAtLaunch))
+        }
+        #expect(!FakeVariables(Self.held).scrub(overrideApplied: true, stored: ["CI_LOG_FILE"]))
+        #expect(FakeVariables(Self.held).scrub(overrideApplied: true))
+    }
+
     @Test func scrubRemovesWhatServingDoesNotUseAndReportsTrue() {
-        var start = Self.launchd
-        start["CI_PRINT_TREE"] = "0"
+        var start = Self.held
         start["DARKBLOOM_PREFIX_CACHE"] = "0"
         let fake = FakeVariables(start.merging(["DYLD_INSERT_LIBRARIES": "/tmp/x.dylib", "CI_SAVE_IMAGES": "1",
                                                 "MTL_CAPTURE_ENABLED": "1"]) { _, new in new })
@@ -268,7 +388,7 @@ struct ServingProcessEnvironmentTests {
 
     @Test func scrubRestoresALostOverrideButReportsFalse() {
         for (overrideApplied, printTree) in [(true, nil), (true, Self.dump), (false, "0"), (nil, "0")] as [(Bool?, String?)] {
-            var start = Self.launchd
+            var start = Self.held
             start["CI_PRINT_TREE"] = printTree
             let fake = FakeVariables(start)
             #expect(!fake.scrub(overrideApplied: overrideApplied),
@@ -278,8 +398,7 @@ struct ServingProcessEnvironmentTests {
     }
 
     @Test func scrubReportsFalseWhenAVariableCannotBeRemoved() {
-        var start = Self.launchd
-        start["CI_PRINT_TREE"] = "0"
+        var start = Self.held
         start["MTL_CAPTURE_ENABLED"] = "1"
         let fake = FakeVariables(start)
         fake.unsetFails = ["MTL_CAPTURE_ENABLED"]
@@ -325,7 +444,7 @@ struct ServingProcessEnvironmentTests {
     /// diagnostic would write them.
     @Test func renderingWithTheOverrideWritesNoImages() throws {
         CoreImageDiagnostics.disableAtLaunch()
-        #expect(ProcessInfo.processInfo.environment["CI_PRINT_TREE"] == "0")
+        #expect(CoreImageDiagnostics.violations(in: ProcessInfo.processInfo.environment, stored: []) == [])
         let folder = try #require(darwinUserTemporaryDirectory())
         func ownImages() throws -> Set<String> {
             let prefix = "\(getpid())_"
@@ -343,5 +462,31 @@ struct ServingProcessEnvironmentTests {
         let array = MediaProcessing.asMLXArray(image)
         #expect(array.size > 0)
         #expect(try ownImages() == before)
+    }
+
+    /// With the override in place, decoding a request image as the provider
+    /// does (ImageIO, then Core Image) saves no copy of it where ImageIO's
+    /// `IIO_SAVEINPUTDATA` would.
+    @Test func decodingWithTheOverrideSavesNoInput() throws {
+        CoreImageDiagnostics.disableAtLaunch()
+        #expect(ProcessInfo.processInfo.environment["IIO_SAVEINPUTDATA"] == "0")
+        func ownCopies() throws -> [String] {
+            try FileManager.default.contentsOfDirectory(atPath: "/private/tmp").filter { $0.hasPrefix("IIO-\(getpid())-") }
+        }
+        let before = try ownCopies()
+        let width = 23, height = 17
+        var pixels = [UInt8](repeating: 255, count: width * height * 4)
+        for index in 0..<(width * height) { pixels[index * 4 + 1] = UInt8(index % 241) }
+        let source = try #require(CGContext(data: &pixels, width: width, height: height, bitsPerComponent: 8,
+                                            bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+                                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.makeImage())
+        let png = NSMutableData()
+        let destination = try #require(CGImageDestinationCreateWithData(png, "public.png" as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, source, nil)
+        #expect(CGImageDestinationFinalize(destination))
+        let image = try MediaIngest.decodeImageData(png as Data)
+        guard case .ciImage(let decoded) = image.source else { Issue.record("not a CIImage"); return }
+        #expect(decoded.extent.size == CGSize(width: width, height: height))
+        #expect(try ownCopies() == before)
     }
 }

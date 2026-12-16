@@ -106,6 +106,7 @@ enum NemotronSuperImageDecode {
         guard maxPixels > 0, maxEncodedBytes > 0, !data.isEmpty,
               data.count <= min(maxEncodedBytes, 64 * 1024 * 1024) else { throw Failure.sizeLimit }
         try Task.checkCancellation()
+        try MediaIngest.requireImageDiagnosticsOff()
         let container: Container
         if let imageIO = data.withUnsafeBytes(NemotronSuperImageIOContainer.format(of:)) {
             // Header properties only: the raster is checked below before it exists.

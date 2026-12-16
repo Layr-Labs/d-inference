@@ -1165,14 +1165,19 @@ relaxed, off (the copy is not signed with them, or the macOS does not apply
 them), or not reported (before macOS 26.4).
 
 Right after it, `darkbloom` and the cluster worker (the two executables that
-render request images) set Core Image's image-writing diagnostic,
-`CI_PRINT_TREE`, to `0` in their own environment, which takes precedence over
-a value stored in the user's `com.apple.coreimage` preferences
+decode and render request images) hold Core Image's and ImageIO's diagnostics
+off: each setting that writes, prints, captures or changes what they decode or
+render (`CI_PRINT_TREE`, `IIO_SAVEINPUTDATA` and others) is set to `0` in
+their own environment, which takes precedence over a stored preference, and
+every other `CI_*` and `IIO_*` variable is removed
 (`libs/darkbloom-process-hardening/Sources/DarkbloomProcessHardening/CoreImageDiagnostics.swift`).
-If that does not read back, `darkbloom` runs only the same diagnostics and the
-cluster worker exits 1. The `Core Image diagnostics` check reports it for the
-`doctor` process, and notes a stored preference that turns the diagnostic on
-for other apps.
+If that does not read back, or a setting that cannot be held at `0` (such as
+`CI_LOG_FILE` or `CI_FILTERS_DIR`) is stored in the `com.apple.coreimage` or
+`com.apple.ImageIO` preferences, `darkbloom` runs only the same diagnostics and
+the cluster worker exits 1. Both check again before each request image and
+refuse it if one has been stored since. The `Core Image diagnostics` check
+reports it for the `doctor` process, names any stored setting, and notes a
+stored `CI_PRINT_TREE` that turns the diagnostic on for other apps.
 
 `<executable> --report-startup-hardening` (that argument alone) makes any of
 them print its startup record as one JSON line with sorted keys and exit 0

@@ -57,7 +57,7 @@ struct BootSettingsCollectorFixtureTests {
         #expect(Self.askedForAuthenticatedRoot(result))
     }
 
-    @Test("the helper starts with Core Image's diagnostic set and a variable serving does not use: the collector removes the variable, the override holds, and the registration reports a scrubbed environment")
+    @Test("the helper starts with Core Image's diagnostic set and a variable serving does not use: the launch scrub removes the variable, the override holds, and the registration reports a scrubbed environment")
     func scrubbedEnvironment() throws {
         let result = try Self.run("enabled", adding: ["CI_PRINT_TREE": "1", "UNUSED_BY_SERVING": "1"])
         let registration = try #require(result["registration"] as? [String: Any])

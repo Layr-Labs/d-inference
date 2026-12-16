@@ -415,15 +415,21 @@ trust_boundaries:
       via sysctl as a belt-and-suspenders check. At the same point the process
       disables core dumps (setrlimit RLIMIT_CORE=0), scrubDangerousEnvironment
       removes the loader, allocator and Metal names PreDyldTrampoline forbids, and
-      ServingProcessEnvironment then removes every other environment variable
-      serving has no use for (an allowlist: launchd and session variables,
-      DARKBLOOM_* settings under the LaunchAgent's value rules, the documented MLX
-      settings and the values the provider set itself), so Objective-C, Core
-      Image, other Metal and MLX variables do not reach it or its children. Core Image's image-writing diagnostic
-      (CI_PRINT_TREE, also readable from the com.apple.coreimage preferences) is
-      held at 0 in darkbloom and the cluster worker from right after start-up
-      hardening (CoreImageDiagnostics); a start where it does not read back runs
-      only diagnostics. env_scrubbed is computed from both, not asserted.
+      ServingProcessEnvironment checks again what it removed when the serving
+      start began (scrubAtLaunch, before the SDK or MLX read the environment):
+      every variable serving has no use for (an allowlist: launchd and session
+      variables, DARKBLOOM_* settings under the LaunchAgent's value rules, the
+      documented MLX settings and the values the provider set itself), so
+      Objective-C, Core Image, ImageIO, other Metal and MLX variables do not
+      reach it or its children. Core Image's and ImageIO's settings that write,
+      print, capture or change what is decoded or rendered (CI_PRINT_TREE,
+      IIO_SAVEINPUTDATA and others; Core Image also reads its settings from the
+      com.apple.coreimage preferences) are held at 0 in darkbloom and the
+      cluster worker from right after start-up hardening (CoreImageDiagnostics);
+      one that cannot be held at 0 (a log file or a filter directory) may not be
+      stored as a preference. A start where either fails runs only diagnostics,
+      and each request image is refused while either fails. env_scrubbed is
+      computed from all of these, not asserted.
 
       Before that, as the first statement of main, every Darkbloom executable
       (provider, enclave and fan helpers, cluster worker and planner) applies

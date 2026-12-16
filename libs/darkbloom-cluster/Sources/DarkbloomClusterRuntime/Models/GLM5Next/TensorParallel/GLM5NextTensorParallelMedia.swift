@@ -340,6 +340,7 @@ final class GLM5NextTensorParallelMedia {
     /// thumbnail) with the file's orientation applied, origin at zero. Where the
     /// in-process type policy is on, only for a type in `InProcessImageTypes`.
     static func image(_ data: Data) throws -> UserInput.Image {
+        try requireImageDiagnosticsOff()
         guard InProcessImageTypes.refusal(for: data) == nil else {
             throw ProbeError("GLM media image type is not one decoded in process")
         }

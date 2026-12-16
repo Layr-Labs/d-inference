@@ -260,14 +260,15 @@ public enum CoResidencyMemoryPlanner {
             || snapshot.reclaimableRetainedKVBytes > 0
         if hasReclaimable {
             let afterReclaim = availableBytes(snapshot, releasingReclaimable: true)
-            if afterReclaim > projected {
-                actions.append(.releaseReclaimableMemory)
-                projected = afterReclaim
-                if projected >= required {
-                    return .execute(
-                        actions: actions, availableBytes: available,
-                        requiredBytes: required, residualShortfallBytes: 0)
-                }
+            // Parent releases reclaimable pools once before any KV shrink,
+            // eviction or refusal, even when the OS-available term already
+            // binds and the projection does not rise.
+            actions.append(.releaseReclaimableMemory)
+            projected = max(projected, afterReclaim)
+            if projected >= required {
+                return .execute(
+                    actions: actions, availableBytes: available,
+                    requiredBytes: required, residualShortfallBytes: 0)
             }
         }
 

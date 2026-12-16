@@ -353,6 +353,26 @@ struct CoResidencyMemoryManagerTests {
             modelId: "incumbent", fromBytes: 8 * Self.gib, toBytes: 3 * Self.gib)])
     }
 
+    @Test("release is selected first even when systemAvailable binds")
+    func releaseSelectedWhenSystemAvailableBinds() {
+        let snapshot = CoResidencyMemoryPlanner.Snapshot(
+            totalBytes: 128 * Self.gib, systemAvailableBytes: 10 * Self.gib,
+            activeBytes: 20 * Self.gib, cacheBytes: 0, reserveBytes: 4 * Self.gib,
+            activationReserveBytes: 6 * Self.gib, minimumKVBytes: Self.gib,
+            outstandingReservationBytes: 0, reclaimableHostBytes: 0,
+            reclaimableRetainedKVBytes: 20 * Self.gib)
+        let victim = Self.resident(
+            "victim", weightsGb: 40, kvGrantGb: 4, kvFloorGb: 4, usedAgo: 5)
+        let decision = CoResidencyMemoryPlanner.plan(
+            snapshot: snapshot, residents: [victim],
+            request: Self.request("newcomer", weightsGb: 10))
+        guard case .execute(let actions, _, _, _) = decision else {
+            Issue.record("expected plan with release first, got \(decision)")
+            return
+        }
+        #expect(actions.first == .releaseReclaimableMemory)
+    }
+
     @Test("allowEviction false never emits a KV shrink")
     func allowEvictionFalseNeverShrinks() {
         let snapshot = Self.snapshot(

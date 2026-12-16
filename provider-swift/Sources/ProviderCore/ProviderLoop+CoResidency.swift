@@ -97,7 +97,6 @@ extension ProviderLoop {
             while true {
                 iterations += 1
                 guard iterations <= 512 else {
-                    if didShrink { await resliceGrowSurvivors() }
                     throw InferenceError.modelLoadFailed(
                         "Insufficient memory for '\(targetModelId)' after bounded co-residency actions")
                 }

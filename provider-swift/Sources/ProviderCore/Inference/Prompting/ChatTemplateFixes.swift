@@ -29,6 +29,7 @@ enum ChatTemplateFixes {
         _ messages: [[String: any Sendable]],
         context: ChatTemplateFixContext
     ) throws -> [[String: any Sendable]] {
+        let messages = droppingClientBudgetMarkers(messages)
         if MiMoV26TemplateFix.applies(to: context) {
             return try MiMoV26TemplateFix.normalizeMessages(messages)
         }
@@ -63,11 +64,76 @@ enum ChatTemplateFixes {
         _ messages: [OpenAIChatMessage],
         context: ChatTemplateFixContext
     ) -> [OpenAIChatMessage] {
+        let messages = droppingClientBudgetMarkers(messages)
         if Inkling2PromptContract.applies(modelType: context.modelType) {
             return Inkling2PromptContract.normalizeSystemMessages(messages)
         }
         guard Qwen35TemplateFix.applies(to: context) else { return messages }
         return Qwen35TemplateFix.normalizeMessages(messages)
+    }
+
+    /// Claude Code appends a `<total_tokens>N tokens left</total_tokens>` note
+    /// to a system message with a new N on every request. Nothing consumes it
+    /// and it shifts every later prompt token, so it is stripped before family
+    /// normalization. Messages without a matched marker are untouched; only a
+    /// system message left whitespace-only by a removed marker is dropped.
+    private static func droppingClientBudgetMarkers(
+        _ messages: [[String: any Sendable]]
+    ) -> [[String: any Sendable]] {
+        messages.compactMap { message in
+            guard let role = message["role"] as? String,
+                  role == "system" || role == "developer"
+            else { return message }
+            var message = message
+            if let text = message["content"] as? String {
+                let stripped = ClientBudgetMarkers.strip(text)
+                guard stripped != text else { return message }
+                if stripped.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return nil }
+                message["content"] = stripped
+            } else if let parts = message["content"] as? [any Sendable] {
+                var changed = false
+                let stripped = parts.map { part -> any Sendable in
+                    guard var object = part as? [String: any Sendable],
+                          let type = object["type"] as? String,
+                          type == "text" || type == "input_text" || type == "output_text",
+                          let text = object["text"] as? String
+                    else { return part }
+                    let next = ClientBudgetMarkers.strip(text)
+                    guard next != text else { return part }
+                    object["text"] = next
+                    changed = true
+                    return object
+                }
+                if changed { message["content"] = stripped }
+            }
+            return message
+        }
+    }
+
+    private static func droppingClientBudgetMarkers(
+        _ messages: [OpenAIChatMessage]
+    ) -> [OpenAIChatMessage] {
+        messages.compactMap { message in
+            guard message.role == .system else { return message }
+            var message = message
+            switch message.content {
+            case .text(let text):
+                let stripped = ClientBudgetMarkers.strip(text)
+                guard stripped != text else { return message }
+                if stripped.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return nil }
+                message.content = .text(stripped)
+            case .parts(let parts):
+                message.content = .parts(parts.map { part in
+                    if case .text(let text) = part {
+                        return .text(ClientBudgetMarkers.strip(text))
+                    }
+                    return part
+                })
+            case .null:
+                break
+            }
+            return message
+        }
     }
 
     /// `declared` are the caller's tool declarations as sent, before ingress

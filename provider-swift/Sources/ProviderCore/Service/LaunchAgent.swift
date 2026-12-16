@@ -540,6 +540,12 @@ public enum LaunchAgent: Sendable {
     /// `DARKBLOOM_GEMMA4_COMPILED_FEEDFORWARD_SORTED` (SDK-read, once per
     /// process): that trace also covers decode and verification steps of 8 to
     /// 16 rows; `0` keeps those rows eager. Outputs are the same.
+    /// `DARKBLOOM_GEMMA4_CBV2_BATCH_DECODE_SCOPE`,
+    /// `DARKBLOOM_GEMMA4_MTP_ROW_WIDTHS`, `DARKBLOOM_GEMMA4_PARALLEL_ARGMAX`,
+    /// `DARKBLOOM_GEMMA4_IDLE_WAKE` (`_LONG_BACKOFF`, `_COALESCE`) and
+    /// `DARKBLOOM_CBV2_STEP_HOTPATH` (SDK-read, once per process, all default
+    /// off): T3-CB's Gemma 4 CBv2 decode scaling opt-ins and the shared CBv2
+    /// step metadata cache; an on value enables each, unset keeps the parent.
     /// `DARKBLOOM_GEMMA4_FUSED_NORMS` (SDK-read, once per process): exact `1`
     /// opts Gemma 4's decode-shaped forwards into the checked M5 kernels (norm
     /// chains, paged attention prologue, expert routing, GeGLU, expert sum);
@@ -846,6 +852,13 @@ public enum LaunchAgent: Sendable {
         "DARKBLOOM_GEMMA4_CB_OPS",
         "DARKBLOOM_GEMMA4_COMPILED_FEEDFORWARD",
         "DARKBLOOM_GEMMA4_COMPILED_FEEDFORWARD_SORTED",
+        "DARKBLOOM_GEMMA4_CBV2_BATCH_DECODE_SCOPE",
+        "DARKBLOOM_GEMMA4_MTP_ROW_WIDTHS",
+        "DARKBLOOM_GEMMA4_PARALLEL_ARGMAX",
+        "DARKBLOOM_GEMMA4_IDLE_WAKE",
+        "DARKBLOOM_GEMMA4_IDLE_WAKE_LONG_BACKOFF",
+        "DARKBLOOM_GEMMA4_IDLE_WAKE_COALESCE",
+        "DARKBLOOM_CBV2_STEP_HOTPATH",
         "DARKBLOOM_GEMMA4_FUSED_NORMS",
         "DARKBLOOM_GEMMA4_FUSED_ATTENTION_PROLOGUE",
         "DARKBLOOM_GEMMA4_FUSED_ROUTING",

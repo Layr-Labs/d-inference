@@ -74,6 +74,8 @@ final class MemoryOnlyCheckpointPool: @unchecked Sendable {
         deinit { release() }
 
         var bytes: UInt64 { UInt64(region.length) }
+        /// Bytes this entry holds in the process ledger, zero when uncharged.
+        var chargedBytes: UInt64 { lock.withLock { charge?.bytes ?? 0 } }
 
         func release() {
             region.release()
@@ -82,6 +84,15 @@ final class MemoryOnlyCheckpointPool: @unchecked Sendable {
                 return charge
             }?.closeAfterDroppingBuffers()
         }
+    }
+
+    /// One entry moved out of the LRU map for an admission that is still being
+    /// settled. Its region stays live, wired and charged, and its bytes stay in
+    /// `bytesInUse`; commit releases it, cancel puts it back unless a release,
+    /// removal, duplicate or TTL expiry took its place first.
+    struct PendingEviction {
+        let key: Key
+        let entry: Entry
     }
 
     /// Room reserved for one entry while its bytes are copied in. Exactly one
@@ -93,16 +104,19 @@ final class MemoryOnlyCheckpointPool: @unchecked Sendable {
         /// A release of the whole pool while the bytes were copied in also
         /// covers this entry.
         fileprivate let releaseEpoch: UInt64
+        fileprivate let evicted: [PendingEviction]
         private weak var pool: MemoryOnlyCheckpointPool?
         private let lock = NSLock()
         private var settled = false
 
         fileprivate init(
-            bytes: UInt64, charge: ProcessHostBufferReservation?, releaseEpoch: UInt64, pool: MemoryOnlyCheckpointPool
+            bytes: UInt64, charge: ProcessHostBufferReservation?, releaseEpoch: UInt64,
+            pool: MemoryOnlyCheckpointPool, evicted: [PendingEviction]
         ) {
             self.bytes = bytes
             self.charge = charge
             self.releaseEpoch = releaseEpoch
+            self.evicted = evicted
             self.pool = pool
         }
 
@@ -113,11 +127,16 @@ final class MemoryOnlyCheckpointPool: @unchecked Sendable {
             }
         }
 
-        /// No entry took the charge: refund it and the room.
+        /// No entry took the charge: refund it and the room, and put back any
+        /// entries the admission evicted.
         func cancel(outcome: StoreOutcome) {
             guard settle() else { return }
             charge?.closeAfterDroppingBuffers()
-            pool?.cancel(self, outcome: outcome)
+            guard let pool else {
+                evicted.forEach { $0.entry.release() }
+                return
+            }
+            pool.cancel(self, outcome: outcome)
         }
 
         /// False when a release of the whole pool came first: the entry is
@@ -126,9 +145,12 @@ final class MemoryOnlyCheckpointPool: @unchecked Sendable {
         func commit(key: Key, entry: Entry) -> Bool {
             guard settle(), let pool else {
                 entry.release()
+                evicted.forEach { $0.entry.release() }
                 return false
             }
-            return pool.insert(entry, key: key, admission: self)
+            let stored = pool.insert(entry, key: key, admission: self)
+            pool.finishEvictions(evicted)
+            return stored
         }
     }
 
@@ -152,10 +174,13 @@ final class MemoryOnlyCheckpointPool: @unchecked Sendable {
     private var entries: [Key: Entry] = [:]
     /// Committed entries plus admissions still copying.
     private var reservedBytes: UInt64 = 0
+    /// Wired bytes of entries temporarily evicted by an unsettled admission.
+    private var pendingBytes: UInt64 = 0
     private var budget: UInt64 = 0
     private var clock: UInt64 = 0
     private var releaseEpoch: UInt64 = 0
     private var lastReleaseReason = EvictionReason.pressure
+    private var pendingEvictions: [ObjectIdentifier: PendingEviction] = [:]
     private var counts = Snapshot()
     private var sweepTask: Task<Void, Never>?
     private var sleepRelease: SystemSleepRelease?
@@ -179,7 +204,9 @@ final class MemoryOnlyCheckpointPool: @unchecked Sendable {
     // MARK: - Budget
 
     var budgetBytes: UInt64 { lock.withLock { budget } }
-    var bytesInUse: UInt64 { lock.withLock { reservedBytes } }
+    /// Committed entries, entries still copying in, and wired pending victims
+    /// all count as pinned memory.
+    var bytesInUse: UInt64 { lock.withLock { reservedBytes + pendingBytes } }
 
     /// The budget is a share of the serving set's KV headroom, so the servers
     /// update it at each load and unload.
@@ -200,46 +227,188 @@ final class MemoryOnlyCheckpointPool: @unchecked Sendable {
         evicted.forEach { $0.release() }
     }
 
-    /// Room for `bytes` inside the budget, evicting least recently used
-    /// entries for it, and the matching ledger charge. Nil when the entry is
-    /// larger than the budget, or the ledger can't keep a whole budget of
-    /// headroom beside it.
+    /// Room for `bytes` inside the budget, tentatively moving least recently
+    /// used entries aside for it, and the matching ledger charge. Nil when the
+    /// entry is larger than the budget, the ledger can't keep a whole budget of
+    /// headroom beside it, or no unpinned entry can make room. A refused or
+    /// cancelled admission restores the moved entries with their charges still
+    /// attached; their wired bytes stay counted until they are restored or
+    /// released.
     func admit(bytes: Int, ledger: GlobalKVCacheBudget?) -> Admission? {
         guard bytes > 0, let rounded = LockedHostRegion.pageRounded(bytes) else { return nil }
         let size = UInt64(rounded)
-        let (evicted, requiredHeadroom, epoch) = lock.withLock { () -> ([Entry], UInt64?, UInt64) in
-            // Entries of other slots still copying in can't be evicted for it.
-            let copying = reservedBytes - committedBytesLocked()
-            guard budget > 0, size <= budget, copying <= budget - size else {
-                counts.stores[.refusedBudget, default: 0] += 1
-                return ([], nil, releaseEpoch)
-            }
-            let evicted = evictLocked(downTo: budget - size, reason: .lru)
-            reservedBytes += size
-            return (evicted, budget, releaseEpoch)
+        // Project the ledger and the victims without touching any entry, so a
+        // refusal destroys nothing. Pending victims remain charged and counted.
+        let projected = lock.withLock { () -> (charges: UInt64, budget: UInt64)? in
+            guard let charges = admissionFeasibleLocked(size: size, ledger: ledger) else { return nil }
+            return (charges, budget)
         }
-        evicted.forEach { $0.release() }
-        guard let requiredHeadroom else { return nil }
+        guard let projected else { return nil }
+        if let ledger, !ledgerHeadroomAllows(
+            size: size, projectedCharges: projected.charges, budget: projected.budget, ledger: ledger)
+        {
+            lock.withLock { counts.stores[.refusedHeadroom, default: 0] += 1 }
+            return nil
+        }
+
+        // Move the evicted entries out of the LRU map. Their regions, charges,
+        // and bytes stay live and accounted until this admission settles.
+        let eviction = lock.withLock {
+            () -> (pending: [PendingEviction], budget: UInt64, epoch: UInt64, ok: Bool) in
+            guard admissionFeasibleLocked(size: size, ledger: ledger) != nil else {
+                return ([], budget, releaseEpoch, false)
+            }
+            let target = budget - size
+            let keys = Dictionary(uniqueKeysWithValues: entries.map { (ObjectIdentifier($0.value), $0.key) })
+            let evicted = evictLocked(downTo: target, reason: .lru)
+            var pending: [PendingEviction] = []
+            for entry in evicted {
+                guard let key = keys[ObjectIdentifier(entry)] else { continue }
+                let item = PendingEviction(key: key, entry: entry)
+                pendingEvictions[ObjectIdentifier(entry)] = item
+                pendingBytes += entry.bytes
+                pending.append(item)
+            }
+            guard reservedBytes <= target else {
+                counts.stores[.refusedBudget, default: 0] += 1
+                refreshSizeLocked()
+                return (pending, budget, releaseEpoch, false)
+            }
+            reservedBytes += size
+            refreshSizeLocked()
+            return (pending, budget, releaseEpoch, true)
+        }
+        guard eviction.ok else {
+            restorePending(eviction.pending)
+            return nil
+        }
         var charge: ProcessHostBufferReservation?
         if let ledger {
             charge = ledger.reserveHostBuffers(bytes: size)
-            guard let charge, ledger.processLedger.snapshot().remainingBytes >= requiredHeadroom else {
+            let remainingAfterReserve = ledger.processLedger.snapshot().remainingBytes
+            let pendingCharges = eviction.pending.reduce(UInt64(0)) { $0 + $1.entry.chargedBytes }
+            let (remainingAfterCommit, overflow) = remainingAfterReserve.addingReportingOverflow(pendingCharges)
+            guard let charge, !overflow, remainingAfterCommit >= eviction.budget else {
                 charge?.closeAfterDroppingBuffers()
                 lock.withLock {
                     reservedBytes -= size
+                    refreshSizeLocked()
                     counts.stores[.refusedHeadroom, default: 0] += 1
                 }
+                restorePending(eviction.pending)
                 return nil
             }
         }
-        return Admission(bytes: size, charge: charge, releaseEpoch: epoch, pool: self)
+        return Admission(
+            bytes: size, charge: charge, releaseEpoch: eviction.epoch, pool: self, evicted: eviction.pending)
+    }
+
+    /// Under the pool lock, checks budget room and projects the unpinned LRU
+    /// victims without mutating. Returns the charges those victims release on
+    /// commit, or nil after counting the refusal.
+    private func admissionFeasibleLocked(size: UInt64, ledger: GlobalKVCacheBudget?) -> UInt64? {
+        // Entries of other slots still copying in can't be evicted for it.
+        let copying = reservedBytes - committedBytesLocked()
+        guard budget > 0, size <= budget, copying <= budget - size else {
+            counts.stores[.refusedBudget, default: 0] += 1
+            return nil
+        }
+        // Keeping victims for a possible cancel can hold at most two budgets of
+        // pinned plus reserved bytes until the admission settles.
+        let live = reservedBytes + pendingBytes
+        let (after, overflow) = live.addingReportingOverflow(size)
+        let maxLive = budget > UInt64.max / 2 ? UInt64.max : budget * 2
+        guard !overflow, after <= maxLive else {
+            counts.stores[.refusedBudget, default: 0] += 1
+            return nil
+        }
+        let target = budget - size
+        guard reservedBytes > target else { return 0 }
+        var planned = reservedBytes
+        var charges: UInt64 = 0
+        let ordered = entries.filter { $0.value.pins == 0 }
+            .sorted { $0.value.useOrder < $1.value.useOrder }
+        for (_, entry) in ordered {
+            if planned <= target { break }
+            planned -= entry.bytes
+            if ledger != nil { charges += entry.chargedBytes }
+        }
+        guard planned <= target else {
+            counts.stores[.refusedBudget, default: 0] += 1
+            return nil
+        }
+        return charges
+    }
+
+    /// Whether the ledger can hold the new charge while victims are still
+    /// charged, and keep a whole pool budget of headroom once commit releases
+    /// them. Refusing here leaves every entry and charge untouched.
+    private func ledgerHeadroomAllows(
+        size: UInt64, projectedCharges: UInt64, budget: UInt64, ledger: GlobalKVCacheBudget
+    ) -> Bool {
+        let remainingBefore = ledger.processLedger.snapshot().remainingBytes
+        let (withVictims, overflow) = remainingBefore.addingReportingOverflow(projectedCharges)
+        guard !overflow, remainingBefore >= size, withVictims >= size else { return false }
+        return withVictims - size >= budget
     }
 
     private func cancel(_ admission: Admission, outcome: StoreOutcome) {
         lock.withLock {
             reservedBytes -= admission.bytes
             counts.stores[outcome, default: 0] += 1
+            refreshSizeLocked()
         }
+        restorePending(admission.evicted)
+    }
+
+    /// Puts tentatively evicted entries back after a refused or cancelled
+    /// admission, with their prior LRU order and their original charges, unless
+    /// a release, removal, duplicate or TTL expiry took their place meanwhile.
+    private func restorePending(_ pending: [PendingEviction]) {
+        guard !pending.isEmpty else { return }
+        let now = nowSeconds()
+        let toRelease = lock.withLock { () -> [Entry] in
+            var release: [Entry] = []
+            var changed = false
+            for item in pending {
+                guard pendingEvictions.removeValue(forKey: ObjectIdentifier(item.entry)) != nil else { continue }
+                pendingBytes -= item.entry.bytes
+                counts.evictions[.lru, default: 0] = max(0, (counts.evictions[.lru] ?? 0) - 1)
+                changed = true
+                let expired = isExpiredLocked(item.entry, now: now)
+                guard entries[item.key] == nil, !expired else {
+                    let reason: EvictionReason = expired ? .ttl : .lru
+                    counts.evictions[reason, default: 0] += 1
+                    release.append(item.entry)
+                    continue
+                }
+                entries[item.key] = item.entry
+                reservedBytes += item.entry.bytes
+            }
+            if changed {
+                release += evictLocked(downTo: budget, reason: .lru)
+                refreshSizeLocked()
+            }
+            return release
+        }
+        toRelease.forEach { $0.release() }
+    }
+
+    /// Frees tentatively evicted entries once the admission that moved them
+    /// commits. A force release or removal that already dropped one is skipped.
+    private func finishEvictions(_ pending: [PendingEviction]) {
+        guard !pending.isEmpty else { return }
+        let released = lock.withLock { () -> [Entry] in
+            var released: [Entry] = []
+            for item in pending {
+                guard pendingEvictions.removeValue(forKey: ObjectIdentifier(item.entry)) != nil else { continue }
+                pendingBytes -= item.entry.bytes
+                released.append(item.entry)
+            }
+            if !released.isEmpty { refreshSizeLocked() }
+            return released
+        }
+        released.forEach { $0.release() }
     }
 
     private func insert(_ entry: Entry, key: Key, admission: Admission) -> Bool {
@@ -331,14 +500,24 @@ final class MemoryOnlyCheckpointPool: @unchecked Sendable {
         }
     }
 
-    /// Drops one entry whose bytes no longer restore.
+    /// Drops one entry whose bytes no longer restore, including a pending
+    /// victim an unsettled admission has not restored yet.
     func remove(namespace: UUID, tag: Data) {
-        let removed = lock.withLock { () -> Entry? in
-            guard let entry = removeLocked(Key(namespace: namespace, tag: tag)) else { return nil }
-            refreshSizeLocked()
-            return entry
+        let key = Key(namespace: namespace, tag: tag)
+        let removed = lock.withLock { () -> [Entry] in
+            var removed: [Entry] = []
+            if let entry = removeLocked(key) { removed.append(entry) }
+            if let item = pendingEvictions.first(where: { $0.value.key == key })?.value,
+                pendingEvictions.removeValue(forKey: ObjectIdentifier(item.entry)) != nil
+            {
+                pendingBytes -= item.entry.bytes
+                counts.evictions[.lru, default: 0] = max(0, (counts.evictions[.lru] ?? 0) - 1)
+                removed.append(item.entry)
+            }
+            if !removed.isEmpty { refreshSizeLocked() }
+            return removed
         }
-        removed?.release()
+        removed.forEach { $0.release() }
     }
 
     // MARK: - Release
@@ -355,16 +534,40 @@ final class MemoryOnlyCheckpointPool: @unchecked Sendable {
         release(reason: reason) { _, _ in true }
     }
 
-    /// Releases least recently used unpinned entries until `bytes` are free,
-    /// for a refused charge that this much room lets through. False when
-    /// pinned entries keep it from freeing enough.
+    /// Releases least recently used unpinned entries, and pending victims,
+    /// until `bytes` are free, for a refused charge that this much room lets
+    /// through. False when pinned entries keep it from freeing enough.
     @discardableResult
     func release(bytes: UInt64, reason: EvictionReason) -> Bool {
         let (evicted, covered) = lock.withLock { () -> ([Entry], Bool) in
             let committed = committedBytesLocked()
-            let wanted = min(bytes, committed)
-            let evicted = evictLocked(downTo: reservedBytes - wanted, reason: reason)
-            return (evicted, committed - committedBytesLocked() >= wanted)
+            let (reclaimable, overflow) = committed.addingReportingOverflow(pendingBytes)
+            let wanted = min(bytes, overflow ? UInt64.max : reclaimable)
+            var released: [Entry] = []
+            var freed: UInt64 = 0
+            if wanted > 0, !pendingEvictions.isEmpty {
+                let ordered = pendingEvictions.values.sorted { $0.entry.useOrder < $1.entry.useOrder }
+                var pendingReleased = 0
+                for item in ordered {
+                    guard freed < wanted,
+                        pendingEvictions.removeValue(forKey: ObjectIdentifier(item.entry)) != nil
+                    else { continue }
+                    pendingBytes -= item.entry.bytes
+                    freed += item.entry.bytes
+                    counts.evictions[.lru, default: 0] = max(0, (counts.evictions[.lru] ?? 0) - 1)
+                    released.append(item.entry)
+                    pendingReleased += 1
+                }
+                counts.evictions[reason, default: 0] += UInt64(pendingReleased)
+            }
+            if freed < wanted {
+                let remaining = wanted - freed
+                let evictedEntries = evictLocked(downTo: reservedBytes - remaining, reason: reason)
+                freed += evictedEntries.reduce(UInt64(0)) { $0 + $1.bytes }
+                released += evictedEntries
+            }
+            refreshSizeLocked()
+            return (released, freed >= wanted)
         }
         evicted.forEach { $0.release() }
         return covered
@@ -380,9 +583,18 @@ final class MemoryOnlyCheckpointPool: @unchecked Sendable {
     private func release(reason: EvictionReason, where matches: (Key, Entry) -> Bool) {
         let evicted = lock.withLock { () -> [Entry] in
             let evicted = entries.filter { matches($0.key, $0.value) }.keys.compactMap { removeLocked($0) }
-            counts.evictions[reason, default: 0] += UInt64(evicted.count)
+            var releasedPending: [Entry] = []
+            let pendingIDs = pendingEvictions.filter { matches($0.value.key, $0.value.entry) }
+                .map { $0.key }
+            for id in pendingIDs {
+                guard let item = pendingEvictions.removeValue(forKey: id) else { continue }
+                pendingBytes -= item.entry.bytes
+                counts.evictions[.lru, default: 0] = max(0, (counts.evictions[.lru] ?? 0) - 1)
+                releasedPending.append(item.entry)
+            }
+            counts.evictions[reason, default: 0] += UInt64(evicted.count + releasedPending.count)
             refreshSizeLocked()
-            return evicted
+            return evicted + releasedPending
         }
         evicted.forEach { $0.release() }
     }
@@ -420,7 +632,7 @@ final class MemoryOnlyCheckpointPool: @unchecked Sendable {
 
     private func refreshSizeLocked() {
         counts.entries = entries.count
-        counts.bytes = committedBytesLocked()
+        counts.bytes = committedBytesLocked() + pendingBytes
     }
 
     private func makeSweepTask() -> Task<Void, Never> {

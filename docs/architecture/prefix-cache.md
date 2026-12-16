@@ -525,6 +525,17 @@ flowchart LR
     When free system memory, not the cap, bounds the ledger's headroom, an
     entry's wired pages also lower that free memory, so it can cost up to twice
     its size in admission headroom until it is released.
+  - Making room moves least recently used entries out of the lookup map as
+    pending victims while keeping their regions wired, their ledger charges
+    attached and their bytes counted in the pool's usage (`bytesInUse`) and the
+    `darkbloom_zdr_prefix_ram_bytes` gauge until the admission settles: a
+    refused headroom check leaves every entry, charge and LRU order untouched,
+    a commit frees the victims, and a cancelled or failed store restores them
+    unless a force release, removal, duplicate or TTL expiry took their place
+    meanwhile. Concurrent admissions
+    hold at most twice the pool budget in committed, pending and reserved
+    bytes, and the ledger's headroom check counts pending victims as live
+    rather than free until they are released.
   - The tier takes nothing from any slot's KV grant.
   - With a budget of 0 the tier is not offered: a `memory_only` request runs
     with its prefix cache off. An export larger than the budget is refused
@@ -543,7 +554,9 @@ flowchart LR
   TTL, least-recently-used and shortfall eviction skip pinned entries, so a
   restore in flight cannot be released and zeroed mid-copy. An expired pinned
   entry stays until its last pin ends, and a shortfall that pinned entries
-  prevent covering returns false without a retry.
+  prevent covering returns false without a retry. Shortfall and forced
+  releases also free pending admission victims, so they cannot linger past a
+  release point.
   A refused memory charge that the tier's entries can cover releases the least
   recently used ones until the shortfall is covered, and the charge is retried
   once, so the request is admitted on its first call

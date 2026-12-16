@@ -1,6 +1,6 @@
 # Native block-generation adapter
 
-> Last updated: 2026-12-15
+> Last updated: 2026-12-16
 
 This page explains the native block engine and its provider bridge boundary.
 DiffusionGemma uses explicit native-container ownership through ordinary slot
@@ -405,6 +405,35 @@ and `EngineV2Factory+DiffusionBenchmarkIterations.swift`, and
 | Variable-grid media and chunk-safe embeddings | `libs/mlx-swift-lm/Libraries/MLXVLM/DiffusionGemmaProcessor.swift`, `prepare`; `libs/mlx-swift-lm/Libraries/MLXVLM/DiffusionGemmaVisualEmbeddings.swift`, `chunkLength` |
 | Typed native/AR encrypted transfer | `provider-swift/Sources/ProviderCore/KVCacheSSD/SSDCheckpointTransfer.swift`, `SSDCheckpointImportPlan`; `SSDHybridCheckpointStore+Read.swift`, `stageNativeBlock` |
 | Native portable state and destination leases | `libs/mlx-swift-lm/Libraries/MLXLLM/Models/DiffusionGemmaPersistentPrefix.swift`, `DiffusionGemmaPersistentPrefixCodec`; `libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/NativeBlockCheckpointImport.swift`, `CBv2NativeBlockCheckpointImportPlan` |
+
+## Provider tool-call and structured-output fences
+
+Provider-side tool grammars and response-format checks sit beside the diffusion
+block engine, but tool declarations and structured answers cross the same
+request boundary:
+
+- Gemma 4 tool-schema repair
+  (`provider-swift/Sources/ProviderCore/Inference/Tools/Gemma4ToolSchemaEnforcement.swift`,
+  `normalizeToolSpecs`) keeps a mapping `items.type` renderable as a String or
+  a list of Strings after the shared normalizer's node budget is spent, so the
+  served template renders the declaration instead of failing.
+- Qwen widened tool-call grammars
+  (`provider-swift/Sources/ProviderCore/Inference/FlintJSONContentAutomaton.swift`,
+  `FlintJSONGrammar.Widening`) hold nested `integer` fields to integral JSON
+  instead of admitting fractional spellings that validation rejects.
+- `DARKBLOOM_QWEN_JSON_SCHEMA_REWRITE_VALIDATE_WIDENED` (default off;
+  `provider-swift/Sources/ProviderCore/Inference/Tools/QwenJSONSchemaRewrite.swift`,
+  `QwenJSONSchemaRewrite.validatesWidened`, and
+  `provider-swift/Sources/ProviderCore/Inference/Prompting/JSONAnswerFormat.swift`,
+  `JSONAnswerFormat.validate`) post-validates widened Qwen `json_schema`
+  answers against the caller's original schema and refuses truncated or
+  non-JSON content. See [configuration](../reference/configuration.md).
+
+Adversarial CPU-only coverage lives in
+`provider-swift/Tests/ProviderCoreTests/Inference/Tools/ToolCallFuzzGemmaSchemaTests.swift`,
+`ToolCallFuzzGrammarTests.swift`, `ToolCallFuzzStreamingTests.swift`,
+`ToolCallFuzzArgumentsTests.swift` and
+`QwenJSONSchemaRewriteWidenedValidationTests.swift`.
 
 ## Related
 

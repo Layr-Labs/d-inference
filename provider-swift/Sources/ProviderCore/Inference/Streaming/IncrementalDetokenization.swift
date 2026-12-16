@@ -12,10 +12,10 @@
 // `String(decoding: allBytes, as: UTF8.self)` byte for byte, including the
 // replacement-scalar behavior for ill-formed sequences.
 //
-// This file is the pure core. It is not yet wired into the engine: DetokenizerV2
-// lives in the mlx-swift-lm submodule (not this repository), so wiring is a
-// provider-side follow-up once a tokenizer exposes per-token piece bytes on the
-// engine event path. Until then the parent streaming path is unchanged.
+// This file is the pure core. `IncrementalByteLevelDetokenizer.swift` wires it
+// provider-side into `CBv2DetokenizerFactory` behind the default-off
+// `DARKBLOOM_INCREMENTAL_DETOKENIZER` switch; off or ineligible tokenizers keep
+// the parent `DetokenizerV2` streaming path unchanged.
 
 import Foundation
 

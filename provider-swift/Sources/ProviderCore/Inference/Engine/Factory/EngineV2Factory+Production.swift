@@ -380,7 +380,9 @@ extension EngineV2Factory {
             backend: backend,
             cacheProvider: cacheProvider,
             sampler: CBv2DefaultSampler(),
-            detokenizerFactory: CBv2TextDetokenizerFactory(tokenizer: tokenizer),
+            detokenizerFactory: IncrementalDetokenization.makeDetokenizerFactory(
+                tokenizer: tokenizer, nativeCompletionTracking: glmNative != nil,
+                environment: environment),
             schedulerConfig: schedulerConfig,
             loopConfig: loopConfig,
             admissionConfig: admissionConfig,

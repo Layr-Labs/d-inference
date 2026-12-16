@@ -40,6 +40,7 @@ public struct LocalTokenizerLoader: TokenizerLoader, Sendable {
         try Qwen4CompatTokenizer.requireFiles(in: directory, modelType: modelType)
         let upstream: any Tokenizers.Tokenizer
         var configurations: PromptTokenCache.Configurations?
+        var incrementalDecodeConfiguration: IncrementalByteLevelDecodeConfiguration?
         var qwen4Segments: Qwen4DualSegmentTokenizer?
         var gemma4BosToken: String?
         if let inputs = try DiffusionGemmaTokenizerConfiguration.load(from: directory) {
@@ -69,6 +70,10 @@ public struct LocalTokenizerLoader: TokenizerLoader, Sendable {
             if PromptTokenCachePolicy.isEnabled(environment: environment) {
                 configurations = .init(tokenizerConfig: tokenizerConfig, tokenizerData: tokenizerData)
             }
+            if IncrementalDetokenizerPolicy.enabled(environment: environment) {
+                incrementalDecodeConfiguration = IncrementalByteLevelDecodeConfiguration(
+                    tokenizerConfig: tokenizerConfig, tokenizerData: tokenizerData)
+            }
         }
         let templateURL = directory.appendingPathComponent("chat_template.jinja")
         let chatTemplate: String?
@@ -81,7 +86,8 @@ public struct LocalTokenizerLoader: TokenizerLoader, Sendable {
             upstream, chatTemplate: chatTemplate, modelType: modelType,
             promptCacheConfigurations: qwen4Segments == nil ? configurations : nil, environment: environment,
             qwen4Segments: qwen4Segments, gemma4BosToken: gemma4BosToken,
-            gemma4OracleHooks: gemma4OracleHooks)
+            gemma4OracleHooks: gemma4OracleHooks,
+            incrementalDecodeConfiguration: incrementalDecodeConfiguration)
     }
 
     /// swift-transformers reads an absent `clean_up_tokenization_spaces` as true; Python
@@ -309,17 +315,20 @@ private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer,
     private let gemma4NativeState: Gemma4NativeChatState?
     private let gemma4BosToken: String?
     private let gemma4OracleHooks: Gemma4NativeOracleHooks?
+    private let incrementalDecodeConfiguration: IncrementalByteLevelDecodeConfiguration?
 
     init(
         _ upstream: any Tokenizers.Tokenizer, chatTemplate: String?, modelType: String?,
         promptCacheConfigurations: PromptTokenCache.Configurations?, environment: [String: String],
         qwen4Segments: Qwen4DualSegmentTokenizer? = nil, gemma4BosToken: String? = nil,
-        gemma4OracleHooks: Gemma4NativeOracleHooks? = nil
+        gemma4OracleHooks: Gemma4NativeOracleHooks? = nil,
+        incrementalDecodeConfiguration: IncrementalByteLevelDecodeConfiguration? = nil
     ) {
         self.upstream = upstream
         self.qwen4Segments = qwen4Segments
         self.gemma4BosToken = gemma4BosToken
         self.gemma4OracleHooks = gemma4OracleHooks
+        self.incrementalDecodeConfiguration = incrementalDecodeConfiguration
         let normalizedTemplate = chatTemplate.map {
             HFTemplateFilters.bindingFilters(
                 in: NemotronTemplateFilters.bindingFilters(
@@ -698,5 +707,13 @@ private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer,
         } catch Tokenizers.TokenizerError.missingChatTemplate {
             throw MLXLMCommon.TokenizerError.missingChatTemplate
         }
+    }
+}
+
+extension LocalTokenizerBridge: ByteLevelDetokenizationProviding {
+    func byteLevelDetokenizationVocabulary() -> ByteLevelDetokenizationVocabulary? {
+        guard let incrementalDecodeConfiguration else { return nil }
+        return incrementalDecodeConfiguration.makeVocabulary(
+            upstream: upstream, heldBackBytesEmpty: heldBackBytes.isEmpty)
     }
 }

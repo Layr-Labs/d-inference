@@ -2076,6 +2076,16 @@ public final class SSDPrefixCache:
             !tags16.isEmpty,
             !isClosed
         else { return false }
+        // Nothing can advance when the receipt is gone (or closed) or the
+        // conservative upper bound on this run already fits the highest ready
+        // frontier: skip re-reading and decrypting every block on the serial
+        // writer. True keeps a settled donation's outcome .donated.
+        let skipRead = lock.withLock {
+            if closed { return true }
+            guard let state = readyReceipts[requestID] else { return true }
+            return tags16.count * config.blockSize <= state.highestReadyTokens
+        }
+        if skipRead { return true }
         var readableBlocks = 0
         for i in tags16.indices {
             guard index.contains(tag16: tags16[i]) else { break }

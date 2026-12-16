@@ -4357,8 +4357,8 @@ from `provider-swift` cover replacement calibration and the recorded builds.
 `provider-swift/Tests/ProviderCoreTests/Protocol/WireV2Tests.swift` pins the
 opt-in wire v2 session (default off) against the shared fixture
 `Tests/ProviderCoreTests/Fixtures/Protocol/wire_v2_vectors.json`, which must stay
-byte-identical to `coordinator/tests/protocol/testdata/wire-v2-vectors.json` in
-`darkbloom-platform`. The test loads the fixture only through
+byte-identical to [coordinator/tests/protocol/testdata/wire-v2-vectors.json](https://github.com/Layr-Labs/darkbloom-platform/blob/master/coordinator/tests/protocol/testdata/wire-v2-vectors.json)
+in `darkbloom-platform`. The test loads the fixture only through
 `Bundle.module`, and `Tests/test_protocol_fixture_resources.py` checks its
 SHA-256 and loader registration beside the other protocol fixtures; run that
 script without a Swift build. It covers derived request keys and nonce

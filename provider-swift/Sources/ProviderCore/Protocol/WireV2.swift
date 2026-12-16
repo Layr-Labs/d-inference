@@ -438,7 +438,7 @@ public struct WireV2FrameDecoder: Sendable {
             throw WireV2.WireV2Error.frameAuthenticationFailed
         }
         var offset = WireV2.headerSize
-        let (count, countRead) = try Self.readUvarint(bytes, &offset)
+        let (count, countRead) = try Self.readUvarint(bytes, limit: bodyEnd, &offset)
         guard countRead > 0 else { throw WireV2.WireV2Error.malformedRecordCount }
         guard count > 0, count <= UInt64(WireV2.maxRecords) else {
             throw WireV2.WireV2Error.recordCountOutOfRange(count)
@@ -480,9 +480,10 @@ public struct WireV2FrameDecoder: Sendable {
         _ offset: inout Int,
         index: Int
     ) throws -> ArraySlice<UInt8> {
-        let (length, read) = try readUvarint(bytes, &offset)
+        guard offset <= bodyEnd else { throw WireV2.WireV2Error.truncatedRecord(index) }
+        let (length, read) = try readUvarint(bytes, limit: bodyEnd, &offset)
         guard read > 0 else { throw WireV2.WireV2Error.malformedVarint }
-        guard length <= UInt64(bodyEnd - offset) else {
+        guard offset <= bodyEnd, length <= UInt64(bodyEnd - offset) else {
             throw WireV2.WireV2Error.truncatedRecord(index)
         }
         let end = offset + Int(length)
@@ -491,12 +492,14 @@ public struct WireV2FrameDecoder: Sendable {
         return field
     }
 
-    private static func readUvarint(_ bytes: [UInt8], _ offset: inout Int) throws -> (UInt64, Int) {
+    private static func readUvarint(
+        _ bytes: [UInt8], limit: Int, _ offset: inout Int
+    ) throws -> (UInt64, Int) {
         var result: UInt64 = 0
         var shift: UInt64 = 0
         var count = 0
         while true {
-            guard offset < bytes.count else { return (0, -1) }
+            guard offset >= 0, offset < limit, offset < bytes.count else { return (0, -1) }
             let byte = bytes[offset]
             offset += 1
             count += 1

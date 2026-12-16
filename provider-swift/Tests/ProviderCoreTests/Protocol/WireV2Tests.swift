@@ -144,6 +144,45 @@ struct WireV2Tests {
         }
     }
 
+    @Test("a record-length varint crossing the body edge throws instead of trapping")
+    func malformedVarintAtBodyEdgeThrows() throws {
+        let keys = try WireV2Keys(
+            sessionID: Data(repeating: 0x71, count: 16),
+            shared: Data(repeating: 0x72, count: 32))
+        // Build a valid-MAC frame whose last body byte is an unterminated
+        // payload-length varint. The first MAC byte always has its high bit
+        // clear, so the old reader consumed it as the varint's terminator,
+        // advanced past bodyEnd, and trapped converting the negative
+        // remainder to UInt64.
+        var malformed: Data?
+        for pad in 0..<256 {
+            var frame = Data([WireV2.magic, WireV2.version, WireV2.chunkBatchFrameType, 0x00])
+            frame.append(keys.sessionID)
+            frame.append(Data(repeating: 0, count: 8))
+            frame.append(Data(repeating: 0, count: 4))
+            frame.append(contentsOf: [
+                0x01,           // one record
+                0x02,           // plaintext chunk
+                0x01, UInt8(pad), // request_id of length 1
+                0x80,           // payload length varint, no terminator in body
+            ])
+            let mac = WireV2FrameEncoder.mac(key: keys.frameMACKey(epoch: 0), data: frame)
+            guard let first = mac.first, first & 0x80 == 0 else { continue }
+            frame.append(mac)
+            malformed = frame
+            break
+        }
+        let frame = try #require(malformed)
+        var decoder = WireV2FrameDecoder(keys: keys)
+        do {
+            _ = try decoder.decode(frame)
+            Issue.record("malformed record-length varint decoded")
+        } catch let error as WireV2.WireV2Error {
+            #expect(error == .malformedVarint || error == .truncatedRecord(0))
+        }
+        #expect(decoder.sequence == 0)
+    }
+
     @Test("frame MAC keys rotate by epoch without a round trip")
     func epochRotation() throws {
         let keys = try WireV2Keys(

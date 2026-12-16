@@ -1,5 +1,7 @@
 // Copyright © 2026 Eigen Labs.
 import Foundation
+import MLXLMCommon
+import ProviderAppAttest
 
 /// The single catalog of every operator environment switch a LaunchAgent
 /// forwards from the installing shell into an installed job, the job that
@@ -36,7 +38,9 @@ public enum LaunchAgentForwardingRegistry {
         case qwen4NgramResidency
         /// Forwarded as the canonical `SystemMemory.AvailabilityPolicy` value.
         case canonicalAvailability
-        /// The exact single-Mac mixed-prefill entry, added only to a single-Mac provider service plist.
+        /// The exact single-Mac mixed-prefill entry, resolved by
+        /// `LaunchAgent.makeServicePlist` for a single-Mac provider service
+        /// plist; `providerEnvironment` leaves it out.
         case singleMacMixedPrefill
     }
 
@@ -58,7 +62,6 @@ public enum LaunchAgentForwardingRegistry {
         "DARKBLOOM_GEMMA4_NAX_ROW_MAP": .verbatim,
         SystemMemory.availabilityEnvironmentKey: .canonicalAvailability,
         Qwen4NgramResidency.environmentKey: .qwen4NgramResidency,
-        Qwen4NgramResidency.residencyEnvironmentKey: .qwen4NgramResidency,
         AppAttestWorkerSelection.qualificationEnvironment: .exactValues(["1"]),
         GemmaOptimizationEnvironment.safeR1Key:
             .exactValues([GemmaOptimizationEnvironment.drainedSafeR1Value]),
@@ -985,6 +988,8 @@ public enum LaunchAgentForwardingRegistry {
 
     /// The provider-service environment: a pure function of the installing
     /// environment so foreground and installed-service behavior stay identical.
+    /// The entries above are the audit and test contract; this function
+    /// implements the same rules directly to keep parent behavior byte-for-byte.
     static func providerEnvironment(
         from environment: [String: String],
         injected: Set<String> = SDKFeatureDefaults.injectedKeys,

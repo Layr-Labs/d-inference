@@ -813,8 +813,11 @@ explicit empty preserved (`DARKBLOOM_GEMMA4_NAX_ROW_MAP`), reviewed exact values
 `MLX_GATHER_QMM_EXPERT_SLICES`: exact `1`), Qwen4 restore-only kill switches
 (`Qwen4KillSwitches`), parser-accepted Qwen4 network policy values
 (`DARKBLOOM_QWEN4_CHIP_TIERS`, `DARKBLOOM_QWEN4_TIER_CONCURRENCY`), canonical
-memory availability, Qwen4 n-gram residency, and the single-Mac mixed-prefill
-entry (`DARKBLOOM_CBV2_MIXED_PREFILL_CAP_BY_MODEL=gemma-4-26b-qat-4bit=1024`).
+memory availability, Qwen4 n-gram residency (the projected
+`DARKBLOOM_QWEN4_PLE_SSD_OFFLOAD` switch; its separate
+`DARKBLOOM_QWEN4_PLE_RESIDENCY` override is forwarded unchanged as a regular
+non-empty value), and the single-Mac mixed-prefill entry
+(`DARKBLOOM_CBV2_MIXED_PREFILL_CAP_BY_MODEL=gemma-4-26b-qat-4bit=1024`).
 `LaunchAgentForwardingRegistryTests` pins each rule in foreground and installed
 plists, every off word and reviewed value, and requires every forwarded key to
 be named in this reference or the [CLI reference](../provider/cli-reference.md).

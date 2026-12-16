@@ -25,7 +25,9 @@
   content (logits, token IDs or error text), whether or not the build reads
   it: the SDK's tensor dumps and drafted-token log, the local API's error
   text, and a cluster worker's logit directory and step evidence. A debug
-  build keeps them for diagnosis.
+  build keeps them for diagnosis. The private MiMo image candidate's worker
+  refuses to start while either the logit directory or the step evidence is
+  set.
 - `env_scrubbed` is computed: true only when the environment was scrubbed at
   launch, every Core Image and ImageIO setting was held at `0` since, none
   that cannot be held off is stored as a preference and nothing outside the

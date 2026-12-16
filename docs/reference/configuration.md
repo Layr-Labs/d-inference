@@ -1497,7 +1497,11 @@ only when its explicit diagnostic options are selected; the installed owner
 does not forward them, and a release serving start removes the logit directory
 from its own environment (`ServingProcessEnvironment.requestDataKeys`, with
 `DARKBLOOM_CLUSTER_MIMO_STEP_EVIDENCE`, which logs each step's top token IDs
-and logits). Trace contains aggregate scheduling counts only. The
+and logits). The private MiMo image candidate's worker is started with
+`--qualification-switches yes`, which is its opt-in, and still refuses to
+load while either the logit directory or the step evidence is set
+(`MiMoResidentAdmission.refuseRequestContentSwitches`). Trace contains
+aggregate scheduling counts only. The
 logit directory is rank 1's private qualification output, never normal telemetry:
 mode 0700, owned by the current user, exclusively locked, with newly created
 0600 files and a cap of 256 native rows of at most 1 MiB each. Existing raw rows

@@ -1,5 +1,6 @@
 import CoreImage
-import DarkbloomClusterRuntime
+import DarkbloomClusterProtocol
+@testable import DarkbloomClusterRuntime
 import DarkbloomProcessHardening
 import Foundation
 import ImageIO
@@ -276,6 +277,28 @@ struct ServingProcessEnvironmentTests {
                 #expect(ServingProcessEnvironment.requestDataSettings(in: worker) == [], "\(shape) rank \(mac.rank)")
             }
         }
+    }
+
+    /// The private MiMo image candidate's worker starts with qualification
+    /// switches permitted, the flag being the candidate's opt-in; its runtime
+    /// still refuses every switch that writes request content.
+    @Test func theMiMoImageCandidateRefusesSettingsThatWriteRequestContent() throws {
+        let image = ClusterMiMoImageCandidate.profileID
+        // A text run, unprofiled or under its registered profile, keeps the pair check's diagnostics.
+        let text = [nil] + MiMoRegisteredSpecification.all.map { Optional($0.profileID) }
+        let switches = [MiMoResidentRuntime.stepEvidenceEnvironmentName,
+                        QwenResidentQualificationSwitches.batchLogitDirectoryEnvironmentName]
+        for name in switches {
+            let environment = MiMoArithmeticEnvironment.requiredValues.merging([name: Self.requestContentSettings[name]!]) { $1 }
+            #expect(throws: ProbeError.self, "\(name)") {
+                try MiMoResidentAdmission.refuseRequestContentSwitches(runtimeProfile: image, environment: environment)
+            }
+            for profile in text {
+                try MiMoResidentAdmission.refuseRequestContentSwitches(runtimeProfile: profile, environment: environment)
+            }
+        }
+        try MiMoResidentAdmission.refuseRequestContentSwitches(runtimeProfile: image,
+            environment: MiMoArithmeticEnvironment.requiredValues)
     }
 
     /// What the installed service carries, a foreground start keeps, under the

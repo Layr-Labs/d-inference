@@ -410,12 +410,12 @@ prompt; the first 4 prompts and every `DARKBLOOM_GEMMA4_NATIVE_ENCODER_VERIFY`
 after, off-path in `shadow`); a disagreement disables the native route for that
 tokenizer in `on`, and stops shadow comparisons in `shadow`. `VERIFY=0`
 disables all sampled comparisons, including the first 4; the load-time
-self-check still runs. The contract renderer names `gemma4-native-encoder-v1`
-only while `on` with the pinned template sha256. Any other model type, template hash, unknown input shape or renderer
+self-check still runs. The prompt contract renderer stays `swift-jinja-request-date-compatible-v4` in every
+mode: the native render is byte-identical to the served template (same token
+IDs), so an environment flag or unverified self-check never claims a different
+contract identity. Any other model type, template hash, unknown input shape or renderer
 error falls back to the unchanged swift-jinja route (`TemplateRenderStack`);
-with the switch off none of the native renderer runs. While `on`, the prompt
-contract renderer is `gemma4-native-encoder-v1`; `off` and `shadow` keep the
-shared renderer version. See
+with the switch off none of the native renderer runs. See
 [configuration](../reference/configuration.md#memory-and-media-budgets).
 
 ## Code map

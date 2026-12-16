@@ -17,6 +17,9 @@ import os
 extension ProviderLoop {
     // MARK: - Capacity Refresh
 
+    static let coalesceTerminalCapacityKey = "DARKBLOOM_COALESCE_TERMINAL_CAPACITY"
+    static let coalesceAdmitCapacityKey = "DARKBLOOM_COALESCE_ADMIT_CAPACITY"
+
     internal func startCapacityRefreshMonitor() {
         capacityRefreshTask?.cancel()
         startServiceAllowanceRefreshMonitor()
@@ -95,12 +98,12 @@ extension ProviderLoop {
         runningRequests = runningRequestTracker.update(samples, now: now)
     }
 
-    /// Non-blocking, coalesced trigger for `updateAggregateCapacity()`.
-    /// Hot inference transitions (post-admit before first SSE frame and
-    /// post-stream before `.inferenceComplete`) call this instead of
-    /// synchronously awaiting the multi-actor capacity snapshot, eliminating
-    /// 5–50+ ms of TTFT/completion jitter while guaranteeing a trailing
-    /// refresh reflects every state change.
+    /// Optional post-admit background sampling. Cluster members always wait.
+    func refreshAdmittedCapacity() async {
+        if coalesceAdmitCapacity && !isClusterMember { scheduleAggregateCapacityUpdate() }
+        else { await updateAggregateCapacity() }
+    }
+
     internal func scheduleAggregateCapacityUpdate() {
         guard !state.refusingNewWork else { return }
         coalescedCapacityUpdatePending = true

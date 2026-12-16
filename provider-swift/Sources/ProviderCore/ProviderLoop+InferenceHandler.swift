@@ -1038,6 +1038,7 @@ extension ProviderLoop {
         // chunk back from its JSON delta.
         let me = self
         let terminalMemory = terminalMemoryForTesting
+        let refreshOnCleanupOnly = coalesceTerminalCapacity && !isClusterMember
         #if DEBUG
         let usageSealFails = usageSealFailsForTesting
         let blindUsageSigningFails = blindUsageSigningFailsForTesting
@@ -1447,9 +1448,7 @@ extension ProviderLoop {
                 return
             }
 
-            // Coalesced fire-and-forget capacity refresh so the first SSE
-            // frame is never blocked on multi-actor slot/memory sampling.
-            Task { await me.scheduleAggregateCapacityUpdate() }
+            await me.refreshAdmittedCapacity()
             if rejectExpiredDeadline() { return }
 
             // The output the response hash covers. This and the two text
@@ -1988,8 +1987,10 @@ extension ProviderLoop {
                     ttftMs: ttftMs)
             }
 
-            // Update state without blocking terminal completion delivery.
-            Task { await me.scheduleAggregateCapacityUpdate() }
+            // Cleanup refreshes again after removing this task, including on seal failure.
+            if !refreshOnCleanupOnly || cancelledMidStream {
+                await me.updateAggregateCapacity()
+            }
 
             // Send completion
             let seSignStart = SuspendingClock.now

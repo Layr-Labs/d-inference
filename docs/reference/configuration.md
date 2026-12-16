@@ -593,6 +593,17 @@ keeps its state in its run directory, and `sudo darkbloom report` reads the invo
 
 ### Engine and scheduler
 
+`DARKBLOOM_COALESCE_ADMIT_CAPACITY=1` independently moves single-Mac
+post-admission sampling off the first-frame path. The LaunchAgent forwards
+it; unset or any other value keeps that refresh synchronous.
+
+`DARKBLOOM_COALESCE_TERMINAL_CAPACITY=1` (off by default; only exact `1`
+enables it) skips the intermediate capacity snapshot before sealing usage
+for a single-Mac coordinator stream that finished without cancellation.
+`ProviderLoop+Cancellation.swift` refreshes capacity after removing the
+inflight request. Until then, a heartbeat can still show the prior snapshot.
+The LaunchAgent forwards this setting at startup.
+
 Serving acceptance is config-backed, not an environment override. Its default
 and rollback are defined in the [provider configuration reference](../provider/cli-reference.md#providertoml-keys-read-by-the-cli).
 

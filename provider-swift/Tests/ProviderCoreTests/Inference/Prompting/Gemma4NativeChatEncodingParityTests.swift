@@ -184,7 +184,9 @@ struct Gemma4NativeChatEncodingParityTests {
             }
         }
         context["bos_token"] = .string(bosToken)
-        return try template.render(context)
+        // The served template recurses per schema level; render on the same
+        // stack the production bridge uses, not the test task's 512 KiB stack.
+        return try TemplateRenderStack.run { try template.render(context) }
     }
 
     // MARK: - Native renderer call site (adjust here if the API changes)

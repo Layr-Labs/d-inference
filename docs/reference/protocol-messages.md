@@ -1055,7 +1055,11 @@ the provider offers `register.chunk_framing_protocol: 1`; a coordinator with
    by that many UTF-8 bytes: `request_id`, `data`, `ephemeral_public_key`,
    `ciphertext` (both empty when `encrypted_data` is absent).
 
-The semantics equal the JSON message above. The provider falls back to JSON on
+Version 1 is the only supported version. Frames over 10 MiB
+(`CompactChunkFraming.maxFrameBytes`) are rejected before decoding, and an
+`encrypted_data` with only one of `ephemeral_public_key` or `ciphertext`
+non-empty is refused by both encoders and decoders. The semantics equal the
+JSON message above. The provider falls back to JSON on
 every reconnect until granted again; a coordinator that never grants it gets
 JSON. The provider-side encoder/decoder and negotiation state live in
 `provider-swift/Sources/ProviderCore/Protocol/CompactChunkFraming.swift`; the
@@ -1510,11 +1514,14 @@ Go `CompactFramingMessage` (`darkbloom-platform:coordinator/protocol/messages.go
 `TypeCompactFraming`) · Swift `CoordinatorMessage.compactFraming`. Sent once per
 connection as a JSON text frame after `register` is accepted, only when the
 coordinator has `EIGENINFERENCE_COMPACT_FRAMING=1` and the provider offered
-`chunk_framing_protocol >= 1`. On the grant the provider switches
+`chunk_framing_protocol: 1`. On the grant the provider switches
 `inference_response_chunk` to [compact binary frames](#compact-binary-chunk-framing)
-on that connection; a connection teardown resets it to JSON. Old providers
-never offer the field, so they never receive this message type; a new provider
-against an old coordinator gets no grant and keeps sending JSON.
+on that connection; a connection teardown resets it to JSON. The provider
+accepts a grant only while receiving on its active, registered, non-shutdown
+connection, and only for `protocol: 1`; other versions and malformed grants are
+ignored. Old providers never offer the field, so they never receive this message
+type; a new provider against an old coordinator gets no grant and keeps sending
+JSON.
 
 | JSON key | Go | Swift | Presence | Notes |
 |---|---|---|---|---|

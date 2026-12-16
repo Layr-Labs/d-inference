@@ -24,6 +24,7 @@ public enum CoordinatorClientCodec {
         appAttestResumeNonce: String? = nil,
         busy: ProviderBusy? = nil,
         chunkFramingProtocol: Int? = nil,
+        chunkFramingOptIn: Bool? = nil,
         environment: [String: String] = ProcessInfo.processInfo.environment,
         pressureProtocol: Int? = nil,
         pressure: ProviderPressureSignal? = nil
@@ -75,7 +76,7 @@ public enum CoordinatorClientCodec {
         // role-field mismatch (darkbloom-platform coordinator/protocol/execution_role.go).
         let memberMode = config.executionRole == .clusterMember
         let offeredChunkFraming = CompactChunkFraming.offeredProtocol(
-            configured: chunkFramingProtocol, environment: environment)
+            optIn: chunkFramingOptIn, configured: chunkFramingProtocol, environment: environment)
         return .register(ProviderMessage.Register(
             hardware: config.hardware,
             models: memberMode ? [] : servingModels,
@@ -145,6 +146,7 @@ public enum CoordinatorClientCodec {
         appAttestResumeNonce: String? = nil,
         busy: ProviderBusy? = nil,
         chunkFramingProtocol: Int? = nil,
+        chunkFramingOptIn: Bool? = nil,
         environment: [String: String] = ProcessInfo.processInfo.environment,
         pressureProtocol: Int? = nil,
         pressure: ProviderPressureSignal? = nil
@@ -170,6 +172,7 @@ public enum CoordinatorClientCodec {
                 appAttestResumeNonce: appAttestResumeNonce,
                 busy: busy,
                 chunkFramingProtocol: chunkFramingProtocol,
+                chunkFramingOptIn: chunkFramingOptIn,
                 environment: environment,
                 pressureProtocol: pressureProtocol,
                 pressure: pressure
@@ -367,7 +370,7 @@ public enum CoordinatorClientCodec {
         compactChunkFraming: Bool = false
     ) throws -> Data {
         if compactChunkFraming, case .inferenceChunk(let requestId, let data, let encryptedData) = outbound {
-            return CompactChunkFraming.encode(ProviderMessage.InferenceResponseChunk(
+            return try CompactChunkFraming.encode(ProviderMessage.InferenceResponseChunk(
                 requestId: requestId, data: data, encryptedData: encryptedData))
         }
         return try ProviderProtocolCodec.encodeProviderMessage(providerMessage(for: outbound))

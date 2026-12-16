@@ -63,6 +63,9 @@ public actor CoordinatorClient {
     /// Per-connection compact binary chunk framing negotiation (contract B):
     /// set on the coordinator's grant, reset on every disconnect/reconnect.
     nonisolated internal let chunkFraming: CompactFramingNegotiation
+    /// Resolved ONCE at init (env `DARKBLOOM_COMPACT_FRAMING=1` or injected):
+    /// drives both the register offer and whether grants may be accepted.
+    nonisolated internal let compactChunkFramingOptIn: Bool
 
     /// Active Network.framework WebSocket connection (replaces the prior
     /// `URLSessionWebSocketTask`). Outbound frames are written with the
@@ -220,24 +223,42 @@ public actor CoordinatorClient {
         let batcher = ChunkBatcher()
         let framing = CompactFramingNegotiation(providerOptIn: compactChunkFramingOptIn)
         self.chunkFraming = framing
+        self.compactChunkFramingOptIn = compactChunkFramingOptIn
         self.chunkBatcher = batcher
-        self.chunkSender = ChunkSender(batcher: batcher, encode: { message in
-            do {
-                if case .inferenceChunk = message, framing.isNegotiated {
-                    return try CoordinatorClientCodec.encodeOutboundMessage(
-                        message, compactChunkFraming: true)
+        // Choose the hot-path encoder ONCE from the resolved opt-in: the
+        // default-off path never reads the negotiation lock or does binary work.
+        let reportEncodeFailure: @Sendable () -> Data? = {
+            chunkLogger.error(.coordinatorChunkEncodeFailed)
+            TelemetryClient.shared.emit(
+                kind: .protocolError,
+                severity: .error,
+                message: "outbound chunk encode failed"
+            )
+            return nil
+        }
+        let encode: @Sendable (OutboundMessage) -> Data?
+        if compactChunkFramingOptIn {
+            encode = { message in
+                do {
+                    if case .inferenceChunk = message, framing.isNegotiated {
+                        return try CoordinatorClientCodec.encodeOutboundMessage(
+                            message, compactChunkFraming: true)
+                    }
+                    return try CoordinatorClientCodec.encodeOutboundMessage(message)
+                } catch {
+                    return reportEncodeFailure()
                 }
-                return try CoordinatorClientCodec.encodeOutboundMessage(message)
-            } catch {
-                chunkLogger.error(.coordinatorChunkEncodeFailed)
-                TelemetryClient.shared.emit(
-                    kind: .protocolError,
-                    severity: .error,
-                    message: "outbound chunk encode failed"
-                )
-                return nil
             }
-        })
+        } else {
+            encode = { message in
+                do {
+                    return try CoordinatorClientCodec.encodeOutboundMessage(message)
+                } catch {
+                    return reportEncodeFailure()
+                }
+            }
+        }
+        self.chunkSender = ChunkSender(batcher: batcher, encode: encode)
     }
 
     /// Add a runtime-verified build to the advertised set so the coordinator

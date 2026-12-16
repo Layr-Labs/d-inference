@@ -21,10 +21,11 @@
 //
 // Compact binary framing (contract B): once the coordinator grants it on this
 // connection, the chunk encoder emits v1 binary frames instead of JSON text.
-// The writer keeps a pre-allocated binary metadata/context beside the text pair
-// and picks the opcode per frame from the frame's own header, so a batch that
-// straddles a negotiation or teardown boundary still puts every frame on the
-// wire with the opcode its bytes were encoded for.
+// The writer lazily creates one reusable binary metadata/context on the first
+// binary frame (nothing extra is allocated while framing is off) and picks the
+// opcode per frame from the frame's own header, so a batch that straddles a
+// negotiation or teardown boundary still puts every frame on the wire with the
+// opcode its bytes were encoded for.
 //
 // One writer is created per WebSocket session (in `connectAndRun`) and captured
 // by the batcher's sink closure; it dies with the session.
@@ -43,8 +44,10 @@ final class ChunkFrameWriter: @unchecked Sendable {
     // Opt 3: allocated once, reused for every chunk on this connection.
     private let textMetadata: NWProtocolWebSocket.Metadata
     private let textContext: NWConnection.ContentContext
-    private let binaryMetadata: NWProtocolWebSocket.Metadata
-    private let binaryContext: NWConnection.ContentContext
+    // Created on the first compact binary frame, so the default-off JSON path
+    // allocates nothing extra. Touched only on the batcher's serial queue.
+    private var binaryMetadata: NWProtocolWebSocket.Metadata?
+    private var binaryContext: NWConnection.ContentContext?
 
     init(connection: NWConnection, logger: CoordinatorWSLogger) {
         self.connection = connection
@@ -54,12 +57,6 @@ final class ChunkFrameWriter: @unchecked Sendable {
         self.textContext = NWConnection.ContentContext(
             identifier: "chunk",
             metadata: [metadata]
-        )
-        let binary = NWProtocolWebSocket.Metadata(opcode: .binary)
-        self.binaryMetadata = binary
-        self.binaryContext = NWConnection.ContentContext(
-            identifier: "chunk-binary",
-            metadata: [binary]
         )
     }
 
@@ -78,12 +75,26 @@ final class ChunkFrameWriter: @unchecked Sendable {
     func write(_ frames: [Data]) {
         let connection = self.connection
         let textContext = self.textContext
-        let binaryContext = self.binaryContext
         let logger = self.logger
         connection.batch {
             for frame in frames {
-                let context = CompactChunkFraming.isCompactChunkFrame(frame)
-                    ? binaryContext : textContext
+                let context: NWConnection.ContentContext
+                if CompactChunkFraming.isCompactChunkFrame(frame) {
+                    if let existing = self.binaryContext {
+                        context = existing
+                    } else {
+                        let metadata = NWProtocolWebSocket.Metadata(opcode: .binary)
+                        let created = NWConnection.ContentContext(
+                            identifier: "chunk-binary",
+                            metadata: [metadata]
+                        )
+                        self.binaryMetadata = metadata
+                        self.binaryContext = created
+                        context = created
+                    }
+                } else {
+                    context = textContext
+                }
                 connection.send(
                     content: frame,
                     contentContext: context,

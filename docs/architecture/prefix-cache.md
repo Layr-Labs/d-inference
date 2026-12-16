@@ -291,11 +291,14 @@ family's unchanged one.
 Gemma 4 (`gemma4`, `gemma4_text`) keeps the shared renderer while off or in
 `shadow`: its opt-in native chat encoder (`DARKBLOOM_GEMMA4_NATIVE_ENCODER`,
 default `off`; `shadow` compares off-path, `on` serves it; gated on the served
-template's sha256 `94899c0f…`) renders the same token IDs as the served
-template. While `on` with the pinned template sha256, its contract names the
-`gemma4-native-encoder-v1` renderer so a coordinator plan made from the shared renderer never meets a
-native-served prompt; off and `shadow` keep the shared renderer version and the
-planning behavior unchanged.
+template's sha256 `94899c0f…` for the qat template or `85a08664…` for the
+non-qat 26B/8-bit template) renders the same token IDs as the served template,
+including media content-part placeholders (`<|image|>`, `<|audio|>`,
+`<|video|>`) checked by a CPU-only template oracle rather than live VLM
+processor weights. While `on` with either pinned template sha256, its contract
+names the `gemma4-native-encoder-v1` renderer so a coordinator plan made from
+the shared renderer never meets a native-served prompt; off and `shadow` keep
+the shared renderer version and the planning behavior unchanged.
 
 Each ordinary COMPLETE donation hashes only through its validated checkpoint
 position, bounded by the same backend lookup maximum. Earlier retained windows

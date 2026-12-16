@@ -879,16 +879,36 @@ another decoder keeps its spelling.
 
 Gemma 4's opt-in native chat encoder has CPU-only suites:
 `Gemma4NativeChatEncodingParityTests` renders `Fixtures/Gemma4/parity_corpus.json`
-(815 cases across core turns, content parts, thinking, tool calls/results, tool
-schemas, Unicode/long inputs, BOS and fuzz shapes) through both swift-jinja with
-the served template (`Fixtures/Gemma4/chat_template.jinja`, sha256 `94899c0f…`)
-and `Gemma4NativeChatEncoder`, requiring byte-for-byte equality;
-`Gemma4NativeChatEncodingFlagTests` pins the default-off switch, LaunchAgent
-forwarding and unchanged prompt contract; `Gemma4NativeChatEncodingBenchmarkTests`
-logs render timings for representative prompts without a wall-clock threshold.
+(1,164 cases, schema `darkbloom-gemma4-native-chat-parity-v1`, across core
+turns, content parts, thinking, tool calls/results, tool schemas, Unicode/long
+inputs, BOS, fuzz, template-edge and VLM/media shapes; all 815 Wave-1 cases are
+preserved unchanged, and the expanded corpus adds 179 `template_edges` and 170
+`vlm_media` cases) through both swift-jinja with the served templates
+(`Fixtures/Gemma4/chat_template.jinja`, qat sha256 `94899c0f…`, 16,934 B, and
+`Fixtures/Gemma4/chat_template_nonqat.jinja`, non-qat sha256 `85a08664…`,
+16,448 B) and `Gemma4NativeChatEncoder` (`.qat`/`.nonQAT`), requiring
+byte-for-byte equality of the system/tool block, message loop, tool calls and
+responses, thinking, turns and media placeholders (`<|image|>`, `<|audio|>`,
+`<|video|>`); media parity is checked against the template render, not a live
+VLM processor. `Gemma4NativeChatEncodingIntegrationTests` loads a synthetic
+Gemma tokenizer directory through `LocalTokenizerLoader` and requires identical
+token arrays for `off`, `shadow` and `on`; `Gemma4NativeChatEncodingRuntimePathTests`
+drives the injectable `Gemma4NativeChatHooks` seams to exercise load-time
+self-check failure, first-four synchronous mismatch, shadow/background
+verification mismatch, `VERIFY=0` and off/unknown modes (no new environment
+keys; LaunchAgent forwarding unchanged); `Gemma4NativeChatEncodingFlagTests`
+pins the default-off switch, LaunchAgent forwarding and prompt-contract
+renderer identity for both pinned template hashes;
+`Gemma4NativeChatEncodingBenchmarkTests` logs medians/p95, speedup and a
+retained-heap allocation proxy (`malloc_zone_statistics` on the default zone)
+for simple/tool/long-history prompts, a multimodal/VLM content-part prompt, a
+~10–30 KB production-shaped long agentic prompt, the second pinned template,
+and the off/shadow/on production token path on a synthetic tokenizer. Timings
+and allocation figures are lab measurements on whatever host runs the suite;
+no wall-clock threshold is asserted.
 
 ```bash
-swift test --filter 'Gemma4NativeChatEncodingParityTests|Gemma4NativeChatEncodingFlagTests|Gemma4NativeChatEncodingBenchmarkTests'
+swift test --filter 'Gemma4NativeChatEncodingParityTests|Gemma4NativeChatEncodingIntegrationTests|Gemma4NativeChatEncodingRuntimePathTests|Gemma4NativeChatEncodingFlagTests|Gemma4NativeChatEncodingBenchmarkTests'
 ```
 
 ## Desktop Control And Frontend

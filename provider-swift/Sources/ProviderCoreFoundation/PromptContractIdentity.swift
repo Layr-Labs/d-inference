@@ -37,14 +37,20 @@ public enum PromptContractIdentity {
     public static let gemma4NativeEncoderModelTypes: Set<String> = ["gemma4", "gemma4_text"]
     /// The renderer of a `gemma4` / `gemma4_text` contract while the native
     /// encoder serves prompts (`DARKBLOOM_GEMMA4_NATIVE_ENCODER=on`) and the
-    /// model's standalone `chat_template.jinja` is the pinned served artifact.
-    /// Shadow, off, an unpinned template or a missing template keep
+    /// model's standalone `chat_template.jinja` is a supported served artifact.
+    /// Shadow, off, an unsupported template or a missing template keep
     /// `rendererVersion`.
     public static let gemma4NativeEncoderRenderer = "gemma4-native-encoder-v1"
-    /// The served Gemma 4 chat template's raw SHA-256 (also pinned by
+    /// The qat served Gemma 4 chat template's raw SHA-256 (also pinned by
     /// `Gemma4ToolConstraintContract` in ProviderCore).
     public static let gemma4NativeEncoderTemplateSHA256 =
         "94899c0f917d93f6fe81c95744d1e8ddab2d21d39228d2e4aec1fb2a25bff413"
+    /// Every served Gemma 4 chat template raw SHA-256 the native encoder ports:
+    /// the qat template and the non-qat (26B / 8-bit) template.
+    public static let gemma4NativeEncoderTemplateSHA256s: Set<String> = [
+        gemma4NativeEncoderTemplateSHA256,
+        "85a08664d16d8f3be4416c92427b3ac10df1024ac566cc0b4bc3bab409393f98",
+    ]
     /// The Gemma 4 native chat encoder's switch (`Gemma4NativeChatEncoding` in
     /// ProviderCore): `off` (default), `shadow` (serve swift-jinja, compare
     /// native off-path) or `on` (serve native with fallback and shadow checks).
@@ -92,7 +98,8 @@ public enum PromptContractIdentity {
         }
         if gemma4NativeEncoderModelTypes.contains(type),
             gemma4NativeEncoderMode(environment: environment) == .on,
-            templateSHA256?.lowercased() == gemma4NativeEncoderTemplateSHA256
+            let templateSHA256 = templateSHA256?.lowercased(),
+            gemma4NativeEncoderTemplateSHA256s.contains(templateSHA256)
         {
             return gemma4NativeEncoderRenderer
         }

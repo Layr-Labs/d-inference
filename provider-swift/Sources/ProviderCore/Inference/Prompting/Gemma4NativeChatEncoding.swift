@@ -18,20 +18,36 @@ enum Gemma4NativeChatEncoderError: Error, Equatable, CustomStringConvertible {
     }
 }
 
-/// The native, zero-Jinja renderer for the served Gemma 4 chat template
-/// (sha256 `94899c0f917d93f6fe81c95744d1e8ddab2d21d39228d2e4aec1fb2a25bff413`,
-/// pinned as `Gemma4ToolConstraintContract.pinnedTemplateSHA256`). It
-/// reproduces the byte-for-byte output of the template compiled from
+/// The native, zero-Jinja renderer for the served Gemma 4 chat templates. It
+/// reproduces the byte-for-byte output of each template compiled from
 /// `normalizeSwiftJinjaTemplate(renderingToolArgumentNulls(raw))` with
 /// swift-jinja's `lstripBlocks` and `trimBlocks` options, using only Swift
 /// value types and string appends.
 enum Gemma4NativeChatEncoder {
+    /// The served Gemma 4 chat template revisions this renderer ports; each
+    /// raw value is the SHA-256 of the raw `chat_template.jinja`.
+    enum ServedTemplate: String, Sendable, Equatable, CaseIterable {
+        /// The qat template (sha256 `94899c0f...`, pinned as
+        /// `Gemma4ToolConstraintContract.pinnedTemplateSHA256`).
+        case qat = "94899c0f917d93f6fe81c95744d1e8ddab2d21d39228d2e4aec1fb2a25bff413"
+        /// The non-qat template served by the 26B / 8-bit snapshots.
+        case nonQAT = "85a08664d16d8f3be4416c92427b3ac10df1024ac566cc0b4bc3bab409393f98"
+    }
+
+    static let supportedTemplateSHA256s: Set<String> = Set(ServedTemplate.allCases.map(\.rawValue))
+
     /// The SHA-256 of the raw served `chat_template.jinja` this renderer ports.
-    static let templateSHA256 = Gemma4ToolConstraintContract.pinnedTemplateSHA256
+    static let templateSHA256 = ServedTemplate.qat.rawValue
+
+    /// The served template revision whose raw UTF-8 source hashes to a
+    /// supported `ServedTemplate`, or nil.
+    static func template(for source: String) -> ServedTemplate? {
+        let digest = SHA256.hash(data: Data(source.utf8))
+        return ServedTemplate(rawValue: digest.map { String(format: "%02x", $0) }.joined())
+    }
 
     static func supportsTemplate(_ template: String) -> Bool {
-        let digest = SHA256.hash(data: Data(template.utf8))
-        return digest.map { String(format: "%02x", $0) }.joined() == templateSHA256
+        Gemma4NativeChatEncoder.template(for: template) != nil
     }
 
     /// The maximum schema depth the template's recursive macros can reach.
@@ -48,11 +64,13 @@ enum Gemma4NativeChatEncoder {
     ///     `add_generation_prompt`, ...), or nil.
     ///   - bosToken: The tokenizer-config `bos_token` string injected into the
     ///     template context; nil renders as undefined (empty).
+    ///   - template: The served template revision to render with.
     static func render(
         messages: [[String: any Sendable]],
         tools: [[String: any Sendable]]?,
         additionalContext: [String: any Sendable]?,
-        bosToken: String? = nil
+        bosToken: String? = nil,
+        template: ServedTemplate = .qat
     ) throws -> String {
         var context: [String: GValue] = [:]
         if let additionalContext {
@@ -88,7 +106,8 @@ enum Gemma4NativeChatEncoder {
             tools: toolsValue,
             enableThinking: context["enable_thinking"] ?? .undefined,
             addGenerationPrompt: context["add_generation_prompt"] ?? .boolean(true),
-            bosToken: effectiveBos)
+            bosToken: effectiveBos,
+            template: template)
         try renderer.render()
         return renderer.output
     }
@@ -146,10 +165,11 @@ enum Gemma4NativeChatEncoding {
         bosToken: String?, enabled: Bool = enabledInProcess, encode: (String) -> [Int]
     ) -> [Int]? {
         guard enabled, applies(modelType: modelType, enabled: true),
-            Gemma4NativeChatEncoder.supportsTemplate(template)
+            let variant = Gemma4NativeChatEncoder.template(for: template)
         else { return nil }
         guard let rendered = try? Gemma4NativeChatEncoder.render(
-            messages: messages, tools: tools, additionalContext: additionalContext, bosToken: bosToken)
+            messages: messages, tools: tools, additionalContext: additionalContext, bosToken: bosToken,
+            template: variant)
         else { return nil }
         return encode(rendered)
     }
@@ -159,7 +179,8 @@ enum Gemma4NativeChatEncoding {
     static func render(
         messages: [[String: any Sendable]],
         tools: [[String: any Sendable]]?,
-        additionalContext: [String: any Sendable]?
+        additionalContext: [String: any Sendable]?,
+        template: Gemma4NativeChatEncoder.ServedTemplate = .qat
     ) throws -> String {
         var bos = "<bos>"
         if let value = additionalContext?["bos_token"] {
@@ -170,7 +191,8 @@ enum Gemma4NativeChatEncoding {
             }
         }
         return try Gemma4NativeChatEncoder.render(
-            messages: messages, tools: tools, additionalContext: additionalContext, bosToken: bos)
+            messages: messages, tools: tools, additionalContext: additionalContext, bosToken: bos,
+            template: template)
     }
 }
 
@@ -497,6 +519,7 @@ private struct Renderer {
     let enableThinking: GValue
     let addGenerationPrompt: GValue
     let bosToken: GValue
+    let template: Gemma4NativeChatEncoder.ServedTemplate
     var output = ""
 
     private enum MessageType: Equatable {
@@ -512,13 +535,15 @@ private struct Renderer {
 
     init(
         messages: GValue, tools: GValue, enableThinking: GValue,
-        addGenerationPrompt: GValue, bosToken: GValue
+        addGenerationPrompt: GValue, bosToken: GValue,
+        template: Gemma4NativeChatEncoder.ServedTemplate = .qat
     ) {
         self.messages = messages
         self.tools = tools
         self.enableThinking = enableThinking
         self.addGenerationPrompt = addGenerationPrompt
         self.bosToken = bosToken
+        self.template = template
     }
 
     mutating func render() throws {
@@ -544,13 +569,18 @@ private struct Renderer {
             }
             if firstIsSystem {
                 let content = first.subscriptKey("content")
-                if content.isString {
-                    append(trim(content))
-                } else if content.isSequence, let items = content.arrayValue {
-                    for item in items {
-                        append(trim(item.subscriptKey("text")))
-                        append(" ")
+                switch template {
+                case .qat:
+                    if content.isString {
+                        append(trim(content))
+                    } else if content.isSequence, let items = content.arrayValue {
+                        for item in items {
+                            append(trim(item.subscriptKey("text")))
+                            append(" ")
+                        }
                     }
+                case .nonQAT:
+                    append(trim(content))
                 }
                 if !loopMessages.isEmpty {
                     loopMessages.removeFirst()
@@ -681,6 +711,10 @@ private struct Renderer {
                     } else if toolBody.isArray, let parts = toolBody.arrayValue {
                         var text = ""
                         for part in parts {
+                            guard part.isObject else {
+                                throw Gemma4NativeChatEncoderError.unsupported(
+                                    "tool content part is not an object")
+                            }
                             if part.getKey("type").equalsString("text") {
                                 let value = part.getKey("text")
                                 if value != .undefined {
@@ -731,7 +765,13 @@ private struct Renderer {
                 }
             }
             append(captured)
-            let hasContent = trim(.string(captured)).count > 0
+            let hasContent: Bool
+            switch template {
+            case .qat:
+                hasContent = trim(.string(captured)).count > 0
+            case .nonQAT:
+                hasContent = message.getKey("content").isTruthy
+            }
 
             if previous == .toolCall && !toolResponseEmitted {
                 append("<|tool_response>")
@@ -870,7 +910,7 @@ private struct Renderer {
     // MARK: - Tool declarations
 
     private func functionDeclaration(_ tool: GValue) throws -> String {
-        var renderer = CopyRenderer()
+        var renderer = CopyRenderer(template: template)
         try renderer.appendFunctionDeclaration(tool, depth: 0)
         return renderer.output
     }
@@ -879,6 +919,7 @@ private struct Renderer {
 /// Appending helpers shared by the declaration renderer; kept in a separate
 /// struct so the main renderer stays a value type with a single mutable buffer.
 private struct CopyRenderer {
+    let template: Gemma4NativeChatEncoder.ServedTemplate
     var output = ""
 
     mutating func append(_ text: String) { output.append(text) }
@@ -982,9 +1023,10 @@ private struct CopyRenderer {
     ) throws {
         try checkDepth(depth)
         let standardKeys: Set<String> = ["description", "type", "properties", "required", "nullable"]
+        let filtersStandardKeys = filterKeys || template == .nonQAT
         var foundFirst = false
         for (key, value) in properties.dictsorted() {
-            if filterKeys && standardKeys.contains(key) { continue }
+            if filtersStandardKeys && standardKeys.contains(key) { continue }
             if foundFirst { append(",") }
             foundFirst = true
             var addComma = false

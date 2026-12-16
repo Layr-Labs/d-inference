@@ -392,30 +392,54 @@ and `EngineV2Factory+DiffusionBenchmarkIterations.swift`, and
 
 ## Gemma 4 native chat encoding
 
-Gemma 4's served chat template (`chat_template.jinja`, sha256 `94899c0f…`) is
-the only template route for its text prompts. With the tri-state
-`DARKBLOOM_GEMMA4_NATIVE_ENCODER` flag (default `off`; `shadow` serves
-swift-jinja and compares the native render off-path; `on` serves it) and only
-for `gemma4` and `gemma4_text` artifacts whose served template hashes to that
-artifact, the tokenizer bridge (`LocalTokenizerBridge`) renders prompts with
-`Gemma4NativeChatEncoder` instead of swift-jinja: the same system/tool block,
-message loop, tool-call and tool-response formatting, thinking channels,
-multimodal placeholders (`<|image|>`, `<|audio|>`, `<|video|>`),
-`strip_thinking` and generation-prompt suffix, byte-for-byte identical to the
-template render (815-case parity suite). The prompt token cache still encodes
-the rendered prompt piecewise when a scope is present. A load-time token-array
+Gemma 4's served chat templates are the only template route for its text
+prompts. Two template revisions are pinned: the qat template
+(`chat_template.jinja`, sha256 `94899c0f…`, 16,934 B) and the non-qat 26B/8-bit
+template (`85a08664…`, 16,448 B; its `format_parameters` always filters
+standard keys, its system content only takes a trimmed string, and its closing
+rule uses the truthiness of the message content rather than the trimmed
+captured text). With the tri-state `DARKBLOOM_GEMMA4_NATIVE_ENCODER` flag
+(default `off`; `shadow` serves swift-jinja and compares the native render
+off-path; `on` serves it) and only for `gemma4` and `gemma4_text` artifacts
+whose served template hashes to one of those artifacts, the tokenizer bridge
+(`LocalTokenizerBridge`) renders prompts with `Gemma4NativeChatEncoder`
+(`ServedTemplate.qat` or `.nonQAT`) instead of swift-jinja: the same
+system/tool block, message loop, tool-call and tool-response formatting,
+thinking channels, media content-part placeholders (`<|image|>`, `<|audio|>`,
+`<|video|>`), `strip_thinking` and generation-prompt suffix, byte-for-byte
+identical to the template render. The CPU-only parity oracle checks the
+template render, not a live VLM processor: actual media weights and media
+tokenization are outside that oracle. The prompt token cache still encodes the
+rendered prompt piecewise when a scope is present. A load-time token-array
 self-check compares fixed probes against swift-jinja before `on` serves any
 prompt; the first 4 prompts and every `DARKBLOOM_GEMMA4_NATIVE_ENCODER_VERIFY`
 (256) prompts are compared (synchronous for the first 4 in `on`, background
 after, off-path in `shadow`); a disagreement disables the native route for that
 tokenizer in `on`, and stops shadow comparisons in `shadow`. `VERIFY=0`
 disables all sampled comparisons, including the first 4; the load-time
-self-check still runs. The contract renderer names `gemma4-native-encoder-v1`
-only while `on` with the pinned template sha256. Any other model type, template hash, unknown input shape or renderer
-error falls back to the unchanged swift-jinja route (`TemplateRenderStack`);
-with the switch off none of the native renderer runs. While `on`, the prompt
-contract renderer is `gemma4-native-encoder-v1`; `off` and `shadow` keep the
-shared renderer version. See
+self-check still runs. The self-check and runtime comparison are injectable
+for tests through `Gemma4NativeChatHooks` (`LocalTokenizerLoader(environment:
+gemma4Hooks:)`; production uses `.live`); this adds no environment keys and
+the LaunchAgent forwarding is unchanged. The contract renderer names
+`gemma4-native-encoder-v1` only while `on` with either pinned template sha256.
+Any other model type, template hash, unknown input shape or renderer error
+falls back to the unchanged swift-jinja route (`TemplateRenderStack`); with the
+switch off none of the native renderer runs. While `on`, the prompt contract
+renderer is `gemma4-native-encoder-v1`; `off` and `shadow` keep the shared
+renderer version.
+
+The CPU-only `Gemma4NativeChatEncodingBenchmarkTests` suite logs, without any
+wall-clock threshold: render timings for the simple/tool/long-history prompts,
+a multimodal/VLM content-part conversation, a production-shaped long agentic
+prompt (long system block, eight tool schemas, ten tool rounds; about 10–30 KB
+rendered) and the second pinned template (native `.nonQAT` against its
+swift-jinja template); the production token path through a synthetic Gemma
+tokenizer directory (`LocalTokenizerLoader` with the flag `off`, `shadow` and
+`on`, requiring identical token arrays and logging medians/p95 and speedup);
+and a retained-heap allocation proxy from `malloc_zone_statistics` on the
+default zone (bytes and blocks per retained rendered prompt or token array,
+excluding transient peaks). All numbers are lab measurements on whatever host
+runs the suite, not production measurements. See
 [configuration](../reference/configuration.md#memory-and-media-budgets).
 
 ## Code map

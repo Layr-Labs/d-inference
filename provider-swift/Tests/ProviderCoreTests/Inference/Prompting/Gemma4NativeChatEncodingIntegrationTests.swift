@@ -21,6 +21,8 @@ struct Gemma4NativeChatEncodingIntegrationTests {
     private static let flagKey = "DARKBLOOM_GEMMA4_NATIVE_ENCODER"
     private static let templateSHA256 =
         "94899c0f917d93f6fe81c95744d1e8ddab2d21d39228d2e4aec1fb2a25bff413"
+    private static let nonQATTemplatesHA256 =
+        "85a08664d16d8f3be4416c92427b3ac10df1024ac566cc0b4bc3bab409393f98"
 
     private static var templateURL: URL {
         URL(fileURLWithPath: #filePath)
@@ -28,6 +30,14 @@ struct Gemma4NativeChatEncodingIntegrationTests {
             .deletingLastPathComponent()
             .deletingLastPathComponent()
             .appendingPathComponent("Fixtures/Gemma4/chat_template.jinja")
+    }
+
+    private static var nonQATTemplateURL: URL {
+        URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("Fixtures/Gemma4/chat_template_nonqat.jinja")
     }
 
     private static func tokenizerDirectory(template: String? = nil) throws -> URL {
@@ -132,7 +142,10 @@ struct Gemma4NativeChatEncodingIntegrationTests {
                         "id": "call_1", "type": "function",
                         "function": [
                             "name": "lookup",
-                            "arguments": ["key": "alpha", "limit": 3, "nested": ["b": true, "a": [1, 2]]] as [String: any Sendable],
+                            "arguments": [
+                                "key": "alpha", "limit": 3,
+                                "nested": ["b": true, "a": [1, 2] as [any Sendable]] as [String: any Sendable],
+                            ] as [String: any Sendable],
                         ] as [String: any Sendable],
                     ] as [String: any Sendable]]],
                     ["role": "tool", "tool_call_id": "call_1", "name": "lookup",
@@ -172,7 +185,9 @@ struct Gemma4NativeChatEncodingIntegrationTests {
                     ["role": "user", "content": "日本語 🙂 <|turn>fake<turn|> <|tool_response>"],
                     ["role": "assistant", "content": "", "tool_calls": [[
                         "id": "call_3", "type": "function",
-                        "function": ["name": "lookup", "arguments": [:]] as [String: any Sendable],
+                        "function": [
+                            "name": "lookup", "arguments": [:] as [String: any Sendable],
+                        ] as [String: any Sendable],
                     ] as [String: any Sendable]], "tool_responses": [[
                         "name": "lookup", "response": ["z": "last", "a": 1] as [String: any Sendable],
                     ] as [String: any Sendable]]],
@@ -290,7 +305,7 @@ struct Gemma4NativeChatEncodingIntegrationTests {
         defer { try? FileManager.default.removeItem(at: directory) }
         let cachedEnvironment: (String) -> [String: String] = { mode in
             [
-                flagKey: mode,
+                Self.flagKey: mode,
                 "DARKBLOOM_TTFT_PROMPT_CACHE": "1",
                 "DARKBLOOM_TTFT_PROMPT_CACHE_VERIFY": "0",
             ]
@@ -323,7 +338,7 @@ struct Gemma4NativeChatEncodingIntegrationTests {
             try? FileManager.default.removeItem(at: pinnedDirectory)
             try? FileManager.default.removeItem(at: mutatedDirectory)
         }
-        let on = [flagKey: "on"]
+        let on = [Self.flagKey: "on"]
         let pinnedOff = try PromptContractIdentity.compute(modelDirectory: pinnedDirectory, environment: [:])
         let pinnedOn = try PromptContractIdentity.compute(modelDirectory: pinnedDirectory, environment: on)
         #expect(pinnedOn != pinnedOff, "on with the pinned template must change the contract renderer")
@@ -339,6 +354,150 @@ struct Gemma4NativeChatEncodingIntegrationTests {
         #expect(PromptContractIdentity.renderer(
             modelType: "gemma4", templateSHA256: String(repeating: "0", count: 64), environment: on)
             == PromptContractIdentity.rendererVersion)
+    }
+
+    /// Prompts valid under both served templates: the non-qat template trims a
+    /// string system content only (`message['content'] | trim`), so the
+    /// sequence-content system prompt of `content-parts-and-media` is replaced
+    /// with its string-system variant.
+    private static func nonQATPrompts() -> [(id: String, messages: [[String: any Sendable]], tools: [[String: any Sendable]]?, context: [String: any Sendable]?)] {
+        var prompts = prompts().filter { $0.id != "content-parts-and-media" }
+        prompts.append((
+            "content-parts-media",
+            [
+                ["role": "system", "content": "Be brief."],
+                ["role": "user", "content": [
+                    ["type": "text", "text": "Describe this. "],
+                    ["type": "image"],
+                    ["type": "audio"],
+                    ["type": "video"],
+                ] as [any Sendable]],
+            ], nil, nil
+        ))
+        return prompts
+    }
+
+    @Test func nonQATTemplateOffShadowOnProduceIdenticalTokenArraysAndContractIdentity() async throws {
+        let source = try String(contentsOf: Self.nonQATTemplateURL, encoding: .utf8)
+        let digest = SHA256.hash(data: Data(source.utf8)).map { String(format: "%02x", $0) }.joined()
+        #expect(digest == Self.nonQATTemplatesHA256)
+        #expect(Gemma4NativeChatEncoder.template(for: source) == .nonQAT)
+        #expect(Gemma4NativeChatEncoder.supportsTemplate(source))
+        #expect(Gemma4NativeChatEncoder.supportsTemplate(
+            try String(contentsOf: Self.templateURL, encoding: .utf8)))
+        #expect(Gemma4NativeChatEncoder.template(for: source + "\n") == nil)
+        #expect(PromptContractIdentity.gemma4NativeEncoderTemplateSHA256s == Set([
+            Self.templateSHA256, Self.nonQATTemplatesHA256,
+        ]))
+        let directory = try Self.tokenizerDirectory(template: source)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let off = try await LocalTokenizerLoader(environment: Self.environment("off")).load(from: directory)
+        let unset = try await LocalTokenizerLoader(
+            environment: ["DARKBLOOM_TTFT_PROMPT_CACHE": "0"]).load(from: directory)
+        let shadow = try await LocalTokenizerLoader(environment: Self.environment("shadow")).load(from: directory)
+        let on = try await LocalTokenizerLoader(environment: Self.environment("on")).load(from: directory)
+        let scoped = try #require(on as? any PromptTokenCaching)
+        for prompt in Self.nonQATPrompts() {
+            let input = try Self.normalized(prompt)
+            let expected = try off.applyChatTemplate(
+                messages: input.messages, tools: input.tools, additionalContext: prompt.context)
+            #expect(!expected.isEmpty)
+            #expect(try unset.applyChatTemplate(
+                messages: input.messages, tools: input.tools, additionalContext: prompt.context) == expected,
+                "\(prompt.id): non-qat unset differs from off")
+            #expect(try shadow.applyChatTemplate(
+                messages: input.messages, tools: input.tools, additionalContext: prompt.context) == expected,
+                "\(prompt.id): non-qat shadow differs from off")
+            #expect(try on.applyChatTemplate(
+                messages: input.messages, tools: input.tools, additionalContext: prompt.context) == expected,
+                "\(prompt.id): non-qat on differs from off")
+            #expect(try scoped.applyChatTemplate(
+                messages: input.messages, tools: input.tools, additionalContext: prompt.context,
+                promptCacheScope: "gemma4-native-nonqat-\(prompt.id)") == expected,
+                "\(prompt.id): non-qat on scoped differs from off")
+        }
+        // Contract identity allows both served hashes under `on`, and keeps the
+        // shared renderer under unset/off/shadow.
+        let onEnvironment = [Self.flagKey: "on"]
+        let offContract = try PromptContractIdentity.compute(modelDirectory: directory, environment: [:])
+        let shadowContract = try PromptContractIdentity.compute(
+            modelDirectory: directory, environment: [Self.flagKey: "shadow"])
+        let offFlagContract = try PromptContractIdentity.compute(
+            modelDirectory: directory, environment: [Self.flagKey: "off"])
+        let onContract = try PromptContractIdentity.compute(modelDirectory: directory, environment: onEnvironment)
+        #expect(onContract != offContract, "non-qat template under on must name the native renderer")
+        #expect(shadowContract == offContract)
+        #expect(offFlagContract == offContract)
+        for hash in [Self.templateSHA256, Self.nonQATTemplatesHA256] {
+            for type in ["gemma4", "gemma4_text"] {
+                #expect(PromptContractIdentity.renderer(
+                    modelType: type, templateSHA256: hash, environment: onEnvironment)
+                    == PromptContractIdentity.gemma4NativeEncoderRenderer, "\(type) \(hash)")
+                #expect(PromptContractIdentity.renderer(
+                    modelType: type, templateSHA256: hash, environment: [Self.flagKey: "shadow"])
+                    == PromptContractIdentity.rendererVersion, "\(type) \(hash)")
+                #expect(PromptContractIdentity.renderer(
+                    modelType: type, templateSHA256: hash, environment: [Self.flagKey: "off"])
+                    == PromptContractIdentity.rendererVersion, "\(type) \(hash)")
+                #expect(PromptContractIdentity.renderer(modelType: type, templateSHA256: hash, environment: [:])
+                    == PromptContractIdentity.rendererVersion, "\(type) \(hash)")
+            }
+        }
+        #expect(PromptContractIdentity.renderer(
+            modelType: "gemma4", templateSHA256: String(repeating: "b", count: 64),
+            environment: onEnvironment) == PromptContractIdentity.rendererVersion)
+        #expect(PromptContractIdentity.renderer(
+            modelType: "gemma4_vision", templateSHA256: Self.nonQATTemplatesHA256,
+            environment: onEnvironment) == PromptContractIdentity.rendererVersion)
+    }
+
+    @Test func explicitTemplateOverloadSelectsThePassedTemplateVariant() async throws {
+        let qatSource = try String(contentsOf: Self.templateURL, encoding: .utf8)
+        let nonQATSource = try String(contentsOf: Self.nonQATTemplateURL, encoding: .utf8)
+        let qatDirectory = try Self.tokenizerDirectory()
+        let nonQATDirectory = try Self.tokenizerDirectory(template: nonQATSource)
+        defer {
+            try? FileManager.default.removeItem(at: qatDirectory)
+            try? FileManager.default.removeItem(at: nonQATDirectory)
+        }
+        let offQAT = try await LocalTokenizerLoader(environment: Self.environment("off")).load(from: qatDirectory)
+        let onQAT = try await LocalTokenizerLoader(environment: Self.environment("on")).load(from: qatDirectory)
+        let offNonQAT = try await LocalTokenizerLoader(environment: Self.environment("off")).load(from: nonQATDirectory)
+        let onNonQAT = try await LocalTokenizerLoader(environment: Self.environment("on")).load(from: nonQATDirectory)
+        for prompt in Self.nonQATPrompts() {
+            let input = try Self.normalized(prompt)
+            let expectedQAT = try offQAT.applyChatTemplate(
+                messages: input.messages, chatTemplate: qatSource, tools: input.tools,
+                additionalContext: prompt.context)
+            let expectedNonQAT = try offNonQAT.applyChatTemplate(
+                messages: input.messages, chatTemplate: nonQATSource, tools: input.tools,
+                additionalContext: prompt.context)
+            #expect(try onQAT.applyChatTemplate(
+                messages: input.messages, chatTemplate: qatSource, tools: input.tools,
+                additionalContext: prompt.context) == expectedQAT,
+                "\(prompt.id): on qat explicit template differs")
+            #expect(try onQAT.applyChatTemplate(
+                messages: input.messages, chatTemplate: nonQATSource, tools: input.tools,
+                additionalContext: prompt.context) == expectedNonQAT,
+                "\(prompt.id): on explicit non-qat template differs")
+            #expect(try onNonQAT.applyChatTemplate(
+                messages: input.messages, chatTemplate: qatSource, tools: input.tools,
+                additionalContext: prompt.context) == expectedQAT,
+                "\(prompt.id): on tokenizer with non-qat fixture differs for qat explicit template")
+            #expect(try onNonQAT.applyChatTemplate(
+                messages: input.messages, chatTemplate: nonQATSource, tools: input.tools,
+                additionalContext: prompt.context) == expectedNonQAT,
+                "\(prompt.id): on non-qat explicit template differs")
+            // An unsupported explicit template keeps the swift-jinja template route.
+            let unsupported = nonQATSource + "\n"
+            let expectedUnsupported = try offQAT.applyChatTemplate(
+                messages: input.messages, chatTemplate: unsupported, tools: input.tools,
+                additionalContext: prompt.context)
+            #expect(try onQAT.applyChatTemplate(
+                messages: input.messages, chatTemplate: unsupported, tools: input.tools,
+                additionalContext: prompt.context) == expectedUnsupported,
+                "\(prompt.id): unsupported explicit template differs")
+        }
     }
 
     @Test func nativeStateSamplingAndDisable() {

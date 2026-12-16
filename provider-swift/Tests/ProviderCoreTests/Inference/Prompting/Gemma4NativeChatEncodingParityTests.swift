@@ -1,10 +1,11 @@
 // Copyright © 2026 Eigen Labs.
 //
-// Parity oracle for the upcoming native Gemma 4 chat renderer
-// (`Gemma4NativeChatEncoder`) against the served Gemma 4 chat template
-// (sha256 94899c0f917d93f6fe81c95744d1e8ddab2d21d39228d2e4aec1fb2a25bff413,
-// 16934 bytes) rendered with swift-jinja exactly as the production
-// `LocalTokenizerBridge` does.
+// Parity oracle for the native Gemma 4 chat renderer (`Gemma4NativeChatEncoder`)
+// against both served Gemma 4 chat templates rendered with swift-jinja exactly
+// as the production `LocalTokenizerBridge` does: the qat template (sha256
+// 94899c0f917d93f6fe81c95744d1e8ddab2d21d39228d2e4aec1fb2a25bff413, 16934 bytes)
+// and the non-qat 26B/8-bit template (sha256
+// 85a08664d16d8f3be4416c92427b3ac10df1024ac566cc0b4bc3bab409393f98, 16448 bytes).
 //
 // ASSUMED NATIVE API (the single call site is `renderNative` below; if the
 // owner lands a different spelling/return type, adjust only that helper):
@@ -27,9 +28,10 @@
 // from `normalizeSwiftJinjaTemplate(renderingToolArgumentNulls(source))` and
 // `Template.Options(lstripBlocks: true, trimBlocks: true)`.
 //
-// Pure CPU: no model weights, no GPU, no tokenization. 815 deterministic cases
-// live in `Fixtures/Gemma4/parity_corpus.json` (generator:
-// `~/.capy/work/t3-chat/generate_gemma4_parity_corpus.py`).
+// Pure CPU: no model weights, no GPU, no tokenization. 1,164 deterministic
+// cases live in `Fixtures/Gemma4/parity_corpus.json` (generator:
+// `~/.capy/work/o1-chat/sub-a/generate_parity_corpus_v2.py`); every case is
+// rendered through both pinned templates and requires byte-for-byte equality.
 
 import CoreFoundation
 import Crypto
@@ -45,6 +47,9 @@ struct Gemma4NativeChatEncodingParityTests {
     static let templateSHA256 =
         "94899c0f917d93f6fe81c95744d1e8ddab2d21d39228d2e4aec1fb2a25bff413"
     static let templateByteCount = 16934
+    static let nonQATTemplateSHA256 =
+        "85a08664d16d8f3be4416c92427b3ac10df1024ac566cc0b4bc3bab409393f98"
+    static let nonQATTemplateByteCount = 16448
     static let modelType = "gemma4_text"
     static let defaultBOSToken = "<bos>"
 
@@ -59,6 +64,10 @@ struct Gemma4NativeChatEncodingParityTests {
 
     private static var templateURL: URL {
         fixtureDirectory.appendingPathComponent("chat_template.jinja")
+    }
+
+    private static var nonQATTemplateURL: URL {
+        fixtureDirectory.appendingPathComponent("chat_template_nonqat.jinja")
     }
 
     private static var corpusURL: URL {
@@ -150,8 +159,10 @@ struct Gemma4NativeChatEncodingParityTests {
 
     // MARK: - Swift-jinja oracle (production LocalTokenizerBridge pipeline)
 
-    private static func compiledTemplate() throws -> Template {
-        let source = try String(contentsOf: templateURL, encoding: .utf8)
+    private static func compiledTemplate(
+        url: URL
+    ) throws -> Template {
+        let source = try String(contentsOf: url, encoding: .utf8)
         let prepared = HFTemplateFilters.bindingFilters(
             in: NemotronTemplateFilters.bindingFilters(
                 in: normalizeSwiftJinjaTemplate(renderingToolArgumentNulls(source)),
@@ -193,11 +204,12 @@ struct Gemma4NativeChatEncodingParityTests {
         messages: [[String: any Sendable]],
         tools: [[String: any Sendable]]?,
         additionalContext: [String: any Sendable]?,
-        bosToken: String
+        bosToken: String,
+        template: Gemma4NativeChatEncoder.ServedTemplate = .qat
     ) throws -> String {
         try Gemma4NativeChatEncoder.render(
             messages: messages, tools: tools,
-            additionalContext: additionalContext, bosToken: bosToken)
+            additionalContext: additionalContext, bosToken: bosToken, template: template)
     }
 
     // MARK: - Diagnostics
@@ -236,6 +248,8 @@ struct Gemma4NativeChatEncodingParityTests {
         let sha = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
         #expect(sha == Self.templateSHA256)
         #expect(sha == Gemma4ToolConstraintContract.pinnedTemplateSHA256)
+        #expect(Gemma4NativeChatEncoder.template(for: String(decoding: data, as: UTF8.self)) == .qat)
+        #expect(Gemma4NativeChatEncoder.supportsTemplate(String(decoding: data, as: UTF8.self)))
         let directory = Self.templateURL.deletingLastPathComponent()
         for modelType in ["gemma4", "gemma4_text", "gemma4_vision"] {
             #expect(Gemma4ToolConstraintContract.isVerified(modelType: modelType, modelDirectory: directory),
@@ -243,6 +257,36 @@ struct Gemma4NativeChatEncodingParityTests {
         }
         #expect(!Gemma4ToolConstraintContract.isVerified(modelType: "qwen4_moe", modelDirectory: directory))
         #expect(!Gemma4ToolConstraintContract.isVerified(modelType: nil, modelDirectory: directory))
+
+        let nonQATData = try Data(contentsOf: Self.nonQATTemplateURL)
+        #expect(nonQATData.count == Self.nonQATTemplateByteCount)
+        let nonQATSHA = SHA256.hash(data: nonQATData).map { String(format: "%02x", $0) }.joined()
+        #expect(nonQATSHA == Self.nonQATTemplateSHA256)
+        let nonQATSource = String(decoding: nonQATData, as: UTF8.self)
+        #expect(Gemma4NativeChatEncoder.template(for: nonQATSource) == .nonQAT)
+        #expect(Gemma4NativeChatEncoder.supportsTemplate(nonQATSource))
+        #expect(Gemma4NativeChatEncoder.template(for: nonQATSource + "\n") == nil)
+        #expect(!Gemma4NativeChatEncoder.supportsTemplate(nonQATSource + "\n"))
+        #expect(PromptContractIdentity.gemma4NativeEncoderTemplateSHA256s
+            == Set([Self.templateSHA256, Self.nonQATTemplateSHA256]))
+        // The two pinned artifacts are distinct templates with distinct output.
+        let qatTemplate = try Self.compiledTemplate(url: Self.templateURL)
+        let nonQATTemplate = try Self.compiledTemplate(url: Self.nonQATTemplateURL)
+        let differentMessages: [[String: any Sendable]] = [
+            ["role": "system", "content": [["type": "text", "text": "Be brief."]] as [any Sendable]],
+            ["role": "user", "content": "Hi."],
+        ]
+        let sanitizedMessages = sanitizeJinjaMessages(differentMessages)
+        let sanitizedTools = ChatTemplateFixes.sanitizeTools(nil)
+        let qatRender = try Self.renderJinja(
+            template: qatTemplate, messages: sanitizedMessages, tools: sanitizedTools,
+            additionalContext: nil, bosToken: Self.defaultBOSToken)
+        let nonQATRender = try Self.renderJinja(
+            template: nonQATTemplate, messages: sanitizedMessages, tools: sanitizedTools,
+            additionalContext: nil, bosToken: Self.defaultBOSToken)
+        #expect(qatRender != nonQATRender, "qat and non-qat templates must be distinct artifacts")
+        #expect(qatRender.contains("Be brief."))
+        #expect(!nonQATRender.contains("Be brief."))
     }
 
     @Test func wrongTemplateVariantsAreNotRecognized() throws {
@@ -268,6 +312,8 @@ struct Gemma4NativeChatEncodingParityTests {
         ]
         for variant in variants {
             #expect(variant.source != original, "\(variant.name) did not change the template")
+            #expect(!Gemma4NativeChatEncoder.supportsTemplate(variant.source),
+                "\(variant.name) must not be accepted by the native renderer")
             try Data(variant.source.utf8).write(to: url)
             #expect(Gemma4ToolConstraintContract.templateSHA256(at: temporary) != Self.templateSHA256,
                 "\(variant.name) must not hash as the served template")
@@ -283,12 +329,12 @@ struct Gemma4NativeChatEncodingParityTests {
 
     @Test func corpusHasDistinctCasesAndRequiredCoverage() throws {
         let corpus = try Self.loadCorpus()
-        #expect(corpus.count >= 500, "corpus must carry 500+ cases, got \(corpus.count)")
+        #expect(corpus.count >= 1000, "corpus must carry 1000+ cases, got \(corpus.count)")
         #expect(Set(corpus.map(\.id)).count == corpus.count, "case ids must be distinct")
         #expect(Set(corpus.map(\.description)).count == corpus.count, "case descriptions must be distinct")
         let requiredCategories = [
             "core", "content_parts", "thinking", "tool_calls", "tool_results",
-            "tools", "unicode_long", "bos", "fuzz",
+            "tools", "unicode_long", "bos", "fuzz", "vlm_media", "template_edges",
         ]
         let present = Set(corpus.map(\.category))
         for category in requiredCategories {
@@ -298,58 +344,64 @@ struct Gemma4NativeChatEncodingParityTests {
     }
 
     @Test func everyCorpusCaseRendersByteForByteIdentical() throws {
-        let template = try Self.compiledTemplate()
+        let variants: [(variant: Gemma4NativeChatEncoder.ServedTemplate, url: URL)] = [
+            (.qat, Self.templateURL), (.nonQAT, Self.nonQATTemplateURL),
+        ]
         let corpus = try Self.loadCorpus()
         let caseCount = corpus.count
-        var compared = 0
+        var totalCompared = 0
         var failures: [String] = []
         failures.reserveCapacity(8)
 
-        for testCase in corpus {
-            // The production bridge receives already-sanitized messages and tools.
-            let messages = sanitizeJinjaMessages(testCase.messages)
-            let tools = ChatTemplateFixes.sanitizeTools(testCase.tools)
+        for (variant, url) in variants {
+            let template = try Self.compiledTemplate(url: url)
+            for testCase in corpus {
+                // The production bridge receives already-sanitized messages and tools.
+                let messages = sanitizeJinjaMessages(testCase.messages)
+                let tools = ChatTemplateFixes.sanitizeTools(testCase.tools)
 
-            let expected: String
-            do {
-                expected = try Self.renderJinja(
-                    template: template, messages: messages, tools: tools,
-                    additionalContext: testCase.additionalContext, bosToken: testCase.bosToken)
-            } catch {
-                failures.append(
-                    "\(testCase.id) [\(testCase.category)] swift-jinja render threw: \(error) — \(testCase.description)")
-                continue
-            }
+                let expected: String
+                do {
+                    expected = try Self.renderJinja(
+                        template: template, messages: messages, tools: tools,
+                        additionalContext: testCase.additionalContext, bosToken: testCase.bosToken)
+                } catch {
+                    failures.append(
+                        "\(variant) \(testCase.id) [\(testCase.category)] swift-jinja render threw: \(error) — \(testCase.description)")
+                    continue
+                }
 
-            let actual: String
-            do {
-                actual = try Self.renderNative(
-                    messages: messages, tools: tools,
-                    additionalContext: testCase.additionalContext, bosToken: testCase.bosToken)
-            } catch {
-                failures.append(
-                    "\(testCase.id) [\(testCase.category)] native render threw: \(error) — \(testCase.description)")
-                continue
-            }
+                let actual: String
+                do {
+                    actual = try Self.renderNative(
+                        messages: messages, tools: tools,
+                        additionalContext: testCase.additionalContext, bosToken: testCase.bosToken,
+                        template: variant)
+                } catch {
+                    failures.append(
+                        "\(variant) \(testCase.id) [\(testCase.category)] native render threw: \(error) — \(testCase.description)")
+                    continue
+                }
 
-            compared += 1
-            if Array(expected.utf8) != Array(actual.utf8) {
-                failures.append(
-                    "\(testCase.id) [\(testCase.category)] \(Self.firstDifference(expected: expected, native: actual)) — \(testCase.description)")
+                totalCompared += 1
+                if Array(expected.utf8) != Array(actual.utf8) {
+                    failures.append(
+                        "\(variant) \(testCase.id) [\(testCase.category)] \(Self.firstDifference(expected: expected, native: actual)) — \(testCase.description)")
+                }
             }
         }
 
+        let expectedCompared = caseCount * variants.count
         let shown = failures.prefix(20).joined(separator: "\n")
         let more = failures.count > 20 ? "\n… and \(failures.count - 20) more" : ""
-        let summary = "parity oracle failed: \(failures.count) failure(s), \(compared)/\(caseCount) cases compared byte-for-byte; \(caseCount < 500 ? "need 500+ cases" : "expected 0 mismatches")\n\(shown)\(more)"
-        #expect(caseCount >= 500 && compared == caseCount && failures.isEmpty, "\(summary)")
+        let summary = "parity oracle failed: \(failures.count) failure(s), \(totalCompared)/\(expectedCompared) renders compared byte-for-byte across \(variants.count) templates; \(caseCount < 1000 ? "need 1000+ cases" : "expected 0 mismatches")\n\(shown)\(more)"
+        #expect(caseCount >= 1000 && totalCompared == expectedCompared && failures.isEmpty, "\(summary)")
         if failures.isEmpty {
-            #expect(compared == caseCount)
+            #expect(totalCompared == expectedCompared)
         }
     }
 
     @Test func nsnumberProductionDynamicTypesRenderByteForByte() throws {
-        let template = try Self.compiledTemplate()
         // Raw JSON object as `decodeToolCallArguments` returns it: JSON numbers
         // are NSNumber, JSON booleans are Swift Bool (pinned SDK asSendable).
         let raw = #"{"zero":0,"one":1,"two":2,"half":0.5,"zeroF":0.0,"oneF":1.0,"truth":true,"false":false,"nested":[0,1,1.0,0.5,true,false],"object":{"one":1,"zero":0}}"#
@@ -380,18 +432,121 @@ struct Gemma4NativeChatEncodingParityTests {
             ],
         ]
         let sanitizedMessages = sanitizeJinjaMessages(messages)
-        let expected = try Self.renderJinja(
-            template: template, messages: sanitizedMessages, tools: nil,
-            additionalContext: nil, bosToken: Self.defaultBOSToken)
-        let actual = try Self.renderNative(
-            messages: sanitizedMessages, tools: nil,
-            additionalContext: nil, bosToken: Self.defaultBOSToken)
-        #expect(Array(expected.utf8) == Array(actual.utf8), "\(Self.firstDifference(expected: expected, native: actual))")
-        #expect(actual.contains("one:1"), "NSNumber 1 must render as 1, not true")
-        #expect(actual.contains("zero:0"), "NSNumber 0 must render as 0, not false")
-        #expect(actual.contains("oneF:1"), "NSNumber 1.0 casts to Int 1 in swift-jinja")
-        #expect(actual.contains("half:0.5"))
-        #expect(actual.contains("truth:true"))
-        #expect(actual.contains("false:false"))
+        let variants: [(Gemma4NativeChatEncoder.ServedTemplate, URL)] = [
+            (.qat, Self.templateURL), (.nonQAT, Self.nonQATTemplateURL),
+        ]
+        for (variant, url) in variants {
+            let template = try Self.compiledTemplate(url: url)
+            let expected = try Self.renderJinja(
+                template: template, messages: sanitizedMessages, tools: nil,
+                additionalContext: nil, bosToken: Self.defaultBOSToken)
+            let actual = try Self.renderNative(
+                messages: sanitizedMessages, tools: nil,
+                additionalContext: nil, bosToken: Self.defaultBOSToken, template: variant)
+            #expect(Array(expected.utf8) == Array(actual.utf8), "\(variant) \(Self.firstDifference(expected: expected, native: actual))")
+            #expect(actual.contains("one:1"), "NSNumber 1 must render as 1, not true")
+            #expect(actual.contains("zero:0"), "NSNumber 0 must render as 0, not false")
+            #expect(actual.contains("oneF:1"), "NSNumber 1.0 casts to Int 1 in swift-jinja")
+            #expect(actual.contains("half:0.5"))
+            #expect(actual.contains("truth:true"))
+            #expect(actual.contains("false:false"))
+        }
+    }
+
+    /// A deeper tool schema than the renderer's recursive depth guard admits
+    /// declines with a thrown error so the bridge falls back to swift-jinja.
+    @Test func nativeDeclinesSchemasPastTheDepthLimit() throws {
+        func nestedSchema(depth: Int) -> [String: any Sendable] {
+            var schema: [String: any Sendable] = [
+                "type": "string", "description": "Leaf \(depth).",
+            ]
+            for level in stride(from: depth, through: 1, by: -1) {
+                schema = [
+                    "type": "object",
+                    "description": "Level \(level).",
+                    "properties": ["child_\(level)": schema] as [String: any Sendable],
+                ]
+            }
+            return [
+                "type": "function",
+                "function": [
+                    "name": "deep", "description": "Deep schema.",
+                    "parameters": [
+                        "type": "object",
+                        "properties": ["root": schema] as [String: any Sendable],
+                    ] as [String: any Sendable],
+                ] as [String: any Sendable],
+            ]
+        }
+        let messages: [[String: any Sendable]] = [["role": "user", "content": "q"]]
+        let variants: [(Gemma4NativeChatEncoder.ServedTemplate, URL)] = [
+            (.qat, Self.templateURL), (.nonQAT, Self.nonQATTemplateURL),
+        ]
+        for (variant, url) in variants {
+            let template = try Self.compiledTemplate(url: url)
+            let deepTools = [nestedSchema(depth: 70)]
+            let expected = try Self.renderJinja(
+                template: template, messages: messages,
+                tools: ChatTemplateFixes.sanitizeTools(deepTools),
+                additionalContext: nil, bosToken: Self.defaultBOSToken)
+            #expect(!expected.isEmpty)
+            #expect(throws: Gemma4NativeChatEncoderError.self) {
+                _ = try Self.renderNative(
+                    messages: messages, tools: deepTools, additionalContext: nil,
+                    bosToken: Self.defaultBOSToken, template: variant)
+            }
+            // A shallow nested schema still renders natively.
+            let shallowTools = [nestedSchema(depth: 4)]
+            let shallowExpected = try Self.renderJinja(
+                template: template, messages: messages,
+                tools: ChatTemplateFixes.sanitizeTools(shallowTools),
+                additionalContext: nil, bosToken: Self.defaultBOSToken)
+            let shallowNative = try Self.renderNative(
+                messages: messages, tools: shallowTools, additionalContext: nil,
+                bosToken: Self.defaultBOSToken, template: variant)
+            #expect(Array(shallowExpected.utf8) == Array(shallowNative.utf8))
+        }
+    }
+
+    /// A tool message whose `content` is an array with a non-mapping item
+    /// makes swift-jinja throw at `part.get('type')`; the native renderer must
+    /// decline too (bridge falls back to the template) rather than serve a
+    /// different prompt.
+    @Test func nativeDeclinesToolContentArrayWithNonMappingItem() throws {
+        let emptyArguments: [String: any Sendable] = [:]
+        let function: [String: any Sendable] = ["name": "lookup", "arguments": emptyArguments]
+        let call: [String: any Sendable] = [
+            "id": "c1", "type": "function", "function": function,
+        ]
+        let toolParts: [any Sendable] = [
+            "raw", ["type": "text", "text": "typed"] as [String: any Sendable],
+        ]
+        let messages: [[String: any Sendable]] = [
+            ["role": "user", "content": "q"],
+            [
+                "role": "assistant", "content": "",
+                "tool_calls": [call] as [any Sendable],
+            ],
+            [
+                "role": "tool", "tool_call_id": "c1", "name": "lookup",
+                "content": toolParts,
+            ],
+        ]
+        let sanitizedMessages = sanitizeJinjaMessages(messages)
+        for (variant, url) in [(Gemma4NativeChatEncoder.ServedTemplate.qat, Self.templateURL),
+            (.nonQAT, Self.nonQATTemplateURL)]
+        {
+            let template = try Self.compiledTemplate(url: url)
+            #expect(throws: (any Error).self) {
+                _ = try Self.renderJinja(
+                    template: template, messages: sanitizedMessages, tools: nil,
+                    additionalContext: nil, bosToken: Self.defaultBOSToken)
+            }
+            #expect(throws: Gemma4NativeChatEncoderError.self) {
+                _ = try Self.renderNative(
+                    messages: sanitizedMessages, tools: nil, additionalContext: nil,
+                    bosToken: Self.defaultBOSToken, template: variant)
+            }
+        }
     }
 }

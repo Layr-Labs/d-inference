@@ -35,16 +35,6 @@ public enum PromptContractIdentity {
 
     /// The Gemma 4 model types whose chat template may render natively.
     public static let gemma4NativeEncoderModelTypes: Set<String> = ["gemma4", "gemma4_text"]
-    /// The renderer of a `gemma4` / `gemma4_text` contract while the native
-    /// encoder serves prompts (`DARKBLOOM_GEMMA4_NATIVE_ENCODER=on`) and the
-    /// model's standalone `chat_template.jinja` is the pinned served artifact.
-    /// Shadow, off, an unpinned template or a missing template keep
-    /// `rendererVersion`.
-    public static let gemma4NativeEncoderRenderer = "gemma4-native-encoder-v1"
-    /// The served Gemma 4 chat template's raw SHA-256 (also pinned by
-    /// `Gemma4ToolConstraintContract` in ProviderCore).
-    public static let gemma4NativeEncoderTemplateSHA256 =
-        "94899c0f917d93f6fe81c95744d1e8ddab2d21d39228d2e4aec1fb2a25bff413"
     /// The Gemma 4 native chat encoder's switch (`Gemma4NativeChatEncoding` in
     /// ProviderCore): `off` (default), `shadow` (serve swift-jinja, compare
     /// native off-path) or `on` (serve native with fallback and shadow checks).
@@ -80,8 +70,7 @@ public enum PromptContractIdentity {
     /// `rendererVersion` for every family but Qwen4-35B-A3B's
     /// (`qwen4MoEModelTypes`), which gets its own.
     public static func renderer(
-        modelType: String?, templateSHA256: String? = nil,
-        environment: [String: String] = ProcessInfo.processInfo.environment
+        modelType: String?, environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> String {
         guard let type = modelType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else {
             return rendererVersion
@@ -90,12 +79,11 @@ public enum PromptContractIdentity {
             return qwen4NativeEncoderEnabled(environment: environment)
                 ? qwen4NativeEncoderRenderer : qwen4TemplateRenderer
         }
-        if gemma4NativeEncoderModelTypes.contains(type),
-            gemma4NativeEncoderMode(environment: environment) == .on,
-            templateSHA256?.lowercased() == gemma4NativeEncoderTemplateSHA256
-        {
-            return gemma4NativeEncoderRenderer
-        }
+        // Gemma 4's native encoder renders the served template byte for byte
+        // and produces the same token IDs; its prompt contract stays the shared
+        // template renderer. An env-only native name could not prove the
+        // tokenizer self-check passed, and a byte-identical prompt leaves the
+        // coordinator's template-rendered plan valid.
         return rendererVersion
     }
 
@@ -154,8 +142,7 @@ public enum PromptContractIdentity {
         let root = modelDirectory.standardizedFileURL
         let rootPrefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
         let standaloneTemplate = root.appendingPathComponent("chat_template.jinja")
-        guard let templateData = try? Data(contentsOf: standaloneTemplate),
-              let template = String(data: templateData, encoding: .utf8),
+        guard let template = try? String(contentsOf: standaloneTemplate, encoding: .utf8),
               PromptRenderDate.supportsTemplate(template),
               TemplateRenderCheck.templateSources(at: root).allSatisfy(PromptRenderDate.supportsTemplate),
               TemplateRenderCheck.renderOK(at: root) == true
@@ -201,12 +188,7 @@ public enum PromptContractIdentity {
         else {
             throw Error.invalidArtifact
         }
-        let templateSHA256 = SHA256.hash(data: templateData)
-            .map { String(format: "%02x", $0) }.joined()
-        return try compute(
-            files: files,
-            renderer: renderer(
-                modelType: modelType, templateSHA256: templateSHA256, environment: environment))
+        return try compute(files: files, renderer: renderer(modelType: modelType, environment: environment))
     }
 
     private static func validRelativePath(_ path: String) -> Bool {

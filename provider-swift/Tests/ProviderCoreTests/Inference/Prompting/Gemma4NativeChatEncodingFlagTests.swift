@@ -6,9 +6,10 @@ import Testing
 
 /// `DARKBLOOM_GEMMA4_NATIVE_ENCODER`: Gemma 4's native zero-Jinja chat encoder
 /// is opt-in (`off` default, `shadow` compares off-path while swift-jinja
-/// serves, `on` serves it with fallback). `off` and `shadow` keep the shared
-/// prompt-contract renderer; `on` names `gemma4-native-encoder-v1` for
-/// `gemma4`/`gemma4_text`.
+/// serves, `on` serves it with fallback). Every mode keeps the shared
+/// prompt-contract renderer for `gemma4`/`gemma4_text`: the native render is
+/// byte-identical to the served template, so the environment never claims a
+/// separate renderer identity.
 @Suite("Gemma4 native chat encoder flag")
 struct Gemma4NativeChatEncodingFlagTests {
     private static let key = PromptContractIdentity.gemma4NativeEncoderEnvironmentKey
@@ -49,36 +50,31 @@ struct Gemma4NativeChatEncodingFlagTests {
         #expect(Gemma4NativeChatEncoding.verificationInterval(environment: [Self.verifyKey: "fast"]) == 256)
     }
 
-    @Test func rendererIdentityChangesOnlyWhileOnWithPinnedTemplate() {
-        let pinned = PromptContractIdentity.gemma4NativeEncoderTemplateSHA256
-        #expect(pinned == "94899c0f917d93f6fe81c95744d1e8ddab2d21d39228d2e4aec1fb2a25bff413")
+    @Test func rendererIdentityStaysSharedForGemma4() {
+        // The native encoder renders the served template byte for byte and
+        // emits the same token IDs, so the prompt contract must not claim a
+        // distinct renderer from the environment alone (nor when a tokenizer
+        // self-check could have disabled native serving); it stays the shared
+        // template renderer in every mode.
         for type in ["gemma4", "gemma4_text"] {
-            #expect(PromptContractIdentity.renderer(modelType: type, templateSHA256: pinned, environment: [:])
-                == PromptContractIdentity.rendererVersion)
-            #expect(PromptContractIdentity.renderer(
-                modelType: type, templateSHA256: pinned, environment: [Self.key: "off"])
-                == PromptContractIdentity.rendererVersion)
-            #expect(PromptContractIdentity.renderer(
-                modelType: type, templateSHA256: pinned, environment: [Self.key: "shadow"])
-                == PromptContractIdentity.rendererVersion)
-            #expect(PromptContractIdentity.renderer(
-                modelType: type, templateSHA256: pinned, environment: [Self.key: "on"])
-                == PromptContractIdentity.gemma4NativeEncoderRenderer)
-            // Environment alone never claims native: the pinned template hash is
-            // required, so an unpinned/mutated artifact stays on swift-jinja.
-            #expect(PromptContractIdentity.renderer(modelType: type, environment: [Self.key: "on"])
-                == PromptContractIdentity.rendererVersion)
-            #expect(PromptContractIdentity.renderer(
-                modelType: type, templateSHA256: String(repeating: "a", count: 64),
-                environment: [Self.key: "on"]) == PromptContractIdentity.rendererVersion)
-        }
-        for type in ["gemma4_vision", "diffusion_gemma", "qwen3_5"] {
-            for environment in [[:], [Self.key: "on"], [Self.key: "0"]] {
-                #expect(PromptContractIdentity.renderer(
-                    modelType: type, templateSHA256: pinned, environment: environment)
+            for environment in [
+                [String: String](), [Self.key: "off"], [Self.key: "shadow"],
+                [Self.key: "on"], [Self.key: "1"], [Self.key: "true"],
+            ] {
+                #expect(PromptContractIdentity.renderer(modelType: type, environment: environment)
                     == PromptContractIdentity.rendererVersion, "\(type)")
             }
         }
+        for type in ["gemma4_vision", "diffusion_gemma", "qwen3_5"] {
+            for environment in [[:], [Self.key: "on"], [Self.key: "0"]] {
+                #expect(PromptContractIdentity.renderer(modelType: type, environment: environment)
+                    == PromptContractIdentity.rendererVersion, "\(type)")
+            }
+        }
+        #expect(PromptContractIdentity.rendererVersion == "swift-jinja-request-date-compatible-v4")
+        #expect(PromptContractIdentity.qwen4NativeEncoderEnabled(environment: [:]))
+        #expect(PromptContractIdentity.renderer(modelType: "qwen4_moe", environment: [:])
+            == PromptContractIdentity.qwen4NativeEncoderRenderer)
     }
 
     @Test func launchAgentForwardsTheSwitchAndVerificationIntervalToTheProviderJob() {

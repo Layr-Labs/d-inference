@@ -37,7 +37,7 @@ public struct ProviderUsageRecord: Codable, Sendable, Equatable {
 }
 
 /// A bounded, owner-only journal shared by the provider and desktop reader.
-/// Atomic replacement keeps readers from observing half of a terminal record.
+/// Readers see a committed SQLite snapshot while the provider appends new records.
 /// Each record's `id` is the HMAC-SHA256 (hex) of the request ID under a random
 /// per-install key in an owner-only file beside it (`keyURL`); a reader that
 /// joins on request IDs digests its own with `requestDigester`. A journal an
@@ -52,12 +52,15 @@ public final class ProviderUsageHistory: @unchecked Sendable {
     }
     private static let keyByteCount = 32
     private let queue = DispatchQueue(label: "dev.darkbloom.usage-history")
-    private let lock = NSLock()
+    private let writerLock = NSLock()
     private let url: URL
-    private var records: [ProviderUsageRecord]
-    private var key: SymmetricKey?
+    private typealias Writer = (journal: UsageJournal, key: SymmetricKey)
+    private var writer: Writer?
+    private let pendingLock = NSLock()
+    private var pending: [ProviderUsageRecord] = []
+
     public init(url: URL = defaultURL) {
-        self.url = url; records = Self.read(url: url)
+        self.url = url
     }
 
     /// Digests request IDs as this journal stores them, or nil while it has no
@@ -110,45 +113,53 @@ public final class ProviderUsageHistory: @unchecked Sendable {
         guard let key = readKey(at: url) else { throw CocoaError(.fileReadCorruptFile) }
         return key
     }
+
     public static func read(url: URL = defaultURL) -> [ProviderUsageRecord] {
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path),
-              attrs[.type] as? FileAttributeType == .typeRegular,
-              (attrs[.ownerAccountID] as? NSNumber)?.uint32Value == getuid(),
-              let data = try? Data(contentsOf: url), data.count <= 4_000_000 else { return [] }
-        return (try? JSONDecoder().decode([ProviderUsageRecord].self, from: data)) ?? []
+        if let records = try? UsageJournal(url: url, readOnly: true).read() { return records }
+        return (try? UsageJournal.legacySnapshot(at: url))?.records ?? []
     }
-    /// Terminal responses never wait on journal disk I/O.
+
+    /// Only batch work already waiting for the writer. No timer delays a lone request.
     public func enqueue(_ record: ProviderUsageRecord) {
+        let schedule = pendingLock.withLock {
+            pending.append(record)
+            return pending.count == 1
+        }
+        guard schedule else { return }
         queue.async { [self] in
-            do { try self.record(record) }
+            let batch = pendingLock.withLock {
+                defer { pending = [] }
+                return pending
+            }
+            do { _ = try save(batch) }
             catch { ProviderLogger(subsystem: BuildEnvironment.current.serviceLogSubsystem, category: "usage").warning("Local usage history could not be saved") }
         }
     }
-    /// Journals `record` under the keyed digest of its request ID; false when
-    /// that request is already recorded for its session. Records an earlier
-    /// version wrote with a raw request ID are digested on this write too.
+
+    /// Returns false for a duplicate request in the same session.
     @discardableResult public func record(_ record: ProviderUsageRecord) throws -> Bool {
-        lock.lock(); defer { lock.unlock() }
+        try save([record])
+    }
+
+    private func save(_ records: [ProviderUsageRecord]) throws -> Bool {
+        try writerLock.withLock {
+            let (journal, key) = try currentWriter()
+            return try journal.append(records, key: key)
+        }
+    }
+
+    private func currentWriter() throws -> Writer {
+        if let writer { return writer }
         let fm = FileManager.default
         let directory = url.deletingLastPathComponent()
         try fm.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
         let attrs = try fm.attributesOfItem(atPath: directory.path)
         guard attrs[.type] as? FileAttributeType == .typeDirectory,
               (attrs[.ownerAccountID] as? NSNumber)?.uint32Value == getuid() else { throw CocoaError(.fileWriteNoPermission) }
-        let key = try self.key ?? Self.loadOrCreateKey(at: Self.keyURL(for: url))
-        self.key = key
-        let stored = record.storing(id: Self.digest(record.id, key: key))
-        let existing = records.map { Self.isDigest($0.id) ? $0 : $0.storing(id: Self.digest($0.id, key: key)) }
-        guard !existing.contains(where: { $0.id == stored.id && $0.sessionStartedAt == stored.sessionStartedAt }) else { return false }
-        let next = Array((existing + [stored]).suffix(4096))
-        let temporary = directory.appendingPathComponent(".usage-\(UUID().uuidString)")
-        let fd = open(temporary.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0o600)
-        guard fd >= 0 else { throw CocoaError(.fileWriteNoPermission) }
-        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: true)
-        defer { try? fm.removeItem(at: temporary) }
-        try handle.write(contentsOf: JSONEncoder().encode(next)); try handle.synchronize(); try handle.close()
-        guard rename(temporary.path, url.path) == 0 else { throw CocoaError(.fileWriteUnknown) }
-        records = next
-        return true
+        let key = try Self.loadOrCreateKey(at: Self.keyURL(for: url))
+        let journal = try UsageJournal(url: url, readOnly: false)
+        try journal.migrate(from: url, key: key)
+        writer = (journal, key)
+        return (journal, key)
     }
 }

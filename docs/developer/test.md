@@ -1889,6 +1889,18 @@ after decoding one image of every `InProcessImageTypes` type, and expects
 `com.apple.coremedia.videodecoder` after HEIC or AVIF where the Mac encodes
 them (`docs/threat-model.yaml`, T-063). It reads only its own pid domain.
 
+The `metal-capture-guard-fixture` executable target
+(`provider-swift/Tests/MetalCaptureGuardFixture/`) runs the live Metal capture
+guard (`MetalCaptureGuard.verifyNativeMetalDevice`) in its own process with the
+loaded-image rule of the build environment its argument names, and prints the
+result as JSON. `MetalCaptureGuardLiveTests` starts it without the parent's
+`MTL_*` and `METAL_*` settings. With the pen-test rule, a plain process must
+pass with `MetalTools` loaded, and `MTL_CAPTURE_ENABLED=1` and
+`MTL_DEBUG_LAYER=1` must refuse. With the prod, dev and staging rule, a plain
+process must refuse because `MetalTools` is loaded. The suite needs a native
+Apple-silicon GPU and is skipped in a virtual machine, so CI skips it. Run it
+on a real Mac with exclusive GPU access.
+
 The `boot-settings-collector-fixture` executable target
 (`provider-swift/Tests/BootSettingsCollectorFixture/`) runs the serve loop's
 startup collector (`collectSecurityPosture`) with the boot-settings command

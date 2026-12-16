@@ -373,6 +373,15 @@ let package = Package(
             path: "Tests/BootSettingsCollectorFixture"
         ),
 
+        // Test-only: runs the live Metal capture guard in its own process with a named build
+        // environment's rule and the Metal environment the test gives it
+        // (`MetalCaptureGuardLiveTests`). Not a product, so no release build ships it.
+        .executableTarget(
+            name: "metal-capture-guard-fixture",
+            dependencies: ["ProviderCore"],
+            path: "Tests/MetalCaptureGuardFixture"
+        ),
+
         // Test-only stand-in for an installed owner and its native child, run
         // by the native-pair member control tests over the real owner pipe and
         // key prelude. CPU only: no model, mesh or GPU. Not a product, so no
@@ -396,6 +405,7 @@ let package = Package(
                 "ProviderCore",
                 "ProviderBenchmark",
                 "boot-settings-collector-fixture",
+                "metal-capture-guard-fixture",
                 "cluster-member-fixture-child",
                 "process-sandbox-check-fixture",
                 "image-decode-service-fixture",

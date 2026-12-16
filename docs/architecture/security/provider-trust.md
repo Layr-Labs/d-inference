@@ -280,6 +280,14 @@ an allowlisted driver prefix, checks whether Metal supports GPU trace capture,
 and checks loaded images for capture or debugging libraries. A refusal stops
 foreground startup or keeps the service in its `metal_capture` hold.
 
+The pen-test build (`BuildEnvironment.pentest`, fixed at compile time) uses a
+different loaded-image rule. It refuses only an image whose file name is
+exactly `GPUToolsCapture` (the capture layer that Metal loads when capture is
+on) or `libViewDebuggerSupport.dylib`. It does not refuse `MetalTools`: MPSCore
+links it, so it is loaded in every process that links Foundation, with capture
+off (macOS 27.2.1). The class and trace checks are the same in all builds.
+`MetalCaptureGuard.refusesLoadedImage` is the only place where the rule differs.
+
 ## Failure modes and limits
 
 | Failure or adversarial action | Consequence / residual risk | Threat-model entries |

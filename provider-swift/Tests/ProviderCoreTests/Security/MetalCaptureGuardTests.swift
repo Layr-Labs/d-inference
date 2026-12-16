@@ -41,4 +41,32 @@ struct MetalCaptureGuardTests {
                 supportsGPUTraceDocument: false, loadedImagePaths: ["/native.dylib", "/System/\(path).dylib"])
         }
     }
+
+    private static let metalTools = "/System/Library/PrivateFrameworks/MetalTools.framework/Versions/A/MetalTools"
+
+    @Test(arguments: [
+        "/System/Library/PrivateFrameworks/GPUToolsCapture.framework/Versions/A/GPUToolsCapture",
+        "/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/Library/Debugger/libViewDebuggerSupport.dylib",
+    ])
+    func pentestRejectsTheCaptureLayer(path: String) {
+        #expect(throws: MetalCaptureGuard.Violation.captureImageLoaded) {
+            try MetalCaptureGuard.evaluate(deviceName: "Apple GPU", deviceClassName: "AGXDevice",
+                supportsGPUTraceDocument: false, loadedImagePaths: ["/native.dylib", path], environment: .pentest)
+        }
+    }
+
+    /// MPSCore links MetalTools, so it is loaded in a plain process with capture off (macOS 27.2.1).
+    @Test func pentestAcceptsMetalTools() throws {
+        let device = try MetalCaptureGuard.evaluate(deviceName: "Apple GPU", deviceClassName: "AGXDevice",
+            supportsGPUTraceDocument: false, loadedImagePaths: [Self.metalTools], environment: .pentest)
+        #expect(device.className == "AGXDevice")
+    }
+
+    @Test(arguments: BuildEnvironment.allCases.filter { $0 != .pentest })
+    func otherEnvironmentsStillRejectMetalTools(environment: BuildEnvironment) {
+        #expect(throws: MetalCaptureGuard.Violation.captureImageLoaded) {
+            try MetalCaptureGuard.evaluate(deviceName: "Apple GPU", deviceClassName: "AGXDevice",
+                supportsGPUTraceDocument: false, loadedImagePaths: [Self.metalTools], environment: environment)
+        }
+    }
 }

@@ -1,0 +1,4 @@
+### Provider SSD KV recovery scan I/O (default off)
+
+- New default-off `DARKBLOOM_PREFIX_CACHE_SSD_PINNED_RECOVERY_SCAN=1` runs the startup SSD checkpoint index scan and orphan-temp sweep through one validated model-root descriptor and per-fanout no-follow descriptors (`readdir`/`fstatat`/`openat`) instead of re-walking the absolute cache path for every file header; directory validation, coordinator leases, TTL expiry, corrupt drops and delta-parent pairing keep the parent behavior, and unset or `0` runs the parent scan untouched.
+- The switch is forwarded at its exact value through the LaunchAgent registry; CPU tests cover parent/pinned index parity, removals, delta chains, symlink/malformed-name fail-closed handling, FIFO non-blocking handling, closure, parser words and forwarding, plus an opt-in synthetic header benchmark (no model or GPU work).

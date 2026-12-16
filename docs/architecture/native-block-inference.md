@@ -171,8 +171,8 @@ unset or `0`.
 
 - Pre-media blocks: whole blocks strictly before `firstMediaTokenOffset`
   (integer floor division) hash with the parent v1 `CBv2BlockHasher`, the
-  original non-empty tenant `cacheSalt` verbatim as `scopeID`, and the same
-  prompt contract and tokens; nil/empty `cacheSalt` fails closed before
+  original non-empty non-whitespace tenant `cacheSalt` verbatim as `scopeID`, and the same
+  prompt contract and tokens; nil/empty/whitespace-only `cacheSalt` fails closed before
   geometry/array validation (`missingTenantSalt`). The media-bound checkpoint salt is no longer folded
   into those blocks, so changed media does not invalidate earlier text/system
   blocks. Blocks holding or following the first media span keep the caller's
@@ -189,7 +189,7 @@ unset or `0`.
   `EngineV2MediaContentKey.tenantScopedKey` is the tenant-scoped shared media
   key (HMAC-SHA256 keyed by the tenant salt over
   `darkbloom.media-content-key.tenant.v1` followed directly by the 32-byte raw
-  content key; nil on nil/empty salt or an invalid descriptor). `plan` carries
+  content key; nil on nil/empty/whitespace-only salt or an invalid descriptor). `plan` carries
   ordered evaluated-embedding chunk addresses separately. No other repo
   consumes this descriptor today.
 - Adoption boundary: these are derivations only; there is no production

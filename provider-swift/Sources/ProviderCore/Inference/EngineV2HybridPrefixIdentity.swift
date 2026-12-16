@@ -136,7 +136,7 @@ enum EngineV2HybridPrefixIdentityBuilder {
 /// names the proposal and must be aligned by the owners before enabling this
 /// together with the SDK media flag. The provider plan:
 /// * exposes `prefixChainHashes` as the v1 hasher with the original tenant
-///   `cacheSalt` scope (nil/empty salt fails closed), so pre-media block keys
+///   `cacheSalt` scope (nil/empty/whitespace-only salt fails closed), so pre-media block keys
 ///   and lookup tags match the parent v1 chain byte-for-byte;
 /// * keeps every block containing or following a media span on the parent
 ///   media-bound `mediaBoundScope` — post-media keys do NOT match the SDK v2
@@ -171,16 +171,22 @@ enum EngineV2MediaPrefixCacheKeys {
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) throws -> MediaPrefixBlockKeyPlan? {
         guard isEnabled(environment: environment) else { return nil }
-        // Media prefix keys are shared-cache scoped: nil or empty tenant salt
-        // fails closed before inspecting geometry or arrays instead of falling
-        // into a legacy unscoped namespace.
-        guard let cacheSalt, !cacheSalt.isEmpty else {
+        // Media prefix keys are shared-cache scoped: nil, empty or whitespace-only
+        // tenant salt fails closed before inspecting geometry or arrays instead
+        // of falling into a legacy unscoped namespace.
+        guard let cacheSalt,
+            !cacheSalt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        else {
             throw EngineV2HybridPrefixIdentityBuilder.Failure.missingTenantSalt
         }
         try validateGeometry(
             spans: spans, spanKinds: spanKinds, embeddings: embeddings,
             deepstackEmbeddings: deepstackEmbeddings)
-        guard blockSize > 0, !promptContractID.isEmpty else {
+        guard blockSize > 0, UInt64(blockSize) <= UInt64(UInt32.max),
+            !promptContractID.isEmpty,
+            UInt64(Data(promptContractID.utf8).count) <= UInt64(UInt32.max),
+            UInt64(Data(cacheSalt.utf8).count) <= UInt64(UInt32.max)
+        else {
             throw EngineV2HybridPrefixIdentityBuilder.Failure.invalidGeometry
         }
         let firstMediaTokenOffset = spans.map(\.tokenOffset).min() ?? 0
@@ -265,7 +271,12 @@ enum EngineV2MediaPrefixCacheKeys {
         guard !spans.isEmpty, spans.count == spanKinds.count,
             spans.count == embeddings.count,
             deepstackEmbeddings.allSatisfy({ $0.count == spans.count }),
-            spans.allSatisfy({ $0.tokenOffset >= 0 && $0.length > 0 })
+            spans.allSatisfy({ span in
+                let (_, overflow) = span.tokenOffset.addingReportingOverflow(span.length)
+                return span.tokenOffset >= 0 && span.length > 0 && !overflow
+                    && UInt64(span.tokenOffset) <= UInt64(UInt32.max)
+                    && UInt64(span.length) <= UInt64(UInt32.max)
+            })
         else { throw EngineV2HybridPrefixIdentityBuilder.Failure.invalidGeometry }
         for index in spans.indices {
             let array = embeddings[index]
@@ -312,7 +323,12 @@ struct MediaPrefixBlockKeyPlan: Sendable, Equatable {
     /// and tokens; media content never changes them. Empty when the prompt has
     /// fewer tokens than the whole pre-media prefix.
     func prefixChainHashes(tokens: [Int], promptContractID: String) -> [Data] {
-        guard tokens.count >= prefixTokenCount, prefixBlockCount > 0 else { return [] }
+        guard tokens.count >= prefixTokenCount, prefixBlockCount > 0,
+            UInt64(blockSize) <= UInt64(UInt32.max),
+            tokens.allSatisfy({ $0 >= 0 && UInt64($0) <= UInt64(UInt32.max) }),
+            UInt64(Data(promptContractID.utf8).count) <= UInt64(UInt32.max),
+            UInt64(Data(prefixScope.utf8).count) <= UInt64(UInt32.max)
+        else { return [] }
         let hasher = CBv2BlockHasher(
             blockSize: blockSize, promptContractID: promptContractID, scopeID: prefixScope)
         return hasher.chainHashes(tokens: tokens, maxBlocks: prefixBlockCount)
@@ -374,7 +390,7 @@ extension EngineV2VisionPrefill.PreparedSubmission {
 /// persisted or shared unscoped. `tenantScopedKey` is the tenant-scoped shared
 /// media key derivation: HMAC-SHA256 keyed by the tenant salt over
 /// `darkbloom.media-content-key.tenant.v1` followed directly by the 32-byte raw
-/// content key (no length prefix between them), failing closed on nil/empty
+/// content key (no length prefix between them), failing closed on nil/empty/whitespace-only
 /// salt. Both `key` and `tenantScopedKey` return nil while
 /// `DARKBLOOM_PREFIX_CACHE_MEDIA_PREFIX_KEYS` is off, so the ingest path runs
 /// unchanged by default. The plan is unwired; descriptor capture in media
@@ -404,14 +420,15 @@ enum EngineV2MediaContentKey {
 
     /// Shared/persisted media key: HMAC-SHA256 under the tenant salt over
     /// `tenantScopedDomain` followed directly by the 32-byte raw content key.
-    /// Nil while the switch is off, on nil/empty `tenantSalt`, or on an
-    /// invalid descriptor.
+    /// Nil while the switch is off, on nil/empty/whitespace-only `tenantSalt`,
+    /// or on an invalid descriptor.
     static func tenantScopedKey(
         _ descriptor: Descriptor, tenantSalt: String?,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Data? {
         guard EngineV2MediaPrefixCacheKeys.isEnabled(environment: environment),
-            let tenantSalt, !tenantSalt.isEmpty,
+            let tenantSalt,
+            !tenantSalt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
             let rawKey = underlyingKey(descriptor)
         else { return nil }
         var message = Data(tenantScopedDomain.utf8)

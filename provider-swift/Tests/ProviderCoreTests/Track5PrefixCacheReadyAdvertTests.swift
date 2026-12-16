@@ -228,6 +228,12 @@ struct Track5PrefixCacheReadyAdvertTests {
         store.publishReady(requestID: .init(5), positions: [512])
         #expect(growing.snapshot.count == 1)
 
+        let extreme = SSDPrefixCacheReadyAdvert(
+            chainKey: Data([1]), epoch: "e1",
+            anchors: [PrefixCacheAnchor(chainHash: String(repeating: "a", count: 64), tokenCount: 256)],
+            advertisedAt: Int64.min)
+        #expect(!extreme.suppresses(
+            chainKey: Data([1]), epoch: "e1", anchors: extreme.anchors, now: Int64.max))
         let anchors = [PrefixCacheAnchor(chainHash: String(repeating: "a", count: 64), tokenCount: 256)]
         let record = SSDPrefixCacheReadyAdvert(
             chainKey: Data([1]), epoch: "e1", anchors: anchors, advertisedAt: 1_000)

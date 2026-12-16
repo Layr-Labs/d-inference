@@ -405,7 +405,7 @@ struct SSDPrefixCacheReadyAdvert: Equatable {
         chainKey: Data, epoch: String?, anchors: [PrefixCacheAnchor], now: Int64
     ) -> Bool {
         guard self.chainKey == chainKey, self.epoch == epoch, self.anchors == anchors else { return false }
-        let elapsed = now - advertisedAt
-        return elapsed >= 0 && elapsed < SSDPrefixCacheReadyAnchorPolicy.reannounceIntervalSeconds
+        let (elapsed, overflow) = now.subtractingReportingOverflow(advertisedAt)
+        return !overflow && elapsed >= 0 && elapsed < SSDPrefixCacheReadyAnchorPolicy.reannounceIntervalSeconds
     }
 }

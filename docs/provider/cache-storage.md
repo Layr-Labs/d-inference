@@ -41,7 +41,7 @@ a separate disk. These commands affect cache payloads; use
    the provider media key derivation is an unwired proposal and must not be
    enabled with the SDK media flag until the shared contract lands; its
    `EngineV2MediaContentKey.tenantScopedKey` is the tenant-scoped shared media
-   key derivation and fails closed on a nil/empty salt. The
+   key derivation and fails closed on a nil/empty/whitespace-only salt. The
    LaunchAgent forwards all provider switches above and the SDK-read
    `DARKBLOOM_PREFIX_MEDIA_BLOCK_KEYS`, `DARKBLOOM_PREFIX_REQUIRE_TENANT_SALT`,
    `DARKBLOOM_PREFIX_SHARED_MEDIA_PREFIX`,

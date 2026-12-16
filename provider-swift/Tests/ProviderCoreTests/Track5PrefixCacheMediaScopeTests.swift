@@ -6,7 +6,7 @@ import Testing
 
 @testable import ProviderCore
 
-/// Wave 2 Track 5 media prefix cache tenant scoping: fail-closed nil/empty
+/// Wave 2 Track 5 media prefix cache tenant scoping: fail-closed nil/empty/whitespace-only
 /// tenant salt on the provider pre-media plan, tenant-scoped HMAC media keys,
 /// and strict descriptor validation.
 @Suite("Track 5 prefix cache media tenant scope")
@@ -36,7 +36,7 @@ struct Track5PrefixCacheMediaScopeTests {
 
     private func validRaster(width: Int, height: Int, frames: Int) -> Data {
         let count = width * height * frames * 3
-        return Data((0 ..< count).map { UInt8(truncatingIfNeeded: $0 + 1) })
+        return Data((0 ..< count).map { UInt8(truncatingIfNeeded: $0) })
     }
 
     private func validDescriptor(
@@ -77,7 +77,7 @@ struct Track5PrefixCacheMediaScopeTests {
     func missingTenantSaltFailsClosed() throws {
         #expect(EngineV2HybridPrefixIdentityBuilder.Failure.missingTenantSalt
             == EngineV2HybridPrefixIdentityBuilder.Failure.missingTenantSalt)
-        for salt in [nil, ""] as [String?] {
+        for salt in [nil, "", " ", "\n\t"] as [String?] {
             #expect(throws: EngineV2HybridPrefixIdentityBuilder.Failure.missingTenantSalt) {
                 _ = try makePlan(cacheSalt: salt, environment: enabled)
             }
@@ -140,6 +140,8 @@ struct Track5PrefixCacheMediaScopeTests {
             descriptor, tenantSalt: nil, environment: enabled) == nil)
         #expect(EngineV2MediaContentKey.tenantScopedKey(
             descriptor, tenantSalt: "", environment: enabled) == nil)
+        #expect(EngineV2MediaContentKey.tenantScopedKey(
+            descriptor, tenantSalt: " \t", environment: enabled) == nil)
 
         let rawKey = try #require(EngineV2MediaContentKey.key(descriptor, environment: enabled))
         let scopedA = try #require(EngineV2MediaContentKey.tenantScopedKey(
@@ -231,6 +233,27 @@ struct Track5PrefixCacheMediaScopeTests {
         #expect(EngineV2MediaContentKey.key(
             validDescriptor(sampler: String(repeating: "é", count: 2049)),
             environment: enabled) == nil)
+    }
+
+    @Test("plan and hashing fail closed on out-of-range geometry, block size and tokens")
+    func boundsFailClosed() throws {
+        #expect(throws: EngineV2HybridPrefixIdentityBuilder.Failure.invalidGeometry) {
+            _ = try makePlan(cacheSalt: "tenant-a", environment: enabled, blockSize: Int(UInt32.max) + 1)
+        }
+        #expect(throws: EngineV2HybridPrefixIdentityBuilder.Failure.invalidGeometry) {
+            _ = try makePlan(
+                cacheSalt: "tenant-a", environment: enabled,
+                spans: [CBv2ImageSpan(tokenOffset: Int(UInt32.max) + 1, length: 2)])
+        }
+        #expect(throws: EngineV2HybridPrefixIdentityBuilder.Failure.invalidGeometry) {
+            _ = try makePlan(
+                cacheSalt: "tenant-a", environment: enabled,
+                spans: [CBv2ImageSpan(tokenOffset: 1, length: Int.max)])
+        }
+        let plan = try #require(try makePlan(cacheSalt: "tenant-a", environment: enabled))
+        let tooLarge = (0 ..< 10).map { $0 == 0 ? Int(UInt32.max) + 1 : 11 + $0 }
+        #expect(plan.prefixChainHashes(tokens: tooLarge, promptContractID: contract).isEmpty)
+        #expect(plan.prefixChainHashes(tokens: tokens(10), promptContractID: contract).count == 2)
     }
 
     @Test("tenant-scoped key matches frozen cross-repo golden vectors")

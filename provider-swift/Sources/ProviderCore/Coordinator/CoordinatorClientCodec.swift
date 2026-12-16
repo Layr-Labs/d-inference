@@ -22,7 +22,9 @@ public enum CoordinatorClientCodec {
         memberRegistrationNonce: String? = nil,
         clusterResume: ClusterMembership.Resume? = nil,
         appAttestResumeNonce: String? = nil,
-        busy: ProviderBusy? = nil
+        busy: ProviderBusy? = nil,
+        pressureProtocol: Int? = nil,
+        pressure: ProviderPressureSignal? = nil
     ) -> ProviderMessage {
         // A token that arrived after the config was built (APNs slow at startup)
         // overrides the config value so a reconnect re-registers WITH it.
@@ -112,7 +114,9 @@ public enum CoordinatorClientCodec {
             requestSigning: memberMode ? nil : config.blindRequests.flatMap {
                 ProviderRequestSigning(pins: $0.pins, now: Date())
             },
-            attestationSigningProtocol: AttestationSigningProtocol.advertised.rawValue
+            attestationSigningProtocol: AttestationSigningProtocol.advertised.rawValue,
+            pressureProtocol: pressureProtocol,
+            pressure: pressure
         ))
     }
 
@@ -134,7 +138,9 @@ public enum CoordinatorClientCodec {
         memberRegistrationNonce: String? = nil,
         clusterResume: ClusterMembership.Resume? = nil,
         appAttestResumeNonce: String? = nil,
-        busy: ProviderBusy? = nil
+        busy: ProviderBusy? = nil,
+        pressureProtocol: Int? = nil,
+        pressure: ProviderPressureSignal? = nil
     ) throws -> Data {
         try ProviderProtocolCodec.encodeProviderMessage(
             registrationMessage(
@@ -155,7 +161,9 @@ public enum CoordinatorClientCodec {
                 memberRegistrationNonce: memberRegistrationNonce,
                 clusterResume: clusterResume,
                 appAttestResumeNonce: appAttestResumeNonce,
-                busy: busy
+                busy: busy,
+                pressureProtocol: pressureProtocol,
+                pressure: pressure
             )
         )
     }
@@ -178,7 +186,9 @@ public enum CoordinatorClientCodec {
         modelAutopilot: ModelAutopilotSnapshot? = nil,
         clusterSession: ClusterSessionStatus? = nil,
         busy: ProviderBusy? = nil,
-        coordinatorConnectionCheck: String? = nil
+        coordinatorConnectionCheck: String? = nil,
+        pressureProtocol: Int? = nil,
+        pressure: ProviderPressureSignal? = nil
     ) -> ProviderMessage {
         .heartbeat(ProviderMessage.Heartbeat(
             status: status,
@@ -198,7 +208,9 @@ public enum CoordinatorClientCodec {
             modelAutopilot: modelAutopilot,
             clusterSession: clusterSession,
             busy: busy,
-            coordinatorConnectionCheck: coordinatorConnectionCheck
+            coordinatorConnectionCheck: coordinatorConnectionCheck,
+            pressureProtocol: pressureProtocol,
+            pressure: pressure
         ))
     }
 
@@ -234,7 +246,9 @@ public enum CoordinatorClientCodec {
             return .inferenceError(ProviderMessage.InferenceError(
                 requestId: requestId,
                 failure: failure,
-                profile: profile?.wireObject()
+                profile: profile?.wireObject(),
+                retryAfterMs: failure.retryAfterMs,
+                shedReason: failure.shedReason
             ))
 
         case .attestationResponse(let payload):

@@ -1,6 +1,6 @@
 # Native block-generation adapter
 
-> Last updated: 2026-12-15
+> Last updated: 2026-12-16
 
 This page explains the native block engine and its provider bridge boundary.
 DiffusionGemma uses explicit native-container ownership through ordinary slot
@@ -93,6 +93,13 @@ Fused multi-row GPU execution remains unimplemented. Page-backed storage and
 native checkpoint transport below have separate qualification boundaries.
 Prepared media can reuse compatible native prefixes under the identity and
 boundary rules below; registry modality publication remains a separate action.
+
+The provider's optional `pressure-signals` beta reuses the existing typed
+capacity failure path for pre-accept shedding: a refused request keeps the
+native engine completely untouched and the enriched `inference_error` may carry
+the additive `retry_after_ms` and `shed_reason` fields documented in
+[protocol messages](../reference/protocol-messages.md#pressure-and-drain-signals).
+With the beta off the inference failure mapping and frame bytes are unchanged.
 
 ## Resident text-prefix reuse
 

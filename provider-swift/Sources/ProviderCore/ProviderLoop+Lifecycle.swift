@@ -1,7 +1,7 @@
 import Foundation
 
 extension ProviderLoop {
-    internal func beginServingDrain(owner: ProviderDrain.Owner) {
+    internal func beginServingDrain(owner: ProviderDrain.Owner, deadlineMs: Int64? = nil) {
         servingDrain.begin(owner)
         // Before registration there is no event reader to wake the startup
         // gate. Stop its driver and release the wait as soon as draining owns
@@ -16,6 +16,7 @@ extension ProviderLoop {
         state.refusingNewWork = true
         // A pair leader's waiting local requests hear the drain now.
         wakeClusterPairLocalWaiters()
+        publishPressureDrainState(deadlineMs: deadlineMs)
     }
 
     internal var lifecycleRemaining: Int {
@@ -60,7 +61,8 @@ extension ProviderLoop {
     }
 
     private func performLifecycleDrain(request: ProviderDrainRequest) async -> ProviderDrainStatus {
-        beginServingDrain(owner: .lifecycle)
+        let drainDeadlineMs = Int64((Date().timeIntervalSince1970 + Double(request.timeoutSeconds)) * 1000)
+        beginServingDrain(owner: .lifecycle, deadlineMs: drainDeadlineMs)
         pendingRetirementReconnect?.cancel()
         pendingRetirementReconnect = nil
         // Stop/signal preempts read-only validation, but inventory transactions

@@ -244,6 +244,8 @@ public enum ProviderProtocolCodec {
             try fields.append(("busy_since_ms", encodeValue(busy.sinceMs)))
             try appendIfPresent(busy.addon, key: "busy_addon", to: &fields)
         }
+        try appendIfPresent(register.pressureProtocol, key: "pressure_protocol", to: &fields)
+        try appendIfPresent(register.pressure, key: "pressure", to: &fields)
 
         return makeObject(fields)
     }

@@ -126,6 +126,10 @@ extension ProviderLoop {
                 guard let self else { return [] }
                 return await self.mtpSlotMetricsSamplesForLocal()
             },
+            pressureSample: { [weak self] in
+                guard let self else { return nil }
+                return await self.pressureMetricsSampleForLocal()
+            },
             responseTracker: localResponseTracker,
             onServerRunning: onServerRunning,
             modelTypeProvider: { [weak self] modelId in

@@ -735,6 +735,7 @@ public final class MockCoordinator: @unchecked Sendable {
         lock.withLock {
             switch parsed {
             case .drainBarrier(let id): captured.drainBarriers.append(id)
+            case .drainBarrierNotice(let notice): captured.drainBarriers.append(notice.requestId)
             case .appAttestShadow(let p): captured.appAttestShadow.append(p)
             case .appAttestResume(let p): captured.appAttestResume.append(p)
             case .register(let r):
@@ -769,6 +770,8 @@ public final class MockCoordinator: @unchecked Sendable {
         eventContinuation.yield(.providerMessage(parsed))
         if acknowledgeDrains, case .drainBarrier(let id) = parsed {
             Task { try? await self.sendCoordinatorMessage(.drainAck(id)) }
+        } else if acknowledgeDrains, case .drainBarrierNotice(let notice) = parsed {
+            Task { try? await self.sendCoordinatorMessage(.drainAck(notice.requestId)) }
         }
         if acknowledgeModelReplacements, case .modelsReplace(let replacement) = parsed {
             let rejection = modelReplacementRejection ?? (replacement.models.contains {

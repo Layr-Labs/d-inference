@@ -50,7 +50,7 @@ extension ProviderLoop {
             return report(.refused)
         }
         logger.info("Cluster update: the pair takes no new requests; finishing the accepted ones (at most \(request.timeoutSeconds) s)")
-        beginUpdateDraining()
+        beginUpdateDraining(deadlineMs: Int64((Date().timeIntervalSince1970 + Double(request.timeoutSeconds)) * 1000))
         report(.draining)
         let drained = await waitForInflightDrain(timeout: .seconds(request.timeoutSeconds), reason: "the cluster's update")
         guard owned() else { return }

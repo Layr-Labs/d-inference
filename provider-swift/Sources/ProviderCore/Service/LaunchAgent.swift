@@ -1148,6 +1148,9 @@ public enum LaunchAgent: Sendable {
         ClusterJournalAutoRecover.environmentKey,
         ClusterUpdateReplanGuard.environmentKey,
         ServingVolumeCheck.environmentKey,
+        // Provider pressure/drain signalling + predictive shedding opt-in / rollback.
+        ProviderPressureSignals.environmentKey,
+        ProviderPressureSignals.alternateEnvironmentKey,
     ] + inferencePassthroughEnvKeys
 
     /// Build the daemon `EnvironmentVariables` map from a source environment,

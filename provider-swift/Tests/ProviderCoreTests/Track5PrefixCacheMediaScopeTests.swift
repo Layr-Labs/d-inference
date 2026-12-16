@@ -232,4 +232,34 @@ struct Track5PrefixCacheMediaScopeTests {
             validDescriptor(sampler: String(repeating: "é", count: 2049)),
             environment: enabled) == nil)
     }
+
+    @Test("tenant-scoped key matches frozen cross-repo golden vectors")
+    func tenantScopedKeyGoldenVectors() throws {
+        func hex(_ data: Data) -> String {
+            data.map { String(format: "%02x", $0) }.joined()
+        }
+        let descriptor = validDescriptor()
+        let raw = try #require(EngineV2MediaContentKey.key(descriptor, environment: enabled))
+        #expect(hex(raw) == "3d146fbb00df1b06fe03d42b18dff3637ccaa231a20ad64ff8f7f9e6cb894746")
+        let tenantA = try #require(EngineV2MediaContentKey.tenantScopedKey(
+            descriptor, tenantSalt: "tenant-a", environment: enabled))
+        #expect(hex(tenantA) == "e481943a702a735d6b0283a3fc25ef7cb3f8b12bd54ff76d610d959cf5147c8c")
+        let tenantB = try #require(EngineV2MediaContentKey.tenantScopedKey(
+            descriptor, tenantSalt: "tenant-b", environment: enabled))
+        #expect(hex(tenantB) == "337bb5b0a460ecaf1e6efcddd211a741112a3d46effee1e9eaecfa0f8489dfdc")
+
+        // The shared derivation rejects the same invalid descriptors as `key`.
+        for invalid in [
+            validDescriptor(kind: ""),
+            validDescriptor(kind: String(repeating: "é", count: 33)),
+            validDescriptor(sampler: String(repeating: "s", count: 4097)),
+            EngineV2MediaContentKey.Descriptor(
+                kind: "image", uprightWidth: 2, uprightHeight: 3, frames: 1,
+                samplerConfig: "bilinear", canonicalUprightRGB8: Data([1, 2, 3])),
+        ] {
+            #expect(EngineV2MediaContentKey.key(invalid, environment: enabled) == nil)
+            #expect(EngineV2MediaContentKey.tenantScopedKey(
+                invalid, tenantSalt: "tenant-a", environment: enabled) == nil)
+        }
+    }
 }

@@ -359,13 +359,14 @@ extension SSDHybridCheckpointStore: SSDEvictableStore, DurablePrefixCacheEvidenc
             }
             proof.announcedAnchors = bounded
             proof.anchors = bounded
-            readyAdverts[chainKey] = SSDPrefixCacheReadyAdvert(
-                chainKey: chainKey, epoch: proof.epoch, anchors: bounded, advertisedAt: now)
-            if readyAdverts.count > SSDPrefixCacheReadyAnchorPolicy.maxTrackedChains,
+            if readyAdverts[chainKey] == nil,
+                readyAdverts.count >= SSDPrefixCacheReadyAnchorPolicy.maxTrackedChains,
                 let oldest = readyAdverts.min(by: { $0.value.advertisedAt < $1.value.advertisedAt })?.key
             {
                 readyAdverts.removeValue(forKey: oldest)
             }
+            readyAdverts[chainKey] = SSDPrefixCacheReadyAdvert(
+                chainKey: chainKey, epoch: proof.epoch, anchors: bounded, advertisedAt: now)
             return (proof, PrefixCacheReadyResult(
                 readyTokens: Int(latest.tokenCount), requiredRecomputeTokens: 0,
                 expectedPrefillTokensSaved: Int(latest.tokenCount), tier: .ssd,

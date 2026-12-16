@@ -172,8 +172,8 @@ unset or `0`.
 - Pre-media blocks: whole blocks strictly before `firstMediaTokenOffset`
   (integer floor division) hash with the parent v1 `CBv2BlockHasher`, the
   original non-empty tenant `cacheSalt` verbatim as `scopeID`, and the same
-  prompt contract and tokens; nil/empty `cacheSalt` fails closed
-  (`missingTenantSalt`). The media-bound checkpoint salt is no longer folded
+  prompt contract and tokens; nil/empty `cacheSalt` fails closed before
+  geometry/array validation (`missingTenantSalt`). The media-bound checkpoint salt is no longer folded
   into those blocks, so changed media does not invalidate earlier text/system
   blocks. Blocks holding or following the first media span keep the caller's
   media-bound scope — not the SDK v2 media chain. Attention contract and
@@ -256,8 +256,8 @@ pending or ready with a partial index (`SSDHybridCheckpointStore+Maintenance.swi
   safe file, fresh chain within read-byte and stage-time caps), ascending with
   the deepest as `finalAnchor`; more than 16 fresh anchors keeps the earliest
   checkpoint plus the deepest 15, an unchanged bounded set is not re-sent
-  within a request (`ReadyReceipt.announcedAnchors`), and empty `positions`
-  emits nothing. Across requests, cross-request dedupe suppresses an identical
+  within a request (`ReadyReceipt.announcedAnchors`), and the empty
+  `positions` guard emits nothing. Across requests, cross-request dedupe suppresses an identical
   anchor set on the same prompt-chain root and cache epoch for 60 s (reannounce
   interval), re-emitting on a changed set, after 60 s, or after an epoch change
   (old-epoch dedupe entries are cleared); the dedupe map is bounded to 64

@@ -334,4 +334,37 @@ struct Track5PrefixCacheReadyAdvertTests {
         store.publishReady(requestID: .init(1), positions: [512])
         #expect(first.snapshot.count == 1)
     }
+
+    @Test("dedupe map stays bounded to 64 chains and keeps the newest inserted chain")
+    func dedupeMapBounded() throws {
+        let root = try makeRoot("bounds")
+        defer { try? FileManager.default.removeItem(at: root.root) }
+        let clock = Clock(1_000)
+        let store = try makeStore(
+            root: root.root, modelRoot: root.modelRoot, readyFullAnchors: true,
+            now: { clock.get() })
+        defer { store.close() }
+        var tokens: [Int] = []
+        for chain in 0 ..< 65 {
+            tokens = [10_000 + chain] + Array(1 ..< 257)
+            try addAnchor(store: store, tokens: tokens, block: 0)
+            let publications = register(store, id: UInt64(chain + 1), tokens: tokens)
+            store.publishReady(requestID: .init(UInt64(chain + 1)), positions: [256])
+            #expect(publications.snapshot.count == 1, "chain \(chain)")
+        }
+        #expect(store.readyAdverts.count == SSDPrefixCacheReadyAnchorPolicy.maxTrackedChains)
+        let newestKey = try #require(store.hashes(tokens: tokens, scope: "tenant-a").first)
+        #expect(store.readyAdverts[newestKey] != nil)
+
+        // A clock set backwards must not evict the just-inserted chain.
+        clock.set(10)
+        let backwards = [10_100] + Array(1 ..< 257)
+        try addAnchor(store: store, tokens: backwards, block: 0, lastAccess: 1_000)
+        let publications = register(store, id: 100, tokens: backwards)
+        store.publishReady(requestID: .init(100), positions: [256])
+        #expect(publications.snapshot.count == 1)
+        let backwardsKey = try #require(store.hashes(tokens: backwards, scope: "tenant-a").first)
+        #expect(store.readyAdverts.count == SSDPrefixCacheReadyAnchorPolicy.maxTrackedChains)
+        #expect(store.readyAdverts[backwardsKey] != nil)
+    }
 }

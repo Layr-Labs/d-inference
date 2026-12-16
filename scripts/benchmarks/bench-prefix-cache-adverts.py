@@ -7,9 +7,9 @@ request and coordinator anchor upserts for three provider strategies:
 
   * parent_positions_only: parent dba7f9ef, announces only this request's
     durable boundary positions.
-  * full_anchor_always: f0aa4bb2, announces the bounded full currently durable
-    anchor set on every request, ignoring positions and without cross-request
-    dedupe.
+  * full_anchor_always: the Wave-1 flag-on path before cross-request dedupe
+    (255cca6344), announcing the bounded full currently durable anchor set on
+    every nonempty publish, ignoring positions and without cross-request dedupe.
   * full_anchor_deduped: DARKBLOOM_PREFIX_CACHE_READY_FULL_ANCHORS=1, empty
     positions guard plus a 60 s cross-request identical-set dedupe and a
     16-anchor cap (earliest plus deepest 15).
@@ -32,7 +32,7 @@ DEFAULT_ASSUMPTIONS = [
     "A duplicate turn (--duplicate-turns) repeats the previous turn's prompt and publishes its already-durable boundary position (nonempty positions, unchanged anchor set), modeling a re-publication for an already-durable endpoint.",
     "An anchor is fresh when created no more than --ttl-seconds earlier; sliding-hit TTL extension is not modeled. Only anchors at or below the request's prompt_tokens are in the prompt chain.",
     "parent_positions_only announces the fresh valid anchors among positions only, deduped within one request; empty positions emit no ReadyV2 receipt.",
-    "full_anchor_always models f0aa4bb2: it ignores positions, emits the capped fresh durable anchor set on every request (including empty positions) and has no cross-request dedupe.",
+    "full_anchor_always models the Wave-1 255cca6344 flag-on path before cross-request dedupe: an empty positions turn emits nothing (the same guard as full_anchor_deduped), and every nonempty publish emits the capped fresh durable anchor set regardless of positions with no cross-request dedupe. (Older f0aa4bb2 had no empty-positions guard and would also emit on a skip-write turn.)",
     "full_anchor_deduped models DARKBLOOM_PREFIX_CACHE_READY_FULL_ANCHORS=1: empty positions emit nothing; the emitted set is capped at anchor_cap (earliest plus the deepest anchor_cap-1); an identical set is suppressed while less than reannounce_seconds has elapsed since the last announcement in the same epoch; a changed set or elapsed interval re-emits; an epoch change clears durable anchors and the dedupe state.",
     "coordinator_anchor_upserts counts one holder upsert per anchor entry received in ReadyV2 ready_anchors arrays (sum of anchor counts across emitted receipts); no coordinator-side duplicate suppression is modeled.",
     "All values are simulated from these assumptions, not measured provider or coordinator data.",
@@ -185,9 +185,13 @@ def simulate(mode: str, cfg: Config, turns: list[dict[str, Any]]) -> dict[str, A
             if not anchors:
                 emitted = False
         elif mode == "full_anchor_always":
-            anchors = capped_anchors(fresh_durable, cfg.anchor_cap)
-            if not anchors:
+            if not positions:
                 emitted = False
+                suppressed_reason = "empty_positions_guard"
+            else:
+                anchors = capped_anchors(fresh_durable, cfg.anchor_cap)
+                if not anchors:
+                    emitted = False
         elif mode == "full_anchor_deduped":
             if not positions:
                 emitted = False
@@ -241,7 +245,7 @@ def simulate(mode: str, cfg: Config, turns: list[dict[str, Any]]) -> dict[str, A
 
 MODE_LABELS = {
     "parent_positions_only": "Parent positions-only",
-    "full_anchor_always": "Full-anchor always (f0aa4bb2)",
+    "full_anchor_always": "Full-anchor always (255cca flag on, no cross-request dedupe)",
     "full_anchor_deduped": "Full-anchor deduped (READY_FULL_ANCHORS=1)",
 }
 
@@ -290,7 +294,7 @@ def markdown_report(report: dict[str, Any]) -> str:
         "",
         "## Per-request anchors published",
         "",
-        "| Turn | Time s | Prompt tokens | Turn kind | Positions | Parent positions-only | Full-anchor always (f0aa4bb2) | Full-anchor deduped (READY_FULL_ANCHORS=1) |",
+        "| Turn | Time s | Prompt tokens | Turn kind | Positions | Parent positions-only | Full-anchor always (255cca flag on, no dedupe) | Full-anchor deduped (READY_FULL_ANCHORS=1) |",
         "|---:|---:|---:|---|---|---:|---:|---:|",
     ])
     rows = report["modes"]["parent_positions_only"]["per_request"]

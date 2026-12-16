@@ -283,6 +283,9 @@ final class CoordinatorStub: URLProtocol, @unchecked Sendable {
         let body: Data
         /// No answer: the request fails on the way with this error.
         var failure: URLError.Code? = nil
+        /// False: the response carries no `Content-Length`, so its client
+        /// learns the body's size only by reading it.
+        var announcesLength = true
 
         static func json(_ status: Int, _ text: String) -> Reply {
             Reply(status: status, body: Data(text.utf8))
@@ -331,10 +334,9 @@ final class CoordinatorStub: URLProtocol, @unchecked Sendable {
         guard let url = request.url,
               let response = HTTPURLResponse(
                 url: url, statusCode: reply.status, httpVersion: "HTTP/1.1",
-                headerFields: [
-                    "Content-Type": "application/json",
-                    "Content-Length": "\(reply.body.count)",
-                ])
+                headerFields: reply.announcesLength
+                    ? ["Content-Type": "application/json", "Content-Length": "\(reply.body.count)"]
+                    : ["Content-Type": "application/json"])
         else {
             client?.urlProtocol(self, didFailWithError: URLError(.badURL))
             return

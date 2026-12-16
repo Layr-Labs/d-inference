@@ -291,7 +291,7 @@ struct SandboxBootstrap: Sendable {
 
     /// Streams `url` into `file` (owner-only), stopping past `expected.bytes`;
     /// throws `archiveMismatch` unless size and SHA-256 are the manifest's.
-    private static func download(_ url: URL, to file: URL, expected: SandboxRelease.Archive) async throws {
+    static func download(_ url: URL, to file: URL, expected: SandboxRelease.Archive) async throws {
         guard FileManager.default.createFile(atPath: file.path, contents: nil, attributes: [.posixPermissions: 0o600]),
               let handle = try? FileHandle(forWritingTo: file) else {
             throw Failure.localFiles("could not write \(file.path)")
@@ -357,13 +357,13 @@ struct SandboxBootstrap: Sendable {
     }
 
     /// A new directory only this user can enter, under the per-user temporary
-    /// directory.
+    /// directory: `mkdtemp(3)` creates it with mode 0700 in one step.
     static func privateDirectory() throws -> URL {
-        let directory = FileManager.default.temporaryDirectory
-            .appendingPathComponent("darkbloom-sandbox-setup-\(UUID().uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(
-            at: directory, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
-        return directory
+        let template = FileManager.default.temporaryDirectory
+            .appendingPathComponent("darkbloom-sandbox-setup-XXXXXXXX").path
+        var name = Array(template.utf8CString)
+        guard mkdtemp(&name) != nil else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        return URL(fileURLWithPath: String(cString: name), isDirectory: true)
     }
 
     private static func writePrivate(_ data: Data, to file: URL) throws {

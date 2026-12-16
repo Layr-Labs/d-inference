@@ -217,13 +217,48 @@ struct SandboxSetupTrustTests {
             + "== exit 0\nrequests [\"/v1/addon/install\"]\n" + Self.ranNothing))
     }
 
-    @Test("an archive that does not match its signed manifest is never unpacked or run")
+    @Test("an archive that does not match its signed manifest, or runs past its signed size, is never unpacked or run")
     func tamperedArchive() async throws {
-        let (output, errors) = try await Self.setup("tampered archive")
-        #expect(errors.contains("The downloaded add-on archive does not match its signed release manifest, so setup "
-            + "did not unpack it. Nothing changed."))
-        #expect(output.hasSuffix("== exit 1\nrequests [\"/v1/addon/install\", "
-            + "\"/v1/addon/releases/1.4.0/DarkbloomSandbox.zip\"]\n" + Self.ranNothing))
+        for scenario in ["tampered archive", "longer archive"] {
+            let (output, errors) = try await Self.setup(scenario)
+            #expect(errors.contains("The downloaded add-on archive does not match its signed release manifest, so "
+                + "setup did not unpack it. Nothing changed."), "\(scenario)")
+            #expect(output.hasSuffix("== exit 1\nrequests [\"/v1/addon/install\", "
+                + "\"/v1/addon/releases/1.4.0/DarkbloomSandbox.zip\"]\n" + Self.ranNothing), "\(scenario)")
+        }
+    }
+
+    @Test("an archive longer than its signed size stops while it streams, or at its announced length")
+    func archiveSizeCap() async throws {
+        let result = try await #require(processExitsWith: .success, observing: [\.standardOutputContent]) {
+            _ = try CLICommandSandbox.enter(autoRestart: false)
+            let url = try #require(URL(string: "https://sandbox.invalid/v1/addon/releases/1.4.0/DarkbloomSandbox.zip"))
+            let signed = Data(repeating: 0x41, count: 1_000)
+            let expected = SandboxRelease.Archive(sha256: SHA256.hash(data: signed).hexString, bytes: 1_000)
+            let longer = signed + Data(repeating: 0x42, count: 1 << 20)
+            for (body, announced) in [(longer, false), (longer, true), (signed, false)] {
+                CoordinatorStub.install([url.path: .init(status: 200, body: body, announcesLength: announced)])
+                let directory = try SandboxBootstrap.privateDirectory()
+                defer { try? FileManager.default.removeItem(at: directory) }
+                let file = directory.appendingPathComponent("DarkbloomSandbox.zip")
+                let label = "\(body.count) bytes, length \(announced ? "announced" : "unannounced")"
+                do {
+                    try await SandboxBootstrap.download(url, to: file, expected: expected)
+                    print("\(label): accepted")
+                } catch {
+                    let kept = (try? FileManager.default.attributesOfItem(atPath: file.path))?[.size] as? Int ?? -1
+                    print("\(label): \(error) Kept at most the signed size: \(kept <= 1_000).")
+                }
+            }
+        }
+        let refusal = "The downloaded add-on archive does not match its signed release manifest, so setup did not "
+            + "unpack it. Kept at most the signed size: true."
+        #expect(decodedText(result.standardOutputContent).hasSuffix("""
+            1049576 bytes, length unannounced: \(refusal)
+            1049576 bytes, length announced: \(refusal)
+            1000 bytes, length unannounced: accepted
+
+            """))
     }
 
     @Test("an unpacked app that is not the manifest's agent build runs nothing")
@@ -315,25 +350,46 @@ struct SandboxSetupTrustTests {
 /// The add-on release keys this build pins, and the rules for its lists.
 @Suite("darkbloom sandbox setup's pinned add-on release keys")
 struct SandboxReleaseKeysTests {
-    /// The release gate: a build whose production list is still empty
-    /// cannot verify any production release, so it must not ship.
+    /// Every key the tests sign with or name: a key anyone with this
+    /// repository can sign with.
+    static var testKeys: Set<String> {
+        SandboxReleaseKeys.publishedTestKeys.union([
+            FakeSandboxRelease.ContractFixture.publicKey, FakeSandboxRelease.signer.publicKey.rawRepresentation.hexString,
+            testKey.publicKey.rawRepresentation.hexString,
+        ])
+    }
+
+    /// The release gate: a build whose production list is still empty, or
+    /// names a key the tests sign with or a published test key, cannot verify
+    /// a production release, so it must not ship.
     @Test("production's add-on release keys are pinned")
     func productionPinned() throws {
         let keys = try SandboxReleaseKeys.pinned(for: .prod)
         #expect(!keys.isEmpty)
         #expect(keys.keys.allSatisfy { SandboxReleaseKeys.admits($0, prefixes: SandboxReleaseKeys.productionPrefixes) })
         #expect(try SandboxReleaseKeys.parse(Data(SandboxReleaseKeys.production.utf8)).count == keys.count)
+        for (keyID, key) in keys {
+            #expect(!Self.testKeys.contains(key.rawRepresentation.hexString), "\(keyID) is a test key")
+        }
+        for key in Self.testKeys {
+            #expect(!SandboxReleaseKeys.production.lowercased().contains(key), "\(key)")
+        }
     }
 
-    static let fixtureList =
-        #"{"prod-addon-release-1":"d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"}"#
+    /// A key no test vector publishes, derived here so no list in this file
+    /// can be pasted as production's.
+    static let testKey = try! Curve25519.Signing.PrivateKey(
+        rawRepresentation: Data(SHA256.hash(data: Data("darkbloom sandbox release keys tests".utf8))))
+
+    static func list(_ keyID: String, _ key: Curve25519.Signing.PublicKey = testKey.publicKey) -> String {
+        #"{"\#(keyID)":"\#(key.rawRepresentation.hexString)"}"#
+    }
 
     @Test("a key list parses as the add-on's release-keys.json does; anything else is refused")
     func parsing() throws {
-        let keys = try SandboxReleaseKeys.parse(Data(Self.fixtureList.utf8))
-        #expect(keys["prod-addon-release-1"]?.rawRepresentation
-            == FakeSandboxRelease.signer.publicKey.rawRepresentation)
-        let key = FakeSandboxRelease.ContractFixture.publicKey
+        let keys = try SandboxReleaseKeys.parse(Data(Self.list("prod-addon-release-1").utf8))
+        #expect(keys["prod-addon-release-1"]?.rawRepresentation == Self.testKey.publicKey.rawRepresentation)
+        let key = Self.testKey.publicKey.rawRepresentation.hexString
         let seventeen = "{" + (1...17).map { #""prod-addon-release-\#($0)":"\#(key)""# }.joined(separator: ",") + "}"
         for refused in ["{}", "[]", "", seventeen, #"{"prod-addon-release-1":"\#(key.uppercased())"}"#,
                         #"{"prod-addon-release-1":"\#(key.dropLast(2))"}"#, #"{"prod-addon-release-1":1}"#,
@@ -347,16 +403,16 @@ struct SandboxReleaseKeysTests {
 
     @Test("a build takes only its environments' key IDs: production's in every build, development's in dev and staging")
     func environments() throws {
-        let production = SandboxReleaseKeys.productionPrefixes
+        let prefixes = SandboxReleaseKeys.productionPrefixes
         for admitted in ["prod-addon-release-1", "prod-k8s-addon-release-2", "prod-addon-release-123456789"] {
-            #expect(SandboxReleaseKeys.admits(admitted, prefixes: production), "\(admitted)")
+            #expect(SandboxReleaseKeys.admits(admitted, prefixes: prefixes), "\(admitted)")
         }
         for refused in ["prod-addon-release-0", "prod-addon-release-01", "prod-addon-release-1234567890",
                         "prod-addon-release-", "prod-addon-release-1a", "dev-addon-release-1", "addon-release-1"] {
-            #expect(!SandboxReleaseKeys.admits(refused, prefixes: production), "\(refused)")
+            #expect(!SandboxReleaseKeys.admits(refused, prefixes: prefixes), "\(refused)")
         }
-        let key = FakeSandboxRelease.ContractFixture.publicKey
-        let development = #"{"dev-k8s-addon-release-1":"\#(key)"}"#
+        let production = Self.list("prod-addon-release-1")
+        let development = Self.list("dev-k8s-addon-release-1")
         // A development key in production's list is not admitted.
         #expect(throws: SandboxReleaseKeys.Failure.noPinnedKey) {
             try SandboxReleaseKeys.pinned(for: .prod, production: development, development: "{}")
@@ -365,16 +421,76 @@ struct SandboxReleaseKeysTests {
             #expect(throws: SandboxReleaseKeys.Failure.noPinnedKey) {
                 try SandboxReleaseKeys.pinned(for: environment, production: "{}", development: development)
             }
-            #expect(try SandboxReleaseKeys.pinned(for: environment, production: Self.fixtureList,
+            #expect(try SandboxReleaseKeys.pinned(for: environment, production: production,
                                                   development: development).keys.sorted() == ["prod-addon-release-1"])
         }
         for environment in [BuildEnvironment.dev, .staging] {
-            #expect(try SandboxReleaseKeys.pinned(for: environment, production: Self.fixtureList,
+            #expect(try SandboxReleaseKeys.pinned(for: environment, production: production,
                                                   development: development).keys.sorted()
                 == ["dev-k8s-addon-release-1", "prod-addon-release-1"])
         }
         #expect(throws: SandboxReleaseKeys.Failure.malformed) {
             try SandboxReleaseKeys.pinned(for: .dev, production: "{", development: "{}")
         }
+    }
+
+    @Test("a list that names a published test key pins nothing; each listed key is the RFC 8032 vector's")
+    func publishedTestKeys() throws {
+        // RFC 8032, section 7.1: TEST 1, 2, 3, 1024 and SHA(abc), secret keys.
+        let secrets = [
+            "9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031cae7f60",
+            "4ccd089b28ff96da9db6c346ec114e0f5b8a319f35aba624da8cf6ed4fb8a6fb",
+            "c5aa8df43f9f837bedb7442f31dcb7b166d38535076f094b85ce3a2e0b4458f7",
+            "f5e5767cf153319517630f226876b86c8160cc583bc013744c6bf255f5cc0ee5",
+            "833fe62409237b9d62ec77587520911e9a759cec1d19755b7da901b96dca3d42",
+        ]
+        let derived = try secrets.map {
+            try Curve25519.Signing.PrivateKey(rawRepresentation: #require(SandboxRelease.lowercaseHex($0)))
+                .publicKey.rawRepresentation.hexString
+        }
+        #expect(Set(derived) == SandboxReleaseKeys.publishedTestKeys)
+        #expect(SandboxReleaseKeys.publishedTestKeys.contains(FakeSandboxRelease.ContractFixture.publicKey))
+        for key in SandboxReleaseKeys.publishedTestKeys {
+            let named = #"{"prod-addon-release-1":"\#(Self.testKey.publicKey.rawRepresentation.hexString)","#
+                + #""prod-addon-release-2":"\#(key)"}"#
+            for environment in BuildEnvironment.allCases {
+                #expect(throws: SandboxReleaseKeys.Failure.publishedTestKey) {
+                    try SandboxReleaseKeys.pinned(for: environment, production: named, development: "{}")
+                }
+            }
+            // Development's list too, in the builds that read it.
+            #expect(throws: SandboxReleaseKeys.Failure.publishedTestKey) {
+                try SandboxReleaseKeys.pinned(for: .dev, production: Self.list("prod-addon-release-1"),
+                                              development: #"{"dev-addon-release-1":"\#(key)"}"#)
+            }
+        }
+    }
+
+    @Test("setup's default verification uses this build's pinned keys and the real signature check")
+    func defaultWiring() throws {
+        let flow = SandboxSetupFlow(options: SandboxSetupOptions(), confirmed: false, addon: .live(),
+                                    interactiveInput: false, terminal: false, color: false)
+        func pinned(_ keys: () throws -> [String: Curve25519.Signing.PublicKey]) -> String {
+            do {
+                return try keys().mapValues { $0.rawRepresentation.hexString }.sorted { $0.key < $1.key }.description
+            } catch {
+                return "\(error)"
+            }
+        }
+        #expect(pinned(flow.bootstrap.keys) == pinned { try SandboxReleaseKeys.pinned(for: BuildEnvironment.current) })
+        #expect(pinned(SandboxBootstrap().keys) == pinned(flow.bootstrap.keys))
+        // An app the fake check passes (its command is executable), the real one refuses: it is unsigned.
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("unsigned-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let app = directory.appendingPathComponent("DarkbloomSandbox.app", isDirectory: true)
+        let command = SandboxBootstrap.command(in: app)
+        try FileManager.default.createDirectory(at: command.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        try Data("#!/bin/sh\n".utf8).write(to: command)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: command.path)
+        #expect(try FakeSandboxRelease.bootstrap().inspectApp(app) == FakeSandboxRelease.agentHash)
+        #expect(throws: SandboxBootstrap.Failure.self) { try flow.bootstrap.inspectApp(app) }
+        #expect(throws: SandboxBootstrap.Failure.self) { try SandboxBootstrap().inspectApp(app) }
     }
 }

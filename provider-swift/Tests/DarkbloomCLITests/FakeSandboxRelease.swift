@@ -116,6 +116,11 @@ enum FakeSandboxRelease {
             var archive = try #require(served[archivePath]).body
             archive[archive.count / 2] ^= 0xFF
             served[archivePath] = .init(status: 200, body: archive)
+        case "longer archive":
+            // The signed archive, then more bytes, without a length to stop at.
+            let archive = try #require(served[archivePath]).body
+            served[archivePath] = .init(status: 200, body: archive + Data(repeating: 0, count: 1 << 16),
+                                        announcesLength: false)
         case "older than installed":
             served["/v1/addon/release"] = served["/v1/addon/install"]
         case "newest installed":

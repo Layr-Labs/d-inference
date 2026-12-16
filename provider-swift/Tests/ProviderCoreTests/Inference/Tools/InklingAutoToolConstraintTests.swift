@@ -321,17 +321,18 @@ struct InklingAutoToolConstraintTests {
         #expect(spans("EigenLabs/Qwen3.8-27B-4bit-mtp", grammar: false))
     }
 
-    @Test("`DARKBLOOM_INKLING_AUTO_TOOL_GRAMMAR` is off unless set on; it reaches the launchd daemon")
+    @Test("`DARKBLOOM_INKLING_AUTO_TOOL_GRAMMAR` is on unless set off; its rollback reaches the launchd daemon")
     func theSwitch() {
-        for value in [nil, "", "0", "off", "false", "no", "maybe"] as [String?] {
-            #expect(!InklingAutoToolGrammar.isEnabled(value), "\(String(describing: value))")
+        for value in [nil, "", "1", "on", "true", "yes", " ON ", "maybe"] as [String?] {
+            #expect(InklingAutoToolGrammar.isEnabled(value), "\(String(describing: value))")
         }
-        for value in ["1", "on", "true", "yes", " ON "] {
-            #expect(InklingAutoToolGrammar.isEnabled(value), "\(value)")
+        for value in ["0", "off", "false", "no", " OFF ", "No"] {
+            #expect(!InklingAutoToolGrammar.isEnabled(value), "\(value)")
         }
         let key = InklingAutoToolGrammar.environmentKey
         #expect(key == "DARKBLOOM_INKLING_AUTO_TOOL_GRAMMAR")
         #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key))
+        #expect(LaunchAgent.passthroughEnvironment(from: [key: "0"])[key] == "0")
         #expect(LaunchAgent.passthroughEnvironment(from: [key: "1"])[key] == "1")
     }
 }

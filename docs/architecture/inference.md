@@ -2339,9 +2339,21 @@ Consuming a valid prompt receipt requests an aggregate capacity rebuild
 independently of generation completion. New measurement epochs, sample counts and cumulative work
 counters are event-heartbeat material; advancing sample age alone is not.
 `CapacityHeartbeatMateriality` and `CapacityHeartbeatThrottle` in
-`provider-swift/Sources/ProviderCore/CapacityEventHeartbeats.swift` retain the
-existing two-per-second cap and trailing-edge coalescing, so a busy provider
-publishes the newest evidence without sending one heartbeat per token.
+`provider-swift/Sources/ProviderCore/CapacityEventHeartbeats.swift` rate-cap
+event heartbeats at a 150 ms minimum interval (~6.7/s, reduced from 500 ms)
+with trailing-edge coalescing, so a busy provider publishes the newest
+capacity evidence promptly without sending one heartbeat per token. Durable
+SSD prefix-cache telemetry (`EngineV2Bridge+SSDPrefixCache.swift`,
+`BackendSlotCapacity.prefixCache`) refreshes every 15 s by default (reduced
+from 120 s; still honoring `DARKBLOOM_PREFIX_CACHE_STATS_INTERVAL_SECS`
+overrides and `0` to disable) while bounding info-level log output on idle
+hosts. End-to-end TTFT quantiles (`TTFTQuantileTracker.swift`) measure
+honest wire-emitted first-content latency (tracking pre-wire holdback
+separately in `ProviderLoop+InferenceHandler.swift`) and partition buckets
+and fallback aggregates by prefix-cache hit tier (`cold`, `ramHit`,
+`ssdHit`, with warm hits bucketed by computed delta tokens
+`promptTokens - cachedTokens`) so warm cache hits and cold prefills never
+pollute each other's capacity quotes.
 
 `provider-swift/Sources/ProviderCore/Inference/Performance/ServingPerformanceProfile.swift`
 matches reviewed data to verified model weights, provider/runtime revision,
@@ -2641,11 +2653,23 @@ other process has modified the serving process since it started and that
 nothing traces it (`ServingTripwire.check`,
 `provider-swift/Sources/ProviderCore/Security/ServingHardening.swift`); if
 either fails, the process stops rather than open the request. Local and test
-builds skip the check. For coordinator requests, `ProviderLoop+InferenceHandler.swift` encrypts each
-SSE frame and sends it through `SendHandle.sendChunk`. The serial queue in
-`provider-swift/Sources/ProviderCore/Coordinator/ChunkBatcher.swift` coalesces
-frames for `ChunkFrameWriter`, while `SendHandle.send` flushes queued frames
-before sending a terminal message. On that queue, `ChunkBatcher.enqueue`
+builds skip the check. For coordinator requests, `ProviderLoop+InferenceHandler.swift` decrypts the
+request body and precomputes the X25519 `beforenm` shared key in one pass
+(`NodeKeyPair.decryptAndPrecomputeSharedKey`, with `publicKeyBase64` cached on
+`NodeKeyPair`, direct `(authenticatedCipherText:nonce:)` slicing to avoid a
+redundant ciphertext copy, and stable heap-allocated `ReleasedBuffer` zeroing
+on release), registers cancellation synchronously on the `OSAllocatedUnfairLock`-backed
+`InferenceCancellationRegistry`, skips redundant per-request
+`IOPMAssertionCreateWithName` Mach IPC when already covered by `serve()`'s
+process-lifetime `beginActivity(.idleSystemSleepDisabled)`
+(`InferencePowerAssertion.acquireCoveredByProcessActivity`), encrypts each
+SSE frame, and sends it through `SendHandle.sendChunk`. The serial queue in
+`provider-swift/Sources/ProviderCore/Coordinator/ChunkBatcher.swift` flushes
+the first content chunk on an idle wire (or when `flushImmediately: true`)
+directly on the initial queue turn without deferring to a second `queue.async`
+hop, while keeping 1-turn coalescing for subsequent decode bursts arriving
+within `burstCoalesceWindow` (2 ms) for `ChunkFrameWriter`, and `SendHandle.send`
+flushes queued frames before sending a terminal message. On that queue, `ChunkBatcher.enqueue`
 drops a frame immediately if no session sink is bound. It cannot leave that
 frame pending for a deferred flush after a replacement session binds.
 `CoordinatorClient+Connection.swift` unbinds the old session during teardown;
@@ -4963,6 +4987,15 @@ against the same limit and refused as `invalid_tool_arguments`. The local API
 applies the same limits ([direct mode](../provider/direct-mode.md)).
 
 Tool-schema normalization (`ToolSchemaNormalization.ensureParameterTypes`)
+re-uses the caller's bytes without re-serializing when schemas already carry
+explicit types (`DARKBLOOM_TOOL_SCHEMA_PASSTHROUGH`, on by default; disable
+with `0`/`false`/`no`/`off`), keeping unmodified tool requests on the
+single-parse `InboundChatRequest` fast path; `ProviderLoop.handleInferenceRequest`
+also passes `nestingAlreadyChecked: true` to `decodeInboundChatRequest` after
+its upfront `JSONNestingLimit.refuses` check, and
+`ToolSchemaNormalization.containsReservedMetadata` gates `JSONSerialization`
+behind a UTF-8 byte-substring prefilter (including `\u00` escape detection) so
+non-matching requests skip the parse. When normalization rewrites a body, it
 rewrites at most 100,000 schema nodes per request
 (`ToolSchemaNormalization.maxNormalizedNodes`). Each positional `{}` or boolean
 becomes a two-key map, so a few MiB of them rewrote into tens of MiB of JSON

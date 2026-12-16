@@ -94,7 +94,7 @@ extension ProviderLoop {
         }
 
         let reason = coordinatorCancelReasons.removeValue(forKey: requestId)
-        await cancellationRegistry.cancel(
+        cancellationRegistry.cancel(
             requestId: requestId, cause: receivedFromCoordinator ? .coordinatorCancel(reason) : localCause)
 
         // The earlier bridge/registry calls suspend this actor. Read the

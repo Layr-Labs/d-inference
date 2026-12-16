@@ -1,13 +1,14 @@
 // Copyright © 2026 Eigen Labs.
 //
 // Production bridge from a normalized OpenAI request to native CBv2 token
-// constraints. Vocabulary decoding is cached per loaded tokenizer; schemas
-// and grammar state remain per request. Qwen4 uses its rendered native channel
-// boundary and opaque framed arguments; Gemma keeps its own schema automaton;
-// GPT-OSS frames its Harmony call (GPTOSSForcedToolConstraint) and Inkling 2
-// its call message (InklingForcedToolConstraint); tool-free
-// JSON answers of the families `JSONAnswerPolicy` admits use
-// JSONAnswerConstraint.
+// constraints. Vocabulary decoding is cached per loaded tokenizer, and compiled
+// Gemma tool-call / JSON-answer NFAs are cached in a bounded LRU keyed by
+// schema and tokenizer identity (eliminating repeat 15–75 ms grammar compile
+// TTFT). Qwen4 uses its rendered native channel boundary and opaque framed
+// arguments; Gemma keeps its own schema automaton; GPT-OSS frames its Harmony
+// call (GPTOSSForcedToolConstraint) and Inkling 2 its call message
+// (InklingForcedToolConstraint); tool-free JSON answers of the families
+// `JSONAnswerPolicy` admits use JSONAnswerConstraint.
 
 import Foundation
 import ProviderCoreFoundation
@@ -17,6 +18,161 @@ import MLXLMServer
 enum ToolConstraintFactory {
     private static let maxStopSequences = 4
     private static let maxStopBytes = 256
+    /// Maximum compiled constraints kept per LRU cache (Gemma tool-call NFAs
+    /// and Gemma JSON-answer constraints). Bounded so memory stays small while
+    /// eliminating repeat 15–75 ms NFA compilation on hot agent tool schemas.
+    static let constraintCacheCapacity = 64
+    private static let gemmaToolSeedCache = ConstraintLRUCache<GemmaToolSeedCacheKey, GemmaToolCallTokenConstraint.CompiledSeed>(
+        capacity: constraintCacheCapacity)
+    private static let gemmaJSONFormatCache = ConstraintLRUCache<ResponseFormatKey, CompiledJSONAnswer>(
+        capacity: constraintCacheCapacity)
+
+    private struct CompiledJSONAnswer: Sendable {
+        let format: JSONAnswerFormat
+        let heldToObject: Bool
+    }
+
+    #if DEBUG
+    struct ConstraintCacheStats: Equatable, Sendable {
+        var toolHits: Int
+        var toolMisses: Int
+        var jsonHits: Int
+        var jsonMisses: Int
+    }
+
+    static var constraintCacheStatsForTesting: ConstraintCacheStats {
+        let tool = gemmaToolSeedCache.stats
+        let json = gemmaJSONFormatCache.stats
+        return ConstraintCacheStats(
+            toolHits: tool.hits, toolMisses: tool.misses,
+            jsonHits: json.hits, jsonMisses: json.misses)
+    }
+
+    static func resetConstraintCachesForTesting() {
+        gemmaToolSeedCache.clear()
+        gemmaJSONFormatCache.clear()
+    }
+    #endif
+
+    /// Builds a fresh per-request `GemmaToolCallTokenConstraint` for
+    /// `GemmaAutoToolGrammar` (`mode: .required`, `masksEnabled: false`) from a
+    /// cached immutable `CompiledSeed`, validating exact `minCompletionLength <= maxTokens`
+    /// with zero cross-request mutable state sharing.
+    static func cachedGemmaAutoCallConstraint(
+        tools: [CompiledToolSchema],
+        allowsParallel: Bool,
+        maxTokens: Int,
+        tokenizer: TokenizerHandle,
+        stopTokenIDs: Set<Int>,
+        vocabulary: GemmaTokenVocabulary
+    ) throws -> GemmaToolCallTokenConstraint {
+        try cachedGemmaToolCallConstraint(
+            mode: .required, tools: tools, allowsParallel: allowsParallel,
+            maxTokens: maxTokens, tokenizer: tokenizer, stopTokenIDs: stopTokenIDs,
+            vocabulary: vocabulary, masksEnabled: false)
+    }
+
+    /// Builds a fresh per-request `GemmaToolCallTokenConstraint` from a cached
+    /// immutable `CompiledSeed` keyed by tokenizer identity, stop tokens,
+    /// parallelism, mask policy, grammar text mode, and canonical compiled tool
+    /// schemas. Each request owns its own lock and CoW memo tables and checks
+    /// exact `maxTokens`.
+    static func cachedGemmaToolCallConstraint(
+        mode: ToolConstraintMode,
+        tools: [CompiledToolSchema],
+        allowsParallel: Bool,
+        maxTokens: Int,
+        tokenizer: TokenizerHandle,
+        stopTokenIDs: Set<Int>,
+        vocabulary: GemmaTokenVocabulary,
+        masksEnabled: Bool = ToolConstraintMasks.isEnabled
+    ) throws -> GemmaToolCallTokenConstraint {
+        let key = GemmaToolSeedCacheKey(
+            tokenizerID: ObjectIdentifier(tokenizer),
+            stopTokenIDs: stopTokenIDs.sorted(),
+            allowsParallel: allowsParallel,
+            masksEnabled: masksEnabled,
+            gemmaGrammarText: GemmaGrammarText.enabled,
+            tools: tools.map(CompiledToolSchemaKey.init))
+        let seed: GemmaToolCallTokenConstraint.CompiledSeed
+        if let cached = gemmaToolSeedCache.get(key, tokenizer: tokenizer) {
+            seed = cached
+        } else {
+            let built = try GemmaToolCallTokenConstraint.compileSeed(
+                tools: tools,
+                allowsParallel: allowsParallel,
+                vocabulary: vocabulary,
+                masksEnabled: masksEnabled,
+                minimumBudget: maxTokens)
+            gemmaToolSeedCache.set(key, value: built, tokenizer: tokenizer)
+            seed = built
+        }
+        return try GemmaToolCallTokenConstraint(
+            mode: mode,
+            seed: seed,
+            maxTokens: maxTokens,
+            vocabulary: vocabulary,
+            masksEnabled: masksEnabled)
+    }
+
+    /// Builds a fresh per-request `GemmaJSONAnswerConstraint` in O(1) using an
+    /// LRU-cached immutable `(JSONAnswerFormat, heldToObject)` compiled NFA.
+    /// Caching only the immutable format avoids `GemmaJSONAnswerConstraint`'s
+    /// per-request mutable `nodes` state cap (`defaultMaximumStates`) ever
+    /// accumulating across requests or contending on its lock.
+    private static func cachedGemmaJSONAnswerConstraint(
+        request: OpenAIChatCompletionRequest,
+        tokenizer: TokenizerHandle,
+        modelType: String?,
+        defaultMaxTokens: Int,
+        stopTokenIDs: Set<Int>,
+        promptTokens: [Int]?
+    ) -> GemmaJSONAnswerConstraint? {
+        guard GemmaJSONAnswerPolicy.enabled,
+              GemmaJSONAnswerPolicy.admits(modelType: modelType),
+              let format = request.responseFormat, format.requiresJSONOutput,
+              request.tools?.isEmpty ?? true,
+              request.toolChoice == nil || request.toolChoice == .mode(.auto),
+              request.stop?.isEmpty ?? true,
+              request.reasoningParser == .gemma4,
+              !MediaIngest.hasMedia(request)
+        else { return nil }
+        let maxTokens = request.maxTokens ?? defaultMaxTokens
+        guard tokenizer.toolConstraintContractVerified, maxTokens > 0,
+              let promptTokens, !promptTokens.isEmpty,
+              let phase = GemmaJSONAnswerPolicy.initialPhase(
+                  promptTail: tokenizer.inner.decode(
+                      tokenIds: Array(promptTokens.suffix(ReasoningPromptProbe.tailTokenCount)),
+                      skipSpecialTokens: false)),
+              let vocabulary = try? GemmaAnswerPieces.cachedVocabulary(
+                  for: tokenizer, stopTokenIDs: stopTokenIDs)
+        else {
+            return GemmaJSONAnswerPolicy.constraint(
+                request: request, tokenizer: tokenizer, modelType: modelType,
+                defaultMaxTokens: defaultMaxTokens, stopTokenIDs: stopTokenIDs,
+                promptTokens: promptTokens)
+        }
+        let key = ResponseFormatKey(format)
+        let compiled: CompiledJSONAnswer
+        if let cached = gemmaJSONFormatCache.get(key) {
+            compiled = cached
+        } else {
+            guard let answer = GemmaJSONAnswerPolicy.answerFormat(format) else {
+                return GemmaJSONAnswerPolicy.constraint(
+                    request: request, tokenizer: tokenizer, modelType: modelType,
+                    defaultMaxTokens: defaultMaxTokens, stopTokenIDs: stopTokenIDs,
+                    promptTokens: promptTokens)
+            }
+            let entry = CompiledJSONAnswer(format: answer.format, heldToObject: answer.heldToObject)
+            gemmaJSONFormatCache.set(key, value: entry)
+            compiled = entry
+        }
+        return try? GemmaJSONAnswerConstraint(
+            format: compiled.format,
+            vocabulary: vocabulary,
+            initialPhase: phase,
+            maxTokens: maxTokens)
+    }
 
     static func make(
         prepared: ToolChoicePromptPolicy.Prepared,
@@ -57,7 +213,7 @@ enum ToolConstraintFactory {
             }
         }
         // A tool-free Gemma 4 JSON answer: a free thought, then one JSON value.
-        if let answer = GemmaJSONAnswerPolicy.constraint(request: request, tokenizer: tokenizer,
+        if let answer = cachedGemmaJSONAnswerConstraint(request: request, tokenizer: tokenizer,
             modelType: modelContext.modelType, defaultMaxTokens: defaultMaxTokens,
             stopTokenIDs: stopTokenIDs, promptTokens: nativePromptTokens) {
             return answer
@@ -160,11 +316,13 @@ enum ToolConstraintFactory {
                     "required tool_choice schema was not compiled")
             }
             do {
-                let grammar = try GemmaToolCallTokenConstraint(
+                let grammar = try cachedGemmaToolCallConstraint(
                     mode: prepared.mode,
                     tools: tools,
                     allowsParallel: prepared.allowsParallelCalls,
                     maxTokens: maxTokens,
+                    tokenizer: tokenizer,
+                    stopTokenIDs: stopTokenIDs,
                     vocabulary: vocabulary)
                 let stops = try validatedStops(
                     request.stop, owner: "inference-enforced tool_choice"
@@ -188,5 +346,162 @@ enum ToolConstraintFactory {
                     + "\(maxStopBytes)-byte safety limit")
         }
         return stops
+    }
+
+    // MARK: - Compiled Constraint LRU Cache
+
+    private struct GemmaToolSeedCacheKey: Hashable, Sendable {
+        let tokenizerID: ObjectIdentifier
+        let stopTokenIDs: [Int]
+        let allowsParallel: Bool
+        let masksEnabled: Bool
+        let gemmaGrammarText: Bool
+        let tools: [CompiledToolSchemaKey]
+    }
+
+    private struct CompiledToolSchemaKey: Hashable, Sendable {
+        let name: String
+        let parameters: ToolValueSchemaKey
+
+        init(_ schema: CompiledToolSchema) {
+            self.name = schema.name
+            self.parameters = ToolValueSchemaKey(schema.parameters)
+        }
+    }
+
+    private indirect enum ToolValueSchemaKey: Hashable, Sendable {
+        struct PropertyKey: Hashable, Sendable {
+            let name: String
+            let schema: ToolValueSchemaKey
+            let required: Bool
+        }
+
+        case object(properties: [PropertyKey], allowsAdditional: Bool, nullable: Bool)
+        case array(items: ToolValueSchemaKey, minItems: Int, maxItems: Int?, nullable: Bool)
+        case string(values: [String]?, nullable: Bool)
+        case boolean(values: [Bool]?, nullable: Bool)
+        case integer(values: [Int]?, nullable: Bool)
+        case number(values: [UInt64]?, nullable: Bool)
+        case null
+
+        init(_ schema: ToolValueSchema) {
+            switch schema {
+            case .object(let properties, let allowsAdditional, let nullable):
+                self = .object(
+                    properties: properties.map {
+                        PropertyKey(name: $0.name, schema: ToolValueSchemaKey($0.schema), required: $0.required)
+                    },
+                    allowsAdditional: allowsAdditional,
+                    nullable: nullable)
+            case .array(let items, let minItems, let maxItems, let nullable):
+                self = .array(items: ToolValueSchemaKey(items), minItems: minItems, maxItems: maxItems, nullable: nullable)
+            case .string(let values, let nullable):
+                self = .string(values: values, nullable: nullable)
+            case .boolean(let values, let nullable):
+                self = .boolean(values: values, nullable: nullable)
+            case .integer(let values, let nullable):
+                self = .integer(values: values, nullable: nullable)
+            case .number(let values, let nullable):
+                self = .number(values: values?.map(\.bitPattern), nullable: nullable)
+            case .null:
+                self = .null
+            }
+        }
+    }
+
+    private struct ResponseFormatKey: Hashable, Sendable {
+        let typeRaw: String
+        let name: String?
+        let description: String?
+        let strict: Bool?
+        let schema: MLXLMCommon.JSONValue?
+
+        init(_ format: OpenAIResponseFormat) {
+            self.typeRaw = format.type.rawValue
+            self.name = format.jsonSchema?.name
+            self.description = format.jsonSchema?.description
+            self.strict = format.jsonSchema?.strict
+            self.schema = format.jsonSchema?.schema
+        }
+    }
+
+    /// Thread-safe bounded LRU cache. For tokenizer-keyed entries, validates weak
+    /// `TokenizerHandle` identity so recycled `ObjectIdentifier` addresses never
+    /// false-hit and unloaded tokenizers are never retained.
+    private final class ConstraintLRUCache<Key: Hashable, Value>: @unchecked Sendable {
+        private struct Entry {
+            let scopedToTokenizer: Bool
+            weak var tokenizer: TokenizerHandle?
+            let value: Value
+        }
+
+        private let capacity: Int
+        private let lock = NSLock()
+        private var entries: [Key: Entry] = [:]
+        private var order: [Key] = []
+        private var hitCount = 0
+        private var missCount = 0
+
+        init(capacity: Int) {
+            self.capacity = max(1, capacity)
+        }
+
+        var stats: (hits: Int, misses: Int) {
+            lock.lock()
+            defer { lock.unlock() }
+            return (hitCount, missCount)
+        }
+
+        func get(_ key: Key, tokenizer: TokenizerHandle? = nil) -> Value? {
+            lock.lock()
+            defer { lock.unlock() }
+            guard let entry = entries[key] else {
+                missCount += 1
+                return nil
+            }
+            if entry.scopedToTokenizer, entry.tokenizer !== tokenizer {
+                entries.removeValue(forKey: key)
+                if let index = order.firstIndex(of: key) { order.remove(at: index) }
+                missCount += 1
+                return nil
+            }
+            if let index = order.firstIndex(of: key), index != order.count - 1 {
+                order.remove(at: index)
+                order.append(key)
+            }
+            hitCount += 1
+            return entry.value
+        }
+
+        func set(_ key: Key, value: Value, tokenizer: TokenizerHandle? = nil) {
+            lock.lock()
+            defer { lock.unlock() }
+            if entries[key] != nil {
+                if let index = order.firstIndex(of: key) { order.remove(at: index) }
+            } else if order.count >= capacity {
+                // Prefer evicting entries whose tokenizer was already deallocated.
+                if let deadIndex = order.firstIndex(where: {
+                    guard let entry = entries[$0] else { return false }
+                    return entry.scopedToTokenizer && entry.tokenizer == nil
+                }) {
+                    let evicted = order.remove(at: deadIndex)
+                    entries.removeValue(forKey: evicted)
+                } else {
+                    let evicted = order.removeFirst()
+                    entries.removeValue(forKey: evicted)
+                }
+            }
+            entries[key] = Entry(scopedToTokenizer: tokenizer != nil, tokenizer: tokenizer, value: value)
+            order.append(key)
+        }
+
+        func clear() {
+            lock.lock()
+            defer { lock.unlock() }
+            entries.removeAll()
+            order.removeAll()
+            hitCount = 0
+            missCount = 0
+        }
     }
 }

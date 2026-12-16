@@ -112,6 +112,8 @@ struct ChatTemplateLoopRewritesTests {
         #expect(ChatTemplateLoopRewrites.gemma4PreviousTurnRole.apply(to: gemma + "{{ ns_prev_nt }}") == nil)
         #expect(ChatTemplateLoopRewrites.isEnabled(environment: [:]))
         #expect(!ChatTemplateLoopRewrites.isEnabled(environment: ["DARKBLOOM_TTFT_TEMPLATE_LOOPS": "0"]))
+        #expect(ChatTemplateLoopRewrites.rewriteIfEnabled(gemma, environment: [:]) != gemma)
+        #expect(ChatTemplateLoopRewrites.rewriteIfEnabled(gemma, environment: ["DARKBLOOM_TTFT_TEMPLATE_LOOPS": "0"]) == gemma)
         #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(ChatTemplateLoopRewrites.environmentKey))
     }
 

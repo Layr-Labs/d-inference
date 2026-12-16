@@ -199,7 +199,8 @@ final class GPTOSSCheckpointRestartFixture: @unchecked Sendable {
     func makeBridge(store: SSDHybridCheckpointStore?, maxConcurrentRequests: Int = 1) throws -> EngineV2Bridge {
         try #require(PrefixCachePolicy.isEnabled(modelId: Self.modelID, environment: [:]),
                      "the exact catalog model must activate caching without an opt-in")
-        #expect(!PrefixCachePolicy.isMemoryEnabled(environment: [:]))
+        #expect(PrefixCachePolicy.isMemoryEnabled(environment: [:]))
+        #expect(!PrefixCachePolicy.isMemoryEnabled(environment: [PrefixCachePolicy.memoryEnvironmentFlag: "0"]))
         let build = try EngineV2Factory.makeProductionBuild(
             model: model, modelID: Self.modelID, tokenizer: tokenizer.inner,
             kvBytesCapacity: 16 << 30, maxConcurrentRequests: maxConcurrentRequests,

@@ -45,11 +45,19 @@ struct PrefixCachePolicyTests {
         for value in [nil, "", "   "] as [String?] {
             let environment = value.map { [PrefixCachePolicy.environmentFlag: $0] } ?? [:]
             #expect(PrefixCachePolicy.isEnabled(modelId: modelID, environment: environment))
-            #expect(!PrefixCachePolicy.isMemoryEnabled(environment: environment))
+            #expect(PrefixCachePolicy.isMemoryEnabled(environment: environment))
+            #expect(PrefixCachePolicy.isMemoryEnabled(modelId: modelID, environment: environment))
+            #expect(PrefixCachePolicy.residentConfig(
+                modelId: modelID, promptContractID: "contract", environment: environment) != nil)
         }
         for value in ["0", "false", "no", "off", "junk"] {
             #expect(!PrefixCachePolicy.isEnabled(
                 modelId: modelID, environment: [PrefixCachePolicy.environmentFlag: value]))
+            #expect(!PrefixCachePolicy.isMemoryEnabled(
+                modelId: modelID, environment: [PrefixCachePolicy.memoryEnvironmentFlag: value]))
+            #expect(PrefixCachePolicy.residentConfig(
+                modelId: modelID, promptContractID: "contract",
+                environment: [PrefixCachePolicy.memoryEnvironmentFlag: value]) == nil)
         }
     }
 
@@ -81,7 +89,10 @@ struct PrefixCachePolicyTests {
         for value in ["1", "true", "YES", " on "] {
             let environment = [PrefixCachePolicy.environmentFlag: value]
             #expect(PrefixCachePolicy.isEnabled(modelId: modelID, environment: environment))
-            #expect(!PrefixCachePolicy.isMemoryEnabled(environment: environment))
+            #expect(PrefixCachePolicy.isMemoryEnabled(environment: environment))
+            #expect(PrefixCachePolicy.isMemoryEnabled(modelId: modelID, environment: environment))
+            #expect(!PrefixCachePolicy.isMemoryEnabled(
+                environment: environment.merging([PrefixCachePolicy.memoryEnvironmentFlag: "0"]) { _, new in new }))
         }
     }
 
@@ -107,23 +118,26 @@ struct PrefixCachePolicyTests {
         #expect(config(environment: ["DARKBLOOM_CBV2_HYBRID_PREFIX_BYTES": "268435456"])?.maximumBytes == 256 << 20)
     }
 
-    @Test("resident payloads require a shared explicit opt-in; the global disable wins")
+    @Test("resident payloads default ON for unified paged models; kill switch and global disable win")
     func memoryOptIn() {
-        for value in [nil, "", "0", "false", "junk"] as [String?] {
+        for value in [nil, "", "1", "true", "YES", " on "] as [String?] {
             let environment = value.map { [PrefixCachePolicy.memoryEnvironmentFlag: $0] } ?? [:]
+            #expect(PrefixCachePolicy.isMemoryEnabled(environment: environment))
+            #expect(!PrefixCachePolicy.isMemoryEnabled(environment:
+                environment.merging([PrefixCachePolicy.environmentFlag: "0"]) { _, new in new }))
+            #expect(PrefixCachePolicy.residentConfig(
+                modelId: "gemma-4-26b-qat-4bit", promptContractID: "contract", environment: environment) != nil)
+        }
+        for value in ["0", "false", "off", "no", "junk"] {
+            let environment = [PrefixCachePolicy.memoryEnvironmentFlag: value]
             #expect(!PrefixCachePolicy.isMemoryEnabled(environment: environment))
+            #expect(!PrefixCachePolicy.isMemoryEnabled(modelId: "gemma-4-26b-qat-4bit", environment: environment))
             #expect(PrefixCachePolicy.hybridConfig(
                 modelId: "qwen", promptContractID: "contract", kvBytesCapacity: 4 << 30,
                 hasMTPDrafter: false,
                 environment: environment.merging(["DARKBLOOM_CBV2_HYBRID_PREFIX_BYTES": "268435456"]) { _, new in new }) == nil)
             #expect(PrefixCachePolicy.residentConfig(
-                modelId: "paged", promptContractID: "contract", environment: environment) == nil)
-        }
-        for value in ["1", "true", "YES", " on "] {
-            let environment = [PrefixCachePolicy.memoryEnvironmentFlag: value]
-            #expect(PrefixCachePolicy.isMemoryEnabled(environment: environment))
-            #expect(!PrefixCachePolicy.isMemoryEnabled(environment:
-                environment.merging([PrefixCachePolicy.environmentFlag: "0"]) { _, new in new }))
+                modelId: "gemma-4-26b-qat-4bit", promptContractID: "contract", environment: environment) == nil)
         }
     }
 

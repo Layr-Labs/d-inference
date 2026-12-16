@@ -36,13 +36,19 @@ import MLXLMServer
 /// limit reaches is cut as generated and finishes `length`
 /// (`TokenLimitCutPolicy`), never completed by the grammar.
 ///
-/// `DARKBLOOM_GEMMA_AUTO_TOOL_GRAMMAR`: off unless `1`, `on`, `true` or `yes`
-/// (trimmed, any letter case). A measurement arm: its decode cost on tool
-/// requests is not yet known. Read once per process; the LaunchAgent forwards it.
+/// `DARKBLOOM_GEMMA_AUTO_TOOL_GRAMMAR`: on by default for `gemma4` and
+/// `gemma4_text` (unset or any other value enables); `0`, `off`, `false` or
+/// `no` (trimmed, any letter case; the off words of `InklingToolHeartbeatHold`)
+/// disables it and restores complete-call withholding (`GemmaAutoCallCheck`).
+/// Read once per process; the LaunchAgent forwards it.
 enum GemmaAutoToolGrammar {
     static let environmentKey = "DARKBLOOM_GEMMA_AUTO_TOOL_GRAMMAR"
-    static let enabled = InklingAutoToolGrammar.isEnabled(ProcessInfo.processInfo.environment[environmentKey])
+    static let enabled = isEnabled(ProcessInfo.processInfo.environment[environmentKey])
     private static let modelTypes: Set<String> = ["gemma4", "gemma4_text"]
+
+    static func isEnabled(_ value: String?) -> Bool {
+        InklingToolHeartbeatHold.isEnabled(value)
+    }
 
     /// Whether the switch covers this model type.
     static func covers(modelType: String?, enabled: Bool = enabled) -> Bool {
@@ -56,6 +62,43 @@ enum GemmaAutoToolGrammar {
                             enabled: Bool = enabled) -> Bool {
         covers(modelType: modelType, enabled: enabled) && prepared.mode == .auto
             && prepared.tools?.isEmpty == false
+    }
+
+    /// Compiled tools if this request falls within the `GemmaAutoToolGrammar`
+    /// subset (shared between `constraint` and `ToolStreamPreparation` so a
+    /// covered request streams tool-call deltas while generated instead of
+    /// buffering until EOS).
+    static func compiledToolsForRequest(
+        prepared: ToolChoicePromptPolicy.Prepared,
+        request: OpenAIChatCompletionRequest,
+        context: ChatTemplateFixContext,
+        logprobs: Bool = false,
+        enabled: Bool = enabled
+    ) -> [CompiledToolSchema]? {
+        guard isCandidate(prepared: prepared, modelType: context.modelType, enabled: enabled),
+              !logprobs, !MediaIngest.hasMedia(request),
+              prepared.responseFormat == nil, request.responseFormat?.requiresJSONOutput != true,
+              request.stop?.isEmpty ?? true,
+              Gemma4TemplateFix.applies(to: context),
+              // Every declared tool in the compiled subset (the same compile the
+              // same-Mac retry uses), else nil.
+              let tools = InklingAutoCallRetry.forced(prepared)?.compiledTools, !tools.isEmpty
+        else { return nil }
+        return tools
+    }
+
+    /// Whether the auto-tool grammar covers this request's tool schemas so its
+    /// calls are guaranteed valid in the sampler and may stream while generated.
+    static func coversRequest(
+        prepared: ToolChoicePromptPolicy.Prepared,
+        request: OpenAIChatCompletionRequest,
+        context: ChatTemplateFixContext,
+        logprobs: Bool = false,
+        enabled: Bool = enabled
+    ) -> Bool {
+        compiledToolsForRequest(
+            prepared: prepared, request: request, context: context,
+            logprobs: logprobs, enabled: enabled) != nil
     }
 
     /// The constraint for a candidate request, or nil (today's unconstrained
@@ -72,25 +115,24 @@ enum GemmaAutoToolGrammar {
         runsTokenConstraints: Bool,
         enabled: Bool = enabled
     ) -> GemmaAutoToolConstraint? {
-        guard isCandidate(prepared: prepared, modelType: modelType, enabled: enabled), runsTokenConstraints,
-              !logprobs, !MediaIngest.hasMedia(request), maxTokens > 0,
-              prepared.responseFormat == nil, request.responseFormat?.requiresJSONOutput != true,
-              request.stop?.isEmpty ?? true,
-              Gemma4TemplateFix.applies(to: ChatTemplateFixContext(modelId: request.model, modelType: modelType)),
-              tokenizer.toolConstraintContractVerified,
-              // Every declared tool in the compiled subset (the same compile the
-              // same-Mac retry uses), else nil.
-              let tools = InklingAutoCallRetry.forced(prepared)?.compiledTools, !tools.isEmpty,
+        let context = ChatTemplateFixContext(modelId: request.model, modelType: modelType)
+        guard runsTokenConstraints, maxTokens > 0, tokenizer.toolConstraintContractVerified,
+              let tools = compiledToolsForRequest(
+                  prepared: prepared, request: request, context: context,
+                  logprobs: logprobs, enabled: enabled),
               let vocabulary = try? tokenizer.gemmaVocabulary(stopTokenIDs: stopTokenIDs),
               let opener = GemmaAutoToolConstraint.openerTokenID(in: vocabulary),
               // Its own masks key and chain through `pureAllowedTokenIDs`;
               // `ToolConstraintMasks`' preparation would only add work here.
-              let call = try? GemmaToolCallTokenConstraint(
-                  mode: .required, tools: tools, allowsParallel: prepared.allowsParallelCalls,
-                  maxTokens: maxTokens, vocabulary: vocabulary, masksEnabled: false)
+              let call = try? ToolConstraintFactory.cachedGemmaAutoCallConstraint(
+                  tools: tools, allowsParallel: prepared.allowsParallelCalls,
+                  maxTokens: maxTokens, tokenizer: tokenizer, stopTokenIDs: stopTokenIDs,
+                  vocabulary: vocabulary)
         else { return nil }
         return GemmaAutoToolConstraint(call: call, openerTokenID: opener,
-                                       stopTokenIDs: vocabulary.stopTokenIDs, vocabularySize: vocabulary.pieces.count)
+                                       stopTokenIDs: vocabulary.stopTokenIDs,
+                                       vocabularySize: vocabulary.pieces.count,
+                                       maxTokens: maxTokens)
     }
 }
 
@@ -112,12 +154,13 @@ final class GemmaAutoToolConstraint: CBv2FreeSpanTokenConstraint, @unchecked Sen
     private let stopTokenIDs: Set<Int>
     private let vocabularySize: Int
 
-    init(call: GemmaToolCallTokenConstraint, openerTokenID: Int, stopTokenIDs: Set<Int>, vocabularySize: Int) {
+    init(call: GemmaToolCallTokenConstraint, openerTokenID: Int, stopTokenIDs: Set<Int>,
+         vocabularySize: Int, maxTokens: Int? = nil) {
         self.call = call
         self.openerTokenID = openerTokenID
         self.stopTokenIDs = stopTokenIDs
         self.vocabularySize = vocabularySize
-        self.maxTokens = call.maxTokens
+        self.maxTokens = maxTokens ?? call.maxTokens
         self.fallbackTokenID = call.fallbackTokenID
     }
 

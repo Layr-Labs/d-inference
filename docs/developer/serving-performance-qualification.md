@@ -1,6 +1,6 @@
 # Qualify a serving performance profile
 
-> Last updated: 2026-12-15
+> Last updated: 2026-12-16
 
 This procedure prepares an exact model/runtime/hardware profile for code review.
 It never installs a profile or changes a running provider. The deadline catalog
@@ -98,7 +98,10 @@ collects new GPU measurements or changes runtime behavior.
   stripe value even if it matches the default, but only for a loaded
   `qwen4_moe` or `qwen4_moe_text` target. The global foreground stripe and
   `DARKBLOOM_QWEN4_PAGED_SEGMENT_MIB` change scheduler or allocation geometry
-  and invalidate reviewed profiles process-wide.
+  and invalidate reviewed profiles process-wide. Any `DARKBLOOM_GEMMA4_*` or
+  `DARKBLOOM_GEMMA_*` override does too (including the default-off T3-CB
+  Gemma 4 CBv2 decode switches forwarded by `LaunchAgent`), as do
+  `DARKBLOOM_CBV2_*` and `DARKBLOOM_QWEN4_*`.
 - Include SSD prefix staging in any future cooled-profile qualification. A
   request's own staging advances the whole-Mac activity epoch and invalidates
   its earlier quiescence proof; current admission then uses ordinary rates.

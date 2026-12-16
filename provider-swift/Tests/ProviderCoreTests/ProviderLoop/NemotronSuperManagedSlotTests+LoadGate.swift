@@ -1,7 +1,7 @@
 // Copyright © 2026 Eigen Labs.
 
 import Foundation
-import MLXLMCommon
+@testable import MLXLMCommon
 import Testing
 @testable import ProviderCore
 
@@ -342,6 +342,31 @@ extension NemotronSuperManagedSlotTests {
         // The release request stands: the engine's next step honors it.
         engine.step()
         #expect(engine.parkedBytes == 0)
+    }
+
+    @Test(arguments: [false, true])
+    func cachedOnlySuperFeasibility(fast: Bool) async throws {
+        let engine = try RetainingEngineStub(indexed: true)
+        let narrowest = NemotronSuperLoadFit.narrowestRequirementBytes
+        let busy = Self.weightsLeavingRoom(narrowest + engine.wiredBytes / 2)
+        let fixture = try await Self.coResidentFixture(
+            weightsGiB: [4, Double(busy) / 1_073_741_824], availableGiB: 120,
+            parkedKVBytes: { engine.wiredBytes })
+        defer { try? FileManager.default.removeItem(at: fixture.directory) }
+        let loop = fixture.loop
+        await loop.modelLoadingSetRequest("busy", model: Self.coResidentID(1))
+        let model = try #require(await loop.advertisedModels[Self.modelID])
+        try #require(await loop.nemotronSuperClaimRoomBytes() + (4 << 30) < narrowest)
+        let steps = engine.start()
+        defer { steps.cancel() }
+        if fast {
+            #expect(await !loop.fastAdmissionReject(modelId: Self.modelID))
+            #expect(fixture.idle.shutdownCalls == 0)
+        } else {
+            try await loop.evictUntilNemotronSuperFits(model, allowEviction: true)
+            #expect(fixture.idle.shutdownCalls == 1)
+        }
+        #expect(engine.wiredBytes == 0)
     }
 
     /// Pre-accept counts retained free KV segments only as far as releasing

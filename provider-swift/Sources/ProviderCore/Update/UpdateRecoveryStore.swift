@@ -225,6 +225,14 @@ final class UpdateRecoveryStore: @unchecked Sendable {
             state.candidate = nil
             state.current = predecessor.release
         } else {
+            if state.rollbackSource != nil {
+                let (generation, overflow) =
+                    state.installGeneration.addingReportingOverflow(1)
+                guard !overflow else {
+                    throw StoreError.corruptState("install generation overflow")
+                }
+                state.installGeneration = generation
+            }
             state.completeRollback(
                 now: now,
                 reason: transaction.reason

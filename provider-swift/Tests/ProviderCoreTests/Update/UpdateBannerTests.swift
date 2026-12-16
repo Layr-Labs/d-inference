@@ -41,4 +41,19 @@ struct UpdateBannerTests {
         #expect(!UpdateBanner.isNewerSemver("0.5", than: "0.5.0"))
         #expect(UpdateBanner.isNewerSemver("0.5.1", than: "0.5"))
     }
+
+    @Test("prerelease precedence matches the updater")
+    func prereleasePrecedenceMatchesUpdater() {
+        #expect(UpdateBanner.isNewerSemver("0.8.0", than: "0.8.0-dev.9"))
+        #expect(UpdateBanner.isNewerSemver("0.8.0-dev.2", than: "0.8.0-dev.1"))
+        #expect(!UpdateBanner.isNewerSemver("0.8.0-dev.1", than: "0.8.0"))
+        #expect(UpdateBanner.isNewerSemver("v0.10.27", than: "0.10.26"))
+    }
+
+    @Test("build metadata does not order versions")
+    func buildMetadataIsIgnored() {
+        #expect(!UpdateBanner.isNewerSemver("0.10.26", than: "0.10.26+build.7"))
+        #expect(!UpdateBanner.isNewerSemver("0.10.26+build.7", than: "0.10.26"))
+        #expect(UpdateBanner.isNewerSemver("0.10.27", than: "0.10.26+build.7"))
+    }
 }

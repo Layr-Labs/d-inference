@@ -200,6 +200,21 @@ struct ClaudeCodeBudgetMarkerTests {
         #expect(!instruction.hasPrefix("\n"))
     }
 
+    @Test("directly decoded GLM requests strip markers before tool-choice ordering")
+    func directlyDecodedGLMStripsMarkersBeforeToolChoiceOrdering() throws {
+        let data = Data(#"{"model":"fixture-glm5-not-registered","messages":[{"role":"system","content":"\n\n<total_tokens>7 tokens left</total_tokens>"},{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"probe","parameters":{"type":"object","properties":{}}}}],"tool_choice":"required"}"#.utf8)
+        let request = try JSONDecoder().decode(OpenAIChatCompletionRequest.self, from: data)
+        let prepared = try ToolChoicePromptPolicy.prepare(request, modelType: "glm5_next")
+        let normalized = try ProviderPromptContractPipeline.normalizedInput(
+            prepared: prepared, request: request, modelType: "glm5_next",
+            templateControls: ProviderLoop.extractChatTemplateControls(from: data))
+        #expect(normalized.messages.count == 2)
+        let instruction = try #require(normalized.messages[0]["content"] as? String)
+        #expect(instruction.hasPrefix("Call the declared function 'probe' now."))
+        #expect(!instruction.hasPrefix("\n"))
+        #expect(normalized.messages[1]["content"] as? String == "hi")
+    }
+
     @Test("markers are stripped before tool-choice and response-format preparation")
     func stripsBeforeInstructionPreparation() throws {
         let tool = #"{"type":"function","function":{"name":"probe","parameters":{"type":"object","properties":{}}}}"#

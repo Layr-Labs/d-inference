@@ -2244,6 +2244,19 @@ See [architecture](../architecture/model-autopilot.md) and
 
 Feature ids and semantics: [beta features](./beta-features.md).
 
+## `darkbloom config-schema`
+
+Read-only schema introspection for reviewed provider runtime switches. It
+projects `Qwen4KillSwitches`, `Gemma4KillSwitches` and `BetaFeatures` into one
+versioned catalog (`darkbloom_provider_switch_schema_v1`) and changes no
+setting; the matrix in [provider switch schema](../reference/provider-switch-schema.md)
+is generated from it.
+
+| Flag | Type | Default | Effect |
+|---|---|---|---|
+| `--format <markdown\|json>` | enumeration | `markdown` | Print the switch matrix or the versioned JSON document |
+| `--validate` | flag | `false` | Check schema invariants; exit non-zero and list every violation |
+
 ### `darkbloom fan`
 
 | Subcommand | Flag | Type | Default | Effect | Needs `sudo` |

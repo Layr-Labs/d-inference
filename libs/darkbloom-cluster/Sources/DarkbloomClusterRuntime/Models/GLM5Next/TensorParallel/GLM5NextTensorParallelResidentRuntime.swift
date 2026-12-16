@@ -481,6 +481,8 @@ public final class GLM5NextTensorParallelResidentRuntime {
                     phases.mark("read")
                 }
                 let value = try autoreleasepool { try loader.loadTextStage(plan: plan) }
+                try LayerStageTokenTables.require(embeddings: [value.embedding].compactMap { $0 },
+                    heads: [value.head].compactMap { $0 }, vocabularySize: profile.vocabularySize, rank: collective.rank)
                 value.tensorParallelMicroBatches = Self.prefillMicroBatches
                 value.widthInvariantWindows = decodePolicy.widthInvariant
                 value.freeze()

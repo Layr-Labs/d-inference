@@ -626,3 +626,61 @@ struct ProviderMTPFactoryTests {
         #expect(weakOwner == nil)
     }
 }
+
+private final class MTPTableTarget: Module, LanguageModel {
+    @ModuleInfo(key: "embed_tokens") var embedTokens = Embedding(embeddingCount: 16, dimensions: 4)
+    func prepare(_ input: LMInput, cache: [KVCache], state: LMOutput.State?, prefill: PrefillParameters) throws
+        -> PrepareResult {
+        .tokens(input.text)
+    }
+    func newCache(parameters: GenerateParameters?) -> [KVCache] { [] }
+}
+
+private final class MTPTableAssistant: Module {
+    @ModuleInfo(key: "embed_tokens") var embedTokens: Embedding
+    @ModuleInfo(key: "lm_head") var lmHead: Linear?
+
+    init(rows: Int, head: Int?) {
+        _embedTokens.wrappedValue = Embedding(embeddingCount: rows, dimensions: 4)
+        _lmHead.wrappedValue = head.map { Linear(4, $0, bias: false) }
+    }
+}
+
+extension ProviderMTPFactoryTests {
+    @Test("an assistant's own token tables must cover the target's ids and draft none past them")
+    func assistantTokenTables() throws {
+        func check(_ owner: AnyObject) throws {
+            try ProviderMTPAssistantHandle(owner: owner, drafter: MTPFactoryDrafter())
+                .requireTokenTables(fitting: MTPTableTarget())
+        }
+        try check(MTPTableAssistant(rows: 16, head: nil))
+        try check(MTPTableAssistant(rows: 20, head: 16))
+        // Embedded heads hold no tables of their own and use the target's.
+        try check(NSObject())
+        try check(Linear(4, 4))
+        #expect(throws: ProviderMTPAssistantLoadError.self) { try check(MTPTableAssistant(rows: 15, head: nil)) }
+        #expect(throws: ProviderMTPAssistantLoadError.self) { try check(MTPTableAssistant(rows: 16, head: 17)) }
+    }
+
+    @Test("an assistant loads from the bytes checked against the digests that admitted it")
+    func verifiedAssistantFiles() throws {
+        let artifact = try mtpCatalogArtifact()
+        defer { try? FileManager.default.removeItem(at: artifact.directory) }
+        let files = try SpecDecStore.readVerifiedFiles(of: artifact)
+        #expect(files.configuration == Data(#"{"model_type":"gemma4_assistant"}"#.utf8))
+        #expect(files.safetensors == [Data(repeating: 0x6b, count: 4096)])
+
+        try Data(repeating: 0x6c, count: 4096).write(
+            to: artifact.directory.appendingPathComponent("model.safetensors"))
+        #expect { try SpecDecStore.readVerifiedFiles(of: artifact) } throws: { error in
+            (error as? SpecDecStore.VerificationError)?.reason == .fileDigestMismatch
+        }
+        try Data("{}".utf8).write(to: artifact.directory.appendingPathComponent("manifest.json"))
+        #expect(throws: SpecDecStore.VerificationError.self) { try SpecDecStore.readVerifiedFiles(of: artifact) }
+        #expect(throws: SpecDecStore.VerificationError.self) {
+            try SpecDecStore.readVerifiedFiles(of: SpecDecArtifact(
+                directory: artifact.directory, source: .inline, revision: "inline", artifactBytes: 1,
+                residentBytes: 1, manifestSHA256: nil))
+        }
+    }
+}

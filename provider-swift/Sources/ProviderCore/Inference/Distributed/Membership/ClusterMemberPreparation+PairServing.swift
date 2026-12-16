@@ -40,6 +40,7 @@ extension ClusterMemberPreparation {
         let loaded = try await LocalTokenizerLoader(
             verifiedArtifacts: vaultedArtifacts, requireVerifiedArtifacts: requireVerifiedArtifacts
         ).load(from: installed.directory)
+        try DistributedInstalledModel.requireTokenizerFits(loaded, vocabularySize: installed.vocabularySize)
         let tokenizer = try TokenizerHandle.pairServing(loaded, modelType: installed.modelType,
             modelDirectory: installed.directory, verifiedArtifacts: vaultedArtifacts)
         if requireVerifiedArtifacts { try vaultedArtifacts.verifyMatchesDirectory(installed.directory) }

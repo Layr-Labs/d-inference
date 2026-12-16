@@ -1,6 +1,7 @@
 import Foundation
 import MLXLLM
 import MLXLMCommon
+import MLXNN
 
 /// Read-only provider view of MTP activation and cumulative engine metrics.
 /// It deliberately contains no model, prompt, token-id, or controller state.
@@ -116,6 +117,21 @@ final class ProviderMTPAssistantHandle: @unchecked Sendable {
                 sourceTargetID == ObjectIdentifier(sourceTarget)
             else { return nil }
             return servingTarget
+        }
+    }
+
+    /// An assistant that holds its own token tables must agree with the target's: it has a
+    /// row for every id the target admits and drafts no id the target cannot embed. One
+    /// that holds none embeds and projects through the target's tables.
+    func requireTokenTables(fitting target: any LanguageModel) throws {
+        guard let assistant = lock.withLock({ owner }) as? Module,
+            let tables = CBv2TokenTables.of(assistant)
+        else { return }
+        guard let targetRows = CBv2TokenTables.of(target)?.rowCount, let rows = tables.rowCount,
+            rows >= targetRows, tables.logitsWidth > 0, tables.logitsWidth <= targetRows
+        else {
+            throw ProviderMTPAssistantLoadError.bindFailed(
+                "the assistant's token tables do not match the target's")
         }
     }
 

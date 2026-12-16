@@ -161,6 +161,9 @@ public actor EngineV2Bridge {
     /// loader knows it; nil otherwise. A grammar whose free masks admit every
     /// id runs only when this equals its vocabulary (`GPTOSSAutoToolGrammar`).
     nonisolated let logitsWidth: Int?
+    /// Exclusive bound on prompt token ids: the model's smallest directly
+    /// indexed token table (`EngineV2TokenIDBounds`), never above `Int32`.
+    nonisolated let tokenIDLimit: Int
     /// A cluster pair's output limit and context, as its mode serves them
     /// (`DistributedResidentExecutionProfile.served`): a `max_tokens` past
     /// either is cut to fit, as on one Mac; only a prompt that leaves no room
@@ -563,9 +566,11 @@ public actor EngineV2Bridge {
         terminalBeforeCheckpointPublication: Bool? = nil,
         glm5NextNativeOwner: GLM5NextNativeOperationOwner? = nil,
         logitsWidth: Int? = nil,
+        tokenTableRowCount: Int? = nil,
         emitTelemetry: (@Sendable (TelemetryEvent) -> Void)? = nil
     ) {
         self.logitsWidth = logitsWidth
+        self.tokenIDLimit = CBv2TokenIDBounds.limit(rowCounts: tokenTableRowCount.map { [$0] } ?? [])
         self.draftMiMoImageConfiguration = draftMiMoImageConfiguration
         self.clusterGLMImageConfiguration = clusterGLMImageConfiguration
         self.clusterGLMMediaIngress = clusterGLMMediaIngress

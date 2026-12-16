@@ -1,6 +1,6 @@
 # The local API: an OpenAI-compatible server on your Mac
 
-> Last updated: 2026-12-11
+> Last updated: 2026-12-15
 
 Serve your Mac's models through an OpenAI-compatible HTTP server for your tools.
 Use **Only me** with `darkbloom start --local` for personal requests or
@@ -21,6 +21,10 @@ as a pair's local API. Capture still depends on the selected native
 runtime: an unsupported cluster mode returns `logprob_capture_unsupported`
 before reservation. Shared API tests do not establish native feature support.
 See [inference and logprob admission](../architecture/inference.md).
+A pair's local API does not start when the pinned tokenizer assigns a token
+id at or past the pair's vocabulary, and every API refuses a prompt whose
+token ids fall outside the model's token tables before the model runs
+([token id bounds](../architecture/inference.md)).
 
 Saving a router account key requires the current epoch's data-protection
 Keychain access group. A build without the entitlement can still read an

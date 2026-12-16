@@ -733,6 +733,68 @@ enum SpecDecStore {
         }
     }
 
+    /// The `config.json` and `*.safetensors` files (in name order) of a catalog or
+    /// local assistant, each read once and checked against the digest that admitted
+    /// it, so a load uses exactly the bytes that were checked instead of reading the
+    /// directory again.
+    static func readVerifiedFiles(
+        of artifact: SpecDecArtifact
+    ) throws -> (configuration: Data, safetensors: [Data]) {
+        func failure(_ description: String) -> VerificationError {
+            .init(reason: .fileDigestMismatch, description: description)
+        }
+        let digests: [String: String]
+        switch artifact.source {
+        case .catalog:
+            guard let reference = artifact.catalogReference, let manifestSHA256 = artifact.manifestSHA256 else {
+                throw failure("catalog artifact has no retained manifest digest")
+            }
+            let manifestData = try readRegularFile(
+                artifact.directory.appendingPathComponent(manifestFileName, isDirectory: false),
+                maximumBytes: UInt64(SpecDecLimits.maximumManifestBytes))
+            guard sha256Hex(manifestData) == manifestSHA256,
+                let manifest = try? ModelCatalogClient.manifestDecoder.decode(ModelManifest.self, from: manifestData),
+                case .success = validateManifest(manifest, data: manifestData, reference: reference)
+            else { throw failure("manifest changed after admission") }
+            digests = Dictionary(manifest.files.map { ($0.path, $0.sha256.lowercased()) }) { first, _ in first }
+            guard digests["config.json"] == reference.configSHA256 else {
+                throw failure("assistant config digest mismatch")
+            }
+        case .local:
+            guard let config = artifact.localConfigSHA256, let weights = artifact.localWeightSHA256 else {
+                throw failure("local artifact has no retained digests")
+            }
+            digests = weights.merging(["config.json": config]) { first, _ in first }
+        case .inline:
+            throw failure("an inline assistant is part of its target's checkpoint")
+        }
+        func read(_ name: String, digest: String, maximumBytes: UInt64) throws -> Data {
+            let data = try readRegularFile(
+                artifact.directory.appendingPathComponent(name, isDirectory: false), maximumBytes: maximumBytes)
+            guard sha256Hex(data) == digest else { throw failure("stored file digest mismatch") }
+            return data
+        }
+        guard let configDigest = digests["config.json"] else { throw failure("artifact has no config.json") }
+        let configuration = try read(
+            "config.json", digest: configDigest, maximumBytes: SpecDecLimits.maximumConfigBytes)
+        let safetensors = try digests.filter { $0.key.hasSuffix(".safetensors") }.sorted { $0.key < $1.key }
+            .map { try read($0.key, digest: $0.value, maximumBytes: SpecDecLimits.maximumArtifactBytes) }
+        return (configuration, safetensors)
+    }
+
+    private static func readRegularFile(_ url: URL, maximumBytes: UInt64) throws -> Data {
+        guard let size = regularFileSize(url), size <= maximumBytes else {
+            throw VerificationError(
+                reason: .warmArtifactCorrupt, description: "stored file is missing, non-regular, or oversized")
+        }
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        guard let data = try handle.read(upToCount: Int(maximumBytes) + 1), data.count <= Int(maximumBytes) else {
+            throw VerificationError(reason: .warmArtifactCorrupt, description: "stored file is unreadable or oversized")
+        }
+        return data
+    }
+
     static func publishImmutable(
         staging: URL,
         destination: URL,

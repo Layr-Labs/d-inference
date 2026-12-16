@@ -14,6 +14,19 @@ extension CoordinatorClient {
     /// wire. The chunk-framing offer uses the opt-in resolved once at client
     /// init, never a fresh environment read.
     internal func buildRegistrationMessage(for connection: NWConnection?) -> ProviderMessage {
+        buildRegistrationMessage(for: connection, prefixCache: state.prefixCacheV2Advertisement())
+    }
+
+    private func buildRegistrationMessage(
+        for connection: NWConnection?,
+        prefixCache: (
+            protocolVersion: Int,
+            models: [PrefixCacheV2Capability],
+            memoryModels: [PrefixCacheV2Capability],
+            statuses: [PrefixCacheModelStatus],
+            donationOutcomes: [PrefixCacheDonationOutcomeCount]
+        )
+    ) -> ProviderMessage {
         let privacyCapabilities = refreshedPrivacyCapabilities ?? config.privacyCapabilities ?? PrivacyCapabilities(
             textBackendInprocess: true,
             textProxyDisabled: true,
@@ -26,7 +39,6 @@ extension CoordinatorClient {
         // than the immutable `config.models`, so a re-registration after a
         // verified prefetch carries the updated set; a Qwen4 build this Mac
         // can't load now is left out (`Qwen4TruthfulListing`).
-        let prefixCache = state.prefixCacheV2Advertisement()
         let autopilot = state.modelAutopilotRegistration
         return CoordinatorClientCodec.registrationMessage(
             from: config,
@@ -57,7 +69,8 @@ extension CoordinatorClient {
     }
 
     internal func sendRegistration(connection: NWConnection) async throws {
-        let registration = buildRegistrationMessage(for: connection)
+        let prefixCache = state.prefixCacheV2Advertisement()
+        let registration = buildRegistrationMessage(for: connection, prefixCache: prefixCache)
         let jsonData = try ProviderProtocolCodec.encodeProviderMessage(registration)
         guard let jsonString = String(data: jsonData, encoding: .utf8) else {
             throw CoordinatorError.encodingFailed

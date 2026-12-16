@@ -166,6 +166,14 @@ struct StageSchedulerTests {
                 requests: [request], geometry: geometry, cut: 0, devices: devices, link: link,
                 configuration: .serial)
         }
+        for prefetch in [0, 2] {
+            #expect(throws: StageError.self) {
+                _ = try StageScheduleSimulator.run(
+                    requests: [request], geometry: geometry, cut: 20, devices: devices, link: link,
+                    configuration: StageScheduleConfiguration(policy: .oneChunkLookahead, maxActiveRequests: 1,
+                                                              prefetchChunks: prefetch, priority: .fifo))
+            }
+        }
     }
 
     @Test func singleOutputRequestCompletesAtFirstToken() throws {

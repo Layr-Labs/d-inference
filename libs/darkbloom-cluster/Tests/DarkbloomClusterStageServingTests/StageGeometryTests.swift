@@ -101,4 +101,28 @@ struct StageGeometryTests {
                                         availableMemoryBytes: 512 << 30, workspaceBytes: 2 << 30)
         #expect(geometry.soloMaxContextTokens(device: device) == 262_144)
     }
+
+    @Test func malformedGeometryArraysAndWindowsAreRefused() throws {
+        let kinds: [StageLayerKind] = [.gatedDeltaNet, .sparseAttention]
+        func make(kinds: [StageLayerKind] = kinds, hidden: Int = 8, context: Int = 16,
+                  kv: [Int] = [0, 2392], windows: [Int?] = [nil, nil], fixed: [Int] = [1, 0],
+                  weights: [Int] = [100, 100]) throws -> StageModelGeometry {
+            try StageModelGeometry(
+                family: .qwen4MoE35BA3B, hiddenSize: hidden, layerKinds: kinds, residualStreams: 1,
+                activationBytes: 2, maximumContextTokens: context, vocabularySize: 8, mtpHeadLayers: 0,
+                layerKVBytesPerToken: kv, layerKVWindow: windows, layerFixedStateBytes: fixed,
+                layerWeightBytes: weights)
+        }
+        #expect(try make().layerCount == 2)
+        #expect(throws: StageError.self) { _ = try make(kv: [0]) }
+        #expect(throws: StageError.self) { _ = try make(windows: [nil]) }
+        #expect(throws: StageError.self) { _ = try make(fixed: [1]) }
+        #expect(throws: StageError.self) { _ = try make(weights: [100]) }
+        #expect(throws: StageError.self) { _ = try make(kinds: []) }
+        #expect(throws: StageError.self) { _ = try make(hidden: 0) }
+        #expect(throws: StageError.self) { _ = try make(context: 0) }
+        #expect(throws: StageError.self) { _ = try make(kv: [-1, 2392]) }
+        #expect(throws: StageError.self) { _ = try make(windows: [0, nil]) }
+        #expect(throws: StageError.self) { _ = try make(weights: [-1, 100]) }
+    }
 }

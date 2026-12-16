@@ -45,12 +45,12 @@ does across two ranks.
 
 | Concern | Implementation |
 |---|---|
-| Model geometry, cuts, memory and context queries | `libs/darkbloom-cluster/Sources/DarkbloomClusterStageServing/StageGeometry.swift`, `StageGeometry` |
+| Model geometry, cuts, memory and context queries | `libs/darkbloom-cluster/Sources/DarkbloomClusterStageServing/StageGeometry.swift`, `StageModelGeometry` |
 | Segmented activation/state handoff frames | `libs/darkbloom-cluster/Sources/DarkbloomClusterStageServing/StageHandoff.swift`, `StageHandoffEncoder`, `StageHandoffReceiver` |
-| Solo/pair prediction, cut choice and crossover | `libs/darkbloom-cluster/Sources/DarkbloomClusterStageServing/StagePlacement.swift`, `StageGeometry.predictPair`, `decidePlacement` |
-| Two-stage deterministic scheduler model | `libs/darkbloom-cluster/Sources/DarkbloomClusterStageServing/StageScheduler.swift`, `StageServingSimulator` |
+| Solo/pair prediction, cut choice and crossover | `libs/darkbloom-cluster/Sources/DarkbloomClusterStageServing/StagePlacement.swift`, `StageModelGeometry.predictPair`, `decidePlacement` |
+| Two-stage deterministic scheduler model | `libs/darkbloom-cluster/Sources/DarkbloomClusterStageServing/StageScheduler.swift`, `StageScheduleSimulator` |
 | Token-commit contract and fault fallback state machine | `libs/darkbloom-cluster/Sources/DarkbloomClusterStageServing/StageFallback.swift`, `StageServingSession` |
-| CPU deterministic reference model and staged execution | `libs/darkbloom-cluster/Sources/DarkbloomClusterStageServing/StageReferenceModel.swift`, `StageReferenceModel` |
+| CPU deterministic reference model and staged execution | `libs/darkbloom-cluster/Sources/DarkbloomClusterStageServing/StageReferenceModel.swift`, `StageReferenceSoloModel`/`StageReferenceStagedModel` |
 | Receipt generator executable | `libs/darkbloom-cluster/Sources/StageLab/main.swift`, `arch05-stage-lab` |
 | Unit tests | `libs/darkbloom-cluster/Tests/DarkbloomClusterStageServingTests/` |
 
@@ -96,8 +96,11 @@ close are idempotent.
 
 All timing numbers below are modeled from device-rate and link assumptions by
 `arch05-stage-lab`; they are not hardware measurements. Memory and byte counts
-are derived from registered model configurations. The CPU reference model
-executes real arithmetic locally.
+are derived from registered model configurations. The CPU exactness oracle is a
+reduced synthetic Qwen4-like model (`StageReferenceConfig`: 8 layers, hidden 8,
+vocabulary 32, deterministic GDN/attention/MoE arithmetic) that executes real
+arithmetic locally; it is not Qwen4-35B-A3B, Gemma 4 26B, or GPU/two-Mac
+execution.
 
 - With 32 GiB free beside a co-resident model, Qwen4 solo maximum context is
   449,092 tokens; the pair reaches the 1,048,576-token cap. Concurrent requests
@@ -120,9 +123,12 @@ executes real arithmetic locally.
   frames) and the modeled link hop is 8.96 ms; decode-step link cost is 0.026
   ms. A 1M-context state export is 11.71 GiB per rank, 750 frames, with a
   modeled single-hop transfer example of 1.68 s.
-- The reference model passed 14/14 checks: bit-equal output across seven cut
-  positions, chunked prefill at chunk sizes 1–4, KV and recurrent state handoff
-  equality, corrupt-frame refusal, and solo fallback reaching solo tokens.
+- The reduced synthetic CPU oracle passed 14/14 checks: bit-equal logits and
+  tokens across seven cut positions, chunked prefill at chunk sizes 1–4, KV and
+  recurrent state handoff equality, corrupt-frame refusal, and solo fallback
+  reaching solo tokens. This is a synthetic 8-layer/8-hidden/vocab-32
+  Qwen4-like oracle, not Qwen4-35B-A3B or Gemma 4 26B GPU parity; real
+  hardware and two-Mac exactness remain unrun.
 
 ## Compatibility and rollback
 

@@ -37,6 +37,23 @@ public struct StageHandoffHeader: Equatable, Sendable {
     public let totalBytes: UInt64
     public let payloadBytes: UInt32
     public let digest: Data
+
+    /// A zero `digest` asks the encoder to compute the content digest; a
+    /// non-zero digest must match the header fields and payload or encoding is
+    /// refused rather than silently replaced.
+    public init(kind: StageHandoffKind, epoch: UInt64, boundary: UInt16, streamID: UUID, sequence: UInt32,
+                offset: UInt64, totalBytes: UInt64, payloadBytes: UInt32,
+                digest: Data = Data(repeating: 0, count: 32)) {
+        self.kind = kind
+        self.epoch = epoch
+        self.boundary = boundary
+        self.streamID = streamID
+        self.sequence = sequence
+        self.offset = offset
+        self.totalBytes = totalBytes
+        self.payloadBytes = payloadBytes
+        self.digest = digest
+    }
 }
 
 public enum StageHandoffCodec {
@@ -64,9 +81,12 @@ public enum StageHandoffCodec {
         var hasher = SHA256()
         hasher.update(data: fields)
         hasher.update(data: payload)
-        let digest = Data(hasher.finalize())
+        let computedDigest = Data(hasher.finalize())
+        guard header.digest == Data(repeating: 0, count: 32) || header.digest == computedDigest else {
+            throw StageError.handoff("Hand-off digest differs from the computed content digest")
+        }
         var frame = fields
-        frame.append(digest)
+        frame.append(computedDigest)
         frame.append(payload)
         return frame
     }
@@ -161,6 +181,15 @@ public struct StageHandoffEncoder: Sendable {
     private var offset: UInt64 = 0
     private var sequence: UInt32 = 0
 
+    /// A UInt32 sequence numbers frames from zero, so a stream may contain at
+    /// most `2^32` frames before the ordinal would repeat.
+    public static let maximumFrameCount: UInt64 = UInt64(UInt32.max) + 1
+
+    static func frameCount(byteCount: UInt64, maxPayloadBytes: Int) -> UInt64 {
+        guard byteCount > 0, maxPayloadBytes > 0 else { return 0 }
+        return (byteCount + UInt64(maxPayloadBytes) - 1) / UInt64(maxPayloadBytes)
+    }
+
     public init(data: Data, kind: StageHandoffKind, streamID: UUID = UUID(), epoch: UInt64,
                 boundary: UInt16, maxPayloadBytes: Int = StageHandoffHeader.maximumPayloadBytes) throws {
         guard !data.isEmpty else { throw StageError.handoff("A hand-off stream needs at least one byte") }
@@ -169,6 +198,9 @@ public struct StageHandoffEncoder: Sendable {
         }
         guard UInt64(data.count) <= StageHandoffHeader.maximumTotalBytes else {
             throw StageError.handoff("Hand-off payload exceeds the stream bound")
+        }
+        guard Self.frameCount(byteCount: UInt64(data.count), maxPayloadBytes: maxPayloadBytes) <= Self.maximumFrameCount else {
+            throw StageError.handoff("Hand-off stream needs more frames than its sequence can number")
         }
         self.data = data
         self.kind = kind
@@ -187,10 +219,13 @@ public struct StageHandoffEncoder: Sendable {
         guard offset < UInt64(data.count) else { return nil }
         let start = Int(offset)
         let count = min(maxPayloadBytes, data.count - start)
+        guard sequence != UInt32.max || offset + UInt64(count) >= UInt64(data.count) else {
+            throw StageError.handoff("Hand-off sequence exhausted before the stream ended")
+        }
         let payload = data.subdata(in: start..<(start + count))
         let header = StageHandoffHeader(
             kind: kind, epoch: epoch, boundary: boundary, streamID: streamID, sequence: sequence,
-            offset: offset, totalBytes: UInt64(data.count), payloadBytes: UInt32(count), digest: Data(repeating: 0, count: 32))
+            offset: offset, totalBytes: UInt64(data.count), payloadBytes: UInt32(count))
         let encoded = try StageHandoffCodec.encode(header: header, payload: payload)
         offset += UInt64(count)
         sequence &+= 1
@@ -272,6 +307,9 @@ public struct StageHandoffReceiver: Sendable {
         }
         let end = header.offset + UInt64(header.payloadBytes)
         guard end <= totalBytes ?? 0 else { throw StageError.handoff("Hand-off segment runs past the total size") }
+        guard expectedSequence != UInt32.max || end == totalBytes else {
+            throw StageError.handoff("Hand-off sequence exhausted before the stream ended")
+        }
         nextOffset = end
         expectedSequence &+= 1
         return payload

@@ -133,6 +133,9 @@ public enum StageScheduleSimulator {
         if configuration.policy == .serialPipeline, configuration.prefetchChunks != 0 {
             throw StageError.scheduler("The serial pipeline prefetches no chunk")
         }
+        if configuration.policy == .oneChunkLookahead, configuration.prefetchChunks != 1 {
+            throw StageError.scheduler("One-chunk lookahead prefetches exactly one chunk")
+        }
         let share0 = Double(cut) / Double(geometry.layerCount)
         let share1 = 1 - share0
         guard devices[0].prefillTokensPerSecond > 0, devices[1].prefillTokensPerSecond > 0,

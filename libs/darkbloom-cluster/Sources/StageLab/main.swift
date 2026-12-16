@@ -61,7 +61,7 @@ func printMemoryTable(title: String, available: Int, space: Int, contexts: [Int]
         let soloMax = geometry.soloMaxContextTokens(device: devices[0])
         let pairCaps = geometry.pairMaxContextTokens(devices: devices, cut: cut)
         let pairMax = pairCaps?.min() ?? 0
-        for context in contexts {
+        for context in contexts where context <= geometry.maximumContextTokens {
             let capacity = geometry.concurrentRequestCapacity(contextTokens: context, devices: devices, cut: cut)
             print("| \(name) | \(cut) | \(soloMax) | \(pairMax) | \(context) | \(capacity.soloRequestsByDevice[0]) | \(capacity.pairRequests ?? 0) |")
         }

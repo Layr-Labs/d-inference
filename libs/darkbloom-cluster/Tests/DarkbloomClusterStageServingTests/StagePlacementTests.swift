@@ -121,6 +121,23 @@ struct StagePlacementTests {
         #expect(quote.ranks.allSatisfy { $0.stateBytes < 4 << 30 })
     }
 
+    @Test func capacityQueryHonorsDeclaredMaximumContext() {
+        let gemma = StageModelGeometry.gemma4_26B
+        let devices = [mac("a", memory: 192 << 30), mac("b", memory: 192 << 30)]
+        let cut = 15
+        let atCap = gemma.concurrentRequestCapacity(contextTokens: gemma.maximumContextTokens, devices: devices, cut: cut)
+        #expect(atCap.soloRequestsByDevice.allSatisfy { $0 > 0 })
+        #expect((atCap.pairRequests ?? 0) > 0)
+        let over = gemma.concurrentRequestCapacity(contextTokens: 1_048_576, devices: devices, cut: cut)
+        #expect(over.soloRequestsByDevice.allSatisfy { $0 == 0 })
+        #expect(over.pairRequests == 0)
+        let zero = gemma.concurrentRequestCapacity(contextTokens: 0, devices: devices, cut: cut)
+        #expect(zero.soloRequestsByDevice.allSatisfy { $0 == 0 })
+        #expect(zero.pairRequests == 0)
+        let noCut = gemma.concurrentRequestCapacity(contextTokens: 1_048_576, devices: devices, cut: nil)
+        #expect(noCut.pairRequests == nil)
+    }
+
     @Test func invalidShapesAreRefused() throws {
         #expect(throws: StageError.self) {
             _ = try qwen4.predictPair(devices: [mac("a")], cut: 20, link: link,

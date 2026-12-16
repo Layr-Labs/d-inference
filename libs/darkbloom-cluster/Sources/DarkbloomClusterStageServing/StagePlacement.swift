@@ -267,6 +267,12 @@ extension StageModelGeometry {
     /// per-request state, so each rank counts only its own layer range.
     public func concurrentRequestCapacity(contextTokens: Int, devices: [StageDeviceProfile],
                                           cut: Int?) -> StageConcurrencyQuote {
+        guard contextTokens > 0, contextTokens <= maximumContextTokens else {
+            let pair: Int? = (cut != nil && devices.count == 2) ? 0 : nil
+            return StageConcurrencyQuote(
+                contextTokens: contextTokens, cut: cut,
+                soloRequestsByDevice: Array(repeating: 0, count: devices.count), pairRequests: pair)
+        }
         let solo = devices.map { device -> Int in
             let room = device.availableMemoryBytes - device.workspaceBytes - totalWeightBytes
             let perRequest = stateBytes(layers: 0..<layerCount, contextTokens: contextTokens)

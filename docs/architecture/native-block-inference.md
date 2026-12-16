@@ -612,7 +612,7 @@ Adversarial CPU-only coverage lives in
 ## Two-Mac layer-stage serving prototype (unwired)
 
 The offline ARCH-05 module in `libs/darkbloom-cluster/Sources/DarkbloomClusterStageServing`
-(`StageGeometry`, `StageHandoffEncoder`, `StageServingSession`) and its
+(`StageModelGeometry`, `StageHandoffEncoder`, `StageServingSession`) and its
 `arch05-stage-lab` receipt prototype layer-cut activation/state handoff,
 stage-aware scheduling and solo fallback for Qwen4-35B-A3B and Gemma 4 26B. It is
 default-off and not imported by any provider or worker runtime, so the native

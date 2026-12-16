@@ -63,10 +63,12 @@ struct StageHandoffTests {
                                               epoch: 3, boundary: 20, maxPayloadBytes: 1024)
         let frame = try #require(try encoder.nextFrame())
         for index in 0..<frame.count {
-            var damaged = frame
-            damaged[index] ^= 0x01
-            #expect(throws: StageError.self) {
-                _ = try StageHandoffCodec.decode(damaged)
+            for bit in 0..<8 {
+                var damaged = frame
+                damaged[index] ^= UInt8(1 << bit)
+                #expect(throws: StageError.self) {
+                    _ = try StageHandoffCodec.decode(damaged)
+                }
             }
         }
         var truncated = frame
@@ -158,6 +160,96 @@ struct StageHandoffTests {
             _ = try StageHandoffReceiver(kind: .token, streamID: UUID(), epoch: 1, boundary: 1,
                                          expectedTotalBytes: StageHandoffHeader.maximumTotalBytes + 1)
         }
+    }
+
+    @Test func suppliedDigestMustMatchOrBeOmitted() throws {
+        let stream = UUID()
+        let data = payload(32)
+        let base = StageHandoffHeader(
+            kind: .activation, epoch: 1, boundary: 2, streamID: stream, sequence: 0, offset: 0,
+            totalBytes: 32, payloadBytes: 32)
+        let encoded = try StageHandoffCodec.encode(header: base, payload: data)
+        let decoded = try StageHandoffCodec.decode(encoded)
+        #expect(decoded.header.digest.count == 32)
+        _ = try StageHandoffCodec.encode(header: decoded.header, payload: data)
+        let wrong = StageHandoffHeader(
+            kind: .activation, epoch: 1, boundary: 2, streamID: stream, sequence: 0, offset: 0,
+            totalBytes: 32, payloadBytes: 32, digest: Data(repeating: 0xff, count: 32))
+        #expect(throws: StageError.self) {
+            _ = try StageHandoffCodec.encode(header: wrong, payload: data)
+        }
+    }
+
+    @Test func receiverRefusesChangedTotalEarlyFinishAndResumeMismatch() throws {
+        let stream = UUID()
+        let data = payload(200)
+        var encoder = try StageHandoffEncoder(data: data, kind: .activation, streamID: stream,
+                                              epoch: 4, boundary: 20, maxPayloadBytes: 50)
+        var frames: [Data] = []
+        while let frame = try encoder.nextFrame() { frames.append(frame) }
+        #expect(frames.count == 4)
+
+        var receiver = try StageHandoffReceiver(kind: .activation, streamID: stream, epoch: 4, boundary: 20,
+                                                expectedTotalBytes: 200)
+        _ = try receiver.ingest(frames[0])
+        let original = try StageHandoffCodec.decode(frames[1])
+        let changedTotal = StageHandoffHeader(
+            kind: .activation, epoch: 4, boundary: 20, streamID: stream, sequence: 1, offset: 50,
+            totalBytes: 201, payloadBytes: 50)
+        let changedFrame = try StageHandoffCodec.encode(header: changedTotal, payload: original.payload)
+        #expect(throws: StageError.self) { _ = try receiver.ingest(changedFrame) }
+        #expect(throws: StageError.self) { try receiver.finish() }
+        for frame in frames.dropFirst() { _ = try receiver.ingest(frame) }
+        try receiver.finish()
+
+        var resumed = try StageHandoffReceiver(kind: .activation, streamID: stream, epoch: 4, boundary: 20,
+                                               expectedTotalBytes: 200, resumeOffset: 50, firstSequence: 1)
+        _ = try resumed.ingest(frames[1])
+        _ = try resumed.ingest(frames[2])
+        _ = try resumed.ingest(frames[3])
+        try resumed.finish()
+
+        var offsetMismatch = try StageHandoffReceiver(kind: .activation, streamID: stream, epoch: 4, boundary: 20,
+                                                      expectedTotalBytes: 200, resumeOffset: 60, firstSequence: 1)
+        #expect(throws: StageError.self) { _ = try offsetMismatch.ingest(frames[1]) }
+        var sequenceMismatch = try StageHandoffReceiver(kind: .activation, streamID: stream, epoch: 4, boundary: 20,
+                                                        expectedTotalBytes: 200, resumeOffset: 50, firstSequence: 2)
+        #expect(throws: StageError.self) { _ = try sequenceMismatch.ingest(frames[1]) }
+        var totalMismatch = try StageHandoffReceiver(kind: .activation, streamID: stream, epoch: 4, boundary: 20,
+                                                     expectedTotalBytes: 199)
+        #expect(throws: StageError.self) { _ = try totalMismatch.ingest(frames[0]) }
+        #expect(throws: StageError.self) {
+            _ = try StageHandoffReceiver(kind: .activation, streamID: stream, epoch: 4, boundary: 20,
+                                         expectedTotalBytes: 50, resumeOffset: 50)
+        }
+    }
+
+    @Test func streamsThatExceedSequenceSpaceAreRefused() throws {
+        #expect(StageHandoffEncoder.frameCount(byteCount: StageHandoffHeader.maximumTotalBytes,
+                                               maxPayloadBytes: 1) > StageHandoffEncoder.maximumFrameCount)
+        #expect(StageHandoffEncoder.frameCount(byteCount: StageHandoffHeader.maximumTotalBytes,
+                                               maxPayloadBytes: 1024) <= StageHandoffEncoder.maximumFrameCount)
+        let stream = UUID()
+        let mid = StageHandoffHeader(
+            kind: .activation, epoch: 1, boundary: 2, streamID: stream, sequence: UInt32.max,
+            offset: 10, totalBytes: 100, payloadBytes: 10)
+        let midFrame = try StageHandoffCodec.encode(header: mid, payload: payload(10))
+        var continuing = try StageHandoffReceiver(
+            kind: .activation, streamID: stream, epoch: 1, boundary: 2, maxPayloadBytes: 16,
+            expectedTotalBytes: 100, resumeOffset: 10, firstSequence: UInt32.max)
+        #expect(throws: StageError.self) { _ = try continuing.ingest(midFrame) }
+        #expect(continuing.remainingBytes == 90)
+
+        let last = StageHandoffHeader(
+            kind: .activation, epoch: 1, boundary: 2, streamID: stream, sequence: UInt32.max,
+            offset: 10, totalBytes: 20, payloadBytes: 10)
+        let lastFrame = try StageHandoffCodec.encode(header: last, payload: payload(10))
+        var finishing = try StageHandoffReceiver(
+            kind: .activation, streamID: stream, epoch: 1, boundary: 2, maxPayloadBytes: 16,
+            expectedTotalBytes: 20, resumeOffset: 10, firstSequence: UInt32.max)
+        _ = try finishing.ingest(lastFrame)
+        try finishing.finish()
+        #expect(finishing.finished)
     }
 
     @Test func oversizedStateStreamRefusesBeforeReplay() throws {

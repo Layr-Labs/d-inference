@@ -77,7 +77,21 @@ public struct StageModelGeometry: Codable, Equatable, Sendable {
     public init(family: Family, hiddenSize: Int, layerKinds: [StageLayerKind], residualStreams: Int,
                 activationBytes: Int, maximumContextTokens: Int, vocabularySize: Int, mtpHeadLayers: Int,
                 layerKVBytesPerToken: [Int], layerKVWindow: [Int?], layerFixedStateBytes: [Int],
-                layerWeightBytes: [Int], leadingWeightBytes: Int = 0, trailingWeightBytes: Int = 0) {
+                layerWeightBytes: [Int], leadingWeightBytes: Int = 0, trailingWeightBytes: Int = 0) throws {
+        guard !layerKinds.isEmpty else { throw StageError.invalidGeometry("Geometry needs at least one layer") }
+        guard hiddenSize > 0, residualStreams > 0, activationBytes > 0, maximumContextTokens > 0,
+              vocabularySize > 0, mtpHeadLayers >= 0 else {
+            throw StageError.invalidGeometry("Geometry dimensions and context window must be positive")
+        }
+        guard layerKVBytesPerToken.count == layerKinds.count, layerKVWindow.count == layerKinds.count,
+              layerFixedStateBytes.count == layerKinds.count, layerWeightBytes.count == layerKinds.count else {
+            throw StageError.invalidGeometry("Every per-layer array must have one entry per layer")
+        }
+        guard layerKVBytesPerToken.allSatisfy({ $0 >= 0 }), layerFixedStateBytes.allSatisfy({ $0 >= 0 }),
+              layerWeightBytes.allSatisfy({ $0 >= 0 }), leadingWeightBytes >= 0, trailingWeightBytes >= 0,
+              layerKVWindow.allSatisfy({ $0.map { $0 > 0 } ?? true }) else {
+            throw StageError.invalidGeometry("Per-layer byte and window values must be non-negative")
+        }
         self.family = family
         self.hiddenSize = hiddenSize
         self.layerCount = layerKinds.count
@@ -97,14 +111,16 @@ public struct StageModelGeometry: Codable, Equatable, Sendable {
 
     /// KV bytes this layer holds at `contextTokens` of one request.
     public func layerKVBytes(layer: Int, contextTokens: Int) -> Int {
-        guard layerKinds.indices.contains(layer), contextTokens > 0 else { return 0 }
+        guard layerKinds.indices.contains(layer), layerKVWindow.indices.contains(layer),
+              layerKVBytesPerToken.indices.contains(layer), contextTokens > 0 else { return 0 }
         let tokens = layerKVWindow[layer].map { min(contextTokens, $0) } ?? contextTokens
         return layerKVBytesPerToken[layer] * tokens
     }
 
     /// State this layer holds at `contextTokens` of one request.
     public func layerStateBytes(layer: Int, contextTokens: Int) -> Int {
-        layerFixedStateBytes[layer] + layerKVBytes(layer: layer, contextTokens: contextTokens)
+        let fixed = layerFixedStateBytes.indices.contains(layer) ? layerFixedStateBytes[layer] : 0
+        return fixed + layerKVBytes(layer: layer, contextTokens: contextTokens)
     }
 
     /// State the layers in `range` hold at `contextTokens` of one request.
@@ -116,7 +132,7 @@ public struct StageModelGeometry: Codable, Equatable, Sendable {
     /// Weight bytes the layers in `range` hold, plus the leading or trailing
     /// artifact weights owned by the first or last rank.
     public func weightBytes(layers range: Range<Int>, rank: Int, ranks: Int) -> Int {
-        let clamped = range.clamp(to: 0..<layerCount)
+        let clamped = range.clamp(to: 0..<min(layerCount, layerWeightBytes.count))
         var bytes = clamped.reduce(0) { $0 + layerWeightBytes[$1] }
         if rank == 0 { bytes += leadingWeightBytes }
         if rank == ranks - 1 { bytes += trailingWeightBytes }
@@ -131,7 +147,7 @@ public struct StageModelGeometry: Codable, Equatable, Sendable {
         let roomForKV = availableBytes - weights - workspaceBytes
         guard roomForKV > 0 else { return 0 }
         let clamped = range.clamp(to: 0..<layerCount)
-        let fixed = clamped.reduce(0) { $0 + layerFixedStateBytes[$1] }
+        let fixed = clamped.reduce(0) { $0 + (layerFixedStateBytes.indices.contains($1) ? layerFixedStateBytes[$1] : 0) }
         guard fixed <= roomForKV else { return 0 }
         func fits(_ context: Int) -> Bool {
             stateBytes(layers: clamped, contextTokens: context) <= roomForKV
@@ -178,7 +194,7 @@ extension StageModelGeometry {
         let embedding = 248_320 * hidden * 2
         let head = denseBytes(weights: 248_320 * hidden, bits: 6, groupSize: 64)
         let mtpHead = gdnWeights + routedExpertWeights + sharedExpertWeights + routerWeights
-        return StageModelGeometry(
+        return try! StageModelGeometry(
             family: .qwen4MoE35BA3B, hiddenSize: hidden, layerKinds: kinds, residualStreams: residualStreams,
             activationBytes: activationBytes, maximumContextTokens: 1_048_576, vocabularySize: 248_320,
             mtpHeadLayers: 1,
@@ -200,7 +216,7 @@ extension StageModelGeometry {
         let perLayer = totalTextBytes / layers
         var weights = Array(repeating: perLayer, count: layers)
         weights[0] += totalTextBytes - perLayer * layers
-        return StageModelGeometry(
+        return try! StageModelGeometry(
             family: .gemma4_26B, hiddenSize: hidden, layerKinds: kinds, residualStreams: 1,
             activationBytes: 2, maximumContextTokens: 262_144, vocabularySize: 262_144, mtpHeadLayers: 0,
             layerKVBytesPerToken: kinds.map { $0 == .fullAttention ? fullKV : slidingKV },

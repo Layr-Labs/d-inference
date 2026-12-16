@@ -51,9 +51,9 @@ struct ToolCallFuzzStreamingTests {
     // MARK: Gemma 4
 
     @Test func gemmaUnicodeCallSurvivesEveryChunkBoundary() throws {
-        let frame = FuzzSupport.gemmaFrame(name: "record", value: unicodeValue)
-        let expected = expectedArguments(unicodeValue)
-        let request = FuzzSupport.streamingRequest(tools: tools, parallel: false, strict: true, model: "gemma-4-fuzz")
+        let frame = FuzzSupport.gemmaFrame(name: "record", value: Self.unicodeValue)
+        let expected = Self.expectedArguments(Self.unicodeValue)
+        let request = FuzzSupport.streamingRequest(tools: Self.tools, parallel: false, strict: true, model: "gemma-4-fuzz")
         let prepared = try ToolChoicePromptPolicy.prepare(request, modelType: "gemma4")
         for chunking in [1, 2, 3, 5, 8, frame.count] {
             var router = try FuzzSupport.gemmaStreamingRouter(request: request, prepared: prepared)
@@ -68,9 +68,9 @@ struct ToolCallFuzzStreamingTests {
             let call = try #require(router.completedToolCalls.first)
             #expect(call.function.name == "record")
             #expect(call.function.arguments == expected, "chunking \(chunking)")
-            #expect(deltas.compactMap(\.completed).count == 1, "chunking \(chunking)")
+            #expect(deltas.compactMap { $0.completed }.count == 1, "chunking \(chunking)")
             #expect(deltas.allSatisfy { $0.index == 0 }, "chunking \(chunking)")
-            let joined = deltas.map(\.arguments).joined()
+            let joined = deltas.map { $0.arguments }.joined()
             #expect(try JSONDecoder().decode([String: Value].self, from: Data(joined.utf8)) == expected,
                     "chunking \(chunking)")
         }
@@ -83,36 +83,37 @@ struct ToolCallFuzzStreamingTests {
             + FuzzSupport.gemmaFrame(name: "record", value: second)
         for parallel in [true, false] {
             let request = FuzzSupport.streamingRequest(
-                tools: tools, parallel: parallel, strict: true, model: "gemma-4-fuzz")
+                tools: Self.tools, parallel: parallel, strict: true, model: "gemma-4-fuzz")
             let prepared = try ToolChoicePromptPolicy.prepare(request, modelType: "gemma4")
             for chunking in [1, 7, text.count] {
                 var router = try FuzzSupport.gemmaStreamingRouter(request: request, prepared: prepared)
                 let events = try FuzzSupport.runStream(text, router: &router, chunking: chunking)
                 let label = "parallel \(parallel) chunking \(chunking)"
                 if parallel {
-                    #expect(router.completedToolCalls.count == 2, label)
-                    #expect(router.completedToolCalls.map(\.function.arguments)
-                        == [expectedArguments(first), expectedArguments(second)], label)
+                    #expect(router.completedToolCalls.count == 2, Comment(rawValue: label))
+                    #expect(router.completedToolCalls.map { $0.function.arguments }
+                        == [Self.expectedArguments(first), Self.expectedArguments(second)], Comment(rawValue: label))
                     let completedIndexes = Set(FuzzSupport.deltas(events).filter { $0.completed != nil }.compactMap(\.index))
-                    #expect(completedIndexes == [0, 1], label)
+                    #expect(completedIndexes == [0, 1], Comment(rawValue: label))
                 } else {
-                    #expect(router.completedToolCalls.count == 1, label)
-                    #expect(router.completedToolCalls.first?.function.arguments == expectedArguments(first), label)
+                    #expect(router.completedToolCalls.count == 1, Comment(rawValue: label))
+                    #expect(router.completedToolCalls.first?.function.arguments == Self.expectedArguments(first), Comment(rawValue: label))
                     let completedIndexes = Set(FuzzSupport.deltas(events).filter { $0.completed != nil }.compactMap(\.index))
-                    #expect(completedIndexes == [0], label)
+                    #expect(completedIndexes == [0], Comment(rawValue: label))
                 }
-                #expect(router.completedToolCalls.allSatisfy(Self.isSchemaValid), label)
+                #expect(router.completedToolCalls.allSatisfy(Self.isSchemaValid), Comment(rawValue: label))
             }
         }
     }
 
     @Test func gemmaTruncatedPrefixesNeverCompleteInvalidCalls() throws {
-        let full = FuzzSupport.gemmaFrame(name: "record", value: unicodeValue)
+        let full = FuzzSupport.gemmaFrame(name: "record", value: Self.unicodeValue)
         let characters = Array(full)
-        let offsets = Array(Set([
+        let candidates: [Int] = [
             0, 5, 12, 24, 36, 48, 60, 72, 84, 96, characters.count - 3, characters.count - 1,
-        ].filter { $0 > 0 && $0 < characters.count })).sorted()
-        let request = FuzzSupport.streamingRequest(tools: tools, parallel: false, strict: true, model: "gemma-4-fuzz")
+        ]
+        let offsets: [Int] = Set(candidates.filter { $0 > 0 && $0 < characters.count }).sorted()
+        let request = FuzzSupport.streamingRequest(tools: Self.tools, parallel: false, strict: true, model: "gemma-4-fuzz")
         let prepared = try ToolChoicePromptPolicy.prepare(request, modelType: "gemma4")
         for offset in offsets {
             let prefix = String(characters[0..<offset])
@@ -146,7 +147,7 @@ struct ToolCallFuzzStreamingTests {
             "<|tool_call>call:record{note:<|\"|>oops<|\"|>,count:}<tool_call|>",
             "<|tool_call>call:record{note:<|\"|>oops<|\"|>,count:1,count:2}<tool_call|>",
         ]
-        let request = FuzzSupport.streamingRequest(tools: tools, parallel: false, strict: true, model: "gemma-4-fuzz")
+        let request = FuzzSupport.streamingRequest(tools: Self.tools, parallel: false, strict: true, model: "gemma-4-fuzz")
         let prepared = try ToolChoicePromptPolicy.prepare(request, modelType: "gemma4")
         for text in malformed {
             for chunking in [1, 4, text.count] {
@@ -193,11 +194,11 @@ struct ToolCallFuzzStreamingTests {
     }
 
     @Test func qwen4UnicodeCallSurvivesEveryChunkBoundary() throws {
-        let frame = FuzzSupport.qwenFrame(name: "record", value: unicodeValue)
-        let expected = expectedArguments(unicodeValue)
-        let body = StrictToolFixture.body(tools: qwenJSON(strict: false), parallel: true, maxTokens: 512)
+        let frame = FuzzSupport.qwenFrame(name: "record", value: Self.unicodeValue)
+        let expected = Self.expectedArguments(Self.unicodeValue)
+        let body = StrictToolFixture.body(tools: Self.qwenJSON(strict: false), parallel: true, maxTokens: 512)
         for chunking in [1, 2, 3, 5, 8, frame.count] {
-            let (_, prepared, handler) = try qwenStreaming(body: body)
+            let (_, prepared, handler) = try Self.qwenStreaming(body: body)
             var router = NativeToolStreamRouter(
                 handler: handler, requiresToolCall: false, nativePrefix: nil, streamedCalls: prepared)
             let events = try FuzzSupport.runStream(frame, router: &router, chunking: chunking)
@@ -221,9 +222,9 @@ struct ToolCallFuzzStreamingTests {
             + FuzzSupport.qwenFrame(name: "record", value: second)
         for parallel in [true, false] {
             let body = StrictToolFixture.body(
-                tools: qwenJSON(strict: true), parallel: parallel, maxTokens: 512)
+                tools: Self.qwenJSON(strict: true), parallel: parallel, maxTokens: 512)
             for chunking in [1, 7, text.count] {
-                let (_, prepared, handler) = try qwenStreaming(body: body)
+                let (_, prepared, handler) = try Self.qwenStreaming(body: body)
                 var router = NativeToolStreamRouter(
                     handler: handler, requiresToolCall: false, nativePrefix: nil, streamedCalls: prepared)
                 var events: [MLXServerGenerationEvent] = []
@@ -234,30 +235,31 @@ struct ToolCallFuzzStreamingTests {
                 }
                 let label = "parallel \(parallel) chunking \(chunking)"
                 if parallel {
-                    #expect(router.completedToolCalls.count == 2, label)
-                    #expect(router.completedToolCalls.map(\.function.arguments)
-                        == [expectedArguments(first), expectedArguments(second)], label)
+                    #expect(router.completedToolCalls.count == 2, Comment(rawValue: label))
+                    #expect(router.completedToolCalls.map { $0.function.arguments }
+                        == [Self.expectedArguments(first), Self.expectedArguments(second)], Comment(rawValue: label))
                     let completedIndexes = Set(FuzzSupport.deltas(events).filter { $0.completed != nil }.compactMap(\.index))
-                    #expect(completedIndexes == [0, 1], label)
+                    #expect(completedIndexes == [0, 1], Comment(rawValue: label))
                 } else {
-                    #expect(router.completedToolCalls.count == 1, label)
-                    #expect(router.completedToolCalls.first?.function.arguments == expectedArguments(first), label)
+                    #expect(router.completedToolCalls.count == 1, Comment(rawValue: label))
+                    #expect(router.completedToolCalls.first?.function.arguments == Self.expectedArguments(first), Comment(rawValue: label))
                 }
-                #expect(router.completedToolCalls.allSatisfy(Self.isSchemaValid), label)
+                #expect(router.completedToolCalls.allSatisfy(Self.isSchemaValid), Comment(rawValue: label))
             }
         }
     }
 
     @Test func qwen4TruncatedPrefixesNeverCompleteInvalidCalls() throws {
-        let full = FuzzSupport.qwenFrame(name: "record", value: unicodeValue)
+        let full = FuzzSupport.qwenFrame(name: "record", value: Self.unicodeValue)
         let characters = Array(full)
-        let offsets = Array(Set([
+        let candidates: [Int] = [
             0, 8, 16, 24, 32, 48, 64, 80, 96, characters.count - 4, characters.count - 1,
-        ].filter { $0 > 0 && $0 < characters.count })).sorted()
-        let body = StrictToolFixture.body(tools: qwenJSON(strict: true), parallel: false, maxTokens: 512)
+        ]
+        let offsets: [Int] = Set(candidates.filter { $0 > 0 && $0 < characters.count }).sorted()
+        let body = StrictToolFixture.body(tools: Self.qwenJSON(strict: true), parallel: false, maxTokens: 512)
         for offset in offsets {
             let prefix = String(characters[0..<offset])
-            let (_, prepared, handler) = try qwenStreaming(body: body)
+            let (_, prepared, handler) = try Self.qwenStreaming(body: body)
             var router = NativeToolStreamRouter(
                 handler: handler, requiresToolCall: false, nativePrefix: nil, streamedCalls: prepared)
             var events: [MLXServerGenerationEvent] = []
@@ -283,10 +285,10 @@ struct ToolCallFuzzStreamingTests {
             "<tool_call>\n<function=record>\n<parameter=note>\noops\n</parameter>\n<parameter=count>\nnot-an-int\n</parameter>\n</function>\n</tool_call>",
             "<tool_call>\n<function=record>\n<parameter=note>\noops\n</parameter>\n<parameter=count>\n1\n</parameter>\n<parameter=tags>\n[1,2\n</parameter>\n</function>\n</tool_call>",
         ]
-        let body = StrictToolFixture.body(tools: qwenJSON(strict: true), parallel: false, maxTokens: 512)
+        let body = StrictToolFixture.body(tools: Self.qwenJSON(strict: true), parallel: false, maxTokens: 512)
         for text in malformed {
             for chunking in [1, 5, text.count] {
-                let (_, prepared, handler) = try qwenStreaming(body: body)
+                let (_, prepared, handler) = try Self.qwenStreaming(body: body)
                 var router = NativeToolStreamRouter(
                     handler: handler, requiresToolCall: false, nativePrefix: nil, streamedCalls: prepared)
                 var events: [MLXServerGenerationEvent] = []

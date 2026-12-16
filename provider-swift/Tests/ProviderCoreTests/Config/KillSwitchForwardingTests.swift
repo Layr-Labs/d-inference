@@ -139,6 +139,22 @@ struct KillSwitchForwardingTests {
         }
     }
 
+    @Test func providerPrefixCacheSwitchesForwardExactValues() {
+        for key in [
+            "DARKBLOOM_PREFIX_CACHE_ADVERT_COALESCE",
+            "DARKBLOOM_PREFIX_CACHE_MEDIA_PREFIX_KEYS",
+            "DARKBLOOM_PREFIX_CACHE_SSD_SHARED_WRITE_BUDGET",
+            "DARKBLOOM_PREFIX_CACHE_SSD_EXACT_BUDGET_ADMISSION",
+            "DARKBLOOM_PREFIX_CACHE_READY_FULL_ANCHORS",
+            "DARKBLOOM_PREFIX_CACHE_SSD_HIT_STAGE_FLOOR",
+        ] {
+            #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key), "\(key)")
+            for value in ["0", "false", "off", "on", "unexpected", " 0 "] {
+                #expect(Self.forwarded(key, value) == value, "\(key)=\(value)")
+            }
+        }
+    }
+
     @Test func mlxPrefixCacheSwitchesForwardExactValues() {
         for key in [
             "DARKBLOOM_PREFIX_MEDIA_BLOCK_KEYS", "DARKBLOOM_PREFIX_REQUIRE_TENANT_SALT",

@@ -120,6 +120,59 @@ struct Track4PrefixCacheWriteBudgetTests {
         #expect(SSDPrefixCachePolicy.ssdHitStageFloor(environment: [stageFloor: "1"]))
     }
 
+    @Test("exact budget admission reserves serialized bytes while off reserves plaintext bytes")
+    func exactAdmissionChargesSerializedBytes() async throws {
+        func sizes(_ fixture: SSDHybridCheckpointTestFixture) throws -> (plaintext: Int, serialized: Int) {
+            let envelope = try SSDHybridCheckpointEnvelope(
+                manifest: try fixture.manifest(position: 256),
+                lookupKeys: SSDLookupKeys(kek: fixture.key),
+                maximumPlaintextBytes: 16 << 20)
+            let metadata = envelope.metadata(
+                tag: Data(repeating: 0xAB, count: 32), identity: fixture.identity,
+                createdAt: Int64(Date().timeIntervalSince1970),
+                backendLayout: fixture.backendLayout)
+            return (envelope.plaintextBytes, try SSDBlockStore.serializedByteCount(metadata: metadata))
+        }
+        for exact in [false, true] {
+            let fitFixture = try SSDHybridCheckpointTestFixture()
+            let fit = try sizes(fitFixture)
+            #expect(fit.serialized > fit.plaintext)
+            let fitOutcomes = PrefixCacheDonationTelemetry()
+            let fitCap = Int((Double(fit.serialized) / 0.9).rounded(.up)) + 1024
+            let fitStore = try fitFixture.makeStore(
+                maxWriteBytesPerDay: fitCap, donationRecorder: fitOutcomes,
+                exactBudgetAdmission: exact, writeNowSeconds: { 0 })
+            #expect(try await fitFixture.donate(fitStore, receipt: 10) == [256])
+            #expect(fitOutcomes.snapshot().contains { $0.outcome == .donated && $0.count == 1 })
+            #expect(fitStore.stats().filesWritten == 1)
+            await fitStore.closeAndWait()
+            fitFixture.remove()
+
+            let tightFixture = try SSDHybridCheckpointTestFixture()
+            let tight = try sizes(tightFixture)
+            let tightOutcomes = PrefixCacheDonationTelemetry()
+            let tightCap = Int((Double(tight.plaintext) / 0.9).rounded(.up))
+            #expect(tight.serialized > Int(Double(tightCap) * 0.9))
+            let tightStore = try tightFixture.makeStore(
+                maxWriteBytesPerDay: tightCap, donationRecorder: tightOutcomes,
+                exactBudgetAdmission: exact, writeNowSeconds: { 0 })
+            #expect(try await tightFixture.donate(tightStore, receipt: 11).isEmpty)
+            #expect(tightOutcomes.snapshot().contains {
+                ($0.outcome == .writeRateLimited || $0.outcome == .writePriorityLimited) && $0.count == 1
+            })
+            #expect(tightStore.stats().filesWritten == 0)
+            // On refuses at advisory admission before any writer job exists;
+            // off queues the writer, which refuses on the same serialized charge.
+            if exact {
+                #expect(tightStore.stats().writeMilliseconds == 0)
+            } else {
+                #expect(tightStore.stats().writeMilliseconds > 0)
+            }
+            await tightStore.closeAndWait()
+            tightFixture.remove()
+        }
+    }
+
     @Test("a later ledger or clock identity never reuses an account without it")
     func registryKeyIncludesLedgerAndClock() throws {
         let dir = root("registry-ledger")

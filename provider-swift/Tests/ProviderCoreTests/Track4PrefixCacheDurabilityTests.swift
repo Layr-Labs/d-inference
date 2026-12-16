@@ -81,4 +81,33 @@ struct Track4PrefixCacheDurabilityTests {
             await store.closeAndWait()
         }
     }
+
+    @Test("full-anchor ReadyV2 publication caps more than 16 anchors to earliest plus deepest 15")
+    func fullReadyAnchorsCapAt16() async throws {
+        let fixture = try SSDHybridCheckpointTestFixture(paged: true, tokenCount: 4609)
+        defer { fixture.remove() }
+        let store = try fixture.makeStore(fullReadyAnchors: true)
+        defer { store.close() }
+        for block in 1...17 {
+            let position = block * 256
+            #expect(try await fixture.donate(store, receipt: UInt64(block), position: position) == [position])
+        }
+        let published = Publications()
+        store.registerReadyReceipt(
+            requestID: .init(100), promptTokens: fixture.tokens,
+            cacheScope: "tenant-a", callback: published.append)
+        store.publishReady(requestID: .init(100), positions: [4352])
+        let result = try #require(published.snapshot.last)
+        let all = (1...17).map { UInt64($0 * 256) }
+        let expected = [all[0]] + Array(all.suffix(15))
+        #expect(result.readyAnchors.map(\.tokenCount) == expected)
+        #expect(result.readyAnchors.count == 16)
+        #expect(result.readyAnchors.first?.tokenCount == 256)
+        #expect(result.readyAnchors.last?.tokenCount == 4352)
+        #expect(result.finalAnchor?.tokenCount == 4352)
+        #expect(zip(result.readyAnchors, result.readyAnchors.dropFirst()).allSatisfy {
+            $0.tokenCount < $1.tokenCount
+        })
+        await store.closeAndWait()
+    }
 }

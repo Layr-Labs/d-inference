@@ -76,9 +76,22 @@ None holds prompt or output text, media, token IDs or a prompt digest:
 
 On the first write after upgrade, `UsageJournal.migrate` imports the local
 `~/.darkbloom/usage-history.json` records using the existing key. It removes
-the JSON only after commit. Older providers and readers only understand JSON,
-so they cannot display the SQLite history after a downgrade. The desktop
-settlement archive under `desktop/` is separate.
+the JSON only after commit, and removes a JSON file it can never read (empty,
+truncated, not this user's regular file, or over 4 MB) instead of failing every
+write. Into a journal that already holds rows, records older than its oldest go
+before it, so an evicted record does not return. Older providers and readers
+only understand JSON, so they cannot display the SQLite history after a
+downgrade. While an older provider still writes the JSON beside the journal,
+`ProviderUsageHistory.read` adds the JSON's records not yet imported. The
+desktop settlement archive under `desktop/` is separate.
+
+The provider restores an owner-only mode on the journal's files at its next
+record. It moves a journal that is corrupt, linked or not this user's file
+aside as `usage-history.sqlite3.unusable-<UUID>` (with its sidecars), starts a
+new one, and reopens a journal deleted or replaced while it runs. A new
+database first removes `-wal`, `-shm` and `-journal` files older than itself,
+so it never replays another database's WAL. A batch whose commit fails stays
+queued ahead of later records and is retried with backoff up to 60 seconds.
 
 MLX and Metal caches (the metallib, compiled kernels and pipelines) belong to
 the model and binary and hold no request data; nor does the state a request's

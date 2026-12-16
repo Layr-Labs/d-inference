@@ -38,6 +38,8 @@ public struct ProviderUsageRecord: Codable, Sendable, Equatable {
 
 /// A bounded, owner-only journal shared by the provider and desktop reader.
 /// Readers see a committed SQLite snapshot while the provider appends new records.
+/// A journal that cannot be used as it stands is reopened or set aside and started anew,
+/// rather than failing every later write.
 /// Each record's `id` is the HMAC-SHA256 (hex) of the request ID under a random
 /// per-install key in an owner-only file beside it (`keyURL`); a reader that
 /// joins on request IDs digests its own with `requestDigester`. A journal an
@@ -58,6 +60,11 @@ public final class ProviderUsageHistory: @unchecked Sendable {
     private var writer: Writer?
     private let pendingLock = NSLock()
     private var pending: [ProviderUsageRecord] = []
+    private var flushScheduled = false
+    /// The wait before retrying a batch that failed, doubling to `maximumRetryDelay`; used only on `queue`.
+    private var retryDelay: TimeInterval = 0
+    var initialRetryDelay: TimeInterval = 1
+    private static let maximumRetryDelay: TimeInterval = 60
 
     public init(url: URL = defaultURL) {
         self.url = url
@@ -114,25 +121,57 @@ public final class ProviderUsageHistory: @unchecked Sendable {
         return key
     }
 
+    /// The journal's records. While an older version still writes the JSON journal beside it, or
+    /// after a downgrade, the JSON's records no writer has imported yet are included, newest last.
     public static func read(url: URL = defaultURL) -> [ProviderUsageRecord] {
-        if let records = try? UsageJournal(url: url, readOnly: true).read() { return records }
-        return (try? UsageJournal.legacySnapshot(at: url))?.records ?? []
+        // Read the JSON first: a writer that imports it afterwards has committed its rows by the snapshot.
+        let legacy = (try? UsageJournal.legacyJournal(at: url))?.records
+        guard let journal = try? UsageJournal(url: url, readOnly: true).read() else { return legacy ?? [] }
+        guard let legacy, !legacy.isEmpty else { return journal }
+        let digester = requestDigester(historyURL: url)
+        var recorded = Set(journal.map { "\($0.sessionStartedAt) \($0.id)" })
+        let unimported = legacy
+            .map { row in isDigest(row.id) ? row : digester.map { row.storing(id: $0(row.id)) } ?? row }
+            .filter { recorded.insert("\($0.sessionStartedAt) \($0.id)").inserted }
+        guard !unimported.isEmpty else { return journal }
+        return Array((journal + unimported).sorted { $0.completedAt < $1.completedAt }.suffix(UsageJournal.capacity))
     }
 
-    /// Only batch work already waiting for the writer. No timer delays a lone request.
+    static func warn(_ message: String) {
+        ProviderLogger(subsystem: BuildEnvironment.current.serviceLogSubsystem, category: "usage").warning(message)
+    }
+
+    /// Only batch work already waiting for the writer. No timer delays a lone request. A batch that
+    /// fails stays queued ahead of later records (the newest `UsageJournal.capacity` of them) and is
+    /// retried with backoff, so one failed commit does not drop every record queued behind it.
     public func enqueue(_ record: ProviderUsageRecord) {
         let schedule = pendingLock.withLock {
             pending.append(record)
-            return pending.count == 1
+            if pending.count > UsageJournal.capacity { pending.removeFirst(pending.count - UsageJournal.capacity) }
+            defer { flushScheduled = true }
+            return !flushScheduled
         }
-        guard schedule else { return }
-        queue.async { [self] in
-            let batch = pendingLock.withLock {
-                defer { pending = [] }
-                return pending
+        if schedule { queue.async { [self] in flush() } }
+    }
+
+    private func flush() {
+        let batch = pendingLock.withLock {
+            defer { pending = [] }
+            return pending
+        }
+        do {
+            _ = try save(batch)
+            retryDelay = 0
+            let more = pendingLock.withLock {
+                flushScheduled = !pending.isEmpty
+                return flushScheduled
             }
-            do { _ = try save(batch) }
-            catch { ProviderLogger(subsystem: BuildEnvironment.current.serviceLogSubsystem, category: "usage").warning("Local usage history could not be saved") }
+            if more { queue.async { [self] in flush() } }
+        } catch {
+            Self.warn("Local usage history could not be saved")
+            retryDelay = min(max(retryDelay * 2, initialRetryDelay), Self.maximumRetryDelay)
+            pendingLock.withLock { pending = Array((batch + pending).suffix(UsageJournal.capacity)) }
+            queue.asyncAfter(deadline: .now() + retryDelay) { [self] in flush() }
         }
     }
 
@@ -143,8 +182,23 @@ public final class ProviderUsageHistory: @unchecked Sendable {
 
     private func save(_ records: [ProviderUsageRecord]) throws -> Bool {
         try writerLock.withLock {
-            let (journal, key) = try currentWriter()
-            return try journal.append(records, key: key)
+            // Reopen a journal that moved, or set an unusable one aside and start anew. What replaced
+            // a moved journal can itself be unusable, so allow both in turn.
+            var recoveries = 0
+            while true {
+                do {
+                    let (journal, key) = try currentWriter()
+                    return try journal.append(records, key: key)
+                } catch let failure as UsageJournalFailure where recoveries < 2 {
+                    recoveries += 1
+                    writer?.journal.retire()
+                    writer = nil
+                    if case .unusable(let database) = failure {
+                        try UsageJournal.quarantine(url: url, database: database)
+                        Self.warn("Local usage history was unusable and has been set aside")
+                    }
+                }
+            }
         }
     }
 

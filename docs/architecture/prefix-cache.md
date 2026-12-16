@@ -1,6 +1,6 @@
 # KV cache layouts and prefix caching
 
-> Last updated: 2026-12-04
+> Last updated: 2026-12-16
 
 How the provider lays out a request's KV cache, how it decides whether a
 previously computed prefix can be reused, and where reusable state lives:
@@ -287,6 +287,15 @@ and its segment tokenization, with a cross-repo parity test on the encoder's
 golden cases and on tool fixtures, and compute the same contract.
 `Qwen4PromptContractIdentityTests` pins the new contracts and every other
 family's unchanged one.
+
+Gemma 4 (`gemma4`, `gemma4_text`) keeps the shared renderer while off or in
+`shadow`: its opt-in native chat encoder (`DARKBLOOM_GEMMA4_NATIVE_ENCODER`,
+default `off`; `shadow` compares off-path, `on` serves it; gated on the served
+template's sha256 `94899c0f…`) renders the same token IDs as the served
+template. While `on`, its contract names the `gemma4-native-encoder-v1`
+renderer so a coordinator plan made from the shared renderer never meets a
+native-served prompt; off and `shadow` keep the shared renderer version and the
+planning behavior unchanged.
 
 Each ordinary COMPLETE donation hashes only through its validated checkpoint
 position, bounded by the same backend lookup maximum. Earlier retained windows

@@ -66,7 +66,8 @@ enum QwenJSONSchemaRewrite {
     /// only; GPT-OSS final answers keep their never-refused widening.
     static func answerFormat(
         _ format: OpenAIResponseFormat, profile: JSONAnswerProfile, widens: Bool,
-        validatesWidened: Bool? = nil
+        validatesWidened: Bool? = nil,
+        inProcessValidatesWidened: Bool = validatesWidenedInProcess
     ) -> (format: JSONAnswerFormat, widening: Widening?)? {
         func compiled(_ candidate: OpenAIResponseFormat) -> JSONAnswerFormat? {
             try? JSONAnswerFormat(candidate, forbidding: profile.contentMarkers, family: profile.family)
@@ -76,7 +77,7 @@ enum QwenJSONSchemaRewrite {
               var payload = format.jsonSchema else { return nil }
         let schema = payload.schema
         let checkWidened = validatesWidened
-            ?? (validatesWidenedInProcess && profile.family == JSONAnswerProfile.qwen35.family)
+            ?? (inProcessValidatesWidened && profile.family == JSONAnswerProfile.qwen35.family)
         for (relaxing, widening) in [(false, Widening.rewritten), (true, .relaxed)] {
             guard let rewritten = ResponseSchemaRewrite.subset(schema, relaxingAssertions: relaxing) else { continue }
             payload.schema = rewritten

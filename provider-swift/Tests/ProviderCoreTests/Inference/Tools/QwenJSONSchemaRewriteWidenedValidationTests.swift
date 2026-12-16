@@ -120,6 +120,84 @@ struct QwenJSONSchemaRewriteWidenedValidationTests {
         }
     }
 
+    @Test func defaultNilValidationIsProcessOnForQwenOnly() throws {
+        let schema = #"""
+            {"type":"object","properties":{"age":{"type":"integer","minimum":0}},
+             "required":["age"],"additionalProperties":false}
+            """#
+        let responseFormat = try #require(try F.request(format: F.schemaFormat(schema)).responseFormat)
+        let qwenOn = try #require(QwenJSONSchemaRewrite.answerFormat(
+            responseFormat, profile: F.profile, widens: true, inProcessValidatesWidened: true))
+        #expect(qwenOn.format.validatesWidened)
+        let qwenOff = try #require(QwenJSONSchemaRewrite.answerFormat(
+            responseFormat, profile: F.profile, widens: true, inProcessValidatesWidened: false))
+        #expect(!qwenOff.format.validatesWidened)
+        let gptOn = try #require(QwenJSONSchemaRewrite.answerFormat(
+            responseFormat, profile: .gptOSSFinal, widens: true, inProcessValidatesWidened: true))
+        #expect(!gptOn.format.validatesWidened)
+        let gptOff = try #require(QwenJSONSchemaRewrite.answerFormat(
+            responseFormat, profile: .gptOSSFinal, widens: true, inProcessValidatesWidened: false))
+        #expect(!gptOff.format.validatesWidened)
+        let production = try #require(QwenJSONSchemaRewrite.answerFormat(
+            responseFormat, profile: F.profile, widens: true))
+        #expect(production.format.validatesWidened == QwenJSONSchemaRewrite.validatesWidenedInProcess)
+        let productionGPT = try #require(QwenJSONSchemaRewrite.answerFormat(
+            responseFormat, profile: .gptOSSFinal, widens: true))
+        #expect(!productionGPT.format.validatesWidened)
+    }
+
+    @Test func widenedFormatAndNonLiteralPatternFollowTheirOwnSwitches() throws {
+        let schema = #"""
+            {"type":"object","properties":{
+              "contact":{"type":"string","format":"email"},
+              "code":{"type":"string","pattern":"^[a-z]+[0-9]+$"}},
+             "required":["contact","code"],"additionalProperties":false}
+            """#
+        let responseFormat = try #require(try F.request(format: F.schemaFormat(schema)).responseFormat)
+        let widened = try #require(QwenJSONSchemaRewrite.answerFormat(
+            responseFormat, profile: F.profile, widens: true, validatesWidened: true))
+        #expect(widened.widening == .relaxed)
+        let on = widened.format
+        let off = try #require(try format(schema, validatesWidened: false))
+        let valid = #"{"contact":"a@b.co","code":"abc12"}"#
+        let badFormat = #"{"contact":"nope","code":"abc12"}"#
+        let badPattern = #"{"contact":"a@b.co","code":"ABC!"}"#
+
+        ToolConstraintValidation.$checksFormats.withValue(false) {
+            JSPatternRegex.$override.withValue(false) {
+                #expect(throws: Never.self) { try on.validate(content: valid, finishReason: "stop") }
+                // Both switches default off: format and a non-literal pattern stay undecided.
+                #expect(throws: Never.self) { try on.validate(content: badFormat, finishReason: "stop") }
+                #expect(throws: Never.self) { try on.validate(content: badPattern, finishReason: "stop") }
+            }
+            JSPatternRegex.$override.withValue(true) {
+                #expect(throws: Never.self) { try on.validate(content: badFormat, finishReason: "stop") }
+                #expect(throws: MLXOpenAIServiceError.self) {
+                    try on.validate(content: badPattern, finishReason: "stop")
+                }
+            }
+        }
+        ToolConstraintValidation.$checksFormats.withValue(true) {
+            JSPatternRegex.$override.withValue(false) {
+                #expect(throws: MLXOpenAIServiceError.self) {
+                    try on.validate(content: badFormat, finishReason: "stop")
+                }
+                #expect(throws: Never.self) { try on.validate(content: badPattern, finishReason: "stop") }
+            }
+            JSPatternRegex.$override.withValue(true) {
+                #expect(throws: MLXOpenAIServiceError.self) {
+                    try on.validate(content: badFormat, finishReason: "stop")
+                }
+                #expect(throws: MLXOpenAIServiceError.self) {
+                    try on.validate(content: badPattern, finishReason: "stop")
+                }
+                #expect(throws: Never.self) { try on.validate(content: valid, finishReason: "stop") }
+                #expect(throws: Never.self) { try off.validate(content: badFormat, finishReason: "stop") }
+                #expect(throws: Never.self) { try off.validate(content: badPattern, finishReason: "stop") }
+            }
+        }
+    }
+
     @Test func rewrittenPydanticSchemaHoldsAgainstTheCallerSchema() throws {
         let off = try #require(try format(QwenJSONSchemaRewriteTests.pydantic, validatesWidened: false))
         let on = try #require(try format(QwenJSONSchemaRewriteTests.pydantic, validatesWidened: true))

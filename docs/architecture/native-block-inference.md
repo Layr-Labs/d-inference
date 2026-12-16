@@ -420,14 +420,19 @@ request boundary:
 - Qwen widened tool-call grammars
   (`provider-swift/Sources/ProviderCore/Inference/FlintJSONContentAutomaton.swift`,
   `FlintJSONGrammar.Widening`) hold nested `integer` fields to integral JSON
-  instead of admitting fractional spellings that validation rejects.
+  instead of admitting fractional spellings that validation rejects. This is
+  deliberately conservative for integral float spellings (`2.0`, `2e0`), which
+  the broad validator accepts but the grammar refuses.
 - `DARKBLOOM_QWEN_JSON_SCHEMA_REWRITE_VALIDATE_WIDENED` (default off;
   `provider-swift/Sources/ProviderCore/Inference/Tools/QwenJSONSchemaRewrite.swift`,
   `QwenJSONSchemaRewrite.validatesWidened`, and
   `provider-swift/Sources/ProviderCore/Inference/Prompting/JSONAnswerFormat.swift`,
   `JSONAnswerFormat.validate`) post-validates widened Qwen `json_schema`
-  answers against the caller's original schema and refuses truncated or
-  non-JSON content. See [configuration](../reference/configuration.md).
+  answers against the caller's original schema with the shared tri-state
+  validator: decisively evaluable constraints fail, undecided ones pass
+  (`format` needs `DARKBLOOM_TOOL_ARGUMENT_FORMATS`, non-literal `pattern`
+  needs `DARKBLOOM_TOOL_PATTERN_REGEX`), and truncated or non-JSON content is
+  refused. See [configuration](../reference/configuration.md).
 
 Adversarial CPU-only coverage lives in
 `provider-swift/Tests/ProviderCoreTests/Inference/Tools/ToolCallFuzzGemmaSchemaTests.swift`,

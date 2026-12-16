@@ -173,7 +173,7 @@ enum ToolCallFuzzFixtures {
             {{- '<tool|>' -}}
         {%- endfor %}
     {%- endif -%}
-    
+
 """#
 
     static let gemmaServedTemplate = gemmaServedMacros + "\n" + gemmaToolDeclarationDriver

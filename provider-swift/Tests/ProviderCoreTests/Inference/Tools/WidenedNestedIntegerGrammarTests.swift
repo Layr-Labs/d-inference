@@ -52,6 +52,21 @@ struct WidenedNestedIntegerGrammarTests {
         #expect(!Self.admits(grammar, #"{"n": "2"}"#), "an integer property admits no string")
     }
 
+    @Test func integerGrammarIsConservativeForIntegralFloatSpellings() throws {
+        let schema = #"""
+            {"type":"object","properties":{"n":{"type":"integer"}},
+             "required":["n"],"patternProperties":{"^x":{"type":"string"}}}
+            """#
+        let grammar = try Self.grammar(schema)
+        // The broad validator accepts integral doubles such as 2.0 and 2e0.
+        // The narrowed grammar deliberately accepts only integer JSON syntax,
+        // refusing these valid-but-noncanonical spellings rather than admitting
+        // anything validation rejects (same as a root integer parameter).
+        #expect(Self.admits(grammar, #"{"n": 2}"#))
+        #expect(!Self.admits(grammar, #"{"n": 2.0}"#), "integral decimal spelling stays refused")
+        #expect(!Self.admits(grammar, #"{"n": 2e0}"#), "integral exponent spelling stays refused")
+    }
+
     @Test func integerInsideArrayItemsRefusesFractions() throws {
         let schema = #"""
             {"type":"array","items":{"type":"object","properties":{"n":{"type":"integer"}},

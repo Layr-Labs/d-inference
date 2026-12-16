@@ -353,7 +353,8 @@ extension SSDHybridCheckpointStore {
                         return try SSDHybridCheckpointEnvelope.storedSegment(
                             try job.source.readSegment(
                                 tensorIndex: segment.tensor, byteOffset: offset, maximumBytes: segment.bytes),
-                            manifest: job.source.manifest, tensor: segment.tensor, offset: offset)
+                            manifest: job.source.manifest, tensor: segment.tensor, offset: offset,
+                            fast: config.fastCheckpointCodec)
                     })
                 lock.withLock { beforeWriteIndexForTesting }?(url, false)
                 guard !isClosed else { result.outcome = .cacheClosed; return }

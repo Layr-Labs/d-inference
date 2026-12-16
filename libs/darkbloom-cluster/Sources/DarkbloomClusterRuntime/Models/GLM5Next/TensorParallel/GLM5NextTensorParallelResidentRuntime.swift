@@ -268,6 +268,9 @@ public final class GLM5NextTensorParallelResidentRuntime {
     public let lanes: QwenBatchSettings
     /// Batch lanes: every reserved, started and running lane on this rank.
     let laneBook = ClusterBatchLaneBook<GLM5NextTensorParallelLaneReservation>()
+    /// Media charges of requests given back unstarted while rank 0 still
+    /// prepared them: counted beside every reservation until each ended.
+    let mediaDrain = GLM5NextMediaDrain()
     /// True while the lane loop runs on the executor (lane control is applied
     /// inside it, under its exclusive operation).
     var batchServing = false
@@ -825,33 +828,31 @@ public final class GLM5NextTensorParallelResidentRuntime {
                 throw ProbeError("GLM tensor-parallel reservation exceeds its owner or readiness capacity")
             }
             // What an idle rank keeps for the next request gives way first.
-            // A paged rank also needs what its page pool grows by for this request.
+            // A paged rank also needs what its page pool grows by for this
+            // request, and what cancelled media preparations still hold.
             try yieldingIdleMemory {
                 try Self.requireLiveMemory(bytes: try QwenLongPrefillCheckedBytes.sum([charge,
-                    pagedGrowthBytes(request, context: context)]))
+                    pagedGrowthBytes(request, context: context), mediaDrain.bytes()]))
             }
             try control.check(deadline: value.deadlineUptimeNanoseconds)
-            reservation = .init(request: request, deadline: value.deadlineUptimeNanoseconds, media: media?.media)
+            reservation = .init(request: request, deadline: value.deadlineUptimeNanoseconds, media: media)
             // Rank 0 prepares the patches off the executor; the request's
             // open waits for them (`GLM5NextTensorParallelMedia.open`).
-            if collective.rank == 0 { media?.media.startPreparation() }
+            if collective.rank == 0 { media?.startPreparation() }
             return charge
         }
     }
 
     /// A reservation's media on this rank, checked against its prompt and
-    /// the loaded model, with the bytes it adds to this rank's charge. Rank 0
-    /// alone carries the encoded bytes.
-    func reservedMedia(_ value: ClusterWorkerReservation) throws
-        -> (media: GLM5NextTensorParallelMedia, requestBytes: Int)? {
+    /// the loaded model, with the bytes it adds to this rank's charge
+    /// (`requestBytes`). Rank 0 alone carries the encoded bytes.
+    func reservedMedia(_ value: ClusterWorkerReservation) throws -> GLM5NextTensorParallelMedia? {
         guard let described = value.glmMedia else { return nil }
         guard described.carriesEncodedBytes == (collective.rank == 0) else {
             throw ProbeError("GLM media bytes belong to rank 0 alone")
         }
-        let media = try GLM5NextTensorParallelMedia(media: described, prompt: value.promptTokenIDs,
-            configuration: descriptor.configuration)
-        return (media, try GLM5NextTensorParallelMedia.requestBytes(described, rank: collective.rank,
-            configuration: descriptor.configuration))
+        return try GLM5NextTensorParallelMedia(media: described, prompt: value.promptTokenIDs,
+            configuration: descriptor.configuration, rank: collective.rank)
     }
 
     public func releaseReservation(requestID: UUID) throws {
@@ -860,7 +861,8 @@ public final class GLM5NextTensorParallelResidentRuntime {
         guard let reserved = reservation, reserved.request.requestID == requestID, control.withdraw(requestID) else {
             throw ProbeError("Resident release has no matching unstarted reservation")
         }
-        reserved.media?.cancelPreparation()
+        // Its media stays charged until its preparation ended.
+        if let media = reserved.media { mediaDrain.hold(media) }
         reservation = nil
     }
 
@@ -1082,6 +1084,9 @@ public final class GLM5NextTensorParallelResidentRuntime {
         }
         // Rank 0's features reach rank 1 before the prefill: one sealed sum per frame.
         if let media, try !media.open(rank: rank, tower: vision?.tower, sum: { [group] in group.allSum($0) }, stop: stop) {
+            // A stop can come while rank 0 still prepares: that request's
+            // media stays charged until its preparation ended.
+            mediaDrain.hold(media)
             return OpenedRequest(cache: stage.newCache(), pages: nil, start: 0, speculation: nil,
                 chunk: Self.prefillChunk(requestChunk: request.chunkSize), keepAt: 0, selectionKeepAt: 0, media: media,
                 stopped: true, prefixScope: nil, prefixDiskScope: nil)

@@ -483,4 +483,13 @@ waits for the producer to finish before refunding preprocessing; encoded memory
 remains charged until submission and native retirement both finish. A second
 listener generation cannot reuse a separate private ledger to bypass this cap.
 See `provider-swift/Sources/ProviderCore/Inference/Distributed/Requests/DistributedQwenMediaHostMemory.swift`
-and `provider-swift/Sources/ProviderCore/Inference/Distributed/Requests/DistributedQwenMediaHostBudget.swift`.
+and `provider-swift/Sources/ProviderCore/Inference/Distributed/Requests/DistributedMediaHostBudget.swift`.
+
+GLM-5.3-Flash tensor-parallel media charges the same host ledger before the
+leader decodes anything: the single-Mac product's preparation price without
+the vision tower (each image from its header, each video from its container,
+or the processor's ceilings), plus the encoded bytes and their envelope. It is
+held until the preparation's buffers are gone. Rank 0 separately charges every
+image's decoded source raster from the size its header states, and keeps a
+cancelled or withdrawn request's media charge until its preparation stopped.
+See `provider-swift/Sources/ProviderCore/Inference/Distributed/Requests/DistributedGLMMediaHostMemory.swift`.

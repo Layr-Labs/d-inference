@@ -124,7 +124,7 @@ struct Track5PrefixCacheReadyAdvertTests {
         store.publishReady(requestID: .init(1), positions: [512, 1_024])
         #expect(publications.snapshot.count == 1)
         #expect(tokenCounts(publications.snapshot[0]) == [512, 1_024])
-        #expect(publications.snapshot[0].finalAnchor.tokenCount == 1_024)
+        #expect(publications.snapshot[0].finalAnchor?.tokenCount == 1_024)
         #expect(publications.snapshot[0].readyTokens == 1_024)
 
         // Parent per-request dedupe suppresses an unchanged publication.
@@ -153,7 +153,7 @@ struct Track5PrefixCacheReadyAdvertTests {
         store.publishReady(requestID: .init(1), positions: [1_024])
         #expect(publications.snapshot.count == 1)
         #expect(tokenCounts(publications.snapshot[0]) == [256, 512, 768, 1_024])
-        #expect(publications.snapshot[0].finalAnchor.tokenCount == 1_024)
+        #expect(publications.snapshot[0].finalAnchor?.tokenCount == 1_024)
         #expect(publications.snapshot[0].readyTokens == 1_024)
     }
 

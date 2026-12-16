@@ -1227,7 +1227,13 @@ not additional completed operations.
 Go `LoadModelStatusMessage` · Swift `LoadModelStatus`. `model_id` (req);
 `status` ∈ {`started`, `succeeded`, `failed`} (`LoadModelStatus*` constants,
 req); `error` (`string`, opt). `"provider draining for update"` in `error` is
-matched as a transient failure.
+matched as a transient failure. A preload cancelled without shutdown (an
+add-on hold, an operator switch or a superseded request) answers `started`
+then `failed` with `error: "preload_cancelled"` and leaves the provider's
+preload table before the task ends, so a duplicate `load_model` starts a fresh
+preload; shutdown still drops the terminal status with the connection
+(`provider-swift/Sources/ProviderCore/ProviderLoop+Preload.swift`,
+`preloadCancelledError`).
 
 ### `prefetch_model_status`
 

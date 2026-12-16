@@ -76,6 +76,31 @@ extension OOMDetector {
         return nil
     }
 
+    /// True when `dirs` holds a non-memory `.ips` crash report for this
+    /// process modified at or after `since`. A memory kill is excluded:
+    /// `parseMemoryCrashReport` already reports those as the authoritative OOM.
+    static func hasNonMemoryCrashReport(
+        dirs: [URL], processName: String, since: Date, fileManager: FileManager = .default
+    ) -> Bool {
+        for dir in dirs {
+            guard let entries = try? fileManager.contentsOfDirectory(
+                at: dir, includingPropertiesForKeys: [.contentModificationDateKey], options: [.skipsHiddenFiles])
+            else { continue }
+            for url in entries where url.pathExtension.lowercased() == "ips" {
+                let name = url.lastPathComponent
+                guard !name.hasPrefix("JetsamEvent") else { continue }
+                let mtime = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?
+                    .contentModificationDate
+                if let mtime, mtime < since { continue }
+                guard let contents = try? String(contentsOf: url, encoding: .utf8) else { continue }
+                if FatalCrashReport.parse(contents: contents, processName: processName, reportName: name) != nil {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
     // MARK: - JSON helpers
 
     /// The first JSON object in an `.ips` document (the one-line header).

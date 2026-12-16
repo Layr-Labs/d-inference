@@ -546,6 +546,12 @@ public enum LaunchAgent: Sendable {
     /// `DARKBLOOM_CBV2_STEP_HOTPATH` (SDK-read, once per process, all default
     /// off): T3-CB's Gemma 4 CBv2 decode scaling opt-ins and the shared CBv2
     /// step metadata cache; an on value enables each, unset keeps the parent.
+    /// `DARKBLOOM_GEMMA4_CERTIFIED_HEAD` (default off) and
+    /// `DARKBLOOM_CERTIFIED_TOKENS` (default on; an off word restores the
+    /// parent decoding for every model): T3-LM's Gemma certified-head opt-in
+    /// and the seam-wide certified-token rollback.
+    /// `DARKBLOOM_GEMMA4_NAX_GROUP32`: T3-KER's opt-in for the Gemma 4
+    /// row-mapped NAX group32 tile; unset or `0` keeps the parent kernel.
     /// `DARKBLOOM_GEMMA4_FUSED_NORMS` (SDK-read, once per process): exact `1`
     /// opts Gemma 4's decode-shaped forwards into the checked M5 kernels (norm
     /// chains, paged attention prologue, expert routing, GeGLU, expert sum);
@@ -859,6 +865,12 @@ public enum LaunchAgent: Sendable {
         "DARKBLOOM_GEMMA4_IDLE_WAKE_LONG_BACKOFF",
         "DARKBLOOM_GEMMA4_IDLE_WAKE_COALESCE",
         "DARKBLOOM_CBV2_STEP_HOTPATH",
+        // T3-LM certified-head opt-in and seam-wide rollback (the test-only
+        // `DARKBLOOM_GEMMA4_CERTIFIED_HEAD_FORCE_FALLBACK` stays out), plus
+        // T3-KER's row-mapped NAX group32 opt-in.
+        "DARKBLOOM_GEMMA4_CERTIFIED_HEAD",
+        "DARKBLOOM_CERTIFIED_TOKENS",
+        "DARKBLOOM_GEMMA4_NAX_GROUP32",
         "DARKBLOOM_GEMMA4_FUSED_NORMS",
         "DARKBLOOM_GEMMA4_FUSED_ATTENTION_PROLOGUE",
         "DARKBLOOM_GEMMA4_FUSED_ROUTING",

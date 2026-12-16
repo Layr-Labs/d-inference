@@ -208,6 +208,11 @@ extension ProviderLoop {
         memberSessionReleaseTimeout = seconds
     }
 
+    /// Test seam: seed the binary hash `run()` would cache for attestation.
+    func setBinaryHashForTesting(_ hash: String?) {
+        binaryHash = hash
+    }
+
     /// Test seam: a shorter member negotiation window, set before `run()`.
     /// Every window rule stays the same; only its length changes.
     func setClusterMemberNegotiationWindowForTesting(_ window: Duration) {

@@ -128,6 +128,7 @@ struct PagedMTPRollbackForwardingTests {
             .deletingLastPathComponent()  // ProviderCoreTests
             .deletingLastPathComponent()  // Tests
             .deletingLastPathComponent()  // provider-swift
+            .deletingLastPathComponent()  // repository root
         let reference = try String(
             contentsOf: repository.appendingPathComponent("docs/reference/configuration.md"),
             encoding: .utf8)

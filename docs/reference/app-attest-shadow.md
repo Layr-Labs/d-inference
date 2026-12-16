@@ -1,6 +1,6 @@
 # App Attest shadow protocol, machine inventory, and evidence
 
-> Last updated: 2026-11-18
+> Last updated: 2026-12-16
 
 App Attest shadow collection records stable machine identities, fleet adoption, submitted proofs and receipts alongside legacy verification. Shadow alone changes no routing, rewards or trust. The separately enabled [provider authorization path](provider-authorization.md) uses qualified evidence for serving and rewards; App Attest is the only verification path. DeviceCheck's separate two-bit API remains deferred.
 
@@ -104,7 +104,13 @@ fall back to parent Apple calls or restart inference for a worker stall. The
 separate worker components, the loaded-engine callback scenario and Stage C
 resumption. They apply only to the tested signed artifacts, not later rebuilds
 or the remaining physical OS/update/reboot and fleet-rollout matrix.
-Implementation and transport tests alone are not Apple qualification.
+The worker request envelope and custody handshake enforce one canonical
+encoding for sealed challenge ciphertexts and the custody nonce, reject
+response-only diagnostic fields in requests, and refuse a bootstrap socket
+path that is a symlink or lies in a directory with group/other permission bits.
+The worker code check also refuses debugger and executable-page-protection
+entitlements. Implementation and transport tests alone are not Apple
+qualification.
 The separate [endpoint-resumption protocol](protocol-messages.md#app-attest-endpoint-resumption-candidate)
 can avoid a new Apple call on same-process reconnect only with its platform
 counterpart. It does not extend the original assertion or proof deadlines.

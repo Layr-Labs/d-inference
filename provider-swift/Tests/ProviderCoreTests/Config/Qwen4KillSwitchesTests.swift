@@ -35,6 +35,7 @@ struct Qwen4KillSwitchesTests {
     /// Switches with multiple exact restoring values: `4` restores
     /// 0.10.25's c4-off cap, `5` pins the SDK default, and `2` restores 0.10.26's solo-only cap.
     static let restoreWithOneOf: [String: [String]] = [
+        "DARKBLOOM_QWEN4_MIXED_PREFILL_LAYERS": ["0", "2"],
         "DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS": ["4", "5", "2"],
     ]
     /// Added on 2026-12-07 and not on by default for every target: on for

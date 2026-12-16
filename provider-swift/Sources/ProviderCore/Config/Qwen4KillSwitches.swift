@@ -113,7 +113,7 @@ public enum Qwen4KillSwitches {
         Switch("DARKBLOOM_QWEN4_COMPANY_INVARIANT_PREFILL", .offWord, capacity: true),
         // A3B defaults to two layers per mixed turn. Whole-chunk execution
         // changes when decode resumes, not the token grid or row reservation.
-        Switch("DARKBLOOM_QWEN4_MIXED_PREFILL_LAYERS", .zero, onByDefault: false),
+        Switch("DARKBLOOM_QWEN4_MIXED_PREFILL_LAYERS", .oneOf(["0", "2"]), onByDefault: false),
         // Segment granularity changes the physical backing charged at admission.
         Switch("DARKBLOOM_QWEN4_PAGED_SEGMENT_MIB", .exactly("64"), capacity: true, onByDefault: false),
         Switch("DARKBLOOM_QWEN4_MULTIROW_BANK", .offWord),

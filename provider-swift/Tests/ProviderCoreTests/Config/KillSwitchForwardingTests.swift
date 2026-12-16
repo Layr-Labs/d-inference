@@ -189,10 +189,11 @@ struct KillSwitchForwardingTests {
         }
     }
 
-    @Test func mixedPrefillForwardsOnlyTheWholeChunkRollback() {
+    @Test func mixedPrefillForwardsOnlyQualifiedStrides() {
         let key = "DARKBLOOM_QWEN4_MIXED_PREFILL_LAYERS"
         #expect(Self.forwarded(key, "0") == "0")
-        for value in ["", "off", " 0 ", "00", "-1", "1", "2", "39", "40", "invalid"] {
+        #expect(Self.forwarded(key, "2") == "2")
+        for value in ["", "off", " 0 ", "00", "-1", "02", "+2", " 2 ", "invalid"] + (1...40).filter({ $0 != 2 }).map(String.init) {
             #expect(Self.forwarded(key, value) == nil, "\(key)=\(value)")
         }
     }

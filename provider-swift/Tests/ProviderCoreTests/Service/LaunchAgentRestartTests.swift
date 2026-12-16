@@ -534,7 +534,7 @@ struct LaunchAgentEnvironmentTests {
             environment: LaunchAgent.passthroughEnvironment(from: [:])))
     }
 
-    @Test func servicePlistPreservesMixedPrefillRollbackWithoutPinningLayerCounts() {
+    @Test func servicePlistPreservesBothReviewedMixedPrefillSettings() {
         let key = "DARKBLOOM_QWEN4_MIXED_PREFILL_LAYERS"
         #expect(!WatchdogAgent.passthroughEnvKeys.contains(key))
         for value: String? in [nil, "0", "2", "39"] {
@@ -544,7 +544,13 @@ struct LaunchAgentEnvironmentTests {
                 label: LaunchAgent.label, programArguments: ["/test/darkbloom", "start", "--foreground"],
                 logPath: "/test/provider.log", environment: environment)
             let forwarded = plist["EnvironmentVariables"] as? [String: String]
-            #expect(forwarded?[key] == (value == "0" ? "0" : nil))
+            #expect(forwarded?[key] == (value == "0" || value == "2" ? value : nil))
+            if value == "0" || value == "2" {
+                for type in ["qwen4_moe", "qwen4_moe_text"] {
+                    #expect(ServingPerformanceProfiles.runtimeOverridesAreAbsent(environment, modelType: type))
+                    #expect(ServingPerformanceProfiles.runtimeOverridesAreAbsent(forwarded ?? [:], modelType: type))
+                }
+            }
         }
     }
 

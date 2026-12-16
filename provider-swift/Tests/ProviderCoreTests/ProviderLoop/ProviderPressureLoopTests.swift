@@ -59,7 +59,10 @@ struct ProviderPressureLoopTests {
         #expect(ProviderPressureSignals.isEnabled(config: off, environment: [
             ProviderPressureSignals.alternateEnvironmentKey: " TRUE ",
         ]))
-        #expect(!ProviderPressureSignals.isEnabled(config: on, environment: [
+        #expect(ProviderPressureSignals.isEnabled(config: on, environment: [
+            ProviderPressureSignals.environmentKey: "maybe",
+        ]))
+        #expect(!ProviderPressureSignals.isEnabled(config: off, environment: [
             ProviderPressureSignals.environmentKey: "maybe",
         ]))
     }

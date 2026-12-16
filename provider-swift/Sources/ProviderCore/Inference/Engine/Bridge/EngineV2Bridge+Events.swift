@@ -66,7 +66,9 @@ extension EngineV2Bridge {
     }
 
     /// No request is admitted, pending or still being released by its pump.
-    var requestsReleased: Bool { active.isEmpty && pendingSubmissionIDs.isEmpty && pumpTasks.isEmpty }
+    var requestsReleased: Bool {
+        active.isEmpty && pendingSubmissionIDs.isEmpty && pumpTasks.isEmpty && schedulingFairnessWaitingIDs.isEmpty
+    }
 
     /// Waits until no request holds this slot, at most `requestReleaseWaitBound`;
     /// true when it was released. A request's stream can end before its pump

@@ -395,6 +395,13 @@ public actor EngineV2Bridge {
     var headHoldWakes = LocalHeadHoldWake.isEnabled()
     /// The held heads waiting between looks, woken by `wakeHeadHold` when `headHoldWakes` is on.
     var headHoldWakers: [String: CheckedContinuation<Void, Never>] = [:]
+    /// `DARKBLOOM_PROVIDER_SCHED_FAIRNESS` (`ProviderSchedulingFairness`): nil when off. When on, shapes ordinary
+    /// request submission into short/standard bypass and a bounded FIFO long-prefill lane. Read at construction.
+    var schedulingFairness: ProviderSchedulingFairness.Controller? =
+        ProviderSchedulingFairness.Controller(environment: ProcessInfo.processInfo.environment)
+    /// Ordinary requests parked at the fairness gate, keyed by normalized bridge request id.
+    var schedulingFairnessWaiters: [String: CheckedContinuation<Void, Error>] = [:]
+    var schedulingFairnessWaitingIDs: Set<String> = []
     /// The owner's requests waiting for the memory requests already running hold (`EngineV2Bridge+OwnerMemoryWait.swift`).
     var ownerMemoryWaiters = OwnerMemoryQueue()
 

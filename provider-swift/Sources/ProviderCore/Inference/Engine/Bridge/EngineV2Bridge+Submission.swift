@@ -364,13 +364,30 @@ extension EngineV2Bridge {
         // the same id would overwrite the first request's bookkeeping and
         // the two pumps would corrupt each other's teardown. Same canonical
         // message → `.requestRejected` (a deterministic client fault).
-        guard active[id] == nil, !pendingSubmissionIDs.contains(id) else {
+        guard active[id] == nil, !pendingSubmissionIDs.contains(id),
+              !schedulingFairnessWaitingIDs.contains(id) else {
             usageSignal?.finalizeLookup(
                 failure: .policy,
                 fallbackTier: prefixCacheFallbackTier)
             continuation.yield(.error("token_budget_exhausted: duplicate request ID"))
             continuation.finish()
             return stream
+        }
+        var fairnessPermitHeld = false
+        var fairnessStagedPendingProfile = false
+        defer {
+            if fairnessPermitHeld { completeSchedulingFairnessPrefill(id: id) }
+            if fairnessStagedPendingProfile {
+                pendingProfiles.removeValue(forKey: id)
+                if !pendingSubmissionIDs.contains(id) { pendingCancellationIDs.remove(id) }
+            }
+        }
+        if schedulingFairnessApplies(ownerRequest: ownerRequest, id: id) {
+            let acquisition = try await acquireSchedulingFairnessAdmission(
+                id: id, promptTokens: promptTokens.count, profile: profile,
+                deadline: firstContentDeadline, usageSignal: usageSignal)
+            fairnessPermitHeld = acquisition.holdsLongPrefillPermit
+            fairnessStagedPendingProfile = acquisition.stagedPendingProfile
         }
         // Foreground work on any model preempts the shared idle calibration.
         // The original deadline keeps running while native retirement completes.
@@ -1325,6 +1342,7 @@ extension EngineV2Bridge {
             darkbloomRequestId: MeFirstDarkbloomRequest.id,
             priority: cbv2Request.priority
         )
+        fairnessPermitHeld = false
         consumePrefillReceipt(id: id, receipt: prefillReceipt)
         // Me first: while the owner's request waits in the queue, Darkbloom work still queued gives way.
         if let makeRoom = MeFirstOwnerRequest.makeRoom { watchOwnerWait(id: id, makeRoom: makeRoom) }

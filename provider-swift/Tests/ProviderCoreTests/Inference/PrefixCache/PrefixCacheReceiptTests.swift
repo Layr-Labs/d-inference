@@ -150,6 +150,16 @@ struct PrefixCacheReceiptTests {
         #expect(result.matchedAnchor == nil)
     }
 
+    @Test func snapshotFromMemoryOnlyTierKeepsValidatedAdoption() {
+        let signal = EngineV2RequestUsageSignal()
+        signal.record(stageResult: .init(disposition: .staged(matchedTokens: 256,
+            expectedPrefillTokensSaved: 256, shortenedByCorruption: false), stageMs: 1, tier: .memory))
+        signal.record(usage: .init(promptTokens: 513, completionTokens: 1, prefixCacheOutcome: .hit,
+            prefixCacheTier: .snapshot, prefixCacheMatchedTokens: 256, prefixCachePrefillTokensSaved: 256))
+        #expect(signal.lookupResult?.tier == .memory)
+        #expect(signal.lookupResult?.cachedTokens == 256)
+    }
+
     @Test("snapshot L2 wins retain SSD staging evidence")
     func snapshotTierUsesStagedSSD() throws {
         let signal = EngineV2RequestUsageSignal()
@@ -307,7 +317,7 @@ struct PrefixCacheReceiptTests {
         #expect(result(nil).stageMs == nil)
         #expect(result(.nan).stageMs == nil)
         #expect(result(.infinity).stageMs == nil)
-        #expect(result(-1).stageMs == 0)
+        #expect(result(-1).stageMs == nil)
         #expect(result(PrefixCacheReadyResult.maxStageMs + 1).stageMs
             == PrefixCacheReadyResult.maxStageMs)
     }

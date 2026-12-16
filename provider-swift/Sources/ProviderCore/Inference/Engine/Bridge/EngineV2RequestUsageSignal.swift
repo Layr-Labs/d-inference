@@ -162,8 +162,10 @@ public final class EngineV2RequestUsageSignal: @unchecked Sendable {
             case .snapshot: .ssd
             case nil: nil
             }
-            let invalidStage = engineTier == .ssd && _stageResult.map {
-                $0.tier != .ssd || $0.stagedTokens < matched || !$0.stageMs.isFinite || $0.stageMs < 0
+            // A complete snapshot may have been staged by the memory-only
+            // store. Its recorded tier, not the snapshot transport, is authoritative.
+            let invalidStage = engineTier != .memory && _stageResult.map {
+                $0.stagedTokens < matched || !$0.stageMs.isFinite || $0.stageMs < 0
             } == true
             if engineOutcome == .hit && (saved <= 0 || saved > matched || matched > usage.promptTokens || invalidStage) {
                 engineOutcome = .adoptionFailed

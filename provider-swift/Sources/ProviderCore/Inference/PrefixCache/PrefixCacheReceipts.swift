@@ -46,7 +46,7 @@ public struct PrefixCacheLookupResult: Sendable, Equatable {
         self.tier = tier
         self.cachedTokens = max(0, cachedTokens)
         self.prefillTokensSaved = max(0, prefillTokensSaved)
-        self.stageMs = stageMs.map { max(0, $0) }
+        self.stageMs = stageMs.flatMap { $0.isFinite && $0 >= 0 ? $0 : nil }
         self.promptAnchor = promptAnchor
         self.matchedAnchor = matchedAnchor
         self.requiredRecomputeTokens = max(0, requiredRecomputeTokens)
@@ -77,8 +77,8 @@ public struct PrefixCacheReadyResult: Sendable, Equatable {
         self.requiredRecomputeTokens = max(0, requiredRecomputeTokens)
         self.expectedPrefillTokensSaved = max(0, expectedPrefillTokensSaved)
         self.tier = tier
-        if let stageMs, stageMs.isFinite {
-            self.stageMs = min(Self.maxStageMs, max(0, stageMs))
+        if let stageMs, stageMs.isFinite, stageMs >= 0 {
+            self.stageMs = min(Self.maxStageMs, stageMs)
         } else {
             self.stageMs = nil
         }

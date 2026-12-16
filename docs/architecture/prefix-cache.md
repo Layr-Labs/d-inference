@@ -1,6 +1,6 @@
 # KV cache layouts and prefix caching
 
-> Last updated: 2026-12-04
+> Last updated: 2026-12-16
 
 How the provider lays out a request's KV cache, how it decides whether a
 previously computed prefix can be reused, and where reusable state lives:
@@ -270,7 +270,7 @@ can predict which provider holds a prefix — see
 
 A contract names its renderer. Every family uses the shared swift-jinja
 renderer (`PromptContractIdentity.rendererVersion`) except Qwen4-35B-A3B
-(`qwen4_moe`, `qwen4_moe_text`), whose prompts the sidecar does not render.
+(`qwen4_moe`, `qwen4_moe_text`).
 The native encoder prints tool JSON as Transformers does and tokenizes each
 segment on its own; with `DARKBLOOM_QWEN4_NATIVE_ENCODER=0` the template still
 renders with Transformers' filters. A plan from the shared renderer would
@@ -278,13 +278,11 @@ therefore contradict the receipts of its tool requests (`prompt_anchor_mismatch`
 which fences the provider's cache routing). Its contract names
 `qwen4-native-encoder-v1`, or `qwen4-moe-template-transformers-json-v1` with
 the encoder off (`PromptContractIdentity.renderer(modelType:environment:)`,
-read from the hashed `config.json`), so no sidecar or verified artifact
-matches it: nothing plans its prompts, and no exact prompt-work count
-qualifies for it. There is no switch back, since the shared contract would
-re-open those receipt failures. Before the model is listed for cache
-planning, the platform must render it the same way: mirror `encoding_qwen4.py`
-and its segment tokenization, with a cross-repo parity test on the encoder's
-golden cases and on tool fixtures, and compute the same contract.
+read from the hashed `config.json`). Only the native version matches the
+[RC planner](https://github.com/Layr-Labs/darkbloom-platform/blob/f59d4ea12124b97275eec2e7e875aaa660e739ab/coordinator/promptsidecar/src/planner.rs)
+when its Qwen4 contract is enabled and the artifacts match. Rust `qwen4`
+and Swift `Qwen4NativeChatEncoding` independently encode the segments.
+The renderer version is one input to the artifact-specific contract ID.
 `Qwen4PromptContractIdentityTests` pins the new contracts and every other
 family's unchanged one.
 
@@ -1084,6 +1082,15 @@ reservation (`SSDNativePrefixBuilder.swift`, `SSDPrefixCache.swift`, `stage`).
 With the memory opt-in, the bridge compares useful resident and SSD candidates;
 capacity and exactness gates still decide whether adoption can proceed
 (`EngineV2Bridge+SSDPrefixCache.swift`, `SSDPrefixCache+StagePlan.swift`).
+
+When both checkpoint tiers participate, `EngineV2RequestUsageSignal.record`
+assigns usage only to the adopted tier. The other tier may publish a
+proof-bound miss or skip, including when the bridge skipped staging on an
+L1 tie. Each tier can then report its own committed checkpoints independently.
+`EngineV2Bridge.evidenceCallbacks` routes the terminal through the memory
+drain and then the SSD drain, so neither lookup can follow completion.
+Ready may arrive later. `PrefixCacheEvidenceSequencer` floors only measured,
+nonnegative SSD checkpoint hit and ready timings to one millisecond.
 
 Coordinator receipt negotiation and local Go tests are recorded in
 [cache-aware-routing.md](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/docs/architecture/cache-aware-routing.md). The initial complete SSD

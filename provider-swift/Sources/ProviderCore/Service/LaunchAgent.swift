@@ -447,6 +447,8 @@ public enum LaunchAgent: Sendable {
     /// default; `off` stops advertising it and renders version 1 everywhere.
     /// `DARKBLOOM_QWEN_JSON_SCHEMA_REWRITE`: Qwen JSON answers constrain client
     /// schemas outside the subset by default; `off` restores their decline.
+    /// `DARKBLOOM_QWEN_JSON_SCHEMA_REWRITE_VALIDATE_WIDENED`: widened Qwen
+    /// answers are checked against the caller's schema when `1`, off by default.
     /// `DARKBLOOM_QWEN_JSON_WHITESPACE_CAP` / `DARKBLOOM_QWEN_JSON_TOOL_FREE_CHOICES`:
     /// Qwen JSON answers cap whitespace outside strings and end a closed value
     /// with its terminator, and a request with a tool-free `tool_choice` is
@@ -840,6 +842,7 @@ public enum LaunchAgent: Sendable {
         ToolStreamPreparation.streamGLMToolCallsEnvironmentKey,
         JSONAnswerPolicy.familiesEnvironmentKey,
         QwenJSONSchemaRewrite.environmentKey,
+        QwenJSONSchemaRewrite.validateWidenedEnvironmentKey,
         JSONAnswerPolicy.qwenWhitespaceCapEnvironmentKey,
         JSONAnswerPolicy.qwenToolFreeChoicesEnvironmentKey,
         JSONAnswerPolicy.qwenAnswerReserveEnvironmentKey,

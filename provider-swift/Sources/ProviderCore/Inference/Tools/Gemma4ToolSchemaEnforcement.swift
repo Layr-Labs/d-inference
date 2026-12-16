@@ -355,7 +355,14 @@ enum Gemma4ToolSchemaEnforcement {
         // too. Non-mapping items are skipped by the template's `is mapping`
         // guard and stay as the shared normalizer left them.
         if let items = output["items"] as? [String: any Sendable] {
-            output["items"] = enforceSchemaNode(items, changedUnionType: &changedUnionType)
+            var enforced = enforceSchemaNode(items, changedUnionType: &changedUnionType)
+            if let type = enforced["type"], !(type is String) {
+                let stringSequence = (type as? [any Sendable])?.allSatisfy { $0 is String } ?? false
+                if !stringSequence {
+                    enforced["type"] = inferredPropertyType(enforced)
+                }
+            }
+            output["items"] = enforced
         }
 
         return output

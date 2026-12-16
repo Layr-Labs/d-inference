@@ -49,12 +49,9 @@ struct EngineV2KVBackendPolicyTests {
         #expect(automaticOverride.selection == .auto)
         #expect(EngineV2KVBackendPolicy.preferredBackend(
             selection: automaticOverride.selection, modelID: modelID) == .paged)
-        #expect(PrefixCachePolicy.isMemoryEnabled(environment: [:]))
+        #expect(!PrefixCachePolicy.isMemoryEnabled(environment: [:]))
         #expect(PrefixCachePolicy.residentConfig(
-            modelId: modelID, promptContractID: "contract", environment: [:]) != nil)
-        #expect(PrefixCachePolicy.residentConfig(
-            modelId: modelID, promptContractID: "contract",
-            environment: [PrefixCachePolicy.memoryEnvironmentFlag: "0"]) == nil)
+            modelId: modelID, promptContractID: "contract", environment: [:]) == nil)
     }
 
     @Test(arguments: [

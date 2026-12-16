@@ -13,11 +13,11 @@
 //   * `CapacityHeartbeatMateriality` decides whether a freshly rebuilt
 //     capacity payload differs enough from the last SENT one to justify an
 //     out-of-band heartbeat.
-//   * `CapacityHeartbeatThrottle` rate-caps event sends at ~6.7/s (150ms
-//     minimum interval) per connection with trailing-edge coalescing: a change
-//     landing inside the cap window is never dropped — it is guaranteed
-//     exactly one heartbeat at window end. Callers inject `now` (deterministic
-//     clock seam) and own the timer that services `.scheduled` verdicts.
+//   * `CapacityHeartbeatThrottle` rate-caps event sends at 2/s per connection
+//     with trailing-edge coalescing: a change landing inside the cap window
+//     is never dropped — it is guaranteed exactly one heartbeat at window
+//     end. Callers inject `now` (deterministic clock seam) and own the timer
+//     that services `.scheduled` verdicts.
 //
 // The ProviderLoop drives both from `updateAggregateCapacity()` — the single
 // choke point every trigger in the contract already flows through: request
@@ -146,14 +146,18 @@ public enum CapacityHeartbeatMateriality {
 }
 
 /// Rate cap for event-triggered heartbeats: at most one send per
-/// ``minInterval`` (150ms), with trailing-edge coalescing. Pure state machine —
+/// ``minInterval`` (2/s), with trailing-edge coalescing. Pure state machine —
 /// the caller supplies `now` and runs the timer for `.scheduled` verdicts, so
 /// tests drive it with a synthetic clock and zero sleeps.
 public struct CapacityHeartbeatThrottle: Sendable {
-    /// ~6.7 events/second per connection (150ms minimum interval; reduced from
-    /// 500ms so slot idle↔busy and capacity transitions reach the coordinator
-    /// with 3× lower staleness while preserving trailing-edge burst coalescing).
-    public static let minInterval: Duration = .milliseconds(150)
+    /// 2 events/second per connection (plan Phase 1).
+    static let environmentKey = "DARKBLOOM_CAPACITY_HEARTBEAT_MS"
+    static func overrideMillis(_ raw: String?) -> Int? {
+        guard let raw, let value = Int(raw), String(value) == raw, (150...2000).contains(value) else { return nil }
+        return value
+    }
+    public static let minInterval: Duration = .milliseconds(
+        overrideMillis(ProcessInfo.processInfo.environment[environmentKey]) ?? 500)
 
     public enum Verdict: Equatable, Sendable {
         /// Send an event heartbeat immediately.

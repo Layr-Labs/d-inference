@@ -44,6 +44,10 @@ enum ToolSchemaNormalization {
         else {
             return false
         }
+        return containsReservedMetadataStructurally(in: data)
+    }
+
+    static func containsReservedMetadataStructurally(in data: Data) -> Bool {
         guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
             let tools = root["tools"] as? [Any]
         else {
@@ -81,6 +85,7 @@ enum ToolSchemaNormalization {
     /// whole body. A body the repair changes is re-encoded as before.
     /// Set to `0`, `false`, `no`, or `off` to disable. Read once per process.
     static let passthroughEnvironmentKey = "DARKBLOOM_TOOL_SCHEMA_PASSTHROUGH"
+    static let passthroughDefault = true
     static let passthroughEnabled = isPassthroughEnabled(
         ProcessInfo.processInfo.environment[passthroughEnvironmentKey])
 
@@ -88,7 +93,7 @@ enum ToolSchemaNormalization {
     @TaskLocal static var passthroughOverride: Bool?
 
     static func isPassthroughEnabled(_ value: String?) -> Bool {
-        guard let value else { return true }
+        guard let value else { return passthroughDefault }
         let normalized = value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         return !["0", "false", "no", "off"].contains(normalized)
     }

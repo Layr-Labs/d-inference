@@ -42,6 +42,77 @@ struct ToolSchemaNormalizationPassthroughTests {
         #"{"type":"object","properties":{"x":{}}}"#,
     ]
 
+    @Test func differentialAdmissionAndNormalizedRequests() throws {
+        var schemas = typedSchemas + repairedSchemas + [
+            #"{"type":"object","x-darkbloom-original-boolean-schema":true}"#,
+            #"{"type":"object","\u0078-darkbloom-original-boolean-schema":false}"#,
+            #"{"type":"object","properties":{"x":{"type":"string","type":"number"}}}"#,
+            #"{"type":"object","properties":{"__proto__":{"type":"string","default":"\u0000"}}}"#,
+            ##"{"type":"object","properties":{"evil":{"$ref":"#/$defs/evil"}}}"##,
+            #"{"type":"object","properties":{"n":{"type":"number","minimum":1e999}}}"#,
+            #"{"type":"object","description":""# + String(repeating: "a", count: 4 << 20) + #""}"#,
+            "null", "true", "[]", "{", "not-json"]
+        let nodes = [#"{"type":"integer","enum":[0,1,2]}"#, #"{"enum":["é","e\u0301"]}"#,
+            #"{"anyOf":[{"type":"string"},{"type":"null"}]}"#, ##"{"$ref":"#/$defs/x"}"##,
+            #"{"type":["string","null"]}"#, #"{"oneOf":[true,false]}"#, "false", #"{"type":"boolean"}"#]
+        for i in 0..<256 {
+            var node = nodes[i % nodes.count]
+            for _ in 0..<(i / nodes.count) { node = #"{"type":"array","items":\#(node)}"# }
+            schemas.append(#"{"type":"object","properties":{"p\#(i)":\#(node)},"$defs":{"x":{"type":"string"}}}"#)
+        }
+        for depth in 56...66 {
+            schemas.append(String(repeating: #"{"type":"array","items":"#, count: depth) + "{}" + String(repeating: "}", count: depth))
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        struct Admission: Equatable {
+            let request: Data
+            let controls: ChatTemplateControls
+            let requested: Bool?
+            let top: Int?
+            let sampling: EngineV2SamplingOverrides?
+            let prefix: SealedPrefixCacheMetadata?
+            let policy: RequestCachePolicy
+            let blind: SealedBlindBinding.Lookup
+            let limit: Int?
+        }
+        func admitted(_ data: Data, fast: Bool) throws -> Admission? {
+            guard !JSONNestingLimit.refuses(data) else { return nil }
+            let reserved = fast ? ToolSchemaNormalization.containsReservedMetadata(in: data)
+                : ToolSchemaNormalization.containsReservedMetadataStructurally(in: data)
+            guard !reserved else { return nil }
+            return try ToolSchemaNormalization.$passthroughOverride.withValue(fast) {
+                if fast {
+                    guard let decoded = try? ProviderLoop.decodeInboundChatRequest(data, nestingAlreadyChecked: true) else { return nil }
+                    let ext = decoded.extensions
+                    return Admission(request: try encoder.encode(decoded.request), controls: ext.templateControls,
+                        requested: ext.logprobsSpec?.requested, top: ext.logprobsSpec?.topLogprobs,
+                        sampling: ext.samplingOverrides, prefix: ext.sealedPrefixCache, policy: ext.cachePolicy,
+                        blind: ext.blindBinding, limit: ext.maxCompletionTokens)
+                }
+                guard let request = try? ProviderLoop.decodeOpenAIRequest(data) else { return nil }
+                let logprobs = ProviderLoop.extractLogprobsSpec(from: data)
+                return Admission(request: try encoder.encode(request), controls: ProviderLoop.extractChatTemplateControls(from: data),
+                    requested: logprobs?.requested, top: logprobs?.topLogprobs,
+                    sampling: ProviderLoop.extractSamplingOverrides(from: data),
+                    prefix: InboundChatExtensions(from: data).sealedPrefixCache,
+                    policy: InboundChatExtensions(from: data).cachePolicy,
+                    blind: InboundChatExtensions(from: data).blindBinding,
+                    limit: InboundChatExtensions(from: data).maxCompletionTokens)
+            }
+        }
+        var accepted = 0
+        for (index, schema) in schemas.enumerated() {
+            let input = Data(String(decoding: body(schema), as: UTF8.self).replacingOccurrences(
+                of: #""temperature": 1.0"#, with: #""temperature":1,"enable_thinking":false,"seed":42,"logprobs":true,"top_logprobs":3"#).utf8)
+            let reference = try admitted(input, fast: false)
+            let candidate = try admitted(input, fast: true)
+            if reference != nil { accepted += 1 }
+            #expect(candidate == reference, "schema index \(index)")
+        }
+        #expect(accepted >= 200 && accepted < schemas.count)
+    }
+
     @Test func typedSchemasKeepTheCallersBytes() {
         for schema in typedSchemas {
             let input = body(schema)

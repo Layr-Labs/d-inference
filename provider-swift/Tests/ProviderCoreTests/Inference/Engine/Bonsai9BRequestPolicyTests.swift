@@ -13,8 +13,7 @@ struct Bonsai9BRequestPolicyTests {
         #expect(EngineV2KVBackendPolicy.preferredBackend(selection: .contiguous, modelID: modelID) == .contiguous)
         #expect(PrefixCachePolicy.isEnabled(modelId: modelID, environment: [:]))
         #expect(!PrefixCachePolicy.isEnabled(modelId: modelID, environment: ["DARKBLOOM_PREFIX_CACHE": "0"]))
-        #expect(PrefixCachePolicy.isMemoryEnabled(environment: [:]))
-        #expect(!PrefixCachePolicy.isMemoryEnabled(environment: ["DARKBLOOM_PREFIX_CACHE_MEMORY": "0"]))
+        #expect(!PrefixCachePolicy.isMemoryEnabled(environment: [:]))
         for other in [modelID + "-other", modelID.lowercased(), "prism-ml/Ternary-Bonsai-2-4B-mlx-2bit"] {
             #expect(EngineV2KVBackendPolicy.preferredBackend(selection: .auto, modelID: other) == .contiguous)
             #expect(!PrefixCachePolicy.isEnabled(modelId: other, environment: [:]))

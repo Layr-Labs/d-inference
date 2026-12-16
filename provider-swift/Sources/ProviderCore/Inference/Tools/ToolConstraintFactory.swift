@@ -16,6 +16,17 @@ import MLXLMCommon
 import MLXLMServer
 
 enum ToolConstraintFactory {
+    static let cacheEnvironmentKey = "DARKBLOOM_GEMMA_CONSTRAINT_CACHE"
+    static let cacheDefault = true
+    static func cacheEnabled(_ value: String?) -> Bool {
+        value.map { InklingToolHeartbeatHold.isEnabled($0) } ?? cacheDefault
+    }
+    private static let reuse = cacheEnabled(ProcessInfo.processInfo.environment[cacheEnvironmentKey])
+    private static func partition(_ scope: String?) -> Data? {
+        guard reuse, let scope, !scope.isEmpty, scope.utf8.count <= 1024 else { return nil }
+        return Data(scope.utf8)
+    }
+
     private static let maxStopSequences = 4
     private static let maxStopBytes = 256
     /// Maximum compiled constraints kept per LRU cache (Gemma tool-call NFAs
@@ -48,10 +59,8 @@ enum ToolConstraintFactory {
             jsonHits: json.hits, jsonMisses: json.misses)
     }
 
-    static func resetConstraintCachesForTesting() {
-        gemmaToolSeedCache.clear()
-        gemmaJSONFormatCache.clear()
-    }
+    static func resetToolCacheForTesting() { gemmaToolSeedCache.clear() }
+    static func resetJSONCacheForTesting() { gemmaJSONFormatCache.clear() }
     #endif
 
     /// Builds a fresh per-request `GemmaToolCallTokenConstraint` for
@@ -64,12 +73,12 @@ enum ToolConstraintFactory {
         maxTokens: Int,
         tokenizer: TokenizerHandle,
         stopTokenIDs: Set<Int>,
-        vocabulary: GemmaTokenVocabulary
+        vocabulary: GemmaTokenVocabulary, cacheScope: String?
     ) throws -> GemmaToolCallTokenConstraint {
         try cachedGemmaToolCallConstraint(
             mode: .required, tools: tools, allowsParallel: allowsParallel,
             maxTokens: maxTokens, tokenizer: tokenizer, stopTokenIDs: stopTokenIDs,
-            vocabulary: vocabulary, masksEnabled: false)
+            vocabulary: vocabulary, masksEnabled: false, cacheScope: cacheScope)
     }
 
     /// Builds a fresh per-request `GemmaToolCallTokenConstraint` from a cached
@@ -85,17 +94,18 @@ enum ToolConstraintFactory {
         tokenizer: TokenizerHandle,
         stopTokenIDs: Set<Int>,
         vocabulary: GemmaTokenVocabulary,
-        masksEnabled: Bool = ToolConstraintMasks.isEnabled
+        masksEnabled: Bool = ToolConstraintMasks.isEnabled, cacheScope: String? = nil
     ) throws -> GemmaToolCallTokenConstraint {
-        let key = GemmaToolSeedCacheKey(
+        let key = partition(cacheScope).map { scope in GemmaToolSeedCacheKey(
+            scope: scope,
             tokenizerID: ObjectIdentifier(tokenizer),
             stopTokenIDs: stopTokenIDs.sorted(),
             allowsParallel: allowsParallel,
             masksEnabled: masksEnabled,
             gemmaGrammarText: GemmaGrammarText.enabled,
-            tools: tools.map(CompiledToolSchemaKey.init))
+            tools: tools.map(CompiledToolSchemaKey.init)) }
         let seed: GemmaToolCallTokenConstraint.CompiledSeed
-        if let cached = gemmaToolSeedCache.get(key, tokenizer: tokenizer) {
+        if let key, let cached = gemmaToolSeedCache.get(key, tokenizer: tokenizer) {
             seed = cached
         } else {
             let built = try GemmaToolCallTokenConstraint.compileSeed(
@@ -104,7 +114,7 @@ enum ToolConstraintFactory {
                 vocabulary: vocabulary,
                 masksEnabled: masksEnabled,
                 minimumBudget: maxTokens)
-            gemmaToolSeedCache.set(key, value: built, tokenizer: tokenizer)
+            if let key, built.fitsCacheBudget { gemmaToolSeedCache.set(key, value: built, tokenizer: tokenizer) }
             seed = built
         }
         return try GemmaToolCallTokenConstraint(
@@ -115,7 +125,7 @@ enum ToolConstraintFactory {
             masksEnabled: masksEnabled)
     }
 
-    /// Builds a fresh per-request `GemmaJSONAnswerConstraint` in O(1) using an
+    /// Builds a fresh per-request `GemmaJSONAnswerConstraint` using an
     /// LRU-cached immutable `(JSONAnswerFormat, heldToObject)` compiled NFA.
     /// Caching only the immutable format avoids `GemmaJSONAnswerConstraint`'s
     /// per-request mutable `nodes` state cap (`defaultMaximumStates`) ever
@@ -126,7 +136,7 @@ enum ToolConstraintFactory {
         modelType: String?,
         defaultMaxTokens: Int,
         stopTokenIDs: Set<Int>,
-        promptTokens: [Int]?
+        promptTokens: [Int]?, cacheScope: String?
     ) -> GemmaJSONAnswerConstraint? {
         guard GemmaJSONAnswerPolicy.enabled,
               GemmaJSONAnswerPolicy.admits(modelType: modelType),
@@ -152,9 +162,9 @@ enum ToolConstraintFactory {
                 defaultMaxTokens: defaultMaxTokens, stopTokenIDs: stopTokenIDs,
                 promptTokens: promptTokens)
         }
-        let key = ResponseFormatKey(format)
+        let key = partition(cacheScope).flatMap { ResponseFormatKey(format, scope: $0) }
         let compiled: CompiledJSONAnswer
-        if let cached = gemmaJSONFormatCache.get(key) {
+        if let key, let cached = gemmaJSONFormatCache.get(key) {
             compiled = cached
         } else {
             guard let answer = GemmaJSONAnswerPolicy.answerFormat(format) else {
@@ -164,7 +174,7 @@ enum ToolConstraintFactory {
                     promptTokens: promptTokens)
             }
             let entry = CompiledJSONAnswer(format: answer.format, heldToObject: answer.heldToObject)
-            gemmaJSONFormatCache.set(key, value: entry)
+            if let key { gemmaJSONFormatCache.set(key, value: entry) }
             compiled = entry
         }
         return try? GemmaJSONAnswerConstraint(
@@ -184,7 +194,7 @@ enum ToolConstraintFactory {
         nativePromptTokens: [Int]? = nil,
         servesDistributedPair: Bool = false,
         acceptsTokenConstraints: Bool = false,
-        glmJSONAnswers: Bool = JSONAnswerPolicy.glmEnabled
+        glmJSONAnswers: Bool = JSONAnswerPolicy.glmEnabled, cacheScope: String? = nil
     ) throws -> (any CBv2TokenConstraint)? {
         // Flint's automatic reasoning protocol needs framing even for no-tool
         // and auto requests. Do not broaden another family's admission policy.
@@ -215,7 +225,7 @@ enum ToolConstraintFactory {
         // A tool-free Gemma 4 JSON answer: a free thought, then one JSON value.
         if let answer = cachedGemmaJSONAnswerConstraint(request: request, tokenizer: tokenizer,
             modelType: modelContext.modelType, defaultMaxTokens: defaultMaxTokens,
-            stopTokenIDs: stopTokenIDs, promptTokens: nativePromptTokens) {
+            stopTokenIDs: stopTokenIDs, promptTokens: nativePromptTokens, cacheScope: cacheScope) {
             return answer
         }
         // A tool-free JSON answer of a `JSONAnswerPolicy` family is constrained when everything it needs
@@ -323,7 +333,7 @@ enum ToolConstraintFactory {
                     maxTokens: maxTokens,
                     tokenizer: tokenizer,
                     stopTokenIDs: stopTokenIDs,
-                    vocabulary: vocabulary)
+                    vocabulary: vocabulary, cacheScope: cacheScope)
                 let stops = try validatedStops(
                     request.stop, owner: "inference-enforced tool_choice"
                 ).map { Array($0.utf8) }
@@ -351,6 +361,7 @@ enum ToolConstraintFactory {
     // MARK: - Compiled Constraint LRU Cache
 
     private struct GemmaToolSeedCacheKey: Hashable, Sendable {
+        let scope: Data
         let tokenizerID: ObjectIdentifier
         let stopTokenIDs: [Int]
         let allowsParallel: Bool
@@ -360,25 +371,25 @@ enum ToolConstraintFactory {
     }
 
     private struct CompiledToolSchemaKey: Hashable, Sendable {
-        let name: String
+        let name: Data
         let parameters: ToolValueSchemaKey
 
         init(_ schema: CompiledToolSchema) {
-            self.name = schema.name
+            self.name = Data(schema.name.utf8)
             self.parameters = ToolValueSchemaKey(schema.parameters)
         }
     }
 
     private indirect enum ToolValueSchemaKey: Hashable, Sendable {
         struct PropertyKey: Hashable, Sendable {
-            let name: String
+            let name: Data
             let schema: ToolValueSchemaKey
             let required: Bool
         }
 
         case object(properties: [PropertyKey], allowsAdditional: Bool, nullable: Bool)
         case array(items: ToolValueSchemaKey, minItems: Int, maxItems: Int?, nullable: Bool)
-        case string(values: [String]?, nullable: Bool)
+        case string(values: [Data]?, nullable: Bool)
         case boolean(values: [Bool]?, nullable: Bool)
         case integer(values: [Int]?, nullable: Bool)
         case number(values: [UInt64]?, nullable: Bool)
@@ -389,14 +400,14 @@ enum ToolConstraintFactory {
             case .object(let properties, let allowsAdditional, let nullable):
                 self = .object(
                     properties: properties.map {
-                        PropertyKey(name: $0.name, schema: ToolValueSchemaKey($0.schema), required: $0.required)
+                        PropertyKey(name: Data($0.name.utf8), schema: ToolValueSchemaKey($0.schema), required: $0.required)
                     },
                     allowsAdditional: allowsAdditional,
                     nullable: nullable)
             case .array(let items, let minItems, let maxItems, let nullable):
                 self = .array(items: ToolValueSchemaKey(items), minItems: minItems, maxItems: maxItems, nullable: nullable)
             case .string(let values, let nullable):
-                self = .string(values: values, nullable: nullable)
+                self = .string(values: values?.map { Data($0.utf8) }, nullable: nullable)
             case .boolean(let values, let nullable):
                 self = .boolean(values: values, nullable: nullable)
             case .integer(let values, let nullable):
@@ -409,19 +420,18 @@ enum ToolConstraintFactory {
         }
     }
 
+    // Swift String equality folds canonically equivalent spellings. The NFA
+    // emits exact bytes, so preserve them even inside nested enum literals.
     private struct ResponseFormatKey: Hashable, Sendable {
-        let typeRaw: String
-        let name: String?
-        let description: String?
-        let strict: Bool?
-        let schema: MLXLMCommon.JSONValue?
+        let scope: Data
+        let bytes: Data
 
-        init(_ format: OpenAIResponseFormat) {
-            self.typeRaw = format.type.rawValue
-            self.name = format.jsonSchema?.name
-            self.description = format.jsonSchema?.description
-            self.strict = format.jsonSchema?.strict
-            self.schema = format.jsonSchema?.schema
+        init?(_ format: OpenAIResponseFormat, scope: Data) {
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            guard let encoded = try? encoder.encode(format), encoded.count <= 64 << 10 else { return nil }
+            self.scope = scope
+            self.bytes = encoded
         }
     }
 

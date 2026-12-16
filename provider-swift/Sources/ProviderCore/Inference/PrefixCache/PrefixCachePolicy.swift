@@ -1,8 +1,6 @@
 // Copyright © 2026 Eigen Labs.
 //
-// Production prefix-cache policy. Encrypted SSD and unified resident L1 RAM
-// default on for qualified release artifacts (`DARKBLOOM_PREFIX_CACHE_MEMORY=0`
-// disables resident L1 while keeping SSD L2 and the `memory_only` RAM tier).
+// Encrypted SSD and resident page reuse have independent activation gates.
 
 import Foundation
 import MLXLMCommon

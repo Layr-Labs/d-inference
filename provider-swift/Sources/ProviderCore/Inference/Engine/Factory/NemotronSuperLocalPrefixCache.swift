@@ -68,7 +68,7 @@ enum NemotronSuperLocalPrefixCache {
     /// at this load.
     static func durableIdentity(environment: [String: String], modelID: String,
                                 routingIdentity: RoutingIdentity?) -> RoutingIdentity? {
-        guard let routingIdentity, !PrefixCachePolicy.isExplicitMemoryEnabled(environment: environment),
+        guard let routingIdentity, !PrefixCachePolicy.isMemoryEnabled(environment: environment),
             PrefixCachePolicy.isEnabled(modelId: modelID, environment: environment)
         else { return nil }
         return routingIdentity

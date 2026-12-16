@@ -59,6 +59,10 @@ public struct NodeKeyPair: Sendable {
     /// re-encodes on the hot path.
     public let publicKeyBase64: String
 
+    #if DEBUG
+    @TaskLocal static var failedOpenWipeObserver: (@Sendable (Bool) -> Void)?
+    #endif
+
     // MARK: - Initialization
 
     /// Generate a fresh ephemeral key pair using libsodium's CSPRNG.
@@ -172,6 +176,9 @@ public struct NodeKeyPair: Sendable {
             // Zero `sharedKeyBytes` directly in place (refcount == 1) so no COW
             // copy leaves the original shared key unzeroed on failure.
             sharedKeyBytes.withUnsafeMutableBytes { secureZero($0) }
+            #if DEBUG
+            Self.failedOpenWipeObserver?(sharedKeyBytes.count == 32 && sharedKeyBytes.allSatisfy { $0 == 0 })
+            #endif
             throw CryptoError.decryptionFailed
         }
         return (

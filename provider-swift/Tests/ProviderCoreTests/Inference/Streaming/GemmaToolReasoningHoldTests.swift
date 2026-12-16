@@ -8,7 +8,7 @@ import Testing
 
 @testable import ProviderCore
 
-/// With `DARKBLOOM_GEMMA_TOOL_REASONING_HOLD` on (opt-in, off by default), a
+/// With `DARKBLOOM_GEMMA_TOOL_REASONING_HOLD` on (the default), a
 /// Gemma 4 `auto` tool request holds its thought, which reaches the stream as
 /// answer text, until the first byte past it (`InklingToolReasoningHold`,
 /// `Mode.gemmaThoughtText`), so `GemmaAutoCallCheck` can still refuse a call
@@ -25,13 +25,13 @@ struct GemmaToolReasoningHoldTests {
             logprobs: logprobs, enabled: enabled)
     }
 
-    @Test func theSwitchIsOffUnlessSetOnAndReachesTheLaunchdJob() {
+    @Test func theSwitchIsOnUnlessSetOffAndReachesTheLaunchdJob() {
         #expect(Hold.gemmaEnvironmentKey == "DARKBLOOM_GEMMA_TOOL_REASONING_HOLD")
-        for (raw, on) in [(nil, false), ("", false), ("0", false), ("off", false), ("no", false), (" False ", false),
+        for (raw, on) in [(nil, true), ("", true), ("0", false), ("off", false), ("no", false), (" False ", false),
                           ("1", true), (" On ", true), ("true", true), ("YES", true)] as [(String?, Bool)] {
-            #expect(InklingAutoCallRetry.isEnabled(raw) == on, "\(raw ?? "unset")")
+            #expect(InklingToolHeartbeatHold.isEnabled(raw) == on, "\(raw ?? "unset")")
         }
-        if ProcessInfo.processInfo.environment[Hold.gemmaEnvironmentKey] == nil { #expect(!Hold.gemmaEnabled) }
+        if ProcessInfo.processInfo.environment[Hold.gemmaEnvironmentKey] == nil { #expect(Hold.gemmaEnabled) }
         #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(Hold.gemmaEnvironmentKey))
         #expect(LaunchAgent.passthroughEnvironment(from: [Hold.gemmaEnvironmentKey: "1"])[Hold.gemmaEnvironmentKey]
             == "1")
@@ -124,7 +124,7 @@ struct GemmaToolReasoningHoldTests {
 
     /// The forwarder over a scripted Gemma 4 output on the coordinator path
     /// (or not): what the client receives, in order, and the error that ended it.
-    static func serve(_ text: [String], coordinator: Bool, enabled: Bool = true) async throws
+    static func serve(_ text: [String], coordinator: Bool, enabled: Bool = Hold.gemmaEnabled) async throws
         -> (events: [String], error: (any Error)?)
     {
         let request = try GemmaAutoCallCheckTests.request()

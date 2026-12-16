@@ -4,7 +4,7 @@ import MLXLMServer
 import Testing
 @testable import ProviderCore
 
-@Suite("Gemma JSON answer request policy")
+@Suite("Gemma JSON answer request policy", .serialized)
 struct GemmaJSONAnswerPolicyTests {
     private typealias F = GemmaAnswerFixture
     /// One verified handle, so its vocabulary is built once for the suite.
@@ -28,12 +28,12 @@ struct GemmaJSONAnswerPolicyTests {
 
     private func make(_ request: OpenAIChatCompletionRequest, modelType: String? = "gemma4",
                       thinking: Bool = false, prompt: String? = nil, handle: TokenizerHandle = Self.handle,
-                      stops: Set<Int> = F.stops) throws -> (any CBv2TokenConstraint)? {
+                      stops: Set<Int> = F.stops, scope: String? = "json-test") throws -> (any CBv2TokenConstraint)? {
         let tokens = F.tokenizer.encode(text: prompt ?? GemmaPieceTestTokenizer.prompt(thinking: thinking),
                                         addSpecialTokens: false)
         return try ToolConstraintFactory.make(prepared: ToolChoicePromptPolicy.prepare(request, modelType: modelType),
             request: request, tokenizer: handle, modelContext: .init(modelId: request.model, modelType: modelType),
-            defaultMaxTokens: 100, stopTokenIDs: stops, nativePromptTokens: tokens)
+            defaultMaxTokens: 100, stopTokenIDs: stops, nativePromptTokens: tokens, cacheScope: scope)
     }
 
     @Test func eligibleRequestsStartWhereThePromptLeavesTheModel() throws {
@@ -54,8 +54,24 @@ struct GemmaJSONAnswerPolicyTests {
         #expect((try make(unbounded) as? GemmaJSONAnswerConstraint)?.maxTokens == 100)
     }
 
+    @Test func jsonEnumBytesAndScopesPartitionFormats() throws {
+        ToolConstraintFactory.resetJSONCacheForTesting()
+        for tenant in ["a", "b"] {
+            for value in tenant == "a" ? ["é", "e\u{301}", "é"] : ["e\u{301}", "é", "e\u{301}"] {
+                let schema = #"{"type":"object","properties":{"x":{"type":"string","enum":["\#(value)"]}},"required":["x"],"additionalProperties":false}"#
+                let request = try Self.request(format: F.schemaFormat(schema))
+                let cold = try #require(try make(request, scope: nil) as? GemmaJSONAnswerConstraint)
+                let warm = try #require(try make(request, scope: tenant) as? GemmaJSONAnswerConstraint)
+                #expect(cold !== warm)
+                #expect(Array(String(describing: cold.format.schema).utf8) == Array(String(describing: warm.format.schema).utf8))
+            }
+        }
+        let stats = ToolConstraintFactory.constraintCacheStatsForTesting
+        #expect(stats.jsonMisses == 4 && stats.jsonHits == 2)
+    }
+
     @Test func compiledGemmaJSONAnswerLRUCacheReusesImmutableFormatWithFreshConstraints() throws {
-        ToolConstraintFactory.resetConstraintCachesForTesting()
+        ToolConstraintFactory.resetJSONCacheForTesting()
         let request = try Self.request(format: F.schemaFormat(F.schema))
         let first = try #require(try make(request, thinking: false) as? GemmaJSONAnswerConstraint)
         let second = try #require(try make(request, thinking: false) as? GemmaJSONAnswerConstraint)

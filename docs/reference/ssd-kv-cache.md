@@ -8,17 +8,25 @@ prefix-cache tier (`provider-swift/Sources/ProviderCore/KVCacheSSD/`). For how
 attention snapshots and complete recurrent checkpoints differ, and which slots
 can use them by default, read
 [`../architecture/prefix-cache.md`](../architecture/prefix-cache.md).
-Resident paged blocks and recurrent checkpoints layer as an in-RAM L1 tier ahead
-of SSD L2 by default for qualified unified paged models (`DARKBLOOM_PREFIX_CACHE_MEMORY`
-defaults ON; set `=0` to disable L1 and restore SSD-only plus the `memory_only`
-RAM-only tier). Nemotron Super keeps its durable SSD checkpoints by default unless
-`DARKBLOOM_PREFIX_CACHE_MEMORY=1` is set explicitly. While resident L1 is active,
-`MemoryOnlyPrefixCachePolicy` keeps its tier unattached so `memory_only` (ZDR)
-requests run with prefix caching off and never enter shared resident L1 pages or
-banks. Heartbeat SSD cache observations default to a 15 s refresh interval
-(`EngineV2Bridge+SSDPrefixCache.swift`, overrideable via
-`DARKBLOOM_PREFIX_CACHE_STATS_INTERVAL_SECS`); this reference's capability and
-status tables describe SSD.
+
+Shared RAM reuse requires `DARKBLOOM_PREFIX_CACHE_MEMORY=1`. Native-precision
+paged attention (eligible Gemma, GPT-OSS, Bonsai and Flint layouts) can index
+recyclable pages without a second KV allocation. Packed pages cannot. Recurrent
+Qwen3.5/3.6, Qwen4 Exp and Inkling capabilities alone do not host a paged
+bank: the generic configuration does not permit paged storage. Normal paged
+A3B has no hybrid bank. GLM is excluded; MiMo has its own path. A compatible
+contiguous recurrent slot can reserve `min(1 GiB, slot grant / 8)` for a bank.
+Diffusion snapshots are separate. Super's opt-in bank replaces durable SSD.
+See `EngineV2Factory.prepareProductionBackend` and `PrefixCachePolicy.hybridConfig`.
+
+`MemoryOnlyPrefixCachePolicy` uses the resolved index/bank, not the opt-in,
+to exclude shared slots from dedicated `memory_only` reuse. These requests
+never use the shared tier or SSD. The isolated pool is demand charged, capped
+at `min(8 GiB, fleet headroom / 4)` and off below 1 GiB. `=0` on the memory
+switch retains eligible isolated and SSD service; `DARKBLOOM_PREFIX_CACHE=0`
+disables all. Refresh the service environment and reload slots after changes.
+`EngineV2Bridge+SSDPrefixCache.swift` refreshes local SSD observations every
+15 s by default (`DARKBLOOM_PREFIX_CACHE_STATS_INTERVAL_SECS`, `0` disables).
 
 ## Paths
 

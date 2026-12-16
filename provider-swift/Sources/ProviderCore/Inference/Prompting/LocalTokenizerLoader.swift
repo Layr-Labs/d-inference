@@ -144,9 +144,13 @@ private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer,
         } else {
             promptTokenCache = nil
         }
-        if let template = self.chatTemplate, ChatTemplateLoopRewrites.isEnabled(environment: environment) {
+        if let template = self.chatTemplate, ChatTemplateLoopRewrites.unscopedEnabled(environment: environment) {
             let rewrite = ChatTemplateLoopRewrites.apply(to: template)
-            if !rewrite.applied.isEmpty {
+            // A partial Gemma scan can have side effects after its matched
+            // block. Only admit the complete, differentially tested families.
+            if rewrite.applied == [ChatTemplateLoopRewrites.gptOSSFutureFinalScan.name]
+                || rewrite.applied == [ChatTemplateLoopRewrites.gemma4PreviousTurnRole.name,
+                                       ChatTemplateLoopRewrites.gemma4ToolResponseScan.name] {
                 if let promptTokenCache {
                     // Respect PromptTokenCache's load-time self-check; runtime
                     // renders also verify `promptTokenCache.isActive` so any

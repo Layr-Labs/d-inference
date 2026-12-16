@@ -1,6 +1,6 @@
 # Provider inference engine
 
-> Last updated: 2026-12-15
+> Last updated: 2026-12-16
 
 How a chat-completion request is served inside the `darkbloom` provider
 process: one in-process engine (`mlx-swift-lm`
@@ -2340,20 +2340,19 @@ independently of generation completion. New measurement epochs, sample counts an
 counters are event-heartbeat material; advancing sample age alone is not.
 `CapacityHeartbeatMateriality` and `CapacityHeartbeatThrottle` in
 `provider-swift/Sources/ProviderCore/CapacityEventHeartbeats.swift` rate-cap
-event heartbeats at a 150 ms minimum interval (~6.7/s, reduced from 500 ms)
-with trailing-edge coalescing, so a busy provider publishes the newest
-capacity evidence promptly without sending one heartbeat per token. Durable
-SSD prefix-cache telemetry (`EngineV2Bridge+SSDPrefixCache.swift`,
-`BackendSlotCapacity.prefixCache`) refreshes every 15 s by default (reduced
-from 120 s; still honoring `DARKBLOOM_PREFIX_CACHE_STATS_INTERVAL_SECS`
-overrides and `0` to disable) while bounding info-level log output on idle
-hosts. End-to-end TTFT quantiles (`TTFTQuantileTracker.swift`) measure
-honest wire-emitted first-content latency (tracking pre-wire holdback
-separately in `ProviderLoop+InferenceHandler.swift`) and partition buckets
-and fallback aggregates by prefix-cache hit tier (`cold`, `ramHit`,
-`ssdHit`, with warm hits bucketed by computed delta tokens
-`promptTokens - cachedTokens`) so warm cache hits and cold prefills never
-pollute each other's capacity quotes.
+material events at 500 ms by default with trailing-edge coalescing. At
+1,000 continuously changing connections that caps sustained events at 2,000/s;
+`DARKBLOOM_CAPACITY_HEARTBEAT_MS=150` allows about 6,667/s (3.33×, an extra
+45.6 MiB/s at 10 KiB per frame). Independent 5 s liveness adds about 200/s.
+`EngineV2Bridge+SSDPrefixCache.swift` updates local SSD observations every
+15 s (66.7 snapshots/s versus 8.3 at 120 s for one active store per Mac).
+This does not itself send a heartbeat.
+
+`TTFTQuantileTracker` records dispatch to first content readiness including
+holdback, before sealing, queueing or transport. `ProviderLoop+InferenceHandler.swift`
+tracks holdback separately. Diagnostic RAM, SSD and unattributed hit rings use
+prompt length less measured prefill savings, not matched length. Current probes
+request cold rings only; hit-only histories cannot establish a cold estimate.
 
 `provider-swift/Sources/ProviderCore/Inference/Performance/ServingPerformanceProfile.swift`
 matches reviewed data to verified model weights, provider/runtime revision,
@@ -2658,7 +2657,7 @@ request body and precomputes the X25519 `beforenm` shared key in one pass
 (`NodeKeyPair.decryptAndPrecomputeSharedKey`, with `publicKeyBase64` cached on
 `NodeKeyPair`, direct `(authenticatedCipherText:nonce:)` slicing to avoid a
 redundant ciphertext copy, and stable heap-allocated `ReleasedBuffer` zeroing
-on release), registers cancellation synchronously on the `OSAllocatedUnfairLock`-backed
+after final release on a background queue), registers cancellation synchronously on the `OSAllocatedUnfairLock`-backed
 `InferenceCancellationRegistry`, skips redundant per-request
 `IOPMAssertionCreateWithName` Mach IPC when already covered by `serve()`'s
 process-lifetime `beginActivity(.idleSystemSleepDisabled)`
@@ -4990,7 +4989,7 @@ Tool-schema normalization (`ToolSchemaNormalization.ensureParameterTypes`)
 re-uses the caller's bytes without re-serializing when schemas already carry
 explicit types (`DARKBLOOM_TOOL_SCHEMA_PASSTHROUGH`, on by default; disable
 with `0`/`false`/`no`/`off`), keeping unmodified tool requests on the
-single-parse `InboundChatRequest` fast path; `ProviderLoop.handleInferenceRequest`
+combined `InboundChatRequest` decode path (schema repair still parses JSON); `ProviderLoop.handleInferenceRequest`
 also passes `nestingAlreadyChecked: true` to `decodeInboundChatRequest` after
 its upfront `JSONNestingLimit.refuses` check, and
 `ToolSchemaNormalization.containsReservedMetadata` gates `JSONSerialization`

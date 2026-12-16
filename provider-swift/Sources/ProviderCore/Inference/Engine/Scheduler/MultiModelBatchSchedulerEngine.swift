@@ -1345,7 +1345,8 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                 stopTokenIDs: bridge.stopTokenIds,
                 nativePromptTokens: promptTokens,
                 servesDistributedPair: answersJSON ? bridge.servesDistributedPair : false,
-                acceptsTokenConstraints: answersJSON ? bridge.acceptsTokenConstraints : false)
+                acceptsTokenConstraints: answersJSON ? bridge.acceptsTokenConstraints : false,
+                cacheScope: cacheEnabled && cachePolicy == .default ? requestCacheScope : nil)
             // Grammar compile (Gemma) can take the tool-constraint lock on the
             // first build per stop-set, and a JSON answer builds its vocabulary
             // on the first request per tokenizer; only those are worth a lock.
@@ -1451,7 +1452,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                 runsTokenConstraints: !pair && !native)
             profile?.markDuration(.toolConstraint, start: start)
         }
-        // Gemma 4 `auto` calls, where this Mac's switch is on (on by default):
+        // Gemma 4 `auto` calls, where this Mac's switch is on (opt-in):
         // once a call opens it holds a declared name and that function's
         // schema; thoughts and answers stay free (`GemmaAutoToolGrammar`). A
         // request the grammar declines is served as before.
@@ -1463,7 +1464,8 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
             tokenConstraint = GemmaAutoToolGrammar.constraint(
                 prepared: prepared, request: request, tokenizer: tokenizer, modelType: modelType,
                 maxTokens: request.maxTokens ?? bridge.defaultMaxTokens, stopTokenIDs: bridge.stopTokenIds,
-                logprobs: engineV2Logprobs != nil, runsTokenConstraints: !pair && !native)
+                logprobs: engineV2Logprobs != nil, runsTokenConstraints: !pair && !native,
+                cacheScope: cacheEnabled && cachePolicy == .default ? requestCacheScope : nil)
             profile?.markDuration(.toolConstraint, start: start)
             // Upgrade toolHandler to stream `auto` call deltas ONLY when the
             // sampler actually attached `GemmaAutoToolConstraint`; declined

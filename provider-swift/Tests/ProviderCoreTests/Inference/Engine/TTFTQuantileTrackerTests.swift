@@ -242,29 +242,31 @@ import Testing
     let ssdLookup = PrefixCacheLookupResult(outcome: .hit, tier: .ssd, cachedTokens: 1024)
     let missLookup = PrefixCacheLookupResult(outcome: .missAbsent, tier: .ssd, cachedTokens: 0)
 
+    let unknown = PrefixCacheLookupResult(outcome: .hit, tier: nil, cachedTokens: 512)
+    #expect(TTFTQuantileTracker.cacheTier(for: unknown) == .unknownHit)
     #expect(TTFTQuantileTracker.cacheTier(for: ramLookup) == .ramHit)
     #expect(TTFTQuantileTracker.cacheTier(for: ssdLookup) == .ssdHit)
     #expect(TTFTQuantileTracker.cacheTier(for: missLookup) == .cold)
-    #expect(TTFTQuantileTracker.cacheTier(for: nil, fallbackCachedTokens: 512) == .ramHit)
+    #expect(TTFTQuantileTracker.cacheTier(for: nil, fallbackCachedTokens: 512) == .unknownHit)
     #expect(TTFTQuantileTracker.cacheTier(for: nil, fallbackCachedTokens: 0) == .cold)
 }
 
-@Test func wireFirstContentTimingUsesWireEmitTimeAndTracksWithheldSeparately() {
+@Test func firstContentTimingUsesReadinessTimeAndTracksWithheldSeparately() {
     let dispatch = ContinuousClock.Instant.now
     let withheldAt = dispatch.advanced(by: .milliseconds(200))
     let wireAt = dispatch.advanced(by: .milliseconds(1200))
 
-    let held = ProviderLoop.wireFirstContentTiming(
+    let held = ProviderLoop.firstContentTiming(
         dispatchReceivedAt: dispatch,
-        firstWireContentAt: wireAt,
+        contentReadyAt: wireAt,
         firstWithheldOutputAt: withheldAt)
-    #expect(abs(held.wireElapsedMs - 1200.0) < 0.01)
+    #expect(abs(held.readyElapsedMs - 1200.0) < 0.01)
     #expect(abs(held.withheldMs - 1000.0) < 0.01)
 
-    let unheld = ProviderLoop.wireFirstContentTiming(
+    let unheld = ProviderLoop.firstContentTiming(
         dispatchReceivedAt: dispatch,
-        firstWireContentAt: withheldAt,
+        contentReadyAt: withheldAt,
         firstWithheldOutputAt: nil)
-    #expect(abs(unheld.wireElapsedMs - 200.0) < 0.01)
+    #expect(abs(unheld.readyElapsedMs - 200.0) < 0.01)
     #expect(unheld.withheldMs == 0)
 }

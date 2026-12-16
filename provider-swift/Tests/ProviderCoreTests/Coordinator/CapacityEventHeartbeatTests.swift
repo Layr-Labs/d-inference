@@ -235,14 +235,24 @@ private func capacity(_ slots: [BackendSlotCapacity]) -> BackendCapacity {
 
 // MARK: - Throttle (deterministic clock)
 
+@Test func throttleForwardsOnlyBoundedIntervals() {
+    let key = CapacityHeartbeatThrottle.environmentKey
+    #expect(CapacityHeartbeatThrottle.minInterval == .milliseconds(500))
+    for value in ["150", "500", "2000", "999"] {
+        #expect(LaunchAgent.passthroughEnvironment(from: [key: value])[key] == value)
+    }
+    for value in ["149", "2001", "0", "-1", " 150", "0150", "off"] {
+        #expect(LaunchAgent.passthroughEnvironment(from: [key: value])[key] == nil)
+    }
+}
+
 @Test func throttleSendsImmediatelyOutsideCapWindow() {
-    #expect(CapacityHeartbeatThrottle.minInterval == .milliseconds(150))
     var throttle = CapacityHeartbeatThrottle()
     let t0 = ContinuousClock.Instant.now
     let first = throttle.noteMaterialChange(now: t0)
     #expect(first == .sendNow)
-    // Past the 150ms window: immediate again.
-    let second = throttle.noteMaterialChange(now: t0.advanced(by: .milliseconds(150)))
+    // Past the window: immediate again.
+    let second = throttle.noteMaterialChange(now: t0.advanced(by: .milliseconds(500)))
     #expect(second == .sendNow)
 }
 
@@ -252,14 +262,14 @@ private func capacity(_ slots: [BackendSlotCapacity]) -> BackendCapacity {
     let immediate = throttle.noteMaterialChange(now: t0)
     #expect(immediate == .sendNow)
 
-    // 50ms later: inside the 150ms window → exactly one trailing send scheduled
-    // at window end (100ms out).
-    let t1 = t0.advanced(by: .milliseconds(50))
+    // 200ms later: inside the window → exactly one trailing send scheduled
+    // at window end (300ms out).
+    let t1 = t0.advanced(by: .milliseconds(200))
     let scheduled = throttle.noteMaterialChange(now: t1)
-    #expect(scheduled == .scheduled(after: .milliseconds(100)))
+    #expect(scheduled == .scheduled(after: .milliseconds(300)))
 
     // Further changes inside the window coalesce into that one send.
-    let t2 = t0.advanced(by: .milliseconds(100))
+    let t2 = t0.advanced(by: .milliseconds(300))
     let coalescedA = throttle.noteMaterialChange(now: t2)
     let coalescedB = throttle.noteMaterialChange(now: t2)
     #expect(coalescedA == .coalesced)
@@ -267,7 +277,7 @@ private func capacity(_ slots: [BackendSlotCapacity]) -> BackendCapacity {
 
     // The trailing timer fires: the send must happen (never dropped) and is
     // accounted against the cap.
-    let t3 = t0.advanced(by: .milliseconds(150))
+    let t3 = t0.advanced(by: .milliseconds(500))
     let fired = throttle.takeScheduledSend(now: t3)
     #expect(fired)
     // Duplicate service of the same verdict is refused.
@@ -276,16 +286,16 @@ private func capacity(_ slots: [BackendSlotCapacity]) -> BackendCapacity {
 
     // The trailing send restarted the cap window: an immediate change is
     // throttled again.
-    let t4 = t3.advanced(by: .milliseconds(40))
+    let t4 = t3.advanced(by: .milliseconds(100))
     let rethrottled = throttle.noteMaterialChange(now: t4)
-    #expect(rethrottled == .scheduled(after: .milliseconds(110)))
+    #expect(rethrottled == .scheduled(after: .milliseconds(400)))
 }
 
-@Test func throttleEnforcesMinIntervalCap() {
+@Test func throttleEnforcesTwoPerSecond() {
     var throttle = CapacityHeartbeatThrottle()
     let t0 = ContinuousClock.Instant.now
     var sends = 0
-    // A change every 50ms for one second (20 changes).
+    // A change every 50ms for one second: 2 immediate+trailing pairs max.
     var scheduledAt: ContinuousClock.Instant?
     for i in 0..<20 {
         let now = t0.advanced(by: .milliseconds(50 * i))
@@ -305,9 +315,10 @@ private func capacity(_ slots: [BackendSlotCapacity]) -> BackendCapacity {
     if let due = scheduledAt {
         if throttle.takeScheduledSend(now: due) { sends += 1 }
     }
-    // 1s of continuous churn at a 150ms min interval: ≤ 8 sends (never 20).
-    #expect(sends <= 8)
-    #expect(sends >= 6)
+    // 1s of continuous churn at a 500ms min interval: ≤ 3 sends land inside
+    // the window [t0, t0+1s] (t0, t0+500ms, t0+1s) — never one per change.
+    #expect(sends <= 3)
+    #expect(sends >= 2)
 }
 
 // MARK: - capacity_seq monotonicity (per connection)

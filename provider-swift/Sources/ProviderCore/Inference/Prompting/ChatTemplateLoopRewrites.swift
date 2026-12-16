@@ -21,6 +21,12 @@
 import Foundation
 
 enum ChatTemplateLoopRewrites {
+    static let unscopedKey = "DARKBLOOM_TTFT_UNSCOPED_TEMPLATE_LOOPS"
+    static let unscopedDefault = true
+    static func unscopedEnabled(environment: [String: String]) -> Bool {
+        isEnabled(environment: environment) && (environment[unscopedKey].map { InklingToolHeartbeatHold.isEnabled($0) } ?? unscopedDefault)
+    }
+
     static let environmentKey = "DARKBLOOM_TTFT_TEMPLATE_LOOPS"
 
     static func isEnabled(environment: [String: String] = ProcessInfo.processInfo.environment) -> Bool {

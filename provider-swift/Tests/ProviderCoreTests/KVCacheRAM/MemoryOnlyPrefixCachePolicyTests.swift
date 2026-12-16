@@ -21,20 +21,17 @@ struct MemoryOnlyPrefixCachePolicyTests {
             fleetKVHeadroomBytes: 64 << 30, environment: [key: "off"]) == 0)
     }
 
-    @Test("the tier attaches when resident L1 is off, and never beside a resident tier, when off, or for an excluded model")
-    func attachRules() {
-        let ssdOnly = ["DARKBLOOM_PREFIX_CACHE_MEMORY": "0"]
-        #expect(MemoryOnlyPrefixCachePolicy.attachesTier(excludedModel: false, environment: ssdOnly))
-        #expect(!MemoryOnlyPrefixCachePolicy.attachesTier(excludedModel: true, environment: ssdOnly))
-        // Default resident L1 ON keeps the memory-only tier unattached so ZDR
-        // `memory_only` requests run with caching disabled and never touch shared L1.
-        for environment in [
-            [:], ["DARKBLOOM_PREFIX_CACHE_MEMORY": "1"],
-            [MemoryOnlyPrefixCachePolicy.modeEnvironmentKey: "off", "DARKBLOOM_PREFIX_CACHE_MEMORY": "0"],
-            ["DARKBLOOM_PREFIX_CACHE": "0"],
-        ] {
-            #expect(!MemoryOnlyPrefixCachePolicy.attachesTier(excludedModel: false, environment: environment),
-                    "\(environment)")
+    @Test func isolatedTierFollowsResolvedBackend() {
+        for env in [[:], ["DARKBLOOM_PREFIX_CACHE_MEMORY": "1"], ["DARKBLOOM_PREFIX_CACHE_MEMORY": "0"]] {
+            for excluded in [true, false] {
+                for shared in [true, false] {
+                    #expect(MemoryOnlyPrefixCachePolicy.attachesTier(excludedModel: excluded,
+                        sharedResident: shared, environment: env) == (!excluded && !shared))
+                }
+            }
+        }
+        for env in [["DARKBLOOM_PREFIX_CACHE": "0"], [MemoryOnlyPrefixCachePolicy.modeEnvironmentKey: "off"]] {
+            #expect(!MemoryOnlyPrefixCachePolicy.attachesTier(excludedModel: false, sharedResident: false, environment: env))
         }
     }
 

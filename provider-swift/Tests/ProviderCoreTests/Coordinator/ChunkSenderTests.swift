@@ -235,6 +235,28 @@ struct ChunkSenderTests {
         #expect(delivered.get() == 0, "frames must be dropped after unbind (reconnect window)")
     }
 
+    @Test func replacementDropsPendingBurstBeforeDeferredFlush() {
+        let now = ContinuousClock.now
+        let batcher = ChunkBatcher(now: { now })
+        let old = NWConnection(host: "127.0.0.1", port: 9, using: .tcp)
+        let new = NWConnection(host: "127.0.0.1", port: 9, using: .tcp)
+        defer { old.cancel(); new.cancel() }
+        let recorder = BatchRecorder()
+        let queued = DispatchSemaphore(value: 0)
+        batcher.bind(connection: old) { _ in
+            // Queue all four operations before the burst can defer its flush.
+            batcher.enqueue(Data([2]))
+            batcher.bind(connection: new) { recorder.record($0) }
+            batcher.unbind(ifCurrent: old)
+            batcher.enqueue(Data([3]))
+            queued.signal()
+        }
+        batcher.enqueue(Data([1]))
+        #expect(queued.wait(timeout: .now() + 3) == .success)
+        batcher.flush()
+        #expect(recorder.batches() == [[Data([3])]])
+    }
+
     @Test("unbind(ifCurrent:) does not clobber a newer connection's binding")
     func unbindIgnoresStaleConnection() {
         let batcher = ChunkBatcher()

@@ -85,7 +85,9 @@ extension EngineV2SlotFactory {
             return .init(cache: nil, status: .init(state: .disabled, reason: .runtimeIdentityUnavailable))
         }
         let attachesMemoryOnlyTier = MemoryOnlyPrefixCachePolicy.attachesTier(
-            excludedModel: !allowsMemoryOnlyTier || model is GLM5NextProtectedModel, environment: environment)
+            excludedModel: !allowsMemoryOnlyTier || model is GLM5NextProtectedModel,
+            sharedResident: preparedBackend.residentPrefixCacheEnabled || preparedBackend.hybridPrefixCache != nil,
+            environment: environment)
         switch await SSDHybridCheckpointStoreFactory.build(
             modelId: modelId, identity: identity, backendLayout: storage.backendLayout,
             kvBudget: kvBudget, environment: environment,

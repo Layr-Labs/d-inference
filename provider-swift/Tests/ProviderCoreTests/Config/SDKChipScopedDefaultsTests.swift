@@ -21,21 +21,18 @@ struct SDKChipScopedDefaultsTests {
         }
     }
 
-    @Test func m5ProMaxUltraAddGemmaSwitches() {
+    @Test func onlyM5UltraAddsGemmaSwitches() {
         let scoped = ["DARKBLOOM_GEMMA4_FUSED_NORMS", "DARKBLOOM_GEMMA_LAYER_SUBMIT"]
-        #expect(SDKFeatureDefaults.m5FusedDecode == scoped)
-        #expect(SDKFeatureDefaults.m5UltraOnly.isEmpty)
+        #expect(SDKFeatureDefaults.m5UltraOnly == scoped)
         for key in scoped {
             #expect(!SDKFeatureDefaults.onByDefault.contains(key), "\(key)")
             #expect(SDKFeatureDefaults.injectableKeys.contains(key), "\(key)")
             // A default is only a kill switch if the installed service forwards `0`.
             #expect(LaunchAgent.passthroughEnvKeys.contains(key), "\(key)")
         }
-        for chip in ["Apple M5 Ultra", "Apple M5 Max", "Apple M5 Pro"] {
-            #expect(SDKFeatureDefaults.chipScopedOnByDefault(chipName: chip)
-                == SDKFeatureDefaults.onByDefault + scoped, "\(chip)")
-        }
-        for chip in ["Apple M5", "Apple M3 Ultra", "Apple M4 Max", "Unknown"] {
+        #expect(SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M5 Ultra")
+            == SDKFeatureDefaults.onByDefault + scoped)
+        for chip in ["Apple M5 Max", "Apple M5", "Apple M5 Pro", "Apple M3 Ultra", "Apple M4 Max", "Unknown"] {
             #expect(SDKFeatureDefaults.chipScopedOnByDefault(chipName: chip) == SDKFeatureDefaults.onByDefault, "\(chip)")
         }
     }
@@ -70,29 +67,25 @@ struct SDKChipScopedDefaultsTests {
         }
     }
 
-    @Test func nonM5ChildClearsInheritedM5FusedDecodeDefaults() {
+    @Test func maxChildClearsInheritedUltraOnlyDefaults() {
         let ultra = SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M5 Ultra")
         let parent = SDKFeatureDefaults.plan(onByDefault: ultra, environment: [:])
         let maxDefaults = SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M5 Max")
-        let maxChild = SDKFeatureDefaults.plan(onByDefault: maxDefaults, environment: parent.set)
-        #expect(maxChild.set[SDKFeatureDefaults.qwen4CohortRowsKey] == nil)
-        #expect(maxChild.unset.isEmpty)
-        let m4Defaults = SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M4 Max")
-        let m4Child = SDKFeatureDefaults.plan(onByDefault: m4Defaults, environment: parent.set)
-        #expect(Set(m4Child.unset) == Set(SDKFeatureDefaults.gemmaFusedDecode))
+        let child = SDKFeatureDefaults.plan(onByDefault: maxDefaults, environment: parent.set)
+        #expect(child.set[SDKFeatureDefaults.qwen4CohortRowsKey] == nil)
+        #expect(Set(child.unset) == Set(SDKFeatureDefaults.gemmaFusedDecode))
     }
 
-    @Test(arguments: ["Apple M5 Ultra", "Apple M5 Max", "Apple M5 Pro"])
-    func theDefaultGemmaSwitchSetsTheMeasuredStrideAndZeroStillKillsIt(chip: String) {
+    @Test func theDefaultGemmaSwitchSetsTheMeasuredStrideAndZeroStillKillsIt() {
         let gemma = MTPAcceptancePolicy.gemmaQATModelID, key = GemmaLayerSubmission.environmentKey
-        let scoped = SDKFeatureDefaults.chipScopedOnByDefault(chipName: chip)
-        let defaults = SDKFeatureDefaults.projection(onByDefault: scoped, environment: [:])
+        let ultra = SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M5 Ultra")
+        let defaults = SDKFeatureDefaults.projection(onByDefault: ultra, environment: [:])
         #expect(defaults[key] == "1")
         #expect(defaults["DARKBLOOM_GEMMA4_FUSED_NORMS"] == "1")
-        #expect(GemmaLayerSubmission.decide(modelID: gemma, chipName: chip, environment: defaults).stride == 1)
-        let killed = SDKFeatureDefaults.projection(onByDefault: scoped, environment: [key: "0"])
+        #expect(GemmaLayerSubmission.decide(modelID: gemma, chipName: "Apple M5 Ultra", environment: defaults).stride == 1)
+        let killed = SDKFeatureDefaults.projection(onByDefault: ultra, environment: [key: "0"])
         #expect(killed[key] == nil)
-        #expect(GemmaLayerSubmission.decide(modelID: gemma, chipName: chip, environment: [key: "0"]).stride == nil)
+        #expect(GemmaLayerSubmission.decide(modelID: gemma, chipName: "Apple M5 Ultra", environment: [key: "0"]).stride == nil)
     }
 
     @Test func anOperatorValueStillWins() {

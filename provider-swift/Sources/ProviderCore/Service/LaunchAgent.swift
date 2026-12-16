@@ -534,6 +534,8 @@ public enum LaunchAgent: Sendable {
     /// (SDK-read, once per process): Gemma 4's MTP rounds commit by operation
     /// count and its feed-forward (QAT-lattice experts included) runs as a
     /// compiled trace, by default; `0` restores each one's previous path.
+    /// `DARKBLOOM_GEMMA4_MTP_RECT_VERIFY` takes precedence over the three
+    /// diagnostics below. Each defaults off; the SDK accepts exact `1`.
     /// `DARKBLOOM_GEMMA4_CB_OPS` (SDK-read, once per process): operations per
     /// command buffer for Gemma 4's decode steps and short MTP rounds (100 by
     /// default; `0` keeps MLX's defaults).
@@ -585,8 +587,7 @@ public enum LaunchAgent: Sendable {
     /// gates for demanded short and end-of-prompt SSD checkpoints
     /// (`EngineV2Factory`, default off pending M5 GPU qualification).
     /// `DARKBLOOM_GEMMA_LAYER_SUBMIT`: early layer submission for the Gemma 4
-    /// 26B QAT engine on an M5 Ultra only (`GemmaLayerSubmission`), off by
-    /// default; an on word sets that engine's stride to 1, `0` is the kill
+    /// 26B QAT engine, default on M5 Ultra, opt-in on M5 Max and Pro; an on word sets that engine's stride to 1, `0` is the kill
     /// switch. Tokens are unaffected.
     /// `DARKBLOOM_GRAMMAR_ONLY_TOOL_PARSING` (SDK-read, `GrammarOnlyToolParsing`):
     /// the GLM, Gemma and MiMo parsers return calls that break only their
@@ -657,7 +658,7 @@ public enum LaunchAgent: Sendable {
     /// `DARKBLOOM_TOOL_SCHEMA_TYPELESS_NULL`: off unless exactly `1`; then a
     /// typeless `enum` / `const` holding null compiles for a forced tool
     /// choice as the type its values share (`TypelessNullToolSchemas`).
-    /// `DARKBLOOM_TOOL_SCHEMA_PASSTHROUGH`: off unless exactly `1`; then a body
+    /// `DARKBLOOM_TOOL_SCHEMA_PASSTHROUGH`: on unless disabled; then a body
     /// whose tool schemas the ingress repair leaves the same JSON keeps the
     /// caller's bytes instead of a re-encode (`ToolSchemaNormalization`).
     /// `DARKBLOOM_GEMMA_TOOL_REASONING_HOLD`: a Gemma 4 `auto` request with tools
@@ -791,6 +792,8 @@ public enum LaunchAgent: Sendable {
         QwenStrictToolGrammar.nemotronEnvironmentKey,
         NemotronSuperToolGrammar.environmentKey,
         ChatTemplateLoopRewrites.environmentKey,
+        ChatTemplateLoopRewrites.unscopedKey,
+        ToolConstraintFactory.cacheEnvironmentKey,
         Inkling2PromptContract.laterSystemEnvironmentKey,
         ToolSchemaRefPolicy.environmentKey,
         // SDK-read (`StreamingGemma4ReasoningParser.reopenedThoughtsEnabled`, once per
@@ -845,6 +848,10 @@ public enum LaunchAgent: Sendable {
         ReasoningPromptProbe.plainTailContentSeedEnvironmentKey,
         "DARKBLOOM_GEMMA4_NAX_ROW_MAP",
         "DARKBLOOM_GEMMA4_MTP_COMMAND_BUFFERS",
+        "DARKBLOOM_GEMMA4_MTP_RECT_VERIFY",
+        "DARKBLOOM_GEMMA4_IDLE_WAKE",
+        "DARKBLOOM_GEMMA4_PARALLEL_ARGMAX",
+        "DARKBLOOM_GEMMA4_RECT_ATTENTION",
         "DARKBLOOM_GEMMA4_CB_OPS",
         "DARKBLOOM_GEMMA4_COMPILED_FEEDFORWARD",
         "DARKBLOOM_GEMMA4_COMPILED_FEEDFORWARD_SORTED",
@@ -1181,6 +1188,12 @@ public enum LaunchAgent: Sendable {
             if let value = environment[key], !value.isEmpty {
                 out[key] = value
             }
+        }
+        let heartbeat = CapacityHeartbeatThrottle.environmentKey
+        if let ms = CapacityHeartbeatThrottle.overrideMillis(environment[heartbeat]) { out[heartbeat] = String(ms) }
+        let stats = PrefixCachePolicy.statsIntervalEnvironmentFlag
+        if let raw = environment[stats], let seconds = Int(raw), (0...86400).contains(seconds) {
+            out[stats] = String(seconds)
         }
         // Preserve an explicit width even at or below the plain chunk: the
         // factory disarms that stripe, whereas omission selects the default.

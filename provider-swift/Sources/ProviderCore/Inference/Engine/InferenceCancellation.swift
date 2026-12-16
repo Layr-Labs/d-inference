@@ -105,6 +105,6 @@ public final class InferenceCancellationRegistry: @unchecked Sendable {
     }
 
     public var activeRequestIds: [String] {
-        lock.withLock { tokens.keys.sorted() }
+        lock.withLock { Array(tokens.keys) }.sorted()
     }
 }

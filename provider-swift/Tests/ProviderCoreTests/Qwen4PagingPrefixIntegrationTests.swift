@@ -142,10 +142,7 @@ struct Qwen4PagingPrefixIntegrationTests {
             environment: [PrefixCachePolicy.environmentFlag: "0"]))
         #expect(PrefixCachePolicy.isEnabled(modelId: flashNextID, environment: [:]))
         #expect(PrefixCachePolicy.residentConfig(
-            modelId: flashNextID, promptContractID: "contract", environment: [:]) != nil)
-        #expect(PrefixCachePolicy.residentConfig(
-            modelId: flashNextID, promptContractID: "contract",
-            environment: [PrefixCachePolicy.memoryEnvironmentFlag: "0"]) == nil)
+            modelId: flashNextID, promptContractID: "contract", environment: [:]) == nil)
         #expect(PrefixCachePolicy.hybridConfig(
             modelId: flashNextID, promptContractID: "contract", kvBytesCapacity: 128 << 20,
             hasMTPDrafter: true, supportsMTPPrefixCheckpoint: true,

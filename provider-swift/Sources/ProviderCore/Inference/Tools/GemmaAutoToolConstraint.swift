@@ -36,18 +36,15 @@ import MLXLMServer
 /// limit reaches is cut as generated and finishes `length`
 /// (`TokenLimitCutPolicy`), never completed by the grammar.
 ///
-/// `DARKBLOOM_GEMMA_AUTO_TOOL_GRAMMAR`: on by default for `gemma4` and
-/// `gemma4_text` (unset or any other value enables); `0`, `off`, `false` or
-/// `no` (trimmed, any letter case; the off words of `InklingToolHeartbeatHold`)
-/// disables it and restores complete-call withholding (`GemmaAutoCallCheck`).
-/// Read once per process; the LaunchAgent forwards it.
+/// Opt in after qualifying sampling and streamed calls for the target build.
 enum GemmaAutoToolGrammar {
     static let environmentKey = "DARKBLOOM_GEMMA_AUTO_TOOL_GRAMMAR"
+    static let defaultEnabled = false
     static let enabled = isEnabled(ProcessInfo.processInfo.environment[environmentKey])
     private static let modelTypes: Set<String> = ["gemma4", "gemma4_text"]
 
     static func isEnabled(_ value: String?) -> Bool {
-        InklingToolHeartbeatHold.isEnabled(value)
+        value == nil ? defaultEnabled : InklingAutoToolGrammar.isEnabled(value)
     }
 
     /// Whether the switch covers this model type.
@@ -113,7 +110,7 @@ enum GemmaAutoToolGrammar {
         stopTokenIDs: Set<Int>,
         logprobs: Bool,
         runsTokenConstraints: Bool,
-        enabled: Bool = enabled
+        enabled: Bool = enabled, cacheScope: String? = nil
     ) -> GemmaAutoToolConstraint? {
         let context = ChatTemplateFixContext(modelId: request.model, modelType: modelType)
         guard runsTokenConstraints, maxTokens > 0, tokenizer.toolConstraintContractVerified,
@@ -127,7 +124,7 @@ enum GemmaAutoToolGrammar {
               let call = try? ToolConstraintFactory.cachedGemmaAutoCallConstraint(
                   tools: tools, allowsParallel: prepared.allowsParallelCalls,
                   maxTokens: maxTokens, tokenizer: tokenizer, stopTokenIDs: stopTokenIDs,
-                  vocabulary: vocabulary)
+                  vocabulary: vocabulary, cacheScope: cacheScope)
         else { return nil }
         return GemmaAutoToolConstraint(call: call, openerTokenID: opener,
                                        stopTokenIDs: vocabulary.stopTokenIDs,

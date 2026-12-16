@@ -54,6 +54,23 @@ final class GemmaToolCallTokenConstraint: CBv2TokenConstraint, @unchecked Sendab
         fileprivate let masksPrepared: Bool
         fileprivate let envelopeRequiredRemaining: Int
         let minCompletionLength: Int
+
+        // Bound retained payload, not transient compilation. Charge dictionary
+        // entries separately from their variable-size buffers and strings.
+        var fitsCacheBudget: Bool {
+            var bytes = nfa.nodes.count * (MemoryLayout<GemmaByteNFA.Node>.stride + 16)
+            for node in nfa.nodes {
+                bytes += node.epsilon.count * 8 + node.edges.count * MemoryLayout<GemmaByteNFA.Edge>.stride
+            }
+            bytes += (transitionCache.count + invalidTransitions.count + completionCache.count
+                + impossibleCompletionStates.count + dfaIndex.count + allowedCache.count
+                + viabilityEnvelopeCache.count) * 64
+            for key in dfaIndex.keys { bytes += key.utf8.count }
+            for state in dfaStates { bytes += state.count * 8 + 24 }
+            for ids in allowedCache.values { bytes += ids.count * 8 }
+            for plan in viabilityEnvelopeCache.values { bytes += plan.tokens.count * 8 }
+            return bytes <= 1 << 20
+        }
     }
 
     /// Maximum completion-path budget used when building a reusable seed.

@@ -404,9 +404,7 @@ enum EngineV2SlotFactory {
         // tier, so the operator's resident opt-in never reaches it: GLM keeps
         // its SSD checkpoints instead of refusing the load.
         let hostsResidentTiers = EngineV2Factory.glm5NextTarget(model: servingModel) == nil
-        if !hostsResidentTiers,
-           PrefixCachePolicy.hasExplicitMemoryOverride(environment: environment),
-           PrefixCachePolicy.isMemoryEnabled(environment: environment) {
+        if !hostsResidentTiers, PrefixCachePolicy.isMemoryEnabled(environment: environment) {
             logWarning(
                 "engine_v2: \(modelId) has no resident prefix tier; ignoring "
                     + "\(PrefixCachePolicy.memoryEnvironmentFlag) and keeping its SSD checkpoints")

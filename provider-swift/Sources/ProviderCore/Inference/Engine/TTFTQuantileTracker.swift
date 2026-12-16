@@ -15,7 +15,7 @@
 //     history.
 //   * Cheap recording: the hot path (request completion) is one unfair lock
 //     plus O(1) ring-slot writes (exact bucket + the two fallback tiers); no
-//     sorting, no allocation after a ring fills.
+//     sorting, eviction scans a bounded dictionary when full.
 //   * Cheap probing: every estimate tier is a single dictionary lookup into a
 //     precomputed ring; sorting happens only at estimate time and only over
 //     one ring's ≤ 64 samples — probe cost never scales with bucket count.
@@ -29,9 +29,7 @@ import Foundation
 public final class TTFTQuantileTracker: @unchecked Sendable {
     /// Prefix-cache hit tier for a recorded request or quote probe.
     ///
-    /// Partitioning buckets and fallback rings by cache tier ensures warm RAM
-    /// hits (~30–80 ms), SSD hits (~135–350 ms), and cold misses (~800 ms+)
-    /// never pollute each other's p50/p90 quotes.
+    /// Current probes use cold observations only; reuse rings are diagnostic.
     public enum CacheTier: String, Hashable, Sendable {
         /// No prefix-cache reuse (full prompt prefill).
         case cold
@@ -39,10 +37,11 @@ public final class TTFTQuantileTracker: @unchecked Sendable {
         case ramHit
         /// Prefix staged from durable L2 SSD cache.
         case ssdHit
+        case unknownHit
     }
 
     /// Classify the cache tier for a completed request from its resolved
-    /// prefix-cache lookup (and engine-internal RAM hit fallback).
+    /// prefix-cache lookup (and unattributed engine fallback).
     public static func cacheTier(
         for lookup: PrefixCacheLookupResult?,
         fallbackCachedTokens: Int = 0
@@ -50,10 +49,11 @@ public final class TTFTQuantileTracker: @unchecked Sendable {
         if let lookup, lookup.outcome == .hit, lookup.cachedTokens > 0 {
             switch lookup.tier {
             case .ssd: return .ssdHit
-            case .memory, nil: return .ramHit
+            case .memory: return .ramHit
+            case nil: return .unknownHit
             }
         }
-        return fallbackCachedTokens > 0 ? .ramHit : .cold
+        return fallbackCachedTokens > 0 ? .unknownHit : .cold
     }
 
     /// Bucket identity. `chip` is deliberately absent: this tracker lives on
@@ -175,11 +175,12 @@ public final class TTFTQuantileTracker: @unchecked Sendable {
     }
 
     /// Record one completed request's end-to-end TTFT (dispatch-received →
-    /// first wire-emitted content token, milliseconds). Callers must only feed
+    /// first content ready before sealing, milliseconds). Callers must only feed
     /// completed real requests — never synthetic probes, never
     /// cancelled-before-output attempts.
     ///
-    /// For `.ramHit` and `.ssdHit`, `promptBucket` is computed from the
+    /// For hits, `cachedTokens` means prefill work saved after replay, not
+    /// matched checkpoint length. `promptBucket` is computed from the
     /// uncached delta tokens (`max(0, promptTokens - cachedTokens)`) so warm
     /// prefix hits with small uncached tails never collide with cold prefills.
     public func record(

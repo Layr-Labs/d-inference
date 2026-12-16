@@ -6,6 +6,10 @@ import Testing
 struct EngineV2BridgeSSDPrefixCacheTelemetryTests {
     @Test("prefixCacheTelemetryIntervalSecs defaults to 15s and honors overrides / 0 disable")
     func telemetryRefreshIntervalResolution() {
+        let flag = PrefixCachePolicy.statsIntervalEnvironmentFlag
+        for value in ["0", "15", "120"] {
+            #expect(LaunchAgent.passthroughEnvironment(from: [flag: value])[flag] == value)
+        }
         #expect(EngineV2Bridge.defaultPrefixCacheTelemetryRefreshIntervalSecs == 15)
         #expect(EngineV2Bridge.prefixCacheTelemetryIntervalSecs(environment: [:]) == 15)
         #expect(EngineV2Bridge.prefixCacheTelemetryIntervalSecs(

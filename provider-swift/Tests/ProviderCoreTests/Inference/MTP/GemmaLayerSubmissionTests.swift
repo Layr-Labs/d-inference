@@ -4,7 +4,7 @@ import Foundation
 import Testing
 
 /// `DARKBLOOM_GEMMA_LAYER_SUBMIT`: the Gemma 4 26B QAT engine's own layer
-/// submission stride, on an M5 Ultra only, never another model's.
+/// submission stride, on M5 Ultra, Max and Pro, never another model's.
 @Suite("Gemma layer submission")
 struct GemmaLayerSubmissionTests {
     static let gemma = "gemma-4-26b-qat-4bit"
@@ -43,9 +43,10 @@ struct GemmaLayerSubmissionTests {
         }
     }
 
-    @Test func m5UltraMaxAndProOnly() {
-        for chip in ["Apple M5 Ultra", "Apple M5 Max", "Apple M5 Pro"] {
-            #expect(Self.stride([Self.key: "1"], chip: chip, onByDefault: true) == 1, "\(chip)")
+    @Test func maxAndProRequireOptIn() {
+        for chip in ["Apple M5 Max", "Apple M5 Pro"] {
+            #expect(Self.stride([:], chip: chip) == nil)
+            #expect(Self.stride([Self.key: "1"], chip: chip) == 1)
         }
         for chip in ["Apple M5", "Apple M3 Ultra", "Apple M4 Max", "Unknown"] {
             #expect(Self.stride([Self.key: "1"], chip: chip, onByDefault: true) == nil, "\(chip)")

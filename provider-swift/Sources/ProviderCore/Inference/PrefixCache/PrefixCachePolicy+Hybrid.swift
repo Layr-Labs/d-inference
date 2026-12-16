@@ -12,15 +12,7 @@ extension PrefixCachePolicy {
         hasMTPDrafter: Bool, supportsMTPPrefixCheckpoint: Bool = false, defaultBytes: Int? = nil,
         environment: [String: String]
     ) -> CBv2HybridPrefixCacheConfig? {
-        // Nemotron Super's resident bank replaces its durable SSD checkpoints
-        // and carves up to 16 GiB from its KV grant, so keep explicit opt-in
-        // semantics for Super while standard paged/hybrid slots default L1 ON.
-        let isNemotronSuper = modelId == NemotronSuperServingPolicy.modelID
-            || modelId == NemotronSuperLocalBinding.modelID
-        let memoryEnabled = isNemotronSuper
-            ? isExplicitMemoryEnabled(environment: environment)
-            : isMemoryEnabled(environment: environment)
-        guard memoryEnabled,
+        guard isMemoryEnabled(environment: environment),
             !hasMTPDrafter || supportsMTPPrefixCheckpoint,
             let promptContractID, !promptContractID.isEmpty,
             environment["DARKBLOOM_CBV2_HYBRID_PREFIX_CACHE"] != "0"

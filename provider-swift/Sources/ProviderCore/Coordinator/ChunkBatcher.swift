@@ -84,6 +84,10 @@ final class ChunkBatcher: @unchecked Sendable {
     /// `queue` so it is ordered with respect to any in-flight flush.
     func bind(connection: NWConnection, sink: @escaping @Sendable ([Data]) -> Void) {
         queue.async {
+            // An old session's deferred burst may still be queued behind this bind.
+            self.pending.removeAll(keepingCapacity: true)
+            self.pendingBytes = 0
+            self.flushScheduled = false
             self.boundConnection = connection
             self.sink = sink
             self.lastFlushCompletedAt = nil
@@ -147,7 +151,11 @@ final class ChunkBatcher: @unchecked Sendable {
                 // other requests at the same decode step accumulate and flush
                 // together (one batched write).
                 self.flushScheduled = true
-                self.queue.async { self.flushPendingOnQueue() }
+                let owner = self.boundConnection
+                self.queue.async {
+                    guard self.boundConnection === owner else { return }
+                    self.flushPendingOnQueue()
+                }
             }
         }
     }

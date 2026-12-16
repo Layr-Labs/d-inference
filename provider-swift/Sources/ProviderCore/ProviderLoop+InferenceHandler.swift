@@ -123,33 +123,26 @@ extension ProviderLoop {
         return true
     }
 
-    /// Compute honest end-to-end TTFT at actual first wire-emitted content
-    /// alongside any time spent withholding output before the first frame left
-    /// the provider.
-    ///
-    /// Using `firstWireContentAt` (never back-dating to `firstWithheldOutputAt`)
-    /// ensures `TTFTQuantileTracker` matches what downstream routers such as
-    /// OpenRouter measure as end-to-end TTFT, while `withheldMs` tracks holdback
-    /// duration separately for diagnostics.
-    internal static func wireFirstContentTiming(
+    /// Provider readiness includes any hold, before sealing, queueing and transport.
+    internal static func firstContentTiming(
         dispatchReceivedAt: ContinuousClock.Instant,
-        firstWireContentAt: ContinuousClock.Instant,
+        contentReadyAt: ContinuousClock.Instant,
         firstWithheldOutputAt: ContinuousClock.Instant?
-    ) -> (wireElapsedMs: Double, withheldMs: Double) {
+    ) -> (readyElapsedMs: Double, withheldMs: Double) {
         func durationMs(_ duration: Duration) -> Double {
             max(
                 0,
                 Double(duration.components.seconds) * 1000.0
                     + Double(duration.components.attoseconds) / 1e15)
         }
-        let wireElapsedMs = durationMs(firstWireContentAt - dispatchReceivedAt)
+        let readyElapsedMs = durationMs(contentReadyAt - dispatchReceivedAt)
         let withheldMs: Double
-        if let firstWithheldOutputAt, firstWireContentAt > firstWithheldOutputAt {
-            withheldMs = durationMs(firstWireContentAt - firstWithheldOutputAt)
+        if let firstWithheldOutputAt, contentReadyAt > firstWithheldOutputAt {
+            withheldMs = durationMs(contentReadyAt - firstWithheldOutputAt)
         } else {
             withheldMs = 0
         }
-        return (wireElapsedMs, withheldMs)
+        return (readyElapsedMs, withheldMs)
     }
 
     /// Admission owns the model pin and cancellation registration until the
@@ -1495,13 +1488,7 @@ extension ProviderLoop {
             // fully refund). MLX streams ~1 token per frame, so this slightly
             // under-counts vs. true tokenization but never bills $0 for work.
             var contentFrameCount = 0
-            // End-to-end TTFT (dispatch-received → first wire-emitted content
-            // token), captured at the first content-bearing frame and committed
-            // to the tracker only on clean completion (routing v2 quotes must
-            // calibrate on completed real requests). Any holdback time between
-            // first withheld output and first wire-emitted frame is tracked
-            // separately in `firstContentWithheldMs` so `ttftTracker` matches
-            // OpenRouter end-to-end TTFT. Duration only.
+            // Record first content readiness only after clean completion.
             var firstContentElapsedMs: Double?
             var firstContentWithheldMs: Double = 0
             // Accumulated `reasoning_content` deltas (gpt-oss analysis
@@ -1692,14 +1679,11 @@ extension ProviderLoop {
                                     endAfterGivingWay(framesEmitted, bytesEmitted)
                                     return
                                 }
-                                // Honest wire-emitted TTFT (matching OpenRouter
-                                // end-to-end TTFT), with any pre-wire holdback
-                                // duration tracked separately.
-                                let timing = Self.wireFirstContentTiming(
+                                let timing = Self.firstContentTiming(
                                     dispatchReceivedAt: dispatchReceivedAt,
-                                    firstWireContentAt: .now,
+                                    contentReadyAt: .now,
                                     firstWithheldOutputAt: v2UsageSignal.firstWithheldOutputAt)
-                                firstContentElapsedMs = timing.wireElapsedMs
+                                firstContentElapsedMs = timing.readyElapsedMs
                                 firstContentWithheldMs = timing.withheldMs
                             }
                             contentFrameCount += 1
@@ -2023,7 +2007,7 @@ extension ProviderLoop {
                     model: modelId,
                     warm: modelWasResidentAtDispatch,
                     promptTokens: promptTokens,
-                    cachedTokens: observedCachedTokens,
+                    cachedTokens: cacheResult?.prefillTokensSaved ?? v2UsageSignal.prefixCachePrefillTokensSaved ?? 0,
                     activeRequestsAtDispatch: activeRequestsAtDispatch,
                     cacheTier: cacheTier,
                     ttftMs: ttftMs)

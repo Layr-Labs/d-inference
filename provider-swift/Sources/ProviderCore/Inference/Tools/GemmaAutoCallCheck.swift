@@ -11,7 +11,7 @@ import Foundation
 /// of another type) as a call (`GrammarOnlyToolParsing`), and an `auto` call
 /// without `strict` leaves as generated, so OpenRouter counts it against the
 /// endpoint (SchemaMismatch). When `GemmaAutoToolGrammar` covers the request
-/// (the default for `gemma4`/`gemma4_text` with compilable tool schemas), the
+/// (opt-in for `gemma4`/`gemma4_text` with compilable tool schemas), the
 /// sampler holds each call to its declared name and compiled schema once
 /// `<|tool_call>` opens, so `ToolStreamPreparation` streams deltas while they
 /// are written without buffering until EOS. Requests declined by the auto-tool

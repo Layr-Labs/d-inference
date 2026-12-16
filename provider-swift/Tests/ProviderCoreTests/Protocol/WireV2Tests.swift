@@ -123,11 +123,12 @@ struct WireV2Tests {
             _ = try decoder.decode(wireV2Data(fixture.sealedFrameSeq0Hex))
         }
         // A skipped frame does not advance the sequence.
-        #expect(throws: WireV2.WireV2Error.sequenceMismatch(got: 1, want: 1)) {
-            var bytes = wireV2Data(fixture.sealedFrameSeq0Hex)
-            bytes[20..<28] = [0, 0, 0, 0, 0, 0, 0, 1]
-            _ = try decoder.decode(bytes)
+        var gapDecoder = WireV2FrameDecoder(keys: keys)
+        #expect(throws: WireV2.WireV2Error.sequenceMismatch(got: 1, want: 0)) {
+            _ = try gapDecoder.decode(wireV2Data(fixture.sealedFrameSeq1Hex))
         }
+        let afterGap = try gapDecoder.decode(wireV2Data(fixture.sealedFrameSeq0Hex))
+        #expect(afterGap.count == 2)
         var tampered = wireV2Data(fixture.sealedFrameSeq1Hex)
         tampered[tampered.count - 1] ^= 0x01
         #expect(throws: WireV2.WireV2Error.frameAuthenticationFailed) {
@@ -258,7 +259,8 @@ struct WireV2Tests {
             now: now)
         let shared = try handshakeKey.precomputeSharedKey(
             recipientPublicKey: coordinatorKey.publicKeyBytes)
-        #expect(keys == (try WireV2Keys(sessionID: sessionID, shared: shared)))
+        let expectedKeys = try WireV2Keys(sessionID: sessionID, shared: shared)
+        #expect(keys == expectedKeys)
 
         var badSignature = grant
         badSignature.signature = Data(repeating: 0, count: 64).base64EncodedString()
@@ -311,7 +313,8 @@ struct WireV2Tests {
         #expect(state.responseContext(for: "r") == nil)
         #expect(state.install(keys: keys))
         let fresh = try #require(state.encodeBatch([.plaintextChunk(requestID: "r", data: Data("a".utf8))]))
-        #expect(try #require(fresh.first) == firstFrame, "a reset session restarts at seq 0")
+        let freshFrame = try #require(fresh.first)
+        #expect(freshFrame == firstFrame, "a reset session restarts at seq 0")
 
         let off = WireV2NegotiationState(providerOptIn: false)
         #expect(!off.install(keys: keys))

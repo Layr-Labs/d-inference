@@ -78,6 +78,9 @@ public final class SSDHybridCheckpointStore: CBv2NativeCompletePrefixCache, CBv2
     var reading: [CBv2RequestID: SSDCheckpointFileCoordinator.Access] = [:]
     var writing: Set<Data> = []
     var readyReceipts: [CBv2RequestID: ReadyReceipt] = [:]
+    /// Cross-request ReadyV2 advert dedupe state, keyed by prompt-chain root;
+    /// used only while `config.fullReadyAnchors` is on.
+    var readyAdverts: [Data: SSDPrefixCacheReadyAdvert] = [:]
     var authenticatedReceipts: [CBv2RequestID: (epoch: String?, files: [Data: SSDAuthenticatedFileIdentity])] = [:]
     /// What each stage restored (leaf, root); deltas need the engine to consume it.
     var restoredCheckpoints: [CBv2RequestID: (files: [SSDHybridCheckpointEnvelope.Parent], consumed: Bool)] = [:]
@@ -256,6 +259,7 @@ public final class SSDHybridCheckpointStore: CBv2NativeCompletePrefixCache, CBv2
             let accesses = Array(reading.values)
             reading.removeAll()
             readyReceipts.removeAll()
+            readyAdverts.removeAll()
             authenticatedReceipts.removeAll()
             restoredCheckpoints.removeAll()
             let retiring = Array(stages.values)

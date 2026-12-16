@@ -185,9 +185,13 @@ unset or `0`.
   bytes) and the SHA-256 of the canonical upright RGB8 raster, whose length
   must equal width × height × frames × 3. The raster is hashed immediately and
   never logged, retained or persisted; the content address is
-  tenant-independent, so callers apply the existing tenant scope/HMAC where it
-  is stored or shared. `plan` carries ordered evaluated-embedding chunk
-  addresses separately. No other repo consumes this descriptor today.
+  tenant-independent and must never be persisted or shared unscoped.
+  `EngineV2MediaContentKey.tenantScopedKey` is the tenant-scoped shared media
+  key (HMAC-SHA256 keyed by the tenant salt over
+  `darkbloom.media-content-key.tenant.v1` followed directly by the 32-byte raw
+  content key; nil on nil/empty salt or an invalid descriptor). `plan` carries
+  ordered evaluated-embedding chunk addresses separately. No other repo
+  consumes this descriptor today.
 - Adoption boundary: these are derivations only; there is no production
   caller and the provider stores' lookup paths do not consume the prefix
   chain. `cacheSalt` and `checkpointCacheSalt` are unchanged.
@@ -251,9 +255,13 @@ pending or ready with a partial index (`SSDHybridCheckpointStore+Maintenance.swi
   the full currently fresh durable anchor set for the prompt chain (indexed,
   safe file, fresh chain within read-byte and stage-time caps), ascending with
   the deepest as `finalAnchor`; more than 16 fresh anchors keeps the earliest
-  checkpoint plus the deepest 15, and an unchanged bounded set is not re-sent
-  within a request (`ReadyReceipt.announcedAnchors`). This is not ReadyDedupe:
-  across requests unchanged lower anchors can still be re-announced.
+  checkpoint plus the deepest 15, an unchanged bounded set is not re-sent
+  within a request (`ReadyReceipt.announcedAnchors`), and empty `positions`
+  emits nothing. Across requests, cross-request dedupe suppresses an identical
+  anchor set on the same prompt-chain root and cache epoch for 60 s (reannounce
+  interval), re-emitting on a changed set, after 60 s, or after an epoch change
+  (old-epoch dedupe entries are cleared); the dedupe map is bounded to 64
+  tracked chains.
 - Receipt sequencing and epoch: `PrefixCacheEvidenceSequencer` restarts its
   sequence at 1 only when the cache epoch changes and revalidates the live
   capability after sequence allocation before emission; same-epoch capability

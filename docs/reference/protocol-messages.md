@@ -1322,8 +1322,10 @@ indexed, safe, fresh and within read-byte and stage-time caps), ascending with
 the deepest as `finalAnchor`; when more than 16 are fresh it keeps the earliest
 checkpoint plus the deepest 15, and an unchanged set is not re-sent within one
 request (`SSDHybridCheckpointStore+Maintenance.swift`, `publishReady`,
-`parentReady`). With the flag on, unchanged lower anchors may still be
-re-announced across requests; this is not a ReadyDedupe implementation. With
+`parentReady`), and empty `positions` emits nothing. With the flag on,
+cross-request dedupe suppresses an identical anchor set on the same
+prompt-chain root and cache epoch for 60 s (reannounce interval), re-emitting
+on a changed set, after 60 s, or after an epoch change. With
 the `DARKBLOOM_PREFIX_CACHE_SSD_HIT_STAGE_FLOOR` opt-in (default off), an
 unmeasured SSD hit is sent at the conservative `>= 1.0` ms floor; off drops it
 as in the parent.

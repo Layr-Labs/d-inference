@@ -302,50 +302,109 @@ extension SSDHybridCheckpointStore: SSDEvictableStore, DurablePrefixCacheEvidenc
         let now = config.nowSeconds()
         let (fileCap, fileCapOverflow) = config.maxReadBytes.addingReportingOverflow(1 << 20)
         guard !fileCapOverflow else { return }
-        let delivery = lock.withLock { () -> (ReadyReceipt, PrefixCacheReadyResult)? in
-            guard !closed, let proof = readyReceipts[requestID],
-                epochMatches(proof.epoch) else { return nil }
-            guard !positions.isEmpty else { return nil }
-            if !config.fullReadyAnchors {
+        if !config.fullReadyAnchors {
+            let delivery = lock.withLock { () -> (ReadyReceipt, PrefixCacheReadyResult)? in
+                guard !closed, let proof = readyReceipts[requestID],
+                    epochMatches(proof.epoch) else { return nil }
+                guard !positions.isEmpty else { return nil }
                 return parentReady(proof, positions: positions, now: now, fileCap: fileCap)
             }
-            // Opt-in: announce the full currently durable anchor set for this
-            // prompt chain, not only the boundary this request just wrote.
-            // `positions` are already durable in the index before publication;
-            // the scan is bounded to the wire limit.
-            var anchors: [PrefixCacheAnchor] = []
-            var maximumFileBytes = 0
-            for offset in proof.hashes.indices {
-                let position = (offset + 1) * PrefixCachePolicy.blockSize
-                guard position > 0 else { continue }
-                let tag = Data(proof.tags[offset].prefix(16))
-                guard index.contains(tag16: tag) else { continue }
-                let url = SSDBlockStore.fileURL(root: config.root, tag16Hex: tag.hexString)
-                // Only a chain every later stage would accept is advertised.
-                guard SSDBlockStore.indexedBlockFileStatus(at: url, under: config.root) == .regular,
-                    let size = index.chain(tag16: tag, now: now, ttlSeconds: config.ttlSeconds)?.bytes,
-                    size <= fileCap,
-                    SSDPrefixCachePolicy.estimatedStageMillis(bytes: size) <= config.maxStageMillis
-                else { continue }
-                maximumFileBytes = max(maximumFileBytes, size)
-                anchors.append(PrefixCacheAnchor(
-                    chainHash: proof.hashes[offset].hexString, tokenCount: UInt64(position)))
+            if let delivery { delivery.0.callback(delivery.1) }
+            return
+        }
+        guard !positions.isEmpty else { return }
+        let snapshot = lock.withLock { () -> (ReadyReceipt, [Data], [Data])? in
+            clearReadyAdvertsOnEpochMismatchLocked()
+            guard !closed, let proof = readyReceipts[requestID],
+                epochMatches(proof.epoch) else { return nil }
+            return (proof, proof.hashes, proof.tags)
+        }
+        guard let (proof, hashes, tags) = snapshot else { return }
+        // Opt-in: announce the full currently fresh durable anchor set for this
+        // prompt chain, not only the boundary this request just wrote. The scan
+        // runs outside the store lock; only index and file probes happen here.
+        var anchors: [PrefixCacheAnchor] = []
+        var maximumFileBytes = 0
+        for offset in hashes.indices {
+            let position = (offset + 1) * PrefixCachePolicy.blockSize
+            guard position > 0 else { continue }
+            let tag = Data(tags[offset].prefix(16))
+            guard index.contains(tag16: tag) else { continue }
+            let url = SSDBlockStore.fileURL(root: config.root, tag16Hex: tag.hexString)
+            // Only a chain every later stage would accept is advertised.
+            guard SSDBlockStore.indexedBlockFileStatus(at: url, under: config.root) == .regular,
+                let size = index.chain(tag16: tag, now: now, ttlSeconds: config.ttlSeconds)?.bytes,
+                size <= fileCap,
+                SSDPrefixCachePolicy.estimatedStageMillis(bytes: size) <= config.maxStageMillis
+            else { continue }
+            maximumFileBytes = max(maximumFileBytes, size)
+            anchors.append(PrefixCacheAnchor(
+                chainHash: hashes[offset].hexString, tokenCount: UInt64(position)))
+        }
+        let bounded = SSDPrefixCacheReadyAnchorPolicy.bounded(anchors)
+        guard let latest = bounded.last else { return }
+        let chainKey = hashes.first ?? Data()
+        let stageMs = stageCost.estimatedMilliseconds(bytes: maximumFileBytes)
+        let delivery = lock.withLock { () -> (ReadyReceipt, PrefixCacheReadyResult)? in
+            clearReadyAdvertsOnEpochMismatchLocked()
+            guard !closed, let current = readyReceipts[requestID], current === proof,
+                epochMatches(proof.epoch) else { return nil }
+            guard bounded != proof.announcedAnchors else { return nil }
+            // Cross-request dedupe: an identical anchor set on the same chain
+            // and epoch is re-announced at most once per reannounce interval.
+            if let cached = readyAdverts[chainKey], cached.suppresses(
+                chainKey: chainKey, epoch: proof.epoch, anchors: bounded, now: now)
+            {
+                return nil
             }
-            guard !anchors.isEmpty else { return nil }
-            if anchors.count > 16 {
-                // Preserve the earliest shared checkpoint and the deepest 15
-                // within the coordinator's 16-anchor explicit-checkpoint bound.
-                anchors = Array(anchors.prefix(1)) + Array(anchors.suffix(15))
+            proof.announcedAnchors = bounded
+            proof.anchors = bounded
+            readyAdverts[chainKey] = SSDPrefixCacheReadyAdvert(
+                chainKey: chainKey, epoch: proof.epoch, anchors: bounded, advertisedAt: now)
+            if readyAdverts.count > SSDPrefixCacheReadyAnchorPolicy.maxTrackedChains,
+                let oldest = readyAdverts.min(by: { $0.value.advertisedAt < $1.value.advertisedAt })?.key
+            {
+                readyAdverts.removeValue(forKey: oldest)
             }
-            guard anchors != proof.announcedAnchors, let latest = anchors.last else { return nil }
-            proof.announcedAnchors = anchors
-            proof.anchors = anchors
             return (proof, PrefixCacheReadyResult(
                 readyTokens: Int(latest.tokenCount), requiredRecomputeTokens: 0,
                 expectedPrefillTokensSaved: Int(latest.tokenCount), tier: .ssd,
-                stageMs: stageCost.estimatedMilliseconds(bytes: maximumFileBytes),
-                finalAnchor: latest, readyAnchors: anchors))
+                stageMs: stageMs, finalAnchor: latest, readyAnchors: bounded))
         }
         if let delivery { delivery.0.callback(delivery.1) }
+    }
+
+    private func clearReadyAdvertsOnEpochMismatchLocked() {
+        let current = config.epochStore?.current
+        guard readyAdverts.contains(where: { $0.value.epoch != current }) else { return }
+        readyAdverts = readyAdverts.filter { $0.value.epoch == current }
+    }
+}
+
+/// Bounded ReadyV2 anchor selection and cross-request advert dedupe.
+enum SSDPrefixCacheReadyAnchorPolicy {
+    static let maxAnchors = 16
+    static let maxTrackedChains = 64
+    static let reannounceIntervalSeconds: Int64 = 60
+
+    static func bounded(_ anchors: [PrefixCacheAnchor]) -> [PrefixCacheAnchor] {
+        let sorted = anchors.sorted { $0.tokenCount < $1.tokenCount }
+        guard sorted.count > maxAnchors else { return sorted }
+        return Array(sorted.prefix(1)) + Array(sorted.suffix(maxAnchors - 1))
+    }
+}
+
+struct SSDPrefixCacheReadyAdvert: Equatable {
+    let chainKey: Data
+    let epoch: String?
+    let anchors: [PrefixCacheAnchor]
+    let advertisedAt: Int64
+
+    func suppresses(
+        chainKey: Data, epoch: String?, anchors: [PrefixCacheAnchor], now: Int64
+    ) -> Bool {
+        guard self.chainKey == chainKey, self.epoch == epoch, self.anchors == anchors else { return false }
+        let elapsed = now - advertisedAt
+        return elapsed >= 0 && elapsed < SSDPrefixCacheReadyAnchorPolicy.reannounceIntervalSeconds
     }
 }

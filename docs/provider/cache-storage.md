@@ -39,7 +39,9 @@ a separate disk. These commands affect cache payloads; use
    (`DARKBLOOM_PREFIX_CACHE_READY_FULL_ANCHORS`) and unmeasured SSD hit stage
    floor (`DARKBLOOM_PREFIX_CACHE_SSD_HIT_STAGE_FLOOR`) are also default off;
    the provider media key derivation is an unwired proposal and must not be
-   enabled with the SDK media flag until the shared contract lands. The
+   enabled with the SDK media flag until the shared contract lands; its
+   `EngineV2MediaContentKey.tenantScopedKey` is the tenant-scoped shared media
+   key derivation and fails closed on a nil/empty salt. The
    LaunchAgent forwards all provider switches above and the SDK-read
    `DARKBLOOM_PREFIX_MEDIA_BLOCK_KEYS`, `DARKBLOOM_PREFIX_REQUIRE_TENANT_SALT`,
    `DARKBLOOM_PREFIX_SHARED_MEDIA_PREFIX`,

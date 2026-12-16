@@ -1,4 +1,5 @@
 import Foundation
+import Jinja
 import Testing
 import MLXLMServer
 
@@ -6,6 +7,11 @@ import MLXLMServer
 
 @Suite("Claude Code client budget markers")
 struct ClaudeCodeBudgetMarkerTests {
+    private func field(_ message: [String: any Sendable], _ key: String) -> String? {
+        if case .string(let text)? = message[key] as? Jinja.Value { return text }
+        return message[key] as? String
+    }
+
     private let context = ChatTemplateFixContext(
         modelId: "DarkBloom/Qwen3.8-Flash-Next-Q4-mtp",
         modelType: "qwen3_5_moe")
@@ -182,20 +188,20 @@ struct ClaudeCodeBudgetMarkerTests {
         let marked = try messages(
             #"{"model":"fixture-glm5-not-registered","messages":[{"role":"system","content":"Policy.\n\n<total_tokens>42 tokens left</total_tokens>"},{"role":"user","content":"hi"}]}"#)
         #expect(marked.count == 2)
-        #expect(marked[0]["content"] as? String == "Policy.")
+        #expect(field(marked[0], "content") == "Policy.")
         let markerOnly = try messages(
             #"{"model":"fixture-glm5-not-registered","messages":[{"role":"system","content":"\n\n<total_tokens>7 tokens left</total_tokens>"},{"role":"user","content":"hi"}]}"#)
         #expect(markerOnly.count == 1)
-        #expect(markerOnly[0]["role"] as? String == "user")
-        #expect(markerOnly[0]["content"] as? String == "hi")
+        #expect(field(markerOnly[0], "role") == "user")
+        #expect(field(markerOnly[0], "content") == "hi")
         let parts = try messages(
             #"{"model":"fixture-glm5-not-registered","messages":[{"role":"system","content":[{"type":"text","text":"Policy."},{"type":"text","text":"<total_tokens>5 tokens left</total_tokens>"}]},{"role":"user","content":"hi"}]}"#)
         #expect(parts.count == 2)
-        #expect(parts[0]["content"] as? String == "Policy.")
+        #expect(field(parts[0], "content") == "Policy.")
         let required = try messages(
             #"{"model":"fixture-glm5-not-registered","messages":[{"role":"system","content":"<total_tokens>7 tokens left</total_tokens>"},{"role":"user","content":"hi"}],"tools":[{"type":"function","function":{"name":"probe","parameters":{"type":"object","properties":{}}}}],"tool_choice":"required"}"#)
         #expect(required.count == 2)
-        let instruction = try #require(required[0]["content"] as? String)
+        let instruction = try #require(field(required[0], "content"))
         #expect(instruction.hasPrefix("Call the declared function 'probe' now."))
         #expect(!instruction.hasPrefix("\n"))
     }
@@ -209,10 +215,12 @@ struct ClaudeCodeBudgetMarkerTests {
             prepared: prepared, request: request, modelType: "glm5_next",
             templateControls: ProviderLoop.extractChatTemplateControls(from: data))
         #expect(normalized.messages.count == 2)
-        let instruction = try #require(normalized.messages[0]["content"] as? String)
+        let instruction = try #require(field(normalized.messages[0], "content"))
         #expect(instruction.hasPrefix("Call the declared function 'probe' now."))
         #expect(!instruction.hasPrefix("\n"))
-        #expect(normalized.messages[1]["content"] as? String == "hi")
+        let user = try #require(field(normalized.messages[1], "content"))
+        #expect(user.hasPrefix("hi\n\nCall the declared function 'probe' now."))
+        #expect(!user.hasPrefix("\n"))
     }
 
     @Test("markers are stripped before tool-choice and response-format preparation")

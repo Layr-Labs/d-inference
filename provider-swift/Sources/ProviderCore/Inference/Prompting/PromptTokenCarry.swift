@@ -22,6 +22,7 @@ struct SealedPromptTokenCarry: Sendable, Equatable {
     static let maxTokenID = 1 << 24
     static let memberKey = "_darkbloom_prompt_tokens"
 
+    let promptContractID: String
     let promptTokenSHA256: String
     let tokenIDs: [Int]
 
@@ -35,11 +36,13 @@ struct SealedPromptTokenCarry: Sendable, Equatable {
         private struct Member: Decodable {
             let version: Int
             let count: Int
+            let promptContractID: String
             let promptTokenSHA256: String
             let tokenIDs: [Int]
 
             enum CodingKeys: String, CodingKey {
                 case version, count
+                case promptContractID = "prompt_contract_id"
                 case promptTokenSHA256 = "prompt_token_sha256"
                 case tokenIDs = "token_ids"
             }
@@ -50,6 +53,7 @@ struct SealedPromptTokenCarry: Sendable, Equatable {
             guard let member = try? container.decode(Member.self, forKey: .member),
                 member.version == SealedPromptTokenCarry.protocolVersion,
                 member.count > 0, member.count == member.tokenIDs.count,
+                SealedPromptTokenCarry.validSHA256(member.promptContractID),
                 SealedPromptTokenCarry.validSHA256(member.promptTokenSHA256),
                 member.tokenIDs.allSatisfy({
                     $0 >= 0 && $0 < SealedPromptTokenCarry.maxTokenID
@@ -59,6 +63,7 @@ struct SealedPromptTokenCarry: Sendable, Equatable {
                 return
             }
             value = SealedPromptTokenCarry(
+                promptContractID: member.promptContractID,
                 promptTokenSHA256: member.promptTokenSHA256, tokenIDs: member.tokenIDs)
         }
     }
@@ -73,9 +78,16 @@ struct SealedPromptTokenCarry: Sendable, Equatable {
         SHA256.hash(data: Data(text.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
-    /// Whether the carried IDs tokenize exactly this rendered prompt text.
-    func verifies(renderedPrompt: String) -> Bool {
+    /// Whether the carry is bound to the loaded model's prompt contract.
+    func matchesPromptContractID(_ loadedPromptContractID: String) -> Bool {
+        Self.validSHA256(promptContractID) && promptContractID == loadedPromptContractID
+    }
+
+    /// Whether the carried IDs are in bounded range, tokenize exactly this
+    /// rendered prompt text, and every ID exists in the loaded vocabulary.
+    func verifies(renderedPrompt: String, isKnownTokenID: (Int) -> Bool) -> Bool {
         validTokenIDs && promptTokenSHA256 == Self.sha256Hex(renderedPrompt)
+            && tokenIDs.allSatisfy(isKnownTokenID)
     }
 
     var validTokenIDs: Bool {
@@ -86,6 +98,9 @@ struct SealedPromptTokenCarry: Sendable, Equatable {
 enum PromptTokenCarryPolicy {
     static let environmentKey = "DARKBLOOM_PROMPT_TOKEN_CARRY"
     static let enabledInProcess = enabled(environment: ProcessInfo.processInfo.environment)
+    /// First carried requests of each tokenizer/template are also checked
+    /// against local tokenization before their carried IDs are served.
+    static let verifiedFirstCarriedPrompts = 4
 
     static func enabled(environment: [String: String]) -> Bool {
         let raw = environment[environmentKey]?
@@ -94,13 +109,15 @@ enum PromptTokenCarryPolicy {
     }
 }
 
-/// The one decision point for a carried token array: use it only when it
-/// verifies the rendered prompt; otherwise encode locally.
+/// The one pure decision point for a carried token array: use it only when it
+/// verifies the rendered prompt and every ID is in the loaded vocabulary;
+/// otherwise encode locally.
 enum PromptTokenCarryResolution {
     static func resolve(
-        renderedPrompt: String, carried: SealedPromptTokenCarry?, encode: () -> [Int]
+        renderedPrompt: String, carried: SealedPromptTokenCarry?,
+        isKnownTokenID: (Int) -> Bool, encode: () -> [Int]
     ) -> (tokens: [Int], servedCarried: Bool) {
-        if let carried, carried.verifies(renderedPrompt: renderedPrompt) {
+        if let carried, carried.verifies(renderedPrompt: renderedPrompt, isKnownTokenID: isKnownTokenID) {
             return (carried.tokenIDs, true)
         }
         return (encode(), false)

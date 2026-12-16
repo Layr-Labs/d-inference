@@ -1625,16 +1625,23 @@ prompt UTF-8 into the request body as `_darkbloom_prompt_tokens`, and the
 provider uses them after verifying the digest against its own render.
 
 The recorded inbound body member is
-`{"version":1,"count":N,"prompt_token_sha256":"<64 lowercase hex>","token_ids":[...]}`.
+`{"version":1,"count":N,"prompt_contract_id":"<64 lowercase hex>","prompt_token_sha256":"<64 lowercase hex>","token_ids":[...]}`.
 `SealedPromptTokenCarry.BodyProbe` rejects malformed members (wrong version,
-count/length mismatch, non-lowercase or malformed digest, IDs outside
+count/length mismatch, non-lowercase or malformed contract/digest, IDs outside
 `[0, 2^24)`, or an empty list) as if absent. The serving path passes the carry
-only for scoped requests when the provider switch is on and never for blind
-requests. `PromptTokenCache.applyChatTemplate(..., carried:)` renders the template
-exactly as before, hashes the rendered UTF-8 with SHA-256, and calls
-`PromptTokenCarryResolution.resolve`: a verifying carry returns its token IDs
-with no tokenization; anything else encodes locally through the unchanged piece
-cache and schedules the same background verification. The Qwen4 segment encoder
-and Gemma 4 native renderer routes ignore carries. Unset or non-truthy values
-restore the parent path byte for byte; the sealed member is ignored by a
-disabled provider just as an older provider ignores it.
+only when the provider switch is on, the request is not blind, the loaded model's
+`PromptWorkIdentity.promptContractID` equals the member's `prompt_contract_id`,
+any signed `prompt_work` contract agrees, and the request uses an active
+prompt-token cache with a scoped default cache policy (not `memory_only`, not
+Qwen4 native, Gemma 4 native renderer, managed super-owner). The provider switch
+is read once per process, so rollback on the provider restarts the provider job;
+the coordinator switch is read per call. `PromptTokenCache.applyChatTemplate(...,
+carried:, isKnownTokenID:)` renders the template exactly as before, verifies the
+SHA-256 of rendered UTF-8, requires every carried ID to resolve through the loaded
+tokenizer, and checks the first 4 carried prompts of each tokenizer/template
+against local tokenization before serving (a mismatch disables carried tokens for
+that tokenizer). A verified carry returns its token IDs with no tokenization;
+anything else encodes locally through the unchanged piece cache and schedules the
+same background verification. Unset or non-truthy values restore the parent path
+byte for byte; the sealed member is ignored by a disabled provider just as an
+older provider ignores it.

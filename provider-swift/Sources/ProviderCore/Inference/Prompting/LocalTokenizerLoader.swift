@@ -642,7 +642,8 @@ private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer,
             if let promptTokenCache, let resolved = promptTokenCache.applyChatTemplate(
                 messages: messages, tools: tools,
                 additionalContext: context, scope: promptCacheScope,
-                carried: carriedPromptTokens)
+                carried: carriedPromptTokens,
+                isKnownTokenID: { [upstream] id in upstream.convertIdToToken(id) != nil })
             {
                 return resolved.tokens
             }

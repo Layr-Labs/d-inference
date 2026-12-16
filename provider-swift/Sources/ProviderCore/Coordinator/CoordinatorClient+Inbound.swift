@@ -146,6 +146,11 @@ extension CoordinatorClient {
                 eventContinuation?.yield(.connected)
             } catch { refuseMemberNegotiation() }
 
+        case .compactFraming(let grant):
+            if chunkFraming.negotiate(protocolVersion: grant.protocolVersion) {
+                logger.info("Compact chunk framing granted: protocol=\(grant.protocolVersion)")
+            }
+
         case .modelsReplaceAck(let ack):
             completeModelReplacement(ack)
         case .modelsReplaceResumed(let ack):

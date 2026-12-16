@@ -1,0 +1,4 @@
+### Negotiated compact binary inference chunk frames
+
+- With `DARKBLOOM_COMPACT_FRAMING=1` on a provider and `EIGENINFERENCE_COMPACT_FRAMING=1` on the coordinator, the provider offers `register.chunk_framing_protocol: 1`; the coordinator grants `{"type":"compact_framing","protocol":1}` to that connection and the provider then sends `inference_response_chunk` as a v1 binary WebSocket frame (`0xDA 0x01 0x01` plus uvarint-length-prefixed `request_id`, `data`, `ephemeral_public_key`, `ciphertext`). Both default off; old providers and old coordinators never negotiate and the JSON chunk path is unchanged.
+- Provider connections enable TCP keep-alive (30 s idle, 10 s interval, 3 probes) beside the existing `TCP_NODELAY`, and chunk frames reuse a pre-allocated binary WebSocket context when compact framing is granted.

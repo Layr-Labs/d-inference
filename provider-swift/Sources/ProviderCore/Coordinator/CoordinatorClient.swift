@@ -60,6 +60,9 @@ public actor CoordinatorClient {
     /// through `outboundRouter`.
     nonisolated internal let chunkBatcher: ChunkBatcher
     nonisolated internal let chunkSender: ChunkSender
+    /// Per-connection compact binary chunk framing negotiation (contract B):
+    /// set on the coordinator's grant, reset on every disconnect/reconnect.
+    nonisolated internal let chunkFraming: CompactFramingNegotiation
 
     /// Active Network.framework WebSocket connection (replaces the prior
     /// `URLSessionWebSocketTask`). Outbound frames are written with the
@@ -192,7 +195,8 @@ public actor CoordinatorClient {
         appAttestResumeResponder: (@Sendable (AppAttestResumeChallenge, String) throws -> AppAttestResumeResponse)? = nil,
         reconnectPolicy: CoordinatorReconnectPolicy = CoordinatorReconnectPolicy(),
         linkLiveness: CoordinatorLinkLiveness = CoordinatorLinkLiveness(),
-        inboundBacklog: CoordinatorInboundBacklog = CoordinatorInboundBacklog()
+        inboundBacklog: CoordinatorInboundBacklog = CoordinatorInboundBacklog(),
+        compactChunkFramingOptIn: Bool = CompactChunkFraming.providerOptIn()
     ) {
         self.config = config
         self.ordinaryServingModelIDs = Set(config.models.map(\.id))
@@ -214,9 +218,15 @@ public actor CoordinatorClient {
         let chunkLogger = CoordinatorWSLogger(
             subsystem: BuildEnvironment.current.serviceLogSubsystem, category: "coordinator.chunks")
         let batcher = ChunkBatcher()
+        let framing = CompactFramingNegotiation(providerOptIn: compactChunkFramingOptIn)
+        self.chunkFraming = framing
         self.chunkBatcher = batcher
         self.chunkSender = ChunkSender(batcher: batcher, encode: { message in
             do {
+                if case .inferenceChunk = message, framing.isNegotiated {
+                    return try CoordinatorClientCodec.encodeOutboundMessage(
+                        message, compactChunkFraming: true)
+                }
                 return try CoordinatorClientCodec.encodeOutboundMessage(message)
             } catch {
                 chunkLogger.error(.coordinatorChunkEncodeFailed)

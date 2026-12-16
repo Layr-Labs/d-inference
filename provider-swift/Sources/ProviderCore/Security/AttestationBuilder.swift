@@ -462,29 +462,29 @@ private func detectSerialNumberFromSystemProfiler() -> String? {
 /// `serial_number` of the first `SPHardwareDataType` entry, or nil: a missing,
 /// empty or malformed value (whitespace, control characters, over 64 bytes) is
 /// never reported.
-func parseSerialNumberFromSystemProfilerJSON(_ data: Data) -> String? {
-    guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
-          let items = root["SPHardwareDataType"] as? [Any],
-          let first = items.first as? [String: Any],
-          let value = first["serial_number"] as? String
-    else { return nil }
-    let serial = value.trimmingCharacters(in: .whitespacesAndNewlines)
+private func boundedSerialNumber(_ raw: String) -> String? {
+    let serial = raw.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !serial.isEmpty, serial.utf8.count <= 64,
           serial.unicodeScalars.allSatisfy({ CharacterSet.alphanumerics.contains($0) && $0.isASCII })
     else { return nil }
     return serial
 }
 
+func parseSerialNumberFromSystemProfilerJSON(_ data: Data) -> String? {
+    guard let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+          let items = root["SPHardwareDataType"] as? [Any],
+          let first = items.first as? [String: Any],
+          let value = first["serial_number"] as? String
+    else { return nil }
+    return boundedSerialNumber(value)
+}
+
 func parseSerialNumberFromIOReg(_ output: String) -> String? {
     for line in output.components(separatedBy: "\n") {
         guard line.contains("IOPlatformSerialNumber") else { continue }
         let parts = line.split(separator: "\"", omittingEmptySubsequences: false)
-        if parts.count >= 4 {
-            let candidate = String(parts[3]).trimmingCharacters(in: .whitespacesAndNewlines)
-            if !candidate.isEmpty {
-                return candidate
-            }
-        }
+        guard parts.count >= 4 else { return nil }
+        return boundedSerialNumber(String(parts[3]))
     }
     return nil
 }
@@ -492,8 +492,8 @@ func parseSerialNumberFromIOReg(_ output: String) -> String? {
 func parseSerialNumberFromSystemProfiler(_ output: String) -> String? {
     for line in output.components(separatedBy: "\n") {
         if line.contains("Serial Number") {
-            return line.components(separatedBy: ":").last?
-                .trimmingCharacters(in: .whitespaces)
+            guard let candidate = line.components(separatedBy: ":").last else { return nil }
+            return boundedSerialNumber(candidate)
         }
     }
     return nil

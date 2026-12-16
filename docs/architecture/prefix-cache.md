@@ -917,6 +917,15 @@ any partition, as the parity rule above records. The partition is
 scheduling and the first-token projection share it through
 `demandedCheckpointRange`.
 
+For Qwen4-35B-A3B (`qwen4_moe`, `qwen4_moe_text`) with a paged complete store
+in an accepted layout, the same near-prompt-end cut is default-off behind
+`DARKBLOOM_QWEN4_NEAR_END_CHECKPOINT` (affirmative `1`, `true`, `yes` or `on`,
+trimmed and case-insensitive). The cut changes the fixed prefill partition, and
+Qwen4 MoE output depends on that partition, so cold-versus-warm token parity
+with and without MTP is a pending hardware qualification gate before enabling
+it. Dense Qwen keeps its existing cut; Flash-Next (`qwen4_exp`, `qwen4_exp_text`)
+and other stores keep their previous behavior when the switch is unset or off.
+
 GLM-5.3-Flash captures its KDA state under the same range-end rule, but it has
 no solo stripe and its prefill chunk shares one 2,048-token step budget with
 the decode rows of other requests (`EngineV2Factory.glm5NextMaximumStepTokens`).

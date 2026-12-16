@@ -556,6 +556,12 @@ public enum LaunchAgent: Sendable {
     /// decode rows that may speculate together, 1 to 8 (unset = 1, today's
     /// path). `DARKBLOOM_QWEN_MTP_ROW_WIDTHS`, `DARKBLOOM_QWEN_MTP_COHORT_DRAFTS`
     /// and `DARKBLOOM_QWEN_MTP_VERIFY_SORT_MIN`: its rollbacks.
+    /// `DARKBLOOM_QWEN_MTP_BATCHED_ATTENTION` (SDK-read, once per process):
+    /// opt-in for the Qwen 3.5-family paged rectangular verify to read each
+    /// row's window with one multi-query pass; unset or `0`, `false`, `no` or
+    /// `off` keeps the per-column decode dispatches. The paired SDK opt-in is
+    /// staged separately and stays default-off until Qwen 3.5 hardware parity
+    /// qualification completes.
     /// `DARKBLOOM_QWEN35_DECODE_COMMAND_BUFFERS` (SDK-read, once per process):
     /// the Qwen 3.5 family's plain decode steps commit by operation count by
     /// default; `0`, `off`, `false` or `no` restores MLX's command buffers.
@@ -869,6 +875,7 @@ public enum LaunchAgent: Sendable {
         "DARKBLOOM_QWEN_MTP_ROW_WIDTHS",
         "DARKBLOOM_QWEN_MTP_COHORT_DRAFTS",
         "DARKBLOOM_QWEN_MTP_VERIFY_SORT_MIN",
+        "DARKBLOOM_QWEN_MTP_BATCHED_ATTENTION",
         MTPAutomaticVerificationPolicy.gemmaLoneRowEnvironmentKey,
         MTPAutomaticVerificationPolicy.gemmaTwoDraftsEnvironmentKey,
         MTPAutomaticVerificationPolicy.gemmaM5UltraLoneRowEnvironmentKey,
@@ -1138,6 +1145,11 @@ public enum LaunchAgent: Sendable {
         DecodeRateIdleAge.environmentKey,
         // The sub-floor rule's off switch (`EngineV2Bridge.subFloorRefusalKey`).
         EngineV2Bridge.subFloorRefusalKey,
+        // Qwen4-35B-A3B's near-prompt-end demanded checkpoint cut under its
+        // fixed prefill grid (`EngineV2Factory.qwen4NearEndCheckpointKey`);
+        // off unless `1`, `true`, `yes` or `on`, until cold-vs-warm parity is
+        // qualified.
+        EngineV2Factory.qwen4NearEndCheckpointKey,
     ] + MiMoV26DecodeDefaults.environmentKeys + MiMoV26DecodeDefaults.verifyEnvironmentKeys
 
     static let passthroughEnvKeys = [

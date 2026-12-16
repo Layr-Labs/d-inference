@@ -102,6 +102,22 @@ extension EngineV2Factory {
     return store.config.minEffectiveTokens
   }
 
+  /// Opt-in `1`, `true`, `yes` or `on` (trimmed, any case) turns the
+  /// near-prompt-end demanded cut on for Qwen4-35B-A3B (`qwen4_moe`,
+  /// `qwen4_moe_text`). Off unless set: the cut changes the prompt's first/final
+  /// prefill partition from the fixed 4,096 grid, and Qwen4 MoE output depends on
+  /// its partition, so serving it requires cold-vs-warm token parity
+  /// qualification with and without MTP first.
+  static let qwen4NearEndCheckpointKey = "DARKBLOOM_QWEN4_NEAR_END_CHECKPOINT"
+
+  static func qwen4NearEndCheckpointEnabled(
+    environment: [String: String] = ProcessInfo.processInfo.environment
+  ) -> Bool {
+    guard let raw = environment[qwen4NearEndCheckpointKey] else { return false }
+    return demandedCheckpointOnWords.contains(
+      raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+  }
+
   /// Dense Qwen's deepest boundary is otherwise the last full stripe or chunk
   /// end, up to 4,095 tokens below the prompt end that the next turn of a
   /// growing conversation extends. Its restore is exact under any prefill
@@ -113,6 +129,14 @@ extension EngineV2Factory {
   /// GLM's capture-boundary partition is not reused: its cut at the fork
   /// hint would replace the retained stripe end below it, which a shorter
   /// fork restores.
+  ///
+  /// Qwen4-35B-A3B (`qwen4_moe`/`qwen4_moe_text`, never Flash-Next `qwen4_exp`)
+  /// takes the same near-prompt-end cut under its fixed prefill chunk grid only
+  /// behind `DARKBLOOM_QWEN4_NEAR_END_CHECKPOINT`: the cut changes the chunk
+  /// partition, so it stays off until partition parity is qualified. The lossy
+  /// MTP layout (`nativeQuantizedPagedMTPLayout`) is excluded like the other
+  /// unqualified layouts. Dense Qwen and the other callers keep their previous
+  /// behavior with the switch unset.
   static func demandedLatestCheckpointMinimumTokens(
     model: any LanguageModel, backend: EngineV2KVBackendKind,
     store: (any CBv2CompletePrefixCache)?,
@@ -122,7 +146,7 @@ extension EngineV2Factory {
       store.config.backendLayout == CBv2CompleteCheckpointManifest.pagedLayout
         || store.config.backendLayout == CBv2CompleteCheckpointManifest.nativeQuantizedPagedLayout
     else { return nil }
-    if isDenseQwen35(model) {
+    if isDenseQwen35(model) || (isQwen4MoE(model) && qwen4NearEndCheckpointEnabled(environment: environment)) {
       return store.config.minEffectiveTokens
     }
     return qualifiedQwen35MoEDemandedCheckpointMinimumTokens(

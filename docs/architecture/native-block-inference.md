@@ -231,6 +231,20 @@ until the restore finishes (`MemoryOnlyCheckpointTier.stage`,
 the ledger does not treat it as reclaimable during an in-flight restore; see
 [the RAM-only tier](prefix-cache.md#ram-only-tier-for-memory_only-requests).
 
+Qwen4-35B-A3B slots with a paged complete-checkpoint store can opt into the
+near-prompt-end demanded checkpoint cut with `DARKBLOOM_QWEN4_NEAR_END_CHECKPOINT`
+(`EngineV2Factory.qwen4NearEndCheckpointEnabled`; affirmative `1`, `true`, `yes`
+or `on`, trimmed and case-insensitive; default off).
+`EngineV2Factory.demandedLatestCheckpointMinimumTokens` receives the environment
+threaded through `EngineV2SlotFactory` and `EngineV2Factory+Production.swift`,
+and returns the store floor for `qwen4_moe` and `qwen4_moe_text` only on a paged
+store in an accepted layout; dense Qwen keeps its existing return and other
+models retain their independent gates. The LaunchAgent forwards the key at its
+exact value to installed services. The cut changes the Qwen4 prefill partition,
+so cold-versus-warm token parity with and without MTP is a pending hardware
+qualification before enabling; unset or an off value preserves the parent
+partition and checkpoint placement.
+
 Explicit selection does not qualify the full rollout: native fused batching,
 media/long-context/resize matrices, signed restarts and actual transport still
 require their own evidence. No default performance claim follows from the

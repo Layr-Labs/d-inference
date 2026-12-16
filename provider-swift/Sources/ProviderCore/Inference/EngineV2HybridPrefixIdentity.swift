@@ -171,16 +171,17 @@ enum EngineV2MediaPrefixCacheKeys {
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) throws -> MediaPrefixBlockKeyPlan? {
         guard isEnabled(environment: environment) else { return nil }
+        // Media prefix keys are shared-cache scoped: nil or empty tenant salt
+        // fails closed before inspecting geometry or arrays instead of falling
+        // into a legacy unscoped namespace.
+        guard let cacheSalt, !cacheSalt.isEmpty else {
+            throw EngineV2HybridPrefixIdentityBuilder.Failure.missingTenantSalt
+        }
         try validateGeometry(
             spans: spans, spanKinds: spanKinds, embeddings: embeddings,
             deepstackEmbeddings: deepstackEmbeddings)
         guard blockSize > 0, !promptContractID.isEmpty else {
             throw EngineV2HybridPrefixIdentityBuilder.Failure.invalidGeometry
-        }
-        // Media prefix keys are shared-cache scoped: nil or empty tenant salt
-        // fails closed instead of falling into a legacy unscoped namespace.
-        guard let cacheSalt, !cacheSalt.isEmpty else {
-            throw EngineV2HybridPrefixIdentityBuilder.Failure.missingTenantSalt
         }
         let firstMediaTokenOffset = spans.map(\.tokenOffset).min() ?? 0
         // Integer floor division: block i covers [i*blockSize, (i+1)*blockSize).

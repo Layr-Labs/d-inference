@@ -1125,6 +1125,14 @@ public enum LaunchAgent: Sendable {
         DecodeRateIdleAge.environmentKey,
         // The sub-floor rule's off switch (`EngineV2Bridge.subFloorRefusalKey`).
         EngineV2Bridge.subFloorRefusalKey,
+        // Track 4 prefix-cache provider switches: heartbeat advertisement
+        // coalescing and media pre-media block keys (default off), root-shared
+        // write-budget bucket (default off), serialized-byte budget admission
+        // rollback (default on).
+        PrefixCacheAdvertisementCoalescer.environmentFlag,
+        EngineV2MediaPrefixCacheKeys.environmentKey,
+        SSDPrefixCachePolicy.sharedWriteBudgetFlag,
+        SSDPrefixCachePolicy.exactBudgetAdmissionFlag,
     ] + MiMoV26DecodeDefaults.environmentKeys + MiMoV26DecodeDefaults.verifyEnvironmentKeys
 
     static let passthroughEnvKeys = [

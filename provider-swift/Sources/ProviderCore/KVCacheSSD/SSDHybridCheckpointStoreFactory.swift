@@ -129,6 +129,13 @@ enum SSDHybridCheckpointStoreFactory {
                 config: .init(identity: identity, backendLayout: backendLayout, minEffectiveTokens: minEffectiveTokens),
                 kvBudget: kvBudget, pool: kvBudget?.memoryOnlyPool ?? .shared)
             : nil
+        let sharedAccount = SSDPrefixCachePolicy.sharedWriteBudget(environment: environment)
+            ? SSDWriteSharedBudgetRegistry.shared.account(
+                root: wholeRoot,
+                capBytesPerDay: maxWriteBytesPerDay,
+                repeatReserveFraction: SSDCheckpointDemand.repeatReserveFraction,
+                writeBudget: writeBudget)
+            : nil
         let cache = SSDHybridCheckpointStore(config: .init(
             modelId: modelId, identity: identity, backendLayout: backendLayout,
             nativePrefillChunkSize: nativePrefillChunkSize,
@@ -143,11 +150,13 @@ enum SSDHybridCheckpointStoreFactory {
             maintainWholeRoot: maintain,
             incrementalCheckpoints: SSDPrefixCachePolicy.incrementalCheckpoints(environment: environment),
             parallelStage: SSDPrefixCachePolicy.parallelStage(environment: environment),
-            memoryOnlyTier: memoryOnlyTier),
+            memoryOnlyTier: memoryOnlyTier,
+            exactBudgetAdmission: SSDPrefixCachePolicy.exactBudgetAdmission(environment: environment)),
             kekKey: material.key, kvBudget: kvBudget,
             maxWriteBytesPerDay: maxWriteBytesPerDay,
             usesEphemeralKey: material.ephemeral,
-            writeBudget: writeBudget)
+            writeBudget: writeBudget,
+            sharedWriteBudgetAccount: sharedAccount)
         await Task.detached(priority: .utility) {
             cache.scanOnDisk()
             maintain()

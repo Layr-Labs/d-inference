@@ -32,6 +32,10 @@ public final class SSDHybridCheckpointStore: CBv2NativeCompletePrefixCache, CBv2
         var stageNow: @Sendable () -> ContinuousClock.Instant = { .now }
         /// Where `memory_only` receipts go instead of this store's files.
         var memoryOnlyTier: MemoryOnlyCheckpointTier? = nil
+        /// Reserve serialized on-disk bytes at advisory admission (default on;
+        /// negative `DARKBLOOM_PREFIX_CACHE_SSD_EXACT_BUDGET_ADMISSION` restores
+        /// plaintext-byte admission).
+        var exactBudgetAdmission = true
     }
 
     public let identity: CBv2CompleteCheckpointIdentity
@@ -66,6 +70,7 @@ public final class SSDHybridCheckpointStore: CBv2NativeCompletePrefixCache, CBv2
     let namespace = UUID().uuidString
     var closed = false
     var scanReady = false
+    var scanFailed = false
     var stages: [CBv2RequestID: SSDCheckpointStage] = [:]
     var stageReservations: [CBv2RequestID: SSDCheckpointStageReservation] = [:]
     var reading: [CBv2RequestID: SSDCheckpointFileCoordinator.Access] = [:]
@@ -86,6 +91,9 @@ public final class SSDHybridCheckpointStore: CBv2NativeCompletePrefixCache, CBv2
         let tags: [Data]
         let epoch: String?
         var anchors: [PrefixCacheAnchor] = []
+        /// The bounded anchor set last sent for this request; repeated
+        /// publications of an unchanged set are suppressed within the request.
+        var announcedAnchors: [PrefixCacheAnchor] = []
         init(hashes: [Data], tags: [Data], epoch: String?,
              callback: @escaping @Sendable (PrefixCacheReadyResult) -> Void) {
             self.hashes = hashes
@@ -98,6 +106,7 @@ public final class SSDHybridCheckpointStore: CBv2NativeCompletePrefixCache, CBv2
     init(config: Config, kekKey: SymmetricKey, kvBudget: GlobalKVCacheBudget?,
          diskBudget: SSDDiskBudget = .shared, maxWriteBytesPerDay: Int, usesEphemeralKey: Bool = true,
          writeBudget: SSDWriteBudget? = nil,
+         sharedWriteBudgetAccount: SSDWriteRootBudget? = nil,
          donationRecorder: any PrefixCacheDonationRecording = PrefixCacheDonationTelemetry.shared,
          writeNowSeconds: @escaping @Sendable () -> Double = { Date().timeIntervalSince1970 }) {
         self.config = config
@@ -110,7 +119,8 @@ public final class SSDHybridCheckpointStore: CBv2NativeCompletePrefixCache, CBv2
         self.donationRecorder = donationRecorder
         self.rateLimiter = SSDWriteRateLimiter(capBytesPerDay: maxWriteBytesPerDay,
             repeatReserveFraction: SSDCheckpointDemand.repeatReserveFraction,
-            writeBudget: writeBudget, nowSeconds: writeNowSeconds)
+            writeBudget: writeBudget, sharedAccount: sharedWriteBudgetAccount,
+            nowSeconds: writeNowSeconds)
         self.writeDemand = SSDCheckpointDemand(ttlSeconds: config.ttlSeconds)
         self.stageCost = SSDCheckpointStageCost(
             priorOverheadMilliseconds: SSDCheckpointStageCost.priorOverheadMilliseconds(

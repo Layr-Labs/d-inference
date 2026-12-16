@@ -22,9 +22,14 @@ import Foundation
 
 enum ChatTemplateLoopRewrites {
     static let unscopedKey = "DARKBLOOM_TTFT_UNSCOPED_TEMPLATE_LOOPS"
-    static let unscopedDefault = true
+    // Matching loop fragments cannot prove that an early break preserves the
+    // rest of the template. Keep unscoped rendering opt-in until whole template
+    // identities have byte and token parity for the served prompt contracts.
+    static let unscopedDefault = false
     static func unscopedEnabled(environment: [String: String]) -> Bool {
-        isEnabled(environment: environment) && (environment[unscopedKey].map { InklingToolHeartbeatHold.isEnabled($0) } ?? unscopedDefault)
+        guard isEnabled(environment: environment) else { return false }
+        guard let raw = environment[unscopedKey] else { return unscopedDefault }
+        return ["1", "true", "yes", "on"].contains(raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
     }
 
     static let environmentKey = "DARKBLOOM_TTFT_TEMPLATE_LOOPS"

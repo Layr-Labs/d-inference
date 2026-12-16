@@ -104,10 +104,13 @@ struct ChatTemplateLoopRewritesTests {
         defer { fixture.remove() }
         let unchanged = try await LocalTokenizerLoader(environment: [ChatTemplateLoopRewrites.environmentKey: "0"])
             .load(from: fixture.directory)
-        let candidate = try await LocalTokenizerLoader(environment: [:]).load(from: fixture.directory)
         let key = ChatTemplateLoopRewrites.unscopedKey
-        #expect(ChatTemplateLoopRewrites.unscopedEnabled(environment: [:]))
-        #expect(!ChatTemplateLoopRewrites.unscopedEnabled(environment: [key: "0"]))
+        let candidate = try await LocalTokenizerLoader(environment: [key: "1"]).load(from: fixture.directory)
+        #expect(!ChatTemplateLoopRewrites.unscopedEnabled(environment: [:]))
+        for value in ["0", "off", "", "invalid"] {
+            #expect(!ChatTemplateLoopRewrites.unscopedEnabled(environment: [key: value]))
+        }
+        #expect(ChatTemplateLoopRewrites.unscopedEnabled(environment: [key: "1"]))
         #expect(!ChatTemplateLoopRewrites.unscopedEnabled(environment: [key: "1", ChatTemplateLoopRewrites.environmentKey: "0"]))
         #expect(LaunchAgent.passthroughEnvironment(from: [key: "0"])[key] == "0")
         let original = try Self.template(skeleton.source)
@@ -130,6 +133,31 @@ struct ChatTemplateLoopRewritesTests {
                 }
             }
         }
+    }
+
+    @Test func unscopedDefaultPreservesOutputAfterGemmaToolScan() async throws {
+        let scan = ChatTemplateLoopRewrites.gemma4ToolResponseScan.replacements[0].old
+        let resume = "{%- if loop_messages[k]['role'] == 'user' -%}{{- '<resume>' -}}{%- endif -%}"
+        let source = Skeleton.gemma4.source.replacingOccurrences(of: scan, with: scan + resume)
+        let rewrite = ChatTemplateLoopRewrites.apply(to: source)
+        #expect(rewrite.applied == Skeleton.gemma4.expectedRewrites)
+        let history: [[String: any Sendable]] = [
+            ["role": "user", "content": "hi"],
+            ["role": "assistant", "content": "", "tool_calls": [["function": ["name": "weather"]]]],
+            ["role": "tool", "content": "sunny"], ["role": "user", "content": "next question"]]
+        let original = try Self.render(Self.template(source), messages: history).get()
+        let shortened = try Self.render(Self.template(rewrite.template), messages: history).get()
+        #expect(original.contains("<resume>"))
+        #expect(!shortened.contains("<resume>"))
+
+        let fixture = try SyntheticTokenizer(family: .byteLevel, template: source)
+        defer { fixture.remove() }
+        let reference = try await LocalTokenizerLoader(environment: [ChatTemplateLoopRewrites.environmentKey: "0"])
+            .load(from: fixture.directory)
+        let candidate = try await LocalTokenizerLoader(environment: [:]).load(from: fixture.directory)
+        let expected = try reference.applyChatTemplate(messages: history, tools: nil, additionalContext: nil)
+        #expect(expected.count == 141)
+        #expect(try candidate.applyChatTemplate(messages: history, tools: nil, additionalContext: nil) == expected)
     }
 
     @Test("rewrites decline templates without their exact blocks or using their names")

@@ -34,6 +34,10 @@ struct SSDHybridCheckpointEnvelope {
     let manifestBytes: Data
     let segments: [Segment]
     let plaintextBytes: Int
+    /// Full donor state size written to the queue accounting: every tensor
+    /// plus the stored manifest, even when this is a delta envelope that
+    /// stores only part of that state on disk.
+    let fullDonorBytes: Int
     let parent: Parent?
     /// Nil for a complete file; otherwise segments address stored bytes.
     let delta: SSDCheckpointDeltaLayout?
@@ -47,6 +51,9 @@ struct SSDHybridCheckpointEnvelope {
         guard manifestBytes.count <= CBv2CompleteCheckpointManifest.maximumEncodedBytes else {
             throw EncodingError.sizeExceeded
         }
+        let (donorBytes, donorOverflow) = tensorBytes.addingReportingOverflow(manifestBytes.count)
+        guard !donorOverflow else { throw EncodingError.sizeExceeded }
+        fullDonorBytes = donorBytes
         self.parent = parent
         delta = parent.flatMap { SSDCheckpointDeltaLayout(parent: $0.manifest, child: manifest) }
         guard (parent == nil) == (delta == nil) else { throw CBv2CompleteCheckpointError.incompatibleCheckpoint }

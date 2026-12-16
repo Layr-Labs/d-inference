@@ -352,6 +352,15 @@ enum SSDPrefixCachePolicy {
     /// backlog a deeper queue trades longer-held donor memory, and stream-end
     /// latency where the terminal waits, for fewer dropped checkpoints.
     static let writeQueueMaxJobs = 6
+    /// Default OFF: maximum accounted bytes of unsettled complete-checkpoint
+    /// donation jobs (the one being written included), in MiB. Unset, `0`,
+    /// negative, malformed and overflowing values leave the queued-byte cap
+    /// off and keep the parent count-only gate (`writeQueueMaxJobs`) byte for
+    /// byte. A positive value caps the summed full donor state bytes (all
+    /// tensors plus the stored manifest, not a delta payload) and host
+    /// reservation bytes of every queued complete write; an over-cap donation
+    /// is refused as `write_queue_full`.
+    static let completeWriteQueueMaxMBFlag = "DARKBLOOM_PREFIX_CACHE_SSD_COMPLETE_WRITE_QUEUE_MAX_MB"
     /// Floor on host bytes queued across buffered donation jobs. The
     /// effective cap is `max(this, maxStageBytes + writeQueueSlackBytes)`
     /// (SSDPrefixCache init) so ONE full max-size donation — a ~600 MB
@@ -361,4 +370,16 @@ enum SSDPrefixCachePolicy {
     static let writeQueueMaxBytes = 512 * 1_048_576
     /// Headroom above `maxStageBytes` in the effective queue-byte cap.
     static let writeQueueSlackBytes = 256 * 1_048_576
+
+    /// Bytes of complete-checkpoint write-queue accounting from the
+    /// `completeWriteQueueMaxMBFlag` MiB value, or nil when the cap is off.
+    static func completeWriteQueueMaxBytes(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Int? {
+        guard let raw = environment[completeWriteQueueMaxMBFlag],
+            let mb = Int(raw.trimmingCharacters(in: .whitespaces)), mb > 0
+        else { return nil }
+        let (bytes, overflow) = mb.multipliedReportingOverflow(by: 1_048_576)
+        return overflow ? nil : bytes
+    }
 }

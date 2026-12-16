@@ -1163,13 +1163,15 @@ public enum LaunchAgent: Sendable {
         // their exact value so the provider parser owns semantics): heartbeat
         // advertisement coalescing, media pre-media block keys, root-shared
         // write-budget bucket, serialized-byte budget admission, full ReadyV2
-        // anchor publication and the SSD hit stage-time floor.
+        // anchor publication, the SSD hit stage-time floor and the
+        // complete-checkpoint queued-byte cap (`completeWriteQueueMaxMBFlag`).
         PrefixCacheAdvertisementCoalescer.environmentFlag,
         EngineV2MediaPrefixCacheKeys.environmentKey,
         SSDPrefixCachePolicy.sharedWriteBudgetFlag,
         SSDPrefixCachePolicy.exactBudgetAdmissionFlag,
         SSDPrefixCachePolicy.readyFullAnchorsFlag,
         SSDPrefixCachePolicy.ssdHitStageFloorFlag,
+        SSDPrefixCachePolicy.completeWriteQueueMaxMBFlag,
         // Track 4 MLX SDK prefix-cache switches read by the linked SDK in this
         // process. Exact values survive into the installed service; the SDK
         // parsers own their affirmative-value semantics.

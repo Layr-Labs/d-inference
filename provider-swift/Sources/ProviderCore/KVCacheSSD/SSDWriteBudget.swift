@@ -14,6 +14,13 @@ enum SSDWriteBudgetDenialReason: String, CaseIterable, Sendable, Equatable, Hash
     case ledgerUnavailable = "ledger_unavailable"
 }
 
+/// Which bound refused a complete-checkpoint write queue admission while the
+/// queued-byte cap is configured.
+enum SSDCompleteWriteQueueRefusalLimit: String, CaseIterable, Sendable, Equatable, Hashable {
+    case jobs
+    case bytes
+}
+
 /// Process-lifetime counters for SSD write-budget admission outcomes. Only
 /// fixed low-cardinality labels and counts are retained; no root, path, model
 /// or request identity is stored.
@@ -22,6 +29,7 @@ final class SSDWriteAdmissionMetrics: @unchecked Sendable {
 
     private let lock = NSLock()
     private var counts: [SSDWriteBudgetDenialReason: UInt64] = [:]
+    private var completeWriteQueueRefusals: [SSDCompleteWriteQueueRefusalLimit: UInt64] = [:]
 
     func record(_ reason: SSDWriteBudgetDenialReason, count: UInt64 = 1) {
         lock.withLock {
@@ -34,8 +42,24 @@ final class SSDWriteAdmissionMetrics: @unchecked Sendable {
         lock.withLock { counts }
     }
 
+    /// Records one refusal of the optional complete-checkpoint queued-byte
+    /// cap, split by the fixed `jobs`/`bytes` limit that refused.
+    func recordCompleteWriteQueueRefusal(_ limit: SSDCompleteWriteQueueRefusalLimit, count: UInt64 = 1) {
+        lock.withLock {
+            let current = completeWriteQueueRefusals[limit, default: 0]
+            completeWriteQueueRefusals[limit] = current > .max - count ? .max : current + count
+        }
+    }
+
+    func completeWriteQueueRefusalSnapshot() -> [SSDCompleteWriteQueueRefusalLimit: UInt64] {
+        lock.withLock { completeWriteQueueRefusals }
+    }
+
     func reset() {
-        lock.withLock { counts.removeAll(keepingCapacity: true) }
+        lock.withLock {
+            counts.removeAll(keepingCapacity: true)
+            completeWriteQueueRefusals.removeAll(keepingCapacity: true)
+        }
     }
 
     var prometheusMetrics: String {
@@ -44,6 +68,12 @@ final class SSDWriteAdmissionMetrics: @unchecked Sendable {
         text += "# TYPE darkbloom_ssd_write_budget_admissions_total counter\n"
         for reason in SSDWriteBudgetDenialReason.allCases {
             text += "darkbloom_ssd_write_budget_admissions_total{reason=\"\(reason.rawValue)\"} \(snapshot[reason] ?? 0)\n"
+        }
+        let queueSnapshot = completeWriteQueueRefusalSnapshot()
+        text += "# HELP darkbloom_ssd_complete_write_queue_refusals_total Complete-checkpoint write-queue refusals by fixed limit while the queued-byte cap is configured.\n"
+        text += "# TYPE darkbloom_ssd_complete_write_queue_refusals_total counter\n"
+        for limit in SSDCompleteWriteQueueRefusalLimit.allCases {
+            text += "darkbloom_ssd_complete_write_queue_refusals_total{limit=\"\(limit.rawValue)\"} \(queueSnapshot[limit] ?? 0)\n"
         }
         return text
     }

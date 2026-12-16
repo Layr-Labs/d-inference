@@ -11,6 +11,10 @@ extension SSDHybridCheckpointStore {
         let epoch: String?
         let repeated: Bool
         let authenticatedFile: SSDAuthenticatedFileIdentity?
+        /// Bytes this job holds against the optional queued-byte cap; nil
+        /// while the cap is off. Released exactly once when `settle` removes
+        /// the job's `writing` entry.
+        let queuedBytes: Int?
         private let settlement: PrefixCacheDonationSettlement
         private let lock = NSLock()
         private var completion: (@Sendable ([Int]) -> Void)?
@@ -19,7 +23,7 @@ extension SSDHybridCheckpointStore {
              tag: Data, epoch: String?, repeated: Bool, authenticatedFile: SSDAuthenticatedFileIdentity?,
              settlement: PrefixCacheDonationSettlement,
              hostReservation: ProcessHostBufferReservation?, stats: SSDHybridCheckpointStatsBox,
-             completion: @escaping @Sendable ([Int]) -> Void) {
+             queuedBytes: Int?, completion: @escaping @Sendable ([Int]) -> Void) {
             self.source = source
             self.envelope = envelope
             self.hostReservation = hostReservation
@@ -28,6 +32,7 @@ extension SSDHybridCheckpointStore {
             self.epoch = epoch
             self.repeated = repeated
             self.authenticatedFile = authenticatedFile
+            self.queuedBytes = queuedBytes
             self.completion = completion
             self.settlement = settlement
         }
@@ -201,12 +206,48 @@ extension SSDHybridCheckpointStore {
                 return .refused(refusal)
             }
         }
+        var queuedBytes: Int?
+        var refusalLimit: SSDCompleteWriteQueueRefusalLimit?
         let refusal: PrefixCacheDonationOutcome? = lock.withLock {
             guard !closed else { return .cacheClosed }
+            guard let cap = config.completeWriteQueueMaxBytes else {
+                guard !writing.contains(short) else { return .alreadyQueued }
+                guard writing.count < SSDPrefixCachePolicy.writeQueueMaxJobs else { return .writeQueueFull }
+                writing.insert(short)
+                return nil
+            }
             guard !writing.contains(short) else { return .alreadyQueued }
-            guard writing.count < SSDPrefixCachePolicy.writeQueueMaxJobs else { return .writeQueueFull }
+            guard writing.count < SSDPrefixCachePolicy.writeQueueMaxJobs else {
+                writeQueueCountRefusals += 1
+                refusalLimit = .jobs
+                return .writeQueueFull
+            }
+            let hostBytes: Int
+            if let hostReservation {
+                guard let value = Int(exactly: hostReservation.bytes) else {
+                    writeQueueByteRefusals += 1
+                    refusalLimit = .bytes
+                    return .writeQueueFull
+                }
+                hostBytes = value
+            } else {
+                hostBytes = 0
+            }
+            let (jobBytes, jobOverflow) = envelope.fullDonorBytes.addingReportingOverflow(hostBytes)
+            let (total, totalOverflow) = queuedWriteBytes.addingReportingOverflow(jobBytes)
+            guard !jobOverflow, !totalOverflow, total <= cap else {
+                writeQueueByteRefusals += 1
+                refusalLimit = .bytes
+                return .writeQueueFull
+            }
+            queuedWriteBytes = total
+            peakQueuedWriteBytes = max(peakQueuedWriteBytes, total)
+            queuedBytes = jobBytes
             writing.insert(short)
             return nil
+        }
+        if let refusalLimit {
+            SSDWriteAdmissionMetrics.shared.recordCompleteWriteQueueRefusal(refusalLimit)
         }
         if let refusal { return .refused(refusal) }
         let epoch = config.epochStore?.current
@@ -217,7 +258,8 @@ extension SSDHybridCheckpointStore {
         return .ready(WriteJob(
             source: source, envelope: envelope, tag: tag, epoch: epoch, repeated: demand.repeated,
             authenticatedFile: alreadyAuthenticated, settlement: settlement,
-            hostReservation: hostReservation, stats: statsBox, completion: completion))
+            hostReservation: hostReservation, stats: statsBox,
+            queuedBytes: queuedBytes, completion: completion))
     }
 
     /// A request that consumed a restore shares its rows byte for byte, so it
@@ -432,7 +474,11 @@ extension SSDHybridCheckpointStore {
     }
 
     func settle(_ job: WriteJob, positions: [Int], outcome: PrefixCacheDonationOutcome = .cacheClosed) {
-        lock.withLock { _ = writing.remove(Data(job.tag.prefix(16))) }
+        lock.withLock {
+            if writing.remove(Data(job.tag.prefix(16))) != nil, let queuedBytes = job.queuedBytes {
+                queuedWriteBytes = max(0, queuedWriteBytes - queuedBytes)
+            }
+        }
         if positions.isEmpty { statsBox.update { $0.writesDropped += 1 } }
         // The engine owns the later post-release ready notification. It must
         // first release the donor's backend and checkpoint aliases.

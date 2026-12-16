@@ -72,6 +72,7 @@ final class SSDHybridCheckpointTestFixture: @unchecked Sendable {
                    memoryOnlyTier: MemoryOnlyCheckpointTier? = nil,
                    exactBudgetAdmission: Bool = false,
                    fullReadyAnchors: Bool = false,
+                   completeWriteQueueMaxBytes: Int? = nil,
                    writeNowSeconds: @escaping @Sendable () -> Double = { Date().timeIntervalSince1970 }) throws -> SSDHybridCheckpointStore {
         let epochStore: SSDCacheEpochStore? = epoch ? try .init(root: modelRoot, binding: .init(
             modelId: "fixture-model", modelAggregateHash: identity.modelAggregateHash,
@@ -86,7 +87,7 @@ final class SSDHybridCheckpointTestFixture: @unchecked Sendable {
             nowSeconds: { Int64(Date().timeIntervalSince1970) }, diskBudgetBytes: diskBudgetBytes, maintainWholeRoot: {},
             incrementalCheckpoints: incrementalCheckpoints, parallelStage: parallelStage,
             memoryOnlyTier: memoryOnlyTier, exactBudgetAdmission: exactBudgetAdmission,
-            fullReadyAnchors: fullReadyAnchors),
+            fullReadyAnchors: fullReadyAnchors, completeWriteQueueMaxBytes: completeWriteQueueMaxBytes),
             kekKey: key, kvBudget: useGlobalBudget ? budget : nil, diskBudget: diskBudget,
             maxWriteBytesPerDay: maxWriteBytesPerDay, writeBudget: writeBudget,
             donationRecorder: donationRecorder, writeNowSeconds: writeNowSeconds)

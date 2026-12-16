@@ -38,6 +38,10 @@ public final class SSDHybridCheckpointStore: CBv2NativeCompletePrefixCache, CBv2
         /// Announce the full fresh durable anchor set on `publishReady` (default
         /// off; `DARKBLOOM_PREFIX_CACHE_READY_FULL_ANCHORS` opts in).
         var fullReadyAnchors = false
+        /// Cap on accounted bytes of unsettled complete-checkpoint writes
+        /// (default off; `DARKBLOOM_PREFIX_CACHE_SSD_COMPLETE_WRITE_QUEUE_MAX_MB`
+        /// opts in).
+        var completeWriteQueueMaxBytes: Int? = nil
     }
 
     public let identity: CBv2CompleteCheckpointIdentity
@@ -77,6 +81,12 @@ public final class SSDHybridCheckpointStore: CBv2NativeCompletePrefixCache, CBv2
     var stageReservations: [CBv2RequestID: SSDCheckpointStageReservation] = [:]
     var reading: [CBv2RequestID: SSDCheckpointFileCoordinator.Access] = [:]
     var writing: Set<Data> = []
+    /// Queued-byte-cap accounting, protected by `lock` and touched only while
+    /// `config.completeWriteQueueMaxBytes` is configured.
+    var queuedWriteBytes = 0
+    var peakQueuedWriteBytes = 0
+    var writeQueueCountRefusals = 0
+    var writeQueueByteRefusals = 0
     var readyReceipts: [CBv2RequestID: ReadyReceipt] = [:]
     var authenticatedReceipts: [CBv2RequestID: (epoch: String?, files: [Data: SSDAuthenticatedFileIdentity])] = [:]
     /// What each stage restored (leaf, root); deltas need the engine to consume it.
@@ -281,10 +291,19 @@ public final class SSDHybridCheckpointStore: CBv2NativeCompletePrefixCache, CBv2
     func waitForWritesForTesting() async { await pipeline.waitUntilDrained() }
 
     public func stats() -> SSDHybridCheckpointStats {
+        let queue = config.completeWriteQueueMaxBytes == nil ? nil : lock.withLock { (
+            queuedWriteBytes: queuedWriteBytes, peak: peakQueuedWriteBytes,
+            byteRefusals: writeQueueByteRefusals, countRefusals: writeQueueCountRefusals) }
         var result = statsBox.snapshot()
         let usage = index.usageSnapshot()
         result.entries = usage.entries
         result.bytesOnDisk = usage.bytes
+        if let queue {
+            result.writeQueueBytesInUse = queue.queuedWriteBytes
+            result.peakWriteQueueBytes = queue.peak
+            result.writeQueueByteRefusals = queue.byteRefusals
+            result.writeQueueCountRefusals = queue.countRefusals
+        }
         return result
     }
 

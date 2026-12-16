@@ -12,6 +12,18 @@ public struct SSDHybridCheckpointStats: Sendable {
     public var writeHostBytesInUse = 0
     public var peakWriteHostBytes = 0
     public var writeHostCapacityRefusals = 0
+    /// Full donor state bytes (all tensors plus the stored manifest) and host
+    /// reservation bytes of unsettled complete-checkpoint donations counted
+    /// against `DARKBLOOM_PREFIX_CACHE_SSD_COMPLETE_WRITE_QUEUE_MAX_MB`.
+    /// Zero while the queued-byte cap is off.
+    public var writeQueueBytesInUse = 0
+    /// High-water mark of `writeQueueBytesInUse`.
+    public var peakWriteQueueBytes = 0
+    /// Refusals by the queued-byte cap; zero while the cap is off.
+    public var writeQueueByteRefusals = 0
+    /// Refusals by the job-count cap while the queued-byte cap is configured;
+    /// zero while the queued-byte cap is off.
+    public var writeQueueCountRefusals = 0
     public var maximumSegmentBytes = 0
     public var filesRead = 0
     public var bytesRead = 0

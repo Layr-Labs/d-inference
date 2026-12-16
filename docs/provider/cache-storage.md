@@ -35,7 +35,13 @@ a separate disk. These commands affect cache payloads; use
    also share one in-process admission bucket per root (default off), and
    `DARKBLOOM_PREFIX_CACHE_SSD_EXACT_BUDGET_ADMISSION=1` to reserve serialized
    on-disk bytes at complete-checkpoint admission instead of the parent
-   plaintext-byte estimate (default off). The ReadyV2 full-anchor publication
+   plaintext-byte estimate (default off). `DARKBLOOM_PREFIX_CACHE_SSD_COMPLETE_WRITE_QUEUE_MAX_MB=<MiB>`
+   (positive integer, default off) caps queued bytes of unsettled
+   complete-checkpoint writes, including the one being written: full donor
+   tensor bytes plus stored manifest bytes (not delta payload) plus the 20 MiB
+   host I/O reservation when present; overflow settles `write_queue_full`
+   immediately with the source closed and completion empty. Malformed, `0`,
+   negative or overflowing values are off; rollback is unset or `0`. The ReadyV2 full-anchor publication
    (`DARKBLOOM_PREFIX_CACHE_READY_FULL_ANCHORS`) and unmeasured SSD hit stage
    floor (`DARKBLOOM_PREFIX_CACHE_SSD_HIT_STAGE_FLOOR`) are also default off;
    the provider media key derivation is an unwired proposal and must not be
@@ -47,7 +53,11 @@ a separate disk. These commands affect cache payloads; use
    counted at `GET /metrics` as
    `darkbloom_ssd_write_budget_admissions_total{reason="..."}` with fixed
    reasons (`admitted`, `token_bucket_exhausted`, `priority_limited`,
-   `ledger_cap_exhausted`, `ledger_contended`, `ledger_unavailable`).
+   `ledger_cap_exhausted`, `ledger_contended`, `ledger_unavailable`), and
+   complete-checkpoint queue refusals at
+   `darkbloom_ssd_complete_write_queue_refusals_total{limit="jobs"|"bytes"}`
+   with fixed `jobs` (the 6-job count gate) and `bytes` (the opt-in queued-byte
+   cap) labels only, recorded only while the queued-byte cap is configured.
 
    ```sh
    darkbloom cache set --daily-write-gb 100

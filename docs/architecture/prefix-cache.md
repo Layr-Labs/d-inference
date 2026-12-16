@@ -751,7 +751,9 @@ chain hash. The provider extends the request's ready-receipt proof chain when
 that vector's chain is longer and starts with the prompt chain, and advertises
 only anchors at or below the prompt until the coordinator protocol can verify
 generated-prefix anchors; the terminal file still resolves provider-locally
-when the next turn re-renders the reply verbatim. MTP decode steps, decode-vs-
+when the next turn re-renders the reply verbatim. The switch is part of the
+complete-checkpoint numerics identity, so a switch-off process cannot restore a
+terminal checkpoint written while it was on. MTP decode steps, decode-vs-
 prefill parity and verbatim-render adoption remain qualification gates before
 enabling it. The rule rests on the
 [native-checkpoint chunk-partition parity measurement](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/docs/reports/2026-09-27-qwen-chunk-partition-parity.md):

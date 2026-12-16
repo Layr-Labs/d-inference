@@ -1,6 +1,6 @@
 # Provider CLI reference
 
-> Last updated: 2026-12-12
+> Last updated: 2026-12-16
 
 Reference for the `darkbloom` command-line tool: every subcommand and flag, the
 files and identifiers it creates, the `provider.toml` keys it reads with their
@@ -4458,7 +4458,9 @@ is unchanged; see the [benchmark-only environment rule](../reference/configurati
 
 To try sending signed completion before the final capacity refresh on a
 single Mac, set `DARKBLOOM_COALESCE_TERMINAL_CAPACITY=1` when starting the
-provider. This is off by default and forwarded to the LaunchAgent. See the
+provider. Independently, `DARKBLOOM_COALESCE_ADMIT_CAPACITY=1` schedules
+the post-admission refresh in the background. Both are off by default and
+forwarded to the LaunchAgent. See the
 [scheduler environment reference](../reference/configuration.md#engine-and-scheduler).
 
 For foreground/local mixed-prefill tuning, `DARKBLOOM_CBV2_MIXED_PREFILL_CAP`

@@ -156,15 +156,34 @@ registered for its resolved revision, or the cached catalog entry's
 `weight_hash` or `aggregate_sha256`, refreshed once on a mismatch — the read
 must be one of them before any weight is loaded.
 
+The aggregate combines the file digests in path order without their names, so
+the read must also carry the catalog's names. When the catalog keeps a manifest
+for the model, the load fetches it from the coordinator (pinned connection,
+cached per model while its aggregate is unchanged). The read's files must be
+exactly the manifest's, each under the same path below the snapshot with the
+same size and SHA-256. Any difference fails the load. When the manifest cannot
+be fetched, or names another revision, the files still load verified but the
+slot reports no digest. A model the catalog keeps no manifest for, such as one
+registered by digest alone or an off-catalog local model, keeps its digest.
+
 The files then stay registered for the model until it unloads
 (`VerifiedWeightRegistry`). MLX's safetensors loads and the loaders' own reads
-of weight, index and configuration files go through it (`WeightFileSources` in
-the MLX fork): each chunk is read into process memory and must match its digest
-before any of its bytes are used, and the tokenizer and configuration bytes the
-load captures must match their files' digests. A file changed after the read
-fails the read that would load it, whether during the load or later, when a
-model loads a part on first use (a lazily built vision tower, an MTP head). An
-integrity file added to the snapshot after the read is refused. A refused read
+go through it (`WeightFileSources` in the MLX fork). That covers weight, index,
+configuration, quantization, generation configuration, tokenizer and chat
+template reads. Each chunk is read into process memory and must match its
+digest before any of its bytes are used. Each read is scoped to its snapshot. A
+path belongs to the registered snapshot whose directory contains it, and it is
+read only as the file that snapshot's read verified under the same path below
+its directory. Where a symbolic link points never selects a reader. A Hugging
+Face link into the blob store reads as the snapshot's own file. A link or name
+the read skipped, such as a hidden file, is refused, never served from another
+snapshot's verified bytes. Two registrations of one directory must agree on a
+file's bytes. The tokenizer and configuration bytes the load captures are read
+the same way. A file changed after the read fails the read that would load it,
+whether during the load or later, when a model loads a part on first use (a
+lazily built vision tower, an MTP head) or an engine rebuild reads its
+configuration again. Any file added to the snapshot after the read is refused,
+whatever its name. A refused read
 during a load is an ordinary model load failure: the newcomer is released and
 the request fails with HTTP 503, which the coordinator reroutes. A completed
 load publishes the digest to the registration inventory and installs it with
@@ -179,7 +198,9 @@ unverified and reports no digest. GLM-5.3-Flash managed loads verify each
 manifest file against the catalog plan instead, read only bytes that match
 chunk digests from that verification, and install the manifest aggregate.
 Nemotron Super's ModelOpt shards and the MiMo audio sidecar check their reads
-against chunk digests from their own pinned-hash passes too.
+against chunk digests from their own pinned-hash passes too. A native MiMo load
+plans from its configuration, index and conversion manifest before the verified
+read, so the read must give those files the same SHA-256 the plan used.
 
 The Qwen4 per-layer embedding table, when served from disk, is memory-mapped
 and copied row by row on every forward pass. The verified read also records
@@ -203,6 +224,8 @@ against their manifest entries just before it loads
 (`MeasuredWeightFileSources`); any other file in the model folder is refused
 for that load. GLM-5.3 tensor-parallel loads check reads after their prepared
 pass, such as rank 0's vision tower, against chunk digests from that pass.
+The pair leader's tokenizer and template bytes must match the files of the
+pair's pinned manifest.
 Code:
 `provider-swift/Sources/ProviderCore/ProviderLoop+LoadedWeightVerification.swift`,
 `provider-swift/Sources/ProviderCore/Models/VerifiedWeightFiles.swift`,

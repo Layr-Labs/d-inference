@@ -28,6 +28,7 @@ extension TinyModelLoadTests {
                 let info = try checkpoint.scannedModelInfo()
                 #expect(info.modelType == TinyModelCheckpoint.modelType)
                 let loop = try await ModelLoadingFixtures.makeLoop(sandbox: sandbox, models: [info])
+                try await ModelLoadingFixtures.publishCatalogManifests([modelID: snapshot], on: loop)
                 await loop.setLoadedModelsFileForTesting(sandbox.loadedModelsFile)
                 #expect(await loop.isModelAdvertised(modelID))
                 #expect(await loop.modelLoadingResidentIDs().isEmpty)
@@ -312,19 +313,20 @@ private final class ParkedLoad: @unchecked Sendable {
 }
 
 /// A loop whose model is registered with its startup digest, as
-/// `attachWeightHashes` registers it, and that fetches no catalog.
+/// `attachWeightHashes` registers it, and whose catalog serves the
+/// checkpoint's manifest.
 private func registeredLoop(
     _ checkpoint: TinyModelCheckpoint, sandbox: ModelLoadingSandbox,
     beforeModelLoad: (@Sendable (String) async -> Void)? = nil
 ) async throws -> (ProviderLoop, String) {
     var info = try checkpoint.scannedModelInfo()
-    let digest = try #require(WeightHasher.computeHash(
-        snapshotDir: try checkpoint.resolvedSnapshot(), modelID: checkpoint.modelID))
+    let snapshot = try checkpoint.resolvedSnapshot()
+    let digest = try #require(WeightHasher.computeHash(snapshotDir: snapshot, modelID: checkpoint.modelID))
     info.weightHash = digest
     let loop = try await ModelLoadingFixtures.makeLoop(
         sandbox: sandbox, models: [info], modelHashes: [checkpoint.modelID: digest],
         beforeModelLoad: beforeModelLoad)
-    await loop.setSpecDecFunnelForTesting(SpecDecArtifactFunnel(resolver: SpecDecResolver(), catalog: nil))
+    try await ModelLoadingFixtures.publishCatalogManifests([checkpoint.modelID: snapshot], on: loop)
     return (loop, digest)
 }
 

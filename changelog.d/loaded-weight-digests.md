@@ -13,6 +13,15 @@
   of being loaded. The digests take 32 bytes per MiB of weights. GLM-5.3-Flash,
   Nemotron Super ModelOpt shards and the MiMo audio sidecar bind their reads to
   their own verification passes the same way.
+- Each load reads its files only from its own snapshot, by the path the
+  verified read measured them under. A symbolic link or a hidden file never
+  selects another snapshot's verified bytes, and a file the read skipped is
+  refused. Configuration, quantization, generation configuration, tokenizer
+  and chat template reads during and after construction use those verified
+  bytes too.
+- When the catalog keeps a manifest for the model, the read's file names,
+  sizes and digests must match it before the load reports its digest. If the
+  manifest cannot be fetched, the model loads verified but reports no digest.
 - Rows of the SSD-served Qwen4 per-layer embedding table are checked on every
   gather against digests of 4 KiB blocks taken in that same read (about 8 MB
   per GB of table). A block that no longer matches stops the provider instead
@@ -32,6 +41,7 @@
   activation).
 - `libs/mlx-swift` moves to `18c80cec` (Layr-Labs/mlx-swift#83, a process-wide
   weight file source for safetensors loads) and `libs/mlx-swift-lm` to
-  `a6f21b5b` (Layr-Labs/mlx-swift-lm#609, chunk-checked weight reads and
-  block-checked Qwen4 table gathers). Only Swift sources change, so
+  `a9a0d642` (Layr-Labs/mlx-swift-lm#609, chunk-checked weight reads,
+  block-checked Qwen4 table gathers, and tokenizer, template and metadata
+  reads through the weight file source). Only Swift sources change, so
   `mlx.metallib` is unchanged.

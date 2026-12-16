@@ -35,7 +35,9 @@ extension ClusterMemberPreparation {
             throw ClusterConfigurationError.invalid("Only the plan's rank-0 member serves the pair")
         }
         try requireUnchanged()
+        // The bytes held for the tokenizer and template are the pinned manifest's files.
         let vaultedArtifacts = try VerifiedModelArtifacts.capture(from: installed.directory)
+        try vaultedArtifacts.requireListed(in: validation.manifest)
         let requireVerifiedArtifacts = ServiceLaunchCheck.enforcedInThisBuild
         let loaded = try await LocalTokenizerLoader(
             verifiedArtifacts: vaultedArtifacts, requireVerifiedArtifacts: requireVerifiedArtifacts

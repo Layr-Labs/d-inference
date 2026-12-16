@@ -238,6 +238,8 @@ extension TinyModelLoadTests {
                 #expect(replies.terminal == .init(status: .verified, error: nil))
                 #expect(await loop.state.modelAutopilot?.selectedModels.contains(model) == true)
                 #expect(await loop.modelLoadingResidentIDs().isEmpty)
+                try await ModelLoadingFixtures.publishCatalogManifests(
+                    [model: try checkpoint.resolvedSnapshot()], on: loop)
 
                 await lease(loop, enabled: true)
                 let loaded = try #require(
@@ -278,6 +280,8 @@ extension TinyModelLoadTests {
                 kvBudgetForTesting: ScriptedProviderMemory.budget(modelIDs: [checkpoint.modelID]))
             await loop.setDaemonStateFileForTesting(sandbox.daemonStateFile)
             await loop.setEngineV2RuntimeForTesting(EngineV2Runtime())
+            try await ModelLoadingFixtures.publishCatalogManifests(
+                [checkpoint.modelID: try checkpoint.resolvedSnapshot()], on: loop)
             return loop
         }
 

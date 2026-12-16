@@ -111,6 +111,14 @@ public struct VerifiedModelArtifacts: Sendable {
         guard Self.manifestDigest(fileDigests) == manifestSHA256 else { throw Failure.manifestDigestMismatch }
     }
 
+    /// Requires each artifact to be the file `manifest` lists under its name,
+    /// and to be absent exactly when `manifest` does not list it.
+    public func requireListed(in manifest: ModelManifest) throws {
+        var listed: [String: String] = [:]
+        for file in manifest.files { listed[file.path] = file.sha256.lowercased() }
+        for name in Self.names where fileDigests[name] != listed[name] { throw Failure.digestMismatch(name) }
+    }
+
     public func verifyMatchesDirectory(_ directory: URL) throws {
         for name in Self.names {
             let current = try Self.read(name, from: directory, maximumFileBytes: maximumFileBytes)

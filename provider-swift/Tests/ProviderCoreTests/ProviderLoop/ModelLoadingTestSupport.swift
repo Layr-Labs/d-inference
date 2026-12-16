@@ -68,7 +68,68 @@ struct ModelLoadingSandbox {
     }
 }
 
+/// A catalog that serves manifests, or cannot be reached.
+actor ManifestCatalog: SpecDecCatalogLooking {
+    private let byModelID: [String: ModelManifest]
+    private let forEveryModel: ModelManifest?
+    private let reachable: Bool
+    private let listsModels: Bool
+
+    /// Serves `served` for every model id, and lists no model.
+    init(_ served: ModelManifest?, reachable: Bool = true) {
+        self.byModelID = [:]
+        self.forEveryModel = served
+        self.reachable = reachable
+        self.listsModels = true
+    }
+
+    /// Serves each manifest for its own model id only. Model entries cannot
+    /// be fetched, as from the fixtures' coordinator that is not running, so
+    /// spec-dec decisions are those of a loop without this catalog.
+    init(manifests: [ModelManifest]) {
+        self.byModelID = Dictionary(manifests.map { ($0.modelID, $0) }, uniquingKeysWith: { first, _ in first })
+        self.forEveryModel = nil
+        self.reachable = true
+        self.listsModels = false
+    }
+
+    func model(id: String) async throws -> CatalogModel? {
+        guard listsModels else { throw ModelCatalogError.unreachable("no route") }
+        return nil
+    }
+
+    func manifest(id: String, aggregateSHA256: String) async throws -> ModelManifest? {
+        guard reachable else { throw ModelCatalogError.unreachable("no route") }
+        return byModelID[id] ?? forEveryModel
+    }
+}
+
 enum ModelLoadingFixtures {
+    /// Gives `loop` a catalog that publishes each model's manifest as its
+    /// snapshot is now, so a verified load reports its digest.
+    static func publishCatalogManifests(_ snapshots: [String: URL], on loop: ProviderLoop) async throws {
+        let manifests = try snapshots.map { try catalogManifest(modelID: $0.key, snapshot: $0.value) }
+        await loop.setSpecDecFunnelForTesting(
+            SpecDecArtifactFunnel(resolver: SpecDecResolver(), catalog: ManifestCatalog(manifests: manifests)))
+    }
+
+    /// The catalog manifest of `snapshot` as published: every verified file by
+    /// its path below the snapshot, or under the name `renamed` gives it.
+    static func catalogManifest(
+        modelID: String, snapshot: URL, renamed: [String: String] = [:]
+    ) throws -> ModelManifest {
+        let files = try #require(VerifiedWeightFiles.read(snapshotDir: snapshot))
+        let listed = files.entries.sorted { $0.key < $1.key }.map { name, entry in
+            ManifestFile(
+                path: renamed[name] ?? name, sizeBytes: Int64(entry.byteCount), sha256: entry.sha256,
+                role: ModelScanner.roleFor(filename: name))
+        }
+        return ModelManifest(
+            schemaVersion: 1, modelID: modelID, version: "1", r2Prefix: "fixture",
+            aggregateSHA256: files.digest, totalSizeBytes: listed.reduce(0) { $0 + $1.sizeBytes },
+            fileCount: listed.count, files: listed, createdAt: Date(timeIntervalSince1970: 0))
+    }
+
     static func model(
         _ id: String, memoryGb: Double = 0.01, modelType: String = "gpt_oss",
         weightHash: String? = nil

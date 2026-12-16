@@ -256,12 +256,25 @@ extension ProviderLoop {
         try load.recheck()
     }
 
+    /// The plan was read before the verified read: its configuration, index
+    /// and manifest must be the bytes that read verified under those names.
+    private func requireNativeMiMoPlanVerified(modelID: String, load: MiMoV26ServingLoad) throws {
+        guard let entries = verifiedWeightFiles[modelID]?.files.entries else { return }
+        for (name, sha256) in load.planMetadataSHA256.sorted(by: { $0.key < $1.key })
+        where entries[name]?.sha256 != sha256 {
+            let message = "Model '\(modelID)' \(name) changed after its load plan was read — not loaded"
+            recordModelLoadError(model: modelID, message: message)
+            throw InferenceError.modelLoadFailed(message)
+        }
+    }
+
     private func prepareNativeMiMoSlot(modelID: String, directory: URL, load: MiMoV26ServingLoad,
                                        preparation: SpecDecPreparation) async throws {
         guard engineV2SlotHooks == nil else { throw MiMoV26ServingLoadError.nativeOwnerMismatch }
         let started = ContinuousClock.now
         try requireNativeMiMoPublication(modelID: modelID, load: load)
         let verifiedDigest = try await readVerifiedWeights(modelId: modelID, modelPath: directory)
+        try requireNativeMiMoPlanVerified(modelID: modelID, load: load)
         if let beforeModelLoad { await beforeModelLoad(modelID) }
         try Task.checkCancellation()
         try requireNativeMiMoPublication(modelID: modelID, load: load)

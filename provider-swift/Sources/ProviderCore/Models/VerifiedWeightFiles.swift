@@ -11,6 +11,11 @@
 /// 32 bytes per MiB of weights; between loads the files hold no descriptor
 /// and no chunk copies.
 ///
+/// A file is verified under its path below the snapshot directory and read
+/// only by that name, from that snapshot's read: a name the read did not
+/// include (a hidden file, a file added later) is refused, and another
+/// snapshot's verified bytes are never served for it.
+///
 /// Tables read a few rows at a time from a mapping (the Qwen4 per-layer n-gram
 /// tables) also get a SHA-256 of every 4 KiB block of their byte ranges from
 /// the same read, 32 bytes per 4 KiB of table, and each gathered row is
@@ -27,15 +32,22 @@ import ProviderCoreFoundation
 final class VerifiedWeightFiles: Sendable {
     fileprivate struct File: Sendable {
         let reader: any WeightFileSource
+        let entry: Entry
+    }
+
+    /// A verified file's SHA-256 (lowercase hex) and size.
+    struct Entry: Equatable, Sendable {
         let sha256: String
+        let byteCount: Int
     }
 
     /// The combined SHA-256, as `WeightHasher.computeHash(snapshotDir:)` gives it.
     let digest: String
-    /// Each file under every path a loader may name it by.
+    /// Each file by its path below the snapshot directory. A loader reads a
+    /// file only by this name; its link target is never a name of its own.
     private let files: [String: File]
-    /// The snapshot directory, as given and with symbolic links resolved.
-    private let roots: Set<String>
+    /// The snapshot directory as given and as its symbolic links resolve.
+    private let roots: [String]
     fileprivate let failures: ReadFailures
     private let readers: [ChunkVerifiedWeightFile]
 
@@ -43,7 +55,10 @@ final class VerifiedWeightFiles: Sendable {
     /// were verified, or a file that was not among them.
     var readFailure: String? { failures.first }
 
-    private init(digest: String, files: [String: File], roots: Set<String>, failures: ReadFailures,
+    /// Each verified file's digest and size, by its path below the snapshot directory.
+    var entries: [String: Entry] { files.mapValues(\.entry) }
+
+    private init(digest: String, files: [String: File], roots: [String], failures: ReadFailures,
                  readers: [ChunkVerifiedWeightFile]) {
         self.digest = digest
         self.files = files
@@ -63,7 +78,11 @@ final class VerifiedWeightFiles: Sendable {
     static func read(snapshotDir: URL, workers: Int = 4) -> VerifiedWeightFiles? {
         let (_, urls) = ModelScanner.collectWeightFiles(in: snapshotDir)
         guard !urls.isEmpty else { return nil }
-        let sorted = urls.sorted { $0.path < $1.path }
+        let roots = rootForms(of: snapshotDir)
+        let named = urls.compactMap { url in name(of: lexicalPath(url), under: roots).map { (url, $0) } }
+        guard named.count == urls.count else { return nil }
+        // `WeightHasher` combines the digests in path order.
+        let sorted = named.sorted { $0.0.path < $1.0.path }
         // Taken from the headers before the read; a header changed in between
         // leaves rows without block digests, and they are then read through
         // the chunk-checked reader.
@@ -72,9 +91,8 @@ final class VerifiedWeightFiles: Sendable {
         let count = min(max(1, workers), sorted.count)
         DispatchQueue.concurrentPerform(iterations: count) { worker in
             for index in stride(from: worker, to: sorted.count, by: count) {
-                let url = sorted[index]
-                let ranges = tableRanges[relativePath(url, in: snapshotDir)] ?? []
-                results.store(index: index, try? measure(url, blockRanges: ranges))
+                let (url, name) = sorted[index]
+                results.store(index: index, try? measure(url, blockRanges: tableRanges[name] ?? []))
             }
         }
         let measured = results.all.compactMap { $0 }
@@ -82,16 +100,14 @@ final class VerifiedWeightFiles: Sendable {
         var combined = SHA256()
         var files: [String: File] = [:]
         let failures = ReadFailures()
-        for (url, file) in zip(sorted, measured) {
+        for ((_, name), file) in zip(sorted, measured) {
             file.sha256.withUnsafeBytes { combined.update(bufferPointer: $0) }
-            let verified = File(
-                reader: RecordingReader(reader: file.reader, failures: failures), sha256: hex(file.sha256))
-            for key in pathKeys(url) { files[key] = verified }
+            files[name] = File(
+                reader: RecordingReader(reader: file.reader, failures: failures),
+                entry: Entry(sha256: hex(file.sha256), byteCount: file.reader.byteCount))
         }
-        let root = snapshotDir.standardizedFileURL.path
         return VerifiedWeightFiles(
-            digest: hex(combined.finalize()), files: files,
-            roots: Set([root, canonicalPath(root)].compactMap { $0 }), failures: failures,
+            digest: hex(combined.finalize()), files: files, roots: roots, failures: failures,
             readers: measured.map(\.reader))
     }
 
@@ -101,35 +117,47 @@ final class VerifiedWeightFiles: Sendable {
         return MeasuredFile(sha256: measured.sha256, reader: measured.file)
     }
 
-    /// `url`'s path below `directory`, as a safetensors index names it.
-    private static func relativePath(_ url: URL, in directory: URL) -> String {
-        let root = directory.standardizedFileURL.path + "/"
-        let path = url.standardizedFileURL.path
-        return path.hasPrefix(root) ? String(path.dropFirst(root.count)) : url.lastPathComponent
+    /// The file verified under `name`.
+    fileprivate func file(named name: String) -> File? { files[name] }
+
+    /// `path` below the root of this snapshot that contains it.
+    fileprivate func name(of path: String) -> String? {
+        Self.name(of: path, under: roots)
     }
 
-    /// The verified file at `url`, and whether `url` lies in this snapshot.
-    fileprivate func lookup(_ url: URL) -> (file: File?, inSnapshot: Bool) {
-        let lexical = url.standardizedFileURL.path
-        if let file = files[lexical] { return (file, true) }
-        let keys = Self.pathKeys(url)
-        if let file = keys.lazy.compactMap({ self.files[$0] }).first { return (file, true) }
-        let inSnapshot = keys.contains { path in roots.contains { path.hasPrefix($0 + "/") } }
-        return (nil, inSnapshot)
+    private static func name(of path: String, under roots: [String]) -> String? {
+        for root in roots where path.hasPrefix(root + "/") && path.count > root.count + 1 {
+            return String(path.dropFirst(root.count + 1))
+        }
+        return nil
     }
 
-    fileprivate func contains(directory: URL) -> Bool {
-        let lexical = directory.standardizedFileURL.path
-        return roots.contains(lexical) || Self.canonicalPath(lexical).map(roots.contains) == true
+    /// `url`'s absolute path with `.` and `..` removed by name. Foundation's
+    /// standardizing follows symbolic links when it removes `..`, which would
+    /// move a path out of its snapshot to wherever a link points.
+    static func lexicalPath(_ url: URL) -> String {
+        var parts: [Substring] = []
+        for part in url.absoluteURL.path.split(separator: "/") {
+            switch part {
+            case ".": continue
+            case "..": _ = parts.popLast()
+            default: parts.append(part)
+            }
+        }
+        return "/" + parts.joined(separator: "/")
     }
 
-    /// The path as given, with its directory's symbolic links resolved, and
-    /// fully resolved (a snapshot file is usually a link into the blob store).
-    private static func pathKeys(_ url: URL) -> [String] {
-        let lexical = url.standardizedFileURL
-        let directory = canonicalPath(lexical.deletingLastPathComponent().path)
-            .map { $0 + "/" + lexical.lastPathComponent }
-        return [lexical.path, directory, canonicalPath(lexical.path)].compactMap { $0 }
+    /// The directory as given, as `realpath` resolves it, and as Foundation
+    /// resolves it (without `/private` where it can), so a loader that
+    /// resolves the directory still names its files below a root.
+    private static func rootForms(of directory: URL) -> [String] {
+        let lexical = lexicalPath(directory)
+        let forms: [String?] = [
+            lexical, canonicalPath(lexical), directory.resolvingSymlinksInPath().standardizedFileURL.path,
+        ]
+        var unique: [String] = []
+        for case let form? in forms where !unique.contains(form) { unique.append(form) }
+        return unique
     }
 
     private static func canonicalPath(_ path: String) -> String? {
@@ -182,17 +210,14 @@ final class VerifiedWeightFiles: Sendable {
 }
 
 enum VerifiedWeightFileError: Error, Equatable, CustomStringConvertible {
-    /// An integrity file of a registered snapshot that was not part of its verified read.
+    /// A file in a registered snapshot that its verified read did not include
+    /// under that name.
     case unverified(path: String)
-    /// A captured model artifact differs from the bytes the verified read hashed.
-    case artifactMismatch(name: String)
 
     var description: String {
         switch self {
         case .unverified(let path):
             "\(path) is in a verified model snapshot but was not among its verified files"
-        case .artifactMismatch(let name):
-            "\(name) differs from the verified bytes of its model snapshot"
         }
     }
 }
@@ -200,6 +225,12 @@ enum VerifiedWeightFileError: Error, Equatable, CustomStringConvertible {
 /// The registered snapshots of serving models. Installed as MLX's weight file
 /// opener the first time a snapshot is registered, so every `loadArrays` and
 /// every loader read through `WeightFileSources` consults it.
+///
+/// A path belongs to the registered snapshot whose directory contains it, and
+/// is read only as the file that snapshot verified under the same name below
+/// its directory. Where a symbolic link points never selects a reader, so a
+/// link into another snapshot (or a name its read skipped, such as a hidden
+/// file) is not served from that other snapshot's verified bytes.
 final class VerifiedWeightRegistry: @unchecked Sendable {
     static let shared: VerifiedWeightRegistry = {
         let registry = VerifiedWeightRegistry()
@@ -231,49 +262,79 @@ final class VerifiedWeightRegistry: @unchecked Sendable {
         lock.withLock { snapshots.removeAll { $0 === files } }
     }
 
-    /// The verified reader for `url`; nil for a file outside every registered
-    /// snapshot. An integrity file inside one that its read did not include
-    /// (added since) is refused; one that does not exist reads as missing.
+    /// The verified reader for `url`; nil for a path outside every registered
+    /// snapshot. A path inside one is refused unless that snapshot verified a
+    /// file under its name; a name with no directory entry reads as missing.
     func source(for url: URL) throws -> (any WeightFileSource)? {
-        let registered = lock.withLock { snapshots }
-        guard !registered.isEmpty else { return nil }
-        var containing: [VerifiedWeightFiles] = []
-        for files in registered.reversed() {
-            let found = files.lookup(url)
-            if let file = found.file { return file.reader }
-            if found.inSnapshot { containing.append(files) }
-        }
-        guard !containing.isEmpty, ModelScanner.isIntegrityFile(url.lastPathComponent) else { return nil }
-        // Optional files (a generation config) are probed with `try?`; their
-        // absence is not a refusal, and no unverified read follows either way.
-        guard FileManager.default.fileExists(atPath: url.path) else {
-            throw CocoaError(.fileReadNoSuchFile, userInfo: [NSFilePathErrorKey: url.path])
-        }
-        let refusal = VerifiedWeightFileError.unverified(path: url.path)
-        for files in containing { files.failures.record(refusal) }
-        throw refusal
+        try owner(of: url)?.verifiedFile().reader
     }
 
-    /// Requires `artifacts`, captured from `directory`, to be the bytes the
-    /// registered read of `directory` hashed. No check for an unregistered directory.
-    func requireVerified(_ artifacts: VerifiedModelArtifacts, capturedFrom directory: URL) throws {
-        let registered = lock.withLock { snapshots }
-        guard let files = registered.last(where: { $0.contains(directory: directory) }) else { return }
-        for name in VerifiedModelArtifacts.artifactNames {
-            let verified = files.lookup(directory.appendingPathComponent(name)).file?.sha256
-            guard verified == artifacts.fileDigests[name] else {
-                throw VerifiedWeightFileError.artifactMismatch(name: name)
-            }
+    /// The bytes of `url` when a registered snapshot owns it: what its read
+    /// verified under that name, or nil when the snapshot has no such file.
+    /// `.unregistered` when no registered snapshot contains `url`.
+    func contents(of url: URL) throws -> RegisteredContents {
+        guard let owner = owner(of: url) else { return .unregistered }
+        let file: VerifiedWeightFiles.File
+        do { file = try owner.verifiedFile() } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            return .verified(nil)
         }
+        var bytes = Data(count: file.reader.byteCount)
+        try bytes.withUnsafeMutableBytes { try file.reader.read(into: $0, at: 0) }
+        return .verified(bytes)
+    }
+
+    enum RegisteredContents: Equatable {
+        case unregistered
+        case verified(Data?)
+    }
+
+    private func owner(of url: URL) -> Owner? {
+        let registered = lock.withLock { snapshots }
+        guard !registered.isEmpty else { return nil }
+        let path = VerifiedWeightFiles.lexicalPath(url)
+        let located = registered.compactMap { files in files.name(of: path).map { (files: files, name: $0) } }
+        // The snapshot whose directory most closely contains the path leaves
+        // the shortest name; a reload or a second model on that directory shares it.
+        guard let name = located.map(\.name).min(by: { $0.count < $1.count }) else { return nil }
+        return Owner(snapshots: located.filter { $0.name == name }.map(\.files), name: name, path: path)
+    }
+}
+
+/// The registrations that own a path, most recent last, and its name below their directory.
+private struct Owner {
+    let snapshots: [VerifiedWeightFiles]
+    let name: String
+    let path: String
+
+    /// The file every owning registration verified under `name`. Refused when
+    /// one did not verify it, or they verified different bytes; missing when
+    /// none did and the directory has no entry by that name.
+    func verifiedFile() throws -> VerifiedWeightFiles.File {
+        let found = snapshots.map { $0.file(named: name) }
+        if let newest = found.last ?? nil, found.allSatisfy({ $0?.entry == newest.entry }) { return newest }
+        var info = stat()
+        if found.allSatisfy({ $0 == nil }), lstat(path, &info) != 0, errno == ENOENT {
+            // Optional files (a generation config) are probed with `try?`;
+            // their absence is not a refusal.
+            throw CocoaError(.fileReadNoSuchFile, userInfo: [NSFilePathErrorKey: path])
+        }
+        let refusal = VerifiedWeightFileError.unverified(path: path)
+        for files in snapshots { files.failures.record(refusal) }
+        throw refusal
     }
 }
 
 extension VerifiedModelArtifacts {
-    /// `capture(from:)`, required to match the verified read of `directory`
-    /// when that read is registered.
+    /// The artifacts of `directory`: when a registered read owns it, the bytes
+    /// that read verified under each artifact's name; otherwise read from disk.
     static func captureVerified(from directory: URL) throws -> VerifiedModelArtifacts {
-        let artifacts = try capture(from: directory)
-        try VerifiedWeightRegistry.shared.requireVerified(artifacts, capturedFrom: directory)
-        return artifacts
+        var files: [String: Data] = [:]
+        for name in artifactNames {
+            switch try VerifiedWeightRegistry.shared.contents(of: directory.appendingPathComponent(name)) {
+            case .unregistered: return try capture(from: directory)
+            case .verified(let bytes): files[name] = bytes
+            }
+        }
+        return try VerifiedModelArtifacts(files: files)
     }
 }

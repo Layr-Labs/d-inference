@@ -6,7 +6,9 @@
 /// unloads: the load, and every later load of its parts (a lazily built
 /// vision tower, an MTP head), reads those files only through chunk digests of
 /// the bytes that were hashed, so the slot's digest is the digest of what the
-/// model holds. The slot carries it (`ModelSlot.modelArtifactSHA256`), and
+/// model holds. Its files must also carry the names the catalog manifest of
+/// that digest gives them, since the digest combines file digests without
+/// names. The slot carries the digest (`ModelSlot.modelArtifactSHA256`), and
 /// the signed challenge answer reports slot digests only.
 
 import Foundation
@@ -19,8 +21,9 @@ extension ProviderLoop {
     /// digests (`requireAcceptedWeightDigest`) and register the files for
     /// `modelId`. File metadata never stands in for the read: equal names,
     /// sizes and modification times do not prove equal bytes. Returns the
-    /// digest; nil only for a model with no accepted digest whose files could
-    /// not be read, which loads unverified and serves with no digest.
+    /// digest; nil for a model with no accepted digest whose files could not
+    /// be read, or whose names could not be checked against its catalog
+    /// manifest (`catalogNamedWeightDigest`): it serves with no digest.
     func readVerifiedWeights(modelId: String, modelPath: URL) async throws -> String? {
         let reader = loadWeightReader
         let files = await Task.detached(priority: .utility) { reader(modelPath, modelId) }.value
@@ -28,9 +31,58 @@ extension ProviderLoop {
         if isShuttingDown { throw CancellationError() }
         let digest = SSDPrefixCacheFactory.verifiedWeightHash(files?.digest)
         try await requireAcceptedWeightDigest(modelId: modelId, preLoadHash: digest)
+        let named = try await catalogNamedWeightDigest(modelId: modelId, files: files)
         verifiedWeightFiles[modelId] = files.map { VerifiedWeightRegistry.shared.register($0) }
-        if let digest { logger.info("Weights of \(modelId) read and verified: \(digest.prefix(16))") }
+        if let named { logger.info("Weights of \(modelId) read and verified: \(named.prefix(16))") }
+        return named
+    }
+
+    /// The read's digest once each file has the name, size and digest the
+    /// catalog manifest of that digest lists, and no other file was read. A
+    /// mismatch is refused as an ordinary load failure. Nil when the manifest
+    /// cannot be fetched: the files are not known to carry their catalog
+    /// names, so the load serves with no digest. A model the catalog keeps no
+    /// manifest for (one registered by digest alone) keeps its digest.
+    func catalogNamedWeightDigest(modelId: String, files: VerifiedWeightFiles?) async throws -> String? {
+        guard let files, let digest = SSDPrefixCacheFactory.verifiedWeightHash(files.digest) else { return nil }
+        let manifest: ModelManifest
+        switch await specDecFunnel.catalogManifest(
+            modelId: modelId, aggregateSHA256: digest, timeout: Self.catalogManifestTimeout)
+        {
+        case .absent:
+            return digest
+        case .unavailable:
+            logger.warning("Catalog manifest of \(modelId) unavailable: its file names are unchecked, so it serves with no digest")
+            return nil
+        case .manifest(let fetched):
+            manifest = fetched
+        }
+        guard manifest.modelID == modelId, manifest.aggregateSHA256.lowercased() == digest.lowercased() else {
+            logger.warning("Catalog manifest of \(modelId) names another revision: it serves with no digest")
+            return nil
+        }
+        if let name = Self.catalogNameMismatch(files.entries, manifest: manifest) {
+            let message = "Model '\(modelId)' file \(name) does not match its catalog manifest — not loaded"
+            recordModelLoadError(model: modelId, message: message)
+            throw InferenceError.modelLoadFailed(message)
+        }
         return digest
+    }
+
+    static let catalogManifestTimeout: Duration = .seconds(10)
+
+    /// The first name, in path order, that the verified files and the
+    /// manifest disagree on: a file with other bytes or size, or a file only
+    /// one of them has. Nil when they list the same files.
+    static func catalogNameMismatch(
+        _ entries: [String: VerifiedWeightFiles.Entry], manifest: ModelManifest
+    ) -> String? {
+        var listed: [String: VerifiedWeightFiles.Entry] = [:]
+        for file in manifest.files {
+            guard listed[file.path] == nil else { return file.path }
+            listed[file.path] = .init(sha256: file.sha256.lowercased(), byteCount: Int(file.sizeBytes))
+        }
+        return Set(entries.keys).union(listed.keys).sorted().first { entries[$0] != listed[$0] }
     }
 
     /// Drop `modelId`'s verified weight files: on unload, and after a load

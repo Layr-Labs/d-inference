@@ -59,7 +59,8 @@ struct WeightHashCacheEligibilityTests {
     private static let modelID = "test/cache-hash-model"
 
     private func makeLoop(
-        modelHash: String? = "stale-observable-hash", catalog: (any SpecDecCatalogLooking)? = nil
+        modelHash: String? = "stale-observable-hash",
+        catalog: (any SpecDecCatalogLooking)? = RefreshingCatalog(cached: nil, refreshed: nil)
     ) async throws -> ProviderLoop {
         let config = ProviderLoopConfig(
             coordinatorURL: "ws://127.0.0.1:0/ignored",
@@ -120,6 +121,34 @@ struct WeightHashCacheEligibilityTests {
     private func rewriteWeightsKeepingSizeAndTime(_ snapshot: URL, with weights: String) throws {
         try ModelLoadingFixtures.rewriteKeepingSizeAndTime(
             snapshot.appendingPathComponent("model.safetensors"), with: Data(weights.utf8))
+    }
+
+    /// The catalog manifest a publisher writes for `snapshot`, with `renamed`
+    /// giving the catalog name of a file the snapshot holds under another.
+    private func catalogManifest(for snapshot: URL, renamed: [String: String] = [:]) throws -> ModelManifest {
+        try ModelLoadingFixtures.catalogManifest(modelID: Self.modelID, snapshot: snapshot, renamed: renamed)
+    }
+
+    /// A snapshot with a quantized configuration and tensors of its own.
+    private func makeQuantizedSnapshot(_ label: String, bits: Int) throws -> URL {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cache-hash-\(label)-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try Data(#"{"model_type":"gpt_oss","quantization":{"group_size":64,"bits":\#(bits)}}"#.utf8)
+            .write(to: root.appendingPathComponent("config.json"))
+        try MLX.save(arrays: ["w": MLXArray((0 ..< 64).map { Float($0 * bits) })],
+                     url: root.appendingPathComponent("model.safetensors"))
+        return root
+    }
+
+    private func quantizationBits(_ data: Data) throws -> Int? {
+        try JSONDecoder().decode(BaseConfiguration.self, from: data).quantization?.bits
+    }
+
+    /// Marks the entry at `url` itself (not a link's target) hidden, as
+    /// `chflags -h hidden` does: directory enumeration skips it, a path open does not.
+    private func hide(_ url: URL) throws {
+        guard lchflags(url.path, UInt32(UF_HIDDEN)) == 0 else { throw CocoaError(.fileWriteUnknown) }
     }
 
     /// A snapshot laid out as the Hugging Face cache lays it out: names that
@@ -261,14 +290,17 @@ struct WeightHashCacheEligibilityTests {
         }
         #expect(await loop.verifiedWeightReadFailure(Self.modelID) != nil)
 
-        // A weight file added to the snapshot after the read is refused; files
-        // outside the integrity set or the snapshot read as before.
+        // A file added to the snapshot after the read is refused, whatever its
+        // name; a file outside every registered snapshot reads as before.
         let added = path.appendingPathComponent("extra.safetensors")
         try Data("extra".utf8).write(to: added)
-        #expect(throws: VerifiedWeightFileError.unverified(path: added.path)) {
-            _ = try WeightFileSources.source(for: added)
+        let notes = path.appendingPathComponent("notes.txt")
+        try Data("notes".utf8).write(to: notes)
+        for file in [added, notes] {
+            #expect(throws: VerifiedWeightFileError.unverified(path: file.path)) {
+                _ = try WeightFileSources.source(for: file)
+            }
         }
-        #expect(try WeightFileSources.source(for: path.appendingPathComponent("notes.txt")) == nil)
         #expect(try WeightFileSources.source(for: FileManager.default.temporaryDirectory
             .appendingPathComponent("elsewhere.safetensors")) == nil)
 
@@ -331,47 +363,225 @@ struct WeightHashCacheEligibilityTests {
         await loop.dropVerifiedWeights(Self.modelID)
     }
 
-    @Test("a snapshot linked into a blob store is bound under every name of its files")
+    @Test("a snapshot linked into a blob store reads by its own names, on a cold load and a reload")
     func linkedSnapshotReadsAreBound() async throws {
         let (root, snapshot) = try makeLinkedSnapshot("linked")
         defer { try? FileManager.default.removeItem(at: root) }
-        let loop = try await makeLoop(modelHash: nil)
-        _ = try await loop.readVerifiedWeights(modelId: Self.modelID, modelPath: snapshot)
-        let names = [
-            snapshot.appendingPathComponent("model.safetensors"),
-            snapshot.appendingPathComponent("vision/tower.safetensors"),
-            root.appendingPathComponent("blobs/weights-blob"),
-            snapshot.appendingPathComponent("vision/../model.safetensors"),
-        ]
-        for name in names { #expect(try WeightFileSources.source(for: name) != nil) }
-        #expect(try WeightFileSources.source(for: snapshot.appendingPathComponent("README.md")) == nil)
+        let manifest = try catalogManifest(for: snapshot)
+        let loop = try await makeLoop(modelHash: nil, catalog: ManifestCatalog(manifest))
+        for _ in 0 ..< 2 {
+            let digest = try await loop.readVerifiedWeights(modelId: Self.modelID, modelPath: snapshot)
+            #expect(digest == manifest.aggregateSHA256)
+            for name in ["model.safetensors", "vision/tower.safetensors", "vision/../model.safetensors"] {
+                #expect(try WeightFileSources.source(for: snapshot.appendingPathComponent(name)) != nil)
+            }
+            #expect(try weightFileContents(of: snapshot.appendingPathComponent("model.safetensors"))
+                == Data("linked-weights".utf8))
+            // A link target names no file of the snapshot: the blob store's
+            // path selects no verified reader, and a file the read skipped is refused.
+            #expect(try WeightFileSources.source(for: root.appendingPathComponent("blobs/weights-blob")) == nil)
+            let readme = snapshot.appendingPathComponent("README.md")
+            #expect(throws: VerifiedWeightFileError.unverified(path: readme.path)) {
+                _ = try WeightFileSources.source(for: readme)
+            }
+        }
         await loop.dropVerifiedWeights(Self.modelID)
     }
 
-    @Test("captured tokenizer and config bytes must be the verified bytes")
-    func capturedArtifactsMustBeVerified() async throws {
+    @Test("two registered snapshots are each read from their own verified files, in either load order")
+    func twoSnapshotsReadTheirOwnFiles() async throws {
+        let eight = try makeQuantizedSnapshot("eight", bits: 8)
+        let four = try makeQuantizedSnapshot("four", bits: 4)
+        defer { for path in [eight, four] { try? FileManager.default.removeItem(at: path) } }
+        let expected = [eight: 8, four: 4]
+        for order in [[eight, four], [four, eight]] {
+            let loop = try await makeLoop(modelHash: nil)
+            for (index, path) in order.enumerated() {
+                _ = try await loop.readVerifiedWeights(modelId: "\(Self.modelID)-\(index)", modelPath: path)
+            }
+            for path in order {
+                let bits = try #require(expected[path])
+                #expect(try quantizationBits(weightFileContents(of: path.appendingPathComponent("config.json"))) == bits)
+                let tensor = try loadArrays(url: path.appendingPathComponent("model.safetensors"))["w"]
+                #expect(tensor?.asArray(Float.self) == (0 ..< 64).map { Float($0 * bits) })
+                let captured = try VerifiedModelArtifacts.captureVerified(from: path)
+                #expect(try quantizationBits(captured.requiredBytes(for: "config.json")) == bits)
+            }
+            for index in order.indices { await loop.dropVerifiedWeights("\(Self.modelID)-\(index)") }
+        }
+    }
+
+    @Test("a link into another registered snapshot is read as this snapshot's own file")
+    func linkIntoAnotherSnapshotIsThisSnapshotsFile() async throws {
+        let eight = try makeQuantizedSnapshot("eight", bits: 8)
+        let four = try makeQuantizedSnapshot("four", bits: 4)
+        defer { for path in [eight, four] { try? FileManager.default.removeItem(at: path) } }
+        let published = try catalogManifest(for: eight)
+        let loop = try await makeLoop(modelHash: nil)
+        _ = try await loop.readVerifiedWeights(modelId: "\(Self.modelID)-four", modelPath: four)
+
+        // A hidden link in the 8-bit snapshot to the 4-bit snapshot's verified
+        // weights: the read skips it, so a load that opens it is refused, and
+        // the 4-bit snapshot's reader is never handed out for it.
+        let alias = eight.appendingPathComponent("model-alias.safetensors")
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: four.appendingPathComponent("model.safetensors"))
+        try hide(alias)
+        _ = try await loop.readVerifiedWeights(modelId: Self.modelID, modelPath: eight)
+        #expect(throws: VerifiedWeightFileError.unverified(path: alias.path)) {
+            _ = try WeightFileSources.source(for: alias)
+        }
+        #expect(throws: (any Error).self) { _ = try loadArrays(url: alias) }
+        #expect(await loop.verifiedWeightReadFailure(Self.modelID) != nil)
+
+        // Unhidden, the link is measured as the 8-bit snapshot's file: its
+        // bytes enter that read's digest, which is then not the catalog's.
+        try FileManager.default.removeItem(at: alias)
+        try FileManager.default.createSymbolicLink(at: alias, withDestinationURL: four.appendingPathComponent("model.safetensors"))
+        let checked = try await makeLoop(modelHash: published.aggregateSHA256, catalog: ManifestCatalog(published))
+        await #expect(throws: InferenceError.self) {
+            _ = try await checked.readVerifiedWeights(modelId: Self.modelID, modelPath: eight)
+        }
+        #expect(!(await checked.hasVerifiedWeightFilesForTesting(Self.modelID)))
+        await loop.dropVerifiedWeights(Self.modelID)
+        await loop.dropVerifiedWeights("\(Self.modelID)-four")
+    }
+
+    @Test("renamed files with hidden links under their names keep the digest but fail the catalog names")
+    func renamedFilesBehindHiddenLinksAreRefused() async throws {
+        let eight = try makeQuantizedSnapshot("eight", bits: 8)
+        let four = try makeQuantizedSnapshot("four", bits: 4)
+        defer { for path in [eight, four] { try? FileManager.default.removeItem(at: path) } }
+        let manifest = try catalogManifest(for: eight)
+
+        // The 8-bit files kept as .bin (still measured, in the same order), with
+        // hidden links under the original names into the 4-bit snapshot.
+        for (name, kept) in [("config.json", "config.bin"), ("model.safetensors", "model.bin")] {
+            try FileManager.default.moveItem(at: eight.appendingPathComponent(name), to: eight.appendingPathComponent(kept))
+            let link = eight.appendingPathComponent(name)
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: four.appendingPathComponent(name))
+            try hide(link)
+        }
+        let files = try #require(VerifiedWeightFiles.read(snapshotDir: eight))
+        #expect(files.digest == manifest.aggregateSHA256)
+        #expect(ProviderLoop.catalogNameMismatch(files.entries, manifest: manifest) == "config.bin")
+
+        // Both load orders: the catalog names refuse the load, and while the
+        // read is registered its hidden names never read the 4-bit bytes.
+        for fourFirst in [true, false] {
+            let loop = try await makeLoop(modelHash: manifest.aggregateSHA256, catalog: ManifestCatalog(manifest))
+            let unchecked = try await makeLoop(modelHash: nil)
+            if fourFirst { _ = try await unchecked.readVerifiedWeights(modelId: "\(Self.modelID)-four", modelPath: four) }
+            await #expect(throws: InferenceError.self) {
+                _ = try await loop.readVerifiedWeights(modelId: Self.modelID, modelPath: eight)
+            }
+            #expect(await loop.modelLoadingLastLoadError()?.model == Self.modelID)
+            _ = try await unchecked.readVerifiedWeights(modelId: Self.modelID, modelPath: eight)
+            if !fourFirst { _ = try await unchecked.readVerifiedWeights(modelId: "\(Self.modelID)-four", modelPath: four) }
+            for name in ["config.json", "model.safetensors"] {
+                let link = eight.appendingPathComponent(name)
+                #expect(throws: VerifiedWeightFileError.unverified(path: link.path)) {
+                    _ = try weightFileContents(of: link)
+                }
+            }
+            #expect(throws: VerifiedWeightFileError.unverified(path: eight.appendingPathComponent("config.json").path)) {
+                _ = try VerifiedModelArtifacts.captureVerified(from: eight)
+            }
+            await unchecked.dropVerifiedWeights(Self.modelID)
+            await unchecked.dropVerifiedWeights("\(Self.modelID)-four")
+        }
+    }
+
+    @Test("a configuration retargeted after the read is read at construction as the verified one")
+    func constructionReadsTheVerifiedConfiguration() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("cache-hash-retarget-\(UUID().uuidString)", isDirectory: true)
+        let snapshot = root.appendingPathComponent("snapshot", isDirectory: true)
+        try FileManager.default.createDirectory(at: snapshot, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let blobs = [8: root.appendingPathComponent("config-8"), 4: root.appendingPathComponent("config-4")]
+        for (bits, blob) in blobs {
+            try Data(#"{"model_type":"gpt_oss","quantization":{"group_size":64,"bits":\#(bits)}}"#.utf8).write(to: blob)
+        }
+        let config = snapshot.appendingPathComponent("config.json")
+        try FileManager.default.createSymbolicLink(at: config, withDestinationURL: try #require(blobs[8]))
+        let generation = snapshot.appendingPathComponent("generation_config.json")
+        try Data(#"{"eos_token_id":7}"#.utf8).write(to: generation)
+        try MLX.save(arrays: ["w": MLXArray((0 ..< 8).map(Float.init))], url: snapshot.appendingPathComponent("model.safetensors"))
+        let loop = try await makeLoop(modelHash: nil)
+        let digest = try await loop.readVerifiedWeights(modelId: Self.modelID, modelPath: snapshot)
+
+        // The 4-bit configuration and other stop ids behind the same names after the read.
+        try FileManager.default.removeItem(at: config)
+        try FileManager.default.createSymbolicLink(at: config, withDestinationURL: try #require(blobs[4]))
+        try Data(#"{"eos_token_id":9}"#.utf8).write(to: generation, options: .atomic)
+        #expect(try quantizationBits(weightFileContents(of: config)) == 8)
+        #expect(try quantizationBits(VerifiedModelArtifacts.captureVerified(from: snapshot)
+            .requiredBytes(for: "config.json")) == 8)
+        #expect(ModelEOSPolicy.artifactEOSTokenIds(modelDirectory: snapshot) == [7])
+
+        // Once the load completes, a later read reopens the name and checks
+        // it: the 4-bit bytes are refused, never decoded.
+        _ = await loop.publishLoadedWeights(modelId: Self.modelID, digest: digest)
+        #expect((try? weightFileContents(of: config)).flatMap { try? quantizationBits($0) } == nil)
+        #expect(ModelEOSPolicy.artifactEOSTokenIds(modelDirectory: snapshot) == nil)
+        await loop.dropVerifiedWeights(Self.modelID)
+        #expect(try quantizationBits(weightFileContents(of: config)) == 4)
+    }
+
+    @Test("the verified files must carry their catalog names; without the manifest the load serves no digest")
+    func catalogNamesBindTheDigest() async throws {
+        let path = try makeSnapshot("names")
+        defer { try? FileManager.default.removeItem(at: path) }
+        let manifest = try catalogManifest(for: path)
+        let named = try await makeLoop(modelHash: nil, catalog: ManifestCatalog(manifest))
+        #expect(try await named.readVerifiedWeights(modelId: Self.modelID, modelPath: path) == manifest.aggregateSHA256)
+        await named.dropVerifiedWeights(Self.modelID)
+
+        // Same bytes and order under another name: the digest matches, the names do not.
+        let renamed = try catalogManifest(for: path, renamed: ["config.json": "config.bin"])
+        #expect(ProviderLoop.catalogNameMismatch(
+            try #require(VerifiedWeightFiles.read(snapshotDir: path)).entries, manifest: renamed) == "config.bin")
+        let refused = try await makeLoop(modelHash: nil, catalog: ManifestCatalog(renamed))
+        await #expect(throws: InferenceError.self) {
+            _ = try await refused.readVerifiedWeights(modelId: Self.modelID, modelPath: path)
+        }
+
+        // No catalog answer: the files still load verified, with no digest.
+        let unreachable = try await makeLoop(modelHash: nil, catalog: ManifestCatalog(manifest, reachable: false))
+        #expect(try await unreachable.readVerifiedWeights(modelId: Self.modelID, modelPath: path) == nil)
+        #expect(await unreachable.hasVerifiedWeightFilesForTesting(Self.modelID))
+        await unreachable.dropVerifiedWeights(Self.modelID)
+
+        // A catalog that keeps no manifest for the model leaves the digest as before.
+        let unlisted = try await makeLoop(modelHash: nil, catalog: ManifestCatalog(nil))
+        #expect(try await unlisted.readVerifiedWeights(modelId: Self.modelID, modelPath: path) == manifest.aggregateSHA256)
+        await unlisted.dropVerifiedWeights(Self.modelID)
+    }
+
+    @Test("captured tokenizer and config bytes are the verified bytes")
+    func capturedArtifactsAreTheVerifiedBytes() async throws {
         let path = try makeSnapshot("artifacts")
         defer { try? FileManager.default.removeItem(at: path) }
         let loop = try await makeLoop(modelHash: nil)
         _ = try await loop.readVerifiedWeights(modelId: Self.modelID, modelPath: path)
-        _ = try VerifiedModelArtifacts.captureVerified(from: path)
+        let verified = try VerifiedModelArtifacts.captureVerified(from: path).requiredBytes(for: "config.json")
 
-        try ModelLoadingFixtures.rewriteKeepingSizeAndTime(
-            path.appendingPathComponent("config.json"), with: Data(#"{"model_type":"gpt_osz"}"#.utf8))
-        #expect(throws: VerifiedWeightFileError.artifactMismatch(name: "config.json")) {
+        // A same-size edit with its time restored: the verified bytes, or a refusal.
+        let edited = Data(#"{"model_type":"gpt_osz"}"#.utf8)
+        try ModelLoadingFixtures.rewriteKeepingSizeAndTime(path.appendingPathComponent("config.json"), with: edited)
+        let captured = try? VerifiedModelArtifacts.captureVerified(from: path).requiredBytes(for: "config.json")
+        #expect(captured == nil || captured == verified)
+        // A tokenizer file added after the read was not verified.
+        try ModelLoadingFixtures.rewriteKeepingSizeAndTime(path.appendingPathComponent("config.json"), with: verified)
+        let added = path.appendingPathComponent("tokenizer_config.json")
+        try Data("{}".utf8).write(to: added)
+        #expect(throws: VerifiedWeightFileError.unverified(path: added.path)) {
             _ = try VerifiedModelArtifacts.captureVerified(from: path)
         }
-        // A tokenizer file added after the read was not verified either.
-        try ModelLoadingFixtures.rewriteKeepingSizeAndTime(
-            path.appendingPathComponent("config.json"), with: Data(#"{"model_type":"gpt_oss"}"#.utf8))
-        try Data("{}".utf8).write(to: path.appendingPathComponent("tokenizer_config.json"))
-        #expect(throws: VerifiedWeightFileError.artifactMismatch(name: "tokenizer_config.json")) {
-            _ = try VerifiedModelArtifacts.captureVerified(from: path)
-        }
 
-        // Without a registered read the capture is unchanged.
+        // Without a registered read the capture reads the directory.
         await loop.dropVerifiedWeights(Self.modelID)
-        _ = try VerifiedModelArtifacts.captureVerified(from: path)
+        #expect(try VerifiedModelArtifacts.captureVerified(from: path).bytes(for: "tokenizer_config.json") == Data("{}".utf8))
     }
 
     @Test("a completed load publishes its digest")

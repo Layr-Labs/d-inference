@@ -63,7 +63,8 @@ final class ChunkFrameWriter: @unchecked Sendable {
     /// WebSocket opcode for an encoded chunk frame: the compact v1 binary
     /// header selects `.binary`; JSON text selects `.text`.
     static func opcode(for frame: Data) -> NWProtocolWebSocket.Opcode {
-        CompactChunkFraming.isCompactChunkFrame(frame) ? .binary : .text
+        (CompactChunkFraming.isCompactChunkFrame(frame) || WireV2.isWireV2Frame(frame))
+            ? .binary : .text
     }
 
     /// Write a batch of frames inside a single `NWConnection.batch {}`.
@@ -79,7 +80,7 @@ final class ChunkFrameWriter: @unchecked Sendable {
         connection.batch {
             for frame in frames {
                 let context: NWConnection.ContentContext
-                if CompactChunkFraming.isCompactChunkFrame(frame) {
+                if CompactChunkFraming.isCompactChunkFrame(frame) || WireV2.isWireV2Frame(frame) {
                     if let existing = self.binaryContext {
                         context = existing
                     } else {

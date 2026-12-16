@@ -66,6 +66,14 @@ public actor CoordinatorClient {
     /// Resolved ONCE at init (env `DARKBLOOM_COMPACT_FRAMING=1` or injected):
     /// drives both the register offer and whether grants may be accepted.
     nonisolated internal let compactChunkFramingOptIn: Bool
+    /// Per-connection wire v2 negotiation (default off). Keys exist only after
+    /// a verified wire_v2 grant and are cleared at every connection boundary.
+    nonisolated internal let wireV2: WireV2NegotiationState
+    /// Resolved ONCE at init (env `DARKBLOOM_WIRE_V2=1` or injected).
+    nonisolated internal let wireV2OptIn: Bool
+    /// Fresh ephemeral handshake offered in this connection's register; nil
+    /// when v2 is off or no connection is being established.
+    internal var wireV2Handshake: WireV2Handshake?
 
     /// Active Network.framework WebSocket connection (replaces the prior
     /// `URLSessionWebSocketTask`). Outbound frames are written with the
@@ -199,7 +207,8 @@ public actor CoordinatorClient {
         reconnectPolicy: CoordinatorReconnectPolicy = CoordinatorReconnectPolicy(),
         linkLiveness: CoordinatorLinkLiveness = CoordinatorLinkLiveness(),
         inboundBacklog: CoordinatorInboundBacklog = CoordinatorInboundBacklog(),
-        compactChunkFramingOptIn: Bool = CompactChunkFraming.providerOptIn()
+        compactChunkFramingOptIn: Bool = CompactChunkFraming.providerOptIn(),
+        wireV2OptIn: Bool = WireV2.providerOptIn()
     ) {
         self.config = config
         self.ordinaryServingModelIDs = Set(config.models.map(\.id))
@@ -220,10 +229,14 @@ public actor CoordinatorClient {
         // retain cycle through the actor.
         let chunkLogger = CoordinatorWSLogger(
             subsystem: BuildEnvironment.current.serviceLogSubsystem, category: "coordinator.chunks")
-        let batcher = ChunkBatcher()
+        let wireV2State = WireV2NegotiationState(providerOptIn: wireV2OptIn)
+        let batcher = ChunkBatcher(v2Encoder: { records in wireV2State.encodeBatch(records) })
         let framing = CompactFramingNegotiation(providerOptIn: compactChunkFramingOptIn)
         self.chunkFraming = framing
         self.compactChunkFramingOptIn = compactChunkFramingOptIn
+        self.wireV2 = wireV2State
+        self.wireV2OptIn = wireV2OptIn
+        self.wireV2Handshake = nil
         self.chunkBatcher = batcher
         // Choose the hot-path encoder ONCE from the resolved opt-in: the
         // default-off path never reads the negotiation lock or does binary work.
@@ -258,7 +271,7 @@ public actor CoordinatorClient {
                 }
             }
         }
-        self.chunkSender = ChunkSender(batcher: batcher, encode: encode)
+        self.chunkSender = ChunkSender(batcher: batcher, encode: encode, wireV2: wireV2State)
     }
 
     /// Add a runtime-verified build to the advertised set so the coordinator

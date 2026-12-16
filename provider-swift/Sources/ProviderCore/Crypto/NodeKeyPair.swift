@@ -217,9 +217,9 @@ public struct NodeKeyPair: Sendable {
     /// A box sealed with a precomputed key is the secretbox of that key
     /// (`crypto_box_easy_afternm` is `crypto_secretbox_easy`), which is the
     /// only libsodium seal swift-sodium exposes with an explicit nonce.
-    func encryptPayloadFast(
+    func encryptRawWithSharedKey(
         sharedKey: Data, plaintext: some Collection<UInt8>, nonce: [UInt8]
-    ) throws -> EncryptedPayload {
+    ) throws -> Data {
         guard nonce.count == naclNonceSize else { throw CryptoError.encryptionFailed }
         let sealed = withZeroedCopy(of: plaintext) { message in
             withZeroedCopy(of: sharedKey) { key -> Bytes? in
@@ -227,9 +227,17 @@ public struct NodeKeyPair: Sendable {
             }
         }
         guard let sealed else { throw CryptoError.encryptionFailed }
-        return EncryptedPayload(
+        return Data(nonce + sealed)
+    }
+
+    func encryptPayloadFast(
+        sharedKey: Data, plaintext: some Collection<UInt8>, nonce: [UInt8]
+    ) throws -> EncryptedPayload {
+        EncryptedPayload(
             ephemeralPublicKey: publicKeyBase64,
-            ciphertext: Data(nonce + sealed).base64EncodedString()
+            ciphertext: try encryptRawWithSharedKey(
+                sharedKey: sharedKey, plaintext: plaintext, nonce: nonce
+            ).base64EncodedString()
         )
     }
 

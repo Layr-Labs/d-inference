@@ -209,6 +209,7 @@ extension ProviderLoop {
         frameCachePolicy: RequestCachePolicy = .default,
         answerPrefill: Bool = false,
         blind: BlindFrame? = nil,
+        wireV2Response: WireV2ResponseContext? = nil,
         send coordinatorSend: SendHandle,
         workFIFOGate: WorkFIFOGate? = nil
     ) async {
@@ -1155,30 +1156,37 @@ extension ProviderLoop {
             // approach does not measurably affect 80 TPS decode, making an
             // async encryption queue unnecessary.
             let sharedKey: Data
-            do {
-                sharedKey = try kp.precomputeSharedKey(
-                    recipientPublicKey: responsePublicKeyData
-                )
-            } catch {
-                log.error("[\(requestId)] response-key setup failed")
-                providerStats.incrementChunkEncryptionErrors()
-                finalizeProfile(0, 0, false, nil)
-                lookupReceiptFinalizer.sendTerminal(
-                    .inferenceError(
-                        requestId: requestId,
-                        failure: InferenceFailure(
-                            code: .encryptionFailure, statusCode: 502),
-                        profile: profile),
-                    fallbackFailure: .policy,
-                    send: send)
-                return
+            if let wireV2Response {
+                sharedKey = wireV2Response.sharedKey
+            } else {
+                do {
+                    sharedKey = try kp.precomputeSharedKey(
+                        recipientPublicKey: responsePublicKeyData
+                    )
+                } catch {
+                    log.error("[\(requestId)] response-key setup failed")
+                    providerStats.incrementChunkEncryptionErrors()
+                    finalizeProfile(0, 0, false, nil)
+                    lookupReceiptFinalizer.sendTerminal(
+                        .inferenceError(
+                            requestId: requestId,
+                            failure: InferenceFailure(
+                                code: .encryptionFailure, statusCode: 502),
+                            profile: profile),
+                        fallbackFailure: .policy,
+                        send: send)
+                    return
+                }
             }
             if rejectExpiredDeadline() { return }
             // Frames are padded only for a coordinator that asked to strip
             // the padding, and never for a blind request, whose frames the
-            // client opens (`ResponseFramePadding`).
+            // client opens (`ResponseFramePadding`). On wire v2 the sealer
+            // uses the session's derived per-request key and nonce prefix.
             let responseSealer = ResponseFrameSealer(
-                keyPair: kp, sharedKey: sharedKey, digestsFrames: blindFrame != nil,
+                keyPair: kp, sharedKey: sharedKey,
+                prefix: wireV2Response?.prefix ?? ResponseFrameSealer.randomPrefix(),
+                digestsFrames: blindFrame != nil,
                 padsFrames: blindFrame == nil && responsePadding == ResponseFramePadding.protocolVersion)
 
             /// Encrypts and emits an SSE frame string. Returns `false` if
@@ -1186,6 +1194,31 @@ extension ProviderLoop {
             /// immediately.  Uses the precomputed DH shared key so each
             /// call is ~1-2 us (symmetric-only), not ~150 us.
             let emitSSE: @Sendable (String) -> Bool = { sseData in
+                if wireV2Response != nil {
+                    let raw: Data
+                    do {
+                        raw = try responseSealer.sealFrameRaw(sseData.utf8)
+                    } catch {
+                        log.error("[\(requestId)] response-chunk encryption failed")
+                        providerStats.incrementChunkEncryptionErrors()
+                        finalizeProfile(0, 0, false, nil)
+                        lookupReceiptFinalizer.sendTerminal(
+                            .inferenceError(
+                                requestId: requestId,
+                                failure: InferenceFailure(
+                                    code: .encryptionFailure, statusCode: 502),
+                                profile: profile),
+                            fallbackFailure: .policy,
+                            send: send)
+                        return false
+                    }
+                    send.sendChunk(.inferenceChunkRaw(
+                        requestId: requestId,
+                        ciphertext: raw,
+                        publicKeyBase64: kp.publicKeyBase64
+                    ))
+                    return true
+                }
                 let encryptedPayload: EncryptedPayload
                 do {
                     encryptedPayload = try responseSealer.sealFrame(sseData.utf8)

@@ -129,6 +129,9 @@ struct KillSwitchForwardingTests {
         "DARKBLOOM_PREFIX_REQUIRE_TENANT_SALT",
         "DARKBLOOM_PREFIX_SHARED_MEDIA_PREFIX",
         "DARKBLOOM_PREFIX_RECURRENT_PROMPT_END",
+        // Qwen4 paged KV bounded-quantum tail (default off; only exact `1` in
+        // the SDK enables it; other values keep the parent layout).
+        "DARKBLOOM_QWEN4_PAGED_SEGMENT_TAIL",
     ]
 
     @Test func eachOptInIsForwardedOn() {

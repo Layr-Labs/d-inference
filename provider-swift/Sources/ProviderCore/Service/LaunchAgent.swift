@@ -770,6 +770,11 @@ public enum LaunchAgent: Sendable {
         GlobalKVCacheBudget.idleCacheSweepEnvironmentKey,
         EngineV2Factory.segmentRetentionEnvironmentKey,
         EngineV2Factory.segmentHostZerosEnvironmentKey,
+        // Qwen4 paged KV bounded-quantum tail (SDK opt-in, default off; only
+        // exact `1` enables it). Forwarded at the operator's value so an
+        // installed service and foreground runs parse the same switch; any
+        // other value keeps the parent power-of-two layout.
+        "DARKBLOOM_QWEN4_PAGED_SEGMENT_TAIL",
         EngineV2VisionPrefill.mediaPrepStreamEnvironmentKey,
         EngineV2VisionPrefill.gemmaMediaPrepStreamEnvironmentKey,
         SystemMemory.availabilityEnvironmentKey,

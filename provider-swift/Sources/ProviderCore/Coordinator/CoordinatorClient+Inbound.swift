@@ -5,6 +5,13 @@ import Foundation
 import Network
 
 extension CoordinatorClient {
+    /// Test seam: bind the connection/session state the inbound grant fence
+    /// checks without opening a socket.
+    internal func installInboundSessionForTesting(connection: NWConnection?, registered: Bool) {
+        nwConnection = connection
+        sessionRegistered = registered
+    }
+
     /// An already-resumed old timer must not poison a replacement connection.
     /// The nonce check and refusal run without an actor suspension between them.
     internal func expireMemberNegotiation(nonce: String, now: ContinuousClock.Instant = .now) {
@@ -147,6 +154,10 @@ extension CoordinatorClient {
             } catch { refuseMemberNegotiation() }
 
         case .compactFraming(let grant):
+            // Only an active, registered, non-shutdown connection may grant
+            // framing; a stale/swapped connection's grant is ignored.
+            guard let connection, nwConnection === connection,
+                  sessionRegistered, !shutdownRequested else { return }
             if chunkFraming.negotiate(protocolVersion: grant.protocolVersion) {
                 logger.info("Compact chunk framing granted: protocol=\(grant.protocolVersion)")
             }

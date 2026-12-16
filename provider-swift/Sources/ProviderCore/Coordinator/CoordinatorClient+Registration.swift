@@ -10,7 +10,10 @@ import os
 extension CoordinatorClient {
     // MARK: - Registration
 
-    internal func sendRegistration(connection: NWConnection) async throws {
+    /// Builds the exact registration message `sendRegistration` puts on the
+    /// wire. The chunk-framing offer uses the opt-in resolved once at client
+    /// init, never a fresh environment read.
+    internal func buildRegistrationMessage(for connection: NWConnection?) -> ProviderMessage {
         let privacyCapabilities = refreshedPrivacyCapabilities ?? config.privacyCapabilities ?? PrivacyCapabilities(
             textBackendInprocess: true,
             textProxyDisabled: true,
@@ -25,7 +28,7 @@ extension CoordinatorClient {
         // can't load now is left out (`Qwen4TruthfulListing`).
         let prefixCache = state.prefixCacheV2Advertisement()
         let autopilot = state.modelAutopilotRegistration
-        let registration = CoordinatorClientCodec.registrationMessage(
+        return CoordinatorClientCodec.registrationMessage(
             from: config,
             models: registrationModels(),
             privacyCapabilities: privacyCapabilities,
@@ -43,11 +46,16 @@ extension CoordinatorClient {
             autopilotInventory: autopilot.inventory,
             memberRegistrationNonce: memberNegotiation?.nonce,
             clusterResume: nativePairMember?.resumeClaim,
-            appAttestResumeNonce: nwConnection === connection ? appAttestResumeNonce : nil,
+            appAttestResumeNonce: connection != nil && nwConnection === connection ? appAttestResumeNonce : nil,
             // A hold survives reconnects: the fresh session must not look
             // routable until its first heartbeat.
-            busy: state.busy
+            busy: state.busy,
+            chunkFramingOptIn: compactChunkFramingOptIn
         )
+    }
+
+    internal func sendRegistration(connection: NWConnection) async throws {
+        let registration = buildRegistrationMessage(for: connection)
         let jsonData = try ProviderProtocolCodec.encodeProviderMessage(registration)
         guard let jsonString = String(data: jsonData, encoding: .utf8) else {
             throw CoordinatorError.encodingFailed

@@ -14,43 +14,74 @@ public enum CompactChunkFraming {
     public static let protocolVersion = 1
     public static let magic: UInt8 = 0xDA
     public static let chunkFrameType: UInt8 = 0x01
+    /// Maximum encoded binary chunk frame size, matching the Go coordinator.
+    public static let maxFrameBytes = 10 * 1024 * 1024
 
     /// Provider opt-in flag: strictly `DARKBLOOM_COMPACT_FRAMING=1`.
     public static func providerOptIn(
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Bool {
-        environment[providerEnvironmentKey]?.trimmingCharacters(in: .whitespaces) == "1"
+        environment[providerEnvironmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines) == "1"
     }
 
-    /// Protocol version to advertise in `register`, or nil when the flag is off.
+    /// Protocol version to advertise in `register`, or nil when not offering.
+    ///
+    /// An explicit caller opt-in (`optIn`) resolves once and wins over the
+    /// environment; an explicit `configured` offer is not re-gated on the
+    /// environment. Only v1 is supported: any other configured version is
+    /// omitted rather than offered.
     public static func offeredProtocol(
+        optIn: Bool? = nil,
         configured: Int? = nil,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Int? {
-        guard providerOptIn(environment: environment) else { return nil }
-        let version = configured ?? protocolVersion
-        return version > 0 ? version : nil
+        let enabled = optIn ?? (configured != nil ? true : providerOptIn(environment: environment))
+        guard enabled else { return nil }
+        if let configured {
+            return configured == protocolVersion ? protocolVersion : nil
+        }
+        return protocolVersion
     }
 
     /// `[0xDA, 0x01, 0x01]` + uvarint-length-prefixed UTF-8 request_id, data,
     /// ephemeral_public_key, ciphertext (Go `binary.PutUvarint`).
-    public static func encode(_ chunk: ProviderMessage.InferenceResponseChunk) -> Data {
+    ///
+    /// Rejects frames above ``maxFrameBytes`` and refuses an `EncryptedPayload`
+    /// with either field empty: the wire carries encrypted_data iff both fields
+    /// are non-empty, matching Go's required-pair JSON shape.
+    public static func encode(_ chunk: ProviderMessage.InferenceResponseChunk) throws -> Data {
+        let ephemeralPublicKey = chunk.encryptedData?.ephemeralPublicKey ?? ""
+        let ciphertext = chunk.encryptedData?.ciphertext ?? ""
+        if chunk.encryptedData != nil,
+           ephemeralPublicKey.isEmpty || ciphertext.isEmpty {
+            throw EncodeError.incompleteEncryptedData
+        }
+        let total = 3
+            + encodedFieldLength(chunk.requestId)
+            + encodedFieldLength(chunk.data)
+            + encodedFieldLength(ephemeralPublicKey)
+            + encodedFieldLength(ciphertext)
+        guard total <= maxFrameBytes else { throw EncodeError.frameTooLarge(total) }
         var frame = Data()
-        frame.reserveCapacity(
-            3 + chunk.requestId.utf8.count + chunk.data.utf8.count
-                + (chunk.encryptedData?.ephemeralPublicKey.utf8.count ?? 0)
-                + (chunk.encryptedData?.ciphertext.utf8.count ?? 0) + 16)
+        frame.reserveCapacity(total)
         frame.append(magic)
         frame.append(UInt8(protocolVersion))
         frame.append(chunkFrameType)
         appendField(chunk.requestId, to: &frame)
         appendField(chunk.data, to: &frame)
-        appendField(chunk.encryptedData?.ephemeralPublicKey ?? "", to: &frame)
-        appendField(chunk.encryptedData?.ciphertext ?? "", to: &frame)
+        appendField(ephemeralPublicKey, to: &frame)
+        appendField(ciphertext, to: &frame)
         return frame
     }
 
+    /// Decodes a v1 frame. Frames over ``maxFrameBytes`` are rejected before
+    /// materializing their bytes. Invalid UTF-8 field bytes are rejected with
+    /// `.invalidUTF8` (Go's string decode is byte-preserving); this is safe
+    /// because the provider never decodes inbound chunk frames in production.
     public static func decode(_ data: Data) throws -> ProviderMessage.InferenceResponseChunk {
+        guard data.count <= maxFrameBytes else {
+            throw DecodeError.frameTooLarge(data.count)
+        }
         let bytes = [UInt8](data)
         guard !bytes.isEmpty else { throw DecodeError.truncatedHeader }
         guard bytes[0] == magic else { throw DecodeError.invalidMagic(bytes[0]) }
@@ -69,12 +100,17 @@ public enum CompactChunkFraming {
         guard index == bytes.count else {
             throw DecodeError.trailingBytes(bytes.count - index)
         }
-        let encryptedData: EncryptedPayload? =
-            ephemeralPublicKey.isEmpty && ciphertext.isEmpty
-            ? nil
-            : EncryptedPayload(
+        let encryptedData: EncryptedPayload?
+        switch (ephemeralPublicKey.isEmpty, ciphertext.isEmpty) {
+        case (true, true):
+            encryptedData = nil
+        case (false, false):
+            encryptedData = EncryptedPayload(
                 ephemeralPublicKey: ephemeralPublicKey,
                 ciphertext: ciphertext)
+        default:
+            throw DecodeError.incompleteEncryptedData
+        }
         return ProviderMessage.InferenceResponseChunk(
             requestId: requestId,
             data: payload,
@@ -95,6 +131,21 @@ public enum CompactChunkFraming {
     private static func appendField(_ string: String, to data: inout Data) {
         appendUvarint(string.utf8.count, to: &data)
         data.append(contentsOf: string.utf8)
+    }
+
+    private static func encodedFieldLength(_ string: String) -> Int {
+        let count = string.utf8.count
+        return uvarintLength(count) + count
+    }
+
+    private static func uvarintLength(_ value: Int) -> Int {
+        var remaining = UInt64(max(0, value))
+        var length = 1
+        while remaining >= 0x80 {
+            remaining >>= 7
+            length += 1
+        }
+        return length
     }
 
     private static func appendUvarint(_ value: Int, to data: inout Data) {
@@ -137,7 +188,13 @@ public enum CompactChunkFraming {
         }
     }
 
+    public enum EncodeError: Error, Equatable, Sendable {
+        case frameTooLarge(Int)
+        case incompleteEncryptedData
+    }
+
     public enum DecodeError: Error, Equatable, Sendable {
+        case frameTooLarge(Int)
         case truncatedHeader
         case invalidMagic(UInt8)
         case unsupportedVersion(UInt8)
@@ -145,6 +202,7 @@ public enum CompactChunkFraming {
         case truncatedField
         case malformedVarint
         case invalidUTF8
+        case incompleteEncryptedData
         case trailingBytes(Int)
     }
 }
@@ -166,10 +224,10 @@ internal final class CompactFramingNegotiation: @unchecked Sendable {
     }
 
     /// Accepts the coordinator's grant only when this provider opted in and the
-    /// granted protocol is at least the version it offered.
+    /// granted protocol is exactly v1.
     @discardableResult
     func negotiate(protocolVersion: Int) -> Bool {
-        guard providerOptIn, protocolVersion >= CompactChunkFraming.protocolVersion else {
+        guard providerOptIn, protocolVersion == CompactChunkFraming.protocolVersion else {
             return false
         }
         lock.withLock { negotiated = true }

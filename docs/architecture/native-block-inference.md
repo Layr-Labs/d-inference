@@ -1,6 +1,6 @@
 # Native block-generation adapter
 
-> Last updated: 2026-12-15
+> Last updated: 2026-12-16
 
 This page explains the native block engine and its provider bridge boundary.
 DiffusionGemma uses explicit native-container ownership through ordinary slot
@@ -338,6 +338,12 @@ absolute-expiry checks remain in place. Native first-block projections and fleet
 routing need separate qualification before serving activation.
 
 ### Qwen4 serving boundaries
+
+With no thinking control or reasoning budget, Qwen4 MoE text requests with
+`logprobs: true` or an output limit of 1–1,024 default to answer-first even
+when planned. These defaults match the native planner. A local rollback
+that changes the prompt drops the plan's scope, receipt nonce and demand. Explicit controls,
+media and JSON defaults retain their earlier precedence.
 
 Normal paged A3B serving uses complete SSD checkpoints when eligible. It
 does not host the hybrid RAM bank: `PrefixCachePolicy.hybridConfig` leaves

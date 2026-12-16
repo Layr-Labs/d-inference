@@ -913,8 +913,9 @@ extension ProviderLoop {
             rejectInvalidRequest(refusal)
             return
         }
+        let compatiblePlan = templateControls.compatiblePlan(plannedCache, for: chatRequest, modelType: modelType)
         let (historyNullContext, historyNullServedCold) = ToolCallHistoryNullCache.servingContext(
-            plannedCache, for: chatRequest, modelType: modelType,
+            compatiblePlan, for: chatRequest, modelType: modelType,
             managedSuper: slot.modelContainer.nemotronSuper != nil)
         if historyNullServedCold {
             stats.incrementPromptCacheSkippedToolCallNull()

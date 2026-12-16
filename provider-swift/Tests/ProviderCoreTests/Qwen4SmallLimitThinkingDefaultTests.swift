@@ -55,17 +55,25 @@ struct Qwen4SmallLimitThinkingDefaultTests {
         }
     }
 
-    @Test func coordinatorPlannedRequestsSuppressImplicitSmallLimitThinkingOff() {
+    @Test func coordinatorPlannedRequestsKeepAnswerFirst() {
         Qwen4SmallLimitThinkingDefault.$testEnabled.withValue(true) {
             for type in Self.qwen4Types {
                 let small = Self.request(maxTokens: 64)
                 let planned = Self.controls("{}").servingCoordinatorRequest(planned: true)
+                let plan = RemotePrefixCacheContext(cacheScope: "account", cacheReceiptNonce: "attempt", repeatedPrefixTokens: 512)
+                #expect(planned.compatiblePlan(plan, for: small, modelType: type) == plan)
+                Qwen4SmallLimitThinkingDefault.$testEnabled.withValue(false) {
+                    let cold = planned.compatiblePlan(plan, for: small, modelType: type)
+                    #expect(!cold.cacheEnabled && cold.receiptNonce == nil && cold.donationDemand == nil)
+                }
+                #expect(planned.compatiblePlan(plan, for: Self.request(maxTokens: 1025), modelType: type) == plan)
+                #expect(Self.controls(#"{"enable_thinking":true}"#).compatiblePlan(plan, for: small, modelType: type) == plan)
                 let unplanned = Self.controls("{}").servingCoordinatorRequest(planned: false)
                 let plannedThinking = MultiModelBatchSchedulerEngine.templateAdditionalContext(
                     for: small, controls: planned, modelType: type)?["enable_thinking"] as? Bool
                 let unplannedThinking = MultiModelBatchSchedulerEngine.templateAdditionalContext(
                     for: small, controls: unplanned, modelType: type)?["enable_thinking"] as? Bool
-                #expect(plannedThinking == nil, "\(type) planned preserves token-0 default thinking")
+                #expect(plannedThinking == false)
                 #expect(unplannedThinking == false, "\(type) unplanned keeps small-limit default")
                 // Explicit caller controls still take effect on planned requests.
                 let explicitOff = Self.controls(#"{"enable_thinking": false}"#).servingCoordinatorRequest(planned: true)

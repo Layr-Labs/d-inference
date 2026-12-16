@@ -5,10 +5,7 @@ import Testing
 
 @testable import ProviderCore
 
-/// Qwen4-35B-A3B's prompt contract names its own renderer (F22): no
-/// coordinator prompt sidecar renders its prompts (native encoder, or its
-/// template with Transformers' filters), so nothing may share its contract or
-/// plan it. Every other family keeps its contract byte for byte.
+/// A3B's native planner contract must not alias either template renderer.
 @Suite("Qwen4 prompt contract identity")
 struct Qwen4PromptContractIdentityTests {
     /// A model directory holding the contract's three files for `modelType`.

@@ -46,7 +46,7 @@ struct Qwen4LogprobsThinkingDefaultTests {
         }
     }
 
-    @Test func coordinatorPlannedLogprobsSuppressesImplicitThinkingOff() {
+    @Test func coordinatorPlannedLogprobsKeepsAnswerFirst() {
         for type in Self.qwen4Types {
             let planned = Self.controls(#"{"logprobs": true, "top_logprobs": 5, "max_tokens": 64}"#)
                 .servingCoordinatorRequest(planned: true)
@@ -56,10 +56,13 @@ struct Qwen4LogprobsThinkingDefaultTests {
                 for: Self.request(), controls: planned, modelType: type)
             let unplannedContext = MultiModelBatchSchedulerEngine.templateAdditionalContext(
                 for: Self.request(), controls: unplanned, modelType: type)
-            #expect(plannedContext?["enable_thinking"] == nil, "\(type) planned preserves token-0 default")
+            #expect(plannedContext?["enable_thinking"] as? Bool == false)
             #expect(unplannedContext?["enable_thinking"] as? Bool == false, "\(type) unplanned keeps logprobs default")
             let explicitOff = Self.controls(#"{"logprobs": true, "enable_thinking": false}"#)
                 .servingCoordinatorRequest(planned: true)
+            let plan = RemotePrefixCacheContext(cacheScope: "account", cacheReceiptNonce: "attempt")
+            #expect(planned.compatiblePlan(plan, for: Self.request(), modelType: type) == plan)
+            #expect(explicitOff.compatiblePlan(plan, for: Self.request(), modelType: type) == plan)
             let explicitContext = MultiModelBatchSchedulerEngine.templateAdditionalContext(
                 for: Self.request(), controls: explicitOff, modelType: type)
             #expect(explicitContext?["enable_thinking"] as? Bool == false, "\(type) explicit control honored")

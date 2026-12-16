@@ -12,11 +12,8 @@ public enum PromptContractIdentity {
     /// template: the native encoder (`encoding_qwen4.py`'s port) prints tool
     /// JSON as Transformers does and tokenizes each segment on its own, and
     /// with the encoder off the template renders with Transformers' filters.
-    /// No coordinator prompt sidecar renders either, so a plan made from the
-    /// shared renderer would contradict every receipt
-    /// (`prompt_anchor_mismatch`). Its contract names its own renderer, which
-    /// no sidecar or verified artifact matches: nothing plans its prompts
-    /// until the platform renders them the same way (`renderer(modelType:environment:)`).
+    /// Only a planner with the matching native segment encoder can share
+    /// this contract. The shared Jinja and encoder-off contracts differ.
     public static let qwen4MoEModelTypes: Set<String> = ["qwen4_moe", "qwen4_moe_text"]
     /// The renderer of a `qwen4_moe` contract with the native encoder on (the default).
     public static let qwen4NativeEncoderRenderer = "qwen4-native-encoder-v1"

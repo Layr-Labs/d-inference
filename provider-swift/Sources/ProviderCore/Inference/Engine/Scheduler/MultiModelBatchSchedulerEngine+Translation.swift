@@ -59,13 +59,6 @@ public struct ChatTemplateControls: Sendable, Equatable {
     /// (`InferenceRequest.answerPrefill`, `Inkling2AnswerPrefill`). Only the
     /// authenticated coordinator frame sets it, never a body.
     private(set) var answerPrefillHint = false
-    /// Whether the coordinator planned this request for its prompt cache
-    /// (`servingCoordinatorRequest(planned: true)`). When true, provider-only
-    /// implicit thinking-off defaults that the coordinator sidecar does not
-    /// mirror (such as Qwen4's small-limit and logprobs defaults, which alter
-    /// token 0's reasoning effort line) are suppressed so Block 0 anchors
-    /// remain identical to the coordinator's plan.
-    private(set) var coordinatorPlanned = false
 
     public init(
         reasoningEffort: String? = nil,
@@ -153,11 +146,9 @@ public struct ChatTemplateControls: Sendable, Equatable {
             copy.templateJSON.restoresDeclarationOrder = true
             return copy
         }
+        guard templateJSON != .init() else { return self }
         var copy = self
-        copy.coordinatorPlanned = true
-        if copy.templateJSON != .init() {
-            copy.templateJSON = .init(declarations: templateJSON.declarations)
-        }
+        copy.templateJSON = .init(declarations: templateJSON.declarations)
         return copy
     }
 
@@ -205,6 +196,27 @@ public struct ChatTemplateControls: Sendable, Equatable {
 
     var hasExplicitThinkingControl: Bool {
         enableThinking != nil || reasoningEffort != nil
+    }
+
+    /// The native planner always applies both defaults. When a local rollback
+    /// changes the prompt, serve without the plan or its receipt identity.
+    func compatiblePlan(_ plan: RemotePrefixCacheContext, for request: OpenAIChatCompletionRequest,
+                        modelType: String?) -> RemotePrefixCacheContext {
+        guard plan.cacheEnabled || plan.receiptNonce != nil,
+              !usesProviderAnswerFirst(request, modelType: modelType),
+              usesProviderAnswerFirst(request, modelType: modelType, planner: true),
+              !MediaIngest.hasMedia(request) else { return plan }
+        return RemotePrefixCacheContext(cacheScope: nil, cacheReceiptNonce: nil)
+    }
+
+    func usesProviderAnswerFirst(_ request: OpenAIChatCompletionRequest, modelType: String?,
+                                 planner: Bool = false) -> Bool {
+        guard !hasExplicitThinkingControl, request.reasoning?.enabled == nil, request.reasoning?.effort == nil,
+              reasoningBudgetTokens == nil else { return false }
+        return (logprobsRequested && Qwen4LogprobsThinkingDefault.applies(modelType: modelType,
+            enabled: planner || Qwen4LogprobsThinkingDefault.enabledInProcess))
+            || Qwen4SmallLimitThinkingDefault.applies(modelType: modelType, maxTokens: request.maxTokens,
+                enabled: planner || Qwen4SmallLimitThinkingDefault.currentlyEnabled)
     }
 }
 
@@ -269,36 +281,8 @@ extension MultiModelBatchSchedulerEngine {
             // control or a reasoning budget. The coordinator prompt sidecar
             // mirrors this rule.
             context["enable_thinking"] = false
-        } else if !controls.coordinatorPlanned
-            && controls.logprobsRequested
-            && Qwen4LogprobsThinkingDefault.applies(modelType: modelType)
-            && controls.enableThinking == nil && effort == nil
-            && controls.reasoningBudgetTokens == nil
-        {
-            // OpenAI logprobs cover the answer's tokens only, and Qwen4's
-            // default thinking can spend a small max_tokens before any answer:
-            // 64 tokens ended in reasoning with no logprob entries.
-            // A logprobs request with no thinking control therefore uses the
-            // no-thinking prompt on unplanned/local requests. Any explicit
-            // control (enable_thinking or its kwargs alias, reasoning_effort,
-            // reasoning.enabled, reasoning.effort, reasoning.max_tokens) keeps
-            // its meaning. Coordinator-planned requests suppress this implicit
-            // override so token 0's reasoning effort matches the sidecar plan.
-            context["enable_thinking"] = false
-        } else if !controls.coordinatorPlanned
-            && Qwen4SmallLimitThinkingDefault.applies(modelType: modelType, maxTokens: request.maxTokens)
-            && controls.enableThinking == nil && effort == nil
-            && controls.reasoningBudgetTokens == nil
-        {
-            // Qwen4's default thinking can spend a small output limit before
-            // any answer: the reply ends `length` with empty content. An
-            // unplanned/local request whose limit is at most the bound and
-            // that carries no thinking control uses the no-thinking prompt;
-            // any explicit control keeps its meaning,
-            // `DARKBLOOM_QWEN4_SMALL_LIMIT_THINKING_OFF=0` keeps the model's
-            // default thinking (`Qwen4SmallLimitThinkingDefault`), and
-            // coordinator-planned requests suppress this implicit override so
-            // token 0 matches the sidecar's prompt anchor.
+        } else if controls.usesProviderAnswerFirst(request, modelType: modelType) {
+            // Keep the answer and its logprobs reachable within the output limit.
             context["enable_thinking"] = false
         }
         if let effort {

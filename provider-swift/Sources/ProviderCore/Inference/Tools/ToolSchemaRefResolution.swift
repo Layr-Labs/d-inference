@@ -708,6 +708,8 @@ enum ToolSchemaRefResolution {
         // A member that types `null` is skipped, but the hops it took count:
         // the remembered type must not be reused where they wouldn't fit.
         var consulted = 0
+        var literalKind: String?
+        var literalConflict = false
         for key in ["anyOf", "oneOf", "allOf"] {
             let members = node[key] as? [Any] ?? []
             guard work.spendLookups(members.count / 64) else { return ("object", false, 0) }
@@ -746,9 +748,18 @@ enum ToolSchemaRefResolution {
                 guard work.spendLookups(memberValues.count / 64) else { return ("object", false, consulted) }
                 let memberKinds = Set(memberValues.map(jsonKind)).subtracting(["null"])
                 if memberKinds.count == 1, let kind = memberKinds.first {
-                    return (kind, true, consulted)
+                    if let existing = literalKind, existing != kind {
+                        literalConflict = true
+                    } else {
+                        literalKind = kind
+                    }
+                } else if memberKinds.count > 1 {
+                    literalConflict = true
                 }
             }
+        }
+        if refUnionTypes, !literalConflict, let literalKind {
+            return (literalKind, true, consulted)
         }
         var values: [Any] = []
         if let constant = node["const"] {

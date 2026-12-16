@@ -446,8 +446,9 @@ request boundary:
   keywords instead of falling back to `object`.
 - `DARKBLOOM_TOOL_SCHEMA_UNION_SIBLING_TYPE` (default off;
   `ToolConstraintValidation.swift`, `enforcesUnionSiblingType`) enforces a
-  sibling `type` beside `anyOf`/`oneOf` conjunctively when no branch types
-  the value, keeping render-hint, finite-match and reference exemptions.
+  sibling `type` conjunctively after a non-empty `anyOf`/`oneOf` match,
+  keeping render-hint (sibling type matches a branch), finite-match and
+  unresolved-reference exemptions.
 
 Adversarial CPU-only coverage lives in
 `provider-swift/Tests/ProviderCoreTests/Inference/Tools/ToolCallFuzzGemmaSchemaTests.swift`,

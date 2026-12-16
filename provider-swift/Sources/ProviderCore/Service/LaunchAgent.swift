@@ -660,8 +660,9 @@ public enum LaunchAgent: Sendable {
     /// infers a `$ref` target's type from union branch array types and
     /// literal/object/array keywords.
     /// `DARKBLOOM_TOOL_SCHEMA_UNION_SIBLING_TYPE`: off by default; an on word
-    /// enforces a sibling `type` beside `anyOf`/`oneOf` conjunctively when no
-    /// branch types the value.
+    /// enforces a sibling `type` conjunctively after a non-empty
+    /// `anyOf`/`oneOf` match, except render-hint, finite-match and unresolved
+    /// reference nodes.
     /// `DARKBLOOM_GEMMA_TOOL_ARGUMENT_CHECKS`: a Gemma 4 request's tool-call
     /// checks assert `format` and a non-literal `pattern` by default, whatever
     /// the two global switches say (`GemmaToolArgumentChecks`); an off word

@@ -293,7 +293,11 @@ enum ToolChoicePromptPolicy {
             return prepared
 
         case .function(let name):
-            guard let selected = request.tools?.first(where: { $0.function.name == name }) else {
+            guard !ToolConstraintValidation.exactUnicode || isValidFunctionName(name),
+                let selected = request.tools?.first(where: {
+                    ToolConstraintValidation.sameCallName($0.function.name, name)
+                })
+            else {
                 throw MultiModelBatchSchedulerEngineError.invalidToolPayload(
                     "tool_choice names an undeclared function", refusal: .invalidToolChoice)
             }

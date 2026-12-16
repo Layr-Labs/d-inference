@@ -44,10 +44,11 @@ enum ToolConstraintValidation {
         ProcessInfo.processInfo.environment[strictUnicodeEnvironmentKey])
     /// `DARKBLOOM_TOOL_SCHEMA_UNION_SIBLING_TYPE`: off unless `1`, `on`,
     /// `true` or `yes` (trimmed, any letter case). On, the broad validator
-    /// enforces a sibling `type` beside `anyOf`/`oneOf` conjunctively as
-    /// Draft-7 does when no branch types the value and it is not a render
-    /// hint; off keeps the parent union repair heuristic unchanged. Read once
-    /// per process; tests set `enforcesUnionSiblingType`.
+    /// enforces a sibling `type` conjunctively after a non-empty
+    /// `anyOf`/`oneOf` match, except render-hint unions (sibling type matches
+    /// a branch), finite-value matches and unresolved references; off keeps
+    /// the parent union repair heuristic unchanged. Read once per process;
+    /// tests set `enforcesUnionSiblingType`.
     static let unionSiblingTypeEnvironmentKey = "DARKBLOOM_TOOL_SCHEMA_UNION_SIBLING_TYPE"
     @TaskLocal static var enforcesUnionSiblingType = InklingAutoCallRetry.isEnabled(
         ProcessInfo.processInfo.environment[unionSiblingTypeEnvironmentKey])
@@ -267,7 +268,7 @@ enum ToolConstraintValidation {
     /// its references. Telemetry only: it refuses nothing.
     static func breaksDeclaration(_ call: ToolCall, prepared: ToolChoicePromptPolicy.Prepared) -> Bool {
         guard (exactUnicode ? ToolChoicePromptPolicy.isValidFunctionName(call.function.name) : true),
-            prepared.allowedToolNames.contains(call.function.name),
+            prepared.allowedToolNames.contains(where: { sameCallName($0, call.function.name) }),
             let tool = (prepared.declaredTools ?? prepared.tools)?
                 .first(where: { sameCallName($0.function.name, call.function.name) })
         else { return true }

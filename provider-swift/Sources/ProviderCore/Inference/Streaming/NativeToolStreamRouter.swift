@@ -895,7 +895,7 @@ struct NativeToolStreamRouter {
     /// name no declared function continues, `GPTOSSAutoToolConstraint`) or did
     /// not run (a cluster pair, a native-tracked engine, a declined request).
     /// With `DARKBLOOM_HARMONY_AUTO_TOOL_GRAMMAR` off, calls leave as generated.
-    private func refuseUndeclaredHarmonyCall(_ call: ToolCall) throws {
+    func refuseUndeclaredHarmonyCall(_ call: ToolCall) throws {
         guard let prepared = harmonyAutoChoice,
             !ToolConstraintValidation.allowsDeclaredName(call.function.name, in: prepared.allowedToolNames) else { return }
         throw MultiModelBatchSchedulerEngineError.toolChoiceViolation(ToolNoncomplianceCheck.undeclaredNameViolation)

@@ -34,6 +34,19 @@ struct ToolCallFuzzModelFamiliesTests {
                 "parser produced schema-invalid arguments: \(label)")
     }
 
+    /// Compare exact UTF-8 scalar bytes, not Swift String ==, which treats
+    /// precomposed and decomposed Unicode as equal.
+    private static func assertStringArgument(
+        _ call: ToolCall, _ key: String, bytesOf expected: String, label: String
+    ) {
+        guard case .string(let actual)? = call.function.arguments[key] else {
+            Issue.record("missing string argument \(key): \(label)")
+            return
+        }
+        #expect(Array(actual.utf8) == Array(expected.utf8),
+                "argument \(key) changed Unicode scalar bytes: \(label)")
+    }
+
     @Test(arguments: seeds)
     func qwen36And38StrictGrammarMatchesGeneratedSchemas(seed: UInt64) throws {
         var generator = FuzzSchemaGenerator(seed: seed)
@@ -60,6 +73,8 @@ struct ToolCallFuzzModelFamiliesTests {
                     Self.assertValidCall(call, schema: shape.jsonSchema, name: "fuzz_tool", label: label)
                 }
                 if let invalid = generator.invalidValue(shape) {
+                    #expect(!ToolConstraintValidation.satisfies(invalid.jsonValue, jsonSchema: shape.jsonSchema),
+                            "generator emitted a schema-valid invalid value: \(model.id) seed \(seed) iteration \(iteration)")
                     let invalidFrame = FuzzSupport.qwenFrame(name: "fuzz_tool", value: invalid)
                     #expect(StrictToolFixture.walk(invalidFrame, constraint) == nil,
                             "strict grammar admitted a schema-invalid call: \(model.id) seed \(seed) iteration \(iteration)")
@@ -87,13 +102,13 @@ struct ToolCallFuzzModelFamiliesTests {
             #expect(lightningCalls.count == 1 && lightningCalls[0].function.name == "computer", label)
             if let call = lightningCalls.first {
                 #expect(call.function.arguments["action"] == .string("screenshot"), label)
-                #expect(call.function.arguments["text"] == .string(value), "Lightning lost Unicode: \(label)")
+                Self.assertStringArgument(call, "text", bytesOf: value, label: "Lightning \(label)")
             }
             let superCalls = try NemotronSuperToolFixture.calls("Scrolling.</think>" + frame, superBody)
             #expect(superCalls.count == 1 && superCalls[0].function.name == "computer", label)
             if let call = superCalls.first {
                 #expect(call.function.arguments["action"] == .string("screenshot"), label)
-                #expect(call.function.arguments["text"] == .string(value), "Super lost Unicode: \(label)")
+                Self.assertStringArgument(call, "text", bytesOf: value, label: "Super \(label)")
             }
         }
         let open = "<tool_call>\n<function=computer>\n"
@@ -124,8 +139,14 @@ struct ToolCallFuzzModelFamiliesTests {
                         #expect(allowedActions.contains(action), "offset \(offset): \(action)")
                     }
                 }
+            } catch let error as NemotronSuperLocalOutput.Failure {
+                if case .malformedToolFrame = error {} else {
+                    Issue.record("unexpected Super cut failure \(error) at offset \(offset)")
+                }
+            } catch is MultiModelBatchSchedulerEngineError {
+                // A complete prefix whose arguments fail validation is refused; no invalid call completes.
             } catch {
-                // A cut frame may fail its parse; no invalid call completes.
+                Issue.record("unexpected Super cut error \(error) at offset \(offset)")
             }
         }
     }
@@ -222,6 +243,18 @@ struct ToolCallFuzzModelFamiliesTests {
             ]
             let normalized = try ChatTemplateFixes.normalizeMessages(messages, context: context)
             #expect(normalized.count == 2, "MiMo template seed \(seed) iteration \(iteration)")
+            let normalizedCalls = normalized[0]["tool_calls"] as? [[String: any Sendable]]
+            let normalizedFunction = normalizedCalls?.first?["function"] as? [String: any Sendable]
+            if let out = normalizedFunction?["arguments"] as? String {
+                #expect(Array(out.utf8) == Array(arguments.utf8),
+                        "MiMo normalized history changed Unicode scalar bytes: seed \(seed) iteration \(iteration)")
+            } else if let out = normalizedFunction?["arguments"] as? [String: any Sendable],
+                      let text = out["text"] as? String {
+                #expect(Array(text.utf8) == Array(value.utf8),
+                        "MiMo normalized history changed Unicode scalar bytes: seed \(seed) iteration \(iteration)")
+            } else {
+                Issue.record("MiMo normalized history lost tool-call arguments: seed \(seed) iteration \(iteration)")
+            }
             let frame = MiMoConsumerFixture.frame(value)
             for chunking in [1, 3, frame.count] {
                 let handler = try #require(try ToolStreamPreparation.makeHandler(
@@ -236,8 +269,8 @@ struct ToolCallFuzzModelFamiliesTests {
                 #expect(calls.count == 1, "MiMo parser count seed \(seed) chunking \(chunking)")
                 if let call = calls.first {
                     #expect(call.function.name == "echo")
-                    #expect(call.function.arguments["text"] == .string(value),
-                            "MiMo raw parser lost \(value.debugDescription) at chunking \(chunking)")
+                    Self.assertStringArgument(call, "text", bytesOf: value,
+                        label: "MiMo seed \(seed) chunking \(chunking) \(value.debugDescription)")
                     try ToolConstraintValidation.validate(calls, prepared: prepared)
                 }
             }
@@ -246,8 +279,11 @@ struct ToolCallFuzzModelFamiliesTests {
         let handler = try #require(try ToolStreamPreparation.makeHandler(
             request: request, prepared: prepared, modelType: "mimo_v2"))
         _ = handler.processChunk(undeclaredFrame)
+        let undeclaredCalls = handler.finish()
+        #expect(undeclaredCalls.map(\.function.name) == ["other"],
+                "MiMo parser dropped the undeclared call instead of returning it for refusal")
         #expect(throws: (any Error).self) {
-            try ToolConstraintValidation.validate(handler.finish(), prepared: prepared)
+            try ToolConstraintValidation.validate(undeclaredCalls, prepared: prepared)
         }
     }
 
@@ -266,7 +302,10 @@ struct ToolCallFuzzModelFamiliesTests {
                 + toolsJSON + "}"
             let normalized = ToolSchemaNormalization.ensureParameterTypes(in: Data(bodyString.utf8))
             let again = ToolSchemaNormalization.ensureParameterTypes(in: normalized)
-            #expect(normalized == again, "normalization is not idempotent seed \(seed) iteration \(iteration)")
+            let normalizedJSON = try JSONSerialization.jsonObject(with: normalized)
+            let againJSON = try JSONSerialization.jsonObject(with: again)
+            #expect(ToolSchemaNormalization.sameJSON(normalizedJSON, againJSON),
+                    "normalization is not idempotent seed \(seed) iteration \(iteration)")
             let request = try JSONDecoder().decode(OpenAIChatCompletionRequest.self, from: normalized)
             #expect(request.tools?.count == 1 && request.tools?.first?.function.name == "fuzz_tool")
             for modelType in modelTypes {
@@ -288,7 +327,7 @@ struct ToolCallFuzzModelFamiliesTests {
             }
             if let invalid = generator.invalidValue(shape) {
                 #expect(!ToolConstraintValidation.satisfies(invalid.jsonValue, jsonSchema: shape.jsonSchema),
-                        "generator emitted a schema-valid invalid value seed \(seed) iteration \(iteration)")
+                        "generator emitted an invalid value the broad validator accepts seed \(seed) iteration \(iteration)")
                 #expect(!ToolConstraintValidation.satisfies(invalid.jsonValue, schema: responseSchema),
                         "compiled response schema admitted a schema-invalid value seed \(seed) iteration \(iteration)")
             }

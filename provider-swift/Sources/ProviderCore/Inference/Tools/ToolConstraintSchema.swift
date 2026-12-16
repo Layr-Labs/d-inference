@@ -152,7 +152,8 @@ enum ToolConstraintSchemaCompiler {
             compiled.append(CompiledToolSchema(name: name, parameters: schema))
         }
 
-        if case .named(let selected) = mode, !names.contains(selected) {
+        if case .named(let selected) = mode,
+           !names.contains(where: { ToolConstraintValidation.sameCallName($0, selected) }) {
             throw ToolConstraintSchemaError.invalid(
                 "tool_choice names an undeclared function")
         }

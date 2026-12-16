@@ -128,6 +128,56 @@ struct Qwen4SegmentTokenCacheTests {
         #expect(base.calls == 3, "cold segment expired and had to be re-encoded")
     }
 
+    @Test(arguments: [false, true])
+    func nativeBridgeMatchesRenderStack(cache: Bool) async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: root) }
+        var vocab = ["<unk>": 0]
+        for value in 1...126 { vocab[String(UnicodeScalar(value)!)] = value }
+        let data: [String: Any] = ["model": ["type": "BPE", "vocab": vocab, "merges": [String](),
+            "unk_token": "<unk>"], "decoder": ["type": "Fuse"], "added_tokens": []]
+        try JSONSerialization.data(withJSONObject: data).write(to: root.appendingPathComponent("tokenizer.json"))
+        try Data(#"{"model_type":"qwen4_moe"}"#.utf8).write(to: root.appendingPathComponent("config.json"))
+        try Data(#"{"tokenizer_class":"Qwen4Tokenizer","unk_token":"<unk>"}"#.utf8)
+            .write(to: root.appendingPathComponent("tokenizer_config.json"))
+        try Data("unexpected fallback".utf8).write(to: root.appendingPathComponent("chat_template.jinja"))
+        let tokenizer = try await LocalTokenizerLoader(environment: [Qwen4SegmentTokenCache.environmentKey: cache ? "1" : "0"])
+            .load(from: root)
+        let scoped = try #require(tokenizer as? any PromptTokenCaching)
+        // With no added tokens the fixture's structure and data vocabularies are identical.
+        let reference = Qwen4DualSegmentTokenizer(structure: tokenizer, data: tokenizer)
+        typealias Object = [String: any Sendable]
+        var nested: Object = ["type": "string"]
+        for _ in 0..<60 { nested = ["type": "array", "items": nested] }
+        let function: Object = ["name": "inspect", "parameters": nested]
+        let call: Object = ["name": "inspect", "arguments": ["a": NSNull(), "b": [NSNull()]] as Object]
+        let history: [Object] = [
+            ["role": "user", "content": String(repeating: "abcd", count: 96)],
+            ["role": "assistant", "content": "", "tool_calls": [["id": "x", "type": "function", "function": call] as Object]],
+            ["role": "tool", "tool_call_id": "x", "content": "ok"],
+            ["role": "user", "content": "again"],
+        ]
+        let media: [Object] = [["role": "user", "content": [["type": "image"], ["type": "text", "text": "describe"]]]]
+        for messages in [history, media] {
+            let tools: [Object]? = messages.count == 1 ? nil : [["type": "function", "function": function]]
+            for context: Object in [[:], ["enable_thinking": false], ["enable_thinking": true, "reasoning_effort": "high"]] {
+                let expected = try TemplateRenderStack.run {
+                    try Qwen4NativeChatEncoding.tokens(messages: messages, tools: tools,
+                        additionalContext: context, tokenizer: reference)
+                }
+                let unscoped = try tokenizer.applyChatTemplate(messages: messages, tools: tools, additionalContext: context)
+                #expect(unscoped == expected)
+                for scope in ["a", "a", "b"] {
+                    let actual = try scoped.applyChatTemplate(messages: messages, tools: tools,
+                        additionalContext: context, promptCacheScope: scope)
+                    #expect(actual.prefix(256) == expected.prefix(256))
+                    #expect(actual == expected)
+                }
+            }
+        }
+    }
+
     @Test func encoderOutputIsUnchangedThroughTheCache() throws {
         let messages: [[String: any Sendable]] = [
             ["role": "user", "content": String(repeating: "Record 0001: amber birch cobalt delta. ", count: 20)],

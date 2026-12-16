@@ -7,6 +7,14 @@ import Network
 import os
 import Sodium
 
+/// TCP keepalive cadence for the provider WebSocket connection: a dead peer or
+/// half-open NAT path is detected after roughly idle + interval * count.
+enum CoordinatorTCPKeepAlive {
+    static let idleSeconds = 30
+    static let intervalSeconds = 10
+    static let count = 3
+}
+
 extension CoordinatorClient {
     // MARK: - Connection Loop
 
@@ -96,6 +104,12 @@ extension CoordinatorClient {
         // hot path where each frame must leave immediately.
         let tcpOptions = NWProtocolTCP.Options()
         tcpOptions.noDelay = true
+        // Keepalive probes notice a dead or half-open coordinator path without
+        // waiting for the application-level ping timer alone (contract C).
+        tcpOptions.enableKeepalive = true
+        tcpOptions.keepaliveIdle = CoordinatorTCPKeepAlive.idleSeconds
+        tcpOptions.keepaliveInterval = CoordinatorTCPKeepAlive.intervalSeconds
+        tcpOptions.keepaliveCount = CoordinatorTCPKeepAlive.count
         params.defaultProtocolStack.transportProtocol = tcpOptions
 
         let wsOptions = NWProtocolWebSocket.Options()

@@ -32,7 +32,7 @@ extension GlobalKVCacheBudget {
         guard weightBytes > 0, !reservationExists(requestID) else { return nil }
         let (chargedBytes, overflow) = weightBytes.addingReportingOverflow(minimumKVBytes)
         guard !overflow else { return nil }
-        let owner = processLedger.createOwner()
+        let owner = processLedger.createOwner(category: .weights)
         do {
             let accepted = try processLedger.replaceCharge(
                 owner: owner.owner, expectedRevision: owner.revision,

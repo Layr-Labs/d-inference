@@ -1,6 +1,6 @@
 # Hardware support and the provider memory model
 
-> Last updated: 2026-11-24
+> Last updated: 2026-12-16
 
 What hardware the provider runs on and how it decides, in bytes, whether a
 model may load and how much KV cache each resident model may use. Read this to
@@ -1739,3 +1739,29 @@ fixtures do not qualify model residency, throughput or concurrent GPU loads.
 The [qwen stray thinking-close markers](inference.md#qwen-stray-thinking-close-markers) switch changes prompt/output
 processing only. It adds no hardware capability or memory grant; parser
 fixtures do not qualify model residency, throughput or concurrent GPU loads.
+
+## Unified category memory budget (default off)
+
+`DARKBLOOM_UNIFIED_MEMORY_BUDGET` is an unqualified, default-off accounting overlay on
+`ProcessMemoryLedger`, not a new hardware grant. Every ledger owner carries a class:
+`.weights` (pending model loads), `.kvCache` (request and media-decode reservations),
+`.hostBuffer` (RAM prefix checkpoints, copy/IO scratch and distributed media ingress),
+and `.native` (the engine's combined native charge, the parent default). Usable memory
+is `capBytes - activationReserveBytes` under the unchanged [`UnifiedMemoryCap`](#cap-and-reserves-unifiedmemorycap)
+policy. Class ceilings are integer basis points of usable memory, floor-divided:
+weights 90%, KV 90%, host buffers 20%, native 100%. Ceilings are independent maxima;
+the existing global bound still caps every class together at usable memory. Growth is
+refused at its class ceiling or the global bound without changing owner revision or
+ledger totals, and the refusal is counted per class. A policy shrink may leave a class
+or the ledger in debt; growth stays refused until the debt clears, while charge and
+coverage reductions remain available. `unifiedMemoryBudgetSnapshot()` reports per-class
+charged/materialized/unmaterialized/ceiling/debt/owner/refusal counts in fixed category
+order; it returns nil with the switch off, and the parent path runs unchanged. The
+switch is forwarded to the launchd provider job at its exact value.
+
+Evidence is CPU-only: `UnifiedMemoryBudgetTests`, `UnifiedMemoryBudgetForwardingTests`
+and the deterministic simulator (`scripts/unified-memory-budget-sim.swift`, which runs
+the real ledger sources with injected usage) cover off-path parity against an
+independent parent reference over 5,000 operations, class ceilings, debt recovery and
+concurrency. No GPU/M5 run, no production trace replay and no ON qualification exist
+yet; the class shares are policy starting points, not measured production budgets.

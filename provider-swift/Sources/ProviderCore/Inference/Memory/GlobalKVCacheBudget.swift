@@ -374,7 +374,7 @@ public actor GlobalKVCacheBudget {
     }
 
     private func commit(requestID: String, bytes: UInt64) -> Bool {
-        let owner = processLedger.createOwner()
+        let owner = processLedger.createOwner(category: .kvCache)
         func charge() throws -> ProcessMemoryLedger.OwnerState {
             try processLedger.replaceCharge(
                 owner: owner.owner, expectedRevision: owner.revision,

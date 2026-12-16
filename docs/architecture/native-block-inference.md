@@ -609,6 +609,23 @@ Adversarial CPU-only coverage lives in
 `ToolCallFuzzArgumentsTests.swift` and
 `QwenJSONSchemaRewriteWidenedValidationTests.swift`.
 
+## Unified category memory budget (default off)
+
+`DARKBLOOM_UNIFIED_MEMORY_BUDGET` adds default-off per-category accounting and
+class ceilings over `ProcessMemoryLedger` without changing native numerics, engine
+geometry or any model/chip dispatch path. Owners carry a class (weights for pending
+loads, KV for request reservations, host buffers for RAM prefix checkpoints, copy/IO
+scratch and distributed media ingress, and native for the engine aggregate). On, the
+ledger enforces integer floor-divided ceilings of usable memory (weights 90%, KV 90%,
+host buffers 20%, native 100%) beside the unchanged global cap; growth refused at a
+class or the global bound leaves owner revisions and totals unchanged, policy shrink
+reports debt while reductions stay available, and `unifiedMemoryBudgetSnapshot()`
+reports deterministic per-class counts. Off (including every rollback value), no
+ceiling, snapshot or class bookkeeping runs and the parent ledger path is unchanged.
+CPU-only tests and the deterministic simulator in `scripts/unified-memory-budget-sim.swift`
+cover off-path parity, ceiling refusals, debt recovery and concurrency; no GPU run or
+ON qualification exists. See [hardware and memory safeguards](hardware-support.md#unified-category-memory-budget-default-off).
+
 ## Related
 
 - [Provider inference engine](inference.md)

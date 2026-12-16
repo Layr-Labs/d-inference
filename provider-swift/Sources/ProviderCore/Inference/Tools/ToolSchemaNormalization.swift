@@ -78,8 +78,8 @@ enum ToolSchemaNormalization {
     static let maxNormalizedNodes = 100_000
 
     /// `DARKBLOOM_TOOL_SCHEMA_PASSTHROUGH`: on by default. A body whose tool
-    /// schemas the repair leaves as they were (already typed, the common case)
-    /// is returned as the caller's own bytes instead of re-encoded, so the
+    /// schemas the repair leaves unchanged and whose numbers are safe to
+    /// decode directly is returned as the caller's own bytes, so the
     /// decode that follows reads the same JSON on the single-parse
     /// `InboundChatRequest` fast path without a second serialization of the
     /// whole body. A body the repair changes is re-encoded as before.
@@ -105,8 +105,8 @@ enum ToolSchemaNormalization {
     /// `tools`, when it isn't a JSON object we can repair, or when it is past
     /// ``maxNormalizationBytes`` or its schemas past ``maxNormalizedNodes``.
     /// With ``passthroughEnabled`` (or a task's ``passthroughOverride``), a body
-    /// whose tools the repair leaves the same JSON (``sameJSON(_:_:)``) is also
-    /// returned unchanged.
+    /// whose tools the repair leaves the same JSON (``sameJSON(_:_:)``) can
+    /// skip serialization if the original number literals are also safe.
     static func ensureParameterTypes(in data: Data) -> Data {
         // Bound the work: skip the round-trip for oversized bodies (see the constant).
         guard data.count <= maxNormalizationBytes else { return data }
@@ -132,12 +132,55 @@ enum ToolSchemaNormalization {
         } catch {
             return data
         }
-        if passthroughOverride ?? passthroughEnabled, sameJSON(tools, normalizedTools) {
+        if passthroughOverride ?? passthroughEnabled, sameJSON(tools, normalizedTools),
+            hasSafeNumberLiterals(data) {
             return data
         }
         root["tools"] = normalizedTools
         guard let out = try? JSONSerialization.data(withJSONObject: root) else { return data }
         return out
+    }
+
+    /// JSONSerialization may already have rounded a literal that JSONDecoder
+    /// reads as an exact Int (e.g. 9007199254740993.0). Check the original
+    /// bytes, not NSNumber, across the whole body the old path re-encodes.
+    /// JSONSerialization has validated the syntax. Admit only safe integers
+    /// (including zero-only fractional suffixes); leave exponents, fractions
+    /// and signed zero to the legacy path rather than predict its rounding.
+    private static func hasSafeNumberLiterals(_ data: Data) -> Bool {
+        data.withUnsafeBytes { (bytes: UnsafeRawBufferPointer) in
+            var i = 0
+            while i < bytes.count {
+                switch bytes[i] {
+                case 0: return false // Non-UTF-8 input.
+                case 0x22: // Skip strings, including escaped quotes.
+                    i += 1
+                    while i < bytes.count, bytes[i] != 0x22 {
+                        i += bytes[i] == 0x5c ? 2 : 1
+                    }
+                    i += 1
+                case 0x2d, 0x30...0x39:
+                    let negative = bytes[i] == 0x2d
+                    if negative { i += 1 }
+                    var magnitude: UInt64 = 0
+                    while i < bytes.count, (0x30...0x39).contains(bytes[i]) {
+                        magnitude = magnitude * 10 + UInt64(bytes[i] - 0x30)
+                        guard magnitude < 1 << 53 else { return false }
+                        i += 1
+                    }
+                    if negative && magnitude == 0 { return false }
+                    if i < bytes.count, bytes[i] == 0x2e {
+                        i += 1
+                        while i < bytes.count, bytes[i] == 0x30 { i += 1 }
+                    }
+                    if i < bytes.count, ![0x20, 0x09, 0x0a, 0x0d, 0x2c, 0x5d, 0x7d].contains(bytes[i]) {
+                        return false
+                    }
+                default: i += 1
+                }
+            }
+            return true
+        }
     }
 
     /// Whether two JSONSerialization trees are the same JSON: objects with the

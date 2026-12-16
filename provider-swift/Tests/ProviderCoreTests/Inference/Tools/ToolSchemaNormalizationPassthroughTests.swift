@@ -42,6 +42,26 @@ struct ToolSchemaNormalizationPassthroughTests {
         #"{"type":"object","properties":{"x":{}}}"#,
     ]
 
+    private func numericEnum(_ literal: String) -> String {
+        #"{"type":"object","properties":{"x":{"type":"number","enum":[\#(literal)]}}}"#
+    }
+
+    @Test func numericFallbackChecksOriginalLiteralsAcrossTheBody() {
+        for literal in ["9007199254740993.0", "-9007199254740993", "0.123456789012345678", "1e2", "-0.0"] {
+            let input = body(numericEnum(literal))
+            #expect(normalized(input, passthrough: true) != input, "enum: \(literal)")
+            let outside = Data(String(decoding: body(typedSchemas[0]), as: UTF8.self)
+                .replacingOccurrences(of: "1.0", with: literal).utf8)
+            #expect(normalized(outside, passthrough: true) != outside, "temperature: \(literal)")
+        }
+        let quoted = body(#"{"type":"object","properties":{},"description":"escaped \" 9007199254740993.0 and 1e400"}"#)
+        #expect(normalized(quoted, passthrough: true) == quoted)
+        for value in ["1", "1.0", "9007199254740991", "-9007199254740991"] {
+            let input = body(numericEnum(value))
+            #expect(normalized(input, passthrough: true) == input)
+        }
+    }
+
     @Test func differentialAdmissionAndNormalizedRequests() throws {
         var schemas = typedSchemas + repairedSchemas + [
             #"{"type":"object","x-darkbloom-original-boolean-schema":true}"#,
@@ -52,6 +72,16 @@ struct ToolSchemaNormalizationPassthroughTests {
             #"{"type":"object","properties":{"n":{"type":"number","minimum":1e999}}}"#,
             #"{"type":"object","description":""# + String(repeating: "a", count: 4 << 20) + #""}"#,
             "null", "true", "[]", "{", "not-json"]
+        let numbers = [
+            "9007199254740993.0", "-9007199254740993.0", "9007199254740993", "-9007199254740993",
+            "9007199254740991", "9007199254740992", "-9007199254740992", "1e400", "-0.0", "-0", "1.0", "1",
+            "1e0", "1E+3", "-1.25e-2", "9.007199254740993e15", "90071992547409930e-1",
+            "0.123456789012345678", "1.2345678901234567", "1.0000000000000001", "1e-309", "1e-324", "1e-1000",
+            "1.00000000000000000000000000000000000000001", "1234567890123456789012345678901234567890",
+            "0.10000000000000001", "3.141592653589793", "0.00000000000000000000012345678901234567",
+            "1.1754943508222875e-38",
+        ]
+        schemas += numbers.map(numericEnum)
         let nodes = [#"{"type":"integer","enum":[0,1,2]}"#, #"{"enum":["é","e\u0301"]}"#,
             #"{"anyOf":[{"type":"string"},{"type":"null"}]}"#, ##"{"$ref":"#/$defs/x"}"##,
             #"{"type":["string","null"]}"#, #"{"oneOf":[true,false]}"#, "false", #"{"type":"boolean"}"#]

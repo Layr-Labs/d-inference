@@ -12,6 +12,14 @@
   member checked and registers. The worker refuses to start when its bound
   bytes have another digest, and a release-signed worker refuses to start
   without one.
+- The paged-attention kernels and the native Qwen4 kernel preambles are
+  compiled from Metal sources built into each binary; no process reads a
+  kernel source from a file or searches development directories for one. The
+  worker refuses to start unless its built-in paged-attention source has the
+  digest its owner passes (`--resource-library-sha256`), which under a pair
+  member equals the member's registered `resource_library_sha256`.
+- A release provider refuses to launch an installed cluster worker that cannot
+  compare both digests, such as the worker of an earlier release.
 - If Metal refuses the bytes, MLX loads no file. A first bind after MLX
   created its library is refused. `TMPDIR` no longer takes part: no temporary
   snapshot file is written.

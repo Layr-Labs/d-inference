@@ -12256,16 +12256,21 @@ types them ([fields](../reference/configuration.md#cluster-runtime-facts),
    then reads its `mlx.metallib` once into read-only memory, hashes those bytes
    and gives them to MLX before any GPU work (`WorkerMetallibBinding`, the same
    read as the provider's [runtime metallib binding](../reference/configuration.md#runtime-metallib-binding)),
-   so a later change to the file cannot change its kernels. The installed owner
-   hashes the library beside the pinned worker (`DistributedInstalledValidation`)
-   and passes that digest as `--metallib-sha256`; under a member it must equal
-   the digest the member checked and registers, which the member hands the
-   owner in `DARKBLOOM_CLUSTER_WORKER_METALLIB_SHA256` (`ClusterWorkerMetallibDigest`).
-   The worker compares the digest of the bytes it bound with that value before
-   any GPU work and refuses to start on a difference, so the member's digest is
-   the one Metal runs. A release-signed worker also refuses to start without the
-   value; a development worker started by hand without it runs its own bound
-   bytes and logs `launcher=none` with their digest.
+   so a later change to the file cannot change its kernels. The worker never
+   reads `pagedattention.metal`: it compiles the paged-attention source built
+   into its binary, and the shipped file is that source's copy. The installed
+   owner hashes both files beside the pinned worker (`DistributedInstalledValidation`)
+   and passes the digests as `--metallib-sha256` and `--resource-library-sha256`;
+   under a member each must equal the digest the member checked and registers,
+   which the member hands the owner in `DARKBLOOM_CLUSTER_WORKER_METALLIB_SHA256`
+   and `DARKBLOOM_CLUSTER_WORKER_RESOURCE_LIBRARY_SHA256` (`ClusterWorkerLaunchDigest`).
+   Before any GPU work the worker compares the digest of the bytes it bound and
+   of its built-in paged-attention source with those values and refuses to start
+   on a difference, so the member's digests are those of the code Metal runs. A
+   provider signed by the project's team refuses to launch a worker that cannot
+   compare both, and a release-signed worker refuses to start without them; a
+   development worker started by hand without them runs what it has and logs
+   `launcher=none` with the digests.
 2. The capability digest is the SHA-256 of the exact `--describe-runtime` output
    of the build's own worker, pinned to the worker hash just computed. A member's
    setup saves the same digest (`DistributedCapabilityProbe.verify` compares it).

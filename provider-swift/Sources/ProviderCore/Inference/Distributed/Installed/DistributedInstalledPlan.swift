@@ -408,11 +408,13 @@ struct DistributedInstalledPlan: Sendable {
     /// `dataPlane`: the owner received this worker's credential line (S16);
     /// the worker then keys its data plane and expects that line first.
     /// `prefixSSDKey`: the owner sends the rank's prefix-SSD key as the next
-    /// line; the argument names the scheme, never the key. `metallibSHA256`:
-    /// the library digest the worker must find in the bytes it gives MLX.
+    /// line; the argument names the scheme, never the key. `launchDigests`:
+    /// the verified digests the worker compares with the GPU code it runs,
+    /// appended in `ClusterWorkerLaunchDigest.allCases` order.
     func nativeArguments(binding: ClusterOwnerBinding, deadline: UInt64, startupDeadline: UInt64?,
                          attachment: ClusterOwnerBootstrapAttachment?, dataPlane: Bool = false,
-                         prefixSSDKey: Bool = false, metallibSHA256: String? = nil) throws -> [String] {
+                         prefixSSDKey: Bool = false,
+                         launchDigests: [ClusterWorkerLaunchDigest: String] = [:]) throws -> [String] {
         guard binding.identity == identity(epoch: binding.identity.membershipEpoch),
               binding.rank == configuration.localRank, binding.profile == capability.profile,
               binding.executionPlanSHA256 == partition.planSHA256,
@@ -423,7 +425,7 @@ struct DistributedInstalledPlan: Sendable {
               startupDeadline.map({ $0 > DispatchTime.now().uptimeNanoseconds
                   && $0 - DispatchTime.now().uptimeNanoseconds <= ClusterWorkerLimits.deadlineNanoseconds }) ?? true,
               attachment?.profile == bootstrap.ownerProfile,
-              metallibSHA256.map(ClusterWorkerMetallibDigest.isValid) ?? true else {
+              launchDigests.values.allSatisfy(ClusterWorkerLaunchDigest.isValid) else {
             throw ClusterConfigurationError.invalid("Native launch differs from installed owner binding")
         }
         guard configuration.tensorAssistant == nil || (dataPlane && startupDeadline != nil) else {
@@ -444,7 +446,7 @@ struct DistributedInstalledPlan: Sendable {
             + (startupDeadline.map { [DistributedInstalledWorkerFeatures.startupDeadlineArgument, String($0)] } ?? [])
             + (dataPlane ? ["--data-plane", ClusterWorkerDataPlaneTrust.argument] : [])
             + (prefixSSDKey ? ["--prefix-ssd-key", ClusterWorkerPrefixSSDKey.argument] : [])
-            + (metallibSHA256.map { [ClusterWorkerMetallibDigest.argument, $0] } ?? [])
+            + ClusterWorkerLaunchDigest.allCases.flatMap { digest in launchDigests[digest].map { [digest.argument, $0] } ?? [] }
             + mediaArguments
             + (attachment?.workerArguments ?? [])
     }

@@ -83,12 +83,19 @@ import Foundation
                 permitted: configuration.qualificationSwitchesPermitted, environment: environment)
             let stageResidency = try qualification.stageResidencyRequested(environment: environment)
             // After the configuration refusals, before any GPU work: MLX creates
-            // its default library from the bytes read and hashed here, and they
-            // must be the bytes the launcher checked.
+            // its default library from the bytes read and hashed here. They and
+            // the paged-attention source built into this binary must be what
+            // the launcher checked.
             let boundMetallib = try WorkerMetallibBinding.bindProcess()
-            let metallibLine = try WorkerMetallibBinding.requireLaunchDigest(bound: boundMetallib,
-                expected: configuration.expectedMetallibSHA256, required: servingGate.enforced)
-            FileHandle.standardError.write(Data((metallibLine + "\n").utf8))
+            for digest in ClusterWorkerLaunchDigest.allCases {
+                let running = switch digest {
+                case .metallib: boundMetallib
+                case .resourceLibrary: ClusterKernelSources.pagedAttentionSHA256
+                }
+                let line = try WorkerLaunchDigestCheck.require(digest, running: running,
+                    expected: configuration.launchDigests[digest], required: servingGate.enforced)
+                FileHandle.standardError.write(Data((line + "\n").utf8))
+            }
             let deadline = configuration.load.deadlineUptimeNanoseconds
             phases.mark("configure")
             // Fixed before any native initialization and before any other

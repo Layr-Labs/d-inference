@@ -11,10 +11,9 @@ struct WorkerConfiguration {
     let evidenceDirectory: String?
     /// When named by the owner, the worker ends itself here unless it is ready.
     let startupDeadlineUptimeNanoseconds: UInt64?
-    /// `--metallib-sha256`: the digest of the `mlx.metallib` the launcher
-    /// checked. The worker compares it with the bytes it gave MLX
-    /// (`WorkerMetallibBinding.requireLaunchDigest`).
-    let expectedMetallibSHA256: String?
+    /// Digests of the GPU code this worker runs, as its launcher checked them
+    /// (`ClusterWorkerLaunchDigest`); compared at startup (`WorkerLaunchDigestCheck`).
+    let launchDigests: [ClusterWorkerLaunchDigest: String]
     /// How the two ranks divide a request (`--generation-mode`); the pipeline
     /// when the argument is absent. Both ranks must be started with the same
     /// mode, and it must be one the registered model's resident row lists.
@@ -64,11 +63,11 @@ struct WorkerConfiguration {
         let names: Set<String> = ["--model-dir", "--rank", "--stage-cut", "--membership-epoch",
             "--model-id", "--artifact-sha256", "--configuration-sha256", "--peer0-id",
             "--peer0-build-sha256", "--peer1-id", "--peer1-build-sha256", "--deadline-uptime-nanoseconds"]
-        let optionalNames: Set<String> = ["--prefill-schedule", "--evidence-directory", "--startup-deadline-uptime-nanoseconds",
+        let optionalNames = Set<String>(["--prefill-schedule", "--evidence-directory", "--startup-deadline-uptime-nanoseconds",
             "--generation-mode", "--qualification-switches", "--keep-warm", "--mtp-depth", "--data-plane",
             "--prefix-ssd-key", "--tensor-shares", "--glm-qualification", "--runtime-profile",
             ClusterQwenTensorAssistantPolicy.inventoryArgument, ClusterQwenTensorAssistantPolicy.verificationArgument,
-            ClusterWorkerMetallibDigest.argument]
+        ] + ClusterWorkerLaunchDigest.allCases.map(\.argument))
         let bootstrapCounts = [0, WorkerBootstrapConfiguration.names.count, WorkerBootstrapConfiguration.names.count + 1]
         let counts = bootstrapCounts.map { names.count + $0 }.flatMap { required in
             (0...optionalNames.count).map { (required + $0) * 2 }
@@ -247,10 +246,15 @@ struct WorkerConfiguration {
             }
         }
         evidenceDirectory = fields["--evidence-directory"]
-        if let digest = fields[ClusterWorkerMetallibDigest.argument], !ClusterWorkerMetallibDigest.isValid(digest) {
-            throw WorkerFailure.invalid("Worker SHA256 must be lowercase hexadecimal")
+        var launchDigests = [ClusterWorkerLaunchDigest: String]()
+        for digest in ClusterWorkerLaunchDigest.allCases {
+            guard let value = fields[digest.argument] else { continue }
+            guard ClusterWorkerLaunchDigest.isValid(value) else {
+                throw WorkerFailure.invalid("Worker SHA256 must be lowercase hexadecimal")
+            }
+            launchDigests[digest] = value
         }
-        expectedMetallibSHA256 = fields[ClusterWorkerMetallibDigest.argument]
+        self.launchDigests = launchDigests
         let peers = try (0...1).map { index -> ClusterWorkerPeer in
             let label = fields["--peer\(index)-id"]!
             guard label.utf8.count <= 128, label.utf8.allSatisfy({ (33...126).contains($0) }) else {

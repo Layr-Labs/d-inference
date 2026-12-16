@@ -122,16 +122,39 @@ which uses `newLibraryWithData:error:`), not from a file, so the reported
 to the file cannot change them. The cluster worker binds the `mlx.metallib`
 beside it the same way before any GPU work.
 
-The worker then compares the digest of its bound bytes with
-`--metallib-sha256 <hex>`, the digest its launcher checked, and refuses to
-start when they differ. The installed owner always passes the digest of the
-library beside the worker it verified; a member that starts the owner puts the
-digest it checked and registers in the owner's
-`DARKBLOOM_CLUSTER_WORKER_METALLIB_SHA256`, and the owner refuses to launch
-unless the two are the same. A release-signed worker refuses to start without
-`--metallib-sha256`. A development worker started by hand without it runs its
-own bound bytes and writes `darkbloom-metallib-v1 sha256=<hex> launcher=none` to
-its standard error (`launcher=matched` when the value was given and matched).
+The other GPU code compiled at run time, the paged-attention kernels and the
+native Qwen4 kernel preambles that `MLXFast.metalKernel` compiles, comes from
+Metal sources built into each binary (MLXLMCommon's `EmbeddedMetalSources`,
+generated from the `.metal` files by
+`libs/mlx-swift-lm/scripts/embed-metal-sources.py`, whose `--check` fails when
+the generated file is stale). No process reads a kernel source from a file, and
+nothing searches the working directory, the directory of `argv[0]` or other
+bundles for one. The `.metal` files still ship, in
+`Contents/Resources/mlx-swift-lm_MLXLMCommon.bundle` and as
+`Contents/Helpers/pagedattention.metal` beside the worker, as the copies that
+release checks and members hash.
+
+The worker then compares what it runs with the digests its launcher checked,
+and refuses to start when one differs: `--metallib-sha256 <hex>` with its bound
+metallib bytes, and `--resource-library-sha256 <hex>` with the paged-attention
+source built into it. The installed owner passes the digests of the
+`mlx.metallib` and `pagedattention.metal` beside the worker it verified. A
+member that starts the owner puts the digests it checked and registers
+(`metallib_sha256`, `resource_library_sha256`) in the owner's
+`DARKBLOOM_CLUSTER_WORKER_METALLIB_SHA256` and
+`DARKBLOOM_CLUSTER_WORKER_RESOURCE_LIBRARY_SHA256`, and the owner refuses to
+launch unless each is the same. A provider signed by the project's team refuses
+to launch an installed worker that cannot compare both digests, such as the
+worker of an earlier release, and a release-signed worker refuses to start
+without both. A development worker started by hand without them runs what it
+has and writes `darkbloom-metallib-v1 sha256=<hex> launcher=none` and
+`darkbloom-resource-library-v1 sha256=<hex> launcher=none` to its standard error
+(`launcher=matched` when a value was given and matched).
+
+These checks cover what a process gives Metal: its bound metallib bytes and
+the Metal sources built into its binary. They do not cover Metal's own per-user
+cache of compiled GPU code, which Metal reuses across processes of the same
+macOS user.
 
 The binding refuses a source that is not a regular file, is empty, is larger
 than 1 GiB, or changes size while it is read. A first bind after MLX has
@@ -1586,7 +1609,7 @@ runtime digest, and the provider computes no facts for it
 | `schema` | `darkbloom_cluster_runtime_v2` |
 | `native_runtime_sha256` | SHA-256 of the signed `Contents/Helpers/darkbloom-cluster-worker` |
 | `metallib_sha256` | SHA-256 of `Contents/Helpers/mlx.metallib` |
-| `resource_library_sha256` | SHA-256 of `Contents/Helpers/pagedattention.metal` |
+| `resource_library_sha256` | SHA-256 of `Contents/Helpers/pagedattention.metal`, the shipped copy of the paged-attention source built into the worker; the worker refuses to start when its built-in source has another digest |
 | `placement_policy_sha256` | SHA-256 of the signed `Contents/Helpers/darkbloom-cluster-plan` |
 | `models` | 1 to 64 entries, sorted by `model` in byte order, unique |
 | `models[].model` | the catalog model ID the manifest names (`model_id`); 1 to 128 printable ASCII bytes |
@@ -1833,7 +1856,7 @@ in its development deployment (DevNet); see the coordinator's documentation in
 | Canonical bytes | Domain `darkbloom/coordinator-cluster-model-approval/v1` and a zero byte, then the cluster approval's layout without the placement digest and the six runtime digests: `id`, `model`, `generation`, `artifact_sha256`, bytes `1, 1, schedule`, frame, plaintext, records, cumulative, `not_after` (nanoseconds), member bounds, usable bytes, grant lease terms, numerics classes. Their SHA-256 is the `policy_sha256` the member registers. Two golden vectors are pinned in `ClusterModelApprovalTests` and in the coordinator's tests | `ClusterRuntimeApproval.canonicalPolicy`; `provider-swift/Sources/ProviderCore/Coordinator/NativePairMemberPolicy.swift` (`modelDomain`) |
 | Plan runtime block | The member's plan for a model approval carries `runtime`: `native_runtime_sha256` (the saved setup's `capability.runtimeBinarySHA256`), `capability_sha256` (the setup's `capabilitySHA256`), `resource_policy_sha256` (`DistributedInstalledNativeStart.resourcePolicySHA256` of the capability) and `profile_sha256` (`capability.profileFingerprint`). A plan for a build-pinned entry has none. The block is part of the plan, so both members must register the same one | `DistributedInstalledNativeStart.runtimeBlock`; `provider-swift/Sources/ProviderCore/Protocol/ClusterRosterRegistration.swift` (`ClusterPlan.runtime`) |
 | Metallib and resource library | Hashed once when the member builds its registration. The metallib digest also gives the device profile's numerics class. A model approval that lists numerics classes is in effect pinned to one metallib, because each class contains the first 8 hex characters of the metallib digest (`ClusterMemberDeviceProfile.numericsClass`); an empty list admits any class | `ClusterMemberPreparation.nativeMemberInstallation` |
-| Start | The start's worker, capability, resource-policy and profile digests must equal the member's own block; the artifact, schedule and limits must equal the entry's. At prepare, the worker hashes to the setup's pin and the metallib and resource library to the digests taken at registration; before the committed launch, the metallib and resource library are hashed again, and the member hands its owner that metallib digest for the worker to compare with the bytes it binds ([runtime metallib binding](#runtime-metallib-binding)). The owner admits the start against the same block from its own setup | `NativePairMemberPolicy.require`, `NativePairMemberInstallation` (`requireStart`, `verifyInstalledFiles`), `DistributedInstalledOwner.memberAuthorizer` |
+| Start | The start's worker, capability, resource-policy and profile digests must equal the member's own block; the artifact, schedule and limits must equal the entry's. At prepare, the worker hashes to the setup's pin and the metallib and resource library to the digests taken at registration; before the committed launch, the metallib and resource library are hashed again, and the member hands its owner those digests for the worker to compare with the metallib bytes it binds and the paged-attention source built into it ([runtime metallib binding](#runtime-metallib-binding)). The owner admits the start against the same block from its own setup | `NativePairMemberPolicy.require`, `NativePairMemberInstallation` (`requireStart`, `verifyInstalledFiles`), `DistributedInstalledOwner.memberAuthorizer` |
 
 ### Guided link setup
 

@@ -1,9 +1,11 @@
 import CryptoKit
+import DarkbloomClusterProtocol
+import DarkbloomClusterRuntime
 import XCTest
 @testable import DarkbloomClusterWorker
 
 /// The worker's read-once metallib binding, with a recorded install in place
-/// of `GPU.setDefaultLibrary`: no GPU work.
+/// of `GPU.setDefaultLibrary`, and its launch digest check: no GPU work.
 final class WorkerMetallibBindingTests: XCTestCase {
     private final class Installed: @unchecked Sendable {
         private let lock = NSLock()
@@ -86,27 +88,43 @@ final class WorkerMetallibBindingTests: XCTestCase {
         XCTAssertNil(refusing.sha256)
     }
 
-    /// The launcher's digest is compared with the bound bytes' before any GPU
-    /// work: a match runs, a difference never does, and only a worker outside
-    /// the release serving gate may start without one.
-    func testLaunchDigestMustMatchTheBoundBytes() throws {
+    /// Each launcher digest is compared with what the worker runs before any
+    /// GPU work: a match runs, a difference never does, and only a worker
+    /// outside the release serving gate may start without one.
+    func testLaunchDigestsMustMatchWhatTheWorkerRuns() throws {
         let executable = root.appendingPathComponent("darkbloom-cluster-worker")
-        let bytes = Data("launch-checked-library".utf8)
-        try bytes.write(to: root.appendingPathComponent("mlx.metallib"))
+        try Data("launch-checked-library".utf8).write(to: root.appendingPathComponent("mlx.metallib"))
         let bound = try WorkerMetallibBinding(install: { _ in }).bind(executableURL: executable)
+        let running: [ClusterWorkerLaunchDigest: String] = [
+            .metallib: bound, .resourceLibrary: ClusterKernelSources.pagedAttentionSHA256]
         let other = digest(Data("another-library".utf8))
+        let names: [ClusterWorkerLaunchDigest: String] = [.metallib: "metallib", .resourceLibrary: "resource-library"]
 
-        for required in [true, false] {
-            XCTAssertEqual(try WorkerMetallibBinding.requireLaunchDigest(bound: bound, expected: bound, required: required),
-                "darkbloom-metallib-v1 sha256=\(bound) launcher=matched")
-            XCTAssertThrowsError(try WorkerMetallibBinding.requireLaunchDigest(bound: bound, expected: other, required: required)) {
-                XCTAssertTrue("\($0)".contains("differ from the digest its launcher checked"), "\($0)")
+        for kind in ClusterWorkerLaunchDigest.allCases {
+            let value = try XCTUnwrap(running[kind]), name = try XCTUnwrap(names[kind])
+            for required in [true, false] {
+                XCTAssertEqual(try WorkerLaunchDigestCheck.require(kind, running: value, expected: value, required: required),
+                    "darkbloom-\(name)-v1 sha256=\(value) launcher=matched")
+                XCTAssertThrowsError(try WorkerLaunchDigestCheck.require(kind, running: value, expected: other, required: required)) {
+                    XCTAssertTrue("\($0)".contains("differs from the digest its launcher checked"), "\($0)")
+                }
             }
+            XCTAssertThrowsError(try WorkerLaunchDigestCheck.require(kind, running: value, expected: nil, required: true)) {
+                XCTAssertTrue("\($0)".contains(kind.argument), "\($0)")
+            }
+            XCTAssertEqual(try WorkerLaunchDigestCheck.require(kind, running: value, expected: nil, required: false),
+                "darkbloom-\(name)-v1 sha256=\(value) launcher=none")
         }
-        XCTAssertThrowsError(try WorkerMetallibBinding.requireLaunchDigest(bound: bound, expected: nil, required: true)) {
-            XCTAssertTrue("\($0)".contains("--metallib-sha256"), "\($0)")
-        }
-        XCTAssertEqual(try WorkerMetallibBinding.requireLaunchDigest(bound: bound, expected: nil, required: false),
-            "darkbloom-metallib-v1 sha256=\(bound) launcher=none")
+    }
+
+    /// The paged-attention source the worker compiles is built into it, and its
+    /// digest is that of the `pagedattention.metal` shipped beside the worker
+    /// (copied from the same mlx-swift-lm source), which members register.
+    func testCompiledInPagedSourceIsTheShippedFile() throws {
+        let shipped = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .appendingPathComponent("mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/Paged/pagedattention.metal")
+        XCTAssertEqual(ClusterKernelSources.pagedAttentionSHA256, digest(try Data(contentsOf: shipped)))
     }
 }

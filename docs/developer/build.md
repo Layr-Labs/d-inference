@@ -1511,7 +1511,7 @@ Qwen27 TP batching needs the matching `MLXLLM` task-local row policy and project
 protocol, media `MLXVLM` seams, Protocol/Placement, Runtime and Worker modules.
 Build that closure together; a worker lane setting alone does not install a
 native batch owner. The standalone tiny probe also needs the source-matched
-`mlx.metallib` and `pagedattention.metal` beside its binary. Preserve exact source
+`mlx.metallib` beside its binary; its paged-attention source is built in. Preserve exact source
 and resource hashes for both machines; see the [TP batch checks](test.md#qwen27-tensor-parallel-native-batch-checks).
 
 The automatic Qwen27 TP-width change builds the Placement and Runtime targets

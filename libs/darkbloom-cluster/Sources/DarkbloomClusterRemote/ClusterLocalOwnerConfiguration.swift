@@ -8,8 +8,8 @@ import DarkbloomClusterProtocol
 /// Only this Mac's typed lane count, optional synchronization choices, live
 /// and checkpoint KV precision switches (short lowercase names, resolved by the
 /// owner), GLM tensor-parallel decode switches (fixed names and values,
-/// `ClusterGLMTensorParallel.decodeSwitches`) and the worker metallib digest a
-/// member checked (`ClusterWorkerMetallibDigest`) are forwarded.
+/// `ClusterGLMTensorParallel.decodeSwitches`) and the worker launch digests a
+/// member checked (`ClusterWorkerLaunchDigest`) are forwarded.
 public struct ClusterLocalOwnerConfiguration: Sendable {
     public let installedDarkbloom: URL
     private let batchLanes: Int?
@@ -18,13 +18,14 @@ public struct ClusterLocalOwnerConfiguration: Sendable {
     private let kvQuantization: String?
     private let checkpointQuantization: String?
     private let glmDecodeSwitches: [String: String]
-    /// The SHA-256 of the worker's `mlx.metallib` that the member verified and
-    /// registers; the owner passes it to the worker, which refuses other bytes.
-    private let workerMetallibSHA256: String?
+    /// The digests of the GPU code the member verified and registers; the owner
+    /// passes them to the worker, which refuses to run anything else.
+    private let workerLaunchDigests: [ClusterWorkerLaunchDigest: String]
 
     public init(installedDarkbloom: URL, batchLanes: Int? = nil, fastSynchronization: Bool? = nil,
                 eagerFenceCommit: Bool? = nil, kvQuantization: String? = nil, checkpointQuantization: String? = nil,
-                glmDecodeSwitches: [String: String] = [:], workerMetallibSHA256: String? = nil) throws {
+                glmDecodeSwitches: [String: String] = [:],
+                workerLaunchDigests: [ClusterWorkerLaunchDigest: String] = [:]) throws {
         if let batchLanes, !(1...8).contains(batchLanes) {
             throw ClusterOwnerStateError.invalid("Installed local owner batch lanes must be 1...8")
         }
@@ -35,8 +36,8 @@ public struct ClusterLocalOwnerConfiguration: Sendable {
         where !(1...16).contains(name.utf8.count) || !name.utf8.allSatisfy({ (0x61...0x7a).contains($0) || (0x30...0x39).contains($0) }) {
             throw ClusterOwnerStateError.invalid("Installed local owner KV precision must be a short lowercase name")
         }
-        if let workerMetallibSHA256, !ClusterWorkerMetallibDigest.isValid(workerMetallibSHA256) {
-            throw ClusterOwnerStateError.invalid("Installed local owner worker metallib digest must be lowercase SHA-256")
+        guard workerLaunchDigests.values.allSatisfy(ClusterWorkerLaunchDigest.isValid) else {
+            throw ClusterOwnerStateError.invalid("Installed local owner worker launch digests must be lowercase SHA-256")
         }
         let path = installedDarkbloom.path
         guard installedDarkbloom.isFileURL, path.hasPrefix("/"), path.utf8.count <= 1024,
@@ -51,7 +52,7 @@ public struct ClusterLocalOwnerConfiguration: Sendable {
         self.kvQuantization = kvQuantization
         self.checkpointQuantization = checkpointQuantization
         self.glmDecodeSwitches = glmDecodeSwitches
-        self.workerMetallibSHA256 = workerMetallibSHA256
+        self.workerLaunchDigests = workerLaunchDigests
     }
 
     func launch(verifyLaunched: (@Sendable (pid_t) throws -> Void)? = nil) throws -> ClusterWorkerLaunch {
@@ -68,7 +69,7 @@ public struct ClusterLocalOwnerConfiguration: Sendable {
         if let kvQuantization { environment["DARKBLOOM_CBV2_KV_QUANTIZATION"] = kvQuantization }
         if let checkpointQuantization { environment["DARKBLOOM_CBV2_CHECKPOINT_QUANTIZATION"] = checkpointQuantization }
         environment.merge(glmDecodeSwitches) { current, _ in current }
-        if let workerMetallibSHA256 { environment[ClusterWorkerMetallibDigest.environmentName] = workerMetallibSHA256 }
+        for (digest, value) in workerLaunchDigests { environment[digest.environmentName] = value }
         return .init(executable: installedDarkbloom, arguments: ["cluster", "worker-owner", "--stdio"],
             environment: environment, verifyLaunched: verifyLaunched)
     }

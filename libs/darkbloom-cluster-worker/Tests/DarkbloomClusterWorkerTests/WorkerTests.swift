@@ -323,23 +323,25 @@ final class WorkerTests: XCTestCase {
         XCTAssertThrowsError(try WorkerConfiguration(arguments: args + ["--evidence-directory", "/a", "--evidence-directory", "/b"], now: 100))
     }
 
-    /// `--metallib-sha256` is optional and, when given, one lowercase SHA-256.
-    func testMetallibDigestArgumentIsOptionalAndCanonical() throws {
+    /// Each launch digest (`--metallib-sha256`, `--resource-library-sha256`) is
+    /// optional and, when given, one lowercase SHA-256.
+    func testLaunchDigestArgumentsAreOptionalAndCanonical() throws {
         let args = ["--model-dir", "/invented/model", "--rank", "1", "--stage-cut", "4",
             "--membership-epoch", "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", "--model-id", "registered_qwen35_9b",
             "--artifact-sha256", String(repeating: "a", count: 64), "--configuration-sha256", String(repeating: "b", count: 64),
             "--peer0-id", "one", "--peer0-build-sha256", String(repeating: "c", count: 64),
             "--peer1-id", "two", "--peer1-build-sha256", String(repeating: "d", count: 64),
             "--deadline-uptime-nanoseconds", "120000000100"]
-        XCTAssertNil(try WorkerConfiguration(arguments: args, now: 100).expectedMetallibSHA256)
-        let digest = String(repeating: "0123456789abcdef", count: 4)
-        XCTAssertEqual(try WorkerConfiguration(arguments: args + ["--metallib-sha256", digest], now: 100).expectedMetallibSHA256,
-                       digest)
-        for bad in [digest.uppercased(), String(digest.dropLast()), digest + "0", String(repeating: "g", count: 64), ""] {
-            XCTAssertThrowsError(try WorkerConfiguration(arguments: args + ["--metallib-sha256", bad], now: 100), bad)
+        XCTAssertEqual(try WorkerConfiguration(arguments: args, now: 100).launchDigests, [:])
+        let digest = String(repeating: "0123456789abcdef", count: 4), other = String(repeating: "fedcba9876543210", count: 4)
+        XCTAssertEqual(try WorkerConfiguration(arguments: args + ["--metallib-sha256", digest,
+            "--resource-library-sha256", other], now: 100).launchDigests, [.metallib: digest, .resourceLibrary: other])
+        for name in ["--metallib-sha256", "--resource-library-sha256"] {
+            for bad in [digest.uppercased(), String(digest.dropLast()), digest + "0", String(repeating: "g", count: 64), ""] {
+                XCTAssertThrowsError(try WorkerConfiguration(arguments: args + [name, bad], now: 100), bad)
+            }
+            XCTAssertThrowsError(try WorkerConfiguration(arguments: args + [name, digest, name, digest], now: 100))
         }
-        XCTAssertThrowsError(try WorkerConfiguration(arguments: args + ["--metallib-sha256", digest,
-            "--metallib-sha256", digest], now: 100))
     }
 
     /// `--generation-mode` is a closed choice that the named model's own row

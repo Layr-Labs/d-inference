@@ -14,19 +14,22 @@ struct DistributedInstalledValidation: Sendable {
     let manifest: ModelManifest
     let model: DistributedInstalledModel
     let workerFeatures: DistributedInstalledWorkerFeatures
-    /// The `mlx.metallib` beside the pinned worker, among `verifiedInputs`,
-    /// when the worker compares the bytes it gives MLX with a digest its owner
-    /// passes (`DistributedInstalledWorkerFeatures.acceptsMetallibDigest`).
-    let workerMetallib: DistributedInstalledFiles.Identity?
+    /// The files beside the pinned worker whose digests the owner passes to
+    /// it, among `verifiedInputs`: one for each launch digest the worker
+    /// compares (`DistributedInstalledWorkerFeatures.acceptedLaunchDigests`).
+    let workerLaunchInputs: [ClusterWorkerLaunchDigest: DistributedInstalledFiles.Identity]
 
     /// The largest worker executable read.
     private static let workerMaximumBytes = 256 * 1024 * 1024
-    /// The largest worker metallib read: the member's bound for the same file
+    /// The largest launch input read: the member's bound for the same files
     /// (`NativePairMemberInstallation.maximumInstalledFileBytes`).
-    private static let workerMetallibMaximumBytes = 256 * 1024 * 1024
+    private static let workerLaunchInputMaximumBytes = 256 * 1024 * 1024
 
-    static func validate(reference: ClusterConfigurationReference, paths: ClusterUserPaths,
-                         deadline: UInt64) throws -> Self {
+    /// `requireLaunchDigests`: refuse a worker that cannot compare every launch
+    /// digest. On by default, except in a build not signed by this project's
+    /// team (`DistributedInstalledHelperSignature.unsigned`).
+    static func validate(reference: ClusterConfigurationReference, paths: ClusterUserPaths, deadline: UInt64,
+                         requireLaunchDigests: Bool = DistributedInstalledHelperSignature.current != .unsigned) throws -> Self {
         let saved = try ClusterConfigurationStore(paths: paths).load(reference: reference)
         var plan = try DistributedInstalledPlan(saved: saved, paths: paths)
         let local = plan.localPeer
@@ -41,8 +44,13 @@ struct DistributedInstalledValidation: Sendable {
         try features.requireProgressGuard()
         try features.requireMiMoImageCandidate(required:plan.capability.media != nil)
         try features.requireGLMImageCandidate(required: plan.capability.glmImages != nil)
-        let metallib = try features.acceptsMetallibDigest ? workerMetallib(beside: executable, deadline: deadline) : nil
-        if let metallib { inputs.append(metallib) }
+        try features.requireLaunchDigests(required: requireLaunchDigests)
+        var launchInputs = [ClusterWorkerLaunchDigest: DistributedInstalledFiles.Identity]()
+        for digest in ClusterWorkerLaunchDigest.allCases where features.acceptedLaunchDigests.contains(digest) {
+            let input = try workerLaunchInput(digest, beside: executable, deadline: deadline)
+            launchInputs[digest] = input
+            inputs.append(input)
+        }
         let pinned = try verifyPinnedFiles(&plan, paths: paths, deadline: deadline)
         inputs += pinned.inputs
         // Recompute native profile/Plan/arithmetic metadata using the verified
@@ -51,45 +59,52 @@ struct DistributedInstalledValidation: Sendable {
         for input in inputs { try input.requireUnchanged() }
 
         let result = Self(plan: plan, verifiedInputs: inputs, workerExecutable: executable, manifest: pinned.manifest,
-            model: pinned.model, workerFeatures: features, workerMetallib: metallib)
+            model: pinned.model, workerFeatures: features, workerLaunchInputs: launchInputs)
         try result.requireUnchanged()
         try DistributedInstalledFiles.check(deadline)
         return result
     }
 
-    /// The library the worker reads (`ProcessMetallibImage.locate`): the one
-    /// beside it, or in its `Resources/`. The worker refuses to start unless
-    /// the bytes it gave MLX have this digest.
-    static func workerMetallib(beside executable: DistributedInstalledFiles.Identity,
-                               deadline: UInt64) throws -> DistributedInstalledFiles.Identity {
-        guard let url = ProcessMetallibImage.locate(besideExecutable: executable.url,
-                fileExists: { FileManager.default.fileExists(atPath: $0.path) }) else {
-            throw ClusterConfigurationError.invalid("No mlx.metallib beside the installed worker")
+    /// The file beside the worker that a launch digest names. The worker refuses to start unless the metallib
+    /// bytes it gave MLX (read from the file `ProcessMetallibImage.locate` finds, as here) and the paged-attention
+    /// source built into it (whose shipped copy is `pagedattention.metal`) have these digests.
+    static func workerLaunchInput(_ digest: ClusterWorkerLaunchDigest, beside executable: DistributedInstalledFiles.Identity,
+                                  deadline: UInt64) throws -> DistributedInstalledFiles.Identity {
+        let url: URL
+        switch digest {
+        case .metallib:
+            guard let found = ProcessMetallibImage.locate(besideExecutable: executable.url,
+                    fileExists: { FileManager.default.fileExists(atPath: $0.path) }) else {
+                throw ClusterConfigurationError.invalid("No mlx.metallib beside the installed worker")
+            }
+            url = found
+        case .resourceLibrary:
+            url = executable.url.deletingLastPathComponent().appendingPathComponent(digest.fileName)
         }
-        return try DistributedInstalledFiles.digest(url, maximumBytes: workerMetallibMaximumBytes, deadline: deadline).identity
+        return try DistributedInstalledFiles.digest(url, maximumBytes: workerLaunchInputMaximumBytes, deadline: deadline).identity
     }
 
-    /// The digest the owner passes to the worker (`--metallib-sha256`): that of
-    /// `workerMetallib`, nil for a worker that cannot compare one. When a member
-    /// started this owner it names the digest it checked and registers
-    /// (`ClusterWorkerMetallibDigest`); the two must agree, and a worker that
-    /// cannot compare it is refused.
-    func workerMetallibDigest(ownerEnvironment: [String: String]) throws -> String? {
-        try Self.workerMetallibDigest(verified: workerMetallib?.sha256, ownerEnvironment: ownerEnvironment)
+    /// The digests the owner passes to the worker: those of `workerLaunchInputs`. When a member started this owner
+    /// it names the digests it checked and registers (`ClusterWorkerLaunchDigest.environmentName`); each must agree,
+    /// and a worker that cannot compare one is refused.
+    func workerLaunchDigests(ownerEnvironment: [String: String]) throws -> [ClusterWorkerLaunchDigest: String] {
+        try Self.workerLaunchDigests(verified: workerLaunchInputs.mapValues(\.sha256), ownerEnvironment: ownerEnvironment)
     }
 
-    /// `verified`: the digest of the library beside a worker that compares
-    /// one, nil for a worker that cannot.
-    static func workerMetallibDigest(verified: String?, ownerEnvironment: [String: String]) throws -> String? {
-        guard let member = ownerEnvironment[ClusterWorkerMetallibDigest.environmentName] else { return verified }
-        guard ClusterWorkerMetallibDigest.isValid(member) else {
-            throw ClusterConfigurationError.invalid("The member's worker metallib digest is not a lowercase SHA-256")
-        }
-        guard let verified else {
-            throw ClusterConfigurationError.invalid("The installed worker cannot check its mlx.metallib; install a worker built with that check")
-        }
-        guard verified == member else {
-            throw ClusterConfigurationError.invalid("The installed worker's mlx.metallib differs from the one the member checked")
+    /// `verified`: the digests of the files beside the worker, for each digest it compares.
+    static func workerLaunchDigests(verified: [ClusterWorkerLaunchDigest: String],
+                                    ownerEnvironment: [String: String]) throws -> [ClusterWorkerLaunchDigest: String] {
+        for digest in ClusterWorkerLaunchDigest.allCases {
+            guard let member = ownerEnvironment[digest.environmentName] else { continue }
+            guard ClusterWorkerLaunchDigest.isValid(member) else {
+                throw ClusterConfigurationError.invalid("The member's \(digest.fileName) digest is not a lowercase SHA-256")
+            }
+            guard let checked = verified[digest] else {
+                throw ClusterConfigurationError.invalid("The installed worker cannot check its \(digest.fileName); install a worker built with that check")
+            }
+            guard checked == member else {
+                throw ClusterConfigurationError.invalid("The installed worker's \(digest.fileName) differs from the one the member checked")
+            }
         }
         return verified
     }

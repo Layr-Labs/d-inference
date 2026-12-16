@@ -5,7 +5,8 @@
 # rank's memory refused it ends alone (`aborted`, then `retired(aborted)`), the
 # worker keeps its model and serves the next request, one request and lanes.
 # Also WorkerMetallibBindingTests: the read-once metallib binding with a
-# recorded install in place of MLX's.
+# recorded install in place of MLX's, and the launch digest check
+# (`WorkerLaunchDigestCheck`).
 # CI runs them in shard 6 of Cluster Runtime Tests; nothing else runs this
 # package's tests. DARKBLOOM_WORKER_TEST_SCRATCH sets the build directory.
 set -euo pipefail

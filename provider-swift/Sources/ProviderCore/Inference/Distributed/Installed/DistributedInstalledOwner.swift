@@ -162,7 +162,7 @@ public enum DistributedInstalledOwner {
         return .init(executable: URL(fileURLWithPath: plan.localPeer.workerExecutable),
             arguments: try plan.nativeArguments(binding: binding, deadline: deadline, startupDeadline: startupDeadline,
                 attachment: attachment, dataPlane: dataPlaneTrust != nil, prefixSSDKey: prefixSSDKey != nil,
-                metallibSHA256: prepared.validation.workerMetallibDigest(ownerEnvironment: ownerEnvironment)),
+                launchDigests: prepared.validation.workerLaunchDigests(ownerEnvironment: ownerEnvironment)),
             environment: plan.nativeEnvironment(matrix: prepared.matrixURL, ownerEnvironment: ownerEnvironment),
             initialInput: input.isEmpty ? nil : input,
             verifyLaunched: try prepared.validation.workerExecutable.launchVerifier(.worker))

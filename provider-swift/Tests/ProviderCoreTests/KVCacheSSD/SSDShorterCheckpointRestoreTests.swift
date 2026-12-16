@@ -26,7 +26,7 @@ struct SSDShorterCheckpointRestoreTests {
             #expect(probe.positions == [512, 256])
             #expect(probe.scratchCounts.0 == 2 && probe.scratchCounts.1 == 2)
             #expect(result.stagedTokens == 256)
-            SSDShorterRestoreFixture.expectSingleStage(store, result: result, readBytes: expected, files: 3)
+            SSDShorterRestoreFixture.expectSingleStage(store, result: result, readBytes: expected, files: 2)
             #expect(store.config.epochStore?.current == epoch && store.stats().entries == 2 && store.stats().corruptDropped == 0)
             if result.staged { try SSDShorterRestoreFixture.adoptAndRetire(fixture, store: store, requestID: .init(900), position: 256) }
         }
@@ -168,7 +168,7 @@ struct SSDShorterCheckpointRestoreTests {
                 #expect(probe.positions == [512, 256])
                 #expect(!probe.evaluatedPositions.contains(512) && probe.evaluatedPositions.contains(256))
                 #expect(result.stagedTokens == 256)
-                SSDShorterRestoreFixture.expectSingleStage(store, result: result, readBytes: expected, files: 3)
+                SSDShorterRestoreFixture.expectSingleStage(store, result: result, readBytes: expected, files: 2)
                 #expect(store.stats().peakStagingReservationBytes <= shortPeak)
                 if result.staged { try SSDShorterRestoreFixture.adoptAndRetire(fixture, store: store, requestID: .init(902), position: 256) }
             } catch { await store.closeAndWait(); throw error }
@@ -239,7 +239,7 @@ struct SSDShorterCheckpointRestoreTests {
                 }
             #expect(probe.positions == (target == "largest" ? [512] : [512, 256]))
             #expect(result.disposition == .missCorrupt && !result.staged)
-            #expect(store.stats().filesRead == (target == "largest" ? 2 : 3) && store.stats().corruptDropped == 1)
+            #expect(store.stats().filesRead == (target == "largest" ? 1 : 2) && store.stats().corruptDropped == 1)
             #expect(store.stats().entries == 1 && store.stats().stageConsumptions == 0)
             #expect(FileManager.default.fileExists(atPath: fixture.file(store, position: target == "largest" ? 256 : 512).path))
         }

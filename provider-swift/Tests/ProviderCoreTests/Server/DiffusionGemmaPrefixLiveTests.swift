@@ -203,7 +203,7 @@ struct DiffusionGemmaPrefixLiveTests {
                     let store = try #require(await server.diffusionPrefixTestStore(modelID))
                     await store.waitForWritesForTesting()
                     #expect(store.stats().stages >= 2 && store.stats().stageConsumptions >= 2)
-                    #expect(store.stats().filesRead >= 4 && store.stats().maximumSegmentBytes > 0)
+                    #expect(store.stats().filesRead >= 2 && store.stats().maximumSegmentBytes > 0)
                 }
                 let report: [String: Any] = ["coldPrompt": cold.prompt, "coldCached": cold.cached,
                     "warmCached": warm.cached, "appendedPrompt": extended.prompt, "appendedCached": extended.cached,

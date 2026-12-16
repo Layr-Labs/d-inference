@@ -1104,6 +1104,13 @@ public actor ProviderLoop {
     /// reflect active/queued requests and adaptive batch-cap changes while
     /// long-running generations are still in flight.
     internal var capacityRefreshTask: Task<Void, Never>?
+    /// Single in-flight coalesced background capacity refresh triggered by
+    /// hot inference transitions (`scheduleAggregateCapacityUpdate`), plus a
+    /// dirty flag and generation token so shutdown/restart races cannot spawn
+    /// or clobber a task handle.
+    internal var coalescedCapacityUpdateTask: Task<Void, Never>?
+    internal var coalescedCapacityUpdatePending = false
+    internal var coalescedCapacityUpdateGeneration: UInt64 = 0
     /// Rebuild capacity on shared service acquisition/retirement, independently
     /// of slot counters and the periodic capacity monitor.
     internal var serviceAllowanceRefreshTask: Task<Void, Never>?

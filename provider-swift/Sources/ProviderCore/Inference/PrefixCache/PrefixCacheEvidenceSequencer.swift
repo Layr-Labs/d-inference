@@ -207,10 +207,16 @@ actor PrefixCacheEvidenceSequencer {
             valid(anchor: promptAnchor, capability: context.capability)
         else { return }
 
+        let checkpointSSD = receiptTier == .ssd
+            && context.capability.readyBoundaryMode == PrefixCacheV2Capability.checkpointBoundaryMode
+        var emittedStageMs = result.stageMs
         if result.outcome == .hit {
-            if receiptTier == .ssd,
-                context.capability.readyBoundaryMode == PrefixCacheV2Capability.checkpointBoundaryMode,
-                (result.requiredRecomputeTokens != 0 || (result.stageMs ?? 0) <= 0) { return }
+            if checkpointSSD {
+                // Keep dropping unmeasured (`nil`) SSD checkpoint hits while
+                // flooring measured sub-ms (`0 <= stageMs < 1.0`) restores to >= 1 ms.
+                guard result.requiredRecomputeTokens == 0, let rawStageMs = result.stageMs else { return }
+                emittedStageMs = max(1.0, rawStageMs)
+            }
             guard let matched = result.matchedAnchor,
                 valid(anchor: matched, capability: context.capability),
                 matched.tokenCount <= promptAnchor.tokenCount,
@@ -244,7 +250,7 @@ actor PrefixCacheEvidenceSequencer {
             tier: result.tier,
             requiredRecomputeTokens: UInt64(result.requiredRecomputeTokens),
             expectedPrefillTokensSaved: UInt64(result.prefillTokensSaved),
-            stageMs: result.stageMs)))
+            stageMs: emittedStageMs)))
 
         let pending = existing?.pendingReady
         var resolved = RequestState(promptAnchor: promptAnchor)
@@ -297,10 +303,15 @@ actor PrefixCacheEvidenceSequencer {
         }
         let explicitCheckpoints = receiptTier == .memory
             || context.capability.readyBoundaryMode == PrefixCacheV2Capability.checkpointBoundaryMode
+        var emittedStageMs = result.stageMs
+        if receiptTier == .ssd && explicitCheckpoints {
+            // Keep dropping unmeasured (`nil`) SSD checkpoint ready receipts
+            // while flooring measured sub-ms (`0 <= stageMs < 1.0`) estimates to >= 1 ms.
+            guard result.requiredRecomputeTokens == 0, let rawStageMs = result.stageMs else { return }
+            emittedStageMs = max(1.0, rawStageMs)
+        }
         guard (explicitCheckpoints || finalAnchor.tokenCount >= state.promptAnchor.tokenCount),
-            finalAnchor.tokenCount > UInt64(state.highestReadyTokens),
-            receiptTier != .ssd || !explicitCheckpoints
-                || (result.requiredRecomputeTokens == 0 && (result.stageMs ?? 0) > 0)
+            finalAnchor.tokenCount > UInt64(state.highestReadyTokens)
         else { return }
         let anchors: [PrefixCacheAnchor]
         if explicitCheckpoints {
@@ -334,7 +345,7 @@ actor PrefixCacheEvidenceSequencer {
             readyAnchors: anchors,
             requiredRecomputeTokens: UInt64(result.requiredRecomputeTokens),
             expectedPrefillTokensSaved: UInt64(result.expectedPrefillTokensSaved),
-            stageMs: result.stageMs)))
+            stageMs: emittedStageMs)))
         state.highestReadyTokens = Int(finalAnchor.tokenCount)
         state.pendingReady = nil
         requests[context.nonce] = state

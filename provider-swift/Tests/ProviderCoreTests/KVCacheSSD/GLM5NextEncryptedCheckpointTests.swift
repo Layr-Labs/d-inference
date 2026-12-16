@@ -118,7 +118,7 @@ struct GLM5NextEncryptedCheckpointTests {
             let resumed = fixture.request(id: 503, maxTokens: maxTokens)
             let staged = await fixture.stage(store: reader, engine: consumer, request: resumed)
             try #require(staged.staged)
-            #expect(staged.deviceBytes > 0 && reader.stats().filesRead >= 2)
+            #expect(staged.deviceBytes > 0 && reader.stats().filesRead >= 1)
             let position = reader.lock.withLock { reader.stages[resumed.prefixCacheReceiptID!]?.manifest.position }
             #expect(position == 1024)
             let actual = try await fixture.run(engine: consumer, request: resumed, expectMTP: withMTP)

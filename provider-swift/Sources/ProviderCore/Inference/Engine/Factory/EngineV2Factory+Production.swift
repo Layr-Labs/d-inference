@@ -239,7 +239,8 @@ extension EngineV2Factory {
             mtpConfig: mtpConfig,
             preparedBackend: preparedBackend,
             kvBudget: kvBudget,
-            constructionPurpose: constructionPurpose)
+            constructionPurpose: constructionPurpose,
+            environment: environment)
     }
 
     /// Consume the prepared resources exactly once. Preserve the scheduler config
@@ -260,7 +261,8 @@ extension EngineV2Factory {
         constructionPurpose: ConstructionPurpose = .serving,
         checkpointPartition: EngineV2BenchmarkCheckpointPartition = .production,
         engineShutdownTimeout: TimeInterval? = nil,
-        layerSubmissionStride: Int? = nil
+        layerSubmissionStride: Int? = nil,
+        environment: [String: String] = ProcessInfo.processInfo.environment
     ) throws -> ProductionBuild {
         if glm5NextTarget(model: model) != nil {
             guard let kvBudget,
@@ -304,7 +306,8 @@ extension EngineV2Factory {
                 || completePrefixCache != nil
         schedulerConfig.demandedShortCheckpointMinimumTokens = demandedShortCheckpointMinimumTokens(
             model: model, backend: preparedBackend.kind, store: completePrefixCache,
-            constructionPurpose: constructionPurpose, checkpointPartition: checkpointPartition)
+            constructionPurpose: constructionPurpose, checkpointPartition: checkpointPartition,
+            environment: environment)
         schedulerConfig.demandedCheckpointPartitionIncludesLongPrompts =
             benchmarkDemandedCheckpointPartitionIncludesLongPrompts(
                 model: model, backend: preparedBackend.kind, store: completePrefixCache,
@@ -312,7 +315,8 @@ extension EngineV2Factory {
         schedulerConfig.demandedCaptureBoundaryMinimumTokens = demandedCaptureBoundaryMinimumTokens(
             model: model, store: completePrefixCache)
         schedulerConfig.demandedLatestCheckpointMinimumTokens = demandedLatestCheckpointMinimumTokens(
-            model: model, backend: preparedBackend.kind, store: completePrefixCache)
+            model: model, backend: preparedBackend.kind, store: completePrefixCache,
+            environment: environment)
         let processOwner: (any CBv2ProcessMemoryOwner)?
         if let glmNative {
             guard glmNative.resources.backend === backend,

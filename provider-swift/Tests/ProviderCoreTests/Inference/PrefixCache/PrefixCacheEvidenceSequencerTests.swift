@@ -241,6 +241,59 @@ struct PrefixCacheEvidenceSequencerTests {
         withExtendedLifetime(sequencer) {}
     }
 
+    @Test("sub-millisecond SSD checkpoint lookup hit and ready receipts floor stageMs to >= 1 instead of dropping")
+    func subMillisecondSSDCheckpointReceiptsAreNotDropped() async throws {
+        let capability = PrefixCacheV2Capability(
+            modelId: "model", modelAggregateHash: String(repeating: "a", count: 64),
+            promptContractId: String(repeating: "b", count: 64), blockHashVersion: "dbk3",
+            blockSize: 256, cacheEpoch: "11111111-1111-1111-1111-111111111111", enabled: true, ready: true,
+            readyBoundaryMode: PrefixCacheV2Capability.checkpointBoundaryMode)
+        let sequencer = PrefixCacheEvidenceSequencer { capability }
+        defer { sequencer.shutdown() }
+        let messages = Messages()
+        let callbacks = try #require(sequencer.callbacks(
+            requestID: "fast", nonce: "fast-nonce", send: SendHandle(messages.append),
+            readyBoundaryMode: PrefixCacheV2Capability.checkpointBoundaryMode))
+        let matched = PrefixCacheAnchor(chainHash: String(repeating: "c", count: 64), tokenCount: 1024)
+        let readyAnchor = PrefixCacheAnchor(chainHash: String(repeating: "d", count: 64), tokenCount: 2048)
+        let prompt = PrefixCacheAnchor(chainHash: String(repeating: "e", count: 64), tokenCount: 2304)
+        callbacks.lookup(PrefixCacheLookupResult(
+            outcome: .hit, tier: .ssd, cachedTokens: 1024, prefillTokensSaved: 1024,
+            stageMs: 0, promptAnchor: prompt, matchedAnchor: matched))
+        callbacks.ready(PrefixCacheReadyResult(
+            readyTokens: 2048, requiredRecomputeTokens: 0, expectedPrefillTokensSaved: 2048,
+            tier: .ssd, stageMs: 0.25, finalAnchor: readyAnchor, readyAnchors: [matched, readyAnchor]))
+        callbacks.terminal(terminal(requestID: "fast", completed: true))
+        await waitForMessages(messages, count: 3)
+        let values = messages.snapshot
+        #expect(messageKinds(values) == ["lookup:fast", "ready:fast", "complete:fast"])
+        if case .prefixCacheLookupV2(let lookup) = values[0] {
+            #expect(lookup.stageMs == 1.0)
+        } else {
+            Issue.record("expected lookup v2 receipt")
+        }
+        if case .prefixCacheReadyV2(let ready) = values[1] {
+            #expect(ready.stageMs == 1.0)
+        } else {
+            Issue.record("expected ready v2 receipt")
+        }
+
+        // Unmeasured (`stageMs == nil`) SSD checkpoint receipts are still dropped.
+        let unmeasuredMessages = Messages()
+        let unmeasuredCallbacks = try #require(sequencer.callbacks(
+            requestID: "nil-stage", nonce: "nil-nonce", send: SendHandle(unmeasuredMessages.append),
+            readyBoundaryMode: PrefixCacheV2Capability.checkpointBoundaryMode))
+        unmeasuredCallbacks.lookup(PrefixCacheLookupResult(
+            outcome: .hit, tier: .ssd, cachedTokens: 1024, prefillTokensSaved: 1024,
+            stageMs: nil, promptAnchor: prompt, matchedAnchor: matched))
+        unmeasuredCallbacks.ready(PrefixCacheReadyResult(
+            readyTokens: 2048, requiredRecomputeTokens: 0, expectedPrefillTokensSaved: 2048,
+            tier: .ssd, stageMs: nil, finalAnchor: readyAnchor, readyAnchors: [matched, readyAnchor]))
+        unmeasuredCallbacks.terminal(terminal(requestID: "nil-stage", completed: true))
+        await waitForMessages(unmeasuredMessages, count: 1)
+        #expect(messageKinds(unmeasuredMessages.snapshot) == ["complete:nil-stage"])
+    }
+
     private func makeSequencer() -> PrefixCacheEvidenceSequencer {
         let value = capability()
         return PrefixCacheEvidenceSequencer { value }

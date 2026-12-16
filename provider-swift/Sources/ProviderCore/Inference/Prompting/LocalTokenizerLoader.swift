@@ -113,8 +113,10 @@ private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer,
     ) {
         self.upstream = upstream
         self.qwen4Segments = qwen4Segments
-        self.qwen4SegmentCache = qwen4Segments != nil && Qwen4SegmentTokenCache.enabledInProcess
-            ? Qwen4SegmentTokenCache() : nil
+        self.qwen4SegmentCache = qwen4Segments != nil
+            && Qwen4SegmentTokenCache.enabledInProcess
+            && Qwen4SegmentTokenCache.enabled(environment: environment)
+            ? Qwen4SegmentTokenCache(ttl: PromptTokenCachePolicy.ttl(environment: environment)) : nil
         heldBackBytes = Self.byteTokens(heldBackBy: upstream)
         self.chatTemplate = chatTemplate.map {
             HFTemplateFilters.bindingFilters(
@@ -196,7 +198,13 @@ private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer,
         tools: [[String: any Sendable]]?,
         additionalContext: [String: any Sendable]?
     ) throws -> [Int] {
-        try TemplateRenderStack.run {
+        if let qwen4Segments {
+            // Native non-Jinja encoder: skip the 16 MiB TemplateRenderStack OS
+            // thread spawn & semaphore wait on every prompt.
+            return try Qwen4NativeChatEncoding.tokens(
+                messages: messages, tools: tools, additionalContext: additionalContext, tokenizer: qwen4Segments)
+        }
+        return try TemplateRenderStack.run {
             try renderedTokens(messages: messages, tools: tools, additionalContext: additionalContext)
         }
     }
@@ -244,13 +252,19 @@ private struct LocalTokenizerBridge: @unchecked Sendable, MLXLMCommon.Tokenizer,
         additionalContext: [String: any Sendable]?,
         promptCacheScope: String
     ) throws -> [Int] {
-        try TemplateRenderStack.run {
-            if let qwen4Segments, let qwen4SegmentCache {
-                // The native encoder, reusing this scope's earlier long segments.
+        if let qwen4Segments {
+            // Native non-Jinja encoder: skip the 16 MiB TemplateRenderStack OS
+            // thread spawn & semaphore wait on every prompt.
+            if let qwen4SegmentCache {
                 return try Qwen4NativeChatEncoding.tokens(
                     messages: messages, tools: tools, additionalContext: additionalContext,
                     tokenizer: qwen4SegmentCache.scoped(qwen4Segments, scope: promptCacheScope))
             }
+            return try Qwen4NativeChatEncoding.tokens(
+                messages: messages, tools: tools, additionalContext: additionalContext,
+                tokenizer: qwen4Segments)
+        }
+        return try TemplateRenderStack.run {
             if let promptTokenCache, let tokens = promptTokenCache.applyChatTemplate(
                 messages: messages, tools: tools,
                 additionalContext: effectiveContext(additionalContext), scope: promptCacheScope)

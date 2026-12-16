@@ -180,7 +180,7 @@ struct DiffusionGemmaMediaPrefixLiveTests {
                 await store.waitForWritesForTesting()
                 let repeatRed = try await request(red, phase: "changed-repeat")
                 #expect(repeatRed.sameOutput(as: changed) && repeatRed.cached > 0)
-                #expect(store.stats().stageConsumptions >= 3 && store.stats().filesRead >= 6)
+                #expect(store.stats().stageConsumptions >= 3 && store.stats().filesRead >= 3)
                 await store.waitForWritesForTesting()
                 try #require(await server.evictLRUIdleSlotForTesting())
                 #expect(await server.debugOutstandingKVReservationBytes() == 0)

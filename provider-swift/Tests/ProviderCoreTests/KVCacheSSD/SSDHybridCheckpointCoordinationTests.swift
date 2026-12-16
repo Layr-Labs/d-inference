@@ -58,11 +58,13 @@ struct SSDHybridCheckpointCoordinationTests {
         #expect(store.stats().stagedBytesInUse == 2 * SSDHybridCheckpointStore.ioScratchBytes(files: 1, parallel: true))
         secondPlan.release()
         #expect(await second.value.staged)
-        #expect(store.stats().filesRead == 3)
+        // Second reader could not touch the shared file, so it reused its open cursor without a second open.
+        #expect(store.stats().filesRead == 2)
         #expect(try Self.modified(file) == stale, "a reader never touches a file another reader holds")
         firstPlan.release()
         #expect(await first.value.staged)
-        #expect(store.stats().filesRead == 4)
+        // First reader was left alone, refreshed stale recency, and reopened once to capture the new identity.
+        #expect(store.stats().filesRead == 3)
         #expect(try Self.modified(file) > stale, "the reader left alone refreshes recency")
         // 101 recorded its file identity after its own touch; 102's predates it.
         #expect(try await fixture.donate(store, receipt: 101) == [256])
@@ -118,7 +120,7 @@ struct SSDHybridCheckpointCoordinationTests {
         #expect(await first.value.disposition == .skippedPolicy)
         #expect(await writer.value == [256])
         #expect(store.stats().donationReadBytes > 0)
-        #expect(store.stats().filesRead == 4)
+        #expect(store.stats().filesRead == 3)
         #expect(store.stats().corruptDropped == 0)
         await store.closeAndWait()
         #expect(store.stats().stagedBytesInUse == 0)

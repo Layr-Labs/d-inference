@@ -16,7 +16,8 @@ public struct ShadowEnrollmentAttempt: Codable, Sendable {
         // Protocol 3 has a durable enrollment context for cross-session replay;
         // an attempt recorded under any other protocol is never resumed.
         guard self.keyID == keyID, clientHash.count == 32,
-              self.session.utf8.count == 44, Data(base64Encoded: self.session)?.count == 32,
+              WorkerRequestValidation.canonical32(self.session),
+              WorkerRequestValidation.canonical32(session),
               createdAt.timeIntervalSince(now) <= 0, now.timeIntervalSince(createdAt) <= 86400,
               self.protocolVersion == 3, protocolVersion == 3 else { return false }
         return true

@@ -301,6 +301,13 @@ public enum ProviderMessage: Sendable, Equatable {
         /// (`chunk_framing_protocol`); present only with
         /// DARKBLOOM_COMPACT_FRAMING=1, omitted by default.
         public var chunkFramingProtocol: Int?
+        /// Streaming wire v2 protocol offered (`wire_protocol`); present only
+        /// with DARKBLOOM_WIRE_V2=1 and a fresh session handshake, omitted by
+        /// default. `wire_session_id` and `wire_session_public_key` are the
+        /// provider's per-connection session id and ephemeral X25519 key.
+        public var wireProtocol: Int?
+        public var wireSessionID: String?
+        public var wireSessionPublicKey: String?
 
         public init(
             hardware: HardwareInfo,
@@ -344,11 +351,17 @@ public enum ProviderMessage: Sendable, Equatable {
             requestSigning: ProviderRequestSigning? = nil,
             attestationSigningProtocol: Int? = nil,
             chunkFramingProtocol: Int? = nil,
+            wireProtocol: Int? = nil,
+            wireSessionID: String? = nil,
+            wireSessionPublicKey: String? = nil,
             pressureProtocol: Int? = nil,
             pressure: ProviderPressureSignal? = nil
         ) {
             self.attestationSigningProtocol = attestationSigningProtocol
             self.chunkFramingProtocol = chunkFramingProtocol
+            self.wireProtocol = wireProtocol
+            self.wireSessionID = wireSessionID
+            self.wireSessionPublicKey = wireSessionPublicKey
             self.pressureProtocol = pressureProtocol
             self.pressure = pressure
             self.gemmaPromptContract = gemmaPromptContract
@@ -1097,6 +1110,9 @@ extension ProviderMessage: Codable {
         case attestationSigningProtocol = "attestation_signing_protocol"
         case requestSigning = "request_signing"
         case chunkFramingProtocol = "chunk_framing_protocol"
+        case wireProtocol = "wire_protocol"
+        case wireSessionID = "wire_session_id"
+        case wireSessionPublicKey = "wire_session_public_key"
         case modelAutopilot = "model_autopilot"
         case autopilotInventory = "autopilot_inventory"
         // Heartbeat
@@ -1268,6 +1284,11 @@ extension ProviderMessage: Codable {
             if let version = r.chunkFramingProtocol, version != 0 {
                 try container.encode(version, forKey: .chunkFramingProtocol)
             }
+            if let version = r.wireProtocol, version != 0 {
+                try container.encode(version, forKey: .wireProtocol)
+            }
+            try container.encodeIfPresent(r.wireSessionID, forKey: .wireSessionID)
+            try container.encodeIfPresent(r.wireSessionPublicKey, forKey: .wireSessionPublicKey)
             try Self.encodeBusy(r.busy, into: &container)
             try container.encodeIfPresent(r.pressureProtocol, forKey: .pressureProtocol)
             try Self.encodePressure(r.pressure, into: &container)
@@ -1583,6 +1604,10 @@ extension ProviderMessage: Codable {
                     Int.self, forKey: .attestationSigningProtocol),
                 chunkFramingProtocol: try container.decodeIfPresent(
                     Int.self, forKey: .chunkFramingProtocol),
+                wireProtocol: try container.decodeIfPresent(Int.self, forKey: .wireProtocol),
+                wireSessionID: try container.decodeIfPresent(String.self, forKey: .wireSessionID),
+                wireSessionPublicKey: try container.decodeIfPresent(
+                    String.self, forKey: .wireSessionPublicKey),
                 pressureProtocol: try container.decodeIfPresent(
                     Int.self, forKey: .pressureProtocol),
                 pressure: Self.decodePressure(from: container)
@@ -1880,6 +1905,10 @@ public enum CoordinatorMessage: Sendable, Equatable {
     /// compact binary format (contract B). Sent only to providers that offered
     /// `chunk_framing_protocol` in register.
     case compactFraming(CompactFraming)
+    /// Per-connection wire v2 session grant with the coordinator's ephemeral
+    /// session public key, signed by its request-signing key over the handshake
+    /// transcript. Sent only to providers that offered wire_protocol=2.
+    case wireV2(WireV2Grant)
 
     public struct InferenceRequest: Sendable, Equatable {
         public var requestId: String
@@ -2168,6 +2197,7 @@ extension CoordinatorMessage: Codable {
         case capacityProbe = "capacity_probe"
         case clusterMemberAccepted = "cluster_member_accepted"
         case compactFraming = "compact_framing"
+        case wireV2 = "wire_v2"
     }
 
     enum CodingKeys: String, CodingKey {
@@ -2214,8 +2244,13 @@ extension CoordinatorMessage: Codable {
         case executionRole = "execution_role"
         case memberRegistrationNonce = "member_registration_nonce"
         case providerID = "provider_id"
-        // CompactFraming
-        case compactFramingProtocol = "protocol"
+        // CompactFraming / WireV2Grant protocol version
+        case grantProtocol = "protocol"
+        case wireSessionID = "session_id"
+        case wireCoordinatorPublicKey = "coordinator_public_key"
+        case wireKeyID = "key_id"
+        case wireIssuedAtMs = "issued_at_ms"
+        case wireSignature = "signature"
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -2350,7 +2385,16 @@ extension CoordinatorMessage: Codable {
 
         case .compactFraming(let grant):
             try container.encode(TypeValue.compactFraming, forKey: .type)
-            try container.encode(grant.protocolVersion, forKey: .compactFramingProtocol)
+            try container.encode(grant.protocolVersion, forKey: .grantProtocol)
+
+        case .wireV2(let grant):
+            try container.encode(TypeValue.wireV2, forKey: .type)
+            try container.encode(grant.protocolVersion, forKey: .grantProtocol)
+            try container.encode(grant.sessionID, forKey: .wireSessionID)
+            try container.encode(grant.coordinatorPublicKey, forKey: .wireCoordinatorPublicKey)
+            try container.encode(grant.keyID, forKey: .wireKeyID)
+            try container.encode(grant.issuedAtMs, forKey: .wireIssuedAtMs)
+            try container.encode(grant.signature, forKey: .wireSignature)
         }
     }
 
@@ -2502,7 +2546,17 @@ extension CoordinatorMessage: Codable {
 
         case .compactFraming:
             self = .compactFraming(CompactFraming(
-                protocolVersion: try container.decode(Int.self, forKey: .compactFramingProtocol)
+                protocolVersion: try container.decode(Int.self, forKey: .grantProtocol)
+            ))
+
+        case .wireV2:
+            self = .wireV2(WireV2Grant(
+                protocolVersion: try container.decode(Int.self, forKey: .grantProtocol),
+                sessionID: try container.decode(String.self, forKey: .wireSessionID),
+                coordinatorPublicKey: try container.decode(String.self, forKey: .wireCoordinatorPublicKey),
+                keyID: try container.decode(String.self, forKey: .wireKeyID),
+                issuedAtMs: try container.decode(Int64.self, forKey: .wireIssuedAtMs),
+                signature: try container.decode(String.self, forKey: .wireSignature)
             ))
         }
     }

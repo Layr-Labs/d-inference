@@ -40,6 +40,7 @@ extension CoordinatorClient {
         // verified prefetch carries the updated set; a Qwen4 build this Mac
         // can't load now is left out (`Qwen4TruthfulListing`).
         let autopilot = state.modelAutopilotRegistration
+        let wireHandshake = connection != nil && nwConnection === connection ? wireV2Handshake : nil
         return CoordinatorClientCodec.registrationMessage(
             from: config,
             models: registrationModels(),
@@ -63,6 +64,9 @@ extension CoordinatorClient {
             // routable until its first heartbeat.
             busy: state.busy,
             chunkFramingOptIn: compactChunkFramingOptIn,
+            wireSessionID: wireHandshake?.sessionIDBase64,
+            wireSessionPublicKey: wireHandshake?.sessionPublicKeyBase64,
+            wireV2OptIn: wireV2OptIn,
             pressureProtocol: state.pressureProtocol,
             pressure: state.pressure
         )

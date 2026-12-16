@@ -4351,3 +4351,18 @@ from `provider-swift` cover replacement calibration and the recorded builds.
 ### Gemma o4 conformance
 
 `GemmaQuotedArgumentConformanceTests` exercises the adopted SDK through provider-facing types without loading a model. CI reuses the compiled test products and runs this suite in separate processes with `DARKBLOOM_GEMMA_SCHEMA_COERCION=0` and `=1`; the ordinary suite checks the SDK's own default (off); the provider's default is `SDKFeatureDefaults`'s, covered by its own tests (test processes never run `apply()`). In an authorized CPU test lane, from `provider-swift`, use `DARKBLOOM_GEMMA_SCHEMA_COERCION=1 ../scripts/run-nested-suite.sh GemmaQuotedArgumentConformanceTests --no-parallel` after building the exact pinned composition. GPU qualification remains separate.
+
+### Wire v2 protocol vectors
+
+`provider-swift/Tests/ProviderCoreTests/Protocol/WireV2Tests.swift` pins the
+opt-in wire v2 session (default off) against the shared fixture
+`Tests/ProviderCoreTests/Fixtures/Protocol/wire_v2_vectors.json`, which must stay
+byte-identical to [coordinator/tests/protocol/testdata/wire-v2-vectors.json](https://github.com/Layr-Labs/darkbloom-platform/blob/master/coordinator/tests/protocol/testdata/wire-v2-vectors.json)
+in `darkbloom-platform`. The test loads the fixture only through
+`Bundle.module`, and `Tests/test_protocol_fixture_resources.py` checks its
+SHA-256 and loader registration beside the other protocol fixtures; run that
+script without a Swift build. It covers derived request keys and nonce
+prefixes, handshake transcript, exact `0xDB 0x02 0x01` frame bytes, strict
+sequence/replay/tamper/epoch checks, raw `ResponseFrameSealer` frame parity,
+grant verification and refusal, negotiation reset and the `ChunkBatcher` /
+`ChunkSender` batching path.

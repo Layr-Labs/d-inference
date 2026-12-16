@@ -1,0 +1,5 @@
+### Opt-in wire v2 streaming session and chunk batches
+
+- With `DARKBLOOM_WIRE_V2=1`, the provider offers `register.wire_protocol: 2` with a fresh per-connection session id and ephemeral X25519 key and switches provider → coordinator chunks and sealed usage only after verifying the coordinator's signed `wire_v2` grant against its pinned request-signing keys (`WireV2.swift`, `WireV2Handshake.swift`).
+- A granted session sends raw `nonce || box` chunk records in `0xDB 0x02 0x01` binary chunk-batch frames under HKDF-SHA256 per-request keys and per-epoch HMAC-SHA256 frame MACs, with strict sequence/replay/epoch checks and fresh handshake per reconnect. Either flag off, no/invalid grant, blind requests and all other messages keep the byte-for-byte v1 JSON/compact paths; the coordinator still accepts legacy sealed usage on a v2 connection. Rollback: unset the flag and restart.
+- Adds conformance fixture `FIXTURES/Protocol/wire_v2_vectors.json` (byte-identical to the coordinator fixture), `WireV2Tests.swift`, and LaunchAgent forwarding of `DARKBLOOM_WIRE_V2`.

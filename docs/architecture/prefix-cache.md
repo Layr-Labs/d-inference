@@ -1611,3 +1611,30 @@ state at and after the boundary, hits and misses on both ranks, the request
 loop and lanes, budget and eviction, the SSD round trip, refused records and
 the cache rules) and the paged oracle matrix's `--prefix repeat` runs
 ([focused checks](../developer/test.md#focused-gemma-4-tensor-parallel-checks)).
+
+## Exact prompt token carry from the coordinator sidecar (default off)
+
+The provider already caches rendered-prompt pieces per prefix-cache scope
+(`PromptTokenCache`), but every new prompt still tokenizes its unseen pieces on
+the serving Mac before engine submission. The coordinator's prompt sidecar has
+already tokenized the same rendered prompt with the contract tokenizer for exact
+cache planning; when both the coordinator (`DARKBLOOM_PROMPT_TOKEN_CARRY=1`)
+and this provider (`DARKBLOOM_PROMPT_TOKEN_CARRY=1`) have the default-off switch
+on, the coordinator seals the exact token IDs and the SHA-256 of the rendered
+prompt UTF-8 into the request body as `_darkbloom_prompt_tokens`, and the
+provider uses them after verifying the digest against its own render.
+
+The recorded inbound body member is
+`{"version":1,"count":N,"prompt_token_sha256":"<64 lowercase hex>","token_ids":[...]}`.
+`SealedPromptTokenCarry.BodyProbe` rejects malformed members (wrong version,
+count/length mismatch, non-lowercase or malformed digest, IDs outside
+`[0, 2^24)`, or an empty list) as if absent. The serving path passes the carry
+only for scoped requests when the provider switch is on and never for blind
+requests. `PromptTokenCache.applyChatTemplate(..., carried:)` renders the template
+exactly as before, hashes the rendered UTF-8 with SHA-256, and calls
+`PromptTokenCarryResolution.resolve`: a verifying carry returns its token IDs
+with no tokenization; anything else encodes locally through the unchanged piece
+cache and schedules the same background verification. The Qwen4 segment encoder
+and Gemma 4 native renderer routes ignore carries. Unset or non-truthy values
+restore the parent path byte for byte; the sealed member is ignored by a
+disabled provider just as an older provider ignores it.

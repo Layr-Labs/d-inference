@@ -21,7 +21,7 @@ struct SDKChipScopedDefaultsTests {
         }
     }
 
-    @Test func onlyM5UltraAddsGemmaSwitches() {
+    @Test func ultraKeepsBothGemmaDefaultsAndOlderChipsKeepGlobalDefaults() {
         let scoped = ["DARKBLOOM_GEMMA4_FUSED_NORMS", "DARKBLOOM_GEMMA_LAYER_SUBMIT"]
         #expect(SDKFeatureDefaults.m5UltraOnly == scoped)
         for key in scoped {
@@ -32,7 +32,7 @@ struct SDKChipScopedDefaultsTests {
         }
         #expect(SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M5 Ultra")
             == SDKFeatureDefaults.onByDefault + scoped)
-        for chip in ["Apple M5 Max", "Apple M5", "Apple M5 Pro", "Apple M3 Ultra", "Apple M4 Max", "Unknown"] {
+        for chip in ["Apple M5", "Apple M5 Pro", "Apple M3 Ultra", "Apple M4 Max", "Unknown"] {
             #expect(SDKFeatureDefaults.chipScopedOnByDefault(chipName: chip) == SDKFeatureDefaults.onByDefault, "\(chip)")
         }
     }
@@ -67,13 +67,39 @@ struct SDKChipScopedDefaultsTests {
         }
     }
 
+    @Test func maxDefaultsAndServiceRollbacks() {
+        let expected = Set(["DARKBLOOM_GEMMA4_FUSED_NORMS",
+            "DARKBLOOM_QWEN4_SPARSE_ROWS_BATCH", "DARKBLOOM_QWEN4_SPARSE_ROWS_SELECT_BATCH",
+            "DARKBLOOM_QWEN4_QSA_SELECTOR_V2", "DARKBLOOM_QWEN4_QSA_GATHER_V2",
+            "DARKBLOOM_QWEN4_MIRROR_BOUNDED", "DARKBLOOM_QWEN4_SPARSE_VERIFY_BATCH"])
+        let defaults = SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M5 Max")
+        #expect(Set(defaults) == Set(SDKFeatureDefaults.onByDefault).union(expected))
+        let parent = SDKFeatureDefaults.plan(onByDefault: defaults, environment: [:])
+        let forwarded = LaunchAgent.passthroughEnvironment(from: parent.set, injected: [])
+        let pro = SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M5 Pro")
+        let child = SDKFeatureDefaults.plan(onByDefault: pro, environment: parent.set)
+        #expect(Set(child.unset) == expected)
+        for key in expected {
+            #expect(parent.set[key] == "1" && forwarded[key] == nil, "\(key)")
+            for word in ["0", "off", "false", "no"] {
+                let manual = [key: word]
+                let service = LaunchAgent.passthroughEnvironment(from: manual, injected: [])
+                #expect(service[key] == word, "\(key)")
+                for environment in [manual, service] {
+                    let plan = SDKFeatureDefaults.plan(onByDefault: defaults, environment: environment)
+                    #expect(plan.set[key] == nil && !plan.unset.contains(key), "\(key)")
+                }
+            }
+        }
+    }
+
     @Test func maxChildClearsInheritedUltraOnlyDefaults() {
         let ultra = SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M5 Ultra")
         let parent = SDKFeatureDefaults.plan(onByDefault: ultra, environment: [:])
         let maxDefaults = SDKFeatureDefaults.chipScopedOnByDefault(chipName: "Apple M5 Max")
         let child = SDKFeatureDefaults.plan(onByDefault: maxDefaults, environment: parent.set)
         #expect(child.set[SDKFeatureDefaults.qwen4CohortRowsKey] == nil)
-        #expect(Set(child.unset) == Set(SDKFeatureDefaults.gemmaFusedDecode))
+        #expect(child.unset == [GemmaLayerSubmission.environmentKey])
     }
 
     @Test func theDefaultGemmaSwitchSetsTheMeasuredStrideAndZeroStillKillsIt() {

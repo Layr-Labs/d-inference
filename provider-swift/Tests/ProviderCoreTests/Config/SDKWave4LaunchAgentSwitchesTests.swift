@@ -57,7 +57,8 @@ struct SDKWave4LaunchAgentSwitchesTests {
             #expect(!SDKFeatureDefaults.onByDefault.contains(key), "\(key)")
             #expect(SDKFeatureDefaults.plan(environment: [:]).set[key] == nil, "\(key)")
             for chip in ["Apple M4 Max", "Apple M5 Max", "Apple M5 Ultra"] {
-                #expect(!SDKFeatureDefaults.chipScopedOnByDefault(chipName: chip).contains(key), "\(key)")
+                let maxGather = chip == "Apple M5 Max" && key == "DARKBLOOM_QWEN4_QSA_GATHER_V2"
+                #expect(SDKFeatureDefaults.chipScopedOnByDefault(chipName: chip).contains(key) == maxGather, "\(key)")
             }
             let rollback = key == "DARKBLOOM_PREFIX_CHECKPOINT_STRIDE" ? "all" : "0"
             for value: String? in [nil, "", rollback] {

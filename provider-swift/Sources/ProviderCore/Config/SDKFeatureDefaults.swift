@@ -254,8 +254,9 @@ public enum SDKFeatureDefaults {
     /// 3 interleaved starts each, a chat mix at 1, 2 and 4 streams): median
     /// decode 1.27x at one stream, 1.13x at two and 1.09x at four; time to
     /// first token no slower (1 to 3 % lower); greedy output identical, seeded sampled output
-    /// identical. On by default on an M5 Ultra only: not measured on other chips.
-    static let gemmaFusedDecode: [String] = ["DARKBLOOM_GEMMA4_FUSED_NORMS", "DARKBLOOM_GEMMA_LAYER_SUBMIT"]
+    /// identical. Max qualifies the fused kernels without early layer submission.
+    private static let gemmaFusedNorms = "DARKBLOOM_GEMMA4_FUSED_NORMS"
+    static let gemmaFusedDecode = [gemmaFusedNorms, "DARKBLOOM_GEMMA_LAYER_SUBMIT"]
 
     /// Retained in `injectableKeys` so a child spawned by a 0.10.26 parent
     /// (which injected `=2` on M5 Max/Ultra) strips the inherited value while
@@ -272,10 +273,19 @@ public enum SDKFeatureDefaults {
         key == qwen4CohortRowsKey ? "2" : "1"
     }
 
-    /// Only M5 Ultra adds Gemma's decode switches; Qwen4 follows the SDK default (`5`).
+    // The SDK still owns architecture eligibility and per-kind sparse self-checks.
+    // In particular, Max qualification excludes index capacity and layer submission.
+    private static let m5MaxDefaults = [
+        gemmaFusedNorms,
+        "DARKBLOOM_QWEN4_SPARSE_ROWS_BATCH", "DARKBLOOM_QWEN4_SPARSE_ROWS_SELECT_BATCH",
+        "DARKBLOOM_QWEN4_QSA_SELECTOR_V2", "DARKBLOOM_QWEN4_QSA_GATHER_V2",
+        "DARKBLOOM_QWEN4_MIRROR_BOUNDED", "DARKBLOOM_QWEN4_SPARSE_VERIFY_BATCH",
+    ]
+
     static func chipScopedOnByDefault(chipName: String) -> [String] {
         switch parseChipIdentity(chipName) {
         case (.m5, .ultra): return onByDefault + m5UltraOnly
+        case (.m5, .max): return onByDefault + m5MaxDefaults
         default: return onByDefault
         }
     }
@@ -321,7 +331,7 @@ public enum SDKFeatureDefaults {
         // or a build with the M5 Ultra row-block default passes it marked.
         qwen4CohortRowsKey,
         "DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS",
-    ]).union(m5UltraOnly)
+    ]).union(m5UltraOnly).union(m5MaxDefaults)
 
     /// The keys a parent `darkbloom` injected: named in `environment`'s marker,
     /// injectable, with the release value still present.

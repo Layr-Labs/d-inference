@@ -590,6 +590,7 @@ extension EngineV2Bridge {
         // identify this concrete submission across both resident and SSD tiers.
         let prefixCacheReceiptID: CBv2RequestID?
         var readyReceiptRegistered = false
+        var precomputedHybridChainHashes: [Data]?
         let qwen4MediaCacheEligible = Qwen4SupportPolicy.isOwnedModelID(modelId)
             && multimodal != nil && hybridPrefixIdentity != nil
             && cbv2Request.positionState != nil && ssdHybridCheckpointStore != nil
@@ -602,6 +603,12 @@ extension EngineV2Bridge {
         {
             let receiptID = mintPrefixCacheReceiptID(memoryOnly: !submissionPolicy.usesSSDTier)
             prefixCacheReceiptID = receiptID
+            if submissionPolicy.usesSSDTier, let store = ssdHybridCheckpointStore {
+                // Compute the block-chain SHA-256 hashes once per submit and
+                // share them across ready-receipt registration, resident proof,
+                // L1-vs-L2 depth comparison, and SSD staging.
+                precomputedHybridChainHashes = store.hashes(tokens: promptTokens, scope: checkpointScope)
+            }
             if submissionPolicy.usesSSDTier, let ssd = ssdPrefixCache, let callback = usageSignal?.onCacheReady {
                 ssd.registerReadyReceipt(requestID: receiptID, callback: callback)
                 readyReceiptRegistered = true
@@ -612,7 +619,9 @@ extension EngineV2Bridge {
             if submissionPolicy.usesSSDTier, !nativeMediaCacheEligible, let store = ssdHybridCheckpointStore,
                 let callback = usageSignal?.onCacheReady {
                 store.registerReadyReceipt(requestID: receiptID, promptTokens: promptTokens,
-                                           cacheScope: checkpointScope, callback: callback)
+                                           cacheScope: checkpointScope,
+                                           precomputedChainHashes: precomputedHybridChainHashes,
+                                           callback: callback)
                 readyReceiptRegistered = true
             }
             // The donate contract has no slot for coordinator metadata, so the
@@ -622,11 +631,24 @@ extension EngineV2Bridge {
             if submissionPolicy.usesSSDTier, let donationDemand, let store = ssdHybridCheckpointStore {
                 store.registerDonationDemand(donationDemand, requestID: receiptID)
             }
-            if multimodal == nil, let evidence = residentPrefixCacheEvidence, let usageSignal,
-                let proof = evidence.promptProof(tokens: promptTokens, scope: imageBoundCacheScope)
-            {
-                usageSignal.recordResidentPrompt(proof)
-                evidence.register(receiptID: receiptID, signal: usageSignal)
+            if multimodal == nil, let evidence = residentPrefixCacheEvidence, let usageSignal {
+                let reusableChain: [Data]? = if let chain = precomputedHybridChainHashes,
+                    let store = ssdHybridCheckpointStore,
+                    store.config.backendLayout != CBv2CompleteCheckpointManifest.diffusionBlockLayout,
+                    store.identity.promptContractID == evidence.capability()?.promptContractId,
+                    checkpointScope == imageBoundCacheScope
+                {
+                    chain
+                } else {
+                    nil
+                }
+                if let proof = evidence.promptProof(
+                    tokens: promptTokens, scope: imageBoundCacheScope,
+                    precomputedChainHashes: reusableChain)
+                {
+                    usageSignal.recordResidentPrompt(proof)
+                    evidence.register(receiptID: receiptID, signal: usageSignal)
+                }
             }
         } else {
             prefixCacheReceiptID = nil
@@ -673,11 +695,17 @@ extension EngineV2Bridge {
         } else if !submissionPolicy.usesSSDTier {
             // No SSD stage: the engine's RAM-tier lookup settles the receipt.
         } else if let store = ssdHybridCheckpointStore, let prefixCacheReceiptID,
-            let liveEngine = ownedEngine as? EngineV2
+            let liveEngine = ownedEngine as? EngineV2,
+            residentPrefixCandidate == nil
+                || store.estimatedPrefillTokensSaved(
+                    promptTokens: promptTokens, cacheScope: checkpointScope,
+                    chainHashes: precomputedHybridChainHashes)
+                    > (residentPrefixCandidate?.prefillTokensSaved ?? 0)
         {
             let stageStart = SuspendingClock.now
             let importRequest = cbv2Request
             let stageResult = await store.stage(requestID: prefixCacheReceiptID, request: importRequest,
+                precomputedChainHashes: precomputedHybridChainHashes,
                 reserveReadScratch: { try liveEngine.reserveCompleteCheckpointReadScratch() }) {
                 try liveEngine.planCompleteCheckpointImport(manifest: $0, request: importRequest)
             }
@@ -693,6 +721,7 @@ extension EngineV2Bridge {
             let stageStart = SuspendingClock.now
             let importRequest = cbv2Request
             let stageResult = await store.stageNativeBlock(requestID: prefixCacheReceiptID, request: importRequest,
+                precomputedChainHashes: precomputedHybridChainHashes,
                 reserveReadScratch: { try nativeEngine.reserveNativeCheckpointReadScratch() }) {
                 try nativeEngine.planNativeCheckpointImport(manifest: $0, request: importRequest)
             }

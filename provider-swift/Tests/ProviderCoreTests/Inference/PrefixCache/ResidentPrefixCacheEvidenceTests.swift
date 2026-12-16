@@ -52,6 +52,14 @@ struct ResidentPrefixCacheEvidenceTests {
         let exactBlock = try #require(source.promptProof(tokens: Array(tokens.prefix(4096)), scope: "tenant-a"))
         #expect(exactBlock.anchors.last?.tokenCount == 3840)
         #expect(exactBlock.publication(checkpointTokens: [4096]) == nil)
+
+        let precomputedHasher = CBv2BlockHasher(
+            promptContractID: String(repeating: "b", count: 64), scopeID: "tenant-a")
+        let precomputed = precomputedHasher.chainHashes(
+            tokens: tokens, maxBlocks: precomputedHasher.maxLookupBlocks(tokenCount: tokens.count))
+        let reusedProof = try #require(source.promptProof(
+            tokens: tokens, scope: "tenant-a", precomputedChainHashes: precomputed))
+        #expect(reusedProof.anchors == proof.anchors)
     }
 
     @Test("Resolved resident lookup reports actual adoption with conservative replay cost")

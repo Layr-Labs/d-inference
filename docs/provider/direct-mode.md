@@ -1,6 +1,6 @@
 # The local API: an OpenAI-compatible server on your Mac
 
-> Last updated: 2026-12-01
+> Last updated: 2026-12-15
 
 Your Mac's models as an OpenAI-compatible HTTP server for your own tools,
 served two ways: **Both**, the default (`darkbloom start`: beside the Darkbloom
@@ -17,7 +17,9 @@ yourself, first](./local-first.md)); `darkbloom --opencode` also sets OpenCode u
 
 Chat completions accept `stop` as a string or string array and pass explicit
 `min_p` to the engine. JSON and SSE responses include requested captured
-logprobs and reasoning-token usage when available, using the same HTTP wiring
+logprobs, reasoning-token usage (`completion_tokens_details.reasoning_tokens`),
+and prefix-cache hit counts (`prompt_tokens_details.cached_tokens` when
+`prefixCacheHitTokens > 0`) when available, using the same HTTP wiring
 as a pair's local API. Capture still depends on the selected native
 runtime: an unsupported cluster mode returns `logprob_capture_unsupported`
 before reservation. Shared API tests do not establish native feature support.

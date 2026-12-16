@@ -563,6 +563,10 @@ extension ProviderLoop {
         idleMonitorTask = nil
         cancelMeFirstResumeTimer()
         capacityRefreshTask?.cancel()
+        coalescedCapacityUpdateGeneration &+= 1
+        coalescedCapacityUpdateTask?.cancel()
+        coalescedCapacityUpdateTask = nil
+        coalescedCapacityUpdatePending = false
         await stopServiceAllowanceRefreshMonitor()
         await stopPerformanceRefreshMonitor()
         trailingHeartbeatTask?.cancel()

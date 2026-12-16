@@ -784,6 +784,32 @@ Some switches are read by the SDK itself (`libs/mlx-swift-lm`), which keeps each
 
 `darkbloom start` prints `SDK feature defaults on: …` (the switches and the builds or families they cover); `darkbloom benchmark` prints it on stderr. Each MTP engine also logs the switches turned on for its slot, `engine_v2: <model> SDK feature defaults on: <switches> (model type <type>)`, to the serve log (stderr) as well as the unified log; a default a model type turns on names no build, so only this line shows it. Which switches are on by default in this release: the Default column of each row. Source: `provider-swift/Sources/ProviderCore/Config/SDKFeatureDefaults.swift` (`SDKFeatureDefaults`).
 
+### Qwen 3.6 MTP and demanded checkpoints
+
+All five switches default to **off**. `1`, `true`, `yes` or `on` enables each
+switch (trimmed, case-insensitive). Before enabling any by default, qualify
+MTP parity and throughput or checkpoint numerical parity and prefill cost on
+M5 hardware, as applicable.
+
+`SDKFeatureDefaults` applies the three MTP switches only to
+`qwen3.6-35b-a3b-vl-mtp-mxfp8`. A nonempty slot value takes precedence over
+the process value. `DARKBLOOM_CBV2_MTP=0` disables all drafting.
+
+| Environment variable | Default | Effect | Global override |
+|---|---|---|---|
+| `DARKBLOOM_QWEN36_MTP_STOP_STRINGS` | off | Allows drafting on rows with stop strings. | `DARKBLOOM_MTP_STOP_STRING_ROWS=0` |
+| `DARKBLOOM_QWEN36_MTP_CONSTRAINT_SPANS` | off | Allows drafting in unconstrained spans of a constrained row. | `DARKBLOOM_CONSTRAINT_SPANS=0` |
+| `DARKBLOOM_QWEN36_MTP_GRAMMAR` | off | Allows grammar-aware drafting when constraint spans are enabled. | `DARKBLOOM_CBV2_MTP_GRAMMAR=0` |
+| `DARKBLOOM_QWEN36_DEMANDED_SHORT_CHECKPOINT` | off | Captures a 256-token-aligned interior checkpoint for a solo 1,025–2,047-token prompt with repeat demand. | `DARKBLOOM_PREFIX_CACHE=0` |
+| `DARKBLOOM_QWEN36_DEMANDED_LATEST_CHECKPOINT` | off | Captures the deepest eligible 256-token boundary at least 64 tokens before the end of a solo prompt with repeat demand. | `DARKBLOOM_PREFIX_CACHE=0` |
+
+The checkpoint switches apply by model type (`Qwen35MoEModel`).
+`EngineV2Factory` requires recurrent state and a paged SSD checkpoint store
+with a minimum of at least 1,024 tokens aligned to 256 tokens. Qualify each
+`DARKBLOOM_QWEN36_DEMANDED_*` switch with an isolated
+`DARKBLOOM_PREFIX_CACHE_TEST_ROOT` and `DARKBLOOM_PREFIX_CACHE_ALLOW_EPHEMERAL=1`
+in a debug or test-enabled build.
+
 ### Native reasoning budgets
 
 | Variable | Values | Default | Source | Effect |

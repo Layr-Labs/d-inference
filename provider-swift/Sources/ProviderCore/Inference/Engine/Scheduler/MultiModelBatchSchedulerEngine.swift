@@ -611,7 +611,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         if InklingMaxTokensCap.current != nil,
            let cap = InklingMaxTokensCap.apply(
                to: &request, modelType: modelType,
-               servesPair: await engineV2Bridge?.servesDistributedPair != false) {
+               servesPair: engineV2Bridge?.servesDistributedPair != false) {
             profile?.set(.maxTokensCap, cap)
         }
 
@@ -622,7 +622,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         let nativeReasoningBudget: NativeReasoningBudget?
         // A GLM request on a cluster pair (`Prepared.glm5PairPostValidation`).
         let glm5PairPostValidation = GLM5NextPromptPolicy.applies(modelType: modelType)
-            ? await engineV2Bridge?.servesDistributedPair == true : false
+            ? engineV2Bridge?.servesDistributedPair == true : false
         do {
             try checkFirstContentDeadline()
             try ProviderPromptContractPipeline.validateNativeControls(templateControls, modelType: modelType)
@@ -987,7 +987,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                         modelType: modelType, modelID: request.model, setting: exitThinkingSetting) {
                         exitThinking = nil
                     }
-                    if exitThinking != nil, await bridge.servesDistributedPair { exitThinking = nil }
+                    if exitThinking != nil, bridge.servesDistributedPair { exitThinking = nil }
                     // A JSON answer over images or video takes the text path's
                     // grammar (`MediaJSONAnswers`), over the rendered media
                     // prompt and sized, as there, for the output the bridge
@@ -1000,8 +1000,8 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                         sized.maxTokens = bridge.outputTokens(
                             requested: visionRequest.maxTokens, promptTokens: visionPrepared.promptTokens.count,
                             ownerRequest: OwnerMemoryWait.servesOwnerRequest(firstContentDeadline: firstContentDeadline))
-                        let servesPair = await bridge.servesDistributedPair
-                        let acceptsConstraints = await bridge.acceptsTokenConstraints
+                        let servesPair = bridge.servesDistributedPair
+                        let acceptsConstraints = bridge.acceptsTokenConstraints
                         if let answer = MediaJSONAnswers.constraint(
                             request: sized, tokenizer: tokenizer, modelID: request.model, modelType: modelType,
                             defaultMaxTokens: bridge.defaultMaxTokens, stopTokenIDs: bridge.stopTokenIds,
@@ -1344,8 +1344,8 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                 defaultMaxTokens: bridge.defaultMaxTokens,
                 stopTokenIDs: bridge.stopTokenIds,
                 nativePromptTokens: promptTokens,
-                servesDistributedPair: answersJSON ? await bridge.servesDistributedPair : false,
-                acceptsTokenConstraints: answersJSON ? await bridge.acceptsTokenConstraints : false)
+                servesDistributedPair: answersJSON ? bridge.servesDistributedPair : false,
+                acceptsTokenConstraints: answersJSON ? bridge.acceptsTokenConstraints : false)
             // Grammar compile (Gemma) can take the tool-constraint lock on the
             // first build per stop-set, and a JSON answer builds its vocabulary
             // on the first request per tokenizer; only those are worth a lock.
@@ -1365,8 +1365,8 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
            QwenStrictToolGrammar.isEnabled(modelId: request.model, modelType: modelType),
            QwenStrictToolGrammar.isCandidate(prepared: prepared, parser: toolHandler?.format, modelType: modelType) {
             let start = SuspendingClock.now
-            let pair = await bridge.servesDistributedPair
-            let native = await bridge.tracksNativeShutdown
+            let pair = bridge.servesDistributedPair
+            let native = bridge.tracksNativeShutdown
             tokenConstraint = QwenStrictToolGrammar.constraint(
                 prepared: prepared, request: request, parser: toolHandler?.format, tokenizer: tokenizer,
                 modelType: modelType, defaultMaxTokens: bridge.defaultMaxTokens, stopTokenIDs: bridge.stopTokenIds,
@@ -1381,8 +1381,8 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
            ToolArgumentGrammar.covers(modelType: modelType),
            let parser = toolHandler?.format, parser == .qwen35 || parser == .nemotron {
             let start = SuspendingClock.now
-            let pair = await bridge.servesDistributedPair
-            let native = await bridge.tracksNativeShutdown
+            let pair = bridge.servesDistributedPair
+            let native = bridge.tracksNativeShutdown
             if !pair && !native {
                 tokenConstraint = QwenStrictToolGrammar.forcedConstraint(
                     prepared: prepared, request: request, parser: parser, tokenizer: tokenizer,
@@ -1397,8 +1397,8 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         if tokenConstraint == nil, let bridge = engineV2Bridge,
            QwenCallEndGuard.isCandidate(prepared: prepared, parser: toolHandler?.format, modelType: modelType) {
             let start = SuspendingClock.now
-            let pair = await bridge.servesDistributedPair
-            let native = await bridge.tracksNativeShutdown
+            let pair = bridge.servesDistributedPair
+            let native = bridge.tracksNativeShutdown
             tokenConstraint = QwenCallEndGuard.constraint(
                 prepared: prepared, request: request, parser: toolHandler?.format, tokenizer: tokenizer,
                 modelType: modelType, defaultMaxTokens: bridge.defaultMaxTokens, stopTokenIDs: bridge.stopTokenIds,
@@ -1413,8 +1413,8 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         if tokenConstraint == nil, let bridge = engineV2Bridge,
            GPTOSSAutoToolGrammar.isCandidate(prepared: prepared, modelType: modelType) {
             let start = SuspendingClock.now
-            let pair = await bridge.servesDistributedPair
-            let native = await bridge.tracksNativeShutdown
+            let pair = bridge.servesDistributedPair
+            let native = bridge.tracksNativeShutdown
             tokenConstraint = GPTOSSAutoToolGrammar.constraint(
                 prepared: prepared, modelType: modelType, tokenizer: tokenizer,
                 maxTokens: request.maxTokens ?? bridge.defaultMaxTokens, stopTokenIDs: bridge.stopTokenIds,
@@ -1427,8 +1427,8 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         if tokenConstraint == nil, let bridge = engineV2Bridge,
            GPTOSSJSONAnswers.isCandidate(request: request, modelType: modelType) {
             let start = SuspendingClock.now
-            let pair = await bridge.servesDistributedPair
-            let native = await bridge.tracksNativeShutdown
+            let pair = bridge.servesDistributedPair
+            let native = bridge.tracksNativeShutdown
             tokenConstraint = GPTOSSJSONAnswers.constraint(
                 request: request, modelType: modelType, tokenizer: tokenizer,
                 maxTokens: request.maxTokens ?? bridge.defaultMaxTokens, stopTokenIDs: bridge.stopTokenIds,
@@ -1442,8 +1442,8 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         if tokenConstraint == nil, let bridge = engineV2Bridge,
            InklingAutoToolGrammar.isCandidate(prepared: prepared, modelType: modelType) {
             let start = SuspendingClock.now
-            let pair = await bridge.servesDistributedPair
-            let native = await bridge.tracksNativeShutdown
+            let pair = bridge.servesDistributedPair
+            let native = bridge.tracksNativeShutdown
             tokenConstraint = InklingAutoToolGrammar.constraint(
                 prepared: prepared, request: request, tokenizer: tokenizer,
                 maxTokens: request.maxTokens ?? bridge.defaultMaxTokens, stopTokenIDs: bridge.stopTokenIds,
@@ -1458,8 +1458,8 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         if tokenConstraint == nil, let bridge = engineV2Bridge,
            GemmaAutoToolGrammar.isCandidate(prepared: prepared, modelType: modelType) {
             let start = SuspendingClock.now
-            let pair = await bridge.servesDistributedPair
-            let native = await bridge.tracksNativeShutdown
+            let pair = bridge.servesDistributedPair
+            let native = bridge.tracksNativeShutdown
             tokenConstraint = GemmaAutoToolGrammar.constraint(
                 prepared: prepared, request: request, tokenizer: tokenizer, modelType: modelType,
                 maxTokens: request.maxTokens ?? bridge.defaultMaxTokens, stopTokenIDs: bridge.stopTokenIds,
@@ -1480,7 +1480,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         // Qwen's families take it only on the builds the A/B proved, or that a list set on the Mac names.
         if exitThinking != nil, GenerationLoopExitThinkingPolicy.keepsLength(
             modelType: modelType, modelID: request.model, setting: exitThinkingSetting) { exitThinking = nil }
-        if exitThinking != nil, await engineV2Bridge?.servesDistributedPair != false { exitThinking = nil }
+        if exitThinking != nil, engineV2Bridge?.servesDistributedPair != false { exitThinking = nil }
         if nativeReasoningBudget != nil { exitThinking = nil }
         // A Gemma 4 resample admitted beside the loop exit serves the request
         // as sent without one, so one response never joins two splices
@@ -1498,7 +1498,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
             thoughtBudget = InklingThoughtBudget.resolve(
                 modelType: modelType, requested: templateControls.reasoningBudgetTokens,
                 logprobs: engineV2Logprobs != nil,
-                servesPair: await engineV2Bridge?.servesDistributedPair != false)
+                servesPair: engineV2Bridge?.servesDistributedPair != false)
         }
         if exitThinking == nil, thoughtBudget != nil {
             exitThinking = GenerationLoopExitThinkingPolicy.resolve(
@@ -1689,7 +1689,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
            releaseBox.nativeConsumerLease == nil, exitThinking == nil || loopGuard == nil || besideLoopExit,
            Self.admitsAutoCallRetry(prepared: prepared, request: request, modelType: modelType,
                logprobs: engineV2Logprobs != nil),
-           await bridge.servesDistributedPair == false, await bridge.tracksNativeShutdown == false {
+           bridge.servesDistributedPair == false, bridge.tracksNativeShutdown == false {
             retry.admit(requestId: requestId, bridge: bridge)
             if besideLoopExit, let exitThinking { retry.watch(loopExit: exitThinking.record) }
         } else if case .first(let retry)? = InklingAutoCallRetry.current, let bridge = engineV2Bridge,
@@ -1703,7 +1703,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                Self.admitsChosenToolRetry(prepared: prepared, request: request, modelType: modelType,
                    logprobs: engineV2Logprobs != nil)),
            resamples || retriesChosen,
-           await bridge.servesDistributedPair == false, await bridge.tracksNativeShutdown == false {
+           bridge.servesDistributedPair == false, bridge.tracksNativeShutdown == false {
             // Or, with no framed retry, Gemma 4's one resample of a call
             // refused for `format` or `pattern` alone (`GemmaFormatResample`)
             // and its one retry on the function a refused call chose

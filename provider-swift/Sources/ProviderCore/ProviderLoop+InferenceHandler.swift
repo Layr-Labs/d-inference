@@ -1447,7 +1447,9 @@ extension ProviderLoop {
                 return
             }
 
-            await me.updateAggregateCapacity()
+            // Coalesced fire-and-forget capacity refresh so the first SSE
+            // frame is never blocked on multi-actor slot/memory sampling.
+            Task { await me.scheduleAggregateCapacityUpdate() }
             if rejectExpiredDeadline() { return }
 
             // The output the response hash covers. This and the two text
@@ -1986,8 +1988,8 @@ extension ProviderLoop {
                     ttftMs: ttftMs)
             }
 
-            // Update state
-            await me.updateAggregateCapacity()
+            // Update state without blocking terminal completion delivery.
+            Task { await me.scheduleAggregateCapacityUpdate() }
 
             // Send completion
             let seSignStart = SuspendingClock.now

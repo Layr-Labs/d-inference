@@ -143,9 +143,10 @@ enum SSDShorterRestoreFixture {
     static func expectedReadBytes(_ fixture: SSDHybridCheckpointTestFixture,
                                   store: SSDHybridCheckpointStore, failed: [Int], success: Int?) throws -> Int {
         var bytes = 0
-        for position in failed + (success.map { [$0] } ?? []) {
+        for position in failed {
             bytes += try manifestReadBytes(fixture, store: store, position: position)
         }
+        // Single-open reuse reads chunk 0 and the remaining payload chunks once.
         if let success { bytes += try Data(contentsOf: fixture.file(store, position: success)).count }
         return bytes
     }

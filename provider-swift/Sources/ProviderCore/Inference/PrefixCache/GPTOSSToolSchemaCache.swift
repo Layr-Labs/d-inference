@@ -17,7 +17,8 @@ enum GPTOSSToolSchemaCache {
     ) -> (context: RemotePrefixCacheContext, servedCold: Bool) {
         guard context.scope != nil || context.receiptNonce != nil,
             GPTOSSToolSchemaRender.changesRender(
-                request.tools, declared: declared, modelId: request.model, modelType: modelType)
+                GemmaToolUnionTypeCache.renderedTools(for: request),
+                declared: declared, modelId: request.model, modelType: modelType)
         else { return (context, false) }
         return (RemotePrefixCacheContext(cacheScope: nil, cacheReceiptNonce: nil), true)
     }

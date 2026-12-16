@@ -55,6 +55,27 @@ struct Qwen4SmallLimitThinkingDefaultTests {
         }
     }
 
+    @Test func coordinatorPlannedRequestsSuppressImplicitSmallLimitThinkingOff() {
+        Qwen4SmallLimitThinkingDefault.$testEnabled.withValue(true) {
+            for type in Self.qwen4Types {
+                let small = Self.request(maxTokens: 64)
+                let planned = Self.controls("{}").servingCoordinatorRequest(planned: true)
+                let unplanned = Self.controls("{}").servingCoordinatorRequest(planned: false)
+                let plannedThinking = MultiModelBatchSchedulerEngine.templateAdditionalContext(
+                    for: small, controls: planned, modelType: type)?["enable_thinking"] as? Bool
+                let unplannedThinking = MultiModelBatchSchedulerEngine.templateAdditionalContext(
+                    for: small, controls: unplanned, modelType: type)?["enable_thinking"] as? Bool
+                #expect(plannedThinking == nil, "\(type) planned preserves token-0 default thinking")
+                #expect(unplannedThinking == false, "\(type) unplanned keeps small-limit default")
+                // Explicit caller controls still take effect on planned requests.
+                let explicitOff = Self.controls(#"{"enable_thinking": false}"#).servingCoordinatorRequest(planned: true)
+                let explicitResult = MultiModelBatchSchedulerEngine.templateAdditionalContext(
+                    for: small, controls: explicitOff, modelType: type)?["enable_thinking"] as? Bool
+                #expect(explicitResult == false, "\(type) explicit false honored on planned")
+            }
+        }
+    }
+
     @Test func otherModelTypesAreUnchanged() {
         Qwen4SmallLimitThinkingDefault.$testEnabled.withValue(true) {
             for type in ["qwen4_exp", "qwen4_exp_text", "qwen3_5_moe", "gemma4", "glm5_next", "mimo_v2"] {

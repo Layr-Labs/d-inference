@@ -72,7 +72,60 @@ struct Qwen4SegmentTokenCacheTests {
         #expect(key == "DARKBLOOM_QWEN4_ENCODER_TOKEN_CACHE")
         #expect(Qwen4SegmentTokenCache.enabled(environment: [:]))
         #expect(!Qwen4SegmentTokenCache.enabled(environment: [key: "0"]))
+        #expect(!Qwen4SegmentTokenCache.enabled(environment: [PrefixCachePolicy.environmentFlag: "0"]))
         #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key))
+    }
+
+    @Test func lruPromotionKeepsHotSystemPromptAliveOverColdChurn() {
+        let base = Counting()
+        let cache = Qwen4SegmentTokenCache(minimumBytes: 1, capacityBytes: 100, ttl: nil)
+        let tok = cache.scoped(base, scope: "s")
+        let system = String(repeating: "S", count: 40)
+        let turn1 = String(repeating: "1", count: 40)
+        let turn2 = String(repeating: "2", count: 40)
+        _ = tok.encodeSegment(system, allowSpecial: false)
+        _ = tok.encodeSegment(turn1, allowSpecial: false)
+        // Re-using `system` promotes it past `turn1` so `turn2` evicts `turn1`, not `system`.
+        _ = tok.encodeSegment(system, allowSpecial: false)
+        _ = tok.encodeSegment(turn2, allowSpecial: false)
+        let callsBefore = base.calls
+        _ = tok.encodeSegment(system, allowSpecial: false)
+        _ = tok.encodeSegment(turn2, allowSpecial: false)
+        #expect(base.calls == callsBefore, "hot system segment and newest turn remain cached")
+        _ = tok.encodeSegment(turn1, allowSpecial: false)
+        #expect(base.calls == callsBefore + 1, "cold turn1 was evicted instead of hot system prompt")
+    }
+
+    @Test func slidingTTLExpiresIdleSegmentsAndRefreshesOnHit() {
+        final class Clock: @unchecked Sendable {
+            private let lock = NSLock()
+            private var instant = ContinuousClock.now
+            var now: ContinuousClock.Instant { lock.withLock { instant } }
+            func advance(by duration: Duration) { lock.withLock { instant = instant.advanced(by: duration) } }
+        }
+        let clock = Clock()
+        let base = Counting()
+        let cache = Qwen4SegmentTokenCache(
+            minimumBytes: 1, capacityBytes: 1024, ttl: .seconds(60), now: { clock.now })
+        let tok = cache.scoped(base, scope: "s")
+        let hot = String(repeating: "H", count: 32)
+        let cold = String(repeating: "C", count: 32)
+
+        _ = tok.encodeSegment(hot, allowSpecial: false)
+        _ = tok.encodeSegment(cold, allowSpecial: false)
+        #expect(base.calls == 2 && cache.count == 2)
+
+        clock.advance(by: .seconds(40))
+        _ = tok.encodeSegment(hot, allowSpecial: false)  // refreshes `hot` to t=40
+        #expect(base.calls == 2)
+
+        clock.advance(by: .seconds(30))  // t=70: `cold` expired (70 >= 60), `hot` fresh (30 < 60)
+        cache.removeExpired()
+        #expect(cache.count == 1)
+        _ = tok.encodeSegment(hot, allowSpecial: false)
+        #expect(base.calls == 2, "hot segment survived via sliding TTL")
+        _ = tok.encodeSegment(cold, allowSpecial: false)
+        #expect(base.calls == 3, "cold segment expired and had to be re-encoded")
     }
 
     @Test func encoderOutputIsUnchangedThroughTheCache() throws {

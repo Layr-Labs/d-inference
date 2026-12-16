@@ -1,5 +1,6 @@
 // Copyright © 2026 Eigen Labs.
 
+import Foundation
 import MLXLLM
 import MLXLMCommon
 
@@ -9,14 +10,51 @@ extension EngineV2Factory {
   static let qualifiedNemotron35ShortCheckpointAggregateHash =
     "be622ff6ae88533eb31ce984ddc95e5edc3bc52de1767536f2058151383d891a"
 
+  /// Opt-in gates (default OFF pending M5 GPU numerical/cost qualification on
+  /// `Qwen35MoEModel`, whose `SwitchGLU` grouped-expert prefill depends on
+  /// chunk width):
+  /// - `qwen35MoEDemandedShortCheckpointKey`: enables `demandedShortCheckpointMinimumTokens`
+  ///   so solo 1,025–2,047 token prompts with coordinator repeat demand capture
+  ///   an exact 256-aligned interior checkpoint instead of running in one
+  ///   terminal 2,048-token stripe.
+  /// - `qwen35MoEDemandedLatestCheckpointKey`: enables `demandedLatestCheckpointMinimumTokens`
+  ///   so solo prompts also capture at the deepest 256-aligned boundary at least
+  ///   64 tokens below prompt end, eliminating up to 2,047 tokens of tail loss.
+  static let qwen35MoEDemandedShortCheckpointKey = "DARKBLOOM_QWEN36_DEMANDED_SHORT_CHECKPOINT"
+  static let qwen35MoEDemandedLatestCheckpointKey = "DARKBLOOM_QWEN36_DEMANDED_LATEST_CHECKPOINT"
+
+  private static let demandedCheckpointOnWords: Set<String> = ["1", "true", "yes", "on"]
+
+  /// Safety bounds for `Qwen35MoEModel` demanded checkpoints (caller already
+  /// required `.paged` backend and `pagedLayout` / `nativeQuantizedPagedLayout`):
+  /// explicit opt-in, unchanged ≥1,024-token floor aligned to `PrefixCachePolicy.blockSize`
+  /// (256 tokens, matching SDK `CBv2SchedulerConfig.demandedBoundaryAlignment`),
+  /// and non-empty recurrent state.
+  static func qualifiedQwen35MoEDemandedCheckpointMinimumTokens(
+    model: any LanguageModel, store: SSDHybridCheckpointStore,
+    environmentKey: String, environment: [String: String]
+  ) -> Int? {
+    guard let moe = model as? Qwen35MoEModel,
+      let raw = environment[environmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        .lowercased(),
+      demandedCheckpointOnWords.contains(raw),
+      store.config.minEffectiveTokens >= 1_024,
+      store.config.minEffectiveTokens.isMultiple(of: PrefixCachePolicy.blockSize),
+      !moe.cbv2RecurrentStateSpec.layers.isEmpty
+    else { return nil }
+    return store.config.minEffectiveTokens
+  }
+
   /// Serving qualifies dense Qwen and measured canonical Lightning/Bonsai
-  /// artifacts on their paged store. The benchmark SPI can measure another
-  /// recurrent candidate. Historical/native layouts retain their frontier.
+  /// artifacts on their paged store, plus opt-in `Qwen35MoEModel`
+  /// (`qwen35MoEDemandedShortCheckpointKey`). The benchmark SPI can measure
+  /// another recurrent candidate. Historical/native layouts retain their frontier.
   static func demandedShortCheckpointMinimumTokens(
     model: any LanguageModel, backend: EngineV2KVBackendKind,
     store: (any CBv2CompletePrefixCache)?,
     constructionPurpose: ConstructionPurpose = .serving,
-    checkpointPartition: EngineV2BenchmarkCheckpointPartition = .production
+    checkpointPartition: EngineV2BenchmarkCheckpointPartition = .production,
+    environment: [String: String] = ProcessInfo.processInfo.environment
   ) -> Int? {
     guard backend == .paged, let store = store as? SSDHybridCheckpointStore,
             store.config.backendLayout == CBv2CompleteCheckpointManifest.pagedLayout
@@ -24,6 +62,12 @@ extension EngineV2Factory {
     else { return nil }
     if model is Qwen35Model, !(model is Qwen35MoEModel) {
       return store.config.minEffectiveTokens
+    }
+    if let minimum = qualifiedQwen35MoEDemandedCheckpointMinimumTokens(
+      model: model, store: store,
+      environmentKey: qwen35MoEDemandedShortCheckpointKey, environment: environment)
+    {
+      return minimum
     }
     if let lightning = model as? NemotronH35Model,
       store.config.modelId == EngineV2SupportedModels.nemotron35LightningRegistryModelID,
@@ -63,18 +107,27 @@ extension EngineV2Factory {
   /// growing conversation extends. Its restore is exact under any prefill
   /// partition, so with its paged complete store a range also ends just below
   /// the prompt end (SDK `CBv2SchedulerConfig.demandedLatestCheckpointMinimumTokens`).
+  /// `Qwen35MoEModel` opts in through `qwen35MoEDemandedLatestCheckpointKey`
+  /// (default OFF until M5 GPU qualification verifies MoE partition parity/cost),
+  /// eliminating up to 2,047 tokens of tail loss on its 2,048-token solo stripe.
   /// GLM's capture-boundary partition is not reused: its cut at the fork
   /// hint would replace the retained stripe end below it, which a shorter
   /// fork restores.
   static func demandedLatestCheckpointMinimumTokens(
     model: any LanguageModel, backend: EngineV2KVBackendKind,
-    store: (any CBv2CompletePrefixCache)?
+    store: (any CBv2CompletePrefixCache)?,
+    environment: [String: String] = ProcessInfo.processInfo.environment
   ) -> Int? {
-    guard backend == .paged, isDenseQwen35(model), let store = store as? SSDHybridCheckpointStore,
+    guard backend == .paged, let store = store as? SSDHybridCheckpointStore,
       store.config.backendLayout == CBv2CompleteCheckpointManifest.pagedLayout
         || store.config.backendLayout == CBv2CompleteCheckpointManifest.nativeQuantizedPagedLayout
     else { return nil }
-    return store.config.minEffectiveTokens
+    if isDenseQwen35(model) {
+      return store.config.minEffectiveTokens
+    }
+    return qualifiedQwen35MoEDemandedCheckpointMinimumTokens(
+      model: model, store: store,
+      environmentKey: qwen35MoEDemandedLatestCheckpointKey, environment: environment)
   }
 
   /// Host-only policy shared by the actual assembly and qualification tests.

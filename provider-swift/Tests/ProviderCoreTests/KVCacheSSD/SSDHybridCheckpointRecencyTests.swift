@@ -101,9 +101,17 @@ struct SSDHybridCheckpointRecencyTests {
         // The new file's wall-clock mtime is ahead of this clock, so it refreshes.
         await stage(601, at: 1000)
         #expect(try modified() == Date(timeIntervalSince1970: 1000))
+        let readsAfterRefresh = store.stats().filesRead
+        #expect(readsAfterRefresh == 2, "stale mtime touch triggers one reopen")
         await stage(602, at: 1059)
         #expect(try modified() == Date(timeIntervalSince1970: 1000))
+        #expect(store.stats().filesRead == readsAfterRefresh + 1, "current recency reuses open cursor in a single open")
         #expect(store.index.oldest()?.lastAccess == 1059, "the in-memory index records every hit")
+        let precomputed = store.hashes(tokens: fixture.tokens, scope: "tenant-a")
+        #expect(store.estimatedPrefillTokensSaved(
+            promptTokens: fixture.tokens, cacheScope: "tenant-a", chainHashes: precomputed) == 256)
+        #expect(store.estimatedPrefillTokensSaved(
+            promptTokens: fixture.tokens, cacheScope: "tenant-other") == 0)
         #expect(try await fixture.donate(store, receipt: 601) == [256])
         #expect(store.stats().donationReadBytes == 0, "no touch since 601 recorded the file identity")
         await stage(603, at: 1060)

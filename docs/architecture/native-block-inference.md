@@ -298,6 +298,14 @@ integrity, load admission, post-load checks, reslice and failure-unwind ordering
 `EngineV2ServingPreparation` never invents an AR target or assistant for diffusion;
 ordinary MTP upgrade retains its existing target eligibility and object identity.
 
+The [Qwen 3.6 switches](../reference/configuration.md#qwen-36-mtp-and-demanded-checkpoints)
+control autoregressive drafting and paged SSD checkpoints. They do not change
+native block planning or resident prefix reuse. Even with constraint spans and
+grammar drafting enabled, the pinned SDK excludes constrained rows with a
+nonzero presence or frequency penalty (`EngineLoopV2.mtpPenaltiesEligible`).
+For Qwen 3.6, the card's default `presence_penalty` of `1.5` therefore keeps
+constrained rows target-only while unconstrained rows can still draft.
+
 The Qwen4 cohort threshold in `SDKFeatureDefaults` (`DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS`)
 controls autoregressive drafts, not native block width. The SDK default is `5`
 for both Qwen4-35B-A3B (`qwen4_moe`) and other Qwen4 targets (such as
@@ -310,6 +318,21 @@ block planner or limit how many native requests the bridge can admit.
 
 The AR first-token forecast, including the optional fixed-grid finishing
 claim projection, does not estimate diffusion convergence.
+
+Autoregressive prefix-cache eligibility and SSD checkpoint layout are separate
+from native block planning. The tool-schema cache bypasses
+(`GemmaToolUnionTypeCache`, `GPTOSSToolSchemaCache`) inspect only the tools
+that are rendered into the prompt, so a `tool_choice` of `"none"` or a named
+tool no longer turns caching off because of an unrendered tool. The
+tool-history bypass (`ToolCallHistoryNullCache`) no longer applies to
+caller-argument families (`TemplateJSONOrder.rendersCallerArguments`:
+Qwen4-35B-A3B `qwen4_moe`, `qwen4_moe_text`, and Inkling 2), whose prompt
+contract preserves JSON `null` in history tool calls verbatim.
+`Qwen4SegmentTokenCache` keys tokenized segments by a scoped SHA-256 digest
+with least-recently-used eviction and a 30-minute sliding expiry, and is
+disabled by `DARKBLOOM_PREFIX_CACHE=0`. Delta checkpoint layouts are listed in
+the [SSD KV cache reference](../reference/ssd-kv-cache.md). None of these change
+native block planning, diffusion canvases or resident prefix reuse.
 `DiffusionGemmaProviderBridge.make` does not enable that forecast; existing
 absolute-expiry checks remain in place. Native first-block projections and fleet
 routing need separate qualification before serving activation.

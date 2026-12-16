@@ -95,6 +95,36 @@ extension ProviderLoop {
         runningRequests = runningRequestTracker.update(samples, now: now)
     }
 
+    /// Non-blocking, coalesced trigger for `updateAggregateCapacity()`.
+    /// Hot inference transitions (post-admit before first SSE frame and
+    /// post-stream before `.inferenceComplete`) call this instead of
+    /// synchronously awaiting the multi-actor capacity snapshot, eliminating
+    /// 5–50+ ms of TTFT/completion jitter while guaranteeing a trailing
+    /// refresh reflects every state change.
+    internal func scheduleAggregateCapacityUpdate() {
+        guard !state.refusingNewWork else { return }
+        coalescedCapacityUpdatePending = true
+        guard coalescedCapacityUpdateTask == nil else { return }
+        coalescedCapacityUpdateGeneration &+= 1
+        let generation = coalescedCapacityUpdateGeneration
+        let me = self
+        coalescedCapacityUpdateTask = Task {
+            await me.drainCoalescedAggregateCapacityUpdates(generation: generation)
+        }
+    }
+
+    private func drainCoalescedAggregateCapacityUpdates(generation: UInt64) async {
+        while coalescedCapacityUpdatePending && !Task.isCancelled && !state.refusingNewWork
+            && coalescedCapacityUpdateGeneration == generation
+        {
+            coalescedCapacityUpdatePending = false
+            await updateAggregateCapacity()
+        }
+        if coalescedCapacityUpdateGeneration == generation {
+            coalescedCapacityUpdateTask = nil
+        }
+    }
+
     /// `attempt`: internal retry counter for the stale-snapshot guard below;
     /// callers use the default.
     internal func updateAggregateCapacity(attempt: Int = 0) async {

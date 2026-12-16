@@ -480,10 +480,15 @@ where Inner.Context == BasicRequestContext {
                         var frame = frame
                         if let parsed = ProviderLoop.parseStreamChunk(frame) {
                             reasoning += parsed.reasoningDelta ?? ""
-                            if let usage = parsed.usage,
-                               let count = reasoningTokens(reasoning, withheldIn: signal, countTokens: countTokens) {
-                                frame = ProviderLoop.injectReasoningTokens(into: frame,
-                                    reasoningTokens: min(count, max(0, usage.completionTokens)))
+                            if let usage = parsed.usage {
+                                if let count = reasoningTokens(reasoning, withheldIn: signal, countTokens: countTokens) {
+                                    frame = ProviderLoop.injectReasoningTokens(into: frame,
+                                        reasoningTokens: min(count, max(0, usage.completionTokens)))
+                                }
+                                if let hits = signal?.prefixCacheHitTokens, hits > 0 {
+                                    frame = ProviderLoop.injectCachedTokens(into: frame,
+                                        cachedTokens: min(hits, max(0, usage.promptTokens)))
+                                }
                             }
                         }
                         continuation.yield(frame)
@@ -514,12 +519,24 @@ where Inner.Context == BasicRequestContext {
         guard var object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               let choices = object["choices"] as? [[String: Any]], !choices.isEmpty else { return nil }
         let reasoning = completion.choices.first?.message.reasoningContent ?? ""
-        if let count = reasoningTokens(reasoning, withheldIn: signal, countTokens: countTokens),
-           var usage = object["usage"] as? [String: Any] {
-            var details = usage["completion_tokens_details"] as? [String: Any] ?? [:]
-            details["reasoning_tokens"] = min(count, max(0, completion.usage.completionTokens))
-            usage["completion_tokens_details"] = details
-            object["usage"] = usage
+        if var usage = object["usage"] as? [String: Any] {
+            var modified = false
+            if let count = reasoningTokens(reasoning, withheldIn: signal, countTokens: countTokens) {
+                var details = usage["completion_tokens_details"] as? [String: Any] ?? [:]
+                details["reasoning_tokens"] = min(count, max(0, completion.usage.completionTokens))
+                usage["completion_tokens_details"] = details
+                modified = true
+            }
+            if let hits = signal?.prefixCacheHitTokens, hits > 0 {
+                let cached = min(hits, max(0, completion.usage.promptTokens))
+                if cached > 0 {
+                    var details = usage["prompt_tokens_details"] as? [String: Any] ?? [:]
+                    details["cached_tokens"] = cached
+                    usage["prompt_tokens_details"] = details
+                    modified = true
+                }
+            }
+            if modified { object["usage"] = usage }
         }
         return try JSONSerialization.data(withJSONObject: object, options: [.withoutEscapingSlashes])
     }

@@ -4985,12 +4985,20 @@ template rendering decodes and walks, so after decoding each one is checked
 against the same limit and refused as `invalid_tool_arguments`. The local API
 applies the same limits ([direct mode](../provider/direct-mode.md)).
 
-Tool-schema normalization (`ToolSchemaNormalization.ensureParameterTypes`)
-re-uses the caller's bytes without re-serializing when schemas already carry
-explicit types (`DARKBLOOM_TOOL_SCHEMA_PASSTHROUGH`, on by default; exact
-`1` selects intrinsic tracking instead of structural comparison; disable
-with `0`/`false`/`no`/`off`), keeping unmodified tool requests on the
-combined `InboundChatRequest` decode path (schema repair still parses JSON); `ProviderLoop.handleInferenceRequest`
+`ChatTemplateLoopRewrites` leaves unscoped and cold renders on the served
+template by default. Matching a loop fragment alone cannot prove that a break
+preserves later output. `DARKBLOOM_TTFT_UNSCOPED_TEMPLATE_LOOPS=1` opts in;
+`DARKBLOOM_TTFT_TEMPLATE_LOOPS=0` disables even scoped rewrites.
+
+`ToolSchemaNormalization.ensureParameterTypes` keeps the original request bytes
+when repaired tools are structurally equal and `hasSafeNumberLiterals` accepts
+the entire body. It checks the original bytes before relying on rounded values:
+`9007199254740993.0`, exponents, nonzero fractional parts and negative zero
+take the legacy re-encoding path even outside the tools array. Quoted numbers
+are strings. Passthrough defaults on; `DARKBLOOM_TOOL_SCHEMA_PASSTHROUGH=1`
+selects intrinsic tracking with the same numeric guard, and `0` disables both.
+Eligible requests retain the combined `InboundChatRequest` decode path.
+`ProviderLoop.handleInferenceRequest`
 also passes `nestingAlreadyChecked: true` to `decodeInboundChatRequest` after
 its upfront `JSONNestingLimit.refuses` check, and
 `ToolSchemaNormalization.containsReservedMetadata` gates `JSONSerialization`

@@ -43,6 +43,9 @@ provider path with a fake installed helper. These checks use recorded metadata
 and CPU arithmetic; they do not load models or run the real device index.
 
 
+`ProviderHardwareTelemetryTests` covers the opt-in `DARKBLOOM_HARDWARE_TELEMETRY` gauges on the provider-local `/metrics` endpoint: switch parsing and default-off rollback, bounded-label Prometheus rendering, omission of unavailable or non-finite readings, read-only SMC fan and GPU-temperature reads that never invoke an SMC write, and the runtime composition. Run
+`swift test --package-path provider-swift --filter ProviderHardwareTelemetryTests` with the [provider build prerequisites](build.md). The target is MLX-free and builds its fixtures without loading models; live counter values are read-only observations and make no GPU speed or M5 claim.
+
 `MeasuredShardRateChecks.swift` in the same placement suite covers exact measured
 half/quarter points, severe served slowdowns through calibration and replanning,
 unchanged ordinary/unmeasured predictions, and invalid speed-record refusal.

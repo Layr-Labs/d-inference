@@ -197,30 +197,35 @@ where Inner.Context == BasicRequestContext {
     let service: MLXOpenAIService
     let mtpSlots: @Sendable () async -> [MTPSlotMetricsSample]
     let pressureSample: @Sendable () async -> PressureMetricsSample?
+    let hardwareMetrics: (@Sendable () async -> String)?
 
     init(
         inner: Inner,
         service: MLXOpenAIService,
         mtpSlots: @escaping @Sendable () async -> [MTPSlotMetricsSample],
-        pressureSample: @escaping @Sendable () async -> PressureMetricsSample? = { nil }
+        pressureSample: @escaping @Sendable () async -> PressureMetricsSample? = { nil },
+        hardwareMetrics: (@Sendable () async -> String)? = nil
     ) {
         self.inner = inner
         self.service = service
         self.mtpSlots = mtpSlots
         self.pressureSample = pressureSample
+        self.hardwareMetrics = hardwareMetrics
     }
 
     public func respond(to request: Request, context: Context) async throws -> Response {
         guard request.method == .get, request.uri.path == "/metrics" else {
             return try await inner.respond(to: request, context: context)
         }
+        var extra = MTPPrometheusRenderer.render(await mtpSlots()) + GLM5NextLoadFaultState.diagnosticMetrics
+            + RequestCachePolicyCounters.shared.prometheusMetrics
+            + MemoryOnlyCheckpointPool.shared.prometheusMetrics
+            + SSDWriteAdmissionMetrics.shared.prometheusMetrics
+            + PressurePrometheusRenderer.render(await pressureSample())
+        if let hardwareMetrics { extra += await hardwareMetrics() }
         let body = MTPPrometheusRenderer.joinedBody(
             upstream: await service.prometheusMetrics(),
-            mtp: MTPPrometheusRenderer.render(await mtpSlots()) + GLM5NextLoadFaultState.diagnosticMetrics
-                + RequestCachePolicyCounters.shared.prometheusMetrics
-                + MemoryOnlyCheckpointPool.shared.prometheusMetrics
-                + SSDWriteAdmissionMetrics.shared.prometheusMetrics
-                + PressurePrometheusRenderer.render(await pressureSample()))
+            mtp: extra)
         return Response(
             status: .ok,
             headers: [.contentType: "text/plain; charset=utf-8"],

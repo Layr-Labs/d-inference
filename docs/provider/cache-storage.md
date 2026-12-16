@@ -36,8 +36,10 @@ a separate disk. These commands affect cache payloads; use
    `DARKBLOOM_PREFIX_CACHE_SSD_EXACT_BUDGET_ADMISSION=1` to reserve serialized
    on-disk bytes at complete-checkpoint admission instead of the parent
    plaintext-byte estimate (default off). The ReadyV2 full-anchor publication
-   (`DARKBLOOM_PREFIX_CACHE_READY_FULL_ANCHORS`) and unmeasured SSD hit stage
-   floor (`DARKBLOOM_PREFIX_CACHE_SSD_HIT_STAGE_FLOOR`) are also default off;
+   (`DARKBLOOM_PREFIX_CACHE_READY_FULL_ANCHORS`), unmeasured SSD hit stage
+   floor (`DARKBLOOM_PREFIX_CACHE_SSD_HIT_STAGE_FLOOR`) and the byte-identical
+   complete-checkpoint codec fast paths
+   (`DARKBLOOM_PREFIX_CACHE_SSD_FAST_CHECKPOINT_CODEC`) are also default off;
    the provider media key derivation is an unwired proposal and must not be
    enabled with the SDK media flag until the shared contract lands. The
    LaunchAgent forwards all provider switches above and the SDK-read

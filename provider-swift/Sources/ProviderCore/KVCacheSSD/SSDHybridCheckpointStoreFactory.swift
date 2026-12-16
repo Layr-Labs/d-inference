@@ -150,6 +150,7 @@ enum SSDHybridCheckpointStoreFactory {
             maintainWholeRoot: maintain,
             incrementalCheckpoints: SSDPrefixCachePolicy.incrementalCheckpoints(environment: environment),
             parallelStage: SSDPrefixCachePolicy.parallelStage(environment: environment),
+            fastCheckpointCodec: SSDPrefixCachePolicy.fastCheckpointCodec(environment: environment),
             memoryOnlyTier: memoryOnlyTier,
             exactBudgetAdmission: SSDPrefixCachePolicy.exactBudgetAdmission(environment: environment),
             fullReadyAnchors: SSDPrefixCachePolicy.readyFullAnchors(environment: environment)),

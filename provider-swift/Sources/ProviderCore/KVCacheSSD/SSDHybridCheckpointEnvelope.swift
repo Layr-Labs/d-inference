@@ -194,8 +194,10 @@ struct SSDHybridCheckpointEnvelope {
     /// elements are the prefix's last `n` tokens as int32 LE (every MTP
     /// assistant's prefix codec checks exactly that). Nil for other tensors.
     static func tokenTensorBytes(
-        manifest: CBv2CompleteCheckpointManifest, tensor index: Int, offset: Int, count: Int
+        manifest: CBv2CompleteCheckpointManifest, tensor index: Int, offset: Int, count: Int,
+        fast: Bool = false
     ) throws -> Data? {
+        if fast { return try fastTokenTensorBytes(manifest: manifest, tensor: index, offset: offset, count: count) }
         let tensor = manifest.tensors[index]
         guard tensor.role == .assistantTokens else { return nil }
         let elements = tensor.byteCount / 4
@@ -209,13 +211,60 @@ struct SSDHybridCheckpointEnvelope {
         return full.subdata(in: offset..<offset + count)
     }
 
+    /// Byte-identical to `tokenTensorBytes`'s parent path, writing only the
+    /// requested byte range into one destination buffer.
+    private static func fastTokenTensorBytes(
+        manifest: CBv2CompleteCheckpointManifest, tensor index: Int, offset: Int, count: Int
+    ) throws -> Data? {
+        let tensor = manifest.tensors[index]
+        guard tensor.role == .assistantTokens else { return nil }
+        let elements = tensor.byteCount / 4
+        guard tensor.dtype == .int32, tensor.byteCount == elements * 4, elements <= manifest.position,
+            offset >= 0, count >= 0, offset + count <= tensor.byteCount
+        else { throw CBv2CompleteCheckpointError.invalidSegment }
+        guard count > 0 else { return Data() }
+        let tokens = manifest.prefixTokens
+        let elementsInPrefix = min(elements, tokens.count)
+        let suffixStart = tokens.count - elementsInPrefix
+        let firstElement = offset / 4
+        let endElement = (offset + count + 3) / 4
+        guard endElement <= elementsInPrefix else { throw CBv2CompleteCheckpointError.invalidSegment }
+        var result = Data(count: count)
+        result.withUnsafeMutableBytes { raw in
+            let destination = raw.bindMemory(to: UInt8.self)
+            guard let base = destination.baseAddress else { return }
+            if offset % 4 == 0 && count % 4 == 0 {
+                for element in firstElement..<endElement {
+                    var value = UInt32(truncatingIfNeeded: tokens[suffixStart + element]).littleEndian
+                    withUnsafeBytes(of: &value) { source in
+                        UnsafeMutableRawPointer(base).advanced(by: element * 4 - offset)
+                            .copyMemory(from: source.baseAddress!, byteCount: 4)
+                    }
+                }
+            } else {
+                for element in firstElement..<endElement {
+                    var value = UInt32(truncatingIfNeeded: tokens[suffixStart + element]).littleEndian
+                    withUnsafeBytes(of: &value) { source in
+                        for byte in 0..<4 {
+                            let position = element * 4 + byte - offset
+                            if position >= 0 && position < count { destination[position] = source[byte] }
+                        }
+                    }
+                }
+            }
+        }
+        return result
+    }
+
     /// What a writer stores for one segment of `data`: zeros in place of
     /// token IDs. A token tensor that is not the prefix's last tokens is
     /// refused rather than stored.
     static func storedSegment(
-        _ data: Data, manifest: CBv2CompleteCheckpointManifest, tensor: Int, offset: Int
+        _ data: Data, manifest: CBv2CompleteCheckpointManifest, tensor: Int, offset: Int,
+        fast: Bool = false
     ) throws -> Data {
-        guard let expected = try tokenTensorBytes(manifest: manifest, tensor: tensor, offset: offset, count: data.count)
+        guard let expected = try tokenTensorBytes(
+            manifest: manifest, tensor: tensor, offset: offset, count: data.count, fast: fast)
         else { return data }
         guard expected == data else { throw CBv2CompleteCheckpointError.invalidSegment }
         return Data(count: data.count)

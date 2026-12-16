@@ -163,6 +163,9 @@ extension SSDHybridCheckpointStore {
                 ? manifest.position <= tokens.count : manifest.position < tokens.count),
             tokens.starts(with: manifest.prefixTokens)
         else { return .refused(.incompleteLayerState) }
+        if config.terminalGeneratedCheckpoint {
+            extendReadyReceipt(requestID: requestID, tokens: tokens, cacheScope: cacheSalt ?? "")
+        }
         let envelope: SSDHybridCheckpointEnvelope
         do {
             envelope = try deltaEnvelope(requestID: requestID, manifest: manifest)

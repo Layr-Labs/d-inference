@@ -245,6 +245,13 @@ so cold-versus-warm token parity with and without MTP is a pending hardware
 qualification before enabling; unset or an off value preserves the parent
 partition and checkpoint placement.
 
+`DARKBLOOM_PREFIX_CHECKPOINT_GENERATED=1` selects a separate complete-checkpoint
+numerics fingerprint. Unsetting it or setting `0` restores the original identity,
+so a restart cannot import generated state into a prompt-only engine. A terminal
+checkpoint can extend the local proof, but `PrefixCacheEvidenceSequencer` limits
+the advertised anchors and saved tokens to the lookup prompt. See the
+[SSD checkpoint contract](../reference/ssd-kv-cache.md).
+
 Explicit selection does not qualify the full rollout: native fused batching,
 media/long-context/resize matrices, signed restarts and actual transport still
 require their own evidence. No default performance claim follows from the

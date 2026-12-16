@@ -58,6 +58,16 @@ extension PrefixCachePolicy {
                 }
             }
         }
+        // Terminal generated-token checkpoints stage decode-path state whose
+        // decode-vs-prefill parity is unqualified. Bind the switch to identity
+        // so a switch-off process never restores a terminal file written while
+        // it was on; an off or unset switch adds nothing, leaving parent
+        // identities byte-identical.
+        if SSDPrefixCachePolicy.terminalGeneratedCheckpoint(environment: processEnvironment)
+            || SSDPrefixCachePolicy.terminalGeneratedCheckpoint(environment: environment)
+        {
+            numerics["checkpoint.terminalGeneratedCheckpoint"] = "on"
+        }
         return CBv2CompleteCheckpointIdentity(
             modelAggregateHash: modelHash, promptContractID: promptHash,
             buildID: buildID, numericsFingerprint: checkpointFingerprint(numerics))

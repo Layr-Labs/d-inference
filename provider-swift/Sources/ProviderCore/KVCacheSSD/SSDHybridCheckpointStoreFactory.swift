@@ -145,7 +145,9 @@ enum SSDHybridCheckpointStoreFactory {
             incrementalCheckpoints: SSDPrefixCachePolicy.incrementalCheckpoints(environment: environment),
             parallelStage: SSDPrefixCachePolicy.parallelStage(environment: environment),
             memoryOnlyTier: memoryOnlyTier,
-            duplicateIdentityCache: SSDPrefixCachePolicy.duplicateIdentityCache(environment: environment)),
+            duplicateIdentityCache: SSDPrefixCachePolicy.duplicateIdentityCache(environment: environment),
+            terminalGeneratedCheckpoint: SSDPrefixCachePolicy.terminalGeneratedCheckpoint(
+                environment: environment)),
             kekKey: material.key, kvBudget: kvBudget,
             maxWriteBytesPerDay: maxWriteBytesPerDay,
             usesEphemeralKey: material.ephemeral,

@@ -178,15 +178,26 @@ enum SSDPrefixCachePolicy {
     /// cap, binds. Attention block caches keep the general defaults.
     static let largeMemoryThresholdBytes: UInt64 = 48 << 30
     static let largeMemoryCompleteCheckpointStageBytes = 7168 * 1_048_576  // 7 GiB
+    /// Macs at this size can admit a 400K Qwen4-35B-A3B checkpoint with its
+    /// MTP history (about 15 GiB packed, ~40 KB per token) beside the slot's
+    /// weights and KV grant. A 16 GiB file still estimates about 11.5 s at
+    /// the conservative rate, under the same 15 s cap. A restore reserves its
+    /// destination bytes on the shared ledger and stays cold if they do not fit.
+    static let elevatedMemoryThresholdBytes: UInt64 = 128 << 30
+    static let elevatedStageFlag = "DARKBLOOM_PREFIX_CACHE_SSD_ELEVATED_STAGE"
+    static let elevatedMemoryCompleteCheckpointStageBytes = 16 * 1_073_741_824  // 16 GiB
     static let largeMemoryCompleteCheckpointStageMillis = 15_000
 
     static func completeCheckpointMaxStageBytes(
         environment: [String: String] = ProcessInfo.processInfo.environment,
         physicalMemoryBytes: UInt64 = ProcessInfo.processInfo.physicalMemory
     ) -> Int {
-        configuredMaxStageBytes(environment: environment)
-            ?? (physicalMemoryBytes >= largeMemoryThresholdBytes
-                ? largeMemoryCompleteCheckpointStageBytes : defaultMaxStageBytes)
+        if let configured = configuredMaxStageBytes(environment: environment) { return configured }
+        if physicalMemoryBytes >= elevatedMemoryThresholdBytes, environment[elevatedStageFlag] == "1" {
+            return elevatedMemoryCompleteCheckpointStageBytes
+        }
+        return physicalMemoryBytes >= largeMemoryThresholdBytes
+            ? largeMemoryCompleteCheckpointStageBytes : defaultMaxStageBytes
     }
 
     static func completeCheckpointMaxStageMillis(

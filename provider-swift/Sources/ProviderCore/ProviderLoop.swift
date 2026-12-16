@@ -862,6 +862,8 @@ public actor ProviderLoop {
     /// The pair slot this leader member serves (S09), at most one; nil on a
     /// follower and whenever the pair is not ready.
     internal var clusterPairSlot: ClusterPairSlotHandle?
+    // Pair-only models require a coordinator that validates the pair inventory.
+    var publishPairCache = ProcessInfo.processInfo.environment["DARKBLOOM_PAIR_CACHE_ADVERTISEMENT"] == "1"
     /// Keeps the member's published capacity current while a pair slot exists.
     internal var clusterPairCapacityTask: Task<Void, Never>?
     /// The last pair formation's warmup canary (S18), for the member heartbeat.

@@ -462,6 +462,16 @@ hits report the memory tier locally but do not yet publish coordinator holder
 anchors. Resident and durable SSD routing evidence remain separate; see
 [cache-aware-routing.md](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/docs/architecture/cache-aware-routing.md).
 
+Only with `DARKBLOOM_PAIR_CACHE_ADVERTISEMENT=1` does a cluster pair member publish its pair slot's prefix-cache snapshot from
+capacity refreshes (`provider-swift/Sources/ProviderCore/ProviderLoop+ClusterPairSlot.swift`
+`refreshClusterPairCapacity`, `provider-swift/Sources/ProviderCore/ProviderLoop+Capacity.swift`
+`publishPrefixCacheSnapshot`): the pair model's resident memory evidence,
+statuses and runtime-identity availability are advertised at protocol v2, and
+retiring the slot clears them back to protocol v1. Only the pair slot is
+included. This requires the paired coordinator-side registration validation for
+cluster member cache eligibility; without it, member registration strips the
+advertised capabilities.
+
 ### RAM-only tier for `memory_only` requests
 
 A request whose sealed cache metadata carries `cache_policy: memory_only`
@@ -527,6 +537,11 @@ flowchart LR
   - at shutdown, before the wait for native owners (`ProviderLoop+StartupShutdown.swift`,
     `StandaloneServer.finishShutdown`).
 
+  A lookup pins its entry until the restore finishes (`MemoryOnlyCheckpointPool.endUse`);
+  TTL, least-recently-used and shortfall eviction skip pinned entries, so a
+  restore in flight cannot be released and zeroed mid-copy. An expired pinned
+  entry stays until its last pin ends, and a shortfall that pinned entries
+  prevent covering returns false without a retry.
   A refused memory charge that the tier's entries can cover releases the least
   recently used ones until the shortfall is covered, and the charge is retried
   once, so the request is admitted on its first call
@@ -1192,6 +1207,8 @@ rules applied to these signals.
     (`darkbloom_zdr_prefix_ram_unmarked_refusals_total` stays 0), and the SSD
     store forwards a memory-only receipt to it before any SSD path —
     `MemoryOnlyCheckpointTier.swift` (`donate`, `stage`), `LockedHostRegion.swift`.
+    A lookup pins the entry until its restore ends (`MemoryOnlyCheckpointPool.endUse`),
+    so eviction and TTL sweeps leave in-flight restores intact.
 
 ## Failure modes
 

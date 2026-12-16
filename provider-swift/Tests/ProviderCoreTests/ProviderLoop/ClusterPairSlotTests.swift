@@ -189,6 +189,41 @@ struct ClusterPairSlotTests {
         #expect(await loop.retireClusterPairSlot(reason: "test"))
     }
 
+    /// A member's pair slot publishes its resident prefix-cache evidence to
+    /// the coordinator (protocol v2) and retirement clears it.
+    @Test func pairSlotAdvertisesResidentPrefixEvidenceOnMemberHeartbeat() async throws {
+        let loop = try await clusterPairMemberLoop()
+        await loop.setBinaryHashForTesting(String(repeating: "a", count: 64))
+        await loop.setPairCacheAdvertisementForTesting(false)
+        let owner = ScriptedPairOwner()
+        let specification = try clusterPairSpecification(owner)
+        let evidence = try #require(ResidentPrefixCacheEvidence(
+            modelId: clusterPairFixtureModel,
+            modelAggregateHash: owner.identity.artifactSHA256,
+            promptContractID: String(repeating: "b", count: 64)))
+        let withEvidence = ClusterPairSlotSpecification(
+            publicModelID: specification.publicModelID, modelType: specification.modelType,
+            tokenizer: specification.tokenizer, eosTokenIDs: specification.eosTokenIDs,
+            expectedIdentity: specification.expectedIdentity, profile: specification.profile,
+            residentPrefixEvidence: evidence, artifactBytes: specification.artifactBytes)
+        _ = try await loop.publishClusterPairSlot(withEvidence, owner: owner)
+        let disabled = await loop.state.prefixCacheV2Advertisement()
+        #expect(disabled.memoryModels.isEmpty)
+        #expect(disabled.protocolVersion == 1)
+        await loop.setPairCacheAdvertisementForTesting(true)
+        await loop.refreshClusterPairCapacity()
+        let advertised = await loop.state.prefixCacheV2Advertisement()
+        #expect(advertised.protocolVersion == 2)
+        #expect(advertised.models.isEmpty)
+        #expect(advertised.memoryModels.map(\.modelId) == [clusterPairFixtureModel])
+        #expect(advertised.statuses.map(\.modelId) == [clusterPairFixtureModel])
+        #expect(await loop.retireClusterPairSlot(reason: "test"))
+        let retired = await loop.state.prefixCacheV2Advertisement()
+        #expect(retired.protocolVersion == 1)
+        #expect(retired.memoryModels.isEmpty)
+        #expect(retired.statuses.isEmpty)
+    }
+
     /// The leader's local `/v1/models` lists the pair's own limits: the context and the output its mode serves, as
     /// its slot reports them to the coordinator. The pair cuts a `max_tokens` past its output to it, so a client that
     /// sizes `max_tokens` from the list (Hermes) must be given that output, never the pair's whole context: a pair

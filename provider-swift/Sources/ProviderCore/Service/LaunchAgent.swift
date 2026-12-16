@@ -917,6 +917,8 @@ public enum LaunchAgent: Sendable {
         // prefill chunk boundaries take a prefix checkpoint: `all` (the default),
         // `last` or a whole number n.
         "DARKBLOOM_PREFIX_CHECKPOINT_STRIDE",
+        SSDPrefixCachePolicy.elevatedStageFlag,
+        "DARKBLOOM_PAIR_CACHE_ADVERTISEMENT",
         // SDK-read (`LogitsPipelineV2.topKFirstEnabled`, once per process): a
         // sampled row whose top-k is at most 1,024 sorts only its top-k
         // candidates; on by default (`SDKFeatureDefaults`), `0` turns it off.

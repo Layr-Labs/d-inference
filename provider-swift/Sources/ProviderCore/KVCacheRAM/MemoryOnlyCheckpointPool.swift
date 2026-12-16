@@ -56,6 +56,8 @@ final class MemoryOnlyCheckpointPool: @unchecked Sendable {
         let createdAt: Int64
         fileprivate(set) var lastUsedAt: Int64
         fileprivate(set) var useOrder: UInt64 = 0
+        /// Lookups currently restoring this entry; guarded by the pool's lock.
+        fileprivate var pins = 0
         private let lock = NSLock()
         private var charge: ProcessHostBufferReservation?
 
@@ -278,9 +280,11 @@ final class MemoryOnlyCheckpointPool: @unchecked Sendable {
                 let key = Key(namespace: namespace, tag: tag)
                 guard let entry = entries[key] else { continue }
                 if !isExpiredLocked(entry, now: now) {
+                    entry.pins += 1
                     found = (tag: tag, entry: entry)
                     break
                 }
+                if entry.pins > 0 { continue }
                 _ = removeLocked(key)
                 counts.evictions[.ttl, default: 0] += 1
                 expired.append(entry)
@@ -318,6 +322,15 @@ final class MemoryOnlyCheckpointPool: @unchecked Sendable {
         }
     }
 
+    /// Ends one lookup's protection of `entry`. Tolerates an entry already
+    /// removed by a force release, and an unmatched call cannot underflow.
+    func endUse(_ entry: Entry) {
+        lock.withLock {
+            guard entry.pins > 0 else { return }
+            entry.pins -= 1
+        }
+    }
+
     /// Drops one entry whose bytes no longer restore.
     func remove(namespace: UUID, tag: Data) {
         let removed = lock.withLock { () -> Entry? in
@@ -342,19 +355,26 @@ final class MemoryOnlyCheckpointPool: @unchecked Sendable {
         release(reason: reason) { _, _ in true }
     }
 
-    /// Releases least recently used entries until `bytes` are free, for a
-    /// refused charge that this much room lets through.
-    func release(bytes: UInt64, reason: EvictionReason) {
-        let evicted = lock.withLock { () -> [Entry] in
+    /// Releases least recently used unpinned entries until `bytes` are free,
+    /// for a refused charge that this much room lets through. False when
+    /// pinned entries keep it from freeing enough.
+    @discardableResult
+    func release(bytes: UInt64, reason: EvictionReason) -> Bool {
+        let (evicted, covered) = lock.withLock { () -> ([Entry], Bool) in
             let committed = committedBytesLocked()
-            return evictLocked(downTo: reservedBytes - min(bytes, committed), reason: reason)
+            let wanted = min(bytes, committed)
+            let evicted = evictLocked(downTo: reservedBytes - wanted, reason: reason)
+            return (evicted, committed - committedBytesLocked() >= wanted)
         }
         evicted.forEach { $0.release() }
+        return covered
     }
 
     func sweepExpired() {
         let now = nowSeconds()
-        release(reason: .ttl) { [self] _, entry in isExpiredLocked(entry, now: now) }
+        release(reason: .ttl) { [self] _, entry in
+            entry.pins == 0 && isExpiredLocked(entry, now: now)
+        }
     }
 
     private func release(reason: EvictionReason, where matches: (Key, Entry) -> Bool) {
@@ -370,7 +390,8 @@ final class MemoryOnlyCheckpointPool: @unchecked Sendable {
     private func evictLocked(downTo target: UInt64, reason: EvictionReason) -> [Entry] {
         var evicted: [Entry] = []
         while reservedBytes > target,
-            let oldest = entries.min(by: { $0.value.useOrder < $1.value.useOrder })?.key,
+            let oldest = entries.filter({ $0.value.pins == 0 })
+                .min(by: { $0.value.useOrder < $1.value.useOrder })?.key,
             let entry = removeLocked(oldest)
         {
             counts.evictions[reason, default: 0] += 1

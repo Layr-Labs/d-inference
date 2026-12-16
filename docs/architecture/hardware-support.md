@@ -286,8 +286,14 @@ requests takes nothing from any grant. Each entry is charged to the process
 ledger instead (`reserveHostBuffers`), and is admitted only while a whole
 budget of headroom remains beside it. When free system memory bounds the
 headroom, an entry's wired pages lower it too, so an entry can cost up to twice
-its size in admission headroom. A refused charge that the tier covers releases
-its least recently used entries and is retried once
+its size in admission headroom. A lookup pins its entry until the restore
+finishes (`MemoryOnlyCheckpointPool.endUse`); TTL, least-recently-used and
+refused-charge eviction skip pinned entries, and an expired pinned entry stays
+until its last pin ends. A pinned entry can therefore keep pool bytes above a
+reduced budget until the next eviction, sweep or release, and a shortfall that
+pinned entries prevent covering leaves the refused charge unretried. A refused
+charge that the tier covers releases its least recently used unpinned entries
+and is retried once
 (`GlobalKVCacheBudget.yieldMemoryOnlyTier`); the tier is also released on
 memory pressure, before the Mac sleeps, and before a model load, which counts
 it as reclaimable

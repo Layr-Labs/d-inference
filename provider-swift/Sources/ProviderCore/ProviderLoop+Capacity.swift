@@ -142,6 +142,21 @@ extension ProviderLoop {
         ticket == capacitySnapshotTicket && !isShuttingDown
     }
 
+    /// Publish the loaded slots' prefix-cache capabilities, statuses and
+    /// memory-tier evidence to the coordinator state. Solo capacity passes
+    /// every advertised slot; a cluster member passes its pair slot only.
+    func publishPrefixCacheSnapshot(_ loadedSlots: [(String, EngineV2Bridge)]) {
+        state.setPrefixCacheSnapshot(
+            sources: Dictionary(uniqueKeysWithValues: loadedSlots.compactMap { modelId, bridge in
+                bridge.durablePrefixCacheEvidenceSource.map { (modelId, $0) }
+            }),
+            memorySources: Dictionary(uniqueKeysWithValues: loadedSlots.compactMap { modelId, bridge in
+                bridge.residentPrefixCacheEvidence.map { (modelId, $0) }
+            }),
+            statuses: loadedSlots.map { _, bridge in bridge.prefixCacheModelStatus() },
+            runtimeIdentityAvailable: binaryHash?.isEmpty == false)
+    }
+
     /// `attempt`: internal retry counter for the stale-snapshot guard below;
     /// callers use the default.
     internal func updateAggregateCapacity(attempt: Int = 0) async {
@@ -378,15 +393,7 @@ extension ProviderLoop {
             guard advertisedModels[modelId] != nil else { return nil }
             return (modelId, slot.engineV2)
         }
-        state.setPrefixCacheSnapshot(
-            sources: Dictionary(uniqueKeysWithValues: loadedSlots.compactMap { modelId, bridge in
-                bridge.durablePrefixCacheEvidenceSource.map { (modelId, $0) }
-            }),
-            memorySources: Dictionary(uniqueKeysWithValues: loadedSlots.compactMap { modelId, bridge in
-                bridge.residentPrefixCacheEvidence.map { (modelId, $0) }
-            }),
-            statuses: loadedSlots.map { _, bridge in bridge.prefixCacheModelStatus() },
-            runtimeIdentityAvailable: binaryHash?.isEmpty == false)
+        publishPrefixCacheSnapshot(loadedSlots)
 
         // Per-slot KV-backend + MTP posture for the diagnostics state file
         // (`darkbloom status` / `doctor`). Sampled HERE, on the existing

@@ -1,6 +1,28 @@
 import Foundation
 import MLXLMCommon
 
+/// Throttles the write-path whole-root maintenance to at most one pass per root
+/// per interval across every store in the process. The periodic 60 s sweep and
+/// startup pass do not use this gate and always run.
+private final class SSDWritePathMaintenanceGate: @unchecked Sendable {
+    static let shared = SSDWritePathMaintenanceGate()
+    static let minimumIntervalSeconds: Int64 = 5
+    private let lock = NSLock()
+    private var lastPassAt: [String: Int64] = [:]
+
+    func admits(root: URL, nowSeconds: Int64) -> Bool {
+        let key = root.standardizedFileURL.path
+        return lock.withLock {
+            if let last = lastPassAt[key], nowSeconds >= last,
+                nowSeconds - last < Self.minimumIntervalSeconds {
+                return false
+            }
+            lastPassAt[key] = nowSeconds
+            return true
+        }
+    }
+}
+
 extension SSDHybridCheckpointStore {
     final class WriteJob: @unchecked Sendable {
         let source: CBv2CompleteCheckpointExport
@@ -374,7 +396,11 @@ extension SSDHybridCheckpointStore {
             // The durable file and its index entry now form one committed
             // entry. Retirement may remove both, including this new victim.
             access.release()
-            config.maintainWholeRoot()
+            if SSDWritePathMaintenanceGate.shared.admits(
+                root: config.dedicatedRoot, nowSeconds: config.nowSeconds())
+            {
+                config.maintainWholeRoot()
+            }
             _ = diskBudget.enforce(budgetBytes: config.diskBudgetBytes())
             let durable = index.contains(tag16: short)
                 && SSDBlockStore.indexedBlockFileStatus(at: url, under: config.root) == .regular

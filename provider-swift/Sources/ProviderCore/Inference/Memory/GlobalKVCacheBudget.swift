@@ -418,9 +418,10 @@ public actor GlobalKVCacheBudget {
     private func yieldMemoryOnlyTier(for bytes: UInt64) -> Bool {
         let pool = memoryOnlyPool
         let available = processLedger.snapshot().remainingBytes
-        guard bytes > available, bytes - available <= pool.bytesInUse else { return false }
-        pool.release(bytes: bytes - available, reason: .shortfall)
-        return true
+        guard bytes > available else { return false }
+        let shortfall = bytes - available
+        guard shortfall <= pool.bytesInUse else { return false }
+        return pool.release(bytes: shortfall, reason: .shortfall)
     }
 
     func recordReservationRefusal(bytes: UInt64) {

@@ -17,7 +17,7 @@ struct SSDCompleteCheckpointStageCapTests {
     }
 
     @Test("large-memory Macs default to a deeper complete-checkpoint cap",
-          arguments: [UInt64(48), 64, 96, 128, 192, 512])
+          arguments: [UInt64(48), 64, 96])
     func largeMemoryRaisesDefaults(memoryGiB: UInt64) {
         let memory = memoryGiB * Self.gib
         #expect(SSDPrefixCachePolicy.completeCheckpointMaxStageBytes(environment: [:], physicalMemoryBytes: memory)
@@ -26,12 +26,44 @@ struct SSDCompleteCheckpointStageCapTests {
             == SSDPrefixCachePolicy.largeMemoryCompleteCheckpointStageMillis)
     }
 
+    @Test("128 GiB and larger Macs can opt into 16 GiB under the same time cap",
+          arguments: [UInt64(128), 192, 512])
+    func elevatedMemoryOptIn(memoryGiB: UInt64) {
+        let memory = memoryGiB * Self.gib
+        for env in [[:], [SSDPrefixCachePolicy.elevatedStageFlag: "0"]] {
+            #expect(SSDPrefixCachePolicy.completeCheckpointMaxStageBytes(environment: env, physicalMemoryBytes: memory)
+                == SSDPrefixCachePolicy.largeMemoryCompleteCheckpointStageBytes)
+        }
+        #expect(SSDPrefixCachePolicy.completeCheckpointMaxStageBytes(environment: [SSDPrefixCachePolicy.elevatedStageFlag: "1"], physicalMemoryBytes: memory)
+            == SSDPrefixCachePolicy.elevatedMemoryCompleteCheckpointStageBytes)
+        #expect(SSDPrefixCachePolicy.completeCheckpointMaxStageMillis(environment: [:], physicalMemoryBytes: memory)
+            == SSDPrefixCachePolicy.largeMemoryCompleteCheckpointStageMillis)
+    }
+
     @Test("the time cap admits a full-size file at the conservative estimate rate")
     func timeCapAdmitsByteCap() {
         // The store's time check sees the payload plus its 1 MiB file-framing allowance.
         #expect(SSDPrefixCachePolicy.estimatedStageMillis(
-            bytes: SSDPrefixCachePolicy.largeMemoryCompleteCheckpointStageBytes + (1 << 20))
+            bytes: SSDPrefixCachePolicy.elevatedMemoryCompleteCheckpointStageBytes + (1 << 20))
             <= SSDPrefixCachePolicy.largeMemoryCompleteCheckpointStageMillis)
+    }
+
+    @Test("a 400K Qwen4 MTP complete checkpoint fits the 128 GiB and 512 GiB tiers")
+    func qwen4CompleteCheckpointFitsElevatedTier() {
+        // Target KV 20,480 + QSA sidecar 3,320 + MTP history 16,388 bytes per token.
+        let packedBytes = (20_480 + 3_320 + 16_388) * 400_000
+        let env = [SSDPrefixCachePolicy.elevatedStageFlag: "1"]
+        for memoryGiB: UInt64 in [128, 512] {
+            let memory = memoryGiB * Self.gib
+            let cap = SSDPrefixCachePolicy.completeCheckpointMaxStageBytes(
+                environment: env, physicalMemoryBytes: memory)
+            #expect(cap >= packedBytes + (1 << 20))
+            #expect(SSDPrefixCachePolicy.estimatedStageMillis(bytes: cap + (1 << 20))
+                <= SSDPrefixCachePolicy.completeCheckpointMaxStageMillis(
+                    environment: [:], physicalMemoryBytes: memory))
+        }
+        #expect(SSDPrefixCachePolicy.completeCheckpointMaxStageBytes(
+            environment: env, physicalMemoryBytes: 96 * Self.gib) < packedBytes)
     }
 
     @Test("explicit settings win at every memory size", arguments: [UInt64(36), 128])

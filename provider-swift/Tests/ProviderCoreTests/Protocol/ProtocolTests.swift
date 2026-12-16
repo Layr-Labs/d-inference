@@ -473,6 +473,9 @@ private func fullyPopulatedRegister(attestation: RawJSON) throws -> ProviderMess
         requestSigning: ProviderRequestSigning(keys: [.init(keyID: "kid-1", expiresAtMs: 1_900_000_000_000)]),
         attestationSigningProtocol: 1,
         chunkFramingProtocol: 1,
+        wireProtocol: 2,
+        wireSessionID: "c2Vzc2lvbi1pZC0xMjM0NQ==",
+        wireSessionPublicKey: "cHVibGlj",
         pressureProtocol: ProviderPressureSignal.protocolVersion,
         pressure: ProviderPressureSignal(
             state: .elevated,

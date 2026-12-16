@@ -17,11 +17,11 @@ public enum ModelEOSPolicy {
     /// resolves its stop set from the same files by the same rule. Nil when
     /// config.json is absent or not a model configuration.
     public static func artifactEOSTokenIds(modelDirectory: URL) -> Set<Int>? {
-        guard let data = try? Data(contentsOf: modelDirectory.appendingPathComponent("config.json")),
+        guard let data = try? weightFileContents(of: modelDirectory.appendingPathComponent("config.json")),
               let configuration = try? JSONDecoder.json5().decode(BaseConfiguration.self, from: data)
         else { return nil }
         var ids = Set(configuration.eosTokenIds?.values ?? [])
-        if let generation = try? Data(contentsOf: modelDirectory.appendingPathComponent("generation_config.json")),
+        if let generation = try? weightFileContents(of: modelDirectory.appendingPathComponent("generation_config.json")),
            let file = try? JSONDecoder.json5().decode(GenerationConfigFile.self, from: generation),
            let values = file.eosTokenIds?.values {
             ids = Set(values)

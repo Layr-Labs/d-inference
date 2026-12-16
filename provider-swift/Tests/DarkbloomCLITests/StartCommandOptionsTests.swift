@@ -138,12 +138,11 @@ struct StartCommandOptionsTests {
     @Test("a model that is not on disk keeps no weight hash")
     func weightHashesSkipModelsNotOnDisk() {
         let id = "fixture/not-on-disk-\(UUID().uuidString)"
-        let (models, hashes, fingerprints) = attachWeightHashes(
+        let (models, hashes) = attachWeightHashes(
             to: [ModelInfo(id: id, sizeBytes: 1, estimatedMemoryGb: 1)])
         #expect(models.map(\.id) == [id])
         #expect(models.first?.weightHash == nil)
         #expect(hashes.isEmpty)
-        #expect(fingerprints.isEmpty)
     }
 
     @Test("advertised models without a capability set skip the eligibility filter")

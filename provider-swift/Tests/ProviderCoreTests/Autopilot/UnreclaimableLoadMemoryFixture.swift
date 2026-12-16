@@ -37,7 +37,8 @@ struct UnreclaimableLoadMemoryFixture: Sendable {
     static let superID = NemotronSuperServingPolicy.modelID
     static let gemmaID = "gemma-4-26b-qat-4bit"
     static let glmID = GLM5NextCoordinatorServing.catalogModelID
-    static let weightHash = String(repeating: "d", count: 64)
+    /// Registered for every model: the digest of its cached stub snapshot.
+    static let weightHash = ModelLoadingSandbox.stubSnapshotDigest
     static let physicalBytes: UInt64 = 256 << 30
     static let gemmaBytes = UInt64(16.8 * 1_073_741_824)
     static let idleSuperRoomBytes = UInt64(36.8 * 1_073_741_824)
@@ -78,7 +79,9 @@ struct UnreclaimableLoadMemoryFixture: Sendable {
             .appendingPathComponent("unreclaimable-load-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let modelCache = root.appendingPathComponent("hub", isDirectory: true)
-        for id in [superID, gemmaID, glmID] { try makeCachedSnapshot(id, in: modelCache) }
+        let snapshots = try Dictionary(uniqueKeysWithValues: [superID, gemmaID, glmID].map {
+            ($0, try makeCachedSnapshot($0, in: modelCache))
+        })
         let superDirectory = try #require(ModelScanner.resolveLocalPath(modelID: superID,
             environment: [:], configuredDirectory: modelCache.path))
 
@@ -112,6 +115,7 @@ struct UnreclaimableLoadMemoryFixture: Sendable {
                 configPath: configPath,
                 autopilotInventory: [model(glmID)]),
             attestationSigner: nil, kvBudgetForTesting: budget)
+        try await ModelLoadingFixtures.publishCatalogManifests(snapshots, on: loop)
         await loop.setDaemonStateFileForTesting(root.appendingPathComponent("daemon-state.json"))
         let loadedModels = root.appendingPathComponent("loaded-models.json")
         if let persistedLoadedModels { LoadedModelsStore.write(persistedLoadedModels, to: loadedModels) }
@@ -231,13 +235,12 @@ struct UnreclaimableLoadMemoryFixture: Sendable {
         try? FileManager.default.removeItem(at: root)
     }
 
-    private static func makeCachedSnapshot(_ id: String, in cache: URL) throws {
+    private static func makeCachedSnapshot(_ id: String, in cache: URL) throws -> URL {
         let snapshot = cache.appendingPathComponent(ModelScanner.cacheDirectoryName(for: id), isDirectory: true)
             .appendingPathComponent("snapshots", isDirectory: true)
             .appendingPathComponent("0000000000000000000000000000000000000000", isDirectory: true)
-        try FileManager.default.createDirectory(at: snapshot, withIntermediateDirectories: true)
-        try Data(#"{"model_type":"gpt_oss"}"#.utf8).write(to: snapshot.appendingPathComponent("config.json"))
-        try Data(repeating: 0x5a, count: 512).write(to: snapshot.appendingPathComponent("model.safetensors"))
+        try ModelLoadingSandbox.writeStubSnapshot(to: snapshot)
+        return snapshot
     }
 
     private final class EngineRegistry: @unchecked Sendable {

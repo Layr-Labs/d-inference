@@ -19,7 +19,7 @@ struct ScheduledWindowSelectionTests {
             config: config, authToken: "startup-auth",
             runtimeHashes: RuntimeHashes(templateHashes: ["a": "template"]),
             runtimeCapabilities: [.appleM5, .mlxNAX],
-            modelHashes: [model: "stale-startup-hash"], modelHashFingerprints: [model: "stale-startup-fingerprint"],
+            modelHashes: [model: "stale-startup-hash"],
             localEndpoint: LocalInferenceHTTPConfig(host: "127.0.0.2", port: 8123, authToken: "local-auth"),
             configPath: path)
     }
@@ -92,13 +92,11 @@ struct ScheduledWindowSelectionTests {
             resolveModels: { ids, _ in try resolve(ids, cache: directory, paths: ["fixture/b": b]) },
             resolveLocalPath: { $0 == "fixture/b" ? b : nil })
         let hash = try #require(WeightHasher.computeHash(snapshotDir: b, modelID: "fixture/b"))
-        let fingerprint = try #require(WeightHasher.snapshotFingerprint(snapshotDir: b))
         #expect(next.models.map(\.id) == ["fixture/b"])
         #expect(next.models.first?.weightHash == hash)
         #expect(next.models.first?.modelType == "gpt_oss")
         #expect(next.models.first?.sizeBytes == UInt64("fixture/b".utf8.count))
         #expect(next.modelHashes == ["fixture/b": hash])
-        #expect(next.modelHashFingerprints == ["fixture/b": fingerprint])
         #expect(next.config.backend.enabledModels == ["fixture/b"])
         #expect(loopConfig.models.map(\.id) == ["fixture/a"])
         #expect(loopConfig.config.backend.enabledModels == ["fixture/a"])
@@ -117,8 +115,8 @@ struct ScheduledWindowSelectionTests {
         #expect(next.localEndpoint?.authToken == "local-auth")
         #expect(next.configPath == path)
 
-        // Another window must still select B and must not reuse old snapshot
-        // metadata when its on-disk weights changed during the idle period.
+        // Another window must still select B and register the digest of the
+        // bytes its on-disk weights hold after the idle period.
         try Data("updated fixture/b weights".utf8).write(to: b.appendingPathComponent("model.safetensors"))
         let later = try selection.nextWindowConfiguration(
             resolveModels: { ids, _ in try resolve(ids, cache: directory, paths: ["fixture/b": b]) },
@@ -127,8 +125,6 @@ struct ScheduledWindowSelectionTests {
         #expect(later.models.map(\.id) == ["fixture/b"])
         #expect(updatedHash != hash)
         #expect(later.modelHashes == ["fixture/b": updatedHash])
-        #expect(later.modelHashFingerprints["fixture/b"] == WeightHasher.snapshotFingerprint(snapshotDir: b))
-        #expect(later.modelHashFingerprints["fixture/b"] != fingerprint)
     }
 
     /// Cached builds the start path verified, and builds the previous window's

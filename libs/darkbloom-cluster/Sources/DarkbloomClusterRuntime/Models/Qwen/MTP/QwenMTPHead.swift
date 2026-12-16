@@ -1,5 +1,3 @@
-import CryptoKit
-import Darwin
 import Foundation
 import MLX
 import MLXLLM
@@ -150,16 +148,15 @@ struct QwenLayerStageHiddenTap {
 /// stage's embedding module and whose final norm and output head are the
 /// consumer stage's.
 ///
-/// The head is read by the SDK's own loader, by path, after the artifact was
-/// verified; it does not pass through this runtime's verified reader. The files
-/// that loader read are hashed again afterwards and must still be the
-/// manifest's. That closes a replacement that persists, not one that is undone
-/// between the two readings.
+/// The head is read by the SDK's own loader, by path. Each file it reads is
+/// measured once against its manifest entry first, and the loader reads only
+/// those measured bytes, each chunk checked before use
+/// (`MeasuredWeightFileSources`).
 final class QwenMTPHead {
     struct Receipt: Encodable, Equatable {
         let tensorFiles: [String]
         let tensorFileBytes: Int
-        let filesRehashedAfterLoad: [String]
+        let filesMeasuredForLoad: [String]
         let activeBytesAdded: Int
         let loadNanoseconds: UInt64
         let blockSize: Int
@@ -246,26 +243,21 @@ final class QwenMTPHead {
 
         // What the SDK loader is about to read, by the manifest that was verified.
         let files = try QwenMTPHeadFiles(modelDirectory: modelDirectory, manifest: manifest)
-        let shards = files.shards, shardBytes = files.shardBytes, indexName = QwenMTPHeadFiles.indexName
-        let pinned = files.pinned
-        assistant = try MLX.withError { error in
-            let value = try Qwen35InlineMTPAssistant.load(from: modelDirectory, target: shell)
-            try error.check()
-            return value
+        let shards = files.shards, shardBytes = files.shardBytes
+        let measured = ["config.json", QwenMTPHeadFiles.indexName] + shards
+        assistant = try MeasuredWeightFileSources.serving(directory: modelDirectory,
+                                                          entries: measured.map { files.pinned[$0]! }) {
+            try MLX.withError { error in
+                let value = try Qwen35InlineMTPAssistant.load(from: modelDirectory, target: shell)
+                try error.check()
+                return value
+            }
         }
         try check()
-        let reread = ["config.json", indexName] + shards
-        for name in reread {
-            let entry = pinned[name]!
-            guard try Self.fileSHA256(modelDirectory.appendingPathComponent(name), expectedSize: entry.size_bytes) == entry.sha256 else {
-                throw ProbeError("Speculative head file differs from the verified manifest: \(name)")
-            }
-            try check()
-        }
         Stream.gpu.synchronize()
         let after = Memory.snapshot().activeMemory
         headSHA256 = files.sha256
-        receipt = .init(tensorFiles: shards, tensorFileBytes: shardBytes, filesRehashedAfterLoad: reread,
+        receipt = .init(tensorFiles: shards, tensorFileBytes: shardBytes, filesMeasuredForLoad: measured,
             activeBytesAdded: after > before ? after - before : 0,
             loadNanoseconds: DispatchTime.now().uptimeNanoseconds - started, blockSize: assistant.blockSize,
             embeddingCopyBytes: embeddingCopyBytes)
@@ -285,32 +277,6 @@ final class QwenMTPHead {
 
     private static func module<T>(_ model: any LanguageModel, _ suffix: String) throws -> T {
         try module(model as Module, suffix)
-    }
-
-    /// Read with caching off, as the artifact's own verification asks.
-    private static func fileSHA256(_ url: URL, expectedSize: Int) throws -> String {
-        let descriptor = open(url.path, O_RDONLY | O_NOFOLLOW)
-        guard descriptor >= 0 else { throw ProbeError("Cannot reopen \(url.lastPathComponent)") }
-        defer { close(descriptor) }
-        var info = stat()
-        guard fstat(descriptor, &info) == 0, info.st_mode & S_IFMT == S_IFREG, Int(info.st_size) == expectedSize else {
-            throw ProbeError("Speculative head file size or type changed: \(url.lastPathComponent)")
-        }
-        _ = fcntl(descriptor, F_NOCACHE, 1)
-        var hasher = SHA256()
-        let capacity = 4 * 1_048_576
-        let buffer = UnsafeMutableRawPointer.allocate(byteCount: capacity, alignment: 16_384)
-        defer { buffer.deallocate() }
-        var total = 0
-        while true {
-            let count = read(descriptor, buffer, capacity)
-            guard count >= 0 else { throw ProbeError("Cannot read \(url.lastPathComponent)") }
-            if count == 0 { break }
-            hasher.update(bufferPointer: UnsafeRawBufferPointer(start: buffer, count: count))
-            total += count
-        }
-        guard total == expectedSize else { throw ProbeError("Short read of \(url.lastPathComponent)") }
-        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
     }
 }
 
@@ -333,8 +299,12 @@ struct QwenMTPHeadFiles {
         var pinned: [String: CheckpointManifest.Entry] = [:]
         for entry in entries { pinned[entry.path] = entry }
         struct Index: Decodable { let weight_map: [String: String] }
-        let index = try JSONDecoder().decode(Index.self,
-            from: try BoundedProbeInput.data(modelDirectory.appendingPathComponent(Self.indexName), maximumBytes: 8_388_608))
+        let indexData = try BoundedProbeInput.data(modelDirectory.appendingPathComponent(Self.indexName),
+                                                    maximumBytes: 8_388_608)
+        guard DarkbloomClusterRuntime.sha256(indexData) == pinned[Self.indexName]?.sha256 else {
+            throw ProbeError("Speculative head index is not the verified manifest's")
+        }
+        let index = try JSONDecoder().decode(Index.self, from: indexData)
         let tensors = index.weight_map.filter { $0.key.hasPrefix("mtp.") }
         let shards = Set(tensors.values).sorted()
         guard !shards.isEmpty, shards.count <= 4, (1...512).contains(tensors.count),
@@ -344,7 +314,7 @@ struct QwenMTPHeadFiles {
             throw ProbeError("Artifact declares no speculative head inside its verified manifest")
         }
         let shardBytes = shards.reduce(0) { $0 + (pinned[$1]?.size_bytes ?? 0) }
-        // The bound is on what the re-hash after load reads again: a head in a
+        // The bound is on what the measured read before load reads: a head in a
         // shard of its own (9B, 27B, 3.5 35B A3B), or in the last shard it
         // shares with the trunk (Qwen3.6 35B A3B: 5,256,335,788 bytes).
         guard shardBytes > 0, shardBytes <= Self.maximumShardBytes else {

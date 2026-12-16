@@ -43,30 +43,6 @@ extension ProviderLoop {
 
     func liveModelHashForTesting(_ id: String) -> String? { liveModelHashes[id] }
 
-    func captureWeightHashForTesting(
-        modelId: String,
-        modelPath: URL,
-        requireFreshCryptographicHash: Bool = false
-    ) async throws -> WeightHashSnapshot {
-        try await captureWeightHash(
-            modelId: modelId,
-            modelPath: modelPath,
-            requireFreshCryptographicHash: requireFreshCryptographicHash)
-    }
-
-    func finalizeReusableSSDLoadForTesting(
-        modelId: String,
-        preLoad: WeightHashSnapshot,
-        postLoad: WeightHashSnapshot,
-        newcomer: EngineV2NewcomerBox
-    ) async throws -> String? {
-        try await finalizeReusableSSDLoad(
-            modelId: modelId,
-            preLoad: preLoad,
-            postLoad: postLoad,
-            newcomer: newcomer)
-    }
-
     /// Test seam: exposes the prefetch pre-check decision.
     func prefetchPreCheckForTesting(_ id: String) -> PrefetchPreCheck { prefetchPreCheck(modelId: id) }
 
@@ -235,10 +211,16 @@ extension ProviderLoop {
         verifiedWeightHashesFile = url
     }
 
-    /// Test seam: observe or replace the full weight read behind load-time
-    /// hash captures.
-    func setLoadWeightHasherForTesting(_ hasher: @escaping @Sendable (URL, String) -> String?) {
-        loadWeightHasher = hasher
+    /// Test seam: observe or replace the full weight read of a serving load.
+    func setLoadWeightReaderForTesting(
+        _ reader: @escaping @Sendable (URL, String) -> VerifiedWeightFiles?
+    ) {
+        loadWeightReader = reader
+    }
+
+    /// Whether `modelId`'s verified weight files are registered.
+    func hasVerifiedWeightFilesForTesting(_ modelId: String) -> Bool {
+        verifiedWeightFiles[modelId] != nil
     }
 
     /// Test seam: the `DARKBLOOM_TTFT_COLD_LOAD_RELEASE` choice, read at init.

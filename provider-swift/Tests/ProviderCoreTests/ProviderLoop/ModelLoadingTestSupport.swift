@@ -32,25 +32,105 @@ struct ModelLoadingSandbox {
             .appendingPathComponent("loaded-models.json")
     }
 
+    static let stubConfig = #"{"model_type":"gpt_oss"}"#
+
     /// A small model folder: a config file and a few bytes of fake weights.
-    func makeSnapshot(
-        _ name: String, config: String = #"{"model_type":"gpt_oss"}"#
-    ) throws -> URL {
+    func makeSnapshot(_ name: String, config: String = Self.stubConfig) throws -> URL {
         let directory = root.appendingPathComponent("snapshots", isDirectory: true)
             .appendingPathComponent(name, isDirectory: true)
+        try Self.writeStubSnapshot(to: directory, config: config)
+        return directory
+    }
+
+    /// Writes the stub model files into `directory`, creating it.
+    static func writeStubSnapshot(to directory: URL, config: String = stubConfig) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         try Data(config.utf8).write(to: directory.appendingPathComponent("config.json"))
         try Data(repeating: 0x5a, count: 512)
             .write(to: directory.appendingPathComponent("model.safetensors"))
-        return directory
     }
+
+    /// The weight digest of a stub snapshot with the default config, as a
+    /// load reads it. A fixture that registers it for its models has loads of
+    /// those snapshots pass the pre-load digest check, as on a real machine.
+    static let stubSnapshotDigest: String = {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("stub-snapshot-digest-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        guard (try? writeStubSnapshot(to: directory)) != nil,
+              let digest = WeightHasher.computeHash(snapshotDir: directory)
+        else { preconditionFailure("could not hash a stub snapshot in \(directory.path)") }
+        return digest
+    }()
 
     func remove() {
         try? FileManager.default.removeItem(at: root)
     }
 }
 
+/// A catalog that serves manifests, or cannot be reached.
+actor ManifestCatalog: SpecDecCatalogLooking {
+    private let byModelID: [String: ModelManifest]
+    private let forEveryModel: ModelManifest?
+    private let reachable: Bool
+    private let listsModels: Bool
+
+    /// Serves `served` for every model id, and lists no model.
+    init(_ served: ModelManifest?, reachable: Bool = true) {
+        self.byModelID = [:]
+        self.forEveryModel = served
+        self.reachable = reachable
+        self.listsModels = true
+    }
+
+    /// Serves each manifest for its own model id only. Model entries cannot
+    /// be fetched, as from the fixtures' coordinator that is not running, so
+    /// spec-dec decisions are those of a loop without this catalog.
+    init(manifests: [ModelManifest]) {
+        self.byModelID = Dictionary(manifests.map { ($0.modelID, $0) }, uniquingKeysWith: { first, _ in first })
+        self.forEveryModel = nil
+        self.reachable = true
+        self.listsModels = false
+    }
+
+    func model(id: String) async throws -> CatalogModel? {
+        guard listsModels else { throw ModelCatalogError.unreachable("no route") }
+        return nil
+    }
+
+    func manifest(id: String, aggregateSHA256: String) async throws -> ModelManifest? {
+        guard reachable else { throw ModelCatalogError.unreachable("no route") }
+        return byModelID[id] ?? forEveryModel
+    }
+}
+
 enum ModelLoadingFixtures {
+    /// Gives `loop` a catalog that publishes each model's manifest as its
+    /// snapshot is now, so a verified load reports its digest. A model with an
+    /// accepted digest does not load without its manifest.
+    static func publishCatalogManifests(_ snapshots: [String: URL], on loop: ProviderLoop) async throws {
+        let manifests = try snapshots.map { try catalogManifest(modelID: $0.key, snapshot: $0.value) }
+        await loop.setSpecDecFunnelForTesting(
+            SpecDecArtifactFunnel(resolver: SpecDecResolver(), catalog: ManifestCatalog(manifests: manifests)))
+    }
+
+    /// The catalog manifest of `snapshot` as published: every verified file by
+    /// its path below the snapshot, or under the name `renamed` gives it.
+    static func catalogManifest(
+        modelID: String, snapshot: URL, renamed: [String: String] = [:]
+    ) throws -> ModelManifest {
+        let files = try #require(VerifiedWeightFiles.read(snapshotDir: snapshot))
+        let listed = files.entries.sorted { $0.key < $1.key }.map { name, entry in
+            ManifestFile(
+                path: renamed[name] ?? name, sizeBytes: Int64(entry.byteCount), sha256: entry.sha256,
+                role: ModelScanner.roleFor(filename: name))
+        }
+        return ModelManifest(
+            schemaVersion: 1, modelID: modelID, version: "1", r2Prefix: "fixture",
+            aggregateSHA256: files.digest, totalSizeBytes: listed.reduce(0) { $0 + $1.sizeBytes },
+            fileCount: listed.count, files: listed, createdAt: Date(timeIntervalSince1970: 0))
+    }
+
     static func model(
         _ id: String, memoryGb: Double = 0.01, modelType: String = "gpt_oss",
         weightHash: String? = nil
@@ -75,13 +155,13 @@ enum ModelLoadingFixtures {
         maxModelSlots: UInt64 = 3,
         physicalBytes: UInt64 = 64 << 30,
         modelHashes: [String: String] = [:],
-        modelHashFingerprints: [String: String] = [:],
         beforeModelLoad: (@Sendable (String) async -> Void)? = nil,
         hardware: HardwareInfo = ModelLoadingFixtures.defaultHardware,
         runtimeCapabilities: Set<ProviderRuntimeCapability> = [],
         mtpMode: MTPMode = .off,
         localEndpoint: LocalInferenceHTTPConfig? = nil,
-        local: LocalSettings? = nil
+        local: LocalSettings? = nil,
+        attestationSigner: (any AttestationSigner)? = nil
     ) async throws -> ProviderLoop {
         let config = ProviderLoopConfig(
             coordinatorURL: "ws://127.0.0.1:0/ignored",
@@ -96,12 +176,11 @@ enum ModelLoadingFixtures {
             ),
             runtimeCapabilities: runtimeCapabilities,
             modelHashes: modelHashes,
-            modelHashFingerprints: modelHashFingerprints,
             localEndpoint: localEndpoint
         )
         let loop = try ProviderLoop(
             config: config,
-            attestationSigner: nil,
+            attestationSigner: attestationSigner,
             beforeModelLoad: beforeModelLoad,
             kvBudgetForTesting: ScriptedProviderMemory.budget(
                 physicalBytes: physicalBytes, modelIDs: models.map(\.id)))
@@ -115,6 +194,25 @@ enum ModelLoadingFixtures {
         await loop.setEngineV2SlotHooksForTesting(.init(
             availableMemoryGb: gb,
             makeEngine: { _, _ in throw ModelLoadingFixtureError.unexpectedEngineBuild }))
+    }
+
+    /// Rewrite `file` with other bytes of the same length and put its
+    /// modification time back, so its name, size and time all match what they
+    /// were. The time is first pinned to a whole second, which the file system
+    /// restores exactly.
+    static func rewriteKeepingSizeAndTime(_ file: URL, with bytes: Data) throws {
+        let fileManager = FileManager.default
+        let modified = Date(timeIntervalSince1970: 1_700_000_000)
+        try fileManager.setAttributes([.modificationDate: modified], ofItemAtPath: file.path)
+        let before = try fileManager.attributesOfItem(atPath: file.path)
+        let size = try #require(before[.size] as? UInt64)
+        #expect(before[.modificationDate] as? Date == modified)
+        #expect(UInt64(bytes.count) == size)
+        try bytes.write(to: file)
+        try fileManager.setAttributes([.modificationDate: modified], ofItemAtPath: file.path)
+        let after = try fileManager.attributesOfItem(atPath: file.path)
+        #expect(after[.size] as? UInt64 == size)
+        #expect(after[.modificationDate] as? Date == modified)
     }
 }
 
@@ -155,7 +253,8 @@ extension ProviderLoop {
         weightsBytes: Int = 0,
         modelType: String? = "gpt_oss",
         lastInferenceAt: ContinuousClock.Instant = .now,
-        tokenizer: TokenizerHandle = TokenizerHandle(StubBridgeTokenizer())
+        tokenizer: TokenizerHandle = TokenizerHandle(StubBridgeTokenizer()),
+        verifiedDigest: String? = nil
     ) {
         modelSlots[modelId] = ModelSlot(
             engineV2: bridge,
@@ -164,6 +263,7 @@ extension ProviderLoop {
             sizing: SlotSizingSnapshot(
                 weightsBytes: weightsBytes, fp16KVBytesPerToken: 20_480,
                 maxContextLength: 8192, defaultMaxTokens: 4096),
+            modelArtifactSHA256: verifiedDigest,
             isVLM: false,
             modelType: modelType,
             lastInferenceAt: lastInferenceAt)
@@ -221,8 +321,6 @@ extension ProviderLoop {
     func modelLoadingSetLiveHash(_ modelId: String, _ hash: String?) {
         liveModelHashes[modelId] = hash
     }
-
-    func modelLoadingFingerprint(_ modelId: String) -> String? { modelHashFingerprints[modelId] }
 
     func modelLoadingAdvertise(_ info: ModelInfo) { advertisedModels[info.id] = info }
 

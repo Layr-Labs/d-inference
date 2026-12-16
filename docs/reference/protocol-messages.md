@@ -1,6 +1,6 @@
 # Provider ↔ coordinator protocol messages
 
-> Last updated: 2026-12-08
+> Last updated: 2026-12-14
 
 Every JSON frame on the provider WebSocket (`GET /ws/provider`), with the Go
 type, the Swift type, and the presence rule for each field. Go is the canon in
@@ -1108,8 +1108,8 @@ Go `AttestationResponseMessage` · Swift `AttestationResponse`. Reply to
 | `status_signature` | `string` | `String?` | opt | signature over the canonical JSON of nonce + timestamp + all status fields, behind `darkbloom-attestation-status-v1` and a NUL byte when the challenge's `signing_protocol` is `1` (`AttestationSigningProtocol.statusBytes`); (`attestation.BuildStatusCanonical`, [coordinator/attestation/](https://github.com/Layr-Labs/darkbloom-platform/tree/48a198c71a2d30feec5597bacf1101120f7f955d/coordinator/attestation)). Swift always sends it; for a provider with an attested SE key an absent or empty value fails the challenge |
 | `public_key` | `string` | `String` | req | base64 |
 | `rdma_disabled`, `sip_enabled`, `secure_boot_enabled` | `*bool` | `Bool?` | opt | fresh posture at challenge time; Swift always sends all three, and an omitted value fails the challenge |
-| `binary_hash`, `active_model_hash` | `string` | `String?` | opt | SHA-256 |
-| `template_hashes`, `model_hashes` | `map[string]string` | `[String: String]` | opt | Swift omits when empty |
+| `binary_hash`, `active_model_hash` | `string` | `String?` | opt | SHA-256; `active_model_hash` is the current model slot's verified weight digest (`ProviderLoop.challengeModelHashes`) |
+| `template_hashes`, `model_hashes` | `map[string]string` | `[String: String]` | opt | Swift omits when empty; `model_hashes` maps each installed model slot to its verified weight digest, `""` when its load could not be verified, and omits unloaded models ([loaded weight digests](../architecture/security/attestation.md#loaded-weight-digests), `ProviderLoop.challengeModelHashes`) |
 
 ### `code_attestation_response`
 

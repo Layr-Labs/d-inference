@@ -164,7 +164,7 @@ public struct EngineV2SamplingDefaults: Sendable, Equatable {
             let modelDirectory
         else { return .legacy }
         let url = modelDirectory.appendingPathComponent("generation_config.json")
-        guard let data = try? Data(contentsOf: url) else { return .legacy }
+        guard let data = try? weightFileContents(of: url) else { return .legacy }
         let defaults = parse(data)
         #if canImport(os)
         if !defaults.isLegacy {

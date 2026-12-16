@@ -596,8 +596,13 @@ public actor ProviderLoop {
     /// IO-only seams keep validation on real scanner/hash paths in lifecycle tests.
     internal var modelSwitchSnapshotResolver: @Sendable (String) -> URL? = { ModelScanner.resolveLocalPath(modelID: $0) }
     internal var modelSwitchWeightHasher: @Sendable (URL, String) -> String? = { WeightHasher.computeHash(snapshotDir: $0, modelID: $1) }
-    /// The full weight read behind load-time hash captures (`captureWeightHash`).
-    internal var loadWeightHasher: @Sendable (URL, String) -> String? = { WeightHasher.computeHash(snapshotDir: $0, modelID: $1) }
+    /// The full weight read of a serving load (`readVerifiedWeights`).
+    internal var loadWeightReader: @Sendable (URL, String) -> VerifiedWeightFiles? = { directory, _ in
+        VerifiedWeightFiles.read(snapshotDir: directory)
+    }
+    /// The verified weight files each loading or loaded model reads through,
+    /// registered from its pre-load read until it unloads or its load fails.
+    internal var verifiedWeightFiles: [String: VerifiedWeightRegistry.Registration] = [:]
     /// Invalidates prefetch work begun before an operator replaced the set.
     internal var modelSelectionRevision: UInt64 = 0
     internal var modelAdvertisementsInFlight = 0
@@ -1041,22 +1046,13 @@ public actor ProviderLoop {
     /// Cached binary hash for attestation responses.
     internal var binaryHash: String?
 
-    /// Live per-model weight hashes. Seeded from the startup scan and REFRESHED
-    /// whenever a model is (re)loaded from disk, so attestation challenge
-    /// responses report the weights actually being served — not the state of
-    /// the disk when the daemon started. Previously the startup map was frozen
-    /// for the process lifetime: a model re-published while the daemon ran kept
-    /// the stale hash and tripped the coordinator's model-swap hard-untrust
-    /// even though the disk (and the loaded model) were correct.
+    /// Per-model registration weight hashes (models[].weight_hash, which the
+    /// coordinator's catalog routing filter reads). Seeded from the startup
+    /// scan and refreshed by each verified load, so a reconnect registers the
+    /// bytes this process last verified; unload keeps them for cold routing.
+    /// Challenges never read this map: they report installed slots' digests
+    /// (`ModelSlot.modelArtifactSHA256`).
     internal var liveModelHashes: [String: String]
-
-    /// Per-model snapshot fingerprints (paths + sizes + mtimes) recorded when a
-    /// weight hash was last computed. A model whose fingerprint is unchanged at
-    /// reload skips the full multi-second re-hash — idle-unload/lazy-reload
-    /// cycles happen hourly, and re-reading ~30 GB of unchanged weights each
-    /// time would tax cold-start TTFT for nothing. Seeded from the config so
-    /// the FIRST load doesn't re-read weights already hashed at startup.
-    internal var modelHashFingerprints: [String: String]
 
     /// Diagnostics: the most recent trust_status from the coordinator and the
     /// most recent model-load failure, plus the daemon start time. Persisted to
@@ -1223,7 +1219,6 @@ public actor ProviderLoop {
         self.preloadTaskStarted = preloadTaskStarted
         self.beforeModelLoad = beforeModelLoad
         self.liveModelHashes = config.modelHashes
-        self.modelHashFingerprints = config.modelHashFingerprints
         // Phase-1 complete — safe to touch self.logger now.
         // Operator-visible record of the resolved floor: on a measured-only
         // set this is the model's measured floor; ANY unmeasured id (a new
@@ -1289,8 +1284,13 @@ public actor ProviderLoop {
         /// Scheduler-free sizing facts (weights, fp16 KV rate, context) —
         /// feeds re-slicing, heartbeat fleet context, and the vision gate.
         let sizing: SlotSizingSnapshot
-        /// Load-bound profile identity, retained across engine rebuilds.
-        /// Reviewed candidates verify matching reads around the container load.
+        /// The SHA-256 digest verified for the bytes this slot loaded: full
+        /// reads before and after the container load matched, and one of the
+        /// model's accepted digests when it has any. Both signed challenge
+        /// fields report it, and unload drops it with the slot. Also the
+        /// load-bound profile identity, retained across engine rebuilds. nil
+        /// only for a model with no accepted digest whose weights could not be
+        /// read. A cluster pair slot carries its pair's artifact identity instead.
         let modelArtifactSHA256: String?
         /// Separate cache eligibility; nil never removes the artifact identity.
         let cacheEligibleWeightHash: String?

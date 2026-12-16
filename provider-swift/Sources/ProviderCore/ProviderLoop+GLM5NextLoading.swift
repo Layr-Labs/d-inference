@@ -67,27 +67,23 @@ extension ProviderLoop {
     /// so this is the value a pre-load or post-load `WeightHasher` pass would
     /// report, without reading the weights twice more.
     func verifiedGLM5NextWeightHash(
-        load: GLM5NextManagedLoad, plan: GLM5NextArtifactPlan, modelPath: URL
-    ) async throws -> WeightHashSnapshot {
+        load: GLM5NextManagedLoad, plan: GLM5NextArtifactPlan
+    ) async throws -> String {
         let hash = await load.verifiedArtifactSHA256
         try Self.requireGLM5NextLoadedArtifact(hash: hash, plan: plan)
-        let fingerprint = await Task.detached(priority: .utility) {
-            WeightHasher.snapshotFingerprint(snapshotDir: modelPath)
-        }.value
         try Task.checkCancellation()
         if isShuttingDown { throw CancellationError() }
-        return WeightHashSnapshot(fingerprint: fingerprint, hash: hash, recomputed: true)
+        return plan.weights.manifest.aggregateSHA256
     }
 
     /// Persist the verified hash for the next start's registration, bound to
     /// the file identities taken before the load began. Any change during the
     /// load leaves the previous record, which then no longer matches.
     func recordVerifiedGLM5NextWeightHash(
-        modelId: String, modelPath: URL, verified: WeightHashSnapshot,
+        modelId: String, modelPath: URL, verified hash: String,
         identitiesBeforeLoad: [VerifiedWeightHashStore.FileIdentity]?
     ) {
-        guard let file = verifiedWeightHashesFile, let hash = verified.hash,
-            let identitiesBeforeLoad,
+        guard let file = verifiedWeightHashesFile, let identitiesBeforeLoad,
             VerifiedWeightHashStore.fileIdentities(snapshotDir: modelPath) == identitiesBeforeLoad
         else { return }
         VerifiedWeightHashStore.record(

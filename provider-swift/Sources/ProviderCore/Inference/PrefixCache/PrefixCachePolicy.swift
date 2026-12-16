@@ -88,20 +88,25 @@ enum PrefixCachePolicy {
     static let fallbackSSDDiskBudgetBytes = 20 * 1_073_741_824
 
     /// Resolved box-wide SSD disk budget (bytes). A valid positive env
-    /// override wins verbatim; otherwise `free/2`, without a fixed ceiling,
-    /// re-evaluated per enforcement so the
-    /// ceiling shrinks as the volume fills. Unknown free space ⇒ the
-    /// conservative fallback. The separate low-disk write guard remains active.
+    /// override wins verbatim; otherwise `(free + existingCacheBytes)/2`,
+    /// without a fixed ceiling, re-evaluated per enforcement: existing cache
+    /// bytes are restored to the volume's free-space baseline so the budget
+    /// reaches an equilibrium instead of shrinking as the cache fills.
+    /// Unknown free space ⇒ the conservative fallback. The separate low-disk
+    /// write guard remains active.
     static func ssdDiskBudgetBytes(
         environment: [String: String] = ProcessInfo.processInfo.environment,
-        freeBytes: Int?
+        freeBytes: Int?,
+        existingCacheBytes: Int = 0
     ) -> Int {
         let envGB = environment[diskBudgetEnvironmentFlag].flatMap(Double.init)
         if let gb = envGB, gb > 0, gb.isFinite, gb < gbToBytesCeiling {
             return Int(gb * 1_073_741_824)
         }
         guard let free = freeBytes else { return fallbackSSDDiskBudgetBytes }
-        return max(1, free / 2)
+        let existing = max(0, existingCacheBytes)
+        let total = existing > 0 && free > Int.max - existing ? Int.max : free + existing
+        return max(1, total / 2)
     }
 
     /// Best-effort free capacity (bytes) of the volume containing `url`

@@ -108,7 +108,8 @@ enum SSDHybridCheckpointStoreFactory {
         let ttl = SSDPrefixCachePolicy.ttlSeconds(environment: environment)
         let budget: @Sendable () -> Int = {
             PrefixCachePolicy.ssdDiskBudgetBytes(environment: environment,
-                freeBytes: PrefixCachePolicy.volumeFreeBytes(at: wholeRoot))
+                freeBytes: PrefixCachePolicy.volumeFreeBytes(at: wholeRoot),
+                existingCacheBytes: SSDWholeRootMaintainer.shared.existingBytes(under: wholeRoot))
         }
         let maintain: @Sendable () -> Void = {
             _ = SSDWholeRootMaintainer.shared.maintain(root: wholeRoot, ttlSeconds: ttl,

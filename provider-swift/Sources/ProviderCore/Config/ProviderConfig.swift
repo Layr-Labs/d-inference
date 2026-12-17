@@ -36,6 +36,11 @@ public struct ProviderSettings: Sendable, Equatable, Codable {
     /// the switch off no pressure fields, capability bytes, event heartbeats
     /// or shedding run and the parent wire/admission path is byte-identical.
     public var pressureSignals: Bool
+    /// Opt-in OOM detection/containment redesign (`oom_containment`, beta id
+    /// `oom-containment`, environment override
+    /// `DARKBLOOM_PROVIDER_OOM_CONTAINMENT`). Default false: with the switch
+    /// off the parent memory-protection path runs unchanged.
+    public var oomContainment: Bool
 
     public init(
         name: String,
@@ -43,7 +48,8 @@ public struct ProviderSettings: Sendable, Equatable, Codable {
         autoUpdate: Bool = true,
         autoRestart: Bool = true,
         updateJitterSeconds: UInt64 = 300,
-        pressureSignals: Bool = false
+        pressureSignals: Bool = false,
+        oomContainment: Bool = false
     ) {
         self.name = name
         self.memoryReserveGB = memoryReserveGB
@@ -51,6 +57,7 @@ public struct ProviderSettings: Sendable, Equatable, Codable {
         self.autoRestart = autoRestart
         self.updateJitterSeconds = updateJitterSeconds
         self.pressureSignals = pressureSignals
+        self.oomContainment = oomContainment
     }
 
     enum CodingKeys: String, CodingKey {
@@ -60,6 +67,7 @@ public struct ProviderSettings: Sendable, Equatable, Codable {
         case autoRestart = "auto_restart"
         case updateJitterSeconds = "update_jitter_seconds"
         case pressureSignals = "pressure_signals"
+        case oomContainment = "oom_containment"
     }
 
     public init(from decoder: Decoder) throws {
@@ -70,6 +78,7 @@ public struct ProviderSettings: Sendable, Equatable, Codable {
         self.autoRestart = try container.decodeIfPresent(Bool.self, forKey: .autoRestart) ?? true
         self.updateJitterSeconds = try container.decodeIfPresent(UInt64.self, forKey: .updateJitterSeconds) ?? 300
         self.pressureSignals = try container.decodeIfPresent(Bool.self, forKey: .pressureSignals) ?? false
+        self.oomContainment = try container.decodeIfPresent(Bool.self, forKey: .oomContainment) ?? false
     }
 }
 /// Operator policy for multi-token prediction.

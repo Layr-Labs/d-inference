@@ -220,6 +220,7 @@ func makeLocalInferenceApplication(
     mtpSlots: @escaping @Sendable () async -> [MTPSlotMetricsSample],
     pressureSample: @escaping @Sendable () async -> PressureMetricsSample? = { nil },
     admissionMetrics: @escaping @Sendable () async -> ProviderAdmissionMetricsSnapshot? = { nil },
+    hardwareMetrics: (@Sendable () async -> String)? = nil,
     responseTracker: LocalResponseTracker? = nil,
     onServerRunning: @escaping @Sendable (any Channel) async -> Void = { _ in },
     modelTypeProvider: (@Sendable (String) async -> String?)? = nil,
@@ -384,7 +385,8 @@ func makeLocalInferenceApplication(
     let authRequired = config.requiresAuth
     let metricsResponder = LocalMetricsResponder(
         inner: uploadResponder, service: service, mtpSlots: mtpSlots,
-        pressureSample: pressureSample, admissionMetricsSample: admissionMetrics)
+        pressureSample: pressureSample, admissionMetricsSample: admissionMetrics,
+        hardwareMetrics: hardwareMetrics)
     let corsResponder = CORSResponder(inner: metricsResponder, allowWildcardCORS: authRequired)
     // A pair's API refuses at once while its pair takes no requests: behind the key check, and inside the router, which
     // passes the 503 on as any other of this Mac's.

@@ -12,6 +12,7 @@ import MLXLMCommon
 import MLXLMServer
 import MLXVLM
 import NIOCore
+import ProviderHardwareTelemetry
 #if canImport(os)
 import os
 #endif
@@ -134,6 +135,7 @@ extension ProviderLoop {
                 guard let self else { return nil }
                 return await self.admissionMetricsSampleForLocal()
             },
+            hardwareMetrics: HardwareTelemetryObserver.liveMetricsProvider(),
             responseTracker: localResponseTracker,
             onServerRunning: onServerRunning,
             modelTypeProvider: { [weak self] modelId in

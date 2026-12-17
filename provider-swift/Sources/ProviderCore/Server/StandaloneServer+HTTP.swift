@@ -15,6 +15,7 @@ import Foundation
 import Hummingbird
 import MLXLMServer
 import NIOCore
+import ProviderHardwareTelemetry
 
 extension StandaloneServer {
 
@@ -77,6 +78,7 @@ extension StandaloneServer {
                 guard let self else { return [] }
                 return await self.mtpSlotMetricsSamples()
             },
+            hardwareMetrics: HardwareTelemetryObserver.liveMetricsProvider(),
             responseTracker: responseTracker,
             onServerRunning: { [weak self] _ in
                 await self?.markBound()

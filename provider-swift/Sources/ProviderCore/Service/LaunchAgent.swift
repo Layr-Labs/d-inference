@@ -10,6 +10,7 @@
 import Foundation
 import MLXLMCommon
 import ProviderAppAttest
+import ProviderHardwareTelemetry
 
 public enum LaunchAgent: Sendable {
 
@@ -1260,6 +1261,9 @@ public enum LaunchAgent: Sendable {
         "DARKBLOOM_PREFIX_REQUIRE_TENANT_SALT",
         "DARKBLOOM_PREFIX_SHARED_MEDIA_PREFIX",
         "DARKBLOOM_PREFIX_RECURRENT_PROMPT_END",
+        // Provider /metrics hardware load, power, thermal and fan gauges
+        // (`HardwareTelemetrySwitch`).
+        HardwareTelemetrySwitch.environmentKey,
     ] + exactInferenceOverrides + MiMoV26DecodeDefaults.environmentKeys + MiMoV26DecodeDefaults.verifyEnvironmentKeys
 
     // Preserve even an explicit empty value: SDK parsing and serving profile

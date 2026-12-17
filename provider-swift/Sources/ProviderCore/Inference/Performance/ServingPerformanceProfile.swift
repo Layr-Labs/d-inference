@@ -153,8 +153,17 @@ public enum ServingPerformanceProfiles {
     /// speculate, an on value, or an unknown key still is. Release defaults
     /// injected by `SDKFeatureDefaults` are not operator overrides.
     static func runtimeOverridesAreAbsent(_ environment: [String: String], modelType: String? = nil) -> Bool {
+        runtimeOverridesAreAbsent(environment, modelType: modelType, injected: SDKFeatureDefaults.injectedKeys)
+    }
+
+    /// The same gate with an explicit set of release-injected keys, so a
+    /// read-only diagnostic can evaluate operator-set values without the
+    /// calling process's applied defaults.
+    static func runtimeOverridesAreAbsent(
+        _ environment: [String: String], modelType: String? = nil, injected: Set<String>
+    ) -> Bool {
         !environment.keys.contains { key in
-            if SDKFeatureDefaults.isInjected(key, in: environment) {
+            if SDKFeatureDefaults.isInjected(key, in: environment, injected: injected) {
                 return false
             }
             if key == EngineV2Factory.qwen4A3BStripeKey {

@@ -47,6 +47,7 @@ struct Darkbloom: AsyncParsableCommand {
             Restart.self,
             Status.self,
             Doctor.self,
+            SwitchMatrix.self,
             Models.self,
             Cache.self,
             Local.self,

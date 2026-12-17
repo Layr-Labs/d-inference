@@ -488,6 +488,23 @@ Reviewers must inspect the referenced source artifacts and rerun measurements
 before adding release data. A passing report is a review candidate, never an
 automatic runtime promotion.
 
+## Injected defaults and model-type scope
+
+Reviewed-profile admission checks switches through
+`ServingPerformanceProfiles.runtimeOverridesAreAbsent`, whose production call
+passes `SDKFeatureDefaults.injectedKeys` so release defaults applied by
+`SDKFeatureDefaults.apply()` are not treated as operator overrides. The gate
+also accepts an explicit injected set for read-only diagnostics: the
+`darkbloom switch-matrix` matrix probes with an empty set so operator values
+are evaluated independently of the calling process's applied defaults. Reviewed
+`DARKBLOOM_QWEN4_A3B_PREFILL_STRIPE` widths (`0`, `2048`, `4096`, `8192`)
+keep a reviewed profile for non-Qwen4 model types but drop it for the
+Qwen4-35B-A3B model types (`qwen4_moe`, `qwen4_moe_text`), because
+`EngineV2Factory.qwen4A3BStripeOverride` returns the reviewed width for those
+types. See the
+[activation matrix reference](../reference/provider-switch-activation-matrix.md)
+for the per-switch result.
+
 ## Related
 
 - [Provider inference](../architecture/inference.md)

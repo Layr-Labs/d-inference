@@ -139,10 +139,11 @@ struct ProviderAdmissionControlTests {
             == .shed(reason: .queueBudget, retryAfterMs: 444))
         #expect(bytesLedger.arrive(requestId: "huge", bytes: Int.max)
             == .shed(reason: .queueBudget, retryAfterMs: 444))
-        #expect(bytesLedger.snapshot().shedQueueBudget == 3, "byte overrun, Int.max, duplicate waiting id")
+        #expect(bytesLedger.snapshot().shedQueueBudget == 2, "byte overrun and Int.max")
         #expect(bytesLedger.snapshot().waitingBytes == 150)
         #expect(bytesLedger.arrive(requestId: "one", bytes: 1)
             == .shed(reason: .queueBudget, retryAfterMs: 444))
+        #expect(bytesLedger.snapshot().shedQueueBudget == 3, "duplicate waiting id")
     }
 
     @Test("handler start is atomic with expiry and never both win concurrently")

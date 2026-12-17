@@ -22,6 +22,7 @@ extension ProviderLoop {
 
     internal func startCapacityRefreshMonitor() {
         capacityRefreshTask?.cancel()
+        configurePressureSignals()
         startServiceAllowanceRefreshMonitor()
         startPerformanceRefreshMonitor()
         let heartbeatInterval = max(1, loopConfig.config.coordinator.heartbeatIntervalSecs)
@@ -91,6 +92,7 @@ extension ProviderLoop {
         superviseServingAuthorization()
         await refreshRunningRequests()
         await refreshLiveSlotPostures()
+        refreshPressureSignal()
         writeDaemonState()
     }
 

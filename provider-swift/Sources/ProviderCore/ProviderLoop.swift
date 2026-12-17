@@ -1141,6 +1141,13 @@ public actor ProviderLoop {
     /// OOM). Held for the loop's lifetime so the DispatchSource isn't
     /// deallocated. See `MemoryPressureMonitor` / `OOMDetector`.
     internal var memoryPressureMonitor: MemoryPressureMonitor?
+    /// Provider pressure/drain signalling state (`pressure_signals` feature,
+    /// default off). Written only by `ProviderLoop+PressureSignals.swift`.
+    internal var pressureSignalSeq: UInt64 = 0
+    internal var lastPublishedPressure: ProviderPressureSignal?
+    internal var pressureShedRefusals: UInt64 = 0
+    internal var pressureDrainDeadlineMs: Int64?
+    internal var pressureInputsForTesting: (() -> ProviderPressurePolicy.Inputs)?
 
     internal let logger: ProviderLogger
 

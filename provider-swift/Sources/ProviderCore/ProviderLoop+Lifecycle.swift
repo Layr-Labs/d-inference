@@ -1,7 +1,7 @@
 import Foundation
 
 extension ProviderLoop {
-    internal func beginServingDrain(owner: ProviderDrain.Owner) {
+    internal func beginServingDrain(owner: ProviderDrain.Owner, deadlineMs: Int64? = nil) {
         servingDrain.begin(owner)
         // Before registration there is no event reader to wake the startup
         // gate. Stop its driver and release the wait as soon as draining owns
@@ -16,6 +16,7 @@ extension ProviderLoop {
         state.refusingNewWork = true
         // A pair leader's waiting local requests hear the drain now.
         wakeClusterPairLocalWaiters()
+        publishPressureDrainState(deadlineMs: deadlineMs)
     }
 
     internal var lifecycleRemaining: Int {
@@ -60,7 +61,8 @@ extension ProviderLoop {
     }
 
     private func performLifecycleDrain(request: ProviderDrainRequest) async -> ProviderDrainStatus {
-        beginServingDrain(owner: .lifecycle)
+        let drainDeadlineMs = Int64((Date().timeIntervalSince1970 + Double(request.timeoutSeconds)) * 1000)
+        beginServingDrain(owner: .lifecycle, deadlineMs: drainDeadlineMs)
         pendingRetirementReconnect?.cancel()
         pendingRetirementReconnect = nil
         // Stop/signal preempts read-only validation, but inventory transactions
@@ -80,7 +82,11 @@ extension ProviderLoop {
         if let client = coordinatorClient {
             await client.sendEventHeartbeat()
             if !request.force && request.timeoutSeconds > 0 {
-                _ = await client.acknowledgeDrain(timeout: .seconds(min(10, request.timeoutSeconds)))
+                let notice = pressureDrainNoticeArguments()
+                _ = await client.acknowledgeDrain(
+                    timeout: .seconds(min(10, request.timeoutSeconds)),
+                    reason: notice?.reason,
+                    deadlineMs: notice?.deadlineMs)
             }
         }
 
@@ -113,7 +119,11 @@ extension ProviderLoop {
         // coordinator acknowledgement follows all terminal/usage messages.
         var acknowledged = false
         if !Task.isCancelled, lifecycleRemaining == 0, let client = coordinatorClient, ContinuousClock.now < finishDeadline {
-            acknowledged = await client.acknowledgeDrain(timeout: ContinuousClock.now.duration(to: finishDeadline))
+            let notice = pressureDrainNoticeArguments()
+            acknowledged = await client.acknowledgeDrain(
+                timeout: ContinuousClock.now.duration(to: finishDeadline),
+                reason: notice?.reason,
+                deadlineMs: notice?.deadlineMs)
         }
         // Without a registered session there is no coordinator to acknowledge:
         // a disconnect already cancelled accepted work and outbound messages

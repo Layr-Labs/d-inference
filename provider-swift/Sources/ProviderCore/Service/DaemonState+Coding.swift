@@ -1,6 +1,57 @@
 import Foundation
 import ProviderAppAttest
 
+/// Camel-case shadow of `ProviderPressureSignal` for the daemon state file,
+/// whose encoder/decoder apply `.convertToSnakeCase`/`.convertFromSnakeCase`
+/// recursively. The protocol type's own CodingKeys are snake-case for the wire
+/// codec, so decoding it directly through the state file's key strategy would
+/// miss keys like `memory_pressure`.
+private struct DaemonPressureCoding: Codable {
+    var state: ProviderPressureState
+    var drainReason: ProviderDrainReason?
+    var admitAfterMs: Int64?
+    var shedFraction: Double?
+    var queueDepth: Int?
+    var queueLimit: Int?
+    var inflight: Int?
+    var effectiveConcurrency: Int?
+    var thermal: ProviderThermalState?
+    var memoryPressure: ProviderMemoryPressure?
+    var acceptingNewWork: Bool?
+    var drainDeadlineMs: Int64?
+    var availableSlots: Int?
+    var observedAtMs: Int64?
+    var seq: UInt64?
+
+    init(_ signal: ProviderPressureSignal) {
+        state = signal.state
+        drainReason = signal.drainReason
+        admitAfterMs = signal.admitAfterMs
+        shedFraction = signal.shedFraction
+        queueDepth = signal.queueDepth
+        queueLimit = signal.queueLimit
+        inflight = signal.inflight
+        effectiveConcurrency = signal.effectiveConcurrency
+        thermal = signal.thermal
+        memoryPressure = signal.memoryPressure
+        acceptingNewWork = signal.acceptingNewWork
+        drainDeadlineMs = signal.drainDeadlineMs
+        availableSlots = signal.availableSlots
+        observedAtMs = signal.observedAtMs
+        seq = signal.seq
+    }
+
+    var signal: ProviderPressureSignal {
+        ProviderPressureSignal(
+            state: state, drainReason: drainReason, admitAfterMs: admitAfterMs,
+            shedFraction: shedFraction, queueDepth: queueDepth, queueLimit: queueLimit,
+            inflight: inflight, effectiveConcurrency: effectiveConcurrency,
+            thermal: thermal, memoryPressure: memoryPressure,
+            acceptingNewWork: acceptingNewWork, drainDeadlineMs: drainDeadlineMs,
+            availableSlots: availableSlots, observedAtMs: observedAtMs, seq: seq)
+    }
+}
+
 // A pre-update 0.9.15 watchdog may remain alive while the new daemon starts.
 // Its decoder cannot read a non-nil `autopilot` field. Publish the detailed
 // snapshot under a new additive key so that reader can still validate the
@@ -17,6 +68,7 @@ extension DaemonState {
         case stats, system, capacity, lastModelLoadError, slots
         case connectivity, autopilot, autopilotPhase, autopilotOperation, appAttest
         case autopilotState, coordinatorConnection, addonHold, meFirst
+        case pressure, pressureShedRefusals
         // The state file's snake-case coder writes `local_api_failure` and reads it back as `localApiFailure`.
         case localAPIFailure = "localApiFailure"
         case bootSecurityHold
@@ -68,6 +120,8 @@ extension DaemonState {
         meFirst = try c.decodeIfPresent(MeFirstSnapshot.self, forKey: .meFirst)
         localAPIFailure = try c.decodeIfPresent(LocalAPIFailure.self, forKey: .localAPIFailure)
         bootSecurityHold = try c.decodeIfPresent([String].self, forKey: .bootSecurityHold)
+        pressure = try c.decodeIfPresent(DaemonPressureCoding.self, forKey: .pressure)?.signal
+        pressureShedRefusals = try c.decodeIfPresent(UInt64.self, forKey: .pressureShedRefusals)
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -115,5 +169,7 @@ extension DaemonState {
         try c.encodeIfPresent(meFirst, forKey: .meFirst)
         try c.encodeIfPresent(localAPIFailure, forKey: .localAPIFailure)
         try c.encodeIfPresent(bootSecurityHold, forKey: .bootSecurityHold)
+        try c.encodeIfPresent(pressure.map(DaemonPressureCoding.init), forKey: .pressure)
+        try c.encodeIfPresent(pressureShedRefusals, forKey: .pressureShedRefusals)
     }
 }

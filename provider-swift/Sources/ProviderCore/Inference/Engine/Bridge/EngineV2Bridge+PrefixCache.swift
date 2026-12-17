@@ -1,3 +1,4 @@
+import Foundation
 import MLXLMCommon
 import ProviderCoreFoundation
 
@@ -56,6 +57,34 @@ extension EngineV2Bridge {
     nonisolated func prefixCacheModelStatus() -> PrefixCacheModelStatus {
         guard let durablePrefixCacheEvidenceSource else { return prefixCacheBaseStatus }
         return durablePrefixCacheEvidenceSource.prefixCacheAdvertisement(base: prefixCacheBaseStatus).status
+    }
+
+    /// Provider-side per-block key plan for the text/system blocks before a
+    /// media prompt's first media span. Default OFF behind
+    /// `DARKBLOOM_PREFIX_CACHE_MEDIA_PREFIX_KEYS`; returns nil before any
+    /// geometry or array work unless the shared-tier policy and switch allow
+    /// it. `cacheSalt` is the original authenticated tenant scope, never the
+    /// media-bound `checkpointCacheSalt`; a nil/empty salt fails closed;
+    /// pre-media blocks hash byte-identically to `darkbloom-block-chain-v1`
+    /// under that tenant scope, while blocks at or after the first media span
+    /// stay on the parent media-bound scope. This is unwired derivation, not
+    /// interoperable with T4-MLX's landed v2 media chain or T4-PLAT's keys;
+    /// do not enable with the SDK media flag until the shared contract and
+    /// golden vectors land and store lookup paths adopt it.
+    nonisolated func mediaPrefixCacheKeyPlan(
+        for prepared: EngineV2VisionPrefill.PreparedSubmission,
+        cacheSalt: String?,
+        promptContractID: String,
+        policy: PrefixCacheSubmissionPolicy,
+        blockSize: Int = PrefixCachePolicy.blockSize,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) throws -> MediaPrefixBlockKeyPlan? {
+        guard policy.allowsMediaPrefixCacheKeys,
+            EngineV2MediaPrefixCacheKeys.isEnabled(environment: environment)
+        else { return nil }
+        return try prepared.mediaPrefixCacheKeyPlan(
+            cacheSalt: cacheSalt, promptContractID: promptContractID,
+            blockSize: blockSize, environment: environment)
     }
 
     /// Slot KV grant for contiguous/segmented storage; physical capacity for

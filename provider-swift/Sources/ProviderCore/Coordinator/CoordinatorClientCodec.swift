@@ -22,7 +22,12 @@ public enum CoordinatorClientCodec {
         memberRegistrationNonce: String? = nil,
         clusterResume: ClusterMembership.Resume? = nil,
         appAttestResumeNonce: String? = nil,
-        busy: ProviderBusy? = nil
+        busy: ProviderBusy? = nil,
+        chunkFramingProtocol: Int? = nil,
+        chunkFramingOptIn: Bool? = nil,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        pressureProtocol: Int? = nil,
+        pressure: ProviderPressureSignal? = nil
     ) -> ProviderMessage {
         // A token that arrived after the config was built (APNs slow at startup)
         // overrides the config value so a reconnect re-registers WITH it.
@@ -70,6 +75,8 @@ public enum CoordinatorClientCodec {
         // inventory separately; the coordinator closes the connection on any
         // role-field mismatch (darkbloom-platform coordinator/protocol/execution_role.go).
         let memberMode = config.executionRole == .clusterMember
+        let offeredChunkFraming = CompactChunkFraming.offeredProtocol(
+            optIn: chunkFramingOptIn, configured: chunkFramingProtocol, environment: environment)
         return .register(ProviderMessage.Register(
             hardware: config.hardware,
             models: memberMode ? [] : servingModels,
@@ -112,7 +119,10 @@ public enum CoordinatorClientCodec {
             requestSigning: memberMode ? nil : config.blindRequests.flatMap {
                 ProviderRequestSigning(pins: $0.pins, now: Date())
             },
-            attestationSigningProtocol: AttestationSigningProtocol.advertised.rawValue
+            attestationSigningProtocol: AttestationSigningProtocol.advertised.rawValue,
+            chunkFramingProtocol: offeredChunkFraming,
+            pressureProtocol: pressureProtocol,
+            pressure: pressure
         ))
     }
 
@@ -134,7 +144,12 @@ public enum CoordinatorClientCodec {
         memberRegistrationNonce: String? = nil,
         clusterResume: ClusterMembership.Resume? = nil,
         appAttestResumeNonce: String? = nil,
-        busy: ProviderBusy? = nil
+        busy: ProviderBusy? = nil,
+        chunkFramingProtocol: Int? = nil,
+        chunkFramingOptIn: Bool? = nil,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        pressureProtocol: Int? = nil,
+        pressure: ProviderPressureSignal? = nil
     ) throws -> Data {
         try ProviderProtocolCodec.encodeProviderMessage(
             registrationMessage(
@@ -155,7 +170,12 @@ public enum CoordinatorClientCodec {
                 memberRegistrationNonce: memberRegistrationNonce,
                 clusterResume: clusterResume,
                 appAttestResumeNonce: appAttestResumeNonce,
-                busy: busy
+                busy: busy,
+                chunkFramingProtocol: chunkFramingProtocol,
+                chunkFramingOptIn: chunkFramingOptIn,
+                environment: environment,
+                pressureProtocol: pressureProtocol,
+                pressure: pressure
             )
         )
     }
@@ -178,7 +198,9 @@ public enum CoordinatorClientCodec {
         modelAutopilot: ModelAutopilotSnapshot? = nil,
         clusterSession: ClusterSessionStatus? = nil,
         busy: ProviderBusy? = nil,
-        coordinatorConnectionCheck: String? = nil
+        coordinatorConnectionCheck: String? = nil,
+        pressureProtocol: Int? = nil,
+        pressure: ProviderPressureSignal? = nil
     ) -> ProviderMessage {
         .heartbeat(ProviderMessage.Heartbeat(
             status: status,
@@ -198,13 +220,16 @@ public enum CoordinatorClientCodec {
             modelAutopilot: modelAutopilot,
             clusterSession: clusterSession,
             busy: busy,
-            coordinatorConnectionCheck: coordinatorConnectionCheck
+            coordinatorConnectionCheck: coordinatorConnectionCheck,
+            pressureProtocol: pressureProtocol,
+            pressure: pressure
         ))
     }
 
     public static func providerMessage(for outbound: OutboundMessage) -> ProviderMessage {
         switch outbound {
         case .drainBarrier(let id): return .drainBarrier(id)
+        case .drainBarrierNotice(let notice): return .drainBarrierNotice(notice)
         case .serviceReservationReleased(let id):
             return .serviceReservationReleased(id)
 
@@ -234,7 +259,9 @@ public enum CoordinatorClientCodec {
             return .inferenceError(ProviderMessage.InferenceError(
                 requestId: requestId,
                 failure: failure,
-                profile: profile?.wireObject()
+                profile: profile?.wireObject(),
+                retryAfterMs: failure.retryAfterMs,
+                shedReason: failure.shedReason
             ))
 
         case .attestationResponse(let payload):
@@ -338,8 +365,15 @@ public enum CoordinatorClientCodec {
             .map(\.id)).sorted()
     }
 
-    public static func encodeOutboundMessage(_ outbound: OutboundMessage) throws -> Data {
-        try ProviderProtocolCodec.encodeProviderMessage(providerMessage(for: outbound))
+    public static func encodeOutboundMessage(
+        _ outbound: OutboundMessage,
+        compactChunkFraming: Bool = false
+    ) throws -> Data {
+        if compactChunkFraming, case .inferenceChunk(let requestId, let data, let encryptedData) = outbound {
+            return try CompactChunkFraming.encode(ProviderMessage.InferenceResponseChunk(
+                requestId: requestId, data: data, encryptedData: encryptedData))
+        }
+        return try ProviderProtocolCodec.encodeProviderMessage(providerMessage(for: outbound))
     }
 
     public static func encodeOutboundMessageString(_ outbound: OutboundMessage) throws -> String {

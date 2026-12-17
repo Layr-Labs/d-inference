@@ -380,6 +380,13 @@ extension ProviderLoop {
         {
             return
         }
+        if rejectIfPressureShedding(
+            requestId: requestId,
+            send: send,
+            lookupReceiptFinalizer: lookupReceiptFinalizer)
+        {
+            return
+        }
 
         // Fast-path Autopilot swap reject: skip NaCl decrypt + JSON decode
         // while an Autopilot placement owns residency. Re-checked
@@ -772,6 +779,13 @@ extension ProviderLoop {
         // or the request is counted in `hasInflightWork` before any drain
         // snapshot can miss it.
         if rejectIfDraining(
+            requestId: requestId,
+            send: send,
+            lookupReceiptFinalizer: lookupReceiptFinalizer)
+        {
+            return
+        }
+        if rejectIfPressureShedding(
             requestId: requestId,
             send: send,
             lookupReceiptFinalizer: lookupReceiptFinalizer)

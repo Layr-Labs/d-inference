@@ -9,6 +9,7 @@ final class SSDWriteRateLimiter: @unchecked Sendable {
     enum Decision { case accepted, rateLimited, priorityLimited }
     private let capBytesPerDay: Double
     private let writeBudget: SSDWriteBudget?
+    private let sharedAccount: SSDWriteRootBudget?
     private let dailyByteLimit: Int
     private let novelCapBytesPerDay: Double
     private var tokens: Double
@@ -19,12 +20,14 @@ final class SSDWriteRateLimiter: @unchecked Sendable {
 
     init(capBytesPerDay: Int, repeatReserveFraction: Double = 0,
          writeBudget: SSDWriteBudget? = nil,
+         sharedAccount: SSDWriteRootBudget? = nil,
          nowSeconds: @escaping @Sendable () -> Double = { Date().timeIntervalSince1970 }) {
         let cap = Double(max(0, capBytesPerDay))
         let reserve = repeatReserveFraction.isFinite ? min(1, max(0, repeatReserveFraction)) : 0
         self.capBytesPerDay = cap
         self.dailyByteLimit = max(0, capBytesPerDay)
         self.writeBudget = writeBudget
+        self.sharedAccount = sharedAccount
         self.novelCapBytesPerDay = cap * (1 - reserve)
         self.tokens = cap
         self.novelTokens = cap * (1 - reserve)
@@ -38,8 +41,17 @@ final class SSDWriteRateLimiter: @unchecked Sendable {
     }
 
     func consume(bytes: Int, repeated: Bool) -> Decision {
-        guard bytes >= 0 else { return .rateLimited }
-        guard capBytesPerDay > 0 else { return .accepted }
+        if let sharedAccount {
+            return sharedAccount.consume(bytes: bytes, repeated: repeated)
+        }
+        guard bytes >= 0 else {
+            SSDWriteAdmissionMetrics.shared.record(.ledgerUnavailable)
+            return .rateLimited
+        }
+        guard capBytesPerDay > 0 else {
+            SSDWriteAdmissionMetrics.shared.record(.admitted)
+            return .accepted
+        }
         return lock.withLock {
             let now = nowSeconds()
             let available = refilled(now: now)
@@ -47,11 +59,20 @@ final class SSDWriteRateLimiter: @unchecked Sendable {
             novelTokens = available.novel
             lastRefill = max(lastRefill, now)
             let result = decision(bytes: bytes, repeated: repeated, available: available)
-            guard result == .accepted else { return result }
-            guard writeBudget?.admit(bytes: bytes, capBytesPerDay: dailyByteLimit,
-                                     now: now, consume: true) != false else { return .rateLimited }
+            guard result == .accepted else {
+                SSDWriteAdmissionMetrics.shared.record(
+                    result == .priorityLimited ? .priorityLimited : .tokenBucketExhausted)
+                return result
+            }
+            if let writeBudget,
+                writeBudget.admitDetailed(
+                    bytes: bytes, capBytesPerDay: dailyByteLimit, now: now, consume: true) != .admitted
+            {
+                return .rateLimited
+            }
             tokens -= Double(bytes)
             if !repeated { novelTokens -= Double(bytes) }
+            SSDWriteAdmissionMetrics.shared.record(.admitted)
             return .accepted
         }
     }
@@ -62,14 +83,26 @@ final class SSDWriteRateLimiter: @unchecked Sendable {
     }
 
     func admission(bytes: Int, repeated: Bool) -> Decision {
+        if let sharedAccount {
+            return sharedAccount.admission(bytes: bytes, repeated: repeated)
+        }
         guard bytes >= 0 else { return .rateLimited }
         guard capBytesPerDay > 0 else { return .accepted }
         return lock.withLock {
             let now = nowSeconds()
             let result = decision(bytes: bytes, repeated: repeated, available: refilled(now: now))
-            guard result == .accepted else { return result }
-            return writeBudget?.admit(bytes: bytes, capBytesPerDay: dailyByteLimit,
-                                      now: now, consume: false) == false ? .rateLimited : .accepted
+            guard result == .accepted else {
+                SSDWriteAdmissionMetrics.shared.record(
+                    result == .priorityLimited ? .priorityLimited : .tokenBucketExhausted)
+                return result
+            }
+            if let writeBudget,
+                writeBudget.admitDetailed(
+                    bytes: bytes, capBytesPerDay: dailyByteLimit, now: now, consume: false) != .admitted
+            {
+                return .rateLimited
+            }
+            return .accepted
         }
     }
 

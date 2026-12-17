@@ -284,6 +284,7 @@ public struct RuntimeHashes: Sendable {
 
 public enum OutboundMessage: Sendable {
     case drainBarrier(String)
+    case drainBarrierNotice(ProviderDrainNotice)
     case inferenceAccepted(requestId: String)
     case serviceReservationReleased(serviceReservationID: String)
     case inferenceChunk(requestId: String, data: String, encryptedData: EncryptedPayload?)

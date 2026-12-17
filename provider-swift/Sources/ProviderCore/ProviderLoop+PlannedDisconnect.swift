@@ -18,7 +18,11 @@ extension ProviderLoop {
         guard remaining > .zero else { return false }
         let generation = connectionGeneration
         disconnectBarrierPending = true
-        let acknowledged = await client.acknowledgeDrain(timeout: remaining)
+        let notice = pressureDrainNoticeArguments()
+        let acknowledged = await client.acknowledgeDrain(
+            timeout: remaining,
+            reason: notice?.reason,
+            deadlineMs: notice?.deadlineMs)
         return acknowledged && generation == connectionGeneration && !Task.isCancelled
     }
 
@@ -96,6 +100,7 @@ extension ProviderLoop {
         pendingRetirementReconnect = nil
         if servingDrain.owner == .reconnect { deferredDesiredModels = nil }
         servingDrain.resumeReconnect()
+        clearPressureDrainState()
         // Before the barrier's event heartbeat, so that heartbeat says whether
         // the owner pause goes on.
         reassertOwnerPauseAfterReconnect()
@@ -116,6 +121,7 @@ extension ProviderLoop {
             requestPlannedReconnect()
         } else {
             servingDrain.resumeUpdate()
+            clearPressureDrainState()
             startPlannedReconnectIfNeeded()
         }
     }
@@ -125,6 +131,7 @@ extension ProviderLoop {
     /// closed until the fresh registration.
     internal func resumeAfterAddonHold() {
         servingDrain.resumeAddonHold()
+        clearPressureDrainState()
         if pendingRetirementReconnect != nil, !registrationRefused {
             beginServingDrain(owner: .reconnect)
         } else if disconnectBarrierPending, !registrationRefused {

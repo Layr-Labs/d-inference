@@ -387,6 +387,15 @@ extension ProviderLoop {
         {
             return
         }
+        // W2-56 OOM containment (default off): one additive gate; the helper
+        // returns false before touching state when the controller is absent.
+        if rejectIfOOMContainment(
+            requestId: requestId,
+            send: send,
+            lookupReceiptFinalizer: lookupReceiptFinalizer)
+        {
+            return
+        }
 
         // Fast-path Autopilot swap reject: skip NaCl decrypt + JSON decode
         // while an Autopilot placement owns residency. Re-checked
@@ -786,6 +795,15 @@ extension ProviderLoop {
             return
         }
         if rejectIfPressureShedding(
+            requestId: requestId,
+            send: send,
+            lookupReceiptFinalizer: lookupReceiptFinalizer)
+        {
+            return
+        }
+        // W2-56 OOM containment (default off): one additive gate; the helper
+        // returns false before touching state when the controller is absent.
+        if rejectIfOOMContainment(
             requestId: requestId,
             send: send,
             lookupReceiptFinalizer: lookupReceiptFinalizer)

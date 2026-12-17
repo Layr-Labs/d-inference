@@ -35,6 +35,14 @@ extension ProviderLoop {
                 "MLX memory ceiling: limit=\(limits.memoryLimitBytes / (1024 * 1024 * 1024))GB cache=\(limits.cacheLimitBytes / (1024 * 1024 * 1024))GB")
         })
 
+        if OOMContainment.isEnabled(config: loopConfig.config) {
+            startOOMContainment(
+                markerURL: markerURL,
+                lastScanURL: lastScanURL,
+                diagnosticReportsDirs: diagnosticReportsDirs)
+            return
+        }
+
         let now = Date()
         let since = OOMDetector.loadLastScan(at: lastScanURL) ?? now.addingTimeInterval(-24 * 3600)
         let findings = OOMDetector.detectOnLaunch(markerURL: markerURL, diagnosticReportsDirs: diagnosticReportsDirs, since: since)

@@ -102,10 +102,10 @@ struct OOMContainmentTests {
         #expect(feature.id == "oom-containment")
         var config = ProviderConfig(provider: ProviderSettings(name: "p"))
         #expect(!feature.isEnabled(in: config))
-        feature.write(true, &config)
+        feature.apply(true, to: &config)
         #expect(config.provider.oomContainment)
         #expect(feature.isEnabled(in: config))
-        feature.write(false, &config)
+        feature.apply(false, to: &config)
         #expect(!config.provider.oomContainment)
     }
 

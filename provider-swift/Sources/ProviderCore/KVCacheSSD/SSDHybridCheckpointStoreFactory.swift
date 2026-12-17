@@ -157,7 +157,8 @@ enum SSDHybridCheckpointStoreFactory {
             terminalGeneratedCheckpoint: SSDPrefixCachePolicy.terminalGeneratedCheckpoint(
                 environment: environment),
             exactBudgetAdmission: SSDPrefixCachePolicy.exactBudgetAdmission(environment: environment),
-            fullReadyAnchors: SSDPrefixCachePolicy.readyFullAnchors(environment: environment)),
+            fullReadyAnchors: SSDPrefixCachePolicy.readyFullAnchors(environment: environment),
+            pinnedRecoveryScan: SSDPrefixCachePolicy.pinnedRecoveryScan(environment: environment)),
             kekKey: material.key, kvBudget: kvBudget,
             maxWriteBytesPerDay: maxWriteBytesPerDay,
             usesEphemeralKey: material.ephemeral,

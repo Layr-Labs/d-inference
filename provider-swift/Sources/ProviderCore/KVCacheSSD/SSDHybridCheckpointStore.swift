@@ -54,6 +54,9 @@ public final class SSDHybridCheckpointStore: CBv2NativeCompletePrefixCache, CBv2
         /// Announce the full fresh durable anchor set on `publishReady` (default
         /// off; `DARKBLOOM_PREFIX_CACHE_READY_FULL_ANCHORS` opts in).
         var fullReadyAnchors = false
+        /// Use the pinned descriptor recovery scanner for `scanOnDisk` (default
+        /// off; `DARKBLOOM_PREFIX_CACHE_SSD_PINNED_RECOVERY_SCAN` opts in).
+        var pinnedRecoveryScan = false
     }
 
     public let identity: CBv2CompleteCheckpointIdentity
@@ -89,6 +92,7 @@ public final class SSDHybridCheckpointStore: CBv2NativeCompletePrefixCache, CBv2
     var closed = false
     var scanReady = false
     var scanFailed = false
+    var pinnedRecoveryScanStats: SSDRecoveryPinnedScanStats?
     var stages: [CBv2RequestID: SSDCheckpointStage] = [:]
     var stageReservations: [CBv2RequestID: SSDCheckpointStageReservation] = [:]
     var reading: [CBv2RequestID: SSDCheckpointFileCoordinator.Access] = [:]

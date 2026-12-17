@@ -326,11 +326,15 @@ struct KVPoolIdleSweepTests {
         }
         let live = scenario == "readopt" ? try cached.adopt() : nil
         defer { if let live { cached.release(live) } }
+        // Readoption reserves the decode tail too. Measure live backing after
+        // that growth, before the sweep gets a chance to release anything.
+        let beforeSweep = cached.wiredBytes
         cached.step()
         await wait.value
         #expect(!CBv2RetainedKVSegments.hasReleaseCandidates)
         if live != nil {
-            #expect(cached.wiredBytes == wired && cached.reservedBytes > 0)
+            #expect(beforeSweep >= wired)
+            #expect(cached.wiredBytes == beforeSweep && cached.reservedBytes > 0)
             #expect(throws: ProcessMemoryLedger.Refusal.insufficientCapacity) { try peer.replaceCharge(wired) }
         } else {
             #expect(cached.wiredBytes == 0)

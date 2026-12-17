@@ -52,7 +52,8 @@ public enum DistributedEngineFactory {
         try firstTokenBudgetPolicy?.validate(maximumPromptTokens: profile.maxPromptTokens)
         let engine = try DistributedCBv2Engine(
             owner: owner, expectedIdentity: expectedIdentity,
-            profile: profile, detokenizers: CBv2TextDetokenizerFactory(tokenizer: tokenizer.inner),
+            profile: profile, detokenizers: IncrementalDetokenization.makeDetokenizerFactory(
+                tokenizer: tokenizer.inner),
             requestObserver: pairTelemetry?.observer() ?? DistributedRequestObservation.log)
         // The owner performs atomic per-peer admission. Parent MLX counters do
         // not measure remote allocations, so no invented parent byte charges are

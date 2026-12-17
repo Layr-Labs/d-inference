@@ -278,6 +278,8 @@ struct InboundChatExtensions {
     private(set) var sealedPrefixCache: SealedPrefixCacheMetadata?
     /// The sealed member's `cache_policy`, whatever its nonce or scope.
     private(set) var cachePolicy: RequestCachePolicy = .default
+    /// The coordinator's sealed exact prompt token carry, when it sent one.
+    private(set) var promptTokenCarry: SealedPromptTokenCarry?
     /// The client's `_darkbloom_blind` binding of a blind request body.
     private(set) var blindBinding: SealedBlindBinding.Lookup = .absent
     /// `max_completion_tokens`, which a blind request body may carry in place
@@ -314,6 +316,7 @@ struct InboundChatExtensions {
         let cacheProbe = try? SealedPrefixCacheMetadata.BodyProbe(from: decoder)
         sealedPrefixCache = cacheProbe?.value
         cachePolicy = cacheProbe?.cachePolicy ?? .default
+        promptTokenCarry = (try? SealedPromptTokenCarry.BodyProbe(from: decoder))?.value
         blindBinding = SealedBlindBinding.lookup(decoder: decoder)
         maxCompletionTokens = (try? CompletionTokensProbe(from: decoder))?.max_completion_tokens
     }

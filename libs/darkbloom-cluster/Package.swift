@@ -19,7 +19,11 @@ let package = Package(
         // stage geometry, segmented activation/KV hand-off, stage-aware
         // scheduling, solo fallback and the stage-split exactness oracle.
         .library(name: "DarkbloomClusterStageServing", targets: ["DarkbloomClusterStageServing"]),
+        // W2-17 proof harness and receipt schema, also unwired and default-off:
+        // runs the offline proof matrix and emits a versioned JSON receipt.
+        .library(name: "DarkbloomClusterStageServingProof", targets: ["DarkbloomClusterStageServingProof"]),
         .executable(name: "arch05-stage-lab", targets: ["StageLab"]),
+        .executable(name: "arch05-stage-proof-harness", targets: ["StageProofHarness"]),
     ],
     dependencies: [
         // Pinned Darkbloom MLX build (same submodule the provider compiles);
@@ -43,6 +47,9 @@ let package = Package(
         // Foundation and CryptoKit only: no MLX, no provider linkage. Nothing
         // in the provider or worker imports this target at this stage.
         .target(name: "DarkbloomClusterStageServing"),
+        // Foundation and CryptoKit only; depends on the stage-serving prototype
+        // and is not imported by any existing target.
+        .target(name: "DarkbloomClusterStageServingProof", dependencies: ["DarkbloomClusterStageServing"]),
         .target(name: "DarkbloomClusterProcess", dependencies: ["DarkbloomClusterProtocol"]),
         .target(name: "DarkbloomClusterRemote", dependencies: ["DarkbloomClusterProtocol", "DarkbloomClusterProcess", "DarkbloomClusterBootstrap", "DarkbloomClusterSecurity"]),
         // Staged subset: the model-free closure plus tensor-level
@@ -65,9 +72,13 @@ let package = Package(
         .testTarget(name: "DarkbloomClusterRuntimeTests", dependencies: ["DarkbloomClusterRuntime", "DarkbloomClusterProtocol", "DarkbloomClusterPlacement"],
                     exclude: ["Inputs"]),
         .testTarget(name: "DarkbloomClusterStageServingTests", dependencies: ["DarkbloomClusterStageServing"]),
+        .testTarget(name: "DarkbloomClusterStageServingProofTests", dependencies: ["DarkbloomClusterStageServingProof", "DarkbloomClusterStageServing"]),
         // Offline receipt generator for the ARCH-05 stage-serving prototype:
         //   swift run arch05-stage-lab
         .executableTarget(name: "StageLab", dependencies: ["DarkbloomClusterStageServing"], path: "Sources/StageLab"),
+        // Offline proof matrix and JSON receipt generator:
+        //   swift run arch05-stage-proof-harness
+        .executableTarget(name: "StageProofHarness", dependencies: ["DarkbloomClusterStageServingProof"], path: "Sources/StageProofHarness"),
         // Transport discovery + contract check (single process). Run manually:
         //   swift run cluster-loopback-check
         .executableTarget(name: "cluster-loopback-check", dependencies: [

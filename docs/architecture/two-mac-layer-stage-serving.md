@@ -53,6 +53,7 @@ does across two ranks.
 | CPU deterministic reference model and staged execution | `libs/darkbloom-cluster/Sources/DarkbloomClusterStageServing/StageReferenceModel.swift`, `StageReferenceSoloModel`/`StageReferenceStagedModel` |
 | Receipt generator executable | `libs/darkbloom-cluster/Sources/StageLab/main.swift`, `arch05-stage-lab` |
 | Unit tests | `libs/darkbloom-cluster/Tests/DarkbloomClusterStageServingTests/` |
+| Proof harness, receipt schema and CLI | `libs/darkbloom-cluster/Sources/DarkbloomClusterStageServingProof/`, `libs/darkbloom-cluster/Sources/StageProofHarness/`, `libs/darkbloom-cluster/Schema/arch05-stage-serving-proof-receipt.schema.json` |
 
 The library uses only Foundation and CryptoKit so it can be typechecked and
 tested without the MLX graph or provider dependency graph. The cluster serving
@@ -91,6 +92,59 @@ uncommitted tokens and chooses one of:
 Faults covered by the state machine are handoff stall, corrupt frame, offset or
 order mismatch, peer abort, peer loss and deadline expiry. Cancellation and
 close are idempotent.
+
+### Proof harness and receipt schema
+
+The unwired `DarkbloomClusterStageServingProof` library and
+`arch05-stage-proof-harness` executable run the complete offline proof matrix
+and emit a machine-readable JSON receipt conforming to
+`libs/darkbloom-cluster/Schema/arch05-stage-serving-proof-receipt.schema.json`
+(version `arch05.stage-serving-proof.receipt/v1`). Neither target is imported
+by an existing provider, worker or cluster target.
+
+```
+swift run --package-path libs/darkbloom-cluster arch05-stage-proof-harness --output receipt.json
+swift run --package-path libs/darkbloom-cluster arch05-stage-proof-harness --validate receipt.json
+swift run --package-path libs/darkbloom-cluster arch05-stage-proof-harness --require-promotion
+```
+
+The receipt carries a version, canonical UTC timestamp, harness identity,
+environment (platform, architecture, offline execution mode and declared
+hardware lane), optional 40-character source revision, rollback block, summary,
+checks, measurements and SHA-256 digests. Every check has a domain, status
+(`pass`, `fail`, `unrun`) and an explicit evidence class:
+
+- `executed_local_cpu`: real deterministic arithmetic in this process, covering
+  segmented handoff bytes and corruption/reorder/cross-stream refusals, every
+  reference-oracle cut (bit-equal logits and greedy tokens), chunked prefill,
+  state export/import, committed-prefix solo fallback replay, repeatability and
+  all token-commit/fault state-machine paths.
+- `modeled`: geometry, capacity unlock, crossover, placement policy and
+  stage-aware scheduler arithmetic over the registered model geometry and
+  modeled device/link rates. These prove the model's internal consistency, not
+  hardware performance.
+- `two_mac_hardware`: link probe, GPU token parity across cuts/chunks, GPU state
+  export/import parity, 1M-context peak memory, injected hardware handoff faults
+  and sustained TTFT/decode contention. The offline harness always emits these
+  six checks as `unrun` and executes no GPU, Metal, weights or cross-Mac
+  transfer.
+
+The validator rejects a two-Mac hardware check or measurement that claims
+`pass`/`fail` without `environment.hardwareLane`, rejects unrun local/modeled
+checks, duplicate ids, non-finite measurements, malformed digests and any
+rollback regression (`defaultOff` false or an existing target importing the
+module), and requires the summary counts/verdicts to equal those recomputed
+from the checks. `promotionReady` is true only when every local check passed and
+every two-Mac hardware check passed; a local receipt therefore reports
+`localProofVerdict: pass`, `hardwareProofVerdict: unrun`, six blocking unrun ids
+and `promotionReady: false`. The CLI exits 2 under `--require-promotion` until
+that gate is met, and `--validate` exits 1 on any validation error.
+
+Local proof execution (no hardware lane): all 31 local/modeled checks pass; the
+six two-Mac hardware checks remain `UNRUN`. Receipt digests bind the executed
+reference prefill logits and 12-token fallback trace so a rerun can be compared
+byte for byte; the offline harness measurement is wall-clock harness runtime
+only, not serving performance.
 
 ## Modeled evidence
 
@@ -133,8 +187,10 @@ execution.
 ## Compatibility and rollback
 
 - No provider, worker, LaunchAgent, model manifest or runtime file imports the
-  new module. With the target absent or unused, all parent paths behave byte for
-  byte as at base `5c319f4caa`.
+  `DarkbloomClusterStageServing` or `DarkbloomClusterStageServingProof`
+  modules. With the targets absent or unused, all parent paths behave byte for
+  byte as at base `5c319f4caa`; rollback is deleting the new sources, schema,
+  tests, executable and `Package.swift` entries.
 - A future wired adapter must sit behind an explicit default-off model/chip
   switch and a rollback switch that restores the parent path with no new code
   running. Numeric knobs such as layer cut and activation layout must join
@@ -148,14 +204,16 @@ execution.
 
 ## Qualification and .28 canary plan
 
-1. **Offline (done).** `swift test` for the new module and `arch05-stage-lab`
-   receipt on a local device. Full `libs/darkbloom-cluster` SwiftPM graph build
-   is unrun because the MLX submodule/dependency graph is heavy on this shared
-   host.
+1. **Offline (done).** `swift test` for the new modules and `arch05-stage-lab`
+   plus the `arch05-stage-proof-harness` JSON receipt on a local device. Full
+   `libs/darkbloom-cluster` SwiftPM graph build is unrun because the MLX
+   submodule/dependency graph is heavy on this shared host.
 2. **Two-Mac proof lane (needs T3-HW / BIG-05 hardware lane).** On a cleared
-   same-chip TB5 pair, measure link latency/bandwidth, frame-hop latency, GPU
-   token exactness across cuts and chunks, state export/import exactness, peak
-   memory at 1M context and injected handoff faults.
+   same-chip TB5 pair, run the six receipt checks currently marked `unrun`:
+   measure link latency/bandwidth, frame-hop latency, GPU token exactness
+   across cuts and chunks, state export/import exactness, peak memory at 1M
+   context and injected handoff faults, then declare the lane in the receipt
+   and run `--require-promotion` before any `.28` canary consideration.
 3. **Worker adapter, default off.** Add a stage adapter behind a reviewable
    switch for Qwen4 and Gemma 4 only, keeping the parent path intact; verify
    foreground and installed-service switches match; prove solo fallback on peer

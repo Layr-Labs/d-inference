@@ -614,10 +614,13 @@ Adversarial CPU-only coverage lives in
 The offline ARCH-05 module in `libs/darkbloom-cluster/Sources/DarkbloomClusterStageServing`
 (`StageModelGeometry`, `StageHandoffEncoder`, `StageServingSession`) and its
 `arch05-stage-lab` receipt prototype layer-cut activation/state handoff,
-stage-aware scheduling and solo fallback for Qwen4-35B-A3B and Gemma 4 26B. It is
-default-off and not imported by any provider or worker runtime, so the native
-block engine and existing pair paths are unchanged. Details, modeled evidence,
-rollback boundaries and the two-Mac proof/canary plan are in
+stage-aware scheduling and solo fallback for Qwen4-35B-A3B and Gemma 4 26B. The
+unwired `DarkbloomClusterStageServingProof` target and
+`arch05-stage-proof-harness` run the offline proof matrix, validate receipts
+against the checked-in schema and keep two-Mac hardware checks explicitly
+`unrun`. It is default-off and not imported by any provider or worker runtime,
+so the native block engine and existing pair paths are unchanged. Details,
+modeled evidence, rollback boundaries and the two-Mac proof/canary plan are in
 [two-Mac layer-stage serving](two-mac-layer-stage-serving.md).
 
 ## Related

@@ -257,3 +257,40 @@ private func authenticatedRootRunner(
     // Outside an app bundle there is nothing to check.
     try verifyBundleSignature(executable: root.appendingPathComponent("loose").path, codesign: missing)
 }
+
+/// A bundle signed ad-hoc (or by any other identity) is not a Darkbloom
+/// release: the serving gate requires the pinned Developer ID requirement.
+@Test func bundleSignatureRequiresDarkbloomDesignatedRequirement() throws {
+    let root = FileManager.default.temporaryDirectory
+        .appendingPathComponent("bundle-requirement-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let app = root.appendingPathComponent("Fake.app")
+    let macOS = app.appendingPathComponent("Contents/MacOS")
+    try FileManager.default.createDirectory(at: macOS, withIntermediateDirectories: true)
+    let executable = macOS.appendingPathComponent("fake").path
+    try FileManager.default.copyItem(atPath: "/usr/bin/true", toPath: executable)
+    let plist = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0"><dict>
+        <key>CFBundleIdentifier</key><string>io.darkbloom.provider</string>
+        <key>CFBundleExecutable</key><string>fake</string>
+        <key>CFBundlePackageType</key><string>APPL</string>
+        <key>CFBundleVersion</key><string>1</string>
+        </dict></plist>
+        """
+    try Data(plist.utf8).write(to: app.appendingPathComponent("Contents/Info.plist"))
+
+    let sign = Process()
+    sign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+    sign.arguments = ["--force", "--sign", "-", app.path]
+    sign.standardOutput = FileHandle.nullDevice
+    sign.standardError = FileHandle.nullDevice
+    try sign.run()
+    sign.waitUntilExit()
+    #expect(sign.terminationStatus == 0)
+
+    #expect(throws: SecurityError.self) {
+        try verifyBundleSignature(executable: executable, codesign: "/usr/bin/codesign")
+    }
+}

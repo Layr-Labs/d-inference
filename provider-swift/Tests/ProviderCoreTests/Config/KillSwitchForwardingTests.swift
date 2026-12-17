@@ -129,6 +129,8 @@ struct KillSwitchForwardingTests {
         "DARKBLOOM_PREFIX_REQUIRE_TENANT_SALT",
         "DARKBLOOM_PREFIX_SHARED_MEDIA_PREFIX",
         "DARKBLOOM_PREFIX_RECURRENT_PROMPT_END",
+        // Provider coordinator-link tuning (default off; `1` opts in).
+        "DARKBLOOM_PROVIDER_NET_TUNING",
     ]
 
     @Test func eachOptInIsForwardedOn() {

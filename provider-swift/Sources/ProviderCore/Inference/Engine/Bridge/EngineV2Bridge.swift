@@ -277,6 +277,24 @@ public actor EngineV2Bridge {
     /// The engine's idle residency heartbeat while `qwen4WiredResidency` is
     /// held (`DARKBLOOM_QWEN4_WIRED_HEARTBEAT_MS`); nil when none runs.
     var qwen4ResidencyHeartbeat: Duration?
+    /// Active idle Metal residency heartbeat on this bridge (universal
+    /// `DARKBLOOM_IDLE_RESIDENCY_HEARTBEAT` or `qwen4ResidencyHeartbeat`); nil
+    /// when off, native-shutdown-tracked, or stopped on shutdown.
+    var idleResidencyHeartbeat: Duration?
+    /// True while an active Autopilot swap or model load temporarily pauses
+    /// this slot's idle residency heartbeat so macOS can cleanly reclaim victim
+    /// Metal pages without keepalive command buffers holding residency sets.
+    var idleResidencyHeartbeatPaused = false
+    /// Lock-protected counter of requests in post-terminal retirement
+    /// (`nativeRetirement.wait()` through `releaseServiceAllowance` and
+    /// `kvBudget.release`). Checked synchronously (`nonisolated`) by
+    /// `ProviderLoop.autopilotBusyReasons()` so `.28`'s default-ON
+    /// `terminalBeforePublication` never races an immediate Autopilot
+    /// `availableMemoryGb()` check or aborts an in-flight checkpoint write.
+    nonisolated let pendingPublicationRetirements = EngineV2PendingPublicationRetirements()
+    nonisolated var hasPendingPublicationRetirement: Bool {
+        pendingPublicationRetirements.hasPending
+    }
     /// A Qwen4-35B-A3B slot's network ceiling (`Qwen4NetworkPolicy`): the
     /// heartbeat's `max_concurrency` never exceeds it. Nil for every other
     /// model type and on a Mac that does not qualify.
@@ -822,5 +840,26 @@ public actor EngineV2Bridge {
     /// The engine request-id minted for a provider request-id, if active.
     func _testEngineRequestId(for requestId: String) -> CBv2RequestID? {
         idMap[requestId]
+    }
+}
+
+/// Thread-safe counter of requests in post-terminal retirement
+/// (`nativeRetirement.wait()` through `releaseServiceAllowance` and
+/// `kvBudget.release`), readable synchronously from `ProviderLoop` without
+/// hopping onto the `EngineV2Bridge` actor.
+final class EngineV2PendingPublicationRetirements: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+
+    var hasPending: Bool {
+        lock.withLock { count > 0 }
+    }
+
+    func begin() {
+        lock.withLock { count += 1 }
+    }
+
+    func end() {
+        lock.withLock { count = max(0, count - 1) }
     }
 }

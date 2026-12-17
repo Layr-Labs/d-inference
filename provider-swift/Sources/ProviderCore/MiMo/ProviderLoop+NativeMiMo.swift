@@ -467,6 +467,7 @@ extension ProviderLoop {
         load.revoke()
         closeNativeMiMoConsumerLeases(modelID)
         modelsUnloading.insert(modelID)
+        publishLoadedPrefixCacheSnapshot()
         guard let transaction = load.transaction else {
             guard modelSlots[modelID] == nil, nativeMiMoCandidates[modelID] == nil else {
                 nativeMiMoPendingRetirements[modelID] = .init(

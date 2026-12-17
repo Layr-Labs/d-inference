@@ -108,7 +108,7 @@ struct PrefixCacheLoadHashTests {
         #expect(calls.count == 4)
     }
 
-    @Test(arguments: ["gemma-4-26b", "gemma-4-26b-8bit", "gpt-oss-120b",
+    @Test(arguments: ["gemma-4-26b", "gpt-oss-120b",
                       "openai/gpt-oss-20b", "mlx-community/gpt-oss-20b-MXFP4-Q8"])
     func uncachedReleaseModelsSkipSSDHashing(modelID: String) throws {
         let directory = try snapshot(#"{"model_type":"future_model"}"#)
@@ -120,14 +120,15 @@ struct PrefixCacheLoadHashTests {
             environment: [PrefixCachePolicy.environmentFlag: "1"]))
     }
 
-    @Test("Gemma QAT default requires fresh load hashing and honors the cache kill switch")
-    func gemmaQatDefaultHashBracket() throws {
+    @Test("Gemma default models require fresh load hashing and honor the cache kill switch",
+          arguments: ["gemma-4-26b-qat-4bit", "gemma-4-26b-8bit"])
+    func gemmaQatDefaultHashBracket(modelID: String) throws {
         let directory = try snapshot(#"{"model_type":"gemma4"}"#)
         defer { try? FileManager.default.removeItem(at: directory) }
         #expect(PrefixCachePolicy.requiresLoadHashBracket(
-            modelId: "gemma-4-26b-qat-4bit", modelDirectory: directory, environment: [:]))
+            modelId: modelID, modelDirectory: directory, environment: [:]))
         #expect(!PrefixCachePolicy.requiresLoadHashBracket(
-            modelId: "gemma-4-26b-qat-4bit", modelDirectory: directory,
+            modelId: modelID, modelDirectory: directory,
             environment: [PrefixCachePolicy.environmentFlag: "0"]))
     }
 

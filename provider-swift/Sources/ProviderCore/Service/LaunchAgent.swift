@@ -805,6 +805,15 @@ public enum LaunchAgent: Sendable {
         GLM5NextWiredResidency.environmentFlag,
         Qwen4WiredResidency.environmentKey,
         Qwen4WiredResidency.heartbeatEnvironmentKey,
+        IdleResidencyHeartbeat.environmentKey,
+        // Default-on CBv2 idle wake, warm-hit finishing lane & prefill-completion
+        // checkpoint publish rollback switches (`mlx-swift-lm`).
+        "DARKBLOOM_CBV2_IDLE_WAKE",
+        "DARKBLOOM_CBV2_IDLE_WAKE_LONG_BACKOFF",
+        "DARKBLOOM_CBV2_IDLE_WAKE_COALESCE",
+        "DARKBLOOM_CBV2_WARM_FINISHING_CLAIM",
+        "DARKBLOOM_CBV2_FINISHING_LANE_MAX_TOKENS",
+        "DARKBLOOM_CBV2_PREFILL_COMPLETION_PUBLISH",
         PrefixCachePolicy.mimoCompletePrefixEnvironmentFlag,
         SSDPrefixCachePolicy.incrementalCheckpointsFlag,
         SSDPrefixCachePolicy.parallelStageFlag,

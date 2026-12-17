@@ -44,7 +44,7 @@ extension PrefixCachePolicy {
             || Inkling2ModelIdentity.isServedModelID(modelId)
         switch modelId {
         case "Qwen3.5-9B", "qwen3.5-35b-a3b", "qwen3.6-35b-a3b-vl-mtp-mxfp8",
-            "EigenLabs/Qwen3.8-27B-4bit-mtp", "gemma-4-26b-qat-4bit", "gpt-oss-20b":
+            "EigenLabs/Qwen3.8-27B-4bit-mtp", "gemma-4-26b-qat-4bit", "gemma-4-26b-8bit", "gpt-oss-20b":
             defaultEnabled = true
         default:
             break

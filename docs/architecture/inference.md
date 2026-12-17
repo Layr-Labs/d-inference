@@ -2340,10 +2340,32 @@ independently of generation completion. New measurement epochs, sample counts an
 counters are event-heartbeat material; advancing sample age alone is not.
 `CapacityHeartbeatMateriality` and `CapacityHeartbeatThrottle` in
 `provider-swift/Sources/ProviderCore/CapacityEventHeartbeats.swift` rate-cap
-material events at 500 ms by default with trailing-edge coalescing. At
-1,000 continuously changing connections that caps sustained events at 2,000/s;
-`DARKBLOOM_CAPACITY_HEARTBEAT_MS=150` allows about 6,667/s (3.33×, an extra
-45.6 MiB/s at 10 KiB per frame). Independent 5 s liveness adds about 200/s.
+steady-state material events at 150 ms by default (`DARKBLOOM_CAPACITY_HEARTBEAT_MS`
+allows `150`–`2000` ms) with trailing-edge coalescing, while urgent availability
+and transition edges (`isUrgentAvailabilityEdge`: `running -> idle`, freed
+`numRunning`/`numWaiting` slots, entering or recovering from `reloading`/`crashed`,
+slot additions/removals, either `loadTransitionActive` edge — which also covers
+active Autopilot commands and model unloads — or decreasing
+`wholeMacServiceUsed`) bypass the throttle immediately at 0 ms and cancel any
+pending trailing timer so an earlier admission or prefill heartbeat never traps
+a `busy -> idle` or swap-start edge.
+`EngineV2Runtime.capacitySummary` coalesces bridge capacity reads into a single
+actor hop for single-slot/unclamped providers (and two coalesced hops for
+multi-slot fleet clamping), and diagnostics-only `mtpStatusSnapshot()` sampling
+runs solely on the periodic daemon-state tick (`refreshLiveSlotPostures`) off
+the hot heartbeat path. On cancellation, `EngineV2Bridge.cancelIfOwned`
+immediately cancels profile-matched active engine rows and returns `true`, and
+`ProviderLoop.handleCancellation` cancels the inflight `Task` ahead of a
+non-blocking `scheduleAggregateCapacityUpdate()` (preserving native host-consumer
+handoff ordering). When a native request's asynchronous retirement finishes in
+`EngineV2Bridge.clearPumpTask`, `performanceUpdates?.notify()` immediately
+triggers a capacity refresh so native slots do not remain ghost-busy until the
+next periodic tick. All resident non-native-shutdown `EngineV2` slots also run
+an idle Metal residency heartbeat every 1,000 ms (`DARKBLOOM_IDLE_RESIDENCY_HEARTBEAT`,
+paused across surviving slots during active Autopilot swaps or model loads via
+`syncIdleResidencyHeartbeatSuppression`, and stopped cleanly on unload/shutdown)
+to avoid ~200–300 ms Token-1 re-wiring stalls after idle gaps. Independent 5 s
+liveness adds about 200/s.
 `EngineV2Bridge+SSDPrefixCache.swift` updates local SSD observations every
 15 s (66.7 snapshots/s versus 8.3 at 120 s for one active store per Mac).
 This does not itself send a heartbeat.

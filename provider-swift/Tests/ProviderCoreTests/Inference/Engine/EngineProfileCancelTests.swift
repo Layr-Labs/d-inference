@@ -268,11 +268,11 @@ struct EngineProfileCancelTests {
         _ = await iterator.next()
 
         // The coordinator cancel arrives under the COORDINATOR id: the bridge's
-        // id map misses, but the profile identity finds the row and snapshots
-        // the completion count (2) at receipt.
+        // id map misses, so profile identity finds the row, snapshots the
+        // completion count (2) at receipt, and immediately cancels the engine row.
         let owned = await bridge.cancelIfOwned(requestId: "coordinator-uuid", profile: profile)
-        #expect(owned == false)
-        #expect(engine.cancelledIDs.isEmpty, "semantics unchanged: no engine cancel on the miss path")
+        #expect(owned == true)
+        #expect(engine.cancelledIDs.count == 1, "profile-matched active row cancels engine immediately")
 
         // The handler builds its cancelled terminal NOW — before the engine
         // has delivered `.finished(.cancelled)`.
@@ -330,13 +330,14 @@ struct EngineProfileCancelTests {
         // the minted id reaches the engine AND snapshots (1 token so far).
         await bridge.cancel(requestId: "req-minted")
         #expect(engine.cancelledIDs.count == 1)
-        // A second cancel via the MISS path (the coordinator id, racing the
-        // teardown) must neither move the first snapshot nor cancel again.
+        // A second cancel via the profile-match path (the coordinator id, racing
+        // teardown) is owned and idempotently forwards cancel to the engine
+        // without moving the first snapshot.
         engine.emit(.delta(text: "b", tokens: [11], logprobs: nil))
         _ = await iterator.next()
         let ownedAgain = await bridge.cancelIfOwned(requestId: "coordinator-uuid", profile: profile)
-        #expect(ownedAgain == false)
-        #expect(engine.cancelledIDs.count == 1)
+        #expect(ownedAgain == true)
+        #expect(engine.cancelledIDs.count == 2)
         engine.emit(.delta(text: "c", tokens: [12], logprobs: nil))
         _ = await iterator.next()
         engine.emit(.finished(

@@ -43,7 +43,44 @@ public struct SSDHybridCheckpointStats: Sendable {
 final class SSDHybridCheckpointStatsBox: @unchecked Sendable {
     private let lock = NSLock()
     private var value = SSDHybridCheckpointStats()
-    func update(_ body: (inout SSDHybridCheckpointStats) -> Void) { lock.withLock { body(&value) } }
+    private var nextObserverToken: UInt64 = 0
+    private var onWriteOrEvict: (token: UInt64, callback: @Sendable () -> Void)?
+
+    @discardableResult
+    func setOnWriteOrEvict(_ callback: (@Sendable () -> Void)?) -> UInt64 {
+        lock.withLock {
+            nextObserverToken &+= 1
+            let token = nextObserverToken
+            onWriteOrEvict = callback.map { (token, $0) }
+            return token
+        }
+    }
+
+    func clearOnWriteOrEvict(token: UInt64) {
+        lock.withLock {
+            if onWriteOrEvict?.token == token {
+                onWriteOrEvict = nil
+            }
+        }
+    }
+
+    func update(_ body: (inout SSDHybridCheckpointStats) -> Void) {
+        let notify: (@Sendable () -> Void)? = lock.withLock {
+            let previousWritten = value.filesWritten
+            let previousDropped = value.writesDropped
+            let previousEvictions = value.evictions
+            let previousCorrupt = value.corruptDropped
+            body(&value)
+            let changed =
+                value.filesWritten != previousWritten
+                || value.writesDropped != previousDropped
+                || value.evictions != previousEvictions
+                || value.corruptDropped != previousCorrupt
+            return changed ? onWriteOrEvict?.callback : nil
+        }
+        notify?()
+    }
+
     func snapshot() -> SSDHybridCheckpointStats { lock.withLock { value } }
 }
 

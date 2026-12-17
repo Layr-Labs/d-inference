@@ -59,7 +59,8 @@ public enum CapacityHeartbeatMateriality {
 
         // Slot roster: a model loaded, unloaded, or evicted.
         let previousSlots = Dictionary(
-            uniqueKeysWithValues: previous.slots.map { ($0.model, $0) })
+            previous.slots.map { ($0.model, $0) },
+            uniquingKeysWith: { _, new in new })
         if previousSlots.count != current.slots.count { return true }
 
         var previousBudget: Int64 = 0
@@ -109,6 +110,56 @@ public enum CapacityHeartbeatMateriality {
         return budgetShiftIsMaterial(previous: previousBudget, current: currentBudget)
     }
 
+    /// True when the transition is an urgent capacity or availability edge that
+    /// the coordinator should learn immediately (0 ms) rather than sitting
+    /// inside an earlier heartbeat throttle window:
+    ///   * any slot transitions `running -> idle`
+    ///   * any slot's `numRunning` or `numWaiting` decreases (freeing a slot)
+    ///   * any slot enters or recovers from `reloading` or `crashed`
+    ///   * any slot is added as `idle`/`running` or removed from the roster
+    ///   * `loadTransitionActive` changes (`true -> false` or `false -> true`)
+    ///   * `wholeMacServiceUsed` decreases (e.g. native retirement releasing service capacity)
+    public static func isUrgentAvailabilityEdge(
+        previous: BackendCapacity?,
+        current: BackendCapacity
+    ) -> Bool {
+        guard let previous else { return false }
+        if (previous.loadTransitionActive ?? false) != (current.loadTransitionActive ?? false) {
+            return true
+        }
+        if let prevUsed = previous.wholeMacServiceUsed,
+            let currUsed = current.wholeMacServiceUsed,
+            currUsed < prevUsed
+        {
+            return true
+        }
+        let previousSlots = Dictionary(
+            previous.slots.map { ($0.model, $0) },
+            uniquingKeysWith: { _, new in new })
+        let currentModels = Set(current.slots.map(\.model))
+        for prevSlot in previous.slots where !currentModels.contains(prevSlot.model) {
+            return true
+        }
+        for slot in current.slots {
+            guard let before = previousSlots[slot.model] else {
+                if slot.state == "idle" || slot.state == "running" { return true }
+                continue
+            }
+            if before.state == "running" && slot.state == "idle" {
+                return true
+            }
+            if slot.numRunning < before.numRunning || slot.numWaiting < before.numWaiting {
+                return true
+            }
+            let wasUnavailable = before.state == "reloading" || before.state == "crashed"
+            let isUnavailable = slot.state == "reloading" || slot.state == "crashed"
+            if wasUnavailable != isUnavailable {
+                return true
+            }
+        }
+        return false
+    }
+
     /// Sample ages grow on every rebuild and are deliberately immaterial. A
     /// new observation at an identical rate still advances count/freshness;
     /// raw work counters cover valid computation excluded from rate training.
@@ -145,19 +196,22 @@ public enum CapacityHeartbeatMateriality {
     }
 }
 
-/// Rate cap for event-triggered heartbeats: at most one send per
-/// ``minInterval`` (2/s), with trailing-edge coalescing. Pure state machine —
-/// the caller supplies `now` and runs the timer for `.scheduled` verdicts, so
-/// tests drive it with a synthetic clock and zero sleeps.
+/// Rate cap for event-triggered heartbeats: at most one steady-state send per
+/// ``minInterval`` (default 150 ms), with trailing-edge coalescing and
+/// immediate bypass for urgent availability/transition edges (`running -> idle`,
+/// slot freed, slot added/removed, entering or recovering from
+/// `reloading`/`crashed`, or `loadTransitionActive` flipping). Pure state
+/// machine — the caller supplies `now` and runs the timer for `.scheduled`
+/// verdicts, so tests drive it with a synthetic clock and zero sleeps.
 public struct CapacityHeartbeatThrottle: Sendable {
-    /// 2 events/second per connection (plan Phase 1).
+    /// Steady-state event-heartbeat floor per connection (default 150 ms).
     static let environmentKey = "DARKBLOOM_CAPACITY_HEARTBEAT_MS"
     static func overrideMillis(_ raw: String?) -> Int? {
         guard let raw, let value = Int(raw), String(value) == raw, (150...2000).contains(value) else { return nil }
         return value
     }
     public static let minInterval: Duration = .milliseconds(
-        overrideMillis(ProcessInfo.processInfo.environment[environmentKey]) ?? 500)
+        overrideMillis(ProcessInfo.processInfo.environment[environmentKey]) ?? 150)
 
     public enum Verdict: Equatable, Sendable {
         /// Send an event heartbeat immediately.
@@ -174,15 +228,33 @@ public struct CapacityHeartbeatThrottle: Sendable {
 
     private var lastEventSendAt: ContinuousClock.Instant?
     private var trailingScheduled = false
+    /// Monotonic token incremented on every `.scheduled` verdict, urgent
+    /// cancellation, and explicit invalidation. Callers pass this into their
+    /// trailing timer callback so a stale cancelled timer that already passed
+    /// `Task.isCancelled` cannot clear or consume a newer timer's send.
+    public private(set) var trailingGeneration: UInt64 = 0
 
     public init() {}
 
     /// A material change occurred at `now`.
+    ///
+    /// When `urgent` is true (`CapacityHeartbeatMateriality.isUrgentAvailabilityEdge`),
+    /// bypasses the steady-state rate cap immediately so freed capacity is
+    /// visible to the coordinator at 0 ms and invalidates any pending trailing
+    /// send (the caller cancels its trailing timer task).
     public mutating func noteMaterialChange(
-        now: ContinuousClock.Instant
+        now: ContinuousClock.Instant,
+        urgent: Bool = false
     ) -> Verdict {
+        if urgent {
+            trailingGeneration &+= 1
+            trailingScheduled = false
+            lastEventSendAt = now
+            return .sendNow
+        }
         if trailingScheduled { return .coalesced }
         if let last = lastEventSendAt, now - last < Self.minInterval {
+            trailingGeneration &+= 1
             trailingScheduled = true
             return .scheduled(after: last + Self.minInterval - now)
         }
@@ -190,14 +262,23 @@ public struct CapacityHeartbeatThrottle: Sendable {
         return .sendNow
     }
 
+    /// Explicitly invalidates any pending trailing send (e.g. on shutdown or
+    /// reconnect refresh invalidation).
+    public mutating func cancelPendingTrailing() {
+        trailingGeneration &+= 1
+        trailingScheduled = false
+    }
+
     /// The trailing timer fired. Returns true when the caller must send the
     /// heartbeat now (and the send is accounted against the rate cap); false
-    /// when the scheduled send was already serviced (defensive — one timer
-    /// per `.scheduled` verdict makes this unreachable in practice).
+    /// when the scheduled send was already serviced or superseded by a newer
+    /// generation.
     public mutating func takeScheduledSend(
-        now: ContinuousClock.Instant
+        now: ContinuousClock.Instant,
+        generation: UInt64? = nil
     ) -> Bool {
         guard trailingScheduled else { return false }
+        if let generation, generation != trailingGeneration { return false }
         trailingScheduled = false
         lastEventSendAt = now
         return true

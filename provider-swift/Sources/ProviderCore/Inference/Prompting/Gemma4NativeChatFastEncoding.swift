@@ -3,8 +3,8 @@
 import Foundation
 import Jinja
 
-/// Default-off fast path for the native Gemma 4 chat renderer
-/// (`DARKBLOOM_GEMMA4_NATIVE_ENCODER_FAST_RENDER`). It produces the exact bytes
+/// Default-on fast path for the native Gemma 4 chat renderer
+/// (`DARKBLOOM_GEMMA4_NATIVE_ENCODER_FAST_RENDER`; `=0` restores the parent renderer). It produces the exact bytes
 /// of `Gemma4NativeChatEncoder`'s parent `Renderer` for every prompt shape:
 /// the same value bridge (Swift dynamic-type cast order, sorted keys, Jinja
 /// `Value` conversion and errors), the same turn/tool/channel grammar and the

@@ -2,9 +2,9 @@
 
 import Foundation
 
-/// Default-off provider stream error taxonomy, retry and cancellation policy.
+/// Default-on provider stream error taxonomy, retry and cancellation policy.
 ///
-/// `DARKBLOOM_STREAM_ERROR_ARCH_V2`: unset, `0`, `false`, `no` or `off` keeps
+/// `DARKBLOOM_STREAM_ERROR_ARCH_V2`: `0`, `false`, `no` or `off` restores
 /// the parent path byte for byte (`ProviderLoop.sanitizedInferenceFailure`
 /// returns before reading any of this code). `1`, `true`, `yes` or `on`
 /// (trimmed, any case) routes the coordinator-facing failure sanitizer through

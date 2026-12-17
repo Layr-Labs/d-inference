@@ -1,17 +1,18 @@
 import Dispatch
 import Foundation
 
-/// Default-off redesign of provider OOM detection and containment.
+/// Default-on redesign of provider OOM detection and containment.
 ///
-/// With `[provider] oom_containment` (or `DARKBLOOM_PROVIDER_OOM_CONTAINMENT`)
-/// off, none of this code runs and the parent memory-protection path is
-/// unchanged byte for byte. With it on, the provider samples kernel pressure
-/// and OS memory headroom on a bounded cadence, drives an explicit hysteresis
-/// state machine, and applies an escalating containment ladder: reclaim
-/// reclaimable buffers, refuse new coordinator admissions, then cancel active
-/// requests once under sustained critical pressure before macOS jetsam kills
-/// the process. The same switch also persists a bounded OOM journal so a
-/// crash loop backs off new admissions on the next launch.
+/// With `[provider] oom_containment = false` (or
+/// `DARKBLOOM_PROVIDER_OOM_CONTAINMENT=0`), none of this code runs and the
+/// parent memory-protection path is unchanged byte for byte. With it on
+/// (default), the provider samples kernel pressure and reclaimable OS memory
+/// headroom on a bounded cadence, drives an explicit hysteresis state machine,
+/// and applies an escalating containment ladder: reclaim reclaimable buffers,
+/// refuse new coordinator admissions, then cancel active requests once under
+/// sustained critical pressure before macOS jetsam kills the process. The same
+/// switch also persists a bounded OOM journal so a crash loop backs off new
+/// admissions on the next launch.
 public enum OOMContainment {
     /// Canonical process override: `1`/`on` enables, `0`/`off` disables, any
     /// other value defers to `[provider] oom_containment`.
@@ -21,7 +22,7 @@ public enum OOMContainment {
     public static let journalSchemaVersion = 1
 
     /// Pure resolver. An explicit environment value wins over the config
-    /// switch; unknown values fall through to config (default false).
+    /// switch; unknown values fall through to config (default true).
     public static func isEnabled(
         config: ProviderConfig,
         environment: [String: String] = ProcessInfo.processInfo.environment
@@ -63,6 +64,13 @@ public enum OOMContainmentSeverity: String, Sendable, Equatable {
 public struct OOMContainmentPolicy: Sendable, Equatable {
     public var warningAvailableBytes: UInt64
     public var criticalAvailableBytes: UInt64
+    /// Optional emergency floor below which `.critical` is declared even while
+    /// the kernel pressure level is still `.normal`. When `nil`, `.normal`
+    /// uses `criticalAvailableBytes` directly (used by explicit test policies).
+    /// `standard(physicalBytes:)` sets this to a genuine emergency floor well
+    /// below the 90% `UnifiedMemoryCap` OS reserve so healthy Macs near cap
+    /// with `kernelLevel == .normal` do not false-shed or cancel active work.
+    public var normalKernelCriticalAvailableBytes: UInt64?
     /// Minimum spacing between reclaim actions while pressure stays elevated.
     public var reclaimIntervalMs: Int64
     /// Continuous non-critical time required to leave shedding/containing for
@@ -86,6 +94,7 @@ public struct OOMContainmentPolicy: Sendable, Equatable {
     public init(
         warningAvailableBytes: UInt64 = 4 * 1024 * 1024 * 1024,
         criticalAvailableBytes: UInt64 = 2 * 1024 * 1024 * 1024,
+        normalKernelCriticalAvailableBytes: UInt64? = nil,
         reclaimIntervalMs: Int64 = 1_000,
         recoveryHoldMs: Int64 = 30_000,
         guardedHoldMs: Int64 = 60_000,
@@ -99,6 +108,7 @@ public struct OOMContainmentPolicy: Sendable, Equatable {
     ) {
         self.warningAvailableBytes = warningAvailableBytes
         self.criticalAvailableBytes = criticalAvailableBytes
+        self.normalKernelCriticalAvailableBytes = normalKernelCriticalAvailableBytes
         self.reclaimIntervalMs = reclaimIntervalMs
         self.recoveryHoldMs = recoveryHoldMs
         self.guardedHoldMs = guardedHoldMs
@@ -111,25 +121,43 @@ public struct OOMContainmentPolicy: Sendable, Equatable {
         self.maxBackoffMs = maxBackoffMs
     }
 
-    /// Thresholds scale with the Mac's physical memory and never drop below
-    /// the 4 GiB warning / 2 GiB critical floors.
+    /// Thresholds stay well below the 90% `UnifiedMemoryCap` OS reserve across
+    /// every Apple Silicon tier (16 GiB–512 GiB):
+    /// - `warningAvailableBytes`: `1 GiB`–`4 GiB` (`physicalBytes / 32`, clamped)
+    /// - `criticalAvailableBytes`: `512 MiB`–`2 GiB` (`physicalBytes / 64`, clamped),
+    ///   effective when macOS reports `.warning` kernel pressure
+    /// - `normalKernelCriticalAvailableBytes`: `512 MiB` emergency floor when
+    ///   macOS still reports `.normal` kernel pressure, preventing healthy Macs
+    ///   at 90% utilization from false-shedding or cancelling active requests.
     public static func standard(physicalBytes: UInt64) -> OOMContainmentPolicy {
-        let gib: UInt64 = 1024 * 1024 * 1024
-        let warning = max(4 * gib, physicalBytes / 25)
-        let critical = max(2 * gib, min(physicalBytes / 50, warning))
+        let mib: UInt64 = 1024 * 1024
+        let gib: UInt64 = 1024 * mib
+        let warning = min(4 * gib, max(1 * gib, physicalBytes / 32))
+        let critical = min(2 * gib, max(512 * mib, min(physicalBytes / 64, warning)))
+        let normalKernelCritical = min(512 * mib, critical)
         return OOMContainmentPolicy(
             warningAvailableBytes: warning,
-            criticalAvailableBytes: critical)
+            criticalAvailableBytes: critical,
+            normalKernelCriticalAvailableBytes: normalKernelCritical)
     }
 
     public func severity(
         kernelLevel: MemoryPressureLevel,
         availableBytes: UInt64
     ) -> OOMContainmentSeverity {
-        if kernelLevel == .critical || availableBytes <= criticalAvailableBytes {
+        if kernelLevel == .critical {
             return .critical
         }
-        if kernelLevel == .warning || availableBytes <= warningAvailableBytes {
+        if kernelLevel == .warning {
+            return availableBytes <= criticalAvailableBytes ? .critical : .warning
+        }
+        let normalCritical = min(
+            criticalAvailableBytes,
+            normalKernelCriticalAvailableBytes ?? criticalAvailableBytes)
+        if availableBytes <= normalCritical {
+            return .critical
+        }
+        if availableBytes <= warningAvailableBytes {
             return .warning
         }
         return .nominal

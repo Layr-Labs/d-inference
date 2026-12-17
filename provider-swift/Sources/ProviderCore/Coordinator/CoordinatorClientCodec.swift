@@ -84,7 +84,7 @@ public enum CoordinatorClientCodec {
         let wireOffered = WireV2.offeredProtocol(
             optIn: wireV2OptIn, configured: wireProtocol, environment: environment)
         let hasWireSession = wireSessionID != nil && wireSessionPublicKey != nil
-        let offeredWireProtocol = hasWireSession ? wireOffered : nil
+        let offeredWireProtocol = (!memberMode && hasWireSession) ? wireOffered : nil
         return .register(ProviderMessage.Register(
             hardware: config.hardware,
             models: memberMode ? [] : servingModels,

@@ -330,7 +330,7 @@ extension ProviderLoop {
         engineV2SlotHooks = hooks
     }
 
-    /// Test seam: replace the rollback model-load call so the default-off
+    /// Test seam: replace the rollback model-load call so the hot-swap
     /// selection transaction can verify restoration order and eviction-disabled
     /// identity without real weights.
     func setHotSwapRestoreForTesting(_ handler: (@Sendable (String, Bool) async throws -> Void)?) {

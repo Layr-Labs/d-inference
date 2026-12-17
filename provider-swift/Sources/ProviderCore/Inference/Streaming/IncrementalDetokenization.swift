@@ -13,8 +13,8 @@
 // replacement-scalar behavior for ill-formed sequences.
 //
 // This file is the pure core. `IncrementalByteLevelDetokenizer.swift` wires it
-// provider-side into `CBv2DetokenizerFactory` behind the default-off
-// `DARKBLOOM_INCREMENTAL_DETOKENIZER` switch; off or ineligible tokenizers keep
+// provider-side into `CBv2DetokenizerFactory` behind the default-on
+// `DARKBLOOM_INCREMENTAL_DETOKENIZER` switch (`=0` or ineligible tokenizers keep
 // the parent `DetokenizerV2` streaming path unchanged.
 
 import Foundation

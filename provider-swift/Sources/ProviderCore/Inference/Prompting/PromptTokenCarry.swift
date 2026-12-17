@@ -8,10 +8,10 @@
 // and length match; otherwise it tokenizes locally exactly as before. No prompt
 // tokenization runs on a verified carry.
 //
-// Default-off: `DARKBLOOM_PROMPT_TOKEN_CARRY=1` (or true/yes/on) enables
-// consumption; unset or any other value ignores the sealed member byte for byte
-// like a provider that predates it. The coordinator's matching switch is also
-// default-off, so rollback is either side's switch.
+// Default-on: `DARKBLOOM_PROMPT_TOKEN_CARRY` enables consumption when the
+// coordinator carries verified prompt tokens; `0`/`false`/`no`/`off` ignores
+// the sealed member byte for byte like a provider that predates it. Rollback
+// is available via either side's switch.
 
 import CryptoKit
 import Foundation

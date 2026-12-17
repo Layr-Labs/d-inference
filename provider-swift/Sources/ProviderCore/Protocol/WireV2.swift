@@ -2,8 +2,8 @@
 // negotiated once per provider connection and binary chunk-batch frames that
 // carry raw NaCl boxes (no JSON, no base64, no per-request ephemeral key).
 //
-// Default OFF and negotiated per connection: with DARKBLOOM_WIRE_V2=1 the
-// provider offers wire_protocol=2 with a fresh ephemeral X25519 session key in
+// Default ON (`DARKBLOOM_WIRE_V2=0` disables) and negotiated per connection:
+// the provider offers wire_protocol=2 with a fresh ephemeral X25519 session key in
 // register; it switches chunks and sealed usage to the session's per-request
 // keys only after the coordinator's signed wire_v2 grant verifies. Every other
 // message stays JSON text and with either side's switch off the legacy JSON and

@@ -1,6 +1,6 @@
 # Provider inference engine
 
-> Last updated: 2026-12-16
+> Last updated: 2026-12-17
 
 How a chat-completion request is served inside the `darkbloom` provider
 process: one in-process engine (`mlx-swift-lm`
@@ -4933,6 +4933,12 @@ Sources: `provider-swift/Sources/ProviderCore/Inference/Tools/JSONAnswerPolicy.s
 `libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/MTP/EngineLoopV2+MTPPlanning.swift`.
 
 ### JSON answer coverage per served family
+
+In [0.10.28](../releases/provider-v0.10.28.md), the coordinator relay uses the original
+client `stream` flag for the SDK's final Chat format check. After streaming output, a miss
+produces a fixed `Committed Chat response_format miss` notice and the normal stream terminal.
+It does not rewrite the delivered text. Collected requests and streams with no output yet
+still fail validation. The SDK honors `nullable: true` unless `enum` or `const` excludes null.
 
 Every served `model_type` has one entry in `JSONAnswerCoverage`, which says how
 it answers a JSON `response_format`:

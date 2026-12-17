@@ -1,6 +1,6 @@
 # Release A Provider Version
 
-> Last updated: 2026-12-15
+> Last updated: 2026-12-17
 
 Build, sign, notarize and publish an explicitly authorized provider artifact.
 The pipeline registers its exact official identity through the external platform
@@ -28,7 +28,12 @@ runs the SDK qualification with no secrets first; then the reusable
 staging and publication chain for one environment. To find the newest dev release, read
 `https://api.dev.darkbloom.dev/v1/releases/latest`.
 
-`ProviderCore.version` is prepared as `0.10.27` over `v0.10.26`. Review the
+For `0.10.28` over `v0.10.27`, review the [structured Chat release notes](../releases/provider-v0.10.28.md).
+Before tagging, verify that SDK `2e91426ed71a802ff7dd13d636df59b861c16201` is available upstream
+and that the signed provider build finishes a committed structured stream while rejecting the
+same invalid answer on a non-streaming request.
+
+`ProviderCore.version` was prepared as `0.10.27` over `v0.10.26`. Review the
 [changelog](../../CHANGELOG.md) and [release notes](../releases/provider-v0.10.27.md).
 Confirm the pinned SDK commit `ad33bde1328542b0f7804a5120a219c18676c9cb` is reachable
 from upstream `main`, keep that exact pin, and verify the tested provider merge tree

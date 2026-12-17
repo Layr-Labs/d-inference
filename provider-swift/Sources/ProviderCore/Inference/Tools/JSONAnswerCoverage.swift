@@ -66,6 +66,8 @@ enum JSONAnswerCoverage {
                      + "streams return the raw text")),
         ("diffusion_gemma",
          .exempt(reason: "Diffusion Gemma: its native block engine runs no token constraint; streams return the raw text")),
+        (MuseGlimmerModelPolicy.modelType,
+         .exempt(reason: "Muse Glimmer 30B: no JSON-answer grammar yet (uses prompt instruction); streams return the raw text")),
     ]
 
     private static let flashNext =

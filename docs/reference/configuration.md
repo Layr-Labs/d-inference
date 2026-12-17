@@ -1277,6 +1277,13 @@ restoring values in `Qwen4KillSwitches`; and `DARKBLOOM_QWEN4_NEAR_END_CHECKPOIN
 by the provider's own `EngineV2Factory.qwen4NearEndCheckpointKey`.
 `DARKBLOOM_QWEN4_MOE_NAX_BM` remains build-time and is ignored.
 
+SDK-read Qwen4 switches forwarded verbatim by
+`LaunchAgent.inferencePassthroughEnvKeys`:
+
+| Variable | Values / type | Default | Read in | Effect |
+|---|---|---|---|---|
+| `DARKBLOOM_QWEN4_PAGED_SEGMENT_TAIL` | `0`, `false`, `no`, `off` restore power-of-two layout; unset/on enables bounded-quantum tail | on | `libs/mlx-swift-lm/Libraries/MLXLMCommon/ContinuousBatchingV2/Paged/PagedKVBackend+Segmented.swift` (`segmentTailPolicy`, `segmentTailEnvironmentKey`), `PagedKVSegments.swift` (`PagedKVSegmentTailPolicy`) | Splits a fresh segment demand beyond one full 8,192-usable-page segment into full segments plus one tail padded to a multiple of 128 usable pages (the parent greedy power-of-two decomposition adds one segment per set bit). Applies only to unquantized M5 `qwen4_moe`/`qwen4_moe_text` pools that pass `modelType` to `segmented`, nominal length ≥32,768, grant ≥512 MiB and a 512 MiB segment target; `DARKBLOOM_QWEN4_PAGED_SEGMENT_MIB=64` restores the parent layout regardless. The policy is part of provider checkpoint storage identity (`CompleteCheckpointStorageIdentity`), so checkpoints written under one layout never restore under the other. Forwarded at the operator's exact value by LaunchAgent. |
+
 ### Native Flash-Next candidate
 
 These controls belong to the [private candidate contract](qwen4-next-support.md),

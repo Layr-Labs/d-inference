@@ -302,16 +302,19 @@ extension ProviderLoop {
     private func announcePressureTransition() {
         switch capacityHeartbeatThrottle.noteMaterialChange(now: .now) {
         case .sendNow:
+            trailingHeartbeatTask?.cancel()
+            trailingHeartbeatTask = nil
             guard let client = coordinatorClient else { return }
             Task { await client.sendEventHeartbeat() }
         case .scheduled(let after):
             let me = self
+            let generation = capacityHeartbeatThrottle.trailingGeneration
             let delayNs = UInt64(max(0, after.components.seconds)) * 1_000_000_000
                 + UInt64(max(0, after.components.attoseconds / 1_000_000_000))
             trailingHeartbeatTask = Task {
                 try? await Task.sleep(nanoseconds: delayNs)
                 if Task.isCancelled { return }
-                await me.fireTrailingEventHeartbeat()
+                await me.fireTrailingEventHeartbeat(generation: generation)
             }
         case .coalesced:
             break

@@ -4351,3 +4351,18 @@ from `provider-swift` cover replacement calibration and the recorded builds.
 ### Gemma o4 conformance
 
 `GemmaQuotedArgumentConformanceTests` exercises the adopted SDK through provider-facing types without loading a model. CI reuses the compiled test products and runs this suite in separate processes with `DARKBLOOM_GEMMA_SCHEMA_COERCION=0` and `=1`; the ordinary suite checks the SDK's own default (off); the provider's default is `SDKFeatureDefaults`'s, covered by its own tests (test processes never run `apply()`). In an authorized CPU test lane, from `provider-swift`, use `DARKBLOOM_GEMMA_SCHEMA_COERCION=1 ../scripts/run-nested-suite.sh GemmaQuotedArgumentConformanceTests --no-parallel` after building the exact pinned composition. GPU qualification remains separate.
+
+### Benchmark harness tests
+
+The opt-in provider benchmark harness lives in the lightweight
+`ProviderBenchmarkHarness` target with no Metal or model dependency. From
+`provider-swift`, `swift test --build-system native --jobs 4 --disable-automatic-resolution --filter BenchmarkHarnessTests`
+runs its CPU-only tests with synthetic `/bin/sh` command arms: plan validation,
+canonical plan hashing, ABBA ordering, isolated child environments, timeout and
+non-zero-exit aborts, token-parity and speed gates, artifact and executable SHA-256
+pins, receipt digest round trips and tamper rejection. The `BenchmarkHarnessTests`
+suite is grouped under `ProviderBenchmarkHarnessTests`. The CLI registration and
+argparse checks are `BenchmarkHarnessCommandTests` in `DarkbloomCLITests` (build
+with `--filter BenchmarkHarnessCommandTests`). Hardware runs of a plan are not
+part of these tests and require an assigned GPU lane; see
+[provider CLI reference](../provider/cli-reference.md#darkbloom-benchmark-harness).

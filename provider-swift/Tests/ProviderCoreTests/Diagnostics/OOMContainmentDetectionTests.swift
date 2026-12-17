@@ -154,9 +154,13 @@ struct OOMContainmentDetectionTests {
         let journalURL = dir.appendingPathComponent("journal.json")
         let reports = dir.appendingPathComponent("reports")
         try FileManager.default.createDirectory(at: reports, withIntermediateDirectories: true)
+        let reportURL = reports.appendingPathComponent("JetsamEvent-2026-12-16-000000.ips")
         try oomContainmentJetsamReport.write(
-            to: reports.appendingPathComponent("JetsamEvent-2026-12-16-000000.ips"),
+            to: reportURL,
             atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes(
+            [.modificationDate: Date(timeIntervalSince1970: 1_780_000_000)],
+            ofItemAtPath: reportURL.path)
         OOMContainmentMarker.write(OOMContainmentMarker(
             pid: 9, epochSeconds: 1_780_000_000, peakMemoryBytes: 100,
             availableBytesAtEvent: 50, state: "shedding"), to: markerURL)

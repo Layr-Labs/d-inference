@@ -34,7 +34,9 @@ struct Track4PrefixCacheWriteBudgetTests {
         defer { close(fd) }
         #expect(flock(fd, LOCK_EX | LOCK_NB) == 0)
         defer { flock(fd, LOCK_UN) }
-        #expect(budget.admitDetailed(bytes: 1, capBytesPerDay: 100, now: 1_000, consume: false) == .contended)
+        // Consuming admission must acquire the cross-process flock (whereas
+        // advisory checks serve from the in-process stat-verified cache).
+        #expect(budget.admitDetailed(bytes: 1, capBytesPerDay: 100, now: 1_000, consume: true) == .contended)
 
         let after = SSDWriteAdmissionMetrics.shared.snapshot()
         #expect((after[.ledgerCapExhausted] ?? 0) >= (before[.ledgerCapExhausted] ?? 0) + 2)

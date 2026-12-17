@@ -289,8 +289,13 @@ struct IncrementalByteLevelDetokenizerTests {
 
     @Test func vocabularyRejectsIneligibleShapes() {
         let vocab = Fixture.vocab
-        let byID: [Int: String] = Dictionary(
-            uniqueKeysWithValues: vocab.map { ($0.value, $0.key) })
+        let byID: [Int: String] = {
+            var map = Dictionary(uniqueKeysWithValues: vocab.map { ($0.value, $0.key) })
+            for entry in Fixture.addedTokens {
+                if let id = entry.id { map[id] = entry.content }
+            }
+            return map
+        }()
         #expect(ByteLevelDetokenizationVocabulary(
             vocab: vocab, addedTokens: Fixture.addedTokens,
             convertIdToToken: { byID[$0] }) != nil)

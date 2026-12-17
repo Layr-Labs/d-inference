@@ -33,11 +33,13 @@ struct IncrementalByteLevelDecodeConfiguration: @unchecked Sendable {
             !vocabFields.isEmpty
         else { return nil }
         var vocab: [String: Int] = [:]
+        var seenIDs = Set<Int>()
         vocab.reserveCapacity(vocabFields.count)
+        seenIDs.reserveCapacity(vocabFields.count)
         for (key, value) in vocabFields {
             guard let id = value.integer(), id >= 0 else { return nil }
             let token = key.string
-            guard vocab[token] == nil else { return nil }
+            guard vocab[token] == nil, seenIDs.insert(id).inserted else { return nil }
             vocab[token] = id
         }
         var addedTokens: [ByteLevelDetokenizationVocabulary.AddedToken] = []

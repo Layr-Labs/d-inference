@@ -40,10 +40,10 @@ struct SwitchMatrixCommandTests {
             (["--json", "--key", "NOT_A_REAL_SWITCH"], "unknown switch key: NOT_A_REAL_SWITCH"),
         ]
         for (arguments, message) in cases {
-            let error = try #require(#expect(throws: ValidationError.self) {
+            let error = try #require(#expect(throws: (any Error).self) {
                 _ = try Darkbloom.parseAsRoot(["switch-matrix"] + arguments)
             })
-            #expect(error.message == message, "\(arguments)")
+            #expect(Darkbloom.message(for: error) == message, "\(arguments)")
             #expect(Darkbloom.exitCode(for: error) == .validationFailure, "\(arguments)")
         }
     }

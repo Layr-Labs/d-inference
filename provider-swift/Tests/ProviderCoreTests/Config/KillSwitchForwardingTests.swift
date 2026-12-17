@@ -150,7 +150,7 @@ struct KillSwitchForwardingTests {
         }
     }
 
-    @Test func modelHotSwapSwitchForwardsNonEmptyValuesAndEmptyMeansOff() {
+    @Test func modelHotSwapSwitchForwardsNonEmptyValuesAndDefaultsOn() {
         let key = ModelHotSwapSwitch.environmentKey
         #expect(key == "DARKBLOOM_MODEL_HOTSWAP_ARCH")
         #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key))
@@ -159,7 +159,9 @@ struct KillSwitchForwardingTests {
             #expect(Self.forwarded(key, value) == value, "\(value)")
         }
         #expect(Self.forwarded(key, "") == nil)
-        #expect(!ModelHotSwapSwitch.isEnabled(environment: [key: ""]))
+        #expect(ModelHotSwapSwitch.isEnabled(environment: [:]))
+        #expect(ModelHotSwapSwitch.isEnabled(environment: [key: ""]))
+        #expect(!ModelHotSwapSwitch.isEnabled(environment: [key: "0"]))
     }
 
     @Test func providerPrefixCacheSwitchesForwardExactValues() {

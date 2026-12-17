@@ -157,6 +157,18 @@ class PartitionTests(unittest.TestCase):
         # A job's processes start together, so no slot starts with a wait.
         _, loads = shards.assignment(6, {}, processes=3)
         self.assertEqual(loads, [first + parity, parity, parity, last, last, last])
+        # Five jobs of three processes: the SDK 27 qualification plan. Prompt
+        # Parity (selection 2) runs in job 1, beside the parallel class.
+        _, loads = shards.assignment(15, {}, processes=3)
+        self.assertEqual(loads, [first + parity, parity, parity, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+                                 0.0, 0.0, 0.0, last, last, last])
+        self.assertEqual([shards.parity_job(jobs, processes) for jobs, processes in
+                          ((5, 1), (5, 3), (2, 2), (1, 1))], [2, 1, 1, 1])
+        environment = {key: value for key, value in os.environ.items() if key != "PROVIDER_TEST_PROCESSES"}
+        command = ["python3", str(ROOT / "scripts/provider-test-shards.py"), "parity-job", "5"]
+        self.assertEqual(subprocess.run(command, capture_output=True, text=True, env=environment).stdout.strip(), "2")
+        environment["PROVIDER_TEST_PROCESSES"] = "3"
+        self.assertEqual(subprocess.run(command, capture_output=True, text=True, env=environment).stdout.strip(), "1")
         with self.assertRaisesRegex(ValueError, "do not make jobs"):
             shards.assignment(5, {}, processes=3)
         # Without fixed work, equal suites fill the slots alike; the fourth

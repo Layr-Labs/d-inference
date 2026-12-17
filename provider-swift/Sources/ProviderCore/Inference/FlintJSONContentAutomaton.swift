@@ -324,9 +324,11 @@ extension FlintJSONGrammar {
                                     references: Int) -> Shape {
             switch type {
             case "string": return .string
-            // `2.0` is an integer too; a parameter the parser reads as an
-            // integer is held to integral text by its root (`QwenStrictToolSchema.widened`).
-            case "integer", "number": return .number
+            // An integer stays integral at every depth; a root the parser
+            // reads as an integer is also held to integral text
+            // (`QwenStrictToolSchema.widened`).
+            case "integer": return .integer
+            case "number": return .number
             case "boolean": return .booleans([false, true])
             case "null": return .null
             case "object":

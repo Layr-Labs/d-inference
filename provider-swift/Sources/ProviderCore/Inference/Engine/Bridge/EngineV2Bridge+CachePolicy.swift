@@ -24,5 +24,19 @@ struct PrefixCacheSubmissionPolicy: Sendable, Equatable {
     /// Stage and donation use the slot's RAM-only tier.
     var usesMemoryOnlyTier: Bool { !usesSSDTier && memoryOnlyTierAvailable }
 
+    /// The `memory_only` marker passed into the SDK request. The SDK's
+    /// `allowsSharedPrefixCache` gates every SDK cache path on `memoryOnly`,
+    /// including the provider's complete-checkpoint store that hosts the private
+    /// RAM-only tier. A slot offering that tier needs the store protocol, and
+    /// the memory-only receipt range plus `usesMemoryOnlyTier` keep every call
+    /// in the private tier; elsewhere `memoryOnly` closes every shared path
+    /// independently of `prefixCacheEnabled`.
+    var memoryOnly: Bool { cachePolicy == .memoryOnly && !usesMemoryOnlyTier }
+
+    /// Media pre-span prefix keys live in the shared cache-key space, which
+    /// only the SSD tier uses. A `memory_only` request never derives or uses
+    /// them.
+    var allowsMediaPrefixCacheKeys: Bool { usesSSDTier }
+
     func cacheEnabled(_ requested: Bool) -> Bool { requested && (usesSSDTier || usesMemoryOnlyTier) }
 }

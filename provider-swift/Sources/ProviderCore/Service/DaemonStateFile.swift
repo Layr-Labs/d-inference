@@ -145,6 +145,11 @@ public struct DaemonState: Codable, Sendable, Equatable {
     /// Me first: whether Darkbloom work is paused for the owner, and until
     /// when. Nil while me first is off, and for older daemons.
     public var meFirst: MeFirstSnapshot?
+    /// Latest pressure/drain snapshot (`pressure_signals` feature); omitted
+    /// with the switch off so the daemon state file stays unchanged.
+    public var pressure: ProviderPressureSignal?
+    /// New coordinator requests refused early by the pressure shedding gate.
+    public var pressureShedRefusals: UInt64?
     /// The local API this provider was asked to open beside Darkbloom and
     /// couldn't, so `status` and `local` say why instead of reading its
     /// absence as "Darkbloom network only". Nil while it listens or there is
@@ -496,8 +501,12 @@ public struct DaemonState: Codable, Sendable, Equatable {
         meFirst: MeFirstSnapshot? = nil,
         localAPIFailure: LocalAPIFailure? = nil,
         bootSecurityHold: [String]? = nil,
-        servingVolumeRefusal: String? = nil
+        servingVolumeRefusal: String? = nil,
+        pressure: ProviderPressureSignal? = nil,
+        pressureShedRefusals: UInt64? = nil
     ) {
+        self.pressure = pressure
+        self.pressureShedRefusals = pressureShedRefusals
         self.servingVolumeRefusal = servingVolumeRefusal
         self.addonHold = addonHold
         self.meFirst = meFirst

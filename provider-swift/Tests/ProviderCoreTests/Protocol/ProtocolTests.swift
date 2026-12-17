@@ -471,7 +471,25 @@ private func fullyPopulatedRegister(attestation: RawJSON) throws -> ProviderMess
         sealedCacheScope: 1,
         blindProtocol: 1,
         requestSigning: ProviderRequestSigning(keys: [.init(keyID: "kid-1", expiresAtMs: 1_900_000_000_000)]),
-        attestationSigningProtocol: 1)
+        attestationSigningProtocol: 1,
+        chunkFramingProtocol: 1,
+        pressureProtocol: ProviderPressureSignal.protocolVersion,
+        pressure: ProviderPressureSignal(
+            state: .elevated,
+            drainReason: .thermal,
+            admitAfterMs: 2_000,
+            shedFraction: 0.25,
+            queueDepth: 1,
+            queueLimit: 8,
+            inflight: 2,
+            effectiveConcurrency: 4,
+            thermal: .serious,
+            memoryPressure: .warning,
+            acceptingNewWork: false,
+            drainDeadlineMs: 1_800_000_000_500,
+            availableSlots: 0,
+            observedAtMs: 1_800_000_000_000,
+            seq: 9))
 }
 
 /// The fields of `register` left empty (nil, empty, `false`, zero or the solo

@@ -223,7 +223,8 @@ enum JSONAnswerPolicy {
         admitsQwenToolFreeChoices: Bool = qwenToolFreeChoices,
         reservesQwenAnswer: Bool = qwenAnswerReserve,
         bonsai9B: Bool = bonsai9BEnabled,
-        qwen4: Qwen4FamilyDefault = qwen4Setting
+        qwen4: Qwen4FamilyDefault = qwen4Setting,
+        validatesWidened: Bool? = nil
     ) -> JSONAnswerConstraint? {
         guard let profile = profile(modelID: modelID, modelType: modelType, families: families,
                                     servesDistributedPair: servesDistributedPair,
@@ -238,7 +239,7 @@ enum JSONAnswerPolicy {
         }
         if phase == .reasoning, !profile.constrainsReasoning { return nil }
         guard case let (answer, widening)? = QwenJSONSchemaRewrite.answerFormat(format, profile: profile,
-                  widens: widensSchemas) else {
+                  widens: widensSchemas, validatesWidened: validatesWidened) else {
             return declined(profile, "schema outside the constrained subset")
         }
         guard let phase else {

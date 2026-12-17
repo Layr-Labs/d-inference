@@ -1,6 +1,6 @@
 # Test Provider And Native Contracts
 
-> Last updated: 2026-12-04
+> Last updated: 2026-12-16
 
 Run isolated Swift, native-resource, public-fixture and landing tests here.
 Backend integration and cross-implementation qualification are platform-owned.
@@ -876,6 +876,20 @@ written as `<0xHH>` tokens to survive a whole decode, a stream, a segment restar
 inside the run and a trailing special token, a run cut inside a character to end in
 one U+FFFD, and the unknown token not to read as a byte. A literal `<0x41>` token on
 another decoder keeps its spelling.
+
+Gemma 4's opt-in native chat encoder has CPU-only suites:
+`Gemma4NativeChatEncodingParityTests` renders `Fixtures/Gemma4/parity_corpus.json`
+(815 cases across core turns, content parts, thinking, tool calls/results, tool
+schemas, Unicode/long inputs, BOS and fuzz shapes) through both swift-jinja with
+the served template (`Fixtures/Gemma4/chat_template.jinja`, sha256 `94899c0f…`)
+and `Gemma4NativeChatEncoder`, requiring byte-for-byte equality;
+`Gemma4NativeChatEncodingFlagTests` pins the default-off switch, LaunchAgent
+forwarding and unchanged prompt contract; `Gemma4NativeChatEncodingBenchmarkTests`
+logs render timings for representative prompts without a wall-clock threshold.
+
+```bash
+swift test --filter 'Gemma4NativeChatEncodingParityTests|Gemma4NativeChatEncodingFlagTests|Gemma4NativeChatEncodingBenchmarkTests'
+```
 
 ## Desktop Control And Frontend
 

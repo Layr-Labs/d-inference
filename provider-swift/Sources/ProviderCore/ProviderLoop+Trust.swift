@@ -122,7 +122,9 @@ extension ProviderLoop {
             localAPIFailure: localEndpointFailure,
             bootSecurityHold: bootSecurityHoldKinds,
             // This process's own reading: the one the coordinator's serving-volume rule judges.
-            servingVolumeRefusal: ServingVolumeCheck.redactedRefusal(ServingVolumeCheck.liveAtStart)
+            servingVolumeRefusal: ServingVolumeCheck.redactedRefusal(ServingVolumeCheck.liveAtStart),
+            pressure: state.pressure,
+            pressureShedRefusals: pressureShedRefusals == 0 ? nil : pressureShedRefusals
         )
         snapshot.recentUnloads = recentUnloads.isEmpty ? nil : recentUnloads
         return snapshot

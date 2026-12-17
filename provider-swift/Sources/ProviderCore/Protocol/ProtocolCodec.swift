@@ -239,11 +239,16 @@ public enum ProviderProtocolCodec {
         try appendIfPresent(register.blindProtocol, key: "blind_protocol", to: &fields)
         try appendIfPresent(register.attestationSigningProtocol, key: "attestation_signing_protocol", to: &fields)
         try appendIfPresent(register.requestSigning, key: "request_signing", to: &fields)
+        if let version = register.chunkFramingProtocol, version != 0 {
+            try fields.append(("chunk_framing_protocol", encodeValue(version)))
+        }
         if let busy = register.busy {
             try fields.append(("busy_reason", encodeValue(busy.reason)))
             try fields.append(("busy_since_ms", encodeValue(busy.sinceMs)))
             try appendIfPresent(busy.addon, key: "busy_addon", to: &fields)
         }
+        try appendIfPresent(register.pressureProtocol, key: "pressure_protocol", to: &fields)
+        try appendIfPresent(register.pressure, key: "pressure", to: &fields)
 
         return makeObject(fields)
     }

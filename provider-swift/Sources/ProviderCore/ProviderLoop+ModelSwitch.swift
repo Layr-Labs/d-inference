@@ -122,8 +122,12 @@ extension ProviderLoop {
             modelSwitchStatus.remaining = lifecycleRemaining
             publishModelSwitchStatus()
             if lifecycleRemaining == 0, modelSwitchMutationsSettled {
+                let notice = pressureDrainNoticeArguments()
                 guard let client = coordinatorClient,
-                      let id = await client.prepareModelSwitch(timeout: deadline.map { ContinuousClock.now.duration(to: $0) } ?? .seconds(30)) else {
+                      let id = await client.prepareModelSwitch(
+                          timeout: deadline.map { ContinuousClock.now.duration(to: $0) } ?? .seconds(30),
+                          reason: notice?.reason,
+                          deadlineMs: notice?.deadlineMs) else {
                     throw ModelSelectionFailure("Coordinator did not acknowledge the model-switch drain.")
                 }
                 try Task.checkCancellation()
@@ -166,6 +170,7 @@ extension ProviderLoop {
         guard servingDrain.owner == .modelSwitch, !isShuttingDown, !Task.isCancelled else { return false }
         if requestID != nil && (drainID == nil || outboundSend == nil || coordinatorClient == nil) { return false }
         servingDrain.resumeModelSwitch()
+        clearPressureDrainState()
         lifecycleStatus = .init()
         localResponseTracker.setAccepting(true)
         state.refusingNewWork = false

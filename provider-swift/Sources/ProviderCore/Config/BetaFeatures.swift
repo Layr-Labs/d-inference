@@ -196,6 +196,27 @@ public enum BetaFeatures {
             },
             write: { enabled, config in config.backend.mtpMode = enabled ? .on : .off }
         ),
+        BetaFeature(
+            id: "pressure-signals",
+            title: "Provider pressure and drain signalling",
+            summary: "Default OFF. Publish pressure/drain signals on register and heartbeat and shed new work before overload/thermal/memory exhaustion.",
+            details: """
+            Default OFF. Writes pressure_signals under [provider] (and honours \
+            DARKBLOOM_PROVIDER_PRESSURE_PROTOCOL / DARKBLOOM_PROVIDER_PRESSURE_SIGNALS \
+            when set, 0 restoring the legacy path). When on, register and heartbeat \
+            advertise pressure_protocol=1 and carry an additive bounded pressure object; \
+            thermal/memory transitions trigger an event heartbeat; critical thermal, \
+            critical memory pressure or queue overload can refuse new coordinator \
+            work before it is accepted (serious thermal and warning memory are \
+            reported as elevated only) while active requests always finish. \
+            Older coordinators ignore the optional fields. Remove the key or set false \
+            and restart to restore the parent behaviour byte for byte.
+            """,
+            requiresRestart: true,
+            configAddress: (section: "provider", key: "pressure_signals"),
+            read: { $0.provider.pressureSignals },
+            write: { enabled, config in config.provider.pressureSignals = enabled }
+        ),
         // (adaptive-prefill was retired with the legacy engine, v0.7.5 —
         // CBv2 chunks prefill engine-internally. kv-quant was retired in
         // v0.8.0 with the KV-quantization feature itself; its `kv_quant`

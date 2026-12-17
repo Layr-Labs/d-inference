@@ -144,6 +144,11 @@ public struct InferenceFailure: Sendable, Equatable {
     public internal(set) var refusal: InferenceRefusalReason?
     /// The signed refusal of a blind request; nil for every other failure.
     public internal(set) var blindRefusal: SignedBlindStatement?
+    /// Advisory delay before retrying a pressure/overload shed; nil away from the
+    /// pressure gate, so legacy inference_error frames stay byte-identical.
+    public let retryAfterMs: Int64?
+    /// Why a pressure/overload shed refused the request; nil away from the gate.
+    public let shedReason: ProviderDrainReason?
 
     /// Whether the failure follows from what the request asks for (its
     /// content, its size against the model or this Mac), not from load,
@@ -169,7 +174,9 @@ public struct InferenceFailure: Sendable, Equatable {
         feasibleAfterMs: Int64? = nil,
         capacitySeq: UInt64? = nil,
         toolCheck: ToolNoncomplianceCheck? = nil,
-        refusal: InferenceRefusalReason? = nil
+        refusal: InferenceRefusalReason? = nil,
+        retryAfterMs: Int64? = nil,
+        shedReason: ProviderDrainReason? = nil
     ) {
         self.code = code
         self.statusCode = statusCode
@@ -182,6 +189,8 @@ public struct InferenceFailure: Sendable, Equatable {
         self.capacitySeq = capacitySeq
         self.toolCheck = toolCheck
         self.refusal = refusal
+        self.retryAfterMs = retryAfterMs
+        self.shedReason = shedReason
     }
 
     public var message: String { code.message }

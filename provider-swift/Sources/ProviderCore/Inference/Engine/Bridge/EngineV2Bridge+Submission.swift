@@ -473,6 +473,7 @@ extension EngineV2Bridge {
             stopTokenIds: stopTokenIds,
             cacheScope: imageBoundCacheScope,
             cacheEnabled: imageCacheEnabled,
+            memoryOnly: submissionPolicy.memoryOnly,
             multimodal: multimodal,
             tokenConstraint: tokenConstraint,
             samplingDefaults: samplingDefaults,

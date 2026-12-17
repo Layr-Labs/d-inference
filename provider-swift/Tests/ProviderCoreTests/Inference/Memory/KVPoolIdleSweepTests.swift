@@ -387,7 +387,9 @@ final class RetainingEngineStub: @unchecked Sendable {
         let probe = try #require(backend.preparePrefixProbe(tokens: Array(0..<65), cacheSalt: nil))
         let match = try #require(backend.longestResidentPrefix(for: probe))
         let capability = CBv2PrefixReuseCapability.derive(layerKinds: backend.layerKinds, backend: .pagedFP16)
-        let plan = try #require(capability.plan(matchedBoundary: match.matchedTokens, maximumSequenceLength: 80))
+        // This segmented pool reserves the whole sequence, including the decode tail.
+        let plan = try #require(capability.plan(
+            matchedBoundary: match.matchedTokens, maximumSequenceLength: 80, reserveFullSequenceTokens: true))
         return try backend.makeSequenceState(sharing: match, plan: plan, layerKinds: backend.layerKinds, maxLength: 80)
     }
 

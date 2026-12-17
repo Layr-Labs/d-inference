@@ -657,16 +657,14 @@ struct GLM5NextOpenRouterCapabilityTests {
         #expect(update.toolConstraintModels == [GLM5NextLocalQualification.modelID, Self.model].sorted())
     }
 
-    /// A JSON format beside tools governs the answer, not the calls, as the
-    /// service treats the other families: a JSON answer is withheld and
-    /// validated, and a call is exposed with any text generated beside it.
-    /// The request was refused with 400 before generation.
+    /// The service validates assistant text even beside a call. A call alone
+    /// needs no JSON answer; its arguments follow the tool declaration.
     @Test(arguments: ["auto", "required"])
     func jsonFormatWithToolsServesAValidatedAnswerOrACall(choice: String) async throws {
         let body = try Self.forcedToolBody(choice == "auto" ? "auto" : Self.requiredChoice,
             replacing: ["response_format": ["type": "json_object"]])
         let prompts = PromptCapture()
-        let preamble = choice == "auto" ? "Checking Boston.\n" : "\n"
+        let preamble = choice == "auto" ? #"{"checking":"Boston"}"# : "\n"
         let called = try await serve(body, output: [preamble, Self.weatherCall], prompts: prompts)
         #expect(called.error == nil && called.content == (choice == "auto" ? preamble : ""))
         #expect(called.toolCalls.map(\.name) == ["get_current_weather"] && called.finishReason == "tool_calls")
@@ -678,6 +676,12 @@ struct GLM5NextOpenRouterCapabilityTests {
         #expect(prompt.contains("<|system|>You must respond with a single valid JSON object."))
         #expect(prompt.contains("\"name\": \"get_current_weather\""))
         guard choice == "auto" else { return }
+        let mixed = try await serve(body, output: ["Checking Boston.\n", Self.weatherCall])
+        #expect(mixed.toolCalls.map(\.name) == ["get_current_weather"] && mixed.finishReason == nil)
+        let mixedError = try #require(mixed.error as? MLXOpenAIServiceError)
+        guard case .invalidResponseFormatOutput = mixedError else {
+            Issue.record("unexpected \(mixedError)"); return
+        }
         let answered = try await serve(body, output: ["\n", "```json\n" + Self.austin + "\n```"])
         #expect(answered.error == nil && answered.toolCalls.isEmpty)
         #expect(answered.content == Self.austin && answered.order == ["content"] && answered.finishReason == "stop")

@@ -731,6 +731,11 @@ enum EngineV2SlotFactory {
             let line = "engine_v2: \(modelId) wired residency \(phase) heartbeat_ms=\(heartbeatMs)"
             logInfo(line)
             Qwen4WiredResidency.slotLogger.info("\(line)")
+        } else if let heartbeat = IdleResidencyHeartbeat.heartbeatInterval(environment: environment) {
+            if await bridge.adoptIdleResidencyHeartbeat(heartbeat) {
+                let heartbeatMs = Int(heartbeat / .milliseconds(1))
+                logInfo("engine_v2: \(modelId) idle residency heartbeat_ms=\(heartbeatMs)")
+            }
         }
         if Qwen4NetworkPolicy.governs(modelType: modelType), let ceiling = Qwen4NetworkPolicy.processCeiling {
             await bridge.adoptQwen4NetworkCeiling(ceiling)

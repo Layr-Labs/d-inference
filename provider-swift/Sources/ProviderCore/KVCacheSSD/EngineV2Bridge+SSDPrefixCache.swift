@@ -32,35 +32,63 @@ extension EngineV2Bridge {
         return parsed
     }
 
-    /// One low-rate snapshot from the slot's accepted durable cache. This task
-    /// owns no cache arrays and ends when the store closes or the bridge stops.
+    /// Publishes fresh snapshots from the slot's accepted durable cache both
+    /// immediately on SSD write/evict completions (event-driven) and on a
+    /// periodic fallback cadence (`intervalSecs`, default 15s). Owns no cache
+    /// arrays and ends when the store closes or the bridge stops.
     func startSSDPrefixCacheStatsLogger(
         intervalSecs: Int = EngineV2Bridge.prefixCacheTelemetryIntervalSecs()
     ) {
         prefixCacheStatsTask?.cancel()
         prefixCacheStatsTask = nil
+        ssdHybridCheckpointStore?.statsBox.setOnWriteOrEvict(nil)
+        ssdPrefixCache?.statsBox.setOnWriteOrEvict(nil)
         guard intervalSecs > 0 else { return }
+        let telemetry = prefixCacheTelemetry
         let snapshot: @Sendable () -> PrefixCacheTelemetry?
+        let unregisterEventHook: @Sendable () -> Void
         if let store = ssdHybridCheckpointStore {
             snapshot = { [weak store] in
                 guard let store, !store.isClosed else { return nil }
                 return PrefixCacheTelemetry(complete: store.stats())
+            }
+            // Event-driven publish on SSD write/evict/drop/corrupt completions
+            // (all `statsBox` mutations run outside `store.lock`, so checking
+            // `!store.isClosed` and reading `stats()` is deadlock-free).
+            let token = store.statsBox.setOnWriteOrEvict { [weak store, telemetry] in
+                guard let store, !store.isClosed else { return }
+                telemetry.publish(PrefixCacheTelemetry(complete: store.stats()))
+            }
+            unregisterEventHook = { [weak store] in
+                store?.statsBox.clearOnWriteOrEvict(token: token)
             }
         } else if let cache = ssdPrefixCache {
             snapshot = { [weak cache] in
                 guard let cache, !cache.isClosed else { return nil }
                 return PrefixCacheTelemetry(attention: cache.stats())
             }
+            let token = cache.statsBox.setOnWriteOrEvict { [weak cache, telemetry] in
+                guard let cache, !cache.isClosed else { return }
+                telemetry.publish(PrefixCacheTelemetry(attention: cache.stats()))
+            }
+            let scanObserver = cache.addOnScanReadyObserver { [weak cache, telemetry] in
+                guard let cache, !cache.isClosed else { return }
+                telemetry.publish(PrefixCacheTelemetry(attention: cache.stats()))
+            }
+            unregisterEventHook = { [weak cache] in
+                cache?.statsBox.clearOnWriteOrEvict(token: token)
+                cache?.removeOnScanReadyObserver(token: scanObserver.token)
+            }
         } else { return }
         let model = modelId
-        let telemetry = prefixCacheTelemetry
         let initial = snapshot()
         if let initial { telemetry.publish(initial) }
-        // Keep info-level log chatter bounded on idle boxes while still
-        // refreshing `telemetry` every `intervalSecs` (default 15s) and
-        // logging promptly whenever counters change.
+        // Keep info-level log chatter bounded on idle boxes while refreshing
+        // `telemetry` immediately on write/evict completions and every
+        // `intervalSecs` (default 15s) as a periodic fallback.
         let logEveryTicks = max(1, PrefixCachePolicy.defaultStatsIntervalSecs / intervalSecs)
         prefixCacheStatsTask = Task.detached {
+            defer { unregisterEventHook() }
             var lastLogged = initial
             var ticksSinceLog = 0
             while !Task.isCancelled {

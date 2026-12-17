@@ -42,7 +42,8 @@ struct ServeLoopCancelBesideFIFOTests {
             $0.inferenceAccepted.contains { $0.requestId == "next" }
         }
         #expect(accepted != nil, "the next request waited behind the cancel")
-        #expect(fixture.engine.cancelledRequestIDs.isEmpty, "the cancel reached the engine while it was held")
+        #expect(fixture.engine.cancelledRequestIDs.count == 1,
+                "profile-matched cancel stops the engine row immediately without stalling behind capacity refresh")
 
         // The engine frees: the cancel lands, with its one terminal.
         hold.release()

@@ -357,8 +357,10 @@ struct ProviderTerminalCapacityTests {
         await h.loop.blockCapacityRefresh(gate)
         h.engine.finish(0)
         try #require(await eventually { gate.isWaiting })
-        #expect(h.outbound.completed(for: id) == coalesce)
-        #expect(await h.loop.hasInflightTaskForTesting(id) == !coalesce)
+        // Single-Mac completions always send the encrypted terminal before the
+        // single post-cleanup capacity refresh (no pre-terminal double-rebuild).
+        #expect(h.outbound.completed(for: id))
+        #expect(await !h.loop.hasInflightTaskForTesting(id))
         gate.open()
         try #require(await eventually { await !h.loop.hasInflightTaskForTesting(id) })
         #expect(h.outbound.terminals(for: id) == 1)

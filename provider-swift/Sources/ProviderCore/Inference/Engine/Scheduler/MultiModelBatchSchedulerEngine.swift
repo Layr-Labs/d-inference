@@ -489,14 +489,18 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         }
         await reserveModel(modelId)
         let lease: NativeLocalConsumerLease?
-        do {
-            lease = try await nativeConsumerLeaseProvider?(modelId, entry)
-        } catch {
-            // No release token exists yet. The provider must cold-dispose any
-            // stored unreturned lease; this is the original no-work reserve
-            // unwind, not a second lease or native completion authority.
-            await releaseModel(modelId)
-            throw error
+        if let nativeConsumerLeaseProvider {
+            do {
+                lease = try await nativeConsumerLeaseProvider(modelId, entry)
+            } catch {
+                // No release token exists yet. The provider must cold-dispose any
+                // stored unreturned lease; this is the original no-work reserve
+                // unwind, not a second lease or native completion authority.
+                await releaseModel(modelId)
+                throw error
+            }
+        } else {
+            lease = nil
         }
         return AcquiredModel(tokenizer: entry.tokenizer,
             releaseToken: OneShotRelease(release: releaseModel, modelId: modelId,

@@ -139,6 +139,25 @@ public final class EngineV2RequestUsageSignal: @unchecked Sendable {
         }
     }
 
+    /// Record the engine's authoritative prefix-cache lookup outcome as soon
+    /// as prefill completes (Token 1) so `PrefixCacheEvidenceSequencer` unlocks
+    /// buffered and subsequent `prefix_cache_ready_v2` receipts immediately
+    /// instead of waiting for end-of-decode.
+    ///
+    /// Ignores bare `.disabled` prefill observations with zero hit tokens so
+    /// disabled caches and scripted test engines settle cleanly at `.finished`.
+    /// The `didEmitLookup` guard under `lock` makes the subsequent terminal
+    /// `record(usage:fallbackTier:)` call a safe idempotent no-op for lookup emission.
+    func recordPrefillCompletion(
+        usage: CBv2Usage,
+        fallbackTier: PrefixCacheTier = .memory
+    ) {
+        guard usage.prefixCacheOutcome != .disabled || usage.prefixCacheHitTokens > 0 else {
+            return
+        }
+        record(usage: usage, fallbackTier: fallbackTier)
+    }
+
     /// Record the engine-reported prefix-cache hit tokens for this request.
     func record(
         usage: CBv2Usage,
@@ -399,14 +418,15 @@ public final class EngineV2RequestUsageSignal: @unchecked Sendable {
     }
 
     /// Engine-reported prompt tokens whose KV was adopted from the prefix
-    /// cache (0 on a miss). nil until the request reached its terminal.
+    /// cache (0 on a miss). nil until prefill completes or the request reaches its terminal.
     public var prefixCacheHitTokens: Int? {
         lock.withLock { _prefixCacheHitTokens }
     }
 
     /// Engine-reported cached prompt tokens after resident anchor resolution
-    /// (nil until the request reached its terminal). Matches `lookupResult?.cachedTokens`
-    /// on resident hits where anchor rounding clamps to a 256-token boundary.
+    /// (nil until prefill completes or the request reaches its terminal).
+    /// Matches `lookupResult?.cachedTokens` on resident hits where anchor
+    /// rounding clamps to a 256-token boundary.
     public var resolvedPrefixCacheHitTokens: Int? {
         lock.withLock { _resolvedPrefixCacheHitTokens }
     }

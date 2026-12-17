@@ -187,7 +187,27 @@ by `recordAutopilotPlacement` before the command releases ownership:
 | Hold | The command carries `hold_seconds` above zero | LRU eviction (`evictableModelSlots`) and idle unload skip the slot until expiry; afterwards the idle timeout restarts at the expiry; `free_for_load_gb` gives its weights no reclaim credit | Expiry; any end of the adoption basis above; the model stops being advertised; an operation unloads it |
 
 `reconcileAutopilotPlacements` enforces the end conditions before every snapshot
-and when an unload removes a slot, then withdraws newly unadopted inventory.
+and when an unload removes a slot (including Nemotron Super retirement in
+`finishNemotronSuperRetirement`), then withdraws inactive inventory. Even while
+a live control lease is active (`modelAutopilotEnabled`), `withdrawInactiveAutopilotModels`
+drops any non-ordinary inventory entry without a resident slot (`modelSlots[id] == nil`)
+that is neither the active command's `load_model_id` nor awaiting startup
+relaunch settlement, preventing unloaded or failed-load targets from leaking in
+`advertisedModels` (which would disable warm-direct WorkFIFO and inflate
+`resolvedActivationReserveBytes`); failed-target cleanup and `clearAutopilotControl`
+relax the activation reserve and regrow survivors (`relaxAutopilotReserveAfterWithdrawal`).
+During an active Autopilot command (`autopilotCommand != nil`), the provider
+reports `load_transition_active: true`, sends an immediate swap-start event
+heartbeat (`sendEventHeartbeat`, with `isUrgentAvailabilityEdge` bypassing the
+heartbeat throttle on `reloading`/`crashed` entry, slot removal, and both
+`loadTransitionActive` edges), fences warm-direct WorkFIFO admission and
+short-circuits arriving network requests before NaCl decryption, and pauses
+surviving slots' `IdleResidencyHeartbeat` keepalives until the swap or load
+finishes (`syncIdleResidencyHeartbeatSuppression`). Under early donor terminal
+(`DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION`), `autopilotBusyReasons`
+also treats any slot with pending post-terminal publication retirement
+(`EngineV2Bridge.hasPendingPublicationRetirement`) as `inflight_work` so an
+Autopilot command never races a fresh checkpoint write or un-released KV budget.
 Adoption grants serving only. Verified publication, desired-build and revision
 changes still need the ordinary selection or a live lease
 (`autopilotAllowsModel`); a prefetch outside them is a download into the set. A

@@ -580,7 +580,8 @@ extension EngineV2Bridge {
             throw MultiModelBatchSchedulerEngineError.generationFailed("Native block engine configuration is invalid")
         }
         let residentPrefixCandidate: CBv2ResidentPrefixCandidate? =
-            imageCacheEnabled && multimodal == nil && (ssdHybridCheckpointStore == nil || residentPrefixCacheEvidence != nil)
+            imageCacheEnabled && submissionPolicy.usesSSDTier && multimodal == nil
+            && (ssdHybridCheckpointStore == nil || residentPrefixCacheEvidence != nil)
             ? ownedEngine?.residentPrefixCandidate(for: cbv2Request) : nil
         if residentPrefixCandidate != nil {
             usageSignal?.recordResidentPrefixCandidate()
@@ -631,7 +632,7 @@ extension EngineV2Bridge {
             if submissionPolicy.usesSSDTier, let donationDemand, let store = ssdHybridCheckpointStore {
                 store.registerDonationDemand(donationDemand, requestID: receiptID)
             }
-            if multimodal == nil, let evidence = residentPrefixCacheEvidence, let usageSignal {
+            if submissionPolicy.usesSSDTier, multimodal == nil, let evidence = residentPrefixCacheEvidence, let usageSignal {
                 let reusableChain: [Data]? = if let chain = precomputedHybridChainHashes,
                     let store = ssdHybridCheckpointStore,
                     store.config.backendLayout != CBv2CompleteCheckpointManifest.diffusionBlockLayout,
@@ -919,9 +920,11 @@ extension EngineV2Bridge {
             calibrationCell: modelCalibration.requests[id],
             nativeCausalMedia: nativeCausalMedia,
             nativeRateEvidence: nativeMediaEvidence)
-        cbv2Request.onPrefillCompleted = { [weak self, prefillReceipt] usage in
+        let lookupFallbackTier = prefixCacheFallbackTier
+        cbv2Request.onPrefillCompleted = { [weak self, prefillReceipt, usageSignal] usage in
             prefillReceipt.complete(usage)
             prefillProgress?.advance(to: usage.promptTokens)
+            usageSignal?.recordPrefillCompletion(usage: usage, fallbackTier: lookupFallbackTier)
             Task { await self?.consumePrefillReceipt(id: id, receipt: prefillReceipt) }
         }
         // Accepted requests transfer interval ownership to active state or its
@@ -931,9 +934,15 @@ extension EngineV2Bridge {
             if active[id]?.prefillReceipt !== prefillReceipt { prefillReceipt.end() }
         }
         // Seeded sampling reuses a stable engine ID, which stays fenced until
-        // publication, so only unseeded requests take the early terminal.
+        // publication, and native-tracked engines enforce their own retirement
+        // fencing, so only unseeded non-native-tracked requests take the early terminal.
+        let isNativeTrackedEngine =
+            (ownedEngine as? EngineV2)?.nativeShutdownExecutionContractID != nil
+            || ownedEngine is CBv2NativeBlockEngine
         cbv2Request.terminalPrecedesCheckpointPublication =
-            terminalBeforeCheckpointPublication && cbv2Request.sampling.seed == nil
+            terminalBeforeCheckpointPublication
+            && !isNativeTrackedEngine
+            && cbv2Request.sampling.seed == nil
         let engineRequest = cbv2Request
         pendingEngineIDs.insert(cbv2Id)
         idMap[id] = cbv2Id

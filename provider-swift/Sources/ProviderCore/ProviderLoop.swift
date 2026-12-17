@@ -542,6 +542,10 @@ public actor ProviderLoop {
     internal var deferredPrefetchWakeups: [String: Task<Void, Never>] = [:]
     internal var loadGateWaiters: [CheckedContinuation<Void, Never>] = []
     internal var isLoadingAny: Bool = false
+    /// True while surviving slots' idle Metal residency heartbeats are paused
+    /// for an active Autopilot command or model load transition.
+    internal var idleResidencyHeartbeatsSuppressed: Bool = false
+    internal var idleResidencyHeartbeatSuppressionGeneration: UInt64 = 0
     internal var isShuttingDown: Bool = false
     internal var servingDrain = ProviderDrain()
     /// Add-on holds (`ProviderLoop+AddonHold`): active holds and recent
@@ -1124,6 +1128,9 @@ public actor ProviderLoop {
     /// Rebuild after once-only prompt/terminal measurements, independent of
     /// output tokens and the periodic monitor. The heartbeat throttle bounds sends.
     internal var performanceRefreshTask: Task<Void, Never>?
+    /// Fires an event heartbeat as soon as an attention-only `SSDPrefixCache`
+    /// completes its async startup disk scan (`scanReady: false -> true`).
+    internal var prefixCacheReadyTask: Task<Void, Never>?
 
     /// Background task that periodically checks for provider updates and
     /// applies them automatically. nil when auto-update is disabled or

@@ -16,6 +16,7 @@ extension EngineV2Bridge {
             state.firstTokenAt = now
             state.firstEmissionTokens = max(1, emissionTokens)
             active[id] = state
+            completeSchedulingFairnessPrefill(id: id)
             // A held head looks again at once (`LocalHeadHoldWake`); no-op otherwise.
             wakeHeadHold(id: id)
             if promptReportedAtFinish { state.prefillReceipt?.freezeAtFirstToken() }
@@ -72,6 +73,7 @@ extension EngineV2Bridge {
         lastDeltaAt: SuspendingClock.Instant? = nil,
         finishReason: CBv2FinishReason? = nil
     ) -> (prompt: Int, completion: Int, tps: Double) {
+        completeSchedulingFairnessPrefill(id: id)
         if let receipt = active[id]?.prefillReceipt {
             consumePrefillReceipt(id: id, receipt: receipt)
         }
@@ -179,6 +181,7 @@ extension EngineV2Bridge {
 
     /// Stream torn down without a terminal event — drop local state.
     func dropRequest(id: String) {
+        completeSchedulingFairnessPrefill(id: id)
         if let receipt = active[id]?.prefillReceipt {
             consumePrefillReceipt(id: id, receipt: receipt)
             receipt.end()

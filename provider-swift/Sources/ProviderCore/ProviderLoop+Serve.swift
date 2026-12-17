@@ -498,6 +498,7 @@ extension ProviderLoop {
                     routeCoordinatorCancel(requestId, reason: reason)
                     continue
                 case .connected, .disconnected:
+                    if case .disconnected = event { cancelAllWaitingAdmissionControl() }
                     noteCoordinatorConnection(connected: event.isConnected)
                     clearConnectionAuthorization()
                     cancelAppAttestShadow()

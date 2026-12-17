@@ -123,10 +123,13 @@ request and 192/96 MiB high/low hysteresis watermarks under 32-request/256 MiB
 caps sheds new work on arrival with retryable capacity 429 `queue_full` +
 `retry_after_ms`; a request still waiting for its FIFO turn after 15 s is
 refused with the same 429 and releases its service reservation; a coordinator
-cancel settles a waiting ticket immediately (freeing its capacity) and skips
-its admission handler at its turn; disconnect settles all waiting tickets the
-same way. Off creates no controller, so the parent path, cancellation timing
-and `/metrics` body are byte-for-byte unchanged.
+cancel settles a waiting ticket immediately (freeing its controller capacity)
+and skips its admission handler at its turn; the connection reader's
+`.disconnected` event settles all still-waiting tickets the same way before
+their queued FIFO turns run. The parent `CoordinatorQueueBudget` ciphertext
+charge remains held until a settled ticket's FIFO turn returns. Off creates no
+controller, so the parent path, cancellation timing and `/metrics` body are
+byte-for-byte unchanged.
 
 - **In-process inference.** The MLX stack is linked into the `darkbloom`
   binary; there is no Python interpreter and no inference subprocess. Runtime verification can launch a child for paged-kernel preflight

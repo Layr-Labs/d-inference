@@ -1199,7 +1199,8 @@ public enum LaunchAgent: Sendable {
         // Provider pressure/drain signalling + predictive shedding opt-in / rollback.
         ProviderPressureSignals.environmentKey,
         ProviderPressureSignals.alternateEnvironmentKey,
-        // Provider admission/backpressure/cancellation control opt-in (default off).
+        // Provider admission/backpressure/cancellation control opt-in (default off);
+        // the generic allowlist forwards exact non-empty values and drops empty.
         ProviderAdmissionControlPolicy.environmentKey,
     ] + inferencePassthroughEnvKeys
 

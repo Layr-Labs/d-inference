@@ -169,9 +169,11 @@ public final class ProviderAdmissionController: @unchecked Sendable {
     }
 
     /// Decide a new coordinator request on arrival. A duplicate request id that
-    /// is still waiting is refused with `queue_budget` rather than double
-    /// charging the same id. On `.admitted` the caller owns the ticket until
-    /// `markAdmitted`, `expireWaiting`, `cancelWaiting`, or `finish`.
+    /// still holds any ticket (waiting, admitted, expired or cancelledWaiting)
+    /// is refused with `queue_budget` rather than overwriting that ticket; the
+    /// id can be used again after `finish`. On `.admitted` the caller owns the
+    /// ticket until `beginHandler`, `markAdmitted`, `expireWaiting`,
+    /// `cancelWaiting`, or `finish`.
     public func arrive(
         requestId: String,
         bytes: Int,
@@ -219,6 +221,30 @@ public final class ProviderAdmissionController: @unchecked Sendable {
             admitted &+= 1
             updateBackpressureLocked()
             return true
+        }
+    }
+
+    /// Atomically classify a request at its FIFO admission turn and, when it is
+    /// still waiting, move it to admitted and record its wait. Returns nil when
+    /// no ticket exists. Expiry/cancel and this call share one lock, so a ticket
+    /// can never both be refused/expired and start its handler.
+    public func beginHandler(
+        requestId: String,
+        now: ContinuousClock.Instant = .now
+    ) -> ProviderAdmissionTicketState? {
+        lock.withLock {
+            guard var ticket = tickets[requestId] else { return nil }
+            if ticket.state == .waiting {
+                let seconds = Self.seconds(now - ticket.arrivedAt)
+                recordWaitLocked(seconds)
+                waitingRequests -= 1
+                waitingBytes -= ticket.bytes
+                ticket.state = .admitted
+                tickets[requestId] = ticket
+                admitted &+= 1
+                updateBackpressureLocked()
+            }
+            return ticket.state
         }
     }
 

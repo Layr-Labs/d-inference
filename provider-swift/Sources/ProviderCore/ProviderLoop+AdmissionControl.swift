@@ -154,10 +154,9 @@ extension ProviderLoop {
         send: SendHandle
     ) -> Bool {
         guard let controller = admissionControlGate.current else { return false }
-        switch controller.state(of: requestId) {
-        case .waiting:
+        switch controller.beginHandler(requestId: requestId) {
+        case .admitted:
             admissionControlGate.cancelExpiry(requestId: requestId)
-            _ = controller.markAdmitted(requestId: requestId)
             return false
         case .expired:
             admissionControlGate.finishExpiry(requestId: requestId)
@@ -171,7 +170,7 @@ extension ProviderLoop {
             }
             logger.info("Skipping inference request \(requestId): settled while waiting for admission")
             return true
-        case .admitted, .none:
+        case .waiting, .none:
             return false
         }
     }

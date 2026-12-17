@@ -44,7 +44,7 @@ struct ProviderAdmissionControlTests {
         }
     }
 
-    @Test("launchagent forwards the exact switch value")
+    @Test("launchagent forwards the exact non-empty switch value and drops empty")
     func launchAgentForwardsExactValue() {
         let key = ProviderAdmissionControlPolicy.environmentKey
         #expect(LaunchAgent.passthroughEnvKeys.contains(key))
@@ -143,6 +143,38 @@ struct ProviderAdmissionControlTests {
         #expect(bytesLedger.snapshot().waitingBytes == 150)
         #expect(bytesLedger.arrive(requestId: "one", bytes: 1)
             == .shed(reason: .queueBudget, retryAfterMs: 444))
+    }
+
+    @Test("handler start is atomic with expiry and never both win concurrently")
+    func handlerStartAtomicity() async {
+        let ledger = Self.controller()
+        #expect(ledger.arrive(requestId: "expired-before-turn", bytes: 10) == .admitted)
+        #expect(ledger.expireWaiting(requestId: "expired-before-turn"))
+        #expect(ledger.beginHandler(requestId: "expired-before-turn") == .expired)
+        #expect(ledger.expireWaiting(requestId: "expired-before-turn") == false)
+        ledger.finish(requestId: "expired-before-turn")
+
+        #expect(ledger.arrive(requestId: "started-before-expiry", bytes: 10) == .admitted)
+        #expect(ledger.beginHandler(requestId: "started-before-expiry") == .admitted)
+        #expect(ledger.expireWaiting(requestId: "started-before-expiry") == false)
+        #expect(ledger.snapshot().admitted == 1)
+        #expect(ledger.snapshot().shedQueueTimeout == 1)
+        ledger.finish(requestId: "started-before-expiry")
+        #expect(ledger.beginHandler(requestId: "started-before-expiry") == nil)
+
+        let raced = Self.controller()
+        for index in 0..<100 {
+            let id = "race-" + String(index)
+            #expect(raced.arrive(requestId: id, bytes: 1) == .admitted)
+            async let timedOut = Task.detached { raced.expireWaiting(requestId: id) }.value
+            async let started = Task.detached { raced.beginHandler(requestId: id) == .admitted }.value
+            let (expired, began) = await (timedOut, started)
+            #expect(expired != began, "exactly one of expiry or handler start wins")
+            raced.finish(requestId: id)
+        }
+        let snapshot = raced.snapshot()
+        #expect(snapshot.admitted + snapshot.shedQueueTimeout == 100)
+        #expect(snapshot.waitingRequests == 0)
     }
 
     @Test("timeout and cancel settle waiting tickets and free capacity")
@@ -265,8 +297,8 @@ struct ProviderAdmissionControlTests {
             chatRequestJSON: Self.chatBody(model: ServeLoopFixture.modelId), serviceReservationID: reservation)
 
         let refused = try await fixture.mock.waitForSnapshot(timeout: .seconds(15)) {
-            ServeLoopFixture.terminalCount($0, requestId: "over") > 0
-                && $0.serviceReservationReleases.contains(reservation)
+            ServeLoopFixture.terminalCount($0, requestId: "over") == 1
+                && $0.serviceReservationReleases.filter { $0 == reservation }.count == 1
         }
         let snapshot = try #require(refused)
         let error = try #require(snapshot.inferenceErrors.first { $0.requestId == "over" })
@@ -274,7 +306,8 @@ struct ProviderAdmissionControlTests {
         #expect(error.statusCode == 429)
         #expect(error.errorReason == .queueFull)
         #expect(error.retryAfterMs == 1_234)
-        #expect(snapshot.serviceReservationReleases.contains(reservation))
+        #expect(ServeLoopFixture.terminalCount(snapshot, requestId: "over") == 1)
+        #expect(snapshot.serviceReservationReleases.filter { $0 == reservation }.count == 1)
         #expect(await fixture.loop.admissionControlStateForTesting("over") == nil)
         #expect(await fixture.loop.admissionControlStateForTesting("queued") == .waiting)
         let metrics = try #require(await fixture.loop.admissionMetricsSampleForLocal())
@@ -286,10 +319,13 @@ struct ProviderAdmissionControlTests {
         try await fixture.awaitSubmissions(1)
         fixture.completeSubmission(0)
         let served = try await fixture.mock.waitForSnapshot(timeout: .seconds(15)) {
-            ServeLoopFixture.terminalCount($0, requestId: "queued") > 0
-                && ServeLoopFixture.terminalCount($0, requestId: "cold") > 0
+            ServeLoopFixture.terminalCount($0, requestId: "queued") == 1
+                && ServeLoopFixture.terminalCount($0, requestId: "cold") == 1
         }
-        #expect(try #require(served).inferenceComplete.contains { $0.requestId == "queued" })
+        let servedSnapshot = try #require(served)
+        #expect(servedSnapshot.inferenceComplete.filter { $0.requestId == "queued" }.count == 1)
+        #expect(servedSnapshot.serviceReservationReleases.filter { $0 == reservation }.count == 1)
+        #expect(ServeLoopFixture.terminalCount(servedSnapshot, requestId: "over") == 1)
         try await Self.until { await fixture.loop.admissionMetricsSampleForLocal()?.waitingRequests == 0 }
         #expect(await fixture.stop(task))
     }
@@ -302,7 +338,7 @@ struct ProviderAdmissionControlTests {
             requestLimit: 4, byteLimit: 1 << 30,
             highWatermarkRequests: 4, lowWatermarkRequests: 2,
             highWatermarkBytes: 1 << 30, lowWatermarkBytes: 1 << 29,
-            queueTimeout: .milliseconds(150), retryAfterMs: 777))
+            queueTimeout: .seconds(2), retryAfterMs: 777))
         let task = fixture.start()
         _ = try await fixture.awaitRegistration()
         await fixture.loop.modelLoadingMarkLoading(Self.coldModel)
@@ -318,14 +354,18 @@ struct ProviderAdmissionControlTests {
         try await Self.until { await fixture.loop.admissionControlStateForTesting("late") == .waiting }
 
         let refused = try await fixture.mock.waitForSnapshot(timeout: .seconds(15)) {
-            ServeLoopFixture.terminalCount($0, requestId: "late") > 0
-                && $0.serviceReservationReleases.contains(reservation)
+            ServeLoopFixture.terminalCount($0, requestId: "late") == 1
+                && $0.serviceReservationReleases.filter { $0 == reservation }.count == 1
         }
         let snapshot = try #require(refused)
         let error = try #require(snapshot.inferenceErrors.first { $0.requestId == "late" })
         #expect(error.statusCode == 429)
         #expect(error.errorReason == .queueFull)
         #expect(error.retryAfterMs == 777)
+        #expect(ServeLoopFixture.terminalCount(snapshot, requestId: "late") == 1)
+        #expect(snapshot.inferenceErrors.filter { $0.requestId == "late" }.count == 1)
+        #expect(snapshot.inferenceComplete.filter { $0.requestId == "late" }.isEmpty)
+        #expect(snapshot.serviceReservationReleases.filter { $0 == reservation }.count == 1)
         #expect(await fixture.loop.admissionControlStateForTesting("late") == .expired)
         let metrics = try #require(await fixture.loop.admissionMetricsSampleForLocal())
         #expect(metrics.shedQueueTimeout == 1)
@@ -333,9 +373,11 @@ struct ProviderAdmissionControlTests {
 
         await fixture.loop.modelLoadingResumeLoadingWaiters(Self.coldModel, failure: "scripted")
         let coldTerminal = try await fixture.mock.waitForSnapshot(timeout: .seconds(15)) {
-            ServeLoopFixture.terminalCount($0, requestId: "cold") > 0
+            ServeLoopFixture.terminalCount($0, requestId: "cold") == 1
         }
-        #expect(coldTerminal != nil)
+        let coldSnapshot = try #require(coldTerminal)
+        #expect(coldSnapshot.serviceReservationReleases.filter { $0 == reservation }.count == 1)
+        #expect(ServeLoopFixture.terminalCount(coldSnapshot, requestId: "late") == 1)
         try await Self.until { await fixture.loop.queuedCoordinatorBytesForTesting() == 0 }
         #expect(fixture.engine.continuations.isEmpty, "expired request skipped model loading/submission")
         let accepted = fixture.mock.snapshot()
@@ -375,10 +417,12 @@ struct ProviderAdmissionControlTests {
 
         await fixture.loop.modelLoadingResumeLoadingWaiters(Self.coldModel, failure: "scripted")
         let settled = try await fixture.mock.waitForSnapshot(timeout: .seconds(15)) {
-            ServeLoopFixture.terminalCount($0, requestId: "cold") > 0
-                && $0.serviceReservationReleases.contains(reservation)
+            ServeLoopFixture.terminalCount($0, requestId: "cold") == 1
+                && $0.serviceReservationReleases.filter { $0 == reservation }.count == 1
         }
-        #expect(settled != nil)
+        let settledSnapshot = try #require(settled)
+        #expect(ServeLoopFixture.terminalCount(settledSnapshot, requestId: "queued") == 0)
+        #expect(settledSnapshot.serviceReservationReleases.filter { $0 == reservation }.count == 1)
         try await Self.until { await fixture.loop.queuedCoordinatorBytesForTesting() == 0 }
         #expect(fixture.engine.continuations.isEmpty, "cancelled request skipped model loading/submission")
         let afterSettle = fixture.mock.snapshot()

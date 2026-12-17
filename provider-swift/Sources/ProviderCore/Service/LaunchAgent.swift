@@ -1504,7 +1504,8 @@ public enum LaunchAgent: Sendable {
         // on-by-default encrypted SSD KV cache) would be silently ignored by the
         // daemon. Persist the allowlisted passthrough vars into the plist so the
         // operator actually has a per-machine off switch.
-        var environmentVariables = passthroughEnvironment(from: environment)
+        var environmentVariables = EngineRollbackForwarding.merge(
+            into: passthroughEnvironment(from: environment), from: environment)
         // Keep both mixed-cap keys out of general passthrough. Only the single-Mac
         // provider may persist this exact operator entry, never a list or a global
         // fallback. Like foreground tuning it disqualifies reviewed profiles.

@@ -1,0 +1,3 @@
+### Provider coordinator-link networking tuning (opt-in)
+
+- `DARKBLOOM_PROVIDER_NET_TUNING=1` selects the coordinator WebSocket link tuning: the inbound flow-control backlog switches from an array `removeFirst` to an O(1) ring queue with identical byte, frame and age limits; the liveness ping task skips a ping when an inbound frame arrived within the last half ping interval while keeping every liveness and backlog check each tick; and the coordinator connection enables TLS session resumption and session tickets plus TCP Fast Open. Off by default; unset restores the parent path byte for byte; forwarded by the LaunchAgent.

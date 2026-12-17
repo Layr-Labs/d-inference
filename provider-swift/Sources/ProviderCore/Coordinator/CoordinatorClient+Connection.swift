@@ -81,7 +81,8 @@ extension CoordinatorClient {
     /// checks the build's pin and records the result in `report`
     /// (`CoordinatorServerPin`).
     static func connectionParameters(
-        for url: URL, report: CoordinatorServerPin.ConnectionReport = .init()
+        for url: URL, report: CoordinatorServerPin.ConnectionReport = .init(),
+        tuningEnabled: Bool = ProviderNetworkingTuning.enabledInProcess
     ) -> NWParameters {
         // ws:// (integration tests) vs wss:// (production). The transport security
         // MUST match the URL scheme: pairing `.tcp` params with a wss URL makes the
@@ -90,10 +91,14 @@ extension CoordinatorClient {
         let useTLS = (scheme == "wss" || scheme == "https")
         // A debug build may pin a local test coordinator's certificate instead
         // (`CoordinatorDebugCertificatePin`); release builds compile none of it.
-        let params = useTLS
-            ? NWParameters(tls: CoordinatorDebugCertificatePin.tlsOptions()
-                ?? CoordinatorServerPin.tlsOptions(for: url, report: report))
-            : NWParameters.tcp
+        let tlsOptions = useTLS
+            ? CoordinatorDebugCertificatePin.tlsOptions()
+                ?? CoordinatorServerPin.tlsOptions(for: url, report: report)
+            : nil
+        if tuningEnabled, let tlsOptions {
+            CoordinatorNetworkingTuning.applyTLSTuning(to: tlsOptions)
+        }
+        let params = tlsOptions.map { NWParameters(tls: $0) } ?? NWParameters.tcp
 
         // Disable Nagle's algorithm (TCP_NODELAY). Without this, the kernel
         // batches small WebSocket frames (~200 bytes each) and delays sending
@@ -104,6 +109,9 @@ extension CoordinatorClient {
         // hot path where each frame must leave immediately.
         let tcpOptions = NWProtocolTCP.Options()
         tcpOptions.noDelay = true
+        if tuningEnabled {
+            CoordinatorNetworkingTuning.applyTCPOptions(tcpOptions)
+        }
         // Keepalive probes notice a dead or half-open coordinator path without
         // waiting for the application-level ping timer alone (contract C).
         tcpOptions.enableKeepalive = true
@@ -296,6 +304,8 @@ extension CoordinatorClient {
         let start = ContinuousClock.now
         let activity = LinkActivityTracker(start: start)
         let backlog = CoordinatorFrameBacklog(limits: self.inboundBacklog)
+        let pingPacer = ProviderNetworkingTuning.enabledInProcess
+            ? CoordinatorPingPacer(liveness: liveness) : nil
         let pongQueue = self.connectionQueue
 
         try await withThrowingTaskGroup(of: Void.self) { group in
@@ -360,7 +370,8 @@ extension CoordinatorClient {
                     try await taskSleep(liveness.pingInterval)
 
                     let lastInbound = activity.lastInbound
-                    switch watch.check(now: .now, lastInbound: lastInbound) {
+                    let now = ContinuousClock.now
+                    switch watch.check(now: now, lastInbound: lastInbound) {
                     case .alive:
                         break
                     case .dead:
@@ -374,9 +385,12 @@ extension CoordinatorClient {
                     }
                     // Frames read and not handled past a limit: a stuck handler,
                     // which the frames' own liveness would otherwise hide.
-                    if let excess = backlog.excess(now: .now) {
+                    if let excess = backlog.excess(now: now) {
                         await Self.sendLinkClose(.inboundBacklog, on: connection)
                         throw CoordinatorError.inboundBacklogExceeded(excess)
+                    }
+                    if let pingPacer, !pingPacer.shouldSendPing(now: now, lastInbound: lastInbound) {
+                        continue
                     }
 
                     // Send a WebSocket ping; the matching pong refreshes the

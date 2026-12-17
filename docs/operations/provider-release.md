@@ -30,7 +30,7 @@ staging and publication chain for one environment. To find the newest dev releas
 
 `ProviderCore.version` is prepared as `0.10.27` over `v0.10.26`. Review the
 [changelog](../../CHANGELOG.md) and [release notes](../releases/provider-v0.10.27.md).
-Confirm the pinned SDK commit `d252d83422984b0dca6bbacd319a6a2a62546d03` is reachable
+Confirm the pinned SDK commit `ad33bde1328542b0f7804a5120a219c18676c9cb` is reachable
 from upstream `main`, keep that exact pin, and verify the tested provider merge tree
 and signed validation build on `master` before tagging. See the publication approvals below.
 

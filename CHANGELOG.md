@@ -16,8 +16,43 @@ Prepared on 2026-12-16, updated on 2026-12-17; tagging and publication are separ
 
 - Qwen4-35B-A3B can draft across four replies again. Set `DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS=2` and restart to return to solo drafting. The scheduler declines uncertain first-token estimates rather than promising a deadline it cannot substantiate.
 - Expect cold fills after the upgrade. Cache restores check layout and device settings; memory accounting includes pending evictions. See [operator controls](docs/releases/provider-v0.10.27.md) for hardware defaults and opt-ins.
-- The SDK checks structured responses before returning them, preserves assistant text, and reports incompatible JSON as HTTP 422. It also fixes single-batch position shapes and loads affine biases.
+- The SDK checks completed structured responses and can report incompatible JSON as HTTP 422. A streamed Chat answer cut off by the token limit keeps its generated text, `finish_reason: "length"` and requested usage instead of failing final validation. It also fixes single-batch position shapes and loads affine biases.
 - Nemotron Super extends larger Metal command buffers to single-token depth-zero target-only rounds. The SDK reuses a per-thread JSON encoder for server-sent events.
+
+### First-token estimates and generated-token checkpoints
+
+- Cap the forecast of future decoding work at the number of peers that could still generate tokens. This reduces unnecessary refusals without raising the concurrency limit or relaxing the deadline.
+- With `DARKBLOOM_PREFIX_CHECKPOINT_GENERATED=1`, chained decode steps now carry each request's planned prefill chunk limit into checkpoint capture, just like the first step. The switch stays off by default.
+
+### App Attest provider flow hardening
+
+- Provider App Attest registration serial parsing now applies one bounded, ASCII-alphanumeric validator to `ioreg`, text and JSON `system_profiler` outputs; malformed or localised serial text is omitted from the signed attestation blob.
+- Retry enrollment transcripts require canonical base64 session text, the App Attest worker rejects response-only diagnostic fields and non-canonical sealed challenge ciphertexts, the client requires the exact canonical custody answer nonce, and the host refuses peer socket paths that are symlinks or outside a private owned directory.
+- The supervised worker's code-signing entitlement check also refuses `com.apple.security.cs.debugger` and `com.apple.security.cs.disable-executable-page-protection`.
+- No live Apple attestation or Secure Enclave key call is added; the supervised worker remains default-off.
+
+### Teacher-forced KV quantization quality gate
+
+- `darkbloom benchmark --kv-quality-gate-reference <native.json> --kv-quality-gate-candidate <quantized.json>` evaluates a native and a quantized teacher-forced report pair without loading a model, config or weights. It binds matching model aggregate, input hash, executable, metallib, paged backend, checkpoint precision, KV capacity, Gemma settings, forward activity and per-position forced contexts, rechecks report controls, and evaluates mean and worst-position NLL drift, top-1 agreement, first divergence, and forced-token/matched-argmax logit, log-sum-exp and top-two-margin errors against strict quality-neutral thresholds.
+- Exit status is 0 only for PASS, 1 for a threshold FAIL, and 2 for INCONCLUSIVE or invalid input. The gate is evaluation tooling only: live KV precision stays native by default and per-model quantized profiles are not enabled by this change.
+
+### Provider security hardening
+
+- The saved provider auth token and its issuer metadata are written through owner-only `0600` sibling files renamed into place (`AtomicFile.write`); the token is never observable with default `0644` permissions between write and chmod.
+- `verifyBundleSignature` verifies Darkbloom's designated requirement (`--verify --strict -R=...`) instead of structural validity alone, so an app bundle re-signed ad-hoc or with another certificate fails the release serving gate.
+- Hardened-runtime detection parses the `flags=0x...(...)` field of the `CodeDirectory` line from `codesign --display --verbose` instead of matching the substring `runtime` anywhere in its output, so an executable path containing `runtime` (or `flags=(runtime)`) no longer reports hardened runtime enabled.
+- The App Attest shadow client requires canonical standard base64 for the 32-byte session and endpoint key and a lowercase-hex 64-character account scope, matching the App Attest worker's validation.
+
+### Provider update recovery, start-check rollback and update-banner SemVer
+
+- Finish interrupted rollbacks with the same install-generation accounting whichever recovery path restores the predecessor: when the journaled rollback's staged copy is missing, the rebuild from the retained predecessor now advances `install_generation` once (with overflow refusal) as the staged-copy and already-live recovery paths do.
+- Reconcile the update record with the installed app before a cluster start-check failure rolls the pending release back (`ClusterCandidateRecovery.recordFailedStartCheck`), matching launches and counted failed starts: a release installed outside the updater is recorded and left in place instead of being overwritten by a rollback of the stale pending record.
+- Compare startup update-banner versions with the updater's `SemanticVersion` precedence when both are complete versions: a stable release now shows against its prerelease (`0.10.27` over `0.10.27-dev.1`), a leading `v` is accepted, and build metadata no longer produces a spurious banner; loose partial versions keep the previous numeric-part fallback.
+
+### Strict canonical base64url in request-signature JWS verification
+
+- `CoordinatorRequestJWS` now requires both base64url segments (payload and signature) to use the canonical RFC 4648 section 3.5 spelling: non-zero unused trailing bits are refused as `malformed_jws` before signature verification, matching the Go reference verifier and test vectors. The lenient Foundation decoder previously accepted all 16 spellings of the same 64-byte signature (15 noncanonical).
+- The shared vectors add `noncanonical_signature_base64url`; a test covers all 15 alternate trailing-bit signature spellings plus direct canonical decoding, and the canonical minimal frame still verifies.
 
 ### Optional single-Mac capacity refresh coalescing
 

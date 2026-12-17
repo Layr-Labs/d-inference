@@ -17,8 +17,11 @@ The first request after an upgrade may need to rebuild its cache.
   and split work into evenly sized tiles that divide batches of up to 16 rows exactly.
   Fixes cover rejected drafts, history
   after a cache restore, sparse index bounds and positions for a single text or media request.
-  The scheduler accounts for work already waiting, including partial batches. It can decline a request
-  when it cannot establish that the first token will arrive in time.
+  When estimating the wait for a first token, the scheduler now counts only other replies that could
+  still be generating. This avoids unnecessary refusals while keeping the deadline check.
+- **Answers cut at the token limit.** If a streamed Chat answer runs out of tokens partway through
+  JSON, you keep the text already sent, `finish_reason: "length"` and any requested usage. The cutoff
+  no longer turns into a format error. Completed answers still have to match the requested format.
 - **Long prompts.** A3B processes 4,096 tokens per chunk by default. It reuses page maps, reads
   cached data without extra copies where possible, and keeps reusable buffers when a draft is rejected.
   Plain text needs less position processing. These changes do not raise the number of request slots.
@@ -40,12 +43,27 @@ The first request after an upgrade may need to rebuild its cache.
   Replies reuse the request's encryption key, skip unrequested log-probability parsing, and flush first
   content promptly. The SDK reuses one JSON encoder per thread for server-sent events instead of
   creating one per streamed token. Cancellation and power management do less work. Invalid structured output can
-  produce HTTP 422. Eligible images with 72- or 96-wide attention heads use a lower memory estimate.
+  produce HTTP 422 on a completed answer. Eligible images with 72- or 96-wide attention heads use a lower memory estimate.
 - **Nemotron Super.** Larger Metal command buffers now also cover single-token rounds where only
   the target model runs (draft depth zero). Prompt processing and multi-token verification keep their limits.
 - **Cache visibility.** Isolated RAM for eligible memory-only requests stays automatic, separate from
   shared RAM. Readiness is tracked by tier. SSD observations refresh every 15 seconds; capacity events
   are spaced at least 500 ms apart by default (`DARKBLOOM_CAPACITY_HEARTBEAT_MS=150` to `2000`).
+
+## Security, updates and diagnostics
+
+- **Saved credentials and app identity.** Token files are private from the moment they are created.
+  The provider checks that the installed app has the expected signer and hardened runtime.
+- **App Attest.** The provider rejects malformed enrollment data and unsafe connections to its
+  optional identity-checking worker. That worker remains off by default.
+- **Signed requests.** The provider rejects nonstandard encodings of signed requests, even when
+  they decode to the same bytes. Correctly encoded requests need no changes.
+- **Update recovery.** An interrupted rollback now records the restored installation consistently.
+  A stale update record cannot roll back a different app installed by hand. Update notices distinguish
+  prereleases from stable releases and ignore build-only changes.
+- **Cache quality checks.** `darkbloom benchmark` can compare two saved reports with
+  `--kv-quality-gate-reference` and `--kv-quality-gate-candidate` to spot quality changes from
+  lower-precision caches. This offline check does not change how live requests run.
 
 ## Which Macs get the faster paths?
 
@@ -108,7 +126,9 @@ Use only controls supported by the model and chip. Removing an override restores
   generated-token checkpoints `PREFIX_CHECKPOINT_GENERATED=1`, reuse of duplicate file checks
   `PREFIX_CACHE_SSD_DUPLICATE_IDENTITY_CACHE=1`, and a 16 GiB staging limit on Macs with at least
   128 GiB `PREFIX_CACHE_SSD_ELEVATED_STAGE=1`. Pair cache reporting `PAIR_CACHE_ADVERTISEMENT=1`
-  requires coordinator support. Generated tokens do not earn prompt-cache credit.
+  requires coordinator support. Generated tokens do not earn prompt-cache credit. When generated-token
+  checkpoints are enabled, back-to-back decode steps now respect the same prompt chunk limit as the
+  first step, so they can capture the intended checkpoint boundary. This option stays off by default.
 - **Scheduling:** `COALESCE_ADMIT_CAPACITY=1` and `COALESCE_TERMINAL_CAPACITY=1` reduce waits for
   capacity updates on one Mac. `GPTOSS_DECODE_STEPS_BETWEEN_CHUNKS=1` through `64` spaces prompt chunks.
 - **Qwen 3.6:** set individual names to `1` for `QWEN36_MTP_STOP_STRINGS`, `QWEN36_MTP_CONSTRAINT_SPANS`,

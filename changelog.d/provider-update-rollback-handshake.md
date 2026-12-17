@@ -1,5 +1,0 @@
-### Provider update recovery, start-check rollback and update-banner SemVer
-
-- Finish interrupted rollbacks with the same install-generation accounting whichever recovery path restores the predecessor: when the journaled rollback's staged copy is missing, the rebuild from the retained predecessor now advances `install_generation` once (with overflow refusal) as the staged-copy and already-live recovery paths do.
-- Reconcile the update record with the installed app before a cluster start-check failure rolls the pending release back (`ClusterCandidateRecovery.recordFailedStartCheck`), matching launches and counted failed starts: a release installed outside the updater is recorded and left in place instead of being overwritten by a rollback of the stale pending record.
-- Compare startup update-banner versions with the updater's `SemanticVersion` precedence when both are complete versions: a stable release now shows against its prerelease (`0.10.27` over `0.10.27-dev.1`), a leading `v` is accepted, and build metadata no longer produces a spurious banner; loose partial versions keep the previous numeric-part fallback.

@@ -1323,6 +1323,23 @@ extension ProviderLoop {
             }
 
             let service = MLXOpenAIService(engine: providerEngine)
+            // Only the original client stream commits deltas before validation.
+            let reportFormatMiss: (@Sendable (ResponseFormatFailureRule) -> Void)?
+            if chatRequest.stream == true {
+                reportFormatMiss = { rule in
+                    switch rule {
+                    case .syntax: log.notice(.formatMissSyntax)
+                    case .fence: log.notice(.formatMissFence)
+                    case .type: log.notice(.formatMissType)
+                    case .required: log.notice(.formatMissRequired)
+                    case .length: log.notice(.formatMissLength)
+                    case .enum: log.notice(.formatMissEnum)
+                    case .other: log.notice(.formatMissOther)
+                    }
+                }
+            } else {
+                reportFormatMiss = nil
+            }
             let frames: AsyncThrowingStream<String, Error>
             do {
                 if rejectExpiredDeadline() { return }
@@ -1332,7 +1349,9 @@ extension ProviderLoop {
                 frames = try await MeFirstDarkbloomRequest.$id.withValue(requestId) {
                     try await InklingWithheldReasoningHeartbeat.$enabled.withValue(true) {
                         try await BlindRequestBounds.$current.withValue(blindBounds) {
-                            try await service.streamChatCompletionFrames(request: streamingRequest)
+                            try await service.streamChatCompletionFrames(
+                                request: streamingRequest, frameGenerationErrors: false,
+                                onCommittedFormatFailure: reportFormatMiss)
                         }
                     }
                 }

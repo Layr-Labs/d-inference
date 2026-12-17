@@ -171,6 +171,14 @@ struct ProviderLogSite: Sendable, Equatable {
 /// Do not add associated values or `ExpressibleByStringLiteral` conformance:
 /// public log text must remain a closed vocabulary.
 enum ProviderOperationalMessage: String, CaseIterable, Sendable {
+    case formatMissSyntax = "Committed Chat response_format miss: syntax"
+    case formatMissFence = "Committed Chat response_format miss: fence"
+    case formatMissType = "Committed Chat response_format miss: type"
+    case formatMissRequired = "Committed Chat response_format miss: required"
+    case formatMissLength = "Committed Chat response_format miss: length"
+    case formatMissEnum = "Committed Chat response_format miss: enum"
+    case formatMissOther = "Committed Chat response_format miss: other"
+
     /// The published text. `{cli}` names this build's command
     /// (`BuildEnvironment.cliName`); no other substitution exists.
     var text: String {

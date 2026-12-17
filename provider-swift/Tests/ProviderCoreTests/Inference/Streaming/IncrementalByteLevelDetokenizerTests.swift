@@ -311,7 +311,7 @@ struct IncrementalByteLevelDetokenizerTests {
             convertIdToToken: { id in unmapped.first { $0.value == id }?.key }) == nil)
         #expect(ByteLevelDetokenizationVocabulary(
             vocab: vocab, addedTokens: Fixture.addedTokens,
-            convertIdToToken: { id in id == 6000 ? "ghost" : byID[id] }) == nil)
+            convertIdToToken: { id in id == 4000 ? "ghost" : byID[id] }) == nil)
         #expect(ByteLevelDetokenizationVocabulary(
             vocab: vocab, addedTokens: Fixture.addedTokens,
             convertIdToToken: { id in id == 201 ? "wrong" : byID[id] }) == nil)

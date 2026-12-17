@@ -179,7 +179,12 @@ export function providerStep(state: Snapshot): [ReadinessStep, 'block' | 'wait']
       'block',
     ];
   if (state.state === 'stopped')
-    return [startStep(chosen.filter((model) => model.downloaded && model.eligible)), 'block'];
+    return [
+      startStep(
+        chosen.filter((model) => model.downloaded && model.eligible && model.network !== false),
+      ),
+      'block',
+    ];
   if (!chosen.length)
     return [
       {

@@ -251,23 +251,34 @@ public enum ModelRuntimeRequirements {
         modelType: String? = nil,
         catalogRequirements: [ProviderRuntimeCapability]? = nil,
         hardware: HardwareInfo? = nil,
-        available: Set<ProviderRuntimeCapability>
+        available: Set<ProviderRuntimeCapability>? = nil
     ) -> String? {
         if museGlimmerModelIDs.contains(modelID) || MuseGlimmerModelPolicy.isModelType(modelType) {
+            // Network-only Muse attestation capabilities (`apple_m5`, `mlx_nax`,
+            // `muse_glimmer_v1`) do not gate local serving; local Muse eligibility
+            // is governed by `MuseGlimmerLocalHardwareRequirement` (>=48 GiB Apple
+            // Silicon) plus any non-Muse catalog requirements when live daemon
+            // capabilities are known.
             let catalogRequired = Set(catalogRequirements ?? [])
-            let missingCatalog = catalogRequired.subtracting(available)
-            if !missingCatalog.isEmpty {
-                let eligibility = ModelRuntimeEligibility(
-                    modelID: modelID, required: catalogRequired, available: available)
-                return ModelRuntimeIneligibleError(eligibility: eligibility).localizedDescription
+                .subtracting(museGlimmerRequiredCapabilities)
+            if let available {
+                let missingCatalog = catalogRequired.subtracting(available)
+                if !missingCatalog.isEmpty {
+                    let eligibility = ModelRuntimeEligibility(
+                        modelID: modelID, required: catalogRequired, available: available)
+                    return ModelRuntimeIneligibleError(eligibility: eligibility).localizedDescription
+                }
             }
             if let hardware {
                 return MuseGlimmerLocalHardwareRequirement.refusal(hardware: hardware)
             }
-            if available.contains(.museGlimmer) {
+            if available?.contains(.museGlimmer) == true {
                 return nil
             }
             return "Muse Glimmer 30B requires an Apple Silicon Mac with at least \(MuseGlimmerLocalHardwareRequirement.minimumMemoryGiB) GB unified memory"
+        }
+        guard let available else {
+            return nil
         }
         let eligibility = evaluate(
             modelID: modelID,
@@ -284,7 +295,7 @@ public enum ModelRuntimeRequirements {
         modelType: String? = nil,
         catalogRequirements: [ProviderRuntimeCapability]? = nil,
         hardware: HardwareInfo? = nil,
-        available: Set<ProviderRuntimeCapability>
+        available: Set<ProviderRuntimeCapability>? = nil
     ) -> Bool {
         localEligibilityRefusal(
             modelID: modelID,

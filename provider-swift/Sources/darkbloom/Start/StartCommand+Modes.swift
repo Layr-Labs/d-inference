@@ -252,7 +252,14 @@ extension Start {
                 modelOverrides: usePinnedSelection ? [] : model,
                 includeDisabled: usePinnedSelection ? false : all,
                 runtimeCapabilities: runtimeCapabilities,
-                networkOnly: false)
+                hardware: snapshot.hardware,
+                networkOnly: false
+            ).filter {
+                ModelRuntimeRequirements.isLocalOnly(
+                    modelID: $0.id,
+                    modelType: $0.modelType,
+                    localOnlyModelIDs: localOnlyModelIDs)
+            }
             if !localEligible.isEmpty {
                 let ids = localEligible.map(\.id).joined(separator: ", ")
                 printError("Selected model(s) are local-only and cannot serve on the Darkbloom network: \(ids).")

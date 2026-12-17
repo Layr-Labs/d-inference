@@ -64,6 +64,24 @@ it('starts the downloaded serving models from the latest snapshot', async () => 
   const state = await snapshot();
   expect(startableModels(undefined)).toEqual([]);
   expect(startableModels(state)).toEqual(
-    state.models.filter((model) => model.serving && model.downloaded).map((model) => model.id),
+    state.models
+      .filter((model) => model.serving && model.downloaded && model.network !== false)
+      .map((model) => model.id),
   );
+  const withLocalOnly = {
+    ...state,
+    models: [
+      ...state.models,
+      {
+        ...state.models[0]!,
+        id: 'muse-glimmer-30b',
+        display_name: 'Muse Glimmer 30B',
+        downloaded: true,
+        serving: true,
+        eligible: true,
+        network: false,
+      },
+    ],
+  };
+  expect(startableModels(withLocalOnly)).not.toContain('muse-glimmer-30b');
 });

@@ -37,8 +37,10 @@ extension DesktopBackend {
     // Unknown (nil) for a stale or Local-only daemon, as for an older one.
     let registered = fresh && !localOnly ? daemon?.registeredModels : nil
     let supported = Set(EngineV2SupportedModels.partition(localModels).supported.map(\.id))
-    let capabilities = Set(
-      (daemon?.runtimeCapabilities ?? []).map { ProviderRuntimeCapability(rawValue: $0) })
+    let liveCapabilities: Set<ProviderRuntimeCapability>? =
+      fresh && daemon?.runtimeCapabilities != nil
+      ? Set((daemon?.runtimeCapabilities ?? []).map { ProviderRuntimeCapability(rawValue: $0) })
+      : nil
     let totalMemory = Double(loaded.hardware?.memoryGb ?? 0)
     let modelIDs = Set(catalog.map(\.id)).union(localModels.map(\.id)).sorted()
     let models = modelIDs.map { id -> JSONValue in
@@ -51,12 +53,12 @@ extension DesktopBackend {
           modelID: id, modelType: local?.modelType,
           catalogRequirements: entry?.requiredProviderCapabilities,
           hardware: loaded.hardware,
-          available: capabilities)
+          available: liveCapabilities)
+      } else if let liveCapabilities {
+        runtimeOK = ModelRuntimeRequirements.isEligible(
+          modelID: id, modelType: local?.modelType, available: liveCapabilities)
       } else {
-        runtimeOK =
-          !fresh || daemon?.runtimeCapabilities == nil
-          || ModelRuntimeRequirements.isEligible(
-            modelID: id, modelType: local?.modelType, available: capabilities)
+        runtimeOK = true
       }
       let catalogReason: String? = entry.flatMap { entry in
         if Double(entry.minRamGb ?? 0) > totalMemory { return "Needs \(entry.minRamGb ?? 0) GB of unified memory" }
@@ -66,13 +68,13 @@ extension DesktopBackend {
             modelID: id, modelType: local?.modelType,
             catalogRequirements: entry.requiredProviderCapabilities,
             hardware: loaded.hardware,
-            available: capabilities)
+            available: liveCapabilities)
           {
             return localRefusal
           }
           return nil
         }
-        if fresh && daemon?.runtimeCapabilities != nil && !ModelRuntimeRequirements.isEligible(modelID: id, catalogRequirements: entry.requiredProviderCapabilities, available: capabilities) { return "Requires runtime capabilities this Mac does not report" }
+        if let liveCapabilities, !ModelRuntimeRequirements.isEligible(modelID: id, catalogRequirements: entry.requiredProviderCapabilities, available: liveCapabilities) { return "Requires runtime capabilities this Mac does not report" }
         return nil
       }
       let reason: String? = catalogReason ?? (

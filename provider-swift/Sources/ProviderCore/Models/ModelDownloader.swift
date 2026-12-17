@@ -130,6 +130,7 @@ public struct ModelDownloader: Sendable {
                 cdnBaseURL: r2CDNURL,
                 urlSession: urlSession)
             let resolution = await resolver.prefetch(model: model)
+            try Task.checkCancellation()
             if resolution.artifact == nil {
                 let reason = resolution.reason?.rawValue ?? "unknown"
                 let detail = resolution.detail.map { " (\($0))" } ?? ""

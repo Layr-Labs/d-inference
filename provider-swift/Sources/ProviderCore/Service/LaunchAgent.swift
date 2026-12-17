@@ -1195,6 +1195,7 @@ public enum LaunchAgent: Sendable {
         ClusterMemoryRefusalReplan.environmentKey,
         ClusterJournalAutoRecover.environmentKey,
         ClusterUpdateReplanGuard.environmentKey,
+        ClusterSessionFsmSwitch.environmentKey,
         ServingVolumeCheck.environmentKey,
         // Provider pressure/drain signalling + predictive shedding opt-in / rollback.
         ProviderPressureSignals.environmentKey,

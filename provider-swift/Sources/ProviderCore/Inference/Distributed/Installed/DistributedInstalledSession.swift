@@ -108,6 +108,8 @@ public final class DistributedInstalledSession: @unchecked Sendable {
     private var stopRequested = false
     /// Bounds the stop's waits once a stop nobody asked for began (see the type).
     private let stopBound: DistributedInstalledStopBound
+    /// Opt-in write-ahead session ledger; nil when the switch is off.
+    let sessionFsm: ClusterSessionFsmIntegration?
     private var stopDetailText: String?
     private var routingNoteText: String?
     /// How this session routes requests (`ClusterRequestRoutingBasis`), once started.
@@ -311,9 +313,34 @@ public final class DistributedInstalledSession: @unchecked Sendable {
             peers: wireIdentity.peers.map { .init(id: $0.id, buildSHA256: $0.buildSHA256) })
         profile = try .init(capability: capability, generationMode: configuration.selectedGenerationMode,
             requestTimeout: .seconds(configuration.requestTimeoutSeconds))
+        if ClusterSessionFsmSwitch.isEnabled() {
+            let paths = try ClusterUserPaths()
+            let driver = try ClusterSessionFsmDriver.makeIfEnabled(
+                clusterID: configuration.clusterID,
+                role: ClusterSessionRole(rawValue: configuration.role.rawValue) ?? .follower,
+                storeURL: paths.setupDirectory.appendingPathComponent(
+                    ClusterSessionFsm.snapshotFileName(clusterID: configuration.clusterID)
+                ),
+                policy: ClusterSessionPolicy(requireKeyedDataPlane: keysDataPlane),
+                now: DispatchTime.now().uptimeNanoseconds,
+                effectHandler: { _ in }
+            )
+            self.sessionFsm = driver.map { ClusterSessionFsmIntegration(driver: $0) }
+        } else {
+            self.sessionFsm = nil
+        }
     }
 
     public func start() async throws {
+        if let sessionFsm {
+            let now = DispatchTime.now().uptimeNanoseconds
+            try sessionFsm.prepare(
+                epoch: wireIdentity.membershipEpoch.uuidString.lowercased(), now: now,
+                prepareDeadline: ClusterSessionFsm.saturatingAdd(
+                    now, ClusterSessionPolicy.default.bootstrapAllowanceNanoseconds
+                )
+            )
+        }
         try lock.withLock {
             guard phase == .prepared else { throw DistributedEngineError.unavailable }
             phase = .starting
@@ -364,10 +391,15 @@ public final class DistributedInstalledSession: @unchecked Sendable {
             try requireStarting()
             try leader.waitForFollower(until: min(startupDeadline, DispatchTime.now().uptimeNanoseconds + 30_000_000_000))
         }
+        if let sessionFsm {
+            let peerRank = configuration.peers.first { $0.rank != configuration.localRank }?.rank ?? 1
+            try sessionFsm.peerPreparedAndStart(peerRank: peerRank, now: DispatchTime.now().uptimeNanoseconds)
+        }
         let credentials: [Data?] = keysDataPlane
             ? try ClusterDataPlaneLaunch.sessionCredentialLines(epoch: wireIdentity.membershipEpoch) : [nil, nil]
         for rank in 0..<2 {
             try requireStarting()
+            try sessionFsm?.rankLaunched(rank: rank, now: DispatchTime.now().uptimeNanoseconds)
             let endpoint = try endpointFactory(prepared.plan, wireIdentity, rank, lifetime, relay, link, credentials[rank])
             let stopped = lock.withLock { endpoints.append(endpoint); return phase != .starting }
             if stopped { endpoint.requestNativeCleanup(); throw DistributedEngineError.shuttingDown }
@@ -398,6 +430,15 @@ public final class DistributedInstalledSession: @unchecked Sendable {
         guard let assistantReadiness = pair.readiness else { throw DistributedEngineError.unavailable }
         try ClusterQwenTensorAssistantReady.require(assistantReadiness.tensorAssistant,
             policy: configuration.tensorAssistant, capacity: prepared.plan.batchLanes() ?? 1)
+        if let sessionFsm {
+            let now = DispatchTime.now().uptimeNanoseconds
+            for rank in 0..<2 {
+                try sessionFsm.rankReady(
+                    rank: rank, encryptedDataPlane: assistantReadiness.encryptedDataPlane,
+                    peerVerified: assistantReadiness.peerVerified, now: now
+                )
+            }
+        }
         // The link as this load measured it (every load over the cable measures it, pipeline or tensor parallel):
         // kept with the pair's other recent loads, whose median the next plan of this pair uses, with no user step.
         if let probe = values.compactMap({ $0.readiness?.linkProbe }).first {
@@ -483,6 +524,7 @@ public final class DistributedInstalledSession: @unchecked Sendable {
     /// Remove from routing first, then wait for the current request's normal
     /// retirement AND explicit resource release before shutting down the owners.
     public func drain(until deadline: UInt64) async -> DistributedInstalledSessionStatus {
+        sessionFsm?.requestDrain(now: DispatchTime.now().uptimeNanoseconds)
         let value = lock.withLock { () -> ClusterWorkerPair? in
             if phase == .ready { phase = .draining; draining = true }
             return pair
@@ -495,6 +537,7 @@ public final class DistributedInstalledSession: @unchecked Sendable {
     }
 
     func beginStop(abnormal: Bool) {
+        sessionFsm?.beginStop(abnormal: abnormal, now: DispatchTime.now().uptimeNanoseconds)
         var notice: (@Sendable (DistributedInstalledStopNotice) -> Void)?
         let result = lock.withLock { () -> ([any ClusterOwnedWorkerEndpoint], ClusterOwnerBootstrapRelay?, (@Sendable () -> Void)?) in
             if phase == .released { return ([], nil, nil) }
@@ -562,6 +605,12 @@ public final class DistributedInstalledSession: @unchecked Sendable {
             let ceiling = max(endpoint.ownerRetirementDeadlineUptimeNanoseconds, DispatchTime.now().uptimeNanoseconds) + 3_000_000_000
             let deadline = stopBound.cut(ceiling) ?? ceiling
             let proved = await stopBound.wait(until: deadline) { await endpoint.waitUntilOwnerReleased(deadline: deadline) } ?? false
+            if proved, let sessionFsm {
+                sessionFsm.releaseProof(
+                    rank: endpoint.rank, cleanupObserved: endpoint.nativeCleanupObserved,
+                    now: DispatchTime.now().uptimeNanoseconds
+                )
+            }
             if !proved {
                 released = false
                 missing.append("rank \(endpoint.rank): no release proof"
@@ -571,6 +620,7 @@ public final class DistributedInstalledSession: @unchecked Sendable {
             }
         }
         lock.withLock { stopDetailText = missing.isEmpty ? nil : missing.joined(separator: "; ") }
+        sessionFsm?.stopWaitFinished(now: DispatchTime.now().uptimeNanoseconds)
         // The follower's proofs have arrived (or will not): the edge closes.
         lock.withLock { link }?.stop()
         lock.withLock { phase = released ? .released : .quarantined }

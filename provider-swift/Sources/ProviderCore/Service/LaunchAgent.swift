@@ -1240,6 +1240,7 @@ public enum LaunchAgent: Sendable {
         CompactChunkFraming.providerEnvironmentKey,
         ProviderWireFastPath.environmentKey,
         ProviderNetworkingTuning.environmentKey,
+        ModelHotSwapSwitch.environmentKey,
         // Track 4 prefix-cache provider switches (forwarded at their exact
         // value so the provider parser owns semantics): heartbeat advertisement
         // coalescing, media pre-media block keys, root-shared write-budget

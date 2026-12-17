@@ -39,21 +39,26 @@ struct ProviderSwitchActivationMatrixTests {
     }
 
     @Test func everyCellMatchesTheProductionForwardingFunctions() {
+        let injected: Set<String> = []
         for row in Self.rows {
             for cell in row.cells {
                 let environment = [row.key: cell.input]
                 let passthrough = LaunchAgent.passthroughEnvironment(
-                    from: environment, injected: [], qwen4ResidencyProjected: false)[row.key]
-                let installed = ProviderSwitchActivationMatrix.installedServiceEnvironment(environment)[row.key]
+                    from: environment, injected: injected, qwen4ResidencyProjected: false)[row.key]
+                let deterministic = ProviderSwitchActivationMatrix.installedServiceEnvironment(environment)
+                let production = ProviderSwitchActivationMatrix.productionServicePlistEnvironment(environment)
                 #expect(cell.passthrough == passthrough, "\(row.key)=\(cell.input)")
-                #expect(cell.installedService == installed, "\(row.key)=\(cell.input)")
+                #expect(deterministic == production, "\(row.key)=\(cell.input)")
+                #expect(cell.installedService == production[row.key], "\(row.key)=\(cell.input)")
                 #expect(cell.keepsReviewedProfile
-                    == ProviderSwitchActivationMatrix.operatorKeepsReviewedProfile(environment),
+                    == ServingPerformanceProfiles.runtimeOverridesAreAbsent(
+                        environment, modelType: nil, injected: injected),
                     "\(row.key)=\(cell.input)")
-                if SDKFeatureDefaults.injectedKeys.isEmpty, !Qwen4NgramResidency.projectedHere {
-                    #expect(cell.keepsReviewedProfile
-                        == ServingPerformanceProfiles.runtimeOverridesAreAbsent(environment),
-                        "\(row.key)=\(cell.input)")
+                for modelType in ProviderSwitchActivationMatrix.qwen4ProfileModelTypes {
+                    #expect(cell.keepsReviewedProfileForQwen4ModelTypes
+                        == ServingPerformanceProfiles.runtimeOverridesAreAbsent(
+                            environment, modelType: modelType, injected: injected),
+                        "\(row.key)=\(cell.input) modelType=\(modelType)")
                 }
                 #expect(cell.differsFromForeground
                     == (!cell.input.isEmpty && cell.installedService != cell.input),
@@ -64,7 +69,16 @@ struct ProviderSwitchActivationMatrixTests {
             #expect(row.foregroundDivergentValues
                 == row.cells.filter(\.differsFromForeground).map(\.input), "\(row.key)")
             #expect(row.profileDroppedValues
-                == row.cells.filter { !$0.keepsReviewedProfile }.map(\.input), "\(row.key)")
+                == row.cells.filter {
+                    !$0.keepsReviewedProfile || !$0.keepsReviewedProfileForQwen4ModelTypes
+                }.map(\.input), "\(row.key)")
+            #expect(row.profileDroppedValuesForQwen4ModelTypes
+                == row.cells.filter { !$0.keepsReviewedProfileForQwen4ModelTypes }.map(\.input),
+                "\(row.key)")
+            #expect(row.profileModelTypeDependentValues
+                == row.cells.filter {
+                    $0.keepsReviewedProfile != $0.keepsReviewedProfileForQwen4ModelTypes
+                }.map(\.input), "\(row.key)")
         }
     }
 
@@ -137,6 +151,33 @@ struct ProviderSwitchActivationMatrixTests {
         #expect(a3bOptIn.differsFromForeground)
     }
 
+    @Test func stripeReviewedProfilesDependOnModelType() {
+        let key = EngineV2Factory.qwen4A3BStripeKey
+        let reviewed = ["0", "2048", "4096", "8192"]
+        for value in reviewed {
+            let cell = ProviderSwitchActivationMatrix.probe(key: key, value: value)
+            #expect(cell.keepsReviewedProfile, "\(value)")
+            #expect(!cell.keepsReviewedProfileForQwen4ModelTypes, "\(value)")
+            for modelType in ["qwen4_moe", "qwen4_moe_text"] {
+                #expect(!ServingPerformanceProfiles.runtimeOverridesAreAbsent(
+                    [key: value], modelType: modelType, injected: []), "\(value) \(modelType)")
+            }
+            #expect(ServingPerformanceProfiles.runtimeOverridesAreAbsent(
+                [key: value], modelType: "qwen4_exp", injected: []), "\(value)")
+        }
+        for value in ["1", "1024", "garbage"] {
+            let cell = ProviderSwitchActivationMatrix.probe(key: key, value: value)
+            #expect(cell.keepsReviewedProfile, "\(value)")
+            #expect(cell.keepsReviewedProfileForQwen4ModelTypes, "\(value)")
+        }
+        let row = Self.byKey[key]
+        #expect(row?.profileDroppedValues == reviewed)
+        #expect(row?.profileDroppedValuesForQwen4ModelTypes == reviewed)
+        #expect(row?.profileModelTypeDependentValues == reviewed)
+        #expect(ProviderSwitchActivationMatrix.summary(Self.rows).keysWithModelTypeDependentProfile
+            == Self.rows.filter { !$0.profileModelTypeDependentValues.isEmpty }.count)
+    }
+
     @Test func specialForwardingPathsMatchTheirContracts() {
         let rowMap = ProviderSwitchActivationMatrix.probe(key: "DARKBLOOM_GEMMA4_NAX_ROW_MAP", value: "")
         #expect(rowMap.passthrough == "")
@@ -183,6 +224,8 @@ struct ProviderSwitchActivationMatrixTests {
         #expect(ProviderSwitchActivationMatrix.probe(key: memory, value: "reclaimable").installedService
             == "reclaimable")
         #expect(ProviderSwitchActivationMatrix.probe(key: memory, value: "").installedService == "free-only")
+        #expect(SystemMemory.AvailabilityPolicy.resolve(nil) == .reclaimable)
+        #expect(SystemMemory.AvailabilityPolicy.resolve("") == .freeOnly)
 
         let mixedModel = MixedPrefillPolicy.modelKey
         let mixedCell = ProviderSwitchActivationMatrix.probe(
@@ -216,6 +259,8 @@ struct ProviderSwitchActivationMatrixTests {
         #expect(summary.gemma4CatalogKeys == Gemma4KillSwitches.all.count)
         #expect(summary.keysDroppingReviewedProfile
             == rows.filter { !$0.profileDroppedValues.isEmpty }.count)
+        #expect(summary.keysWithModelTypeDependentProfile
+            == rows.filter { !$0.profileModelTypeDependentValues.isEmpty }.count)
         #expect(summary.keysWithForegroundDivergence
             == rows.filter(\.hasForegroundDivergence).count)
         let markdown = ProviderSwitchActivationMatrix.markdown(rows)
@@ -231,6 +276,28 @@ struct ProviderSwitchActivationMatrixTests {
         let summaryEncoded = try JSONEncoder().encode(summary)
         #expect(try JSONDecoder().decode(ProviderSwitchActivationMatrix.Summary.self, from: summaryEncoded)
             == summary)
+    }
+
+    @Test func emptyRestoringValuesRenderOnce() {
+        let markdown = ProviderSwitchActivationMatrix.markdown(Self.rows)
+        let table = ProviderSwitchActivationMatrix.textTable(Self.rows)
+        #expect(!markdown.contains("\"\"\"\""))
+        #expect(!table.contains(",,"))
+        let rowMapMarkdown = markdown.split(separator: "\n")
+            .first { $0.contains("`DARKBLOOM_GEMMA4_NAX_ROW_MAP`") }
+        #expect(rowMapMarkdown?.contains("\"0\", \"(empty)\"") == true)
+        let rowMapTable = table.split(separator: "\n")
+            .first { $0.hasPrefix("DARKBLOOM_GEMMA4_NAX_ROW_MAP\t") }
+        let columns = rowMapTable?.split(separator: "\t", omittingEmptySubsequences: false)
+        #expect(columns?[3] == "0,(empty)")
+        let encoderTable = table.split(separator: "\n")
+            .first { $0.hasPrefix("DARKBLOOM_GEMMA4_NATIVE_ENCODER\t") }
+        #expect(encoderTable?.contains("off,shadow,(empty)") == true)
+        let emptyForwardedTable = table.split(separator: "\n")
+            .first { $0.hasPrefix("DARKBLOOM_GEMMA4_NAX_ROW_MAP\t") }
+        let rowMapColumns = emptyForwardedTable?.split(separator: "\t", omittingEmptySubsequences: false)
+        #expect(rowMapColumns?.count == 10)
+        #expect(rowMapColumns?.allSatisfy { !$0.isEmpty } == true)
     }
 
     @Test func currentEnvironmentDistinguishesInstalledAndForegroundValues() {
@@ -252,9 +319,11 @@ struct ProviderSwitchActivationMatrixTests {
         #expect(byKey["DARKBLOOM_COMPACT_FRAMING"]?.status == "forwarded")
         #expect(byKey["DARKBLOOM_COMPACT_FRAMING"]?.serviceValue == "1")
         #expect(byKey["DARKBLOOM_COMPACT_FRAMING"]?.keepsReviewedProfile == true)
+        #expect(byKey["DARKBLOOM_COMPACT_FRAMING"]?.keepsReviewedProfileForQwen4ModelTypes == true)
         #expect(byKey["DARKBLOOM_QWEN4_HC_RPT8"]?.status == "foreground-only")
         #expect(byKey["DARKBLOOM_QWEN4_HC_RPT8"]?.serviceValue == nil)
         #expect(byKey["DARKBLOOM_QWEN4_HC_RPT8"]?.keepsReviewedProfile == false)
+        #expect(byKey["DARKBLOOM_QWEN4_HC_RPT8"]?.keepsReviewedProfileForQwen4ModelTypes == false)
         #expect(byKey[SystemMemory.availabilityEnvironmentKey]?.status == "canonicalized")
         #expect(byKey[SystemMemory.availabilityEnvironmentKey]?.serviceValue == "free-only")
         #expect(byKey[mixedModel]?.status == "foreground-only")
@@ -262,6 +331,33 @@ struct ProviderSwitchActivationMatrixTests {
         #expect(byKey[MixedPrefillPolicy.globalKey]?.status == "foreground-only")
         #expect(ProviderSwitchActivationMatrix.currentEnvironment(
             [mixedModel: "gemma-4-26b-qat-4bit=1024"])[0].status == "forwarded")
+    }
+
+    @Test func currentEnvironmentOmitsInjectedDefaults() {
+        let key = "DARKBLOOM_GEMMA_SCHEMA_COERCION"
+        let inherited = [
+            key: "1",
+            SDKFeatureDefaults.injectedMarkerKey: key,
+            "DARKBLOOM_COMPACT_FRAMING": "1",
+        ]
+        let inheritedEntries = ProviderSwitchActivationMatrix.currentEnvironment(inherited)
+        #expect(inheritedEntries.map(\.key) == ["DARKBLOOM_COMPACT_FRAMING"])
+
+        let residency = Qwen4NgramResidency.environmentKey
+        let projected = [
+            residency: "1",
+            Qwen4NgramResidency.injectedMarkerKey: "1",
+            "DARKBLOOM_COMPACT_FRAMING": "1",
+        ]
+        let projectedEntries = ProviderSwitchActivationMatrix.currentEnvironment(projected)
+        #expect(projectedEntries.map(\.key) == ["DARKBLOOM_COMPACT_FRAMING"])
+
+        let operatorResidency = [
+            residency: "1",
+            "DARKBLOOM_COMPACT_FRAMING": "1",
+        ]
+        #expect(ProviderSwitchActivationMatrix.currentEnvironment(operatorResidency).map(\.key)
+            == [residency, "DARKBLOOM_COMPACT_FRAMING"].sorted())
     }
 
     @Test func checkedInDocumentationDescribesEveryRuleAndCommand() throws {
@@ -274,6 +370,11 @@ struct ProviderSwitchActivationMatrixTests {
         }
         #expect(doc.contains("switch-matrix"))
         #expect(doc.contains("--environment"))
+        #expect(doc.contains("--markdown"))
+        #expect(doc.contains("exit 64"))
+        #expect(doc.contains("keepsReviewedProfileForQwen4ModelTypes"))
+        #expect(doc.contains("profileModelTypeDependentValues"))
+        #expect(doc.contains("(empty)"))
         let configuration = try String(
             contentsOf: root.appendingPathComponent("docs/reference/configuration.md"), encoding: .utf8)
         #expect(configuration.contains("provider-switch-activation-matrix.md"))

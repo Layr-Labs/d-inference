@@ -4,12 +4,18 @@ import ProviderAppAttest
 
 /// The provider's switch forwarding activation matrix.
 ///
-/// Every key the LaunchAgent can consider is probed through the production
-/// forwarding functions (`LaunchAgent.passthroughEnvironment` and the single-Mac
-/// `LaunchAgent.makeServicePlist`) and the reviewed-profile gate
-/// (`ServingPerformanceProfiles.runtimeOverridesAreAbsent`). The result is
-/// read-only: it never reads the installed plist, never calls `launchctl` and
-/// never changes a process environment.
+/// Every key the LaunchAgent can consider is probed with the production
+/// `LaunchAgent.passthroughEnvironment` (an operator-set key is never a
+/// release-injected default, so the probe passes an explicit empty injected
+/// set), the production `ServingPerformanceProfiles.runtimeOverridesAreAbsent`
+/// with an explicit empty injected set for the non-Qwen4 model-type scope
+/// (`nil`) and for the Qwen4-35B-A3B model types, and the single-Mac
+/// `LaunchAgent.makeServicePlist` mixed-prefill entry. The test suite asserts
+/// every probe's installed-service environment equals the production
+/// `LaunchAgent.makeServicePlist` environment for the same key and value when
+/// the process carries no release-injected defaults. The result is read-only:
+/// it never reads the installed plist, never calls `launchctl` and never
+/// changes a process environment.
 ///
 /// The matrix separates the two activation paths an operator has:
 /// - A foreground process reads the raw operator environment directly, so any
@@ -33,7 +39,7 @@ public enum ProviderSwitchActivationMatrix {
         case restoringOnly
         /// Only a reviewed subset of probe values is persisted.
         case selectedValues
-        /// The persisted value is the parser's canonical spelling, not the raw input.
+        /// Every probe value is persisted in the parser's canonical spelling, not the raw input.
         case canonicalized
         /// Only the canonical single-Mac service plist forwards the key.
         case servicePlistOnly
@@ -55,10 +61,16 @@ public enum ProviderSwitchActivationMatrix {
         public let input: String
         /// The value `LaunchAgent.passthroughEnvironment` returns.
         public let passthrough: String?
-        /// The value the single-Mac `LaunchAgent.makeServicePlist` writes.
+        /// The value the canonical single-Mac `LaunchAgent.makeServicePlist`
+        /// writes for this operator-set key with no release-injected defaults.
         public let installedService: String?
-        /// Whether a reviewed serving profile survives this environment entry.
+        /// Whether a reviewed serving profile survives this environment entry
+        /// for a model whose type is not a Qwen4-35B-A3B type (`modelType: nil`).
         public let keepsReviewedProfile: Bool
+        /// Whether a reviewed serving profile survives for a Qwen4-35B-A3B model
+        /// type (`qwen4_moe_text` / `qwen4_moe`). The production gate reads the
+        /// reviewed stripe only for those types.
+        public let keepsReviewedProfileForQwen4ModelTypes: Bool
         /// The foreground process sees the raw input while the service does not
         /// receive that same non-empty value (it is omitted or canonicalized).
         public var differsFromForeground: Bool {
@@ -78,7 +90,15 @@ public enum ProviderSwitchActivationMatrix {
         public let cells: [Cell]
         public let serviceForwardedValues: [String]
         public let foregroundDivergentValues: [String]
+        /// Probe values that drop a reviewed profile on either production model
+        /// type scope (non-Qwen4 or Qwen4).
         public let profileDroppedValues: [String]
+        /// Probe values that drop a reviewed profile for Qwen4-35B-A3B model types.
+        public let profileDroppedValuesForQwen4ModelTypes: [String]
+        /// Probe values whose reviewed-profile result depends on the model type.
+        public let profileModelTypeDependentValues: [String]
+        /// Whether `LaunchAgent.passthroughEnvironment` drops the key's value
+        /// when it is marked injected by `SDKFeatureDefaults`.
         public let suppressedWhenInjected: Bool
 
         public var isForwardedToService: Bool { !serviceForwardedValues.isEmpty }
@@ -96,6 +116,7 @@ public enum ProviderSwitchActivationMatrix {
         public let canonicalized: Int
         public let servicePlistOnly: Int
         public let keysDroppingReviewedProfile: Int
+        public let keysWithModelTypeDependentProfile: Int
         public let keysWithForegroundDivergence: Int
         public let qwen4CatalogKeys: Int
         public let gemma4CatalogKeys: Int
@@ -107,6 +128,7 @@ public enum ProviderSwitchActivationMatrix {
         public let currentValue: String
         public let serviceValue: String?
         public let keepsReviewedProfile: Bool
+        public let keepsReviewedProfileForQwen4ModelTypes: Bool
         public let rule: Rule
         public let status: String
     }
@@ -124,6 +146,11 @@ public enum ProviderSwitchActivationMatrix {
         "/bin/darkbloom", "start", "--foreground", "--coordinator-url", "ws://127.0.0.1:1",
         "--model", "gemma-4-26b-qat-4bit",
     ]
+
+    /// The production model types for which the reviewed stripe gate applies;
+    /// both share `EngineV2Factory.qwen4DecodeStepsDefaultModelTypes`.
+    static let qwen4ProfileModelTypes: [String] =
+        EngineV2Factory.qwen4DecodeStepsDefaultModelTypes.sorted()
 
     static let specialKeys: Set<String> = [
         Qwen4NetworkPolicy.tiersKey,
@@ -148,9 +175,8 @@ public enum ProviderSwitchActivationMatrix {
     }
 
     /// Probe one key with one operator value in isolation. A key the operator
-    /// sets is never a release-injected default, so the probe passes no
-    /// injected keys; `--environment` (and `currentEnvironment`) use the
-    /// process's real environment and injected set separately.
+    /// sets is never a release-injected default, so the probe passes an empty
+    /// injected set to the production forwarding and profile-gate functions.
     public static func probe(key: String, value: String) -> Cell {
         let environment = [key: value]
         let passthrough = LaunchAgent.passthroughEnvironment(
@@ -160,50 +186,29 @@ public enum ProviderSwitchActivationMatrix {
             input: value,
             passthrough: passthrough,
             installedService: installed,
-            keepsReviewedProfile: operatorKeepsReviewedProfile(environment)
+            keepsReviewedProfile: keepsReviewedProfile(environment),
+            keepsReviewedProfileForQwen4ModelTypes: keepsReviewedProfileForQwen4ModelTypes(environment)
         )
     }
 
-    /// `ServingPerformanceProfiles.runtimeOverridesAreAbsent` for an operator
-    /// environment. A key the operator sets is never a release-injected
-    /// default, so this evaluation does not consult the calling process's
-    /// global injected set; the test suite cross-checks it against the
-    /// production gate. Forwarding tests call the production gate itself.
-    static func operatorKeepsReviewedProfile(_ environment: [String: String]) -> Bool {
-        !environment.keys.contains { key in
-            if key == EngineV2Factory.qwen4A3BStripeKey {
-                return EngineV2Factory.qwen4A3BStripeOverride(
-                    modelType: nil, environment: environment) != nil
-            }
-            if let value = environment[key],
-               Qwen4KillSwitches.keepsServingProfile(key: key, value: value) {
-                return false
-            }
-            if let value = environment[key],
-               Gemma4KillSwitches.keepsServingProfile(key: key, value: value) {
-                return false
-            }
-            if key == "DARKBLOOM_CERTIFIED_TOKENS" {
-                let raw = (environment[key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                    .lowercased()
-                return ["0", "false", "off", "no"].contains(raw)
-            }
-            if key == EngineV2KVQuantizationPolicy.environmentKey {
-                return (try? EngineV2KVQuantizationPolicy.parseSelection(environment[key] ?? "")) != .native
-            }
-            if key == EngineV2KVQuantizationPolicy.checkpointEnvironmentKey {
-                return (try? EngineV2KVQuantizationPolicy.parseSelection(
-                    environment[key] ?? "", purpose: .checkpoint)) == nil
-            }
-            return key.hasPrefix("DARKBLOOM_CBV2_") || key.hasPrefix("DARKBLOOM_QWEN4_")
-                || key.hasPrefix("DARKBLOOM_GEMMA4_") || key.hasPrefix("DARKBLOOM_GEMMA_")
+    static func keepsReviewedProfile(_ environment: [String: String]) -> Bool {
+        ServingPerformanceProfiles.runtimeOverridesAreAbsent(
+            environment, modelType: nil, injected: [])
+    }
+
+    static func keepsReviewedProfileForQwen4ModelTypes(_ environment: [String: String]) -> Bool {
+        !qwen4ProfileModelTypes.isEmpty && qwen4ProfileModelTypes.allSatisfy { modelType in
+            ServingPerformanceProfiles.runtimeOverridesAreAbsent(
+                environment, modelType: modelType, injected: [])
         }
     }
 
     /// The environment map the single-Mac `darkbloom start` service plist writes
-    /// for an operator environment carrying no release-injected defaults. The
-    /// only entry `makeServicePlist` adds beyond `passthroughEnvironment` is
-    /// the single-Mac mixed-prefill entry, read from the production builder.
+    /// for an operator environment carrying no release-injected defaults:
+    /// `passthroughEnvironment` with an explicit empty injected set plus the
+    /// single-Mac mixed-prefill entry read from the production builder. The test
+    /// suite asserts equality with `productionServicePlistEnvironment` for every
+    /// key and probe value.
     static func installedServiceEnvironment(_ environment: [String: String]) -> [String: String] {
         var out = LaunchAgent.passthroughEnvironment(
             from: environment, injected: [], qwen4ResidencyProjected: false)
@@ -215,6 +220,8 @@ public enum ProviderSwitchActivationMatrix {
         return out
     }
 
+    /// The actual single-Mac `LaunchAgent.makeServicePlist` environment, using
+    /// the calling process's injected-key set as `darkbloom start` does.
     static func productionServicePlistEnvironment(_ environment: [String: String]) -> [String: String] {
         let plist = LaunchAgent.makeServicePlist(
             label: LaunchAgent.label,
@@ -261,7 +268,13 @@ public enum ProviderSwitchActivationMatrix {
             cells: cells, qwen4: qwen4, gemma4: gemma4)
         let forwarded = cells.filter { $0.installedService != nil }.map(\.input)
         let divergent = cells.filter(\.differsFromForeground).map(\.input)
-        let dropped = cells.filter { !$0.keepsReviewedProfile }.map(\.input)
+        let dropped = cells.filter {
+            !$0.keepsReviewedProfile || !$0.keepsReviewedProfileForQwen4ModelTypes
+        }.map(\.input)
+        let droppedQwen4 = cells.filter { !$0.keepsReviewedProfileForQwen4ModelTypes }.map(\.input)
+        let modelTypeDependent = cells.filter {
+            $0.keepsReviewedProfile != $0.keepsReviewedProfileForQwen4ModelTypes
+        }.map(\.input)
         let sample = cells.first { !$0.input.isEmpty && $0.installedService != nil }?.input
             ?? qwen4?.restoringValue ?? gemma4?.restoringValue ?? "1"
         let base = LaunchAgent.passthroughEnvironment(
@@ -293,6 +306,8 @@ public enum ProviderSwitchActivationMatrix {
             serviceForwardedValues: forwarded,
             foregroundDivergentValues: divergent,
             profileDroppedValues: dropped,
+            profileDroppedValuesForQwen4ModelTypes: droppedQwen4,
+            profileModelTypeDependentValues: modelTypeDependent,
             suppressedWhenInjected: suppressed
         )
     }
@@ -377,17 +392,29 @@ public enum ProviderSwitchActivationMatrix {
             canonicalized: count(.canonicalized),
             servicePlistOnly: count(.servicePlistOnly),
             keysDroppingReviewedProfile: rows.filter { !$0.profileDroppedValues.isEmpty }.count,
+            keysWithModelTypeDependentProfile: rows.filter {
+                !$0.profileModelTypeDependentValues.isEmpty
+            }.count,
             keysWithForegroundDivergence: rows.filter(\.hasForegroundDivergence).count,
             qwen4CatalogKeys: rows.filter { $0.catalogs.contains { $0.name == "Qwen4KillSwitches" } }.count,
             gemma4CatalogKeys: rows.filter { $0.catalogs.contains { $0.name == "Gemma4KillSwitches" } }.count
         )
     }
 
+    /// Matrix entries for operator keys set in `environment`. Keys that a
+    /// release or parent injected (`SDKFeatureDefaults`) or that the provider
+    /// projected from `provider.toml` (`Qwen4NgramResidency`) are omitted: they
+    /// are not operator switches.
     public static func currentEnvironment(_ environment: [String: String]) -> [EnvironmentEntry] {
         let known = Set(candidateKeys())
         let installed = productionServicePlistEnvironment(environment)
         let rules = Dictionary(uniqueKeysWithValues: rows().map { ($0.key, $0.rule) })
-        return environment.keys.filter { known.contains($0) }.sorted().map { key in
+        return environment.keys.filter { key in
+            known.contains(key)
+                && !SDKFeatureDefaults.isInjected(key, in: environment)
+                && !(key == Qwen4NgramResidency.environmentKey
+                    && Qwen4NgramResidency.isInjected(in: environment))
+        }.sorted().map { key in
             let value = environment[key] ?? ""
             let serviceValue = installed[key]
             let status: String
@@ -400,30 +427,33 @@ public enum ProviderSwitchActivationMatrix {
             } else {
                 status = "foreground-only"
             }
+            let single = [key: value]
             return EnvironmentEntry(
                 key: key,
                 currentValue: value,
                 serviceValue: serviceValue,
-                keepsReviewedProfile: ServingPerformanceProfiles.runtimeOverridesAreAbsent([key: value]),
+                keepsReviewedProfile: keepsReviewedProfile(single),
+                keepsReviewedProfileForQwen4ModelTypes: keepsReviewedProfileForQwen4ModelTypes(single),
                 rule: rules[key] ?? .neverForwarded,
                 status: status
             )
         }
     }
 
-    static func display(_ value: String) -> String {
-        value.isEmpty ? "\"\"" : value.replacingOccurrences(of: "|", with: "\\|")
+    static func tableToken(_ value: String) -> String {
+        value.isEmpty ? "(empty)" : value.replacingOccurrences(of: "|", with: "\\|")
     }
 
     static func list(_ values: [String]) -> String {
-        values.isEmpty ? "-" : values.map { "\"\(display($0))\"" }.joined(separator: ", ")
+        values.isEmpty ? "-" : values.map { "\"\(tableToken($0))\"" }.joined(separator: ", ")
     }
 
     public static func markdown(_ rows: [Row] = ProviderSwitchActivationMatrix.rows()) -> String {
         var lines = [
             "| Key | Family | Rule | Restoring values | Service-forwarded probes "
-                + "| Foreground-divergent probes | Profile-dropped probes | Catalogs |",
-            "|---|---|---|---|---|---|---|---|",
+                + "| Foreground-divergent probes | Profile-dropped probes "
+                + "| Profile model-type-dependent probes | Catalogs |",
+            "|---|---|---|---|---|---|---|---|---|",
         ]
         for row in rows {
             let restoring = row.catalogs.flatMap(\.restoringValues)
@@ -431,6 +461,7 @@ public enum ProviderSwitchActivationMatrix {
             lines.append("| `\(row.key)` | \(row.family) | \(row.rule.rawValue) | "
                 + "\(list(restoring)) | \(list(row.serviceForwardedValues)) | "
                 + "\(list(row.foregroundDivergentValues)) | \(list(row.profileDroppedValues)) | "
+                + "\(list(row.profileModelTypeDependentValues)) | "
                 + "\(catalogNames.isEmpty ? "-" : catalogNames) |")
         }
         return lines.joined(separator: "\n")
@@ -439,19 +470,23 @@ public enum ProviderSwitchActivationMatrix {
     public static func textTable(_ rows: [Row] = ProviderSwitchActivationMatrix.rows()) -> String {
         var lines = [
             "KEY\tFAMILY\tRULE\tRESTORING\tSERVICE_FORWARDED\tFOREGROUND_DIVERGENT"
-                + "\tPROFILE_DROPPED\tSUPPRESSED_INJECTED\tCATALOGS",
+                + "\tPROFILE_DROPPED\tPROFILE_MODEL_TYPE_DEPENDENT\tSUPPRESSED_INJECTED\tCATALOGS",
         ]
+        func tokens(_ values: [String]) -> String {
+            values.isEmpty ? "-" : values.map(tableToken).joined(separator: ",")
+        }
         for row in rows {
-            let restoring = row.catalogs.flatMap(\.restoringValues).joined(separator: ",")
+            let restoring = row.catalogs.flatMap(\.restoringValues)
             let catalogNames = row.catalogs.map(\.name).joined(separator: ",")
             lines.append([
                 row.key,
                 row.family,
                 row.rule.rawValue,
-                restoring.isEmpty ? "-" : restoring,
-                row.serviceForwardedValues.map(display).joined(separator: ","),
-                row.foregroundDivergentValues.map(display).joined(separator: ","),
-                row.profileDroppedValues.map(display).joined(separator: ","),
+                tokens(restoring),
+                tokens(row.serviceForwardedValues),
+                tokens(row.foregroundDivergentValues),
+                tokens(row.profileDroppedValues),
+                tokens(row.profileModelTypeDependentValues),
                 row.suppressedWhenInjected ? "yes" : "no",
                 catalogNames.isEmpty ? "-" : catalogNames,
             ].joined(separator: "\t"))
@@ -467,7 +502,8 @@ public enum ProviderSwitchActivationMatrix {
                 + "verbatimIncludingEmpty=\(summary.verbatimIncludingEmpty) "
                 + "restoringOnly=\(summary.restoringOnly) selectedValues=\(summary.selectedValues) "
                 + "canonicalized=\(summary.canonicalized) servicePlistOnly=\(summary.servicePlistOnly)",
-            "Drops reviewed profile at some value: \(summary.keysDroppingReviewedProfile); "
+            "Drops reviewed profile at some value: \(summary.keysDroppingReviewedProfile) "
+                + "(model-type-dependent: \(summary.keysWithModelTypeDependentProfile)); "
                 + "foreground-divergent at some value: \(summary.keysWithForegroundDivergence)",
             "Catalog entries: Qwen4KillSwitches=\(summary.qwen4CatalogKeys) "
                 + "Gemma4KillSwitches=\(summary.gemma4CatalogKeys)",
@@ -476,14 +512,15 @@ public enum ProviderSwitchActivationMatrix {
 
     public static func textTable(_ entries: [EnvironmentEntry]) -> String {
         var lines = [
-            "KEY\tCURRENT\tSERVICE\tPROFILE\tRULE\tSTATUS",
+            "KEY\tCURRENT\tSERVICE\tPROFILE\tPROFILE_QWEN4\tRULE\tSTATUS",
         ]
         for entry in entries {
             lines.append([
                 entry.key,
-                display(entry.currentValue),
-                entry.serviceValue.map(display) ?? "-",
+                tableToken(entry.currentValue),
+                entry.serviceValue.map(tableToken) ?? "-",
                 entry.keepsReviewedProfile ? "kept" : "dropped",
+                entry.keepsReviewedProfileForQwen4ModelTypes ? "kept" : "dropped",
                 entry.rule.rawValue,
                 entry.status,
             ].joined(separator: "\t"))

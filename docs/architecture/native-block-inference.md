@@ -609,6 +609,23 @@ Adversarial CPU-only coverage lives in
 `ToolCallFuzzArgumentsTests.swift` and
 `QwenJSONSchemaRewriteWidenedValidationTests.swift`.
 
+## Reviewed-profile switch gate and diagnostics
+
+The reviewed serving-profile switch gate
+(`provider-swift/Sources/ProviderCore/Inference/Performance/ServingPerformanceProfile.swift`,
+`ServingPerformanceProfiles.runtimeOverridesAreAbsent`) accepts an explicit
+`injected` set of release defaults. Production `resolve` calls it with
+`SDKFeatureDefaults.injectedKeys`, while read-only diagnostics such as
+`ProviderSwitchActivationMatrix` pass an empty set so operator-set probe values
+are evaluated without the calling process's applied defaults. The gate takes the
+model type explicitly: the reviewed `DARKBLOOM_QWEN4_A3B_PREFILL_STRIPE` widths
+(`0`, `2048`, `4096`, `8192`) are runtime overrides and drop a reviewed
+profile for `qwen4_moe` and `qwen4_moe_text` (the model types in
+`EngineV2Factory.qwen4DecodeStepsDefaultModelTypes`), while other model types
+keep the profile. `darkbloom switch-matrix` reports both scopes and the values
+whose result depends on model type; see the
+[activation matrix reference](../reference/provider-switch-activation-matrix.md).
+
 ## Related
 
 - [Provider inference engine](inference.md)

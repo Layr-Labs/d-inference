@@ -4890,11 +4890,18 @@ Prints the provider switch forwarding activation matrix: for every LaunchAgent
 allowlist key, reviewed Qwen4/Gemma 4 switch catalog entry and special
 forwarding path, it shows the value a foreground process sees, the value
 `LaunchAgent.passthroughEnvironment` returns, the value the single-Mac service
-plist writes and whether reviewed serving profiles survive. `--key <KEY>`
-selects one key, `--json` emits the summary and rows, `--markdown` emits the
-Markdown table and `--environment` reports only keys set in the current
-environment (`forwarded`, `canonicalized`, `foreground-only` or
-`empty-dropped`).
+plist writes, and whether reviewed serving profiles survive for non-Qwen4 model
+types (`keepsReviewedProfile`) and for Qwen4-35B-A3B model types
+(`keepsReviewedProfileForQwen4ModelTypes`; `profileModelTypeDependentValues`
+names values such as the reviewed `DARKBLOOM_QWEN4_A3B_PREFILL_STRIPE` widths
+that differ between the scopes). `--key <KEY>` selects one key, `--json`
+emits the summary and rows, `--markdown` emits the Markdown table and
+`--environment` reports only operator-set known keys in the current
+environment, excluding release defaults injected by `SDKFeatureDefaults` and
+Qwen4 residency projected from `provider.toml` (`forwarded`, `canonicalized`,
+`foreground-only` or `empty-dropped`). An unknown `--key` and the
+`--json --markdown` or `--environment --markdown` combinations are rejected
+with exit 64.
 
 The command is read-only: it does not read or rewrite the installed plist, call
 `launchctl` or touch a running service. A restart reuses the saved plist; stop

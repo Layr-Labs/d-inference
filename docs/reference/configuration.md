@@ -2509,12 +2509,21 @@ refinement, canonical memory availability and the single-Mac mixed-prefill
 entry). Each row records the foreground value, the value
 `LaunchAgent.passthroughEnvironment` returns, the value the single-Mac
 `LaunchAgent.makeServicePlist` writes, whether a reviewed serving profile
-survives and whether `SDKFeatureDefaults` injected values are suppressed.
+survives for non-Qwen4 model types and for Qwen4-35B-A3B model types
+(`keepsReviewedProfileForQwen4ModelTypes`, with
+`profileModelTypeDependentValues` for values such as the reviewed
+`DARKBLOOM_QWEN4_A3B_PREFILL_STRIPE` widths) and whether
+`LaunchAgent.passthroughEnvironment` suppresses `SDKFeatureDefaults` injected
+values (`suppressedWhenInjected`; the single-Mac mixed-prefill entry checks
+injection separately in `makeServicePlist`). `--environment` excludes release
+defaults injected by `SDKFeatureDefaults.apply()` and Qwen4 residency projected
+from `provider.toml`.
 
 The forwarding rules (`verbatimNonEmpty`, `verbatimIncludingEmpty`,
 `restoringOnly`, `selectedValues`, `canonicalized`, `servicePlistOnly` and
-`neverForwarded`), the CLI flags and the meaning of foreground versus installed
-service activation are documented in the
+`neverForwarded`), the CLI flags and their exit status (validation errors exit
+64), and the meaning of foreground versus installed service activation are
+documented in the
 [provider switch forwarding activation matrix](provider-switch-activation-matrix.md).
 The matrix is code-backed (`ProviderSwitchActivationMatrix`) and never reads,
 rewrites or reloads an installed plist or running service; stop and start with

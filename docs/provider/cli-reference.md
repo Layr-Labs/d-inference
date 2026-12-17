@@ -2246,11 +2246,15 @@ Feature ids and semantics: [beta features](./beta-features.md).
 
 ## `darkbloom config-schema`
 
-Read-only schema introspection for reviewed provider runtime switches. It
-projects `Qwen4KillSwitches`, `Gemma4KillSwitches` and `BetaFeatures` into one
-versioned catalog (`darkbloom_provider_switch_schema_v1`) and changes no
-setting; the matrix in [provider switch schema](../reference/provider-switch-schema.md)
-is generated from it.
+Read-only schema introspection for the three reviewed provider switch
+registries: `Qwen4KillSwitches.all`, `Gemma4KillSwitches.all` and
+`BetaFeatures.all`. It projects them into one versioned catalog
+(`darkbloom_provider_switch_schema_v1`) and changes no setting; the matrix in
+[provider switch schema](../reference/provider-switch-schema.md) is generated
+from it. LaunchAgent passthrough-only switches (for example
+`DARKBLOOM_PREFIX_CACHE`, `DARKBLOOM_CBV2_MTP`),
+`Gemma4KillSwitches.ignoredServingProfileKeys` and beta environment
+alternatives are outside this schema.
 
 | Flag | Type | Default | Effect |
 |---|---|---|---|

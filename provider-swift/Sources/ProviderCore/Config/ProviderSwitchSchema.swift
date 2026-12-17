@@ -1,17 +1,21 @@
 // Copyright © 2026 Eigen Labs.
 import Foundation
 
-/// One versioned schema for every reviewed provider runtime switch: the
-/// environment kill switches the provider classifies or forwards to an
-/// installed service, and the `provider.toml` beta toggles.
+/// One versioned, read-only schema for the switches declared by the three
+/// reviewed provider registries: `Qwen4KillSwitches.all`,
+/// `Gemma4KillSwitches.all` and `BetaFeatures.all` (`provider.toml` beta
+/// toggles).
 ///
-/// The catalog is a read-only projection of the existing registries
-/// (`Qwen4KillSwitches`, `Gemma4KillSwitches` and `BetaFeatures`): it adds no
-/// switch, changes no default and is not consulted by the serving path. The
-/// matrix and validation API give operators, tests and release tooling one
-/// answer for a switch's carrier, family, default, restoring value, capacity
-/// effect and role. Every schema key is classified exactly once; the parity
-/// tests fail if a registry grows a key the schema does not carry.
+/// Scope is exactly those three registries. LaunchAgent passthrough allowlist
+/// entries that are not listed there (for example `DARKBLOOM_PREFIX_CACHE` or
+/// `DARKBLOOM_CBV2_MTP`), `Gemma4KillSwitches.ignoredServingProfileKeys`
+/// (`DARKBLOOM_GEMMA4_PREFILL_CHUNK_EVAL`) and beta environment alternatives
+/// are outside this schema. It adds no switch, changes no default and is not
+/// consulted by the serving path. The matrix and validation API give
+/// operators, tests and release tooling one answer for a covered switch's
+/// carrier, family, default, restoring value, capacity effect and role. Every
+/// covered key is classified exactly once; the parity tests fail if one of the
+/// three registries grows a key the schema does not carry.
 public enum ProviderSwitchSchema {
     /// Schema identity written into JSON documents and the matrix header.
     public static let version = "darkbloom_provider_switch_schema_v1"
@@ -73,7 +77,7 @@ public enum ProviderSwitchSchema {
         case exactly(String)
         /// Exactly one of these strings.
         case oneOf([String])
-        /// A TOML boolean set to `false`.
+        /// The exact TOML boolean `false`.
         case configFalse
         /// An exact TOML word, such as `off`.
         case configValue(String)
@@ -112,12 +116,17 @@ public enum ProviderSwitchSchema {
                     value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
             case .exactly(let restoring): value == restoring
             case .oneOf(let restoring): restoring.contains(value)
-            case .configFalse:
-                value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "false"
-            case .configValue(let restoring):
-                value.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                    == restoring.lowercased()
+            case .configFalse: value == "false"
+            case .configValue(let restoring): value == restoring
             }
+        }
+
+        /// Whether an empty string is one of the explicit restoring spellings.
+        /// Some environment contracts list `""` deliberately (an explicit
+        /// empty value); no other restoring form accepts an empty string.
+        public var permitsEmptyRestoringValue: Bool {
+            if case .oneOf = self { return true }
+            return false
         }
 
         /// How the value contract reads in the generated matrix.
@@ -127,7 +136,8 @@ public enum ProviderSwitchSchema {
             case .offWord: "`0` / `false` / `no` / `off`"
             case .onWord: "`1` / `true` / `yes` / `on`"
             case .exactly(let value): "`\(value)` (exact)"
-            case .oneOf(let values): values.map { "`\($0)`" }.joined(separator: ", ")
+            case .oneOf(let values):
+                values.map { $0.isEmpty ? "`\"\"`" : "`\($0)`" }.joined(separator: ", ")
             case .configFalse: "`false`"
             case .configValue(let value): "`\(value)`"
             }
@@ -229,8 +239,9 @@ public enum ProviderSwitchSchema {
 
     // MARK: - The catalog
 
-    /// Every reviewed switch, classified exactly once: `Qwen4KillSwitches.all`
-    /// then `Gemma4KillSwitches.all` then the `BetaFeatures.all` toggles.
+    /// Every switch in the three reviewed registries, classified exactly once:
+    /// `Qwen4KillSwitches.all` then `Gemma4KillSwitches.all` then the
+    /// `BetaFeatures.all` toggles.
     public static let entries: [Entry] = {
         var out: [Entry] = []
         for entry in Qwen4KillSwitches.all {
@@ -365,8 +376,14 @@ public enum ProviderSwitchSchema {
                 issues.append(Issue(kind: .duplicateID, id: entry.id, detail: "id appears more than once"))
             }
             let values = entry.restoringValues
-            if values.isEmpty || values.contains(where: { $0.isEmpty }) {
-                issues.append(Issue(kind: .emptyRestoringValue, id: entry.id, detail: "restoring values must be non-empty"))
+            if values.isEmpty
+                || (!entry.restoring.permitsEmptyRestoringValue
+                    && values.contains(where: { $0.isEmpty }))
+            {
+                issues.append(
+                    Issue(
+                        kind: .emptyRestoringValue, id: entry.id,
+                        detail: "restoring values must be non-empty unless an explicit .oneOf spelling is empty"))
             }
             switch entry.carrier {
             case .environment:
@@ -441,9 +458,12 @@ public enum ProviderSwitchSchema {
         lines.append("> Last updated: \(lastUpdated)")
         lines.append("")
         lines.append("Generated from `ProviderSwitchSchema.entries` (schema `\(version)`) by")
-        lines.append("`darkbloom config-schema --format markdown`. Do not edit by hand; the")
-        lines.append("documented source registries are `Qwen4KillSwitches`, `Gemma4KillSwitches`")
-        lines.append("and `BetaFeatures`. The schema is read-only and changes no setting.")
+        lines.append("`darkbloom config-schema --format markdown`. Do not edit by hand. Scope is")
+        lines.append("exactly `Qwen4KillSwitches.all`, `Gemma4KillSwitches.all` and")
+        lines.append("`BetaFeatures.all`; LaunchAgent passthrough-only switches,")
+        lines.append("`Gemma4KillSwitches.ignoredServingProfileKeys` and beta environment")
+        lines.append("alternatives are outside this schema. The schema is read-only and changes")
+        lines.append("no setting.")
         lines.append("")
         lines.append("## Summary")
         lines.append("")

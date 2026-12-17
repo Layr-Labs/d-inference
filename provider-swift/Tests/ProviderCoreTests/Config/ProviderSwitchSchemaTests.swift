@@ -42,6 +42,21 @@ struct ProviderSwitchSchemaTests {
 
     // MARK: - Catalog and parity with the source registries
 
+    @Test func catalogScopeIsExactlyTheThreeReviewedRegistries() {
+        let qwenKeys = Set(Qwen4KillSwitches.all.map(\.key))
+        let gemmaKeys = Set(Gemma4KillSwitches.all.map(\.key))
+        let betaIDs = Set(BetaFeatures.all.compactMap { feature -> String? in
+            guard let address = feature.configAddress else { return nil }
+            return "\(address.section).\(address.key)"
+        })
+        #expect(Set(ProviderSwitchSchema.entries.map(\.id)) == qwenKeys.union(gemmaKeys).union(betaIDs))
+        // Documented exclusions stay out of the catalog rather than being
+        // silently classified with guessed metadata.
+        #expect(ProviderSwitchSchema.entry(id: "DARKBLOOM_GEMMA4_PREFILL_CHUNK_EVAL") == nil)
+        #expect(ProviderSwitchSchema.entry(id: "DARKBLOOM_PREFIX_CACHE") == nil)
+        #expect(ProviderSwitchSchema.entry(id: "DARKBLOOM_CBV2_MTP") == nil)
+    }
+
     @Test func catalogIsValidAndCoversEverySourceRegistryEntryOnce() {
         let entries = ProviderSwitchSchema.entries
         #expect(entries.count
@@ -139,10 +154,13 @@ struct ProviderSwitchSchemaTests {
         #expect(ProviderSwitchSchema.entry(id: "backend.mtp_mode")?.family == .mtp)
         #expect(ProviderSwitchSchema.entry(id: "provider.pressure_signals")?.family == .provider)
         #expect(ProviderSwitchSchema.entry(id: "backend.mtp_mode")?.restores("off") == true)
+        #expect(ProviderSwitchSchema.entry(id: "backend.mtp_mode")?.restores(" OFF ") == false)
         #expect(ProviderSwitchSchema.entry(id: "backend.mtp_mode")?.restores("on") == false)
         #expect(ProviderSwitchSchema.entry(id: "provider.pressure_signals")?.restores("false") == true)
+        #expect(ProviderSwitchSchema.entry(id: "provider.pressure_signals")?.restores(" FALSE ") == false)
         #expect(ProviderSwitchSchema.entry(id: "provider.pressure_signals")?.restores("true") == false)
         #expect(ProviderSwitchSchema.entry(id: "gemma_optimizations.weighted_r1")?.restores("false") == true)
+        #expect(ProviderSwitchSchema.entry(id: "gemma_optimizations.weighted_r1")?.restores(" FALSE ") == false)
         #expect(ProviderSwitchSchema.entry(id: "gemma_optimizations.weighted_r1")?.restores("true") == false)
     }
 
@@ -208,6 +226,13 @@ struct ProviderSwitchSchemaTests {
             "DARKBLOOM_QWEN4_TEST_SWITCH", family: .qwen4, restoring: .exactly(""))
         #expect(ProviderSwitchSchema.validate([emptyExact]).contains { $0.kind == .emptyRestoringValue })
 
+        let explicitEmptyOneOf = Self.environmentEntry(
+            "DARKBLOOM_GEMMA4_TEST_SWITCH", family: .gemma4, restoring: .oneOf(["0", ""]),
+            role: .gemma4ServingProfile)
+        #expect(ProviderSwitchSchema.validate([explicitEmptyOneOf]).isEmpty)
+        #expect(explicitEmptyOneOf.restores("") == true)
+        #expect(explicitEmptyOneOf.restoringValue == "0")
+
         let wrongRole = Self.environmentEntry(
             "DARKBLOOM_QWEN4_TEST_SWITCH", family: .qwen4, role: .betaConfigToggle)
         #expect(ProviderSwitchSchema.validate([wrongRole]).contains { $0.kind == .roleCarrierMismatch })
@@ -272,7 +297,12 @@ struct ProviderSwitchSchemaTests {
         #expect(matrix == ProviderSwitchSchema.markdownMatrix())
         #expect(matrix.hasPrefix("# Provider switch schema matrix\n\n> Last updated: "))
         #expect(matrix.contains("| Total entries | 253 |"))
+        #expect(matrix.contains("| On by default | 175 |"))
+        #expect(matrix.contains("| Off or per-model by default | 77 |"))
         #expect(matrix.contains("| `DARKBLOOM_QWEN4_PAGED_SEGMENT_MIB` |"))
+        #expect(matrix.contains("| `DARKBLOOM_QWEN4_MULTIROW` | environment | qwen4 | environment_word | on |"))
+        #expect(matrix.contains("| `DARKBLOOM_GEMMA4_NAX_ROW_MAP` | environment | gemma4 | environment_word | on |"))
+        #expect(matrix.contains("| `DARKBLOOM_GEMMA4_NATIVE_ENCODER` |"))
         #expect(matrix.contains("| `backend.mtp_mode` |"))
 
         let documentURL = Self.repository.appendingPathComponent("docs/reference/provider-switch-schema.md")

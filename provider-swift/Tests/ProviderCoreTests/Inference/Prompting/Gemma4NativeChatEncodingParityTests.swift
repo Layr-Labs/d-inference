@@ -195,11 +195,13 @@ struct Gemma4NativeChatEncodingParityTests {
         messages: [[String: any Sendable]],
         tools: [[String: any Sendable]]?,
         additionalContext: [String: any Sendable]?,
-        bosToken: String
+        bosToken: String,
+        fastRender: Bool = false
     ) throws -> String {
         try Gemma4NativeChatEncoder.render(
             messages: messages, tools: tools,
-            additionalContext: additionalContext, bosToken: bosToken)
+            additionalContext: additionalContext, bosToken: bosToken,
+            fastRender: fastRender)
     }
 
     // MARK: - Diagnostics
@@ -333,11 +335,25 @@ struct Gemma4NativeChatEncodingParityTests {
                     "\(testCase.id) [\(testCase.category)] native render threw: \(error) — \(testCase.description)")
                 continue
             }
+            let fastActual: String
+            do {
+                fastActual = try Self.renderNative(
+                    messages: messages, tools: tools,
+                    additionalContext: testCase.additionalContext, bosToken: testCase.bosToken,
+                    fastRender: true)
+            } catch {
+                failures.append(
+                    "\(testCase.id) [\(testCase.category)] fast native render threw: \(error) — \(testCase.description)")
+                continue
+            }
 
             compared += 1
             if Array(expected.utf8) != Array(actual.utf8) {
                 failures.append(
                     "\(testCase.id) [\(testCase.category)] \(Self.firstDifference(expected: expected, native: actual)) — \(testCase.description)")
+            } else if Array(actual.utf8) != Array(fastActual.utf8) {
+                failures.append(
+                    "\(testCase.id) [\(testCase.category)] fast render differs \(Self.firstDifference(expected: actual, native: fastActual)) — \(testCase.description)")
             }
         }
 

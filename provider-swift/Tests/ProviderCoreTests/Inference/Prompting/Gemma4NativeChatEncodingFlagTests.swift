@@ -77,6 +77,23 @@ struct Gemma4NativeChatEncodingFlagTests {
             == PromptContractIdentity.qwen4NativeEncoderRenderer)
     }
 
+    @Test func fastRenderSwitchIsOffByDefaultAndOptIn() {
+        let fastKey = Gemma4NativeChatEncoding.fastRenderEnvironmentKey
+        #expect(fastKey == "DARKBLOOM_GEMMA4_NATIVE_ENCODER_FAST_RENDER")
+        #expect(!Gemma4NativeChatEncoding.fastRenderEnabled(environment: [:]))
+        for on in ["1", "true", "TRUE", "yes", "on", " ON ", "\ton\n"] {
+            #expect(Gemma4NativeChatEncoding.fastRenderEnabled(environment: [fastKey: on]), "\(on)")
+        }
+        for off in ["", " ", "0", "false", "NO", " off ", "2", "enabled", "y"] {
+            #expect(!Gemma4NativeChatEncoding.fastRenderEnabled(environment: [fastKey: off]), "\(off)")
+        }
+        #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(fastKey))
+        #expect(!WatchdogAgent.passthroughEnvKeys.contains(fastKey))
+        for value in ["0", "false", "off", "on", "unexpected", " 0 "] {
+            #expect(LaunchAgent.passthroughEnvironment(from: [fastKey: value])[fastKey] == value, "\(value)")
+        }
+    }
+
     @Test func launchAgentForwardsTheSwitchAndVerificationIntervalToTheProviderJob() {
         let key = Self.key
         let verify = Self.verifyKey

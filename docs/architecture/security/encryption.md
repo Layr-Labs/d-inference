@@ -56,14 +56,22 @@ swift-sodium's split `(authenticatedCipherText:nonce:)` overload) and outbound
 SSE response sealing, zeroing `sharedKeyBytes` in place on decryption failure
 and releasing both buffers through `ReleasedBufferWipe` on completion
 (`provider-swift/Tests/ProviderCoreTests/Crypto/RequestBufferWipeTests.swift`
-reads the test process's memory after each step). The response text the
-inference handler gathers while it streams (the output the response hash covers,
-the delivered text for the cancelled-stream billing floor and the reasoning it
-counts) is held in storage it owns (`ResponseTextBuffer`), zeroed as it grows
-and when the request ends; the response hash is computed from it without
-another copy. Counting reasoning tokens (and, for a cancelled stream, the
-delivered text) hands the tokenizer a string copy, which is not zeroed. Only
-these buffers are zeroed; copies made by other layers are not.
+reads the test process's memory after each step). With
+`DARKBLOOM_PROVIDER_WIRE_FAST_PATH=1` the sealer keeps one request-lifetime
+copy of the shared key for libsodium and zeroes it when the sealer is
+released, and its single padding-and-plaintext buffer is zeroed right after
+sealing; the wire payload, nonce numbering and digest are unchanged. The
+response text the inference handler gathers while it streams (the output the
+response hash covers, the delivered text for the cancelled-stream billing floor
+and the reasoning it counts) is held in storage it owns (`ResponseTextBuffer`),
+zeroed as it grows and when the request ends; the response hash is computed
+from it without another copy. Counting reasoning tokens (and, for a cancelled
+stream, the delivered text) hands the tokenizer a string copy, which is not
+zeroed. The opt-in fast seal (`DARKBLOOM_PROVIDER_WIRE_FAST_PATH`, off by
+default and byte-exact with the parent path) reuses those buffers to cut
+per-chunk allocations, and digests the raw `nonce ‖ box` directly instead of
+decoding the base64 payload back; rollback is unsetting the switch. Only these
+buffers are zeroed; copies made by other layers are not.
 Consumer-facing verification copy therefore describes process protections.
 [Qualified App Attest serving authorization](../../reference/provider-authorization.md)
 is an independent path and never implies legacy APNs verification; see
@@ -130,6 +138,25 @@ seals, in order (`ResponseFrameSealer.framesSHA256`). The Mac signs that
 digest, the sealed usage's digest and the usage in the request's
 `blind_usage`, so a client can check that the frames it received are the ones
 the Mac sent.
+
+**Wire v2 streaming session (default off).** With `DARKBLOOM_WIRE_V2=1` on a
+provider and `EIGENINFERENCE_WIRE_V2=1` on the coordinator, a connection can
+replace per-request X25519 key agreement for provider → coordinator chunks with
+one authenticated ECDH session: the provider offers a fresh ephemeral X25519 key
+and 16-byte session id in `register` (`wire_protocol: 2`,
+`wire_session_id`, `wire_session_public_key`), the coordinator returns a signed
+`wire_v2` grant bound by the coordinator request-signing key whose key the
+provider pins (`WireV2Handshake`), and both derive per-request chunk/usage keys
+and per-epoch frame MAC keys from the X25519 shared secret using HKDF-SHA256.
+Raw `nonce || box` chunk records travel in strictly sequenced, HMAC-authenticated
+binary frames (`0xDB 0x02 0x01`) with a fresh key pair/session id per connection,
+4096-frame MAC-key rotation, and rejection of replayed, reordered, wrong-session
+or tampered frames. Either flag off, a missing/invalid grant, blind requests and
+the coordinator → provider request leg keep the v1 path; legacy JSON chunks and
+legacy per-request sealed usage remain accepted. Shared conformance vectors live
+beside `Protocol/WireV2.swift` and in the platform's
+[coordinator/internal/wirev2](https://github.com/Layr-Labs/darkbloom-platform/tree/master/coordinator/internal/wirev2)
+package (`wire_v2_vectors.json`).
 
 Provider cryptography is implemented by
 `provider-swift/Sources/ProviderCore/Crypto/NodeKeyPair.swift` and the provider loop.

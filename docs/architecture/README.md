@@ -1,6 +1,6 @@
 # Provider And Native Architecture
 
-> Last updated: 2026-11-18
+> Last updated: 2026-12-16
 
 Provider execution, local security and external contracts. Backend and console implementation live in [platform architecture](https://github.com/Layr-Labs/darkbloom-platform/tree/48a198c71a2d30feec5597bacf1101120f7f955d/docs/architecture).
 
@@ -8,6 +8,7 @@ Provider execution, local security and external contracts. Backend and console i
 - [Add-on hold: leaving routing while a local add-on uses the Mac](addon-hold.md)
 - [Owner pause ("me first"): no Darkbloom work while the owner uses the Mac](owner-pause.md)
 - [Provider process](components/provider.md)
+- [Provider model load/unload/hot-swap architecture](model-hot-swap.md)
 - [Landing public HTML, Markdown, pricing and API discovery](components/landing.md)
 - [Hardware support and the provider memory model](hardware-support.md)
 - [Provider inference engine](inference.md)

@@ -1,6 +1,6 @@
 # Test Provider And Native Contracts
 
-> Last updated: 2026-12-04
+> Last updated: 2026-12-16
 
 Run isolated Swift, native-resource, public-fixture and landing tests here.
 Backend integration and cross-implementation qualification are platform-owned.
@@ -42,6 +42,9 @@ and `provider-swift/Tests/ClusterPlacementChecks/run.sh`; then run
 provider path with a fake installed helper. These checks use recorded metadata
 and CPU arithmetic; they do not load models or run the real device index.
 
+
+`ProviderHardwareTelemetryTests` covers the opt-in `DARKBLOOM_HARDWARE_TELEMETRY` gauges on the provider-local `/metrics` endpoint: switch parsing and default-off rollback, bounded-label Prometheus rendering, omission of unavailable or non-finite readings, read-only SMC fan and GPU-temperature reads that never invoke an SMC write, and the runtime composition. Run
+`swift test --package-path provider-swift --filter ProviderHardwareTelemetryTests` with the [provider build prerequisites](build.md). The target is MLX-free and builds its fixtures without loading models; live counter values are read-only observations and make no GPU speed or M5 claim.
 
 `MeasuredShardRateChecks.swift` in the same placement suite covers exact measured
 half/quarter points, severe served slowdowns through calibration and replanning,
@@ -263,8 +266,10 @@ and never opens the database, so each selection runs once. Until
 gave each later slot 15 s less work; the processes of a shard now start
 together, so each selection gets the same share. Replaying four dev runs'
 measured seconds through both plans, the longest shard ends 15 to 35 s
-sooner. Without `PROVIDER_TEST_PROCESSES` (the release qualification lane), a shard
-runs one selection, as before:
+sooner. SDK 27 release qualification also sets `PROVIDER_TEST_PROCESSES=3`:
+its five shards run the same 15 selections, three at the same time on the
+12x32 qualification lane. Without `PROVIDER_TEST_PROCESSES` (default 1), a shard
+runs one serial selection, as before:
 
 | Class | Process | Suites |
 |---|---|---|
@@ -877,6 +882,20 @@ inside the run and a trailing special token, a run cut inside a character to end
 one U+FFFD, and the unknown token not to read as a byte. A literal `<0x41>` token on
 another decoder keeps its spelling.
 
+Gemma 4's opt-in native chat encoder has CPU-only suites:
+`Gemma4NativeChatEncodingParityTests` renders `Fixtures/Gemma4/parity_corpus.json`
+(815 cases across core turns, content parts, thinking, tool calls/results, tool
+schemas, Unicode/long inputs, BOS and fuzz shapes) through both swift-jinja with
+the served template (`Fixtures/Gemma4/chat_template.jinja`, sha256 `94899c0f…`)
+and `Gemma4NativeChatEncoder`, requiring byte-for-byte equality;
+`Gemma4NativeChatEncodingFlagTests` pins the default-off switch, LaunchAgent
+forwarding and unchanged prompt contract; `Gemma4NativeChatEncodingBenchmarkTests`
+logs render timings for representative prompts without a wall-clock threshold.
+
+```bash
+swift test --filter 'Gemma4NativeChatEncodingParityTests|Gemma4NativeChatEncodingFlagTests|Gemma4NativeChatEncodingBenchmarkTests'
+```
+
 ## Desktop Control And Frontend
 
 `make desktop-test` exercises the frontend journeys and bridge validation.
@@ -1403,12 +1422,16 @@ Release SDK qualification uses SDK 27.2 / Swift 6.4.2 (Xcode 27.2, the
 [`release` toolchain](build.md#sdk-27-release-builds-and-caches)) and runs before
 optimized compilation, in `release-qualify.yml`. The `qualify-sdk-shard` jobs
 run the provider suite in five shards on separate Macs, with the shard plan of
-CI (`scripts/provider-test-shards.py`). The shards run on Darkbloom Sandboxes
+CI (`scripts/provider-test-shards.py`). Each shard runs three of the 15
+selections at the same time (`PROVIDER_TEST_PROCESSES=3`), as the CI provider
+shards do, on the 12x32 qualification lane. The shards run on Darkbloom Sandboxes
 when the plane grants lane `release-qualify`
 ([Release qualification on Darkbloom](build.md#release-qualification-on-darkbloom)).
-Shard 2 also runs Prompt Parity, and the last shard runs the isolated processes
-and the audio gate. The `qualify-sdk` job runs after every shard passes. It
-audits the executed counts of each shard against the full suite list. Each
+Shard 1 also runs the parallel class and Prompt Parity (the action computes the
+parity shard with `scripts/provider-test-shards.py parity-job`), and the last
+shard runs the isolated processes and the audio gate. The `qualify-sdk` job
+runs after every shard passes. It audits the executed counts of each shard
+against the full suite list. Each
 caller's release call needs the caller's job `qualify`, which calls
 `release-qualify.yml`. So the build and signing start only after `qualify-sdk`
 passed, or on a resume. GPU suites retain serial execution and exclusive-process isolation.
@@ -4337,3 +4360,18 @@ from `provider-swift` cover replacement calibration and the recorded builds.
 ### Gemma o4 conformance
 
 `GemmaQuotedArgumentConformanceTests` exercises the adopted SDK through provider-facing types without loading a model. CI reuses the compiled test products and runs this suite in separate processes with `DARKBLOOM_GEMMA_SCHEMA_COERCION=0` and `=1`; the ordinary suite checks the SDK's own default (off); the provider's default is `SDKFeatureDefaults`'s, covered by its own tests (test processes never run `apply()`). In an authorized CPU test lane, from `provider-swift`, use `DARKBLOOM_GEMMA_SCHEMA_COERCION=1 ../scripts/run-nested-suite.sh GemmaQuotedArgumentConformanceTests --no-parallel` after building the exact pinned composition. GPU qualification remains separate.
+
+### Wire v2 protocol vectors
+
+`provider-swift/Tests/ProviderCoreTests/Protocol/WireV2Tests.swift` pins the
+opt-in wire v2 session (default off) against the shared fixture
+`Tests/ProviderCoreTests/Fixtures/Protocol/wire_v2_vectors.json`, which must stay
+byte-identical to [coordinator/tests/protocol/testdata/wire-v2-vectors.json](https://github.com/Layr-Labs/darkbloom-platform/blob/master/coordinator/tests/protocol/testdata/wire-v2-vectors.json)
+in `darkbloom-platform`. The test loads the fixture only through
+`Bundle.module`, and `Tests/test_protocol_fixture_resources.py` checks its
+SHA-256 and loader registration beside the other protocol fixtures; run that
+script without a Swift build. It covers derived request keys and nonce
+prefixes, handshake transcript, exact `0xDB 0x02 0x01` frame bytes, strict
+sequence/replay/tamper/epoch checks, raw `ResponseFrameSealer` frame parity,
+grant verification and refusal, negotiation reset and the `ChunkBatcher` /
+`ChunkSender` batching path.

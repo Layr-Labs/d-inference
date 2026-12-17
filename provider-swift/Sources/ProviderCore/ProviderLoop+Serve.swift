@@ -288,6 +288,9 @@ extension ProviderLoop {
         // A registration wait that began before the client existed keeps
         // the client's first reconnects inside it as well.
         await coordinator.setMemberRegistrationDeadline(memberRegistrationWaitDeadline)
+        // Publish the pressure capability + first snapshot before the first
+        // registration so the coordinator sees pressure_protocol=1 at connect.
+        configurePressureSignals()
         let (events, sendFn) = await coordinator.start()
         if Task.isCancelled || servingDrain.refusingForServiceChange {
             guard await shutdownBeforeRegistration() else {
@@ -396,9 +399,13 @@ extension ProviderLoop {
                     let receivedAt,
                     let profile, let serviceReservationID, let promptWork,
                     let gemmaPromptContract, let responsePadding, let frameCachePolicy, let answerPrefill,
-                    let blind
+                    let blind, let wireV2
                 ):
                     await admitInWorkFIFO(requestId: requestId, queuedBytes: ciphertext.count) { gate in
+                        if self.settleAdmissionControlBeforeHandler(
+                            requestId: requestId,
+                            serviceReservationID: serviceReservationID,
+                            send: send) { return }
                         await self.handleInferenceRequest(
                             requestId: requestId,
                             ciphertext: ciphertext,
@@ -419,9 +426,11 @@ extension ProviderLoop {
                             frameCachePolicy: frameCachePolicy,
                             answerPrefill: answerPrefill,
                             blind: blind,
+                            wireV2Response: wireV2,
                             send: send,
                             workFIFOGate: gate
                         )
+                        self.finishAdmissionControlTicket(requestId: requestId)
                     }
 
                 case .cancel, .attestationChallenge, .codeAttestationResumeChallenge,
@@ -492,17 +501,25 @@ extension ProviderLoop {
                     routeCoordinatorCancel(requestId, reason: reason)
                     continue
                 case .connected, .disconnected:
+                    if case .disconnected = event { cancelAllWaitingAdmissionControl() }
                     noteCoordinatorConnection(connected: event.isConnected)
                     clearConnectionAuthorization()
                     cancelAppAttestShadow()
                 case .inferenceRequest(
-                    let requestId, let ciphertext, _, _, _, _, _, _, _, _, _, let profile, let serviceReservationID, _, _, _, _, _, _
+                    let requestId, let ciphertext, _, _, _, _, _, _, _, _, _, let profile, let serviceReservationID, _, _, _, _, _, _, _
                 ):
                     // Here, not in the work reader: on arrival, in order with
                     // the trust statuses `ServingReadiness` compares it to.
                     // A request refused below was routed here all the same.
                     noteCoordinatorRequest()
+                    if rejectCoordinatorRequestIfAdmissionControlRefuses(
+                        requestId: requestId, bytes: ciphertext.count,
+                        profile: profile, serviceReservationID: serviceReservationID, send: send)
+                    {
+                        continue
+                    }
                     guard queueCoordinatorAdmission(requestId, bytes: ciphertext.count) else {
+                        abandonAdmissionControlTicketIfParentRefuses(requestId: requestId)
                         refuseCoordinatorRequestPastQueueBudget(
                             requestId, profile: profile, serviceReservationID: serviceReservationID, send: send)
                         continue

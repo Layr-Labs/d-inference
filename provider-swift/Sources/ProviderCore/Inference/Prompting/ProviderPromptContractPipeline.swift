@@ -103,14 +103,15 @@ enum ProviderPromptContractPipeline {
         tokenizer: any MLXLMCommon.Tokenizer,
         modelType: String?,
         templateControls: ChatTemplateControls,
-        promptCacheScope: String? = nil
+        promptCacheScope: String? = nil,
+        carriedPromptTokens: SealedPromptTokenCarry? = nil
     ) throws -> [Int] {
         let input = try templateInput(prepared: prepared, request: request,
             modelType: modelType, templateControls: templateControls)
         if let promptCacheScope, let caching = tokenizer as? any PromptTokenCaching {
             return try caching.applyChatTemplate(messages: input.messages,
                 tools: input.tools, additionalContext: input.additionalContext,
-                promptCacheScope: promptCacheScope)
+                promptCacheScope: promptCacheScope, carriedPromptTokens: carriedPromptTokens)
         }
         return try tokenizer.applyChatTemplate(messages: input.messages,
             tools: input.tools, additionalContext: input.additionalContext)
@@ -148,7 +149,8 @@ enum ProviderPromptContractPipeline {
         tokenizer: any MLXLMCommon.Tokenizer,
         modelType: String?,
         templateControls: ChatTemplateControls,
-        promptCacheScope: String? = nil
+        promptCacheScope: String? = nil,
+        carriedPromptTokens: SealedPromptTokenCarry? = nil
     ) throws -> (tokens: [Int], timing: PrepTiming) {
         func microseconds(_ duration: Duration) -> Int64 {
             let parts = duration.components
@@ -162,7 +164,7 @@ enum ProviderPromptContractPipeline {
         if let promptCacheScope, let caching = tokenizer as? any PromptTokenCaching {
             tokens = try caching.applyChatTemplate(messages: input.messages,
                 tools: input.tools, additionalContext: input.additionalContext,
-                promptCacheScope: promptCacheScope)
+                promptCacheScope: promptCacheScope, carriedPromptTokens: carriedPromptTokens)
         } else {
             tokens = try tokenizer.applyChatTemplate(messages: input.messages,
                 tools: input.tools, additionalContext: input.additionalContext)

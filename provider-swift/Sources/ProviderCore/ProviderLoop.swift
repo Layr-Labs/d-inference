@@ -310,6 +310,10 @@ public actor ProviderLoop {
     /// Defaults to the process-global instance; tests inject an isolated one.
     internal var engineV2Runtime: EngineV2Runtime = .shared
 
+    /// Test seam: replaces `ensureModelLoaded` for the hot-swap
+    /// transactional rollback so tests can verify restoration order and
+    /// eviction-disabled identity without loading weights. nil in production.
+    internal var hotSwapRestoreForTesting: (@Sendable (String, Bool) async throws -> Void)?
     /// Test seam (`ProviderLoop+Testing`): overrides the environment, the
     /// container EOS snapshot, and the production CBv2 engine builder used
     /// by `makeEngineV2BundleForSlot`. nil in production.
@@ -768,7 +772,9 @@ public actor ProviderLoop {
     /// Last kernel memory-pressure level reported by `MemoryPressureMonitor`
     /// (heartbeat `backend_capacity.telemetry.memory_pressure_level`).
     /// Written from the monitor's dispatch queue, read on the actor — hence
-    /// the lock. Sticky: the DispatchSource never fires `.normal`.
+    /// the lock. The DispatchSource never fires `.normal`, so each capacity
+    /// refresh probes `kern.memorystatus_vm_pressure_level` to clear a
+    /// recovered warning/critical level.
     internal nonisolated let lastMemoryPressureLevel = MemoryPressureLevelBox()
 
     /// Mutable advertised-model set, seeded from `loopConfig.models`. Background
@@ -902,6 +908,9 @@ public actor ProviderLoop {
     /// choke point every material slot-state change already flows through.
     /// Loop-actor state; the pure policy lives in `CapacityEventHeartbeats`.
     internal var capacityHeartbeatThrottle = CapacityHeartbeatThrottle()
+    /// Default-on `DARKBLOOM_PROVIDER_TELEMETRY_BATCH` gate (`=0` disables) for daemon-state
+    /// snapshot writes (`ProviderLoop+Trust.writeDaemonState`).
+    internal var providerTelemetryDaemonStateGate = ProviderTelemetryDaemonStateGate()
     internal var desktopActivityObservedAt: Double?
 
     /// The one in-flight trailing-edge timer servicing a
@@ -1141,6 +1150,20 @@ public actor ProviderLoop {
     /// OOM). Held for the loop's lifetime so the DispatchSource isn't
     /// deallocated. See `MemoryPressureMonitor` / `OOMDetector`.
     internal var memoryPressureMonitor: MemoryPressureMonitor?
+    /// Provider pressure/drain signalling state (`pressure_signals` feature,
+    /// default off). Written only by `ProviderLoop+PressureSignals.swift`.
+    internal var pressureSignalSeq: UInt64 = 0
+    internal var lastPublishedPressure: ProviderPressureSignal?
+    internal var pressureShedRefusals: UInt64 = 0
+    internal var pressureDrainDeadlineMs: Int64?
+    internal var pressureInputsForTesting: (() -> ProviderPressurePolicy.Inputs)?
+    internal var kernelMemoryPressureProbeForTesting: (() -> MemoryPressureLevel?)?
+
+    /// Provider admission/backpressure/cancellation control
+    /// (`ProviderLoop+AdmissionControl.swift`). Its gate holds no controller
+    /// with the switch off, so none of the new arrival, cancel or metrics code
+    /// runs and the serve-loop hot path takes no actor hop for it.
+    internal nonisolated let admissionControlGate = ProviderAdmissionControlGate()
 
     internal let logger: ProviderLogger
 

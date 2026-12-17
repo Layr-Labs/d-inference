@@ -156,6 +156,9 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
     /// was received. Nil for local HTTP and legacy coordinator requests.
     private let firstContentDeadline: FirstContentDeadline?
     private let promptWork: PromptWork?
+    /// Exact prompt token carry sealed by the coordinator, consumed only when
+    /// its switch is on and it verifies the rendered prompt.
+    private let promptTokenCarry: SealedPromptTokenCarry?
     /// Coordinator reservation identity; unrelated to generated engine IDs.
     /// Local requests have no coordinator reservation to acknowledge.
     private let serviceReservationID: String?
@@ -205,6 +208,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         serviceReservation: ServiceReservationLifetime? = nil,
         nativeConsumerLeaseProvider: (@Sendable (String, ModelRegistryEntry) async throws -> NativeLocalConsumerLease?)? = nil,
         promptWork: PromptWork? = nil,
+        promptTokenCarry: SealedPromptTokenCarry? = nil,
         measurementPurpose: EngineMeasurementPurpose = .serving
     ) {
         self.measurementPurpose = measurementPurpose
@@ -228,6 +232,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         self.allowInternalToolSchemaMetadata = true
         self.firstContentDeadline = firstContentDeadline
         self.promptWork = promptWork
+        self.promptTokenCarry = promptTokenCarry
         self.serviceReservationID = serviceReservationID
         self.serviceReservation = serviceReservation
         self.acquire = nil
@@ -299,6 +304,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         self.allowInternalToolSchemaMetadata = LocalToolSchemaMetadata.current
         self.firstContentDeadline = nil
         self.promptWork = nil
+        self.promptTokenCarry = nil
         self.serviceReservationID = nil
         self.serviceReservation = nil
         self.coordinatorProfile = nil
@@ -1262,7 +1268,8 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                 // Token reuse is partitioned exactly like the prefix KV cache.
                 // The prompt-token piece cache keeps a prompt's token IDs past
                 // the request, so a memory_only request does not use it.
-                promptCacheScope: cacheEnabled && cachePolicy == .default ? requestCacheScope : nil)
+                promptCacheScope: cacheEnabled && cachePolicy == .default ? requestCacheScope : nil,
+                carriedPromptTokens: cacheEnabled && cachePolicy == .default ? promptTokenCarry : nil)
             promptTokens = measured.tokens + (answerPrefill ?? [])
             prepTiming = measured.timing
             try checkFirstContentDeadline()

@@ -1,6 +1,6 @@
 # Release A Provider Version
 
-> Last updated: 2026-12-15
+> Last updated: 2026-12-17
 
 Build, sign, notarize and publish an explicitly authorized provider artifact.
 The pipeline registers its exact official identity through the external platform
@@ -940,9 +940,10 @@ so the registered version must be exactly the version the app was signed as.
 SDK qualification runs first, in `release-qualify.yml`, called by each
 caller's job `qualify` with no secrets. Its gate, `qualify-sdk`, passes only
 when all five `qualify-sdk-shard` jobs pass and together executed the full
-provider suite. Each shard records its executed counts, and shard 2 those of
-Prompt Parity, from Swift Testing's xUnit report and SwiftPM's stdout alone,
-never from the merged console
+provider suite. Each shard runs three of the 15 CI provider selections at the
+same time, records its executed counts, and shard 1 those of Prompt Parity,
+from Swift Testing's xUnit report and SwiftPM's stdout alone, never from the
+merged console
 ([provider shard audit](../developer/test.md#provider-and-sdk)). The shards can run on a Darkbloom Sandbox (lane
 `release-qualify`, not in tag runs). The release call starts only after the
 gate passed, or on a resume. After `build-provider` succeeds,
@@ -1794,6 +1795,44 @@ platform administrator can use `POST /v1/admin/app-attest/builds/revoke`; regist
 retries cannot undo its tombstone. Recover with another reviewed signed build,
 not a deleted revocation row or relaxed runtime gate. The old admin build-approval
 API remains a compatibility/recovery tool, not a normal release step.
+
+## Deterministic Build And Signing Audit
+
+Run the read-only release pipeline audit before changing packaging, signing
+validation or notarization steps:
+
+```bash
+python3 scripts/provider-release-determinism-audit.py
+python3 scripts/provider-release-determinism-audit.py --strict --format json --receipt audit.json
+python3 scripts/test-provider-release-determinism-audit.py
+```
+
+The audit hashes the 39 pipeline sources into a canonical receipt
+(`receipt_sha256`, no timestamps or absolute paths) and checks cold release
+lanes, pinned Actions, toolchain pins, source and submodule binding, artifact
+identity, unsigned manifests, keychain isolation, secret scoping, certificate
+pin requirements, signed-bundle verification, Accepted and stapled
+notarization, and receipt binding. `--strict` fails on advisory findings; the
+2026-12-16 baseline reports P2 findings for provider distribution tar archives
+missing `COPYFILE_DISABLE=1`, missing desktop certificate leaf pin verification,
+and missing notary submission binding in published provenance, plus P3 findings
+for release tar creation using raw tar metadata, desktop notary result
+retention, notary credentials on the command line and published submodule pins. The audit
+and archive helper are opt-in scripts: no release job invokes them, and they do
+not change signing keys, keychains, certificates or existing pipeline
+behaviour.
+
+`scripts/provider-release-canonical-archive.py` writes deterministic tar.gz
+archives for a staged tree: sorted members, fixed 1980-01-01 UTC mtime, empty
+owner metadata, normalized 0755/0644/0777 modes, no AppleDouble or metadata
+entries, safe internal symbolic links including chained links, PAX headers only
+for long paths or symlink targets, and gzip mtime 0 with no embedded file name. Verify and digest archives, and test the helper, with:
+
+```bash
+python3 scripts/provider-release-canonical-archive.py verify --archive bundle.tar.gz
+python3 scripts/provider-release-canonical-archive.py digest --archive bundle.tar.gz
+python3 scripts/test-provider-release-canonical-archive.py
+```
 
 ## Related
 

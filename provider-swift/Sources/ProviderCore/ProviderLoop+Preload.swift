@@ -106,14 +106,23 @@ extension ProviderLoop {
         preloadTaskIds[modelId] = taskId
         preloadTaskStarted?(modelId)
         preloadTasks[modelId] = Task {
-            defer { Task { await me.removePreloadTask(modelId: modelId, taskId: taskId) } }
             do {
                 try await me.ensureModelLoaded(modelId: modelId)
                 try Task.checkCancellation()
                 let shuttingDown = await me.isProviderShuttingDown()
-                guard !shuttingDown else { return }
+                guard !shuttingDown else {
+                    await me.removePreloadTask(modelId: modelId, taskId: taskId)
+                    return
+                }
                 await me.finishPreloadTask(modelId: modelId, taskId: taskId, status: .succeeded, error: nil)
             } catch is CancellationError {
+                let shuttingDown = await me.isProviderShuttingDown()
+                if shuttingDown {
+                    await me.removePreloadTask(modelId: modelId, taskId: taskId)
+                } else {
+                    await me.finishPreloadTask(modelId: modelId, taskId: taskId, status: .failed,
+                        error: ProviderLoop.preloadCancelledError)
+                }
                 return
             } catch {
                 let message = error.localizedDescription
@@ -122,6 +131,12 @@ extension ProviderLoop {
             }
         }
     }
+
+    /// A preload cancelled without shutdown (an add-on hold, an operator
+    /// switch or a superseded request) still owes its coordinator a terminal
+    /// status, and must leave `preloadTasks` before any duplicate request can
+    /// coalesce onto the finished task.
+    static let preloadCancelledError = "preload_cancelled"
 
     func finishPreloadTask(
         modelId: String,

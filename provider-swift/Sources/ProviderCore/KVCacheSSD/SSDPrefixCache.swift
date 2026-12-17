@@ -316,6 +316,7 @@ public final class SSDPrefixCache:
         diskBudget: SSDDiskBudget = .shared,
         maxWriteBytesPerDay: Int = SSDPrefixCachePolicy.defaultMaxWriteBytesPerDay,
         writeBudget: SSDWriteBudget? = nil,
+        sharedWriteBudgetAccount: SSDWriteRootBudget? = nil,
         strictFsync: Bool = false,
         diskBudgetBytes: @escaping @Sendable () -> Int,
         maintainWholeRoot: (@Sendable () -> Void)? = nil,
@@ -350,7 +351,9 @@ public final class SSDPrefixCache:
                 nowSeconds: config.nowSeconds,
                 maintainWholeRoot: maintainWholeRoot,
                 writeBlock: nil),
-            rateLimiter: SSDWriteRateLimiter(capBytesPerDay: maxWriteBytesPerDay, writeBudget: writeBudget),
+            rateLimiter: SSDWriteRateLimiter(
+                capBytesPerDay: maxWriteBytesPerDay, writeBudget: writeBudget,
+                sharedAccount: sharedWriteBudgetAccount),
             index: index,
             diskBudget: diskBudget,
             stats: statsBox,

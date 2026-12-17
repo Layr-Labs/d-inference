@@ -2,12 +2,66 @@ import CryptoKit
 import Darwin
 import Foundation
 
+/// Typed reason a root-wide SSD write-budget admission was refused. The
+/// coordinator-facing donation outcome stays the fixed `write_rate_limited`
+/// value; these reasons feed provider-local bounded metrics only.
+enum SSDWriteBudgetDenialReason: String, CaseIterable, Sendable, Equatable, Hashable {
+    case admitted
+    case tokenBucketExhausted = "token_bucket_exhausted"
+    case priorityLimited = "priority_limited"
+    case ledgerCapExhausted = "ledger_cap_exhausted"
+    case ledgerContended = "ledger_contended"
+    case ledgerUnavailable = "ledger_unavailable"
+}
+
+/// Process-lifetime counters for SSD write-budget admission outcomes. Only
+/// fixed low-cardinality labels and counts are retained; no root, path, model
+/// or request identity is stored.
+final class SSDWriteAdmissionMetrics: @unchecked Sendable {
+    static let shared = SSDWriteAdmissionMetrics()
+
+    private let lock = NSLock()
+    private var counts: [SSDWriteBudgetDenialReason: UInt64] = [:]
+
+    func record(_ reason: SSDWriteBudgetDenialReason, count: UInt64 = 1) {
+        lock.withLock {
+            let current = counts[reason, default: 0]
+            counts[reason] = current > .max - count ? .max : current + count
+        }
+    }
+
+    func snapshot() -> [SSDWriteBudgetDenialReason: UInt64] {
+        lock.withLock { counts }
+    }
+
+    func reset() {
+        lock.withLock { counts.removeAll(keepingCapacity: true) }
+    }
+
+    var prometheusMetrics: String {
+        let snapshot = snapshot()
+        var text = "# HELP darkbloom_ssd_write_budget_admissions_total SSD write-budget admission outcomes by fixed reason.\n"
+        text += "# TYPE darkbloom_ssd_write_budget_admissions_total counter\n"
+        for reason in SSDWriteBudgetDenialReason.allCases {
+            text += "darkbloom_ssd_write_budget_admissions_total{reason=\"\(reason.rawValue)\"} \(snapshot[reason] ?? 0)\n"
+        }
+        return text
+    }
+}
+
 /// Root-wide endurance reservations, independent of scheduling/priority tokens.
 /// The caller creates the dedicated root and handles the cap == 0 opt-out.
 /// Reservations write immediately to the ledger and coalesce `F_FULLFSYNC`
 /// barriers off the lock (1 s cadence or 512 MiB dirty threshold); reservations
 /// are never refunded on write failure.
 final class SSDWriteBudget: Sendable {
+    enum AdmissionOutcome: Sendable, Equatable {
+        case admitted
+        case budgetExhausted
+        case contended
+        case unavailable
+    }
+
     private static let fileName = ".write-budget"
     private static let bucketCount = 25
     private static let recordBytes = (2 + bucketCount) * 8 + 32
@@ -93,6 +147,7 @@ final class SSDWriteBudget: Sendable {
     }
 
     private let root: URL
+    var rootURL: URL { root }
     private let rootDevice: dev_t
     private let rootInode: ino_t
     private let ledgerDevice: dev_t
@@ -153,15 +208,38 @@ final class SSDWriteBudget: Sendable {
     /// `flock`, and coalesce `F_FULLFSYNC` outside both locks. Integrity and
     /// unrecoverable I/O failures still fail closed.
     func admit(bytes: Int, capBytesPerDay: Int, now: Double, consume: Bool) -> Bool {
+        admitDetailed(bytes: bytes, capBytesPerDay: capBytesPerDay, now: now, consume: consume) == .admitted
+    }
+
+    /// Typed admission result for provider-local denial metrics. Denials record
+    /// one fixed reason label; admissions are counted by the rate limiter at
+    /// the outermost decision so advisory and authoritative checks do not
+    /// double-count.
+    func admitDetailed(bytes: Int, capBytesPerDay: Int, now: Double, consume: Bool) -> AdmissionOutcome {
+        let outcome = admitOutcome(bytes: bytes, capBytesPerDay: capBytesPerDay, now: now, consume: consume)
+        switch outcome {
+        case .admitted:
+            break
+        case .budgetExhausted:
+            SSDWriteAdmissionMetrics.shared.record(.ledgerCapExhausted)
+        case .contended:
+            SSDWriteAdmissionMetrics.shared.record(.ledgerContended)
+        case .unavailable:
+            SSDWriteAdmissionMetrics.shared.record(.ledgerUnavailable)
+        }
+        return outcome
+    }
+
+    private func admitOutcome(bytes: Int, capBytesPerDay: Int, now: Double, consume: Bool) -> AdmissionOutcome {
         let hour = (now / 3_600).rounded(.down)
         guard bytes >= 0, capBytesPerDay > 0, now.isFinite, now >= 0,
             hour < Double(UInt64.max)
-        else { return false }
+        else { return .unavailable }
         let targetHour = UInt64(hour)
 
         var syncFd: Int32 = -1
         var syncedBytes: UInt64 = 0
-        let admitted: Bool = ledger.lock.withLock {
+        let outcome: AdmissionOutcome = ledger.lock.withLock {
             do {
                 let directory = try Self.openRoot(root)
                 defer { close(directory) }
@@ -170,7 +248,7 @@ final class SSDWriteBudget: Sendable {
                     rootInfo.st_dev == rootDevice, rootInfo.st_ino == rootInode
                 else {
                     ledger.invalidateCache()
-                    return false
+                    return .unavailable
                 }
 
                 // Hot advisory fast path: verify directory/file identity via
@@ -188,13 +266,13 @@ final class SSDWriteBudget: Sendable {
                         live.st_dev == ledgerDevice, live.st_ino == ledgerInode
                     else {
                         ledger.invalidateCache()
-                        return false
+                        return .unavailable
                     }
                     if FileStatSignature(live) == expectedStat {
                         return Self.evaluateAllowance(
                             record: cached, bytes: bytes,
                             capBytesPerDay: capBytesPerDay, hour: targetHour
-                        ).allowed
+                        ).allowed ? .admitted : .budgetExhausted
                     }
                     ledger.invalidateCache()
                 }
@@ -205,7 +283,7 @@ final class SSDWriteBudget: Sendable {
                     directory, Self.fileName, O_RDWR | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)
                 guard fd >= 0 else {
                     ledger.invalidateCache()
-                    return false
+                    return .unavailable
                 }
                 defer { if fd >= 0 { close(fd) } }
                 var ledgerInfo = stat()
@@ -213,9 +291,10 @@ final class SSDWriteBudget: Sendable {
                     ledgerInfo.st_dev == ledgerDevice, ledgerInfo.st_ino == ledgerInode
                 else {
                     ledger.invalidateCache()
-                    return false
+                    return .unavailable
                 }
-                guard Self.acquireFlock(fd) else { return false }
+                let flockOutcome = Self.acquireFlock(fd)
+                guard flockOutcome == .admitted else { return flockOutcome }
                 var flockHeld = true
                 defer { if flockHeld { flock(fd, LOCK_UN) } }
 
@@ -232,7 +311,7 @@ final class SSDWriteBudget: Sendable {
                         ledger.cachedStat = FileStatSignature(currentStat)
                         ledger.cachedAt = .now
                     }
-                    return false
+                    return .budgetExhausted
                 }
 
                 if consume, bytes > 0 {
@@ -273,10 +352,10 @@ final class SSDWriteBudget: Sendable {
                         ledger.cachedAt = .now
                     }
                 }
-                return true
+                return .admitted
             } catch {
                 ledger.invalidateCache()
-                return false
+                return .unavailable
             }
         }
 
@@ -295,9 +374,9 @@ final class SSDWriteBudget: Sendable {
                         : 0
                 }
             }
-            if !synced { return false }
+            if !synced { return .unavailable }
         }
-        return admitted
+        return outcome
     }
 
     private static func evaluateAllowance(
@@ -318,18 +397,18 @@ final class SSDWriteBudget: Sendable {
         return (allowed, advanced)
     }
 
-    private static func acquireFlock(_ fd: Int32) -> Bool {
+    private static func acquireFlock(_ fd: Int32) -> AdmissionOutcome {
         let deadline = ContinuousClock.now + flockRetryWindow
         var backoff = flockInitialBackoffMicros
         while true {
             if flock(fd, LOCK_EX | LOCK_NB) == 0 {
-                return true
+                return .admitted
             }
             let err = errno
             if err == EINTR { continue }
-            guard err == EWOULDBLOCK || err == EAGAIN else { return false }
+            guard err == EWOULDBLOCK || err == EAGAIN else { return .unavailable }
             let now = ContinuousClock.now
-            guard now < deadline else { return false }
+            guard now < deadline else { return .contended }
             let remaining = now.duration(to: deadline)
             let remainingMicros = max(
                 1,

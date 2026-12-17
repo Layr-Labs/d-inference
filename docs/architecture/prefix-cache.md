@@ -286,6 +286,14 @@ The renderer version is one input to the artifact-specific contract ID.
 `Qwen4PromptContractIdentityTests` pins the new contracts and every other
 family's unchanged one.
 
+Gemma 4 (`gemma4`, `gemma4_text`) keeps the shared renderer while off or in
+`shadow`: its opt-in native chat encoder (`DARKBLOOM_GEMMA4_NATIVE_ENCODER`,
+default `off`; `shadow` compares off-path, `on` serves it; gated on the served
+template's sha256 `94899c0f…`) renders the same token IDs as the served
+template. Its prompt contract keeps the shared `rendererVersion` in every mode:
+the native render is byte-identical to the served template (same token IDs), so
+off, `shadow` and `on` keep the same contract identity and planning behavior.
+
 Each ordinary COMPLETE donation hashes only through its validated checkpoint
 position, bounded by the same backend lookup maximum. Earlier retained windows
 therefore avoid hashing the donor's unused suffix while preserving the exact
@@ -572,12 +580,15 @@ flowchart LR
   expired and swept every 60 s, or every TTL when that is shorter. A donation of
   a prefix already held copies nothing (`duplicate`), so a fixed TTL counts from
   the first store. Least recently used entries make room for new ones.
-- **Not attached** to GLM-5.3-Flash, DiffusionGemma, native MiMo, Nemotron Super,
-  pairs, or a slot built with `DARKBLOOM_PREFIX_CACHE_MEMORY=1`
-  (`MemoryOnlyPrefixCachePolicy.attachesTier`). That opt-in's
-  resident tiers have no TTL, so a `memory_only` request runs there with its
-  prefix cache off. `memory_only` requests also skip the prompt-token piece
-  cache. Settings:
+- **Not attached** where a slot does not offer the tier: GLM-5.3-Flash and
+  Nemotron Super pass `excludedModel` and a slot built with
+  `DARKBLOOM_PREFIX_CACHE_MEMORY=1` is excluded by
+  `MemoryOnlyPrefixCachePolicy.attachesTier`; DiffusionGemma, native MiMo and
+  pairs do not build this complete-checkpoint RAM tier through their slot
+  paths, and `memoryOnlyTierAvailable` also requires a single-Mac
+  non-distributed EngineV2 text request. That opt-in's resident tiers have no
+  TTL, so a `memory_only` request runs there with its prefix cache off.
+  `memory_only` requests also skip the prompt-token piece cache. Settings:
   [configuration reference](../reference/configuration.md#ram-only-prefix-tier-for-memory_only-requests).
 
 ### Prompt-derived memory that is not a cache
@@ -1663,3 +1674,37 @@ state at and after the boundary, hits and misses on both ranks, the request
 loop and lanes, budget and eviction, the SSD round trip, refused records and
 the cache rules) and the paged oracle matrix's `--prefix repeat` runs
 ([focused checks](../developer/test.md#focused-gemma-4-tensor-parallel-checks)).
+
+## Exact prompt token carry from the coordinator sidecar (default off)
+
+The provider already caches rendered-prompt pieces per prefix-cache scope
+(`PromptTokenCache`), but every new prompt still tokenizes its unseen pieces on
+the serving Mac before engine submission. The coordinator's prompt sidecar has
+already tokenized the same rendered prompt with the contract tokenizer for exact
+cache planning; when both the coordinator (`DARKBLOOM_PROMPT_TOKEN_CARRY=1`)
+and this provider (`DARKBLOOM_PROMPT_TOKEN_CARRY=1`) have the default-off switch
+on, the coordinator seals the exact token IDs and the SHA-256 of the rendered
+prompt UTF-8 into the request body as `_darkbloom_prompt_tokens`, and the
+provider uses them after verifying the digest against its own render.
+
+The recorded inbound body member is
+`{"version":1,"count":N,"prompt_contract_id":"<64 lowercase hex>","prompt_token_sha256":"<64 lowercase hex>","token_ids":[...]}`.
+`SealedPromptTokenCarry.BodyProbe` rejects malformed members (wrong version,
+count/length mismatch, non-lowercase or malformed contract/digest, IDs outside
+`[0, 2^24)`, or an empty list) as if absent. The serving path passes the carry
+only when the provider switch is on, the request is not blind, the loaded model's
+`PromptWorkIdentity.promptContractID` equals the member's `prompt_contract_id`,
+any signed `prompt_work` contract agrees, and the request uses an active
+prompt-token cache with a scoped default cache policy (not `memory_only`, not
+Qwen4 native, Gemma 4 native renderer, managed super-owner). The provider switch
+is read once per process, so rollback on the provider restarts the provider job;
+the coordinator switch is read per call. `PromptTokenCache.applyChatTemplate(...,
+carried:, isKnownTokenID:)` renders the template exactly as before, verifies the
+SHA-256 of rendered UTF-8, requires every carried ID to resolve through the loaded
+tokenizer, and checks the first 4 carried prompts of each tokenizer/template
+against local tokenization before serving (a mismatch disables carried tokens for
+that tokenizer). A verified carry returns its token IDs with no tokenization;
+anything else encodes locally through the unchanged piece cache and schedules the
+same background verification. Unset or non-truthy values restore the parent path
+byte for byte; the sealed member is ignored by a disabled provider just as an
+older provider ignores it.

@@ -63,11 +63,16 @@ struct SSDLookupKeys: Sendable {
 
     /// The per-install lookup-key secret (K_lookup).
     private let key: SymmetricKey
+    /// Opt-in bounded streaming prefix digest; off keeps the parent buffer.
+    private let fastCheckpointCodec: Bool
 
-    init(kek: SymmetricKey) {
+    init(kek: SymmetricKey, fastCheckpointCodec: Bool = false) {
         self.key = HKDF<SHA256>.expand(
             pseudoRandomKey: kek, info: Self.hkdfInfo, outputByteCount: 32)
+        self.fastCheckpointCodec = fastCheckpointCodec
     }
+
+    var usesFastCheckpointCodec: Bool { fastCheckpointCodec }
 
     /// Full 32-byte lookup tag for one chain hash under a scope salt
     /// ("" ⇒ unscoped — length-prefixed, so it can never collide with a
@@ -140,6 +145,7 @@ extension SSDLookupKeys {
     /// A reader recomputes it from the request's own prompt; without K_lookup
     /// it can be neither inverted nor tested against a guessed prompt.
     func checkpointPrefixDigest(tokens: ArraySlice<Int>) -> Data {
+        if fastCheckpointCodec { return Self.streamingCheckpointPrefixDigest(tokens: tokens, key: key) }
         var message = Data(capacity: Self.checkpointPrefixDomainTag.count + 8 + 4 * tokens.count)
         message.append(Self.checkpointPrefixDomainTag)
         withUnsafeBytes(of: UInt64(tokens.count).littleEndian) { message.append(contentsOf: $0) }
@@ -147,6 +153,30 @@ extension SSDLookupKeys {
             withUnsafeBytes(of: UInt32(truncatingIfNeeded: token).littleEndian) { message.append(contentsOf: $0) }
         }
         return Data(HMAC<SHA256>.authenticationCode(for: message, using: key))
+    }
+
+    /// Byte-identical to `checkpointPrefixDigest`'s parent path: HMAC-SHA256
+    /// over the domain tag, the u64le token count and each token as u32le, fed
+    /// in bounded batches so no whole-prefix message buffer is allocated.
+    private static func streamingCheckpointPrefixDigest(tokens: ArraySlice<Int>, key: SymmetricKey) -> Data {
+        var hmac = HMAC<SHA256>(key: key)
+        hmac.update(data: checkpointPrefixDomainTag)
+        var length = UInt64(tokens.count).littleEndian
+        hmac.update(data: Data(bytes: &length, count: MemoryLayout<UInt64>.size))
+        var batch = [UInt32](repeating: 0, count: 1024)
+        var count = 0
+        for token in tokens {
+            batch[count] = UInt32(truncatingIfNeeded: token).littleEndian
+            count += 1
+            if count == batch.count {
+                batch.withUnsafeBytes { hmac.update(data: Data(bytes: $0.baseAddress!, count: count * 4)) }
+                count = 0
+            }
+        }
+        if count > 0 {
+            batch.withUnsafeBytes { hmac.update(data: Data(bytes: $0.baseAddress!, count: count * 4)) }
+        }
+        return Data(hmac.finalize())
     }
 
     /// Names one exact parent file (its tag and random IV); only K_lookup pairs it.

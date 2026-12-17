@@ -231,6 +231,7 @@ extension ProviderLoop {
         frameCachePolicy: RequestCachePolicy = .default,
         answerPrefill: Bool = false,
         blind: BlindFrame? = nil,
+        wireV2Response: WireV2ResponseContext? = nil,
         send coordinatorSend: SendHandle,
         workFIFOGate: WorkFIFOGate? = nil
     ) async {
@@ -374,6 +375,22 @@ extension ProviderLoop {
         // Fast-path drain reject (skips decrypt/parse work). Re-checked
         // authoritatively at step 4. See `rejectIfDraining`.
         if rejectIfDraining(
+            requestId: requestId,
+            send: send,
+            lookupReceiptFinalizer: lookupReceiptFinalizer)
+        {
+            return
+        }
+        if rejectIfPressureShedding(
+            requestId: requestId,
+            send: send,
+            lookupReceiptFinalizer: lookupReceiptFinalizer)
+        {
+            return
+        }
+        // W2-56 OOM containment (default on; `DARKBLOOM_PROVIDER_OOM_CONTAINMENT=0` disables): one additive gate; the helper
+        // returns false before touching state when the controller is absent.
+        if rejectIfOOMContainment(
             requestId: requestId,
             send: send,
             lookupReceiptFinalizer: lookupReceiptFinalizer)
@@ -778,6 +795,22 @@ extension ProviderLoop {
         {
             return
         }
+        if rejectIfPressureShedding(
+            requestId: requestId,
+            send: send,
+            lookupReceiptFinalizer: lookupReceiptFinalizer)
+        {
+            return
+        }
+        // W2-56 OOM containment (default on; `DARKBLOOM_PROVIDER_OOM_CONTAINMENT=0` disables): one additive gate; the helper
+        // returns false before touching state when the controller is absent.
+        if rejectIfOOMContainment(
+            requestId: requestId,
+            send: send,
+            lookupReceiptFinalizer: lookupReceiptFinalizer)
+        {
+            return
+        }
 
         if rejectIfFirstContentDeadlineExpired(
             firstContentDeadline,
@@ -1015,6 +1048,20 @@ extension ProviderLoop {
         // the scheduler-free vision gate covers media decode and generation
         // memory reservations.
         let slotEngineV2 = slot.engineV2
+        // A carried prompt token array serves only when the switch is on, the
+        // request is not blind, the loaded model's prompt contract is the one
+        // that produced it (the sidecar plan's contract), and any signed
+        // prompt-work contract agrees. Otherwise the provider tokenizes locally.
+        let servedPromptTokenCarry: SealedPromptTokenCarry? = {
+            guard PromptTokenCarryPolicy.enabledInProcess, blindFrame == nil,
+                let carry = inbound.extensions.promptTokenCarry,
+                let identity = slotEngineV2.promptWorkIdentity,
+                carry.matchesPromptContractID(identity.promptContractID),
+                servedPromptWork?.promptContractID == nil
+                    || servedPromptWork?.promptContractID == carry.promptContractID
+            else { return nil }
+            return carry
+        }()
         if slotEngineV2.ssdHybridCheckpointStore != nil {
             PrefixCacheReceiptEmitter.suppressLegacyCheckpointReceipts(
                 protocolVersion: prefixCacheProtocol, callbacks: &receiptCallbacks,
@@ -1200,15 +1247,21 @@ extension ProviderLoop {
 
             if rejectExpiredDeadline() { return }
 
-            // Reuses the single X25519 `beforenm` shared key computed during
-            // request decryption above, avoiding a redundant ~150 µs Curve25519
-            // scalar multiply before per-chunk XSalsa20-Poly1305 sealing (~1-2 µs).
+            // Reuses either the wire v2 session-derived response key or the
+            // single X25519 `beforenm` shared key computed during request
+            // decryption above, avoiding a redundant ~150 µs Curve25519 scalar
+            // multiply before per-chunk XSalsa20-Poly1305 sealing (~1-2 µs).
+            let responseSharedKey = wireV2Response?.sharedKey ?? sharedKey
             // Frames are padded only for a coordinator that asked to strip
             // the padding, and never for a blind request, whose frames the
-            // client opens (`ResponseFramePadding`).
+            // client opens (`ResponseFramePadding`). On wire v2 the sealer
+            // uses the session's derived per-request key and nonce prefix.
             let responseSealer = ResponseFrameSealer(
-                keyPair: kp, sharedKey: sharedKey, digestsFrames: blindFrame != nil,
-                padsFrames: blindFrame == nil && responsePadding == ResponseFramePadding.protocolVersion)
+                keyPair: kp, sharedKey: responseSharedKey,
+                prefix: wireV2Response?.prefix ?? ResponseFrameSealer.randomPrefix(),
+                digestsFrames: blindFrame != nil,
+                padsFrames: blindFrame == nil && responsePadding == ResponseFramePadding.protocolVersion,
+                fastPath: ProviderWireFastPath.isEnabled())
 
             /// Encrypts and emits an SSE frame string. Returns `false` if
             /// encryption failed — callers must abort the inference task
@@ -1217,6 +1270,31 @@ extension ProviderLoop {
             /// `flushImmediately: true` for a request's first content frame so
             /// Token-1 leaves immediately even under concurrent decode bursts.
             let emitSSE: @Sendable (String, Bool) -> Bool = { sseData, flushImmediately in
+                if wireV2Response != nil {
+                    let raw: Data
+                    do {
+                        raw = try responseSealer.sealFrameRaw(sseData.utf8)
+                    } catch {
+                        log.error("[\(requestId)] response-chunk encryption failed")
+                        providerStats.incrementChunkEncryptionErrors()
+                        finalizeProfile(0, 0, false, nil)
+                        lookupReceiptFinalizer.sendTerminal(
+                            .inferenceError(
+                                requestId: requestId,
+                                failure: InferenceFailure(
+                                    code: .encryptionFailure, statusCode: 502),
+                                profile: profile),
+                            fallbackFailure: .policy,
+                            send: send)
+                        return false
+                    }
+                    send.sendChunk(.inferenceChunkRaw(
+                        requestId: requestId,
+                        ciphertext: raw,
+                        publicKeyBase64: kp.publicKeyBase64
+                    ), flushImmediately: flushImmediately)
+                    return true
+                }
                 let encryptedPayload: EncryptedPayload
                 do {
                     encryptedPayload = try responseSealer.sealFrame(sseData.utf8)
@@ -1307,7 +1385,8 @@ extension ProviderLoop {
                 serviceReservationID: serviceReservationID,
                 serviceReservation: serviceReservation,
                 nativeConsumerLeaseProvider: nativeLeaseProvider,
-                promptWork: servedPromptWork
+                promptWork: servedPromptWork,
+                promptTokenCarry: servedPromptTokenCarry
             )
             }
 

@@ -113,10 +113,33 @@ struct KillSwitchForwardingTests {
         "DARKBLOOM_TOOL_ARGUMENT_FORMATS", "DARKBLOOM_TOOL_PATTERN_REGEX",
         // Standing wired residency for Qwen4-35B-A3B.
         "DARKBLOOM_QWEN4_WIRED_RESIDENCY",
+        // Model load/unload/hot-swap planner and transactional selection opt-in.
+        "DARKBLOOM_MODEL_HOTSWAP_ARCH",
         // The local API's TTFT trace (diagnostic) and its held head's first-token wake.
         "DARKBLOOM_TTFT_TRACE", "DARKBLOOM_LOCAL_HEAD_HOLD_WAKE",
         // Only me's lifecycle loop writes its state files on change.
         "DARKBLOOM_LIFECYCLE_WRITE_ON_CHANGE",
+        // Track 4 provider prefix-cache switches (default off; `1` opts in).
+        "DARKBLOOM_PREFIX_CACHE_ADVERT_COALESCE",
+        "DARKBLOOM_PREFIX_CACHE_MEDIA_PREFIX_KEYS",
+        "DARKBLOOM_PREFIX_CACHE_SSD_SHARED_WRITE_BUDGET",
+        "DARKBLOOM_PREFIX_CACHE_SSD_EXACT_BUDGET_ADMISSION",
+        "DARKBLOOM_PREFIX_CACHE_READY_FULL_ANCHORS",
+        "DARKBLOOM_PREFIX_CACHE_SSD_HIT_STAGE_FLOOR",
+        "DARKBLOOM_PREFIX_CACHE_SSD_FAST_CHECKPOINT_CODEC",
+        // Gemma 4's native encoder fast renderer is opt-in.
+        "DARKBLOOM_GEMMA4_NATIVE_ENCODER_FAST_RENDER",
+        // Track 4 MLX SDK prefix-cache switches forwarded verbatim.
+        "DARKBLOOM_PREFIX_MEDIA_BLOCK_KEYS",
+        "DARKBLOOM_PREFIX_REQUIRE_TENANT_SALT",
+        "DARKBLOOM_PREFIX_SHARED_MEDIA_PREFIX",
+        "DARKBLOOM_PREFIX_RECURRENT_PROMPT_END",
+        // Provider wire fast path (byte-exact).
+        "DARKBLOOM_PROVIDER_WIRE_FAST_PATH",
+        // Provider coordinator-link tuning.
+        "DARKBLOOM_PROVIDER_NET_TUNING",
+        // Qwen4 paged KV bounded-quantum tail.
+        "DARKBLOOM_QWEN4_PAGED_SEGMENT_TAIL",
     ]
 
     @Test func eachOptInIsForwardedOn() {
@@ -124,6 +147,49 @@ struct KillSwitchForwardingTests {
             #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key), "\(key)")
             let forwarded = Self.forwarded(key, "1")
             #expect(forwarded == "1", "\(key)")
+        }
+    }
+
+    @Test func modelHotSwapSwitchForwardsNonEmptyValuesAndDefaultsOn() {
+        let key = ModelHotSwapSwitch.environmentKey
+        #expect(key == "DARKBLOOM_MODEL_HOTSWAP_ARCH")
+        #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key))
+        #expect(!WatchdogAgent.passthroughEnvKeys.contains(key))
+        for value in ["1", "true", "on", "0", "off", "unexpected", " 0 "] {
+            #expect(Self.forwarded(key, value) == value, "\(value)")
+        }
+        #expect(Self.forwarded(key, "") == nil)
+        #expect(ModelHotSwapSwitch.isEnabled(environment: [:]))
+        #expect(ModelHotSwapSwitch.isEnabled(environment: [key: ""]))
+        #expect(!ModelHotSwapSwitch.isEnabled(environment: [key: "0"]))
+    }
+
+    @Test func providerPrefixCacheSwitchesForwardExactValues() {
+        for key in [
+            "DARKBLOOM_PREFIX_CACHE_ADVERT_COALESCE",
+            "DARKBLOOM_PREFIX_CACHE_MEDIA_PREFIX_KEYS",
+            "DARKBLOOM_PREFIX_CACHE_SSD_SHARED_WRITE_BUDGET",
+            "DARKBLOOM_PREFIX_CACHE_SSD_EXACT_BUDGET_ADMISSION",
+            "DARKBLOOM_PREFIX_CACHE_READY_FULL_ANCHORS",
+            "DARKBLOOM_PREFIX_CACHE_SSD_HIT_STAGE_FLOOR",
+            "DARKBLOOM_PREFIX_CACHE_SSD_FAST_CHECKPOINT_CODEC",
+        ] {
+            #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key), "\(key)")
+            for value in ["0", "false", "off", "on", "unexpected", " 0 "] {
+                #expect(Self.forwarded(key, value) == value, "\(key)=\(value)")
+            }
+        }
+    }
+
+    @Test func mlxPrefixCacheSwitchesForwardExactValues() {
+        for key in [
+            "DARKBLOOM_PREFIX_MEDIA_BLOCK_KEYS", "DARKBLOOM_PREFIX_REQUIRE_TENANT_SALT",
+            "DARKBLOOM_PREFIX_SHARED_MEDIA_PREFIX", "DARKBLOOM_PREFIX_RECURRENT_PROMPT_END",
+        ] {
+            #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key), "\(key)")
+            for value in ["1", "true", "on", "0"] {
+                #expect(Self.forwarded(key, value) == value, "\(key)=\(value)")
+            }
         }
     }
 

@@ -136,6 +136,11 @@ struct CompleteCheckpointStorageIdentity: Sendable {
             fields["storage.nativeOwnerIndices"] = pagedConfig.nativeLayerIndices.sorted().map(String.init).joined(separator: ",")
             fields["storage.segmentBytes"] = String(segmentBytes)
             fields["storage.maximumBufferBytes"] = String(pagedConfig.maxBufferLength)
+            // The parent policy keeps the parent fingerprint byte for byte; an
+            // opt-in tail layout never restores state written under another.
+            if pagedConfig.segmentTailPolicy != .powerOfTwo {
+                fields["storage.segmentTailPolicy"] = pagedConfig.segmentTailPolicy.rawValue
+            }
         }
         fields["storage.layout"] = backendLayout
         fingerprintFields = fields

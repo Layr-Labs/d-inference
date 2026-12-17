@@ -24,9 +24,16 @@ extension ProviderLoop {
     /// Best-effort and cheap; safe to call from the trust handler and the
     /// periodic capacity loop.
     internal func writeDaemonState() {
-        DaemonStateFile.write(
-            currentDaemonState(),
-            to: daemonStateFileOverride ?? DaemonStateFile.path())
+        let state = currentDaemonState()
+        let url = daemonStateFileOverride ?? DaemonStateFile.path()
+        guard providerTelemetryDaemonStateGate.enabled else {
+            DaemonStateFile.write(state, to: url)
+            return
+        }
+        guard providerTelemetryDaemonStateGate.shouldWrite(state) else { return }
+        if !DaemonStateFile.write(state, to: url) {
+            providerTelemetryDaemonStateGate.writeFailed()
+        }
     }
 
     /// The snapshot `writeDaemonState` persists. Split out so a test can
@@ -122,7 +129,9 @@ extension ProviderLoop {
             localAPIFailure: localEndpointFailure,
             bootSecurityHold: bootSecurityHoldKinds,
             // This process's own reading: the one the coordinator's serving-volume rule judges.
-            servingVolumeRefusal: ServingVolumeCheck.redactedRefusal(ServingVolumeCheck.liveAtStart)
+            servingVolumeRefusal: ServingVolumeCheck.redactedRefusal(ServingVolumeCheck.liveAtStart),
+            pressure: state.pressure,
+            pressureShedRefusals: pressureShedRefusals == 0 ? nil : pressureShedRefusals
         )
         snapshot.recentUnloads = recentUnloads.isEmpty ? nil : recentUnloads
         return snapshot

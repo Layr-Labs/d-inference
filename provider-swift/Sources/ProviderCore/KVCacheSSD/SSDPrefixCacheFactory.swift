@@ -342,12 +342,20 @@ enum SSDPrefixCacheFactory {
             onConstructionFailure?(.writeBudgetUnavailable)
             return nil
         }
+        let sharedAccount = SSDPrefixCachePolicy.sharedWriteBudget(environment: environment)
+            ? SSDWriteSharedBudgetRegistry.shared.account(
+                root: wholeRoot,
+                capBytesPerDay: maxWriteBytesPerDay,
+                repeatReserveFraction: 0,
+                writeBudget: writeBudget)
+            : nil
         let cache = SSDPrefixCache(
             config: config,
             kekKey: kekKey,
             kvBudget: kvBudget,
             maxWriteBytesPerDay: maxWriteBytesPerDay,
             writeBudget: writeBudget,
+            sharedWriteBudgetAccount: sharedAccount,
             strictFsync: SSDPrefixCachePolicy.strictFsync(environment: environment),
             diskBudgetBytes: { [wholeRoot, dir] in
                 PrefixCachePolicy.ssdDiskBudgetBytes(

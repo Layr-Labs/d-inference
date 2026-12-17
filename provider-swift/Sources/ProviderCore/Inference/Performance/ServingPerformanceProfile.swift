@@ -147,16 +147,38 @@ public enum ServingPerformanceProfiles {
     /// Engine overrides change the measured runtime. MTP is matched separately
     /// against its exact verified assistant/configuration; arbitrary process
     /// tuning still cannot borrow a reviewed default curve. A reviewed native
-    /// Qwen4 kernel or fusion kill switch at its restoring value or default is
-    /// not tuning (`Qwen4KillSwitches.keepsServingProfile`); a switch that
-    /// changes how many rows batch or speculate still is.
+    /// Qwen4 or Gemma 4 kernel, fusion, scheduling or default-off switch at its
+    /// restoring value or default is not tuning (`Qwen4KillSwitches` /
+    /// `Gemma4KillSwitches`); a switch that changes how many rows batch or
+    /// speculate, an on value, or an unknown key still is. Release defaults
+    /// injected by `SDKFeatureDefaults` are not operator overrides.
     static func runtimeOverridesAreAbsent(_ environment: [String: String], modelType: String? = nil) -> Bool {
+        runtimeOverridesAreAbsent(environment, modelType: modelType, injected: SDKFeatureDefaults.injectedKeys)
+    }
+
+    /// The same gate with an explicit set of release-injected keys, so a
+    /// read-only diagnostic can evaluate operator-set values without the
+    /// calling process's applied defaults.
+    static func runtimeOverridesAreAbsent(
+        _ environment: [String: String], modelType: String? = nil, injected: Set<String>
+    ) -> Bool {
         !environment.keys.contains { key in
+            if SDKFeatureDefaults.isInjected(key, in: environment, injected: injected) {
+                return false
+            }
             if key == EngineV2Factory.qwen4A3BStripeKey {
                 return EngineV2Factory.qwen4A3BStripeOverride(modelType: modelType, environment: environment) != nil
             }
             if let value = environment[key], Qwen4KillSwitches.keepsServingProfile(key: key, value: value) {
                 return false
+            }
+            if let value = environment[key], Gemma4KillSwitches.keepsServingProfile(key: key, value: value) {
+                return false
+            }
+            if key == "DARKBLOOM_CERTIFIED_TOKENS" {
+                let raw = (environment[key] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    .lowercased()
+                return ["0", "false", "off", "no"].contains(raw)
             }
             if key == EngineV2KVQuantizationPolicy.environmentKey {
                 return (try? EngineV2KVQuantizationPolicy.parseSelection(environment[key] ?? "")) != .native
@@ -166,6 +188,7 @@ public enum ServingPerformanceProfiles {
                     environment[key] ?? "", purpose: .checkpoint)) == nil
             }
             return key.hasPrefix("DARKBLOOM_CBV2_") || key.hasPrefix("DARKBLOOM_QWEN4_")
+                || key.hasPrefix("DARKBLOOM_GEMMA4_") || key.hasPrefix("DARKBLOOM_GEMMA_")
         }
     }
 

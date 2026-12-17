@@ -50,6 +50,7 @@ actor PrefixCacheEvidenceSequencer {
     private let sequenceProvider: (@Sendable (String) -> UInt64?)?
     private nonisolated let enqueueGate = PrefixCacheEvidenceEnqueueGate()
     private var activeCapability: PrefixCacheV2Capability?
+    private var sequenceEpoch: String?
     private var nextSequence: UInt64 = 1
     private var nextCommandID: UInt64 = 1
     private var pendingCommands: [UInt64: Command] = [:]
@@ -189,14 +190,20 @@ actor PrefixCacheEvidenceSequencer {
     private func current(_ context: Context) -> Bool {
         guard let live = capabilityProvider() else {
             activeCapability = nil
-            nextSequence = 1
             requests.removeAll(keepingCapacity: false)
             return false
         }
         if live != activeCapability {
             activeCapability = live
-            nextSequence = 1
             requests.removeAll(keepingCapacity: false)
+        }
+        // The coordinator watermark is keyed by (provider, model, epoch, tier)
+        // and must strictly increase. Only a new epoch restarts the in-memory
+        // sequence; a same-epoch capability change (or a transient nil blip)
+        // keeps advancing so a late receipt cannot duplicate or regress.
+        if live.cacheEpoch != sequenceEpoch {
+            sequenceEpoch = live.cacheEpoch
+            nextSequence = 1
         }
         return live == context.capability
     }
@@ -244,6 +251,10 @@ actor PrefixCacheEvidenceSequencer {
         guard let sequence = takeSequence(expectedEpoch: context.capability.cacheEpoch) else {
             return
         }
+        // Allocation can await durable epoch state; revalidate before wire
+        // emission so a rotation/close in that window never sends a stale
+        // receipt under the advertised maker epoch.
+        guard current(context) else { return }
         send.send(.prefixCacheLookupV2(ProviderMessage.PrefixCacheLookupV2(
             requestId: context.requestID,
             cacheReceiptNonce: context.nonce,
@@ -358,6 +369,7 @@ actor PrefixCacheEvidenceSequencer {
             result.requiredRecomputeTokens <= readyTokens
         else { return }
         guard let sequence = takeSequence(expectedEpoch: context.capability.cacheEpoch) else { return }
+        guard current(context) else { return }
         send.send(.prefixCacheReadyV2(ProviderMessage.PrefixCacheReadyV2(
             requestId: context.requestID,
             cacheReceiptNonce: context.nonce,

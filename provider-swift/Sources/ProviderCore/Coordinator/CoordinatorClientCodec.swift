@@ -22,7 +22,16 @@ public enum CoordinatorClientCodec {
         memberRegistrationNonce: String? = nil,
         clusterResume: ClusterMembership.Resume? = nil,
         appAttestResumeNonce: String? = nil,
-        busy: ProviderBusy? = nil
+        busy: ProviderBusy? = nil,
+        chunkFramingProtocol: Int? = nil,
+        chunkFramingOptIn: Bool? = nil,
+        wireProtocol: Int? = nil,
+        wireSessionID: String? = nil,
+        wireSessionPublicKey: String? = nil,
+        wireV2OptIn: Bool? = nil,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        pressureProtocol: Int? = nil,
+        pressure: ProviderPressureSignal? = nil
     ) -> ProviderMessage {
         // A token that arrived after the config was built (APNs slow at startup)
         // overrides the config value so a reconnect re-registers WITH it.
@@ -70,6 +79,12 @@ public enum CoordinatorClientCodec {
         // inventory separately; the coordinator closes the connection on any
         // role-field mismatch (darkbloom-platform coordinator/protocol/execution_role.go).
         let memberMode = config.executionRole == .clusterMember
+        let offeredChunkFraming = CompactChunkFraming.offeredProtocol(
+            optIn: chunkFramingOptIn, configured: chunkFramingProtocol, environment: environment)
+        let wireOffered = WireV2.offeredProtocol(
+            optIn: wireV2OptIn, configured: wireProtocol, environment: environment)
+        let hasWireSession = wireSessionID != nil && wireSessionPublicKey != nil
+        let offeredWireProtocol = (!memberMode && hasWireSession) ? wireOffered : nil
         return .register(ProviderMessage.Register(
             hardware: config.hardware,
             models: memberMode ? [] : servingModels,
@@ -112,7 +127,13 @@ public enum CoordinatorClientCodec {
             requestSigning: memberMode ? nil : config.blindRequests.flatMap {
                 ProviderRequestSigning(pins: $0.pins, now: Date())
             },
-            attestationSigningProtocol: AttestationSigningProtocol.advertised.rawValue
+            attestationSigningProtocol: AttestationSigningProtocol.advertised.rawValue,
+            chunkFramingProtocol: offeredChunkFraming,
+            wireProtocol: offeredWireProtocol,
+            wireSessionID: offeredWireProtocol == nil ? nil : wireSessionID,
+            wireSessionPublicKey: offeredWireProtocol == nil ? nil : wireSessionPublicKey,
+            pressureProtocol: pressureProtocol,
+            pressure: pressure
         ))
     }
 
@@ -134,7 +155,16 @@ public enum CoordinatorClientCodec {
         memberRegistrationNonce: String? = nil,
         clusterResume: ClusterMembership.Resume? = nil,
         appAttestResumeNonce: String? = nil,
-        busy: ProviderBusy? = nil
+        busy: ProviderBusy? = nil,
+        chunkFramingProtocol: Int? = nil,
+        chunkFramingOptIn: Bool? = nil,
+        wireProtocol: Int? = nil,
+        wireSessionID: String? = nil,
+        wireSessionPublicKey: String? = nil,
+        wireV2OptIn: Bool? = nil,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        pressureProtocol: Int? = nil,
+        pressure: ProviderPressureSignal? = nil
     ) throws -> Data {
         try ProviderProtocolCodec.encodeProviderMessage(
             registrationMessage(
@@ -155,7 +185,16 @@ public enum CoordinatorClientCodec {
                 memberRegistrationNonce: memberRegistrationNonce,
                 clusterResume: clusterResume,
                 appAttestResumeNonce: appAttestResumeNonce,
-                busy: busy
+                busy: busy,
+                chunkFramingProtocol: chunkFramingProtocol,
+                chunkFramingOptIn: chunkFramingOptIn,
+                wireProtocol: wireProtocol,
+                wireSessionID: wireSessionID,
+                wireSessionPublicKey: wireSessionPublicKey,
+                wireV2OptIn: wireV2OptIn,
+                environment: environment,
+                pressureProtocol: pressureProtocol,
+                pressure: pressure
             )
         )
     }
@@ -178,7 +217,9 @@ public enum CoordinatorClientCodec {
         modelAutopilot: ModelAutopilotSnapshot? = nil,
         clusterSession: ClusterSessionStatus? = nil,
         busy: ProviderBusy? = nil,
-        coordinatorConnectionCheck: String? = nil
+        coordinatorConnectionCheck: String? = nil,
+        pressureProtocol: Int? = nil,
+        pressure: ProviderPressureSignal? = nil
     ) -> ProviderMessage {
         .heartbeat(ProviderMessage.Heartbeat(
             status: status,
@@ -198,13 +239,16 @@ public enum CoordinatorClientCodec {
             modelAutopilot: modelAutopilot,
             clusterSession: clusterSession,
             busy: busy,
-            coordinatorConnectionCheck: coordinatorConnectionCheck
+            coordinatorConnectionCheck: coordinatorConnectionCheck,
+            pressureProtocol: pressureProtocol,
+            pressure: pressure
         ))
     }
 
     public static func providerMessage(for outbound: OutboundMessage) -> ProviderMessage {
         switch outbound {
         case .drainBarrier(let id): return .drainBarrier(id)
+        case .drainBarrierNotice(let notice): return .drainBarrierNotice(notice)
         case .serviceReservationReleased(let id):
             return .serviceReservationReleased(id)
 
@@ -216,6 +260,18 @@ public enum CoordinatorClientCodec {
                 requestId: requestId,
                 data: data,
                 encryptedData: encryptedData
+            ))
+
+        case .inferenceChunkRaw(let requestId, let ciphertext, let publicKeyBase64):
+            // Only sent on a negotiated v2 session, where it is intercepted by
+            // ChunkSender before JSON encoding. Reaching the JSON encoder is a
+            // programming error: encode the same chunk in the legacy shape.
+            return .inferenceResponseChunk(ProviderMessage.InferenceResponseChunk(
+                requestId: requestId,
+                data: "",
+                encryptedData: EncryptedPayload(
+                    ephemeralPublicKey: publicKeyBase64,
+                    ciphertext: ciphertext.base64EncodedString())
             ))
 
         case .inferenceComplete(let requestId, let usage, let profile, let encryptedUsage, let blindUsage):
@@ -234,7 +290,9 @@ public enum CoordinatorClientCodec {
             return .inferenceError(ProviderMessage.InferenceError(
                 requestId: requestId,
                 failure: failure,
-                profile: profile?.wireObject()
+                profile: profile?.wireObject(),
+                retryAfterMs: failure.retryAfterMs,
+                shedReason: failure.shedReason
             ))
 
         case .attestationResponse(let payload):
@@ -338,8 +396,75 @@ public enum CoordinatorClientCodec {
             .map(\.id)).sorted()
     }
 
-    public static func encodeOutboundMessage(_ outbound: OutboundMessage) throws -> Data {
-        try ProviderProtocolCodec.encodeProviderMessage(providerMessage(for: outbound))
+    public static func encodeOutboundMessage(
+        _ outbound: OutboundMessage,
+        compactChunkFraming: Bool = false,
+        wireFastPath: Bool = false
+    ) throws -> Data {
+        if case .inferenceChunk(let requestId, let data, let encryptedData) = outbound {
+            if compactChunkFraming {
+                return try CompactChunkFraming.encode(ProviderMessage.InferenceResponseChunk(
+                    requestId: requestId, data: data, encryptedData: encryptedData))
+            }
+            if wireFastPath,
+               let fast = encodeFastInferenceChunk(
+                    requestId: requestId, data: data, encryptedData: encryptedData) {
+                return fast
+            }
+        }
+        return try ProviderProtocolCodec.encodeProviderMessage(providerMessage(for: outbound))
+    }
+
+    /// Fast path for the encrypted inference chunk hot path: emits the same
+    /// sorted-key JSON bytes as `ProviderProtocolCodec.encodeProviderMessage`
+    /// without constructing a `ProviderMessage` or walking it with
+    /// `JSONEncoder`. Returns nil when any string holds a byte whose JSON
+    /// escaping could differ (quotes, backslashes, control characters or
+    /// non-ASCII), so the caller falls back to the standard encoder.
+    static func encodeFastInferenceChunk(
+        requestId: String,
+        data: String,
+        encryptedData: EncryptedPayload?
+    ) -> Data? {
+        guard jsonSafeASCII(requestId), jsonSafeASCII(data) else { return nil }
+        if let encryptedData {
+            guard jsonSafeASCII(encryptedData.ciphertext),
+                  jsonSafeASCII(encryptedData.ephemeralPublicKey) else { return nil }
+        }
+        let capacity = 96 + data.utf8.count + requestId.utf8.count
+            + (encryptedData.map {
+                $0.ciphertext.utf8.count + $0.ephemeralPublicKey.utf8.count
+            } ?? 0)
+        var out = Data()
+        out.reserveCapacity(capacity)
+        out.append(0x7B)
+        var wroteField = false
+        if !data.isEmpty {
+            out.append(contentsOf: "\"data\":\"".utf8)
+            out.append(contentsOf: data.utf8)
+            out.append(0x22)
+            wroteField = true
+        }
+        if let encryptedData {
+            if wroteField { out.append(0x2C) }
+            out.append(contentsOf: "\"encrypted_data\":{\"ciphertext\":\"".utf8)
+            out.append(contentsOf: encryptedData.ciphertext.utf8)
+            out.append(contentsOf: "\",\"ephemeral_public_key\":\"".utf8)
+            out.append(contentsOf: encryptedData.ephemeralPublicKey.utf8)
+            out.append(contentsOf: "\"}".utf8)
+            wroteField = true
+        }
+        if wroteField { out.append(0x2C) }
+        out.append(contentsOf: "\"request_id\":\"".utf8)
+        out.append(contentsOf: requestId.utf8)
+        out.append(contentsOf: "\",\"type\":\"inference_response_chunk\"}".utf8)
+        return out
+    }
+
+    private static func jsonSafeASCII(_ string: String) -> Bool {
+        string.utf8.allSatisfy { byte in
+            byte >= 0x20 && byte < 0x7F && byte != 0x22 && byte != 0x5C
+        }
     }
 
     public static func encodeOutboundMessageString(_ outbound: OutboundMessage) throws -> String {

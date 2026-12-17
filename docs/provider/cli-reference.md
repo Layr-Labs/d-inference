@@ -215,6 +215,7 @@ Subcommands declared by `Darkbloom.configuration.subcommands`:
 | `restart` | Drain, restart with recorded configuration, and confirm fresh authorization | ✓ | `RestartCommand.swift` (`Restart`) |
 | `status` | Config, hardware, schedule, live daemon state (including the coordinator's last `Trust: <level> / <status>` message and the answers in progress), per-slot KV/MTP posture; `--json` prints the answers in progress only | ✓ | `StatusCommand.swift` (`Status`) |
 | `doctor` | Diagnostics (see [troubleshooting](./troubleshooting.md#doctor-checks)) | ✓ | `DoctorCommand.swift` (`Doctor`) |
+| `switch-matrix` | Read-only LaunchAgent switch forwarding activation matrix ([reference](../reference/provider-switch-activation-matrix.md)); `--key`, `--json`, `--markdown`, `--environment` | | `SwitchMatrixCommand.swift` (`SwitchMatrix`) |
 | `models` | `list`, `catalog`, `download`, `remove` | ✓ | `ModelsCommand.swift` (`Models`) |
 | `local` | Serve only you: start Only me where nothing serves, then print the local API's address and key; where Darkbloom serves, ask in a terminal before switching ([below](#darkbloom-local)) | | `LocalCommand.swift` (`Local`) |
 | `route` | Where your requests go when this Mac's local API can't take them: `this-mac`, `my-macs` or `my-macs-first` saves `[local] route` ([below](#darkbloom-route-this-mac-my-macs-my-macs-first)); `key` saves the account API key | ✓ | `RouteCommand.swift` (`Route`), `RouteChoiceCommand.swift` (`RouteChoiceFlow`) |
@@ -2251,6 +2252,23 @@ See [architecture](../architecture/model-autopilot.md) and
 | `disable` | `<feature>` | `String` | — | Write it off |
 
 Feature ids and semantics: [beta features](./beta-features.md).
+
+## `darkbloom config-schema`
+
+Read-only schema introspection for the three reviewed provider switch
+registries: `Qwen4KillSwitches.all`, `Gemma4KillSwitches.all` and
+`BetaFeatures.all`. It projects them into one versioned catalog
+(`darkbloom_provider_switch_schema_v1`) and changes no setting; the matrix in
+[provider switch schema](../reference/provider-switch-schema.md) is generated
+from it. LaunchAgent passthrough-only switches (for example
+`DARKBLOOM_PREFIX_CACHE`, `DARKBLOOM_CBV2_MTP`),
+`Gemma4KillSwitches.ignoredServingProfileKeys` and beta environment
+alternatives are outside this schema.
+
+| Flag | Type | Default | Effect |
+|---|---|---|---|
+| `--format <markdown\|json>` | enumeration | `markdown` | Print the switch matrix or the versioned JSON document |
+| `--validate` | flag | `false` | Check schema invariants; exit non-zero and list every violation |
 
 ### `darkbloom fan`
 
@@ -4437,6 +4455,7 @@ override `provider.toml` for one process, are in
 | `[provider] memory_reserve_gb | 4 | GiB withheld from the selected OS-available/MLX load budget; the larger unified-cap reserve still applies. By default OS availability includes inactive pages or, when larger, the reclaimable file page cache, so this is not a free-page floor. Set process-start DARKBLOOM_MEMORY_AVAILABILITY=free-only for shared hosts; see [memory admission](https://github.com/Layr-Labs/darkbloom-platform/blob/48a198c71a2d30feec5597bacf1101120f7f955d/docs/architecture/scheduling.md#shared-host-memory-admission). |
 | `[provider] auto_update` | `true` | Startup + periodic self-update; on a `darkbloom cluster` Mac, the pair's coordinated update at its update slot ([cluster service](cluster-always-on.md#the-pairs-coordinated-update)) |
 | `[provider] auto_restart` | `true` | Arm the watchdog LaunchAgent |
+| `[provider] pressure_signals` | `false` | Config-backed beta `pressure-signals` (`provider-swift/Sources/ProviderCore/Config/BetaFeatures.swift`; `ProviderSettings.pressureSignals`). `DARKBLOOM_PROVIDER_PRESSURE_PROTOCOL` (primary) or `DARKBLOOM_PROVIDER_PRESSURE_SIGNALS` (alias) explicitly overrides it for one process: `1`/`true`/`on`/`yes` enable, `0`/`false`/`no`/`off` disable, unset or unknown defers to config; both are on the LaunchAgent passthrough list. When `true` the provider publishes `pressure_protocol: 1` and the optional `pressure` snapshot on `register`/`heartbeat`, sheds new coordinator work early under thermal/memory/queue pressure with `retry_after_ms` (never cancelling active work), and may carry `drain_reason`/`drain_deadline_ms` on `provider_drain`. Off (default) keeps the parent wire and admission behavior byte-for-byte. Restart after changing; see [beta features](./beta-features.md) and [protocol messages](../reference/protocol-messages.md#pressure-and-drain-signals) |
 | `[provider] update_jitter_seconds` | `300` | Max random delay before an automatic install or a network provider drains a model for a prepared MTP replacement; serving continues during the delay. `0` disables jitter; capped at `3600`. Only me's (`--local`) MTP upgrades skip this delay. Random staggering provides no fleet availability guarantee (`provider-swift/Sources/ProviderCore/Config/ProviderConfig.swift`, `updateJitterSeconds`; `provider-swift/Sources/ProviderCore/Update/UpdateJitter.swift`, `delay`; `provider-swift/Sources/ProviderCore/ProviderLoop+MTPDrain.swift`, `waitBeforeMTPUpgradeDrain`) |
 | `[backend] enabled_models` | `[]` | Advertise only these ids; empty = all serveable. When set, it also bounds coordinator model commands and rollouts ([operator filter](../reference/configuration.md#provider-model-selection)) |
 | `[backend] model_cache_directory` | unset | Explicit saved hub directory; set or import once with `models location`, clear with `--reset`. Ambient cache variables never override it; hand-written relative paths are anchored to the config file (`provider-swift/Sources/ProviderCore/Config/ModelCacheConfiguration.swift`, `ConfigManager.modelCacheDirectory`) |
@@ -4520,6 +4539,12 @@ see the [scheduler environment reference](../reference/configuration.md#engine-a
 sets it (`0` turns budgets off for every family, `1` on); see [native reasoning budgets](../reference/configuration.md#native-reasoning-budgets)
 for its default, values and supported request behavior.
 
+The default-off [model hot-swap planner](../reference/configuration.md#model-loadunloadhot-swap-planner)
+switch `DARKBLOOM_MODEL_HOTSWAP_ARCH` is forwarded verbatim when non-empty by
+`LaunchAgent.inferencePassthroughEnvKeys`; an explicit empty value is dropped and
+still means off. Unset or an off word restores the parent selection path in
+foreground and launchd jobs.
+
 The SDK's [Gemma row-mapped NAX route](../reference/configuration.md#gemma-4-row-mapped-nax)
 is enabled by default within its hardware and model guards. The provider forwards
 `DARKBLOOM_GEMMA4_NAX_ROW_MAP` verbatim, including an explicit empty value, when
@@ -4576,7 +4601,12 @@ no release or catalog command.
 provider plist's `EnvironmentVariables`
 (`provider-swift/Sources/ProviderCore/Service/LaunchAgent.swift`,
 `passthroughEnvKeys` + `inferencePassthroughEnvKeys`,
-`passthroughEnvironment`). Every other variable — including `PATH` and all the
+`passthroughEnvironment`). Their allowlists, per-switch value rules and the
+watchdog mirror live in
+`provider-swift/Sources/ProviderCore/Service/LaunchAgentForwardingRegistry.swift`
+(`LaunchAgentForwardingRegistry`); see the
+[forwarding registry reference](../reference/configuration.md#launchagent-forwarding-registry).
+Every other variable — including `PATH` and all the
 media, remaining SSD-prefix and memory-cap tunables — reaches the engine only under
 `darkbloom start --local` (`--here`) or, in a debug build, `darkbloom start --foreground`. The `DARKBLOOM_PREFIX_CACHE` switch
 defaults to enabled for the exact Qwen, Nemotron Lightning and Bonsai 2 artifacts,
@@ -4618,6 +4648,7 @@ must support the checkpoint contract described in
 | `DARKBLOOM_MIMO_COMPLETE_PREFIX` | `provider-swift/Sources/ProviderCore/Inference/PrefixCache/PrefixCachePolicy+Activation.swift` (`isMiMoCompletePrefixEnabled`); unset/empty uses the model default; `0` disables native MiMo text-prefix caching |
 | `DARKBLOOM_PREFIX_CACHE_SSD_INCREMENTAL_CHECKPOINTS` | `provider-swift/Sources/ProviderCore/KVCacheSSD/SSDPrefixCachePolicy.swift` (`incrementalCheckpoints`); a negative value writes complete checkpoints instead of deltas |
 | `DARKBLOOM_PREFIX_CACHE_PARALLEL_STAGE` | `provider-swift/Sources/ProviderCore/KVCacheSSD/SSDPrefixCachePolicy.swift` (`parallelStage`); on by default, `0`/`false`/`no`/`off` restores the sequential checkpoint stage and the one-thread row decode (SDK `CBv2NativeCheckpointRowDecoder`); forwarded to the daemon |
+| `DARKBLOOM_PREFIX_CACHE_SSD_PINNED_RECOVERY_SCAN` | `provider-swift/Sources/ProviderCore/KVCacheSSD/SSDPrefixCachePolicy.swift` (`pinnedRecoveryScan`); an affirmative value runs the startup SSD recovery scan and orphan-temp sweep through pinned no-follow directory descriptors (default off; forwarded to the daemon) |
 | `DARKBLOOM_PREFIX_CACHE_SSD_TERMINAL_BEFORE_PUBLICATION` | `provider-swift/Sources/ProviderCore/KVCacheSSD/SSDPrefixCachePolicy.swift` (`terminalBeforePublication`); an affirmative value answers an unseeded donor before its complete-checkpoint write settles (default off; not on Nemotron Super, GLM-5.3-Flash or MiMo V2.6) |
 | `DARKBLOOM_MIMO_PERSISTENT_WIRED_RESIDENCY` | `provider-swift/Sources/ProviderCore/Inference/Engine/Factory/MiMo/MiMoV26WiredResidency.swift` (`isEnabled`) |
 | `DARKBLOOM_GLM_PERSISTENT_WIRED_RESIDENCY` | `provider-swift/Sources/ProviderCore/Inference/Models/GLM5Next/GLM5NextWiredResidency.swift` (`isEnabled`); on by default, `0`/`false`/`no`/`off` rolls back to per-command-buffer residency |
@@ -4910,3 +4941,29 @@ The daemon allow-list forwards `DARKBLOOM_QWEN_ABSORB_STRAY_THINK_CLOSE`; see it
 [values, default and behavior](../reference/configuration.md#qwen-stray-thinking-close-markers).
 Set it before starting or restarting the daemon. An environment change does
 not alter an already-running daemon.
+
+
+## `darkbloom switch-matrix`
+
+Prints the provider switch forwarding activation matrix: for every LaunchAgent
+allowlist key, reviewed Qwen4/Gemma 4 switch catalog entry and special
+forwarding path, it shows the value a foreground process sees, the value
+`LaunchAgent.passthroughEnvironment` returns, the value the single-Mac service
+plist writes, and whether reviewed serving profiles survive for non-Qwen4 model
+types (`keepsReviewedProfile`) and for Qwen4-35B-A3B model types
+(`keepsReviewedProfileForQwen4ModelTypes`; `profileModelTypeDependentValues`
+names values such as the reviewed `DARKBLOOM_QWEN4_A3B_PREFILL_STRIPE` widths
+that differ between the scopes). `--key <KEY>` selects one key, `--json`
+emits the summary and rows, `--markdown` emits the Markdown table and
+`--environment` reports only operator-set known keys in the current
+environment, excluding release defaults injected by `SDKFeatureDefaults` and
+Qwen4 residency projected from `provider.toml` (`forwarded`, `canonicalized`,
+`foreground-only` or `empty-dropped`). An unknown `--key` and the
+`--json --markdown` or `--environment --markdown` combinations are rejected
+with exit 64.
+
+The command is read-only: it does not read or rewrite the installed plist, call
+`launchctl` or touch a running service. A restart reuses the saved plist; stop
+and start with the intended environment to regenerate it. See the
+[activation matrix reference](../reference/provider-switch-activation-matrix.md)
+and `provider-swift/Sources/ProviderCore/Config/ProviderSwitchActivationMatrix.swift`.

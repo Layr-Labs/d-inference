@@ -24,6 +24,14 @@ batch chaining, so the feature carries no throughput qualification.
 
 ## Context
 
+The optional [model load/unload/hot-swap architecture](model-hot-swap.md) uses
+the same `ModelLoadAdmission` free-memory and required-load arithmetic as the
+runtime load gate: it checks a target's physical ceiling and load headroom
+before naming a retirement, and it checks feasibility against every permitted
+idle eviction plus reclaimable cache before naming an eviction victim. Its switch
+(`DARKBLOOM_MODEL_HOTSWAP_ARCH`) defaults off and changes no other hardware
+eligibility or memory grant.
+
 Automatic local cluster batching prices each lane's full registered request
 state on each rank, verifies that quote covers the layout's complete layer
 state, and retains ordinary shared work, prefill transients, LOAD and headroom
@@ -1762,3 +1770,61 @@ fixtures do not qualify model residency, throughput or concurrent GPU loads.
 The [qwen stray thinking-close markers](inference.md#qwen-stray-thinking-close-markers) switch changes prompt/output
 processing only. It adds no hardware capability or memory grant; parser
 fixtures do not qualify model residency, throughput or concurrent GPU loads.
+
+## Co-resident model memory (opt-in)
+
+`DARKBLOOM_CORESIDENCY_MM` is an off-by-default load-time memory manager for
+Macs that keep more than one model resident. With it unset, empty or any value
+other than an explicit on word, `evictUntilAvailable` runs the parent LRU
+load-time path byte for byte and none of the planner code runs. The SDK's
+`DARKBLOOM_MMAP_WEIGHTS` is a separate off-by-default switch read by
+`libs/mlx-swift-lm`; both are forwarded through the LaunchAgent passthrough
+list. See the [configuration reference](../reference/configuration.md#memory-and-media-budgets).
+
+The manager keeps the same admission facts as
+`ModelLoadAdmission.freeForLoadGb` and `UnifiedMemoryCap` — hard cap, load
+reserve, resolved activation reserve, minimum load KV and outstanding
+unmaterialized ledger commitments — and plans one action per iteration:
+
+1. **Release reclaimable memory first.** Drop the MLX buffer cache, the RAM-only
+   prefix tier and retained KV segments, then re-sample. These are not resident
+   weights or a survivor's serviceable KV. A refusal that would be returned
+   while this release is pending instead executes the release once and replans.
+2. **Arbitrate weights against KV slack.** Shrink an over-provisioned survivor's
+   KV grant toward its serviceability floor, under the engine's existing
+   re-slice gate and with the grant clamped at or above that floor, before any
+   model is unloaded, only when eviction is allowed. Unknown floors keep the
+   grant untouched; a preload (`allowEviction: false`) never shrinks survivors. If a later step
+   needs to give up or fails, the interrupted re-slice is restored and survivors
+   grow back.
+3. **Evict by least-recent use.** Choose the least recently used evictable
+   resident (ties: most recently loaded first, then model id), never one
+   protected by an eviction exclusion, and only after checking that removing it
+   makes the load fit. If no victim makes it feasible, refuse without evicting.
+4. **Refuse ping-pong swaps.** If the target itself was unloaded for memory
+   within the previous 30 s and meeting this load would require another eviction, refuse
+   with a retry hint instead of swapping models again. A load that is satisfied
+   by reclaiming or shrinking does not trip the guard. `allowEviction: false`
+   always refuses without unloading.
+
+Refusals surface as the existing `InferenceError.modelLoadFailed` with the
+incomplete memory, exclusion or anti-thrash details appended; the parent path
+without the switch is unchanged. The pure planner is in
+`provider-swift/Sources/ProviderCore/Inference/Memory/CoResidencyMemoryManager.swift`
+and its provider integration is `ProviderLoop+CoResidency.swift`.
+
+`DARKBLOOM_MMAP_WEIGHTS` replaces the stock loader only for checkpoints the
+mapped path can represent. Each shard's header is read and validated against the
+file size, only tensors the caller's `isRead` filter accepts are mapped, and
+adjacent read tensors are merged into page-aligned ranges split at about 1 GiB
+(never over Int32.max). Tensors
+are zero-copy views over `MLXArray(rawPointer:)`; ownership is released when
+MLX frees the array, and ownerless mappings park in a bounded LRU (64 ranges,
+64 GiB) keyed by path, offset, length and stat fingerprint for warm re-entry.
+Malformed headers (including huge header lengths rejected before narrowing),
+zero-byte tensors, tensors or ranges beyond Int32.max MLX shape limits, and
+mapping failures return `nil` so the stock loader runs unchanged. The pure header scanner lives
+in `Libraries/MLXLMCommon/MappedSafetensorsIndex.swift` and the MLX wrapper in
+`MappedWeightLoading.swift`. GPU byte-identity and page-reuse qualification
+remain separate; unit tests cover the header scanner and kernel tests cover the
+mapped/stock parity path.

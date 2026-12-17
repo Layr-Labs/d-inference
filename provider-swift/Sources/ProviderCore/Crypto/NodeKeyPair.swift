@@ -273,9 +273,9 @@ public struct NodeKeyPair: Sendable {
     /// A box sealed with a precomputed key is the secretbox of that key
     /// (`crypto_box_easy_afternm` is `crypto_secretbox_easy`), which is the
     /// only libsodium seal swift-sodium exposes with an explicit nonce.
-    func encryptPayloadFast(
+    func encryptRawWithSharedKey(
         sharedKey: Data, plaintext: some Collection<UInt8>, nonce: [UInt8]
-    ) throws -> EncryptedPayload {
+    ) throws -> Data {
         guard nonce.count == naclNonceSize else { throw CryptoError.encryptionFailed }
         let sealed = withZeroedCopy(of: plaintext) { message in
             withZeroedCopy(of: sharedKey) { key -> Bytes? in
@@ -286,9 +286,65 @@ public struct NodeKeyPair: Sendable {
         var combined = Data(capacity: naclNonceSize + sealed.count)
         combined.append(contentsOf: nonce)
         combined.append(contentsOf: sealed)
-        return EncryptedPayload(
+        return combined
+    }
+
+    func encryptPayloadFast(
+        sharedKey: Data, plaintext: some Collection<UInt8>, nonce: [UInt8]
+    ) throws -> EncryptedPayload {
+        EncryptedPayload(
             ephemeralPublicKey: publicKeyBase64,
-            ciphertext: combined.base64EncodedString()
+            ciphertext: try encryptRawWithSharedKey(
+                sharedKey: sharedKey, plaintext: plaintext, nonce: nonce
+            ).base64EncodedString()
+        )
+    }
+
+    /// Fast-path variant returning raw `nonce ‖ tag ‖ encrypted_data` bytes
+    /// using caller-owned buffers. The caller owns and zeroes `sharedKeyBytes`
+    /// and `plaintextBytes`.
+    func encryptRawFastPrepared(
+        sharedKeyBytes: Bytes,
+        plaintextBytes: Bytes,
+        nonce: Bytes,
+        digest: inout SHA256?
+    ) throws -> Data {
+        guard sharedKeyBytes.count == 32, nonce.count == naclNonceSize else {
+            throw CryptoError.encryptionFailed
+        }
+        guard let sealed = sodium.secretBox.seal(
+            message: plaintextBytes, secretKey: sharedKeyBytes, nonce: nonce
+        ) else {
+            throw CryptoError.encryptionFailed
+        }
+        var raw = Data(capacity: nonce.count + sealed.count)
+        raw.append(contentsOf: nonce)
+        raw.append(contentsOf: sealed)
+        digest?.update(data: raw)
+        return raw
+    }
+
+    /// Fast-path variant of ``encryptPayloadFast(sharedKey:plaintext:nonce:)``
+    /// whose key, plaintext and nonce buffers and base64 public key are
+    /// supplied by ``ResponseFrameSealer``. Emits the same wire payload as the
+    /// parent method: `base64(nonce ‖ tag ‖ encrypted_data)`. The caller owns
+    /// and zeroes `sharedKeyBytes` and `plaintextBytes`.
+    func encryptPayloadFastPrepared(
+        sharedKeyBytes: Bytes,
+        plaintextBytes: Bytes,
+        nonce: Bytes,
+        ephemeralPublicKeyBase64: String,
+        digest: inout SHA256?
+    ) throws -> EncryptedPayload {
+        let raw = try encryptRawFastPrepared(
+            sharedKeyBytes: sharedKeyBytes,
+            plaintextBytes: plaintextBytes,
+            nonce: nonce,
+            digest: &digest
+        )
+        return EncryptedPayload(
+            ephemeralPublicKey: ephemeralPublicKeyBase64,
+            ciphertext: raw.base64EncodedString()
         )
     }
 

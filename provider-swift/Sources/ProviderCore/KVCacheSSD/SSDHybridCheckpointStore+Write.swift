@@ -208,7 +208,21 @@ extension SSDHybridCheckpointStore {
             // Novel writes use a 90% sub-budget, leaving capacity for known
             // repeat demand. Durable duplicates consume no write budget. The
             // writer rechecks after queueing, since this admission is advisory.
-            if let refusal = Self.writeRefusal(rateLimiter.admission(bytes: envelope.plaintextBytes, repeated: demand.repeated)) {
+            let admissionBytes: Int
+            if config.exactBudgetAdmission {
+                let projected = envelope.metadata(
+                    tag: tag, identity: identity, createdAt: config.nowSeconds(),
+                    backendLayout: config.backendLayout)
+                guard let serialized = try? SSDBlockStore.serializedByteCount(metadata: projected) else {
+                    return .refused(.incompleteLayerState)
+                }
+                admissionBytes = serialized
+            } else {
+                admissionBytes = envelope.plaintextBytes
+            }
+            if let refusal = Self.writeRefusal(
+                rateLimiter.admission(bytes: admissionBytes, repeated: demand.repeated))
+            {
                 return .refused(refusal)
             }
         }
@@ -372,7 +386,8 @@ extension SSDHybridCheckpointStore {
                         return try SSDHybridCheckpointEnvelope.storedSegment(
                             try job.source.readSegment(
                                 tensorIndex: segment.tensor, byteOffset: offset, maximumBytes: segment.bytes),
-                            manifest: job.source.manifest, tensor: segment.tensor, offset: offset)
+                            manifest: job.source.manifest, tensor: segment.tensor, offset: offset,
+                            fast: config.fastCheckpointCodec)
                     })
                 lock.withLock { beforeWriteIndexForTesting }?(url, false)
                 guard !isClosed else { result.outcome = .cacheClosed; return }

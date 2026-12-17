@@ -5,6 +5,13 @@ import Foundation
 import Network
 
 extension CoordinatorClient {
+    /// Test seam: bind the connection/session state the inbound grant fence
+    /// checks without opening a socket.
+    internal func installInboundSessionForTesting(connection: NWConnection?, registered: Bool) {
+        nwConnection = connection
+        sessionRegistered = registered
+    }
+
     /// An already-resumed old timer must not poison a replacement connection.
     /// The nonce check and refusal run without an actor suspension between them.
     internal func expireMemberNegotiation(nonce: String, now: ContinuousClock.Instant = .now) {
@@ -146,6 +153,34 @@ extension CoordinatorClient {
                 eventContinuation?.yield(.connected)
             } catch { refuseMemberNegotiation() }
 
+        case .compactFraming(let grant):
+            // Only an active, registered, non-shutdown connection may grant
+            // framing; a stale/swapped connection's grant is ignored.
+            guard let connection, nwConnection === connection,
+                  sessionRegistered, !shutdownRequested else { return }
+            if chunkFraming.negotiate(protocolVersion: grant.protocolVersion) {
+                logger.info("Compact chunk framing granted: protocol=\(grant.protocolVersion)")
+            }
+
+        case .wireV2(let grant):
+            // Same grant fence as compact framing. An invalid, stale or
+            // unverifiable grant is ignored and the connection stays on v1.
+            guard let connection, nwConnection === connection,
+                  sessionRegistered, !shutdownRequested,
+                  let handshake = wireV2Handshake else { return }
+            do {
+                let keys = try handshake.accept(
+                    grant: grant,
+                    providerStaticPublicKeyBase64: config.publicKey,
+                    verifier: config.requestVerifier,
+                    now: Date())
+                if wireV2.install(keys: keys) {
+                    logger.info("Wire v2 granted: protocol=\(grant.protocolVersion)")
+                }
+            } catch {
+                logger.warning("Ignoring wire v2 grant: \(error)")
+            }
+
         case .modelsReplaceAck(let ack):
             completeModelReplacement(ack)
         case .modelsReplaceResumed(let ack):
@@ -245,7 +280,8 @@ extension CoordinatorClient {
                 responsePadding: request.responsePadding,
                 frameCachePolicy: request.frameCachePolicy,
                 answerPrefill: request.answerPrefill,
-                blind: request.blind
+                blind: request.blind,
+                wireV2: request.blind == nil ? wireV2.responseContext(for: requestId) : nil
             ))
 
         case .cancel(let cancel):

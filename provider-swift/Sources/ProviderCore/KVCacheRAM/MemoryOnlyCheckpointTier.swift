@@ -35,6 +35,15 @@ final class MemoryOnlyCheckpointTier: @unchecked Sendable {
     private var closed = false
     private var stages: [CBv2RequestID: SSDCheckpointStage] = [:]
     private var stageLeases: [CBv2RequestID: SSDCheckpointStageReservation] = [:]
+    /// Out-of-band request IDs seen at stage time. A donation carrying one is
+    /// refused even when its manifest has no media identity; bounded so a
+    /// refused request that never donates cannot grow state without limit.
+    /// The provider stages every `memory_only` request before capture, so the
+    /// ID is present in time; a direct caller that donates without staging is
+    /// outside that ordering and must not pass out-of-band request fields.
+    private var outOfBandRequests: Set<CBv2RequestID> = []
+    private var outOfBandRequestOrder: [CBv2RequestID] = []
+    private static let maxRememberedOutOfBandRequests = 256
     private let activity = SSDCheckpointActivity()
     private let leaseStats = SSDHybridCheckpointStatsBox()
     private var donations: BoundedSingleConsumerPipeline<Donation>!
@@ -87,6 +96,9 @@ final class MemoryOnlyCheckpointTier: @unchecked Sendable {
             completion([])
         }
         guard MemoryOnlyReceipt.contains(requestID) else { return refuse(nil) }
+        if let requestID, lock.withLock({ outOfBandRequests.remove(requestID) != nil }) {
+            return refuse(.refusedPolicy)
+        }
         let manifest = source.manifest
         let blockSize = PrefixCachePolicy.blockSize
         guard !isClosed, manifest.position >= config.minEffectiveTokens,
@@ -217,8 +229,11 @@ final class MemoryOnlyCheckpointTier: @unchecked Sendable {
             pool.recordUnmarkedRefusal()
             return result(.skippedPolicy)
         }
+        if Self.hasOutOfBandInput(request) {
+            rememberOutOfBandRequest(requestID)
+        }
         guard !Task.isCancelled, !isClosed, request.prefixCacheEnabled,
-            request.multimodal == nil, request.positionState == nil
+            !Self.hasOutOfBandInput(request)
         else {
             pool.recordLookup(.skipped)
             return result(.skippedPolicy)
@@ -271,6 +286,27 @@ final class MemoryOnlyCheckpointTier: @unchecked Sendable {
 
     private enum RestoreFailure: Error { case capacity, incompatible, policy }
 
+    private func rememberOutOfBandRequest(_ requestID: CBv2RequestID) {
+        lock.withLock {
+            guard outOfBandRequests.insert(requestID).inserted else { return }
+            outOfBandRequestOrder.append(requestID)
+            if outOfBandRequestOrder.count > Self.maxRememberedOutOfBandRequests {
+                let evicted = outOfBandRequestOrder.removeFirst()
+                outOfBandRequests.remove(evicted)
+            }
+        }
+    }
+
+    /// The RAM-only tier keys text-only requests; any out-of-band media,
+    /// position or cluster-media input needs shared-tier media binding and is
+    /// refused here (ZDR: a memory_only media request keeps its cache off).
+    private static func hasOutOfBandInput(_ request: CBv2Request) -> Bool {
+        request.multimodal != nil || request.positionState != nil
+            || request.hybridPrefixIdentity != nil || request.mimoClusterImages != nil
+            || request.clusterStillImages != nil || request.clusterGLMMedia != nil
+            || request.clusterQwenMedia != nil
+    }
+
     private func restore(
         _ entry: MemoryOnlyCheckpointPool.Entry, requestID: CBv2RequestID, request: CBv2Request,
         reserveReadScratch: @Sendable () throws -> CBv2CompleteCheckpointIOLease,
@@ -293,6 +329,7 @@ final class MemoryOnlyCheckpointTier: @unchecked Sendable {
         guard (try? manifest.validateStructure()) != nil,
             manifest.identity == config.identity, manifest.backendLayout == config.backendLayout,
             manifest.cacheSalt == request.checkpointCacheSalt, manifest.position < request.promptTokens.count,
+            manifest.mediaIdentity == nil, !Self.hasOutOfBandInput(request),
             request.promptTokens.starts(with: manifest.prefixTokens)
         else { throw RestoreFailure.incompatible }
         let plan: CBv2CompleteCheckpointImportPlan
@@ -363,6 +400,7 @@ final class MemoryOnlyCheckpointTier: @unchecked Sendable {
         guard let staged else { return nil }
         guard !isClosed, case .autoregressive(let value) = staged,
             value.manifest.identity == config.identity, value.manifest.cacheSalt == cacheSalt,
+            value.manifest.mediaIdentity == nil,
             value.maximumSequenceLength == maximumSequenceLength,
             value.manifest.position < tokens.count, tokens.starts(with: value.manifest.prefixTokens)
         else {

@@ -95,11 +95,15 @@ public struct ModelDownloader: Sendable {
         let lease = try await ModelArtifactWriteLease.acquire(modelID: model.id)
         defer { lease.release() }
         if model.isLocalOnly {
-            try ModelRuntimeRequirements.requireLocalEligible(
+            if let refusal = ModelRuntimeRequirements.localEligibilityRefusal(
                 modelID: model.id,
                 catalogRequirements: model.requiredProviderCapabilities,
                 hardware: hardware,
                 available: runtimeCapabilities)
+            {
+                throw ModelCatalogError.ineligible(
+                    "Model '\(model.id)' is \(ModelRuntimeIneligibleError.permanentFailureMarker): \(refusal)")
+            }
         } else {
             let eligibility = ModelRuntimeRequirements.evaluate(
                 modelID: model.id,

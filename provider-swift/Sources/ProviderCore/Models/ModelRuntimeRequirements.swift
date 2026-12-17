@@ -142,8 +142,17 @@ public struct ModelRuntimeIneligibleError: Error, LocalizedError, Sendable, Equa
         "permanently ineligible on this provider"
 
     public let eligibility: ModelRuntimeEligibility
+    public let localRefusalReason: String?
+
+    public init(eligibility: ModelRuntimeEligibility, localRefusalReason: String? = nil) {
+        self.eligibility = eligibility
+        self.localRefusalReason = localRefusalReason
+    }
 
     public var errorDescription: String? {
+        if let localRefusalReason {
+            return "Model '\(eligibility.modelID)' is \(Self.permanentFailureMarker): \(localRefusalReason)"
+        }
         let missing = eligibility.missing.sorted().map(\.rawValue).joined(separator: ", ")
         let reason = eligibility.missing.contains(.museGlimmer)
             ? " (it requires an \(MuseGlimmerHardwareRequirement.metalDeviceName) with at least \(MuseGlimmerHardwareRequirement.minimumMemoryGiB) GB unified memory)" : ""
@@ -312,14 +321,36 @@ public enum ModelRuntimeRequirements {
         hardware: HardwareInfo? = nil,
         available: Set<ProviderRuntimeCapability>
     ) throws {
-        if let refusal = localEligibilityRefusal(
+        if museGlimmerModelIDs.contains(modelID) || MuseGlimmerModelPolicy.isModelType(modelType) {
+            let catalogRequired = Set(catalogRequirements ?? [])
+                .subtracting(museGlimmerRequiredCapabilities)
+            let missingCatalog = catalogRequired.subtracting(available)
+            if !missingCatalog.isEmpty {
+                let eligibility = ModelRuntimeEligibility(
+                    modelID: modelID, required: catalogRequired, available: available)
+                throw ModelRuntimeIneligibleError(eligibility: eligibility)
+            }
+            if let refusal = localEligibilityRefusal(
+                modelID: modelID,
+                modelType: modelType,
+                catalogRequirements: catalogRequirements,
+                hardware: hardware,
+                available: available)
+            {
+                let eligibility = ModelRuntimeEligibility(
+                    modelID: modelID, required: [.museGlimmer], available: available)
+                throw ModelRuntimeIneligibleError(
+                    eligibility: eligibility, localRefusalReason: refusal)
+            }
+            return
+        }
+        let eligibility = evaluate(
             modelID: modelID,
             modelType: modelType,
             catalogRequirements: catalogRequirements,
-            hardware: hardware,
             available: available)
-        {
-            throw ModelCatalogError.ineligible(refusal)
+        if !eligibility.isEligible {
+            throw ModelRuntimeIneligibleError(eligibility: eligibility)
         }
     }
 

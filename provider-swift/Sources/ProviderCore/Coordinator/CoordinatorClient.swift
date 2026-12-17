@@ -66,10 +66,10 @@ public actor CoordinatorClient {
     /// Resolved ONCE at init (env `DARKBLOOM_COMPACT_FRAMING=1` or injected):
     /// drives both the register offer and whether grants may be accepted.
     nonisolated internal let compactChunkFramingOptIn: Bool
-    /// Per-connection wire v2 negotiation (default off). Keys exist only after
+    /// Per-connection wire v2 negotiation (default on; rollback `DARKBLOOM_WIRE_V2=0`). Keys exist only after
     /// a verified wire_v2 grant and are cleared at every connection boundary.
     nonisolated internal let wireV2: WireV2NegotiationState
-    /// Resolved ONCE at init (env `DARKBLOOM_WIRE_V2=1` or injected).
+    /// Resolved ONCE at init (default on; `DARKBLOOM_WIRE_V2=0` disables, or injected).
     nonisolated internal let wireV2OptIn: Bool
     /// Fresh ephemeral handshake offered in this connection's register; nil
     /// when v2 is off or no connection is being established.

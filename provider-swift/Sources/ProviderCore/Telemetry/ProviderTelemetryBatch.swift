@@ -6,7 +6,7 @@ import Darwin
 import Glibc
 #endif
 
-/// `DARKBLOOM_PROVIDER_TELEMETRY_BATCH`: default-off, bounded, batched provider
+/// `DARKBLOOM_PROVIDER_TELEMETRY_BATCH`: default-on (`=0` disables), bounded, batched provider
 /// diagnostics sink plus coalesced daemon-state snapshot writes.
 ///
 /// The privacy-disabled `TelemetryClient` facade drops every event in
@@ -427,7 +427,7 @@ final class ProviderTelemetryBatchSink: @unchecked Sendable {
     }
 }
 
-/// Default-off change-only gate for the provider daemon-state snapshot file
+/// Default-on change-only gate (`DARKBLOOM_PROVIDER_TELEMETRY_BATCH=0` disables) for the provider daemon-state snapshot file
 /// (`ProviderLoop.writeDaemonState`). The capacity tick rewrites the snapshot
 /// every half heartbeat interval even when only `writtenAt` changed. With the
 /// switch on, an unchanged snapshot is skipped until `refreshSeconds` elapses,

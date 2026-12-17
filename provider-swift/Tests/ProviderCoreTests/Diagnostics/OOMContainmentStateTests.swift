@@ -127,15 +127,55 @@ struct OOMContainmentTests {
         #expect(policy.severity(kernelLevel: .normal, availableBytes: 500) == .critical)
         #expect(policy.severity(kernelLevel: .critical, availableBytes: 10_000) == .critical)
         #expect(policy.severity(kernelLevel: .warning, availableBytes: 500) == .critical)
-        let small = OOMContainmentPolicy.standard(physicalBytes: 16 * 1024 * 1024 * 1024)
-        #expect(small.warningAvailableBytes == 4 * 1024 * 1024 * 1024)
-        #expect(small.criticalAvailableBytes == 2 * 1024 * 1024 * 1024)
-        let large = OOMContainmentPolicy.standard(physicalBytes: 512 * 1024 * 1024 * 1024)
+        let mib: UInt64 = 1024 * 1024
+        let gib: UInt64 = 1024 * mib
+        let small = OOMContainmentPolicy.standard(physicalBytes: 16 * gib)
+        #expect(small.warningAvailableBytes == 1 * gib)
+        #expect(small.criticalAvailableBytes == 512 * mib)
+        #expect(small.normalKernelCriticalAvailableBytes == 512 * mib)
+        let mid = OOMContainmentPolicy.standard(physicalBytes: 64 * gib)
+        #expect(mid.warningAvailableBytes == 2 * gib)
+        #expect(mid.criticalAvailableBytes == 1 * gib)
+        #expect(mid.normalKernelCriticalAvailableBytes == 512 * mib)
+        let large = OOMContainmentPolicy.standard(physicalBytes: 512 * gib)
+        #expect(large.warningAvailableBytes == 4 * gib)
+        #expect(large.criticalAvailableBytes == 2 * gib)
+        #expect(large.normalKernelCriticalAvailableBytes == 512 * mib)
         #expect(large.warningAvailableBytes > small.warningAvailableBytes)
         #expect(large.criticalAvailableBytes > small.criticalAvailableBytes)
         #expect(large.warningAvailableBytes >= large.criticalAvailableBytes)
         let zero = OOMContainmentPolicy.standard(physicalBytes: 0)
         #expect(zero.warningAvailableBytes >= zero.criticalAvailableBytes)
+    }
+
+    @Test func standardPolicyDoesNotFalseShedHealthyMacsNearCapOrOnSamplingFailure() {
+        let mib: UInt64 = 1024 * 1024
+        let gib: UInt64 = 1024 * mib
+
+        // Healthy Macs near the 90% UnifiedMemoryCap with kernelLevel == .normal
+        // stay nominal — no 1 s reclaim thrashing, no shedding, no cancellation.
+        for (physical, healthyHeadroom): (UInt64, UInt64) in [
+            (16 * gib, 1500 * mib),
+            (64 * gib, 4 * gib),
+            (128 * gib, 8 * gib),
+            (512 * gib, 15 * gib),
+        ] {
+            let policy = OOMContainmentPolicy.standard(physicalBytes: physical)
+            #expect(policy.severity(kernelLevel: .normal, availableBytes: healthyHeadroom) == .nominal)
+            // Sampling failure (availableBytes == .max) never false-sheds.
+            #expect(policy.severity(kernelLevel: .normal, availableBytes: .max) == .nominal)
+            #expect(policy.severity(kernelLevel: .warning, availableBytes: .max) == .warning)
+            #expect(policy.severity(kernelLevel: .critical, availableBytes: .max) == .critical)
+        }
+
+        // On a 512 GiB Mac, dipping to 1.5 GiB while kernel is still .normal
+        // enters .warning (guarded reclaim only), never .critical shedding/cancel.
+        let big = OOMContainmentPolicy.standard(physicalBytes: 512 * gib)
+        #expect(big.severity(kernelLevel: .normal, availableBytes: 1500 * mib) == .warning)
+        // Once kernel confirms .warning at <= 2 GiB, escalate to .critical.
+        #expect(big.severity(kernelLevel: .warning, availableBytes: 1500 * mib) == .critical)
+        // Genuine emergency floor (<= 512 MiB) still escalates even if kernel stays .normal.
+        #expect(big.severity(kernelLevel: .normal, availableBytes: 512 * mib) == .critical)
     }
 
     @Test func policyStartupBackoffIsExponentialAndCapped() {

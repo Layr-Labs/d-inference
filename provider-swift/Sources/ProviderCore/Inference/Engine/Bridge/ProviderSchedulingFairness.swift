@@ -1,6 +1,6 @@
 // Provider admission fairness: keep long prompts from crowding out interactive work and decode incumbents.
 //
-// Default off. The switch is read once when an EngineV2Bridge is built; with it off no controller exists and the
+// Default on (`DARKBLOOM_PROVIDER_SCHED_FAIRNESS=0` disables). The switch is read once when an EngineV2Bridge is built; with it off no controller exists and the
 // parent submission path is unchanged. When on, `Controller` classifies each ordinary request by its tokenized
 // prompt length and admits long prompts through a bounded FIFO prefill lane while short and standard prompts
 // bypass it. It changes admission order and overlap only: request bodies, prompt tokens, sampling and KV

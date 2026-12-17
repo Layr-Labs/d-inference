@@ -28,12 +28,18 @@ public enum OOMContainmentProcessMemory {
 }
 
 extension ProviderLoop {
-    // MARK: - OOM containment wiring (default off)
+    // MARK: - OOM containment wiring (default on; rollback DARKBLOOM_PROVIDER_OOM_CONTAINMENT=0)
 
     /// Current sampled observation shared by the periodic timer, the kernel
     /// pressure dispatch source and the immediate startup tick.
+    ///
+    /// Samples reclaimable headroom directly (immune to
+    /// `DARKBLOOM_MEMORY_AVAILABILITY=free-only`) and falls back to `.max` on
+    /// `host_statistics64` failure so a transient sampling failure never
+    /// triggers false `.shedding` or active-request cancellation.
     nonisolated internal static func currentOOMMemorySample(
-        kernelOverride: MemoryPressureLevel? = nil
+        kernelOverride: MemoryPressureLevel? = nil,
+        availableBytesProvider: () -> UInt64? = { SystemMemory.reclaimableAvailableBytes() }
     ) -> OOMMemorySample {
         let level = kernelOverride ?? MemoryPressureMonitor.currentKernelLevel() ?? .normal
         let active = UInt64(max(0, MLX.Memory.activeMemory))
@@ -42,7 +48,7 @@ extension ProviderLoop {
         return OOMMemorySample(
             nowMs: OOMContainmentClock.monotonicNowMs(),
             kernelLevel: level,
-            availableBytes: SystemMemory.availableBytes() ?? 0,
+            availableBytes: availableBytesProvider() ?? .max,
             physicalBytes: ProcessInfo.processInfo.physicalMemory,
             footprintBytes: OOMContainmentProcessMemory.footprintBytes(),
             mlxActiveBytes: active,
@@ -140,24 +146,51 @@ extension ProviderLoop {
             startupBackoffMs: detection.startupBackoffMs,
             nowMs: OOMContainmentClock.monotonicNowMs(),
             hooks: hooks)
-        let sampleProvider: @Sendable () -> OOMMemorySample = {
-            ProviderLoop.currentOOMMemorySample()
+        let pressureSignalsOn = ProviderPressureSignals.isEnabled(config: loopConfig.config)
+        let sampleProvider: @Sendable () -> OOMMemorySample = { [weak self, lastMemoryPressureLevel] in
+            let sample = ProviderLoop.currentOOMMemorySample()
+            if lastMemoryPressureLevel.value != sample.kernelLevel {
+                lastMemoryPressureLevel.value = sample.kernelLevel
+                if pressureSignalsOn, let self {
+                    Task { await self.refreshPressureSignal() }
+                }
+            }
+            return sample
         }
         controller.startSampling(sampleProvider: sampleProvider)
         _ = controller.tick(sampleProvider())
 
+        let monitor = makeOOMContainmentMonitor(
+            controller: controller,
+            pressureSignalsOn: pressureSignalsOn)
+        monitor.start()
+        self.memoryPressureMonitor = monitor
+        logger.info("OOM containment active (sampled pressure state machine, marker, journal)")
+    }
+
+    /// Builds the `MemoryPressureMonitor` wired to the OOM containment
+    /// controller while mirroring kernel pressure transitions into
+    /// `lastMemoryPressureLevel` (for heartbeat telemetry) and
+    /// `refreshPressureSignal()` (when pressure signals are enabled).
+    internal func makeOOMContainmentMonitor(
+        controller: OOMContainmentController,
+        pressureSignalsOn: Bool,
+        sampleBuilder: @escaping @Sendable (MemoryPressureLevel) -> OOMMemorySample = { level in
+            ProviderLoop.currentOOMMemorySample(kernelOverride: level)
+        }
+    ) -> MemoryPressureMonitor {
         let monitor = MemoryPressureMonitor(
             clearCache: {},
             writeMarker: { _ in },
             emit: { _, _ in },
-            onLevel: { level in
-                _ = controller.tick(
-                    ProviderLoop.currentOOMMemorySample(kernelOverride: level))
+            onLevel: { [weak self, lastMemoryPressureLevel] level in
+                lastMemoryPressureLevel.value = level
+                _ = controller.tick(sampleBuilder(level))
+                guard pressureSignalsOn, let self else { return }
+                Task { await self.refreshPressureSignal() }
             })
         monitor.oomContainment = controller
-        monitor.start()
-        self.memoryPressureMonitor = monitor
-        logger.info("OOM containment active (sampled pressure state machine, marker, journal)")
+        return monitor
     }
 
     /// Cancels every active request once under sustained critical pressure so

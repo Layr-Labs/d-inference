@@ -388,7 +388,7 @@ extension ProviderLoop {
         {
             return
         }
-        // W2-56 OOM containment (default off): one additive gate; the helper
+        // W2-56 OOM containment (default on; `DARKBLOOM_PROVIDER_OOM_CONTAINMENT=0` disables): one additive gate; the helper
         // returns false before touching state when the controller is absent.
         if rejectIfOOMContainment(
             requestId: requestId,
@@ -802,7 +802,7 @@ extension ProviderLoop {
         {
             return
         }
-        // W2-56 OOM containment (default off): one additive gate; the helper
+        // W2-56 OOM containment (default on; `DARKBLOOM_PROVIDER_OOM_CONTAINMENT=0` disables): one additive gate; the helper
         // returns false before touching state when the controller is absent.
         if rejectIfOOMContainment(
             requestId: requestId,

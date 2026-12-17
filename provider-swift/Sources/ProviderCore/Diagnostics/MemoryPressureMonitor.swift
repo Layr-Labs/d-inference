@@ -45,7 +45,7 @@ public final class MemoryPressureMonitor: @unchecked Sendable {
     private let onLevel: (@Sendable (MemoryPressureLevel) -> Void)?
     private let queue: DispatchQueue
     private var source: DispatchSourceMemoryPressure?
-    /// Owning default-off OOM-containment controller (nil on the parent path).
+    /// Owning OOM-containment controller (default on; nil when rolled back with `DARKBLOOM_PROVIDER_OOM_CONTAINMENT=0`).
     internal var oomContainment: OOMContainmentController?
 
     public init(

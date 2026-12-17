@@ -7,8 +7,8 @@
 // each token. For a byte-level BPE tokenizer whose tokens are vocabulary byte
 // pieces, the decoded stream is the concatenation of those pieces, so the pure
 // incremental core emits each complete UTF-8 scalar once with O(1) work per
-// token. This factory keeps the parent path unchanged and default-off:
-// `DARKBLOOM_INCREMENTAL_DETOKENIZER=1` enables the incremental detokenizer only
+// token. This factory defaults on (`DARKBLOOM_INCREMENTAL_DETOKENIZER=0`
+// restores the parent path) and enables the incremental detokenizer only
 // for an eligible tokenizer (ByteLevel decoder, BPE vocabulary with the
 // complete 256-byte alphabet, decode cleanup off, no held-back byte tokens,
 // and verified token-ID mapping). Any other tokenizer, switch value, or the

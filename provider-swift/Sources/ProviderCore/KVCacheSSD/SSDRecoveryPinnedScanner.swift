@@ -35,8 +35,8 @@ enum SSDRecoveryPinnedScanCompletion: Sendable {
 /// descriptor-relative `readdir`/`fstatat`/`openat` calls with no pathname
 /// re-walk per entry. Every directory and file access keeps the parent's
 /// no-follow, regular-file, volume-validation, coordinator-lease, TTL, corrupt
-/// drop and delta-parent-pairing semantics. The switch is default-off; with it
-/// off the parent scan runs untouched.
+/// drop and delta-parent-pairing semantics. The switch defaults ON (`=0`
+/// restores the parent scan untouched).
 struct SSDRecoveryPinnedScanner {
     let root: URL
     let modelAggregateHash: String

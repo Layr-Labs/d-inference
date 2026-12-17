@@ -121,6 +121,42 @@ struct OOMContainmentLoopTests {
         #expect(!allowed)
         #expect(afterRecovery.all.isEmpty)
     }
+
+    @Test func currentSampleUsesMaxHeadroomWhenSamplingFails() {
+        let sampled = ProviderLoop.currentOOMMemorySample(
+            kernelOverride: .normal,
+            availableBytesProvider: { nil })
+        #expect(sampled.availableBytes == .max)
+        #expect(sampled.kernelLevel == .normal)
+        let policy = OOMContainmentPolicy.standard(physicalBytes: 64 * 1024 * 1024 * 1024)
+        #expect(policy.severity(kernelLevel: sampled.kernelLevel, availableBytes: sampled.availableBytes) == .nominal)
+    }
+
+    @Test func containmentMonitorUpdatesHeartbeatPressureLevelAndTicksController() async throws {
+        let (loop, root) = try await makeLoop(enabled: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let base = OOMContainmentClock.monotonicNowMs()
+        let controller = OOMContainmentController(policy: policy(), nowMs: base)
+        let monitor = await loop.makeOOMContainmentMonitor(
+            controller: controller,
+            pressureSignalsOn: false,
+            sampleBuilder: { level in
+                OOMMemorySample(
+                    nowMs: base + 100,
+                    kernelLevel: level,
+                    availableBytes: 10_000,
+                    physicalBytes: 64 * 1024 * 1024 * 1024)
+            })
+        #expect(loop.lastMemoryPressureLevel.value == .normal)
+
+        monitor.handle(.warning)
+        #expect(loop.lastMemoryPressureLevel.value == .warning)
+        #expect(controller.snapshot().state == .guarded)
+
+        monitor.handle(.critical)
+        #expect(loop.lastMemoryPressureLevel.value == .critical)
+        #expect(controller.snapshot().state == .shedding)
+    }
 }
 
 private extension ProviderLoop {

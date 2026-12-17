@@ -1,8 +1,8 @@
 import Foundation
 
 extension ProviderLoop {
-    /// Default-off transactional selection path. `applyModelSelection` calls
-    /// this only when `DARKBLOOM_MODEL_HOTSWAP_ARCH` is affirmatively set.
+    /// Default-on transactional selection path (`DARKBLOOM_MODEL_HOTSWAP_ARCH=0`
+    /// disables). `applyModelSelection` calls this unless rolled back.
     ///
     /// It plans the retire/publish steps with `ModelHotSwapPlanner` before the
     /// first destructive unload (a target over the memory cap is refused with

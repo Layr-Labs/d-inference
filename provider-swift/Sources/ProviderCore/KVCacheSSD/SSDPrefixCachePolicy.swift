@@ -375,7 +375,7 @@ enum SSDPrefixCachePolicy {
         isOptedIn(strictFsyncFlag, environment: environment)
     }
 
-    /// Default OFF: the startup SSD recovery scan enumerates fanouts and reads
+    /// Default ON (`=0` disables): the startup SSD recovery scan enumerates fanouts and reads
     /// DBK3 headers through pinned descriptor-relative no-follow handles
     /// instead of re-walking the absolute path per entry. Off keeps the parent
     /// Foundation scan path untouched.

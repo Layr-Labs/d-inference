@@ -1,6 +1,6 @@
 // Provider admission/backpressure/cancellation control.
 //
-// Default OFF (`DARKBLOOM_PROVIDER_ADMISSION_CONTROL`). With the switch off
+// Default ON (`DARKBLOOM_PROVIDER_ADMISSION_CONTROL=0` disables). With the switch off
 // no controller is created and the parent admission, cancellation and metrics
 // paths are byte-for-byte unchanged.
 //

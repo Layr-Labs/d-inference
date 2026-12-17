@@ -121,50 +121,6 @@ enrollment or change the coordinator contract.
 - **Local socket path:** the worker host now verifies before connecting that the
   bootstrap socket path is a socket owned by this user inside a directory owned
   by this user with no group/other permission bits. A symlink or a socket under
-  a shared directory is refused as `unauthenticated_peer`. The parent still
-  authenticates the child's audit token and full code measurement; the path
-  check narrows local IPC exposure without replacing peer identity checks.
-- **Residual limits:** no live App Attest, Secure Enclave key-generation or
-  DeviceCheck call is made by these tests. The process boundary remains
-  same-user local IPC; same-user code that can already debug the signed parent
-  is outside this control. Keychain data-protection storage choices and the
-  signed bundle's Developer ID requirement remain governed by the existing
-  release-signing checks and their own docs.
-
-## Provider flow hardening notes (2026-12-16)
-
-Local provider hardening covers the paths that sit before or beside the
-coordinator's offline verification; it does not qualify a live Apple
-enrollment or change the coordinator contract.
-
-- **Signed serial field:** the registration attestation's self-reported serial
-  is parsed from `ioreg` first and `system_profiler` only as fallback. All
-  three parsers now share one validator: trim whitespace/newlines, require
-  1...64 UTF-8 bytes of ASCII alphanumerics, and return nil instead of passing a
-  malformed or localised value into the signed blob. Threat: a malformed
-  command output could otherwise enter machine identity or enlarge the signed
-  payload. Coordinator policy still treats the serial as a signed self-report,
-  not hardware proof.
-- **Retry transcript:** `ShadowEnrollmentAttempt.canResume` now checks both the
-  stored session and the preparing request's session with the canonical
-  44-character standard-base64 rule for 32 bytes. Old non-canonical encodings
-  that Foundation decodes to 32 bytes can no longer keep a dormant enrollment
-  transcript alive; such a record is retired and replaced under the existing
-  key-generation budget. Cross-session retry of the same original transcript
-  remains intentional and does not require the sessions to be textually equal.
-- **Worker IPC shape:** `WorkerRequestValidation` rejects response-only
-  diagnostic fields in requests (errors, availability reasons, histories,
-  previous exit/start reasons, security probes), requires canonical standard
-  base64 for sealed challenge ciphertexts in the bounded 40...512-byte window,
-  and the client accepts a worker custody answer only as the exact
-  generation-prefixed canonical nonce. Threat: alternate base64 encodings or
-  response fields cannot be interpreted differently by parent and child, and a
-  faulty custody operation cannot satisfy the client with a prefix-only answer.
-  This is local IPC strictness, not a new trust anchor; the worker remains
-  code-measured and default-off.
-- **Local socket path:** the worker host now verifies before connecting that the
-  bootstrap socket path is a socket owned by this user inside a directory owned
-  by this user with no group/other permission bits. A symlink or a socket under
   a shared directory is refused as `unauthenticatedPeer`. The parent still
   authenticates the child's audit token and full code measurement; the path
   check narrows local IPC exposure without replacing peer identity checks.

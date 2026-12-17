@@ -833,6 +833,7 @@ public enum LaunchAgent: Sendable {
         SSDPrefixCachePolicy.terminalBeforePublicationFlag,
         ProviderLoop.coalesceTerminalCapacityKey,
         ProviderLoop.coalesceAdmitCapacityKey,
+        SSDPrefixCachePolicy.pinnedRecoveryScanFlag,
         FollowUpCheckpointAdmission.environmentKey,
         SSDPrefixCachePolicy.ttlModeEnvironmentFlag,
         RequestCachePolicy.localServingEnvironmentKey,

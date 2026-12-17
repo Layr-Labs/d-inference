@@ -52,7 +52,10 @@ serving of Qwen4-35B-A3B remains limited to eligible M5 Max and Ultra Macs.
 | Earlier chips | Common request, cache and scheduling improvements; no M5-specific kernels. | Reference path for these two features. |
 
 On eligible M5 Macs, A3B uses accelerated prompt attention and indexing, pipelined recurrent layers,
-balanced scoring, restored draft history and leaf-first eviction. Unquantized pools with at least
+balanced scoring, restored draft history and leaf-first eviction. It checks checkpoint boundaries,
+starts the draft model with 512 recent pairs instead of 4,096, and trims old history as it runs.
+Eligible pools avoid copying empty pages and estimate checkpoint metadata size before encoding it.
+Nemotron 3.5 can check multiple draft positions together using paged attention. Unquantized A3B pools with at least
 32,768 tokens of context and a 512 MiB grant use 512 MiB segments instead of 64 MiB. They can retain
 up to a quarter of the initial grant, capped at 2 GiB per pool. Gemma keeps its 100-operation command
 buffers, compiled feed-forward path and MTP command buffers.
@@ -69,7 +72,11 @@ Use only controls supported by the model and chip. Removing an override restores
   `QWEN4_SPARSE_ROWS_SELECT_BATCH`, `QWEN4_QSA_SELECTOR_V2`, `QWEN4_QSA_GATHER_V2`,
   `QWEN4_MIRROR_BOUNDED`, `QWEN4_SPARSE_VERIFY_BATCH`, `QWEN4_INDEX_CAPACITY_V2`, `QWEN4_QSA_NAX`,
   `QWEN4_QSA_INDEXER_NAX`, `QWEN4_GDN_PIPELINED`, `QWEN4_QSA_SCORE_BALANCE`, `QWEN4_MTP_RESTORE_HOST`,
-  `QWEN4_DECODE_TEXT_POSITIONS`, `QWEN4_PREFILL_GATHER_VIEWS`, `QWEN4_RETAIN_SEGMENT_MIB` or `CBV2_LEAF_FIRST`.
+  `QWEN4_DECODE_TEXT_POSITIONS`, `QWEN4_PREFILL_GATHER_VIEWS`, `QWEN4_RETAIN_SEGMENT_MIB`,
+  `QWEN4_CHECKPOINT_GRID`, `QWEN4_CHECKPOINT_DUAL_TIER`, `QWEN4_MTP_SHORT_PRIME`, `QWEN4_MTP_TAIL_V2`,
+  `QWEN4_MTP_TRIM_BACKLOG`, `CBV2_AUX_VM_PAGES`, `CBV2_MANIFEST_BOUNDS` or `CBV2_LEAF_FIRST`.
+  `PREFIX_CHECKPOINT_STRIDE=all` restores all checkpoint boundaries. `NEMOTRON35_MTP_BATCHED_ATTENTION=0`
+  or the shared `PAGED_MTP_MULTI_QUERY=0` restores per-column attention.
 - Set `GEMMA4_FUSED_NORMS`, `GEMMA_LAYER_SUBMIT`, `GEMMA_TOOL_REASONING_HOLD`, `GEMMA_CONSTRAINT_CACHE`,
   `TOOL_SCHEMA_PASSTHROUGH`, `TTFT_TEMPLATE_LOOPS` or `ZDR_PREFIX_CACHE_RAM` to `0` to turn each off.
   Exact `TOOL_SCHEMA_PASSTHROUGH=1` selects alternate change tracking with the same numeric check.
@@ -83,7 +90,8 @@ Use only controls supported by the model and chip. Removing an override restores
   and rectangular attention (`GEMMA4_RECT_ATTENTION=1`, eligible Ultra only) are off in this candidate.
   Leave `GEMMA4_MTP_RECT_VERIFY` unset for individual controls; `1` requests all three Gemma engine
   options including idle wake, `0` disables them. `GEMMA4_CB_OPS=400` selects larger command buffers.
-- **Caching:** shared RAM L1 `DARKBLOOM_PREFIX_CACHE_MEMORY=1`, near-end cuts `QWEN4_NEAR_END_CHECKPOINT=1`,
+- **Caching:** shared RAM L1 `DARKBLOOM_PREFIX_CACHE_MEMORY=1`, idle prefix retention
+  `CBV2_RETAIN_CACHED_PREFIX=1`, near-end cuts `QWEN4_NEAR_END_CHECKPOINT=1`,
   generated-token checkpoints `PREFIX_CHECKPOINT_GENERATED=1`, reuse of duplicate file checks
   `PREFIX_CACHE_SSD_DUPLICATE_IDENTITY_CACHE=1`, and a 16 GiB staging limit on Macs with at least
   128 GiB `PREFIX_CACHE_SSD_ELEVATED_STAGE=1`. Pair cache reporting `PAIR_CACHE_ADVERTISEMENT=1`

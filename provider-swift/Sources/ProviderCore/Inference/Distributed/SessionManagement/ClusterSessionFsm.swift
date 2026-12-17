@@ -271,6 +271,16 @@ public enum ClusterSessionFsm {
         return scalars.joined()
     }
 
+    public static func snapshotFileName(clusterID: String) -> String {
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+        for byte in clusterID.utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 0x0000_0100_0000_01b3
+        }
+        let hex = String(hash, radix: 16)
+        return "session-fsm-\(String(repeating: "0", count: max(0, 16 - hex.count)))\(hex).json"
+    }
+
     public static func saturatingAdd(_ lhs: UInt64, _ rhs: UInt64) -> UInt64 {
         let (sum, overflow) = lhs.addingReportingOverflow(rhs)
         return overflow ? UInt64.max : sum
@@ -366,7 +376,7 @@ public enum ClusterSessionFsm {
     ) -> ClusterSessionTransition {
         guard state.phase == .idle || state.phase == .released else { return reject(state, .invalidPhase) }
         guard role == state.role else { return reject(state, .wrongRole) }
-        guard isCanonicalEpoch(epoch) else { return reject(state, .invalidEpoch) }
+        guard isCanonicalEpoch(epoch), epoch != state.epoch else { return reject(state, .invalidEpoch) }
         guard generation > state.generation else { return reject(state, .staleGeneration) }
         guard clockAllowed(state, now) else { return reject(state, .clockRegression) }
         guard prepareDeadline > now,
@@ -853,4 +863,3 @@ public enum ClusterSessionFsm {
         return violations
     }
 }
-

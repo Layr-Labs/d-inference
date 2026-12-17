@@ -281,6 +281,12 @@ struct ClusterSessionFsmTests {
             epoch: fsmNextEpoch, generation: 1, role: .leader, now: fsmSecond + 60_000_000,
             prepareDeadline: fsmSecond + fsmBootstrap
         )).rejection == .staleGeneration)
+        #expect(ClusterSessionFsm.reduce(state: state, event: .prepare(
+            epoch: fsmEpoch, generation: 3, role: .leader, now: fsmSecond + 70_000_000,
+            prepareDeadline: fsmSecond + fsmBootstrap
+        )).rejection == .invalidEpoch)
+        #expect(ClusterSessionFsm.snapshotFileName(clusterID: fsmClusterID) != ClusterSessionFsm.snapshotFileName(clusterID: "other-cluster"))
+        #expect(!ClusterSessionFsm.snapshotFileName(clusterID: "a/b").contains("/"))
     }
 
     @Test("Invalid ranks, clocks, counters and deadlines are rejected without changing state")
@@ -446,6 +452,7 @@ struct ClusterSessionFsmTests {
                 #expect(transition.state.lastUpdatedAt >= state.lastUpdatedAt)
                 if state.phase == .released, transition.state.phase == .prepared {
                     #expect(transition.state.generation > state.generation)
+                    #expect(transition.state.epoch != state.epoch)
                 }
                 state = transition.state
             } else {
@@ -453,6 +460,157 @@ struct ClusterSessionFsmTests {
                 #expect(transition.effects.isEmpty)
             }
         }
+    }
+
+    @Test("Reboot clock is rebased on recovery and never wedges a released or quarantined snapshot")
+    func rebootClockRebasing() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("session-fsm-reboot-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent(ClusterSessionFsm.snapshotFileName(clusterID: fsmClusterID))
+        var released = try fsmServingLeader()
+        released = try fsmApply(released, .stopRequested(now: 10_000_000_000))
+        released = try fsmApply(released, .cleanupObserved(rank: 0, now: 11_000_000_000))
+        released = try fsmApply(released, .releaseAcknowledged(rank: 0, now: 11_100_000_000))
+        released = try fsmApply(released, .cleanupObserved(rank: 1, now: 11_200_000_000))
+        released = try fsmApply(released, .releaseAcknowledged(rank: 1, now: 11_300_000_000))
+        #expect(released.phase == .released)
+        #expect(released.lastUpdatedAt > 5_000_000)
+        try ClusterSessionSnapshotStore(fileURL: file).save(released)
+        let rebootNow: UInt64 = 5_000_000
+        let recovered = try #require(try ClusterSessionFsmDriver.makeIfEnabled(
+            environment: [ClusterSessionFsmSwitch.environmentKey: "1"], clusterID: fsmClusterID,
+            role: .leader, storeURL: file, now: rebootNow, effectHandler: { _ in }
+        ))
+        #expect(recovered.state.phase == .released)
+        #expect(recovered.state.lastUpdatedAt == rebootNow)
+        #expect(try ClusterSessionSnapshotStore(fileURL: file).load() == recovered.state)
+        let next = recovered.beginNewSession(
+            epoch: fsmNextEpoch, now: rebootNow + 1_000, prepareDeadline: rebootNow + fsmBootstrap
+        )
+        #expect(next.rejection == nil)
+        #expect(next.state.phase == .prepared)
+        #expect(next.state.generation == released.generation + 1)
+
+        var serving = try fsmServingLeader()
+        serving = try fsmApply(serving, .leaseRenewed(expiresAtUptime: serving.leaseDeadline! + 20_000_000, now: fsmSecond + 60_000_000))
+        let quarantineFile = directory.appendingPathComponent("quarantine.json")
+        try ClusterSessionSnapshotStore(fileURL: quarantineFile).save(serving)
+        let recoveredQuarantine = try #require(try ClusterSessionFsmDriver.makeIfEnabled(
+            environment: [ClusterSessionFsmSwitch.environmentKey: "1"], clusterID: fsmClusterID,
+            role: .leader, storeURL: quarantineFile, now: rebootNow, effectHandler: { _ in }
+        ))
+        #expect(recoveredQuarantine.state.phase == .quarantined)
+        #expect(recoveredQuarantine.state.proofs[0].launched && recoveredQuarantine.state.proofs[1].launched)
+        #expect(recoveredQuarantine.submit(.cleanupObserved(rank: 0, now: rebootNow + 1)).rejection == nil)
+        #expect(recoveredQuarantine.submit(.releaseAcknowledged(rank: 0, now: rebootNow + 2)).rejection == nil)
+        #expect(recoveredQuarantine.submit(.cleanupObserved(rank: 1, now: rebootNow + 3)).rejection == nil)
+        let late = recoveredQuarantine.submit(.releaseAcknowledged(rank: 1, now: rebootNow + 4))
+        #expect(late.rejection == nil)
+        #expect(late.state.phase == .released)
+    }
+
+    @Test("Crash after startRequested before per-rank proof quarantines and fences both ranks")
+    func launchCrashFencesBothRanks() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("session-fsm-crash-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("session-fsm.json")
+        var starting = try fsmPreparedLeader()
+        starting = try fsmApply(starting, .startRequested(now: fsmSecond + 20_000_000))
+        #expect(starting.proofs.allSatisfy { !$0.launched })
+        try ClusterSessionSnapshotStore(fileURL: file).save(starting)
+        let effects = EffectBox()
+        let recovered = try #require(try ClusterSessionFsmDriver.makeIfEnabled(
+            environment: [ClusterSessionFsmSwitch.environmentKey: "1"], clusterID: fsmClusterID,
+            role: .leader, storeURL: file, now: fsmThird,
+            effectHandler: { effects.append($0) }
+        ))
+        #expect(recovered.state.phase == .quarantined)
+        #expect(recovered.state.proofs[0].launched && recovered.state.proofs[1].launched)
+        #expect(effects.read().contains(.requestNativeCleanup(rank: 0)))
+        #expect(effects.read().contains(.requestNativeCleanup(rank: 1)))
+        #expect(recovered.beginNewSession(
+            epoch: fsmNextEpoch, now: fsmFourth, prepareDeadline: fsmFourth + fsmBootstrap
+        ).rejection == .invalidPhase)
+    }
+
+    @Test("Switch-enabled adapter drives prepare, start, serving, request drain, shutdown and failure paths")
+    func integrationAdapterLifecycle() throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("session-fsm-adapter-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        func makeAdapter(_ name: String, now: UInt64) throws -> (ClusterSessionFsmIntegration, URL) {
+            let file = directory.appendingPathComponent(name)
+            let driver = try #require(try ClusterSessionFsmDriver.makeIfEnabled(
+                environment: [ClusterSessionFsmSwitch.environmentKey: "1"], clusterID: fsmClusterID,
+                role: .leader, storeURL: file, now: now, effectHandler: { _ in }
+            ))
+            return (ClusterSessionFsmIntegration(driver: driver), file)
+        }
+        let (serving, servingFile) = try makeAdapter("serving.json", now: fsmSecond)
+        try serving.prepare(epoch: fsmEpoch, now: fsmSecond, prepareDeadline: fsmSecond + fsmBootstrap)
+        #expect(serving.state.phase == .prepared)
+        try serving.peerPreparedAndStart(peerRank: 1, now: fsmSecond + 10_000_000)
+        #expect(serving.state.phase == .starting)
+        try serving.rankLaunched(rank: 0, now: fsmSecond + 20_000_000)
+        try serving.rankLaunched(rank: 1, now: fsmSecond + 20_000_000)
+        try serving.rankReady(rank: 0, encryptedDataPlane: true, peerVerified: true, now: fsmSecond + 30_000_000)
+        try serving.rankReady(rank: 1, encryptedDataPlane: true, peerVerified: true, now: fsmSecond + 40_000_000)
+        #expect(serving.state.phase == .serving)
+        #expect(serving.canAdmit)
+        #expect(serving.requestAdmitted(now: fsmSecond + 50_000_000))
+        #expect(serving.requestAdmitted(now: fsmSecond + 60_000_000))
+        #expect(serving.state.inFlightRequests == 2)
+        serving.requestDrain(now: fsmSecond + 70_000_000)
+        #expect(serving.state.phase == .draining)
+        #expect(!serving.state.shutdownIssued)
+        serving.requestFinished(now: fsmSecond + 80_000_000)
+        #expect(serving.state.inFlightRequests == 1)
+        serving.requestFinished(now: fsmSecond + 90_000_000)
+        #expect(serving.state.inFlightRequests == 0)
+        #expect(serving.state.shutdownIssued)
+        serving.releaseProof(rank: 0, cleanupObserved: true, now: fsmSecond + 100_000_000)
+        serving.releaseProof(rank: 1, cleanupObserved: true, now: fsmSecond + 110_000_000)
+        #expect(serving.state.phase == .released)
+        #expect(try ClusterSessionSnapshotStore(fileURL: servingFile).load() == serving.state)
+
+        let (stopping, stoppingFile) = try makeAdapter("stopping.json", now: fsmSecond)
+        try stopping.prepare(epoch: fsmEpoch, now: fsmSecond, prepareDeadline: fsmSecond + fsmBootstrap)
+        try stopping.peerPreparedAndStart(peerRank: 1, now: fsmSecond + 10_000_000)
+        try stopping.rankLaunched(rank: 0, now: fsmSecond + 20_000_000)
+        try stopping.rankLaunched(rank: 1, now: fsmSecond + 20_000_000)
+        try stopping.rankReady(rank: 0, encryptedDataPlane: true, peerVerified: true, now: fsmSecond + 30_000_000)
+        try stopping.rankReady(rank: 1, encryptedDataPlane: true, peerVerified: true, now: fsmSecond + 40_000_000)
+        stopping.beginStop(abnormal: false, now: fsmSecond + 50_000_000)
+        #expect(stopping.state.phase == .stopping)
+        stopping.releaseProof(rank: 0, cleanupObserved: true, now: fsmSecond + 60_000_000)
+        stopping.releaseProof(rank: 1, cleanupObserved: true, now: fsmSecond + 70_000_000)
+        #expect(stopping.state.phase == .released)
+        #expect(try ClusterSessionSnapshotStore(fileURL: stoppingFile).load() == stopping.state)
+
+        let (preDrain, preDrainFile) = try makeAdapter("pre-drain.json", now: fsmSecond)
+        try preDrain.prepare(epoch: fsmEpoch, now: fsmSecond, prepareDeadline: fsmSecond + fsmBootstrap)
+        preDrain.requestDrain(now: fsmSecond + 10_000_000)
+        #expect(preDrain.state.phase == .prepared)
+        preDrain.beginStop(abnormal: false, now: fsmSecond + 20_000_000)
+        #expect(preDrain.state.phase == .stopping)
+        preDrain.stopWaitFinished(now: fsmSecond + 30_000_000)
+        #expect(preDrain.state.phase == .released)
+        #expect(try ClusterSessionSnapshotStore(fileURL: preDrainFile).load() == preDrain.state)
+
+        let (abnormal, _) = try makeAdapter("abnormal.json", now: fsmSecond)
+        try abnormal.prepare(epoch: fsmEpoch, now: fsmSecond, prepareDeadline: fsmSecond + fsmBootstrap)
+        try abnormal.peerPreparedAndStart(peerRank: 1, now: fsmSecond + 10_000_000)
+        try abnormal.rankLaunched(rank: 0, now: fsmSecond + 20_000_000)
+        try abnormal.rankLaunched(rank: 1, now: fsmSecond + 20_000_000)
+        try abnormal.rankReady(rank: 0, encryptedDataPlane: true, peerVerified: true, now: fsmSecond + 30_000_000)
+        try abnormal.rankReady(rank: 1, encryptedDataPlane: true, peerVerified: true, now: fsmSecond + 40_000_000)
+        abnormal.beginStop(abnormal: true, now: fsmSecond + 50_000_000)
+        #expect(abnormal.state.phase == .quarantined)
+        abnormal.releaseProof(rank: 0, cleanupObserved: true, now: fsmSecond + 60_000_000)
+        abnormal.releaseProof(rank: 1, cleanupObserved: true, now: fsmSecond + 70_000_000)
+        #expect(abnormal.state.phase == .released)
     }
 
     @Test("Switch parser accepts only explicit enable words and defaults off")

@@ -613,8 +613,8 @@ Adversarial CPU-only coverage lives in
 
 The default-off `DARKBLOOM_CLUSTER_SESSION_FSM` switch replaces no inference
 path: it adds a pure lifecycle reducer, write-ahead snapshot and fail-closed
-recovery for two-Mac sessions, with the parent session path unchanged when the
-switch is off. Phases move from `idle` through `prepared`, `starting`,
+recovery for two-Mac sessions, with the parent source path unchanged and no
+snapshot IO when the switch is off. Phases move from `idle` through `prepared`, `starting`,
 `serving`, `draining` and `stopping` to `released`; missing cleanup or release
 proof enters `quarantined` and never returns to idle. See
 [two-Mac session state machine](two-mac-session-fsm.md).

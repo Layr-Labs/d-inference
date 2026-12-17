@@ -46,6 +46,14 @@ public final class ClusterSessionFsmDriver: @unchecked Sendable {
         return persistenceLatched
     }
 
+    public var canAdmit: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return currentState.phase == .serving
+            && currentState.inFlightRequests < policy.maxInFlightRequests
+            && !persistenceLatched
+    }
+
     public static func makeIfEnabled(
         environment: [String: String] = ProcessInfo.processInfo.environment,
         clusterID: String,
@@ -144,37 +152,66 @@ public final class ClusterSessionFsmDriver: @unchecked Sendable {
             throw ClusterSessionFsmError.identityMismatch
         }
         var next = loaded
+        var effects: [ClusterSessionEffect] = []
         switch loaded.phase {
-        case .idle, .released, .quarantined:
-            return (loaded, [])
+        case .idle:
+            next.lastUpdatedAt = 0
+            if next != loaded { effects = [.persist(next)] }
+        case .released:
+            next.lastUpdatedAt = now
+            next.prepareDeadline = nil
+            next.launchDeadline = nil
+            next.leaseDeadline = nil
+            next.stopStartedAt = nil
+            next.detachedAt = nil
+            next.detachDeadline = nil
+            next.stopRequested = false
+            if next != loaded { effects = [.persist(next)] }
+        case .quarantined:
+            next.lastUpdatedAt = now
+            next.stopStartedAt = now
+            next.prepareDeadline = nil
+            next.launchDeadline = nil
+            next.leaseDeadline = nil
+            next.detachedAt = nil
+            next.detachDeadline = nil
+            if next != loaded { effects = [.persist(next)] }
         case .prepared:
             next.phase = .released
             next.terminalReason = "recovered abandoned preparation"
-            next.lastUpdatedAt = max(loaded.lastUpdatedAt, now)
+            next.lastUpdatedAt = now
+            next.prepareDeadline = nil
+            next.launchDeadline = nil
+            next.leaseDeadline = nil
+            next.stopStartedAt = nil
             next.detachedAt = nil
             next.detachDeadline = nil
             next.shutdownIssued = true
-            let effects: [ClusterSessionEffect] = [
-                .persist(next), .cancelStartWait, .stopAcceptingRequests, .closeLink, .clearTimers,
-            ]
-            return (next, effects)
+            effects = [.persist(next), .cancelStartWait, .stopAcceptingRequests, .closeLink, .clearTimers]
         case .starting, .serving, .draining, .stopping:
             next.phase = .quarantined
             next.abnormalStop = true
             next.stopRequested = false
-            next.stopStartedAt = loaded.stopStartedAt ?? now
+            next.stopStartedAt = now
             next.shutdownIssued = true
             next.terminalReason = "recovered after restart with unresolved ownership"
+            next.prepareDeadline = nil
+            next.launchDeadline = nil
+            next.leaseDeadline = nil
             next.detachedAt = nil
             next.detachDeadline = nil
-            next.lastUpdatedAt = max(loaded.lastUpdatedAt, now)
-            var effects: [ClusterSessionEffect] = [
+            next.lastUpdatedAt = now
+            next.proofs[0].launched = true
+            next.proofs[1].launched = true
+            effects = [
                 .persist(next), .cancelStartWait, .stopAcceptingRequests, .shutdownPair(graceful: false),
             ]
-            for rank in loaded.launchedRanks { effects.append(.requestNativeCleanup(rank: rank)) }
+            for rank in 0..<2 { effects.append(.requestNativeCleanup(rank: rank)) }
             effects.append(.clearDisconnectTimer)
-            return (next, effects)
         }
+        let normalizedViolations = ClusterSessionFsm.validate(next, policy: policy)
+        guard normalizedViolations.isEmpty else { throw ClusterSessionSnapshotError.invalidState(normalizedViolations) }
+        return (next, effects)
     }
 
     private static func isPersist(_ effect: ClusterSessionEffect) -> Bool {

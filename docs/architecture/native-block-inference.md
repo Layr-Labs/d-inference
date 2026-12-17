@@ -609,6 +609,16 @@ Adversarial CPU-only coverage lives in
 `ToolCallFuzzArgumentsTests.swift` and
 `QwenJSONSchemaRewriteWidenedValidationTests.swift`.
 
+## Two-Mac session state machine
+
+The default-off `DARKBLOOM_CLUSTER_SESSION_FSM` switch replaces no inference
+path: it adds a pure lifecycle reducer, write-ahead snapshot and fail-closed
+recovery for two-Mac sessions, with the parent session path unchanged when the
+switch is off. Phases move from `idle` through `prepared`, `starting`,
+`serving`, `draining` and `stopping` to `released`; missing cleanup or release
+proof enters `quarantined` and never returns to idle. See
+[two-Mac session state machine](two-mac-session-fsm.md).
+
 ## Related
 
 - [Provider inference engine](inference.md)

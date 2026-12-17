@@ -26,9 +26,11 @@ enum IncrementalDetokenizerPolicy {
     static let environmentKey = "DARKBLOOM_INCREMENTAL_DETOKENIZER"
 
     static func enabled(environment: [String: String]) -> Bool {
-        let raw = environment[environmentKey]?
-            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return ["1", "true", "yes", "on"].contains(raw ?? "")
+        guard let raw = environment[environmentKey]?
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+            !raw.isEmpty
+        else { return true }
+        return !["0", "false", "no", "off"].contains(raw)
     }
 }
 

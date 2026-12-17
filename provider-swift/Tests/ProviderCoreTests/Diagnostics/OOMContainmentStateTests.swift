@@ -72,12 +72,13 @@ struct OOMContainmentTests {
             mlxCacheBytes: 2_000_000)
     }
 
-    @Test func featureResolverDefaultsOffAndHonoursConfigAndEnvironment() {
-        let off = ProviderConfig(provider: ProviderSettings(name: "p"))
-        let on = ProviderConfig(provider: ProviderSettings(name: "p", oomContainment: true))
+    @Test func featureResolverDefaultsOnAndHonoursConfigAndEnvironment() {
+        let on = ProviderConfig(provider: ProviderSettings(name: "p"))
+        let off = ProviderConfig(provider: ProviderSettings(name: "p", oomContainment: false))
+        #expect(on.provider.oomContainment)
         #expect(!off.provider.oomContainment)
-        #expect(!OOMContainment.isEnabled(config: off, environment: [:]))
         #expect(OOMContainment.isEnabled(config: on, environment: [:]))
+        #expect(!OOMContainment.isEnabled(config: off, environment: [:]))
         #expect(OOMContainment.isEnabled(config: off, environment: [OOMContainment.environmentKey: "1"]))
         #expect(OOMContainment.isEnabled(config: off, environment: [OOMContainment.environmentKey: " YES "]))
         #expect(!OOMContainment.isEnabled(config: on, environment: [OOMContainment.environmentKey: "0"]))
@@ -87,26 +88,26 @@ struct OOMContainmentTests {
         #expect(!OOMContainment.isEnabled(config: off, environment: [OOMContainment.environmentKey: "  "]))
     }
 
-    @Test func configDecodeDefaultsOffAndReadsKey() throws {
+    @Test func configDecodeDefaultsOnAndReadsKey() throws {
         let missing = try JSONDecoder().decode(ProviderSettings.self, from: Data(#"{"name":"p"}"#.utf8))
-        #expect(!missing.oomContainment)
-        let enabled = try JSONDecoder().decode(ProviderSettings.self, from: Data(#"{"name":"p","oom_containment":true}"#.utf8))
-        #expect(enabled.oomContainment)
+        #expect(missing.oomContainment)
+        let disabled = try JSONDecoder().decode(ProviderSettings.self, from: Data(#"{"name":"p","oom_containment":false}"#.utf8))
+        #expect(!disabled.oomContainment)
     }
 
-    @Test func betaFeatureRegistryExposesOOMContainmentDefaultOff() {
+    @Test func betaFeatureRegistryExposesOOMContainmentDefaultOn() {
         guard let feature = BetaFeatures.feature(id: "oom-containment") else {
             Issue.record("oom-containment beta feature missing")
             return
         }
         #expect(feature.id == "oom-containment")
         var config = ProviderConfig(provider: ProviderSettings(name: "p"))
-        #expect(!feature.isEnabled(in: config))
-        feature.apply(true, to: &config)
-        #expect(config.provider.oomContainment)
         #expect(feature.isEnabled(in: config))
         feature.apply(false, to: &config)
         #expect(!config.provider.oomContainment)
+        #expect(!feature.isEnabled(in: config))
+        feature.apply(true, to: &config)
+        #expect(config.provider.oomContainment)
     }
 
     @Test func launchAgentForwardsContainmentEnvironmentValue() {

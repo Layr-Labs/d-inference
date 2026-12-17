@@ -84,7 +84,11 @@ struct ProviderSwitchActivationMatrixTests {
 
     @Test func rulesClassifyEveryForwardingPath() {
         let verbatimWithEmpty = Set(Self.rows.filter { $0.rule == .verbatimIncludingEmpty }.map(\.key))
-        #expect(verbatimWithEmpty == ["DARKBLOOM_GEMMA4_NAX_ROW_MAP"])
+        let expectedVerbatimWithEmpty = Set([
+            "DARKBLOOM_GEMMA4_NAX_ROW_MAP",
+            ToolSchemaNormalization.passthroughEnvironmentKey,
+        ]).union(LaunchAgentForwardingRegistry.exactInferenceOverrides)
+        #expect(verbatimWithEmpty == expectedVerbatimWithEmpty)
         let servicePlistOnly = Set(Self.rows.filter { $0.rule == .servicePlistOnly }.map(\.key))
         #expect(servicePlistOnly == [MixedPrefillPolicy.modelKey])
         let canonicalized = Set(Self.rows.filter { $0.rule == .canonicalized }.map(\.key))
@@ -96,6 +100,8 @@ struct ProviderSwitchActivationMatrixTests {
             Qwen4NetworkPolicy.concurrencyKey,
             AppAttestWorkerSelection.qualificationEnvironment,
             GemmaOptimizationEnvironment.safeR1Key,
+            CapacityHeartbeatThrottle.environmentKey,
+            PrefixCachePolicy.statsIntervalEnvironmentFlag,
         ])
         #expect(selected == expectedSelected)
         let restoringOnly = Set(Self.rows.filter { $0.rule == .restoringOnly }.map(\.key))

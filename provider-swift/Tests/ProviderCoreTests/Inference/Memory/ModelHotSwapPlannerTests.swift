@@ -25,15 +25,15 @@ struct ModelHotSwapPlannerTests {
 
     // MARK: - Switch
 
-    @Test("hot-swap switch is default-off and accepts only affirmative words")
+    @Test("hot-swap switch is default-on with off-word rollback")
     func switchParsing() {
-        #expect(!ModelHotSwapSwitch.isEnabled(environment: [:]))
-        #expect(!ModelHotSwapSwitch.isEnabled(environment: ["OTHER": "1"]))
-        for value in ["", "0", "off", "false", "no", "2", "enabled"] {
+        #expect(ModelHotSwapSwitch.isEnabled(environment: [:]))
+        #expect(ModelHotSwapSwitch.isEnabled(environment: ["OTHER": "1"]))
+        for value in ["0", "off", "false", "no", " OFF ", "\t0\n"] {
             #expect(!ModelHotSwapSwitch.isEnabled(
                 environment: [ModelHotSwapSwitch.environmentKey: value]), "\(value)")
         }
-        for value in ["1", "on", "true", "yes", " ON ", "\ttrue\n", "Yes"] {
+        for value in ["", "1", "on", "true", "yes", " ON ", "\ttrue\n", "Yes"] {
             #expect(ModelHotSwapSwitch.isEnabled(
                 environment: [ModelHotSwapSwitch.environmentKey: value]), "\(value)")
         }

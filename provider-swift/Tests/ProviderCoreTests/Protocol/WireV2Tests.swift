@@ -290,12 +290,14 @@ struct WireV2Tests {
         }
     }
 
-    @Test("v2 is default off and a connection reset clears the session")
+    @Test("v2 is default on with =0 rollback and a connection reset clears the session")
     func optInAndReset() throws {
         #expect(WireV2.offeredProtocol(optIn: false, environment: [:]) == nil)
         #expect(WireV2.offeredProtocol(optIn: true, environment: [:]) == 2)
-        #expect(WireV2.providerOptIn(environment: [:]) == false)
+        #expect(WireV2.providerOptIn(environment: [:]) == true)
         #expect(WireV2.providerOptIn(environment: ["DARKBLOOM_WIRE_V2": "1"]) == true)
+        #expect(WireV2.providerOptIn(environment: ["DARKBLOOM_WIRE_V2": "0"]) == false)
+        #expect(WireV2.providerOptIn(environment: ["DARKBLOOM_WIRE_V2": "off"]) == false)
         let keys = try WireV2Keys(
             sessionID: Data(repeating: 0x11, count: 16),
             shared: Data(repeating: 0x22, count: 32))

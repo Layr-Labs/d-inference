@@ -28,16 +28,16 @@ struct ProviderAdmissionControlTests {
 
     // MARK: - Switch and forwarding
 
-    @Test("switch is off by default and accepts only affirmative words")
+    @Test("switch is on by default with off-word rollback")
     func resolverGrammar() {
         #expect(ProviderAdmissionControlPolicy.environmentKey == "DARKBLOOM_PROVIDER_ADMISSION_CONTROL")
-        #expect(ProviderAdmissionControlPolicy.isEnabled(environment: [:]) == false)
-        for value in ["0", "false", "FALSE ", "off", "no", "", "  ", "maybe", "2", "enabled"] {
+        #expect(ProviderAdmissionControlPolicy.isEnabled(environment: [:]) == true)
+        for value in ["0", "false", "FALSE ", "off", "no"] {
             #expect(ProviderAdmissionControlPolicy.isEnabled(environment: [
                 ProviderAdmissionControlPolicy.environmentKey: value
             ]) == false)
         }
-        for value in ["1", "true", " TRUE ", "on", "yes", "\nOn\t"] {
+        for value in ["", "  ", "1", "true", " TRUE ", "on", "yes", "\nOn\t"] {
             #expect(ProviderAdmissionControlPolicy.isEnabled(environment: [
                 ProviderAdmissionControlPolicy.environmentKey: value
             ]) == true)

@@ -86,11 +86,11 @@ struct SSDCheckpointFastCodecTests {
 
     @Test func optInFlagParsingAndForwarding() {
         #expect(SSDPrefixCachePolicy.fastCheckpointCodecFlag == Self.flag)
-        #expect(!SSDPrefixCachePolicy.fastCheckpointCodec(environment: [:]))
-        for value in ["1", "true", "yes", "on", " TRUE ", "\ton\n"] {
+        #expect(SSDPrefixCachePolicy.fastCheckpointCodec(environment: [:]))
+        for value in ["1", "true", "yes", "on", " TRUE ", "\ton\n", "", "2", "enabled"] {
             #expect(SSDPrefixCachePolicy.fastCheckpointCodec(environment: [Self.flag: value]), "\(value)")
         }
-        for value in ["0", "false", "no", "off", "", "2", "enabled"] {
+        for value in ["0", "false", "no", "off", " FALSE ", "\toff\t"] {
             #expect(!SSDPrefixCachePolicy.fastCheckpointCodec(environment: [Self.flag: value]), "\(value)")
         }
         #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(Self.flag))

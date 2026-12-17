@@ -55,15 +55,15 @@ private func diagnosticEvent(
 @Suite("Provider telemetry batch sink and state write gate", .serialized)
 struct ProviderTelemetryBatchTests {
 
-    @Test("switch is off unless an on word, and forwarded to the job")
+    @Test("switch is on by default with off-word rollback, and forwarded to the job")
     func switchParsingAndForwarding() {
         let key = ProviderTelemetryBatch.environmentKey
         #expect(key == "DARKBLOOM_PROVIDER_TELEMETRY_BATCH")
-        #expect(!ProviderTelemetryBatch.isEnabled(environment: [:]))
-        for on in ["1", "on", " TRUE ", "Yes\n"] {
+        #expect(ProviderTelemetryBatch.isEnabled(environment: [:]))
+        for on in ["", "1", "on", " TRUE ", "Yes\n", "2", "enabled"] {
             #expect(ProviderTelemetryBatch.isEnabled(environment: [key: on]), "\(on.debugDescription)")
         }
-        for off in ["", "0", "off", "false", "no", "2", "enabled"] {
+        for off in ["0", "off", "false", "no", " OFF ", "\tfalse\n"] {
             #expect(!ProviderTelemetryBatch.isEnabled(environment: [key: off]), "\(off.debugDescription)")
         }
         #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key))

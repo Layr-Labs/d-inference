@@ -309,7 +309,7 @@ extension SegmentedProductionGrantTests {
         }
     }
 
-    @Test func segmentTailPolicyIsExactDefaultOffOptIn() {
+    @Test func segmentTailPolicyDefaultsOnWithOffWordRollback() {
         let key = PagedKVBackend.segmentTailEnvironmentKey
         #expect(key == "DARKBLOOM_QWEN4_PAGED_SEGMENT_TAIL")
         func policy(
@@ -321,18 +321,18 @@ extension SegmentedProductionGrantTests {
                 modelType: model, maxLength: length, grant: grant,
                 segmentSizeBytes: segment, gpu: gpu, environment: environment)
         }
-        #expect(policy(environment: [:]) == .powerOfTwo)
+        #expect(policy(environment: [:]) == .boundedQuantum)
         #expect(policy(environment: [key: "1"]) == .boundedQuantum)
-        for value in ["0", "true", "yes", "512", " 1", "1 ", ""] {
+        for value in ["0", "false", "no", "off", " OFF ", "\t0\n"] {
             #expect(policy(environment: [key: value]) == .powerOfTwo, "value \(value)")
         }
-        #expect(policy("qwen4_moe", environment: [key: "1"]) == .boundedQuantum)
+        #expect(policy("qwen4_moe", environment: [:]) == .boundedQuantum)
         for model in [nil, "gemma4", "qwen3_5", "qwen4_exp", "qwen4_exp_text", "glm5"] {
             #expect(policy(model, environment: [key: "1"]) == .powerOfTwo, "\(model ?? "nil")")
         }
         #expect(policy(gpu: "Apple M4", environment: [key: "1"]) == .powerOfTwo)
         #expect(policy(length: 32_767, environment: [key: "1"]) == .powerOfTwo)
-        #expect(policy(length: 32_768, environment: [key: "1"]) == .boundedQuantum)
+        #expect(policy(length: 32_768, environment: [:]) == .boundedQuantum)
         #expect(policy(grant: (512 << 20) - 1, environment: [key: "1"]) == .powerOfTwo)
         #expect(policy(segment: 64 << 20, environment: [key: "1"]) == .powerOfTwo)
     }
@@ -376,12 +376,14 @@ extension SegmentedProductionGrantTests {
                 schedulerConfig: .init(soloPrefillStripeTokens: 4096), maxContextLength: 131_072,
                 maxBufferLength: 1 << 30, environment: environment, deviceName: device)
         }
+        let expectedRetained512 = PagedKVPoolConfig.retentionAllowance(
+            admittedGrantBytes: 1 << 30, segmentBytes: 512 << 20, modelType: "qwen4_moe_text")
         let bounded = try backend(
             device: "Apple M5 Ultra",
-            environment: [tailKey: "1", retentionKey: "1"])
+            environment: [retentionKey: "1"])
         #expect(bounded.pool.config.segmentSizeBytes == 512 << 20)
         #expect(bounded.pool.config.segmentTailPolicy == .boundedQuantum)
-        #expect(bounded.pool.config.retainedFreeSegmentBytes == 128 << 20)
+        #expect(bounded.pool.config.retainedFreeSegmentBytes == expectedRetained512)
         #expect(bounded.pool.config.hostZeroedSegments)
         #expect(bounded.pool.bytesMaterialized == 0)
 
@@ -390,7 +392,7 @@ extension SegmentedProductionGrantTests {
             environment: [tailKey: "0", retentionKey: "1"])
         #expect(parent.pool.config.segmentSizeBytes == 512 << 20)
         #expect(parent.pool.config.segmentTailPolicy == .powerOfTwo)
-        #expect(parent.pool.config.retainedFreeSegmentBytes == 128 << 20)
+        #expect(parent.pool.config.retainedFreeSegmentBytes == expectedRetained512)
 
         let unretained = try backend(
             device: "Apple M5 Ultra",

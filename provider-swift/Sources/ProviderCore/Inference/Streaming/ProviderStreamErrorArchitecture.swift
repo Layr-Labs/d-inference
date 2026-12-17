@@ -23,10 +23,11 @@ public enum ProviderStreamErrorArchitecture {
     static let environmentKey = "DARKBLOOM_STREAM_ERROR_ARCH_V2"
     static let enabledInProcess = enabled(in: ProcessInfo.processInfo.environment)
 
-    /// Default off: only an explicit on word enables the new architecture.
+    /// Default on: explicit off words (`0`, `false`, `no`, `off`) restore the parent path.
     public static func enabled(in environment: [String: String]) -> Bool {
         let raw = environment[environmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
-        return ["1", "true", "yes", "on"].contains(raw)
+        guard !raw.isEmpty else { return true }
+        return !["0", "false", "no", "off"].contains(raw)
     }
 
     /// Tests only (nil: the process's setting).

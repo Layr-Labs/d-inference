@@ -10,9 +10,15 @@ import Foundation
 public enum ProviderWireFastPath {
     public static let environmentKey = "DARKBLOOM_PROVIDER_WIRE_FAST_PATH"
 
+    private static let offWords: Set<String> = ["0", "false", "no", "off"]
+
     public static func isEnabled(
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Bool {
-        environment[environmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines) == "1"
+        guard let raw = environment[environmentKey]?
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+            !raw.isEmpty
+        else { return true }
+        return !offWords.contains(raw)
     }
 }

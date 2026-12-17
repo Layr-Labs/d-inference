@@ -35,9 +35,10 @@ struct ModelHotSwapLoopTests {
         return (loop, stub)
     }
 
-    @Test("switch off keeps the parent selection path byte for byte")
+    @Test("switch off (=0) keeps the parent selection path byte for byte")
     func switchOffKeepsParentSelection() async throws {
-        setHotSwapEnv(nil)
+        setHotSwapEnv("0")
+        defer { setHotSwapEnv(nil) }
         let sandbox = try ModelLoadingSandbox()
         defer { sandbox.remove() }
         let (loop, stub) = try await makeLoop(sandbox: sandbox)

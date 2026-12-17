@@ -220,9 +220,9 @@ public enum BetaFeatures {
         BetaFeature(
             id: "oom-containment",
             title: "Provider OOM detection and containment",
-            summary: "Default OFF. Sample kernel pressure and memory headroom to reclaim, shed new admissions, cancel active requests before jetsam, and back off crash loops.",
+            summary: "Default ON. Sample kernel pressure and memory headroom to reclaim, shed new admissions, cancel active requests before jetsam, and back off crash loops.",
             details: """
-            Default OFF. Writes oom_containment under [provider] (and honours \
+            Default ON. Writes oom_containment under [provider] (and honours \
             DARKBLOOM_PROVIDER_OOM_CONTAINMENT when set, 0 restoring the parent \
             path). When on, the provider samples kernel pressure and OS memory \
             headroom, reclaims reclaimable buffers on warning, refuses new \

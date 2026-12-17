@@ -26,13 +26,16 @@ public enum ProviderTelemetryBatch {
     public static let retainedFileBytes = 128 * 1024
     public static let maxLabelLength = 64
 
-    private static let onWords: Set<String> = ["1", "on", "true", "yes"]
+    private static let offWords: Set<String> = ["0", "off", "false", "no"]
 
     public static func isEnabled(
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Bool {
-        guard let raw = environment[environmentKey] else { return false }
-        return onWords.contains(raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+        guard let raw = environment[environmentKey]?
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+            !raw.isEmpty
+        else { return true }
+        return !offWords.contains(raw)
     }
 
     public static func defaultFileURL() -> URL {

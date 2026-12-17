@@ -147,15 +147,18 @@ struct IncrementalByteLevelDetokenizerTests {
         "DARKBLOOM_INCREMENTAL_DETOKENIZER": "1"
     ]
 
-    @Test func policyDefaultsOffAndLaunchAgentForwards() {
-        #expect(!IncrementalDetokenizerPolicy.enabled(environment: [:]))
+    @Test func policyDefaultsOnWithRollbackAndLaunchAgentForwards() {
+        #expect(IncrementalDetokenizerPolicy.enabled(environment: [:]))
         #expect(!IncrementalDetokenizerPolicy.enabled(environment: [
             "DARKBLOOM_INCREMENTAL_DETOKENIZER": "0"
         ]))
         #expect(!IncrementalDetokenizerPolicy.enabled(environment: [
             "DARKBLOOM_INCREMENTAL_DETOKENIZER": "off"
         ]))
-        for raw in ["1", "true", " TRUE ", "yes", "on"] {
+        #expect(!IncrementalDetokenizerPolicy.enabled(environment: [
+            "DARKBLOOM_INCREMENTAL_DETOKENIZER": "false"
+        ]))
+        for raw in ["", "1", "true", " TRUE ", "yes", "on"] {
             #expect(IncrementalDetokenizerPolicy.enabled(environment: [
                 "DARKBLOOM_INCREMENTAL_DETOKENIZER": raw
             ]))
@@ -170,7 +173,7 @@ struct IncrementalByteLevelDetokenizerTests {
     @Test func factoryFallsBackToParentWhenOffNativeOrIneligible() {
         let tokenizer = FakeTokenizer()
         let off = IncrementalDetokenization.makeDetokenizerFactory(
-            tokenizer: tokenizer, environment: [:])
+            tokenizer: tokenizer, environment: ["DARKBLOOM_INCREMENTAL_DETOKENIZER": "0"])
         #expect(off is CBv2TextDetokenizerFactory)
         #expect(off.makeDetokenizer(stopStrings: []) is CBv2TextDetokenizer)
         #expect(tokenizer.vocabularyRequests == 0)

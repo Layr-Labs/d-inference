@@ -65,7 +65,11 @@ struct CoResidencyMemoryManagerTests {
                 CoResidencyMemoryPolicy.isMmapWeightsEnabled(
                     environment: [CoResidencyMemoryPolicy.mmapWeightsEnvironmentKey: on]))
         }
-        #expect(!CoResidencyMemoryPolicy.isMmapWeightsEnabled(environment: [:]))
+        #expect(CoResidencyMemoryPolicy.isMmapWeightsEnabled(environment: [:]))
+        for off in ["0", "false", "no", "off"] {
+            #expect(!CoResidencyMemoryPolicy.isMmapWeightsEnabled(
+                environment: [CoResidencyMemoryPolicy.mmapWeightsEnvironmentKey: off]))
+        }
     }
 
     // MARK: - Arithmetic parity with the parent gates

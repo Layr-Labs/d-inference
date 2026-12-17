@@ -1051,6 +1051,8 @@ public enum LaunchAgentForwardingRegistry {
         "DARKBLOOM_CBV2_MTP_MIXED_CARRY_ROUNDS",
         // Provider /metrics hardware load, power, thermal and fan gauges.
         HardwareTelemetrySwitch.environmentKey,
+        // Provider stream error taxonomy/retry/cancel architecture.
+        ProviderStreamErrorArchitecture.environmentKey,
     ] + exactInferenceOverrides + MiMoV26DecodeDefaults.environmentKeys + MiMoV26DecodeDefaults.verifyEnvironmentKeys
 
     static let providerServiceKeys = [
@@ -1077,10 +1079,9 @@ public enum LaunchAgentForwardingRegistry {
         // Provider pressure/drain signalling + predictive shedding.
         ProviderPressureSignals.environmentKey,
         ProviderPressureSignals.alternateEnvironmentKey,
-        // Provider OOM detection/containment, admission control & stream error arch.
+        // Provider OOM detection/containment & admission control.
         OOMContainment.environmentKey,
         ProviderAdmissionControlPolicy.environmentKey,
-        ProviderStreamErrorArchitecture.environmentKey,
     ] + providerInferenceKeys
 
     // MARK: - Provider and watchdog environments

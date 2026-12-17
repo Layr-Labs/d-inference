@@ -51,9 +51,10 @@ enum ProviderSchedulingFairness {
         }
 
         static func isEnabled(environment: [String: String] = ProcessInfo.processInfo.environment) -> Bool {
-            guard let raw = environment[switchKey]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            else { return false }
-            return onWords.contains(raw)
+            guard let raw = environment[switchKey]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                !raw.isEmpty
+            else { return true }
+            return !["0", "false", "no", "off"].contains(raw)
         }
 
         /// Nil when the switch is off or unset. Invalid numeric values keep that key's default, independently of

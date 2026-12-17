@@ -46,7 +46,8 @@ struct OOMContainmentLoopTests {
         let (loop, root) = try await makeLoop(enabled: false)
         defer { try? FileManager.default.removeItem(at: root) }
         let config = ProviderConfig(provider: ProviderSettings(name: "oom-loop-test"))
-        #expect(!OOMContainment.isEnabled(config: config, environment: [:]))
+        #expect(OOMContainment.isEnabled(config: config, environment: [:]))
+        #expect(!OOMContainment.isEnabled(config: config, environment: [OOMContainment.environmentKey: "0"]))
 
         final class Capture: @unchecked Sendable {
             private let lock = NSLock()

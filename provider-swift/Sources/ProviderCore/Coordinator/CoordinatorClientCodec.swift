@@ -367,13 +367,73 @@ public enum CoordinatorClientCodec {
 
     public static func encodeOutboundMessage(
         _ outbound: OutboundMessage,
-        compactChunkFraming: Bool = false
+        compactChunkFraming: Bool = false,
+        wireFastPath: Bool = false
     ) throws -> Data {
-        if compactChunkFraming, case .inferenceChunk(let requestId, let data, let encryptedData) = outbound {
-            return try CompactChunkFraming.encode(ProviderMessage.InferenceResponseChunk(
-                requestId: requestId, data: data, encryptedData: encryptedData))
+        if case .inferenceChunk(let requestId, let data, let encryptedData) = outbound {
+            if compactChunkFraming {
+                return try CompactChunkFraming.encode(ProviderMessage.InferenceResponseChunk(
+                    requestId: requestId, data: data, encryptedData: encryptedData))
+            }
+            if wireFastPath,
+               let fast = encodeFastInferenceChunk(
+                    requestId: requestId, data: data, encryptedData: encryptedData) {
+                return fast
+            }
         }
         return try ProviderProtocolCodec.encodeProviderMessage(providerMessage(for: outbound))
+    }
+
+    /// Fast path for the encrypted inference chunk hot path: emits the same
+    /// sorted-key JSON bytes as `ProviderProtocolCodec.encodeProviderMessage`
+    /// without constructing a `ProviderMessage` or walking it with
+    /// `JSONEncoder`. Returns nil when any string holds a byte whose JSON
+    /// escaping could differ (quotes, backslashes, control characters or
+    /// non-ASCII), so the caller falls back to the standard encoder.
+    static func encodeFastInferenceChunk(
+        requestId: String,
+        data: String,
+        encryptedData: EncryptedPayload?
+    ) -> Data? {
+        guard jsonSafeASCII(requestId), jsonSafeASCII(data) else { return nil }
+        if let encryptedData {
+            guard jsonSafeASCII(encryptedData.ciphertext),
+                  jsonSafeASCII(encryptedData.ephemeralPublicKey) else { return nil }
+        }
+        let capacity = 96 + data.utf8.count + requestId.utf8.count
+            + (encryptedData.map {
+                $0.ciphertext.utf8.count + $0.ephemeralPublicKey.utf8.count
+            } ?? 0)
+        var out = Data()
+        out.reserveCapacity(capacity)
+        out.append(0x7B)
+        var wroteField = false
+        if !data.isEmpty {
+            out.append(contentsOf: "\"data\":\"".utf8)
+            out.append(contentsOf: data.utf8)
+            out.append(0x22)
+            wroteField = true
+        }
+        if let encryptedData {
+            if wroteField { out.append(0x2C) }
+            out.append(contentsOf: "\"encrypted_data\":{\"ciphertext\":\"".utf8)
+            out.append(contentsOf: encryptedData.ciphertext.utf8)
+            out.append(contentsOf: "\",\"ephemeral_public_key\":\"".utf8)
+            out.append(contentsOf: encryptedData.ephemeralPublicKey.utf8)
+            out.append(contentsOf: "\"}".utf8)
+            wroteField = true
+        }
+        if wroteField { out.append(0x2C) }
+        out.append(contentsOf: "\"request_id\":\"".utf8)
+        out.append(contentsOf: requestId.utf8)
+        out.append(contentsOf: "\",\"type\":\"inference_response_chunk\"}".utf8)
+        return out
+    }
+
+    private static func jsonSafeASCII(_ string: String) -> Bool {
+        string.utf8.allSatisfy { byte in
+            byte >= 0x20 && byte < 0x7F && byte != 0x22 && byte != 0x5C
+        }
     }
 
     public static func encodeOutboundMessageString(_ outbound: OutboundMessage) throws -> String {

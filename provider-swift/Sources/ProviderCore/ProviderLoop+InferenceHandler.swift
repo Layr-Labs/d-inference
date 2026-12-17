@@ -1222,7 +1222,8 @@ extension ProviderLoop {
             // client opens (`ResponseFramePadding`).
             let responseSealer = ResponseFrameSealer(
                 keyPair: kp, sharedKey: sharedKey, digestsFrames: blindFrame != nil,
-                padsFrames: blindFrame == nil && responsePadding == ResponseFramePadding.protocolVersion)
+                padsFrames: blindFrame == nil && responsePadding == ResponseFramePadding.protocolVersion,
+                fastPath: ProviderWireFastPath.isEnabled())
 
             /// Encrypts and emits an SSE frame string. Returns `false` if
             /// encryption failed — callers must abort the inference task

@@ -56,14 +56,22 @@ swift-sodium's split `(authenticatedCipherText:nonce:)` overload) and outbound
 SSE response sealing, zeroing `sharedKeyBytes` in place on decryption failure
 and releasing both buffers through `ReleasedBufferWipe` on completion
 (`provider-swift/Tests/ProviderCoreTests/Crypto/RequestBufferWipeTests.swift`
-reads the test process's memory after each step). The response text the
-inference handler gathers while it streams (the output the response hash covers,
-the delivered text for the cancelled-stream billing floor and the reasoning it
-counts) is held in storage it owns (`ResponseTextBuffer`), zeroed as it grows
-and when the request ends; the response hash is computed from it without
-another copy. Counting reasoning tokens (and, for a cancelled stream, the
-delivered text) hands the tokenizer a string copy, which is not zeroed. Only
-these buffers are zeroed; copies made by other layers are not.
+reads the test process's memory after each step). With
+`DARKBLOOM_PROVIDER_WIRE_FAST_PATH=1` the sealer keeps one request-lifetime
+copy of the shared key for libsodium and zeroes it when the sealer is
+released, and its single padding-and-plaintext buffer is zeroed right after
+sealing; the wire payload, nonce numbering and digest are unchanged. The
+response text the inference handler gathers while it streams (the output the
+response hash covers, the delivered text for the cancelled-stream billing floor
+and the reasoning it counts) is held in storage it owns (`ResponseTextBuffer`),
+zeroed as it grows and when the request ends; the response hash is computed
+from it without another copy. Counting reasoning tokens (and, for a cancelled
+stream, the delivered text) hands the tokenizer a string copy, which is not
+zeroed. The opt-in fast seal (`DARKBLOOM_PROVIDER_WIRE_FAST_PATH`, off by
+default and byte-exact with the parent path) reuses those buffers to cut
+per-chunk allocations, and digests the raw `nonce ‖ box` directly instead of
+decoding the base64 payload back; rollback is unsetting the switch. Only these
+buffers are zeroed; copies made by other layers are not.
 Consumer-facing verification copy therefore describes process protections.
 [Qualified App Attest serving authorization](../../reference/provider-authorization.md)
 is an independent path and never implies legacy APNs verification; see

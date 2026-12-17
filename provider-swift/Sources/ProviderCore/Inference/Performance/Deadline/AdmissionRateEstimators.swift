@@ -205,6 +205,38 @@ enum NativePrefillEvidence {
     }
 }
 
+/// Short-prompt protection for ordinary (non-native-block) CBv2 engines such as
+/// Gemma 4 26B and Inkling 2 Mini (`EngineV2Bridge.shortColdPrefillFilterApplies`).
+///
+/// Even though `IsolatedPrefillAdmissionRate` floors local admission at one
+/// eighth of the calibration anchor, sub-calibration cold prompts (`< 512`
+/// tokens, e.g. 1-token pings and 13-300 token turns) still overwrote
+/// `isolatedPrefillTpsEwma` and `observedPrefillTpsEwma` with fixed-cost
+/// latency (e.g. 61 tok/s on idle Inkling M4 Max, 459-580 tok/s on idle Gemma
+/// M3 Ultra / M4 Max). Those published rates caused the coordinator's
+/// speed-tier and first-content ranking to starve idle Macs and overload M5
+/// Ultras. A slower cold prompt shorter than `minimumLoweringPromptTokens`
+/// stays in its prompt-size workload bucket and may raise the published
+/// aggregate estimate, never lower it. Prompts at or above the 512-token
+/// calibration cell size still move the estimate either way. On by default;
+/// `DARKBLOOM_TTFT_SHORT_PREFILL_FILTER=0` restores the previous estimator, as
+/// does `DARKBLOOM_TTFT_ADMISSION_FIXES=0`.
+enum ShortColdPrefillFilter {
+    static let environmentKey = "DARKBLOOM_TTFT_SHORT_PREFILL_FILTER"
+    static let enabled = resolve()
+    /// Matches the 512-token startup calibration cell size: prompts shorter
+    /// than this measure fixed launch cost rather than steady prefill rate.
+    static let minimumLoweringPromptTokens = 512
+
+    static func resolve(environment: [String: String] = ProcessInfo.processInfo.environment) -> Bool {
+        DeadlineAdmissionFixes.isOn(environmentKey, environment: environment)
+    }
+
+    static func isShortPrompt(_ promptTokens: Int) -> Bool {
+        promptTokens < minimumLoweringPromptTokens
+    }
+}
+
 /// The refusal streak's own off switch. On by default;
 /// `DARKBLOOM_TTFT_REFUSAL_PROBE=0` stops its counting and its probe and leaves
 /// the estimator corrections (`DeadlineAdmissionFixes`) on.

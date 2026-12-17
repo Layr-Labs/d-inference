@@ -36,17 +36,26 @@ extension EngineV2Bridge {
         let isDecode = value.phase == "decode"
         let native = nativePrefillEvidenceApplies
         // A short prompt's rate bounds a longer prompt's from below: it may
-        // raise a native engine's estimate, never lower it.
+        // raise the published estimate, never lower it.
         let shortNativeSample = native && !calibration && value.phase == "isolated_prefill"
             && !NativePrefillEvidence.countsAsRateSample(promptTokens: value.prompt)
             && isolatedPrefillEwmaInitialized && value.tps <= isolatedPrefillTpsEwma
+        let shortOrdinaryIsolatedSample = shortColdPrefillFilterApplies && !calibration
+            && value.phase == "isolated_prefill"
+            && ShortColdPrefillFilter.isShortPrompt(value.prompt)
+            && isolatedPrefillEwmaInitialized && value.tps <= isolatedPrefillTpsEwma
+        let shortOrdinaryContendedSample = shortColdPrefillFilterApplies && !calibration
+            && value.phase == "contended_prefill" && value.cache == "cold"
+            && ShortColdPrefillFilter.isShortPrompt(value.prompt)
+            && prefillEwmaInitialized && value.tps <= observedPrefillTpsEwma
+        let skipLowerShortSample = shortNativeSample || shortOrdinaryIsolatedSample || shortOrdinaryContendedSample
         // Only a calibration cell or a long prompt dates a native estimate and,
         // once the Mac has a calibration cell, restarts it after a gap; a faster
         // short sample blends in, so it can only raise the estimate. Before the
         // first cell, restarts follow the published measurement's own clock.
         let countedNativeSample = calibration || NativePrefillEvidence.countsAsRateSample(promptTokens: value.prompt)
         let nativeClock = native && calibratedIsolatedPrefillTps != nil
-        let resetIsolated = !isDecode && value.phase == "isolated_prefill" && !shortNativeSample
+        let resetIsolated = !isDecode && value.phase == "isolated_prefill" && !skipLowerShortSample
             && (nativeClock ? countedNativeSample && nativeRateEvidenceExpired(at: value.at)
                 : isolatedPrefillEvidenceExpired(at: value.at))
         // A late completed sample older than the newest evidence is not an
@@ -78,9 +87,9 @@ extension EngineV2Bridge {
         // restarts whenever the native estimate does.
         performanceMeasurements.observe(value.phase, tps: value.tps, prompt: value.prompt,
             context: value.context, cache: value.cache, overlap: value.overlap, at: value.at,
-            deadlinePostureEpoch: value.postureEpoch, recordAggregate: value.aggregate && !shortNativeSample,
+            deadlinePostureEpoch: value.postureEpoch, recordAggregate: value.aggregate && !skipLowerShortSample,
             restartEstimate: (calibration || (nativeClock && resetIsolated)) && value.aggregate)
-        guard !isDecode, value.aggregate, value.cache == "cold", !shortNativeSample else { return }
+        guard !isDecode, value.aggregate, value.cache == "cold", !skipLowerShortSample else { return }
         if resetIsolated || calibration { isolatedPrefillEwmaInitialized = false }
         if resetPrefill || calibration { prefillEwmaInitialized = false }
         updatePrefillTpsEwma(value.tps, isolated: !value.overlap.contended)

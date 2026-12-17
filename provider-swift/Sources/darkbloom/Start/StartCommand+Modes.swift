@@ -266,7 +266,8 @@ extension Start {
         let inventory = autopilot.hasConsent
             ? snapshot.models.filter {
                 autopilot.allows($0.id)
-                    && ModelRuntimeRequirements.isEligible(modelID: $0.id, available: runtimeCapabilities)
+                    && ModelRuntimeRequirements.isEligible(
+                        modelID: $0.id, modelType: $0.modelType, available: runtimeCapabilities)
                     && (!enforced || !Qwen4NetworkPolicy.isFlashNext(modelID: $0.id, modelType: $0.modelType))
             } : []
         let combined = selectedModels + inventory.filter { !selectedIDs.contains($0.id) }

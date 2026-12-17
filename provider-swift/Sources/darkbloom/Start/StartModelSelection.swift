@@ -55,14 +55,17 @@ extension Start {
                              autopilot: Bool,
                              whenCatalogUnreachable: (() -> [String])? = nil) async throws -> [String] {
         if !model.isEmpty {
-            let known = Set(snapshot.models.map(\.id))
+            let knownByID = Dictionary(snapshot.models.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             return model.filter {
-                known.contains($0) && ModelRuntimeRequirements.isEligible(modelID: $0, available: runtimeCapabilities)
+                guard let info = knownByID[$0] else { return false }
+                return ModelRuntimeRequirements.isEligible(
+                    modelID: info.id, modelType: info.modelType, available: runtimeCapabilities)
             }
         }
         if all {
             return snapshot.models.compactMap {
-                ModelRuntimeRequirements.isEligible(modelID: $0.id, available: runtimeCapabilities) ? $0.id : nil
+                ModelRuntimeRequirements.isEligible(
+                    modelID: $0.id, modelType: $0.modelType, available: runtimeCapabilities) ? $0.id : nil
             }
         }
         return try await interactiveCatalogPicker(snapshot: snapshot, config: config,

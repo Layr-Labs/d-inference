@@ -466,11 +466,11 @@ public actor StandaloneServer {
     ) -> [ModelInfo] {
         let eligible = models.filter {
             ModelRuntimeRequirements.isEligible(
-                modelID: $0.id, available: runtimeCapabilities)
+                modelID: $0.id, modelType: $0.modelType, available: runtimeCapabilities)
         }
         let ineligible = models.filter {
             !ModelRuntimeRequirements.isEligible(
-                modelID: $0.id, available: runtimeCapabilities)
+                modelID: $0.id, modelType: $0.modelType, available: runtimeCapabilities)
         }
         if !ineligible.isEmpty {
             let ids = ineligible.map(\.id).sorted().joined(separator: ", ")
@@ -1923,7 +1923,9 @@ public actor StandaloneServer {
         await waitForMTPUpgrade(modelId)
         try requireNativeMiMoNewWorkAllowed()
         try ModelRuntimeRequirements.requireEligible(
-            modelID: modelId, available: config.runtimeCapabilities)
+            modelID: modelId,
+            modelType: models.first { $0.id == modelId }?.modelType,
+            available: config.runtimeCapabilities)
         try Task.checkCancellation()
         if slots[modelId] != nil, !evictingModels.contains(modelId) {
             touchSlot(modelId)

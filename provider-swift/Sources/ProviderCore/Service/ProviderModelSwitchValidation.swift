@@ -60,6 +60,8 @@ public enum ProviderModelSwitchValidation {
                   var model = ModelScanner.parseModelInfo(snapshotDir: path, modelName: id) else {
                 throw ModelSelectionFailure("Model '\(id)' is not downloaded or cannot be scanned. Use \(BuildEnvironment.current.cliName) models download first.")
             }
+            try ModelRuntimeRequirements.requireEligible(
+                modelID: id, modelType: model.modelType, available: capabilities)
             guard EngineV2SupportedModels.isSupported(model: model), model.templateRenderOK != false else {
                 throw ModelSelectionFailure("Model '\(id)' has an unsupported engine or a failing chat template.")
             }

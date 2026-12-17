@@ -30,6 +30,14 @@ import MLXLLM
 import MLXLMCommon
 import MLXVLM
 
+/// A `UserInputProcessor` that retains resident MLX model weights outside
+/// `ModelContext.model` (for example `MuseGlimmerServingProcessor`'s vision
+/// tower and projector) so `SlotSizingSnapshot.build` counts them in
+/// `weightsBytes`.
+protocol ProcessorResidentWeights {
+    var residentParameterBytes: Int { get }
+}
+
 /// Immutable sizing facts for one loaded model slot.
 public struct SlotSizingSnapshot: Sendable, Equatable {
     /// Σ parameter nbytes over the loaded container (same figure the legacy
@@ -127,7 +135,9 @@ public struct SlotSizingSnapshot: Sendable, Equatable {
             let isQwenVLMWrapper: Bool
         }
         let facts = await container.perform { ctx -> ModuleFacts in
-            let bytes = ctx.model.parameters().flattened().reduce(0) { $0 + $1.1.nbytes }
+            let modelBytes = ctx.model.parameters().flattened().reduce(0) { $0 + $1.1.nbytes }
+            let processorBytes = (ctx.processor as? any ProcessorResidentWeights)?.residentParameterBytes ?? 0
+            let bytes = modelBytes + processorBytes
             // Engine truth first: the CBv2-adapted families expose their own
             // layer kinds (GPT-OSS derives them from the LOADED trunk, so
             // they are congruent with the actual layers even when config.json
@@ -138,6 +148,8 @@ public struct SlotSizingSnapshot: Sendable, Equatable {
                 rate = fp16KVBytesPerToken(layerKinds: gemma.cbv2LayerKinds)
             case let gptoss as GPTOSSModel:
                 rate = fp16KVBytesPerToken(layerKinds: gptoss.cbv2LayerKinds)
+            case let glimmer as MuseGlimmerTextModel:
+                rate = fp16KVBytesPerToken(layerKinds: glimmer.cbv2LayerKinds)
             case let gemma as MLXVLM.Gemma4:
                 // Direct ownership makes the loaded tower engine truth with
                 // no config re-decode or second topology that can drift.

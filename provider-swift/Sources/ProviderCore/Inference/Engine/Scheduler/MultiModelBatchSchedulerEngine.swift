@@ -123,12 +123,22 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
     /// `prompt_tokens_details.cached_tokens` into the trailing SSE usage
     /// chunk. Same out-of-band pattern as `engineV2Logprobs`.
     private let engineV2Usage: EngineV2RequestUsageSignal?
+    /// Which families get a loop guard (`GenerationLoopGuardPolicy`): the
+    /// process's `DARKBLOOM_LOOP_GUARD` unless a test sets it.
+    var loopGuardSetting = GenerationLoopGuardPolicy.current
     /// Which families may end a repeating thought (`GenerationLoopExitThinkingPolicy`):
     /// the process's `DARKBLOOM_LOOP_EXIT_THINKING` unless a test sets it.
     var exitThinkingSetting = GenerationLoopExitThinkingPolicy.current
     /// Whether a GPT-OSS request without tools gets its exit into the final
     /// channel: the process's `DARKBLOOM_GPTOSS_FINAL_EXIT` unless a test sets it.
     var gptossFinalExit = GenerationLoopExitThinkingPolicy.finalExitCurrent
+    /// How Muse Glimmer's invokes are read (`MuseGlimmerToolCallReading`): the
+    /// process's `DARKBLOOM_MUSE_GLIMMER_REFERENCE_TOOL_CALLS` unless a test sets it.
+    var museGlimmerReferenceToolCalls = MuseGlimmerToolCallReading.current
+    /// Whether Muse Glimmer renders its reference servers' prompt
+    /// (`MuseGlimmerReferencePrompt`): the process's
+    /// `DARKBLOOM_MUSE_GLIMMER_REFERENCE_PROMPT` unless a test sets it.
+    var museGlimmerReferencePrompt = MuseGlimmerReferencePrompt.current
     /// Per-request logprobs plumbing. Non-nil means the sealed request asked for
     /// logprobs: the v2 translation flips `logprobs`/`top_logprobs` on so
     /// the engine captures them, and the bridge yields OpenAI-shaped entries
@@ -588,7 +598,8 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
             try checkFirstContentDeadline()
             try ProviderPromptContractPipeline.validateNativeControls(templateControls, modelType: modelType)
             try FlintRequestPolicy.validate(request, controls: templateControls, modelType: modelType)
-            request = try templateControls.rawMiMoTools.restoring(request, modelType: modelType)
+            request = try templateControls.restoringOriginalRequest(
+                request, modelType: modelType, museReferencePrompt: museGlimmerReferencePrompt)
             try MediaIngest.rejectUnsupportedAudio(request, modelType: modelType)
             if modelType == "mimo_v2" {
                 try MiMoV26TemplateFix.validateRequest(request)
@@ -606,7 +617,8 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                 request,
                 modelType: modelType,
                 allowInternalSchemaMetadata: allowInternalToolSchemaMetadata,
-                glm5PairPostValidation: glm5PairPostValidation)
+                glm5PairPostValidation: glm5PairPostValidation,
+                museReferencePrompt: museGlimmerReferencePrompt)
             policy = policy.withDeclaredTools(templateControls.declaredTools, modelType: modelType)
             // The coordinator path serves every request as a stream; the body
             // says whether the client streams (`StrictToolCallPolicy`).
@@ -637,6 +649,32 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
             emitToolConstraintTelemetry(operation: "tool_constraint_retry", reason: prepared.mode.telemetryValue)
         }
 
+        // Muse Glimmer images ride the text route below (`MuseGlimmerImagePrefill`):
+        // its prompt pipeline, parser, constraints and stream, with the image
+        // features spliced at their spans. A slot that serves no images, video,
+        // an image outside a user message and a forced tool choice are refused
+        // here, before any decode, reservation or tower work.
+        let museImageEncoder: MuseGlimmerImageEncoder?
+        if MuseGlimmerModelPolicy.isModelType(modelType), MediaIngest.hasMedia(request) {
+            do {
+                let service = await container?.perform { context in
+                    (context.processor as? MuseGlimmerServingProcessor)?.images
+                }
+                museImageEncoder = try MuseGlimmerImagePrefill.servingEncoder(
+                    service: service, request: request, prepared: prepared, modelID: modelId)
+            } catch {
+                await releaseBox.fire()
+                // The wire carries the closed code only; the reason (fixed
+                // text, never request content) is left in this Mac's log.
+                if case .mediaUnsupportedByModel(_, let reason?) = error as? MultiModelBatchSchedulerEngineError {
+                    Self.mediaGateLogger.notice("Muse Glimmer image request refused", metadata: ["reason": "\(reason)"])
+                }
+                throw error
+            }
+        } else {
+            museImageEncoder = nil
+        }
+
         let qwenOutputContext = ChatTemplateFixContext(modelId: modelId, modelType: modelType)
         let toolHandler: BatchedToolStreamHandler?
         var nativeMediaTools = false
@@ -649,8 +687,8 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                     ctx.model is MLXVLM.Qwen4Exp || ctx.model is MLXVLM.PrismHadamardQwen35
                 }
             }
-            if !MediaIngest.hasMedia(request) || nativeMediaTools || modelType == "mimo_v2"
-                || GLM5NextPromptPolicy.applies(modelType: modelType) {
+            if !MediaIngest.hasMedia(request) || nativeMediaTools || museImageEncoder != nil
+                || modelType == "mimo_v2" || GLM5NextPromptPolicy.applies(modelType: modelType) {
                 toolHandler = try ToolStreamPreparation.makeHandler(
                     request: request, prepared: prepared, modelType: modelType)
             } else {
@@ -700,6 +738,15 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         // there, so GLM routes reasoning to that channel whenever it is withheld.
         let withholdsReasoning = ProviderPromptContractPipeline.withholdsReasoning(
             request, controls: templateControls, modelType: modelType)
+        // Muse Glimmer's reasoning is a framed Onyx message (`to=self`) that the
+        // logprobs filter cannot separate from the answer without risking leaking
+        // withheld reasoning tokens; refuse the combination upfront with a typed 400
+        // rather than silently dropping logprob entries.
+        if MuseGlimmerModelPolicy.isModelType(modelType), engineV2Logprobs != nil, withholdsReasoning {
+            await releaseBox.fire()
+            throw MultiModelBatchSchedulerEngineError.unsupportedOutputControl(
+                "\(EngineV2Translation.unsupportedOutputControlPrefix): logprobs are not supported when reasoning is excluded or disabled for Muse Glimmer")
+        }
         let glmWithholdsReasoning = GLM5NextPromptPolicy.withholdsReasoning(templateControls, modelType: modelType)
         // GLM images and video on the tensor-parallel pair: the product's own
         // media preparation on this leader, the vision tower on rank 0.
@@ -732,7 +779,8 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                 throw MiMoV26EncodedMediaIngress.outwardFailure(error)
             }
         }
-        if MediaIngest.hasMedia(request), (isVLM && container != nil) || diffusionContainer != nil {
+        if museImageEncoder == nil, MediaIngest.hasMedia(request),
+            (isVLM && container != nil) || diffusionContainer != nil {
             try await checkFirstContentDeadline(releasing: releaseBox)
             var visionRequest = request
             visionRequest.tools = prepared.tools
@@ -986,7 +1034,8 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                     let mediaJSONAnswer = mediaAnswerConstraint as? JSONAnswerConstraint
                     let loopGuard = GenerationLoopGuardPolicy.resolve(
                         modelType: modelType, request: visionRequest, prepared: prepared,
-                        tokenConstraint: mediaAnswerConstraint, exitThinking: exitThinking)
+                        tokenConstraint: mediaAnswerConstraint, setting: loopGuardSetting,
+                        exitThinking: exitThinking)
                     let stopStringScope = Inkling2PromptContract.stopStringScope(
                         modelType: modelType, prepared: prepared) ?? ReasoningStopScope.scope(
                         reasoningParser: visionRequest.reasoningParser,
@@ -1095,7 +1144,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                                             // A loop in the answer still ends it as `length`.
                                             loopGuard: GenerationLoopGuardPolicy.resolve(
                                                 modelType: modelType, request: next, prepared: prepared,
-                                                tokenConstraint: nil))
+                                                tokenConstraint: nil, setting: loopGuardSetting))
                                     }
                                 }
                             },
@@ -1181,7 +1230,8 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         // The batched text path below silently discards image/video parts, so
         // letting media fall through would answer a vision question from text
         // alone — a wrong, confusing result. Fail closed with a 4xx instead.
-        if MediaIngest.hasMedia(request) {
+        // Muse Glimmer's images continue on the text route with their spans.
+        if MediaIngest.hasMedia(request), museImageEncoder == nil {
             await releaseBox.fire()
             throw MultiModelBatchSchedulerEngineError.mediaUnsupportedByModel(modelId)
         }
@@ -1213,31 +1263,52 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         let startsInAnswer = answerPrefill != nil && answerPrefillKind?.startsInAnswer == true
         let promptTokens: [Int]
         let prepTiming: ProviderPromptContractPipeline.PrepTiming
-        do {
-            try checkFirstContentDeadline()
-            // Profiler: template render + BPE encode is the dominant CPU
-            // stage before submit.
+        let museImages: EngineV2VisionPrefill.PreparedSubmission?
+        // Tower work precedes bridge admission and has no text-token bound;
+        // as on the generic media path, the marker spans the handoff.
+        let museImageActivity = museImageEncoder == nil
+            ? nil : engineV2Bridge?.serviceBudget?.beginUnboundedActivity()
+        defer { museImageActivity?.finish() }
+        if let museImageEncoder {
+            let started = ContinuousClock.now
             profile?.mark(.promptPrepStart)
-            let measured = try ProviderPromptContractPipeline.tokenizeMeasured(
-                prepared: prepared,
-                request: request,
-                tokenizer: tokenizer.inner,
-                modelType: modelType,
-                templateControls: templateControls,
-                // Token reuse is partitioned exactly like the prefix KV cache.
-                // The prompt-token piece cache keeps a prompt's token IDs past
-                // the request, so a memory_only request does not use it.
-                promptCacheScope: cacheEnabled && cachePolicy == .default ? requestCacheScope : nil)
-            promptTokens = measured.tokens + (answerPrefill ?? [])
-            prepTiming = measured.timing
-            try checkFirstContentDeadline()
-        } catch {
-            emitToolConstraintTelemetry(
-                operation: "tool_constraint_compile_rejection",
-                reason: prepared.mode.telemetryValue,
-                severity: .warn)
-            await releaseBox.fire()
-            throw error
+            let images = try await prepareMuseGlimmerImages(
+                encoder: museImageEncoder, request: request, prepared: prepared,
+                tokenizer: tokenizer.inner, modelType: modelType, templateControls: templateControls,
+                visionGate: visionGate, releaseBox: releaseBox)
+            museImages = images
+            promptTokens = images.promptTokens
+            let elapsedUs = RequestProfileBuilder.microseconds(ContinuousClock.now - started)
+            prepTiming = .init(normalizeMicroseconds: 0, templateTokenizeMicroseconds: elapsedUs)
+            profile?.update { f, _ in f.add(.visionPrep, us: elapsedUs) }
+        } else {
+            museImages = nil
+            do {
+                try checkFirstContentDeadline()
+                // Profiler: template render + BPE encode is the dominant CPU
+                // stage before submit.
+                profile?.mark(.promptPrepStart)
+                let measured = try ProviderPromptContractPipeline.tokenizeMeasured(
+                    prepared: prepared,
+                    request: request,
+                    tokenizer: tokenizer.inner,
+                    modelType: modelType,
+                    templateControls: templateControls,
+                    // Token reuse is partitioned exactly like the prefix KV cache.
+                    // The prompt-token piece cache keeps a prompt's token IDs past
+                    // the request, so a memory_only request does not use it.
+                    promptCacheScope: cacheEnabled && cachePolicy == .default ? requestCacheScope : nil)
+                promptTokens = measured.tokens + (answerPrefill ?? [])
+                prepTiming = measured.timing
+                try checkFirstContentDeadline()
+            } catch {
+                emitToolConstraintTelemetry(
+                    operation: "tool_constraint_compile_rejection",
+                    reason: prepared.mode.telemetryValue,
+                    severity: .warn)
+                await releaseBox.fire()
+                throw error
+            }
         }
         var prepLine = Self.promptPrepMetadata(promptTokens: promptTokens.count, timing: prepTiming)
         if let profile {
@@ -1434,6 +1505,9 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
             modelType: modelType, modelID: request.model, setting: exitThinkingSetting) { exitThinking = nil }
         if exitThinking != nil, await engineV2Bridge?.servesDistributedPair != false { exitThinking = nil }
         if nativeReasoningBudget != nil { exitThinking = nil }
+        // A continuation row would resubmit the prompt without its image
+        // spans, so exit-thinking must not apply to image prompts.
+        if museImages != nil { exitThinking = nil }
         // Inkling 2's thought budget (`InklingThoughtBudget`): none unless this
         // Mac's key sets one. It ends a thought through the same exit, so it
         // builds that exit when the loop exit's own list leaves it out; a loop
@@ -1447,7 +1521,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                 logprobs: engineV2Logprobs != nil,
                 servesPair: await engineV2Bridge?.servesDistributedPair != false)
         }
-        if exitThinking == nil, thoughtBudget != nil {
+        if museImages == nil, exitThinking == nil, thoughtBudget != nil {
             exitThinking = GenerationLoopExitThinkingPolicy.resolve(
                 modelType: modelType, tokenizer: tokenizer.inner, promptTokens: promptTokens,
                 logprobs: engineV2Logprobs != nil, declaresTools: prepared.tools?.isEmpty == false,
@@ -1455,7 +1529,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         }
         let loopGuard = GenerationLoopGuardPolicy.resolve(
             modelType: modelType, request: request, prepared: prepared, tokenConstraint: tokenConstraint,
-            exitThinking: exitThinking, loopExits: loopExits, thoughtBudget: thoughtBudget)
+            setting: loopGuardSetting, exitThinking: exitThinking, loopExits: loopExits, thoughtBudget: thoughtBudget)
         let stopStringScope = (!startsInAnswer ? nil
             : answerPrefillKind == .autoTools ? Inkling2AnswerPrefill.toolsStopStringScope
             : Inkling2AnswerPrefill.stopStringScope)
@@ -1503,6 +1577,11 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                     cacheEnabled: cacheEnabled,
                     cachePolicy: cachePolicy,
                     usageSignal: requestUsage,
+                    // Muse Glimmer images: evaluated causal spans with no
+                    // prefix identity, so the row neither reuses nor
+                    // publishes the prefix cache and is never drafted.
+                    multimodal: museImages?.multimodalInput(),
+                    mediaKind: museImages == nil ? nil : .image,
                     tokenConstraint: tokenConstraint,
                     stopStringScope: stopStringScope,
                     donationDemand: donationDemand,
@@ -1610,7 +1689,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                                 // A loop in the answer still ends it as `length`.
                                 loopGuard: GenerationLoopGuardPolicy.resolve(
                                     modelType: modelType, request: next, prepared: prepared,
-                                    tokenConstraint: continuationConstraint))
+                                    tokenConstraint: continuationConstraint, setting: loopGuardSetting))
                         }
                     }
                 },
@@ -1707,6 +1786,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
             harmonyCallRecovery: GPTOSSToolCallRecovery.make(modelType: modelType, format: toolHandler?.format,
                 prepared: prepared, loopExit: loopGuard == nil ? nil : exitThinking?.record,
                 enabled: GPTOSSToolCallRecovery.enabled),
+            nativeGlimmerChannels: MuseGlimmerModelPolicy.isModelType(modelType),
             // A returned `<think>` thought leaves logprobs only on this text route,
             // and only for Qwen4-35B-A3B (`returnedThoughtSpanReasoning`); other
             // routes and families keep today's entries.
@@ -2072,6 +2152,61 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         }
     }
 
+    /// Muse Glimmer image preparation on the text route, under the media
+    /// memory gate: every image is reserved at its ceiling (tower working
+    /// set, evaluated features, `maximumPromptTokensPerImage` KV tokens)
+    /// before any decode, and the reservation is released once the features
+    /// are evaluated, where the bridge's own admission takes over. Refusals
+    /// keep the generic media path's mappings: deadline, cancellation and
+    /// input faults as they are, the request's own image faults as 400s, and
+    /// anything else as a retryable construction refusal.
+    private func prepareMuseGlimmerImages(
+        encoder: MuseGlimmerImageEncoder, request: OpenAIChatCompletionRequest,
+        prepared: ToolChoicePromptPolicy.Prepared, tokenizer: any MLXLMCommon.Tokenizer,
+        modelType: String?, templateControls: ChatTemplateControls,
+        visionGate: VisionMemoryGate?, releaseBox: OneShotRelease
+    ) async throws -> EngineV2VisionPrefill.PreparedSubmission {
+        try await checkFirstContentDeadline(releasing: releaseBox)
+        let mediaReqId = "vlm-\(UUID().uuidString.prefix(12))"
+        let mediaGate = visionGate
+            ?? VisionMemoryGate(kvBudget: nil, fp16KVBytesPerToken: 0, contextLength: 0)
+        let reservation = MuseGlimmerVisionBudget.reservation(
+            request: request, defaultMaxTokens: defaultMaxTokens, contextLength: mediaGate.contextLength)
+        let (bytes, overflow) = MediaIngest.projectedDecodeBytes(request)
+            .addingReportingOverflow(reservation.bytes)
+        let projectedBytes = overflow ? UInt64.max : bytes
+        guard await mediaGate.reserve(
+            requestId: mediaReqId, mediaDecodeBytes: projectedBytes, kvTokens: reservation.kvTokens)
+        else {
+            await releaseBox.fire()
+            Self.mediaGateLogger.notice("vision request refused by the media memory gate", metadata: [
+                "media_decode_mib": "\(projectedBytes / (1024 * 1024))",
+                "kv_tokens": "\(reservation.kvTokens)"])
+            throw MultiModelBatchSchedulerEngineError.mediaMemoryUnavailable
+        }
+        do {
+            let images = try await MuseGlimmerImagePrefill.prepare(
+                prepared: prepared, request: request, tokenizer: tokenizer, modelType: modelType,
+                templateControls: templateControls, encoder: encoder,
+                checkpoint: { try checkFirstContentDeadline() })
+            await mediaGate.release(requestId: mediaReqId)
+            return images.submission
+        } catch {
+            await mediaGate.release(requestId: mediaReqId)
+            await releaseBox.fire()
+            if let failure = error as? PreContentDeadlineFailure { throw failure }
+            if error is CancellationError { throw CancellationError() }
+            if let mediaError = error as? MediaIngest.MediaError { throw mediaError }
+            if let engineError = error as? MultiModelBatchSchedulerEngineError { throw engineError }
+            if let clientFault = MuseGlimmerImagePrefill.clientFault(for: error, modelID: request.model) {
+                throw clientFault
+            }
+            (engineV2Vision ?? .production).emitTelemetry(EngineV2VisionPrefill.refusalTelemetryEvent(
+                modelId: request.model, mediaKind: .image, error: error))
+            throw EngineV2VisionPrefill.constructionRefusal(for: error, mediaKind: .image)
+        }
+    }
+
     /// Build the outer event stream only while the absolute pre-content
     /// deadline remains live. `makeEventStream` starts its forwarding task
     /// synchronously, so an expiry observed after construction must cancel the
@@ -2103,6 +2238,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         inklingStartsInAnswer: Bool = false,
         gemmaThoughtText: Bool = false,
         harmonyCallRecovery: GPTOSSToolCallRecovery? = nil,
+        nativeGlimmerChannels: Bool = false,
         thinkSpanReasoning: Bool = false
     ) async throws -> AsyncThrowingStream<MLXServerGenerationEvent, Error> {
         do {
@@ -2140,6 +2276,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                 inklingStartsInAnswer: inklingStartsInAnswer,
                 gemmaThoughtText: gemmaThoughtText,
                 harmonyCallRecovery: harmonyCallRecovery,
+                nativeGlimmerChannels: nativeGlimmerChannels,
                 thinkSpanReasoning: thinkSpanReasoning)
             try checkFirstContentDeadline()
             return stream
@@ -2187,6 +2324,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         gemmaThoughtText: Bool = false,
         gemmaHoldEnabled: Bool = InklingToolReasoningHold.gemmaEnabled,
         harmonyCallRecovery: GPTOSSToolCallRecovery? = nil,
+        nativeGlimmerChannels: Bool = false,
         thinkSpanReasoning: Bool = false
     ) throws -> AsyncThrowingStream<MLXServerGenerationEvent, Error> {
         // A declined thought on the raw-text route, where the downstream
@@ -2218,6 +2356,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
             servesCoordinator: withheldReasoningHeartbeat || InklingToolReasoningHold.labLocal,
             logprobs: engineV2Logprobs != nil, enabled: gemmaHoldEnabled)
         let reasoningHoldDeadline = firstContentDeadline
+        let glimmerReferenceCalls = museGlimmerReferenceToolCalls
         // One forwarding implementation preserves all parser/event bytes. The
         // native path changes only task ownership and cancellation handoff.
         let forward: @Sendable (AsyncThrowingStream<MLXServerGenerationEvent, Error>.Continuation,
@@ -2253,7 +2392,10 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                     streamsGLMCalls: streamsGLMCalls,
                     nativeInklingChannels: nativeInklingChannels, inklingStreamsCalls: inklingStreamsCalls,
                     inklingStartsInAnswer: inklingStartsInAnswer,
-                    withheldReasoningHeartbeat: withheldReasoningHeartbeat)
+                    withheldReasoningHeartbeat: withheldReasoningHeartbeat,
+                    nativeGlimmerChannels: nativeGlimmerChannels,
+                    glimmerReferenceCalls: glimmerReferenceCalls,
+                    glimmerDeclaredTools: nativeGlimmerChannels ? prepared.declaredTools?.map { $0.toolSpec() } : nil)
                 // Withheld reasoning must not return as logprob entry tokens. A
                 // prompt that opens the thought (GLM with thinking on, which
                 // seeds the native channel with an open block) starts inside it.
@@ -2269,6 +2411,11 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                         withholdsReasoning: withholdReasoning),
                     thinkSpanReasoning: thinkSpanReasoning,
                     coversReasoning: engineV2Logprobs?.relay != nil)
+                // That filter reads think tags. Muse Glimmer's reasoning is a
+                // framed message it cannot tell from the answer, so a request
+                // that declines reasoning gets no logprob entries at all,
+                // never its withheld reasoning's.
+                let withholdsEveryLogprob = nativeGlimmerChannels && withholdReasoning
                 // Raw output passes this holdback before channel/tool parsing,
                 // so a matched answer stop and its tail are never parsed.
                 var answerStops = answerStopFilter
@@ -2386,7 +2533,7 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
                     for held in reasoningHold.expire() { deliver(held) }
                     switch event {
                     case .logprobs(let entries):
-                        guard let engineV2Logprobs else { continue }
+                        guard let engineV2Logprobs, !withholdsEveryLogprob else { continue }
                         let requested = engineV2Logprobs.requested(entries)
                         let visible = reasoningLogprobs?.visible(requested) ?? requested
                         // Before the chunk these entries precede, as the frames
@@ -2817,7 +2964,8 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
         withholdReasoning: Bool = false,
         gemmaThoughtText: Bool = false,
         gemmaHoldEnabled: Bool = InklingToolReasoningHold.gemmaEnabled,
-        harmonyCallRecovery: GPTOSSToolCallRecovery? = nil
+        harmonyCallRecovery: GPTOSSToolCallRecovery? = nil,
+        nativeGlimmerChannels: Bool = false
     ) throws -> AsyncThrowingStream<MLXServerGenerationEvent, Error> {
         try makeEventStream(upstream: upstream, cancelUpstream: cancelUpstream,
             toolHandler: toolHandler, prepared: prepared, releaseBox: releaseBox,
@@ -2829,7 +2977,8 @@ public struct MultiModelBatchSchedulerEngine: MLXServerEngine, Sendable {
             absorbStrayThinkClose: absorbStrayThinkClose,
             answerStopFilter: answerStopFilter, answerFormat: answerFormat, withholdReasoning: withholdReasoning,
             rewriteHarmonyFinalHeaders: rewriteHarmonyFinalHeaders, gemmaThoughtText: gemmaThoughtText,
-            gemmaHoldEnabled: gemmaHoldEnabled, harmonyCallRecovery: harmonyCallRecovery)
+            gemmaHoldEnabled: gemmaHoldEnabled, harmonyCallRecovery: harmonyCallRecovery,
+            nativeGlimmerChannels: nativeGlimmerChannels)
     }
     #endif
 

@@ -741,7 +741,7 @@ struct EngineV2BridgeSchedulingFairnessTests {
         #expect(await bridge._testSchedulingFairnessWaitingIDs().isEmpty)
         engine.emitFinished(promptTokens: 9)
 
-        let offConfig = ProviderSchedulingFairness.configuration(
+        let offConfig = ProviderSchedulingFairness.Configuration.resolve(
             environment: [ProviderSchedulingFairness.switchKey: "0"])
         #expect(offConfig == nil)
         await bridge._testSetSchedulingFairness(offConfig)

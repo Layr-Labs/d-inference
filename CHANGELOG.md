@@ -10,13 +10,14 @@ qualification, opt-in and deployment limits rather than claiming activation.
 
 ## v0.10.27 — candidate (unpublished)
 
-Prepared on 2026-12-16; tagging and publication are separate steps.
+Prepared on 2026-12-16, updated on 2026-12-17; tagging and publication are separate steps.
 
 ### Upgrade and rollout notes
 
 - Qwen4-35B-A3B can draft across four replies again. Set `DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS=2` and restart to return to solo drafting. The scheduler declines uncertain first-token estimates rather than promising a deadline it cannot substantiate.
 - Expect cold fills after the upgrade. Cache restores check layout and device settings; memory accounting includes pending evictions. See [operator controls](docs/releases/provider-v0.10.27.md) for hardware defaults and opt-ins.
 - The SDK checks structured responses before returning them, preserves assistant text, and reports incompatible JSON as HTTP 422. It also fixes single-batch position shapes and loads affine biases.
+- Nemotron Super extends larger Metal command buffers to single-token depth-zero target-only rounds. The SDK reuses a per-thread JSON encoder for server-sent events.
 
 ### Optional single-Mac capacity refresh coalescing
 
@@ -51,7 +52,7 @@ Single-Mac providers can opt into `DARKBLOOM_COALESCE_TERMINAL_CAPACITY=1` to se
 
 ### Re-enable concurrent Qwen4-35B-A3B speculative decoding on M5 Max and M5 Ultra
 
-- Pin `libs/mlx-swift-lm` to the concurrent Qwen4-35B-A3B MTP fix (`mlx-swift-lm` #596): batched cohort prefold (`prefoldVerifyWindows`), step-0 prefold consumption and prefix-tiered multirow draft logits in `draftRowsStep`, 16-row exact-divisor `Qwen4ExpTileQMV`, load-time MTP/multirow kernel pre-warming (`DARKBLOOM_QWEN4_PREPARE_MTP_KERNELS`), and `moeDefaultCohortMaximumRows = 5` (concurrent MTP through four decode rows).
+- Pin `libs/mlx-swift-lm` to the concurrent Qwen4-35B-A3B MTP fix (`mlx-swift-lm` #596): batched cohort prefold (`prefoldVerifyWindows`), step-0 reuse, an all-copied draft shortcut, prefix-tiered multirow draft logits, exact-divisor `Qwen4ExpTileQMV` tiles through 16 rows, load-time MTP/multirow kernel pre-warming (`DARKBLOOM_QWEN4_PREPARE_MTP_KERNELS`), and `moeDefaultCohortMaximumRows = 5` (concurrent MTP through four decode rows).
 - Remove `DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS=2` from `SDKFeatureDefaults.chipScopedOnByDefault` for M5 Max and M5 Ultra while retaining rollback inheritance cleanup for children spawned by 0.10.26 parents.
 - Forward `DARKBLOOM_QWEN4_MTP_COHORT_MAX_ROWS=2` (0.10.26 solo-only rollback alongside `4` and `5`) and `DARKBLOOM_QWEN4_PREPARE_MTP_KERNELS=0` in `Qwen4KillSwitches` for installed services.
 - Forward `DARKBLOOM_QWEN4_MIXED_PREFILL_LAYERS=2` for opt-in A3B layer slicing. Unset or `0` uses whole chunks.
@@ -70,11 +71,12 @@ Single-Mac providers can opt into `DARKBLOOM_COALESCE_TERMINAL_CAPACITY=1` to se
 
 - Stop forcing Qwen4-35B-A3B (`qwen4_moe`, `qwen4_moe_text`, normalized trim/lowercase) and Inkling 2 multi-turn tool-call conversations cold when earlier tool arguments contain JSON `null` (`ToolCallHistoryNullCache.rendersThroughSharedSanitizer` now excludes `TemplateJSONOrder.rendersCallerArguments(modelType:)` families whose provider and coordinator sidecar both render caller JSON nulls verbatim), and narrow `GemmaToolUnionTypeCache` / `GPTOSSToolSchemaCache` bypasses to only tools actually rendered into the prompt.
 - Preserve Qwen4 MoE answer-first defaults for output limits of 1–1,024 tokens and `logprobs: true` on planned requests. Explicit controls take precedence. A local rollback that changes the prompt or effective output limit bypasses the plan.
-- Where both resident and durable banks are active, compare candidates before SSD staging and report the adopted tier. Normal paged A3B serving has no hybrid RAM bank or extra demanded cuts. Eligible SSD restores use the fixed grid; build and codec changes require cold fills. Qualified A3B/M5 pools may retain up to one quarter of the initial grant for a 512 MiB segment, within the 2 GiB per-pool cap.
+- Eligible A3B on M5 with active dual-tier lookup compares resident and durable candidates and reports the adopted tier. SSD staging may already be underway. `DARKBLOOM_QWEN4_CHECKPOINT_DUAL_TIER=0` restores durable-only lookup. Normal paged A3B serving has no hybrid RAM bank or extra demanded cuts. Eligible SSD restores use the fixed grid; build and codec changes require cold fills. Qualified A3B/M5 pools may retain up to one quarter of the initial grant for a 512 MiB segment, within the 2 GiB per-pool cap.
 - Single-Mac post-admit capacity sampling remains synchronous unless `DARKBLOOM_COALESCE_ADMIT_CAPACITY=1` opts into background refresh before the first SSE frame.
 - Extend SSD hybrid delta checkpoints (`SSDCheckpointDeltaLayout`) to Qwen4 QSA text indexer tensors (`indexKeys`, `indexPositions`, with `pooledIndexKeys` replaced whole in the leaf) and Gemma 4 native historical attention (`native-paged-historical-attention-v2`), fix full delta-chain liveness validation on checkpoint re-donation, enforce `fileCap` / `maxStageMillis` in `publishReady`, and eliminate double `openChain` / DEK unwrap / chunk-0 manifest decrypt on restores (`SSDHybridCheckpointStore+ReadAttempt.swift`) by reusing open cursors positioned at chunk 1 when `persistRecency` does not update the leaf file's mtime.
 - Upgrade `Qwen4SegmentTokenCache` to a digest-keyed LRU with sliding TTL (respecting `DARKBLOOM_PREFIX_CACHE=0`), bypass the 16 MiB `TemplateRenderStack.run` OS thread spawn for native non-Jinja `qwen4Segments`, deduplicate SHA-256 block-chain hashing per submission, store immutable `EngineV2Bridge` capabilities as `nonisolated let`, floor sub-millisecond SSD checkpoint-boundary receipt `stageMs` to `>= 1.0`, and splice `signal.prefixCacheHitTokens` into `usage.prompt_tokens_details.cached_tokens` on local HTTP SSE and JSON responses.
 - Add default-off Qwen 3.6 opt-in gates forwarded through `LaunchAgent`: `DARKBLOOM_QWEN36_MTP_STOP_STRINGS`, `DARKBLOOM_QWEN36_MTP_CONSTRAINT_SPANS`, `DARKBLOOM_QWEN36_MTP_GRAMMAR`, `DARKBLOOM_QWEN36_DEMANDED_SHORT_CHECKPOINT`, and `DARKBLOOM_QWEN36_DEMANDED_LATEST_CHECKPOINT`.
+  Grammar needs constraint spans; `DARKBLOOM_QWEN36_MTP_GRAMMAR=1` alone does not enable them.
 
 ### Opt-in Qwen4 near-prompt-end checkpoints and Qwen MTP batched-attention forwarding
 
@@ -86,6 +88,8 @@ Single-Mac providers can opt into `DARKBLOOM_COALESCE_TERMINAL_CAPACITY=1` to se
 - Reuse unchanged tool request bytes only when numeric literals are safe. Unscoped template rewrites default off to preserve prompt tokens. Render verified scoped Gemma and GPT-OSS loops on a bounded worker pool, and reuse immutable Gemma constraints within eligible cache scopes. Gemma auto grammar stays opt-in and the reasoning hold stays on.
 - Reuse the request-local shared key for replies, reduce cancellation and power-management overhead, and flush first content promptly. Gemma fused norms default on for M5 Ultra and Max; the full combination with early layer submission defaults on for Ultra only. Gemma rectangular verification and A3B layer slicing stay opt-in; Gemma command buffers retain the 100-operation default.
 - On M5 Max, request Qwen4 sparse row and selection batching, selector and gather V2, bounded mirror and sparse verify batching by default. Dispatch requires SDK support; set the individual switch to `0` and restart to roll back.
+- Selector V2 includes the wide singleton scorer on M5 Ultra and Max. Index capacity V2 defaults on only on Ultra. Wide batched selection is an Ultra-only foreground opt-in (`DARKBLOOM_QWEN4_SPARSE_SELECT_WIDE=1`) requiring selector V2 and batched selection. Installed services forward only off values for this key.
+- Gemma parallel argmax and rectangular attention are OFF at this pin; opt in via `DARKBLOOM_GEMMA4_PARALLEL_ARGMAX=1` and `DARKBLOOM_GEMMA4_RECT_ATTENTION=1` with the master unset. Rectangular attention requires eligible M5 Ultra hardware.
 - Keep shared RAM opt-in and preserve isolated memory-only reuse on eligible slots. Track first-content readiness separately by cache tier, refresh local SSD observations every 15 seconds, and allow a 150–2,000 ms capacity-event interval (default 500 ms).
 
 ### Terminal generated-token checkpoint ready receipts and opt-in switch

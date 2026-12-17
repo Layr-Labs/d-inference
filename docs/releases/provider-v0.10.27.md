@@ -1,5 +1,5 @@
 <!--
-> Last updated: 2026-12-16
+> Last updated: 2026-12-17
 
 The GitHub release notes of provider v0.10.27 (scripts/provider_release_notes.py publishes this file).
 -->
@@ -12,7 +12,10 @@ The first request after an upgrade may need to rebuild its cache.
 
 - **Concurrent replies.** Multi-token prediction (MTP) guesses several tokens and checks them
   against the main model. Qwen4 now prepares the kernels when loading, batches draft and verification
-  work across replies, and reuses the first verification step. Fixes cover rejected drafts, history
+  work across replies, and reuses the first verification step. When all drafts are copied, it skips
+  scoring them again. Otherwise it can score a shared prefix of the vocabulary (prefix-tiered logits)
+  and split work into evenly sized tiles that divide batches of up to 16 rows exactly.
+  Fixes cover rejected drafts, history
   after a cache restore, sparse index bounds and positions for a single text or media request.
   The scheduler accounts for work already waiting, including partial batches. It can decline a request
   when it cannot establish that the first token will arrive in time.
@@ -23,7 +26,9 @@ The first request after an upgrade may need to rebuild its cache.
   reuses tokenized pieces, avoids a separate render thread for native Qwen4 segments, and hashes each
   prefix once per submission. Qwen4 keeps answer-first defaults for short answers and log probabilities
   even with a plan. Local streaming and ordinary responses report reused prompt tokens.
-- **Memory and disk.** Where both caches exist, the provider compares them before reading from disk.
+- **Memory and disk.** On M5, eligible A3B requests with active dual-tier lookup compare RAM and SSD
+  candidates before choosing which to restore. Disk reads may already be underway. Ordinary paged A3B
+  has no hybrid RAM tier.
   Qwen4 and Gemma can save just the changed parts of more checkpoints. Restores reuse open files,
   writes scan the cache less often, and completed writes skip unnecessary reads. The disk allowance
   defaults to half the sum of free space and tracked cache bytes. Restores protect live entries from
@@ -33,8 +38,11 @@ The first request after an upgrade may need to rebuild its cache.
   schemas pass through only when numbers can be preserved safely. Scoped Gemma and GPT-OSS templates
   use a bounded worker pool; Gemma reuses constraints in two 64-entry caches within the same scope.
   Replies reuse the request's encryption key, skip unrequested log-probability parsing, and flush first
-  content promptly. Cancellation and power management do less work. Invalid structured output can
+  content promptly. The SDK reuses one JSON encoder per thread for server-sent events instead of
+  creating one per streamed token. Cancellation and power management do less work. Invalid structured output can
   produce HTTP 422. Eligible images with 72- or 96-wide attention heads use a lower memory estimate.
+- **Nemotron Super.** Larger Metal command buffers now also cover single-token rounds where only
+  the target model runs (draft depth zero). Prompt processing and multi-token verification keep their limits.
 - **Cache visibility.** Isolated RAM for eligible memory-only requests stays automatic, separate from
   shared RAM. Readiness is tracked by tier. SSD observations refresh every 15 seconds; capacity events
   are spaced at least 500 ms apart by default (`DARKBLOOM_CAPACITY_HEARTBEAT_MS=150` to `2000`).
@@ -46,11 +54,12 @@ serving of Qwen4-35B-A3B remains limited to eligible M5 Max and Ultra Macs.
 
 | Mac | Qwen4-35B-A3B | Gemma 4 |
 | --- | --- | --- |
-| M5 Ultra | Sparse row and selection batching, selector and gather V2, bounded mirror growth, wide selection and pooled index capacity V2. Multi-column sparse verification stays **off**. | Full fused decode: fused norms and early layer submission. |
-| M5 Max | Sparse row and selection batching, selector and gather V2, bounded mirror growth and multi-column sparse verification **on**. No Ultra-only wide selection or index capacity V2. | Fused norms **on**. Add `DARKBLOOM_GEMMA_LAYER_SUBMIT=1` to opt into the full combination. |
+| M5 Ultra | Sparse row and selection batching, selector and gather V2, bounded mirror growth and pooled index capacity V2. Multi-column sparse verification stays **off**. | Full fused decode: fused norms and early layer submission. |
+| M5 Max | Sparse row and selection batching, selector and gather V2, bounded mirror growth and multi-column sparse verification **on**. Index capacity V2 stays Ultra-only. | Fused norms **on**. Add `DARKBLOOM_GEMMA_LAYER_SUBMIT=1` to opt into the full combination. |
 | M5 Pro and other M5 | Eligible M5 paths below, without the Max or Ultra additions. | On Pro, opt in with `DARKBLOOM_GEMMA4_FUSED_NORMS=1` and `DARKBLOOM_GEMMA_LAYER_SUBMIT=1`. |
 | Earlier chips | Common request, cache and scheduling improvements; no M5-specific kernels. | Reference path for these two features. |
 
+Selector V2 includes the wide scorer for a **single** row on both Ultra and Max.
 On eligible M5 Macs, A3B uses accelerated prompt attention and indexing, pipelined recurrent layers,
 balanced scoring, restored draft history and leaf-first eviction. It checks checkpoint boundaries,
 starts the draft model with 512 recent pairs instead of 4,096, and trims old history as it runs.
@@ -81,13 +90,17 @@ Use only controls supported by the model and chip. Removing an override restores
   `TOOL_SCHEMA_PASSTHROUGH`, `TTFT_TEMPLATE_LOOPS` or `ZDR_PREFIX_CACHE_RAM` to `0` to turn each off.
   Exact `TOOL_SCHEMA_PASSTHROUGH=1` selects alternate change tracking with the same numeric check.
 
-## Off by default and pending decisions
+## Off by default
 
 - **Prompt slicing:** `DARKBLOOM_QWEN4_MIXED_PREFILL_LAYERS=2` lets other replies run between pairs
   of layers. Unset or `0` keeps whole chunks. Fixed-grid finishing is `CBV2_FINISHING_PROMPT_LANE_ON_GRID=1`.
+- **Wide batched selection:** M5 Ultra only, with selector V2 and batched selection enabled.
+  Set `DARKBLOOM_QWEN4_SPARSE_SELECT_WIDE=1` in the foreground. The installed service forwards
+  only disable values for this switch, so it cannot enable this path.
 - **Tools and Gemma:** `GEMMA_AUTO_TOOL_GRAMMAR=1`, `TTFT_UNSCOPED_TEMPLATE_LOOPS=1` and
-  `GEMMA4_IDLE_WAKE=1` are opt-ins. **TBD (G10):** parallel token selection (`GEMMA4_PARALLEL_ARGMAX=1`)
-  and rectangular attention (`GEMMA4_RECT_ATTENTION=1`, eligible Ultra only) are off in this candidate.
+  `GEMMA4_IDLE_WAKE=1` are opt-ins. Parallel argmax and rectangular attention are **OFF at this pin**;
+  opt in via `DARKBLOOM_GEMMA4_PARALLEL_ARGMAX=1` and `DARKBLOOM_GEMMA4_RECT_ATTENTION=1`
+  (rectangular attention requires eligible M5 Ultra hardware).
   Leave `GEMMA4_MTP_RECT_VERIFY` unset for individual controls; `1` requests all three Gemma engine
   options including idle wake, `0` disables them. `GEMMA4_CB_OPS=400` selects larger command buffers.
 - **Caching:** shared RAM L1 `DARKBLOOM_PREFIX_CACHE_MEMORY=1`, idle prefix retention
@@ -100,6 +113,8 @@ Use only controls supported by the model and chip. Removing an override restores
   capacity updates on one Mac. `GPTOSS_DECODE_STEPS_BETWEEN_CHUNKS=1` through `64` spaces prompt chunks.
 - **Qwen 3.6:** set individual names to `1` for `QWEN36_MTP_STOP_STRINGS`, `QWEN36_MTP_CONSTRAINT_SPANS`,
   `QWEN36_MTP_GRAMMAR`, `QWEN36_DEMANDED_SHORT_CHECKPOINT` or `QWEN36_DEMANDED_LATEST_CHECKPOINT`.
+  Grammar requires constraint spans: set `DARKBLOOM_QWEN36_MTP_CONSTRAINT_SPANS=1` as well as
+  `DARKBLOOM_QWEN36_MTP_GRAMMAR=1`. The grammar switch alone does not enable spans.
 - **Optional SDK kernels:** set the relevant name to `1` for `QWEN35_A3B_ROW_OWNED_ROUTER`,
   `QWEN4_MOE_NAX_GATEUP_BM128`, `QWEN3VL_FUSED_SDPA_72`, `GLM5NEXT_ABSORBED_VALUE_BF16`,
   `DEEPSEEK_V4_SPARSE_GATHER_1D`, `DEEPSEEK_INDEXER_NAX`, `RESIDUAL_RMS_NORM_M4`,

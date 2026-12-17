@@ -134,6 +134,8 @@ struct KillSwitchForwardingTests {
         "DARKBLOOM_PREFIX_RECURRENT_PROMPT_END",
         // Provider wire fast path (default off; `1` opts in; byte-exact).
         "DARKBLOOM_PROVIDER_WIRE_FAST_PATH",
+        // Provider coordinator-link tuning (default off; `1` opts in).
+        "DARKBLOOM_PROVIDER_NET_TUNING",
     ]
 
     @Test func eachOptInIsForwardedOn() {

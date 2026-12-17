@@ -138,6 +138,10 @@ extension ProviderLoop {
         modelSwitchTask?.cancel()
         clearAutopilotControl()
         logger.warning(.coordinatorDisconnected)
+        // The connection reader settles waiting admission tickets on the
+        // disconnect event; clear any ticket still waiting for a direct or
+        // non-reader caller before cancelling in-flight work.
+        cancelAllWaitingAdmissionControl()
         // Cancel all in-flight requests on disconnect -- the coordinator
         // will not route responses for a dead connection.
         await cancelAllInflight(cause: .connectionLost)

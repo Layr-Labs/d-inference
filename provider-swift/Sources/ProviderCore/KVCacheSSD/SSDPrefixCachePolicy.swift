@@ -322,6 +322,18 @@ enum SSDPrefixCachePolicy {
         isOptedIn(strictFsyncFlag, environment: environment)
     }
 
+    /// Default OFF: the startup SSD recovery scan enumerates fanouts and reads
+    /// DBK3 headers through pinned descriptor-relative no-follow handles
+    /// instead of re-walking the absolute path per entry. Off keeps the parent
+    /// Foundation scan path untouched.
+    static let pinnedRecoveryScanFlag = "DARKBLOOM_PREFIX_CACHE_SSD_PINNED_RECOVERY_SCAN"
+
+    static func pinnedRecoveryScan(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        isOptedIn(pinnedRecoveryScanFlag, environment: environment)
+    }
+
     /// An off-by-default flag is on only for 1, true, yes or on, in any case
     /// and with surrounding spaces or tabs.
     private static func isOptedIn(_ flag: String, environment: [String: String]) -> Bool {

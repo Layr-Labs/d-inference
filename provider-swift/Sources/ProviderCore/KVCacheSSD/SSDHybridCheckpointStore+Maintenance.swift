@@ -131,6 +131,12 @@ extension SSDHybridCheckpointStore: SSDEvictableStore, DurablePrefixCacheEvidenc
             markScanFailed()
             return
         }
+        if config.pinnedRecoveryScan {
+            #if canImport(Darwin)
+            scanOnDiskWithPinnedRecoveryIO()
+            return
+            #endif
+        }
         SSDBlockStore.sweepStaleTempFiles(under: config.root)
         let manager = FileManager.default
         guard let fanouts = try? manager.contentsOfDirectory(
@@ -203,6 +209,47 @@ extension SSDHybridCheckpointStore: SSDEvictableStore, DurablePrefixCacheEvidenc
             scanFailed = true
         }
     }
+
+    func lastPinnedRecoveryScanStats() -> SSDRecoveryPinnedScanStats? {
+        lock.withLock { pinnedRecoveryScanStats }
+    }
+
+    #if canImport(Darwin)
+    private func scanOnDiskWithPinnedRecoveryIO() {
+        let scanner = SSDRecoveryPinnedScanner(
+            root: config.root,
+            modelAggregateHash: identity.modelAggregateHash,
+            layoutEpoch: SSDHybridCheckpointEnvelope.layoutEpoch(
+                identity: identity, backendLayout: config.backendLayout),
+            blockSize: PrefixCachePolicy.blockSize,
+            ttlSeconds: config.ttlSeconds,
+            nowSeconds: config.nowSeconds(),
+            sweepNowSeconds: Int64(Date().timeIntervalSince1970),
+            lookupKeys: lookupKeys,
+            index: index,
+            fileCoordinator: fileCoordinator,
+            isClosed: { self.isClosed },
+            removeCorrupt: { self.removeCorrupt($0) },
+            removeExpired: { self.removeFile($0) })
+        let completion = scanner.scan()
+        let stats = completion.stats
+        switch completion {
+        case .completed:
+            lock.withLock {
+                pinnedRecoveryScanStats = stats
+                if !closed {
+                    scanReady = true
+                    scanFailed = false
+                }
+            }
+        case .failed:
+            markScanFailed()
+            lock.withLock { pinnedRecoveryScanStats = stats }
+        case .closed:
+            lock.withLock { pinnedRecoveryScanStats = stats }
+        }
+    }
+    #endif
 
     func prefixCacheV2Capability() -> PrefixCacheV2Capability? {
         lock.withLock { capabilityLocked() }

@@ -1674,3 +1674,37 @@ state at and after the boundary, hits and misses on both ranks, the request
 loop and lanes, budget and eviction, the SSD round trip, refused records and
 the cache rules) and the paged oracle matrix's `--prefix repeat` runs
 ([focused checks](../developer/test.md#focused-gemma-4-tensor-parallel-checks)).
+
+## Exact prompt token carry from the coordinator sidecar (default off)
+
+The provider already caches rendered-prompt pieces per prefix-cache scope
+(`PromptTokenCache`), but every new prompt still tokenizes its unseen pieces on
+the serving Mac before engine submission. The coordinator's prompt sidecar has
+already tokenized the same rendered prompt with the contract tokenizer for exact
+cache planning; when both the coordinator (`DARKBLOOM_PROMPT_TOKEN_CARRY=1`)
+and this provider (`DARKBLOOM_PROMPT_TOKEN_CARRY=1`) have the default-off switch
+on, the coordinator seals the exact token IDs and the SHA-256 of the rendered
+prompt UTF-8 into the request body as `_darkbloom_prompt_tokens`, and the
+provider uses them after verifying the digest against its own render.
+
+The recorded inbound body member is
+`{"version":1,"count":N,"prompt_contract_id":"<64 lowercase hex>","prompt_token_sha256":"<64 lowercase hex>","token_ids":[...]}`.
+`SealedPromptTokenCarry.BodyProbe` rejects malformed members (wrong version,
+count/length mismatch, non-lowercase or malformed contract/digest, IDs outside
+`[0, 2^24)`, or an empty list) as if absent. The serving path passes the carry
+only when the provider switch is on, the request is not blind, the loaded model's
+`PromptWorkIdentity.promptContractID` equals the member's `prompt_contract_id`,
+any signed `prompt_work` contract agrees, and the request uses an active
+prompt-token cache with a scoped default cache policy (not `memory_only`, not
+Qwen4 native, Gemma 4 native renderer, managed super-owner). The provider switch
+is read once per process, so rollback on the provider restarts the provider job;
+the coordinator switch is read per call. `PromptTokenCache.applyChatTemplate(...,
+carried:, isKnownTokenID:)` renders the template exactly as before, verifies the
+SHA-256 of rendered UTF-8, requires every carried ID to resolve through the loaded
+tokenizer, and checks the first 4 carried prompts of each tokenizer/template
+against local tokenization before serving (a mismatch disables carried tokens for
+that tokenizer). A verified carry returns its token IDs with no tokenization;
+anything else encodes locally through the unchanged piece cache and schedules the
+same background verification. Unset or non-truthy values restore the parent path
+byte for byte; the sealed member is ignored by a disabled provider just as an
+older provider ignores it.

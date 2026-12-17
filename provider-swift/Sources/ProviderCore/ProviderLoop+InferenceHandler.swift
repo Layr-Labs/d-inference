@@ -1047,6 +1047,20 @@ extension ProviderLoop {
         // the scheduler-free vision gate covers media decode and generation
         // memory reservations.
         let slotEngineV2 = slot.engineV2
+        // A carried prompt token array serves only when the switch is on, the
+        // request is not blind, the loaded model's prompt contract is the one
+        // that produced it (the sidecar plan's contract), and any signed
+        // prompt-work contract agrees. Otherwise the provider tokenizes locally.
+        let servedPromptTokenCarry: SealedPromptTokenCarry? = {
+            guard PromptTokenCarryPolicy.enabledInProcess, blindFrame == nil,
+                let carry = inbound.extensions.promptTokenCarry,
+                let identity = slotEngineV2.promptWorkIdentity,
+                carry.matchesPromptContractID(identity.promptContractID),
+                servedPromptWork?.promptContractID == nil
+                    || servedPromptWork?.promptContractID == carry.promptContractID
+            else { return nil }
+            return carry
+        }()
         if slotEngineV2.ssdHybridCheckpointStore != nil {
             PrefixCacheReceiptEmitter.suppressLegacyCheckpointReceipts(
                 protocolVersion: prefixCacheProtocol, callbacks: &receiptCallbacks,
@@ -1340,7 +1354,8 @@ extension ProviderLoop {
                 serviceReservationID: serviceReservationID,
                 serviceReservation: serviceReservation,
                 nativeConsumerLeaseProvider: nativeLeaseProvider,
-                promptWork: servedPromptWork
+                promptWork: servedPromptWork,
+                promptTokenCarry: servedPromptTokenCarry
             )
             }
 

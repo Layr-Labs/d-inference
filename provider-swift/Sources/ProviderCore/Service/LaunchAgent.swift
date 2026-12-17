@@ -844,6 +844,9 @@ public enum LaunchAgent: Sendable {
         FollowUpCheckpointAdmission.environmentKey,
         SSDPrefixCachePolicy.ttlModeEnvironmentFlag,
         RequestCachePolicy.localServingEnvironmentKey,
+        PromptTokenCarryPolicy.environmentKey,
+        // Incremental byte-level streaming detokenizer; off keeps the parent.
+        IncrementalDetokenizerPolicy.environmentKey,
         "DARKBLOOM_TTFT_GDN_BLOCKED",
         EngineV2SlotFactory.mimoRectangularVerifyEnvironmentKey,
         GemmaJSONAnswerPolicy.environmentKey,

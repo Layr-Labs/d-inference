@@ -46,14 +46,14 @@ struct ProviderNetworkingTuningTests {
         #expect(tunedTCP.keepaliveInterval == CoordinatorTCPKeepAlive.intervalSeconds)
         #expect(parentTCP.keepaliveCount == CoordinatorTCPKeepAlive.count)
         #expect(tunedTCP.keepaliveCount == CoordinatorTCPKeepAlive.count)
-        let parentWS = try #require(
-            parent.defaultProtocolStack.applicationProtocols.first as? NWProtocolWebSocket.Options)
-        let tunedWS = try #require(
-            tuned.defaultProtocolStack.applicationProtocols.first as? NWProtocolWebSocket.Options)
-        #expect(parentWS.autoReplyPing)
-        #expect(tunedWS.autoReplyPing)
-        #expect(parentWS.maximumMessageSize == CoordinatorClient.maxInboundMessageBytes)
-        #expect(tunedWS.maximumMessageSize == CoordinatorClient.maxInboundMessageBytes)
+        #expect(parent.defaultProtocolStack.applicationProtocols.first is NWProtocolWebSocket.Options)
+        #expect(tuned.defaultProtocolStack.applicationProtocols.first is NWProtocolWebSocket.Options)
+        #expect(
+            parent.defaultProtocolStack.applicationProtocols.count
+                == tuned.defaultProtocolStack.applicationProtocols.count)
+        let wsOptions = CoordinatorClient.makeWebSocketOptions()
+        #expect(wsOptions.autoReplyPing)
+        #expect(wsOptions.maximumMessageSize == CoordinatorClient.maxInboundMessageBytes)
 
         let wss = try #require(URL(string: "wss://api.darkbloom.dev/v1/providers/ws"))
         let parentTLS = CoordinatorClient.connectionParameters(

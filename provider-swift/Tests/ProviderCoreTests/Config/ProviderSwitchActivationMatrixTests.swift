@@ -93,6 +93,13 @@ struct ProviderSwitchActivationMatrixTests {
         #expect(servicePlistOnly == [MixedPrefillPolicy.modelKey])
         let canonicalized = Set(Self.rows.filter { $0.rule == .canonicalized }.map(\.key))
         #expect(canonicalized == [SystemMemory.availabilityEnvironmentKey])
+        let qwen4BoundedStorageOverrides: Set<String> = [
+            "DARKBLOOM_QWEN4_RETAIN_SEGMENT_MIB",
+            "DARKBLOOM_CBV2_AUX_VM_PAGES",
+            "DARKBLOOM_CBV2_LEAF_FIRST",
+            "DARKBLOOM_CBV2_MANIFEST_BOUNDS",
+            "DARKBLOOM_CBV2_RETAIN_CACHED_PREFIX",
+        ]
         let selected = Set(Self.rows.filter { $0.rule == .selectedValues }.map(\.key))
         let expectedSelected = Set([
             EngineV2Factory.qwen4A3BStripeKey,
@@ -102,11 +109,11 @@ struct ProviderSwitchActivationMatrixTests {
             GemmaOptimizationEnvironment.safeR1Key,
             CapacityHeartbeatThrottle.environmentKey,
             PrefixCachePolicy.statsIntervalEnvironmentFlag,
-        ])
+        ]).union(qwen4BoundedStorageOverrides)
         #expect(selected == expectedSelected)
         let restoringOnly = Set(Self.rows.filter { $0.rule == .restoringOnly }.map(\.key))
         let expectedRestoring = Set(Qwen4KillSwitches.all.map(\.key)
-            .filter { !LaunchAgent.passthroughEnvKeys.contains($0) })
+            .filter { !LaunchAgent.passthroughEnvKeys.contains($0) && !qwen4BoundedStorageOverrides.contains($0) })
         #expect(restoringOnly == expectedRestoring)
         let neverForwarded = Set(Self.rows.filter { $0.rule == .neverForwarded }.map(\.key))
         let expectedNever = Set([MixedPrefillPolicy.globalKey]).union(
@@ -141,14 +148,25 @@ struct ProviderSwitchActivationMatrixTests {
                 #expect(cell.installedService == value, "\(entry.key)=\(value)")
                 #expect(cell.passthrough == value, "\(entry.key)=\(value)")
             }
+            let qwen4BoundedStorageOverrides: Set<String> = [
+                "DARKBLOOM_QWEN4_RETAIN_SEGMENT_MIB",
+                "DARKBLOOM_CBV2_AUX_VM_PAGES",
+                "DARKBLOOM_CBV2_LEAF_FIRST",
+                "DARKBLOOM_CBV2_MANIFEST_BOUNDS",
+                "DARKBLOOM_CBV2_RETAIN_CACHED_PREFIX",
+            ]
             if !allowlisted {
-                #expect(row.rule == .restoringOnly, "\(entry.key)")
-                #expect(row.suppressedWhenInjected, "\(entry.key)")
-                let other = entry.restoringValue == "1" ? "0" : "1"
-                if !entry.restoringValues.contains(other) {
-                    #expect(ProviderSwitchActivationMatrix.probe(key: entry.key, value: other)
-                        .installedService == nil, "\(entry.key)=\(other)")
+                if qwen4BoundedStorageOverrides.contains(entry.key) {
+                    #expect(row.rule == .selectedValues, "\(entry.key)")
+                } else {
+                    #expect(row.rule == .restoringOnly, "\(entry.key)")
+                    let other = entry.restoringValue == "1" ? "0" : "1"
+                    if !entry.restoringValues.contains(other) {
+                        #expect(ProviderSwitchActivationMatrix.probe(key: entry.key, value: other)
+                            .installedService == nil, "\(entry.key)=\(other)")
+                    }
                 }
+                #expect(row.suppressedWhenInjected, "\(entry.key)")
             }
         }
         let a3bOptIn = ProviderSwitchActivationMatrix.probe(key: "DARKBLOOM_QWEN4_HC_RPT8", value: "1")

@@ -138,6 +138,7 @@ struct ProviderPressureLoopTests {
     @Test func loopPublishesSignalAndTransitions() async throws {
         let (loop, root) = try await makeLoop(enabled: true)
         defer { try? FileManager.default.removeItem(at: root) }
+        await loop.setPressureInputsForTesting { self.inputs() }
         await loop.configurePressureSignals()
         #expect(await loop.state.pressureProtocol == 1)
         let nominal = try #require(await loop.pressureSignalForTesting())

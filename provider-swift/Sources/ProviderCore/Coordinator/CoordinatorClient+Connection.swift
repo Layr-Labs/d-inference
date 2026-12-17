@@ -120,6 +120,20 @@ extension CoordinatorClient {
         tcpOptions.keepaliveCount = CoordinatorTCPKeepAlive.count
         params.defaultProtocolStack.transportProtocol = tcpOptions
 
+        let wsOptions = Self.makeWebSocketOptions()
+        // The legacy URLSession path issued the WebSocket upgrade with NO custom
+        // HTTP headers (auth/version travel inside the `register` frame, not
+        // headers), so there are none to forward via
+        // `wsOptions.setAdditionalHeaders(...)` here.
+        params.defaultProtocolStack.applicationProtocols.insert(wsOptions, at: 0)
+        return params
+    }
+
+    /// WebSocket protocol options shared by every coordinator connection.
+    /// Extracted as a pure builder because Apple's `NWParameters.defaultProtocolStack`
+    /// re-wraps `applicationProtocols` into fresh Swift `NWProtocolWebSocket.Options`
+    /// instances whose stored shadow properties default to `false`/`0`.
+    internal static func makeWebSocketOptions() -> NWProtocolWebSocket.Options {
         let wsOptions = NWProtocolWebSocket.Options()
         // Auto-reply to coordinator-initiated pings so the link stays alive without
         // hand-rolling pong replies on the receive path.
@@ -129,12 +143,7 @@ extension CoordinatorClient {
         // constant). This is the NWProtocolWebSocket equivalent of the old
         // URLSessionWebSocketTask.maximumMessageSize.
         wsOptions.maximumMessageSize = Self.maxInboundMessageBytes
-        // The legacy URLSession path issued the WebSocket upgrade with NO custom
-        // HTTP headers (auth/version travel inside the `register` frame, not
-        // headers), so there are none to forward via
-        // `wsOptions.setAdditionalHeaders(...)` here.
-        params.defaultProtocolStack.applicationProtocols.insert(wsOptions, at: 0)
-        return params
+        return wsOptions
     }
 
     private func connectAndRun(_ session: CoordinatorSessionRecorder) async throws {

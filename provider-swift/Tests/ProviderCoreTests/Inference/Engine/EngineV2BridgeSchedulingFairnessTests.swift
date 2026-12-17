@@ -727,19 +727,26 @@ struct EngineV2BridgeSchedulingFairnessTests {
         _ = warmup
     }
 
-    @Test("a bridge built with the default environment has no fairness controller",
+    @Test("a bridge built with the default environment enables fairness and =0 disables it",
           .timeLimit(.minutes(1)))
-    func defaultEnvironmentIsOff() async throws {
+    func defaultEnvironmentIsOnWithKillSwitchRollback() async throws {
         let engine = FairnessEngine()
         let bridge = EngineV2Bridge(
             engine: engine, modelId: "fake-model",
             tokenizer: TokenizerHandle(StubBridgeTokenizer()), eosTokenIds: [])
-        #expect(await bridge._testSchedulingFairnessCounters() == nil)
-        #expect(await bridge.schedulingFairnessApplies(ownerRequest: false, id: "req-default") == false)
+        #expect(await bridge._testSchedulingFairnessCounters() != nil)
+        #expect(await bridge.schedulingFairnessApplies(ownerRequest: false, id: "req-default"))
         _ = try await submitFairnessRequest(bridge, requestId: "req-default", promptTokens: 9)
         #expect(engine.submissions.map(\.promptTokens) == [9])
         #expect(await bridge._testSchedulingFairnessWaitingIDs().isEmpty)
         engine.emitFinished(promptTokens: 9)
+
+        let offConfig = ProviderSchedulingFairness.configuration(
+            environment: [ProviderSchedulingFairness.switchKey: "0"])
+        #expect(offConfig == nil)
+        await bridge._testSetSchedulingFairness(offConfig)
+        #expect(await bridge._testSchedulingFairnessCounters() == nil)
+        #expect(await bridge.schedulingFairnessApplies(ownerRequest: false, id: "req-off") == false)
         await bridge.shutdown()
     }
 }

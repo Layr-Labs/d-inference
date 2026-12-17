@@ -351,7 +351,13 @@ struct LaunchAgentForwardingRegistryTests {
                     "\(kill.key)=\(restoring)")
             }
             let opposite = kill.restoringValue == "1" ? "0" : "1"
+            let binaryStorageOverrides: Set<String> = [
+                "DARKBLOOM_CBV2_AUX_VM_PAGES", "DARKBLOOM_CBV2_LEAF_FIRST",
+                "DARKBLOOM_CBV2_MANIFEST_BOUNDS", "DARKBLOOM_CBV2_RETAIN_CACHED_PREFIX",
+            ]
             for rejected in [opposite, "", "2", "4096", "invalid"] where !kill.restoringValues.contains(rejected) {
+                if kill.key == "DARKBLOOM_QWEN4_RETAIN_SEGMENT_MIB", ["1", "2"].contains(rejected) { continue }
+                if binaryStorageOverrides.contains(kill.key), rejected == "1" { continue }
                 #expect(Self.provider([kill.key: rejected])[kill.key] == nil, "\(kill.key)=\(rejected)")
             }
             for word in ["off", " OFF ", "false", "no"] {

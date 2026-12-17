@@ -1,6 +1,0 @@
-### Forward T3-CB's default-off Gemma 4 CBv2 concurrent-decode switches to the LaunchAgent
-
-- `LaunchAgent.inferencePassthroughEnvKeys` now carries `DARKBLOOM_GEMMA4_CBV2_BATCH_DECODE_SCOPE`, `DARKBLOOM_GEMMA4_MTP_ROW_WIDTHS`, `DARKBLOOM_GEMMA4_PARALLEL_ARGMAX`, `DARKBLOOM_GEMMA4_IDLE_WAKE` (`_LONG_BACKOFF`, `_COALESCE`) and `DARKBLOOM_CBV2_STEP_HOTPATH` at the operator's value; the provider sets no default, so unset keeps the parent SDK path.
-- It also forwards the seam-wide `DARKBLOOM_CERTIFIED_TOKENS` rollback and T3-KER's `DARKBLOOM_GEMMA4_NAX_GROUP32`; T4-DINF forwards its four `DARKBLOOM_PREFIX_*` keys on its own branch, so they are not duplicated here.
-- `ServingPerformanceProfiles.runtimeOverridesAreAbsent` classifies Gemma switches through `Gemma4KillSwitches` like `Qwen4KillSwitches`: kernel, fusion, scheduling and default-off switches at restoring/default values keep a reviewed profile; on values, geometry/capacity overrides and unknown Gemma keys drop it. `SDKFeatureDefaults`-injected release defaults (including the Gemma parser and M5 Ultra defaults) are ignored, and `DARKBLOOM_CERTIFIED_TOKENS=0` drops a profile.
-- No provider default, geometry or model profile changes; no sizing or serving-profile data moves.

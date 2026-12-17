@@ -51,8 +51,21 @@ public final class TelemetryClient: @unchecked Sendable {
     public static let shared = TelemetryClient()
 
     private let logger = Logger(subsystem: BuildEnvironment.current.serviceLogSubsystem, category: "telemetry")
+    private let batchSink: ProviderTelemetryBatchSink?
 
-    private init() {}
+    private init() {
+        if ProviderTelemetryBatch.isEnabled() {
+            batchSink = ProviderTelemetryBatchSink()
+            logger.info("Provider telemetry batch sink enabled")
+        } else {
+            batchSink = nil
+        }
+    }
+
+    /// Test seam pinning the batch sink without touching the process environment.
+    init(batchSink: ProviderTelemetryBatchSink?) {
+        self.batchSink = batchSink
+    }
 
     /// Retains source compatibility while permanently disabling the sink.
     /// Legacy disk cleanup belongs to the common locked media-serving startup
@@ -66,8 +79,16 @@ public final class TelemetryClient: @unchecked Sendable {
     public func setMachineId(_ machineId: String) { _ = machineId }
     public func setAccountId(_ accountId: String?) { _ = accountId }
 
-    /// Deliberately drops every production event before buffering or I/O.
-    public func emit(_ event: TelemetryEvent) { _ = event }
+    /// With `DARKBLOOM_PROVIDER_TELEMETRY_BATCH` off (default) every event is
+    /// dropped before buffering or I/O, exactly as before. With the switch on
+    /// the allowlisted diagnostics enter the bounded batched local sink.
+    public func emit(_ event: TelemetryEvent) {
+        guard let batchSink else {
+            _ = event
+            return
+        }
+        batchSink.emit(event)
+    }
 
     public func emit(
         kind: TelemetryKind,
@@ -77,12 +98,24 @@ public final class TelemetryClient: @unchecked Sendable {
         stack: String? = nil,
         requestId: String? = nil
     ) {
-        _ = (kind, severity, message, fields, stack, requestId)
+        guard let batchSink else {
+            _ = (kind, severity, message, fields, stack, requestId)
+            return
+        }
+        var event = TelemetryEvent(source: .provider, severity: severity, kind: kind, message: message)
+        if let fields { event.fields = fields }
+        if let stack { event.stack = stack }
+        if let requestId { event.requestId = requestId }
+        batchSink.emit(event)
     }
 
-    public func shutdown() async {}
+    public func shutdown() async {
+        batchSink?.shutdown()
+    }
 
-    public func shutdownSync() {}
+    public func shutdownSync() {
+        batchSink?.shutdown()
+    }
 }
 
 #if !canImport(os)

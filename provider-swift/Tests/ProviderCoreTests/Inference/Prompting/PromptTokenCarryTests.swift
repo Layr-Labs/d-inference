@@ -79,12 +79,14 @@ struct PromptTokenCarryTests {
         #expect(decode("{\"model\":\"m\",\"messages\":[]}") == nil)
     }
 
-    @Test func policyIsDefaultOffAndForwardedByLaunchAgent() {
-        #expect(!PromptTokenCarryPolicy.enabled(environment: [:]))
+    @Test func policyIsDefaultOnWithRollbackAndForwardedByLaunchAgent() {
+        #expect(PromptTokenCarryPolicy.enabled(environment: [:]))
         #expect(PromptTokenCarryPolicy.enabled(environment: ["DARKBLOOM_PROMPT_TOKEN_CARRY": "1"]))
         #expect(PromptTokenCarryPolicy.enabled(environment: ["DARKBLOOM_PROMPT_TOKEN_CARRY": " TRUE "]))
         #expect(!PromptTokenCarryPolicy.enabled(environment: ["DARKBLOOM_PROMPT_TOKEN_CARRY": "0"]))
         #expect(!PromptTokenCarryPolicy.enabled(environment: ["DARKBLOOM_PROMPT_TOKEN_CARRY": "off"]))
+        #expect(!PromptTokenCarryPolicy.enabled(environment: ["DARKBLOOM_PROMPT_TOKEN_CARRY": "false"]))
+        #expect(!PromptTokenCarryPolicy.enabled(environment: ["DARKBLOOM_PROMPT_TOKEN_CARRY": "no"]))
         #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(PromptTokenCarryPolicy.environmentKey))
     }
 }

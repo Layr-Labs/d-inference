@@ -121,13 +121,13 @@ struct BetaFeaturesTests {
     func enabledIDsReflectsConfig() {
         var config = freshConfig()
         #expect(BetaFeatures.enabledIDs(in: config) == [
-            "gemma-prefill-layer18", "gemma-weighted-r1", "mtp",
+            "gemma-prefill-layer18", "gemma-weighted-r1", "mtp", "oom-containment",
         ])
 
         BetaFeatures.feature(id: "gemma-weighted-r1")!.apply(false, to: &config)
         BetaFeatures.feature(id: "mtp")!.apply(true, to: &config)
         #expect(BetaFeatures.enabledIDs(in: config) == [
-            "gemma-prefill-layer18", "mtp",
+            "gemma-prefill-layer18", "mtp", "oom-containment",
         ])
     }
 

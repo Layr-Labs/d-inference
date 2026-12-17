@@ -5,11 +5,14 @@ import Foundation
 /// code path byte for byte.
 enum ModelHotSwapSwitch {
     static let environmentKey = "DARKBLOOM_MODEL_HOTSWAP_ARCH"
-    private static let affirmativeValues: Set<String> = ["1", "on", "true", "yes"]
+    private static let offWords: Set<String> = ["0", "off", "false", "no"]
 
     static func isEnabled(environment: [String: String] = ProcessInfo.processInfo.environment) -> Bool {
-        guard let raw = environment[environmentKey] else { return false }
-        return affirmativeValues.contains(raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+        guard let raw = environment[environmentKey]?
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+            !raw.isEmpty
+        else { return true }
+        return !offWords.contains(raw)
     }
 }
 

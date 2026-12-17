@@ -14,15 +14,15 @@ private enum WireFastPathVector {
 
 @Suite("Provider wire fast path")
 struct ProviderWireFastPathTests {
-    @Test("the switch is strictly opt-in through trimmed 1")
+    @Test("the switch is default ON with explicit off-word rollback")
     func switchParsing() {
         let key = ProviderWireFastPath.environmentKey
         #expect(key == "DARKBLOOM_PROVIDER_WIRE_FAST_PATH")
-        #expect(!ProviderWireFastPath.isEnabled(environment: [:]))
-        for value in ["", "0", "true", "on", "yes", "2", " 0 ", "1 0", "01"] {
+        #expect(ProviderWireFastPath.isEnabled(environment: [:]))
+        for value in ["0", "false", "no", "off", " 0 ", " OFF ", "\tfalse\n"] {
             #expect(!ProviderWireFastPath.isEnabled(environment: [key: value]), "\(value)")
         }
-        for value in ["1", " 1", "1\n", "\t1 "] {
+        for value in ["", "1", " 1", "1\n", "\t1 ", "true", "on", "yes"] {
             #expect(ProviderWireFastPath.isEnabled(environment: [key: value]), "\(value)")
         }
     }

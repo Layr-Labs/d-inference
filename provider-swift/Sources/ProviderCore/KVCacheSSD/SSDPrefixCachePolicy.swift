@@ -100,7 +100,7 @@ enum SSDPrefixCachePolicy {
     static func fastCheckpointCodec(
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Bool {
-        isOptedIn(fastCheckpointCodecFlag, environment: environment)
+        !isOptedOut(fastCheckpointCodecFlag, environment: environment)
     }
 
     /// Default OFF: when on, complete-checkpoint advisory admission reserves
@@ -384,7 +384,7 @@ enum SSDPrefixCachePolicy {
     static func pinnedRecoveryScan(
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Bool {
-        isOptedIn(pinnedRecoveryScanFlag, environment: environment)
+        !isOptedOut(pinnedRecoveryScanFlag, environment: environment)
     }
 
     /// An off-by-default flag is on only for 1, true, yes or on, in any case

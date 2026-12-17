@@ -117,10 +117,16 @@ public enum WireV2 {
         }
     }
 
+    private static let offWords: Set<String> = ["0", "false", "no", "off"]
+
     public static func providerOptIn(
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Bool {
-        environment[providerEnvironmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines) == "1"
+        guard let raw = environment[providerEnvironmentKey]?
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+            !raw.isEmpty
+        else { return true }
+        return !offWords.contains(raw)
     }
 
     public static func offeredProtocol(

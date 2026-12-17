@@ -49,7 +49,7 @@ public struct ProviderSettings: Sendable, Equatable, Codable {
         autoRestart: Bool = true,
         updateJitterSeconds: UInt64 = 300,
         pressureSignals: Bool = false,
-        oomContainment: Bool = false
+        oomContainment: Bool = true
     ) {
         self.name = name
         self.memoryReserveGB = memoryReserveGB
@@ -78,7 +78,7 @@ public struct ProviderSettings: Sendable, Equatable, Codable {
         self.autoRestart = try container.decodeIfPresent(Bool.self, forKey: .autoRestart) ?? true
         self.updateJitterSeconds = try container.decodeIfPresent(UInt64.self, forKey: .updateJitterSeconds) ?? 300
         self.pressureSignals = try container.decodeIfPresent(Bool.self, forKey: .pressureSignals) ?? false
-        self.oomContainment = try container.decodeIfPresent(Bool.self, forKey: .oomContainment) ?? false
+        self.oomContainment = try container.decodeIfPresent(Bool.self, forKey: .oomContainment) ?? true
     }
 }
 /// Operator policy for multi-token prediction.

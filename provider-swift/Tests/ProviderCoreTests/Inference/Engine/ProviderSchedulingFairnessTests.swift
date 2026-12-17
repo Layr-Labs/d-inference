@@ -5,14 +5,14 @@ import Testing
 
 @Suite("Provider scheduling fairness policy")
 struct ProviderSchedulingFairnessTests {
-    @Test("switch is default off and only on-words enable it")
+    @Test("switch is default on with off-word rollback")
     func switchParsing() {
-        #expect(ProviderSchedulingFairness.Configuration.resolve(environment: [:]) == nil)
-        for value in ["0", "off", "false", "no", "", "  ", "enabled", "2", "yesno"] {
+        #expect(ProviderSchedulingFairness.Configuration.resolve(environment: [:]) == ProviderSchedulingFairness.Configuration())
+        for value in ["0", "off", "false", "no", " OFF ", "\t0\n"] {
             #expect(ProviderSchedulingFairness.Configuration.resolve(
                 environment: [ProviderSchedulingFairness.switchKey: value]) == nil, "\(value)")
         }
-        for value in ["1", "on", "ON", " true ", "Yes", "TRUE"] {
+        for value in ["", "  ", "1", "on", "ON", " true ", "Yes", "TRUE"] {
             let configuration = ProviderSchedulingFairness.Configuration.resolve(
                 environment: [ProviderSchedulingFairness.switchKey: value])
             #expect(configuration == ProviderSchedulingFairness.Configuration(), "\(value)")

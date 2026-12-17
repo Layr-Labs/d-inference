@@ -436,16 +436,16 @@ struct SSDPinnedRecoveryScanTests {
         #expect(index.count == 1)
     }
 
-    @Test("pinned recovery scan opt-in parses only documented true words")
+    @Test("pinned recovery scan is default ON with off-word rollback")
     func policyParser() {
         let key = SSDPrefixCachePolicy.pinnedRecoveryScanFlag
-        for accepted in ["1", "true", "TRUE", "yes", "Yes", "on", " on ", "\ttrue\t"] {
+        #expect(SSDPrefixCachePolicy.pinnedRecoveryScan(environment: [:]))
+        for accepted in ["", "1", "true", "TRUE", "yes", "Yes", "on", " on ", "\ttrue\t", "enabled", "2"] {
             #expect(SSDPrefixCachePolicy.pinnedRecoveryScan(environment: [key: accepted]), "\(accepted)")
         }
-        for refused in ["", "0", "false", "no", "off", "enabled", "2", "on\n"] {
+        for refused in ["0", "false", "FALSE", "no", "NO", "off", " off ", "\t0\t"] {
             #expect(!SSDPrefixCachePolicy.pinnedRecoveryScan(environment: [key: refused]), "\(refused)")
         }
-        #expect(!SSDPrefixCachePolicy.pinnedRecoveryScan(environment: [:]))
     }
 
     @Test("pinned recovery scan flag is forwarded to the launchd provider job only")
@@ -465,10 +465,10 @@ struct SSDPinnedRecoveryScanTests {
             #expect(SSDPrefixCachePolicy.pinnedRecoveryScan(environment: launchd)
                 == SSDPrefixCachePolicy.pinnedRecoveryScan(environment: foreground))
         }
-        let optIn = LaunchAgent.passthroughEnvironment(from: [key: "1"])
-        #expect(optIn == [key: "1"])
-        #expect(SSDPrefixCachePolicy.pinnedRecoveryScan(environment: optIn))
-        #expect(!SSDPrefixCachePolicy.pinnedRecoveryScan(
+        let rollback = LaunchAgent.passthroughEnvironment(from: [key: "0"])
+        #expect(rollback == [key: "0"])
+        #expect(!SSDPrefixCachePolicy.pinnedRecoveryScan(environment: rollback))
+        #expect(SSDPrefixCachePolicy.pinnedRecoveryScan(
             environment: LaunchAgent.passthroughEnvironment(from: [:])))
     }
 }

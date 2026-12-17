@@ -11,10 +11,16 @@ import Foundation
 public enum ProviderNetworkingTuning {
     public static let environmentKey = "DARKBLOOM_PROVIDER_NET_TUNING"
 
+    private static let offWords: Set<String> = ["0", "false", "no", "off"]
+
     public static func isEnabled(
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Bool {
-        environment[environmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines) == "1"
+        guard let raw = environment[environmentKey]?
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+            !raw.isEmpty
+        else { return true }
+        return !offWords.contains(raw)
     }
 
     /// The process environment read once, like the other provider opt-ins.

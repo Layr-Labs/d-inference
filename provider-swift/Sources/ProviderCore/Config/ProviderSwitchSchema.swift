@@ -20,7 +20,7 @@ public enum ProviderSwitchSchema {
     /// Schema identity written into JSON documents and the matrix header.
     public static let version = "darkbloom_provider_switch_schema_v1"
     /// Date stamp for the checked-in generated matrix.
-    public static let matrixLastUpdated = "2026-12-16"
+    public static let matrixLastUpdated = "2026-12-17"
 
     // MARK: - Schema vocabulary
 
@@ -318,6 +318,18 @@ public enum ProviderSwitchSchema {
                     family: .provider,
                     valueType: .boolean,
                     defaultPosture: .off,
+                    restoring: .configFalse,
+                    changesCapacity: false,
+                    role: .betaConfigToggle
+                ),
+                Entry(
+                    id: "provider.oom_containment",
+                    key: "oom_containment",
+                    configSection: "provider",
+                    carrier: .providerConfig,
+                    family: .provider,
+                    valueType: .boolean,
+                    defaultPosture: .on,
                     restoring: .configFalse,
                     changesCapacity: false,
                     role: .betaConfigToggle

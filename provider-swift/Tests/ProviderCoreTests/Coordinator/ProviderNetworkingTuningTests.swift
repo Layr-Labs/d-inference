@@ -6,15 +6,16 @@ import Testing
 
 @Suite("Coordinator networking tuning")
 struct ProviderNetworkingTuningTests {
-    @Test func theSwitchAcceptsOnlyTrimmedOne() {
+    @Test func theSwitchDefaultsOnWithOffWordRollback() {
         #expect(ProviderNetworkingTuning.environmentKey == "DARKBLOOM_PROVIDER_NET_TUNING")
         let key = ProviderNetworkingTuning.environmentKey
-        #expect(ProviderNetworkingTuning.isEnabled(environment: [key: "1"]))
-        #expect(ProviderNetworkingTuning.isEnabled(environment: [key: "  1\n"]))
-        for value in ["0", "true", "on", "yes", "2", "", "   "] {
+        #expect(ProviderNetworkingTuning.isEnabled(environment: [:]))
+        for value in ["1", "  1\n", "true", "on", "yes", "", "   "] {
+            #expect(ProviderNetworkingTuning.isEnabled(environment: [key: value]), "\(value)")
+        }
+        for value in ["0", " 0 ", "false", "no", "off", " OFF "] {
             #expect(!ProviderNetworkingTuning.isEnabled(environment: [key: value]), "\(value)")
         }
-        #expect(!ProviderNetworkingTuning.isEnabled(environment: [:]))
     }
 
     @Test func theSwitchIsForwardedAtItsExactValue() {

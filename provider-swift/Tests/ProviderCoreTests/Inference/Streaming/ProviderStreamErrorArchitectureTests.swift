@@ -25,22 +25,22 @@ private func makeFailure(
 
 @Suite("Provider stream error architecture switch and wire parity")
 struct ProviderStreamErrorArchitectureSwitchTests {
-    @Test func switchIsDefaultOffAndOnlyAnOnWordEnablesIt() {
+    @Test func switchIsDefaultOnWithOffWordRollback() {
         #expect(Arch.environmentKey == "DARKBLOOM_STREAM_ERROR_ARCH_V2")
-        #expect(!Arch.enabled(in: [:]))
-        for value in ["", " ", "0", "off", "false", "no", " OFF ", "disabled", "2"] {
+        #expect(Arch.enabled(in: [:]))
+        for value in ["0", "off", "false", "no", " OFF ", "\tfalse\n"] {
             #expect(!Arch.enabled(in: [Arch.environmentKey: value]), "value \(value)")
         }
-        for value in ["1", "true", "yes", "on", " ON ", "\ttrue\n", "Yes"] {
+        for value in ["", " ", "1", "true", "yes", "on", " ON ", "\ttrue\n", "Yes"] {
             #expect(Arch.enabled(in: [Arch.environmentKey: value]), "value \(value)")
         }
-        #expect(!Arch.enabled)
+        #expect(Arch.enabled)
         let on = Arch.$override.withValue(true) { Arch.enabled }
         let off = Arch.$override.withValue(false) { Arch.enabled }
         let inherited = Arch.$override.withValue(nil) { Arch.enabled }
         #expect(on)
         #expect(!off)
-        #expect(!inherited)
+        #expect(inherited)
     }
 
     @Test func launchAgentForwardsExactSwitchValue() {

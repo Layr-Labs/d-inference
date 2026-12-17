@@ -25,15 +25,15 @@ import Foundation
 public enum ProviderAdmissionControlPolicy {
     public static let environmentKey = "DARKBLOOM_PROVIDER_ADMISSION_CONTROL"
 
-    /// Opt-in: affirmative words only; anything else (including unset) is off.
+    /// Default ON: off words (`0`, `false`, `off`, `no`) restore the parent path.
     public static func isEnabled(
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> Bool {
         guard let raw = environment[environmentKey]?
             .trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
             !raw.isEmpty
-        else { return false }
-        return ["1", "true", "on", "yes"].contains(raw)
+        else { return true }
+        return !["0", "false", "off", "no"].contains(raw)
     }
 }
 

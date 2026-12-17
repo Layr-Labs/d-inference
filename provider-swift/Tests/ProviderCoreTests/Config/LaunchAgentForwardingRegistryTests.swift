@@ -79,6 +79,22 @@ struct LaunchAgentForwardingRegistryTests {
         "DARKBLOOM_PREFIX_CACHE_READY_FULL_ANCHORS", "DARKBLOOM_PREFIX_CACHE_SSD_HIT_STAGE_FLOOR", "DARKBLOOM_PREFIX_MEDIA_BLOCK_KEYS", "DARKBLOOM_PREFIX_REQUIRE_TENANT_SALT",
         "DARKBLOOM_PREFIX_SHARED_MEDIA_PREFIX", "DARKBLOOM_PREFIX_RECURRENT_PROMPT_END", "DARKBLOOM_MIMO_FUSED_DECODE_NORMS", "DARKBLOOM_MIMO_DECODE_EXPERTS",
         "DARKBLOOM_MIMO_DECODE_ROUTER_GEMV", "DARKBLOOM_MIMO_RECTANGULAR_SCALAR_DENSE", "DARKBLOOM_MIMO_ROW_EXACT_PROJECTION",
+        "DARKBLOOM_PROVIDER_WIRE_FAST_PATH", "DARKBLOOM_PROVIDER_NET_TUNING", "DARKBLOOM_WIRE_V2", "DARKBLOOM_MODEL_HOTSWAP_ARCH",
+        "DARKBLOOM_CORESIDENCY_MM", "DARKBLOOM_MMAP_WEIGHTS", "DARKBLOOM_IDLE_RESIDENCY_HEARTBEAT", "DARKBLOOM_CBV2_IDLE_WAKE",
+        "DARKBLOOM_CBV2_IDLE_WAKE_LONG_BACKOFF", "DARKBLOOM_CBV2_IDLE_WAKE_COALESCE", "DARKBLOOM_CBV2_WARM_FINISHING_CLAIM", "DARKBLOOM_CBV2_FINISHING_LANE_MAX_TOKENS",
+        "DARKBLOOM_CBV2_PREFILL_COMPLETION_PUBLISH", "DARKBLOOM_PROMPT_TOKEN_CARRY", "DARKBLOOM_INCREMENTAL_DETOKENIZER", "DARKBLOOM_TTFT_UNSCOPED_TEMPLATE_LOOPS",
+        "DARKBLOOM_GEMMA_CONSTRAINT_CACHE", "DARKBLOOM_GPTOSS_DECODE_STEPS_BETWEEN_CHUNKS", "DARKBLOOM_PROVIDER_TELEMETRY_BATCH", "DARKBLOOM_PROVIDER_SCHED_FAIRNESS",
+        "DARKBLOOM_PROVIDER_SCHED_FAIRNESS_SHORT_PROMPT_TOKENS", "DARKBLOOM_PROVIDER_SCHED_FAIRNESS_LONG_PROMPT_TOKENS", "DARKBLOOM_PROVIDER_SCHED_FAIRNESS_MAX_LONG_PREFILLS", "DARKBLOOM_COALESCE_TERMINAL_CAPACITY",
+        "DARKBLOOM_COALESCE_ADMIT_CAPACITY", "DARKBLOOM_GEMMA4_RECT_ATTENTION", "DARKBLOOM_GEMMA4_NATIVE_ENCODER_FAST_RENDER", "DARKBLOOM_PREFIX_CACHE_SSD_FAST_CHECKPOINT_CODEC",
+        "DARKBLOOM_PREFIX_CACHE_SSD_DUPLICATE_IDENTITY_CACHE", "DARKBLOOM_PREFIX_CACHE_SSD_PINNED_RECOVERY_SCAN", "DARKBLOOM_PREFIX_CACHE_SSD_ELEVATED_STAGE", "DARKBLOOM_PAIR_CACHE_ADVERTISEMENT",
+        "DARKBLOOM_PREFIX_CHECKPOINT_GENERATED", "DARKBLOOM_QWEN4_PAGED_SEGMENT_TAIL", "DARKBLOOM_CBV2_HYBRID_PREFIX_DEDUP", "DARKBLOOM_CBV2_IDLE_ALLOCATOR_CACHE_TRIM",
+        "DARKBLOOM_CBV2_ALLOCATOR_GOVERNOR", "DARKBLOOM_CBV2_ALLOCATOR_GOVERNOR_CACHE_HIGH_MB", "DARKBLOOM_CBV2_ALLOCATOR_GOVERNOR_COOLDOWN_MS", "DARKBLOOM_CBV2_ALLOCATOR_GOVERNOR_RESOURCE_HIGH_PERCENT",
+        "DARKBLOOM_CBV2_PAGED_ALLOCATOR_V2", "DARKBLOOM_CBV2_PAGED_SEGMENT_BINDING_CACHE", "DARKBLOOM_PREFIX_CACHE_FAST_ROW_ENCODE", "DARKBLOOM_GEMMA4_VISION_POS_GATHER",
+        "DARKBLOOM_CBV2_CHAIN_PAST_DEFERRED_WAITERS", "DARKBLOOM_CBV2_MTP_MIXED_CARRY_ROUNDS", "DARKBLOOM_HARDWARE_TELEMETRY", "DARKBLOOM_STREAM_ERROR_ARCH_V2",
+        "DARKBLOOM_GEMMA4_MTP_RECT_VERIFY", "DARKBLOOM_QWEN_MTP_BATCHED_ATTENTION", "DARKBLOOM_QWEN4_NEAR_END_CHECKPOINT", "DARKBLOOM_QWEN35_A3B_ROW_OWNED_ROUTER",
+        "DARKBLOOM_QWEN4_MOE_NAX_GATEUP_BM128", "DARKBLOOM_QWEN3VL_FUSED_SDPA_72", "DARKBLOOM_GLM5NEXT_ABSORBED_VALUE_BF16", "DARKBLOOM_DEEPSEEK_V4_SPARSE_GATHER_1D",
+        "DARKBLOOM_DEEPSEEK_INDEXER_NAX", "DARKBLOOM_RESIDUAL_RMS_NORM_M4", "DARKBLOOM_GEMMA4_MTP_BATCHED_ATTENTION", "DARKBLOOM_NEMOTRON35_MTP_BATCHED_ATTENTION",
+        "DARKBLOOM_PAGED_MTP_MULTI_QUERY", "DARKBLOOM_CBV2_PAGED_ROWS_SDPA_PARTITION", "DARKBLOOM_QWEN4_QSA_DECODE_QK_DC32", "DARKBLOOM_QWEN4_QSA_INDEXER_NAX_SKIP_MASKED",
     ]
     static let expectedServiceOnlyKeys = [
         "DARKBLOOM_DRAIN_TIMEOUT_SECONDS", "DARKBLOOM_PREFIX_CACHE", "DARKBLOOM_PREFIX_CACHE_MEMORY", "DARKBLOOM_ZDR_PREFIX_CACHE_RAM",
@@ -88,6 +104,7 @@ struct LaunchAgentForwardingRegistryTests {
         "DARKBLOOM_MLX_CACHE_LIMIT_GB", "DARKBLOOM_MLX_MEMORY_RESERVE_GB", "DARKBLOOM_R2_CDN_URL", "DARKBLOOM_CLUSTER_LOCAL_UPDATE_RESTART",
         "DARKBLOOM_CLUSTER_MEMORY_REFUSAL_REPLAN", "DARKBLOOM_CLUSTER_JOURNAL_AUTO_RECOVER", "DARKBLOOM_CLUSTER_UPDATE_REPLAN_GUARD", "DARKBLOOM_SERVING_VOLUME_CHECK",
         "DARKBLOOM_PROVIDER_PRESSURE_PROTOCOL", "DARKBLOOM_PROVIDER_PRESSURE_SIGNALS",
+        "DARKBLOOM_PROVIDER_OOM_CONTAINMENT", "DARKBLOOM_PROVIDER_ADMISSION_CONTROL",
     ]
     static let expectedQwen4Keys = [
         "DARKBLOOM_QWEN4_BATCHED_QSA", "DARKBLOOM_QWEN4_MULTIROW", "DARKBLOOM_QWEN4_COMPANY_INVARIANT_PREFILL", "DARKBLOOM_QWEN4_MIXED_PREFILL_LAYERS",
@@ -142,9 +159,13 @@ struct LaunchAgentForwardingRegistryTests {
         "DARKBLOOM_QWEN4_QSA_DECLARE_NATIVE", "DARKBLOOM_QWEN4_QSA_DECLARE_TIGHT", "DARKBLOOM_QWEN4_PREFILL_MIRROR_CHARGED", "DARKBLOOM_QWEN4_PREFILL_MIRROR_NEEDS_ADMISSION",
         "DARKBLOOM_QWEN4_MTP_BACKLOG_TIGHT", "DARKBLOOM_QWEN4_SMALL_LIMIT_THINKING_OFF", "DARKBLOOM_QWEN4_AUTO_CALL_CHECK", "DARKBLOOM_QWEN4_AUTO_CALL_RETRY",
         "DARKBLOOM_QWEN4_PREPARE_MTP_KERNELS",
+        "DARKBLOOM_QWEN4_CHECKPOINT_GRID", "DARKBLOOM_QWEN4_CHECKPOINT_DUAL_TIER", "DARKBLOOM_QWEN4_MTP_RESTORE_HOST", "DARKBLOOM_QWEN4_MTP_SHORT_PRIME",
+        "DARKBLOOM_QWEN4_MTP_TAIL_V2", "DARKBLOOM_QWEN4_MTP_TRIM_BACKLOG", "DARKBLOOM_QWEN4_RETAIN_SEGMENT_MIB", "DARKBLOOM_CBV2_AUX_VM_PAGES",
+        "DARKBLOOM_CBV2_LEAF_FIRST", "DARKBLOOM_CBV2_MANIFEST_BOUNDS", "DARKBLOOM_CBV2_RETAIN_CACHED_PREFIX",
     ]
     static let expectedSpecialKeys = [
         "DARKBLOOM_APP_ATTEST_WORKER_QUALIFICATION", "MLX_GATHER_QMM_EXPERT_SLICES", "DARKBLOOM_CBV2_MIXED_PREFILL_CAP_BY_MODEL",
+        "DARKBLOOM_CAPACITY_HEARTBEAT_MS", "DARKBLOOM_PREFIX_CACHE_STATS_INTERVAL_SECS",
     ]
     static let expectedNetworkKeys = [
         "DARKBLOOM_QWEN4_CHIP_TIERS", "DARKBLOOM_QWEN4_TIER_CONCURRENCY",
@@ -154,10 +175,10 @@ struct LaunchAgentForwardingRegistryTests {
     ]
 
     @Test func frozenExpectedKeySnapshotMatchesRegistry() {
-        #expect(Self.expectedInferenceKeys.count == 259)
-        #expect(Self.expectedServiceOnlyKeys.count == 26)
-        #expect(Self.expectedQwen4Keys.count == 205)
-        #expect(Self.expectedSpecialKeys.count == 3)
+        #expect(Self.expectedInferenceKeys.count == 323)
+        #expect(Self.expectedServiceOnlyKeys.count == 28)
+        #expect(Self.expectedQwen4Keys.count == 216)
+        #expect(Self.expectedSpecialKeys.count == 5)
         #expect(Self.expectedNetworkKeys.count == 2)
         #expect(Self.expectedWatchdogKeys.count == 4)
         let expectedInference = Set(Self.expectedInferenceKeys)
@@ -168,43 +189,47 @@ struct LaunchAgentForwardingRegistryTests {
             .union(Self.expectedNetworkKeys)
         let expectedWatchdog = Set(Self.expectedWatchdogKeys)
         let expectedAll = expectedProvider.union(expectedWatchdog)
-        #expect(expectedAll.count == 498)
+        #expect(expectedAll.count == 577)
         #expect(Set(LaunchAgentForwardingRegistry.providerInferenceKeys) == expectedInference)
-        #expect(LaunchAgentForwardingRegistry.providerInferenceKeys.count == 259)
+        #expect(LaunchAgentForwardingRegistry.providerInferenceKeys.count == 323)
         #expect(Set(LaunchAgent.inferencePassthroughEnvKeys) == expectedInference)
-        #expect(LaunchAgent.inferencePassthroughEnvKeys.count == 259)
+        #expect(LaunchAgent.inferencePassthroughEnvKeys.count == 323)
         #expect(Set(LaunchAgent.passthroughEnvKeys) == expectedInference.union(Self.expectedServiceOnlyKeys))
-        #expect(LaunchAgent.passthroughEnvKeys.count == 285)
+        #expect(LaunchAgent.passthroughEnvKeys.count == 351)
         #expect(Set(LaunchAgentForwardingRegistry.providerServiceKeys)
             == expectedInference.union(Self.expectedServiceOnlyKeys))
-        #expect(LaunchAgentForwardingRegistry.providerServiceKeys.count == 285)
+        #expect(LaunchAgentForwardingRegistry.providerServiceKeys.count == 351)
         #expect(Set(LaunchAgentForwardingRegistry.providerServiceEntries.map(\.key)) == expectedProvider)
-        #expect(LaunchAgentForwardingRegistry.providerServiceEntries.count == 495)
+        #expect(LaunchAgentForwardingRegistry.providerServiceEntries.count == 574)
         #expect(Set(LaunchAgentForwardingRegistry.watchdogKeys) == expectedWatchdog)
         #expect(WatchdogAgent.passthroughEnvKeys == Self.expectedWatchdogKeys)
         #expect(LaunchAgentForwardingRegistry.watchdogEntries.count == 4)
         #expect(Set(LaunchAgentForwardingRegistry.entries.map(\.key)) == expectedAll)
-        #expect(LaunchAgentForwardingRegistry.entries.count == 499)
+        #expect(LaunchAgentForwardingRegistry.entries.count == 578)
         #expect(LaunchAgentForwardingRegistry.providerServiceEntries.filter { $0.rule == .restoringQwen4 }
             .map(\.key).sorted() == Self.expectedQwen4Keys.sorted())
         let specialRuleKeys = Set(LaunchAgentForwardingRegistry.providerServiceEntries.filter {
             switch $0.rule {
             case .exactValues, .verbatim, .qwen4NgramResidency, .canonicalAvailability,
-                 .singleMacMixedPrefill:
+                 .singleMacMixedPrefill, .boundedInteger:
                 return true
             default:
                 return false
             }
         }.map(\.key))
-        #expect(specialRuleKeys == [
+        let expectedSpecialRuleKeys = Set([
             EngineV2Factory.qwen4A3BStripeKey,
             "DARKBLOOM_GEMMA4_NAX_ROW_MAP",
+            ToolSchemaNormalization.passthroughEnvironmentKey,
             SystemMemory.availabilityEnvironmentKey,
             Qwen4NgramResidency.environmentKey,
             AppAttestWorkerSelection.qualificationEnvironment,
             GemmaOptimizationEnvironment.safeR1Key,
             MixedPrefillPolicy.modelKey,
-        ])
+            CapacityHeartbeatThrottle.environmentKey,
+            PrefixCachePolicy.statsIntervalEnvironmentFlag,
+        ]).union(LaunchAgentForwardingRegistry.exactInferenceOverrides)
+        #expect(specialRuleKeys == expectedSpecialRuleKeys)
         #expect(Set(LaunchAgentForwardingRegistry.providerServiceEntries.filter {
             $0.rule == .qwen4NetworkPolicy
         }.map(\.key)) == Set(Self.expectedNetworkKeys))

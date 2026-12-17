@@ -118,9 +118,10 @@ enum Gemma4NativeChatEncoding {
 
     static func fastRenderEnabled(environment: [String: String]) -> Bool {
         guard let raw = environment[fastRenderEnvironmentKey]?
-            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        else { return false }
-        return raw == "1" || raw == "true" || raw == "yes" || raw == "on"
+            .trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+            !raw.isEmpty
+        else { return true }
+        return !["0", "false", "no", "off"].contains(raw)
     }
 
     static func mode(

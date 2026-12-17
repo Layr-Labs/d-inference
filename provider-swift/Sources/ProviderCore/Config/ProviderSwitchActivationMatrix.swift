@@ -136,7 +136,7 @@ public enum ProviderSwitchActivationMatrix {
     /// The values every key is probed with. Several are the spellings that
     /// discriminate exact, reviewed-only, restoring-only and canonical rules.
     public static let probeValues: [String] = [
-        "", "0", "1", "2", "4", "5", "16", "64", "100", "2048", "4096", "8192", "16384",
+        "", "0", "1", "2", "4", "5", "16", "64", "100", "150", "2048", "4096", "8192", "16384",
         "off", "on", "false", "true", " 0 ", " 1 ",
         "ultra", "trust", "memory", "ssd", "shadow", "free-only", "reclaimable",
         "gemma-4-26b-qat-4bit=1024", "garbage",
@@ -162,6 +162,8 @@ public enum ProviderSwitchActivationMatrix {
         MixedPrefillPolicy.modelKey,
         MixedPrefillPolicy.globalKey,
         GemmaOptimizationEnvironment.safeR1Key,
+        CapacityHeartbeatThrottle.environmentKey,
+        PrefixCachePolicy.statsIntervalEnvironmentFlag,
     ]
 
     /// Every key the matrix knows: both LaunchAgent allowlists, both reviewed

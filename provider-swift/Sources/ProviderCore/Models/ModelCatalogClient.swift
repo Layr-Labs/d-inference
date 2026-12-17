@@ -18,7 +18,7 @@ public struct ModelCatalogClient: Sendable {
     private let coordinatorURL: String
     private let urlSession: URLSession
 
-    public init(coordinatorURL: String, urlSession: URLSession = .shared) {
+    public init(coordinatorURL: String, urlSession: URLSession = CoordinatorURLSession.shared) {
         self.coordinatorURL = coordinatorHTTPBase(coordinatorURL)
         self.urlSession = urlSession
     }

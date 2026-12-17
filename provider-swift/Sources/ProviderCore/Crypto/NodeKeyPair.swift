@@ -1,5 +1,7 @@
 import CryptoKit
+import Darwin
 import Foundation
+import Security
 import Sodium
 
 // MARK: - Errors
@@ -8,6 +10,7 @@ public enum CryptoError: Error, CustomStringConvertible, Sendable {
     case ciphertextTooShort(got: Int, minimum: Int)
     case decryptionFailed
     case encryptionFailed
+    case keyWiped
     case invalidPublicKeyLength(got: Int)
     case keyFileCorrupted(path: String, got: Int)
 
@@ -19,6 +22,8 @@ public enum CryptoError: Error, CustomStringConvertible, Sendable {
             "decryption failed: authentication tag verification failed"
         case .encryptionFailed:
             "encryption failed"
+        case .keyWiped:
+            "node private key has been wiped"
         case .invalidPublicKeyLength(let got):
             "invalid public key length: expected 32, got \(got)"
         case .keyFileCorrupted(let path, let got):
@@ -51,19 +56,24 @@ private let naclNonceSize = 24
 /// Implemented via libsodium (swift-sodium).
 public struct NodeKeyPair: Sendable {
     /// Raw 32-byte X25519 secret key.
-    private let secretKeyBytes: Data
+    private let secretStorage: SecretKeyBuffer
     /// Raw 32-byte X25519 public key.
     private let publicKeyData: Data
 
     // MARK: - Initialization
 
-    /// Generate a fresh ephemeral key pair using libsodium's CSPRNG.
+    /// Generate a fresh ephemeral key pair using the system CSPRNG.
     public static func generate() -> NodeKeyPair {
-        let kp = sodium.box.keyPair()!
+        // Generate into a uniquely owned array so the temporary secret is wiped in place.
+        var secretKey = Bytes(repeating: 0, count: 32)
+        defer { secretKey.withUnsafeMutableBytes { secureZero($0) } }
+        precondition(
+            SecRandomCopyBytes(kSecRandomDefault, secretKey.count, &secretKey) == errSecSuccess,
+            "could not generate node key")
+        let privKey = try! Curve25519.KeyAgreement.PrivateKey(rawRepresentation: secretKey)
         return NodeKeyPair(
-            secretKeyBytes: Data(kp.secretKey),
-            publicKeyData: Data(kp.publicKey)
-        )
+            secretStorage: SecretKeyBuffer(secretKey),
+            publicKeyData: Data(privKey.publicKey.rawRepresentation))
     }
 
     /// Tests only (fixed vectors): a key from known bytes. A provider never
@@ -78,14 +88,19 @@ public struct NodeKeyPair: Sendable {
             throw CryptoError.keyFileCorrupted(path: "<raw>", got: rawSecret.count)
         }
         let privKey = try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: rawSecret)
-        self.secretKeyBytes = rawSecret
+        self.secretStorage = SecretKeyBuffer(rawSecret)
         self.publicKeyData = Data(privKey.publicKey.rawRepresentation)
     }
 
-    private init(secretKeyBytes: Data, publicKeyData: Data) {
-        self.secretKeyBytes = secretKeyBytes
+    private init(secretStorage: SecretKeyBuffer, publicKeyData: Data) {
+        self.secretStorage = secretStorage
         self.publicKeyData = publicKeyData
     }
+
+    public func wipe() { secretStorage.wipe() }
+
+    internal var isWiped: Bool { secretStorage.isWiped }
+    internal var isMemoryLocked: Bool { secretStorage.isMemoryLocked }
 
     // MARK: - Public key accessors
 
@@ -110,6 +125,7 @@ public struct NodeKeyPair: Sendable {
     /// - Returns: The decrypted plaintext, in storage that is zeroed after its
     ///   last reference is released (see ``ReleasedBufferWipe``).
     public func decrypt(senderPublicKey: Data, ciphertext: Data) throws -> Data {
+        guard !isWiped else { throw CryptoError.keyWiped }
         guard ciphertext.count >= naclNonceSize else {
             throw CryptoError.ciphertextTooShort(got: ciphertext.count, minimum: naclNonceSize)
         }
@@ -120,7 +136,7 @@ public struct NodeKeyPair: Sendable {
         // swift-sodium's open(nonceAndAuthenticatedCipherText:...) expects
         // the combined format: nonce (24) || tag (16) || encrypted_data,
         // which is exactly the wire format we receive.
-        guard let plaintext = withZeroedCopy(of: secretKeyBytes, { secretKey in
+        guard let plaintext = try secretStorage.withSecretBytes({ secretKey in
             sodium.box.open(
                 nonceAndAuthenticatedCipherText: Bytes(ciphertext),
                 senderPublicKey: Bytes(senderPublicKey),
@@ -141,6 +157,7 @@ public struct NodeKeyPair: Sendable {
     /// - Returns: `nonce (24 bytes) || authenticated_ciphertext` where the
     ///   authenticated ciphertext includes the 16-byte Poly1305 tag.
     public func encrypt(recipientPublicKey: Data, plaintext: Data) throws -> Data {
+        guard !isWiped else { throw CryptoError.keyWiped }
         guard recipientPublicKey.count == 32 else {
             throw CryptoError.invalidPublicKeyLength(got: recipientPublicKey.count)
         }
@@ -149,8 +166,8 @@ public struct NodeKeyPair: Sendable {
         // to the authenticated ciphertext, producing the combined format:
         // nonce (24) || tag (16) || encrypted_data.
         // Use the Bytes? overload (combined format), not the tuple overload.
-        let sealed = withZeroedCopy(of: plaintext) { message in
-            withZeroedCopy(of: secretKeyBytes) { secretKey -> Bytes? in
+        let sealed = try secretStorage.withSecretBytes { secretKey in
+            withZeroedCopy(of: plaintext) { message -> Bytes? in
                 sodium.box.seal(
                     message: message,
                     recipientPublicKey: Bytes(recipientPublicKey),
@@ -170,10 +187,11 @@ public struct NodeKeyPair: Sendable {
     /// chunk, dropping per-chunk encryption to ~1-2 us (XSalsa20-Poly1305
     /// symmetric only).
     public func precomputeSharedKey(recipientPublicKey: Data) throws -> Data {
+        guard !isWiped else { throw CryptoError.keyWiped }
         guard recipientPublicKey.count == 32 else {
             throw CryptoError.invalidPublicKeyLength(got: recipientPublicKey.count)
         }
-        guard let key = withZeroedCopy(of: secretKeyBytes, { secretKey in
+        guard let key = try secretStorage.withSecretBytes({ secretKey in
             sodium.box.beforenm(recipientPublicKey: Bytes(recipientPublicKey), senderSecretKey: secretKey)
         }) else {
             throw CryptoError.encryptionFailed
@@ -187,6 +205,7 @@ public struct NodeKeyPair: Sendable {
     /// `nonce (24 bytes) || authenticated_ciphertext`. The one copy of
     /// `plaintext` this makes is zeroed before it is freed.
     public func encryptWithSharedKey(_ sharedKey: Data, plaintext: some Collection<UInt8>) throws -> Data {
+        guard !isWiped else { throw CryptoError.keyWiped }
         let sealed = withZeroedCopy(of: plaintext) { message in
             withZeroedCopy(of: sharedKey) { key -> Bytes? in
                 sodium.box.seal(message: message, beforenm: key)
@@ -220,6 +239,7 @@ public struct NodeKeyPair: Sendable {
     func encryptPayloadFast(
         sharedKey: Data, plaintext: some Collection<UInt8>, nonce: [UInt8]
     ) throws -> EncryptedPayload {
+        guard !isWiped else { throw CryptoError.keyWiped }
         guard nonce.count == naclNonceSize else { throw CryptoError.encryptionFailed }
         let sealed = withZeroedCopy(of: plaintext) { message in
             withZeroedCopy(of: sharedKey) { key -> Bytes? in
@@ -237,6 +257,7 @@ public struct NodeKeyPair: Sendable {
 
     /// Decrypt an `EncryptedPayload` (the wire type used in WebSocket messages).
     public func decryptPayload(_ payload: EncryptedPayload) throws -> Data {
+        guard !isWiped else { throw CryptoError.keyWiped }
         guard let ephemeralKeyData = Data(base64Encoded: payload.ephemeralPublicKey),
               ephemeralKeyData.count == 32 else {
             throw CryptoError.invalidPublicKeyLength(
@@ -261,6 +282,64 @@ public struct NodeKeyPair: Sendable {
 }
 
 // MARK: - Zeroed buffers
+
+private final class SecretKeyBuffer: @unchecked Sendable {
+    private let lock = NSLock()
+    private let count: Int
+    private let mappedLength: Int?
+    private var storage: UnsafeMutableRawPointer?
+
+    init(_ secret: some Collection<UInt8>) {
+        count = secret.count
+        let pageLength = Int(getpagesize())
+        precondition(count > 0 && count <= pageLength)
+        if let page = mmap(nil, pageLength, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON, -1, 0),
+            page != MAP_FAILED {
+            _ = madvise(page, pageLength, MADV_ZERO_WIRED_PAGES)
+            _ = minherit(page, pageLength, Int32(VM_INHERIT_NONE))
+            if mlock(page, pageLength) == 0 {
+                storage = page
+                mappedLength = pageLength
+            } else {
+                munmap(page, pageLength)
+                storage = UnsafeMutableRawPointer.allocate(byteCount: count, alignment: 1)
+                mappedLength = nil
+            }
+        } else {
+            storage = UnsafeMutableRawPointer.allocate(byteCount: count, alignment: 1)
+            mappedLength = nil
+        }
+        let destination = UnsafeMutableRawBufferPointer(start: storage, count: count)
+        destination.copyBytes(from: secret)
+    }
+
+    deinit { wipe() }
+
+    var isWiped: Bool { lock.withLock { storage == nil } }
+    var isMemoryLocked: Bool { lock.withLock { storage != nil && mappedLength != nil } }
+
+    func withSecretBytes<R>(_ body: (Bytes) throws -> R) throws -> R {
+        try lock.withLock {
+            guard let storage else { throw CryptoError.keyWiped }
+            let bytes = UnsafeRawBufferPointer(start: storage, count: count)
+            return try withZeroedCopy(of: bytes, body)
+        }
+    }
+
+    func wipe() {
+        lock.withLock {
+            guard let storage else { return }
+            secureZero(UnsafeMutableRawBufferPointer(start: storage, count: mappedLength ?? count))
+            if let mappedLength {
+                munlock(storage, mappedLength)
+                munmap(storage, mappedLength)
+            } else {
+                storage.deallocate()
+            }
+            self.storage = nil
+        }
+    }
+}
 
 /// Calls `body` with a `[UInt8]` copy of `bytes` (swift-sodium takes and
 /// returns arrays) and zeroes that copy before it is freed. `bytes` is a
@@ -341,8 +420,16 @@ enum ReleasedBufferWipe {
 
     /// Tests only: returns after every buffer released before the call has
     /// been zeroed and freed.
-    static func waitForPendingForTesting() {
-        queue.sync {}
+    static func waitForPendingForTesting() { flush() }
+
+    static func flush() { queue.sync {} }
+
+    static func flushAsync() async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            queue.async {
+                continuation.resume()
+            }
+        }
     }
 
     /// Tests only: while suspended, released buffers wait, still unzeroed.

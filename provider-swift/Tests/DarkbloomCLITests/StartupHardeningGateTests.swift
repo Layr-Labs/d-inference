@@ -15,6 +15,11 @@ import Testing
     static let unreadable = ProcessStartupHardening.Outcome(
         inherited: nil, remaining: nil, removalAccepted: true)
 
+    @Test func secretReadsRequireConfirmedStartupHardening() {
+        #expect(StartupHardeningGate.allowsSecretReads(Self.clean))
+        #expect(!StartupHardeningGate.allowsSecretReads(nil))
+    }
+
     @Test func cleanProcessRunsEveryCommand() {
         for arguments in [["start", "--foreground"], ["start", "--local", "--here"], ["login"], ["models", "download"],
                           [AppAttestWorkerHost.argument], [NativeServeQualificationCommand.argument], ["cluster", "member-identity"], []] {
@@ -25,6 +30,7 @@ import Testing
     @Test(arguments: [handlerLeft, removalRefused, unreadable])
     func otherwiseOnlyDiagnosticsRun(outcome: ProcessStartupHardening.Outcome) {
         #expect(!outcome.isClean)
+        #expect(!StartupHardeningGate.allowsSecretReads(outcome))
         for arguments in [["start", "--foreground"], ["start", "--local", "--here"], ["start"], ["serve"],
                           [AppAttestWorkerHost.argument], [NativeServeQualificationCommand.argument],
                           [AppAttestQualificationCommand.argument], ["--opencode"], ["cluster", "member-identity"],
@@ -36,5 +42,58 @@ import Testing
         }
         #expect(StartupHardeningGate.refusal.contains("will not serve"))
         #expect(StartupHardeningGate.refusal.contains("doctor"))
+    }
+
+    /// Apple's platform restrictions: the enhanced policy at V1 or later, not
+    /// relaxed for a simulated, translated or opted-out task. The level is an
+    /// enumerated field (V0 0x100, V1 0x200, V2 0x300, V3 0x400, mask 0x700,
+    /// `osfmk/ipc/ipc_types.h`): macOS 27 reported 0x103 for the hardened
+    /// runtime alone, 0x303 for the shipped entitlements and 0x403 for level
+    /// "3". V0 has no task-port rule.
+    @Test func platformRestrictionsNeedEnhancedVersionOneUnrelaxed() {
+        let restricted: [UInt32] = [0x0203, 0x0303, 0x0403, 0x0703, 0x0407]
+        let not: [UInt32?] = [nil, 0x0001, 0x0003, 0x0103, 0x0102, 0x0201, 0x0401, 0x0323, 0x0343, 0x0383, 0x0423]
+        #expect(MachIPCPolicy.enhancedVersion(0x0103) == 0)
+        #expect(MachIPCPolicy.enhancedVersion(0x0203) == 1)
+        #expect(MachIPCPolicy.enhancedVersion(0x0303) == 2)
+        #expect(MachIPCPolicy.enhancedVersion(0x0403) == 3)
+        #expect(MachIPCPolicy.enhancedVersion(0x0003) == nil)
+        #expect(MachIPCPolicy.enhancedVersion(0x0001) == nil)
+        #expect(MachIPCPolicy.enhancedVersion(nil) == nil)
+        // Relaxed keeps its level, and says so separately.
+        #expect(MachIPCPolicy.enhancedVersion(0x0343) == 2)
+        #expect(MachIPCPolicy.isRelaxed(0x0343))
+        #expect(!MachIPCPolicy.isRelaxed(0x0303))
+        for policy in restricted {
+            #expect(MachIPCPolicy.isPlatformRestricted(policy), "\(String(policy, radix: 16))")
+        }
+        for policy in not {
+            #expect(!MachIPCPolicy.isPlatformRestricted(policy), "\(policy.map { String($0, radix: 16) } ?? "nil")")
+        }
+    }
+
+    /// Doctor says what the kernel applied, never attributes a missing policy to
+    /// the build alone, and never fails a clean process for lacking it (a local
+    /// or test build).
+    @Test func doctorReportsPlatformRestrictions() {
+        func outcome(_ policy: UInt32?) -> ProcessStartupHardening.Outcome {
+            .init(inherited: .init(task: 0, thread: 0), remaining: .init(task: 0, thread: 0), removalAccepted: true,
+                  ipcPolicy: policy)
+        }
+        let on = StartupHardeningGate.doctorCheck(outcome(0x0303))
+        #expect(on.status == .pass)
+        #expect(on.detail.contains("platform restrictions on (kernel level V2,"))
+        #expect(on.detail.contains("SIP"))
+        let off = StartupHardeningGate.doctorCheck(outcome(0x0103))
+        #expect(off.status == .pass)
+        #expect(off.detail.contains("platform restrictions off (kernel level V0"))
+        let relaxed = StartupHardeningGate.doctorCheck(outcome(0x0343))
+        #expect(relaxed.detail.contains("platform restrictions relaxed"))
+        let unreported = StartupHardeningGate.doctorCheck(Self.clean)
+        #expect(unreported.status == .pass)
+        #expect(unreported.detail.contains("platform restrictions not reported by this macOS"))
+        for check in [on, off, relaxed, unreported] {
+            #expect(!check.detail.contains("not a signed release build"), "\(check.detail)")
+        }
     }
 }

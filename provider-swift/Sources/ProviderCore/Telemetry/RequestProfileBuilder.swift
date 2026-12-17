@@ -125,6 +125,11 @@ public final class RequestProfileBuilder: @unchecked Sendable {
         /// `dequeued` stamp) so the heartbeat counter lands even when the
         /// cancelled terminal already went out before the engine finished.
         public var onTokensAfterCancel: (@Sendable (Int64) -> Void)?
+        /// The engine queue's backlog before its scheduler took the request
+        /// (`CBv2RequestTiming.enqueueBacklogNanos`), copied at finish with
+        /// `engine`. Local only: the local API's TTFT trace reads it; it is
+        /// not part of the coordinator's profile.
+        public var engineEnqueueBacklogNs: Int64?
 
         fileprivate init() {
             stamps = Array(repeating: nil, count: Stamp.allCases.count)
@@ -262,6 +267,9 @@ public final class RequestProfileBuilder: @unchecked Sendable {
         let sinceThen = ContinuousClock.now - instant
         return SuspendingClock.now - sinceThen
     }
+
+    /// `Fields.engineEnqueueBacklogNs` (local only, for the TTFT trace).
+    var engineEnqueueBacklogNs: Int64? { withLock { $0.engineEnqueueBacklogNs } }
 
     // MARK: - Writers (one lock each)
 

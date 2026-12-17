@@ -220,6 +220,7 @@ struct MetallibHashTests {
     }
 }
 
+/// Debug builds' snapshot directory (`privateDirectory: false`).
 @Suite("runtime metallib temporary directory", .serialized)
 struct RuntimeMetallibTemporaryDirectoryTests {
     @Test("explicit TMPDIR is used and the snapshot is anonymous before copying")
@@ -233,7 +234,7 @@ struct RuntimeMetallibTemporaryDirectoryTests {
         for directory in [root.path, root.path + "/"] {
             var selectedPath: String?
             let snapshot = try makeRuntimeMetallibSnapshot(
-                sourceURL: source, environment: ["TMPDIR": directory],
+                sourceURL: source, environment: ["TMPDIR": directory], privateDirectory: false,
                 onAnonymousReady: { path in
                     selectedPath = path
                     #expect(!FileManager.default.fileExists(atPath: path))
@@ -256,15 +257,18 @@ struct RuntimeMetallibTemporaryDirectoryTests {
         try Data("source".utf8).write(to: source)
         for directory in ["", "relative", "/invalid\0suffix"] {
             #expect(throws: RuntimeMetallibBindingError.invalidTemporaryDirectory) {
-                try makeRuntimeMetallibSnapshot(sourceURL: source, environment: ["TMPDIR": directory])
+                try makeRuntimeMetallibSnapshot(sourceURL: source, environment: ["TMPDIR": directory],
+                                                privateDirectory: false)
             }
         }
         #expect(throws: RuntimeMetallibBindingError.snapshotCreateFailed) {
             try makeRuntimeMetallibSnapshot(
-                sourceURL: source, environment: ["TMPDIR": root.appendingPathComponent("missing").path])
+                sourceURL: source, environment: ["TMPDIR": root.appendingPathComponent("missing").path],
+                privateDirectory: false)
         }
         #expect(throws: RuntimeMetallibBindingError.snapshotCreateFailed) {
-            try makeRuntimeMetallibSnapshot(sourceURL: source, environment: ["TMPDIR": source.path])
+            try makeRuntimeMetallibSnapshot(sourceURL: source, environment: ["TMPDIR": source.path],
+                                            privateDirectory: false)
         }
     }
 
@@ -274,8 +278,112 @@ struct RuntimeMetallibTemporaryDirectoryTests {
         try Data("source".utf8).write(to: source)
         defer { try? FileManager.default.removeItem(at: source) }
         var selectedPath: String?
-        _ = try makeRuntimeMetallibSnapshot(sourceURL: source, environment: [:], onAnonymousReady: { selectedPath = $0 })
+        _ = try makeRuntimeMetallibSnapshot(sourceURL: source, environment: [:], privateDirectory: false,
+                                            onAnonymousReady: { selectedPath = $0 })
         let selected = try #require(selectedPath)
         #expect(URL(fileURLWithPath: selected).deletingLastPathComponent().path == URL(fileURLWithPath: NSTemporaryDirectory()).path)
+    }
+}
+
+/// Release builds keep the snapshot out of any directory the launch
+/// environment names (`makeRuntimeMetallibSnapshot(privateDirectory: true)`).
+@Suite("runtime metallib private snapshot directory", .serialized)
+struct RuntimeMetallibPrivateDirectoryTests {
+    private static func makeRoot() throws -> URL {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("metallib-private-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        return root
+    }
+
+    private static func permissions(_ path: String) throws -> Int {
+        try #require(FileManager.default.attributesOfItem(atPath: path)[.posixPermissions] as? NSNumber).intValue
+    }
+
+    @Test("TMPDIR is ignored; the snapshot is anonymous in an owner-only directory")
+    func ignoresTMPDIR() throws {
+        let root = try Self.makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let elsewhere = root.appendingPathComponent("environment-tmp", isDirectory: true)
+        try FileManager.default.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+        let userTemporary = root.appendingPathComponent("user-tmp", isDirectory: true)
+        try FileManager.default.createDirectory(at: userTemporary, withIntermediateDirectories: true)
+        let source = root.appendingPathComponent("source.metallib")
+        try Data("approved runtime bytes".utf8).write(to: source)
+
+        var selectedPath: String?
+        let snapshot = try makeRuntimeMetallibSnapshot(
+            sourceURL: source, environment: ["TMPDIR": elsewhere.path],
+            privateDirectory: true, userTemporaryDirectory: { userTemporary.path },
+            onAnonymousReady: { path in
+                selectedPath = path
+                #expect(!FileManager.default.fileExists(atPath: path))
+                #expect(FileHandle(forWritingAtPath: path) == nil)
+            })
+        let selected = try #require(selectedPath)
+        let directory = userTemporary.appendingPathComponent(privateMetallibSnapshotDirectoryName)
+        #expect(URL(fileURLWithPath: selected).deletingLastPathComponent().path == directory.path)
+        #expect(try Self.permissions(directory.path) == 0o700)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: elsewhere.path).isEmpty)
+        #expect(try FileManager.default.contentsOfDirectory(atPath: directory.path).isEmpty)
+        #expect(snapshot.digest == hashFile(atPath: source.path))
+        #expect(hashFile(atPath: snapshot.loaderPath) == snapshot.digest)
+    }
+
+    @Test("an existing directory of this user's is narrowed to 0700 and reused")
+    func narrowsExistingDirectory() throws {
+        let root = try Self.makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let directory = root.appendingPathComponent(privateMetallibSnapshotDirectoryName)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o755])
+        let source = root.appendingPathComponent("source.metallib")
+        try Data("source".utf8).write(to: source)
+        let snapshot = try makeRuntimeMetallibSnapshot(
+            sourceURL: source, environment: [:], privateDirectory: true, userTemporaryDirectory: { root.path })
+        #expect(try Self.permissions(directory.path) == 0o700)
+        #expect(hashFile(atPath: snapshot.loaderPath) == snapshot.digest)
+    }
+
+    @Test("a symbolic link in place of the directory is refused, not followed")
+    func refusesSymbolicLinkDirectory() throws {
+        let root = try Self.makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let target = root.appendingPathComponent("target", isDirectory: true)
+        try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true,
+                                                attributes: [.posixPermissions: 0o700])
+        try FileManager.default.createSymbolicLink(
+            at: root.appendingPathComponent(privateMetallibSnapshotDirectoryName), withDestinationURL: target)
+        let source = root.appendingPathComponent("source.metallib")
+        try Data("source".utf8).write(to: source)
+        #expect(throws: RuntimeMetallibBindingError.invalidTemporaryDirectory) {
+            try makeRuntimeMetallibSnapshot(
+                sourceURL: source, environment: [:], privateDirectory: true, userTemporaryDirectory: { root.path })
+        }
+        #expect(try FileManager.default.contentsOfDirectory(atPath: target.path).isEmpty)
+    }
+
+    @Test("an unset, relative or missing user temporary directory fails without fallback")
+    func invalidUserTemporaryDirectory() throws {
+        let root = try Self.makeRoot()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let source = root.appendingPathComponent("source.metallib")
+        try Data("source".utf8).write(to: source)
+        for directory in [nil, "", "relative", root.appendingPathComponent("missing").path] as [String?] {
+            #expect(throws: RuntimeMetallibBindingError.invalidTemporaryDirectory) {
+                try makeRuntimeMetallibSnapshot(
+                    sourceURL: source, environment: ["TMPDIR": root.path], privateDirectory: true,
+                    userTemporaryDirectory: { directory })
+            }
+        }
+    }
+
+    @Test("the system's per-user temporary directory is an existing directory of this user's")
+    func systemUserTemporaryDirectory() throws {
+        let directory = try #require(darwinUserTemporaryDirectory())
+        #expect(directory.hasPrefix("/"))
+        let attributes = try FileManager.default.attributesOfItem(atPath: directory)
+        #expect(attributes[.type] as? FileAttributeType == .typeDirectory)
+        #expect((attributes[.ownerAccountID] as? NSNumber)?.uint32Value == geteuid())
     }
 }

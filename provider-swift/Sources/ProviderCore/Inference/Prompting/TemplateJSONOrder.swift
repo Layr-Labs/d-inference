@@ -41,6 +41,16 @@ import ProviderCoreFoundation
 ///   the request offers after the provider's preparation.
 /// Both are functions of the request's own JSON, so the same client JSON
 /// always gives the same prompt (and prefix-cache key).
+///
+/// No object ever renders in a Swift dictionary's order, which differs from
+/// one dictionary instance to another (each storage seeds its own hashing)
+/// and from one process to the next. Members the request's JSON does not
+/// order render sorted by key (`overlay`, `Qwen4NativeChatEncoding.json`,
+/// `Jinja.Value(any:)`). A `callerArgumentModelTypes` request that declares
+/// tools whose declarations as sent were not read (`declaredTools` nil) or
+/// whose name the body does not hold exactly once therefore renders those
+/// declarations sorted, and logs it (`logSortedDeclarations`): deterministic,
+/// though not the order the model's reference renders.
 enum TemplateJSONOrder {
     static let environmentKey = "DARKBLOOM_TEMPLATE_JSON"
     static let transformers = "transformers"
@@ -62,6 +72,14 @@ enum TemplateJSONOrder {
         /// coordinator planned, whose plan renders them the same way. Nil
         /// when the path did not read the body or the parser refused it.
         var declarations: [Value]?
+        /// The body lists every member of its top level and of `tools` in key
+        /// order, as the coordinator's re-encoding does
+        /// (`ToolOrderRestore.isKeySorted`). Read with `declarations`.
+        var declarationsKeySorted = false
+        /// Qwen4 renders `declarations` in their restored order
+        /// (`ToolOrderRestore`): a key-sorted coordinator request the
+        /// coordinator did not plan (`ChatTemplateControls.servingCoordinatorRequest`).
+        var restoresDeclarationOrder = false
 
         /// On the local API the process environment can ask for every request.
         func askingLocally(environment: [String: String] = ProcessInfo.processInfo.environment) -> Evidence {
@@ -85,7 +103,10 @@ enum TemplateJSONOrder {
             let member: Value?
             do { member = try NemotronSuperOrderedJSON.member("tools", of: body) } catch { return self }
             var copy = self
-            if declaresTools, case .array(let tools)? = member { copy.declarations = tools }
+            if declaresTools, case .array(let tools)? = member {
+                copy.declarations = tools
+                copy.declarationsKeySorted = ToolOrderRestore.isKeySorted(tools: tools, body: body)
+            }
             guard asking else { return copy }
             switch member {
             case .some(.array(let tools)):
@@ -112,7 +133,9 @@ enum TemplateJSONOrder {
     /// `tojson`, which keeps the caller's member order and `null`s; its
     /// reference renders exactly that. Other families keep the provider's
     /// normalization unless the request asks.
-    static let callerArgumentModelTypes: Set<String> = [Inkling2ModelIdentity.modelType]
+    static let callerArgumentModelTypes: Set<String> = [
+        Inkling2ModelIdentity.modelType, "qwen4_moe", "qwen4_moe_text",
+    ]
 
     static func rendersCallerArguments(modelType: String?) -> Bool {
         modelType.map(callerArgumentModelTypes.contains) ?? false
@@ -138,7 +161,12 @@ enum TemplateJSONOrder {
         guard !MediaIngest.hasMedia(request) else { return (messages, tools, additionalContext) }
         if rendersCallerArguments(modelType: modelType) {
             let messages = orderingToolCalls(in: messages, request: request)
-            guard let tools, let declared = declaredTools(tools, evidence: evidence) else {
+            guard let tools else { return (messages, tools, additionalContext) }
+            guard let declared = declaredTools(tools, evidence: ToolOrderRestore.restoring(evidence, modelType: modelType))
+            else {
+                // The body's declarations were not read: the tokenizer renders
+                // these dictionaries sorted by key.
+                logSortedDeclarations(tools.count, of: tools.count)
                 return (messages, tools, additionalContext)
             }
             var context = additionalContext ?? [:]
@@ -189,11 +217,24 @@ enum TemplateJSONOrder {
             guard let name = declaredName(declaration) else { continue }
             if byName.updateValue(declaration, forKey: name) != nil { repeated.insert(name) }
         }
-        return tools.map { tool in
+        var sorted = 0
+        let rendered = tools.map { tool in
             let name = stringValue(tool["function"].flatMap(objectMembers)?["name"]) ?? stringValue(tool["name"])
             if let name, !repeated.contains(name), let sent = byName[name] { return sent }
+            sorted += 1
             return overlay(sanitizeForJinja(tool) ?? tool, order: nil)
         }
+        if sorted > 0 { logSortedDeclarations(sorted, of: tools.count) }
+        return rendered
+    }
+
+    private static let logger = ProviderLogger(
+        subsystem: BuildEnvironment.current.serviceLogSubsystem, category: "template-json")
+
+    /// A caller-JSON family rendered `count` of its `total` declarations
+    /// sorted by key, without the request's own member order.
+    private static func logSortedDeclarations(_ count: Int, of total: Int) {
+        logger.info("tool declarations rendered with sorted keys, not the request's member order: \(count) of \(total)")
     }
 
     private static func declaredName(_ tool: Value) -> String? {

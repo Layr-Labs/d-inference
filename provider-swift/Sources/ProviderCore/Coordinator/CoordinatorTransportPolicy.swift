@@ -4,8 +4,9 @@ import Foundation
 /// connection uses TLS for a `wss://` or `https://` URL
 /// (`CoordinatorClient.connectionParameters`, which parses the URL the same
 /// way); any other URL would connect without it, so a release build refuses
-/// it before a start that would register reaches the network. Development and
-/// staging builds keep plain `ws://` for local test coordinators.
+/// it before a start that would register reaches the network, and so does a
+/// pen-test build (`BuildEnvironment.keepsProductionServingRules`). Development
+/// and staging builds keep plain `ws://` for local test coordinators.
 ///
 /// The hidden native-serve and App Attest qualification modes do not come
 /// through here on purpose: each accepts only an exact loopback
@@ -21,7 +22,7 @@ public enum CoordinatorTransportPolicy {
     /// (a URL without `//` would parse its host or user name as the scheme).
     public static func refusal(forServingURL url: String,
                                environment: BuildEnvironment = .current) -> String? {
-        guard environment == .prod else { return nil }
+        guard environment.keepsProductionServingRules else { return nil }
         let scheme = URL(string: url)?.scheme?.lowercased()
         switch scheme {
         case "wss", "https":

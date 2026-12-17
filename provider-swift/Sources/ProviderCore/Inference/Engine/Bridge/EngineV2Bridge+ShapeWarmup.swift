@@ -40,7 +40,7 @@ extension EngineV2Bridge {
             pendingSubmissionIDs.isEmpty, modelCalibration.nextAttempt.map({ now >= $0 }) ?? true,
             !requireNominalPosture || calibrationPosturePermitsWork(),
             let serviceBudget else { return false }
-        let task = serviceBudget.idleCalibration.startIfIdle(isIdle: { serviceBudget.isIdle },
+        let task = serviceBudget.idleCalibration.startIfIdle(isIdle: calibrationIdleTest(serviceBudget),
             onRetired: onRetired) { [weak self] in
             await self?.runShapeWarmupSession(requireNominalPosture: requireNominalPosture, grace: grace)
         }

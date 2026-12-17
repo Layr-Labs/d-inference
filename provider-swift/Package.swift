@@ -9,12 +9,13 @@ import Foundation
 // it talks to the DevNet coordinator. On master it is prod.
 let releaseEnvironment = ProcessInfo.processInfo.environment["DARKBLOOM_RELEASE_ENVIRONMENT"]
     .flatMap { $0.isEmpty ? nil : $0 } ?? "dev"
-precondition(["prod", "dev", "staging"].contains(releaseEnvironment),
-             "DARKBLOOM_RELEASE_ENVIRONMENT must be prod, dev or staging")
+precondition(["prod", "dev", "staging", "pentest"].contains(releaseEnvironment),
+             "DARKBLOOM_RELEASE_ENVIRONMENT must be prod, dev, staging or pentest")
 let buildEnvironmentSwiftSettings: [SwiftSetting]
 switch releaseEnvironment {
 case "dev": buildEnvironmentSwiftSettings = [.define("DARKBLOOM_ENV_DEV")]
 case "staging": buildEnvironmentSwiftSettings = [.define("DARKBLOOM_ENV_STAGING")]
+case "pentest": buildEnvironmentSwiftSettings = [.define("DARKBLOOM_ENV_PENTEST")]
 default: buildEnvironmentSwiftSettings = []
 }
 
@@ -33,6 +34,7 @@ let package = Package(
         .executable(name: "darkbloom-fan-helper", targets: ["DarkbloomFanHelper"]),
         .executable(name: "darkbloom-enclave", targets: ["DarkbloomEnclaveCLI"]),
         .executable(name: "darkbloom-publish", targets: ["darkbloom-publish"]),
+        .executable(name: "darkbloom-apns-relay", targets: ["darkbloom-apns-relay"]),
     ],
     dependencies: [
         .package(path: "../libs/mlx-swift"),
@@ -55,6 +57,10 @@ let package = Package(
         // checkpoints (see PR #296). Sticking on 0.1.x makes Qwen 3.5
         // models fail to load with `.unsupportedTokenizer("TokenizersBackend")`.
         .package(url: "https://github.com/huggingface/swift-transformers", from: "1.3.0"),
+        // swift-huggingface 0.13.0 isolates the OAuth UI (which imports AppKit
+        // for NSApp/NSWindow) in the separate HuggingFaceOAuth product so Hub
+        // and Tokenizers link zero AppKit into darkbloom and darkbloom-enclave.
+        .package(url: "https://github.com/huggingface/swift-huggingface.git", from: "0.13.0"),
         // Direct pin of the Jinja engine that swift-transformers already vends
         // transitively (same source URL; Package.resolved stays at 2.3.5).
         // ProviderCoreFoundation's template-render self-check compiles model
@@ -102,7 +108,7 @@ let package = Package(
         ),
         .testTarget(
             name: "ProviderAppAttestTests",
-            dependencies: ["ProviderAppAttest"],
+            dependencies: ["ProviderBuildEnvironment", "ProviderAppAttest"],
             path: "Tests/ProviderAppAttestTests"
         ),
         .target(
@@ -191,6 +197,12 @@ let package = Package(
             publicHeadersPath: "include"
         ),
 
+        .target(
+            name: "CSovereignHardware",
+            path: "Sources/CSovereignHardware",
+            publicHeadersPath: "include"
+        ),
+
         // ----------------------------------------------------------------
         // ProviderCore: shared library that holds protocol, hardware,
         // crypto, models, security, telemetry, coordinator client,
@@ -201,12 +213,15 @@ let package = Package(
         .target(
             name: "ProviderCore",
             dependencies: [
+                "CSovereignHardware",
+                .product(name: "DarkbloomProcessHardening", package: "darkbloom-process-hardening"),
                 "DarkbloomSigningIdentity",
                 "ProviderAppAttest",
                 "ProviderBuildEnvironment",
                 "ProviderCoreFoundation",
                 "ProviderMetallibControl",
                 "ProviderSandboxCheck",
+                .product(name: "DarkbloomProcessHardening", package: "darkbloom-process-hardening"),
                 .product(name: "DarkbloomClusterProtocol", package: "darkbloom-cluster"),
                 .product(name: "DarkbloomClusterProcess", package: "darkbloom-cluster"),
                 .product(name: "DarkbloomClusterSecurity", package: "darkbloom-cluster"),
@@ -311,6 +326,7 @@ let package = Package(
             ],
             path: "Sources/darkbloom-publish"
         ),
+        .executableTarget(name: "darkbloom-apns-relay", path: "Sources/darkbloom-apns-relay"),
 
         // ----------------------------------------------------------------
         // Tests — protocol round-trip, hardware detection, crypto interop
@@ -339,6 +355,14 @@ let package = Package(
             path: "Tests/ProcessSandboxCheckFixture"
         ),
 
+        // Test-only: decodes images through ImageIO and prints the XPC services launchd
+        // started for its own process (`InProcessImageDecodeTests`). Not a product, so
+        // no release build ships it.
+        .executableTarget(
+            name: "image-decode-service-fixture",
+            path: "Tests/ImageDecodeServiceFixture"
+        ),
+
         // Test-only: runs the serve loop's startup collector with boot-settings command
         // results a scenario names, then the loop's own gate and registration report
         // (`BootSettingsCollectorFixtureTests`). Not a product, so no release build
@@ -347,6 +371,15 @@ let package = Package(
             name: "boot-settings-collector-fixture",
             dependencies: ["ProviderCore"],
             path: "Tests/BootSettingsCollectorFixture"
+        ),
+
+        // Test-only: runs the live Metal capture guard in its own process with a named build
+        // environment's rule and the Metal environment the test gives it
+        // (`MetalCaptureGuardLiveTests`). Not a product, so no release build ships it.
+        .executableTarget(
+            name: "metal-capture-guard-fixture",
+            dependencies: ["ProviderCore"],
+            path: "Tests/MetalCaptureGuardFixture"
         ),
 
         // Test-only stand-in for an installed owner and its native child, run
@@ -372,11 +405,14 @@ let package = Package(
                 "ProviderCore",
                 "ProviderBenchmark",
                 "boot-settings-collector-fixture",
+                "metal-capture-guard-fixture",
                 "cluster-member-fixture-child",
                 "process-sandbox-check-fixture",
+                "image-decode-service-fixture",
                 // Exercise the actual pure capability producer in image-policy tests.
                 // The normal provider target continues to exclude this runtime.
                 .product(name: "DarkbloomClusterRuntime", package: "darkbloom-cluster"),
+                .product(name: "DarkbloomProcessHardening", package: "darkbloom-process-hardening"),
                 .product(name: "MLXNN", package: "mlx-swift"),
                 .product(name: "HummingbirdTesting", package: "hummingbird"),
                 .product(name: "NIOEmbedded", package: "swift-nio"),

@@ -149,6 +149,13 @@ enum InboundChatNormalization {
             root["stop"] = [stop]
         }
 
+        // OpenAI's `seed` is any integer; the strict decoder reads `UInt64`.
+        // A negative one becomes its bit pattern, so the same seed still gives
+        // the same output (`SeedAnyInteger`, TESTAUDIT PM-1).
+        if let seed = SeedAnyInteger.repairedSeed(in: data) {
+            root["seed"] = NSNumber(value: seed)
+        }
+
         return try JSONSerialization.data(withJSONObject: root)
     }
 

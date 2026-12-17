@@ -1,5 +1,5 @@
 import Foundation
-import MLXLMCommon
+@testable import MLXLMCommon
 import MLXLMServer
 import Testing
 
@@ -345,13 +345,28 @@ struct NativeStreamedToolCallTests {
         #expect(open.check == .unterminated, "\(String(describing: open.error))")
         #expect(open.calls.first?.name == "write_file")
         #expect(open.finishReason == nil)
-        let duplicate = try await Self.serve(family,
-            family.frame("write_file", [("path", "a.py"), ("path", "b.py"), ("content", "x")]))
-        // MiMo's and Nemotron's parsers refuse the frame; Qwen's keeps one
-        // value, which is not the one that left.
-        #expect(duplicate.check == .malformed || duplicate.check == .diverged,
-            "\(String(describing: duplicate.error))")
-        #expect(duplicate.finishReason == nil)
+        // A repeated parameter. With the parser fixes (`ToolParserFixes`, C9)
+        // Qwen's and Nemotron's parsers keep its first value and drop the
+        // repeat, so the call completes as it streamed; MiMo's refuses the
+        // frame. With them off Nemotron's refuses it too, and Qwen's keeps one
+        // value that is not the one that left.
+        let repeated = family.frame("write_file", [("path", "a.py"), ("path", "b.py"), ("content", "x")])
+        for fixes in [true, false] {
+            let duplicate = try await ToolParserFixes.$override.withValue(fixes) {
+                try await Self.serve(family, repeated)
+            }
+            if fixes, family.modelType != Family.mimo.modelType {
+                #expect(duplicate.error == nil, "\(String(describing: duplicate.error))")
+                #expect(duplicate.finishReason == "tool_calls")
+                #expect(duplicate.calls.map(\.name) == ["write_file"])
+                let arguments = try Self.decoded(try #require(duplicate.calls.first).arguments)
+                #expect(arguments == ["path": .string("a.py"), "content": .string("x")])
+            } else {
+                #expect(duplicate.check == .malformed || duplicate.check == .diverged,
+                    "fixes \(fixes): \(String(describing: duplicate.error))")
+                #expect(duplicate.finishReason == nil)
+            }
+        }
     }
 
     /// MiMo's frame that never named a declared function fails as on the

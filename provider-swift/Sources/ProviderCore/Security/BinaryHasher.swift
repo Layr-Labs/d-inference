@@ -14,6 +14,9 @@ enum RuntimeMetallibBindingError: Error, Equatable {
     case snapshotCreateFailed
     case invalidTemporaryDirectory
     case snapshotUnlinkFailed
+    /// The bytes read back from the written snapshot differ from the bytes
+    /// copied into it.
+    case snapshotReadbackMismatch
 }
 
 public struct RuntimeMetallibBindingInfo: Sendable, Equatable {
@@ -210,12 +213,21 @@ func locateRuntimeMetallib(
     return candidates.first(where: fileExists)
 }
 
-/// Copy the selected metallib into an unlinked, open file and hash the bytes
-/// during that copy. `/dev/fd/N` lets MLX load the exact retained inode; later
+/// Copy the selected metallib into an unlinked, open file, then hash the
+/// written file through that same descriptor. `/dev/fd/N` lets MLX load the
+/// exact retained inode, so the digest describes the bytes MLX reads; later
 /// replacements of the public colocated pathname cannot change loaded bytes.
+///
+/// `privateDirectory` (release builds, `ServiceLaunchCheck.enforcedInThisBuild`)
+/// ignores `TMPDIR`: the snapshot is created in an owner-only (0700) directory
+/// this process creates under the per-user temporary directory the system
+/// reports (`userTemporaryDirectory`, `confstr(_CS_DARWIN_USER_TEMP_DIR)`),
+/// not one the launch environment names. Debug builds honour `TMPDIR`.
 func makeRuntimeMetallibSnapshot(
     sourceURL: URL,
     environment: [String: String] = ProcessInfo.processInfo.environment,
+    privateDirectory: Bool = ServiceLaunchCheck.enforcedInThisBuild,
+    userTemporaryDirectory: () -> String? = darwinUserTemporaryDirectory,
     onAnonymousReady: ((String) -> Void)? = nil
 ) throws -> RuntimeMetallibSnapshot {
     guard let source = FileHandle(forReadingAtPath: sourceURL.path) else {
@@ -223,9 +235,56 @@ func makeRuntimeMetallibSnapshot(
     }
     defer { try? source.close() }
 
-    // Foundation can choose the per-user system temporary directory even
-    // when TMPDIR is explicitly set. Honor that process setting without
-    // changing permissions or falling back outside a caller's allowed root.
+    let (descriptor, temporaryPath) = privateDirectory
+        ? try createPrivateMetallibSnapshotFile(in: userTemporaryDirectory())
+        : try createMetallibSnapshotFile(environment: environment)
+    // From this point onward no filesystem name exists for the writable fd.
+    // A same-UID peer cannot open/retain a second writer during copy+hash.
+    onAnonymousReady?(temporaryPath)
+    var retainDescriptor = false
+    defer {
+        if !retainDescriptor {
+            Darwin.close(descriptor)
+        }
+    }
+
+    let destination = FileHandle(
+        fileDescriptor: descriptor,
+        closeOnDealloc: false
+    )
+    var copied = SHA256()
+    while true {
+        let bytes = try source.readDrained(upToCount: 1024 * 1024) ?? Data()
+        if bytes.isEmpty { break }
+        // The write calls into Objective-C too: its autoreleased objects, if
+        // any, drain with each chunk as well.
+        try autoreleasepool { try destination.write(contentsOf: bytes) }
+        copied.update(data: bytes)
+    }
+    try destination.synchronize()
+    _ = fchmod(descriptor, S_IRUSR)
+    // The attested digest is of the written file as read back through this
+    // descriptor, not of the bytes handed to write; both must agree.
+    try destination.seek(toOffset: 0)
+    let written = sha256Digest(of: destination)
+    guard written == copied.finalize() else {
+        throw RuntimeMetallibBindingError.snapshotReadbackMismatch
+    }
+    try destination.seek(toOffset: 0)
+    retainDescriptor = true
+    return RuntimeMetallibSnapshot(
+        fileDescriptor: descriptor,
+        sourceURL: sourceURL.standardizedFileURL.resolvingSymlinksInPath(),
+        digest: written.hexString
+    )
+}
+
+/// Debug builds: an unlinked snapshot file in `TMPDIR` when set, otherwise
+/// Foundation's temporary directory. Foundation can choose the per-user
+/// system temporary directory even when TMPDIR is explicitly set; honour that
+/// process setting without changing permissions or falling back outside a
+/// caller's allowed root.
+private func createMetallibSnapshotFile(environment: [String: String]) throws -> (Int32, String) {
     let directory: String
     if let configured = environment["TMPDIR"] {
         guard configured.hasPrefix("/"), !configured.utf8.contains(0) else {
@@ -249,38 +308,72 @@ func makeRuntimeMetallibSnapshot(
         Darwin.close(descriptor)
         throw RuntimeMetallibBindingError.snapshotUnlinkFailed
     }
-    // From this point onward no filesystem name exists for the writable fd.
-    // A same-UID peer cannot open/retain a second writer during copy+hash.
-    onAnonymousReady?(temporaryPath)
-    var retainDescriptor = false
-    defer {
-        if !retainDescriptor {
-            Darwin.close(descriptor)
-        }
-    }
+    return (descriptor, temporaryPath)
+}
 
-    let destination = FileHandle(
-        fileDescriptor: descriptor,
-        closeOnDealloc: false
-    )
-    var hasher = SHA256()
-    while true {
-        let bytes = try source.readDrained(upToCount: 1024 * 1024) ?? Data()
-        if bytes.isEmpty { break }
-        // The write calls into Objective-C too: its autoreleased objects, if
-        // any, drain with each chunk as well.
-        try autoreleasepool { try destination.write(contentsOf: bytes) }
-        hasher.update(data: bytes)
+/// The directory, under the per-user temporary directory, that release builds
+/// keep their (unlinked) metallib snapshots in.
+let privateMetallibSnapshotDirectoryName = "darkbloom-mlx-metallib"
+
+/// The per-user temporary directory as the system reports it
+/// (`confstr(_CS_DARWIN_USER_TEMP_DIR)`), which does not read `TMPDIR`.
+func darwinUserTemporaryDirectory() -> String? {
+    let length = confstr(_CS_DARWIN_USER_TEMP_DIR, nil, 0)
+    guard length > 1 else { return nil }
+    var buffer = [CChar](repeating: 0, count: length)
+    guard confstr(_CS_DARWIN_USER_TEMP_DIR, &buffer, length) == length else { return nil }
+    return String(cString: buffer)
+}
+
+/// Release builds: an unlinked snapshot file in an owner-only directory this
+/// process creates (or reuses, when it is a directory this user owns) under
+/// `userTemporaryDirectory`. The directory is opened without following a
+/// symbolic link and the file is created in it relative to that descriptor
+/// with `O_EXCL | O_NOFOLLOW`, so no link swapped into the path redirects it.
+private func createPrivateMetallibSnapshotFile(in userTemporaryDirectory: String?) throws -> (Int32, String) {
+    guard let base = userTemporaryDirectory, base.hasPrefix("/"), !base.utf8.contains(0) else {
+        throw RuntimeMetallibBindingError.invalidTemporaryDirectory
     }
-    try destination.synchronize()
-    _ = fchmod(descriptor, S_IRUSR)
-    try destination.seek(toOffset: 0)
-    retainDescriptor = true
-    return RuntimeMetallibSnapshot(
-        fileDescriptor: descriptor,
-        sourceURL: sourceURL.standardizedFileURL.resolvingSymlinksInPath(),
-        digest: hasher.finalize().hexString
-    )
+    let directory = URL(fileURLWithPath: base, isDirectory: true)
+        .appendingPathComponent(privateMetallibSnapshotDirectoryName, isDirectory: true).path
+    guard mkdir(directory, S_IRWXU) == 0 || errno == EEXIST else {
+        throw RuntimeMetallibBindingError.invalidTemporaryDirectory
+    }
+    let directoryDescriptor = open(directory, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+    guard directoryDescriptor >= 0 else {
+        throw RuntimeMetallibBindingError.invalidTemporaryDirectory
+    }
+    defer { Darwin.close(directoryDescriptor) }
+    var directoryStatus = stat()
+    // A directory another user owns is refused; one of this user's with wider
+    // permissions (an earlier run's umask, a manual chmod) is narrowed to 0700.
+    guard fstat(directoryDescriptor, &directoryStatus) == 0,
+          directoryStatus.st_mode & S_IFMT == S_IFDIR,
+          directoryStatus.st_uid == geteuid(),
+          fchmod(directoryDescriptor, S_IRWXU) == 0
+    else {
+        throw RuntimeMetallibBindingError.invalidTemporaryDirectory
+    }
+    for _ in 0..<8 {
+        let name = "snapshot.\(UUID().uuidString)"
+        let descriptor = openat(directoryDescriptor, name,
+                                O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, S_IRUSR | S_IWUSR)
+        guard descriptor >= 0 else {
+            if errno == EEXIST { continue }
+            throw RuntimeMetallibBindingError.snapshotCreateFailed
+        }
+        var fileStatus = stat()
+        guard unlinkat(directoryDescriptor, name, 0) == 0,
+              fstat(descriptor, &fileStatus) == 0,
+              fileStatus.st_mode & S_IFMT == S_IFREG,
+              fileStatus.st_nlink == 0
+        else {
+            Darwin.close(descriptor)
+            throw RuntimeMetallibBindingError.snapshotUnlinkFailed
+        }
+        return (descriptor, directory + "/" + name)
+    }
+    throw RuntimeMetallibBindingError.snapshotCreateFailed
 }
 
 /// Pin MLX to an anonymous snapshot before the first GPU diagnostic/operation.

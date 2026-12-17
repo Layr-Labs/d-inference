@@ -1,6 +1,6 @@
 # Qualify a serving performance profile
 
-> Last updated: 2026-11-24
+> Last updated: 2026-12-04
 
 This procedure prepares an exact model/runtime/hardware profile for code review.
 It never installs a profile or changes a running provider. The deadline catalog
@@ -76,7 +76,12 @@ collects new GPU measurements or changes runtime behavior.
   production factory, validating its owned root and exact ephemeral-key setting
   before cache construction. Only that validated pair is exempted for fixture
   resolution; ordinary production callers receive no exemption from environment
-  settings alone. All other runtime overrides remain ineligible.
+  settings alone. All other runtime overrides remain ineligible, except the
+  reviewed native Qwen4 kernel and fusion kill switches at their restoring
+  value or default (`Qwen4KillSwitches.keepsServingProfile`, listed in the
+  [configuration reference](../reference/configuration.md#native-qwen4-kill-switches-in-the-service)):
+  they restore launches that produce the same tokens at the same widths. The
+  switches that change how many rows batch or speculate stay ineligible.
 - Include SSD prefix staging in any future cooled-profile qualification. A
   request's own staging advances the whole-Mac activity epoch and invalidates
   its earlier quiescence proof; current admission then uses ordinary rates.

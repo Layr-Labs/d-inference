@@ -29,8 +29,8 @@ struct ServeLoopCancelBesideFIFOTests {
         try await fixture.mock.pushCancel(requestId: "held")
         try await Self.until { hold.heldCount >= 1 }
 
-        let nonce = "c3RhbGxlZC1jYW5jZWw="
-        try await fixture.mock.pushAttestationChallenge(nonce: nonce, timestamp: "2026-11-04T18:00:00Z")
+        let nonce = MockCoordinator.challengeNonce(1)
+        try await fixture.mock.pushAttestationChallenge(nonce: nonce, timestamp: MockCoordinator.challengeTimestamp())
         let answered = try await fixture.mock.waitForSnapshot(timeout: .seconds(5)) {
             $0.attestationResponses.contains { $0.nonce == nonce }
         }

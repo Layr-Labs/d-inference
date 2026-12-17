@@ -59,6 +59,19 @@ extension GlobalKVCacheBudget {
 
     /// Existing load-feasibility view, before activation/minimum-KV headroom.
     /// Feasibility is advisory; claimPendingLoad is the actual atomic permit.
+    /// Best-case weight GB loadable now: free-for-load with every MLX byte this
+    /// process holds credited as reclaimable (an idle resident model unloads for
+    /// a cold load), net of `headroomGb`. The heartbeat's `free_for_load_gb`
+    /// with no work in flight (`ModelLoadAdmission.maxLoadableWeightGb`).
+    nonisolated func bestCaseFreeForLoadGb(headroomGb: Double) -> Double {
+        let sample = memoryHeadroomSnapshot()
+        let (used, overflow) = sample.activeBytes.addingReportingOverflow(sample.cacheBytes)
+        return ModelLoadAdmission.maxLoadableWeightGb(
+            totalBytes: sample.totalBytes, systemAvailableBytes: sample.systemAvailableBytes,
+            mlxUsedBytes: overflow ? .max : used, reserveBytes: loadReserveBytes, headroomGb: headroomGb,
+            outstandingReservationBytes: sample.unmaterializedCommittedBytes)
+    }
+
     nonisolated func availableForLoadGb() -> Double {
         let sample = memoryHeadroomSnapshot()
         return ModelLoadAdmission.freeForLoadGb(

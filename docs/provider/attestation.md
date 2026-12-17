@@ -1,6 +1,6 @@
 # Provider verification with App Attest
 
-> Last updated: 2026-11-18
+> Last updated: 2026-12-09
 
 How to check provider verification. Darkbloom verifies Macs with App Attest
 only, which needs macOS 27 or later; a `hardware` label is not required to
@@ -65,6 +65,10 @@ and the [wire contract](https://github.com/Layr-Labs/darkbloom-platform/blob/48a
 
 
 ## App Attest setup and recovery
+
+The provider stores the App Attest identifier and enrollment state under its
+[current key epoch](../operations/provider-release.md#key-epoch). An older
+record can move on the first successful read.
 
 A failed initial enrollment can leave an Apple key unusable even when its identifier is still in Keychain. Darkbloom replaces that identifier after non-service-unavailable failures, or after an attempt whose answer was lost because the provider ended during the Apple call, subject to the persisted one-hour replacement cooldown and shared hourly generation budget. A crash or forced kill can lose that answer; a disconnect, `darkbloom stop` or a cluster restart lets Apple answer first. Service-unavailable failures keep the same key, and already saved enrollment proofs are retained for retry. Do not delete account, machine, Keychain or employer-management state to force retries. This recovery is not proof that the Mac is authorized; check the coordinator verdict. See the [key lifecycle](../reference/app-attest-shadow.md#bounds-and-credential-lifecycle).
 
@@ -247,21 +251,28 @@ identity cleanup. Options are in
   value is read from the kernel and reported at registration), when
   `Startup Security Utility` doesn't report `Reduced Security` or
   `Permissive Security`, and when authenticated root (the signed system volume
-  check) isn't explicitly disabled. An unreadable Secure Boot report only warns
-  on the Mac. The service reads it again for up to a minute at startup and,
-  on a Mac that serves alone, once more before each connection while it stays
-  unread; only then is it reported as `unknown`, with why
-  (`secure_boot_read_failure`) and after how many reads
-  (`secure_boot_read_attempts`). An unreadable authenticated root
-  setting only warns, and is left out of the registration. The provider also
-  refuses to serve from inside a macOS sandbox it didn't set up, since it can't
+  check) isn't disabled. A release build also needs to read the Secure Boot
+  report and authenticated root: when either can't be read, for any reason, it
+  keeps Darkbloom serving off as for a setting that is off. The service reads
+  Secure Boot again for up to a minute at startup before it holds; once a
+  setting reads, `darkbloom restart` starts serving. Authenticated root comes
+  from the kernel's SIP value, so it is unread only when neither that value nor
+  `csrutil` answers. A debug build only warns: it reads Secure Boot once more
+  before each connection on a Mac that serves alone, then reports it as
+  `unknown` with why (`secure_boot_read_failure`) and after how many reads
+  (`secure_boot_read_attempts`), and leaves an unread authenticated root out of
+  the registration. The provider also refuses to serve from inside a macOS
+  sandbox it didn't set up, since it can't
   verify the boot settings there. If one of these keeps Darkbloom serving off, a
   `darkbloom start` that would install the Darkbloom service stops with the fix,
   a running service stays up without connecting to Darkbloom, and
   `darkbloom doctor` names each protection that is off. Only me (`darkbloom start --local`) still serves
   your own requests.
 - **Keep the same identity.** The Secure Enclave signing key is persistent in
-  the keychain, so your SE public key survives restarts
+  the keychain, so your SE public key survives restarts and updates. A release
+  that raises the [key epoch](../operations/provider-release.md#key-epoch)
+  makes a new key once; the coordinator keeps your Mac's history when the Mac
+  presents the same App Attest key
   ([`../architecture/security/identity-binding.md`](../architecture/security/identity-binding.md)).
   If the keychain path fails — for example a binary without the
   `keychain-access-groups` entitlement — `ProviderLoop.swift` falls back to an

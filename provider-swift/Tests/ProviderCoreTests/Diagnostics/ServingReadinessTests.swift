@@ -100,6 +100,23 @@ import Testing
         #expect(loop.message.contains("(disconnected 5s ago; registration 57 since the provider started)"))
     }
 
+    /// A refused coordinator certificate says why, instead of a plain
+    /// disconnect the provider would recover from on its own.
+    @Test func aRefusedCertificateSaysWhyAndWhatToDo() throws {
+        var refused = state(connected: false, since: now - 120)
+        refused.coordinatorConnection?.certificateRefusal = "unpinned_authority"
+        let advice = try #require(blocked(ServingReadiness.verdict(refused, now: now)))
+        #expect(advice.message.contains("TLS certificate failed this build's check (unpinned_authority)"))
+        #expect(advice.fix?.contains("added root certificate") == true)
+        refused.coordinatorConnection?.certificateRefusal = "host_not_pinned"
+        let host = try #require(blocked(ServingReadiness.verdict(refused, now: now)))
+        #expect(host.message.contains("not this build's coordinator"))
+        #expect(host.fix?.contains("coordinator.url") == true)
+        // A live connection is judged on its own; a stale refusal is not kept for it.
+        refused.coordinatorConnection?.connected = true
+        #expect(blocked(ServingReadiness.verdict(refused, now: now))?.message.contains("TLS") != true)
+    }
+
     /// Mark's line: connected, no coordinator status. Brief after connecting
     /// that is normal; minutes later the coordinator never confirmed it.
     @Test func missingCoordinatorStatusIsPendingThenBlocked() throws {
@@ -269,11 +286,13 @@ import Testing
         defer { try? FileManager.default.removeItem(at: url) }
         var written = state(trust: trust(path: "none", reason: "app_attest_keychain_error"))
         written.coordinatorConnection?.lastRequestAt = now - 5
+        written.coordinatorConnection?.certificateRefusal = "name_mismatch"
         DaemonStateFile.write(written, to: url)
         let read = try #require(DaemonStateFile.read(from: url))
         #expect(read.coordinatorConnection == written.coordinatorConnection)
         #expect(read.trust?.authorization?.reason == "app_attest_keychain_error")
         #expect(try String(contentsOf: url, encoding: .utf8).contains("\"last_request_at\""))
+        #expect(try String(contentsOf: url, encoding: .utf8).contains("\"certificate_refusal\""))
     }
 }
 

@@ -48,17 +48,19 @@ struct BootSecurityServeLoopTests {
     }
 
     /// Startup collects its posture with the real collector on these results: the serve loop's own startup path.
-    private func startCollecting(root: String?, seal: String) async throws -> (ServeLoopFixture, Task<Void, Error>) {
+    /// `kernelSIP` nil: the kernel's SIP value can't be read.
+    private func startCollecting(root: String?, seal: String,
+                                 kernelSIP: SIPConfiguration?) async throws -> (ServeLoopFixture, Task<Void, Error>) {
         let fixture = try await ServeLoopFixture.make()
         await fixture.loop.setBootSettingsReadingForTesting(
-            commands: Self.bootSettingsCommands(root: root, seal: seal), kernelSIP: SIPConfiguration(rawValue: 0))
+            commands: Self.bootSettingsCommands(root: root, seal: seal), kernelSIP: kernelSIP)
         return (fixture, fixture.start())
     }
 
     /// Runs `body` against a started loop, and stops the loop and its mock even when `body` throws.
-    private func withCollectingLoop(root: String?, seal: String,
+    private func withCollectingLoop(root: String?, seal: String, kernelSIP: SIPConfiguration? = SIPConfiguration(rawValue: 0),
                                     _ body: (ServeLoopFixture) async throws -> Void) async throws {
-        let (fixture, task) = try await startCollecting(root: root, seal: seal)
+        let (fixture, task) = try await startCollecting(root: root, seal: seal, kernelSIP: kernelSIP)
         do {
             try await body(fixture)
         } catch {
@@ -94,8 +96,17 @@ struct BootSecurityServeLoopTests {
         }
     }
 
-    @Test func startupCollectsAnUnreadRootThenRegistersWithoutIt() async throws {
+    @Test func startupCollectsAnUnreadRootCommandAndTheKernelValueDecides() async throws {
         try await withCollectingLoop(root: nil, seal: "Broken") { fixture in
+            let register = try await fixture.awaitRegistration()
+            #expect(try #require(register.privacyCapabilities).authenticatedRoot == true,
+                    "the kernel's default SIP value has authenticated root on")
+        }
+    }
+
+    /// Debug builds only warn for an unread authenticated root (`BootSecuritySnapshot.refusesUnread`).
+    @Test func startupCollectsAnUnreadRootThenRegistersWithoutItInADebugBuild() async throws {
+        try await withCollectingLoop(root: nil, seal: "Broken", kernelSIP: nil) { fixture in
             let register = try await fixture.awaitRegistration()
             #expect(try #require(register.privacyCapabilities).authenticatedRoot == nil)
             let frame = try #require(fixture.mock.snapshot().registerFrames.first)
@@ -538,11 +549,46 @@ struct BootSecurityServeLoopTests {
         #expect(await fixture.stop(task))
     }
 
-    @Test func anUnreadAuthenticatedRootRegistersWithoutTheField() async throws {
+    /// A release build holds for an unread setting, as for one that is off, and publishes which one.
+    private func expectHold(_ bootSecurity: BootSecuritySnapshot, publishing kinds: [String]) async throws {
+        let fixture = try await ServeLoopFixture.make()
+        await fixture.loop.setSecurityPostureForTesting(posture(bootSecurity))
+        let task = fixture.start()
+
+        var held = false
+        let deadline = ContinuousClock.now.advanced(by: Self.settle)
+        while !held, ContinuousClock.now < deadline {
+            held = await fixture.loop.bootSecurityHoldActive
+            if !held { try await Task.sleep(for: .milliseconds(25)) }
+        }
+        #expect(held)
+        #expect(try await fixture.mock.awaitFirstRegister(timeout: .seconds(2)) == nil)
+        #expect(fixture.mock.snapshot().registerFrames.isEmpty, "no registration reached the coordinator")
+        #expect(await fixture.loop.coordinatorClient == nil, "no coordinator connection")
+        #expect(DaemonStateFile.read(from: fixture.stateFile)?.bootSecurityHold == kinds)
+        #expect(await fixture.stop(task))
+        #expect(await fixture.loop.bootSecurityHoldKinds == nil)
+    }
+
+    @Test func anUnreadSecureBootPolicyHoldsWithoutConnectingInAReleaseBuild() async throws {
+        try await expectHold(BootSecuritySnapshot(
+            macOSMajorVersion: 27, sip: .enabled, sipConfiguration: SIPConfiguration(rawValue: 0),
+            secureBoot: .unknown, secureBootReadFailure: .timedOut, authenticatedRoot: true, refusesUnread: true),
+            publishing: ["secure_boot_unread"])
+    }
+
+    @Test func anUnreadAuthenticatedRootHoldsWithoutConnectingInAReleaseBuild() async throws {
+        try await expectHold(BootSecuritySnapshot(
+            macOSMajorVersion: 27, sip: .enabled, sipConfiguration: nil,
+            secureBoot: .full, authenticatedRoot: nil, refusesUnread: true),
+            publishing: ["authenticated_root_unread"])
+    }
+
+    @Test func anUnreadAuthenticatedRootRegistersWithoutTheFieldInADebugBuild() async throws {
         let fixture = try await ServeLoopFixture.make()
         await fixture.loop.setSecurityPostureForTesting(posture(BootSecuritySnapshot(
             macOSMajorVersion: 27, sip: .enabled, sipConfiguration: SIPConfiguration(rawValue: 0),
-            secureBoot: .full, authenticatedRoot: nil)))
+            secureBoot: .full, authenticatedRoot: nil, refusesUnread: false)))
         let task = fixture.start()
 
         let register = try await fixture.awaitRegistration()
@@ -552,11 +598,11 @@ struct BootSecurityServeLoopTests {
         #expect(await fixture.stop(task))
     }
 
-    @Test func anUnreadSecureBootPolicyRegistersAsUnknown() async throws {
+    @Test func anUnreadSecureBootPolicyRegistersAsUnknownInADebugBuild() async throws {
         let fixture = try await ServeLoopFixture.make()
         await fixture.loop.setSecurityPostureForTesting(posture(BootSecuritySnapshot(
             macOSMajorVersion: 27, sip: .enabled,
-            sipConfiguration: SIPConfiguration(rawValue: 0), secureBoot: .unknown)))
+            sipConfiguration: SIPConfiguration(rawValue: 0), secureBoot: .unknown, refusesUnread: false)))
         let task = fixture.start()
 
         let register = try await fixture.awaitRegistration()

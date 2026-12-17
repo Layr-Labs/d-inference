@@ -169,11 +169,14 @@ extension ProviderLoop {
     /// failure we return the original frame unchanged — a missing detail is
     /// strictly better than a corrupted usage chunk (which would break
     /// billing extraction downstream).
+    ///
+    /// Zero is written too: `reasoning_tokens` is present on every usage
+    /// block, as OpenAI-compatible routers read it (F23).
     internal static func injectReasoningTokens(
         into frame: String, reasoningTokens: Int
     ) -> String {
         injectUsageTokenDetail(
-            into: frame, count: reasoningTokens,
+            into: frame, count: max(0, reasoningTokens), writesZero: true,
             detailsKey: "completion_tokens_details", tokenKey: "reasoning_tokens")
     }
 
@@ -201,9 +204,9 @@ extension ProviderLoop {
     /// Both counters share the same merge and serialization contract. Keep the
     /// public helpers explicit about the OpenAI field each counter represents.
     private static func injectUsageTokenDetail(
-        into frame: String, count: Int, detailsKey: String, tokenKey: String
+        into frame: String, count: Int, writesZero: Bool = false, detailsKey: String, tokenKey: String
     ) -> String {
-        guard count > 0,
+        guard count > 0 || (writesZero && count == 0),
               let payload = joinedDataPayload(frame),
               let bytes = payload.data(using: .utf8),
               var obj = (try? JSONSerialization.jsonObject(with: bytes)) as? [String: Any],

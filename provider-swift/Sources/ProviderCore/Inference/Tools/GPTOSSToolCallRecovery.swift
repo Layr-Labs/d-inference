@@ -107,17 +107,45 @@ struct GPTOSSToolCallRecovery: Sendable {
         return (nil, held)
     }
 
+    // MARK: - Markers by scalar (`ProviderScalarMarkers`)
+
+    /// Searches that find a Harmony marker next to a mark (a prepend mark
+    /// before `<`, a combining mark after `>`): `.literal` compares code
+    /// units, not Characters. Off, the earlier Character searches.
+    private static var forwards: String.CompareOptions { ProviderScalarMarkers.isEnabled ? .literal : [] }
+    private static var backwards: String.CompareOptions {
+        ProviderScalarMarkers.isEnabled ? [.backwards, .literal] : .backwards
+    }
+
+    private static func contains<S: StringProtocol>(_ text: S, _ marker: String) -> Bool {
+        ProviderScalarMarkers.isEnabled ? text.range(of: marker, options: .literal) != nil : text.contains(marker)
+    }
+
+    private static func hasPrefix<S: StringProtocol>(_ text: S, _ marker: String) -> Bool {
+        ProviderScalarMarkers.isEnabled ? ProviderScalarMarkers.hasPrefix(text, marker) : text.hasPrefix(marker)
+    }
+
+    private static func hasSuffix<S: StringProtocol>(_ text: S, _ marker: String) -> Bool {
+        ProviderScalarMarkers.isEnabled ? ProviderScalarMarkers.hasSuffix(text, marker) : text.hasSuffix(marker)
+    }
+
+    /// `text` without its first `marker`-long prefix (by scalar when on).
+    private static func dropping(_ marker: String, from text: String) -> String {
+        ProviderScalarMarkers.isEnabled ? String(text.unicodeScalars.dropFirst(marker.unicodeScalars.count))
+            : String(text.dropFirst(marker.count))
+    }
+
     // MARK: - The two shapes
 
     /// The call an answer after the exit spells: its last message, a `final`
     /// or recipientless `commentary` header and a single JSON object, that
     /// exactly one declared tool admits.
     static func answerCall(afterExit text: String, prepared: ToolChoicePromptPolicy.Prepared) -> ToolCall? {
-        guard let opener = text.range(of: messageMarker, options: .backwards),
-              let channel = text[..<opener.lowerBound].range(of: "<|channel|>", options: .backwards)
+        guard let opener = text.range(of: messageMarker, options: backwards),
+              let channel = text[..<opener.lowerBound].range(of: "<|channel|>", options: backwards)
         else { return nil }
         // The message starts there: the exit's assistant start precedes its channel.
-        guard text[..<channel.lowerBound].hasSuffix(startMarker) else { return nil }
+        guard hasSuffix(text[..<channel.lowerBound], startMarker) else { return nil }
         guard isAnswerHeader(text[channel.lowerBound..<opener.lowerBound]),
               let arguments = jsonObject(text[opener.upperBound...]), !arguments.isEmpty else { return nil }
         let matches = prepared.allowedToolNames.sorted().compactMap { name -> ToolCall? in
@@ -132,13 +160,13 @@ struct GPTOSSToolCallRecovery: Sendable {
     /// `<|message|>` and a single JSON object, for a declared function whose
     /// schema holds it.
     static func analysisCall(_ text: String, prepared: ToolChoicePromptPolicy.Prepared) -> ToolCall? {
-        guard let analysis = text.range(of: analysisOpener, options: .backwards) else { return nil }
+        guard let analysis = text.range(of: analysisOpener, options: backwards) else { return nil }
         let body = text[analysis.upperBound...]
         // The analysis is still open: no message end and no new message after it.
-        guard messageEnds.allSatisfy({ !body.contains($0) }), !body.contains("<|start|>") else { return nil }
-        guard let recipient = body.range(of: "to=functions.", options: .backwards) else { return nil }
+        guard messageEnds.allSatisfy({ !contains(body, $0) }), !contains(body, "<|start|>") else { return nil }
+        guard let recipient = body.range(of: "to=functions.", options: backwards) else { return nil }
         let frame = body[recipient.upperBound...]
-        guard let opener = frame.range(of: messageMarker) else { return nil }
+        guard let opener = frame.range(of: messageMarker, options: forwards) else { return nil }
         let head = frame[..<opener.lowerBound]
         let name = String(head.prefix { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" || $0 == "." })
         guard !name.isEmpty, prepared.allowedToolNames.contains(name),
@@ -151,12 +179,12 @@ struct GPTOSSToolCallRecovery: Sendable {
     /// `<|channel|>final` or `<|channel|>commentary`, with no recipient, an
     /// optional `json` or `<|constrain|>json` content type.
     private static func isAnswerHeader(_ header: Substring) -> Bool {
-        guard !header.contains("to=") else { return false }
+        guard !contains(header, "to=") else { return false }
         var rest = header.trimmingCharacters(in: .whitespaces)
-        guard rest.hasPrefix("<|channel|>") else { return false }
-        rest.removeFirst("<|channel|>".count)
-        for channel in ["final", "commentary"] where rest.hasPrefix(channel) {
-            return isContentType(rest.dropFirst(channel.count))
+        guard hasPrefix(rest, "<|channel|>") else { return false }
+        rest = dropping("<|channel|>", from: rest)
+        for channel in ["final", "commentary"] where hasPrefix(rest, channel) {
+            return isContentType(Substring(dropping(channel, from: rest)))
         }
         return false
     }
@@ -165,16 +193,16 @@ struct GPTOSSToolCallRecovery: Sendable {
     /// `<|channel|>commentary` and an optional content type.
     private static func isCallHeaderRest(_ rest: Substring) -> Bool {
         var rest = rest.trimmingCharacters(in: .whitespaces)
-        if rest.hasPrefix("<|channel|>") {
-            rest.removeFirst("<|channel|>".count)
-            guard rest.hasPrefix("commentary") else { return false }
-            rest.removeFirst("commentary".count)
+        if hasPrefix(rest, "<|channel|>") {
+            rest = dropping("<|channel|>", from: rest)
+            guard hasPrefix(rest, "commentary") else { return false }
+            rest = dropping("commentary", from: rest)
         }
         return isContentType(Substring(rest))
     }
 
     private static func isContentType(_ text: Substring) -> Bool {
-        let type = text.replacingOccurrences(of: "<|constrain|>", with: " ")
+        let type = text.replacingOccurrences(of: "<|constrain|>", with: " ", options: forwards)
             .trimmingCharacters(in: .whitespaces)
         return type.isEmpty || type == "json"
     }

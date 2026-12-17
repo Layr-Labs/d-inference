@@ -55,7 +55,9 @@ extension RuntimeConcurrencyBenchmark {
         let modelID: String
         let verifiedModelAggregateSHA256: String
         let runtimeIdentity: [String: String]
-        /// The operator prompt; row i renders "Request i+1. <prompt>".
+        /// The operator prompt; row i renders "Request i+1. <prompt>". With
+        /// `--runtime-prompt-list`, the SHA-256 of the list's JSON encoding
+        /// (rows carry their own `promptTokensSHA256`).
         let promptSHA256: String
         let renderDate: String
         let mtpRequested: Bool
@@ -67,6 +69,8 @@ extension RuntimeConcurrencyBenchmark {
         let refusedCells: [RefusedCell]
         /// Per-row sampling; the default is the historical greedy row.
         var sampling = RowSampling()
+        /// Entries of `--runtime-prompt-list`; absent without one.
+        var promptListEntries: Int? = nil
     }
 
     struct Measured: Sendable {

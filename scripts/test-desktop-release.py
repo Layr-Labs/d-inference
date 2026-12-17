@@ -7,7 +7,8 @@ run: the source gate comes from master and runs first; npm code runs only in
 jobs without a secret; the two jobs with the signing key run no npm code and
 nothing the build produced; every hand-off is by artifact id and digest; and
 only the publication job can write repository contents.
-scripts/test-sign-desktop-app.py covers the signer and
+scripts/test-sign-desktop-app.py covers the signer and its refusal of
+provider code (scripts/desktop_app_code.py), and
 scripts/test-provider-release-resume.py the source gate.
 """
 import json
@@ -271,6 +272,20 @@ class DesktopReleaseWorkflowTests(unittest.TestCase):
         body = self.step("build", parity)
         self.assertIn("DARKBLOOM_DESKTOP_UNSIGNED_APP: ${{ github.workspace }}/desktop-app/release/mac-arm64/Darkbloom.app", body)
         self.assertIn("        run: python3 scripts/test-sign-desktop-app.py\n", body)
+
+    def test_the_unsigned_and_the_released_app_carry_no_provider_code(self):
+        # The signer refuses such an app too; these two checks name it before
+        # signing starts and on the bytes that are released.
+        check = '          python3 "$GITHUB_WORKSPACE/scripts/desktop_app_code.py" "$APP"\n'
+        self.assertIn(check, self.step("build", "Check the unsigned app"))
+        self.assertIn(check, self.step("sign-dmg", "Verify the release"))
+        self.assertEqual(without_comments(WORKFLOW).count("scripts/desktop_app_code.py"), 2)
+        names = self.names("build")
+        self.assertLess(names.index("Check the unsigned app"), names.index("Hand the unsigned app to the signing job"))
+        signer = (ROOT / "scripts/sign-desktop-app.py").read_text()
+        self.assertIn("from desktop_app_code import is_macho, refuse_provider_code\n", signer)
+        self.assertLess(signer.index("    refuse_provider_code(app)\n"),
+                        signer.index("    for path in signing_order(app):\n"))
 
     def test_no_check_is_the_first_half_of_an_and_list(self):
         # Under `set -e` a failing command before `&&` does not stop the script,

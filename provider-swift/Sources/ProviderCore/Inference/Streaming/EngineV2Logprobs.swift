@@ -53,16 +53,18 @@ public typealias SSETokenLogprob = OpenAITokenLogprob
 
 extension OpenAITokenLogprob {
     /// JSONSerialization-compatible dictionary in the exact OpenAI wire
-    /// shape, retained for callers of the generic frame injector.
+    /// shape, retained for callers of the generic frame injector. A
+    /// non-finite logprob is written finite (`LogprobFiniteClamp`):
+    /// `JSONSerialization` raises an uncatchable exception on one.
     var jsonObject: [String: Any] {
         [
             "token": token,
-            "logprob": Double(logprob),
+            "logprob": Double(LogprobFiniteClamp.finite(logprob)),
             "bytes": bytes ?? [],
             "top_logprobs": topLogprobs.map { top in
                 [
                     "token": top.token,
-                    "logprob": Double(top.logprob),
+                    "logprob": Double(LogprobFiniteClamp.finite(top.logprob)),
                     "bytes": top.bytes ?? [],
                 ] as [String: Any]
             },

@@ -435,11 +435,17 @@ public struct DaemonState: Codable, Sendable, Equatable {
         /// Epoch seconds when the coordinator last sent this connection an
         /// inference request; nil before the first.
         public var lastRequestAt: Double?
-        public init(connected: Bool, since: Double, connections: Int, lastRequestAt: Double? = nil) {
+        /// While disconnected: why the last coordinator TLS handshake was
+        /// refused (`CoordinatorServerPin.Evaluation.refusalReason`), nil when
+        /// it was not. `status` and `doctor` explain it (`ServingReadiness`).
+        public var certificateRefusal: String?
+        public init(connected: Bool, since: Double, connections: Int, lastRequestAt: Double? = nil,
+                    certificateRefusal: String? = nil) {
             self.connected = connected
             self.since = since
             self.connections = connections
             self.lastRequestAt = lastRequestAt
+            self.certificateRefusal = certificateRefusal
         }
     }
 
@@ -541,8 +547,19 @@ public struct DaemonState: Codable, Sendable, Equatable {
     /// cycles (the daemon rewrites every ~half-heartbeat), so this comfortably
     /// distinguishes "running" from "wedged". A stale-but-present file still
     /// carries useful last-known trust.
-    public func isStale(now: Double, maxAge: Double = 90) -> Bool {
-        ageSeconds(now: now) > maxAge
+    public static let maxFutureClockSkewSeconds: Double = 30
+
+    public func isStale(
+        now: Double, maxAge: Double = 90, maxFutureSkew: Double = DaemonState.maxFutureClockSkewSeconds
+    ) -> Bool {
+        !writtenAt.isFinite || !now.isFinite || writtenAt - now > maxFutureSkew || now - writtenAt > maxAge
+    }
+
+    public func hasValidHeartbeatTimestamps(
+        now: Double, maxFutureSkew: Double = DaemonState.maxFutureClockSkewSeconds
+    ) -> Bool {
+        now.isFinite && writtenAt.isFinite && startedAt.isFinite
+            && writtenAt - now <= maxFutureSkew && startedAt - now <= maxFutureSkew
     }
 
     public func uptimeSeconds(now: Double) -> Double { max(0, now - startedAt) }

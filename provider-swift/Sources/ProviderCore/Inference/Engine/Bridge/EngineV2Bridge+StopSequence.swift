@@ -2,6 +2,16 @@ import Foundation
 import MLXLMCommon
 
 extension EngineV2Bridge {
+    /// The stop scope the engine row gets: the request's, else the slot's.
+    /// The native block engine (diffusion Gemma) gets it only with
+    /// `NativeBlockStopScope` on; off, none, as before.
+    static func engineStopScope(
+        nativeBlock: Bool, requested: CBv2StopStringScope?, slotDefault: CBv2StopStringScope?
+    ) -> CBv2StopStringScope? {
+        if nativeBlock, !NativeBlockStopScope.enabled { return nil }
+        return requested ?? slotDefault
+    }
+
     func matchedStopSequence(
         candidates: [String],
         generatedTokens: [Int],

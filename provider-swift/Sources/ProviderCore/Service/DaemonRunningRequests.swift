@@ -6,8 +6,10 @@ extension DaemonState {
     /// prompt, no output, no request id (a short hash of it at most).
     public struct RunningRequest: Codable, Sendable, Equatable {
         public var model: String
-        /// The first 8 hex digits of the SHA-256 of the provider's request id:
-        /// tells two answers apart, names neither.
+        /// The first 8 hex digits of the request id's HMAC-SHA256 under a key
+        /// this process draws at random and never stores
+        /// (`RunningRequestProgressTracker.ref`): tells two answers apart,
+        /// names neither, and joins with no other record.
         public var ref: String
         /// Seconds since the engine took the request, at `writtenAt`.
         public var elapsedSeconds: Double
@@ -41,6 +43,17 @@ struct RunningRequestProgressTracker {
         /// Since its first token; nil before it.
         let sinceFirstToken: Duration?
         let outputTokens: Int
+        let isRemoteConsumer: Bool
+
+        init(id: String, model: String, sinceAdmission: Duration, sinceFirstToken: Duration?,
+             outputTokens: Int, isRemoteConsumer: Bool = false) {
+            self.id = id
+            self.model = model
+            self.sinceAdmission = sinceAdmission
+            self.sinceFirstToken = sinceFirstToken
+            self.outputTokens = outputTokens
+            self.isRemoteConsumer = isRemoteConsumer
+        }
     }
 
     /// At most this many answers are listed, longest first.
@@ -50,9 +63,12 @@ struct RunningRequestProgressTracker {
 
     /// The running answers at `now` (monotonic seconds), longest first.
     /// Requests that ended since the last call are forgotten.
-    mutating func update(_ samples: [Sample], now: TimeInterval) -> [DaemonState.RunningRequest] {
+    mutating func update(
+        _ samples: [Sample], now: TimeInterval, includeRemoteConsumers: Bool = false
+    ) -> [DaemonState.RunningRequest] {
         var next: [String: (tokens: Int, at: TimeInterval)] = [:]
-        let running = samples.map { sample -> DaemonState.RunningRequest in
+        let running = samples.compactMap { sample -> DaemonState.RunningRequest? in
+            guard includeRemoteConsumers || !sample.isRemoteConsumer else { return nil }
             next[sample.id] = (sample.outputTokens, now)
             return DaemonState.RunningRequest(
                 model: sample.model,
@@ -75,8 +91,14 @@ struct RunningRequestProgressTracker {
         return decoding >= 0.5 ? Double(sample.outputTokens) / decoding : nil
     }
 
-    static func ref(_ requestID: String) -> String {
-        SHA256.hash(data: Data(requestID.utf8)).prefix(4).map { String(format: "%02x", $0) }.joined()
+    /// This process's key for `ref`: random, in memory only.
+    static let refKey = SymmetricKey(size: .bits256)
+
+    /// A request's `ref`: its keyed digest (`ProviderUsageHistory.digest`),
+    /// cut to 8 hex digits. Unkeyed, anyone holding the request id (the
+    /// coordinator's records, a client) could match it to this Mac's row.
+    static func ref(_ requestID: String, key: SymmetricKey = refKey) -> String {
+        String(ProviderUsageHistory.digest(requestID, key: key).prefix(8))
     }
 
     private static func seconds(_ duration: Duration) -> Double {

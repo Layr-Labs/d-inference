@@ -57,11 +57,12 @@ struct FlintReasoningVisibilityTests {
                         modelType: "flint")
                     #expect(status == .ok, "\(label)")
                     #expect(text.contains("Answer."), "\(label)")
-                    // Local usage has no reasoning field, so any occurrence is
-                    // reasoning output: reasoning_content, reasoning deltas,
-                    // reasoning items or reasoning summary events.
+                    // Apart from usage's `reasoning_tokens` (F23), any
+                    // occurrence is reasoning output: reasoning_content,
+                    // reasoning deltas, reasoning items or summary events.
+                    let output = text.replacingOccurrences(of: "reasoning_tokens", with: "")
                     #expect(text.contains("Weigh") == (control == nil), "\(label)")
-                    #expect(text.contains("reasoning") == (control == nil), "\(label)")
+                    #expect(output.contains("reasoning") == (control == nil), "\(label)")
                     // Withheld reasoning is still generated and billed output.
                     #expect(text.range(of: #""(completion|output)_tokens"\s*:\s*5\b"#,
                         options: .regularExpression) != nil, "\(label)")
@@ -70,14 +71,17 @@ struct FlintReasoningVisibilityTests {
         }
     }
 
-    @Test func otherFamiliesKeepReturningReasoning() async throws {
+    /// F24: other families withhold a declined thought too
+    /// (`ProviderPromptContractPipeline.declinesReasoning`; its switch is
+    /// covered in `ReasoningUsageConformanceTests`).
+    @Test func otherFamiliesWithholdDeclinedReasoning() async throws {
         for responses in [false, true] {
             let (status, text) = try await serve(
                 body(#""reasoning":{"exclude":true},"include_reasoning":false"#,
                     responses: responses, stream: false),
                 responses: responses, modelType: "qwen4_exp")
             #expect(status == .ok)
-            #expect(text.contains("Answer.") && text.contains(Self.thought))
+            #expect(text.contains("Answer.") && !text.contains(Self.thought), "responses=\(responses)")
         }
     }
 

@@ -33,7 +33,9 @@ compile_checks() {
     "$task_cluster"/Sources/DarkbloomClusterRemote/*.swift
   build_module MLXLMCommon "" "$task_cluster/Tests/ProcessChecks/MLXLMCommonContractValues.swift"
   build_module ProviderCoreFoundation "" "$task_provider/Sources/ProviderCoreFoundation/Manifest.swift"
-  task_all="DarkbloomClusterProtocol DarkbloomClusterPlacement DarkbloomClusterProcess DarkbloomClusterBootstrap DarkbloomClusterSecurity DarkbloomClusterRemote MLXLMCommon ProviderCoreFoundation"
+  # The installed helper checks read launch constraints with the startup-hardening module.
+  build_module DarkbloomProcessHardening "" "$task_repo"/libs/darkbloom-process-hardening/Sources/DarkbloomProcessHardening/*.swift
+  task_all="DarkbloomClusterProtocol DarkbloomClusterPlacement DarkbloomClusterProcess DarkbloomClusterBootstrap DarkbloomClusterSecurity DarkbloomClusterRemote MLXLMCommon ProviderCoreFoundation DarkbloomProcessHardening"
   # The step's run reads the provider configuration's MTP mode and, for an
   # embedded assistant, the catalog manifest (`ClusterModelProvisioning.swift`);
   # `FlowRunProviderStandIn.swift` stands in for the provider pieces plain swiftc

@@ -13,8 +13,8 @@ import MLXLMServer
 enum JSONAnswerPolicy {
     /// `DARKBLOOM_JSON_ANSWER_GRAMMAR=qwen` (or `0`, `off`, `false`, `no`,
     /// `none`) keeps the grammar to the Qwen 3.5, 3.6 and 3.8 types, as before
-    /// Bonsai and Lightning were admitted; unset or any other value admits
-    /// every family below. GLM-5.3-Flash keeps its own switch
+    /// Bonsai, Lightning and Qwen4 were admitted; unset or any other value
+    /// admits every family below. GLM-5.3-Flash keeps its own switch
     /// (`glmEnvironmentKey`). Read once per process.
     static let familiesEnvironmentKey = "DARKBLOOM_JSON_ANSWER_GRAMMAR"
 
@@ -120,6 +120,41 @@ enum JSONAnswerPolicy {
         qwenWhitespaceCap(environmentValue: environmentValue)
     }
 
+    /// `DARKBLOOM_QWEN4_JSON_ANSWERS`: Qwen4 JSON answers are grammar-constrained
+    /// under Qwen 3.5's contract (`qwen35`). Qwen4-35B-A3B's tokenizer has the
+    /// same byte-level BPE ids, think markers and answer terminators, which
+    /// `JSONAnswerVocabulary` checks against the loaded tokenizer before anything
+    /// is constrained. Its template opens a thought with `<think>` (thinking on)
+    /// or renders `<think></think>` (off), which `initialPhase` reads as Qwen
+    /// 3.5's. Admitted on a single Mac whose engine runs token constraints. The
+    /// answer behaves as Qwen 3.5's (the thought and its answer reserve, the
+    /// whitespace cap, tool-free choices, and `format` / `pattern` checked after
+    /// generation, never in the grammar), with one difference: with the cap on,
+    /// it starts at its value (`JSONAnswerBoundary.startsAtValue`). The plain
+    /// response trims surrounding whitespace and a stream does not, so both
+    /// return the same text. Before, these answers were prompt-only and checked
+    /// after generation: a stream could return a code fence or an answer that
+    /// breaks the schema (QUAL F34).
+    /// The setting is `Qwen4FamilyDefault`'s, over the Qwen4 types:
+    /// - unset (or any other value): Qwen4-35B-A3B (`qwen4_moe`, `qwen4_moe_text`);
+    /// - `1`, `on`, `true`, `yes`: Flash-Next (`qwen4_exp`, `qwen4_exp_text`) too;
+    /// - `0`, `off`, `false`, `no`, `none`, `disabled`: neither, prompt-only as before.
+    /// Read once per process; the LaunchAgent forwards it.
+    static let qwen4EnvironmentKey = "DARKBLOOM_QWEN4_JSON_ANSWERS"
+    static let qwen4Setting = Qwen4FamilyDefault.parse(ProcessInfo.processInfo.environment[qwen4EnvironmentKey])
+    static let qwen4DefaultModelTypes: Set<String> = ToolArgumentGrammar.defaultModelTypes
+    static let qwen4OptInModelTypes: Set<String> = ["qwen4_exp", "qwen4_exp_text"]
+
+    /// Whether `setting` admits a Qwen4 `modelType` (no other family's).
+    static func qwen4Admits(modelType: String?, setting: Qwen4FamilyDefault = qwen4Setting) -> Bool {
+        guard let type = modelType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() else { return false }
+        switch setting {
+        case .off: return false
+        case .defaultTypes: return qwen4DefaultModelTypes.contains(type)
+        case .everyFamily: return qwen4DefaultModelTypes.contains(type) || qwen4OptInModelTypes.contains(type)
+        }
+    }
+
     /// The answer contract of an admitted model, or nil. The Qwen types are
     /// admitted by `model_type` alone; `prism_hadamard_qwen35` and
     /// `nemotron_h`, which Lightning shares with Nano, only for a listed
@@ -133,10 +168,15 @@ enum JSONAnswerPolicy {
     /// far more often than that costs.
     /// GLM-5.3-Flash is admitted only where its engine accepts token
     /// constraints (`EngineV2.acceptsTokenConstraints`: the native page-bank
-    /// profiles, never a cluster pair), with `glm` on.
+    /// profiles, never a cluster pair), with `glm` on. Qwen4 (`qwen4`,
+    /// `DARKBLOOM_QWEN4_JSON_ANSWERS`) answers under Qwen 3.5's contract, so
+    /// exactly as a Qwen 3.5 answer (thought, whitespace cap, answer reserve,
+    /// tool-free choices), on a single Mac whose engine accepts token
+    /// constraints.
     static func profile(modelID: String?, modelType: String?, families: Families = .current,
                         servesDistributedPair: Bool = false, acceptsTokenConstraints: Bool = false,
-                        glm: Bool = glmEnabled, bonsai9B: Bool = bonsai9BEnabled) -> JSONAnswerProfile?
+                        glm: Bool = glmEnabled, bonsai9B: Bool = bonsai9BEnabled,
+                        qwen4: Qwen4FamilyDefault = qwen4Setting) -> JSONAnswerProfile?
     {
         switch modelType {
         case "qwen3_5", "qwen3_5_moe":
@@ -148,6 +188,9 @@ enum JSONAnswerPolicy {
             return EngineV2SupportedModels.isNemotron35ListingModelID(modelID) ? .nemotron35 : nil
         case "glm5_next" where glm && acceptsTokenConstraints:
             return .glm5Next
+        case let type? where families == .all && !servesDistributedPair && acceptsTokenConstraints
+                && qwen4Admits(modelType: type, setting: qwen4):
+            return .qwen35
         default:
             return nil
         }
@@ -179,12 +222,13 @@ enum JSONAnswerPolicy {
         capsQwenWhitespace: Bool = qwenWhitespaceCap,
         admitsQwenToolFreeChoices: Bool = qwenToolFreeChoices,
         reservesQwenAnswer: Bool = qwenAnswerReserve,
-        bonsai9B: Bool = bonsai9BEnabled
+        bonsai9B: Bool = bonsai9BEnabled,
+        qwen4: Qwen4FamilyDefault = qwen4Setting
     ) -> JSONAnswerConstraint? {
         guard let profile = profile(modelID: modelID, modelType: modelType, families: families,
                                     servesDistributedPair: servesDistributedPair,
                                     acceptsTokenConstraints: acceptsTokenConstraints, glm: glm,
-                                    bonsai9B: bonsai9B),
+                                    bonsai9B: bonsai9B, qwen4: qwen4),
               let format = request.responseFormat, format.requiresJSONOutput,
               rendersNoTools(request, toolFreeChoices: admitsQwenToolFreeChoices && profile.family == "Qwen"),
               request.reasoningParser == .qwen3, allowsMedia || !MediaIngest.hasMedia(request) else { return nil }
@@ -207,11 +251,15 @@ enum JSONAnswerPolicy {
         // Only Qwen answers can hold a free span; only they may conform to
         // CBv2FreeSpanTokenConstraint (QwenJSONAnswerConstraint).
         let maxTokens = request.maxTokens ?? defaultMaxTokens
+        // Qwen4 answers start at their value (`JSONAnswerBoundary.startsAtValue`);
+        // its types are none of the Qwen 3.5 types, so this never reaches them.
+        let startsAtValue = qwen4Admits(modelType: modelType, setting: qwen4)
         let built: JSONAnswerConstraint? = profile.family == "Qwen"
             ? try? QwenJSONAnswerConstraint(format: answer, profile: profile, vocabulary: vocabulary,
                                             initialPhase: phase, maxTokens: maxTokens,
                                             capsWhitespace: capsQwenWhitespace,
-                                            reservesAnswer: reservesQwenAnswer) as JSONAnswerConstraint
+                                            reservesAnswer: reservesQwenAnswer,
+                                            startsAtValue: startsAtValue) as JSONAnswerConstraint
             : try? JSONAnswerConstraint(format: answer, profile: profile, vocabulary: vocabulary,
                                         initialPhase: phase, maxTokens: maxTokens)
         guard let constraint = built else {

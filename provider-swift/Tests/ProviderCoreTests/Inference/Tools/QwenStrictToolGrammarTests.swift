@@ -341,10 +341,15 @@ struct QwenStrictToolGrammarTests {
             + #""required":["any"],"additionalProperties":false}}}]"#
         if choice != nil {
             // A forced choice compiles the declared tools, where a `false`
-            // marker (`none`) is refused before any argument reading
+            // marker (`none`) is outside the compiled subset
             // (`ToolConstraintSchema`); the annotated `true` marker (`any`)
             // compiles as free text (`annotatedRenderMarkersCompileUnderAForcedChoice`).
-            #expect(throws: (any Error).self) { try F.prepared(F.body(tools: tools, choice: choice)) }
+            // Qwen 3.5 forces the call without a schema grammar, so it is
+            // served uncompiled (`ForcedToolWiden`), and refused with that off.
+            #expect(try F.prepared(F.body(tools: tools, choice: choice)).1.forcedSchemaUncompiled)
+            try ForcedToolWiden.$override.withValue(false) {
+                #expect(throws: (any Error).self) { try F.prepared(F.body(tools: tools, choice: choice)) }
+            }
             return
         }
         let (request, base) = try F.prepared(F.body(tools: tools, choice: choice))
@@ -708,7 +713,11 @@ struct QwenStrictToolGrammarTests {
         let body = F.body(tools: ["book": F.refs, "f": F.unions][function] ?? F.order)
         let constraint = try #require(try F.constraint(body))
         let (request, prepared) = try F.prepared(body)
-        let closers = ["\n</parameter>\n", "\"", "]", "}", "</function>\n</tool_call>"]
+        // The call's close first, then the next parameter, then a value's own close: with
+        // `QwenXMLValueClose` a bare `\n</parameter>\n` in a text value is still value text, so a
+        // walk that only ever wrote it would never close its call.
+        let closers = ["</function>\n</tool_call>", "\n</parameter>\n</function>\n</tool_call>",
+                       "\n</parameter>\n<parameter=", "\n</parameter>\n", "\"", "]", "}"]
         var random = StrictGrammarRandom(seed: UInt64(function.utf8.count))
         for _ in 0..<60 {
             var text = "<tool_call>\n<function=\(function)>\n"
@@ -932,7 +941,9 @@ struct QwenStrictToolWholeAnswerTests {
         let (request, prepared) = try F.prepared(body)
         let parser = Qwen35ToolCallParser(startTag: "<tool_call>", endTag: "</tool_call>")
         let specs = try #require(prepared.tools).map { $0.toolSpec() }
-        let markers = QwenStrictToolMarkers(forbidding: QwenStrictToolGrammar.forbiddenMarkers, singleCall: !parallel)
+        // The replay reads values as the constraint does (`QwenXMLValueClose`).
+        let markers = QwenStrictToolMarkers(forbidding: QwenStrictToolGrammar.forbiddenMarkers, singleCall: !parallel,
+                                            closesValuesInContext: QwenXMLValueClose.isEnabled)
         let ascii = Set(Array(32...126) + [10])
         let multiBytePieces = Set(Self.firstMultiBytePiece..<(Self.firstMultiBytePiece + Self.multiBytePieces.count))
         var random = StrictGrammarRandom(seed: seed)

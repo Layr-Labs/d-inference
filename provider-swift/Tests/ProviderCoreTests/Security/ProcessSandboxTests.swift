@@ -42,7 +42,20 @@ struct ProcessSandboxTests {
         #expect(both.servingRefusals.map(\.name) == ["System Integrity Protection (SIP)", "Process sandbox"])
     }
 
-    @Test("not sandboxed: nothing changes; an unanswered check only warns")
+    @Test func unreadSandboxRefusesReleaseServingWithoutAnAdvisoryDuplicate() throws {
+        let snapshot = BootSecuritySnapshot(macOSMajorVersion: 27, sip: .enabled, secureBoot: .full,
+            processSandbox: .unknown, authenticatedRoot: true, refusesUnread: true, hardeningEnforced: false)
+        #expect(snapshot.processSandboxVerdict == .fail)
+        #expect(snapshot.processSandboxSummary.contains("serves only when it can be read"))
+        #expect(snapshot.servingRefusals.map(\.kind) == [.processSandboxUnread])
+        #expect(snapshot.issues == snapshot.servingRefusals)
+        let issue = try #require(snapshot.servingRefusals.first)
+        #expect(issue.kind.isUnverified)
+        #expect(issue.name == "Process sandbox (unread)")
+        #expect(issue.fix.contains("doctor") && issue.fix.contains("restart"))
+    }
+
+    @Test("not sandboxed: nothing changes; a debug build warns on an unanswered check")
     func notSandboxed() {
         let plain = BootSecuritySnapshot(macOSMajorVersion: 27, sip: .enabled,
                                          sipConfiguration: SIPConfiguration(rawValue: 0), secureBoot: .unknown,
@@ -53,7 +66,7 @@ struct ProcessSandboxTests {
 
         let unchecked = BootSecuritySnapshot(macOSMajorVersion: 27, sip: .enabled,
                                              sipConfiguration: SIPConfiguration(rawValue: 0), secureBoot: .full,
-                                             processSandbox: .unknown)
+                                             processSandbox: .unknown, refusesUnread: false)
         #expect(unchecked.servingRefusals.isEmpty)
         #expect(unchecked.processSandboxVerdict == .warn)
         // Advisory: start warns about it, and doctor's action guide names it.

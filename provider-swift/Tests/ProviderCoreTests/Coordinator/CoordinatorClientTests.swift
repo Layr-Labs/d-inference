@@ -554,6 +554,14 @@ private final class RegistrationAttestationSequence: @unchecked Sendable {
         nonce: "bm9uY2U=",
         timestamp: "2026-04-03T12:00:00Z"
     )))
+    let labelledChallenge = try CoordinatorClientCodec.decodeIncomingMessage(
+        from: #"{"type":"attestation_challenge","nonce":"bm9uY2U=","timestamp":"2026-04-03T12:00:00Z","signing_protocol":1}"#
+    )
+    #expect(labelledChallenge == .attestationChallenge(CoordinatorMessage.AttestationChallenge(
+        nonce: "bm9uY2U=",
+        timestamp: "2026-04-03T12:00:00Z",
+        signingProtocol: 1
+    )))
 
     let cancel = try CoordinatorClientCodec.decodeIncomingMessage(
         from: #"{"type":"cancel","request_id":"req-cancel"}"#

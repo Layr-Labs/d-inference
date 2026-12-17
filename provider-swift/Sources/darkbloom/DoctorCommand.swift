@@ -29,6 +29,7 @@ struct Doctor: AsyncParsableCommand {
     var hardware = false
 
     mutating func run() async throws {
+        let allowSecretReads = StartupHardeningGate.allowsSecretReads()
         if clearBackendGuard {
             try Self.runClearBackendGuard()
             return
@@ -44,10 +45,10 @@ struct Doctor: AsyncParsableCommand {
         let coordinatorURL = coordinator ?? snapshot.config.coordinator.url
         let daemonState = DaemonStateFile.read()
         let daemonRunning = doctorDaemonProcessMatches(daemonState: daemonState)
-        let pair = ClusterPairSummary.local()
+        let pair = ClusterPairSummary.local(allowSecretReads: allowSecretReads)
         // How this Mac serves you comes first; on a Mac set to Only me the Darkbloom network's checks don't apply.
         let localAPI = await DoctorLocalAPI.live(config: snapshot.config, daemonState: daemonState,
-                                                 daemonRunning: daemonRunning, pair: pair)
+                                                 daemonRunning: daemonRunning, pair: pair, allowSecretReads: allowSecretReads)
         let networkChecks = localAPI.runsNetworkChecks(coordinatorOverride: coordinator)
         var checks = buildDoctorChecks(snapshot: snapshot, bootSecurity: bootSecurity, servesDarkbloom: networkChecks)
         // The running service's own hold (a sandbox is per process, so it can differ from this command's checks).
@@ -57,13 +58,16 @@ struct Doctor: AsyncParsableCommand {
         if networkChecks {
             checks.append(contentsOf: await buildCoordinatorDoctorChecks(
                 snapshot: snapshot,
-                coordinatorOverride: coordinator
+                coordinatorOverride: coordinator,
+                allowSecretReads: allowSecretReads
             ))
         } else {
             checks.append(DoctorLocalAPI.networkNotNeeded)
         }
         // A Mac paired for a cluster: the cluster's own checks too (none on a single Mac).
-        checks.append(contentsOf: await buildClusterDoctorChecks(configPath: configOptions.config))
+        if allowSecretReads {
+            checks.append(contentsOf: await buildClusterDoctorChecks(configPath: configOptions.config))
+        }
 
         // Operator-facing diagnosis: trust reason, SE key, model fit, runtime,
         // billing, version — the "why am I / aren't I earning?" answers.
@@ -79,7 +83,7 @@ struct Doctor: AsyncParsableCommand {
         print("Coordinator: \(coordinatorURL)")
         print("Model CDN: \(ModelDownloader.resolveCDNURL())")
         print(Self.daemonLine(running: daemonRunning, paired: pair.paired, unsure: pair.pairingUnreadable))
-        if let line = await Self.clusterLine(config: configOptions.config) { print(line) }
+        if allowSecretReads, let line = await Self.clusterLine(config: configOptions.config) { print(line) }
 
         // §16.5: did this box serve the KV backend it was configured for,
         // and is the snapshot that answer comes from still being refreshed?
@@ -110,6 +114,8 @@ struct Doctor: AsyncParsableCommand {
             glmInUse: GLMWiredLimitAdvice.glmInUse(snapshot: snapshot, daemonState: daemonState),
             limits: .live())
         if let glmWiredLimit { checks.append(glmWiredLimit.check) }
+        // Here too: a past crash report must not fail `verify`.
+        checks.append(GuardCrashDiagnostics.liveDoctorCheck())
 
         // The high-signal diagnosis first (sectioned, with fixes).
         let color = DoctorTerminalStyle.enabled()
@@ -138,7 +144,11 @@ struct Doctor: AsyncParsableCommand {
             print("")
             print("Support")
             print("  coordinator: \(coordinatorHTTPBase(coordinatorURL))")
-            print("  auth token: \(AuthTokenStore.load() == nil ? "missing" : "present")")
+            if allowSecretReads {
+                print("  auth token: \(AuthTokenStore.load() == nil ? "missing" : "present")")
+            } else {
+                print("  auth token: skipped (metadata-only diagnostics: startup hardening did not succeed)")
+            }
             print("  pid file: \(ProcessLifecycle.defaultPIDFile().path)")
         }
 
@@ -274,6 +284,18 @@ func serviceHoldCheck(_ kinds: [BootSecurityIssue.Kind], servesDarkbloom: Bool) 
         detail: "the running service holds Darkbloom serving off: \(kinds.map(\.displayName).joined(separator: ", "))")
 }
 
+/// The service's log (`~/.darkbloom/provider.log`) is owner-only (`ProviderLogFile`): a warning otherwise, which the
+/// service's next start fixes.
+func providerLogCheck(_ permissions: mode_t?) -> DoctorCheck {
+    guard let permissions else { return DoctorCheck(name: "provider log", status: .pass, detail: "not written yet") }
+    let mode = String(permissions, radix: 8)
+    guard ProviderLogFile.isOwnerOnly(permissions) else {
+        return DoctorCheck(name: "provider log", status: .warn,
+                           detail: "readable by other users (mode \(mode)); the service makes it owner-only when it next starts")
+    }
+    return DoctorCheck(name: "provider log", status: .pass, detail: "owner-only (mode \(mode))")
+}
+
 /// `servesDarkbloom` false (Only me): a boot-security refusal is a warning,
 /// since it keeps only Darkbloom serving off.
 func buildDoctorChecks(
@@ -282,7 +304,8 @@ func buildDoctorChecks(
     contention: LocalContentionSnapshot = .live(),
     startupHardening: ProcessStartupHardening.Outcome? = ProcessStartupHardening.outcome,
     fanHelperVersion: () -> String? = Fan.runningHelperVersion,
-    servesDarkbloom: Bool = true
+    servesDarkbloom: Bool = true,
+    providerLogPermissions: mode_t? = ProviderLogFile.permissions(at: LaunchAgent.logPath())
 ) -> [DoctorCheck] {
     var checks: [DoctorCheck] = []
     func servingStatus(_ verdict: BootSecurityVerdict) -> CheckStatus {
@@ -365,7 +388,7 @@ func buildDoctorChecks(
     checks.append(.init(
         name: "rdma",
         status: rdmaDisabled ? .pass : .warn,
-        detail: rdmaDisabled ? "disabled" : "enabled; allowed for RDMA-aware runtimes"
+        detail: rdmaDisabled ? "disabled" : "disabled status could not be confirmed"
     ))
 
     checks.append(.init(
@@ -388,6 +411,7 @@ func buildDoctorChecks(
         detail: debuggerAttached ? "attached" : "not attached"
     ))
     checks.append(StartupHardeningGate.doctorCheck(startupHardening))
+    checks.append(providerLogCheck(providerLogPermissions))
 
     if let binaryHash = selfBinaryHash() {
         checks.append(.init(
@@ -415,7 +439,8 @@ func buildDoctorChecks(
 
 func buildCoordinatorDoctorChecks(
     snapshot: RuntimeSnapshot,
-    coordinatorOverride: String?
+    coordinatorOverride: String?,
+    allowSecretReads: Bool = true
 ) async -> [DoctorCheck] {
     let base = coordinatorHTTPBase(coordinatorOverride ?? snapshot.config.coordinator.url)
     var checks: [DoctorCheck] = []
@@ -428,30 +453,37 @@ func buildCoordinatorDoctorChecks(
     let lastReported = state?.lastReportedProviderAuthorization(
         coordinatorURL: coordinatorOverride ?? snapshot.config.coordinator.url, now: now)
 
-    let linked = AuthTokenStore.load() != nil
-    checks.append(.init(
-        name: "account link",
-        status: linked ? .pass : .warn,
-        detail: !linked ? "not logged in; run \(BuildEnvironment.current.cliName) login" : "auth token present"
-    ))
+    if allowSecretReads {
+        let linked = AuthTokenStore.load() != nil
+        checks.append(.init(
+            name: "account link",
+            status: linked ? .pass : .warn,
+            detail: linked ? "auth token present" : "not logged in; run \(BuildEnvironment.current.cliName) login"
+        ))
+    } else {
+        checks.append(.init(name: "account link", status: .warn,
+                            detail: "skipped (metadata-only diagnostics: startup hardening did not succeed)"))
+    }
 
     if let profile = retiredMDMProfileCheck(checkMDMEnrollment()) { checks.append(profile) }
 
+    let healthError: Error?
     do {
         _ = try await doctorFetch(urlString: "\(base)/health", timeout: 5)
-        checks.append(.init(
-            name: "coordinator health",
-            status: .pass,
-            detail: base
-        ))
+        healthError = nil
     } catch {
-        checks.append(.init(
-            name: "coordinator health",
-            status: .fail,
-            detail: "\(base): \(error.localizedDescription)"
-        ))
-        return checks
+        healthError = error
     }
+    checks.append(.init(
+        name: "coordinator health",
+        status: healthError == nil ? .pass : .fail,
+        detail: healthError.map { "\(base): \($0.localizedDescription)" } ?? base
+    ))
+    // The health fetch is this run's own handshake with the coordinator.
+    if let certificate = coordinatorCertificateCheck(base: base, outcome: CoordinatorServerPin.outcomes.latest) {
+        checks.append(certificate)
+    }
+    if healthError != nil { return checks }
 
     if let authorization {
         checks.append(.init(name: "serving authorization",
@@ -517,6 +549,35 @@ func buildCoordinatorDoctorChecks(
     return checks
 }
 
+/// The doctor row for this run's own TLS handshake with the coordinator
+/// (`CoordinatorServerPin`): nil for a plain-HTTP local coordinator, or when
+/// no handshake with `base`'s host was checked.
+func coordinatorCertificateCheck(base: String, outcome: CoordinatorServerPin.Outcome?,
+                                 enforced: Bool = CoordinatorServerPin.enforcedInThisBuild,
+                                 environment: BuildEnvironment = .current) -> DoctorCheck? {
+    guard let url = URL(string: base), url.scheme?.lowercased() == "https" else { return nil }
+    let host = CoordinatorServerPin.normalizedHost(url)
+    let pinned = CoordinatorServerPin.pin(for: environment).host
+    let name = "coordinator certificate"
+    // A debug build pointed at another coordinator is a developer setup, not
+    // a fault: information there, a failure only where the pin is enforced.
+    guard host == pinned else {
+        return .init(name: name, status: enforced ? .fail : .info,
+                     detail: "\(host) is not this build's coordinator (\(pinned)); "
+                         + (enforced ? "the provider refuses to serve through it" : "a release build refuses to serve through it"))
+    }
+    guard let outcome, outcome.host == host else { return nil }
+    guard let reason = outcome.reason else {
+        return .init(name: name, status: .pass,
+                     detail: "chains to a pinned certificate authority" + (enforced ? "" : " (checked, not enforced in this build)"))
+    }
+    guard !outcome.accepted else {
+        return .init(name: name, status: .warn, detail: "differs from this build's pin (\(reason)); a release build refuses it")
+    }
+    let advice = ServingReadiness.certificateRefusalAdvice(reason, environment: environment)
+    return .init(name: name, status: .fail, detail: "refused (\(reason)): \(advice.fix ?? "")")
+}
+
 private func doctorFetch(urlString: String, timeout: TimeInterval) async throws -> Data {
     guard let url = URL(string: urlString) else {
         throw URLError(.badURL)
@@ -524,7 +585,7 @@ private func doctorFetch(urlString: String, timeout: TimeInterval) async throws 
     var request = URLRequest(url: url)
     request.timeoutInterval = timeout
     request.setValue("application/json", forHTTPHeaderField: "Accept")
-    let (data, response) = try await URLSession.shared.data(for: request)
+    let (data, response) = try await CoordinatorURLSession.shared.data(for: request)
     if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
         throw URLError(.badServerResponse)
     }

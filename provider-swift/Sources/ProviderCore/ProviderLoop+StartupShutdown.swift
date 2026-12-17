@@ -21,6 +21,7 @@ extension ProviderLoop {
     }
 
     private func performPreRegistrationShutdown() async -> Bool {
+        systemSleepRelease?.cancel()
         isShuttingDown = true
         closeNativeMiMoLifecycle()
         // A stop supersedes an add-on hold; the hold record stays for the next start.
@@ -78,6 +79,7 @@ extension ProviderLoop {
     /// waiting for such a slot (or one whose unload refuses) instead of never
     /// exiting, which left only `--force` to stop the provider.
     internal func unloadAllModelsForShutdown() async {
+        systemSleepRelease?.cancel()
         kvBudget.memoryOnlyPool.releaseAll(reason: .shutdown)
         var abandoned = Set<String>()
         while let modelID = modelSlots.keys.sorted().first(where: { !abandoned.contains($0) }) {

@@ -1,5 +1,5 @@
 import Foundation
-import MLXLMCommon
+@testable import MLXLMCommon
 import MLXLMServer
 import Testing
 
@@ -158,10 +158,17 @@ struct NemotronSuperStreamedToolCallTests {
     }
 
     /// `auto`: a call that fails after it started is refused, never closed.
+    /// A repeated parameter is no failure with the parser fixes
+    /// (`ToolParserFixes`, C9): its first value is kept, the repeat dropped,
+    /// and the call completes; with them off the frame is refused.
     @Test func autoSuperCallsThatFailAfterTheyStartedAreRefused() throws {
-        let duplicate = try Self.serve(Self.frame("write_file", [("path", "a"), ("path", "b"), ("content", "x")]), Self.off)
-        #expect(duplicate.check == .malformed, "\(String(describing: duplicate.error))")
-        #expect(!duplicate.deltas.contains { $0.completed != nil })
+        let repeated = Self.frame("write_file", [("path", "a"), ("path", "b"), ("content", "x")])
+        let kept = try ToolParserFixes.$override.withValue(true) { try Self.serve(repeated, Self.off) }
+        #expect(kept.error == nil, "\(String(describing: kept.error))")
+        #expect(kept.calls.map(\.name) == ["write_file"] && kept.deltas.contains { $0.completed != nil })
+        let refused = try ToolParserFixes.$override.withValue(false) { try Self.serve(repeated, Self.off) }
+        #expect(refused.check == .malformed, "\(String(describing: refused.error))")
+        #expect(!refused.deltas.contains { $0.completed != nil })
     }
 
     /// Reasoning leaves first; text around `auto` calls stays text; two calls

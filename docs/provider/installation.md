@@ -1,6 +1,6 @@
 # Install, update, and uninstall the provider
 
-> Last updated: 2026-11-18
+> Last updated: 2026-12-15
 
 How to put the `darkbloom` CLI on an Apple Silicon Mac with `scripts/install.sh`,
 what the script verifies before it touches an existing install, how the binary
@@ -53,7 +53,11 @@ The script performs these actions in order (`scripts/install.sh`; failures exit
 3. **Step 2/5 — download and verify.** Creates `~/.darkbloom` and
    `~/.darkbloom/bin`, downloads the tarball to `/tmp/darkbloom-bundle.tar.gz`
    and requires `shasum -a 256` to equal `bundle_hash` (mismatch deletes the
-   file and aborts). `install_bundle_atomically` then:
+   file and aborts). When `DARKBLOOM_BUNDLE_FILE` names a file, the installer
+   copies that file instead of the download, and the same checks apply. Use it
+   when the release URL is not public, for example the pen-test's private
+   bucket: `curl -fsSL <coordinator>/install.sh | DARKBLOOM_BUNDLE_FILE=<path> bash`.
+   `install_bundle_atomically` then:
    - extracts into `~/.darkbloom/.install-staging-<pid>-<random>`;
    - requires `bin/darkbloom`, `bin/darkbloom-enclave`, `bin/mlx.metallib`;
    - hashes `bin/darkbloom` against `binary_hash` and `bin/mlx.metallib`
@@ -187,7 +191,10 @@ verifies the code signature (production always constructs the updater with
 `verifyCodeSignatures: true`), requires the signed app's
 `CFBundleShortVersionString` to equal the release's `version` exactly (the
 coordinator's version only labels the bundle, so an older signed build under a
-newer label is refused), replaces the install, registers the new
+newer label is refused), refuses to stage or install a release older than the
+running version (`SelfUpdater.versionFloorRefusal`; `darkbloom update
+--rollback` restores the retained predecessor by its own path), replaces the
+install, registers the new
 `Darkbloom.app` with macOS LaunchServices (`LSRegisterURL`; App Attest reports
 `is_supported_false` while LaunchServices still describes the replaced bundle,
 see [attestation](./attestation.md#app-attest-setup-and-recovery)), and — if
@@ -223,6 +230,11 @@ that exact version is blocked; a newer release installs normally.
 `darkbloom update --override-quarantine` reinstalls it anyway, and
 `darkbloom doctor` reports the quarantine under `up to date`.
 
+The self-updater rejects release metadata larger than 256 KiB. Before
+extracting an archive, it checks its paths, expanded size (up to 4 GiB), entry
+count (up to 10,000) and available disk space, including 1 GiB of free headroom.
+After extraction it checks the resulting tree before verifying the signed bundle.
+
 ### Roll back to the previous release
 
 When the updater installs a release, it keeps the signed release it replaced
@@ -239,7 +251,9 @@ start and restarts the serving provider; at the third, the watchdog restores
 whatever the kept copy holds (possibly an older release than the one
 `install.sh` installed), quarantines the pending release and restarts on the
 copy. Reinstall only once the pending release is promoted (after
-`defaultStabilizationSeconds` of healthy running).
+`defaultStabilizationSeconds` of healthy running). The watchdog checks the
+launchd PID and its kernel start time against the daemon heartbeat. The same
+process must publish an advancing heartbeat before the watchdog promotes it.
 A release that runs but regresses can be rolled back to the kept release on one
 Mac, with automatic updates left on:
 

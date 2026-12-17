@@ -3,9 +3,14 @@ import Hummingbird
 import ProviderCore
 
 extension DesktopBackend {
-  static func localRequestHistory(_ records: [ProviderUsageRecord], settlements: [DesktopUsageArchive.Settlement]) throws -> JSONValue {
+  /// `records` come from the provider's journal, which stores each request ID as a keyed digest; `requestDigest`
+  /// (`ProviderUsageHistory.requestDigester`) digests a settlement's job ID the same way to join them.
+  static func localRequestHistory(_ records: [ProviderUsageRecord], settlements: [DesktopUsageArchive.Settlement],
+                                  requestDigest: ((String) -> String)?) throws -> JSONValue {
     guard records.allSatisfy({ $0.inputTokens <= 9_007_199_254_740_991 && $0.outputTokens <= 9_007_199_254_740_991 }) else { throw URLError(.cannotParseResponse) }
-    let money = Dictionary(settlements.compactMap { row in row.jobID.map { ($0, row) } }, uniquingKeysWith: { _, last in last })
+    let money = Dictionary(settlements.compactMap { row in
+      row.jobID.flatMap { jobID in requestDigest.map { ($0(jobID), row) } }
+    }, uniquingKeysWith: { _, last in last })
     let sorted = records.sorted { $0.completedAt > $1.completedAt }
     return .dict([
       "observed_at": .number(Date().timeIntervalSince1970), "since": .number(sorted.last?.completedAt),
@@ -22,7 +27,8 @@ extension DesktopBackend {
       let local = ProviderUsageHistory.read().filter { $0.sessionStartedAt == daemon.startedAt && $0.exact }
       if !local.isEmpty {
         refreshUsageHistoryIfNeeded(daemon: daemon, now: Date())
-        return try Self.localRequestHistory(local, settlements: usageArchive.settlements)
+        return try Self.localRequestHistory(local, settlements: usageArchive.settlements,
+                                            requestDigest: ProviderUsageHistory.requestDigester())
       }
     }
     guard let token = usageCredentialToken() else { throw HTTPError(.unauthorized, message: "Link your account to view history") }

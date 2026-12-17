@@ -145,9 +145,15 @@ public enum ServingPerformanceProfiles {
 
     /// Engine overrides change the measured runtime. MTP is matched separately
     /// against its exact verified assistant/configuration; arbitrary process
-    /// tuning still cannot borrow a reviewed default curve.
+    /// tuning still cannot borrow a reviewed default curve. A reviewed native
+    /// Qwen4 kernel or fusion kill switch at its restoring value or default is
+    /// not tuning (`Qwen4KillSwitches.keepsServingProfile`); a switch that
+    /// changes how many rows batch or speculate still is.
     static func runtimeOverridesAreAbsent(_ environment: [String: String]) -> Bool {
         !environment.keys.contains { key in
+            if let value = environment[key], Qwen4KillSwitches.keepsServingProfile(key: key, value: value) {
+                return false
+            }
             if key == EngineV2KVQuantizationPolicy.environmentKey {
                 return (try? EngineV2KVQuantizationPolicy.parseSelection(environment[key] ?? "")) != .native
             }

@@ -392,10 +392,8 @@ final class EndpointBox: @unchecked Sendable {
     /// the same user can read for the rank's whole life. A real child is started with exactly the environment
     /// the owner gives a native rank and prints it: neither key variable nor the key's bytes may appear.
     static func prefixSSDKeyNeverInChildEnvironment(_ prepared:DistributedInstalledPreparation) throws {
-        let derived=Data((0..<32).map { UInt8(0xA0 ^ $0) })
-        DistributedInstalledPrefixSSD.installDurableKeySource { derived }
-        defer { DistributedInstalledPrefixSSD.installDurableKeySource { nil } }
-        let hex=derived.map { String(format:"%02x",$0) }.joined()
+        let ownerKey=DistributedInstalledPrefixSSD.processKey
+        let hex=ownerKey.map { String(format:"%02x",$0) }.joined()
         let environment=prepared.plan.nativeEnvironment(matrix:prepared.matrixURL,ownerEnvironment:[:])
         let child=Process();child.executableURL=URL(fileURLWithPath:"/usr/bin/env");child.arguments=[];child.environment=environment
         let out=Pipe();child.standardOutput=out;try child.run()
@@ -403,7 +401,7 @@ final class EndpointBox: @unchecked Sendable {
         try require(child.terminationStatus==0 && printed.contains("JACCL_RANK=") && printed.contains("DARKBLOOM_CLUSTER_PREFIX_SSD_DIR="),
             "the child did not print the rank's environment")
         try require(!printed.contains("DARKBLOOM_CLUSTER_PREFIX_SSD_KEY") && !printed.lowercased().contains(hex)
-            && !printed.contains(derived.base64EncodedString()),"the prefix-SSD key reached a native rank's environment")
+            && !printed.contains(ownerKey.base64EncodedString()),"the prefix-SSD key reached a native rank's environment")
         // The whole launch the owner builds: the key is in neither the arguments nor the environment; it is the
         // input's second line, after the data-plane credential, bound to this epoch and rank.
         let plan=prepared.plan
@@ -415,20 +413,20 @@ final class EndpointBox: @unchecked Sendable {
         defer{attachment.cancel()}
         let trust=try ClusterDataPlaneLaunch.sessionCredentialLines(epoch:epoch)[plan.configuration.localRank]
         let sent=try require(plan.nativePrefixSSDKey(ownerEnvironment:[:]),"the tier is on, yet no key is sent")
-        try require(sent==derived,"the key sent is not the owner's derived key")
+        try require(sent==ownerKey,"the key sent is not this owner process's key")
         let launch=try DistributedInstalledOwner.nativeLaunch(prepared:prepared,binding:binding,deadline:deadline,startupDeadline:nil,
             attachment:attachment,dataPlaneTrust:trust,prefixSSDKey:sent,ownerEnvironment:[:])
         let joined=launch.arguments.joined(separator:" ")
         try require(Array(launch.arguments.suffix(12).prefix(4))==["--data-plane","encrypted_v1","--prefix-ssd-key",
             ClusterWorkerPrefixSSDKey.argument],"the launch does not announce the key on the input: \(launch.arguments)")
-        try require(!joined.lowercased().contains(hex) && !joined.contains(derived.base64EncodedString())
+        try require(!joined.lowercased().contains(hex) && !joined.contains(ownerKey.base64EncodedString())
             && !launch.environment.keys.contains(where:{ $0.hasPrefix("DARKBLOOM_CLUSTER_PREFIX_SSD_KEY") })
             && !launch.environment.values.contains(where:{ $0.lowercased().contains(hex) }),"the key reached the arguments or the environment")
         let lines=try require(launch.initialInput,"no initial input").split(separator:10,omittingEmptySubsequences:false)
         try require(lines.count==3 && lines[2].isEmpty && Data(lines[0])+Data([10])==trust,"the credential is not the input's first line")
         let line=try ClusterWorkerCodec.decodePrefixSSDKey(Data(lines[1])+Data([10]))
-        try require(line.key==derived && line.membershipEpoch==epoch && line.rank==binding.rank,"the input's key line is not bound to this epoch and rank")
-        try require(!String(describing:line).lowercased().contains(hex) && !String(reflecting:line).contains(derived.base64EncodedString()),
+        try require(line.key==ownerKey && line.membershipEpoch==epoch && line.rank==binding.rank,"the input's key line is not bound to this epoch and rank")
+        try require(!String(describing:line).lowercased().contains(hex) && !String(reflecting:line).contains(ownerKey.base64EncodedString()),
             "the key line's description shows the key")
         // The owner's worker process accepts the two lines; a third line, or an oversized one, is refused.
         func process(_ input:Data?) throws {
@@ -522,17 +520,16 @@ final class EndpointBox: @unchecked Sendable {
         let strayWindow=prepared.plan.nativeEnvironment(matrix:prepared.matrixURL,
             ownerEnvironment:["DARKBLOOM_QWEN_TP_WINDOW_LAYER_SUBMISSION":"1"])
         try require(strayWindow==environment,"the window submission switch reached a native rank's environment")
-        // The prefix cache's SSD tier: on by default, under this user's caches. Without the product's key source the
-        // owner's key is this owner process's own: it is never written, so the records last one session. The rank gets
-        // the directory in its environment and the key's bytes only on its input (`nativePrefixSSDKey`).
+        // The prefix cache's SSD tier: on by default, under this user's caches. The owner's key is this owner
+        // process's own, never written and never derived from the product's persistent key, so the records last one
+        // session. The rank gets the directory in its environment and the key's bytes only on its input.
         let device=prepared.plan.paths.deviceDirectory
         let keyFile=device.appendingPathComponent("prefix-ssd-v1.key")
         let sentKey=prepared.plan.nativePrefixSSDKey(ownerEnvironment:[:])
         try require(environment["DARKBLOOM_CLUSTER_PREFIX_SSD_DIR"]==prepared.plan.paths.homeDirectory
             .appendingPathComponent("Library/Caches/darkbloom/cluster-prefix-v1",isDirectory:true).path
             && !environment.keys.contains(where:{ $0.hasPrefix("DARKBLOOM_CLUSTER_PREFIX_SSD_KEY") }),"prefix SSD tier not configured")
-        try require(sentKey==DistributedInstalledPrefixSSD.processKey,
-            "without the product's key source the rank's key must be this owner process's own")
+        try require(sentKey==DistributedInstalledPrefixSSD.processKey,"the rank's key must be this owner process's own")
         try require(!FileManager.default.fileExists(atPath:keyFile.path),"the owner wrote its prefix SSD key to a file")
         try require(prepared.plan.nativePrefixSSDKey(ownerEnvironment:[:])==sentKey,"one owner, one SSD key")
         // A key file on disk (an earlier build wrote one) is never read; it is deleted.
@@ -541,25 +538,12 @@ final class EndpointBox: @unchecked Sendable {
         defer { try? FileManager.default.removeItem(at:otherDevice) }
         let left=otherDevice.appendingPathComponent("prefix-ssd-v1.key"),leftText=Data((String(repeating:"ab",count:32)+"\n").utf8)
         try leftText.write(to:left);chmod(left.path,0o600)
-        try require(DistributedInstalledPrefixSSD.ownerKey(deviceDirectory:otherDevice)
-            == .process(DistributedInstalledPrefixSSD.processKey),"a key file on disk must not become the owner's key")
+        try require(DistributedInstalledPrefixSSD.ownerKey(deviceDirectory:otherDevice)==DistributedInstalledPrefixSSD.processKey,
+            "a key file on disk must not become the owner's key")
         try require(!FileManager.default.fileExists(atPath:left.path),"a key file an earlier build wrote must be deleted")
-        // The product's key source, when installed and loading, wins: its bytes go to the rank's input, no file.
-        let derived=Data((0..<32).map { UInt8($0) })
-        DistributedInstalledPrefixSSD.installDurableKeySource { derived }
-        try require(DistributedInstalledPrefixSSD.ownerKey(deviceDirectory:otherDevice) == .derived(derived)
-            && DistributedInstalledPrefixSSD.key(home:prepared.plan.paths.homeDirectory,deviceDirectory:otherDevice,
-                ownerEnvironment:[:],prefixCacheOff:false)==derived,"product key source not preferred")
         try require(!DistributedInstalledPrefixSSD.environment(home:prepared.plan.paths.homeDirectory,deviceDirectory:otherDevice,
             ownerEnvironment:[:],prefixCacheOff:false).keys.contains(where:{ $0.hasPrefix("DARKBLOOM_CLUSTER_PREFIX_SSD_KEY") }),
-            "the derived SSD key must not be in the environment")
-        try require(!String(describing:DistributedInstalledPrefixSSD.ownerKey(deviceDirectory:otherDevice)).contains("0001020304"),
-            "an owner key's description must redact it")
-        DistributedInstalledPrefixSSD.installDurableKeySource { nil }
-        for directory in [device,otherDevice] {
-            try require(DistributedInstalledPrefixSSD.ownerKey(deviceDirectory:directory) == .process(DistributedInstalledPrefixSSD.processKey),
-                "an unavailable product key must fall back to this owner process's own key, never a file")
-        }
+            "the SSD key must not be in the environment")
         try require(!FileManager.default.fileExists(atPath:keyFile.path),"the owner wrote its prefix SSD key to a file")
         let ssdOff=prepared.plan.nativeEnvironment(matrix:prepared.matrixURL,ownerEnvironment:["DARKBLOOM_CLUSTER_PREFIX_SSD":"off"])
         try require(ssdOff["DARKBLOOM_CLUSTER_PREFIX_SSD"]=="off"

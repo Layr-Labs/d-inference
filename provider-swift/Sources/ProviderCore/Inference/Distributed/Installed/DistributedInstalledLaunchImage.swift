@@ -1,3 +1,4 @@
+import DarkbloomProcessHardening
 import Darwin
 import Foundation
 import Security
@@ -27,7 +28,11 @@ enum DistributedInstalledLaunchImage {
     /// kernel's cdhash of the running image (`CS_OPS_CDHASH`) and the one
     /// Code Signing Services reports must be expected. The kernel's own value
     /// is required because the reported one is read from the file on disk.
-    static func require(pid: pid_t, expected: Set<Data>, requirement text: String? = nil) throws {
+    /// The image the kernel validated must moreover carry `constraints`
+    /// (`LaunchConstraints.running`): the launch constraints the kernel had
+    /// AMFI enforce when it started the child.
+    static func require(pid: pid_t, expected: Set<Data>, requirement text: String? = nil,
+                        constraints: LaunchConstraints = []) throws {
         var code: SecCode?
         var information: CFDictionary?
         var requirement: SecRequirement?
@@ -40,7 +45,8 @@ enum DistributedInstalledLaunchImage {
               SecCodeCopySigningInformation(unsafeBitCast(code, to: SecStaticCode.self),
                                             SecCSFlags(rawValue: kSecCSDynamicInformation), &information) == errSecSuccess,
               let reported = (information as? [String: Any])?[kSecCodeInfoUnique as String] as? Data,
-              expected.contains(reported), let running = kernelHash(pid), expected.contains(running) else {
+              expected.contains(reported), let running = kernelHash(pid), expected.contains(running),
+              constraints.isEmpty || LaunchConstraints.running(pid: pid)?.isSuperset(of: constraints) == true else {
             throw ClusterConfigurationError.invalid("The launched executable is not the verified installed one")
         }
     }

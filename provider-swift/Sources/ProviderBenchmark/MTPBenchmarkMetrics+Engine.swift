@@ -23,6 +23,7 @@ extension MTPBenchmarkMetrics {
             depthSelections: Dictionary(
                 uniqueKeysWithValues: value.depthSelections.map { (String($0.key), $0.value) }),
             controllerFallbacks: value.controllerFallbacks,
+            prefoldWindows: value.prefoldWindows > 0 ? value.prefoldWindows : nil,
             costInputs: value.costInputs.map {
                 CostInput(
                     decodeRowBucket: $0.decodeRowBucket,

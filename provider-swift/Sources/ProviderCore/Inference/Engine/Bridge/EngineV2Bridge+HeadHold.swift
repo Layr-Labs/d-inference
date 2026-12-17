@@ -11,6 +11,26 @@ enum LocalHeadHold {
     @TaskLocal static var enabled = true
 }
 
+/// `DARKBLOOM_LOCAL_HEAD_HOLD_WAKE`: off by default. On (`1`, `on`, `true` or `yes`, any case), a held head's wait
+/// between looks also ends when the bridge records the request's first token or its end (`wakeHeadHold`), so the head
+/// goes out with the first token instead of at the hold's next look.
+///
+/// The looks double from 1 ms up to `queuePollInterval` and read the engine's published waiting count, which flips
+/// only after the step that admits the request has been launched. So a request whose admitting step publishes after
+/// the 31 ms look is released at the 63 ms one (the 127 ms one past that, and so on), with every token produced
+/// meanwhile in one burst: on sd2 the local API's first content arrived at ~49, ~83, ~150 or ~283 ms, by look.
+/// The wake ends that wait at the first token. Same tokens; a request the engine ends before admitting it still gets
+/// the memory 503 before any header. Every model on this Mac's local API; coordinator requests hold no head.
+enum LocalHeadHoldWake {
+    static let environmentKey = "DARKBLOOM_LOCAL_HEAD_HOLD_WAKE"
+    private static let onWords: Set<String> = ["1", "on", "true", "yes"]
+
+    static func isEnabled(environment: [String: String] = ProcessInfo.processInfo.environment) -> Bool {
+        guard let raw = environment[environmentKey] else { return false }
+        return onWords.contains(raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased())
+    }
+}
+
 extension EngineV2Bridge {
     /// A held head (`heldHeads`): the request still waits for the engine to admit it, or the engine ended it before
     /// admitting it for this Mac's memory.
@@ -51,13 +71,46 @@ extension EngineV2Bridge {
                 throw MultiModelBatchSchedulerEngineError.tokenBudgetExhausted(OwnerMemoryWait.busyRefusal)
             }
             do {
-                try await Task.sleep(for: min(wait, remaining ?? wait))
+                if headHoldWakes {
+                    try await sleepOrWakeHeadHold(id: id, for: min(wait, remaining ?? wait))
+                } else {
+                    try await Task.sleep(for: min(wait, remaining ?? wait))
+                }
             } catch {
                 cancel(requestId: id)
                 throw error
             }
             wait = min(wait * 2, queuePollInterval)
         }
+    }
+
+    /// The hold's wait between looks under `LocalHeadHoldWake`: `duration`, or until `wakeHeadHold(id:)`. Throws
+    /// `CancellationError` when the task is cancelled, as `Task.sleep` does.
+    private func sleepOrWakeHeadHold(id: String, for duration: Duration) async throws {
+        let timer = Task { [weak self] in
+            do { try await Task.sleep(for: duration) } catch { return }
+            await self?.wakeHeadHold(id: id)
+        }
+        defer { timer.cancel() }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                headHoldWakers.removeValue(forKey: id)?.resume()
+                headHoldWakers[id] = continuation
+            }
+        } onCancel: {
+            Task { [weak self] in await self?.wakeHeadHold(id: id) }
+        }
+        try Task.checkCancellation()
+    }
+
+    /// Ends a held head's wait between looks now: its first token or its end was recorded (or its timer ran out),
+    /// so the hold looks again at once. No-op when nothing waits.
+    func wakeHeadHold(id: String) {
+        headHoldWakers.removeValue(forKey: id)?.resume()
+    }
+
+    func setHeadHoldWakeForTesting(_ wakes: Bool) {
+        headHoldWakes = wakes
     }
 
     /// The hold's first wait after its first look: an idle engine steps within a millisecond (EngineV2's idle
@@ -72,6 +125,8 @@ extension EngineV2Bridge {
     /// is refused as larger than the slot holds idle instead of waiting.
     func recordHeadHoldRefusal(id: String, reason: CBv2FinishReason) {
         guard heldHeads[id] != nil else { return }
+        // After any refusal below is recorded, so the woken hold finds it.
+        defer { wakeHeadHold(id: id) }
         switch reason {
         case .terminal(cause: .admissionTimeout, _):
             heldHeads[id] = .refused(Self.headHoldLeaseExpired)

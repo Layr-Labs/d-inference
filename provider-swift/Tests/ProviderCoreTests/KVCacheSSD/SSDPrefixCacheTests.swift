@@ -290,6 +290,37 @@ struct SSDBlockStoreTests {
         #expect(!FileManager.default.fileExists(atPath: url.path))
     }
 
+    @Test func cacheScanStopsBeforeReadingOverBudgetAndLeavesTheFileIntact() throws {
+        let dir = try tempDir("header-scan-budget")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let kek = SymmetricKey(size: .bits256)
+        let tag = "aabbccdd00112233445566778899eeff"
+        let url = SSDBlockStore.fileURL(root: dir, tag16Hex: tag)
+        let cache = makeCache(dir: dir, kek: kek, clock: ClockBox(1_001))
+        defer { cache.close() }
+        let metadata = SSDBlockMetadata(
+            lookupTag: tag + String(repeating: "0", count: 32), weightHash: "test-weight-hash",
+            layoutEpoch: SSDBlockStore.layoutEpoch(blockSize: fixtureBlockSize, layerKinds: fixtureLayerKinds),
+            blockSize: fixtureBlockSize, layerCount: fixtureLayerKinds.count,
+            chunks: [.init(layerIndex: 0, tensor: 0, shape: [1], dtype: "float16")],
+            chunkPlaintextSizes: [32], createdAt: 1_000)
+        try SSDBlockStore.write(to: url, metadata: metadata, chunks: [Data(repeating: 7, count: 32)], kekKey: kek)
+        cache.scanOnDisk(maximumScanHeaderBytes: 24)
+        #expect(cache.index.count == 0)
+        #expect(FileManager.default.fileExists(atPath: url.path))
+
+        var invalid = try Data(contentsOf: url)
+        invalid[20] = UInt8(SSDBlockStore.exactWrappedDEKBytes - 1)
+        try invalid.write(to: url)
+        var reads: [Int] = []
+        #expect(throws: SSDBlockStoreError.self) {
+            _ = try SSDBlockStore.readHeaderOnly(from: url, beforeRead: {
+                if $0 > 0 { reads.append($0) }
+            })
+        }
+        #expect(reads == [24])
+    }
+
     @Test("header length fields decode correctly across sizes (unaligned-safe byte decode)")
     func headerLengthFieldsDecode() throws {
         // Regression (Codex, v0.7.5 SSD review — SSDBlockStore DBK3 header

@@ -3,10 +3,8 @@ import ArgumentParser
 import Logging
 import ProviderCore
 
-// NOTE: entry point lives in main.swift (not @main here). The long-running serve
-// modes are hosted under an NSApplication(.accessory) run loop so the process can
-// receive APNs code-identity challenges (v0.6.0); see ProviderAppKitHost. All
-// other commands run through the normal async dispatch.
+// Entry point lives in main.swift. In-process serving owns drain signals for
+// the command's lifetime (ProviderAppKitHost).
 //
 // The availability annotation is required because we invoke `Darkbloom.main()`
 // from main.swift instead of via `@main` (which would synthesize it): an async
@@ -16,9 +14,14 @@ struct Darkbloom: AsyncParsableCommand {
 
     // Bootstrap swift-log to write to stderr so launchd captures output
     // in provider.log. Without this, all Logger calls go to the no-op
-    // handler and produce zero output.
+    // handler and produce zero output. A release build withholds free-form
+    // text there (`ProviderLogRedaction`; MLX's lines from `main.swift`).
     static let _bootstrapLogging: Void = {
-        LoggingSystem.bootstrap { QuietShutdownLogHandler(StreamLogHandler.standardError(label: $0)) }
+        let release = ServiceLaunchCheck.enforcedInThisBuild
+        LoggingSystem.bootstrap { label in
+            let stream = StreamLogHandler.standardError(label: label)
+            return QuietShutdownLogHandler(release ? WithheldLogLineHandler(label: label, inner: stream) : stream)
+        }
     }()
 
     static let configuration = CommandConfiguration(
@@ -81,11 +84,14 @@ struct Darkbloom: AsyncParsableCommand {
 
     /// The command `arguments` name, parsed as ArgumentParser's own `main()` parses them. A parse error (a mistyped
     /// flag, options `validate()` refuses together) ends the process with its usage block, as before (`main.swift` and
-    /// the AppKit host; a command's own refusal once it runs: `exit(afterRunWithError:)`).
-    static func parseAsRootOrExit(_ arguments: [String]) -> any ParsableCommand {
+    /// the serving host; a command's own refusal once it runs: `exit(afterRunWithError:)`).
+    static func parseAsRootOrExit(
+        _ arguments: [String], onError: () -> Void = {}
+    ) -> any ParsableCommand {
         do {
             return try parseAsRoot(arguments)
         } catch {
+            onError()
             exit(withError: error)
         }
     }
@@ -166,7 +172,7 @@ extension Darkbloom {
     }
 
     /// This process's arguments as `main` hosts and parses them (`expandingToolShortcuts`), for a later check that
-    /// must agree with `main`, such as whether the AppKit host runs.
+    /// must agree with `main`, such as whether the serving host runs.
     static var commandLineArguments: [String] { expandingToolShortcuts(Array(CommandLine.arguments.dropFirst())) }
 }
 
@@ -223,6 +229,9 @@ func loadRuntimeSnapshot(configOptions: ConfigOptions) throws -> RuntimeSnapshot
 
 func loadRuntimeSnapshot(configPath rawPath: String?) throws -> RuntimeSnapshot {
     let loaded = try loadRuntimeConfiguration(configPath: rawPath)
+    // Before the scan quotes any model: the n-gram residency the SDK will load
+    // a native Qwen4 model with decides how much memory it is quoted.
+    Qwen4NgramResidency.apply(byModel: loaded.config.backend.qwen4NgramResidencyByModel)
     let configuredDirectory = try ConfigManager.modelCacheDirectory(
         in: loaded.config, relativeTo: loaded.configPath)
     let cacheDirectory = ModelScanner.resolveCache(configuredDirectory: configuredDirectory).url

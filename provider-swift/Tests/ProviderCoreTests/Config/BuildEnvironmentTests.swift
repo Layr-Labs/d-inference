@@ -1,3 +1,4 @@
+import DarkbloomClusterRemote
 import Foundation
 import Testing
 
@@ -60,8 +61,9 @@ struct BuildEnvironmentTests {
     /// the dev branch, where a plain build is a dev build.
     @Test func installDefaultsFollowTheBuildEnvironment() {
         let current = BuildEnvironment.current
-        // The SSD cache key's second generation: no release from 0.10.15 on
-        // opens or keeps a key stored by an earlier one (`retiredServices`).
+        // The SSD cache key's second generation, kept in the key epoch's
+        // keychain group: no build opens or keeps a key stored in an earlier
+        // epoch (`retiredEntries`).
         #expect(KeychainWrappedKEKStorage.defaultService == "\(current.keychainServicePrefix).kv.kek.v2")
         #expect(PersistentEnclaveKey.defaultLabel == "\(current.keychainServicePrefix).provider.attestation-signing.v2")
         #expect(LaunchAgent.label == current.launchAgentLabel)
@@ -118,6 +120,49 @@ struct BuildEnvironmentTests {
         #expect(staging.modelRevisionRef == "darkbloom-staging")
         #expect(staging.keychainServicePrefix == "io.darkbloom.staging")
         #expect(staging.installDirectory(home: URL(fileURLWithPath: "/Users/op")).path == "/Users/op/.darkbloom-staging")
+    }
+
+    /// The pen-test build reaches only the pen-test: its coordinator and its
+    /// own CDN, never the production model CDN.
+    @Test func pentestValuesPointAtThePentestOnly() {
+        let pentest = BuildEnvironment.pentest
+        #expect(pentest.coordinatorWebSocketURL == "wss://api.pentest.darkbloom.dev/ws/provider")
+        #expect(pentest.coordinatorHTTPURL == "https://api.pentest.darkbloom.dev")
+        #expect(pentest.modelCDNURL == "https://cdn.pentest.darkbloom.dev")
+        for other in BuildEnvironment.allCases where other != .pentest {
+            #expect(URL(string: other.coordinatorHTTPURL)?.host != URL(string: pentest.coordinatorHTTPURL)?.host)
+        }
+    }
+
+    @Test func pentestIdentityIsSuffixed() {
+        let pentest = BuildEnvironment.pentest
+        #expect(pentest.cliName == "darkbloom-pentest")
+        #expect(pentest.enclaveName == "darkbloom-enclave-pentest")
+        #expect(pentest.appBundleName == "Darkbloom Pentest.app")
+        #expect(pentest.appDisplayName == "Darkbloom Pentest")
+        #expect(pentest.installDirectoryName == ".darkbloom-pentest")
+        #expect(pentest.configDirectoryName == ".config/darkbloom-pentest")
+        #expect(pentest.legacyConfigDirectoryNames == [])
+        #expect(pentest.launchAgentLabel == "io.darkbloom.provider.pentest")
+        #expect(pentest.watchdogAgentLabel == "io.darkbloom.watchdog.pentest")
+        #expect(pentest.clusterServiceLabelPrefix == "io.darkbloom.cluster-service.pentest.")
+        #expect(pentest.defaultLocalPort == 8003)
+        #expect(pentest.clusterPortOffset == 30)
+        #expect(pentest.keychainServicePrefix == "io.darkbloom.pentest")
+        #expect(pentest.installDirectory(home: URL(fileURLWithPath: "/Users/op")).path == "/Users/op/.darkbloom-pentest")
+    }
+
+    /// Production and the pen-test keep production's serving rules; dev and
+    /// staging keep their developer switches.
+    @Test func onlyProductionAndThePentestKeepProductionServingRules() {
+        #expect(BuildEnvironment.allCases.filter(\.keepsProductionServingRules) == [.prod, .pentest])
+    }
+
+    /// The orphan sweep knows an owner by the CLI of each build environment.
+    /// darkbloom-cluster cannot import the build identity, so its list is a
+    /// copy; it must name exactly the identity file's CLIs.
+    @Test func theOrphanSweepKnowsTheCLIOfEveryEnvironment() {
+        #expect(ClusterOrphanReaper.ownerExecutableNames == Set(BuildEnvironment.allCases.map(\.cliName)))
     }
 
     @Test func environmentsShareNoPathPortOrLabel() {

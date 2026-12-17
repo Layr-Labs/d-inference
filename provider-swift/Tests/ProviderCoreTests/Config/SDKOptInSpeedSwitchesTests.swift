@@ -3,9 +3,9 @@ import Testing
 
 /// The SDK's speed switches: the provider turns the measured ones on by
 /// default (top-k-first sampling, the finishing-prompt lane) and leaves the
-/// others off; Inkling 2 DSpark row blocks is on only on an M5 Ultra
-/// (`SDKChipScopedDefaultsTests`). Every default-on key reaches an installed
-/// service, so its `0` kill switch does.
+/// others off, Inkling 2 DSpark row blocks included (no chip turns it on in
+/// this release). Every default-on key reaches an installed service, so its
+/// `0` kill switch does.
 @Suite("SDK speed switches")
 struct SDKOptInSpeedSwitchesTests {
     static let onKeys = ["DARKBLOOM_CBV2_TOPK_FIRST", "DARKBLOOM_CBV2_FINISHING_PROMPT_LANE"]
@@ -38,7 +38,7 @@ struct SDKOptInSpeedSwitchesTests {
     }
 
     @Test func theUnmeasuredOrSlowerSwitchesStayOff() {
-        for key in ["DARKBLOOM_INKLING2_DSPARK_PIPELINED",
+        for key in ["DARKBLOOM_INKLING2_DSPARK_ROW_BLOCKS", "DARKBLOOM_INKLING2_DSPARK_PIPELINED",
                     "DARKBLOOM_INKLING2_DSPARK_COMPILED_CHAIN", "DARKBLOOM_INKLING2_DSPARK_CERTIFIED",
                     "DARKBLOOM_INKLING_MTP_COUPLED", "DARKBLOOM_GEMMA4_MTP_COUPLED", "DARKBLOOM_GEMMA4_CB_OPS",
                     "DARKBLOOM_INKLING2_MTP_CB_OPS"] {

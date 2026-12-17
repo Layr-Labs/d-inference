@@ -397,11 +397,18 @@ struct InboundDecodeTests {
 
     @Test("a malformed value for one field never discards the other")
     func samplingOverridesFieldIndependence() {
-        // Negative seed can't decode as UInt64 — logit_bias must survive.
+        // A seed that is not an integer can't decode — logit_bias must survive.
         let badSeed = sampling(
-            #"{"model":"m","messages":[],"logit_bias":{"9":-5},"seed":-1}"#)
+            #"{"model":"m","messages":[],"logit_bias":{"9":-5},"seed":1.5}"#)
         #expect(badSeed?.logitBias == ["9": -5])
         #expect(badSeed?.seed == nil)
+        // Any integer seed (`SeedAnyInteger`): a negative one is its bit pattern.
+        SeedAnyInteger.$override.withValue(true) {
+            let negativeSeed = sampling(
+                #"{"model":"m","messages":[],"logit_bias":{"9":-5},"seed":-1}"#)
+            #expect(negativeSeed?.logitBias == ["9": -5])
+            #expect(negativeSeed?.seed == UInt64(bitPattern: -1))
+        }
         // Non-object logit_bias — seed must survive.
         let badBias = sampling(
             #"{"model":"m","messages":[],"logit_bias":"junk","seed":3}"#)

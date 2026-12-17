@@ -1,18 +1,17 @@
 # The local API: an OpenAI-compatible server on your Mac
 
-> Last updated: 2026-12-01
+> Last updated: 2026-12-11
 
-Your Mac's models as an OpenAI-compatible HTTP server for your own tools,
-served two ways: **Both**, the default (`darkbloom start`: beside the Darkbloom
-network, which keeps serving while you use the Mac; `--me-first` pauses it for
-you), or **Only me** (`darkbloom local` or `darkbloom start --local`: no
-coordinator, no earnings). For anyone whose own tools should call the models this Mac
-hosts. A request this Mac serves never leaves it and is never billed. With an
-account key saved, one it can't take can go on to your other Macs, free, and
-with `my-macs-first` to the Darkbloom network, billed
-([the local router](#when-this-mac-cant-take-a-request-the-local-router)). A first
-`darkbloom start` serves Both and saves it, asking nothing ([Use your Mac
-yourself, first](./local-first.md)); `darkbloom --opencode` also sets OpenCode up
+Serve your Mac's models through an OpenAI-compatible HTTP server for your tools.
+Use **Only me** with `darkbloom start --local` for personal requests or
+`darkbloom start --network` to serve fleet requests. Single-Mac debug builds
+also support **Both**, which serves the local API beside the network. In that
+mode, `--me-first` pauses network serving while you use the Mac.
+A request this Mac serves stays on the Mac and is free. With an account key
+saved, one it can't take can go to your other Macs for free, and
+`my-macs-first` can route it to the billed Darkbloom network
+([local router](#when-this-mac-cant-take-a-request-the-local-router)).
+`darkbloom --opencode` also sets OpenCode up
 ([Use it from OpenCode or Hermes](./local-first.md#use-it-from-opencode-or-hermes)).
 
 Chat completions accept `stop` as a string or string array and pass explicit
@@ -22,6 +21,10 @@ as a pair's local API. Capture still depends on the selected native
 runtime: an unsupported cluster mode returns `logprob_capture_unsupported`
 before reservation. Shared API tests do not establish native feature support.
 See [inference and logprob admission](../architecture/inference.md).
+
+Saving a router account key requires the current epoch's data-protection
+Keychain access group. A build without the entitlement can still read an
+existing legacy login-keychain item.
 
 ## Prerequisites
 
@@ -254,17 +257,23 @@ take it (`LocalRouter`, `provider-swift/Sources/ProviderCore/Server/LocalRouter*
 | `my-macs` (the default once a key is saved) | Passed to the coordinator with `X-Darkbloom-Route: self`: only your Macs answer, free |
 | `my-macs-first` | Passed to the coordinator with `X-Darkbloom-Route: prefer`: your Macs first (free), then the network, billed to your balance. The coordinator picks among the Macs that can take the request now, so a busy Mac of yours doesn't hold it while another Mac, yours or the network's, can take it. `prefer` reserves the price up front even when one of your Macs answers: on any `402` (no balance, or the key's spend cap), the request is sent once more with `self` (your Macs only, free, never spending) |
 
-**Requests from other machines never use the paid network; they can use this
-Mac and your other Macs.** A local API that listens beyond loopback (a pair's
-Both, me first or Only me API on `0.0.0.0`, or any `--bind`) can be reached by
-anyone there with its key, and a request this Mac can't take would go on with
-this Mac's account key. So the router decides per connection, from its TCP
-peer and never from a header (`LocalHTTPClient`): a peer that isn't loopback
-(`127.0.0.0/8`, `::1`, or an IPv4 loopback peer seen as `::ffff:127.x.y.z`)
-gets `my-macs-first` as `my-macs` (`self` only, never `prefer`), and its
-`/v1/models` lists no network model. Programs on this Mac keep the route as
-saved. A connection's peer is read once, when it opens, and nothing is added to
-this Mac's own path.
+**Requests from other machines, or relayed through a reverse proxy on this Mac,
+never use the paid network; they can use this Mac and your other Macs.** A local
+API that listens beyond loopback (a pair's Both, me first or Only me API on
+`0.0.0.0`, or any `--bind`), or a loopback listener fronted by a reverse proxy on
+the same Mac, can be reached by external callers with its key, and a request this
+Mac can't take would go on with this Mac's account key. So the router requires a
+direct local caller (`LocalHTTPClient.isDirectLocalCaller`,
+`paidNetworkFallbackPermitted`): a peer that isn't loopback (`127.0.0.0/8`,
+`::1`, or an IPv4 loopback peer seen as `::ffff:127.x.y.z`), any request
+carrying reverse-proxy forwarding headers (`Forwarded`, `Via`,
+`X-Forwarded-For`, `X-Forwarded-Host`, `X-Forwarded-Proto`, `X-Real-IP`,
+`CF-Connecting-IP`, `True-Client-IP`, `X-Original-Forwarded-For`,
+`X-Client-IP`), or any request failing direct-local host/origin checks gets
+`my-macs-first` as `my-macs` (`self` only, never `prefer`), and its `/v1/models`
+lists no network model. Direct programs on this Mac keep the route as saved. A
+connection's peer is read once, when it opens, and reverse-proxy header
+detection fails closed per request.
 
 `darkbloom route this-mac`, `darkbloom route my-macs` and
 `darkbloom route my-macs-first` save the route; the last two need a saved
@@ -494,7 +503,7 @@ chat-upload interception → the upstream `MLXLMServer` router
 |---|---|---|
 | GET | `/health`, `/v1/health` | Unauthenticated |
 | GET | `/models`, `/v1/models` | Advertised catalog, not just resident models, merged by the [local router](#when-this-mac-cant-take-a-request-the-local-router) |
-| GET | `/props`, `/metrics` | `/metrics` adds per-slot MTP and serving-posture lines (`provider-swift/Sources/ProviderCore/Server/LocalMetricsResponder.swift`), and the [cache policy counters](#cache-policy-of-local-requests); see [SSD cache observations](../reference/ssd-kv-cache.md#verification) for `prefix_cache_status` |
+| GET | `/props`, `/metrics` | `/metrics` adds per-slot MTP and serving-posture lines (`provider-swift/Sources/ProviderCore/Server/LocalMetricsResponder.swift`): `mtp_enabled`, `mtp_active`, the `mtp_rounds_total` / `mtp_tokens_proposed_total` / `mtp_tokens_accepted_total` counters, `mtp_controller_fallbacks_total{reason}` (the SDK's per-reason plan counts, `CBv2MTPMetrics.controllerFallbacks`: every planned round with decode rows under its reason, such as `ineligible` when a row of the step could not draft, plus skipped rows), `mtp_inactive_reason`, and the [cache policy counters](#cache-policy-of-local-requests); see [SSD cache observations](../reference/ssd-kv-cache.md#verification) for `prefix_cache_status` |
 | POST | `/v1/chat/completions`, `/chat/completions` | Streaming and non-streaming; inline media; body capped at `localInferenceMaxUploadBytes` |
 | POST | `/v1/chat/completions/batch` | Same cap; at most 64 requests ([refused request shapes](#refused-request-shapes)) |
 | POST | `/v1/completions`, `/completions`, `/completion` | Text; upstream 2 MiB body ceiling |
@@ -685,6 +694,7 @@ envelope, the same on one Mac and on a [two-Mac cluster](./two-mac-cluster.md):
 | A reasoning effort that is none of `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` (for example `turbo`), on a model that reasons | HTTP `400` before the prompt renders or any KV is reserved, code `invalid_reasoning_effort`, `param` the field it came in (`reasoning_effort`, `reasoning.effort`, or GLM-5.3-Flash's `chat_template_kwargs.reasoning_effort`): `reasoning_effort must be one of: none, minimal, low, medium, high, xhigh, max.` The request may hold its model first: a cold model loads, and with Both, me first it counts as your use of the Mac. Through the coordinator the same request gets HTTP `400` `invalid inference request` | `provider-swift/Sources/ProviderCore/Inference/Prompting/ReasoningEffort.swift` (`ReasoningEffortPolicy.validate`); `provider-swift/Sources/ProviderCore/Server/StandaloneServer+HTTP.swift` (`CORSResponder`) |
 | On Nemotron 3.5 Super, `reasoning_effort` and `reasoning.effort` that differ, even two names (`high` and `max`). The same effort in both, in any spelling, is served | HTTP `400` at the same point, code `invalid_reasoning_effort`, `param` `reasoning_effort, reasoning.effort`: `reasoning_effort and reasoning.effort must be the same when both are sent, one of: none, minimal, low, medium, high, xhigh, max.` Through the coordinator, HTTP `400` `invalid inference request` | `provider-swift/Sources/ProviderCore/Inference/Prompting/NemotronSuperPromptContract.swift` (`controls(body:)`); `provider-swift/Sources/ProviderCore/Server/StandaloneServer+HTTP.swift` (`CORSResponder`) |
 | `response_format` `json_object`/`json_schema` whose answer stopped at `max_tokens` before it was complete (a reasoning model can spend the whole budget thinking) | HTTP `422`: `The output was cut off by max_tokens before the structured (response_format) answer was complete. Raise max_tokens or lower the reasoning effort, and retry.` Invalid JSON at a natural stop keeps its `422` with the closed internal-failure message. A grammar-constrained answer (Qwen 3.5, 3.6 and 3.8; Bonsai 2 27B and Nemotron 3.5 Lightning on one Mac when the prompt starts in the answer) is checked by the provider instead: one cut at `max_tokens` ends `finish_reason: length` with its content as generated; one that misses at a natural stop is HTTP `422` with the family's closed message, `<family> content does not satisfy the json_schema` (or `is not a single JSON value`, `json_object content must be a JSON object`), after the content already streamed. GLM-5.3-Flash validates its withheld JSON answer itself (`GLM5NextResponseFormat`) and answers a truncated one with that closed `422` | `libs/mlx-swift-lm/Libraries/MLXLMServer/Runtime/MLXOpenAIService.swift` (`MLXOpenAIServiceError.responseFormatCutOffByMaxTokens`); `provider-swift/Sources/ProviderCore/Server/StandaloneServer+HTTP.swift` (`CORSResponder`); `provider-swift/Sources/ProviderCore/Inference/Prompting/JSONAnswerFormat.swift` (`JSONAnswerOutput`); `provider-swift/Sources/ProviderCore/Inference/Prompting/GLM5NextResponseFormat.swift` (`validatedContent`) |
+| A non-streamed answer the model's own output broke: a `response_format` answer that is not the requested JSON or schema (a family whose answers are not grammar-constrained, or a constrained answer's check after generation), or a second tool call under `parallel_tool_calls: false` | HTTP `422` `invalid_request_error`, code `tool_noncompliance`: `The model's answer did not match the requested response_format. Another attempt may succeed.` or `The model returned more than one tool call, but parallel_tool_calls is false. Another attempt may succeed.` It never quotes the request or the output. `DARKBLOOM_LOCAL_NONCOMPLIANCE_CODE=0` restores `Internal inference failure.` with no code | `provider-swift/Sources/ProviderCore/Server/LocalNoncomplianceRefusal.swift`; `provider-swift/Sources/ProviderCore/Server/StandaloneServer+HTTP.swift` (`CORSResponder`) |
 | GLM-5.3-Flash with images or video and a required or named `tool_choice` on any Mac, or `response_format` `json_object`/`json_schema` on a cluster pair | HTTP `400` `Invalid inference request.` (failure code `invalid_request`) before any media decode: only the text path withholds and validates a forced call, and a pair's media routes withhold neither. One Mac serves `json_object`/`json_schema` with images or video as on text: reasoning on its own channel, the answer withheld and validated (`422` when it isn't the JSON asked for). Hidden reasoning (`reasoning.exclude: true`, `include_reasoning: false`, `thinking.display: "omitted"`) is served with media too, its reasoning withheld | `provider-swift/Sources/ProviderCore/Inference/Engine/Scheduler/MultiModelBatchSchedulerEngine.swift` (`prepareCompletion`); `provider-swift/Sources/ProviderCore/Inference/Prompting/GLM5NextPromptPolicy.swift` (`withholdsOutput`, `withholdsReasoning`) |
 | An image or video the model's processor refuses: for Qwen 3.5 and 3.8 a side below `patch_size × merge_size` (32 pixels) or an aspect ratio above 200:1, which it does not upscale; a video without a decodable track; more images or videos than the processor takes | HTTP `400` `Invalid media input.` (failure code `invalid_media`), before the vision tower or any native reservation, never the retryable `503` | `provider-swift/Sources/ProviderCore/Inference/Vision/EngineV2VisionPrefill.swift` (`clientFault(for:)`) |
 | A video whose reader fails on GLM 5.3, MiMo V2.6, Qwen4 or Nemotron Super after its metadata checks passed, or whose audio track's reader fails on MiMo V2.6 | The provider decodes the track once more with a new reader. If that succeeds, the request is served. If it fails again with a decoder, hardware or interruption code, HTTP `503` (failure code `capacity`, error reason `media_memory_unavailable`), which a coordinator retries on another provider; any other second failure is HTTP `400` `Invalid media input.` (failure code `invalid_media`). Each failed pass logs a WARN `engine_health` event, `video_reader_failed` or `audio_reader_failed`, with the reader status and error codes only | `libs/mlx-swift-lm/Libraries/MLXLMCommon/VideoReaderFailure.swift` (`VideoReaderRetry`); `provider-swift/Sources/ProviderCore/Inference/Vision/EngineV2VisionPrefill.swift` (`clientFault(for:)`); `provider-swift/Sources/ProviderCore/Inference/Vision/MiMo/MiMoV26EncodedMediaIngress.swift` (`outwardFailure`); `provider-swift/Sources/ProviderCore/Server/NemotronSuperLocalImageHTTP.swift` (`SuperHTTPErrors.map`) |

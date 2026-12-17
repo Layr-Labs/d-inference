@@ -299,7 +299,7 @@ final class NativePairMemberSession: @unchecked Sendable {
             }
             let mayLaunch = !stopped && committed && currentConnection.isLive && DispatchTime.now().uptimeNanoseconds < prepareDeadline; condition.unlock()
             guard mayLaunch else { throw NativePairMemberError.deadline }
-            for pin in pins { try pin.requireUnchanged() }
+            try installation.requireUnchanged(pins, deadline: prepareDeadline)
             // The owner is opened with one rank-lease grant, never past the
             // coordinator's current one; its endpoint renews it until this
             // session stops it, which the coordinator's lease decides.

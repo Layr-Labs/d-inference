@@ -31,7 +31,7 @@ extension EngineV2Bridge {
                 || performanceMeasurements.freshRate("decode", now: now,
                     maximumAge: ModelCalibrationPolicy.refreshAge) == nil,
             let serviceBudget else { return false }
-        let task = serviceBudget.idleCalibration.startIfIdle(isIdle: { serviceBudget.isIdle },
+        let task = serviceBudget.idleCalibration.startIfIdle(isIdle: calibrationIdleTest(serviceBudget),
             onRetired: onRetired) { [weak self] in
             await self?.runModelCalibration(continuous: continuous, requireNominalPosture: requireNominalPosture,
                 evidenceRefresh: evidenceRefresh)
@@ -88,12 +88,31 @@ extension EngineV2Bridge {
         let complete = succeeded && performanceMeasurements.freshRate("isolated_prefill") != nil
             && performanceMeasurements.freshRate("decode") != nil
         if complete { modelCalibration.bootstrapCompleted = true }
-        let delay = Task.isCancelled || modelCalibration.interrupted
-            ? ModelCalibrationPolicy.interruptionBackoff
+        let interrupted = Task.isCancelled || modelCalibration.interrupted
+        // The first bootstrap gives deadline admission its isolated prefill
+        // rate; preempted, it retries at the next idle gap, not after 30 s.
+        // Evidence probes and native MiMo keep the backoff.
+        let fastRetry = interrupted && !continuous && !evidenceRefresh && calibrationFastRetry
+        let delay = fastRetry ? ModelCalibrationPolicy.fastRetryIdleGap
+            : interrupted ? ModelCalibrationPolicy.interruptionBackoff
             : complete ? ModelCalibrationPolicy.refreshAge : ModelCalibrationPolicy.failureBackoff
         modelCalibration.nextAttempt = ContinuousClock.now.advanced(by: delay)
+        modelCalibration.retryNeedsIdleGap = fastRetry
         modelCalibration.task = nil
         performanceUpdates?.notify()
+    }
+
+    /// `ModelCalibrationPolicy.fastRetry`, or a test's pin.
+    var calibrationFastRetry: Bool {
+        modelCalibration.fastRetryOverride ?? ModelCalibrationPolicy.fastRetry
+    }
+
+    /// The idle test a calibration or shape-warmup session starts on. A fast
+    /// retry also needs the Mac idle for `fastRetryIdleGap`, so neither session
+    /// starts between two requests of a burst.
+    func calibrationIdleTest(_ serviceBudget: WholeMacServiceBudget) -> () -> Bool {
+        let gap = modelCalibration.retryNeedsIdleGap ? ModelCalibrationPolicy.fastRetryIdleGap : nil
+        return { gap.map { serviceBudget.isIdle(for: $0) } ?? serviceBudget.isIdle }
     }
 
     func cancelModelCalibration() -> Task<Void, Never>? {

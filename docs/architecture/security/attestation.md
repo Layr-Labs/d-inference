@@ -1,6 +1,6 @@
 # Provider Attestation
 
-> Last updated: 2026-11-18
+> Last updated: 2026-12-09
 
 Provider attestation binds keys and reported runtime identity to an approved
 process. It does not prove model correctness, physical uniqueness, certified
@@ -12,7 +12,10 @@ Current backend behavior is owned by the latest default branch of
 not current source or deployment state. No backend implementation is retained
 in this repository. The [authorization reference](../../reference/provider-authorization.md)
 describes the consumed contract; provider support does not activate platform policy.
-App Attest is the only verification path.
+App Attest is the only verification path. Its local shadow record uses
+the current epoch's data-protection Keychain access group. On a current-group
+miss, `KeychainShadowKeyStorage` can migrate a record from the former shared
+group or legacy login keychain. The private key stays with Apple's service.
 
 ## Provider connection control
 
@@ -110,6 +113,31 @@ Fresh challenge responses bind the received nonce to current evidence. Never
 reuse a signed response across a new challenge or bypass verification because
 the transport reconnected. Preserve cancellation, deadlines and key ownership.
 The exact verifier and freshness policy live in the external platform.
+
+The Secure Enclave key that signs a challenge also signs the registration
+evidence, so the provider signs only a challenge of the coordinator's shape: a
+nonce that is the canonical standard base64 of 32 bytes, and a timestamp that
+is a UTC RFC 3339 time to the second within five minutes of the provider's
+clock (`SealedChallengeShape.isAttestationChallenge`, checked in
+`AttestationBuilder.signChallenge`). Any other challenge is refused before the
+key is used and gets no reply.
+
+The challenge and status signatures carry purpose labels when the coordinator
+asks for them (`AttestationSigningProtocol`). The provider registers
+`attestation_signing_protocol: 1`; a coordinator that verifies labels then
+sends `signing_protocol: 1` in every challenge to that connection, and the
+provider signs `darkbloom-attestation-challenge-v1`, a NUL byte, then
+`nonce + timestamp`, and `darkbloom-attestation-status-v1`, a NUL byte, then
+the canonical status. The registration evidence is a JSON object and never
+starts with a label, so none of the three signatures can be presented as
+another. A challenge without the field (an older coordinator) gets the
+unlabelled bytes it verifies; one that names an unknown protocol is refused
+unsigned. The coordinator decides per connection from the registration and
+can later refuse unlabelled providers with a code default; until both the
+coordinator and the provider floor require labels, the key still signs
+unlabelled challenge and status bytes for challenges without the field. The
+APNs code-identity reply still signs the bare nonce, whose shape (base64, no
+NUL) differs from every labelled form.
 
 ### Runtime manifest
 

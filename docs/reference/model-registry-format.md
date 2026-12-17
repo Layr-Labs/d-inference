@@ -1,6 +1,6 @@
 # Model registry format
 
-> Last updated: 2026-12-03
+> Last updated: 2026-12-16
 
 Exact shapes for everything the model registry stores or accepts: the
 `manifest.json` a publisher uploads to R2, the registration and admin requests,
@@ -52,6 +52,14 @@ load, so a request can ask for
 [Transformers' tool JSON](../architecture/inference.md#tool-json-as-transformers-renders-it)
 (`provider-swift/Sources/ProviderCoreFoundation/HFTemplateFilters.swift`); the
 file, its hash and the prompt contract stay the same.
+
+A `qwen4_moe` (Qwen4-35B-A3B) artifact must carry `tokenizer.json` and
+`chat_template.jinja` at its root: its upstream tokenizer is remote code, and
+discovery skips a snapshot without them
+(`provider-swift/Sources/ProviderCore/Inference/Prompting/Qwen4CompatTokenizer.swift`).
+Its scan quote follows the n-gram residency the SDK loads it with; only SSD
+rows report `ssd_offloaded_weight_bytes`
+([Qwen4-35B-A3B support](qwen4-35b-a3b-support.md#n-gram-table-residency-and-memory)).
 
 ### Raw GLM discovery quotation
 
@@ -251,6 +259,15 @@ of an earlier release that receives it as a desired build downloads the
 weights before refusing to advertise them.
 
 ## Hugging Face download artifact
+
+`VerifiedModelArtifacts` captures regular-file bytes for `config.json`,
+`tokenizer.json`, `tokenizer_config.json`, `chat_template.jinja` and
+`preprocessor_config.json`, including files reached through snapshot symlinks.
+The per-file limit is 64 MiB and `config.json` is required. The capture records
+SHA-256 per file and hashes the filename-sorted manifest, encoded as one
+filename, tab, lowercase hex digest and newline per record. The serving
+tokenizer uses the captured bytes. Enforced loads compare the snapshot files
+with the capture again before publishing the model slot.
 
 `registerModelRequest.hugging_face_artifact` is an optional object stored on
 `model_versions.hugging_face_artifact` (nullable JSONB) and emitted on each

@@ -102,14 +102,19 @@ struct SealedTerminalFieldsTests {
         }
         #expect(completed != nil)
         #expect(await fixture.loop.stats.requestsServed == 1)
+        // The journal stores a keyed digest of each request ID; its key exists
+        // once the first record is written.
         var recorded: [String] = []
+        var servedDigest: String?
         let deadline = ContinuousClock.now + .seconds(10)
         while ContinuousClock.now < deadline {
             recorded = ProviderUsageHistory.read(url: fixture.usageHistoryFile).map(\.id)
-            if recorded.contains(served) { break }
+            servedDigest = ProviderUsageHistory.requestDigester(historyURL: fixture.usageHistoryFile)?(served)
+            if let servedDigest, recorded.contains(servedDigest) { break }
             try await Task.sleep(for: .milliseconds(20))
         }
-        #expect(recorded == [served])
+        let expected = try #require(servedDigest)
+        #expect(recorded == [expected])
         #expect(await fixture.stop(task))
     }
 

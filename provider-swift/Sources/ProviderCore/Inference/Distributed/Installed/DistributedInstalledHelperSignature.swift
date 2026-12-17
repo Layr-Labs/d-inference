@@ -1,4 +1,5 @@
 import CryptoKit
+import DarkbloomProcessHardening
 import Darwin
 import Foundation
 import Security
@@ -17,6 +18,12 @@ struct DistributedInstalledHelper: Sendable, Equatable {
     static let planner = Self(identifier: "io.darkbloom.darkbloom-cluster-plan")
     /// `ClusterPlacementInstallation.toolName`.
     static let plannerName = "darkbloom-cluster-plan"
+
+    /// The launch constraints a release signs into this helper (`scripts/sign-cluster-helpers.sh`). The worker
+    /// carries a parent constraint: the kernel starts it only from Darkbloom's own signed executable, so it runs
+    /// with the exception handlers, bootstrap port and environment of a Darkbloom process, never with those of a
+    /// program that started it directly. The placement tool, which holds no prompt, runs over SSH from a shell.
+    var launchConstraints: LaunchConstraints { self == .worker ? .parent : [] }
 }
 
 /// The running provider's own code signature, from which the launch
@@ -27,7 +34,8 @@ struct DistributedInstalledHelper: Sendable, Equatable {
 /// saved setup names, and a setup without a coordinator approval pins them by
 /// hashes taken from those same files. A provider signed with a certificate
 /// therefore launches a helper only if it is signed with the same leaf
-/// certificate and carries that helper's identifier: checked strictly on the
+/// certificate and carries that helper's identifier and launch constraints
+/// (`DistributedInstalledHelper.launchConstraints`): checked strictly on the
 /// file before the spawn, and on the suspended child before anything is
 /// written to it (`DistributedInstalledLaunchImage.require`). The owner must
 /// moreover be this provider's own image: the kernel's cdhash of the child is
@@ -199,13 +207,21 @@ enum DistributedInstalledHelperSignature: Sendable, Equatable {
             return (nil, "This build has no Developer ID signature; its cluster helpers are checked against their pinned bytes only.")
         case .signed(let signer):
             let helpers = [(DistributedInstalledHelper.owner, owner), (.worker, worker)] + (planner.map { [(.planner, $0)] } ?? [])
-            let refusals = helpers.compactMap { helper, file in
-                (try? Self.requireFile(signer, helper, file: file, pinned: nil)) == nil ? Self.refusal(helper) : nil
+            let refusals = helpers.compactMap { helper, file -> String? in
+                do {
+                    try Self.requireFile(signer, helper, file: file, pinned: nil)
+                    return nil
+                } catch ClusterConfigurationError.invalid(let reason) where reason == Self.unconstrained(helper) {
+                    return reason
+                } catch {
+                    return Self.refusal(helper)
+                }
             }
             guard refusals.isEmpty else { return (false, refusals.joined(separator: "; ") + ". The pair is not served until this is fixed.") }
             return (true, planner == nil
-                ? "The owner is this Darkbloom's own executable and the worker is signed with its Developer ID."
-                : "The owner is this Darkbloom's own executable and the worker and placement tool are signed with its Developer ID.")
+                ? "The owner is this Darkbloom's own executable and the worker is signed with its Developer ID to start only under Darkbloom."
+                : "The owner is this Darkbloom's own executable, the worker is signed with its Developer ID to start only under Darkbloom, "
+                    + "and the placement tool is signed with its Developer ID.")
         }
     }
 
@@ -222,6 +238,10 @@ enum DistributedInstalledHelperSignature: Sendable, Equatable {
     private static func requireFile(_ signer: Signer, _ helper: DistributedInstalledHelper, file: URL,
                                     pinned: Set<Data>?) throws {
         try requireFile(file, requirement: signer.requirement(helper), helper: helper)
+        guard helper.launchConstraints.isEmpty
+                || LaunchConstraints.file(at: file.path)?.isSuperset(of: helper.launchConstraints) == true else {
+            throw ClusterConfigurationError.invalid(unconstrained(helper))
+        }
         guard helper == .owner else { return }
         let images = try pinned ?? DistributedInstalledFiles.digest(file, maximumBytes: 256 << 20, executable: true,
             deadline: DispatchTime.now().uptimeNanoseconds + 30_000_000_000).identity.codeDirectoryHashes
@@ -239,7 +259,10 @@ enum DistributedInstalledHelperSignature: Sendable, Equatable {
             guard let pinned, !pinned.isEmpty else { throw ClusterConfigurationError.invalid(refusal(helper)) }
             expected = pinned
         }
-        return { pid in try DistributedInstalledLaunchImage.require(pid: pid, expected: expected, requirement: requirement) }
+        return { pid in
+            try DistributedInstalledLaunchImage.require(pid: pid, expected: expected, requirement: requirement,
+                                                        constraints: helper.launchConstraints)
+        }
     }
 
     /// Strict validation of every architecture of the file, against the requirement.
@@ -261,5 +284,10 @@ enum DistributedInstalledHelperSignature: Sendable, Equatable {
             return "The cluster owner this setup names is not this Darkbloom's own signed executable; if Darkbloom was just updated, restart it, otherwise reinstall Darkbloom and run the cluster setup again"
         }
         return "This Mac's cluster helper \(identifier) is not signed by the same Developer ID as this Darkbloom; reinstall Darkbloom"
+    }
+
+    /// A helper signed by the Developer ID without the launch constraints a release gives it.
+    static func unconstrained(_ helper: DistributedInstalledHelper) -> String {
+        "This Mac's cluster helper \(helper.identifier ?? "owner") is not signed to start only under Darkbloom; reinstall Darkbloom"
     }
 }

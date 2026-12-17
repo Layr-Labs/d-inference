@@ -8,11 +8,49 @@ public enum PromptContractIdentity {
     public static let blockHashVersion = "darkbloom-block-chain-v1"
     public static let blockSize: UInt32 = 256
 
+    /// Qwen4-35B-A3B's types. Its prompts are not swift-jinja renders of its
+    /// template: the native encoder (`encoding_qwen4.py`'s port) prints tool
+    /// JSON as Transformers does and tokenizes each segment on its own, and
+    /// with the encoder off the template renders with Transformers' filters.
+    /// No coordinator prompt sidecar renders either, so a plan made from the
+    /// shared renderer would contradict every receipt
+    /// (`prompt_anchor_mismatch`). Its contract names its own renderer, which
+    /// no sidecar or verified artifact matches: nothing plans its prompts
+    /// until the platform renders them the same way (`renderer(modelType:environment:)`).
+    public static let qwen4MoEModelTypes: Set<String> = ["qwen4_moe", "qwen4_moe_text"]
+    /// The renderer of a `qwen4_moe` contract with the native encoder on (the default).
+    public static let qwen4NativeEncoderRenderer = "qwen4-native-encoder-v1"
+    /// The renderer of a `qwen4_moe` contract with `DARKBLOOM_QWEN4_NATIVE_ENCODER=0`.
+    public static let qwen4TemplateRenderer = "qwen4-moe-template-transformers-json-v1"
+    /// The native encoder's switch (`Qwen4NativeChatEncoding` in ProviderCore).
+    public static let qwen4NativeEncoderEnvironmentKey = "DARKBLOOM_QWEN4_NATIVE_ENCODER"
+
+    /// Whether `qwen4_moe` prompts come from the native encoder: unless the
+    /// switch is `0`, `false`, `no` or `off`.
+    public static func qwen4NativeEncoderEnabled(environment: [String: String]) -> Bool {
+        let raw = environment[qwen4NativeEncoderEnvironmentKey]?.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+        return !["0", "false", "no", "off"].contains(raw ?? "")
+    }
+
+    /// The renderer component of the contract of a model of `modelType`:
+    /// `rendererVersion` for every family but Qwen4-35B-A3B's
+    /// (`qwen4MoEModelTypes`), which gets its own.
+    public static func renderer(
+        modelType: String?, environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> String {
+        guard let type = modelType?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              qwen4MoEModelTypes.contains(type) else { return rendererVersion }
+        return qwen4NativeEncoderEnabled(environment: environment) ? qwen4NativeEncoderRenderer : qwen4TemplateRenderer
+    }
+
     public enum Error: Swift.Error, Equatable {
         case invalidArtifact
     }
 
-    public static func compute(files: [ManifestFile]) throws -> String {
+    /// `renderer`: `rendererVersion` unless the model renders its own way
+    /// (`renderer(modelType:environment:)`).
+    public static func compute(files: [ManifestFile], renderer: String = rendererVersion) throws -> String {
         let artifacts = files.filter {
             $0.role == "tokenizer" || $0.role == "template" || $0.role == "config"
         }.sorted {
@@ -41,7 +79,7 @@ public enum PromptContractIdentity {
         }
         for (name, value) in [
             ("normalization", normalizationVersion),
-            ("renderer", rendererVersion),
+            ("renderer", renderer),
             ("tokenizer", tokenizerVersion),
             ("block_hash", blockHashVersion),
         ] {
@@ -53,7 +91,11 @@ public enum PromptContractIdentity {
         return SHA256.hash(data: encoded).map { String(format: "%02x", $0) }.joined()
     }
 
-    public static func compute(modelDirectory: URL) throws -> String {
+    /// The contract of the model in `modelDirectory`, its renderer chosen by
+    /// its `config.json` `model_type` (`renderer(modelType:environment:)`).
+    public static func compute(
+        modelDirectory: URL, environment: [String: String] = ProcessInfo.processInfo.environment
+    ) throws -> String {
         let root = modelDirectory.standardizedFileURL
         let rootPrefix = root.path.hasSuffix("/") ? root.path : root.path + "/"
         let standaloneTemplate = root.appendingPathComponent("chat_template.jinja")
@@ -72,6 +114,7 @@ public enum PromptContractIdentity {
             throw Error.invalidArtifact
         }
         var files: [ManifestFile] = []
+        var modelType: String?
         for case let entry as URL in enumerator {
             let name = entry.lastPathComponent
             guard ModelScanner.integrityFileNames.contains(name) else { continue }
@@ -83,6 +126,9 @@ public enum PromptContractIdentity {
             guard entryPath.hasPrefix(rootPrefix) else { throw Error.invalidArtifact }
             let relativePath = String(entryPath.dropFirst(rootPrefix.count))
             let data = try Data(contentsOf: entry, options: [.mappedIfSafe])
+            if relativePath == "config.json" {
+                modelType = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["model_type"] as? String
+            }
             files.append(ManifestFile(
                 path: relativePath,
                 sizeBytes: Int64(data.count),
@@ -99,7 +145,7 @@ public enum PromptContractIdentity {
         else {
             throw Error.invalidArtifact
         }
-        return try compute(files: files)
+        return try compute(files: files, renderer: renderer(modelType: modelType, environment: environment))
     }
 
     private static func validRelativePath(_ path: String) -> Bool {

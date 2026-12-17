@@ -288,6 +288,9 @@ private extension ProviderOperationalMessage {
         case .unsupportedOutputControl: .refusalUnsupportedOutputControl
         case .missingUserQuery: .refusalMissingUserQuery
         case .mediaRoleNotRendered: .refusalMediaRoleNotRendered
+        case .emptyMessages: .refusalEmptyMessages
+        case .samplingOutOfRange: .refusalSamplingOutOfRange
+        case .invalidResponseSchema: .refusalInvalidResponseSchema
         }
     }
 }

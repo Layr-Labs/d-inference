@@ -71,6 +71,6 @@ extension DesktopBackend {
     guard let url = URL(string: "\(base)/v1/device/token") else { throw URLError(.badURL) }
     var request = URLRequest(url: url); request.httpMethod = "DELETE"; request.timeoutInterval = 5
     request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
-    _ = try await URLSession.shared.data(for: request)
+    _ = try await CoordinatorURLSession.shared.data(for: request)
   }
 }

@@ -68,10 +68,11 @@ struct LocalContentPartRefusalTests {
         #expect(status == .unprocessableContent)
         #expect(message == MLXOpenAIServiceError.responseFormatCutOffByMaxTokens.errorDescription)
         #expect(message?.contains("max_tokens") == true)
-        // Malformed JSON keeps the closed message (no generated text in the error).
+        // Malformed JSON: a fixed message, never generated text (`LocalNoncomplianceRefusal`, below).
         let (invalidStatus, invalid) = try await render(.invalidResponseFormatOutput("model output was not valid JSON"))
         #expect(invalidStatus == .unprocessableContent)
-        #expect(invalid == InferenceFailureCode.internalFailure.message)
+        #expect(invalid == (LocalNoncomplianceRefusal.enabled
+            ? LocalNoncomplianceRefusal.responseFormatMessage : InferenceFailureCode.internalFailure.message))
         // On the coordinator path: the request's own limit, a client error with the closed vocabulary.
         let error = MLXOpenAIServiceError.responseFormatCutOffByMaxTokens
         #expect(ProviderLoop.mapInferenceErrorToStatus(error) == 422)
@@ -81,6 +82,67 @@ struct LocalContentPartRefusalTests {
         #expect(failure.message == InferenceFailureCode.invalidRequest.message)
         // The shared preparation's refusals are 400s on both paths.
         #expect(ProviderLoop.mapInferenceErrorToStatus(OpenAIRequestValidationError.unsupportedContentPart(type: "input_file")) == 400)
+    }
+}
+
+/// QUAL F34: a plain local refusal of the model's own output (a `response_format`
+/// answer that is not the requested JSON, a second call under
+/// `parallel_tool_calls: false`) is a 422 `invalid_request_error` with code
+/// `tool_noncompliance` and a fixed message naming the contract, not "Internal
+/// inference failure."; `DARKBLOOM_LOCAL_NONCOMPLIANCE_CODE=0` restores that.
+@Suite("Local API: refusals of the model's output name the contract")
+struct LocalNoncomplianceRefusalTests {
+    struct Rendered {
+        let status: HTTPResponse.Status
+        let type: String?
+        let code: String?
+        let message: String?
+        let text: String
+    }
+
+    func render(_ error: MLXOpenAIServiceError) async throws -> Rendered {
+        let context = BasicRequestContext(source: ApplicationRequestContextSource(
+            channel: EmbeddedChannel(), logger: Logger(label: #function)))
+        let request = Request(head: .init(method: .post, scheme: "http", authority: "localhost", path: "/v1/chat/completions"),
+                              body: .init(buffer: ByteBuffer()))
+        let response = try await CORSResponder(inner: PartRefusalThrowingResponder(error: error)).respond(to: request, context: context)
+        let body = PartRefusalCollectedBody()
+        try await response.body.write(body)
+        let text = String(buffer: body.bytes)
+        let envelope = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]
+        let payload = envelope?["error"] as? [String: Any]
+        return Rendered(status: response.status, type: payload?["type"] as? String, code: payload?["code"] as? String,
+                        message: payload?["message"] as? String, text: text)
+    }
+
+    @Test func theModelsBrokenAnswerOrSecondCallIsToolNoncompliance() async throws {
+        try #require(LocalNoncomplianceRefusal.enabled, "the switch is on by default")
+        let answer = try await render(.invalidResponseFormatOutput("Qwen content does not satisfy the json_schema PRIVATE"))
+        #expect(answer.status == .unprocessableContent && answer.type == "invalid_request_error")
+        #expect(answer.code == "tool_noncompliance")
+        #expect(answer.message == LocalNoncomplianceRefusal.responseFormatMessage)
+        #expect(!answer.text.contains("PRIVATE") && !answer.text.contains("json_schema PRIVATE"))
+        let calls = try await render(.multipleToolCallsNotAllowed)
+        #expect(calls.status == .unprocessableContent && calls.code == "tool_noncompliance")
+        #expect(calls.message == LocalNoncomplianceRefusal.parallelToolCallsMessage)
+        // Not the model's output: unchanged.
+        let cut = try await render(.responseFormatCutOffByMaxTokens)
+        #expect(cut.code == nil && cut.message == MLXOpenAIServiceError.responseFormatCutOffByMaxTokens.errorDescription)
+    }
+
+    @Test func theSwitchRestoresTheEarlierWordsAndIsForwarded() {
+        for value in [nil, "", "1", "on", "yes"] as [String?] {
+            #expect(LocalNoncomplianceRefusal.isEnabled(value), "\(value ?? "unset")")
+        }
+        for value in ["0", "off", " FALSE ", "no"] { #expect(!LocalNoncomplianceRefusal.isEnabled(value), "\(value)") }
+        #expect(LocalNoncomplianceRefusal.refusal(for: .invalidResponseFormatOutput("x"), enabled: false)?.code == nil)
+        #expect(LocalNoncomplianceRefusal.refusal(for: .multipleToolCallsNotAllowed, enabled: false)?.code == nil)
+        #expect(LocalNoncomplianceRefusal.refusal(for: .responseFormatCutOffByMaxTokens, enabled: true)?.code == nil)
+        #expect(LocalNoncomplianceRefusal.refusal(for: .invalidResponseFormatOutput("x"), enabled: true)?.code
+            == "tool_noncompliance")
+        let key = LocalNoncomplianceRefusal.environmentKey
+        #expect(key == "DARKBLOOM_LOCAL_NONCOMPLIANCE_CODE")
+        #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key))
     }
 }
 

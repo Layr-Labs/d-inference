@@ -9,6 +9,7 @@ import ProviderCore
 // applied, only diagnostics run (StartupHardeningGate).
 let processStartupHardening = ProcessStartupHardening.applyAtLaunch()
 ProcessStartupHardening.reportIfRequested()
+PreDyldTrampoline.reexecIfNeeded(inheritedExposingHandler: processStartupHardening.inherited?.exposesProcess == true)
 StartupHardeningGate.enforce(Array(CommandLine.arguments.dropFirst()), outcome: processStartupHardening)
 // A release build that ignores the SSD prefix-cache test settings refuses a start that sets them
 // (`PrefixCacheTestEnvironmentGate`), rather than serving without them.
@@ -30,6 +31,9 @@ let rawArgs = Array(CommandLine.arguments.dropFirst())
 // reads them. An operator value (shell or LaunchAgent) wins, `0` = 0.10.12;
 // injected keys are never written into a service plist (`SDKFeatureDefaults`).
 SDKFeatureDefaults.apply()
+// Before any MLX code logs, in every command and early branch: a release build's MLX lines are fixed lines naming
+// only the logger and call site (`ProviderLogRedaction`), as MLX's own handler logs its text public.
+if ServiceLaunchCheck.enforcedInThisBuild { ProviderLogRedaction.installMLXLogHandler() }
 
 // A worker never enters AppKit, CLI lifecycle, inference or update startup.
 if rawArgs.first == AppAttestWorkerHost.argument {
@@ -45,7 +49,7 @@ if rawArgs.first == AppAttestQualificationCommand.argument {
     await AppAttestQualificationCommand.runIfRequested(rawArgs)
 }
 
-// Before parsing (including help/version/errors) and before the AppKit serve
+// Before parsing (including help/version/errors) and before the hosted serve
 // branch, so no subcommand has to remember to print this notice. Keep stdout
 // available for JSON, completion scripts and runtime-smoke markers, and for
 // `--version`, which an updating cluster supervisor compares exactly
@@ -58,7 +62,6 @@ let commandArgs = Darkbloom.commandLineArguments
 
 #if os(macOS)
 if ProviderAppKitHost.shouldHost(commandArgs) {
-    // Takes over the main thread with the AppKit run loop and never returns.
     ProviderAppKitHost.runHosted(commandArgs)
 }
 #endif

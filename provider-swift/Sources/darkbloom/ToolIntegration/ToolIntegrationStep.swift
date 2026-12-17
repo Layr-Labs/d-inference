@@ -109,7 +109,7 @@ struct ToolIntegrationStep {
                 configuration.timeoutIntervalForRequest = 5
                 configuration.timeoutIntervalForResource = 5
                 let client = ModelCatalogClient(coordinatorURL: coordinatorURL,
-                                                urlSession: URLSession(configuration: configuration))
+                                                urlSession: CoordinatorURLSession.make(configuration))
                 return try? await client.fetchCatalogSnapshot(includeAliases: true)
             },
             say: { print($0) },

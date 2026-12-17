@@ -59,7 +59,7 @@ struct CoordinatorIntegrationTests {
 
         var sawChallenge = false
         await consumeEvents(events) { event in
-            if case .attestationChallenge(let nonce, let ts) = event {
+            if case .attestationChallenge(let nonce, let ts, _) = event {
                 #expect(nonce == "bm9uY2U=")
                 #expect(ts == "2026-04-30T12:00:00Z")
                 send.send(.attestationResponse(AttestationResponsePayload(
@@ -365,7 +365,7 @@ struct CoordinatorIntegrationTests {
         // stable `send` handle — the exact outbound path ProviderLoop uses.
         let drain = Task {
             for await event in events {
-                if case .attestationChallenge(let nonce, _) = event {
+                if case .attestationChallenge(let nonce, _, _) = event {
                     send.send(.attestationResponse(AttestationResponsePayload(
                         nonce: nonce,
                         signature: "fake-sig",

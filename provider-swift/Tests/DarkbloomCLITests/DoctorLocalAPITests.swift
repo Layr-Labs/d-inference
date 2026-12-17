@@ -788,6 +788,22 @@ struct DoctorLocalAPITests {
             == "points here (~/.config/opencode/opencode.jsonc)")
     }
 
+    @Test func metadataOnlyDiagnosticsNeverReadLocalCredentials() async throws {
+        let config = Self.config(LocalSettings(mode: .local, port: 8001))
+        var reads = Self.stubbedReads()
+        reads.liveInfo = { Issue.record("read the token-bearing discovery record"); return Self.endpoint() }
+        reads.keyFile = { _ in Issue.record("read the local key file"); return nil }
+        reads.tools = { Issue.record("read a tool configuration that may contain a key"); return [] }
+        reads.answers = { _ in Issue.record("probed a live endpoint using its token"); return false }
+        let section = await DoctorLocalAPI.live(config: config, daemonState: nil, daemonRunning: false,
+                                                pair: .notPaired, allowSecretReads: false, reads: reads)
+        #expect(section.facts.metadataOnly)
+        #expect(section.facts.live == nil && section.facts.keyFile == nil && section.facts.answers == nil)
+        let key = try #require(find("key file", in: section.lines(networkChecks: false)))
+        #expect(key.level == .warn)
+        #expect(key.message == "skipped (metadata-only diagnostics: startup hardening did not succeed)")
+    }
+
     /// The key file is the running API's (on its port), else the saved port's.
     @Test func liveTakesTheRunningAPIsKeyFileFirst() async {
         let config = Self.config(LocalSettings(mode: .both, port: 8001))

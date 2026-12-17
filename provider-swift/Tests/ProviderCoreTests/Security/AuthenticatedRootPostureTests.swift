@@ -4,9 +4,9 @@ import Testing
 
 @Suite("authenticated root in the boot-security posture")
 struct AuthenticatedRootPostureTests {
-    private func snapshot(_ authenticatedRoot: Bool?) -> BootSecuritySnapshot {
+    private func snapshot(_ authenticatedRoot: Bool?, refusesUnread: Bool = false) -> BootSecuritySnapshot {
         BootSecuritySnapshot(macOSMajorVersion: 27, sip: .enabled, sipConfiguration: SIPConfiguration(rawValue: 0),
-                             secureBoot: .full, authenticatedRoot: authenticatedRoot)
+                             secureBoot: .full, authenticatedRoot: authenticatedRoot, refusesUnread: refusesUnread)
     }
 
     private struct Command: Hashable, CustomStringConvertible {
@@ -58,7 +58,7 @@ struct AuthenticatedRootPostureTests {
         SecurityCommandResult(terminationStatus: status, stdout: stdout, stderr: stderr)
     }
 
-    @Test("off refuses Darkbloom serving and names the fix; on or unread doesn't")
+    @Test("off refuses Darkbloom serving and names the fix; on doesn't, and unread refuses only in a release build")
     func refusal() throws {
         let off = snapshot(false)
         #expect(off.authenticatedRootVerdict == .fail)
@@ -70,9 +70,13 @@ struct AuthenticatedRootPostureTests {
 
         #expect(snapshot(true).servingRefusals.isEmpty)
         #expect(snapshot(true).authenticatedRootVerdict == .pass)
-        // Unread is a doctor warning, never a refusal.
+        // Unread is a doctor warning in a debug build, and a refusal of its own kind in a release build.
         #expect(snapshot(nil).servingRefusals.isEmpty)
         #expect(snapshot(nil).authenticatedRootVerdict == .warn)
+        #expect(snapshot(nil, refusesUnread: true).servingRefusals.map(\.kind) == [.authenticatedRootUnread])
+        #expect(snapshot(nil, refusesUnread: true).authenticatedRootVerdict == .fail)
+        #expect(snapshot(true, refusesUnread: true).servingRefusals.isEmpty)
+        #expect(snapshot(false, refusesUnread: true).servingRefusals.map(\.kind) == [.authenticatedRoot])
         // A snapshot built without a reading is unread, never a guessed "enabled".
         #expect(BootSecuritySnapshot(macOSMajorVersion: 27, sip: .enabled).authenticatedRoot == nil)
     }
@@ -133,20 +137,46 @@ struct AuthenticatedRootPostureTests {
         #expect(stdout.stdout.isEmpty)
     }
 
-    @Test("live(runner:kernelSIP:) carries each reading into the snapshot")
+    @Test("live(runner:kernelSIP:) carries each reading into the snapshot; the kernel's value decides when it was read")
     func liveCarriesTheReading() {
         let fullSecurity = Self.out(#"{"SPiBridgeDataType":[{"ibridge_secure_boot":"Full Security"}]}"#)
-        for (answer, expected) in [(Self.out("Authenticated Root status: enabled\n"), Optional(true)),
-                                   (Self.out("Authenticated Root status: disabled\n"), false),
-                                   (Self.out("unexpected\n"), nil)] {
+        let defaultSIP = SIPConfiguration(rawValue: 0)
+        let rootRelaxed = SIPConfiguration(rawValue: SIPConfiguration.unauthenticatedRootBit)
+        let enabled = Self.out("Authenticated Root status: enabled\n")
+        let disabled = Self.out("Authenticated Root status: disabled\n")
+        let unclear = Self.out("unexpected\n")
+        let cases: [(SIPConfiguration?, SecurityCommandResult, Bool?)] = [
+            (defaultSIP, enabled, true), (defaultSIP, disabled, false), (defaultSIP, unclear, true),
+            (rootRelaxed, enabled, false), (rootRelaxed, unclear, false),
+            (nil, enabled, true), (nil, disabled, false), (nil, unclear, nil),
+        ]
+        for (kernel, answer, expected) in cases {
             let commands = Commands([Self.rootStatus: answer, Self.sealInfo: Self.out("   Sealed:  Broken\n"),
                                      Self.sipStatus: Self.out("System Integrity Protection status: enabled.\n"),
                                      Self.secureBootReport: fullSecurity])
-            let snapshot = BootSecuritySnapshot.live(runner: commands.runner, kernelSIP: { SIPConfiguration(rawValue: 0) })
-            #expect(snapshot.authenticatedRoot == expected)
+            let snapshot = BootSecuritySnapshot.live(runner: commands.runner, kernelSIP: { kernel })
+            #expect(snapshot.authenticatedRoot == expected, "\(kernel?.hexString ?? "no kernel value"), \(answer.stdout)")
             #expect(snapshot.secureBoot == .full)
-            #expect(snapshot.sipAtDefault)
-            #expect(commands.ran.contains(Self.rootStatus))
+            #expect(snapshot.sipAtDefault == (kernel != rootRelaxed))
+            #expect(commands.ran.contains(Self.rootStatus), "the commands are asked even when the kernel decides")
+        }
+    }
+
+    @Test("the kernel's SIP value decides authenticated root; the commands can only turn it off, and decide alone without it")
+    func kernelDecides() {
+        let defaultSIP = SIPConfiguration(rawValue: 0)
+        let rootRelaxed = SIPConfiguration(rawValue: SIPConfiguration.unauthenticatedRootBit)
+        // Another relaxation (Debugging Restrictions) says nothing about authenticated root; SIP refuses it on its own.
+        let otherRelaxed = SIPConfiguration(rawValue: 1 << 2)
+        let cases: [(SIPConfiguration?, Bool?, Bool?)] = [
+            (defaultSIP, true, true), (defaultSIP, nil, true), (defaultSIP, false, false),
+            (rootRelaxed, true, false), (rootRelaxed, nil, false), (rootRelaxed, false, false),
+            (otherRelaxed, nil, true),
+            (nil, true, true), (nil, false, false), (nil, nil, nil),
+        ]
+        for (kernel, command, expected) in cases {
+            #expect(BootSecuritySnapshot.authenticatedRoot(kernel: kernel, command: command) == expected,
+                    "kernel \(kernel?.hexString ?? "unread"), commands \(String(describing: command))")
         }
     }
 

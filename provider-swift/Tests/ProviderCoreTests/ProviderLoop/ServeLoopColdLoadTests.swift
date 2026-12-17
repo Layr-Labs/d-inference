@@ -223,7 +223,7 @@ struct ServeLoopColdLoadTests {
     @Test("connection, drain and model-management events wait for released admissions")
     func barrierEvents() {
         #expect(CoordinatorEvent.cancel(requestId: "r").overtakesReleasedAdmissions)
-        #expect(CoordinatorEvent.attestationChallenge(nonce: "n", timestamp: "t").overtakesReleasedAdmissions)
+        #expect(CoordinatorEvent.attestationChallenge(nonce: "n", timestamp: "t", signingProtocol: nil).overtakesReleasedAdmissions)
         #expect(!CoordinatorEvent.disconnected.overtakesReleasedAdmissions)
         #expect(!CoordinatorEvent.connected.overtakesReleasedAdmissions)
         #expect(!CoordinatorEvent.drainAck("d").overtakesReleasedAdmissions)

@@ -8,6 +8,7 @@ extension BuildEnvironment {
         case .prod: return "https://api.darkbloom.dev"
         case .dev: return "https://api.dev.darkbloom.dev"
         case .staging: return "https://api.staging.darkbloom.dev"
+        case .pentest: return "https://api.pentest.darkbloom.dev"
         }
     }
 
@@ -17,16 +18,19 @@ extension BuildEnvironment {
         case .prod: return "wss://api.darkbloom.dev/ws/provider"
         case .dev: return "wss://api.dev.darkbloom.dev/ws/provider"
         case .staging: return "wss://api.staging.darkbloom.dev/ws/provider"
+        case .pentest: return "wss://api.pentest.darkbloom.dev/ws/provider"
         }
     }
 
     /// Must equal the coordinator's MODEL_REGISTRY_CDN_BASE_URL for the same
-    /// environment. Dev reads the production CDN, read only.
+    /// environment. Dev and staging read the production CDN, read only; the pen-test
+    /// reads only its own CDN.
     public var modelCDNURL: String {
         switch self {
         case .prod: return "https://models.darkbloom.ai"
         case .dev: return "https://models.darkbloom.ai"
         case .staging: return "https://models.darkbloom.ai"
+        case .pentest: return "https://cdn.pentest.darkbloom.dev"
         }
     }
 
@@ -36,6 +40,7 @@ extension BuildEnvironment {
         case .prod: return "darkbloom"
         case .dev: return "darkbloom-dev"
         case .staging: return "darkbloom-staging"
+        case .pentest: return "darkbloom-pentest"
         }
     }
 
@@ -45,6 +50,7 @@ extension BuildEnvironment {
         case .prod: return "darkbloom-enclave"
         case .dev: return "darkbloom-enclave-dev"
         case .staging: return "darkbloom-enclave-staging"
+        case .pentest: return "darkbloom-enclave-pentest"
         }
     }
 
@@ -54,6 +60,7 @@ extension BuildEnvironment {
         case .prod: return "Darkbloom.app"
         case .dev: return "Darkbloom Dev.app"
         case .staging: return "Darkbloom Staging.app"
+        case .pentest: return "Darkbloom Pentest.app"
         }
     }
 
@@ -63,6 +70,7 @@ extension BuildEnvironment {
         case .prod: return "Darkbloom"
         case .dev: return "Darkbloom Dev"
         case .staging: return "Darkbloom Staging"
+        case .pentest: return "Darkbloom Pentest"
         }
     }
 
@@ -72,6 +80,7 @@ extension BuildEnvironment {
         case .prod: return ".darkbloom"
         case .dev: return ".darkbloom-dev"
         case .staging: return ".darkbloom-staging"
+        case .pentest: return ".darkbloom-pentest"
         }
     }
 
@@ -81,6 +90,7 @@ extension BuildEnvironment {
         case .prod: return ".config/darkbloom"
         case .dev: return ".config/darkbloom-dev"
         case .staging: return ".config/darkbloom-staging"
+        case .pentest: return ".config/darkbloom-pentest"
         }
     }
 
@@ -90,6 +100,7 @@ extension BuildEnvironment {
         case .prod: return [".config/eigeninference"]
         case .dev: return []
         case .staging: return []
+        case .pentest: return []
         }
     }
 
@@ -99,6 +110,7 @@ extension BuildEnvironment {
         case .prod: return "io.darkbloom.provider"
         case .dev: return "io.darkbloom.provider.dev"
         case .staging: return "io.darkbloom.provider.staging"
+        case .pentest: return "io.darkbloom.provider.pentest"
         }
     }
 
@@ -108,6 +120,7 @@ extension BuildEnvironment {
         case .prod: return "io.darkbloom.watchdog"
         case .dev: return "io.darkbloom.watchdog.dev"
         case .staging: return "io.darkbloom.watchdog.staging"
+        case .pentest: return "io.darkbloom.watchdog.pentest"
         }
     }
 
@@ -118,6 +131,7 @@ extension BuildEnvironment {
         case .prod: return "io.darkbloom.cluster-service."
         case .dev: return "io.darkbloom.cluster-service.dev."
         case .staging: return "io.darkbloom.cluster-service.staging."
+        case .pentest: return "io.darkbloom.cluster-service.pentest."
         }
     }
 
@@ -127,6 +141,7 @@ extension BuildEnvironment {
         case .prod: return "com.darkbloom.provider"
         case .dev: return "com.darkbloom.provider.dev"
         case .staging: return "com.darkbloom.provider.staging"
+        case .pentest: return "com.darkbloom.provider.pentest"
         }
     }
 
@@ -137,6 +152,7 @@ extension BuildEnvironment {
         case .prod: return "dev.darkbloom.provider"
         case .dev: return "dev.darkbloom.provider.dev"
         case .staging: return "dev.darkbloom.provider.staging"
+        case .pentest: return "dev.darkbloom.provider.pentest"
         }
     }
 
@@ -146,6 +162,7 @@ extension BuildEnvironment {
         case .prod: return 8000
         case .dev: return 8001
         case .staging: return 8002
+        case .pentest: return 8003
         }
     }
 
@@ -156,6 +173,7 @@ extension BuildEnvironment {
         case .prod: return 0
         case .dev: return 10
         case .staging: return 20
+        case .pentest: return 30
         }
     }
 
@@ -166,6 +184,7 @@ extension BuildEnvironment {
         case .prod: return "io.darkbloom"
         case .dev: return "io.darkbloom.dev"
         case .staging: return "io.darkbloom.staging"
+        case .pentest: return "io.darkbloom.pentest"
         }
     }
 
@@ -177,6 +196,7 @@ extension BuildEnvironment {
         case .prod: return "darkbloom"
         case .dev: return "darkbloom-dev"
         case .staging: return "darkbloom-staging"
+        case .pentest: return "darkbloom-pentest"
         }
     }
 
@@ -188,6 +208,7 @@ extension BuildEnvironment {
         case .prod: return "main"
         case .dev: return "darkbloom-dev"
         case .staging: return "darkbloom-staging"
+        case .pentest: return "darkbloom-pentest"
         }
     }
 }

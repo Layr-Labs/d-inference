@@ -61,21 +61,19 @@ where Inner.Context == BasicRequestContext {
                 message: InferenceFailureCode.capacity.message,
                 allowWildcardCORS: allowWildcardCORS)
         }
+        let directLocal = LocalHTTPClient.isDirectLocalCaller(
+            request, peerIsAnotherMachine: context.connection.fromAnotherMachine,
+            hasNetworkPeer: context.connection.hasNetworkPeer)
         let scope = context.connection.makeScope()
         let task = Task<Response, Error> {
             try await LocalRequestCancellation.$current.withValue(scope) {
-                // A client on another machine never gets the router's paid hop (`LocalHTTPClient`).
-                if context.connection.hasNetworkPeer {
-                    return try await LocalHTTPClient.$hasNetworkPeer.withValue(true) {
-                        guard context.connection.fromAnotherMachine else {
-                            return try await respondInside(request, context)
-                        }
-                        return try await LocalHTTPClient.$fromAnotherMachine.withValue(true) {
+                try await LocalHTTPClient.$hasNetworkPeer.withValue(context.connection.hasNetworkPeer) {
+                    try await LocalHTTPClient.$fromAnotherMachine.withValue(!directLocal) {
+                        try await LocalHTTPClient.$paidNetworkFallbackPermitted.withValue(directLocal) {
                             try await respondInside(request, context)
                         }
                     }
                 }
-                return try await respondInside(request, context)
             }
         }
         let preparation = scope.register { task.cancel() }

@@ -35,8 +35,36 @@ struct NativeChannelSplitter {
     /// The open thought's text (kept only with `promotesTrailingCalls`).
     private var openThought = ""
     private var innerReasoningDepth = 0
+    /// Markers found, held and cut by scalar (`searchesByScalar`), fixed for
+    /// the stream when the splitter is made.
+    private let byScalar = NativeChannelSplitter.searchesByScalar
     private(set) var reasoningNestingLimitExceeded = false
     static let maximumInnerReasoningDepth = 32
+
+    /// Markers found, held and cut by scalar (`ProviderScalarMarkers`): a
+    /// prepend mark (U+0600) before a marker's `<`, or a combining mark after
+    /// its `>`, neither hides the marker nor moves across it.
+    static var searchesByScalar: Bool { ProviderScalarMarkers.isEnabled }
+
+    static func scalarRange(of marker: String, in text: String, from start: String.Index? = nil)
+        -> Range<String.Index>?
+    {
+        ProviderScalarMarkers.range(of: marker, in: text, from: start)
+    }
+
+    /// The buffer before `index`, cut on the scalar view when searching by scalar.
+    private func bufferPrefix(upTo index: String.Index) -> String {
+        byScalar ? String(buffer.unicodeScalars[..<index]) : String(buffer[..<index])
+    }
+
+    /// Drops the buffer before `index`, on the scalar view when searching by scalar.
+    private mutating func dropBuffer(upTo index: String.Index) {
+        if byScalar {
+            buffer = String(buffer.unicodeScalars[index...])
+        } else {
+            buffer.removeSubrange(buffer.startIndex..<index)
+        }
+    }
     var bufferedCharacterCount: Int {
         buffer.count + (toolScanner?.bufferedCharacterCount ?? 0)
             + (flintScanner?.bufferedCharacterCount ?? 0)
@@ -114,13 +142,16 @@ struct NativeChannelSplitter {
     /// thought's length; past that bound nothing is promoted.
     static func trailingCalls(in thought: String, tools: [[String: any Sendable]]? = nil) -> String? {
         let scalars = thought.unicodeScalars
+        let byScalar = searchesByScalar
         let parser = Qwen35ToolCallParser(startTag: "<tool_call>", endTag: "</tool_call>")
         var budget = 16 * scalars.count + 4_096
         var frames: [Range<String.Index>] = []
         var from = thought.startIndex
-        while let open = thought.range(of: "<tool_call>", range: from..<thought.endIndex) {
+        while let open = byScalar ? scalarRange(of: "<tool_call>", in: thought, from: from)
+            : thought.range(of: "<tool_call>", range: from..<thought.endIndex) {
             from = open.upperBound
-            guard opensCall(thought[open.upperBound...]) else { continue }
+            guard opensCall(byScalar ? Substring(scalars[open.upperBound...]) : thought[open.upperBound...])
+            else { continue }
             var scanner = Qwen35ToolFrameScanner(endTag: "</tool_call>")
             var index = open.upperBound
             var frameEnd: String.Index?
@@ -131,7 +162,7 @@ struct NativeChannelSplitter {
                 index = next
             }
             guard budget > 0, let close = frameEnd else { break }
-            let frame = String(thought[open.lowerBound..<close])
+            let frame = byScalar ? String(scalars[open.lowerBound..<close]) : String(thought[open.lowerBound..<close])
             budget -= 2 * frame.unicodeScalars.count
             if parser.parse(content: frame, tools: tools) != nil {
                 frames.append(open.lowerBound..<close)
@@ -142,14 +173,22 @@ struct NativeChannelSplitter {
         var start: String.Index?
         var end = thought.endIndex
         for frame in frames.reversed() {
-            while end > thought.startIndex, thought[thought.index(before: end)].isWhitespace {
-                end = thought.index(before: end)
+            if byScalar {
+                // From a scalar position: step back by scalar, so a mark between
+                // two frames is not trimmed as part of a whitespace Character.
+                while end > thought.startIndex, scalars[scalars.index(before: end)].properties.isWhitespace {
+                    end = scalars.index(before: end)
+                }
+            } else {
+                while end > thought.startIndex, thought[thought.index(before: end)].isWhitespace {
+                    end = thought.index(before: end)
+                }
             }
             guard frame.upperBound == end else { break }
             start = frame.lowerBound
             end = frame.lowerBound
         }
-        return start.map { String(thought[$0...]) }
+        return start.map { byScalar ? String(thought.unicodeScalars[$0...]) : String(thought[$0...]) }
     }
 
     /// Whether a `<tool_call>`'s payload starts a call as the Qwen parser
@@ -184,8 +223,8 @@ struct NativeChannelSplitter {
                     }
                 }
                 if let end {
-                    append(String(buffer[..<end]), reasoning: false, to: &result)
-                    buffer.removeSubrange(buffer.startIndex..<end)
+                    append(bufferPrefix(upTo: end), reasoning: false, to: &result)
+                    dropBuffer(upTo: end)
                     flintScanner = nil
                     state = .content
                     continue
@@ -204,8 +243,8 @@ struct NativeChannelSplitter {
                     }
                 }
                 if let end {
-                    append(String(buffer[..<end]), reasoning: false, to: &result)
-                    buffer.removeSubrange(buffer.startIndex..<end)
+                    append(bufferPrefix(upTo: end), reasoning: false, to: &result)
+                    dropBuffer(upTo: end)
                     toolScanner = nil
                     state = .content
                     continue
@@ -232,12 +271,12 @@ struct NativeChannelSplitter {
                 reasoning = false
             }
             let found = markers.compactMap { marker -> (String, Range<String.Index>)? in
-                buffer.range(of: marker).map { (marker, $0) }
+                (byScalar ? Self.scalarRange(of: marker, in: buffer) : buffer.range(of: marker)).map { (marker, $0) }
             }.min { $0.1.lowerBound < $1.1.lowerBound }
             if let (marker, range) = found {
                 switch state {
                 case .content:
-                    append(String(buffer[..<range.lowerBound]), reasoning: false, to: &result)
+                    append(bufferPrefix(upTo: range.lowerBound), reasoning: false, to: &result)
                     if marker == "<think>" { state = .reasoning; openThought = "" }
                     else if marker == "</think>" {
                         // Stray close after a prompt-side `<think></think>` (or a
@@ -266,24 +305,34 @@ struct NativeChannelSplitter {
                             return result
                         }
                         innerReasoningDepth += 1
-                        append(String(buffer[..<range.upperBound]), reasoning: true, to: &result)
+                        append(bufferPrefix(upTo: range.upperBound), reasoning: true, to: &result)
                     } else if preserveInnerReasoningSpans && innerReasoningDepth > 0 {
                         innerReasoningDepth -= 1
-                        append(String(buffer[..<range.upperBound]), reasoning: true, to: &result)
+                        append(bufferPrefix(upTo: range.upperBound), reasoning: true, to: &result)
                     } else {
-                        append(String(buffer[..<range.lowerBound]), reasoning: true, to: &result)
+                        append(bufferPrefix(upTo: range.lowerBound), reasoning: true, to: &result)
                         state = .content
                         openThought = ""
                         closedThought = true
                     }
                 case .tool:
-                    append(String(buffer[..<range.upperBound]), reasoning: false, to: &result)
+                    append(bufferPrefix(upTo: range.upperBound), reasoning: false, to: &result)
                     state = .content
                 }
-                buffer.removeSubrange(buffer.startIndex..<range.upperBound)
+                dropBuffer(upTo: range.upperBound)
             } else {
                 var keep = 0
-                if !final {
+                if !final, byScalar {
+                    // A marker's proper prefix at the end, by scalar.
+                    let scalars = Array(buffer.unicodeScalars)
+                    let maximum = min(scalars.count, (markers.map { $0.unicodeScalars.count }.max() ?? 1) - 1)
+                    if maximum > 0 {
+                        for count in (1...maximum).reversed() {
+                            let suffix = scalars.suffix(count)
+                            if markers.contains(where: { $0.unicodeScalars.starts(with: suffix) }) { keep = count; break }
+                        }
+                    }
+                } else if !final {
                     let maximum = min(buffer.count, (markers.map(\.count).max() ?? 1) - 1)
                     if maximum > 0 {
                         for count in (1...maximum).reversed() {
@@ -292,9 +341,11 @@ struct NativeChannelSplitter {
                         }
                     }
                 }
-                let split = buffer.index(buffer.endIndex, offsetBy: -keep)
-                append(String(buffer[..<split]), reasoning: reasoning, to: &result)
-                buffer = String(buffer[split...])
+                let split = byScalar
+                    ? buffer.unicodeScalars.index(buffer.unicodeScalars.endIndex, offsetBy: -keep)
+                    : buffer.index(buffer.endIndex, offsetBy: -keep)
+                append(bufferPrefix(upTo: split), reasoning: reasoning, to: &result)
+                buffer = byScalar ? String(buffer.unicodeScalars[split...]) : String(buffer[split...])
                 break
             }
         }

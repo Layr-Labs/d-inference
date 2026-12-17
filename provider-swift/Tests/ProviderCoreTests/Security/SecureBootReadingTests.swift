@@ -420,19 +420,24 @@ struct SecureBootReadingTests {
         #expect(SecureBootReadRetry.service == SecureBootReadRetry(budget: 60, firstWait: 1, maxWait: 16, readTimeout: 20))
     }
 
-    private func snapshot(_ reading: SecureBootReading) -> BootSecuritySnapshot {
+    private func snapshot(_ reading: SecureBootReading, refusesUnread: Bool = false) -> BootSecuritySnapshot {
         BootSecuritySnapshot(macOSMajorVersion: 27, sip: .enabled, sipConfiguration: SIPConfiguration(rawValue: 0),
                              secureBoot: reading.policy, secureBootReadFailure: reading.failure,
-                             secureBootReadAttempts: reading.attempts)
+                             secureBootReadAttempts: reading.attempts, authenticatedRoot: true,
+                             refusesUnread: refusesUnread)
     }
 
-    @Test("doctor and status say why Secure Boot could not be read, and after how many reads")
+    @Test("doctor and status say why Secure Boot could not be read, and after how many reads; any reason refuses in a release build")
     func summaryNamesTheReason() {
         for failure in SecureBootReadFailure.allCases {
             let once = snapshot(SecureBootReading(failure: failure))
             #expect(once.secureBootSummary == "could not be read (`system_profiler SPiBridgeDataType`: \(failure.summary))")
             #expect(once.secureBootVerdict == .warn)
-            #expect(once.servingRefusals.isEmpty, "unread only warns")
+            #expect(once.servingRefusals.isEmpty, "a debug build only warns")
+            let release = snapshot(SecureBootReading(failure: failure), refusesUnread: true)
+            #expect(release.secureBootVerdict == .fail)
+            #expect(release.servingRefusals.map(\.kind) == [.secureBootUnread], "\(failure)")
+            #expect(release.servingRefusals.first?.detail.hasPrefix(once.secureBootSummary) == true)
         }
         #expect(snapshot(SecureBootReading(failure: .timedOut, attempts: 3)).secureBootSummary
                 == "could not be read (`system_profiler SPiBridgeDataType`: no answer in time, 3 tries)")

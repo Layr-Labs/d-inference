@@ -1,6 +1,6 @@
 # Provider And Native Evidence
 
-> Last updated: 2026-11-15
+> Last updated: 2026-12-04
 
 Dated records and raw native evidence retain their original content, revisions and limitations. A record is not a fresh test result or proof of private platform compatibility.
 
@@ -117,6 +117,7 @@ Dated records and raw native evidence retain their original content, revisions a
 - [App Attest machine-alias freshness review](security/2026-09-15-app-attest-machine-alias-freshness.md)
 - [App Attest revocation-at-dispatch gap](security/2026-09-15-app-attest-revocation-at-dispatch.md)
 - [App Attest enforcement and owner self-routing](security/2026-09-15-app-attest-self-route-enforcement.md)
+- [Mach IPC misuse under IPC policy V2](security/2026-12-04-mach-ipc-v2-misuse-audit.md)
 - [Security reports](security/README.md)
 
 - [Website agent-readiness branch recheck](2026-10-12-agent-readiness-recheck.md) - original scoring-criteria comparison, direct HTML measurements and the CI fixture cleanup repair.

@@ -52,6 +52,16 @@ import Testing
         }
     }
 
+    @Test("the pen-test build keeps production's rule: the switch is ignored and no SSH route opens")
+    func pentestBuildKeepsTheReleaseRule() throws {
+        let setup = try Self.sshSetup()
+        #expect(!DistributedInstalledDeveloperSSH.enabled(Self.switchOn, build: .pentest))
+        #expect(throws: (any Error).self) {
+            try DistributedInstalledDeveloperSSH.requireFollowerRoute(setup, environment: Self.switchOn, build: .pentest)
+        }
+        #expect(throws: (any Error).self) { try DistributedInstalledDeveloperSSH.requireSSHRoute(build: .pentest) }
+    }
+
     @Test("a release build opens no SSH route to the other Mac, whatever the switch says")
     func releaseBuildOpensNoSSHRoute() throws {
         let refusal = #expect(throws: (any Error).self) { try DistributedInstalledDeveloperSSH.requireSSHRoute(build: .prod) }

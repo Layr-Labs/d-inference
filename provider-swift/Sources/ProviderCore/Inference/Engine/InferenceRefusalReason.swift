@@ -44,6 +44,10 @@ public enum InferenceRefusalReason: String, CaseIterable, Sendable, Equatable {
     case unsupportedOutputControl = "unsupported_output_control"
     case missingUserQuery = "missing_user_query"
     case mediaRoleNotRendered = "media_role_not_rendered"
+    // Request validation (`RequestValidation`).
+    case emptyMessages = "empty_messages"
+    case samplingOutOfRange = "sampling_out_of_range"
+    case invalidResponseSchema = "invalid_response_schema"
 
     /// One fixed sentence per reason, safe to show the requester: derived from
     /// the reason alone, never from the request.
@@ -76,6 +80,9 @@ public enum InferenceRefusalReason: String, CaseIterable, Sendable, Equatable {
         case .unsupportedOutputControl: "An output control, such as logprobs, is not supported by this model."
         case .missingUserQuery: "The conversation needs a user message that is more than a tool result."
         case .mediaRoleNotRendered: "An image or video is in a message this model's chat template does not place."
+        case .emptyMessages: "messages must contain at least one message."
+        case .samplingOutOfRange: "temperature must be between 0 and 2."
+        case .invalidResponseSchema: "response_format json_schema is not a valid JSON Schema."
         }
     }
 

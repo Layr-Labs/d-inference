@@ -29,7 +29,7 @@ extension PrefixCachePolicy {
         if declaration.modelType == "mimo_v2" {
             return isMiMoCompletePrefixEnabled(modelId: modelId, environment: environment)
         }
-        if ["qwen4_exp", "qwen4_exp_text"].contains(declaration.modelType),
+        if ["qwen4_exp", "qwen4_exp_text", "qwen4_moe", "qwen4_moe_text"].contains(declaration.modelType),
             let configuration = try? JSONDecoder().decode(MLXLLM.Qwen4ExpConfiguration.self, from: data)
         {
             let capabilities = configuration.textConfig.cbv2Capabilities

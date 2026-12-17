@@ -12,7 +12,7 @@ import Testing
 // A software P-256 signer stands in for the Secure Enclave key, so every test
 // runs on any Mac, CI runners included.
 
-private final class SoftwareChallengeSigner: AttestationSigner, @unchecked Sendable {
+final class SoftwareChallengeSigner: AttestationSigner, @unchecked Sendable {
     private let key = P256.Signing.PrivateKey()
 
     func sign(_ data: Data) throws -> Data {
@@ -73,15 +73,22 @@ struct SealedChallengeShapeTests {
         let provider = NodeKeyPair.generate()
         let signer = SoftwareChallengeSigner()
         let nonces = [
-            pushNonce(), resumeNonce(),
-            pushNonce(Data(repeating: 0, count: 32)), pushNonce(Data(repeating: 0xFF, count: 32)),
-            resumeNonce(token: ""),
+            (pushNonce(), CodeChallengeChannel.apnsPush, CodeChallengeChannel.webSocketResume),
+            (resumeNonce(), .webSocketResume, .apnsPush),
+            (pushNonce(Data(repeating: 0, count: 32)), .apnsPush, .webSocketResume),
+            (pushNonce(Data(repeating: 0xFF, count: 32)), .apnsPush, .webSocketResume),
+            (resumeNonce(token: ""), .webSocketResume, .apnsPush),
         ]
-        for nonce in nonces {
+        for (nonce, allowed, refused) in nonces {
+            let challenge = try seal(Data(nonce.utf8), to: provider)
             let answer = try ProviderLoop.answerCodeChallenge(
-                challenge: try seal(Data(nonce.utf8), to: provider), keyPair: provider, signer: signer)
+                challenge: challenge, keyPair: provider, signer: signer, channel: allowed)
             #expect(answer.nonce == nonce)
             #expect(signer.verifies(answer.signature, over: nonce))
+            #expect(throws: NSError.self) {
+                try ProviderLoop.answerCodeChallenge(
+                    challenge: challenge, keyPair: provider, signer: signer, channel: refused)
+            }
         }
     }
 

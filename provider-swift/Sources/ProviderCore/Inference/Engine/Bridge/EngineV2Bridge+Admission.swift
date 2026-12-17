@@ -116,6 +116,15 @@ extension EngineV2Bridge {
         let calibration = requestID.flatMap {
             calibratedDeadlinePolicy(requestID: $0, promptTokens: promptTokens, promptWork: promptWork)
         }
+        if prefillRate == nil, calibration == nil, !nativeMedia, contendedPrefillAdmission, admissionFixes,
+            !supportsPrefillRecoveryRetirement, !native {
+            // No isolated rate yet on an ordinary engine (lazy load, or a burst
+            // from load on): price a request on a busy Mac at the contended
+            // rate rather than queue it unprojected (`ContendedPrefillAdmission`).
+            prefillRate = ContendedPrefillAdmission.rate(
+                contended: performanceMeasurements.freshRate("contended_prefill"),
+                macIdle: macIdle(except: requestID))
+        }
         guard prefillRate != nil || calibration != nil || nativeMedia else { return nil }
         // The decode EWMA is a per-request rate: charge one measured step per
         // projected batch step, not every row's tokens. Before its first

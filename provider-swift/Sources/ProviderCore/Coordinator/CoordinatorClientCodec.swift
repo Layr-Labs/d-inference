@@ -34,7 +34,8 @@ public enum CoordinatorClientCodec {
         // authoritative: missing entries clear daemon-start hashes that could
         // no longer be verified. The advertised set may still be overridden on
         // reconnect; the live snapshot is applied to whichever set we send.
-        let baseModels = (models ?? config.models).filter { config.admitsModel($0.id) }
+        // A Mac that does not qualify for Qwen4's network serving never lists it (`Qwen4NetworkPolicy`).
+        let baseModels = Qwen4NetworkPolicy.advertisable((models ?? config.models).filter { config.admitsModel($0.id) })
         let effectiveModels: [ModelInfo]
         if let modelWeightHashOverrides {
             effectiveModels = baseModels.map { model in
@@ -47,7 +48,7 @@ public enum CoordinatorClientCodec {
         }
         // The initial and every reconnect registration keep observation-only
         // candidates out of `models`, including when a previous lease was live.
-        let inventory = (autopilotInventory ?? config.autopilotInventory).filter {
+        let inventory = Qwen4NetworkPolicy.advertisable((autopilotInventory ?? config.autopilotInventory)).filter {
             modelAutopilot?.enabled == true
                 && modelAutopilot?.selectedModels.contains($0.id) == true
                 && ModelRuntimeRequirements.isEligible(
@@ -106,7 +107,9 @@ public enum CoordinatorClientCodec {
             blindProtocol: memberMode ? nil : config.blindRequests?.protocolVersion,
             requestSigning: memberMode ? nil : config.blindRequests.flatMap {
                 ProviderRequestSigning(pins: $0.pins, now: Date())
-            }
+            },
+            attestationSigningProtocol: AttestationSigningProtocol.advertised.rawValue,
+            sepEphemeralKeyAgreement: memberMode ? nil : config.sepEphemeralKeyAgreement()
         ))
     }
 
@@ -172,7 +175,8 @@ public enum CoordinatorClientCodec {
         modelAutopilot: ModelAutopilotSnapshot? = nil,
         clusterSession: ClusterSessionStatus? = nil,
         busy: ProviderBusy? = nil,
-        coordinatorConnectionCheck: String? = nil
+        coordinatorConnectionCheck: String? = nil,
+        sepEphemeralKeyAgreement: SEPEphemeralKeyAdvertisement? = nil
     ) -> ProviderMessage {
         .heartbeat(ProviderMessage.Heartbeat(
             status: status,
@@ -192,7 +196,8 @@ public enum CoordinatorClientCodec {
             modelAutopilot: modelAutopilot,
             clusterSession: clusterSession,
             busy: busy,
-            coordinatorConnectionCheck: coordinatorConnectionCheck
+            coordinatorConnectionCheck: coordinatorConnectionCheck,
+            sepEphemeralKeyAgreement: sepEphemeralKeyAgreement
         ))
     }
 
@@ -271,13 +276,15 @@ public enum CoordinatorClientCodec {
                 error: error
             ))
 
-        case .modelsUpdate(let models):
+        case .modelsUpdate(let listed):
+            let models = Qwen4NetworkPolicy.advertisable(listed)
             return .modelsUpdate(ProviderMessage.ModelsUpdate(
                 models: models,
                 toolConstraintProtocol: 1,
                 toolConstraintModels: toolConstraintModelIDs(models)))
 
-        case .modelsReplace(let requestId, let drainID, let models, let validateOnly):
+        case .modelsReplace(let requestId, let drainID, let listed, let validateOnly):
+            let models = Qwen4NetworkPolicy.advertisable(listed)
             return .modelsReplace(ProviderMessage.ModelsReplace(
                 requestId: requestId, drainRequestId: drainID, models: models,
                 validateOnly: validateOnly,

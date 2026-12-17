@@ -1,4 +1,5 @@
 import ArgumentParser
+import DarkbloomProcessHardening
 import Foundation
 import ProviderCore
 #if canImport(Darwin)
@@ -38,12 +39,16 @@ struct CLICommandSandbox {
         autoUpdate: Bool = true,
         autoRestart: Bool = true
     ) throws -> CLICommandSandbox {
+        _ = ProcessStartupHardening.applyAtLaunch()
         let sandbox = try CLICommandSandbox()
         setenv("DARKBLOOM_STATE_FILE", sandbox.stateFile.path, 1)
         setenv("DARKBLOOM_AUTH_TOKEN_PATH", sandbox.tokenFile.path, 1)
         setenv(KVBackendGuardStore.pathEnvKey, sandbox.guardFile.path, 1)
         setenv("DARKBLOOM_WATCHDOG_STATE", sandbox.watchdogStateFile.path, 1)
         setenv(SandboxAddon.rootOverrideVariable, sandbox.sandboxAddonRoot.path, 1)
+        // An empty folder: status and doctor never count this Mac's own crash reports.
+        setenv(LocationOverride.diagnosticReports.environmentKey,
+               sandbox.root.appendingPathComponent("DiagnosticReports").path, 1)
         setenv("DARKBLOOM_NO_UPDATE_CHECK", "1", 1)
         setenv("NO_COLOR", "1", 1)
         unsetenv("SUDO_USER")
@@ -302,6 +307,7 @@ final class CoordinatorStub: URLProtocol, @unchecked Sendable {
         }
         if register {
             _ = URLProtocol.registerClass(CoordinatorStub.self)
+            CoordinatorURLSession.answerSharedForTesting(with: [CoordinatorStub.self])
         }
     }
 

@@ -43,12 +43,14 @@ public enum ClusterApprovalFetch {
         let configuration = URLSessionConfiguration.ephemeral
         configuration.timeoutIntervalForRequest = timeoutSeconds; configuration.timeoutIntervalForResource = timeoutSeconds
         configuration.urlCache = nil; configuration.httpCookieStorage = nil; configuration.urlCredentialStorage = nil
-        let session = URLSession(configuration: configuration, delegate: ClusterNoRedirect(), delegateQueue: nil)
+        // The session delegate checks the coordinator's certificate against the build's pin; the task delegate
+        // refuses redirects.
+        let session = CoordinatorURLSession.make(configuration)
         defer { session.invalidateAndCancel() }
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: timeoutSeconds)
         request.setValue("application/json", forHTTPHeaderField: "Accept")
         do {
-            let (stream, response) = try await session.bytes(for: request)
+            let (stream, response) = try await session.bytes(for: request, delegate: ClusterNoRedirect())
             guard let http = response as? HTTPURLResponse, http.url == url else { return .unavailable("no HTTP answer") }
             if http.statusCode == 404 { return .notOffered }
             guard http.statusCode == 200 else { return .unavailable("HTTP \(http.statusCode)") }

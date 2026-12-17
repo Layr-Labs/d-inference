@@ -90,10 +90,8 @@ extension ProviderLoop {
                         || !startupPreloadPendingModels.isEmpty
                         || mtpStagingReservations.hasRetainedTargets
                         || $0.slots.contains { $0.state == "reloading" },
-                    modelActivity: $0.slots.map {
-                        .init(model: $0.model, state: $0.state, running: $0.numRunning, waiting: $0.numWaiting)
-                    },
-                    activityObservedAt: desktopActivityObservedAt)
+                    modelActivity: nil,
+                    activityObservedAt: nil)
             },
             lastModelLoadError: lastModelLoadError,
             // Joined at WRITE time, not at sample time: a refused explicit
@@ -117,7 +115,7 @@ extension ProviderLoop {
             autopilotPhase: autopilotPhase,
             autopilotOperation: autopilotOperationView,
             addonHold: addonHoldSnapshot,
-            meFirst: meFirstSnapshot,
+            meFirst: meFirst?.snapshot(darkbloomRequestsFinishing: 0),
             localAPIFailure: localEndpointFailure,
             bootSecurityHold: bootSecurityHoldKinds,
             // This process's own reading: the one the coordinator's serving-volume rule judges.

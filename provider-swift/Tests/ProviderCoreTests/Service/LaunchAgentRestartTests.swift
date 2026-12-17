@@ -297,6 +297,25 @@ struct LaunchAgentEnvironmentTests {
         }
     }
 
+    @Test func forwardsToolArgumentOrderSwitchToProviderJob() {
+        // The SDK reads it once per process: `0` returns Qwen XML tool-call
+        // arguments key-sorted, as before generation order was kept. It does
+        // not touch a reviewed serving profile.
+        let key = "DARKBLOOM_TOOL_ARGUMENT_ORDER"
+        #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key))
+        #expect(!WatchdogAgent.passthroughEnvKeys.contains(key))
+        let out = LaunchAgent.passthroughEnvironment(from: [key: "0", "UNRELATED_SECRET": "excluded"])
+        #expect(out == [key: "0"])
+        let plist = LaunchAgent.makeServicePlist(
+            label: "io.darkbloom.provider",
+            programArguments: ["/usr/local/bin/darkbloom", "start", "--foreground"],
+            logPath: "/tmp/p.log",
+            environment: out)
+        #expect(plist["EnvironmentVariables"] as? [String: String] == [key: "0"])
+        #expect(LaunchAgent.passthroughEnvironment(from: [:])[key] == nil)
+        #expect(ServingPerformanceProfiles.runtimeOverridesAreAbsent([key: "0"]))
+    }
+
     @Test func forwardsMiMoResidencyRollbackToProviderJob() {
         // Standing MiMo residency is the default; the operator's rollback is
         // only effective if it reaches the launchd-managed provider process.

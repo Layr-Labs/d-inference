@@ -23,7 +23,7 @@ import Testing
         defer { Task { await client.shutdown() } }
         let drain = Task {
             for await event in events {
-                if case .attestationChallenge(let nonce, _) = event {
+                if case .attestationChallenge(let nonce, _, _) = event {
                     send(.attestationResponse(.init(nonce: nonce, signature: "fixture", statusSignature: nil,
                         publicKey: keys.publicKeyBase64, sipEnabled: true, binaryHash: String(repeating: "a", count: 64))))
                 }

@@ -289,7 +289,8 @@ extension CoordinatorClient {
             logger.info(.attestationChallengeReceived)
             eventContinuation?.yield(.attestationChallenge(
                 nonce: challenge.nonce,
-                timestamp: challenge.timestamp
+                timestamp: challenge.timestamp,
+                signingProtocol: challenge.signingProtocol
             ))
 
         case .appAttestShadow(let payload):

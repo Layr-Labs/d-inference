@@ -6,6 +6,13 @@ import Testing
 /// Anchor for `Bundle(for:)`, as in `CLIDispatchTests`.
 private final class StartupHardeningBundleAnchor {}
 
+/// SIP's active configuration (`csr_get_active_config`); 0 is fully enabled.
+@_silgen_name("csr_get_active_config")
+private func csrGetActiveConfig(_ configuration: UnsafeMutablePointer<UInt32>) -> Int32
+/// `CSR_ALLOW_UNRESTRICTED_FS`: the bit that turns the kernel's
+/// identity-protected exception rule off.
+private let csrAllowUnrestrictedFilesystem: UInt32 = 0x2
+
 /// Every shipped executable removes the exception handlers it was started
 /// with before it does anything else. Each case starts the REAL built binary
 /// from a launcher that holds a handler and reads the binary's own record
@@ -54,6 +61,141 @@ private final class StartupHardeningBundleAnchor {}
         #expect(record["clean"] as? Bool == true, "\(entry) startup record: \(record)")
     }
 
+    /// Apple's platform restrictions, from the shipped entitlements: a copy of
+    /// the built fan helper (whose entitlements need no provisioning profile),
+    /// signed ad hoc with `provider-swift/entitlements-fan-helper.plist`, runs
+    /// under the kernel's enhanced Mach IPC policy (version 1 or later) and says
+    /// so in its own record; a copy signed with the hardened runtime alone does
+    /// not (the control). While SIP is on, a launcher can no longer give it, at
+    /// spawn, a handler that would be sent its task port: the kernel ends the
+    /// launcher with a guard exception (`posix_spawn` applies the handler on the
+    /// launcher's thread) or refuses the spawn, and the handler never reaches a
+    /// running child; the same launcher hands it to the control. The launcher is
+    /// a separate process, so the guard exception cannot end this test run. The
+    /// release checks the same record on every signed executable
+    /// (`scripts/check-platform-restrictions.sh`).
+    @Test func shippedEntitlementsPutTheProcessUnderPlatformRestrictions() throws {
+        // A kernel before macOS 26 reports no policy, and has none to apply.
+        guard MachIPCPolicy.current() != nil else { return }
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("platform-restrictions-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let entitlements = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("entitlements-fan-helper.plist")
+        func signedCopy(_ name: String, entitlements: URL?) throws -> URL {
+            let copy = directory.appendingPathComponent(name)
+            try FileManager.default.copyItem(at: Self.built("darkbloom-fan-helper"), to: copy)
+            let codesign = Process()
+            codesign.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+            codesign.arguments = ["--force", "--options", "runtime"]
+                + (entitlements.map { ["--entitlements", $0.path] } ?? []) + ["--sign", "-", copy.path]
+            codesign.standardError = FileHandle.nullDevice
+            try codesign.run()
+            codesign.waitUntilExit()
+            try #require(codesign.terminationStatus == 0, "codesign could not sign \(name)")
+            return copy
+        }
+        let control = try Self.run(binary: try signedCopy("runtime-only", entitlements: nil),
+                                   handing: .inheritedFromLauncher(Self.neverRaised))
+        print("platform restrictions control record: \(control.fields)")
+        #expect(control.bool("platform_restrictions") == false, "\(control.fields)")
+
+        let signed = try signedCopy("darkbloom-fan-helper", entitlements: entitlements)
+        let report = try Self.run(binary: signed, handing: .inheritedFromLauncher(Self.neverRaised))
+        print("platform restrictions record: \(report.fields)")
+        #expect(report.bool("platform_restrictions") == true, "\(report.fields)")
+        #expect(report.bool("clean") == true, "\(report.fields)")
+
+        // The kernel enforces the identity-protected rule only while SIP lets
+        // it (`exception_is_identity_protected`).
+        var configuration: UInt32 = 0
+        let sipRead = csrGetActiveConfig(&configuration)
+        print("platform restrictions: SIP configuration \(String(configuration, radix: 16)) (read \(sipRead))")
+        guard sipRead == 0, configuration & csrAllowUnrestrictedFilesystem == 0 else { return }
+        let launcher = try Self.buildSpawnLauncher(in: directory)
+        let controlAttempt = try Self.launch(launcher, target: directory.appendingPathComponent("runtime-only"))
+        print("platform restrictions: control spawn with a task-port handler: \(controlAttempt)")
+        #expect(controlAttempt.handlerReachedChild, "the harness did not hand the control its handler: \(controlAttempt)")
+        let attempt = try Self.launch(launcher, target: signed)
+        print("platform restrictions: spawn with a task-port handler: \(attempt)")
+        #expect(!attempt.handlerReachedChild,
+                "a handler that is sent the task port reached a platform-restricted child: \(attempt)")
+    }
+
+    struct LaunchAttempt: CustomStringConvertible {
+        let status: Int32
+        let output: String
+        /// The child started and its record shows the launcher's handler.
+        var handlerReachedChild: Bool {
+            output.split(separator: "\n").contains { line in
+                guard let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+                      let inherited = object["inherited_task"] as? Int else { return false }
+                return inherited != 0
+            }
+        }
+        var description: String {
+            let signal = status & 0x7f
+            let ending = signal == 0 ? "exit \((status >> 8) & 0xff)" : "signal \(signal)"
+            return "\(ending), output \(output.debugDescription)"
+        }
+    }
+
+    /// A launcher that starts its argument with `--report-startup-hardening`
+    /// and a handler for every exception type set at spawn with
+    /// `EXCEPTION_DEFAULT` (the handler would be sent the task port).
+    static func buildSpawnLauncher(in directory: URL) throws -> URL {
+        let source = directory.appendingPathComponent("spawn-launcher.c")
+        try """
+        #include <mach/mach.h>
+        #include <spawn.h>
+        #include <stdio.h>
+        #include <sys/wait.h>
+        extern char **environ;
+        int main(int argc, char **argv) {
+            mach_port_t port = MACH_PORT_NULL;
+            if (argc != 2 || mach_port_allocate(mach_task_self(), MACH_PORT_RIGHT_RECEIVE, &port) != KERN_SUCCESS
+                || mach_port_insert_right(mach_task_self(), port, port, MACH_MSG_TYPE_MAKE_SEND) != KERN_SUCCESS) return 3;
+            posix_spawnattr_t attributes;
+            posix_spawnattr_init(&attributes);
+            if (posix_spawnattr_setexceptionports_np(&attributes, EXC_MASK_ALL, port, EXCEPTION_DEFAULT,
+                                                     THREAD_STATE_NONE) != 0) return 3;
+            char *arguments[] = {argv[1], "--report-startup-hardening", NULL};
+            pid_t pid = 0;
+            fflush(stdout);
+            int spawned = posix_spawn(&pid, argv[1], NULL, &attributes, arguments, environ);
+            if (spawned != 0) { printf("refused %d\\n", spawned); return 0; }
+            int status = 0;
+            waitpid(pid, &status, 0);
+            printf("child status %d\\n", status);
+            return 0;
+        }
+        """.write(to: source, atomically: true, encoding: .utf8)
+        let launcher = directory.appendingPathComponent("spawn-launcher")
+        let clang = Process()
+        clang.executableURL = URL(fileURLWithPath: "/usr/bin/xcrun")
+        clang.arguments = ["clang", "-o", launcher.path, source.path]
+        try clang.run()
+        clang.waitUntilExit()
+        try #require(clang.terminationStatus == 0, "clang could not build the spawn launcher")
+        return launcher
+    }
+
+    static func launch(_ launcher: URL, target: URL) throws -> LaunchAttempt {
+        let process = Process()
+        process.executableURL = launcher
+        process.arguments = [target.path]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        try process.run()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        let status = process.terminationReason == .uncaughtSignal
+            ? process.terminationStatus : process.terminationStatus << 8
+        return LaunchAttempt(status: status, output: String(decoding: data, as: UTF8.self))
+    }
+
     /// The removal is `main`'s first statement, so no key, prompt, answer or
     /// model can exist in a process that still has a handler it did not choose.
     @Test(arguments: StartupEntry.shipped)
@@ -94,11 +236,20 @@ private final class StartupHardeningBundleAnchor {}
         #expect(report.bool("clean") == true, "\(executable): \(report.fields)")
     }
 
-    static func run(_ executable: String, handing hand: Hand) throws -> Report {
+    static func built(_ executable: String) throws -> URL {
         let anchor = Bundle(for: StartupHardeningBundleAnchor.self).bundleURL
         let products = anchor.pathExtension == "xctest" ? anchor.deletingLastPathComponent() : anchor
         let binary = products.appendingPathComponent(executable)
         try #require(FileManager.default.isExecutableFile(atPath: binary.path), "\(binary.path) is not built")
+        return binary
+    }
+
+    static func run(_ executable: String, handing hand: Hand) throws -> Report {
+        try run(binary: built(executable), handing: hand)
+    }
+
+    static func run(binary: URL, handing hand: Hand) throws -> Report {
+        let executable = binary.lastPathComponent
         let port = try ReceiveRight()
         defer { port.destroy() }
         let output: Data
@@ -131,14 +282,40 @@ private final class StartupHardeningBundleAnchor {}
     /// that faulted into the unanswered handler fails the test instead of
     /// hanging it.
     private static func spawn(_ binary: URL, handler: mach_port_t, mask: exception_mask_t) throws -> Data {
+        let attempt = spawnAttempt(binary, handler: handler, mask: mask)
+        try #require(attempt.prepared, "could not prepare the spawn")
+        try #require(attempt.spawned == 0, "posix_spawn failed: \(attempt.spawned)")
+        try #require(attempt.finished, "\(binary.lastPathComponent) did not report within 60 s")
+        #expect(attempt.status == 0)
+        return attempt.output
+    }
+
+    struct SpawnAttempt: CustomStringConvertible {
+        var prepared = false
+        var spawned: Int32 = -1
+        var finished = false
+        var status: Int32 = 0
+        var output = Data()
+        var description: String {
+            "spawned \(spawned), finished \(finished), status \(status), output \(String(decoding: output, as: UTF8.self))"
+        }
+    }
+
+    /// Starts `binary --report-startup-hardening` with `handler` set at spawn
+    /// for `mask` (`EXCEPTION_DEFAULT`: the handler would be sent the task
+    /// port) and reports what happened, refusals included.
+    static func spawnAttempt(_ binary: URL, handler: mach_port_t, mask: exception_mask_t) -> SpawnAttempt {
+        var attempt = SpawnAttempt()
         var attributes: posix_spawnattr_t?
         posix_spawnattr_init(&attributes)
         defer { posix_spawnattr_destroy(&attributes) }
-        try #require(posix_spawnattr_setexceptionports_np(&attributes, mask, handler,
-                                                          exception_behavior_t(EXCEPTION_DEFAULT),
-                                                          thread_state_flavor_t(THREAD_STATE_NONE)) == 0
-                     && posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT)) == 0)
-        let pipe = try Self.closeOnExecPipe()
+        guard posix_spawnattr_setexceptionports_np(&attributes, mask, handler,
+                                                   exception_behavior_t(EXCEPTION_DEFAULT),
+                                                   thread_state_flavor_t(THREAD_STATE_NONE)) == 0,
+              posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_CLOEXEC_DEFAULT)) == 0,
+              let pipe = try? Self.closeOnExecPipe()
+        else { return attempt }
+        attempt.prepared = true
         var actions: posix_spawn_file_actions_t?
         posix_spawn_file_actions_init(&actions)
         defer { posix_spawn_file_actions_destroy(&actions) }
@@ -154,14 +331,13 @@ private final class StartupHardeningBundleAnchor {}
         close(pipe[1])
         // The reader owns the read end and closes it when its read is over.
         let output = OutputReader(FileHandle(fileDescriptor: pipe[0], closeOnDealloc: true))
-        try #require(spawned == 0, "posix_spawn failed: \(spawned)")
-        let finished = output.wait(seconds: 60)
-        if !finished { kill(pid, SIGKILL) }
-        var status: Int32 = 0
-        waitpid(pid, &status, 0)
-        try #require(finished, "\(binary.lastPathComponent) did not report within 60 s")
-        #expect(status == 0)
-        return output.data
+        attempt.spawned = spawned
+        guard spawned == 0 else { return attempt }
+        attempt.finished = output.wait(seconds: 60)
+        if !attempt.finished { kill(pid, SIGKILL) }
+        waitpid(pid, &attempt.status, 0)
+        attempt.output = output.data
+        return attempt
     }
 
     struct Ending: CustomStringConvertible {

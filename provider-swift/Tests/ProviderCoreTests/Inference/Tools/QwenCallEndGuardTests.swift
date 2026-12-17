@@ -60,7 +60,7 @@ struct QwenCallEndGuardTests {
         let constraint = try Self.guardConstraint()
         // Outside a frame, or before its function is named, the turn may end.
         for text in ["", "Sure.", "<tool_call>", "<tool_call>\n", "<tool_call>\n<func", Self.call, Self.call + "\n",
-                     "x <tool_call> tags", "<tool_call>\n{\"name\": \"write_file\"", Self.head + "oops",
+                     "x <tool_call> tags", "<tool_call>\n{\"name\": \"write_file\"",
                      Self.head + "</function>\nDone.", "<tool_call>\n<function=>",
                      // `</tool_call>` inside a value is read as the model closing the call: released.
                      Self.head + "<parameter=content>\nx\n</function>\n</tool_call>",
@@ -69,8 +69,10 @@ struct QwenCallEndGuardTests {
             #expect(try Self.endsTurn(constraint, after: text), "\(text.debugDescription)")
         }
         // Inside it: a name, between parameters, a parameter name, a value (also
-        // one holding marker spellings) and before `</tool_call>`.
-        for text in ["<tool_call>\n<function=", "<tool_call><function=write", Self.head, Self.head + "<",
+        // one holding marker spellings) and before `</tool_call>`. Text after a
+        // value's `</parameter>` is that value's (`QwenXMLValueClose`, on by
+        // default; `QwenValueCloseTests` pins it off).
+        for text in ["<tool_call>\n<function=", "<tool_call><function=write", Self.head, Self.head + "<", Self.head + "oops",
                      // A partial `</tool_call>` does not survive `</parameter>`.
                      Self.head + "<parameter=content>\na </tool_ca</parameter>\n",
                      Self.head + "</func", Self.head + "<parameter=cont", Self.head + "<parameter=content>\n# T",

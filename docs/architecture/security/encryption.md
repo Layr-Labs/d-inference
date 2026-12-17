@@ -1,6 +1,6 @@
 # Provider Encryption And Privacy
 
-> Last updated: 2026-11-30
+> Last updated: 2026-12-11
 
 This page describes the provider's plaintext boundary, encrypted network traffic
 and local cache storage. Backend cryptographic implementation and consumer
@@ -62,6 +62,20 @@ Consumer-facing verification copy therefore describes process protections.
 is an independent path and never implies legacy APNs verification; see
 [`attestation.md`](./attestation.md).
 
+### Legacy APNs relay
+
+The foreground network CLI owns the keys and handles decrypted code-identity
+challenges. The optional `darkbloom-apns-relay` executable owns APNs
+registration and runs AppKit. The CLI passes the private Unix socket in
+`DARKBLOOM_APNS_RELAY_SOCKET` and allowlists the helper's environment. Each
+side verifies the peer's effective user ID. The CLI checks the PID of the
+helper it launched, and the helper checks that the listener is its parent
+process. The socket accepts bounded frames for a device token, a registration error or an opaque
+push dictionary. Challenge decryption and signing stay in the serving
+process. The relay requests remote notification registration only.
+See `provider-swift/Sources/ProviderCore/Apns/APNsRelay.swift` (`APNsRelayServer`)
+and `provider-swift/Sources/darkbloom-apns-relay/main.swift` (`RelayDelegate`).
+
 ## Mechanism
 
 The external coordinator decrypts requests transiently for routing/billing, then
@@ -98,38 +112,174 @@ the sealer also keeps SHA-256 over the raw `nonce ‖ box` of each frame it
 seals, in order (`ResponseFrameSealer.framesSHA256`). The Mac signs that
 digest, the sealed usage's digest and the usage in the request's
 `blind_usage`, so a client can check that the frames it received are the ones
-the Mac sent.
+the Mac sent. Blind requests honor the consumer's sealed `cache_policy`
+(narrowed by any plaintext frame hint, so sealed `memory_only` is never
+ignored), and the replay cache (`CoordinatorServedRequests`) fails closed at
+its 65,536-entry capacity instead of evicting still-live unexpired entries.
+
+WebSocket code-identity resume challenges (`code_attestation_resume_challenge`)
+are domain-separated from APNs push and `app_attest_shadow` `assert` nonces:
+`ProviderLoop` requires a one-shot per-connection pending resume state and
+`SealedChallengeShape.isCodeIdentityResumeNonce` accepts only the 88-byte
+`<44-byte-base64>.<43-byte-base64url>` shape, refusing bare 44-byte push or
+`assert` nonces on the resume handler.
 
 Provider cryptography is implemented by
 `provider-swift/Sources/ProviderCore/Crypto/NodeKeyPair.swift` and the provider loop.
 Authentication, code identity and encrypted transport are distinct properties.
 No inference result is proven correct merely by attesting its executable.
 
+The provider puts the ephemeral node private key on a locked, non-inherited
+page when macOS permits it. If locking fails, the key is still zeroed on wipe
+and deallocation. A system sleep notification wipes the key, closes request
+admission and starts teardown of the serving connection and inference work.
+The provider releases the RAM-only checkpoint pool and drains queued plaintext
+wipes. It logs when the Mac's hibernation mode can write RAM to disk or cannot
+be verified.
+
+Daemon status lists progress only for explicitly local requests. It omits
+remote request counts, and a model protected from eviction by active network
+requests reports only that it is serving requests.
+
+### Ephemeral Secure Enclave key agreement
+
+A solo provider with a Secure Enclave and an attestation signer advertises a
+rotating P-256 key alongside its X25519 identity. The provider keeps only
+in-memory Secure Enclave key handles. It rotates on the first access at or
+after expiry, keeps one prior key for in-flight requests during grace measured
+from the old expiry, and releases both handles on shutdown. Rotation defaults
+to 30 minutes (15–60 allowed). Grace defaults to 120 seconds and is capped at
+the lesser of 300 seconds or half the rotation interval. Solo providers
+advertise only hardware keys.
+
+The envelope opener matches a verified coordinator signature or JWS to the
+recipient's X25519 key, request ID, reservation ID and digest of the sealed body
+before it takes the key manager lock. It checks the epoch and the sender's
+uncompressed P-256 point before calling Secure Enclave ECDH. HKDF-SHA256 derives
+an AES-256-GCM key from the shared secret and request transcript. AES-GCM also
+authenticates the transcript, and the opener clears its local derived-key byte
+buffer when it returns. Plaintext is available inside the provider process.
+
+The provider's existing request dispatch continues to use its X25519 path.
+The implementation is in `provider-swift/Sources/ProviderCore/Crypto/SEPEphemeralKeyAgreement.swift`
+(`SEPEphemeralKeyManager`, `SEPVerifiedRequestAuth`, `SEPEphemeralEnvelope`).
+See the [wire format and canonical bytes](../../reference/protocol-messages.md#sep_ephemeral_key_agreement).
+
 ### Coordinator connection
 
 A release build connects to its coordinator only over TLS
-(`CoordinatorTransportPolicy`) and accepts the certificate the system's trust
-evaluation accepts. Once that connection is ready, the provider also compares it
-with what the build expects (`provider-swift/Sources/ProviderCore/Coordinator/CoordinatorServerPin.swift`):
+(`CoordinatorTransportPolicy`). Every coordinator TLS handshake is checked
+while it happens, before any frame or request is sent
+(`provider-swift/Sources/ProviderCore/Coordinator/CoordinatorServerPin.swift`):
+the WebSocket through its TLS verify block (`CoordinatorServerPin.tlsOptions`),
+and every HTTP API call (device login and logout, model catalog and manifests,
+release check, reports, waitlists, the desktop's account reads, the local
+router's pass-on) through `CoordinatorURLSession`, whose server-trust challenge
+goes to `CoordinatorServerPin.handle`. Heartbeats and telemetry travel on the
+WebSocket. A handshake passes when:
 
-- the URL's host is the build's coordinator host (`api.darkbloom.dev` for
-  production builds, `api.dev.darkbloom.dev` for dev builds,
-  `api.staging.darkbloom.dev` for staging builds);
-- the chain the system builds for that host contains an issuing certificate
-  whose SubjectPublicKeyInfo SHA-256 is one of `CoordinatorServerPin.authorityKeys`:
-  the ISRG roots the coordinators' certificates chain to, and the Sectigo and
-  USERTrust roots of a second ACME authority kept as a backup. The keys name
-  certificate authorities, not the coordinator's own key, which changes when its
-  certificate is renewed.
+1. the system's trust evaluation accepts the chain for the URL's host;
+2. the URL's host is the build's coordinator host (`api.darkbloom.dev` for
+   production builds, `api.dev.darkbloom.dev` for dev builds,
+   `api.staging.darkbloom.dev` for staging builds); and
+3. the presented chain reaches a pinned authority key through signatures the
+   provider verifies itself (`CoordinatorCertificatePath`).
 
-A difference is logged as a public warning (`coordinatorHostNotPinned`,
-`coordinatorCertificateNotPinned`) with the host in a private line, once per
-process for each kind, and the connection continues: nothing is refused on this
-comparison. Each heartbeat of the connection reports the result
-(`coordinator_connection_check`, [protocol messages](../../reference/protocol-messages.md#heartbeat)),
-so the coordinator can count it by provider version. The comparison runs off
-the connection's path, one connection at a time. A debug build given a local
-test coordinator's certificate (`CoordinatorDebugCertificatePin`) skips it.
+The third check does not take the system's word. Every `SecTrust` evaluation,
+including one restricted with `SecTrustSetAnchorCertificatesOnly`, is sent to
+`trustd` over XPC (Apple Security `OSX/sec/Security/SecTrust.c`,
+`handle_trust_evaluate_xpc_async`), so a root added to the trust settings or a
+substituted trust service could answer it. Instead the provider:
+
+- takes the leaf whose key the handshake proved (`SecTrustCopyKey`, which reads
+  the input leaf locally, `SecTrust.c`), enforcing canonical DER minimal
+  long-form lengths, strict booleans (`0x00`/`0xFF`), and unique extension OIDs;
+- requires a subjectAltName dNSName for the host (RFC 6125 matching: one
+  left-most wildcard label at most), leaf `digitalSignature` `KeyUsage` and
+  `serverAuth` `ExtendedKeyUsage`;
+- follows issuers whose signatures verify under the next key, each a
+  certificate authority (`BasicConstraints` `cA` and `pathLenConstraint`) with
+  `keyCertSign` `KeyUsage`, each within its validity, none carrying a critical
+  extension the check does not genuinely evaluate (including critical
+  `certificatePolicies` or `nameConstraints`), up to four issuers;
+- stops when one of the pinned keys verifies a signature. Verification uses
+  public `SecKey`s, which verify in this process (corecrypto: `SecECKey.m`
+  `SecECPublicKeyCopyOperationResult`, `SecRSAKey.c`).
+
+Certificates offered as issuers may come from the handshake or from the
+system's chain; only verified signatures connect them.
+
+A release build (`ServiceLaunchCheck.enforcedInThisBuild`) refuses a handshake
+that fails the second or third check. A debug build logs it and continues. A
+difference is logged once per process for each kind: a public warning
+(`coordinatorHostRefused`/`coordinatorCertificateRefused` in a release build,
+`coordinatorHostNotPinned`/`coordinatorCertificateNotPinned` in a debug build)
+and a private line with the host and the reason. Each heartbeat reports the
+connection's result (`coordinator_connection_check`,
+[protocol messages](../../reference/protocol-messages.md#heartbeat)); a release
+build's connection reaches a heartbeat only when it matches. A debug build given
+a local test coordinator's certificate (`CoordinatorDebugCertificatePin`) skips
+the check.
+
+The daemon keeps the last refusal while it is disconnected
+(`DaemonState.CoordinatorConnection.certificateRefusal`): `host_not_pinned`,
+`system_trust_refused`, `unreadable`, `name_mismatch`, `outside_validity`,
+`unread_critical_extension` or `unpinned_authority`. `status` and `doctor`
+show it with what to do, and `doctor` adds a `coordinator certificate` row for
+its own handshake.
+
+Requests to other hosts keep the system's evaluation: the release archive (R2)
+and model weights (CDN, Hugging Face) are checked against the hashes the pinned
+release check and catalog return. An HTTP call to an overridden coordinator URL
+on another host also keeps it; the WebSocket refuses such a host in a release
+build. Revocation is checked only by the system's evaluation.
+
+#### Pinned authorities and rotation
+
+`CoordinatorPinnedAuthorities` holds eight root SubjectPublicKeyInfo values
+(with their `pin-sha256` digests):
+
+| Role | Authorities |
+|---|---|
+| Current issuer | ISRG Root X1 (RSA), ISRG Root X2 (P-384), ISRG Root YE (P-384), ISRG Root YR (RSA): Let's Encrypt |
+| Backup issuer | Sectigo Public Server Authentication Root E46 and R46, USERTrust ECC and RSA Certification Authority: Sectigo, which issues ZeroSSL's ACME certificates |
+
+On 2026-12-03 all three coordinators served a leaf from Let's Encrypt YE2
+(expires 2028-09-02) under Root YE, cross-signed by X2 and then X1; the pin
+verifies YE2's signature under Root YE's key. Pinning roots rather than the
+coordinator's key or an intermediate keeps renewals and Let's Encrypt's
+intermediate rotation out of provider releases: a leaf is renewed about every
+60 days and lives at most 90 (Let's Encrypt is shortening this), and each
+intermediate lasts about three years.
+
+Rotation:
+
+- **Leaf renewal or a new intermediate under a pinned root:** no provider
+  change.
+- **Moving the coordinators to another issuer:** use the backup. Obtain a
+  ZeroSSL (Sectigo) certificate for each coordinator host through ACME and
+  serve it; providers already accept it. Verify with
+  `openssl s_client -connect <host>:443 -servername <host> -showcerts` that the
+  chain verifies under a pinned key, and with a debug build's
+  `coordinator_connection_check`.
+- **Adding or replacing a pinned root:** ship it in a provider release first,
+  wait until the fleet runs versions that carry it, and only then serve certificates from it. A release always keeps at
+  least the current issuer's roots and one backup issuer's roots; the test
+  `thePinnedSetHoldsTheCurrentAndBackupAuthorities` holds the list.
+- **Release lane:** `scripts/provider-signing-validation.py coordinator-pin`
+  refuses a signed CLI that lacks any pinned key or digest, or a source pin set
+  without both a current and a backup authority. The live-chain check before
+  tagging is in the [provider release runbook](../../operations/provider-release.md#coordinator-certificate-pin).
+- **Cadence:** provider releases ship far more often than a pinned root
+  expires (the earliest, USERTrust, in 2038; ISRG X1 in 2035), so root expiry
+  is not the limit. Before each release, check that the live chain still
+  verifies under a pinned key; Let's Encrypt announces root and intermediate
+  changes months ahead.
+
+A mis-pinned release stops every provider that installs it from reaching its
+coordinator, serving included, until the next release; an issuer change made
+before the fleet carries its root does the same to the whole fleet. Neither can
+be undone from the coordinator side.
 
 ### Provider-bound field minimization
 
@@ -175,6 +325,41 @@ This table is the privacy statement. [../../consumer/privacy-expectations.md](ht
 | Provider X25519 private key, SE private key | no | no | own process / Secure Enclave |
 | Other consumers' prompts | no | for requests it processes | only requests routed to that provider; it may serve multiple accounts |
 
+## Sovereign serving primitives
+
+The confidential hardware assessment requires Apple M3 or newer and
+`hw.optional.arm.FEAT_DIT`. The synchronous timing guard saves and restores
+the calling thread's DIT bit. The enforced variant requires a successful
+readback before running the closure. KV key wrapping, memory-only checkpoint
+hashing and TOPLOC signing use the best-effort variant.
+`provider-swift/Sources/ProviderCore/Security/Sovereign/DataIndependentTimingGuard.swift`
+(`AppleSiliconFloorEvaluator`, `DataIndependentTimingGuard`).
+
+`SovereignWeightVault` reads pinned safetensors into anonymous pages, closes
+the shard descriptor after the parallel read, verifies the SHA-256 or
+domain-separated Merkle pin, then protects the pages read-only. A Merkle-only
+pin hashes each chunk once. The optional Metal buffer retains the mapping
+through its own lifetime. The receipt cache binds the path, device, inode,
+modification time, change time and size. It records verification evidence for
+the opened file identity. The separate `SovereignSensitiveArena` calls
+`mlock()` for prompt and token buffers, with a 16 MiB default and a 64 MiB cap.
+`provider-swift/Sources/ProviderCore/Security/Sovereign/SovereignWeightVault.swift`.
+
+`ProviderLoopConfig.enforceSovereignWeightAdmission` opts the coordinated
+model-load hook into refusing file-backed mmap and lazy pread. The hook checks
+the resolved Qwen4 SSD residency. `DARKBLOOM_DISABLE_SOVEREIGN=1` bypasses
+enforcement only in debug builds. Vaulted weights are available through an
+explicit pinned-load helper. The stock model factories still own their tensor
+loading.
+
+TOPLOC commits up to 128 BF16 activations per chunk of up to 32 tokens. The
+collector flushes a trailing partial chunk and signs the canonical,
+length-prefixed envelope with the provider's P-256 attestation signer. The
+collector and signer accept opt-in auditable or canary requests. Opaque-blind
+requests are refused before collection or signing. The signing hook provides
+the envelope to its caller.
+`provider-swift/Sources/ProviderCore/Security/Sovereign/TOPLOCCommitment.swift`.
+
 ## Provider cache storage
 
 The provider encrypts attention blocks and complete checkpoints before disk I/O
@@ -196,13 +381,20 @@ in-process `environment:` dictionaries and compile-time
 qualification only, a DEBUG build can instead derive the KEK from an
 operator-created private file (`DARKBLOOM_DEBUG_CACHE_KEY_FILE`,
 `provider-swift/Sources/ProviderCore/KVCacheSSD/SSDDebugCacheKeyFile.swift`).
-The installation KEK has generations: since 0.10.15 the provider never reads the
-earlier generation's Keychain entry and deletes it each time it loads the current
-one, before opening or creating it; a failed deletion is logged and retried at the
-next load (`KeychainWrappedKEKStorage.retireEarlierGenerations` in
+The installation KEK and the Secure Enclave key that wraps it belong to a key
+epoch: they live in the epoch's keychain access group,
+`SLDQ2GJ6TL.io.darkbloom.provider.keys.e<epoch>`, which no build of an earlier
+epoch names, so securityd refuses such a build both (threat T-073;
+[key epoch](../../operations/provider-release.md#key-epoch)). The provider never
+reads the entries earlier epochs and generations left (the shared group
+`SLDQ2GJ6TL.io.darkbloom.provider`) and deletes them each time it loads the
+current KEK, before opening or creating it; a failed deletion is logged and
+retried at the next load (`KeychainWrappedKEKStorage.retireEarlierGenerations` in
 `provider-swift/Sources/ProviderCore/KVCache/WrappedKEKStorage.swift`, called from
-`SSDCacheKeyMaterial.load`). No key an earlier release held protects what a later
-release writes; caches written under it are rebuilt once, as below.
+`SSDCacheKeyMaterial.load`). No key an earlier epoch held protects what a later
+one writes; caches written under it are rebuilt once, as below. Cache files and
+a keychain an owner copied before the update stay readable with each other on
+that Mac: the epoch protects what is written after it.
 That key material sits on disk protected only by file ownership, mode `0600`
 and the volume's encryption, not the Secure Enclave; release builds do not
 contain this path. Lookup names remain keyed HMACs. Some operational
@@ -340,11 +532,14 @@ across the Thunderbolt cable:
   build's qualification records pin the manifest's aggregate digest, verifies
   every file as it arrives, has its own worker check the staged files before
   the folder is renamed into place, and refuses hard links and unexpected files.
-- **Cluster prompt cache at rest.** AES-GCM under a key derived from the
-  Secure Enclave-rooted KEK (`provider-swift/Sources/ProviderCore/KVCacheSSD/ClusterPrefixSSDKeyMaterial.swift`),
-  passed to ranks on an input pipe (never in an environment), scoped to model,
-  plan, rank and Mac. Without that KEK the owner uses a key of its own process,
-  never written; a key file an earlier build wrote is deleted.
+- **Cluster prompt cache at rest.** AES-GCM under a random key of each Mac's
+  cluster owner process, held only in memory and never written, in every
+  serving mode
+  (`provider-swift/Sources/ProviderCore/Inference/Distributed/Installed/DistributedInstalledPrefixSSD.swift`).
+  It is passed to ranks on an input pipe (never in an environment) and scoped to
+  model, plan, rank and Mac. The persistent Secure Enclave-rooted KEK is never
+  opened for the pair, so records do not outlive the pair session; a key file
+  an earlier build wrote is deleted.
 - **Cluster prompt cache partitions.** Both ranks keep and look up every
   prompt prefix, in memory and in their SSD tiers, only under the request's own
   partition, as one Mac does with the request's cache scope: a coordinator

@@ -69,18 +69,22 @@ extension CoordinatorClient {
     // MARK: - Single Connection Session
 
     /// Transport stack for one coordinator connection: TCP, TLS for a
-    /// `wss`/`https` URL, and the WebSocket protocol on top.
-    static func connectionParameters(for url: URL) -> NWParameters {
+    /// `wss`/`https` URL, and the WebSocket protocol on top. The TLS handshake
+    /// checks the build's pin and records the result in `report`
+    /// (`CoordinatorServerPin`).
+    static func connectionParameters(
+        for url: URL, report: CoordinatorServerPin.ConnectionReport = .init()
+    ) -> NWParameters {
         // ws:// (integration tests) vs wss:// (production). The transport security
         // MUST match the URL scheme: pairing `.tcp` params with a wss URL makes the
         // WebSocket server-response validation fail.
         let scheme = url.scheme?.lowercased()
         let useTLS = (scheme == "wss" || scheme == "https")
-        // A debug build may pin a local test coordinator's certificate
-        // (`CoordinatorDebugCertificatePin`); release builds always use the
-        // system's trust evaluation.
+        // A debug build may pin a local test coordinator's certificate instead
+        // (`CoordinatorDebugCertificatePin`); release builds compile none of it.
         let params = useTLS
-            ? (CoordinatorDebugCertificatePin.tlsOptions().map { NWParameters(tls: $0) } ?? NWParameters.tls)
+            ? NWParameters(tls: CoordinatorDebugCertificatePin.tlsOptions()
+                ?? CoordinatorServerPin.tlsOptions(for: url, report: report))
             : NWParameters.tcp
 
         // Disable Nagle's algorithm (TCP_NODELAY). Without this, the kernel
@@ -129,7 +133,8 @@ extension CoordinatorClient {
         // AND the request path (e.g. /v1/providers/ws) from it. A `.hostPort`
         // endpoint drops the path, so the handshake would issue `GET / HTTP/1.1`
         // and the coordinator's WS route would reject it.
-        let connection = NWConnection(to: .url(url), using: Self.connectionParameters(for: url))
+        let pinReport = CoordinatorServerPin.ConnectionReport()
+        let connection = NWConnection(to: .url(url), using: Self.connectionParameters(for: url, report: pinReport))
         self.nwConnection = connection
         self.appAttestResumeNonce = appAttestResumeResponder == nil ? nil
             : Data(Sodium().randomBytes.buf(length: 32)!).base64EncodedString()
@@ -201,7 +206,7 @@ extension CoordinatorClient {
         }
 
         logger.info(.coordinatorTransportReady)
-        coordinatorConnectionReport = CoordinatorServerPin.observe(connection, url: url, logger: logger)
+        coordinatorConnectionReport = pinReport
 
         // A member registration carries this connection's fresh negotiation
         // nonce; the coordinator's acceptance must echo it within the

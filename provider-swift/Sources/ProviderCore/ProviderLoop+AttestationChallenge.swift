@@ -11,22 +11,33 @@ import MLXLMCommon
 import MLXLMServer
 import MLXVLM
 
+enum CodeChallengeChannel: Sendable {
+    case apnsPush, webSocketResume
+}
+
 extension ProviderLoop {
     // MARK: - Attestation Challenge
 
     /// Synchronous on this actor, so the connection reader answers a challenge
     /// as it reads it (`ProviderLoop+Serve.swift`): the coordinator allows 30 s,
     /// and work queued ahead of it may wait on a pair's rank reservation that
-    /// long.
+    /// long. A challenge that is not the coordinator's shape, or not current,
+    /// is refused unsigned (`AttestationBuilder.signChallenge`) and gets no reply,
+    /// and so is one that asks for a signing protocol this provider does not know.
     internal func handleAttestationChallenge(
         nonce: String,
         timestamp: String,
+        signingProtocol requested: Int?,
         send: SendHandle
     ) {
         logger.info(.attestationChallengeReceived)
 
         guard let builder = attestationBuilder else {
             logger.warning(.attestationIdentityUnavailable)
+            return
+        }
+        guard let signingProtocol = AttestationSigningProtocol(requested: requested) else {
+            logger.error(.attestationSigningProtocolRefused)
             return
         }
 
@@ -54,6 +65,7 @@ extension ProviderLoop {
             let response = try builder.buildChallengeResponse(
                 nonce: nonce,
                 timestamp: timestamp,
+                signingProtocol: signingProtocol,
                 providerPublicKey: keyPair.publicKeyBase64,
                 binaryHash: binaryHash,
                 activeModelHash: activeModelHash,
@@ -89,25 +101,24 @@ extension ProviderLoop {
     /// and testable. K (NodeKeyPair, X25519) is decrypt-only — the signature is
     /// the separate Secure-Enclave P-256 key. The coordinator verifies both
     /// (nonce equality + the SE signature against the registration-bound SE key).
-    /// Only the nonce shapes the coordinator generates are answered
-    /// (`SealedChallengeShape.isCodeIdentityNonce`); anything else throws, and
-    /// the handler then sends nothing.
+    /// Each channel accepts only its own coordinator nonce shape.
     static func answerCodeChallenge(
         challenge: EncryptedPayload,
         keyPair: NodeKeyPair,
-        signer: any AttestationSigner
+        signer: any AttestationSigner,
+        channel: CodeChallengeChannel = .apnsPush
     ) throws -> (nonce: String, signature: String) {
         let nonceData = try keyPair.decryptPayload(challenge)
-        guard SealedChallengeShape.isCodeIdentityNonce(nonceData) else {
+        let valid = switch channel {
+        case .apnsPush: SealedChallengeShape.isCodeIdentityPushNonce(nonceData)
+        case .webSocketResume: SealedChallengeShape.isCodeIdentityResumeNonce(nonceData)
+        }
+        guard valid else {
             throw NSError(domain: "ProviderCore.codeAttest", code: 2,
                           userInfo: [NSLocalizedDescriptionKey: "code-identity challenge is not a coordinator nonce"])
         }
-        guard let nonceB64 = String(data: nonceData, encoding: .utf8) else {
-            throw NSError(domain: "ProviderCore.codeAttest", code: 1,
-                          userInfo: [NSLocalizedDescriptionKey: "decrypted code-challenge nonce is not UTF-8"])
-        }
-        let sig = try signer.sign(Data(nonceB64.utf8))
-        return (nonceB64, sig.base64EncodedString())
+        let signature = try signer.sign(nonceData)
+        return (String(decoding: nonceData, as: UTF8.self), signature.base64EncodedString())
     }
 
     /// Extracts the code_challenge EncryptedPayload from an APNs push userInfo.
@@ -124,17 +135,35 @@ extension ProviderLoop {
     /// delegate): decrypt E_K(nonce) with K, sign the nonce with the SE key, and
     /// reply over the WebSocket. Only the genuine hardened process can do both,
     /// which is what binds the Apple-gated push proof onto this connection.
-    /// WebSocket resume challenges reuse this handler. Returns whether a reply
-    /// was queued. onWritten runs only after a successful transport write.
+    /// Returns whether a reply was queued. onWritten runs only after a
+    /// successful transport write.
     @discardableResult
     func handleCodeChallenge(_ challenge: EncryptedPayload, send: SendHandle,
                              onWritten: (@Sendable () -> Void)? = nil) -> Bool {
+        respondToCodeChallenge(challenge, send: send, channel: .apnsPush, onWritten: onWritten)
+    }
+
+    @discardableResult
+    func handleCodeResumeChallenge(_ challenge: EncryptedPayload, send: SendHandle) -> Bool {
+        guard codeAttestationResumePending else {
+            logger.warning("Refused unsolicited code-identity resume challenge")
+            return false
+        }
+        codeAttestationResumePending = false
+        return respondToCodeChallenge(challenge, send: send, channel: .webSocketResume)
+    }
+
+    private func respondToCodeChallenge(
+        _ challenge: EncryptedPayload, send: SendHandle, channel: CodeChallengeChannel,
+        onWritten: (@Sendable () -> Void)? = nil
+    ) -> Bool {
         guard let signer = self.signer else {
             logger.warning(.codeAttestationSignerUnavailable)
             return false
         }
         do {
-            let answer = try Self.answerCodeChallenge(challenge: challenge, keyPair: keyPair, signer: signer)
+            let answer = try Self.answerCodeChallenge(
+                challenge: challenge, keyPair: keyPair, signer: signer, channel: channel)
             send.send(.codeAttestationResponse(nonce: answer.nonce, signature: answer.signature, onWritten: onWritten))
             logger.info(.codeAttestationResponseSent)
             return true

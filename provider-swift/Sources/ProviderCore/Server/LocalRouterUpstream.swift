@@ -78,7 +78,7 @@ public final class URLSessionLocalRouterTransport: LocalRouterTransport, @unchec
     private let session: URLSession
 
     public init() {
-        session = URLSession(configuration: Self.sessionConfiguration())
+        session = CoordinatorURLSession.make(Self.sessionConfiguration())
     }
 
     /// The session's configuration: nothing kept (cookies, cache, credentials), no waiting for connectivity, no total

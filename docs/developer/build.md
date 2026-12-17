@@ -1,10 +1,18 @@
 # Build The Provider And Landing
 
-> Last updated: 2026-11-21
+> Last updated: 2026-12-12
 
 Build the provider, its source-matched native resources, and the independent
 landing site from this repository. Backend, sidecar, console and admin builds
 belong to the sibling platform repository.
+
+
+Build the optional APNs relay with
+`swift build --package-path provider-swift --product darkbloom-apns-relay`.
+It builds separately from the serving CLI and depends on the macOS SDK.
+For staged builds, run `scripts/provider-signing-validation.py binary-policy`
+with `--app` or repeatable `--binary` arguments. See
+[release validation](../operations/provider-release.md) for its scope.
 
 
 For the Bonsai 9B request-generation regression, build the control-only
@@ -40,6 +48,26 @@ product before running the [authorization guidance tests](test.md#provider-autho
 They exercise shared production decisions without invoking status/doctor's
 host probes or native Apple operations; signed-release qualification remains
 separate.
+
+The standalone process-hardening package builds and tests independently of
+MLX. Run the [startup hardening tests](test.md#startup-hardening) on macOS.
+
+## Sovereign security checks
+
+`provider-swift/Sources/CSovereignHardware/` builds with ProviderCore. On
+Apple ARM64 it probes `FEAT_DIT` before using the DIT register. The timing
+guard, weight vault, GPU scrubber and TOPLOC implementation compile without
+MLX imports. Run the focused suites from the root with the provider's normal
+test prerequisites in place.
+
+```bash
+swift test --package-path provider-swift --filter 'DataIndependentTimingAndSiliconFloorTests|SovereignWeightVaultTests|SovereignGPUKVScrubberTests|TOPLOCCommitmentTests'
+swift test --package-path provider-swift -c release --filter 'SovereignWeightVaultTests.testAdmissionAndBuildSpecificOperatorBypass'
+```
+
+The release run exercises rejection of the operator bypass. Live DIT and Metal
+tests require access to the host feature sysctls and a Metal device. The Metal
+suites use small synthetic buffers and the signing suite uses a test key.
 
 ## Cluster metadata check builds
 
@@ -139,7 +167,9 @@ for local development; keep production credentials out of builds and tests.
 
 `provider-swift/Package.swift` depends on the local package `libs/darkbloom-cluster`
 (protocol, process, security, remote and placement products linked into
-`ProviderCore`) and declares the test-only `cluster-member-fixture-child`
+`ProviderCore`) and on `libs/darkbloom-process-hardening`, whose
+`LaunchConstraints` reader `ProviderCore` uses to check the worker it launches.
+It declares the test-only `cluster-member-fixture-child`
 executable target. The cluster worker is its own package,
 `libs/darkbloom-cluster-worker`, built natively for macOS 26.2 with the real
 JACCL backend by `libs/darkbloom-cluster-worker/build-native-worker.sh`, or for
@@ -177,7 +207,9 @@ component boundary, and signed release qualification.
 For a Developer ID signed desktop DMG with a bundled review API, follow the
 [signed local preview procedure](desktop-app.md#signed-local-preview).
 `desktop-app/scripts/package-preview.mjs` keeps this build separate from the
-regular release app and verifies the bundled API's signing team.
+regular release app and verifies the bundled API's signing team, and that
+electron-builder left it without entitlements. The desktop release refuses any
+provider executable in the app (`scripts/desktop_app_code.py`).
 
 `make desktop-api-test` exercises the real Swift control API against isolated
 local fixtures (`scripts/test-desktop-api.py`). The fixture never starts a
@@ -1200,34 +1232,36 @@ signature checks refuse it; see
 
 <!-- BEGIN provider identity: generated from provider-swift/identity/provider-identity.json by scripts/generate-provider-identity.py; do not edit -->
 
-| Field | Production | Dev | Staging |
-|---|---|---|---|
-| `coordinatorHTTPURL` | `https://api.darkbloom.dev` | `https://api.dev.darkbloom.dev` | `https://api.staging.darkbloom.dev` |
-| `coordinatorWebSocketURL` | `wss://api.darkbloom.dev/ws/provider` | `wss://api.dev.darkbloom.dev/ws/provider` | `wss://api.staging.darkbloom.dev/ws/provider` |
-| `modelCDNURL` | `https://models.darkbloom.ai` | `https://models.darkbloom.ai` | `https://models.darkbloom.ai` |
-| `cliName` | `darkbloom` | `darkbloom-dev` | `darkbloom-staging` |
-| `enclaveName` | `darkbloom-enclave` | `darkbloom-enclave-dev` | `darkbloom-enclave-staging` |
-| `appBundleName` | `Darkbloom.app` | `Darkbloom Dev.app` | `Darkbloom Staging.app` |
-| `appDisplayName` | `Darkbloom` | `Darkbloom Dev` | `Darkbloom Staging` |
-| `installDirectoryName` | `.darkbloom` | `.darkbloom-dev` | `.darkbloom-staging` |
-| `configDirectoryName` | `.config/darkbloom` | `.config/darkbloom-dev` | `.config/darkbloom-staging` |
-| `legacyConfigDirectoryNames` | `.config/eigeninference` | none | none |
-| `launchAgentLabel` | `io.darkbloom.provider` | `io.darkbloom.provider.dev` | `io.darkbloom.provider.staging` |
-| `watchdogAgentLabel` | `io.darkbloom.watchdog` | `io.darkbloom.watchdog.dev` | `io.darkbloom.watchdog.staging` |
-| `clusterServiceLabelPrefix` | `io.darkbloom.cluster-service.` | `io.darkbloom.cluster-service.dev.` | `io.darkbloom.cluster-service.staging.` |
-| `logSubsystem` | `com.darkbloom.provider` | `com.darkbloom.provider.dev` | `com.darkbloom.provider.staging` |
-| `serviceLogSubsystem` | `dev.darkbloom.provider` | `dev.darkbloom.provider.dev` | `dev.darkbloom.provider.staging` |
-| `defaultLocalPort` | `8000` | `8001` | `8002` |
-| `clusterPortOffset` | `0` | `10` | `20` |
-| `keychainServicePrefix` | `io.darkbloom` | `io.darkbloom.dev` | `io.darkbloom.staging` |
-| `encryptedCacheNamespace` | `darkbloom` | `darkbloom-dev` | `darkbloom-staging` |
-| `modelRevisionRef` | `main` | `darkbloom-dev` | `darkbloom-staging` |
-| `releaseVersionMarker` | versions without it | `-dev.` | `-staging.` |
+| Field | Production | Dev | Staging | Pen-test |
+|---|---|---|---|---|
+| `coordinatorHTTPURL` | `https://api.darkbloom.dev` | `https://api.dev.darkbloom.dev` | `https://api.staging.darkbloom.dev` | `https://api.pentest.darkbloom.dev` |
+| `coordinatorWebSocketURL` | `wss://api.darkbloom.dev/ws/provider` | `wss://api.dev.darkbloom.dev/ws/provider` | `wss://api.staging.darkbloom.dev/ws/provider` | `wss://api.pentest.darkbloom.dev/ws/provider` |
+| `modelCDNURL` | `https://models.darkbloom.ai` | `https://models.darkbloom.ai` | `https://models.darkbloom.ai` | `https://cdn.pentest.darkbloom.dev` |
+| `cliName` | `darkbloom` | `darkbloom-dev` | `darkbloom-staging` | `darkbloom-pentest` |
+| `enclaveName` | `darkbloom-enclave` | `darkbloom-enclave-dev` | `darkbloom-enclave-staging` | `darkbloom-enclave-pentest` |
+| `appBundleName` | `Darkbloom.app` | `Darkbloom Dev.app` | `Darkbloom Staging.app` | `Darkbloom Pentest.app` |
+| `appDisplayName` | `Darkbloom` | `Darkbloom Dev` | `Darkbloom Staging` | `Darkbloom Pentest` |
+| `installDirectoryName` | `.darkbloom` | `.darkbloom-dev` | `.darkbloom-staging` | `.darkbloom-pentest` |
+| `configDirectoryName` | `.config/darkbloom` | `.config/darkbloom-dev` | `.config/darkbloom-staging` | `.config/darkbloom-pentest` |
+| `legacyConfigDirectoryNames` | `.config/eigeninference` | none | none | none |
+| `launchAgentLabel` | `io.darkbloom.provider` | `io.darkbloom.provider.dev` | `io.darkbloom.provider.staging` | `io.darkbloom.provider.pentest` |
+| `watchdogAgentLabel` | `io.darkbloom.watchdog` | `io.darkbloom.watchdog.dev` | `io.darkbloom.watchdog.staging` | `io.darkbloom.watchdog.pentest` |
+| `clusterServiceLabelPrefix` | `io.darkbloom.cluster-service.` | `io.darkbloom.cluster-service.dev.` | `io.darkbloom.cluster-service.staging.` | `io.darkbloom.cluster-service.pentest.` |
+| `logSubsystem` | `com.darkbloom.provider` | `com.darkbloom.provider.dev` | `com.darkbloom.provider.staging` | `com.darkbloom.provider.pentest` |
+| `serviceLogSubsystem` | `dev.darkbloom.provider` | `dev.darkbloom.provider.dev` | `dev.darkbloom.provider.staging` | `dev.darkbloom.provider.pentest` |
+| `defaultLocalPort` | `8000` | `8001` | `8002` | `8003` |
+| `clusterPortOffset` | `0` | `10` | `20` | `30` |
+| `keychainServicePrefix` | `io.darkbloom` | `io.darkbloom.dev` | `io.darkbloom.staging` | `io.darkbloom.pentest` |
+| `encryptedCacheNamespace` | `darkbloom` | `darkbloom-dev` | `darkbloom-staging` | `darkbloom-pentest` |
+| `modelRevisionRef` | `main` | `darkbloom-dev` | `darkbloom-staging` | `darkbloom-pentest` |
+| `releaseVersionMarker` | versions without it | `-dev.` | `-staging.` | `-pentest.` |
 
 <!-- END provider identity -->
 
-The code-signing identifier `io.darkbloom.provider` and the keychain access
-group `SLDQ2GJ6TL.io.darkbloom.provider` are the same for both builds. The
+The code-signing identifier `io.darkbloom.provider` and the shared keychain
+access group `SLDQ2GJ6TL.io.darkbloom.provider` are the same for both builds.
+The keys live in the key epoch's group, which names the environment for a dev
+or staging build (`SLDQ2GJ6TL.io.darkbloom.provider.dev.keys.e<epoch>`). The
 Developer ID signature and the provisioning profile bind them, and notarization
 and App Attest check them. Do not make them depend on the environment. The full
 list is in

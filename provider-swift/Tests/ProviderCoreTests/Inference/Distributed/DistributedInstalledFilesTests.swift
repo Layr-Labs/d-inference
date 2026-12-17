@@ -54,4 +54,26 @@ import Testing
         #expect(stat(root.path, &directory) == 0)
         #expect(DistributedInstalledFiles.unsafeReason(directory, maximumBytes: 4, executable: false) == "not a regular file")
     }
+
+    /// A pair member re-checks the metallib and resource library by their bytes before launch, not only by their
+    /// metadata: the native worker maps them itself, so no launch verifier binds them.
+    @Test func theByteRecheckCatchesWhatTheMetadataRecheckCannot() throws {
+        let root = try folder(); defer { try? FileManager.default.removeItem(at: root) }
+        let file = root.appendingPathComponent("fixture.metallib")
+        try Data("shader".utf8).write(to: file)
+        let deadline = DispatchTime.now().uptimeNanoseconds + 5_000_000_000
+        let verified = try DistributedInstalledFiles.verify(
+            file, expectedSHA256: ClusterConfigurationCodec.sha256(Data("shader".utf8)), maximumBytes: 64, deadline: deadline)
+        try verified.requireSameBytes(maximumBytes: 64, deadline: deadline)
+
+        // The same metadata recorded for other bytes: only the byte re-check refuses it.
+        let otherBytes = DistributedInstalledFiles.Identity(url: file, information: verified.information,
+            codeDirectoryHashes: [], sha256: ClusterConfigurationCodec.sha256(Data("shadow".utf8)))
+        try otherBytes.requireUnchanged()
+        #expect(refusal { try otherBytes.requireSameBytes(maximumBytes: 64, deadline: deadline) }
+            .contains("Verified installed input changed"))
+
+        try Data("shadow".utf8).write(to: file)
+        #expect(!refusal { try verified.requireSameBytes(maximumBytes: 64, deadline: deadline) }.isEmpty)
+    }
 }

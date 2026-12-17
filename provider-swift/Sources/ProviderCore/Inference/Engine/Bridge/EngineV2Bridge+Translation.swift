@@ -13,6 +13,42 @@ import MLXLMCommon
 import os
 #endif
 
+/// `DARKBLOOM_LOGPROB_RAW_BYTES` (TESTAUDIT LP-1): a token's logprob `bytes`
+/// (and its `top_logprobs` alternatives') are its own vocabulary bytes when it
+/// is a byte-level BPE piece (`EngineV2Translation.sseTokenLogprobs`'s
+/// `rawPiece`). Before, `bytes` came from the token's decoded text. A token
+/// that cuts a multi-byte character (CJK, emoji, accents) decodes to U+FFFD,
+/// so it reported U+FFFD's three bytes instead of its own, and a client
+/// rebuilding the answer from `bytes` (OpenAI's contract) got garbage. Off (`0`,
+/// `false`, `no`, `off`): the decoded text's bytes. On by default; read once
+/// per process; the LaunchAgent forwards it.
+///
+/// `DARKBLOOM_LOGPROB_BYTE_FALLBACK`, with the above on: a SentencePiece
+/// byte-fallback piece (`<0xNN>`, Gemma's spelling of a byte its vocabulary
+/// has no piece for) is that byte. Such a token decodes to U+FFFD on its own,
+/// so it too reported U+FFFD's bytes. Off: such a piece keeps the text's bytes,
+/// as the byte-level reading alone gives. On by default; read once per
+/// process; the LaunchAgent forwards it.
+enum LogprobRawBytes {
+    static let environmentKey = "DARKBLOOM_LOGPROB_RAW_BYTES"
+    static let byteFallbackEnvironmentKey = "DARKBLOOM_LOGPROB_BYTE_FALLBACK"
+    static let enabled = isEnabled(ProcessInfo.processInfo.environment)
+    static let byteFallbackEnabled = byteFallbackIsEnabled(ProcessInfo.processInfo.environment)
+
+    static func isEnabled(_ environment: [String: String]) -> Bool {
+        on(environment[environmentKey])
+    }
+
+    static func byteFallbackIsEnabled(_ environment: [String: String]) -> Bool {
+        on(environment[byteFallbackEnvironmentKey])
+    }
+
+    private static func on(_ value: String?) -> Bool {
+        let raw = value?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        return !["0", "false", "no", "off"].contains(raw ?? "")
+    }
+}
+
 enum EngineV2Translation {
 
     #if canImport(os)
@@ -183,36 +219,85 @@ enum EngineV2Translation {
     /// shape (`choices[].logprobs.content[]`): token text via the caller's
     /// detokenizer, raw UTF-8 `bytes` (the OpenAI escape hatch for BPE
     /// intermediates whose text is not valid standalone UTF-8), and the
-    /// `top_logprobs` alternatives. Pure — the decode closure is the only
-    /// dependency, so this is unit-testable without an engine.
+    /// `top_logprobs` alternatives. Pure — the closures are the only
+    /// dependencies, so this is unit-testable without an engine.
+    ///
+    /// `rawPiece` (`LogprobRawBytes`): a token's own bytes from its vocabulary
+    /// piece, used when they decode to exactly the token's text. A byte-level
+    /// BPE token that cuts a multi-byte character decodes to U+FFFD, as its
+    /// own bytes do, so it reports its own bytes and a client rebuilds the
+    /// text from them. A piece that is not a byte-level spelling (a
+    /// SentencePiece piece, a `<0xNN>` byte fallback, an added token written
+    /// literally) does not decode to the token's text and keeps the text's
+    /// bytes, as without it. `token` stays the decoded text.
     static func sseTokenLogprobs(
         _ logprobs: [CBv2TokenLogprob],
-        decodeToken: (Int) -> String
+        decodeToken: (Int) -> String,
+        rawPiece: ((Int) -> [UInt8]?)? = nil
     ) -> [SSETokenLogprob] {
-        logprobs.map { entry in
+        func tokenBytes(_ id: Int, _ text: String) -> [Int] {
+            if let rawPiece, let raw = rawPiece(id),
+               Array(String(decoding: raw, as: UTF8.self).utf8) == Array(text.utf8) {
+                return raw.map(Int.init)
+            }
+            return text.utf8.map(Int.init)
+        }
+        return logprobs.map { entry in
             let token = decodeToken(entry.token)
-            let bytes = token.utf8.map(Int.init)
+            let bytes = tokenBytes(entry.token, token)
+            // A non-finite value can't be serialized (`LogprobFiniteClamp`).
             return SSETokenLogprob(
                 token: token,
-                logprob: entry.logprob,
+                logprob: LogprobFiniteClamp.finite(entry.logprob),
                 bytes: bytes,
                 topLogprobs: entry.topLogprobs.map { alt in
                     // The chosen token commonly also appears in top_logprobs.
                     // Its text and bytes are identical; decode it only once.
                     if alt.token == entry.token {
                         return SSETokenLogprob.Top(
-                            token: token, logprob: alt.logprob, bytes: bytes)
+                            token: token, logprob: LogprobFiniteClamp.finite(alt.logprob), bytes: bytes)
                     }
                     let altToken = decodeToken(alt.token)
                     return SSETokenLogprob.Top(
                         token: altToken,
-                        logprob: alt.logprob,
-                        bytes: altToken.utf8.map(Int.init)
+                        logprob: LogprobFiniteClamp.finite(alt.logprob),
+                        bytes: tokenBytes(alt.token, altToken)
                     )
                 }
             )
         }
     }
+
+    /// A token's own bytes as its vocabulary spells them, for `rawPiece`.
+    static func vocabularyPiece(
+        _ tokenizer: any MLXLMCommon.Tokenizer, _ id: Int, byteFallback: Bool
+    ) -> [UInt8]? {
+        tokenizer.convertIdToToken(id).flatMap { pieceBytes($0, byteFallback: byteFallback) }
+    }
+
+    /// One vocabulary entry's bytes: with `byteFallback`, a SentencePiece
+    /// byte-fallback piece (`<0xNN>`, exactly two hex digits) is that byte;
+    /// any other entry is read as a byte-level BPE spelling (`ByteLevelBPE`),
+    /// nil outside its alphabet (a SentencePiece word piece's `▁`).
+    /// `sseTokenLogprobs` uses them only when they decode to the token's text,
+    /// so a literal `<0xNN>` added token or a SentencePiece piece that happens
+    /// to be spelled in the byte alphabet keeps the text's bytes.
+    static func pieceBytes(_ raw: String, byteFallback: Bool) -> [UInt8]? {
+        if byteFallback, let byte = byteFallbackByte(raw) { return [byte] }
+        return ByteLevelBPE.bytes(raw)
+    }
+
+    /// The byte a `<0xNN>` piece stands for (SentencePiece byte fallback, as
+    /// swift-transformers' `ByteFallbackDecoder` reads it), else nil.
+    static func byteFallbackByte(_ raw: String) -> UInt8? {
+        let utf8 = Array(raw.utf8)
+        guard utf8.count == 6, utf8.starts(with: Array("<0x".utf8)), utf8[5] == UInt8(ascii: ">"),
+              utf8[3 ... 4].allSatisfy(hexDigits.contains)
+        else { return nil }
+        return UInt8(String(decoding: utf8[3 ... 4], as: UTF8.self), radix: 16)
+    }
+
+    private static let hexDigits = Set("0123456789abcdefABCDEF".utf8)
 
     // MARK: - Stop resolution (buildStopTokenIds semantics)
 

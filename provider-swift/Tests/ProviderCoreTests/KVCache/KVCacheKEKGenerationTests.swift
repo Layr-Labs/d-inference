@@ -3,33 +3,42 @@ import Foundation
 import Testing
 @_spi(Benchmarking) @testable import ProviderCore
 
-/// The SSD cache key entry of this release is a new generation; earlier
-/// generations are deleted at every load of the production key, never read.
+/// The SSD cache key entry is in the key epoch's keychain group; the entries
+/// earlier key epochs kept (the shared group) are deleted at every load of the
+/// production key, never read.
 @Suite struct KVCacheKEKGenerationTests {
-    @Test func currentGenerationIsNotARetiredOne() {
-        #expect(!KeychainWrappedKEKStorage.retiredServices.isEmpty)
-        #expect(!KeychainWrappedKEKStorage.retiredServices.contains(KeychainWrappedKEKStorage.defaultService))
-        #expect(KeychainWrappedKEKStorage.retiredServices.allSatisfy {
-            $0.hasPrefix(BuildEnvironment.current.keychainServicePrefix + ".kv.kek.")
+    static let retired = KeychainWrappedKEKStorage.retiredEntries.map(name)
+
+    static func name(_ entry: KeychainWrappedKEKStorage.Entry) -> String { entry.accessGroup + "/" + entry.service }
+
+    @Test func currentEntryIsNotARetiredOne() {
+        let prefix = BuildEnvironment.current.keychainServicePrefix
+        let retiredGroups = KeychainAccessGroup.retired(environment: .current)
+        #expect(KeychainWrappedKEKStorage.retiredEntries.map(Self.name) == retiredGroups.flatMap { group in
+            [prefix + ".kv.kek.v1", prefix + ".kv.kek.v2"].map { group + "/" + $0 }
         })
+        #expect(retiredGroups == [KeychainAccessGroup.shared], "epoch 2 retires the shared group alone")
+        let current = KeychainWrappedKEKStorage.Entry(accessGroup: KeychainAccessGroup.currentKeys,
+                                                      service: KeychainWrappedKEKStorage.defaultService)
+        #expect(!KeychainWrappedKEKStorage.retiredEntries.contains(current))
     }
 
-    @Test func retirementDeletesExactlyTheEarlierGenerationsAtEveryLoad() {
+    @Test func retirementDeletesExactlyTheEarlierEntriesAtEveryLoad() {
         let deleted = Recorder()
-        #expect(KeychainWrappedKEKStorage.retireEarlierGenerations { deleted.append($0) }.isEmpty)
-        // Not once per process: an entry created again in between is removed by the next load.
-        #expect(KeychainWrappedKEKStorage.retireEarlierGenerations { deleted.append($0) }.isEmpty)
-        #expect(deleted.events == KeychainWrappedKEKStorage.retiredServices + KeychainWrappedKEKStorage.retiredServices)
-        #expect(!deleted.events.contains(KeychainWrappedKEKStorage.defaultService))
+        #expect(KeychainWrappedKEKStorage.retireEarlierGenerations { deleted.append(Self.name($0)) }.isEmpty)
+        // Not once per process: an entry created again in between (a rollback) is removed by the next load.
+        #expect(KeychainWrappedKEKStorage.retireEarlierGenerations { deleted.append(Self.name($0)) }.isEmpty)
+        #expect(deleted.events == Self.retired + Self.retired)
+        #expect(!deleted.events.contains { $0.hasPrefix(KeychainAccessGroup.currentKeys + "/") })
     }
 
     @Test func aFailedDeletionIsReportedAndRetriedAtTheNextLoad() {
         struct Locked: Error {}
         let attempts = Recorder()
-        let failed = KeychainWrappedKEKStorage.retireEarlierGenerations { attempts.append($0); throw Locked() }
-        #expect(failed == KeychainWrappedKEKStorage.retiredServices)
-        #expect(KeychainWrappedKEKStorage.retireEarlierGenerations { attempts.append($0) }.isEmpty)
-        #expect(attempts.events == KeychainWrappedKEKStorage.retiredServices + KeychainWrappedKEKStorage.retiredServices)
+        let failed = KeychainWrappedKEKStorage.retireEarlierGenerations { attempts.append(Self.name($0)); throw Locked() }
+        #expect(failed == KeychainWrappedKEKStorage.retiredEntries)
+        #expect(KeychainWrappedKEKStorage.retireEarlierGenerations { attempts.append(Self.name($0)) }.isEmpty)
+        #expect(attempts.events == Self.retired + Self.retired)
     }
 
     @Test func theProductionKeyRetiresEarlierGenerationsBeforeItIsOpened() async throws {
@@ -55,7 +64,7 @@ import Testing
                 KeychainWrappedKEKStorage.retireEarlierGenerations { _ in order.append("delete failed"); throw Locked() }
             })
         #expect(!material.ephemeral)
-        #expect(order.events == KeychainWrappedKEKStorage.retiredServices.map { _ in "delete failed" } + ["open"])
+        #expect(order.events == KeychainWrappedKEKStorage.retiredEntries.map { _ in "delete failed" } + ["open"])
     }
 
     @Test func aTestNamespaceOrAForcedEphemeralKeyRetiresNothing() async throws {
@@ -81,7 +90,7 @@ import Testing
 
     @Test func aMissingKeychainEntitlementIsAFailureButNotAWarning() {
         let failed = KeychainWrappedKEKStorage.retireEarlierGenerations { _ in throw WrappedKEKStorageError.missingEntitlement }
-        #expect(failed == KeychainWrappedKEKStorage.retiredServices)
+        #expect(failed == KeychainWrappedKEKStorage.retiredEntries)
     }
 
     private final class Recorder: @unchecked Sendable {

@@ -135,6 +135,32 @@ import Testing
         #expect(!disconnected.connected && disconnected.connections == 1)
     }
 
+    /// Each failed reconnect updates why the last TLS handshake was refused,
+    /// and keeps when the connection went down.
+    @Test func aRefusedHandshakeIsKeptWhileDisconnected() async throws {
+        let stateDirectory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: stateDirectory) }
+        let loop = try await Self.makeLoop(stateURL: stateDirectory.appendingPathComponent("state.json"))
+        func handshake(accepted: Bool, reason: String?) -> CoordinatorServerPin.Outcome {
+            .init(host: "api.darkbloom.dev", accepted: accepted, reason: reason, enforced: true, at: 0)
+        }
+        await loop.noteCoordinatorConnection(connected: true, now: 100, lastHandshake: handshake(accepted: true, reason: nil))
+        await loop.noteCoordinatorConnection(connected: false, now: 200,
+                                             lastHandshake: handshake(accepted: false, reason: "unpinned_authority"))
+        #expect(await loop.coordinatorConnection == .init(connected: false, since: 200, connections: 1,
+                                                          certificateRefusal: "unpinned_authority"))
+        await loop.noteCoordinatorConnection(connected: false, now: 300,
+                                             lastHandshake: handshake(accepted: false, reason: nil))
+        #expect(await loop.coordinatorConnection?.certificateRefusal == "system_trust_refused")
+        // A debug build continued past a difference: nothing was refused.
+        await loop.noteCoordinatorConnection(connected: false, now: 400,
+                                             lastHandshake: handshake(accepted: true, reason: "unpinned_authority"))
+        #expect(await loop.coordinatorConnection == .init(connected: false, since: 200, connections: 1))
+        await loop.noteCoordinatorConnection(connected: true, now: 500,
+                                             lastHandshake: handshake(accepted: false, reason: "unpinned_authority"))
+        #expect(await loop.coordinatorConnection?.certificateRefusal == nil)
+    }
+
     /// A legacy-verification Mac on the current coordinator: its only status
     /// is the registration refusal, and none follows when legacy verification
     /// authorizes the connection. An idle provider must never re-register it,

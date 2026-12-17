@@ -56,7 +56,7 @@ extension Start {
 
         for line in localServerBanner(serving: serving, models: advertised, token: token) { print(line) }
 
-        // A start that serves here runs under the AppKit host, which turns Ctrl-C into a drain
+        // A start that serves here runs under the serving host, which turns Ctrl-C into a drain
         // (`ProviderAppKitHost.shouldHost`); any other caller takes the same signals itself.
         #if os(macOS)
         let signals = ProviderAppKitHost.shouldHost(Darkbloom.commandLineArguments) ? nil
@@ -215,6 +215,15 @@ extension Start {
         // Before anything of a running service is touched (`prepareForegroundReplacement`).
         try Self.requireServiceLaunch(.provider)
         let serving = resolved ?? servingFromFlags
+        Qwen4NgramResidency.enforceMemoryResidencyForNetworkServing()
+        let enforced = ServiceLaunchCheck.enforcedInThisBuild
+        try Self.refuseBothModeCoResidencyIfEnforced(serving, enforced: enforced)
+        let panicHook = PanicHook.install(suppressCrashReports: enforced)
+        if enforced, !panicHook.signalsInstalled {
+            printError("Cannot serve the Darkbloom network: fatal crash handlers could not be installed.")
+            throw ExitCode.failure
+        }
+        try Self.verifyMetalCaptureGuardIfEnforced(enforced: enforced)
         warnBootSecurity(snapshot: bootSecuritySnapshot, coordinatorEnforced: true)
 
         let launchManaged = LaunchAgent.isCurrentProcessJob()
@@ -224,7 +233,9 @@ extension Start {
             config: config,
             modelOverrides: usePinnedSelection ? [] : model,
             includeDisabled: usePinnedSelection ? false : all,
-            runtimeCapabilities: runtimeCapabilities)
+            runtimeCapabilities: runtimeCapabilities).filter {
+                !enforced || !Qwen4NetworkPolicy.isFlashNext(modelID: $0.id, modelType: $0.modelType)
+            }
 
         guard !selectedModels.isEmpty else {
             printError("No models selected.")
@@ -240,6 +251,9 @@ extension Start {
         // Only the lock holder is the serving process: record its start
         // (previous_exit / start_reason) before any in-place update exec.
         ProviderProcessRun.begin()
+        // This process serves the network: before any slot is built, its SSD
+        // caches take a key held only in memory, never the persistent one.
+        SSDCacheKeyScope.useProcessKeyForNetworkServing()
         ProviderProcessRun.logAppAttestEntitlementEvidence(context: "startup")
         // Before this process writes its own daemon state, including the
         // writes of a schedule wait.
@@ -254,6 +268,7 @@ extension Start {
                 autopilot.allows($0.id)
                     && ModelRuntimeRequirements.isEligible(
                         modelID: $0.id, modelType: $0.modelType, available: runtimeCapabilities)
+                    && (!enforced || !Qwen4NetworkPolicy.isFlashNext(modelID: $0.id, modelType: $0.modelType))
             } : []
         let combined = selectedModels + inventory.filter { !selectedIDs.contains($0.id) }
         let (verified, modelHashes, modelHashFingerprints) = attachWeightHashes(
@@ -283,11 +298,6 @@ extension Start {
         if config.provider.autoUpdate {
             try await runStartupAutoUpdate(coordinatorURL: coordinatorURL)
         }
-
-        // Housekeeping has removed the legacy telemetry queue. Install the
-        // panic hook now; its only provider-owned output is a bounded local
-        // stderr marker.
-        PanicHook.install()
 
         // Arm crash recovery for the running daemon however it was launched
         // (manual start, login, or auto-update relaunch). Idempotent (skip when
@@ -355,6 +365,12 @@ extension Start {
 
         // A release build serves only over a TLS coordinator connection.
         try CoordinatorTransportPolicy.requireTLS(forServingURL: coordinatorURL)
+        let apnsRelayAvailable: Bool
+        #if os(macOS)
+        apnsRelayAvailable = ProviderAppKitHost.isAPNsRelayAvailable
+        #else
+        apnsRelayAvailable = false
+        #endif
         let loopConfig = ProviderLoopConfig(
             coordinatorURL: coordinatorURL,
             hardware: hardware,
@@ -368,7 +384,8 @@ extension Start {
             localEndpoint: localEndpointConfig,
             configPath: snapshot.configPath,
             autopilotInventory: autopilotInventory,
-            autopilotPendingCandidates: autopilotPending
+            autopilotPendingCandidates: autopilotPending,
+            apnsRelayAvailable: apnsRelayAvailable
         )
 
         do {
@@ -400,14 +417,64 @@ extension Start {
               takesCoordinatorWork: false)
     }
 
+    static func verifyMetalCaptureGuardIfEnforced(
+        enforced: Bool, verify: () throws -> MetalCaptureGuard.VerifiedDevice = MetalCaptureGuard.verifyNativeMetalDevice
+    ) throws {
+        guard enforced else { return }
+        do {
+            _ = try verify()
+        } catch {
+            printError("Cannot serve the Darkbloom network: Metal capture verification failed (\(error)).")
+            throw ExitCode.failure
+        }
+    }
+
+    static func bothModeCoResidencyRefusal(
+        mode: LocalSettings.Mode,
+        source: ServingModeSource,
+        enforced: Bool = ServiceLaunchCheck.enforcedInThisBuild
+    ) -> String? {
+        guard enforced, mode == .both else { return nil }
+        let cli = BuildEnvironment.current.cliName
+        switch source {
+        case .default:
+            return "Choose how this Mac serves: Both mode is unavailable in release network serving. "
+                + "Run `\(cli) start --local` for Only me (local API only) or `\(cli) start --network` for the Darkbloom network."
+        case .saved:
+            return "Both mode is unavailable in release network serving; your saved [local] mode was left unchanged. "
+                + "Run `\(cli) start --local` for Only me (local API only) or `\(cli) start --network` for the Darkbloom network."
+        case .flag, .today:
+            return "Both mode is unavailable in release network serving. "
+                + "Choose `\(cli) start --local` (Only me) or `\(cli) start --network` (Darkbloom network)."
+        }
+    }
+
+    static func refuseBothModeCoResidencyIfEnforced(
+        _ serving: StartServing, enforced: Bool = ServiceLaunchCheck.enforcedInThisBuild
+    ) throws {
+        try refuseBothModeCoResidencyIfEnforced(mode: serving.mode, source: serving.source, enforced: enforced)
+    }
+
+    static func refuseBothModeCoResidencyIfEnforced(
+        mode: LocalSettings.Mode,
+        source: ServingModeSource,
+        enforced: Bool = ServiceLaunchCheck.enforcedInThisBuild
+    ) throws {
+        guard let message = bothModeCoResidencyRefusal(mode: mode, source: source, enforced: enforced) else { return }
+        printError(message)
+        throw ExitCode.failure
+    }
+
     /// The unified local API of a provider that serves Darkbloom and its owner (Both); nil for the Darkbloom network
     /// only, which then binds nothing and creates no key. Reuses the same persistent bearer token and address as
     /// `--local`; `--no-auth` opts out of the token (trusted/airgapped only). Its router reads `[local] route` again
     /// from `settingsFile`, the provider.toml the start loaded, when it changes.
     static func unifiedLocalEndpoint(
         serving: StartServing, config: ProviderConfig, settingsFile: URL, coordinatorURL: String,
+        enforcedReleaseNetwork: Bool = ServiceLaunchCheck.enforcedInThisBuild,
         loadToken: () throws -> String = { try LocalEndpoint.loadOrCreateToken() }
     ) throws -> LocalInferenceHTTPConfig? {
+        try refuseBothModeCoResidencyIfEnforced(serving, enforced: enforcedReleaseNetwork)
         guard serving.mode == .both else { return nil }
         // FAIL CLOSED: if auth is requested (no --no-auth) but the token
         // can't be created/read, abort rather than silently opening the
@@ -539,7 +606,7 @@ extension Start {
             // Preserve configured login startup for ordinary OS termination;
             // only explicit CLI stop/restart disables it persistently.
             let drained = await loop.drainAndShutdown(timeoutSeconds: ProviderTermination.timeoutSeconds)
-            // AppKit may terminate as soon as this returns true; record the
+            // Shutdown may finish as soon as this returns true; record the
             // clean exit here rather than only after `run()` unwinds.
             if drained {
                 if await loop.lifecycleIsCommandDriven() { ProviderProcessRun.noteLifecycleCommand() }

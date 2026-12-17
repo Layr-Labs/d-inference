@@ -2,6 +2,7 @@
 
 import Foundation
 import MLXLMServer
+import ProviderCoreFoundation
 
 enum NemotronSuperSlotError: Error, Equatable {
     /// Only `ProviderLoop`'s managed load builds a Super slot.
@@ -140,6 +141,8 @@ struct NemotronSuperSlotLoader: Sendable {
     static let pinnedCheckpoint = NemotronSuperSlotLoader(kvBytesPerToken: { directory in
         try NemotronSuperCheckpoint.Inputs(directory: directory).fp16KVBytesPerToken
     }) { request in
+        let vaultedArtifacts = try VerifiedModelArtifacts.capture(from: request.directory)
+        let requireVerifiedArtifacts = ServiceLaunchCheck.enforcedInThisBuild
         let checkpoint = try await NemotronSuperCheckpoint.open(directory: request.directory)
         try Task.checkCancellation()
         // Sendable facts first: the shard source is sent to the transaction.
@@ -149,7 +152,10 @@ struct NemotronSuperSlotLoader: Sendable {
             fp16KVBytesPerToken: checkpoint.inputs.fp16KVBytesPerToken,
             maxContextLength: NemotronSuperServingPolicy.contextTokens,
             defaultMaxTokens: request.defaultMaxTokens)
-        let tokenizer = TokenizerHandle(try await LocalTokenizerLoader().load(from: request.directory))
+        let tokenizer = TokenizerHandle(try await LocalTokenizerLoader(
+            verifiedArtifacts: vaultedArtifacts, requireVerifiedArtifacts: requireVerifiedArtifacts
+        ).load(from: request.directory))
+        if requireVerifiedArtifacts { try vaultedArtifacts.verifyMatchesDirectory(request.directory) }
         let transaction = NemotronSuperLocalLoad(budget: request.budget)
         do {
             let bridge = try await transaction.load(configData: configData,

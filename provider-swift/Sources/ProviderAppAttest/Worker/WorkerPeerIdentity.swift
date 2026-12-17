@@ -98,14 +98,32 @@ struct WorkerCodeIdentity: Sendable, Equatable {
               expectedAudit == nil || expectedAudit == peer.bytes else { throw AppAttestWorkerError.unauthenticatedPeer }
         let code = try peer.code()
         if fullMeasurement {
-            let other = try Self.inspect(code)
-            guard other.cdHash == cdHash, other.binaryHash == binaryHash else { throw AppAttestWorkerError.executableChanged }
+            try requireSameCode(code)
         } else {
             let information = try Self.validate(code)
             guard information[kSecCodeInfoUnique as String] as? Data == cdHash else {
                 throw AppAttestWorkerError.executableChanged
             }
         }
+    }
+
+    /// The full measurement `authenticate` applies, for a child spawned
+    /// suspended (`WorkerProcess.resume(afterVerifying:)`): it has no socket
+    /// yet, and until it is reaped its PID names no other process. The
+    /// validity check also compares the running image with the signed file
+    /// on disk (`errSecCSStaticCodeChanged`).
+    func authenticateLaunched(pid: pid_t) throws {
+        var code: SecCode?
+        guard SecCodeCopyGuestWithAttributes(nil, [kSecGuestAttributePid: NSNumber(value: pid)] as CFDictionary,
+                                             [], &code) == errSecSuccess, let code else {
+            throw AppAttestWorkerError.unauthenticatedPeer
+        }
+        try requireSameCode(code)
+    }
+
+    private func requireSameCode(_ code: SecCode) throws {
+        let other = try Self.inspect(code)
+        guard other.cdHash == cdHash, other.binaryHash == binaryHash else { throw AppAttestWorkerError.executableChanged }
     }
 
     private static func validate(_ code: SecCode) throws -> [String: Any] {

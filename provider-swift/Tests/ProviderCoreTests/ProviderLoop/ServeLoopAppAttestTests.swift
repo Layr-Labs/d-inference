@@ -75,8 +75,9 @@ struct ServeLoopAppAttestTests {
             await fixture.loop.modelLoadingClearLoading(model)
             await fixture.loop.modelLoadingResumeLoadingWaiters(model, failure: "fixture released")
             // An ordered legacy challenge is a barrier after old work cleanup.
-            try await fixture.mock.pushAttestationChallenge(nonce: "barrier", timestamp: "2026-10-10T00:00:00Z")
-            _ = try #require(try await fixture.mock.waitForSnapshot { $0.attestationResponses.contains { $0.nonce == "barrier" } })
+            let barrier = MockCoordinator.challengeNonce(1)
+            try await fixture.mock.pushAttestationChallenge(nonce: barrier, timestamp: MockCoordinator.challengeTimestamp())
+            _ = try #require(try await fixture.mock.waitForSnapshot { $0.attestationResponses.contains { $0.nonce == barrier } })
             #expect(DaemonStateFile.read(from: fixture.stateFile)?.trust?.authorization == newGrant,
                     "late old-session cleanup must not erase the replacement grant")
             #expect(await service.keyGenerations() == 1, "reconnect reuses the existing key")

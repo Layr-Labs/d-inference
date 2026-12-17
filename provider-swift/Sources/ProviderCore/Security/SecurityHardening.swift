@@ -98,8 +98,7 @@ public func checkSIPEnabled(
 /// Security, after a restart); before that it requires booting into Recovery
 /// OS and running `rdma_ctl enable`.
 ///
-/// Returns true if RDMA is disabled (safe) or if rdma_ctl is not
-/// available (older macOS without RDMA support).
+/// Returns true only when rdma_ctl confirms RDMA is disabled.
 public func checkRDMADisabled() -> Bool {
     checkRDMADisabled(runner: .live)
 }
@@ -107,12 +106,12 @@ public func checkRDMADisabled() -> Bool {
 func checkRDMADisabled(runner: SecurityCommandRunner) -> Bool {
     let output: String
     do {
-        output = try runner.run("/usr/bin/rdma_ctl", ["status"]).stdout
+        let result = try runner.run("/usr/bin/rdma_ctl", ["status"])
+        guard result.terminationStatus == 0 else { return false }
+        output = result.stdout
     } catch {
-        // rdma_ctl not found means RDMA is not supported on this Mac
-        // (pre-macOS 26.2 or hardware without Thunderbolt 5 RDMA support).
-        logger.debug("RDMA check: rdma_ctl not available, assuming safe")
-        return true
+        logger.debug("RDMA check: rdma_ctl could not report status")
+        return false
     }
     let disabled = output.trimmingCharacters(in: .whitespacesAndNewlines) == "disabled"
 
@@ -169,14 +168,15 @@ public func authenticatedRootStatus(runner: SecurityCommandRunner = .live) -> Bo
     return nil
 }
 
-/// The serving posture's reading. Only `csrutil authenticated-root status`'s
-/// exact answer decides: a zero exit, an empty stderr, and stdout that is
-/// exactly `Authenticated Root status: enabled` or `... disabled` (an optional
-/// final period, then at most one newline); output that doesn't decode is empty. Any other answer is unread from
-/// csrutil; then `diskutil info /` can only confirm a seal (`Sealed: Yes`),
-/// since macOS can say "Broken" for a healthy one. Unread is nil, so a Mac
-/// whose reading is unclear is never refused, only warned. The older signed
-/// readings (`authenticatedRootStatus`) keep their own contract.
+/// The serving posture's command reading, the cross-check on the kernel's SIP
+/// value (`BootSecuritySnapshot.authenticatedRoot(kernel:command:)`). Only
+/// `csrutil authenticated-root status`'s exact answer decides: a zero exit, an
+/// empty stderr, and stdout that is exactly `Authenticated Root status: enabled`
+/// or `... disabled` (an optional final period, then at most one newline); output
+/// that doesn't decode is empty. Any other answer is unread from csrutil; then
+/// `diskutil info /` can only confirm a seal (`Sealed: Yes`), since macOS can say
+/// "Broken" for a healthy one. Unread is nil. The older signed readings
+/// (`authenticatedRootStatus`) keep their own contract.
 public func authenticatedRootPolicy(runner: SecurityCommandRunner = BootSecuritySnapshot.liveRunner) -> Bool? {
     if let result = try? runner.run("/usr/bin/csrutil", ["authenticated-root", "status"]),
        result.terminationStatus == 0, !result.wroteToStderr {
@@ -240,10 +240,19 @@ func checkHardenedRuntimeEnabled(runner: SecurityCommandRunner) -> Bool {
 /// bundle's code signature is valid. A modified bundle (any file changed)
 /// will fail this check.
 ///
-/// Returns nil if the signature is valid or we're not in a bundle.
-/// Returns an error message string if the signature is invalid.
+/// Verifies the app bundle signature. Release builds require an app bundle.
 public func verifyBundleSignature() throws {
-    guard let exePath = executablePath() else { return }
+    try verifyBundleSignature(executable: executablePath(), codesign: "/usr/bin/codesign")
+}
+
+/// `verifyBundleSignature()` with the executable and `codesign` injected (tests).
+func verifyBundleSignature(
+    executable: String?, codesign: String, requireAppBundle: Bool = ServiceLaunchCheck.enforcedInThisBuild
+) throws {
+    guard let exePath = executable else {
+        if requireAppBundle { throw SecurityError.bundleSignatureInvalid("the executable path could not be read") }
+        return
+    }
 
     // Walk up to find the .app bundle
     var url = URL(fileURLWithPath: exePath)
@@ -258,14 +267,22 @@ public func verifyBundleSignature() throws {
     }
 
     guard let bundlePath = appPath else {
+        if requireAppBundle { throw SecurityError.bundleSignatureInvalid("the executable is outside an app bundle") }
         logger.debug("Not running from .app bundle, skipping bundle signature check")
         return
+    }
+
+    if requireAppBundle {
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: bundlePath, isDirectory: &isDirectory), isDirectory.boolValue else {
+            throw SecurityError.bundleSignatureInvalid("the app bundle does not exist")
+        }
     }
 
     logger.info("Verifying app bundle signature: \(bundlePath, privacy: .public)")
 
     let process = Process()
-    process.executableURL = URL(fileURLWithPath: "/usr/bin/codesign")
+    process.executableURL = URL(fileURLWithPath: codesign)
     process.arguments = ["--verify", "--verbose=0", bundlePath]
 
     let errPipe = Pipe()
@@ -276,8 +293,9 @@ public func verifyBundleSignature() throws {
     do {
         try childExit.run(process)
     } catch {
-        logger.warning("Could not verify bundle signature: \(error)")
-        return // Don't fail if codesign isn't available
+        // An unchecked bundle is not a valid one: a release build refuses to
+        // serve on it (SecurityPosture.servingRefusals); a debug build logs it.
+        throw SecurityError.bundleSignatureInvalid("codesign could not run: \(error)")
     }
     // Drain the captured stream before waiting; stdout is deliberately discarded.
     let data = errPipe.fileHandleForReading.readDataToEndOfFile()
@@ -333,6 +351,24 @@ public struct SecurityPosture: Sendable {
     /// The boot security serving depends on: the exact SIP configuration and
     /// the Secure Boot policy, reported to the coordinator.
     public let bootSecurity: BootSecuritySnapshot
+    public internal(set) var metalCaptureViolation: String? = nil
+
+    /// Why Darkbloom must not serve with this posture: the boot-security
+    /// refusals, followed by app signature and Metal capture violations in release builds.
+    public func servingRefusals(enforced: Bool = ServiceLaunchCheck.enforcedInThisBuild) -> [BootSecurityIssue] {
+        var refusals = bootSecurity.servingRefusals
+        if enforced, !bundleSignatureValid {
+            refusals.append(BootSecurityIssue(
+                kind: .bundleSignature,
+                detail: "the app bundle does not match its code signature (`codesign --verify`)",
+                fix: BootSecurityIssue.Kind.bundleSignature.fix))
+        }
+        if enforced, let metalCaptureViolation {
+            refusals.append(BootSecurityIssue(kind: .metalCapture, detail: metalCaptureViolation,
+                                              fix: BootSecurityIssue.Kind.metalCapture.fix))
+        }
+        return refusals
+    }
 
     /// This posture with a later Secure Boot reading (`BootSecuritySnapshot.rereadingSecureBoot`).
     public func rereadingSecureBoot(_ reading: SecureBootReading) -> SecurityPosture {
@@ -348,7 +384,8 @@ public struct SecurityPosture: Sendable {
             envScrubbed: envScrubbed,
             bundleSignatureValid: bundleSignatureValid,
             binaryHash: binaryHash,
-            bootSecurity: bootSecurity
+            bootSecurity: bootSecurity,
+            metalCaptureViolation: metalCaptureViolation
         )
     }
 }
@@ -443,6 +480,7 @@ private func collectPosture(
 
     var antiDebugOk = false
     var coreDumpsOk = false
+    var metalCaptureViolation: String?
     if hardenProcess {
         // Anti-debug: PT_DENY_ATTACH + P_TRACED check
         antiDebugOk = true
@@ -463,6 +501,12 @@ private func collectPosture(
         }
 
         scrubDangerousEnvironment()
+        do {
+            _ = try MetalCaptureGuard.verifyNativeMetalDevice()
+        } catch {
+            metalCaptureViolation = String(describing: error)
+            logger.error("Metal capture guard refused serving: \(error)")
+        }
     }
 
     var bundleOk = true
@@ -486,7 +530,8 @@ private func collectPosture(
         envScrubbed: hardenProcess,
         bundleSignatureValid: bundleOk,
         binaryHash: selfBinaryHash(),
-        bootSecurity: bootSecurity
+        bootSecurity: bootSecurity,
+        metalCaptureViolation: metalCaptureViolation
     )
 }
 

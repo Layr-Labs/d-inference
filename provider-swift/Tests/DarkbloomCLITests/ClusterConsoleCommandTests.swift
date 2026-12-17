@@ -160,6 +160,9 @@ struct ClusterConsoleCommandTests {
         let message = refusal.map { String(describing: $0) } ?? ""
         #expect(message.contains("developer harness") && message.contains("only over the link"))
         #expect(!message.contains("DARKBLOOM_CLUSTER_DEVELOPER_SSH"))
+        #expect(throws: (any Error).self) {
+            try Cluster.Setup.requireDeveloperForPair(pair, environment: ["DARKBLOOM_CLUSTER_DEVELOPER_SSH": "1"], build: .pentest)
+        }
     }
 
     @Test("a release build refuses a pair description even with the developer switch set")

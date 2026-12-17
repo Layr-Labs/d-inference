@@ -55,6 +55,27 @@ struct ModelCalibrationTests {
         await bridge.shutdown()
     }
 
+    /// F27 (4): a slot without a reviewed deadline profile (Qwen4-35B-A3B's
+    /// case: the reviewed catalog is empty) has no prefill rate before its
+    /// bootstrap, so a coordinator request is admitted unprojected (only the
+    /// absolute deadline holds). Once the bootstrap's solo probes have run,
+    /// the next request is deadline-projected, so `deadline_unreachable` can
+    /// refuse it before any customer request measured the slot.
+    @Test("the bootstrap gives the first coordinator request a deadline projection")
+    func bootstrapEnablesDeadlineAdmission() async throws {
+        let (bridge, _, _) = try fixture()
+        let deadline = FirstContentDeadline(relativeBudgetMilliseconds: 10_000)
+        #expect(await bridge.firstTokenDeadlineAdmission(deadline: deadline, isMultimodal: false,
+            promptTokens: 1_000) == nil, "cold: admitted unprojected")
+        #expect(await bridge.startModelCalibrationIfNeeded(requireNominalPosture: false))
+        await bridge.waitForCalibrationTest()
+        let admission = await bridge.firstTokenDeadlineAdmission(deadline: deadline, isMultimodal: false,
+            promptTokens: 1_000)
+        #expect(admission?.conservativePrefillTokensPerSecond.map { $0 > 0 } == true)
+        #expect(await bridge.backendSlotCapacity().observedPrefillTps > 0, "published in the heartbeat")
+        await bridge.shutdown()
+    }
+
     @Test("an early serving sample cannot suppress the first bounded bootstrap")
     func firstBootstrapRunsWithFreshServingRates() async throws {
         let (bridge, _, _) = try fixture()
@@ -248,6 +269,8 @@ struct ModelCalibrationTests {
         // Finish the warmup and first measured request, then hold the second
         // measurement in actual engine work until foreground cancellation.
         let (calibration, engine, budget) = try fixture(gate: gate, gateOnRequest: 3)
+        // The fast retry off: the 30-second interruption backoff.
+        await calibration.pinCalibrationFastRetryTest(false)
         #expect(await calibration.startModelCalibrationIfNeeded(requireNominalPosture: false))
         try await waitForEntry(gate)
         let partial = try #require(await calibration.backendSlotCapacity().performanceMeasurements)
@@ -274,6 +297,7 @@ struct ModelCalibrationTests {
         let (complete, nextAttempt) = await calibration.calibrationRetryStateTest()
         #expect(!complete)
         let retryAt = try #require(nextAttempt)
+        #expect(retryAt - ContinuousClock.now > .seconds(20), "the interruption backoff")
         #expect(!(await calibration.startModelCalibrationIfNeeded(requireNominalPosture: false,
             now: retryAt - .nanoseconds(1))))
         let restarted = await calibration.startModelCalibrationIfNeeded(requireNominalPosture: false,
@@ -292,6 +316,75 @@ struct ModelCalibrationTests {
         #expect(await calibration.calibrationCountersTest() == [0, 0, 0, 0])
         await calibration.shutdown()
         await foreground.shutdown()
+    }
+
+    /// F27 (4): a burst that preempts the first bootstrap no longer leaves the
+    /// slot unprojected for 30 seconds. The retry waits only for the Mac to be
+    /// idle for half a second, so it does not land between two requests.
+    @Test("an interrupted first bootstrap retries at the next half-second idle gap")
+    func interruptedBootstrapRetriesAtIdleGap() async throws {
+        let gate = RecoveryStepGate()
+        defer { gate.release() }
+        let clock = CalibrationIdleClock()
+        let budget = GlobalKVCacheBudget(capFraction: 0.9, activationReserveBytes: 0,
+            memorySnapshot: { .init(total: 8 << 30, active: 0, cache: 0, systemAvailable: 8 << 30) },
+            serviceBudget: WholeMacServiceBudget(clockNow: { clock.now }))
+        let (calibration, engine, _) = try fixture(budget: budget, gate: gate, gateOnRequest: 3)
+        await calibration.pinCalibrationFastRetryTest(true)
+        #expect(await calibration.startModelCalibrationIfNeeded(requireNominalPosture: false))
+        try await waitForEntry(gate)
+
+        let (foreground, _, _) = try fixture(budget: budget)
+        let request = Task {
+            let stream = await foreground.submitTokenized(promptTokens: [1, 2, 3],
+                request: ChatCompletionRequest(model: "other", messages: [], max_tokens: 8),
+                requestId: "interrupt-first-bootstrap")
+            for await event in stream {
+                if case .error(let error) = event { Issue.record("foreground request failed: \(error)") }
+            }
+        }
+        let until = ContinuousClock.now + .seconds(5)
+        while !(await calibration.wasCalibrationInterruptedTest()), ContinuousClock.now < until {
+            try await Task.sleep(nanoseconds: 1_000_000)
+        }
+        #expect(await calibration.wasCalibrationInterruptedTest())
+        gate.release()
+        await request.value
+        await calibration.waitForCalibrationTest()
+
+        let (complete, nextAttempt) = await calibration.calibrationRetryStateTest()
+        #expect(!complete)
+        let retryAt = try #require(nextAttempt)
+        #expect(retryAt - ContinuousClock.now <= ModelCalibrationPolicy.fastRetryIdleGap,
+            "not the 30-second interruption backoff")
+        #expect(!(await calibration.startModelCalibrationIfNeeded(requireNominalPosture: false,
+            now: retryAt)), "the Mac has not been idle for the gap yet")
+        clock.advance(ModelCalibrationPolicy.fastRetryIdleGap)
+        let restarted = await calibration.startModelCalibrationIfNeeded(requireNominalPosture: false,
+            now: retryAt)
+        #expect(restarted, "a half-second idle gap restarts the bootstrap")
+        if restarted {
+            await calibration.waitForCalibrationTest()
+            #expect(await calibration.calibrationRetryStateTest().0)
+            #expect(await calibration.backendSlotCapacity().observedPrefillTps > 0)
+        }
+        #expect(engine.capacity().activeRequests == 0 && budget.serviceBudget.count == 0)
+        await calibration.shutdown()
+        await foreground.shutdown()
+    }
+
+    @Test("the bootstrap fast retry is on by default; an off word restores the backoff")
+    func fastRetrySwitch() {
+        let key = ModelCalibrationPolicy.fastRetryEnvironmentKey
+        #expect(key == "DARKBLOOM_CALIBRATION_FAST_RETRY")
+        #expect(ModelCalibrationPolicy.fastRetryEnabled(environment: [:]))
+        for on in ["1", "on", "true", "yes", ""] {
+            #expect(ModelCalibrationPolicy.fastRetryEnabled(environment: [key: on]), "\(on)")
+        }
+        for off in ["0", "false", "no", "off", " OFF "] {
+            #expect(!ModelCalibrationPolicy.fastRetryEnabled(environment: [key: off]), "\(off)")
+        }
+        #expect(LaunchAgent.inferencePassthroughEnvKeys.contains(key))
     }
 
     @Test("native model startup calibration respects active work and shutdown")
@@ -426,6 +519,7 @@ private extension EngineV2Bridge {
         await task?.value
     }
     func waitForCalibrationTest() async { await modelCalibration.task?.value }
+    func pinCalibrationFastRetryTest(_ enabled: Bool) { modelCalibration.fastRetryOverride = enabled }
     func wasCalibrationInterruptedTest() -> Bool { modelCalibration.interrupted }
     func calibrationRetryStateTest() -> (Bool, ContinuousClock.Instant?) {
         (modelCalibration.bootstrapCompleted, modelCalibration.nextAttempt)
@@ -433,6 +527,13 @@ private extension EngineV2Bridge {
     func calibrationCountersTest() -> [Int64] {
         [prefillTokensTotal, prefillRequestsTotal, generatedTokensTotal, generationRequestsTotal]
     }
+}
+
+private final class CalibrationIdleClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var instant = ContinuousClock.now
+    var now: ContinuousClock.Instant { lock.withLock { instant } }
+    func advance(_ duration: Duration) { lock.withLock { instant = instant.advanced(by: duration) } }
 }
 
 private final class CalibrationPostureSwitch: @unchecked Sendable {

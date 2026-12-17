@@ -2,7 +2,8 @@
   "schema": 1,
   "releaseVersionMarkers": {
     "dev": "-dev.",
-    "staging": "-staging."
+    "staging": "-staging.",
+    "pentest": "-pentest."
   },
   "swiftProducts": {
     "cli": "darkbloom",
@@ -74,6 +75,28 @@
       "coordinatorHTTPURL": "https://api.staging.darkbloom.dev",
       "coordinatorWebSocketURL": "wss://api.staging.darkbloom.dev/ws/provider",
       "modelCDNURL": "https://models.darkbloom.ai"
+    },
+    "pentest": {
+      "cliName": "darkbloom-pentest",
+      "enclaveName": "darkbloom-enclave-pentest",
+      "appBundleName": "Darkbloom Pentest.app",
+      "appDisplayName": "Darkbloom Pentest",
+      "installDirectoryName": ".darkbloom-pentest",
+      "configDirectoryName": ".config/darkbloom-pentest",
+      "legacyConfigDirectoryNames": [],
+      "launchAgentLabel": "io.darkbloom.provider.pentest",
+      "watchdogAgentLabel": "io.darkbloom.watchdog.pentest",
+      "clusterServiceLabelPrefix": "io.darkbloom.cluster-service.pentest.",
+      "logSubsystem": "com.darkbloom.provider.pentest",
+      "serviceLogSubsystem": "dev.darkbloom.provider.pentest",
+      "defaultLocalPort": 8003,
+      "clusterPortOffset": 30,
+      "keychainServicePrefix": "io.darkbloom.pentest",
+      "encryptedCacheNamespace": "darkbloom-pentest",
+      "modelRevisionRef": "darkbloom-pentest",
+      "coordinatorHTTPURL": "https://api.pentest.darkbloom.dev",
+      "coordinatorWebSocketURL": "wss://api.pentest.darkbloom.dev/ws/provider",
+      "modelCDNURL": "https://cdn.pentest.darkbloom.dev"
     }
   }
 }

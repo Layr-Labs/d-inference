@@ -13,5 +13,8 @@ let package = Package(
     ],
     targets: [
         .target(name: "DarkbloomProcessHardening"),
+        .executableTarget(name: "HardeningProbe", dependencies: ["DarkbloomProcessHardening"],
+                          path: "Tests/HardeningProbe"),
+        .testTarget(name: "DarkbloomProcessHardeningTests", dependencies: ["DarkbloomProcessHardening", "HardeningProbe"]),
     ]
 )

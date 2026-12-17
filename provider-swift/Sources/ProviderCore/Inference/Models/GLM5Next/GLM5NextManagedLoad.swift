@@ -112,7 +112,8 @@ actor GLM5NextManagedLoad {
         }
     }
 
-    func load(loadMTP: Bool = true) async throws -> ProviderModelContainer {
+    func load(loadMTP: Bool = true, tokenizerLoader: LocalTokenizerLoader = .init()) async throws
+        -> ProviderModelContainer {
         try GLM5NextLoadFaultState.requireHealthy()
         guard !started, !finished else { throw GLM5NextManagedLoadError.lifecycle }
         started = true
@@ -134,7 +135,7 @@ actor GLM5NextManagedLoad {
             try await GLM5NextConstructionLane.shared.verify(plan)
             phases.auxiliaryVerification = clock.now - auxiliaryStartedAt
             try await recheckPermit()
-            let tokenizer = try await LocalTokenizerLoader().load(from: plan.weights.directory)
+            let tokenizer = try await tokenizerLoader.load(from: plan.weights.directory)
             try Task.checkCancellation()
             try plan.weights.recheck()
             guard

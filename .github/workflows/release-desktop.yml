@@ -179,6 +179,8 @@ jobs:
           [ "$(defaults read "$PWD/$APP/Contents/Info" CFBundleShortVersionString)" = "$VERSION" ]
           [ "$(defaults read "$PWD/$APP/Contents/Info" CFBundleIdentifier)" = io.darkbloom.desktop ]
           bash -n "$APP/Contents/Resources/bootstrap/install-runtime.sh"
+          # No provider executable: the signer would give it Electron's runtime exceptions.
+          python3 "$GITHUB_WORKSPACE/scripts/desktop_app_code.py" "$APP"
           # The app checks the feed it embeds.
           grep -qxF "url: $FEED_URL" "$APP/Contents/Resources/app-update.yml" \
             || { echo "::error::The app does not embed the update feed $FEED_URL"; exit 1; }
@@ -492,6 +494,8 @@ jobs:
           grep -q "source=Notarized Developer ID" "$RUNNER_TEMP/spctl-dmg.txt"
           hdiutil verify "$DMG"
           bash -n "$APP/Contents/Resources/bootstrap/install-runtime.sh"
+          # The signed app as released carries no provider executable.
+          python3 "$GITHUB_WORKSPACE/scripts/desktop_app_code.py" "$APP"
           # The app checks the feed, and the feed offers exactly these files.
           grep -qxF "url: $FEED_URL" "$APP/Contents/Resources/app-update.yml" \
             || { echo "::error::The app does not embed the update feed $FEED_URL"; exit 1; }

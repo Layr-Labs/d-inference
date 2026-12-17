@@ -43,7 +43,7 @@ public actor CoordinatorClient {
     /// (`CoordinatorServedRequests.admitBlindSignature`).
     internal var servedBlindRequests = CoordinatorServedRequests()
     /// The current connection's comparison with the build's coordinator pin,
-    /// which heartbeats report (`CoordinatorServerPin.observe`).
+    /// which heartbeats report (`CoordinatorServerPin.tlsOptions`).
     internal var coordinatorConnectionReport = CoordinatorServerPin.ConnectionReport()
     internal var acknowledgedSwitchDrain: String?
     internal var modelReplacement: PendingModelReplacement?

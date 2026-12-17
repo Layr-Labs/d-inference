@@ -93,6 +93,33 @@ import Testing
                                        startService: { _ in true })
     }
 
+    @Test func aStartWhoseLookupsAreUncheckedDoesNotServe() throws {
+        for role in [Start.ServiceLaunchRole.provider, .memberSupervisor, .part] {
+            let started = Calls()
+            #expect(throws: ExitCode.failure) {
+                try Start.requireServiceLaunch(role, enforced: true, verdict: { .serve },
+                                               lookupVerdict: { .refuseUncheckedLookups },
+                                               volumeVerdict: { Issue.record("not reached"); return .serve },
+                                               startService: { started.record($0); return true })
+            }
+            // launchd is not asked: it would start the same process again.
+            #expect(started.recorded.isEmpty)
+        }
+        let lines = try #require(Start.bootstrapLookupRefusal(.refuseUncheckedLookups))
+        #expect(lines.first?.contains("does not serve the network") == true)
+        #expect(lines.last?.contains(BootstrapLookupCheck.environmentKey) == true)
+        #expect(lines.last?.contains(BootstrapLookupCheck.markerPath) == true)
+        #expect(Start.bootstrapLookupRefusal(.serve) == nil)
+        // A copy launchd did not start is refused for that first.
+        #expect(throws: ExitCode.failure) {
+            try Start.requireServiceLaunch(.provider, enforced: true, verdict: { .refuse(.adopted) },
+                                           lookupVerdict: { Issue.record("not reached"); return .serve },
+                                           startService: { _ in true })
+        }
+        try Start.requireServiceLaunch(.provider, enforced: false, verdict: { .serve },
+                                       lookupVerdict: { .refuseUncheckedLookups }, startService: { _ in true })
+    }
+
     @Test func aBuildThatDoesNotEnforceItNeverAsks() throws {
         let asked = Calls()
         try Start.requireServiceLaunch(.provider, enforced: false, verdict: { asked.record(.part); return .refuse(.unknown) },
@@ -119,6 +146,11 @@ import Testing
               volumeVerdict: .refuse(path: "/Volumes/Darkbloom/darkbloom", mountPoint: "/Volumes/Darkbloom", .diskImage))
     }
 
+    /// Started by the service, in a mode where libxpc does not check its lookups: refused, launchd is not asked.
+    private static func uncheckedLookups(_ started: Calls) -> Start.ServiceLaunchTesting {
+        .init(verdict: .serve, startService: { started.record($0); return false }, lookupVerdict: .refuseUncheckedLookups)
+    }
+
     private static func runForeground(_ testing: Start.ServiceLaunchTesting) async throws {
         let hardware = HardwareInfo(
             machineModel: "Mac16,5", chipName: "Apple M4 Max", chipFamily: .m4, chipTier: .max,
@@ -137,7 +169,8 @@ import Testing
     }
 
     @Test func runForegroundRefusesFirst() async throws {
-        for (testing, asked) in [(Self.refusing, [Start.ServiceLaunchRole.provider]), (Self.offDisk, [])] {
+        for (testing, asked) in [(Self.refusing, [Start.ServiceLaunchRole.provider]), (Self.offDisk, []),
+                                 (Self.uncheckedLookups, [])] {
             let started = Calls()
             await #expect(throws: ExitCode.failure) { try await Self.runForeground(testing(started)) }
             #expect(started.recorded == asked)
@@ -145,7 +178,8 @@ import Testing
     }
 
     @Test func theMemberSupervisorRefusesFirst() async throws {
-        for (testing, asked) in [(Self.refusing, [Start.ServiceLaunchRole.memberSupervisor]), (Self.offDisk, [])] {
+        for (testing, asked) in [(Self.refusing, [Start.ServiceLaunchRole.memberSupervisor]), (Self.offDisk, []),
+                                 (Self.uncheckedLookups, [])] {
             let started = Calls()
             let start = try Start.parse(["--foreground", "--cluster-member", "--supervise",
                                          "--config", "/nonexistent/service-launch/provider.toml"])
@@ -159,7 +193,7 @@ import Testing
     }
 
     @Test func aClusterMemberRefusesFirstAndAsksForNothing() async throws {
-        for testing in [Self.refusing, Self.offDisk] {
+        for testing in [Self.refusing, Self.offDisk, Self.uncheckedLookups] {
             let started = Calls()
             let start = try Start.parse(["--foreground", "--cluster-member", "--config", "/nonexistent/service-launch/provider.toml"])
             await #expect(throws: ExitCode.failure) {

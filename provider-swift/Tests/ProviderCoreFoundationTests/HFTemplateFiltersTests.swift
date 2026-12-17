@@ -93,7 +93,7 @@ struct HFTemplateFiltersTests {
 
     @Test func unlistedFamiliesAndTheLegacySwitchKeepTheTemplate() throws {
         let source = "{{ t | string }}"
-        for modelType in ["gemma4", "nemotron_h", "nemotron_h_omni", "flint"] {
+        for modelType in ["gemma4", "nemotron_h", "nemotron_h_omni", "flint", "qwen4_exp"] {
             #expect(HFTemplateFilters.bindingFilters(in: source, modelType: modelType) == source)
             #expect(HFTemplateFilters.bindingContext(modelType: modelType) == nil)
         }
@@ -105,6 +105,19 @@ struct HFTemplateFiltersTests {
                 #expect(HFTemplateFilters.bindingFilters(in: source, modelType: modelType, environment: legacy) == source)
             }
         }
+    }
+
+    /// Qwen4-35B-A3B renders every prompt with Transformers' filters, as its
+    /// encoder writes JSON, whatever the request asks and under the kill switch.
+    @Test func qwen4MoEAlwaysRendersTransformersFilters() throws {
+        for modelType in ["qwen4_moe", "qwen4_moe_text"] {
+            #expect(HFTemplateFilters.rendersOnlyWithTransformersFilters(modelType: modelType))
+            for environment in [[:], [HFTemplateFilters.legacyEnvironmentKey: "1"]] {
+                let context = try #require(HFTemplateFilters.bindingContext(modelType: modelType, environment: environment))
+                #expect(context["tojson"] != nil)
+            }
+        }
+        #expect(!HFTemplateFilters.rendersOnlyWithTransformersFilters(modelType: "qwen4_exp"))
     }
 
     @Test func unsupportedArgumentsFailClosed() throws {

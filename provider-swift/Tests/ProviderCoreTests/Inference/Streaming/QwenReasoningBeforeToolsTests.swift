@@ -428,11 +428,13 @@ struct QwenReasoningBeforeToolsTests {
         ]
         #expect(NativeChannelSplitter.trailingCalls(in: "Like this:\n" + example + "\n" + bern, tools: declared) == bern)
         #expect(NativeChannelSplitter.trailingCalls(in: "Like this:\n" + example + "\n" + bern) == example + "\n" + bern)
-        // Thousands of frames that read as calls up to their first parameter and then fail to parse, each running
-        // on to the last frame's end: the work stays bounded, and past the bound nothing is promoted.
+        // Thousands of frames that read as calls up to their first parameter and then fail to parse. Before
+        // `QwenXMLValueClose` (off), each ran on to the last frame's end: the work stays bounded, and past the
+        // bound nothing is promoted. On, past a value's stray `</parameter>` the next `<tool_call>` ends the
+        // frame (the SDK's frame scanner), so each fails at once and the valid call at the end is promoted.
         let degenerate = String(repeating: "<tool_call>\n<function=get_weather>\n<parameter=location>\nX\n</parameter>\n"
             + "again ", count: 2_000) + bern
-        #expect(NativeChannelSplitter.trailingCalls(in: degenerate) == nil)
+        #expect(NativeChannelSplitter.trailingCalls(in: degenerate) == (QwenXMLValueClose.isEnabled ? bern : nil))
         // At any chunking, the frames that end an open thought also leave as content at the end of the output, and
         // only then; a closed thought, a cut at the token limit or the option off leaves them reasoning.
         for width in [1, 3, 1_000] {

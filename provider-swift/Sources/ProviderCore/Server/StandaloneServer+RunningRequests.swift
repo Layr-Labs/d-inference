@@ -2,7 +2,8 @@ import Foundation
 
 extension StandaloneServer {
     /// How often the resident slots' bridges are sampled. The state file is
-    /// rewritten every 250 ms (`startLifecycleControl`); a rate needs a span.
+    /// rewritten every 250 ms (`startLifecycleControl`; while answers run, also
+    /// with `DARKBLOOM_LIFECYCLE_WRITE_ON_CHANGE`); a rate needs a span.
     static let runningRequestSampleSeconds: TimeInterval = 2
 
     /// The answers in progress for `darkbloom status` on a Mac that serves only

@@ -234,3 +234,43 @@ private func authenticatedRootRunner(
         }
     }
 }
+
+/// A bundle `codesign` could not check is not a valid one: the release serving
+/// refusal (`SecurityPosture.servingRefusals`) must see it as invalid.
+@Test func bundleSignatureUncheckedIsInvalid() throws {
+    let root = FileManager.default.temporaryDirectory
+        .appendingPathComponent("bundle-signature-\(UUID().uuidString)")
+    defer { try? FileManager.default.removeItem(at: root) }
+    let macOS = root.appendingPathComponent("Fake.app/Contents/MacOS")
+    try FileManager.default.createDirectory(at: macOS, withIntermediateDirectories: true)
+    let executable = macOS.appendingPathComponent("fake").path
+    #expect(FileManager.default.createFile(atPath: executable, contents: Data()))
+
+    let missing = root.appendingPathComponent("no-codesign").path
+    #expect(throws: SecurityError.self) {
+        try verifyBundleSignature(executable: executable, codesign: missing)
+    }
+    // An unsigned bundle fails the real check too.
+    #expect(throws: SecurityError.self) {
+        try verifyBundleSignature(executable: executable, codesign: "/usr/bin/codesign")
+    }
+    let loose = root.appendingPathComponent("loose").path
+    try verifyBundleSignature(executable: loose, codesign: missing, requireAppBundle: false)
+    try verifyBundleSignature(executable: nil, codesign: missing, requireAppBundle: false)
+    for path in [nil, loose, root.appendingPathComponent("Missing.app/Contents/MacOS/darkbloom").path] {
+        #expect(throws: SecurityError.self) {
+            try verifyBundleSignature(executable: path, codesign: missing, requireAppBundle: true)
+        }
+    }
+}
+
+@Test func panicHookCanUpgradeToCrashSuppressionAndStaysThere() async {
+    await #expect(processExitsWith: .exitCode(128 + SIGQUIT)) {
+        #expect(PanicHook.install().signalsInstalled)
+        #expect(PanicHook.install(suppressCrashReports: true).signalsInstalled)
+        #expect(PanicHook.install().signalsInstalled)
+        raise(SIGQUIT)
+        Issue.record("fatal signal handler returned")
+        exit(EXIT_FAILURE)
+    }
+}

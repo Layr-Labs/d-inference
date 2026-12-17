@@ -76,6 +76,108 @@ class Signer:
         return [(lists.key_id(self.public_key), self.public_key)]
 
 
+KMS_KEY_VERSION = ('projects/example-project/locations/global/keyRings/provider-release'
+                   '/cryptoKeys/provider-build-list/cryptoKeyVersions/3')
+KMS_FLAGS = ['--project', 'example-project', '--location', 'global', '--keyring', 'provider-release',
+             '--key', 'provider-build-list']
+
+
+class FakeGCloud:
+    """The three gcloud commands the KMS signer runs, answered by a local
+    Ed25519 key. Records every command line."""
+
+    def __init__(self, algorithm=lists.KMS_ALGORITHM, state='ENABLED', public_pem=None, signature=None,
+                 fail=None):
+        self.signer = Signer()
+        self.algorithm, self.state, self.fail = algorithm, state, fail
+        self.public_pem = public_pem or lists.pem('PUBLIC KEY', lists.SPKI_ED25519_PREFIX + self.signer.public_key)
+        self.signature = signature
+        self.commands = []
+
+    def __call__(self, argv, capture_output, timeout):
+        self.commands.append(argv)
+        assert argv[0] == 'gcloud' and argv[-1] == '--quiet' and capture_output and timeout
+        # gcloud <command words> [<version>] --flag value ... --quiet
+        flags = next(index for index, word in enumerate(argv) if word.startswith('--'))
+        command, option = argv[1:flags], dict(zip(argv[flags::2], argv[flags + 1::2]))
+        if self.fail and self.fail in command:
+            return subprocess.CompletedProcess(argv, 1, b'', b'PERMISSION_DENIED: denied')
+        if command[:4] == ['kms', 'keys', 'versions', 'describe']:
+            body = {'algorithm': self.algorithm, 'state': self.state, 'protectionLevel': 'HSM'}
+            return subprocess.CompletedProcess(argv, 0, json.dumps(body).encode(), b'')
+        if command[:4] == ['kms', 'keys', 'versions', 'get-public-key']:
+            Path(option['--output-file']).write_text(self.public_pem)
+            return subprocess.CompletedProcess(argv, 0, b'', b'')
+        if command == ['kms', 'asymmetric-sign']:
+            message = Path(option['--input-file']).read_bytes()
+            signature = self.signature if self.signature is not None else self.signer.sign(message)
+            Path(option['--signature-file']).write_bytes(signature)
+            return subprocess.CompletedProcess(argv, 0, b'', b'')
+        raise AssertionError(f'unexpected gcloud command {argv}')
+
+
+class KMS(unittest.TestCase):
+    def kms(self, fake, version=KMS_KEY_VERSION):
+        return lists.KMSSigner(version, OPENSSL, gcloud='gcloud', run=fake)
+
+    def test_a_kms_signed_list_verifies_with_the_key_versions_public_key(self):
+        fake = FakeGCloud()
+        signer = self.kms(fake)
+        self.assertEqual(signer.public_key, fake.signer.public_key)
+        self.assertEqual(signer.protection_level, 'HSM')
+        listed = document()
+        jws = lists.sign_list(listed, signer)
+        self.assertEqual(lists.verify_list(jws, fake.signer.keys(), OPENSSL, NOW), listed)
+        # The resource names a key version; nothing else reaches gcloud, and the
+        # whole signing input is sent as data (pure Ed25519: no digest).
+        describe, public, sign = fake.commands
+        self.assertEqual(describe, ['gcloud', 'kms', 'keys', 'versions', 'describe', '3', *KMS_FLAGS,
+                                    '--format', 'json', '--quiet'])
+        self.assertEqual(public[:6 + len(KMS_FLAGS)], ['gcloud', 'kms', 'keys', 'versions', 'get-public-key', '3',
+                                                       *KMS_FLAGS])
+        self.assertEqual(sign[:5 + len(KMS_FLAGS)], ['gcloud', 'kms', 'asymmetric-sign', '--version', '3', *KMS_FLAGS])
+        self.assertEqual(sign[5 + len(KMS_FLAGS)::2], ['--input-file', '--signature-file', '--quiet'])
+
+    def test_only_a_full_key_version_name(self):
+        for name in ('', 'projects/example-project/locations/global/keyRings/r/cryptoKeys/k',
+                     'projects/example-project/locations/global/keyRings/r/cryptoKeys/k/cryptoKeyVersions/0',
+                     'projects/example-project/locations/global/keyRings/r/cryptoKeys/k/cryptoKeyVersions/-',
+                     KMS_KEY_VERSION + '/', ' ' + KMS_KEY_VERSION,
+                     'projects/x/locations/global/keyRings/r/cryptoKeys/k/cryptoKeyVersions/1',
+                     'projects/example-project/locations/global/keyRings/../cryptoKeys/k/cryptoKeyVersions/1'):
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'full key version name'):
+                self.kms(FakeGCloud(), name)
+
+    def test_only_an_enabled_ed25519_key_version(self):
+        cases = [(FakeGCloud(algorithm='EC_SIGN_P256_SHA256'), 'not EC_SIGN_ED25519'),
+                 (FakeGCloud(state='DISABLED'), 'not enabled'),
+                 (FakeGCloud(public_pem=lists.pem('PUBLIC KEY', lists.SPKI_ED25519_PREFIX + bytes(31))),
+                  'not an Ed25519 key'),
+                 (FakeGCloud(public_pem=lists.pem('PUBLIC KEY', bytes(44))), 'not an Ed25519 key'),
+                 (FakeGCloud(public_pem='not a key'), 'single PEM'),
+                 (FakeGCloud(fail='describe'), 'PERMISSION_DENIED')]
+        for fake, message in cases:
+            with self.subTest(message=message), self.assertRaisesRegex((ValueError, RuntimeError), message):
+                self.kms(fake)
+
+    def test_a_signature_its_public_key_does_not_verify_is_refused(self):
+        for case, signature in (('zeros', bytes(64)), ('short', bytes(63)),
+                                ('another signer', Signer().sign(b'another message'))):
+            with self.subTest(case=case), self.assertRaisesRegex(RuntimeError, 'does not verify'):
+                lists.sign_list(document(), self.kms(FakeGCloud(signature=signature)))
+        with self.assertRaisesRegex(RuntimeError, 'asymmetric-sign'):
+            lists.sign_list(document(), self.kms(FakeGCloud(fail='asymmetric-sign')))
+
+    def test_the_key_version_goes_with_the_kms_signer_only(self):
+        with self.assertRaisesRegex(ValueError, 'only of it'):
+            lists.signer('kms', OPENSSL)
+        with self.assertRaisesRegex(ValueError, 'only of it'):
+            lists.signer('test', OPENSSL, KMS_KEY_VERSION)
+        with self.assertRaisesRegex(ValueError, 'Unknown signer'):
+            lists.signer('other', OPENSSL)
+        self.assertEqual(lists.signer('test', OPENSSL).name, lists.TestSigner.name)
+
+
 class Vectors(unittest.TestCase):
     def test_test_key_is_rfc_8032_test_1_and_signs_rfc_8037_vectors(self):
         signer = lists.TestSigner(OPENSSL)
@@ -596,12 +698,49 @@ class CommandLine(unittest.TestCase):
                      '--output', signed)
         # Any signer but the test key recomputes the build from the bundle.
         args = SimpleNamespace(operation='release', prepared=prepared, document_sha256=digest, dry_run=True,
-                               signer='other', bundle=None, publication=None, version='0.10.20',
-                               output=self.root / 'signed2', keys=lists.PINNED_KEYS)
+                               signer='kms', kms_key_version=KMS_KEY_VERSION, bundle=None, publication=None,
+                               version='0.10.20', output=self.root / 'signed2', keys=lists.PINNED_KEYS)
         with mock.patch.object(lists, 'signer', return_value=Signer()), \
                 self.assertRaisesRegex(ValueError, 'recomputes the build'):
             CLI.sign(args, OPENSSL, lists.unverified_document(
                 (signed / lists.LIST_NAME).read_text())['issued_at'])
+
+    def test_kms_dry_run_signs_checks_and_publishes_nothing(self):
+        fake = FakeGCloud()
+
+        class FakeKMSSigner(lists.KMSSigner):
+            def __init__(self, key_version, openssl):
+                super().__init__(key_version, openssl, gcloud='gcloud', run=fake)
+
+        root = self.root / 'kms'
+        seed, prepared, signed, key_file = root / 'seed', root / 'prepared', root / 'signed', root / 'key.json'
+        root.mkdir()
+        with mock.patch.object(lists, 'KMSSigner', FakeKMSSigner):
+            _, printed = self.cli('key', '--kms-key-version', KMS_KEY_VERSION)
+            key_file.write_text(printed)
+            self.assertEqual(lists.load_keys(key_file), fake.signer.keys())
+            self.cli('dry-run-seed', '--output', seed)
+            self.cli('prepare', 'republish', '--seed', seed, '--output', prepared)
+            digest = self.output('document_sha256')
+            common = ['--prepared', prepared, '--document-sha256', digest, '--dry-run']
+            with self.assertRaisesRegex(ValueError, 'only of it'):
+                self.cli('sign', 'republish', *common, '--signer', 'kms', '--output', signed)
+            self.cli('sign', 'republish', *common, '--signer', 'kms', '--kms-key-version', KMS_KEY_VERSION,
+                     '--output', signed)
+        summary = (self.root / 'summary').read_text()
+        self.assertIn(f'- Key ID: `{fake.signer.keys()[0][0]}`', summary)
+        self.assertIn(f'- Cloud KMS key version: `{KMS_KEY_VERSION}` (HSM)', summary)
+        self.assertIn('This key is not pinned', summary)
+        jws = (signed / lists.LIST_NAME).read_text()
+        self.assertEqual(lists.document_sha256(lists.verify_list(jws, fake.signer.keys(), OPENSSL, NOW)), digest)
+        # A dry run checks it against the key named by hand; a publication
+        # accepts only the pinned keys, and none is pinned.
+        with mock.patch.object(lists, 'published_lists', side_effect=AssertionError('no fetch')):
+            _, plan = self.cli('publish', 'republish', *common, '--keys', key_file, '--list-dir', signed)
+            self.assertIn('nothing is uploaded', plan)
+            with self.assertRaisesRegex(ValueError, 'pinned key ID'):
+                self.cli('publish', 'republish', '--prepared', prepared, '--document-sha256', digest,
+                         '--list-dir', signed)
 
     def test_publish_refuses_a_test_or_unpinned_list(self):
         prepared, signed, digest, _ = self.dry_run('republish')

@@ -30,6 +30,10 @@ struct HarmonyFinalHeaderFilter: Sendable {
     private var controlTail = ""
     private var insideMessage = false
     private var oversizedLeadingHeader = false
+    /// Markers found, held and cut by scalar (`ProviderScalarMarkers`): an
+    /// answer starting with a combining mark in the chunk of `<|message|>`
+    /// leaves the marker readable, and its header rewritten.
+    private let byScalar = ProviderScalarMarkers.isEnabled
 
     init(environment: [String: String] = ProcessInfo.processInfo.environment) {
         includesCommentary = Self.commentaryEnabled(environment[Self.commentaryEnvironmentKey])
@@ -59,7 +63,7 @@ struct HarmonyFinalHeaderFilter: Sendable {
         var output = ""
         while true {
             if inHeader {
-                guard let end = pending.range(of: Self.messageMarker) else {
+                guard let end = find(Self.messageMarker) else {
                     // Past the limit plus a partial `<|message|>`: whatever ends it, the header is too long.
                     if pending.utf8.count >= Self.maximumHeaderBytes + Self.messageMarker.utf8.count {
                         observeHeaderContext(pending)
@@ -70,26 +74,41 @@ struct HarmonyFinalHeaderFilter: Sendable {
                     }
                     return output
                 }
-                let header = String(pending[..<end.lowerBound])
+                let header = prefix(upTo: end.lowerBound)
                 output += (header.utf8.count > Self.maximumHeaderBytes ? header : answerHeader(header))
                     + Self.messageMarker
                 observeHeaderContext(header + Self.messageMarker)
-                pending = String(pending[end.upperBound...])
+                pending = suffix(from: end.upperBound)
                 inHeader = false
-            } else if let start = pending.range(of: Self.channelMarker) {
-                observeHeaderContext(String(pending[..<start.lowerBound]))
-                output += pending[..<start.upperBound]
-                pending = String(pending[start.upperBound...])
+            } else if let start = find(Self.channelMarker) {
+                observeHeaderContext(prefix(upTo: start.lowerBound))
+                output += prefix(upTo: start.upperBound)
+                pending = suffix(from: start.upperBound)
                 inHeader = true
             } else {
+                // The held prefix is ASCII: as many scalars as bytes. By
+                // Character, a prepend mark joined to its first one is held too.
                 let held = Self.markerPrefixLength(pending)
-                let released = String(pending.dropLast(held))
+                let released = byScalar ? ProviderScalarMarkers.droppingLast(pending, scalars: held)
+                    : String(pending.dropLast(held))
                 observeHeaderContext(released)
                 output += released
-                pending = String(pending.suffix(held))
+                pending = byScalar ? ProviderScalarMarkers.last(pending, scalars: held) : String(pending.suffix(held))
                 return output
             }
         }
+    }
+
+    private func find(_ marker: String) -> Range<String.Index>? {
+        byScalar ? ProviderScalarMarkers.range(of: marker, in: pending) : pending.range(of: marker)
+    }
+
+    private func prefix(upTo index: String.Index) -> String {
+        byScalar ? ProviderScalarMarkers.prefix(pending, upTo: index) : String(pending[..<index])
+    }
+
+    private func suffix(from index: String.Index) -> String {
+        byScalar ? ProviderScalarMarkers.suffix(pending, from: index) : String(pending[index...])
     }
 
     /// The text still held: an unfinished header or a partial `<|channel|>`.
@@ -124,6 +143,10 @@ struct HarmonyFinalHeaderFilter: Sendable {
 
     private mutating func observeHeaderContext(_ text: String) {
         guard includesCommentary else { return }
+        if byScalar {
+            observeHeaderContextByScalar(text)
+            return
+        }
         for character in text {
             controlTail.append(character)
             controlTail = String(controlTail.suffix(Self.controlTailLimit))
@@ -137,6 +160,33 @@ struct HarmonyFinalHeaderFilter: Sendable {
                 insideMessage = true
             } else if !insideMessage && !oversizedLeadingHeader {
                 leadingHeader.append(character)
+                if leadingHeader.utf8.count > Self.maximumHeaderBytes {
+                    leadingHeader = ""
+                    oversizedLeadingHeader = true
+                }
+            }
+        }
+    }
+
+    /// `observeHeaderContext` scalar by scalar: a control marker next to a mark
+    /// still ends or starts its message.
+    private mutating func observeHeaderContextByScalar(_ text: String) {
+        for scalar in text.unicodeScalars {
+            controlTail.unicodeScalars.append(scalar)
+            if controlTail.unicodeScalars.count > Self.controlTailLimit {
+                controlTail = ProviderScalarMarkers.last(controlTail, scalars: Self.controlTailLimit)
+            }
+            if ProviderScalarMarkers.hasSuffix(controlTail, "<|start|>") || ProviderScalarMarkers.hasSuffix(controlTail, "<|end|>")
+                || ProviderScalarMarkers.hasSuffix(controlTail, "<|return|>")
+                || ProviderScalarMarkers.hasSuffix(controlTail, "<|call|>") {
+                leadingHeader = ""
+                oversizedLeadingHeader = false
+                insideMessage = false
+            } else if ProviderScalarMarkers.hasSuffix(controlTail, Self.messageMarker) {
+                leadingHeader = ""
+                insideMessage = true
+            } else if !insideMessage && !oversizedLeadingHeader {
+                leadingHeader.unicodeScalars.append(scalar)
                 if leadingHeader.utf8.count > Self.maximumHeaderBytes {
                     leadingHeader = ""
                     oversizedLeadingHeader = true

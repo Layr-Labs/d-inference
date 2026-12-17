@@ -1,6 +1,6 @@
 # SSD KV cache reference
 
-> Last updated: 2026-12-03
+> Last updated: 2026-12-09
 
 Exact on-disk format, paths, identity binding, environment knobs, size and
 eviction rules, and per-family reuse capability of the provider's encrypted SSD
@@ -66,10 +66,10 @@ None holds prompt or output text, media, token IDs or a prompt digest:
 
 | File | Written when | Holds |
 |---|---|---|
-| `~/.darkbloom/usage-history.json` (owner-only, the last 4,096 records) | Each completed coordinator request (`ProviderUsageHistory`, from `ProviderLoop.handleInferenceRequest`) | Request ID, session start, completion time, model, input, output, cached and reasoning token counts |
-| `~/.darkbloom/daemon-state.json` | While requests run (`DaemonStateFile`) | Each running request's model, the first 8 hex digits of its request ID's SHA-256, elapsed time, output tokens and speed; served and cached token counters; the last request's time |
-| `~/.darkbloom/provider.log` | The background service's output (`LaunchAgent`) | Request IDs, prompt token counts and timings |
-| Unified log | During the request (`ProviderLogger`) | Public lines of a fixed vocabulary with model IDs, counts and timings, and a loop-guard stop's public line with the request ID, model and token counts (`EngineV2Bridge.stopRepeatingRow`); every free-form line is private, so macOS stores it redacted |
+| `~/.darkbloom/usage-history.json` (owner-only, the last 4,096 records) and its key, `usage-history.key` (owner-only, 32 random bytes) | Each completed coordinator request (`ProviderUsageHistory`, from `ProviderLoop.handleInferenceRequest`) | The request ID's HMAC-SHA256 under that key (not the ID itself; the desktop joins settlements by the same digest), session start, completion time, model, input, output, cached and reasoning token counts |
+| `~/.darkbloom/daemon-state.json` | While requests run (`DaemonStateFile`) | Each running request's model, the first 8 hex digits of its request ID's HMAC-SHA256 under a random key the process keeps in memory only (`RunningRequestProgressTracker.ref`), elapsed time, output tokens and speed; served and cached token counters; the last request's time |
+| `~/.darkbloom/provider.log` (owner-only, `ProviderLogFile`) | The background service's output (`LaunchAgent`) | Debug builds: request IDs, prompt token counts and timings. Release builds: a fixed line (logger label and call site) for every line outside a short list of request-independent loggers, with no metadata (`ProviderLogRedaction`, `WithheldLogLineHandler`) |
+| Unified log | During the request (`ProviderLogger`) | Public lines of a fixed vocabulary with model IDs, counts and timings, and a loop-guard stop's public line with the model, period and span (a debug build adds the request ID and token count; `EngineV2Bridge.loopGuardLine`); a release build logs every free-form line, and every MLX library line, as only the logger's category and call site (`ProviderLogger.unifiedLogRecord`, `ProviderLogRedaction.installMLXLogHandler`); a debug build logs a free-form line private, so macOS stores it redacted, and keeps MLX's lines as MLX logs them |
 | `~/.darkbloom/cluster/pair-telemetry.json`, `served-speed.json`, on a pair's leader | Each finished pair request (`ClusterPairTelemetry`) | The engine's generation ID, model, mode, prompt, cached and completion token counts, first-token time, speed, outcome, route and ranks |
 | `worker.log` in a pair's setup folder, on each Mac (owner-only, 4 MiB, then rotated) | Each pair request (`ClusterWorkerDiagnosticsLog`) | Worker request IDs and prompt, reused and stored token counts |
 | `~/.darkbloom/desktop/usage-history.json` | While the desktop app is open (`DesktopUsageArchive`) | The coordinator's settled records for this Mac: request and job IDs, completion time, token counts, earnings |
@@ -82,6 +82,18 @@ of a request in flight to its encrypted swap file and, on a Mac that
 hibernates, to its sleep image; the RAM-only tier's entries are wired, so never
 swapped, and released before the Mac sleeps. Model-weight files are described
 in their own references.
+
+## GPU KV buffer retirement
+
+`SovereignGPUKVScrubber` fills submitted Metal KV buffers with zero on a
+dedicated blit queue. Submit a buffer once its producing GPU work has finished.
+A consumer on another queue calls `SovereignGPUKVScrubTicket.encodeWait`
+before using the buffer. CPU access waits for `wait()` to return successfully.
+The add-on hold waits for pending scrubs after releasing reclaimable memory
+and keeps the handoff unsettled if a submitted scrub fails. Coverage applies
+to buffers explicitly submitted by their owners. SSD checkpoint encryption and
+retention have their own rules below.
+`provider-swift/Sources/ProviderCore/Security/Sovereign/SovereignGPUKVScrubber.swift`.
 
 ## DBK3 file format
 
@@ -105,7 +117,7 @@ header comment and `enum SSDBlockStore`).
 | Cryptographic detail | Value | Code |
 |---|---|---|
 | Per-chunk nonce | HKDF-Expand(DEK, info = `"dbkv-chunk-v3"` ‖ `file_IV` ‖ uint32 BE chunk index, L = 12) | `SSDBlockStore.swift` (`chunkInfoPrefix`) |
-| KEK | Secure-Enclave-rooted and Keychain-persisted (service `io.darkbloom.kv.kek.v2`; a dev build uses `io.darkbloom.dev.kv.kek.v2`). Since 0.10.15 the earlier generation (`…kv.kek.v1`) is never read and is deleted at every load of the current key, before it is opened or created; a failed deletion is logged (except in a build without the Keychain access group) and retried at the next load (`KeychainWrappedKEKStorage.retireEarlierGenerations`, from `SSDCacheKeyMaterial.load`, also for the DEBUG key file). Caches written under it no longer authenticate and are rebuilt once after the update. An entry that fails authentication under the current Secure Enclave identity, or holds no 32-byte key, is replaced by a fresh KEK; a backend failure such as a locked keychain is reported and leaves it. `DARKBLOOM_PREFIX_CACHE_ALLOW_EPHEMERAL` permits fallback to an in-memory KEK whose ciphertext cannot be reused after process exit. A DEBUG build with `DARKBLOOM_DEBUG_CACHE_KEY_FILE` derives a persistent KEK from that operator-created file instead; release builds do not contain this path | `SSDCacheKeyMaterial.swift` (`load`), `provider-swift/Sources/ProviderCore/KVCache/KVCacheKEK.swift` (`replaceUnusable`), `SSDPrefixCacheFactory.swift` (`ephemeralAllowed`), `provider-swift/Sources/ProviderCore/KVCacheSSD/SSDDebugCacheKeyFile.swift` |
+| KEK | Secure-Enclave-rooted and Keychain-persisted (service `io.darkbloom.kv.kek.v2`; a dev build uses `io.darkbloom.dev.kv.kek.v2`) in the key epoch's access group, `SLDQ2GJ6TL.io.darkbloom.provider.keys.e<epoch>` (`KeychainAccessGroup.ownKeys()`), which a build of an earlier epoch cannot open (threat T-073). The entries earlier epochs left (`KeychainWrappedKEKStorage.retiredEntries`: `…kv.kek.v1` and `…kv.kek.v2` in the shared group `SLDQ2GJ6TL.io.darkbloom.provider`, and from epoch 3 on in the previous epoch's) are never read and are deleted at every load of the current key, before it is opened or created; a failed deletion is logged (except in a build without the Keychain access group) and retried at the next load (`KeychainWrappedKEKStorage.retireEarlierGenerations`, from `SSDCacheKeyMaterial.load`, also for the DEBUG key file). Caches written under an earlier KEK no longer authenticate and are rebuilt once after the update. An entry that fails authentication under the current Secure Enclave identity, or holds no 32-byte key, is replaced by a fresh KEK; a backend failure such as a locked keychain is reported and leaves it. `DARKBLOOM_PREFIX_CACHE_ALLOW_EPHEMERAL` permits fallback to an in-memory KEK whose ciphertext cannot be reused after process exit. A DEBUG build with `DARKBLOOM_DEBUG_CACHE_KEY_FILE` derives a persistent KEK from that operator-created file instead; release builds do not contain this path. A process serving the Darkbloom network (`darkbloom start --foreground` for Darkbloom or Both) opens, creates and retires no persistent KEK: every store uses one random KEK created in that process's memory and never written, so its caches are not reused after a restart; Only me keeps the persistent KEK | `SSDCacheKeyMaterial.swift` (`load`, `SSDCacheKeyScope`), `provider-swift/Sources/ProviderCore/KVCache/KVCacheKEK.swift` (`replaceUnusable`), `SSDPrefixCacheFactory.swift` (`ephemeralAllowed`), `provider-swift/Sources/ProviderCore/KVCacheSSD/SSDDebugCacheKeyFile.swift` |
 | Lookup key | `K_lookup = HKDF-SHA256-Expand(PRK: KEK, info: "dbkv3-lookup-v1", L = 32)` | `provider-swift/Sources/ProviderCore/KVCacheSSD/SSDLookupKeys.swift` |
 | File-name tag | `HMAC-SHA256(K_lookup, "dbkv3-name-v1" ‖ u64le(len(salt)) ‖ salt ‖ chainHash)`, truncated to `truncatedTagLength = 16` bytes; full tag authenticated in metadata | `SSDLookupKeys.swift` |
 | Window sidecar tags | `"dbkv3-window-v1"`, `"dbkv3-window-base-v1"` domains (format only; `DARKBLOOM_PREFIX_CACHE_SSD_WINDOW_SIDECAR` off; no restore consumer) | `SSDLookupKeys.swift`, `provider-swift/Sources/ProviderCore/KVCacheSSD/SSDWindowSidecar.swift` |
@@ -136,6 +148,11 @@ coverage (`SSDNoFollowIOSpecialFileTests`, `EngineV2BridgeTests`). A complete
 checkpoint that the startup scan finds past its TTL is expiry, not corruption
 either: it is removed like any expired file and is not counted in
 `corrupt_drops_total` (`SSDHybridCheckpointStore.scanOnDisk`).
+
+Ordinary and hybrid startup scans require exactly 60 wrapped-key bytes and
+limit metadata to 1 MiB per file. Both charge header reads against a cumulative
+16 MiB budget before reading. Exhausting the budget discards the partial index
+and leaves SSD reuse unavailable for that scan.
 
 ## Bounded attention-block staging
 
@@ -674,7 +691,7 @@ per family and bindings are in the
 |---|---|---|
 | Path | `<root>/v1-<24 hex of the plan scope digest>/rank<r>/<32 hex keyed tag>.dbpx`; an encoding that encodes anything adds `\|records=<selection>:<profile identity>:<family>` to the plan scope, so its records live in their own directory | `QwenStagePrefixDiskTier.planDirectoryName`, `QwenStagePrefixDiskEncoding.planScopeSuffix` |
 | File | Magic `DBPXSSD1`, the record's data key sealed with the owner-derived key, the JSON header sealed with the data key, then every unit sealed under a nonce made of its index | `QwenStagePrefixDiskIO` |
-| Owner key | Derived (HKDF-SHA256) from the Mac's Secure Enclave-rooted KEK. When that KEK does not load (no keychain entitlement, or not within 5 seconds) the owner uses a random key of its own process instead: never written, so its records last one session: the next rank that loads that plan deletes them, and the TTL removes the rest. No key file is created or read; a key file an earlier build wrote is deleted | `DistributedInstalledPrefixSSD.ownerKey`, `ClusterPrefixSSDKeyMaterial.load` |
+| Owner key | A random key of each Mac's `cluster worker-owner` process, held only in its memory and never written, in every serving mode. The Secure Enclave-rooted KEK is never opened or derived from. An owner serves one pair session, so its records last that session: the next rank that loads the plan deletes them, and the TTL removes the rest. Each rank seals only its own Mac's records, so the two Macs' keys differ and no key crosses the link. No key file is created or read; a key file an earlier build wrote is deleted | `DistributedInstalledPrefixSSD.ownerKey` |
 | Attention units | Rows `[k * blockTokens, ...)` of every head of one entry; a frontier `f` on the block grid reads only its own units | `QwenStagePrefixDiskHeader.Attention` |
 | Encoded entry | Header `nativeFrom` = committed tokens less the profile's `recentTokenCount` (128): per head, rows below it encoded (`encodedRowBytes`: codes, FP32 scales, FP32 offsets), the rest native; absent means every row native | `QwenStagePrefixDiskEncodedRows` |
 | Record encoding | Header `encoding` (`quantization`, `identity`, `family`), absent for native records; must equal the tier's, and every entry's `nativeFrom` must be what that encoding writes, or the record is refused and deleted | `QwenStagePrefixDiskRestoreWork`, `QwenStagePrefixDiskTier` (`loadIndex`) |

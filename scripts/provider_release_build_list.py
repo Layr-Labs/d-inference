@@ -287,6 +287,14 @@ def pem(label, der):
     return '\n'.join([f'-----BEGIN {label}-----', *lines, f'-----END {label}-----', ''])
 
 
+def pem_der(label, text):
+    """The DER of exactly one PEM block with this label, and nothing else."""
+    match = re.fullmatch(rf'\s*-----BEGIN {label}-----\n([A-Za-z0-9+/=\n]+)-----END {label}-----\s*', text)
+    if not match:
+        raise ValueError(f'Not a single PEM {label}')
+    return base64.b64decode(match.group(1).replace('\n', ''), validate=True)
+
+
 class TestSigner:
     """The RFC 8032 test key. A list it signs is a dry run: no verifier pins
     the key, and `publish` refuses a list no pinned key verifies."""
@@ -302,10 +310,77 @@ class TestSigner:
         return self.openssl.sign(TEST_SEED, message)
 
 
-def signer(name, openssl):
+# A Cloud KMS key version, by its full resource name.
+KMS_KEY_VERSION = re.compile(r'projects/(?P<project>[a-z][a-z0-9-]{4,28}[a-z0-9])/locations/(?P<location>[a-z0-9-]{1,63})'
+                             r'/keyRings/(?P<keyring>[A-Za-z0-9_-]{1,63})/cryptoKeys/(?P<key>[A-Za-z0-9_-]{1,63})'
+                             r'/cryptoKeyVersions/(?P<version>[1-9][0-9]{0,8})')
+KMS_ALGORITHM = 'EC_SIGN_ED25519'
+
+
+class KMSSigner:
+    """A Cloud KMS Ed25519 key version (`EC_SIGN_ED25519`), through the gcloud
+    command line (`GCLOUD`, else `gcloud` on PATH) and its signed-in account.
+    The key never leaves Cloud KMS: gcloud sends the whole signing input as
+    data (pure Ed25519, no digest), and every signature is verified with
+    OpenSSL against the key version's public key before it is used."""
+    name = 'kms'
+
+    def __init__(self, key_version, openssl, gcloud=None, run=subprocess.run):
+        match = KMS_KEY_VERSION.fullmatch(key_version or '')
+        if not match:
+            raise ValueError('A KMS signer is a full key version name: projects/<project>/locations/<location>/'
+                             'keyRings/<ring>/cryptoKeys/<key>/cryptoKeyVersions/<n>')
+        self.key_version, self.openssl, self.run = key_version, openssl, run
+        self.gcloud = gcloud or os.environ.get('GCLOUD') or shutil.which('gcloud')
+        if not self.gcloud:
+            raise RuntimeError('The KMS signer needs the gcloud command line; none was found (set GCLOUD)')
+        parts = match.groupdict()
+        self.flags = ['--project', parts['project'], '--location', parts['location'], '--keyring', parts['keyring'],
+                      '--key', parts['key']]
+        self.version = parts['version']
+        description = json.loads(self._gcloud('kms', 'keys', 'versions', 'describe', self.version, *self.flags,
+                                              '--format', 'json'))
+        if not isinstance(description, dict) or description.get('algorithm') != KMS_ALGORITHM:
+            raise ValueError(f'The KMS key version is not {KMS_ALGORITHM}')
+        if description.get('state') != 'ENABLED':
+            raise ValueError('The KMS key version is not enabled')
+        self.protection_level = description.get('protectionLevel', 'unknown')
+        with tempfile.TemporaryDirectory(prefix='provider-build-list-') as directory:
+            public = Path(directory) / 'public.pem'
+            self._gcloud('kms', 'keys', 'versions', 'get-public-key', self.version, *self.flags,
+                         '--output-file', str(public))
+            der = pem_der('PUBLIC KEY', public.read_text())
+        if len(der) != len(SPKI_ED25519_PREFIX) + 32 or not der.startswith(SPKI_ED25519_PREFIX):
+            raise ValueError('The KMS key version\'s public key is not an Ed25519 key')
+        self.public_key = der[len(SPKI_ED25519_PREFIX):]
+
+    def _gcloud(self, *args):
+        result = self.run([self.gcloud, *args, '--quiet'], capture_output=True, timeout=120)
+        if result.returncode != 0:
+            raise RuntimeError(f'gcloud {" ".join(args[:4])} failed: '
+                               + result.stderr.decode(errors='replace').strip())
+        return result.stdout
+
+    def sign(self, message):
+        with tempfile.TemporaryDirectory(prefix='provider-build-list-') as directory:
+            directory = Path(directory)
+            (directory / 'message').write_bytes(message)
+            self._gcloud('kms', 'asymmetric-sign', '--version', self.version, *self.flags,
+                         '--input-file', str(directory / 'message'), '--signature-file', str(directory / 'signature'))
+            signature = (directory / 'signature').read_bytes()
+        if len(signature) != 64 or not self.openssl.verify(self.public_key, message, signature):
+            raise RuntimeError('Cloud KMS returned a signature that its key version\'s public key does not verify')
+        return signature
+
+
+def signer(name, openssl, kms_key_version=None):
+    if (name == KMSSigner.name) != (kms_key_version is not None):
+        raise ValueError('--kms-key-version names the key of the KMS signer, and only of it')
     if name == TestSigner.name:
         return TestSigner(openssl)
-    raise ValueError(f'Unknown signer {name!r}: only the test signer exists until a signing key is configured')
+    if name == KMSSigner.name:
+        return KMSSigner(kms_key_version, openssl)
+    raise ValueError(f'Unknown signer {name!r}: the signers are {TestSigner.name!r} and {KMSSigner.name!r}')
 
 
 # The signed list.

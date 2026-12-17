@@ -101,6 +101,28 @@ signed with the entitlements of `desktop-app/resources/entitlements.mac.plist`,
 which local electron-builder builds use too (`entitlements`,
 `desktop-app/electron-builder.ts`).
 
+### No provider code in the desktop app
+
+The release signer gives every Mach-O file in the app Electron's runtime
+exceptions: JIT, unsigned executable memory and no library validation. A
+provider executable signed that way would run with those exceptions and without
+the provider's own entitlements, so the desktop release carries none. The
+provider ships only as its own signed app, which the desktop app attaches to.
+`scripts/desktop_app_code.py` refuses an app that has
+`Contents/Resources/preview-runtime`, has Mach-O code other than the bundle
+executable outside `Contents/Frameworks`, or has a Mach-O file that embeds the
+provider's Swift module name or application identifier. It runs three times:
+on the unsigned app in job `build` (step `Check the unsigned app`), inside
+`scripts/sign-desktop-app.py` before anything is signed, and on the signed,
+notarized app that is released (job `sign-dmg`, step `Verify the release`).
+
+The markers recognise provider builds from this repository; they are not meant
+to catch code built to evade them. The location rule keeps any other
+executable out of the places Electron does not use. Only a
+[signed local preview](../developer/desktop-app.md#signed-local-preview) bundles
+a provider runtime, and a release build refuses the preview settings
+(`desktopBuildConfig`).
+
 Before the DMG is signed, `scripts/check-desktop-packages.sh` requires that the
 app inside the zip and the app inside the DMG verify, carry the notarization
 ticket and have the code directory hash of the app that job `sign` signed, that

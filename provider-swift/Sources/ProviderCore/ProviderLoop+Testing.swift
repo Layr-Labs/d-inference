@@ -203,6 +203,16 @@ extension ProviderLoop {
         serveUsesHostServices = enabled
     }
 
+    /// Test seam: isolate the APNs bridge and relay-availability flag per loop.
+    func setAPNsBridgeForTesting(_ bridge: APNsBridge, relayAvailable: Bool) {
+        apnsBridge = bridge
+        serveHasAPNsRelay = relayAvailable
+    }
+
+    func hasLateAPNsTokenWatcherForTesting() -> Bool {
+        apnsLateTokenTask != nil
+    }
+
     /// Test seam: a shorter wait for a stopping member's release receipt.
     func setMemberSessionReleaseTimeoutForTesting(_ seconds: TimeInterval) {
         memberSessionReleaseTimeout = seconds

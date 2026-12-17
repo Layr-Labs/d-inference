@@ -1,0 +1,215 @@
+{
+ "schema": "darkbloom-qwen4-moe-template-parity-v1",
+ "encoder": {
+  "repository": "Qwen/Qwen4-35B-A3B",
+  "revision": "c06f0c19d9411aba77f8d5948f69ae825c7161cb",
+  "file": "encoding_qwen4.py",
+  "sha256": "65b904c1196040fce39387469b9c94a80d005a031eef441fdcdc282f2ee50ad7"
+ },
+ "cases": [
+  {
+   "name": "default_effort",
+   "body_json": "{\"model\": \"qwen4-35b-a3b\", \"messages\": [{\"role\": \"system\", \"content\": \"You are terse.\"}, {\"role\": \"user\", \"content\": \"Hello\"}]}",
+   "context": {
+    "enable_thinking": null,
+    "reasoning_effort": null
+   },
+   "expected": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>system\nYou are terse.<|im_end|>\n<|im_start|>user\nHello<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "name": "effort_medium_renders_high",
+   "body_json": "{\"model\": \"qwen4-35b-a3b\", \"messages\": [{\"role\": \"user\", \"content\": \"Plan a trip.\"}], \"reasoning_effort\": \"medium\"}",
+   "context": {
+    "enable_thinking": null,
+    "reasoning_effort": "high"
+   },
+   "expected": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\nPlan a trip.<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "name": "effort_max_renders_xhigh",
+   "body_json": "{\"model\": \"qwen4-35b-a3b\", \"messages\": [{\"role\": \"user\", \"content\": \"Prove it.\"}], \"reasoning\": {\"effort\": \"max\"}}",
+   "context": {
+    "enable_thinking": null,
+    "reasoning_effort": "xhigh"
+   },
+   "expected": "<|im_start|>system\nReasoning effort is set to xhigh.<|im_end|>\n<|im_start|>user\nProve it.<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "name": "effort_minimal_renders_low",
+   "body_json": "{\"model\": \"qwen4-35b-a3b\", \"messages\": [{\"role\": \"user\", \"content\": \"Quick one.\"}], \"reasoning_effort\": \"minimal\"}",
+   "context": {
+    "enable_thinking": null,
+    "reasoning_effort": "low"
+   },
+   "expected": "<|im_start|>system\nReasoning effort is set to low.<|im_end|>\n<|im_start|>user\nQuick one.<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "name": "effort_none_renders_off",
+   "body_json": "{\"model\": \"qwen4-35b-a3b\", \"messages\": [{\"role\": \"user\", \"content\": \"No thinking.\"}], \"reasoning_effort\": \"none\"}",
+   "context": {
+    "enable_thinking": false,
+    "reasoning_effort": "off"
+   },
+   "expected": "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>user\nNo thinking.<|im_end|>\n<|im_start|>assistant\n<think></think>"
+  },
+  {
+   "name": "thinking_switch_off",
+   "body_json": "{\"model\": \"qwen4-35b-a3b\", \"messages\": [{\"role\": \"user\", \"content\": \"No thinking.\"}], \"chat_template_kwargs\": {\"enable_thinking\": false}}",
+   "context": {
+    "enable_thinking": false,
+    "reasoning_effort": null
+   },
+   "expected": "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>user\nNo thinking.<|im_end|>\n<|im_start|>assistant\n<think></think>"
+  },
+  {
+   "name": "thinking_switch_off_wins_over_effort",
+   "body_json": "{\"model\": \"qwen4-35b-a3b\", \"messages\": [{\"role\": \"user\", \"content\": \"No thinking.\"}], \"enable_thinking\": false, \"reasoning_effort\": \"high\"}",
+   "context": {
+    "enable_thinking": false,
+    "reasoning_effort": "off"
+   },
+   "expected": "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>user\nNo thinking.<|im_end|>\n<|im_start|>assistant\n<think></think>"
+  },
+  {
+   "name": "thinking_on_effort_none_renders_low",
+   "body_json": "{\"model\": \"qwen4-35b-a3b\", \"messages\": [{\"role\": \"user\", \"content\": \"Think a little.\"}], \"reasoning\": {\"enabled\": true, \"effort\": \"none\"}}",
+   "context": {
+    "enable_thinking": true,
+    "reasoning_effort": "low"
+   },
+   "expected": "<|im_start|>system\nReasoning effort is set to low.<|im_end|>\n<|im_start|>user\nThink a little.<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "name": "assistant_history_trims_reasoning_and_content",
+   "body_json": "{\"model\": \"qwen4-35b-a3b\", \"messages\": [{\"role\": \"system\", \"content\": \"Be helpful.\"}, {\"role\": \"user\", \"content\": \"What is 2+2?\"}, {\"role\": \"assistant\", \"content\": \"  4  \\n\", \"reasoning_content\": \"\\n  Add them.  \\n\"}, {\"role\": \"user\", \"content\": \"And 3+3?\"}]}",
+   "context": {
+    "enable_thinking": null,
+    "reasoning_effort": null
+   },
+   "expected": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>system\nBe helpful.<|im_end|>\n<|im_start|>user\nWhat is 2+2?<|im_end|>\n<|im_start|>assistant\n<think>Add them.</think>4<|im_end|>\n<|im_start|>user\nAnd 3+3?<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "name": "assistant_history_thinking_off_empty_think",
+   "body_json": "{\"model\": \"qwen4-35b-a3b\", \"messages\": [{\"role\": \"user\", \"content\": \"Hi\"}, {\"role\": \"assistant\", \"content\": \"Hello!\"}, {\"role\": \"user\", \"content\": \"Bye\"}], \"reasoning_effort\": \"none\"}",
+   "context": {
+    "enable_thinking": false,
+    "reasoning_effort": "off"
+   },
+   "expected": "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>user\nHi<|im_end|>\n<|im_start|>assistant\n<think></think>Hello!<|im_end|>\n<|im_start|>user\nBye<|im_end|>\n<|im_start|>assistant\n<think></think>"
+  },
+  {
+   "name": "tool_flow_string_arguments",
+   "body_json": "{\"model\": \"qwen4-35b-a3b\", \"messages\": [{\"role\": \"user\", \"content\": \"Weather in Paris?\"}, {\"role\": \"assistant\", \"content\": \"\", \"tool_calls\": [{\"id\": \"call_1\", \"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"arguments\": \"{\\\"city\\\": \\\"Paris\\\", \\\"days\\\": 2}\"}}]}, {\"role\": \"tool\", \"tool_call_id\": \"call_1\", \"content\": \"{\\\"temp\\\": 21}\"}], \"tools\": [{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Get the current weather for a city.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"City name\"}, \"days\": {\"type\": \"integer\", \"description\": \"Forecast days\"}}, \"required\": [\"city\"]}}}]}",
+   "context": {
+    "enable_thinking": null,
+    "reasoning_effort": null
+   },
+   "expected": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Get the current weather for a city.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"City name\"}, \"days\": {\"type\": \"integer\", \"description\": \"Forecast days\"}}, \"required\": [\"city\"]}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>user\nWeather in Paris?<|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=get_weather>\n<parameter=city>\nParis\n</parameter>\n<parameter=days>\n2\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>tool\n{\"temp\": 21}\n<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "name": "parallel_tool_results_reordered",
+   "body_json": "{\"model\": \"qwen4-35b-a3b\", \"messages\": [{\"role\": \"system\", \"content\": \"Use tools.\"}, {\"role\": \"user\", \"content\": \"Paris and Rome?\"}, {\"role\": \"assistant\", \"content\": \"Checking both.\", \"reasoning_content\": \"Two calls.\", \"tool_calls\": [{\"id\": \"a\", \"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"arguments\": \"{\\\"city\\\": \\\"Paris\\\"}\"}}, {\"id\": \"b\", \"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"arguments\": \"{\\\"city\\\": \\\"Rome\\\"}\"}}]}, {\"role\": \"tool\", \"tool_call_id\": \"b\", \"content\": \"Rome: 25\"}, {\"role\": \"tool\", \"tool_call_id\": \"a\", \"content\": \"Paris: 21\"}], \"tools\": [{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Get the current weather for a city.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"City name\"}, \"days\": {\"type\": \"integer\", \"description\": \"Forecast days\"}}, \"required\": [\"city\"]}}}, {\"type\": \"function\", \"function\": {\"name\": \"search_docs\", \"parameters\": {\"type\": \"object\", \"properties\": {\"query\": {\"type\": \"string\"}, \"filters\": {\"type\": \"object\", \"properties\": {\"lang\": {\"type\": \"string\"}, \"after\": {\"type\": \"string\"}}}}, \"required\": [\"query\"]}, \"description\": \"Search the docs.\"}}], \"reasoning_effort\": \"xhigh\"}",
+   "context": {
+    "enable_thinking": null,
+    "reasoning_effort": "xhigh"
+   },
+   "expected": "<|im_start|>system\nReasoning effort is set to xhigh.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Get the current weather for a city.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"City name\"}, \"days\": {\"type\": \"integer\", \"description\": \"Forecast days\"}}, \"required\": [\"city\"]}}}\n{\"type\": \"function\", \"function\": {\"name\": \"search_docs\", \"parameters\": {\"type\": \"object\", \"properties\": {\"query\": {\"type\": \"string\"}, \"filters\": {\"type\": \"object\", \"properties\": {\"lang\": {\"type\": \"string\"}, \"after\": {\"type\": \"string\"}}}}, \"required\": [\"query\"]}, \"description\": \"Search the docs.\"}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>system\nUse tools.<|im_end|>\n<|im_start|>user\nParis and Rome?<|im_end|>\n<|im_start|>assistant\n<think>Two calls.</think>Checking both.<tool_call>\n<function=get_weather>\n<parameter=city>\nParis\n</parameter>\n</function>\n</tool_call><tool_call>\n<function=get_weather>\n<parameter=city>\nRome\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>tool\nParis: 21\n<|im_end|>\n<|im_start|>tool\nRome: 25\n<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "name": "object_arguments_and_unsorted_schema",
+   "body_json": "{\"model\": \"qwen4-35b-a3b\", \"messages\": [{\"role\": \"user\", \"content\": \"Find docs.\"}, {\"role\": \"assistant\", \"content\": null, \"tool_calls\": [{\"id\": \"s1\", \"type\": \"function\", \"function\": {\"name\": \"search_docs\", \"arguments\": \"{\\\"query\\\": \\\"paging\\\", \\\"filters\\\": {\\\"lang\\\": \\\"en\\\", \\\"after\\\": \\\"2026\\\"}}\"}}]}, {\"role\": \"tool\", \"tool_call_id\": \"s1\", \"content\": \"3 results\"}, {\"role\": \"user\", \"content\": \"Summarize them.\"}], \"tools\": [{\"type\": \"function\", \"function\": {\"name\": \"search_docs\", \"parameters\": {\"type\": \"object\", \"properties\": {\"query\": {\"type\": \"string\"}, \"filters\": {\"type\": \"object\", \"properties\": {\"lang\": {\"type\": \"string\"}, \"after\": {\"type\": \"string\"}}}}, \"required\": [\"query\"]}, \"description\": \"Search the docs.\"}}]}",
+   "context": {
+    "enable_thinking": null,
+    "reasoning_effort": null
+   },
+   "expected": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"search_docs\", \"parameters\": {\"type\": \"object\", \"properties\": {\"query\": {\"type\": \"string\"}, \"filters\": {\"type\": \"object\", \"properties\": {\"lang\": {\"type\": \"string\"}, \"after\": {\"type\": \"string\"}}}}, \"required\": [\"query\"]}, \"description\": \"Search the docs.\"}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>user\nFind docs.<|im_end|>\n<|im_start|>assistant\n<think></think><tool_call>\n<function=search_docs>\n<parameter=query>\npaging\n</parameter>\n<parameter=filters>\n{\"lang\": \"en\", \"after\": \"2026\"}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>tool\n3 results\n<|im_end|>\n<|im_start|>user\nSummarize them.<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "name": "golden/tools-two-system",
+   "body_json": "{\"model\": \"qwen4-35b-a3b\", \"messages\": [{\"role\": \"system\", \"content\": \"Use tools wisely.\"}, {\"role\": \"user\", \"content\": \"What's the weather in Paris?\"}], \"tools\": [{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Get the current weather for a city (°C/°F). See https://api.example.com/v1/weather\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"City name, e.g. 東京 or Zürich\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"celsius\", \"fahrenheit\"]}, \"days\": {\"type\": \"integer\", \"minimum\": 1, \"maximum\": 7, \"default\": 1}}, \"required\": [\"city\"]}}}, {\"type\": \"function\", \"function\": {\"name\": \"search_docs\", \"description\": \"Search internal docs & return <= 5 hits.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"query\": {\"type\": \"string\"}, \"filters\": {\"type\": \"object\", \"properties\": {\"tags\": {\"type\": \"array\", \"items\": {\"type\": \"string\"}}, \"after\": {\"type\": [\"string\", \"null\"], \"format\": \"date\"}}}, \"limit\": {\"type\": \"number\"}}, \"required\": [\"query\"], \"additionalProperties\": false}}}]}",
+   "context": {
+    "enable_thinking": null,
+    "reasoning_effort": null
+   },
+   "expected": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Get the current weather for a city (°C/°F). See https://api.example.com/v1/weather\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"City name, e.g. 東京 or Zürich\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"celsius\", \"fahrenheit\"]}, \"days\": {\"type\": \"integer\", \"minimum\": 1, \"maximum\": 7, \"default\": 1}}, \"required\": [\"city\"]}}}\n{\"type\": \"function\", \"function\": {\"name\": \"search_docs\", \"description\": \"Search internal docs & return <= 5 hits.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"query\": {\"type\": \"string\"}, \"filters\": {\"type\": \"object\", \"properties\": {\"tags\": {\"type\": \"array\", \"items\": {\"type\": \"string\"}}, \"after\": {\"type\": [\"string\", \"null\"], \"format\": \"date\"}}}, \"limit\": {\"type\": \"number\"}}, \"required\": [\"query\"], \"additionalProperties\": false}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>system\nUse tools wisely.<|im_end|>\n<|im_start|>user\nWhat's the weather in Paris?<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "name": "golden/effort-low-tools",
+   "body_json": "{\"model\": \"qwen4-35b-a3b\", \"messages\": [{\"role\": \"user\", \"content\": \"What's the weather in Paris?\"}], \"tools\": [{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Get the current weather for a city (°C/°F). See https://api.example.com/v1/weather\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"City name, e.g. 東京 or Zürich\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"celsius\", \"fahrenheit\"]}, \"days\": {\"type\": \"integer\", \"minimum\": 1, \"maximum\": 7, \"default\": 1}}, \"required\": [\"city\"]}}}], \"reasoning_effort\": \"low\"}",
+   "context": {
+    "enable_thinking": null,
+    "reasoning_effort": "low"
+   },
+   "expected": "<|im_start|>system\nReasoning effort is set to low.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Get the current weather for a city (°C/°F). See https://api.example.com/v1/weather\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"City name, e.g. 東京 or Zürich\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"celsius\", \"fahrenheit\"]}, \"days\": {\"type\": \"integer\", \"minimum\": 1, \"maximum\": 7, \"default\": 1}}, \"required\": [\"city\"]}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>user\nWhat's the weather in Paris?<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "name": "golden/effort-off-tools",
+   "body_json": "{\"model\": \"qwen4-35b-a3b\", \"messages\": [{\"role\": \"user\", \"content\": \"What's the weather in Paris?\"}], \"tools\": [{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Get the current weather for a city (°C/°F). See https://api.example.com/v1/weather\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"City name, e.g. 東京 or Zürich\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"celsius\", \"fahrenheit\"]}, \"days\": {\"type\": \"integer\", \"minimum\": 1, \"maximum\": 7, \"default\": 1}}, \"required\": [\"city\"]}}}], \"reasoning_effort\": \"off\"}",
+   "context": {
+    "enable_thinking": false,
+    "reasoning_effort": "off"
+   },
+   "expected": "<|im_start|>system\nReasoning effort is set to off.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Get the current weather for a city (°C/°F). See https://api.example.com/v1/weather\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"City name, e.g. 東京 or Zürich\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"celsius\", \"fahrenheit\"]}, \"days\": {\"type\": \"integer\", \"minimum\": 1, \"maximum\": 7, \"default\": 1}}, \"required\": [\"city\"]}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>user\nWhat's the weather in Paris?<|im_end|>\n<|im_start|>assistant\n<think></think>"
+  },
+  {
+   "name": "golden/enable-thinking-false",
+   "body_json": "{\"model\": \"qwen4-35b-a3b\", \"messages\": [{\"role\": \"user\", \"content\": \"What's the weather in Paris?\"}], \"enable_thinking\": false}",
+   "context": {
+    "enable_thinking": false,
+    "reasoning_effort": null
+   },
+   "expected": "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>user\nWhat's the weather in Paris?<|im_end|>\n<|im_start|>assistant\n<think></think>"
+  },
+  {
+   "name": "golden/toolcall-2-results-outoforder",
+   "body_json": "{\"model\": \"qwen4-35b-a3b\", \"messages\": [{\"role\": \"system\", \"content\": \"sys\"}, {\"role\": \"user\", \"content\": \"What's the weather in Paris?\"}, {\"role\": \"assistant\", \"content\": \"Let me check.\", \"reasoning_content\": \"Need weather + docs.\", \"tool_calls\": [{\"id\": \"call_1\", \"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"arguments\": \"{\\\"city\\\": \\\"Paris\\\"}\"}}, {\"id\": \"call_2\", \"type\": \"function\", \"function\": {\"name\": \"search_docs\", \"arguments\": \"{\\\"query\\\": \\\"paris climate\\\", \\\"limit\\\": 3}\"}}]}, {\"role\": \"tool\", \"tool_call_id\": \"call_2\", \"content\": \"1. Paris has an oceanic climate.\\n\"}, {\"role\": \"tool\", \"tool_call_id\": \"call_1\", \"content\": \"{\\\"temp\\\": 21, \\\"sky\\\": \\\"clear\\\"}\"}], \"tools\": [{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Get the current weather for a city (°C/°F). See https://api.example.com/v1/weather\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"City name, e.g. 東京 or Zürich\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"celsius\", \"fahrenheit\"]}, \"days\": {\"type\": \"integer\", \"minimum\": 1, \"maximum\": 7, \"default\": 1}}, \"required\": [\"city\"]}}}, {\"type\": \"function\", \"function\": {\"name\": \"search_docs\", \"description\": \"Search internal docs & return <= 5 hits.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"query\": {\"type\": \"string\"}, \"filters\": {\"type\": \"object\", \"properties\": {\"tags\": {\"type\": \"array\", \"items\": {\"type\": \"string\"}}, \"after\": {\"type\": [\"string\", \"null\"], \"format\": \"date\"}}}, \"limit\": {\"type\": \"number\"}}, \"required\": [\"query\"], \"additionalProperties\": false}}}]}",
+   "context": {
+    "enable_thinking": null,
+    "reasoning_effort": null
+   },
+   "expected": "<|im_start|>system\nReasoning effort is set to high.\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n{\"type\": \"function\", \"function\": {\"name\": \"get_weather\", \"description\": \"Get the current weather for a city (°C/°F). See https://api.example.com/v1/weather\", \"parameters\": {\"type\": \"object\", \"properties\": {\"city\": {\"type\": \"string\", \"description\": \"City name, e.g. 東京 or Zürich\"}, \"unit\": {\"type\": \"string\", \"enum\": [\"celsius\", \"fahrenheit\"]}, \"days\": {\"type\": \"integer\", \"minimum\": 1, \"maximum\": 7, \"default\": 1}}, \"required\": [\"city\"]}}}\n{\"type\": \"function\", \"function\": {\"name\": \"search_docs\", \"description\": \"Search internal docs & return <= 5 hits.\", \"parameters\": {\"type\": \"object\", \"properties\": {\"query\": {\"type\": \"string\"}, \"filters\": {\"type\": \"object\", \"properties\": {\"tags\": {\"type\": \"array\", \"items\": {\"type\": \"string\"}}, \"after\": {\"type\": [\"string\", \"null\"], \"format\": \"date\"}}}, \"limit\": {\"type\": \"number\"}}, \"required\": [\"query\"], \"additionalProperties\": false}}}\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>system\nsys<|im_end|>\n<|im_start|>user\nWhat's the weather in Paris?<|im_end|>\n<|im_start|>assistant\n<think>Need weather + docs.</think>Let me check.<tool_call>\n<function=get_weather>\n<parameter=city>\nParis\n</parameter>\n</function>\n</tool_call><tool_call>\n<function=search_docs>\n<parameter=query>\nparis climate\n</parameter>\n<parameter=limit>\n3\n</parameter>\n</function>\n</tool_call><|im_end|>\n<|im_start|>tool\n{\"temp\": 21, \"sky\": \"clear\"}\n<|im_end|>\n<|im_start|>tool\n1. Paris has an oceanic climate.\n\n<|im_end|>\n<|im_start|>assistant\n<think>"
+  }
+ ],
+ "template_cases": [
+  {
+   "name": "image_then_text",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "image"
+      },
+      {
+       "type": "text",
+       "text": "Describe this image."
+      }
+     ]
+    }
+   ],
+   "context": {},
+   "expected": "<|im_start|>system\nReasoning effort is set to high.<|im_end|>\n<|im_start|>user\n<|vision_start|><|image_pad|><|vision_end|>Describe this image.<|im_end|>\n<|im_start|>assistant\n<think>"
+  },
+  {
+   "name": "video_thinking_off",
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "What happens?"
+      },
+      {
+       "type": "video"
+      }
+     ]
+    }
+   ],
+   "context": {
+    "enable_thinking": false
+   },
+   "expected": "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>user\nWhat happens?<|vision_start|><|video_pad|><|vision_end|><|im_end|>\n<|im_start|>assistant\n<think></think>"
+  }
+ ]
+}

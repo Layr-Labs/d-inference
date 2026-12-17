@@ -1,6 +1,6 @@
 # Provider Reference
 
-> Last updated: 2026-11-20
+> Last updated: 2026-12-04
 
 Exact public wire shapes, manifests and provider configuration.
 
@@ -15,5 +15,6 @@ Exact public wire shapes, manifests and provider configuration.
 - [Provider ↔ coordinator protocol messages](protocol-messages.md)
 - [Provider Serving Authorization](provider-authorization.md)
 - [Qwen 3.8 Next (Flash-Next) native support reference](qwen4-next-support.md)
+- [Qwen4-35B-A3B native support reference](qwen4-35b-a3b-support.md): identity, efforts, compat tokenizer and template, media gate, n-gram residency and memory quotes
 - [SSD KV cache reference](ssd-kv-cache.md)
 - [Telemetry event schema](telemetry-schema.md)

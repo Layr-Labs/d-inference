@@ -1,0 +1,153 @@
+{
+  "arms" : {
+    "order" : [
+      "off-A",
+      "on-B",
+      "on-B",
+      "off-A"
+    ],
+    "runs" : [
+
+    ]
+  },
+  "build" : {
+    "metallibSha256" : "",
+    "providerBinarySha256" : "",
+    "providerCommit" : "",
+    "sdkCommit" : ""
+  },
+  "evidenceKind" : "hardware-canary-required-not-run",
+  "exactness" : {
+    "greedyTokenSha256Off" : "",
+    "greedyTokenSha256On" : "",
+    "sampledTokenSha256Off" : "",
+    "sampledTokenSha256On" : ""
+  },
+  "host" : {
+    "chip" : "",
+    "hostname" : "",
+    "macOS" : "",
+    "model" : "",
+    "physicalMemoryBytes" : null
+  },
+  "kind" : "co-residency-hardware-canary-receipt",
+  "measurements" : [
+    {
+      "name" : "updateKVBytesCapacityPhysicalReleaseBytes",
+      "offValue" : null,
+      "onValue" : null,
+      "required" : true,
+      "unit" : "bytes",
+      "why" : "Resolves capacity-backed vs demand-backed shrink: pages actually returned by updateKVBytesCapacity(clamped) on an idle survivor."
+    },
+    {
+      "name" : "tokensStrictEqualAcrossArms",
+      "offValue" : null,
+      "onValue" : null,
+      "required" : true,
+      "unit" : "bool",
+      "why" : "Greedy and fixed-seed sampled token arrays must be identical with the switch off and on (B=1-4, delayed arrivals, restored prefixes)."
+    },
+    {
+      "name" : "swapCountOffOn",
+      "offValue" : null,
+      "onValue" : null,
+      "required" : true,
+      "unit" : "count",
+      "why" : "Measured load-time evictions during the canary workload with the switch off vs on."
+    },
+    {
+      "name" : "idleLoadSecondsOffOn",
+      "offValue" : null,
+      "onValue" : null,
+      "required" : true,
+      "unit" : "seconds",
+      "why" : "Measured time spent in model load/eviction on the canary host."
+    },
+    {
+      "name" : "peakMLXActiveBytes",
+      "offValue" : null,
+      "onValue" : null,
+      "required" : true,
+      "unit" : "bytes",
+      "why" : "Peak MLX active allocation stays under the unified-memory cap on the 256 GiB host."
+    },
+    {
+      "name" : "peakProcessRSSBytes",
+      "offValue" : null,
+      "onValue" : null,
+      "required" : true,
+      "unit" : "bytes",
+      "why" : "Peak provider RSS including mapped weights and host allocations."
+    },
+    {
+      "name" : "mlxCacheReclaimBytes",
+      "offValue" : null,
+      "onValue" : null,
+      "required" : true,
+      "unit" : "bytes",
+      "why" : "Physical bytes returned by the load-time reclaimable-memory release."
+    },
+    {
+      "name" : "retainedKVReleaseBytes",
+      "offValue" : null,
+      "onValue" : null,
+      "required" : true,
+      "unit" : "bytes",
+      "why" : "Physical bytes returned when retained free KV segments are released."
+    },
+    {
+      "name" : "refusalsByReasonOffOn",
+      "offValue" : null,
+      "onValue" : null,
+      "required" : true,
+      "unit" : "counts",
+      "why" : "Insufficient-memory, eviction-disabled and anti-thrash refusal counts observed during the canary."
+    },
+    {
+      "name" : "requestLatencyP50P95MsOffOn",
+      "offValue" : null,
+      "onValue" : null,
+      "required" : true,
+      "unit" : "milliseconds",
+      "why" : "End-to-end request latency distribution for the switch-off and switch-on ABBA arms."
+    },
+    {
+      "name" : "rollbackDrillParentTokens",
+      "offValue" : null,
+      "onValue" : null,
+      "required" : true,
+      "unit" : "bool",
+      "why" : "Unset and explicit 0 restore the parent path byte-for-byte and reproduce the parent token arrays."
+    }
+  ],
+  "rollbackDrill" : {
+    "explicitZeroRestoredParentTokens" : null,
+    "unsetRestoredParentTokens" : null
+  },
+  "schemaVersion" : 1,
+  "signoff" : {
+    "notes" : "",
+    "operator" : "",
+    "performedAt" : ""
+  },
+  "status" : "UNRUN",
+  "switches" : {
+    "launchAgentPlistConfirmed" : false,
+    "off" : {
+      "DARKBLOOM_CORESIDENCY_MM" : null,
+      "DARKBLOOM_MMAP_WEIGHTS" : null
+    },
+    "on" : {
+      "DARKBLOOM_CORESIDENCY_MM" : "1",
+      "DARKBLOOM_MMAP_WEIGHTS" : null
+    }
+  },
+  "unrunReason" : "",
+  "weights" : [
+    {
+      "aggregateSha256" : "",
+      "modelId" : ""
+    }
+  ]
+}

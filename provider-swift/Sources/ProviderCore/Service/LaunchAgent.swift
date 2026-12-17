@@ -1231,6 +1231,7 @@ public enum LaunchAgent: Sendable {
         SSDPrefixCachePolicy.exactBudgetAdmissionFlag,
         SSDPrefixCachePolicy.readyFullAnchorsFlag,
         SSDPrefixCachePolicy.ssdHitStageFloorFlag,
+        SSDPrefixCachePolicy.fastCheckpointCodecFlag,
         // Track 4 MLX SDK prefix-cache switches read by the linked SDK in this
         // process. Exact values survive into the installed service; the SDK
         // parsers own their affirmative-value semantics.

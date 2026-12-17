@@ -34,6 +34,9 @@ public final class SSDHybridCheckpointStore: CBv2NativeCompletePrefixCache, CBv2
         var incrementalCheckpoints = false
         /// Reads and authenticates chunks ahead of the stage's copy; see `streamChain`.
         var parallelStage = true
+        /// Byte-identical bounded checkpoint prefix digest and token-tensor range paths
+        /// (default off; `DARKBLOOM_PREFIX_CACHE_SSD_FAST_CHECKPOINT_CODEC` opts in).
+        var fastCheckpointCodec = false
         // Monotonic, stage-local deadline clock. Default preserves first-attempt
         // timing; injected clocks keep retry boundary tests deterministic.
         var stageNow: @Sendable () -> ContinuousClock.Instant = { .now }
@@ -129,7 +132,7 @@ public final class SSDHybridCheckpointStore: CBv2NativeCompletePrefixCache, CBv2
         self.identity = config.identity
         self.usesEphemeralKey = usesEphemeralKey
         self.kekKey = kekKey
-        self.lookupKeys = SSDLookupKeys(kek: kekKey)
+        self.lookupKeys = SSDLookupKeys(kek: kekKey, fastCheckpointCodec: config.fastCheckpointCodec)
         self.kvBudget = kvBudget
         self.diskBudget = diskBudget
         self.donationRecorder = donationRecorder

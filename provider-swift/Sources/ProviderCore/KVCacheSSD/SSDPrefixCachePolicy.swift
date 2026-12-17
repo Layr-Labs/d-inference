@@ -91,6 +91,18 @@ enum SSDPrefixCachePolicy {
         isOptedIn(sharedWriteBudgetFlag, environment: environment)
     }
 
+    /// Default OFF: complete-checkpoint prefix digests stream the token bytes
+    /// into HMAC-SHA256 in bounded batches, and an MTP `assistantTokens`
+    /// tensor segment is built directly for its requested byte range. Both
+    /// produce the same bytes as the parent paths; off keeps the parent code.
+    static let fastCheckpointCodecFlag = "DARKBLOOM_PREFIX_CACHE_SSD_FAST_CHECKPOINT_CODEC"
+
+    static func fastCheckpointCodec(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        isOptedIn(fastCheckpointCodecFlag, environment: environment)
+    }
+
     /// Default OFF: when on, complete-checkpoint advisory admission reserves
     /// the serialized on-disk size the writer charges (header, framing and
     /// authentication tags included) instead of the smaller plaintext payload

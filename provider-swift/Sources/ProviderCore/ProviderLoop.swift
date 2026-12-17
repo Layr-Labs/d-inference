@@ -1155,6 +1155,12 @@ public actor ProviderLoop {
     internal var pressureInputsForTesting: (() -> ProviderPressurePolicy.Inputs)?
     internal var kernelMemoryPressureProbeForTesting: (() -> MemoryPressureLevel?)?
 
+    /// Provider admission/backpressure/cancellation control
+    /// (`ProviderLoop+AdmissionControl.swift`). Its gate holds no controller
+    /// with the switch off, so none of the new arrival, cancel or metrics code
+    /// runs and the serve-loop hot path takes no actor hop for it.
+    internal nonisolated let admissionControlGate = ProviderAdmissionControlGate()
+
     internal let logger: ProviderLogger
 
     internal static let shutdownDrainTimeout: Duration = .seconds(600)

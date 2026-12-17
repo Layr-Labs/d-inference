@@ -808,6 +808,8 @@ public enum LaunchAgent: Sendable {
         DeadlineRateFloor.environmentKey,
         NativePrefillEvidence.environmentKey,
         GlobalKVCacheBudget.idleCacheSweepEnvironmentKey,
+        CoResidencyMemoryPolicy.environmentKey,
+        CoResidencyMemoryPolicy.mmapWeightsEnvironmentKey,
         EngineV2Factory.segmentRetentionEnvironmentKey,
         EngineV2Factory.segmentHostZerosEnvironmentKey,
         // Qwen4 paged KV bounded-quantum tail (SDK opt-in, default off; only

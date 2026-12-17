@@ -656,7 +656,7 @@ error falls back to the unchanged swift-jinja route (`TemplateRenderStack`);
 with the switch off none of the native renderer runs. See
 [configuration](../reference/configuration.md#memory-and-media-budgets).
 
-With `DARKBLOOM_GEMMA4_NATIVE_ENCODER_FAST_RENDER` (default off; only read when
+With `DARKBLOOM_GEMMA4_NATIVE_ENCODER_FAST_RENDER` (only read when
 the native encoder is `on`), `Gemma4NativeChatFastEncoder` replaces the parent
 native renderer's value bridge and loops (`Gemma4NativeChatFastEncoding.swift`)
 with exact-type casts, unsorted lookup pairs, an indexed role scan, ASCII
@@ -665,8 +665,21 @@ one-time locale-collation rank probe for ASCII letter/digit/underscore schema
 keys. Non-ASCII text, other keys and collation ties keep the parent string and
 `localizedCaseInsensitiveCompare` paths; output bytes, errors and token IDs are
 identical to the parent renderer (815-case parity, randomized/Unicode edge
-parity, and the same load-time self-check and sampled verification). Unset,
-`0` or another value runs the parent native renderer unchanged.
+parity, and the same load-time self-check and sampled verification). Setting
+`0` runs the parent native renderer unchanged.
+
+## Co-resident model memory and lazy weights
+
+Provider inference adds `DARKBLOOM_CORESIDENCY_MM` for load-time
+multi-model memory arbitration and `DARKBLOOM_MMAP_WEIGHTS` for the SDK's
+memory-mapped weight loader. Both are forwarded through the LaunchAgent
+passthrough list and documented in the
+[configuration reference](../reference/configuration.md#memory-and-media-budgets).
+The planner's reclaim-before-evict, KV-slack-before-eviction, LRU victim and
+anti-thrash rules and the mapped loader's range, ownership and fallback
+contracts are in [Hardware support and the provider memory model](hardware-support.md#co-resident-model-memory-opt-in).
+No native block or generation dispatch path changes, and outputs are unchanged
+when either switch is off.
 
 ## Code map
 
